@@ -1,12 +1,17 @@
-import type { OwnerRule, RuleDraft, RuleScope } from '../data-rules.ts'
+import { ruleInMyRulesFile, type OwnerRule, type RuleDraft, type RuleScope } from '../data-rules.ts'
 
-export type RuleDecision = 'approved' | 'rejected'
+/**
+ * What a person decided on a waiting rule. The one definition: the queue's words and looks are Records over it, and
+ * tests take the values from this list (approve first, then reject) instead of typing them again.
+ */
+export const RULE_DECISIONS = ['approved', 'rejected'] as const
+export type RuleDecision = (typeof RULE_DECISIONS)[number]
 export interface SavedRuleDecision { decision: RuleDecision; version: string }
 
 /** Ignore display clocks, but invalidate local receipts when saved rule content changes. */
 export function ruleVersion(rule: OwnerRule | undefined): string | null {
   if (!rule) return null
-  const { latestAt: _latest, latestDaysAgo: _age, quotes, records, replacedBy, ...record } = rule
+  const { latestAt: _latest, latestDaysAgo: _age, similarTo: _similar, quotes, records, replacedBy, ...record } = rule
   return JSON.stringify({
     ...record,
     quotes: quotes.map(({ at: _at, ...quote }) => quote),
@@ -21,7 +26,7 @@ export function currentRuleDecisions(rules: OwnerRule[], saved: Record<string, S
   for (const rule of rules) {
     const receipt = saved[rule.id]
     if (!receipt || receipt.version !== ruleVersion(rule)) continue
-    if (receipt.decision === 'approved' && rule.status === 'on' && rule.setBy !== 'learned') current[rule.id] = 'approved'
+    if (receipt.decision === 'approved' && ruleInMyRulesFile(rule)) current[rule.id] = 'approved'
     if (receipt.decision === 'rejected' && rule.status === 'dismissed') current[rule.id] = 'rejected'
   }
   return current

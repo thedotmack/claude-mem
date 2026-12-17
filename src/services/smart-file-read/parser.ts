@@ -1,7 +1,7 @@
 
 import { execFileSync } from "node:child_process";
 import { writeFileSync, mkdtempSync, mkdirSync, rmSync, existsSync, statSync, openSync, closeSync, readFileSync } from "node:fs";
-import { join, dirname } from "node:path";
+import { join, dirname, extname } from "node:path";
 import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { logger } from "../../utils/logger.js";
@@ -19,13 +19,15 @@ const _require = typeof __filename !== 'undefined'
 
 export interface CodeSymbol {
   name: string;
+  /** Legacy lookup name for a method whose overload identity includes parameters. */
+  shortName?: string;
   kind: "function" | "class" | "method" | "interface" | "type" | "const" | "variable" | "export" | "struct" | "enum" | "trait" | "impl" | "property" | "getter" | "setter" | "mixin" | "namespace" | "section" | "code" | "metadata" | "reference" | "macro" | "variant";
   signature: string;
   jsdoc?: string;
   lineStart: number;
   lineEnd: number;
   /** Disjoint declaration/body ranges when one symbol is not contiguous. */
-  unfoldRanges?: { lineStart: number; lineEnd: number }[];
+  unfoldRanges?: { lineStart: number; lineEnd: number; columnStart: number; columnEnd: number }[];
   parent?: string;
   exported: boolean;
   children?: CodeSymbol[];
@@ -103,18 +105,73 @@ function resolveGrammarPath(language: string): string | null {
   }
 }
 
+// Function-valued variables keep their binding through parentheses and erased
+// TypeScript expressions. Index native wrapper edges instead of limiting the
+// query to one nesting depth; calls and other expressions are not unwrapped.
+const JS_INITIALIZER_VALUES = '(arrow_function) (function_expression) (generator_function) (parenthesized_expression)';
+const TS_INITIALIZER_VALUES = `${JS_INITIALIZER_VALUES} (as_expression) (satisfies_expression) (non_null_expression) (instantiation_expression)`;
+
+function functionInitializerBindings(values: string): string {
+  return `
+(lexical_declaration kind: ["const" "let"] @signature_prefix (variable_declarator name: (identifier) @name value: [${values}] @initializer_value) @signature_start) @const_func @native_signature
+(variable_declaration "var" @signature_prefix (variable_declarator name: (identifier) @name value: [${values}] @initializer_value) @signature_start) @const_func @native_signature
+`;
+}
+
+const FUNCTION_INITIALIZERS_QUERY = `
+[
+  (arrow_function body: (_) @initializer_body)
+  (function_expression body: (_) @initializer_body)
+  (generator_function body: (_) @initializer_body)
+] @initializer_function
+(parenthesized_expression (expression) @wrapped_initializer) @initializer_wrapper
+`;
+
 const QUERIES: Record<string, string> = {
   jsts: `
-(function_declaration name: (identifier) @name) @func
-(generator_function_declaration name: (identifier) @name) @func
-(lexical_declaration (variable_declarator name: (identifier) @name value: [(arrow_function) (function_expression) (generator_function)])) @const_func
-(variable_declaration (variable_declarator name: (identifier) @name value: [(arrow_function) (function_expression) (generator_function)])) @const_func
+(export_statement declaration: (_) @unfold_inner) @unfold_outer
+[
+  (as_expression (expression) @wrapped_initializer)
+  (satisfies_expression (expression) @wrapped_initializer)
+  (non_null_expression (expression) @wrapped_initializer)
+  (instantiation_expression (expression) @wrapped_initializer)
+] @initializer_wrapper
+(assignment_expression left: [(identifier) (member_expression) (subscript_expression)] @name right: [
+  (arrow_function body: (_) @signature_body)
+  (function_expression body: (_) @signature_body)
+  (generator_function body: (_) @signature_body)
+  (parenthesized_expression [
+    (arrow_function body: (_) @signature_body)
+    (function_expression body: (_) @signature_body)
+    (generator_function body: (_) @signature_body)
+  ])
+]) @func @native_signature
+(function_declaration name: (identifier) @name body: (_) @signature_body) @func @native_signature
+(ambient_declaration (function_signature name: (identifier) @name)) @ts_signature
+(generator_function_declaration name: (identifier) @name body: (_) @signature_body) @func @native_signature
+(export_statement "default" @name value: [
+  (arrow_function body: (_) @signature_body)
+  (function_expression body: (_) @signature_body)
+  (generator_function body: (_) @signature_body)
+  (parenthesized_expression [
+    (arrow_function body: (_) @signature_body)
+    (function_expression body: (_) @signature_body)
+    (generator_function body: (_) @signature_body)
+  ])
+]) @func @native_signature
+(export_statement "default" @name value: [
+  (class body: (_) @signature_body)
+  (parenthesized_expression (class body: (_) @signature_body))
+]) @cls @native_signature
+${functionInitializerBindings(TS_INITIALIZER_VALUES)}
+${FUNCTION_INITIALIZERS_QUERY}
 (class_declaration name: (type_identifier) @name) @cls
 (abstract_class_declaration name: (type_identifier) @name) @cls
-(method_definition name: [(property_identifier) (private_property_identifier) (string) (number) (computed_property_name)] @name) @method
-(abstract_method_signature name: [(property_identifier) (private_property_identifier) (string) (number) (computed_property_name)] @name) @method
-(public_field_definition name: (_) @name value: [(arrow_function) (function_expression) (generator_function)]) @method
-(public_field_definition name: (_) @name value: (parenthesized_expression [(arrow_function) (function_expression) (generator_function)])) @method
+(method_definition (["get" "set"] @accessor)? name: [(property_identifier) (private_property_identifier) (string) (number) (computed_property_name)] @name body: (_) @signature_body) @method @native_signature
+(abstract_method_signature (["get" "set"] @accessor)? name: [(property_identifier) (private_property_identifier) (string) (number) (computed_property_name)] @name) @method @native_signature
+(class_body (abstract_method_signature) @terminated_signature . (comment)* . [";" ","] @signature_terminator)
+(public_field_definition name: (_) @name value: [(arrow_function body: (_) @signature_body) (function_expression body: (_) @signature_body) (generator_function body: (_) @signature_body)]) @method @native_signature
+(public_field_definition name: (_) @name value: (parenthesized_expression [(arrow_function body: (_) @signature_body) (function_expression body: (_) @signature_body) (generator_function body: (_) @signature_body)])) @method @native_signature
 (interface_declaration name: (type_identifier) @name) @iface
 (type_alias_declaration name: (type_identifier) @name) @tdef
 (enum_declaration name: (identifier) @name) @enm
@@ -129,29 +186,57 @@ const QUERIES: Record<string, string> = {
   // cannot share the jsts query — tree-sitter aborts query compilation on the first
   // unknown node type. Class names are (identifier) here, not (type_identifier).
   js: `
-(function_declaration name: (identifier) @name) @func
-(generator_function_declaration name: (identifier) @name) @func
-(lexical_declaration (variable_declarator name: (identifier) @name value: [(arrow_function) (function_expression) (generator_function)])) @const_func
-(variable_declaration (variable_declarator name: (identifier) @name value: [(arrow_function) (function_expression) (generator_function)])) @const_func
+(export_statement declaration: (_) @unfold_inner) @unfold_outer
+(assignment_expression left: [(identifier) (member_expression) (subscript_expression)] @name right: [
+  (arrow_function body: (_) @signature_body)
+  (function_expression body: (_) @signature_body)
+  (generator_function body: (_) @signature_body)
+  (parenthesized_expression [
+    (arrow_function body: (_) @signature_body)
+    (function_expression body: (_) @signature_body)
+    (generator_function body: (_) @signature_body)
+  ])
+]) @func @native_signature
+(function_declaration name: (identifier) @name body: (_) @signature_body) @func @native_signature
+(generator_function_declaration name: (identifier) @name body: (_) @signature_body) @func @native_signature
+(export_statement "default" @name value: [
+  (arrow_function body: (_) @signature_body)
+  (function_expression body: (_) @signature_body)
+  (generator_function body: (_) @signature_body)
+  (parenthesized_expression [
+    (arrow_function body: (_) @signature_body)
+    (function_expression body: (_) @signature_body)
+    (generator_function body: (_) @signature_body)
+  ])
+]) @func @native_signature
+(export_statement "default" @name value: [
+  (class body: (_) @signature_body)
+  (parenthesized_expression (class body: (_) @signature_body))
+]) @cls @native_signature
+${functionInitializerBindings(JS_INITIALIZER_VALUES)}
+${FUNCTION_INITIALIZERS_QUERY}
 (class_declaration name: (identifier) @name) @cls
-(method_definition name: [(property_identifier) (private_property_identifier) (string) (number) (computed_property_name)] @name) @method
-(field_definition property: (_) @name value: [(arrow_function) (function_expression) (generator_function)]) @method
-(field_definition property: (_) @name value: (parenthesized_expression [(arrow_function) (function_expression) (generator_function)])) @method
+(method_definition (["get" "set"] @accessor)? name: [(property_identifier) (private_property_identifier) (string) (number) (computed_property_name)] @name body: (_) @signature_body) @method @native_signature
+(field_definition property: (_) @name value: [(arrow_function body: (_) @signature_body) (function_expression body: (_) @signature_body) (generator_function body: (_) @signature_body)]) @method @native_signature
+(field_definition property: (_) @name value: (parenthesized_expression [(arrow_function body: (_) @signature_body) (function_expression body: (_) @signature_body) (generator_function body: (_) @signature_body)])) @method @native_signature
 (import_statement) @imp
 (export_statement) @exp
 `,
 
   python: `
 (decorated_definition definition: (_) @decorated_inner) @decorated_outer
+(decorated_definition (decorator (identifier) @python_property_factory) definition: (function_definition) @python_accessor_definition)
+(decorated_definition (decorator (attribute attribute: (identifier) @python_property_accessor)) definition: (function_definition) @python_accessor_definition)
 (function_definition name: (identifier) @name type_parameters: (_)? @sig_end parameters: (_) @sig_end return_type: (_)? @sig_end body: (block) @body) @func
 (class_definition name: (identifier) @name type_parameters: (_)? @sig_end superclasses: (_)? @sig_end body: (block) @body) @cls
+(block . (expression_statement [(string) @python_docstring (concatenated_string (string) @python_docstring)])) @python_docstring_body
 (import_statement) @imp
 (import_from_statement) @imp
 `,
 
   go: `
-(function_declaration name: (identifier) @name) @func
-(method_declaration receiver: (parameter_list (parameter_declaration type: (_) @receiver)) name: (field_identifier) @name) @method
+(function_declaration name: (identifier) @name body: (_)? @signature_body) @func @native_signature
+(method_declaration receiver: (parameter_list (parameter_declaration type: (_) @receiver)) name: (field_identifier) @name body: (_)? @signature_body) @method @native_signature
 (type_declaration (type_spec name: (type_identifier) @name)) @tdef
 (type_declaration (type_alias name: (type_identifier) @name)) @tdef
 (type_declaration "(" (type_spec name: (type_identifier) @name) @tdef)
@@ -161,7 +246,8 @@ const QUERIES: Record<string, string> = {
 `,
 
   rust: `
-(function_item name: (identifier) @name) @func
+(_ (attribute_item) @unfold_prefix . [(line_comment) (block_comment)]* . (_) @unfold_inner)
+(function_item name: (identifier) @name body: (_) @signature_body) @func @native_signature
 (struct_item name: (type_identifier) @name) @struct_def
 (enum_item name: (type_identifier) @name) @enm
 (trait_item name: (type_identifier) @name) @trait_def
@@ -180,8 +266,8 @@ const QUERIES: Record<string, string> = {
   // Only the Ruby calls that load code are imports, and only without a
   // receiver: `YAML.load(text)` and `items.each do … end` are not.
   ruby: `
-(method name: (identifier) @name parameters: (_)? @sig_end) @func
-(singleton_method object: (_) @receiver name: (identifier) @name parameters: (_)? @sig_end) @method
+(method name: (_) @name parameters: (_)? @sig_end) @func
+(singleton_method object: (_) @receiver name: (_) @name parameters: (_)? @sig_end) @method
 (singleton_class value: (self)) @singleton_scope
 (class name: [(constant) (scope_resolution)] @name superclass: (_)? @sig_end) @cls
 (module name: [(constant) (scope_resolution)] @name) @cls
@@ -189,18 +275,28 @@ const QUERIES: Record<string, string> = {
 `,
 
   java: `
-(method_declaration name: (identifier) @name) @method
-(constructor_declaration name: (identifier) @name parameters: (formal_parameters) @parameters) @ctor
+(method_declaration name: (identifier) @name parameters: (formal_parameters) @overload_parameters body: (_)? @signature_body) @method @native_signature
+(constructor_declaration name: (identifier) @name parameters: (formal_parameters) @parameters body: (_) @signature_body) @ctor @native_signature
+(record_declaration
+  parameters: (formal_parameters) @parameters
+  body: (class_body
+    (compact_constructor_declaration name: (identifier) @name body: (_) @signature_body) @ctor @native_signature))
 (class_declaration name: (identifier) @name) @cls
 (record_declaration name: (identifier) @name) @cls
 (interface_declaration name: (identifier) @name) @iface
+(annotation_type_declaration name: (identifier) @name body: (_) @signature_body) @iface @native_signature
+(annotation_type_element_declaration name: (identifier) @name) @method @native_signature
 (enum_declaration name: (identifier) @name) @enm
 (import_declaration) @imp
 `,
 
   c: `
-(function_definition) @func
-(function_declarator declarator: (identifier) @function_name)
+(_ [(struct_specifier) (union_specifier) (enum_specifier)] @terminated_signature . (comment)* . ";" @signature_terminator)
+(function_definition body: (_)? @signature_body) @func @native_signature
+(function_declarator declarator: (identifier) @function_name) @c_named_function
+(declaration declarator: (_) @c_declarator) @c_declaration
+(parameter_list) @c_nonfunction_scope
+(init_declarator) @c_nonfunction_scope
 (type_definition type: (_) @aliased_type declarator: (type_identifier) @name) @tdef
 (struct_specifier name: (type_identifier) @name body: (field_declaration_list)) @struct_def
 (union_specifier name: (type_identifier) @name body: (field_declaration_list)) @struct_def
@@ -208,9 +304,20 @@ const QUERIES: Record<string, string> = {
 (preproc_include) @imp
 `,
 
+  // Conversion functions use operator_cast, not function_declarator. Keep
+  // their full declarator, including the target type and any qualification.
   cpp: `
-(function_definition) @func
-(function_declarator declarator: [(identifier) (field_identifier) (qualified_identifier) (destructor_name) (operator_name)] @function_name)
+(_ [(class_specifier) (struct_specifier) (union_specifier) (enum_specifier)] @terminated_signature . (comment)* . ";" @signature_terminator)
+(function_definition body: (_)? @signature_body) @func @native_signature
+(function_declarator declarator: [(identifier) (field_identifier) (qualified_identifier) (destructor_name) (operator_name)] @function_name) @c_named_function
+(operator_cast) @function_name @c_named_function
+(function_definition declarator: (qualified_identifier) @function_name @c_named_function)
+(declaration declarator: (_) @c_declarator) @c_declaration
+(field_declaration declarator: (_) @c_declarator) @c_declaration
+(template_declaration (declaration) @decorated_inner) @decorated_outer
+(template_declaration [(declaration) (function_definition) (template_declaration) (class_specifier) (struct_specifier)] @unfold_inner) @unfold_outer
+(parameter_list) @c_nonfunction_scope
+(init_declarator) @c_nonfunction_scope
 (type_definition type: (_) @aliased_type declarator: (type_identifier) @name) @tdef
 (class_specifier name: (type_identifier) @name body: (field_declaration_list)) @cls
 (struct_specifier name: (type_identifier) @name body: (field_declaration_list)) @struct_def
@@ -221,20 +328,23 @@ const QUERIES: Record<string, string> = {
 `,
 
   kotlin: `
-(secondary_constructor (function_value_parameters) @parameters) @kotlin_ctor
-(function_declaration (simple_identifier) @name) @func
+(secondary_constructor (function_value_parameters) @parameters "{"? @signature_body) @kotlin_ctor @native_signature
+(function_declaration (simple_identifier) @name (function_body)? @signature_body) @func @native_signature
 (class_declaration (type_identifier) @name) @cls
 (object_declaration (type_identifier) @name) @cls
 (import_header) @imp
 `,
 
+  // Swift's operator names include anonymous tokens. Anchor after `func` because
+  // the native grammar also exposes return types through the name field.
   swift: `
-(init_declaration name: "init" @name) @swift_init
+(init_declaration name: "init" @name body: (_)? @signature_body) @swift_init @native_signature
 (init_declaration (parameter) @swift_parameter) @swift_parameters
 (init_declaration (type_parameters) @swift_generics) @swift_header
 (init_declaration (type_constraints) @swift_constraints) @swift_header
-(deinit_declaration "deinit" @name) @method
-(function_declaration name: (simple_identifier) @name) @func
+(deinit_declaration "deinit" @name body: (_) @signature_body) @method @native_signature
+(function_declaration "func" . name: _ @name body: (_) @signature_body) @func @native_signature
+(protocol_function_declaration "func" . name: _ @name) @method @native_signature @method_requirement
 (class_declaration name: (type_identifier) @name) @cls
 (class_declaration declaration_kind: "extension" name: (_) @name) @impl_def
 (protocol_declaration name: (type_identifier) @name) @iface
@@ -242,12 +352,12 @@ const QUERIES: Record<string, string> = {
 `,
 
   php: `
-(function_definition name: (name) @name) @func
+(function_definition name: (name) @name body: (_) @signature_body) @func @native_signature
 (class_declaration name: (name) @name) @cls
 (interface_declaration name: (name) @name) @iface
 (trait_declaration name: (name) @name) @trait_def
 (enum_declaration name: (name) @name) @enm
-(method_declaration name: (name) @name) @method
+(method_declaration name: (name) @name body: (_)? @signature_body) @method @native_signature
 (namespace_use_declaration) @imp
 `,
 
@@ -261,7 +371,8 @@ const QUERIES: Record<string, string> = {
 `,
 
   scala: `
-(function_definition name: (identifier) @name) @func
+(function_definition name: (_) @name body: (_) @signature_body) @func @native_signature
+(function_declaration name: (_) @name) @method @native_signature @method_requirement
 (class_definition name: (identifier) @name) @cls
 (object_definition name: (identifier) @name) @cls
 (trait_definition name: (identifier) @name) @trait_def
@@ -269,7 +380,7 @@ const QUERIES: Record<string, string> = {
 `,
 
   bash: `
-(function_definition name: (word) @name) @func
+(function_definition name: (word) @name body: (_) @signature_body) @func @native_signature
 `,
 
   haskell: `
@@ -285,11 +396,11 @@ const QUERIES: Record<string, string> = {
 `,
 
   zig: `
-(function_declaration name: (identifier) @name) @func
+(function_declaration name: (identifier) @name body: (_)? @signature_body) @func @native_signature
 (variable_declaration (identifier) @name [(struct_declaration) (enum_declaration) (union_declaration) (opaque_declaration)]) @cls
-(test_declaration (string) @name) @func
-(test_declaration (identifier) @name) @doctest
-(test_declaration . (block)) @func
+(test_declaration (string) @name (block) @signature_body) @func @native_signature
+(test_declaration (identifier) @name (block) @signature_body) @doctest @native_signature
+(test_declaration . (block) @signature_body) @func @native_signature
 `,
 
   css: `
@@ -340,8 +451,8 @@ const QUERIES: Record<string, string> = {
 `,
 
   markdown: `
-(atx_heading heading_content: (inline) @name) @heading
-(setext_heading heading_content: (paragraph) @name) @heading
+(atx_heading [(atx_h1_marker) (atx_h2_marker) (atx_h3_marker) (atx_h4_marker) (atx_h5_marker) (atx_h6_marker)] @atx_marker heading_content: (inline) @name) @heading
+(setext_heading heading_content: (paragraph (inline) @name) [(setext_h1_underline) @setext_h1 (setext_h2_underline) @setext_h2]) @heading
 (fenced_code_block (info_string (language) @name)) @code_block
 (fenced_code_block) @code_block
 (minus_metadata) @frontmatter
@@ -358,11 +469,18 @@ const QUERIES: Record<string, string> = {
 `,
 };
 
+// TSX parses angle brackets as JSX, so its grammar has no type_assertion node.
+QUERIES.typescript = QUERIES.jsts + `
+(type_assertion (expression) @wrapped_initializer) @initializer_wrapper
+${functionInitializerBindings('(type_assertion)')}
+`;
+
 function getQueryKey(language: string): string {
   switch (language) {
     case "javascript":
       return "js";
     case "typescript":
+      return "typescript";
     case "tsx":
       return "jsts";
     case "python": return "python";
@@ -514,18 +632,22 @@ function runQuery(queryFile: string, sourceFile: string, grammarPath: string, la
   return result.get(sourceFile) || [];
 }
 
-function execQuery(execArgs: string[], sourceFileCount: number): string | null {
+function execQuery(execArgs: string[], sourceFiles: string[]): string | null {
   // Native capture output can exceed execFileSync's fixed pipe buffer for a
   // language batch. Spool stdout to an owned file so valid matches survive.
   const outputDir = mkdtempSync(join(tmpdir(), "smart-read-query-output-"));
   const outputPath = join(outputDir, "captures.txt");
   let outputFd: number | undefined;
   try {
+    // A byte-bounded source batch can still contain thousands of tiny files.
+    // Keep their owned snapshot paths out of argv (notably limited on Windows).
+    const pathsFile = join(outputDir, "paths.txt");
+    writeFileSync(pathsFile, sourceFiles.join("\n") + "\n");
     outputFd = openSync(outputPath, "w");
-    execFileSync(resolveTreeSitterBinPath(), execArgs, { encoding: "utf-8", timeout: 30000, stdio: ["pipe", outputFd, "pipe"] });
+    execFileSync(resolveTreeSitterBinPath(), [...execArgs, "--paths", pathsFile], { encoding: "utf-8", timeout: 30000, stdio: ["pipe", outputFd, "pipe"] });
     return readFileSync(outputPath, "utf-8");
   } catch (error) {
-    logger.debug('WORKER', `tree-sitter query failed for ${sourceFileCount} file(s)`, undefined, error instanceof Error ? error : undefined);
+    logger.debug('WORKER', `tree-sitter query failed for ${sourceFiles.length} file(s)`, undefined, error instanceof Error ? error : undefined);
     return null;
   } finally {
     if (outputFd !== undefined) closeSync(outputFd);
@@ -539,7 +661,7 @@ function runBatchQuery(queryFile: string, sourceFiles: string[], grammarPath: st
   const libPath = ensureGrammarLib(language, grammarPath);
   if (libPath) {
     const langName = GRAMMAR_LANG_NAME[language] ?? language;
-    const output = execQuery(["query", "-l", libPath, "--lang-name", langName, queryFile, ...sourceFiles], sourceFiles.length);
+    const output = execQuery(["query", "-l", libPath, "--lang-name", langName, queryFile], sourceFiles);
     if (output !== null) return parseMultiFileQueryOutput(output);
 
     // The artifact exists but will not bind — a grammar whose language function
@@ -548,7 +670,7 @@ function runBatchQuery(queryFile: string, sourceFiles: string[], grammarPath: st
     grammarLibOptOut.add(language);
   }
 
-  const output = execQuery(["query", "-p", grammarPath, queryFile, ...sourceFiles], sourceFiles.length);
+  const output = execQuery(["query", "-p", grammarPath, queryFile], sourceFiles);
   return output === null ? new Map() : parseMultiFileQueryOutput(output);
 }
 
@@ -596,6 +718,8 @@ function parseMultiFileQueryOutput(output: string): Map<string, RawMatch[]> {
 
 const KIND_MAP: Record<string, CodeSymbol["kind"]> = {
   func: "function",
+  ts_signature: "function",
+  c_declaration: "function",
   rust_signature: "function",
   const_func: "function",
   cls: "class",
@@ -658,9 +782,13 @@ function extractSignatureFromLines(lines: string[], startRow: number, endRow: nu
 // private field or a shebang.
 const HASH_COMMENT_LANGUAGES = new Set(["python", "ruby", "bash", "php", "toml", "yaml"]);
 
-// Languages whose decorators sit above the captured declaration. Java, Kotlin,
-// Swift and Scala annotations belong to the declaration itself; a Ruby `@` line
-// assigns an instance or class variable and a CSS one is an at-rule.
+function isHashComment(trimmed: string, row: number, language: string): boolean {
+  return HASH_COMMENT_LANGUAGES.has(language) && trimmed.startsWith("#") && !(row === 0 && trimmed.startsWith("#!"));
+}
+
+// Languages whose decorators sit above the captured declaration. Java, Swift
+// and Scala annotations belong to the declaration itself; a Ruby `@` line is
+// an instance or class variable expression and a CSS one is an at-rule.
 const DECORATOR_LANGUAGES = new Set(["python", "javascript", "typescript", "tsx"]);
 
 function findCommentAbove(lines: string[], startRow: number, language: string): string | undefined {
@@ -690,7 +818,7 @@ function findCommentAbove(lines: string[], startRow: number, language: string): 
     }
     if (trimmed.startsWith("/**") || trimmed.startsWith("*") || trimmed.startsWith("*/") ||
         trimmed.startsWith("//") || trimmed.startsWith("///") || trimmed.startsWith("//!") ||
-        (HASH_COMMENT_LANGUAGES.has(language) && trimmed.startsWith("#") && !(i === 0 && trimmed.startsWith("#!"))) ||
+        isHashComment(trimmed, i, language) ||
         (DECORATOR_LANGUAGES.has(language) && trimmed.startsWith("@"))) {
       commentLines.unshift(lines[i]);
       foundComment = true;
@@ -704,41 +832,36 @@ function findCommentAbove(lines: string[], startRow: number, language: string): 
   return commentLines.length > 0 ? commentLines.join("\n").trim() : undefined;
 }
 
-// A docstring is the first statement of the body, which a multi-line signature
-// pushes below the `def` row. Its text can start on the row after the opening
-// quotes, and a raw or unicode docstring opens with r""" or u""".
-function findPythonDocstringFromLines(lines: string[], bodyRow: number, endRow: number): string | undefined {
-  for (let i = bodyRow; i <= Math.min(bodyRow + 2, endRow); i++) {
-    const trimmed = lines[i]?.trim();
-    if (!trimmed) continue;
-    if (!/^[rRuU]?(?:"""|''')/.test(trimmed)) break;
-    let docstring = trimmed.replace(/^[rRuU]/, "");
-    if (docstring.length === 3) {
-      const summary = lines.slice(i + 1, endRow + 1).find(line => line.trim() !== "");
-      if (summary !== undefined) docstring += `\n${summary.trim()}`;
-    }
-    // An empty docstring has no summary, so the comment above stays the one.
-    return docstring.replace(/"""|'''/g, "").trim() ? docstring : undefined;
+// The first string statement is a docstring even when it shares the `def` or
+// `class` row. Native ranges also exclude statements following its semicolon.
+function pythonDocstringText(lines: string[], captures: RawCapture[]): string | undefined {
+  let text = "";
+  for (const capture of captures) {
+    const literal = captureLines(lines, capture).join("\n");
+    const opening = /^[rRuU]?("""|'''|"|')/.exec(literal);
+    // Bytes and interpolated strings are expressions, not Python docstrings.
+    if (!opening) return undefined;
+    text += literal.slice(opening[0].length, -opening[1].length);
   }
-  return undefined;
+  return text.trim() || undefined;
 }
 
 function isExported(
-  name: string, startRow: number, endRow: number,
-  exportRanges: Array<{ startRow: number; endRow: number }>,
+  name: string, range: RawCapture,
+  hasContainingExport: (range: RawCapture) => boolean,
   lines: string[], language: string
 ): boolean {
   switch (language) {
     case "javascript":
     case "typescript":
     case "tsx":
-      return exportRanges.some(r => startRow >= r.startRow && endRow <= r.endRow);
+      return hasContainingExport(range);
     case "python":
       return !name.startsWith("_");
     case "go":
       return name.length > 0 && name[0] === name[0].toUpperCase() && name[0] !== name[0].toLowerCase();
     case "rust":
-      return lines[startRow]?.trimStart().startsWith("pub") ?? false;
+      return lines[range.startRow]?.trimStart().startsWith("pub") ?? false;
     default:
       return true;
   }
@@ -772,7 +895,132 @@ function rangeContains(outer: RawCapture, inner: RawCapture): boolean {
       || (inner.endRow === outer.endRow && inner.endCol <= outer.endCol));
 }
 
-function buildSymbols(matches: RawMatch[], lines: string[], language: string): { symbols: CodeSymbol[]; imports: string[] } {
+type SymbolContainer = { sym: CodeSymbol; range: RawCapture };
+
+type IndexedExportRange = { range: RawCapture; order: number };
+
+/** Index export ranges by ascending start with a segment tree of latest end,
+ * avoiding O(symbols * exports) rescans while preserving original capture order
+ * when nested export statements enclose the same declaration. */
+function indexExportRanges(exportRanges: RawCapture[]): {
+  hasContaining: (range: RawCapture) => boolean;
+  containing: (range: RawCapture) => RawCapture[];
+} {
+  if (exportRanges.length === 0) {
+    return { hasContaining: () => false, containing: () => [] };
+  }
+  const sorted: IndexedExportRange[] = exportRanges
+    .map((range, order) => ({ range, order }))
+    .sort((a, b) => a.range.startRow - b.range.startRow
+      || a.range.startCol - b.range.startCol
+      || a.order - b.order);
+
+  let size = 1;
+  while (size < sorted.length) size *= 2;
+  const latestEnd = new Array<RawCapture | undefined>(size * 2);
+  const endsBefore = (left: RawCapture, right: RawCapture) => left.endRow < right.endRow
+    || (left.endRow === right.endRow && left.endCol < right.endCol);
+  for (let index = 0; index < sorted.length; index++) latestEnd[size + index] = sorted[index].range;
+  for (let index = size - 1; index > 0; index--) {
+    const left = latestEnd[index * 2];
+    const right = latestEnd[index * 2 + 1];
+    latestEnd[index] = !left ? right : !right || endsBefore(right, left) ? left : right;
+  }
+
+  // First entry whose start is strictly after `range`'s start.
+  const upperBound = (range: RawCapture): number => {
+    let low = 0;
+    let high = sorted.length;
+    while (low < high) {
+      const middle = low + ((high - low) >> 1);
+      const start = sorted[middle].range;
+      if (start.startRow < range.startRow
+        || (start.startRow === range.startRow && start.startCol <= range.startCol)) low = middle + 1;
+      else high = middle;
+    }
+    return low;
+  };
+
+  const hasContaining = (range: RawCapture): boolean => {
+    const limit = upperBound(range);
+    if (limit === 0) return false;
+    const visit = (node: number, begin: number, end: number): boolean => {
+      const latest = latestEnd[node];
+      if (begin >= limit || !latest || endsBefore(latest, range)) return false;
+      if (end - begin === 1) return true;
+      const middle = begin + ((end - begin) >> 1);
+      return visit(node * 2, begin, middle) || visit(node * 2 + 1, middle, end);
+    };
+    return visit(1, 0, size);
+  };
+
+  const containing = (range: RawCapture): RawCapture[] => {
+    const limit = upperBound(range);
+    if (limit === 0) return [];
+    const found: IndexedExportRange[] = [];
+    const visit = (node: number, begin: number, end: number): void => {
+      const latest = latestEnd[node];
+      if (begin >= limit || !latest || endsBefore(latest, range)) return;
+      if (end - begin === 1) {
+        found.push(sorted[begin]);
+        return;
+      }
+      const middle = begin + ((end - begin) >> 1);
+      visit(node * 2, begin, middle);
+      visit(node * 2 + 1, middle, end);
+    };
+    visit(1, 0, size);
+    if (found.length > 1) found.sort((a, b) => a.order - b.order);
+    return found.map(entry => entry.range);
+  };
+
+  return { hasContaining, containing };
+}
+
+/** Search containers in their existing priority order without rescanning every
+ * sibling for each symbol. Starts are descending; each tree node records the
+ * latest end in its interval, so intervals that cannot enclose a range are
+ * skipped together. Equal starts keep the existing stable capture order. */
+function indexContainers(containers: SymbolContainer[]): (range: RawCapture, exclude?: CodeSymbol) => SymbolContainer | undefined {
+  let size = 1;
+  while (size < containers.length) size *= 2;
+  const latestEnd = new Array<RawCapture | undefined>(size * 2);
+  const endsBefore = (left: RawCapture, right: RawCapture) => left.endRow < right.endRow
+    || (left.endRow === right.endRow && left.endCol < right.endCol);
+  for (let index = 0; index < containers.length; index++) latestEnd[size + index] = containers[index].range;
+  for (let index = size - 1; index > 0; index--) {
+    const left = latestEnd[index * 2];
+    const right = latestEnd[index * 2 + 1];
+    latestEnd[index] = !left ? right : !right || endsBefore(right, left) ? left : right;
+  }
+
+  return (range, exclude) => {
+    // A container starting after the symbol cannot own it. Restrict the tree
+    // search to the suffix whose starts are at or before the symbol's start.
+    let low = 0;
+    let high = containers.length;
+    while (low < high) {
+      const middle = low + Math.floor((high - low) / 2);
+      const start = containers[middle].range;
+      if (start.startRow > range.startRow || (start.startRow === range.startRow && start.startCol > range.startCol)) low = middle + 1;
+      else high = middle;
+    }
+    const first = low;
+    const find = (node: number, begin: number, end: number): SymbolContainer | undefined => {
+      const latest = latestEnd[node];
+      if (end <= first || !latest || endsBefore(latest, range)) return undefined;
+      if (end - begin === 1) {
+        const container = containers[begin];
+        return container.sym !== exclude ? container : undefined;
+      }
+      const middle = begin + Math.floor((end - begin) / 2);
+      return find(node * 2, begin, middle) ?? find(node * 2 + 1, middle, end);
+    };
+    return find(1, 0, size);
+  };
+}
+
+function buildSymbols(matches: RawMatch[], lines: string[], language: string): { symbols: CodeSymbol[]; imports: string[]; ranges: Map<CodeSymbol, RawCapture> } {
   const symbols: CodeSymbol[] = [];
   const imports: string[] = [];
   const exportRanges: RawCapture[] = [];
@@ -781,18 +1029,59 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
   // the whole-group match a member also produces is dropped.
   const goTypeGroups = new Set<string>();
   const decoratedRanges = new Map<string, RawCapture>();
+  const unfoldWrappers = new Map<string, RawCapture>();
+  const pythonDocstrings = new Map<string, RawCapture[]>();
+  const pythonAccessors = new Map<string, string>();
+  const signatureTerminators = new Map<string, RawCapture>();
   const swiftParameters = new Map<string, string[]>();
   const swiftHeaders = new Map<string, { generics?: string; constraints?: string }>();
   const haskellSignatures = new Set<CodeSymbol>();
+  const callableNames = new Map<CodeSymbol, string>();
+  const cppDefinitionNames = new Map<CodeSymbol, string>();
   const haskellDefaults: RawCapture[] = [];
   const ranges = new Map<CodeSymbol, RawCapture>();
   const implementedTraits = new Map<CodeSymbol, string>();
   const aliasedTypes = new Map<CodeSymbol, RawCapture>();
-  const containers: Array<{ sym: CodeSymbol; range: RawCapture }> = [];
+  const containers: SymbolContainer[] = [];
+  const captureKey = (capture: RawCapture) => `${capture.startRow}:${capture.startCol}:${capture.endRow}:${capture.endCol}`;
+  const initializerBodies = new Map<string, RawCapture>();
+  const initializerWrappers = new Map<string, RawCapture>();
 
   for (const match of matches) {
+    const pythonDefinition = match.captures.find(c => c.tag === "python_accessor_definition");
+    if (pythonDefinition) {
+      const factory = match.captures.find(c => c.tag === "python_property_factory");
+      const accessor = match.captures.find(c => c.tag === "python_property_accessor");
+      const decorator = accessor ? captureText(lines, accessor) : factory && captureText(lines, factory);
+      const keyword = factory ? (decorator === "property" ? "get" : undefined)
+        : decorator === "getter" ? "get" : decorator === "setter" ? "set" : decorator === "deleter" ? "delete" : undefined;
+      if (keyword) pythonAccessors.set(`${pythonDefinition.startRow}:${pythonDefinition.startCol}`, keyword);
+    }
+    const initializerFunction = match.captures.find(c => c.tag === "initializer_function");
+    const initializerBody = match.captures.find(c => c.tag === "initializer_body");
+    if (initializerFunction && initializerBody) initializerBodies.set(captureKey(initializerFunction), initializerBody);
+    const wrapper = match.captures.find(c => c.tag === "initializer_wrapper");
+    const wrapped = match.captures.find(c => c.tag === "wrapped_initializer");
+    if (wrapper && wrapped) initializerWrappers.set(captureKey(wrapper), wrapped);
+    const docstringBody = match.captures.find(c => c.tag === "python_docstring_body");
+    const docstring = match.captures.find(c => c.tag === "python_docstring");
+    if (docstringBody && docstring) {
+      const key = `${docstringBody.startRow}:${docstringBody.startCol}`;
+      const parts = pythonDocstrings.get(key) ?? [];
+      parts.push(docstring);
+      pythonDocstrings.set(key, parts);
+    }
     for (const cap of match.captures) {
+      if (cap.tag === "unfold_outer" || cap.tag === "unfold_prefix") {
+        const inner = match.captures.find(capture => capture.tag === "unfold_inner");
+        if (inner) unfoldWrappers.set(`${inner.startRow}:${inner.startCol}`, cap.tag === "unfold_prefix"
+          ? { ...inner, startRow: cap.startRow, startCol: cap.startCol } : cap);
+      }
       if (cap.tag === "haskell_default") haskellDefaults.push(cap);
+      if (cap.tag === "terminated_signature") {
+        const terminator = match.captures.find(c => c.tag === "signature_terminator");
+        if (terminator) signatureTerminators.set(`${cap.startRow}:${cap.startCol}`, terminator);
+      }
       if (cap.tag === "exp") {
         exportRanges.push(cap);
       }
@@ -856,13 +1145,55 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
     return capture && (capture.endRow < definition.endRow
       || (capture.endRow === definition.endRow && capture.endCol <= definition.endCol)) ? capture : undefined;
   };
+  // A declarator can contain callback signatures or an initializer's local
+  // functions. Exclude those native scopes before associating header APIs.
+  // Sweep sorted ranges once instead of rescanning every parameter list for
+  // each declaration in a large header.
+  const excludedScopes = matches.flatMap(match => match.captures.filter(c => c.tag === "c_nonfunction_scope"))
+    .sort((a, b) => a.startRow - b.startRow || a.startCol - b.startCol);
+  const declarationNames = new Set<RawCapture>();
+  let scopeIndex = 0;
+  let farthestScope: RawCapture | undefined;
+  for (const name of functionNames) {
+    while (scopeIndex < excludedScopes.length) {
+      const scope = excludedScopes[scopeIndex];
+      if (scope.startRow > name.startRow || (scope.startRow === name.startRow && scope.startCol > name.startCol)) break;
+      if (!farthestScope || scope.endRow > farthestScope.endRow
+        || (scope.endRow === farthestScope.endRow && scope.endCol > farthestScope.endCol)) farthestScope = scope;
+      scopeIndex++;
+    }
+    if (!farthestScope || !rangeContains(farthestScope, name)) declarationNames.add(name);
+  }
+  const exportIndex = indexExportRanges(exportRanges);
+  const namedDeclarators = new Map<RawCapture, RawCapture>();
+  for (const match of matches) {
+    const declarator = match.captures.find(c => c.tag === "c_named_function");
+    const name = match.captures.find(c => c.tag === "function_name");
+    if (declarator && name && declarationNames.has(name)) namedDeclarators.set(name, declarator);
+  }
   for (const match of matches) {
     const kindCapture = match.captures.find(c => KIND_MAP[c.tag]);
+    const declaration = match.captures.find(c => c.tag === "c_declarator");
+    const declaredName = declaration && findFunctionName(declaration);
+    const namedDeclarator = declaredName && namedDeclarators.get(declaredName);
+    if (kindCapture?.tag === "c_declaration" && !namedDeclarator) continue;
     const nameCapture = match.captures.find(c => c.tag === "name")
+      ?? (kindCapture?.tag === "c_declaration" ? declaredName : undefined)
       ?? (kindCapture?.tag === "func" && (language === "c" || language === "cpp")
         ? findFunctionName(kindCapture)
         : undefined);
     if (!kindCapture) continue;
+    let initializer = match.captures.find(c => c.tag === "initializer_value");
+    let initializerBody: RawCapture | undefined;
+    if (initializer) {
+      let wrapped = initializerWrappers.get(captureKey(initializer));
+      while (wrapped) {
+        initializer = wrapped;
+        wrapped = initializerWrappers.get(captureKey(initializer));
+      }
+      initializerBody = initializerBodies.get(captureKey(initializer));
+      if (!initializerBody) continue;
+    }
     if (kindCapture.tag === "tdef" && goTypeGroups.has(
       `${kindCapture.startRow}:${kindCapture.startCol}:${kindCapture.endRow}:${kindCapture.endCol}`)) continue;
 
@@ -873,11 +1204,19 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
     const endRow = kindCapture.endCol === 0 && kindCapture.endRow > startRow
       ? kindCapture.endRow - 1
       : kindCapture.endRow;
-    const kind = KIND_MAP[kindCapture.tag];
+    const accessor = match.captures.find(c => c.tag === "accessor");
+    const accessorKeyword = accessor ? captureText(lines, accessor) : pythonAccessors.get(`${startRow}:${kindCapture.startCol}`);
+    const kind = accessorKeyword === "get" ? "getter" : accessorKeyword === "set" ? "setter"
+      : accessorKeyword === "delete" ? "method" : KIND_MAP[kindCapture.tag];
     // The CLI prints `text` only for one-row captures and cuts it at the first
     // backtick, so names come from the source range. A zero-width MISSING node
     // from error recovery leaves nothing to read and stays `anonymous`.
     let name = (nameCapture && captureText(lines, nameCapture)) || "anonymous";
+    if (accessorKeyword) name = `${accessorKeyword} ${name}`;
+    // A protocol/trait and its extension/companion can share an owner name.
+    // Keep a new requirement independently addressable without shadowing an
+    // implementation that already unfolded through Owner.method.
+    if (match.captures.some(c => c.tag === "method_requirement")) name = `requirement ${name}`;
     if (kindCapture.tag === "ctor") {
       const parameters = match.captures.find(c => c.tag === "parameters");
       if (parameters) name += captureLines(lines, parameters).join(" ").replace(/\s+/g, " ").trim();
@@ -897,10 +1236,11 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
     if (receiverText) name = `${receiverText}.${name}`;
 
     let signature: string;
-    if (language === "rust" && ["rust_signature", "tdef", "const_def"].includes(kindCapture.tag)) {
+    if ((language === "rust" && ["rust_signature", "tdef", "const_def"].includes(kindCapture.tag))
+      || kindCapture.tag === "c_declaration") {
       // These declarations end at their semicolon; there is no function body
       // from which the generic signature extractor could infer a boundary.
-      const declaration = captureText(lines, kindCapture);
+      const declaration = captureText(lines, decoratedRanges.get(`${startRow}:${kindCapture.startCol}`) ?? kindCapture);
       signature = declaration.length > 200 ? declaration.slice(0, 197) + "..." : declaration;
     } else if (language === "markdown" && kind === "section") {
       // Setext heading paragraphs include a trailing newline (and can span
@@ -908,10 +1248,12 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
       if (nameCapture && !nameCapture.text) {
         name = captureLines(lines, nameCapture).join(" ").trim().replace(/\s+/g, " ");
       }
-      const headingLine = lines[startRow] || "";
-      const hashMatch = headingLine.match(/^(#{1,6})\s/);
-      const underline = lines[endRow] || "";
-      const level = hashMatch ? hashMatch[1].length : /^\s*-+\s*$/.test(underline) ? 2 : 1;
+      // Markdown permits indentation and container prefixes before a heading.
+      // Its native marker is authoritative even inside a list or block quote;
+      // a regex over the whole source line would mistake those headings for H1.
+      const marker = match.captures.find(c => c.tag === "atx_marker");
+      const level = marker ? captureText(lines, marker).length
+        : match.captures.some(c => c.tag === "setext_h2") ? 2 : 1;
       signature = `${"#".repeat(level)} ${name}`;
     } else if (language === "markdown" && kind === "code") {
       const langTag = name !== "anonymous" ? name : "";
@@ -939,8 +1281,7 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
       // class must not prefix its methods.
       let exportPrefix = "";
       if (kind !== "method") {
-        for (const capture of exportRanges) {
-          if (!rangeContains(capture, kindCapture)) continue;
+        for (const capture of exportIndex.containing(kindCapture)) {
           const prefix = captureLines(lines, { ...capture, endRow: startRow, endCol: kindCapture.startCol })
             .join("\n").replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, " ")
             .replace(/\s+/g, " ").trim();
@@ -953,14 +1294,42 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
       }
       // Extract the declaration independently: prefix comments may contain
       // braces or span more rows than the declaration signature budget.
-      signature = exportPrefix + extractSignatureFromLines(lines, startRow, endRow,
-        200 - exportPrefix.length, kindCapture.startCol);
+      if (kindCapture.tag === "ts_signature") {
+        // A declared function has no body. Braces in its parameter or return
+        // types belong to the signature, which can span multiple lines.
+        const declaration = exportPrefix + captureText(lines, kindCapture);
+        signature = declaration.length > 200 ? declaration.slice(0, 197) + "..." : declaration;
+      } else if (match.captures.some(c => c.tag === "native_signature")) {
+        // Parameter patterns, defaults, annotations and return types can all
+        // contain braces. Only the parsed body marks the end of the header.
+        // A bodyless declaration ends at its own native range.
+        const start = match.captures.find(c => c.tag === "signature_start") ?? kindCapture;
+        const body = initializerBody ?? match.captures.find(c => c.tag === "signature_body");
+        const prefix = match.captures.find(c => c.tag === "signature_prefix");
+        // TypeScript keeps an abstract method's explicit terminator beside
+        // the signature node. Preserve that token without taking a neighbour.
+        const end = signatureTerminators.get(`${start.startRow}:${start.startCol}`) ?? start;
+        const header = captureText(lines, body
+          ? { ...start, endRow: body.startRow, endCol: body.startCol }
+          : { ...start, endRow: end.endRow, endCol: end.endCol });
+        // Each comma-separated function variable starts at its own declarator,
+        // while retaining the shared const/let/var keyword and export prefix.
+        signature = exportPrefix + (prefix ? captureText(lines, prefix) + " " : "") + header;
+        if (signature.length > 200) signature = signature.slice(0, 197) + "...";
+      } else {
+        signature = exportPrefix + extractSignatureFromLines(lines, startRow, endRow,
+          200 - exportPrefix.length, kindCapture.startCol);
+      }
     }
 
-    const comment = language === "markdown" ? undefined : findCommentAbove(lines, startRow, language);
+    const commentStartRow = kindCapture.tag === "c_declaration"
+      ? decoratedRanges.get(`${startRow}:${kindCapture.startCol}`)?.startRow ?? startRow
+      : startRow;
+    const comment = language === "markdown" ? undefined : findCommentAbove(lines, commentStartRow, language);
     const body = match.captures.find(c => c.tag === "body");
-    const docstring = language === "python" && body
-      ? findPythonDocstringFromLines(lines, body.startRow, endRow)
+    const docstringCapture = body && pythonDocstrings.get(`${body.startRow}:${body.startCol}`);
+    const docstring = docstringCapture
+      ? pythonDocstringText(lines, docstringCapture)
       : undefined;
 
     const sym: CodeSymbol = {
@@ -973,7 +1342,7 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
       jsdoc: [docstring, comment].filter(Boolean).join("\n") || undefined,
       lineStart: decoratedRanges.get(`${startRow}:${kindCapture.startCol}`)?.startRow ?? startRow,
       lineEnd: endRow,
-      exported: isExported(nameCapture?.text || name, startRow, endRow, exportRanges, lines, language),
+      exported: isExported(nameCapture?.text || name, kindCapture, exportIndex.hasContaining, lines, language),
     };
 
     if (CONTAINER_KINDS.has(kind) || LANGUAGE_CONTAINER_KINDS[language]?.has(kind)) {
@@ -982,6 +1351,13 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
     }
 
     if (kindCapture.tag === "haskell_signature") haskellSignatures.add(sym);
+    if (kindCapture.tag === "c_declaration" && namedDeclarator) callableNames.set(sym, captureText(lines, namedDeclarator));
+    if (language === "cpp" && kindCapture.tag === "func" && nameCapture) {
+      const declarator = namedDeclarators.get(nameCapture);
+      if (declarator) cppDefinitionNames.set(sym, captureText(lines, declarator));
+    }
+    const parameters = match.captures.find(c => c.tag === "overload_parameters");
+    if (parameters) callableNames.set(sym, name + captureText(lines, parameters).replace(/\s+/g, " "));
     const trait = match.captures.find(c => c.tag === "implemented_trait");
     if (trait) implementedTraits.set(sym, captureText(lines, trait));
     ranges.set(sym, decoratedRanges.get(`${startRow}:${kindCapture.startCol}`) ?? kindCapture);
@@ -1055,6 +1431,7 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
   // class's method is attached once instead of also appearing on every ancestor.
   containers.sort((a, b) => b.range.startRow - a.range.startRow
     || b.range.startCol - a.range.startCol);
+  const containing = indexContainers(containers);
   // A typeclass signature and its default implementation describe one method:
   // the default takes the signature's type and comment. An adjacent pair
   // unfolds as one range. When another declaration sits between them, retain
@@ -1063,7 +1440,7 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
   // count as being between.
   for (const signature of haskellSignatures) {
     const signatureRange = ranges.get(signature)!;
-    const owner = containers.find(container => rangeContains(container.range, signatureRange));
+    const owner = containing(signatureRange);
     const implementation = symbols.find(candidate => candidate.kind === "function"
       && candidate.name === signature.name
       && haskellDefaults.some(capture => {
@@ -1071,7 +1448,7 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
         return capture.startRow === range.startRow && capture.startCol === range.startCol
           && capture.endRow === range.endRow && capture.endCol === range.endCol;
       })
-      && containers.find(container => container.sym !== candidate && rangeContains(container.range, ranges.get(candidate)!)) === owner);
+      && containing(ranges.get(candidate)!, candidate) === owner);
     if (implementation) {
       const implementationRange = ranges.get(implementation)!;
       implementation.signature = signature.signature;
@@ -1094,6 +1471,8 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
         implementation.unfoldRanges = [earlier, later].map(range => ({
           lineStart: range.startRow,
           lineEnd: range.endRow,
+          columnStart: range.startCol,
+          columnEnd: range.endCol,
         }));
       }
     }
@@ -1102,8 +1481,7 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
   for (const sym of symbols) {
     if (duplicateAliases.has(sym)) continue;
     const range = ranges.get(sym)!;
-    const owner = containers.find(({ sym: candidate, range: parent }) => candidate !== sym
-      && rangeContains(parent, range));
+    const owner = containing(range, sym);
     // A Ruby `def` inside `class << self` defines a class method, so it is named
     // like `def self.x` — unless a class or module opened in that block is nearer.
     if (sym.kind === "function" && singletonScopes.some(scope => rangeContains(scope, range)
@@ -1121,22 +1499,30 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
   // Pascal declares a class method inside the class and implements it later as
   // `procedure TClass.Method`, outside the class range. Move the body range
   // onto the declared member so the method unfolds once, then merge interface
-  // declarations with their implementations. Signatures are compared up to
+  // declarations with their implementations. Pascal identifiers and keywords
+  // are case-insensitive; keep original spelling for display and compare up to
   // the semicolon that ends the routine header, so `overload`/`virtual`
   // directives on either side do not split a declaration from its body.
   // Semicolons inside the parameter list separate parameter groups, so they
   // are skipped: `Run(A: Integer; B: Integer)` and `Run(A: Integer; B: String)`
   // are different overloads.
   if (language === "pascal") {
+    // A one-line body and its header have equal line counts. Prefer the native
+    // definition before comparing spans, so its body cannot be overwritten.
+    const preferRoutine = (candidate: RawCapture, current: RawCapture): boolean => {
+      if (candidate.tag !== current.tag) return candidate.tag === "func";
+      const rows = candidate.endRow - candidate.startRow - (current.endRow - current.startRow);
+      return rows > 0 || (rows === 0 && candidate.endCol - candidate.startCol > current.endCol - current.startCol);
+    };
     const signatureKey = (signature: string): string => {
       let parenDepth = 0;
       for (let index = 0; index < signature.length; index++) {
         const character = signature[index];
         if (character === "(") parenDepth++;
         else if (character === ")") parenDepth = Math.max(0, parenDepth - 1);
-        else if (character === ";" && parenDepth === 0) return signature.slice(0, index + 1);
+        else if (character === ";" && parenDepth === 0) return signature.slice(0, index + 1).toLowerCase();
       }
-      return signature;
+      return signature.toLowerCase();
     };
     for (const sym of symbols) {
       if (nested.has(sym) || (sym.kind !== "function" && sym.kind !== "method")) continue;
@@ -1146,13 +1532,13 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
       const leafName = sym.name.slice(dot + 1);
       // Advanced records (`record_definition`, kind "struct") carry methods too.
       const owner = containers.find(container =>
-        (container.sym.kind === "class" || container.sym.kind === "struct") && container.sym.name === ownerName);
+        (container.sym.kind === "class" || container.sym.kind === "struct") && container.sym.name.toLowerCase() === ownerName.toLowerCase());
       if (!owner?.sym.children) continue;
       const signature = sym.signature.replace(
-        new RegExp(`^((?:class\\s+)?(?:procedure|function|constructor|destructor|operator)\\s+)${ownerName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.`),
+        new RegExp(`^((?:class\\s+)?(?:procedure|function|constructor|destructor|operator)\\s+)${ownerName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.`, "i"),
         "$1",
       );
-      const member = owner.sym.children.find(child => child.name === leafName
+      const member = owner.sym.children.find(child => child.name.toLowerCase() === leafName.toLowerCase()
         && signatureKey(child.signature) === signatureKey(signature));
       if (!member) continue;
       // A definition's header matches the same member as the definition body;
@@ -1160,7 +1546,7 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
       nested.add(sym);
       const candidate = ranges.get(sym)!;
       const current = ranges.get(member)!;
-      if (candidate.endRow - candidate.startRow < current.endRow - current.startRow) continue;
+      if (!preferRoutine(candidate, current)) continue;
       member.signature = signature;
       member.lineStart = sym.lineStart;
       member.lineEnd = sym.lineEnd;
@@ -1171,13 +1557,13 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
     for (const sym of symbols) {
       if (nested.has(sym) || (sym.kind !== "function" && sym.kind !== "method")) continue;
       if (sym.name.includes(".")) continue;
-      const key = `${sym.name}|${signatureKey(sym.signature)}`;
+      const key = `${sym.name.toLowerCase()}|${signatureKey(sym.signature)}`;
       const previous = declarations.get(key);
       if (!previous) {
         declarations.set(key, sym);
         continue;
       }
-      const keep = sym.lineEnd - sym.lineStart > previous.lineEnd - previous.lineStart ? sym : previous;
+      const keep = preferRoutine(ranges.get(sym)!, ranges.get(previous)!) ? sym : previous;
       declarations.set(key, keep);
       nested.add(keep === sym ? previous : sym);
     }
@@ -1191,6 +1577,47 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
   }
 
   const roots = symbols.filter(s => !nested.has(s));
+  if (callableNames.size || cppDefinitionNames.size) {
+    // Keep the existing bare name when it is unambiguous. Declarations and
+    // Java methods sharing a sibling name gain their native parameter spelling:
+    // overloads remain addressable, and a prototype cannot shadow the old
+    // bare-name lookup of a function body in the same source file.
+    const disambiguate = (siblings: CodeSymbol[]) => {
+      const counts = new Map<string, number>();
+      const definitionCounts = new Map<string, number>();
+      const declarationNames = new Set<string>();
+      for (const symbol of siblings) {
+        counts.set(symbol.name, (counts.get(symbol.name) ?? 0) + 1);
+        if (cppDefinitionNames.has(symbol)) definitionCounts.set(symbol.name, (definitionCounts.get(symbol.name) ?? 0) + 1);
+        else if (callableNames.has(symbol)) declarationNames.add(callableNames.get(symbol)!);
+      }
+      for (const symbol of siblings) {
+        // A lone definition keeps its bare name even when a prototype precedes
+        // it. Multiple C++ bodies need their full native declarators (including
+        // const/ref qualifiers); keep existing prototype identities if one has
+        // exactly the same spelling as a definition.
+        const overloadedDefinition = (definitionCounts.get(symbol.name) ?? 0) > 1
+          ? cppDefinitionNames.get(symbol) : undefined;
+        const callableName = overloadedDefinition ?? callableNames.get(symbol);
+        if (callableName && counts.get(symbol.name)! > 1) {
+          if (language === "java" || overloadedDefinition) symbol.shortName = symbol.name;
+          symbol.name = overloadedDefinition && declarationNames.has(callableName)
+            ? `definition ${callableName}` : callableName;
+        }
+        if (symbol.children) disambiguate(symbol.children);
+      }
+      if (language === "java") {
+        // Constructors already include parameters. A legal same-named method
+        // can acquire that exact identity above; keep the constructor's name.
+        const finalCounts = new Map<string, number>();
+        for (const symbol of siblings) finalCounts.set(symbol.name, (finalCounts.get(symbol.name) ?? 0) + 1);
+        for (const symbol of siblings) {
+          if (symbol.shortName && finalCounts.get(symbol.name)! > 1) symbol.name = `method ${symbol.name}`;
+        }
+      }
+    };
+    disambiguate(roots);
+  }
   if (implementedTraits.size) {
     // Keep existing unambiguous paths. Distinguish trait impls when a sibling
     // inherent or trait impl for the same receiver would otherwise shadow one.
@@ -1210,19 +1637,38 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
     };
     disambiguate(roots);
   }
-  return { symbols: roots, imports };
+  // Preserve declaration wrappers for source extraction without changing the
+  // outline's declaration lines or lexical ownership ranges.
+  for (const [symbol, range] of ranges) {
+    const terminator = signatureTerminators.get(`${range.startRow}:${range.startCol}`);
+    let sourceRange = terminator ? { ...range, endRow: terminator.endRow, endCol: terminator.endCol } : range;
+    let wrapper: RawCapture | undefined;
+    while ((wrapper = unfoldWrappers.get(`${sourceRange.startRow}:${sourceRange.startCol}`))) {
+      const sameStart = wrapper.startRow === sourceRange.startRow && wrapper.startCol === sourceRange.startCol;
+      const end = wrapper.endRow > sourceRange.endRow
+        || (wrapper.endRow === sourceRange.endRow && wrapper.endCol > sourceRange.endCol) ? wrapper : sourceRange;
+      sourceRange = { ...wrapper, endRow: end.endRow, endCol: end.endCol };
+      if (sameStart) break;
+    }
+    ranges.set(symbol, sourceRange);
+  }
+  return { symbols: roots, imports, ranges };
 }
 
 export function parseFile(content: string, filePath: string): FoldedFile {
+  return parseFileWithRanges(content, filePath).file;
+}
+
+function parseFileWithRanges(content: string, filePath: string): { file: FoldedFile; ranges: Map<CodeSymbol, RawCapture> } {
   const language = detectLanguage(filePath);
   const lines = content.split("\n");
 
   const grammarPath = resolveGrammarPath(language);
   if (!grammarPath) {
-    return {
+    return { file: {
       filePath, language, symbols: [], imports: [],
       totalLines: lines.length, foldedTokenEstimate: 50,
-    };
+    }, ranges: new Map() };
   }
 
   const queryFile = getQueryFile(getQueryKey(language));
@@ -1242,12 +1688,12 @@ export function parseFile(content: string, filePath: string): FoldedFile {
       totalLines: lines.length, foldedTokenEstimate: 0,
     });
 
-    return {
+    return { file: {
       filePath, language,
       symbols: result.symbols, imports: result.imports,
       totalLines: lines.length,
       foldedTokenEstimate: Math.ceil(folded.length / 4),
-    };
+    }, ranges: result.ranges };
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -1280,8 +1726,25 @@ export function parseFilesBatch(
 
     const queryFile = getQueryFile(getQueryKey(language));
 
-    const absolutePaths = groupFiles.map(f => f.absolutePath);
-    const batchResults = runBatchQuery(queryFile, absolutePaths, grammarPath, language);
+    // Capture offsets must refer to the same source used by buildSymbols. A
+    // file may have changed or disappeared since search read this batch.
+    // Owned names also keep literal newlines out of the CLI's line-based file
+    // headers; results still carry the caller's original paths.
+    const sourceDir = mkdtempSync(join(tmpdir(), "smart-src-batch-"));
+    const batchResults = new Map<string, RawMatch[]>();
+    try {
+      const sourcePaths = groupFiles.map((file, index) => {
+        const sourcePath = join(sourceDir, `${index}${extname(file.relativePath)}`);
+        writeFileSync(sourcePath, file.content);
+        return sourcePath;
+      });
+      const captures = runBatchQuery(queryFile, sourcePaths, grammarPath, language);
+      for (const [index, file] of groupFiles.entries()) {
+        batchResults.set(file.absolutePath, captures.get(sourcePaths[index]) ?? []);
+      }
+    } finally {
+      rmSync(sourceDir, { recursive: true, force: true });
+    }
 
     for (const file of groupFiles) {
       const lines = file.content.split("\n");
@@ -1340,16 +1803,37 @@ function formatMarkdownFoldedView(file: FoldedFile): string {
 
   parts.push(`📄 ${file.filePath} (${file.language}, ${file.totalLines} lines)`);
 
+  let isSortedByLineStart = true;
+  for (let index = 1; index < file.symbols.length; index++) {
+    if (file.symbols[index].lineStart < file.symbols[index - 1].lineStart) {
+      isSortedByLineStart = false;
+      break;
+    }
+  }
+
+  // Track the latest heading from strictly earlier lines in O(S) when symbols
+  // are in lineStart order; fall back to linear scan for unsorted inputs.
+  let currentLineStart = -Infinity;
+  let prevLineHeadingLevel = 0;
+  let latestHeadingLevel = 0;
+
   for (const sym of file.symbols) {
+    if (isSortedByLineStart && sym.lineStart > currentLineStart) {
+      prevLineHeadingLevel = latestHeadingLevel;
+      currentLineStart = sym.lineStart;
+    }
     if (sym.kind === "section") {
       const hashMatch = sym.signature.match(/^(#{1,6})\s/);
       const level = hashMatch ? hashMatch[1].length : 1;
+      latestHeadingLevel = level;
       const indent = "  ".repeat(level);
       const lineRange = `L${sym.lineStart + 1}`;
       const content = `${indent}${sym.signature}`;
       parts.push(`${content.padEnd(COL_WIDTH)}${lineRange}`);
     } else if (sym.kind === "code") {
-      const containingLevel = findContainingHeadingLevel(file.symbols, sym.lineStart);
+      const containingLevel = isSortedByLineStart
+        ? prevLineHeadingLevel
+        : findContainingHeadingLevel(file.symbols, sym.lineStart);
       const indent = "  ".repeat(containingLevel + 1);
       const lineRange = sym.lineStart === sym.lineEnd
         ? `L${sym.lineStart + 1}`
@@ -1363,7 +1847,9 @@ function formatMarkdownFoldedView(file: FoldedFile): string {
       const content = `  ${sym.signature}`;
       parts.push(`${content.padEnd(COL_WIDTH)}${lineRange}`);
     } else if (sym.kind === "reference") {
-      const containingLevel = findContainingHeadingLevel(file.symbols, sym.lineStart);
+      const containingLevel = isSortedByLineStart
+        ? prevLineHeadingLevel
+        : findContainingHeadingLevel(file.symbols, sym.lineStart);
       const indent = "  ".repeat(containingLevel + 1);
       const lineRange = `L${sym.lineStart + 1}`;
       const content = `${indent}↗ ${sym.name}`;
@@ -1524,14 +2010,18 @@ export function matchScore(text: string, queryParts: string[]): number {
 }
 
 export function unfoldSymbol(content: string, filePath: string, symbolName: string): string | null {
-  const file = parseFile(content, filePath);
+  const { file, ranges } = parseFileWithRanges(content, filePath);
 
-  const findSymbol = (symbols: CodeSymbol[], qualified: boolean, parent?: string): CodeSymbol | null => {
+  const findSymbol = (symbols: CodeSymbol[], qualified: boolean, parent?: string, shortAlias = false): CodeSymbol | null => {
     for (const sym of symbols) {
-      const qualifiedName = qualifySymbolName(sym.name, parent, file.language, sym.kind);
-      if ((qualified ? qualifiedName : sym.name) === symbolName) return sym;
+      let name = shortAlias ? sym.shortName ?? sym.name : sym.name;
+      if (shortAlias && (sym.kind === "getter" || sym.kind === "setter")) name = name.slice(4);
+      if (shortAlias && (file.language === "swift" || file.language === "scala")
+        && sym.kind === "method" && name.startsWith("requirement ")) name = name.slice("requirement ".length);
+      const qualifiedName = qualifySymbolName(name, parent, file.language, sym.kind);
+      if ((qualified ? qualifiedName : name) === symbolName) return sym;
       if (sym.children) {
-        const found = findSymbol(sym.children, qualified, qualifiedName);
+        const found = findSymbol(sym.children, qualified, qualifiedName, shortAlias);
         if (found) return found;
       }
     }
@@ -1541,6 +2031,9 @@ export function unfoldSymbol(content: string, filePath: string, symbolName: stri
   // Go methods are named with their receiver (`Local.Reset`), so a bare method
   // name still unfolds the first method with that leaf, as in other languages.
   const symbol = findSymbol(file.symbols, true) ?? findSymbol(file.symbols, false)
+    // Keep short accessor/requirement lookups after trying concrete methods
+    // and the distinct identities returned by outlines and search.
+    ?? findSymbol(file.symbols, true, undefined, true) ?? findSymbol(file.symbols, false, undefined, true)
     ?? (file.language === "go"
       ? file.symbols.find(sym => sym.kind === "method" && sym.name.slice(sym.name.lastIndexOf(".") + 1) === symbolName) ?? null
       : null);
@@ -1570,26 +2063,46 @@ export function unfoldSymbol(content: string, filePath: string, symbolName: stri
     return `<!-- 📍 ${filePath} L${start + 1}-${end + 1} -->\n${extracted}`;
   }
 
-  if (symbol.unfoldRanges) {
-    return symbol.unfoldRanges.map(range => {
-      const extracted = lines.slice(range.lineStart, range.lineEnd + 1).join("\n");
-      return `// 📍 ${filePath} L${range.lineStart + 1}-${range.lineEnd + 1}\n${extracted}`;
-    }).join("\n");
-  }
-
-  let start = symbol.lineStart;
-  for (let i = symbol.lineStart - 1; i >= 0; i--) {
-    const trimmed = lines[i].trim();
-    if (trimmed === "" || trimmed.startsWith("*") || trimmed.startsWith("/**") ||
-        trimmed.startsWith("///") || trimmed.startsWith("//") ||
-        trimmed.startsWith("#") || trimmed.startsWith("@") ||
-        trimmed === "*/") {
-      start = i;
-    } else {
-      break;
+  const extract = (range: RawCapture, includeComments: boolean): string => {
+    let start = range.startRow;
+    let startCol = range.startCol;
+    // Indentation and preceding comments belong to a declaration only when
+    // another declaration does not precede it on the same line.
+    if (!Buffer.from(lines[start]).subarray(0, startCol).toString().trim()) {
+      startCol = 0;
+      // As in findCommentAbove, every line inside a /* ... */ block is comment
+      // text, whatever it starts with. A block opened after code on the same
+      // line ends the scan below that line, so the code stays out.
+      let inBlockComment = false;
+      if (includeComments) for (let i = start - 1; i >= 0; i--) {
+        const trimmed = lines[i].trim();
+        if (inBlockComment) {
+          if (!trimmed.startsWith("/*") && !trimmed.startsWith("*") && trimmed.includes("/*")) break;
+          start = i;
+          if (trimmed.startsWith("/*")) inBlockComment = false;
+          continue;
+        }
+        // The Kotlin grammar can leave annotations outside the declaration.
+        if (trimmed === "" || trimmed.startsWith("*") || trimmed.startsWith("/**") ||
+            trimmed.startsWith("///") || trimmed.startsWith("//") ||
+            isHashComment(trimmed, i, file.language) ||
+            ((DECORATOR_LANGUAGES.has(file.language) || file.language === "kotlin") && trimmed.startsWith("@")) ||
+            trimmed === "*/") {
+          start = i;
+          if (trimmed.endsWith("*/") && !trimmed.startsWith("/*") &&
+              !trimmed.startsWith("//") && !trimmed.startsWith("#")) inBlockComment = true;
+        } else break;
+      }
     }
-  }
+    const captured = captureLines(lines, { ...range, startRow: start, startCol });
+    let end = range.endRow;
+    if (range.endCol === 0 && end > range.startRow) { captured.pop(); end--; }
+    return `// 📍 ${filePath} L${start + 1}-${end + 1}\n${captured.join("\n")}`;
+  };
 
-  const extracted = lines.slice(start, symbol.lineEnd + 1).join("\n");
-  return `// 📍 ${filePath} L${start + 1}-${symbol.lineEnd + 1}\n${extracted}`;
+  if (symbol.unfoldRanges) {
+    return symbol.unfoldRanges.map(range => extract({ tag: "unfold", startRow: range.lineStart,
+      startCol: range.columnStart, endRow: range.lineEnd, endCol: range.columnEnd }, false)).join("\n");
+  }
+  return extract(ranges.get(symbol)!, true);
 }

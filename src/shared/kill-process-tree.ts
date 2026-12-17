@@ -1,24 +1,8 @@
-/**
- * Shared process-tree teardown.
- *
- * Extracted verbatim from ChromaMcpManager.killProcessTree /
- * .collectDescendantPids so every teardown path gets the same behavior. The
- * algorithm is unchanged from the Chroma implementation (PR #2282) — only the
- * log category moved from 'CHROMA_MCP' to 'PROCESS' now that the module is
- * shared.
- *
- * Why this matters beyond Chroma: Windows has no process groups, and Node's
- * `process.kill(pid, signal)` force-terminates exactly one PID. Any spawn
- * chain deeper than one level (uvx -> uv -> python -> chroma-mcp, or a `.cmd`
- * shim wrapping a real binary) leaves descendants running — they inherit
- * listening sockets and wedge the worker port.
- */
-
 import { execFile } from 'child_process';
 import { readdirSync, readFileSync } from 'fs';
 import { promisify } from 'util';
 import { logger } from '../utils/logger.js';
-import { captureProcessStartToken, isSameProcess, startTokenProbeEnv, withUtcStartTokenPrefix } from './process-identity.js';
+import { captureProcessStartToken, hasMatchingProcessStartToken, isSameProcess, startTokenProbeEnv, withUtcStartTokenPrefix } from './process-identity.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -41,9 +25,37 @@ const TASKKILL_NOT_FOUND_EXIT = 128;
  */
 const TASKKILL_NOT_FOUND_PATTERN = /not found|no running instance|no tasks/i;
 
+/**
+ * `taskkill /T` exits 255 when one or more members of the tree could not be
+ * terminated. The reason ("no running instance" or "access denied") is in the
+ * Windows display language, so the pattern above misses it on most installs.
+ * The PIDs in each line are ASCII digits in every console code page, so the
+ * tree is checked by liveness instead of by wording.
+ */
+const TASKKILL_PARTIAL_FAILURE_EXIT = 255;
+
+/**
+ * Longest wait for the named PIDs to exit after a partial taskkill failure.
+ * `taskkill /F` ends each process with TerminateProcess, which is asynchronous,
+ * so a PID it just terminated can still answer `process.kill(pid, 0)` briefly.
+ * The wait returns as soon as every named PID is gone. No measurement backs the
+ * 1 s bound; it only has to outlast that asynchronous teardown. Hitting it
+ * throws ProcessTreeKillError, so a tree that is still running fails loudly.
+ */
+const TASKKILL_PARTIAL_FAILURE_SETTLE_MS = 1_000;
+
 /** Longest graceful-mode wait between SIGTERM and SIGKILL. */
 const GRACEFUL_SETTLE_MS = 500;
 const GRACEFUL_SETTLE_POLL_MS = 10;
+
+function isAlive(target: number): boolean {
+  try {
+    process.kill(target, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
 
 /**
  * Wait up to `maxWaitMs` for every signalled PID to be gone, returning as soon
@@ -53,14 +65,6 @@ const GRACEFUL_SETTLE_POLL_MS = 10;
  */
 async function waitForSignalledProcessesToExit(pids: number[], maxWaitMs: number): Promise<void> {
   const deadline = Date.now() + maxWaitMs;
-  const isAlive = (target: number): boolean => {
-    try {
-      process.kill(target, 0);
-      return true;
-    } catch (error) {
-      return (error as NodeJS.ErrnoException).code === 'EPERM';
-    }
-  };
   while (pids.some(isAlive)) {
     const remainingMs = deadline - Date.now();
     if (remainingMs <= 0) return;
@@ -110,8 +114,7 @@ export interface KillProcessTreeOptions {
    *     function's awaits — descendant enumeration and the graceful settle.
    *   - caller-supplied: additionally detects reuse that happened BEFORE
    *     entry, which self-capture cannot see because by then it would be
-   *     reading the replacement's token. ChromaMcpManager needs this: its PID
-   *     is captured before `await transport.close()`.
+   *     reading the replacement's token.
    *
    * On mismatch this function does nothing at all — it does not signal the
    * root, and it does not enumerate descendants from it either (they would be
@@ -123,6 +126,47 @@ export interface KillProcessTreeOptions {
    * root's identity is not.
    */
   expectedStartToken?: string | null;
+  /** Secondary ownership evidence needs a positive birth-token check before each signal. */
+  requireStartToken?: boolean;
+}
+
+/**
+ * Return when a failed `taskkill /T /F` only means the tree was already gone;
+ * throw ProcessTreeKillError when it may still be running. Exported for tests.
+ */
+export async function handleTaskkillFailure(pid: number, error: unknown): Promise<void> {
+  const code = (error as { code?: number | string }).code;
+  const stderr = String((error as { stderr?: unknown }).stderr ?? '');
+  const message = error instanceof Error ? error.message : String(error);
+
+  // A partial failure is classified by liveness, never by wording: taskkill
+  // names every member it could not end, so an already-gone child ("no running
+  // instance") can sit beside a live, access-denied one in the same stderr.
+  // Checking the English phrase first would swallow that live member and
+  // report success while it is still running.
+  if (code === TASKKILL_PARTIAL_FAILURE_EXIT) {
+    const namedPids = [pid, ...pidsNamedByTaskkill(stderr)];
+    await waitForSignalledProcessesToExit(namedPids, TASKKILL_PARTIAL_FAILURE_SETTLE_MS);
+    if (!namedPids.some(isAlive)) {
+      logger.debug('PROCESS', 'taskkill exited 255, but every PID it named is gone', { pid, namedPids });
+      return;
+    }
+    // A named PID is still alive: fall through to the error below. The
+    // not-found pattern must not decide this case, whichever language it is in.
+  } else if (code === TASKKILL_NOT_FOUND_EXIT || TASKKILL_NOT_FOUND_PATTERN.test(`${stderr} ${message}`)) {
+    // Already gone is the expected, tolerated case.
+    logger.debug('PROCESS', 'taskkill reported the process was already gone', { pid });
+    return;
+  }
+
+  // Anything else — access denied, a timeout, a wedged /T walk — means the
+  // tree may still be running. Surfacing it is the whole point: callers
+  // like `server stop` must not report success over a failed kill.
+  throw new ProcessTreeKillError(
+    pid,
+    `taskkill failed for PID ${pid} (exit ${String(code)}): ${stderr.trim() || message}`,
+    { cause: error }
+  );
 }
 
 /**
@@ -154,7 +198,10 @@ export async function killProcessTree(
     : captureProcessStartToken(pid);
 
   /** Re-read before every signal: each await below reopens the reuse window. */
-  const rootIsIntact = (): boolean => isSameProcess(pid, rootStartToken);
+  const matches = (target: number, token: string | null): boolean => options.requireStartToken
+    ? !!token && hasMatchingProcessStartToken(target, token)
+    : isSameProcess(target, token);
+  const rootIsIntact = (): boolean => matches(pid, rootStartToken);
 
   if (!rootIsIntact()) {
     logger.warn('PROCESS', 'Skipping tree-kill: root PID was reused since it was captured', { pid });
@@ -170,37 +217,19 @@ export async function killProcessTree(
         windowsHide: true
       });
     } catch (error) {
-      const code = (error as { code?: number | string }).code;
-      const stderr = String((error as { stderr?: unknown }).stderr ?? '');
-      const message = error instanceof Error ? error.message : String(error);
-
-      // Already gone is the expected, tolerated case.
-      if (code === TASKKILL_NOT_FOUND_EXIT || TASKKILL_NOT_FOUND_PATTERN.test(`${stderr} ${message}`)) {
-        logger.debug('PROCESS', 'taskkill reported the process was already gone', { pid });
-        return;
-      }
-
-      // Anything else — access denied, a timeout, a wedged /T walk — means the
-      // tree may still be running. Surfacing it is the whole point: callers
-      // like `server stop` must not report success over a failed kill.
-      throw new ProcessTreeKillError(
-        pid,
-        `taskkill failed for PID ${pid} (exit ${String(code)}): ${stderr.trim() || message}`,
-        { cause: error }
-      );
+      await handleTaskkillFailure(pid, error);
     }
     return;
   }
 
   // POSIX: walk descendants recursively (bottom-up) and signal each.
-  // `pkill -P <pid>` only reaches direct children, so `python` /
-  // `chroma-mcp` under `uv` (grandchildren) get re-parented to init and
-  // survive. We collect the full descendant set via `pgrep -P` walks before
+  // `pkill -P <pid>` only reaches direct children. Snapshot all descendants before
   // signaling, so the SIGTERM phase reaches every layer
   // (CodeRabbit review on PR #2282).
   try {
     const firstSignal: NodeJS.Signals = immediate ? 'SIGKILL' : 'SIGTERM';
     const descendantsBeforeTerm = await collectDescendantIdentities(pid);
+    if (options.requireStartToken && !rootIsIntact()) return;
     // Signal leaves first, then the root.
     //
     // Revalidated even though the tokens were captured moments ago: capturing
@@ -210,7 +239,7 @@ export async function killProcessTree(
     // for that PID to exit and be reissued — after which this loop would
     // SIGTERM, or in immediate mode SIGKILL, an unrelated process.
     for (const child of descendantsBeforeTerm) {
-      if (!isSameProcess(child.pid, child.startToken)) {
+      if (!matches(child.pid, child.startToken)) {
         logger.debug('PROCESS', `Skipping ${firstSignal}: descendant PID was reused since enumeration`, {
           pid: child.pid,
           rootPid: pid,
@@ -282,7 +311,7 @@ export async function killProcessTree(
     for (const child of descendantsBeforeKill) killTargets.set(child.pid, child.startToken);
 
     for (const [childPid, startToken] of killTargets) {
-      if (!isSameProcess(childPid, startToken)) {
+      if (!matches(childPid, startToken)) {
         logger.debug('PROCESS', 'Skipping SIGKILL: descendant PID was reused since the scan', {
           pid: childPid,
           rootPid: pid,
@@ -318,6 +347,19 @@ export async function killProcessTree(
   }
 }
 
+/**
+ * The PID each taskkill stderr line says could not be terminated: the line's
+ * first number. The second number, in "(child process of PID N)", is that
+ * process's parent. For the root it is the root's own parent, outside the tree
+ * and often the worker itself, which is alive, so reading it as a tree member
+ * made a harmless teardown throw.
+ */
+function pidsNamedByTaskkill(stderr: string): number[] {
+  const firstNumbers = stderr.split(/\r?\n/).map(line => line.match(/\d+/)?.[0]).filter((digits): digits is string => digits !== undefined);
+  return [...new Set(firstNumbers.map(digits => Number.parseInt(digits, 10)))]
+    .filter(namedPid => Number.isSafeInteger(namedPid) && namedPid > 0);
+}
+
 /** Descendant PID paired with the start token that proves its identity. */
 export interface DescendantIdentity {
   pid: number;
@@ -329,6 +371,13 @@ interface ProcessTableRow {
   pid: number;
   ppid: number;
   startToken: string | null;
+  /** The process group it is in: on macOS and Linux. Windows has no process groups, so there it is null. */
+  processGroupId: number | null;
+  /**
+   * It has exited, and its parent has not yet collected its exit status (a zombie): state Z, or on Linux X while it is
+   * being collected. It runs no code and writes nothing, and no signal ends it. Windows lists no such process.
+   */
+  hasExited: boolean;
 }
 
 /**
@@ -357,7 +406,8 @@ async function readProcessTable(): Promise<ProcessTableRow[]> {
 /**
  * Linux: one read of /proc/<pid>/stat yields ppid (field 4) and starttime
  * (field 22) together — genuinely atomic per process, and starttime is exactly
- * what captureProcessStartToken() returns on this platform.
+ * what captureProcessStartToken() returns on this platform. The same read
+ * yields the state (field 3) and the process group (field 5).
  */
 function readProcessTableLinux(): ProcessTableRow[] {
   const rows: ProcessTableRow[] = [];
@@ -365,7 +415,7 @@ function readProcessTableLinux(): ProcessTableRow[] {
   try {
     entries = readdirSync('/proc');
   } catch (error) {
-    logger.warn('PROCESS', 'Cannot read /proc — tree-kill degrades to a single-PID kill', {
+    logger.warn('PROCESS', 'Cannot read /proc — tree-kill degrades to a single-PID kill, and a process group left with only zombies counts as still running', {
       error: error instanceof Error ? error.message : String(error),
     });
     return rows;
@@ -386,20 +436,24 @@ function readProcessTableLinux(): ProcessTableRow[] {
     if (tailStart < 0) continue;
     const fields = raw.slice(tailStart + 2).split(' ');
     const ppid = Number.parseInt(fields[1] ?? '', 10);
+    const processGroupId = Number.parseInt(fields[2] ?? '', 10);
     const starttime = fields[19];
     if (!Number.isFinite(ppid)) continue;
     rows.push({
       pid: Number.parseInt(entry, 10),
       ppid,
       startToken: starttime && /^\d+$/.test(starttime) ? starttime : null,
+      processGroupId: Number.isFinite(processGroupId) ? processGroupId : null,
+      // proc(5): Z zombie, X dead; x is X on kernels 2.6.33 to 3.13.
+      hasExited: /^[ZXx]$/.test(fields[0] ?? ''),
     });
   }
   return rows;
 }
 
 /**
- * macOS/BSD: `ps -eo pid=,ppid=,lstart=` is one snapshot carrying all three.
- * Its lstart is byte-identical to `ps -p <pid> -o lstart=`, which is what
+ * macOS/BSD: `ps -eo pid=,ppid=,pgid=,stat=,lstart=` is one snapshot carrying
+ * them all. Its lstart is byte-identical to `ps -p <pid> -o lstart=`, which is what
  * captureProcessStartToken() uses here. LC_ALL/LANG are pinned for the same
  * reason they are pinned there — a locale-formatted date would not compare
  * equal on the revalidation — and TZ is pinned with them (#5311), because a
@@ -410,14 +464,14 @@ function readProcessTableLinux(): ProcessTableRow[] {
 async function readProcessTablePosix(): Promise<ProcessTableRow[]> {
   let stdout: string;
   try {
-    const result = await execFileAsync('ps', ['-eo', 'pid=,ppid=,lstart='], {
+    const result = await execFileAsync('ps', ['-eo', 'pid=,ppid=,pgid=,stat=,lstart='], {
       timeout: 10_000,
       maxBuffer: 32 * 1024 * 1024,
       env: startTokenProbeEnv(process.env),
     });
     stdout = result.stdout;
   } catch (error) {
-    logger.warn('PROCESS', 'Cannot enumerate the process table — tree-kill degrades to a single-PID kill', {
+    logger.warn('PROCESS', 'Cannot enumerate the process table — tree-kill degrades to a single-PID kill, and a process group left with only zombies counts as still running', {
       error: error instanceof Error ? error.message : String(error),
     });
     return [];
@@ -425,17 +479,22 @@ async function readProcessTablePosix(): Promise<ProcessTableRow[]> {
   return parsePosixProcessTable(stdout);
 }
 
-/** Rows from `ps -eo pid=,ppid=,lstart=` output. Pure and exported for tests. */
+/**
+ * Rows from `ps -eo pid=,ppid=,pgid=,stat=,lstart=` output. A stat that starts with Z is a zombie (ps(1)). Pure and
+ * exported for tests.
+ */
 export function parsePosixProcessTable(stdout: string): ProcessTableRow[] {
   const rows: ProcessTableRow[] = [];
   for (const line of stdout.split('\n')) {
-    const match = line.trim().match(/^(\d+)\s+(\d+)\s+(.*)$/);
+    const match = line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.+)$/);
     if (!match) continue;
-    const startToken = match[3]!.trim();
+    const startToken = match[5]!.trim();
     rows.push({
       pid: Number.parseInt(match[1]!, 10),
       ppid: Number.parseInt(match[2]!, 10),
       startToken: startToken.length > 0 ? withUtcStartTokenPrefix(startToken) : null,
+      processGroupId: Number.parseInt(match[3]!, 10),
+      hasExited: match[4]!.startsWith('Z'),
     });
   }
   return rows;
@@ -479,6 +538,8 @@ async function readProcessTableWindows(): Promise<ProcessTableRow[]> {
       pid: Number.parseInt(match[1]!, 10),
       ppid: Number.parseInt(match[2]!, 10),
       startToken: startToken.length > 0 ? startToken : null,
+      processGroupId: null,
+      hasExited: false,
     });
   }
   return rows;
@@ -489,9 +550,8 @@ async function readProcessTableWindows(): Promise<ProcessTableRow[]> {
  * in the same table read that discovered it. Bottom-up (leaves first) so
  * callers can signal leaves before their ancestors.
  *
- * Works on Windows as well as POSIX. That is load-bearing, not a nicety: the
- * chroma teardown snapshots descendants BEFORE closing the transport, because
- * once the root exits its children re-parent and become unreachable from it.
+ * Works on Windows and POSIX. Snapshot before the root exits, when its
+ * descendants can still be found from it.
  *
  * Returns [] both when the tree genuinely has no descendants and when the
  * table could not be read; the latter logs a warning first, because it
@@ -527,4 +587,21 @@ export async function collectDescendantIdentities(rootPid: number): Promise<Desc
 /** PID-only view, for callers that do not signal what they enumerate. */
 export async function collectDescendantPids(rootPid: number): Promise<number[]> {
   return (await collectDescendantIdentities(rootPid)).map(entry => entry.pid);
+}
+
+/** A process of a process group, and whether it has exited but not been collected by its parent (a zombie). */
+export interface ProcessGroupMember {
+  pid: number;
+  hasExited: boolean;
+}
+
+/**
+ * Each process of the process group `processGroupId` that one read of the process table lists, zombies too, on macOS
+ * and Linux. Returns [] when it lists none, and on Windows, which has no process groups. Also [] when the table could
+ * not be read, which the reader logs at WARN.
+ */
+export async function collectProcessGroupMembers(processGroupId: number): Promise<ProcessGroupMember[]> {
+  return (await readProcessTable())
+    .filter(row => row.processGroupId === processGroupId)
+    .map(row => ({ pid: row.pid, hasExited: row.hasExited }));
 }

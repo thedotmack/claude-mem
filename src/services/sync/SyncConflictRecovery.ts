@@ -1,11 +1,12 @@
 import type { Database } from 'bun:sqlite';
 import { createHash, randomUUID } from 'node:crypto';
-import { CONTENT_KIND_SPECS } from './CloudSync.js';
+import { CONTENT_KIND_SPECS, workspaceSyncDestinationAccount } from './CloudSync.js';
 import { assertCanonicalDecimal, buildContentOperation, canonicalJson, compareCanonicalDecimals,
   incrementCanonicalDecimal, parseCanonicalOperation, stableDocumentId,
   type CanonicalWireOp, type ContentKind } from './CanonicalContent.js';
 
 import { initializeConflictEvidenceSchema, isKnownConflictRevision, listConflictEvidence, readLocalConflictEvidence, SyncRecoveryError, type LocalConflictEvidence } from './SyncConflictEvidence.js';
+import { readSyncJson } from './http-body.js';
 import { initializeRepairReservations, reserveRepair, reservedRepair } from './SyncRepairReservation.js';
 export { SyncRecoveryError } from './SyncConflictEvidence.js';
 export interface ConflictRecoveryConfig {
@@ -67,12 +68,12 @@ export class SyncConflictRecovery {
   }
 
   private local(kind: ContentKind, originLocalId: string) {
-    return readLocalConflictEvidence(this.db, this.config.deviceId, kind, originLocalId, { validateBodies: false });
+    return readLocalConflictEvidence(this.db, this.config.deviceId, kind, originLocalId, { validateBodies: false, workspaceAccount: workspaceSyncDestinationAccount(this.config.hubUrl, this.config.userId) });
   }
 
   private async readLocal(kind: ContentKind, originLocalId: string): Promise<LocalConflictEvidence> {
     return this.config.readEvidence ? this.config.readEvidence(kind, originLocalId)
-      : readLocalConflictEvidence(this.db, this.config.deviceId, kind, originLocalId);
+      : readLocalConflictEvidence(this.db, this.config.deviceId, kind, originLocalId, { validateBodies: true, workspaceAccount: workspaceSyncDestinationAccount(this.config.hubUrl, this.config.userId) });
   }
 
   private async request(path: string, body: unknown): Promise<any> {
@@ -87,7 +88,7 @@ export class SyncConflictRecovery {
     } catch { throw new SyncRecoveryError('repair_transport_unavailable', 503); }
     if (!response.ok) throw new SyncRecoveryError(response.status === 404 ? 'repair_capability_unavailable'
       : response.status === 401 || response.status === 403 ? 'repair_authority_denied' : 'repair_precondition_or_transport_failed', response.status);
-    try { return await response.json(); } catch { throw new SyncRecoveryError('invalid_repair_response', 502); }
+    try { return await readSyncJson(response); } catch { throw new SyncRecoveryError('invalid_repair_response', 502); }
   }
 
   private async hub(entityId: string): Promise<HubEvidence> {

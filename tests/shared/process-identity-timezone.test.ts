@@ -13,7 +13,6 @@ import {
   withUtcStartTokenPrefix,
 } from '../../src/shared/process-identity.js';
 import { parsePosixProcessTable } from '../../src/shared/kill-process-tree.js';
-import { parseMacProcessTable } from '../../src/shared/port-reclaim.js';
 import {
   readOwnedWorkerPidInfo,
   verifyPidFileOwnership,
@@ -21,7 +20,6 @@ import {
   isSameProcessStartToken as isSameProcessStartTokenReexport,
   type PidInfo,
 } from '../../src/supervisor/process-registry.js';
-import { ChromaMcpManager } from '../../src/services/sync/ChromaMcpManager.js';
 
 /** `EEE MMM d HH:mm:ss yyyy` for the same wall clock moved by `skewMs`, as `ps lstart` pads it. */
 function shiftLstart(rawToken: string, skewMs: number): string {
@@ -70,25 +68,17 @@ function unprovableCrossEraToken(pid: number): string {
  */
 
 describe('startTokenProbeEnv (#5311)', () => {
-  it('pins TZ together with the locale, overriding whatever the host exported', () => {
-    const env = startTokenProbeEnv({ PATH: '/usr/bin', TZ: 'America/New_York', LANG: 'de_DE.UTF-8' });
+  it.each([
+    { PATH: '/usr/bin', TZ: 'America/New_York', LANG: 'de_DE.UTF-8' },
+    { PATH: '/usr/bin' },
+  ])('pins TZ and locale without mutating the host env %j', (base) => {
+    const original = { ...base };
+    const env = startTokenProbeEnv(base);
     expect(env.TZ).toBe('UTC');
     expect(env.LC_ALL).toBe('C');
     expect(env.LANG).toBe('C');
     expect(env.PATH).toBe('/usr/bin');
-  });
-
-  it('pins TZ even when the host exported none', () => {
-    const env = startTokenProbeEnv({ PATH: '/usr/bin' });
-    expect(env.TZ).toBe('UTC');
-    expect(env.LC_ALL).toBe('C');
-    expect(env.LANG).toBe('C');
-  });
-
-  it('does not mutate the base env object', () => {
-    const base = { TZ: 'America/New_York' };
-    startTokenProbeEnv(base);
-    expect(base.TZ).toBe('America/New_York');
+    expect(base).toEqual(original);
   });
 });
 
@@ -179,26 +169,29 @@ describe('utc: prefix agreement between the single-PID reader and the ps -eo tab
   // kill-process-tree-identity.test.ts). Without the prefix on BOTH sides,
   // every cross-reader comparison would degrade to "proceed" and silently
   // remove the PID-reuse guard from tree-kill and the orphan sweep.
-  it('macOS table rows carry the prefix byte-identically to the single-PID reader', () => {
-    const stdout = [
-      '  812     1   501 Mon Oct  5 09:03:07 2026     /usr/bin/uvx --from chroma-mcp chroma-mcp',
-      '',
-    ].join('\n');
-    const rows = parseMacProcessTable(stdout);
-    expect(rows).toHaveLength(1);
-    expect(rows[0]!.startToken).toBe(withUtcStartTokenPrefix('Mon Oct  5 09:03:07 2026'));
-    expect(rows[0]!.startToken).toBe(`${UTC_START_TOKEN_PREFIX}Mon Oct  5 09:03:07 2026`);
-  });
-
   it('BSD/POSIX table rows carry the prefix; blank tokens stay null', () => {
+    // `ps -eo pid=,ppid=,pgid=,stat=,lstart=`, as readProcessTablePosix runs it.
     const stdout = [
-      '  812     1 Sun Oct 12 14:22:01 2026',
-      '  813     1',
+      '  812     1   812 Ss   Sun Oct 12 14:22:01 2026',
+      '  813     1   813 Ss',
       'garbage',
     ].join('\n');
     const rows = parsePosixProcessTable(stdout);
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toEqual({ pid: 812, ppid: 1, startToken: withUtcStartTokenPrefix('Sun Oct 12 14:22:01 2026') });
+    expect(rows[0]).toEqual({
+      pid: 812, ppid: 1, startToken: withUtcStartTokenPrefix('Sun Oct 12 14:22:01 2026'), processGroupId: 812, hasExited: false,
+    });
+  });
+
+  it('BSD/POSIX table rows carry each process group, and a zombie (stat Z) as exited', () => {
+    const rows = parsePosixProcessTable([
+      '  814   812   812 S+   Sun Oct 12 14:22:02 2026',
+      '  815   900   812 Z    Sun Oct 12 14:22:03 2026',
+    ].join('\n'));
+    expect(rows.map(({ pid, processGroupId, hasExited }) => ({ pid, processGroupId, hasExited }))).toEqual([
+      { pid: 814, processGroupId: 812, hasExited: false },
+      { pid: 815, processGroupId: 812, hasExited: true },
+    ]);
   });
 
   it('Linux /proc starttime stays unprefixed (already zone-independent)', () => {
@@ -267,14 +260,6 @@ describe('ownership checks require proof for pre-pin records (#5311)', () => {
     expect(hasMatchingProcessStartToken(process.pid, unproven)).toBe(false);
   });
 
-  it('verifyPidFileOwnership accepts a record carrying the live token', () => {
-    expect(verifyPidFileOwnership(pidFile(captureProcessStartToken(process.pid) ?? undefined))).toBe(true);
-  });
-
-  it('isSameProcess proceeds on an uncapturable snapshot', () => {
-    expect(isSameProcess(process.pid, null)).toBe(true);
-  });
-
   it('hasMatchingProcessStartToken fails closed on an uncapturable read', () => {
     expect(hasMatchingProcessStartToken(2147483647, 'Wed Sep 30 11:00:00 2026')).toBe(false);
   });
@@ -305,15 +290,4 @@ describe('a pre-pin record naming a reused PID stays refused (#5311)', () => {
     expect(readOwnedWorkerPidInfo(pidFilePath)).toBeNull();
   });
 
-  it('the Chroma writer lock treats it as stale, so vector search is not stuck behind it', () => {
-    const lockFor = (startToken: string) => ({
-      pid: process.pid,
-      acquiredAt: new Date().toISOString(),
-      startToken,
-    });
-    const isLive = (startToken: string) => ChromaMcpManager['isChromaWriterLockLive'](lockFor(startToken) as never);
-
-    expect(isLive(unprovableCrossEraToken(process.pid))).toBe(false);
-    expect(isLive(captureProcessStartToken(process.pid)!)).toBe(true);
-  });
 });

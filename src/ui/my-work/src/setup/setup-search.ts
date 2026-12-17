@@ -1,5 +1,7 @@
 // "What's next?" search: the worker's GET /api/search over memory (observations, session summaries) and the prompts the
 // scan imported, so a new install with prompts only still gets results. Keep as note saves through POST /api/memory/save.
+import { jsonTextBytes, noteTextMaxBytes } from '../../../../shared/setup-note-limits.ts'
+export { jsonTextBytes, KEPT_NOTE_RECORD_REST_BYTES, noteTextMaxBytes } from '../../../../shared/setup-note-limits.ts'
 
 /** One "What's next?" card. `date` is YYYY-MM-DD. */
 export interface MemoryResult { id: string; title: string; body: string; project: string; agent: string; session: string; date: string }
@@ -44,3 +46,31 @@ export const searchUrl = (query: string) => `/api/search?${new URLSearchParams({
 
 /** The memory a kept note becomes. The source memory is never changed. */
 export const noteFor = (record: MemoryResult, text: string) => ({ title: `Note: ${record.title}`.slice(0, 200), text, project: record.project })
+
+export function keptNoteTextMaxBytes(record: MemoryResult): number {
+  return noteTextMaxBytes(noteFor(record, ''))
+}
+
+/** `end`, moved back by one when it would split a surrogate pair (one character). */
+const pairSafe = (text: string, end: number) =>
+  end > 0 && end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1]) && /[\uDC00-\uDFFF]/.test(text[end]) ? end - 1 : end
+
+/**
+ * A kept note's text within keptNoteTextMaxBytes: the longest start of `text` that fits, cut between characters, and
+ * whether a cut was needed, so the box can say so (owner rule: never cut text silently). A character costs 1 to 6 bytes
+ * there (3 for most CJK, 4 for an emoji, 6 for an escaped control character), so the cap is measured, not counted.
+ */
+export function keptNoteText(record: MemoryResult, text: string): { text: string; cut: boolean } {
+  const max = keptNoteTextMaxBytes(record)
+  if (jsonTextBytes(text) <= max) return { text, cut: false }
+  if (max <= 0) return { text: '', cut: true }
+  // Binary search over where to cut: the bytes of a start that ends between characters only grow with its length.
+  let fits = 0
+  let over = text.length
+  while (over - fits > 1) {
+    const middle = Math.floor((fits + over) / 2)
+    if (jsonTextBytes(text.slice(0, pairSafe(text, middle))) <= max) fits = middle
+    else over = middle
+  }
+  return { text: text.slice(0, pairSafe(text, fits)), cut: true }
+}

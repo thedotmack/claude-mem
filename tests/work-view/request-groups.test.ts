@@ -1,11 +1,17 @@
-import { describe, expect, it } from 'bun:test';
+import { describe, expect, it, spyOn } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { getProjectContext } from '../../src/utils/project-name.js';
+import { createHash } from 'node:crypto';
+import * as fs from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { appendReading, applyGroupDecisions, groupIdFor, ledgerSignature, linkBackwards, MAX_READINGS, readCandidates, readGoals, readLedger, refreshNeeds, runCli, storyChaptersToMerge, storyParts, textTarget, validateProgress, validateStory } from '../../src/services/work-view/request-groups.mjs';
+import { AGENT_WRITTEN_PROMPTS_FILE, appendReading, applyGroupDecisions, groupIdFor, hasPlaceholderTitle, ledgerSignature, linkBackwards, MAX_READINGS, placeholderTitleFromAsk, readCandidates, readGoals, readLedger, refreshNeeds, runCli, shownGroupIds, storyChaptersToMerge, storyParts, textTarget, trimStoryPreferences, validateProgress, validateStory, validateSubFocusAnswer, validateTitleAnswer, type RefusedStoryPreference } from '../../src/services/work-view/request-groups.mjs';
 import { readFocus, readFocusAreas } from '../../src/services/work-view/data-source.mjs';
-import { focusAreaRowFields, placementRowFields, routerFocusRows, type RouterFocusBody } from '../../src/services/work-view/my-focus.mjs';
+import { focusAreaRowFields, placementRowFields, routerFocusRows, subFocusPlacementRowFields, type RouterFocusBody } from '../../src/services/work-view/my-focus.mjs';
 import { buildHumanRequests } from '../../src/services/work-view/request-projection.mjs';
+import { MY_RULES_LIST, restoredSuggestionRowFields, ruleRowFields, type SavedRule } from '../../src/services/work-view/my-rules.mjs';
+import { applySharedProjection } from '../../src/services/work-view/shared-projection.mjs';
 import { scratchDir } from '../helpers/scratch-dir.js';
 
 const ledgerDir = () => scratchDir('request-groups-test');
@@ -83,6 +89,99 @@ describe('overall requests and progress reviews', () => {
   expect(() => validateProgress({ ...base, reviewBasis: undefined }, groups)).toThrow(/reviewBasis/);
 });
 
+  it('keeps conditional preferences through reviews and stories and never widens malformed scopes', () => {
+    const review = { groupId: 'g', state: 'in-progress', percent: 40, summary: 'Checking.',
+      reviewBasis: { checkedThrough: '2026-10-04T00:00:00Z', conversations: [key('a')] } };
+    const scope = { scopeTier: 'project', scopeName: 'org/repo', when: 'files: src/foo/**, tests/*.ts' };
+    const preference = { kind: 'directive', preference: 'Run checks.', quote: 'Always run checks.', ...scope };
+    const check = (fields: object) => validateProgress({ ...review, preferences: [{ ...preference, ...fields }] }, { g: {} });
+    expect(check({}).preferences[0]).toMatchObject(preference);
+    const candidate = { ...preference, quotes: [{ quote: preference.quote }] };
+    for (const invalid of [{ scopeTier: 'typo' }, { scopeTier: null }, { scopeTier: undefined }, { scopeName: null },
+      { scopeName: '' }, { scopeName: 'Everywhere' }, { scopeName: 'x'.repeat(81) }, { when: 42 }, { scopeTier: 'situation' },
+      { when: 'files: /src/**' }, { when: 'files: ../src/**' }, { when: 'files: src/** when testing' }]) {
+      expect(() => check(invalid)).toThrow();
+      expect(validateStory({ narrative: 'Story.', preferences: [{ ...candidate, ...invalid }, candidate] }).preferences)
+        .toMatchObject([{ ...scope, preference: preference.preference }]);
+    }
+  });
+
+  it('only borrows evidence from one matching statement, scope and trigger', () => {
+    const preference = 'Run checks.';
+    const project = (scopeName: string) => ({ preference, scopeTier: 'project' as const, scopeName, when: 'files: src/**' });
+    const prior = ['alpha', 'beta'].map(name => ({ ...project(name), kind: 'directive', supportCount: 2,
+      quotes: [{ quote: 'Always run checks in ' + name, at: null }] }));
+    const check = (...preferences: object[]) => validateStory({ narrative: 'Story.', preferences }, prior).preferences;
+    expect(check(project('beta'), project('alpha'))).toEqual([prior[1], prior[0]]);
+    // A repeat that does not say which of the two it means leaves both as they were saved.
+    expect(check({ preference }, { preference, quotes: prior[0].quotes }, { preference, scopeName: 'alpha' },
+      { preference, scopeTier: 'project' }, { preference, scopeTier: 'project', scopeName: 'alpha' },
+      { ...project('alpha'), when: 'files: tests/**' }, { ...project('alpha'), quotes: prior[1].quotes }, project('gamma'), { preference: 'No evidence.' })).toEqual(prior);
+    const refused: RefusedStoryPreference[] = [];
+    validateStory({ narrative: 'Story.', preferences: [project('gamma'), { preference: 'No evidence.' }] }, prior, refused);
+    expect(refused.map(({ preference, keptSaved }) => [preference, keptSaved])).toEqual([[preference, true], ['No evidence.', false]]);
+    expect(validateStory({ narrative: 'Story.', preferences: [{ preference }] }, [prior[0]]).preferences).toEqual([prior[0]]);
+  });
+
+  it('keeps a suggestion saved before scopes or quotes existed, however the answer repeats it', () => {
+    const saved = { preference: 'Write plain words.', kind: 'directive', supportCount: 4, quotes: [{ quote: 'plain words please', at: '2026-10-01T10:00:00Z' }] };
+    const unquoted = { preference: 'Keep it short.', kind: 'directive', supportCount: 2, quotes: [] };
+    const check = (...preferences: object[]) => validateStory({ narrative: 'Story.', preferences }, [saved, unquoted]).preferences;
+    expect(check(saved, unquoted)).toEqual([saved, unquoted]);
+    expect(check({ ...saved, scopeTier: 'project', scopeName: 'org/web' })).toMatchObject([{ ...saved, scopeName: 'org/web' }]);
+    expect(check({ ...saved, scopeTier: 'project', scopeName: '?' })).toEqual([saved]);
+  });
+
+  it('a review records the owner\'s move while the next action is theirs, and never on a finished request', () => {
+  const groups = { g_000000000001: { title: 'Cards' } };
+  const base = { groupId: 'g_000000000001', state: 'in-progress', percent: 90, summary: 'The card PR is open and waits on a merge.', reviewBasis: { checkedThrough: '2026-10-04T00:00:00Z', conversations: [key('a')] } };
+  const ownerMove = { what: 'Merge PR #4845 once the card spacing looks right to you.', since: '2026-10-03T00:00:00Z' };
+  expect(validateProgress({ ...base, ownerMove }, groups).ownerMove).toEqual(ownerMove);
+  expect(validateProgress({ ...base, state: 'stalled', ownerMove: { what: 'Reply to the agent\'s question about the layout.' } }, groups).ownerMove)
+    .toEqual({ what: 'Reply to the agent\'s question about the layout.', since: null });
+  // Absent when the next action is not the owner's.
+  expect(Object.hasOwn(validateProgress(base, groups), 'ownerMove')).toBe(false);
+  expect(Object.hasOwn(validateProgress({ ...base, ownerMove: null }, groups), 'ownerMove')).toBe(false);
+  // The milestones' 200-character cap, with the same target in the refusal.
+  expect(validateProgress({ ...base, ownerMove: { what: 'x'.repeat(200), since: null } }, groups).ownerMove.what).toHaveLength(200);
+  expect(() => validateProgress({ ...base, ownerMove: { what: 'x'.repeat(201), since: null } }, groups))
+    .toThrow('ownerMove.what is 201 characters; it must be 1–200. Bring it to about 150 characters (cut at least 51).');
+  expect(() => validateProgress({ ...base, ownerMove: { what: ' ', since: null } }, groups)).toThrow(/ownerMove\.what/);
+  expect(() => validateProgress({ ...base, ownerMove: { what: 'Reply.', since: 'last week' } }, groups)).toThrow('ownerMove.since must be an ISO date or null.');
+  expect(() => validateProgress({ ...base, ownerMove: 'Reply.' }, groups)).toThrow('ownerMove must be an object with what and since, or left out.');
+  const shipped = { ...base, state: 'shipped', percent: 100, shippedAt: '2026-10-03T00:00:00Z' };
+  expect(() => validateProgress({ ...shipped, ownerMove }, groups)).toThrow('A request reviewed as shipped waits on no one; leave ownerMove out.');
+  expect(() => validateProgress({ ...base, state: 'abandoned', ownerMove }, groups)).toThrow('A request reviewed as abandoned waits on no one; leave ownerMove out.');
+  // On the retry, an over-long sentence is cut like any other review text and named in coercedFields.
+  const coercedFields = new Set<string>();
+  const coerced = validateProgress({ ...base, ownerMove: { what: 'Merge it. '.repeat(30), since: null } }, groups, { coerce: true, coercedFields }) as any;
+  expect(coerced.ownerMove.what.length).toBeLessThanOrEqual(200);
+  expect([...coercedFields]).toEqual(['ownerMove.what']);
+});
+
+  it('record-progress saves the owner\'s move, and a later review without one clears it', () => {
+  const dir = ledgerDir();
+  try {
+    const database = fixtureDatabase();
+    let output: any;
+    const run = (argv: string[], now = NOW) => { runCli(argv, { dir, database, now, print: (value: unknown) => { output = value; }, localDeviceId: '' }); return output; };
+    const decisions = join(dir, 'decisions.json');
+    writeFileSync(decisions, JSON.stringify({ groups: [{ title: 'Pricing page', conversations: [key('c')] }] }));
+    run(['apply', decisions]);
+    const groupId = groupIdFor(key('c'));
+    const review = join(dir, 'review.json');
+    const ownerMove = { what: 'Confirm the pricing page copy reads right before it goes live.', since: new Date(NOW - DAY).toISOString() };
+    writeFileSync(review, JSON.stringify({ groupId, state: 'in-progress', percent: 90, summary: 'The pricing page is written and waits on your read.', ownerMove, reviewBasis: run(['show', groupId]).reviewBasis }));
+    run(['record-progress', review]);
+    expect(JSON.parse(readFileSync(join(dir, 'progress', `${groupId}.json`), 'utf8')).ownerMove).toEqual(ownerMove);
+    expect(readLedger(dir).progress[groupId].ownerMove).toEqual(ownerMove);
+    // The next review is open work again, now without a move for the owner: it replaces the saved one.
+    writeFileSync(review, JSON.stringify({ groupId, state: 'in-progress', percent: 95, summary: 'The copy was confirmed; the page is being published.', reviewBasis: run(['show', groupId], NOW + 1000).reviewBasis }));
+    expect(run(['record-progress', review], NOW + 1000).state).toBe('in-progress');
+    expect(Object.hasOwn(readLedger(dir).progress[groupId], 'ownerMove')).toBe(false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
   it('a review over a cap is refused with a target well under it, so the retry does not miss again (Oct 31)', () => {
   const groups = { g_000000000001: { title: 'Cards' } };
   const base = { groupId: 'g_000000000001', state: 'in-progress', percent: 50, summary: 'Under way.', reviewBasis: { checkedThrough: '2026-10-04T00:00:00Z', conversations: [key('a')] } };
@@ -136,6 +235,89 @@ describe('overall requests and progress reviews', () => {
   expect(coerce({ milestones: undated }).review.milestones.map((milestone: any) => milestone.text)).toEqual(undated.slice(1).map(milestone => milestone.text));
   });
 
+  it('a preference without its words or the owner\'s quote on the retry is dropped, and the review is saved without it', () => {
+  const groups = { g_000000000001: { title: 'Cards' } };
+  const base = { groupId: 'g_000000000001', state: 'in-progress', percent: 50, summary: 'Under way.', reviewBasis: { checkedThrough: '2026-10-04T00:00:00Z', conversations: [key('a')] } };
+  const quoted = { kind: 'directive', preference: 'Short replies.', quote: 'keep it short', at: null };
+  const preferences = [quoted, { kind: 'directive', preference: 'Tests first.', quote: '', at: null }, { kind: 'directive', preference: 'Small commits.', at: null }, { kind: 'directive', preference: ' ', quote: 'something', at: null }];
+  expect(() => validateProgress({ ...base, preferences }, groups)).toThrow('preferences[1].quote must be 1–300 characters.');
+  const coercedFields = new Set<string>(), droppedPreferences = new Set<string>();
+  const review = validateProgress({ ...base, preferences }, groups, { coerce: true, coercedFields, droppedPreferences }) as any;
+  expect(review.preferences).toEqual([quoted]);
+  // A drop is not a trim: nothing was shortened.
+  expect([...droppedPreferences]).toEqual(['preferences[1]', 'preferences[2]', 'preferences[3]']);
+  expect([...coercedFields]).toEqual([]);
+  });
+
+  it('a preference whose scope cannot be saved is dropped on the retry, and the rest of the review is kept', () => {
+  const groups = { g_000000000001: { title: 'Cards' } };
+  const base = { groupId: 'g_000000000001', state: 'in-progress', percent: 50, summary: 'Under way.', reviewBasis: { checkedThrough: '2026-10-04T00:00:00Z', conversations: [key('a')] } };
+  const quoted = { kind: 'directive', preference: 'Short replies.', quote: 'keep it short', at: null };
+  const scoped = { kind: 'directive', preference: 'Run checks.', quote: 'always run checks', scopeTier: 'project', scopeName: 'org/repo', at: null };
+  const preferences = [quoted,
+    { kind: 'directive', preference: 'Ask first.', quote: 'ask me first', scopeTier: 'everywhere', scopeName: 'org/repo', at: null },
+    scoped,
+    { kind: 'correction', preference: 'Tests first.', quote: 'tests first', scopeTier: 'everywhere', scopeName: 'org/repo', at: null }];
+  const coercedFields = new Set<string>(), droppedPreferences = new Set<string>();
+  const review = validateProgress({ ...base, preferences }, groups, { coerce: true, coercedFields, droppedPreferences }) as any;
+  expect(review.state).toBe('in-progress');
+  expect(review.summary).toBe('Under way.');
+  expect(review.preferences).toEqual([quoted, scoped]);
+  // Each drop is named in droppedPreferences; a drop is not a trimmed field.
+  expect([...droppedPreferences]).toEqual(['preferences[1]', 'preferences[3]']);
+  expect([...coercedFields]).toEqual([]);
+  });
+
+  it('a preference with a when pattern outside project scope is dropped on the retry, and the rest of the review is kept', () => {
+  const groups = { g_000000000001: { title: 'Cards' } };
+  const base = { groupId: 'g_000000000001', state: 'in-progress', percent: 50, summary: 'Under way.', reviewBasis: { checkedThrough: '2026-10-04T00:00:00Z', conversations: [key('a')] } };
+  const quoted = { kind: 'directive', preference: 'Short replies.', quote: 'keep it short', at: null };
+  const scoped = { kind: 'directive', preference: 'Run checks.', quote: 'always run checks', scopeTier: 'project', scopeName: 'org/repo', when: 'files: src/**', at: null };
+  const preferences = [quoted,
+    { kind: 'directive', preference: 'Only UI files.', quote: 'only ui', scopeTier: 'everywhere', when: 'files: src/ui/**', at: null },
+    scoped];
+  const coercedFields = new Set<string>(), droppedPreferences = new Set<string>();
+  const review = validateProgress({ ...base, preferences }, groups, { coerce: true, coercedFields, droppedPreferences }) as any;
+  expect(review.state).toBe('in-progress');
+  expect(review.summary).toBe('Under way.');
+  expect(review.preferences).toEqual([quoted, scoped]);
+  expect([...droppedPreferences]).toEqual(['preferences[1]']);
+  expect([...coercedFields]).toEqual([]);
+  });
+
+  it('a preference with a scopeName but no scopeTier is dropped on the retry', () => {
+  const groups = { g_000000000001: { title: 'Cards' } };
+  const base = { groupId: 'g_000000000001', state: 'in-progress', percent: 50, summary: 'Under way.', reviewBasis: { checkedThrough: '2026-10-04T00:00:00Z', conversations: [key('a')] } };
+  const quoted = { kind: 'directive', preference: 'Short replies.', quote: 'keep it short', at: null };
+  const preferences = [quoted, { kind: 'directive', preference: 'Ask first.', quote: 'ask me first', scopeName: 'org/repo', at: null }];
+  const coercedFields = new Set<string>(), droppedPreferences = new Set<string>();
+  const review = validateProgress({ ...base, preferences }, groups, { coerce: true, coercedFields, droppedPreferences }) as any;
+  expect(review.preferences).toEqual([quoted]);
+  expect(review.summary).toBe('Under way.');
+  expect([...droppedPreferences]).toEqual(['preferences[1]']);
+  expect([...coercedFields]).toEqual([]);
+  });
+
+  it('without the retry, a preference whose scope cannot be saved still throws', () => {
+  const groups = { g_000000000001: { title: 'Cards' } };
+  const base = { groupId: 'g_000000000001', state: 'in-progress', percent: 50, summary: 'Under way.', reviewBasis: { checkedThrough: '2026-10-04T00:00:00Z', conversations: [key('a')] } };
+  const quoted = { kind: 'directive', preference: 'Short replies.', quote: 'keep it short', at: null };
+  const preference = (scope: Record<string, unknown>) => [quoted, { kind: 'directive', preference: 'Ask first.', quote: 'ask me first', at: null, ...scope }];
+  expect(() => validateProgress({ ...base, preferences: preference({ scopeTier: 'everywhere', scopeName: 'org/repo' }) }, groups)).toThrow('preferences[1].scopeName requires project or situation scopeTier.');
+  expect(() => validateProgress({ ...base, preferences: preference({ scopeName: 'org/repo' }) }, groups)).toThrow('preferences[1].scopeName requires project or situation scopeTier.');
+  });
+
+  it('a valid project-scoped preference is kept unchanged on the retry', () => {
+  const groups = { g_000000000001: { title: 'Cards' } };
+  const base = { groupId: 'g_000000000001', state: 'in-progress', percent: 50, summary: 'Under way.', reviewBasis: { checkedThrough: '2026-10-04T00:00:00Z', conversations: [key('a')] } };
+  const scoped = { kind: 'directive', preference: 'Run checks.', quote: 'always run checks', scopeTier: 'project', scopeName: 'org/repo', when: 'files: src/**', at: null };
+  const coercedFields = new Set<string>(), droppedPreferences = new Set<string>();
+  const review = validateProgress({ ...base, preferences: [scoped] }, groups, { coerce: true, coercedFields, droppedPreferences }) as any;
+  expect(review.preferences).toEqual([scoped]);
+  expect([...droppedPreferences]).toEqual([]);
+  expect([...coercedFields]).toEqual([]);
+  });
+
   it('every length the skill asks for is the target a refusal names', () => {
   const skill = readFileSync(join(import.meta.dir, '../../plugin/skills/request-progress/SKILL.md'), 'utf8');
   // The story keeps its own target (STORY_NARRATIVE_TARGET), which its refusal names.
@@ -161,6 +343,92 @@ describe('overall requests and progress reviews', () => {
   expect(validateProgress(base, groups).outcome).toBeNull();
   expect(() => validateProgress({ ...base, outcome: { usage: { level: 'popular', text: 'x' } } }, groups)).toThrow(/usage.level/);
   expect(() => validateProgress({ ...base, outcome: { changes: [{ what: 'x' }] } }, groups)).toThrow(/why/);
+});
+
+  it('a landed entry with no text in it is refused once, then read as no landed entry on the retry (#6568)', () => {
+  const groups = { g_000000000001: { title: 'Cards' } };
+  const base = { groupId: 'g_000000000001', state: 'shipped', percent: 100, shippedAt: '2026-10-03T00:00:00Z', summary: 'Cards merged and released.', reviewBasis: { checkedThrough: '2026-10-04T00:00:00Z', conversations: [key('a')] } };
+  // Every shape that carries no text refuses with the same words on the first ask, so the model can fix it.
+  for (const landed of [{ text: '' }, { text: '   ' }, { text: 42 }, { at: '2026-10-03T00:00:00Z', evidence: [] }, '']) {
+    expect(() => validateProgress({ ...base, outcome: { landed } }, groups)).toThrow('outcome.landed.text must be 1–400 characters.');
+    // On the retry none of them can be corrected into text, so the review is saved with no landed entry
+    // instead of refused again: refused on both tries, the group failed every refresh (five runs, #6568).
+    const coercedFields = new Set<string>(), droppedPreferences = new Set<string>();
+    const review = validateProgress({ ...base, outcome: { landed } }, groups, { coerce: true, coercedFields, droppedPreferences }) as any;
+    expect(review.outcome.landed).toBeNull();
+    // The drop is reported, never silent: the refresh counts it with the other retry coercions.
+    expect([...coercedFields]).toEqual(['outcome.landed (no text) dropped']);
+  }
+  // No landed entry at all is not a drop, so nothing is reported.
+  for (const landed of [null, undefined]) {
+    const coercedFields = new Set<string>();
+    expect((validateProgress({ ...base, outcome: { landed } }, groups, { coerce: true, coercedFields, droppedPreferences: new Set() }) as any).outcome.landed).toBeNull();
+    expect([...coercedFields]).toEqual([]);
+  }
+  // A bare string in the entry's place is refused on the first ask and kept as the text on the retry,
+  // the shape a single evidence string already gets.
+  expect(() => validateProgress({ ...base, outcome: { landed: 'Released in v14.0.0.' } }, groups)).toThrow('outcome.landed.text must be 1–400 characters.');
+  const fromStringFields = new Set<string>();
+  const fromString = validateProgress({ ...base, outcome: { landed: 'Released in v14.0.0.' } }, groups, { coerce: true, coercedFields: fromStringFields, droppedPreferences: new Set() }) as any;
+  expect(fromString.outcome.landed).toEqual({ text: 'Released in v14.0.0.', at: null, evidence: [] });
+  expect([...fromStringFields]).toEqual([]);
+  // A landed entry with text is untouched on both asks, its date and evidence kept.
+  const landed = { text: 'Released in v14.0.0 on Oct 3.', at: '2026-10-03T00:00:00Z', evidence: ['PR #4845'] };
+  expect((validateProgress({ ...base, outcome: { landed } }, groups) as any).outcome.landed).toEqual(landed);
+  expect((validateProgress({ ...base, outcome: { landed } }, groups, { coerce: true, coercedFields: new Set(), droppedPreferences: new Set() }) as any).outcome.landed).toEqual(landed);
+});
+
+  it('a bad usage or value level, a non-list outcome list and ownerMove on a closed request are refused once, then dropped on the retry (#6645)', () => {
+  const groups = { g_000000000001: { title: 'Cards' } };
+  const base = { groupId: 'g_000000000001', state: 'shipped', percent: 100, shippedAt: '2026-10-03T00:00:00Z', summary: 'Cards merged and released.', reviewBasis: { checkedThrough: '2026-10-04T00:00:00Z', conversations: [key('a')] } };
+  const retry = (fields: Record<string, unknown>) => {
+    const coercedFields = new Set<string>();
+    return { review: validateProgress({ ...base, ...fields }, groups, { coerce: true, coercedFields, droppedPreferences: new Set() }) as any, coercedFields: [...coercedFields] };
+  };
+  // An out-of-list level: the first ask keeps its refusal so the model can pick a listed level; the retry saves the
+  // review without that entry instead of failing the whole refresh on one optional field.
+  const usage = { level: 'heavy', text: 'Opened daily.', evidence: ['obs 1'] };
+  expect(() => validateProgress({ ...base, outcome: { usage } }, groups)).toThrow('outcome.usage.level must be one of in-use, some-use, no-evidence, unknown.');
+  expect(retry({ outcome: { usage } })).toMatchObject({ review: { outcome: { usage: null } }, coercedFields: ['outcome.usage (invalid level) dropped'] });
+  const value = { level: 'huge', text: 'Worth it.', evidence: [] };
+  expect(() => validateProgress({ ...base, outcome: { value } }, groups)).toThrow('outcome.value.level must be one of high, medium, low, unclear.');
+  expect(retry({ outcome: { value } })).toMatchObject({ review: { outcome: { value: null } }, coercedFields: ['outcome.value (invalid level) dropped'] });
+  // A listed level is kept on the retry, and nothing is reported.
+  expect(retry({ outcome: { usage: { ...usage, level: 'in-use' } } })).toMatchObject({ review: { outcome: { usage: { level: 'in-use', text: 'Opened daily.' } } }, coercedFields: [] });
+  // A list given as a string or an object: refused first, read as no entries on the retry.
+  for (const regressions of ['none', { text: 'Broke the grid.' }]) {
+    expect(() => validateProgress({ ...base, outcome: { regressions } }, groups)).toThrow('outcome.regressions must be an array of at most 10.');
+    expect(retry({ outcome: { regressions } })).toMatchObject({ review: { outcome: { regressions: [] } }, coercedFields: ['outcome.regressions (not a list) dropped'] });
+  }
+  expect(retry({ milestones: 'Merged.' })).toMatchObject({ review: { milestones: [] }, coercedFields: ['milestones (not a list) dropped'] });
+  // A missing list is not a drop.
+  expect(retry({ outcome: { regressions: null } }).coercedFields).toEqual([]);
+  // ownerMove on a closed request: refused first, dropped on the retry with the state kept.
+  const ownerMove = { what: 'Merge it.', since: 'not a date' };
+  expect(() => validateProgress({ ...base, ownerMove }, groups)).toThrow('A request reviewed as shipped waits on no one; leave ownerMove out.');
+  const shipped = retry({ ownerMove });
+  expect(shipped.review.state).toBe('shipped');
+  expect(Object.hasOwn(shipped.review, 'ownerMove')).toBe(false);
+  expect(shipped.coercedFields).toEqual(['ownerMove (shipped) dropped']);
+  const abandoned = retry({ state: 'abandoned', percent: 30, shippedAt: null, ownerMove });
+  expect(Object.hasOwn(abandoned.review, 'ownerMove')).toBe(false);
+  expect(abandoned.coercedFields).toEqual(['ownerMove (abandoned) dropped']);
+  // An ownerMove that is not an object is still refused on the retry, and an open request keeps its move.
+  expect(() => retry({ ownerMove: 'Merge it.' })).toThrow('ownerMove must be an object with what and since, or left out.');
+  expect(retry({ state: 'in-progress', percent: 50, shippedAt: null, ownerMove: { what: 'Merge it.', since: null } }).review.ownerMove).toEqual({ what: 'Merge it.', since: null });
+});
+
+  it('on the retry a bad since on an open request still refuses, and a missing list is not a drop (#6645)', () => {
+  const groups = { g_000000000001: { title: 'Cards' } };
+  const reviewBasis = { checkedThrough: '2026-10-04T00:00:00Z', conversations: [key('a')] };
+  const retryOptions = () => ({ coerce: true, coercedFields: new Set<string>(), droppedPreferences: new Set<string>() });
+  // The move itself is legitimate on an open request, so a bad since there is still the model's to fix.
+  expect(() => validateProgress({ groupId: 'g_000000000001', state: 'in-progress', percent: 90, summary: 'Under way.', ownerMove: { what: 'Reply.', since: 'last week' }, reviewBasis }, groups, retryOptions())).toThrow('ownerMove.since must be an ISO date or null.');
+  // An undefined list already reads as no list, so nothing is reported as dropped.
+  const options = retryOptions();
+  const review = validateProgress({ groupId: 'g_000000000001', state: 'shipped', percent: 100, shippedAt: '2026-10-03T00:00:00Z', summary: 'Cards merged and released.', reviewBasis, outcome: { regressions: undefined } }, groups, options) as any;
+  expect(review.outcome.regressions).toEqual([]);
+  expect([...options.coercedFields]).toEqual([]);
 });
 
   it('a review citing one piece of evidence as a plain string is kept, not thrown (Oct 25)', () => {
@@ -360,6 +628,29 @@ describe('overall requests and progress reviews', () => {
     expect(() => runCli(['record-focus', write('f3.json', { placements: [], proposals: [] })], { dir, database, now: NOW, print: () => {}, localDeviceId: '' })).toThrow(/saves through the claude-mem worker/);
     expect(() => runCli(['focus-input'], { dir, database, now: NOW, print: () => {} })).toThrow(/sync device id/);
     expect(() => refreshNeeds({ dir, database, now: NOW } as any)).toThrow(/sync device id/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+  it('focus: a request the model cannot decide goes in "ignored" and is recorded in Other with its reason', async () => {
+  const dir = ledgerDir();
+  try {
+    const database = fixtureDatabase();
+    const focus = focusFixture(database);
+    focus.area('fa_cards', 'Cards', 'kept');
+    const { run, write } = cliRunner(dir, database, focus.save);
+    run(['apply', write('d.json', { groups: [{ title: 'Release cards', conversations: [key('a'), key('b')], links: [{ kind: 'shared-work-list', conversations: [key('a'), key('b')], evidence: 'work list "release-cards" in repo/tree' }] }, { title: 'Pricing page', conversations: [key('c')] }] })]);
+    expect(run(['focus-input']).requests.map((request: any) => request.anchor)).toEqual([key('a'), key('c')]);
+    // Ignoring a request that was not asked about is refused; so is ignoring in the Other pass, which places nothing.
+    await expect(run(['record-focus', write('f0.json', { placements: [{ anchor: key('a'), focusAreaId: 'fa_cards', evidence: 'x' }], proposals: [], ignored: [{ anchor: key('z'), reason: 'Not a request.' }] })])).rejects.toThrow(/ignored\[0\] names .+, which was not asked about/);
+    await expect(run(['record-focus', '--other', write('f0b.json', { placements: [], proposals: [], ignored: [{ anchor: key('c'), reason: 'Not a request.' }] })])).rejects.toThrow(/places nothing/);
+    // One placed, one explicitly skipped: the batch completes instead of failing on the missing one (#6432).
+    expect(await run(['record-focus', write('f1.json', { placements: [{ anchor: key('a'), focusAreaId: 'fa_cards', evidence: 'Release cards are cards.' }], proposals: [], ignored: [{ anchor: key('c'), reason: 'A pricing page draft, not a piece of work yet.' }] })]))
+      .toEqual({ placed: 2, proposed: 0, focusAreaIds: [] });
+    const placed = readFocus(database, { localDeviceId: '' });
+    expect(placed.focusAreaIdByAnchor.get(key('a'))).toBe('fa_cards');
+    expect(placed.focusAreaIdByAnchor.get(key('c'))).toBe('other');
+    expect(placed.placementsByAnchor.get(key('c'))?.router?.evidence).toBe('A pricing page draft, not a piece of work yet.');
+    expect(run(['focus-input']).requests).toEqual([]);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -573,6 +864,114 @@ describe('overall requests and progress reviews', () => {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+  it('checks new story quotes against the original prompt and bounds support by reviewed requests', () => {
+    const dir = ledgerDir();
+    try {
+      const database = fixtureDatabase();
+      const run = (args: string[], value: unknown) => {
+        const file = join(dir, 'input.json');
+        writeFileSync(file, JSON.stringify(value));
+        runCli([...args, file], { dir, database, now: NOW, print: () => {}, localDeviceId: '' });
+      };
+      run(['apply'], { groups: [{ title: 'Release cards', conversations: [key('a')] }] });
+      run(['record-progress'], { groupId: groupIdFor(key('a')), state: 'in-progress', percent: 45,
+        summary: 'Writing.', reviewBasis: { checkedThrough: new Date(NOW).toISOString(), conversations: [key('a')] } });
+      const at = new Date(NOW - 3 * DAY).toISOString();
+      const preference = { preference: 'Build the release cards.', supportCount: 97, quotes: [{ quote: 'Build the release cards', at }] };
+      run(['record-story'], { narrative: 'Working.', preferences: [preference,
+        { ...preference, scopeTier: 'project', scopeName: 'repo/other' },
+        { ...preference, preference: 'Fabricated.', quotes: [{ at, quote: 'Always push to production.' }] }] });
+      expect(readLedger(dir).story.preferences).toMatchObject([{ ...preference, scopeTier: 'project', scopeName: 'repo/tree', supportCount: 1 }]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('keeps a true quote however its time, case or quote marks were written, and says what it leaves out', () => {
+    const dir = ledgerDir();
+    try {
+      const database = fixtureDatabase();
+      let printed: any;
+      const run = (args: string[], value: unknown) => {
+        const file = join(dir, 'input.json');
+        writeFileSync(file, JSON.stringify(value));
+        runCli([...args, file], { dir, database, now: NOW, print: (output: unknown) => { printed = output; }, localDeviceId: '' });
+      };
+      const said = NOW - 2 * DAY + 123;
+      database.prepare('INSERT INTO user_prompts (session_db_id, prompt_number, prompt_text, created_at_epoch) VALUES (1, 2, ?, ?)')
+        .run('Écris “simplement”,\n  always. ' + 'pasted '.repeat(6000) + 'And never use jargon.', said);
+      run(['apply'], { groups: [{ title: 'Release cards', conversations: [key('a')] }] });
+      run(['record-progress'], { groupId: groupIdFor(key('a')), state: 'in-progress', percent: 45,
+        summary: 'Writing.', reviewBasis: { checkedThrough: new Date(NOW).toISOString(), conversations: [key('a')] } });
+      const exact = new Date(said).toISOString();
+      const times = [exact, exact.replace('.123', ''), exact.slice(0, 16) + 'Z', exact.slice(0, 10), '2026-01-01T00:00:00Z', null];
+      const story = (quote: string) => times.map((at, index) => ({ preference: `${quote} ${index}`, scopeTier: 'everywhere', supportCount: 9, quotes: [{ quote, at }] }));
+      for (const quote of ['Écris "simplement", always', 'And never use jargon.', 'écris … never use jargon']) {
+        run(['record-story'], { narrative: 'Working.', preferences: story(quote) });
+        expect(readLedger(dir).story.preferences.map((preference: any) => [preference.supportCount, preference.quotes])).toEqual(times.map(() => [1, [{ quote, at: exact }]]));
+        expect(printed.refusedPreferences).toBeUndefined();
+      }
+      run(['record-story'], { narrative: 'Working.', preferences: [...story('Push straight to main.').slice(0, 2), { preference: 'Unquoted.' }] });
+      expect(readLedger(dir).story.preferences).toEqual([]);
+      expect(printed.refusedPreferences.map((refusal: any) => refusal.reason)).toEqual(['no owner quote', "its quote is not in the owner's prompts", "its quote is not in the owner's prompts"]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('keeps a quote it cannot check, from a review whose prompts are on another computer', () => {
+    const dir = ledgerDir();
+    try {
+      const database = fixtureDatabase();
+      const run = (args: string[], value: unknown) => {
+        const file = join(dir, 'input.json');
+        writeFileSync(file, JSON.stringify(value));
+        runCli([...args, file], { dir, database, now: NOW, print: () => {}, localDeviceId: '' });
+      };
+      run(['apply'], { groups: [{ title: 'Release cards', conversations: [key('a')] }] });
+      run(['record-progress'], { groupId: groupIdFor(key('a')), state: 'in-progress', percent: 45,
+        summary: 'Writing.', reviewBasis: { checkedThrough: new Date(NOW).toISOString(), conversations: [key('a')] } });
+      const ledger = readLedger(dir);
+      const [id] = Object.keys(ledger.progress);
+      const path = join(dir, 'progress', `${id}.json`);
+      const review = JSON.parse(readFileSync(path, 'utf8'));
+      writeFileSync(path, JSON.stringify({ ...review, reviewedConversations: [...review.reviewedConversations, key('elsewhere')] }));
+      const away = { preference: 'Read the notes first.', supportCount: 3, kind: 'directive', quotes: [{ quote: 'read the notes first', at: new Date(NOW - 5 * DAY).toISOString() }] };
+      // A prompt recorded here at that very time, without those words, still settles it.
+      const settled = { ...away, preference: 'Invented.', quotes: [{ quote: 'never said', at: new Date(NOW - 3 * DAY).toISOString() }] };
+      run(['record-story'], { narrative: 'Working.', preferences: [away, settled] });
+      expect(readLedger(dir).story.preferences).toEqual([away]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('validates fresh quotes against the project shown for a scratch session', () => {
+    const dir = ledgerDir();
+    const database = fixtureDatabase();
+    try {
+      const repo = join(dir, 'example-repo');
+      execFileSync('git', ['init', '--quiet', repo]);
+      const project = getProjectContext(repo).primary;
+      database.exec("ALTER TABLE sdk_sessions ADD COLUMN cwd TEXT; ALTER TABLE tool_uses ADD COLUMN cwd TEXT");
+      database.prepare("UPDATE sdk_sessions SET project = 'scratch', cwd = ? WHERE id = 1")
+        .run(join(dir, 'Documents', 'Codex', '2026-01-01', 'scratch'));
+      database.prepare('UPDATE tool_uses SET cwd = ?, tool_input = ? WHERE session_db_id = 1')
+        .run(repo, JSON.stringify({ file_path: join(repo, 'cards.ts') }));
+      const run = (command: string, value: unknown) => {
+        const file = join(dir, 'input.json');
+        writeFileSync(file, JSON.stringify(value));
+        runCli([command, file], { dir, database, now: NOW, print: () => {}, localDeviceId: '' });
+      };
+      run('apply', { groups: [{ title: 'Release cards', conversations: [key('a')] }] });
+      run('record-progress', { groupId: groupIdFor(key('a')), state: 'in-progress', percent: 45,
+        summary: 'Writing.', reviewBasis: { checkedThrough: new Date(NOW).toISOString(), conversations: [key('a')] } });
+      const quotes = [{ quote: 'Build the release cards', at: new Date(NOW - 3 * DAY).toISOString() }];
+      run('record-story', { narrative: 'Working.', preferences: [
+        { preference: 'Build cards.', scopeTier: 'project', scopeName: project, quotes },
+        { preference: 'Wrong folder.', scopeTier: 'project', scopeName: 'scratch', quotes },
+        { preference: 'Infer the checkout.', quotes },
+      ] });
+      expect(readLedger(dir).story.preferences).toMatchObject([
+        { preference: 'Build cards.', scopeName: project }, { preference: 'Infer the checkout.', scopeName: project },
+      ]);
+    } finally { database.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
   it('story-input lists every review without a story, then only reviews whose facts changed', () => {
   const dir = ledgerDir();
   try {
@@ -583,7 +982,14 @@ describe('overall requests and progress reviews', () => {
     run(['apply', write('d.json', { groups: [{ title: 'Release cards', conversations: [key('a')] }, { title: 'Pricing page', conversations: [key('c')] }] })]);
     const review = (session: string, percent: number, now: number) => run(['record-progress', write('r.json', { groupId: groupIdFor(key(session)), state: 'in-progress', percent, summary: 'Under way.', reviewBasis: run(['show', groupIdFor(key(session))], now).reviewBasis })], now);
     review('a', 40, NOW); review('c', 40, NOW);
-    expect(run(['story-input'])).toMatchObject({ update: false, reviews: [{ percent: 40 }, { percent: 40 }] });
+    // Neither review has a start, so the group id orders them, whichever way the directory lists their files.
+    const reviews = [{ groupId: groupIdFor(key('a')), percent: 40, projects: ['repo/tree'] }, { groupId: groupIdFor(key('c')), percent: 40, projects: ['repo/other'] }]
+      .sort((a, b) => a.groupId < b.groupId ? -1 : 1);
+    const listed = readdirSync(join(dir, 'progress'));
+    for (const names of [listed, [...listed].reverse()]) {
+      const directory = spyOn(fs, 'readdirSync').mockImplementation((() => names) as any);
+      try { expect(run(['story-input'])).toMatchObject({ update: false, reviews }); } finally { directory.mockRestore(); }
+    }
     run(['record-story', write('s.json', { narrative: 'Two requests under way.' })], NOW + 1000);
     // Re-reviewed with the same state and percent: the story still holds.
     review('a', 40, NOW + 2000);
@@ -595,7 +1001,7 @@ describe('overall requests and progress reviews', () => {
     // Rules owner-goals put in the story are carried by record-story but never shown to the story model, so it
     // cannot echo copies of them back without their source.
     const ownerGoalsRule = { preference: 'Ship daily.', when: '', kind: 'directive', supportCount: 1, quotes: [], source: 'owner-goals' };
-    writeFileSync(join(dir, 'story.json'), JSON.stringify({ ...readLedger(dir).story, preferences: [{ preference: 'Keep the design.', quotes: [] }, ownerGoalsRule] }));
+    writeFileSync(join(dir, 'story.json'), JSON.stringify({ ...readLedger(dir).story, preferences: [{ preference: 'Keep the design.', quotes: [{ quote: 'Always keep the design.' }] }, ownerGoalsRule] }));
     expect(run(['story-input']).previousStory.preferences.map((preference: { preference: string }) => preference.preference)).toEqual(['Keep the design.']);
     run(['record-story', write('s3.json', { narrative: 'Two requests under way.', preferences: [{ preference: 'Keep the design.' }] })], NOW + 4000);
     expect(readLedger(dir).story.preferences.map((preference: { preference: string; source?: string }) => [preference.preference, preference.source ?? null]))
@@ -665,6 +1071,30 @@ describe('overall requests and progress reviews', () => {
   expect(storyChaptersToMerge(`Recap.\n${Array.from({ length: 25 }, (_, index) => chapter(index)).join('')}`)).toBe(2);
 });
 
+  it('a preference one character over its cap is refused, then trimmed on the retry without losing the others', () => {
+  const words = 'Show honest empty states and never fabricate fallback data. '.repeat(4).slice(0, 201);
+  const story = { narrative: 'Recap.', preferences: [{ preference: 'Keep me.', kind: 'directive', supportCount: 2, quotes: [{ quote: 'Keep me.' }] }, { preference: words, kind: 'directive', supportCount: 1, quotes: [{ quote: 'Never fabricate.' }] }] };
+  expect(() => validateStory(story)).toThrow('preferences[1].preference is 201 characters; it must be 1–200.');
+  const trimmed = validateStory(trimStoryPreferences(story));
+  expect(trimmed.preferences).toHaveLength(2);
+  expect(trimmed.preferences[0].preference).toBe('Keep me.');
+  expect(trimmed.preferences[1].preference.length).toBeLessThanOrEqual(200);
+  expect(trimmed.preferences[1].preference.endsWith('…')).toBe(true);
+});
+
+it('a story over its 30 preferences is refused, then keeps the 30 most supported on the retry, in the model order (#6568)', () => {
+  const preferences = Array.from({ length: 32 }, (_, index) => ({ preference: `Preference ${index}.`, kind: 'directive', supportCount: index < 2 ? 1 : 3, quotes: [{ quote: `Always do ${index}.` }] }));
+  // Three preferences seen once, room for one of them: the earliest listed is kept.
+  preferences[31].supportCount = 1;
+  const story = { narrative: 'Recap.', preferences };
+  expect(() => validateStory(story)).toThrow('preferences has 32 items; it must have at most 30.');
+  const trimmed = new Set<string>(), dropped = new Set<string>();
+  const saved = validateStory(trimStoryPreferences(story, trimmed, dropped));
+  expect(saved.preferences.map(preference => preference.preference)).toEqual(['Preference 0.', ...preferences.slice(2, 31).map(preference => preference.preference)]);
+  expect([...dropped]).toEqual(['preferences[1]', 'preferences[31]']);
+  expect(trimmed.size).toBe(0);
+});
+
   it('an over-cap story is refused with only the parts furthest over budget named', () => {
   const story = `Recap.\n\n${Array.from({ length: 10 }, (_, index) => `## Day ${index}\n${'word '.repeat(260)}\n`).join('')}`;
   expect(story.length).toBeGreaterThan(12000);
@@ -675,6 +1105,48 @@ describe('overall requests and progress reviews', () => {
   expect(message.match(/"Day \d"/g)).toHaveLength(6);
   expect(message.length).toBeLessThan(1000);
 });
+
+  // A suggestion's id is a hash of its exact words (my-rules.mjs), so a rejected rule reworded came back as a new
+  // suggestion (design pass Phase 10): the story step is told what the owner rejected, and owner-goals reads the same
+  // words through dismissed-rules.
+  it('story-input and dismissed-rules keep active and rejected rules in their own scopes', () => {
+    const dir = ledgerDir();
+    try {
+      const database = fixtureDatabase();
+      let output: any;
+      const run = (argv: string[], now = NOW) => { runCli(argv, { dir, database, now, print: (value: unknown) => { output = value; }, localDeviceId: '' }); return output; };
+      const saveRule = (ruleId: string, then: string, setBy: SavedRule['setBy'], status: SavedRule['status'], at: number) =>
+        database.prepare('INSERT INTO work_state_entries (project, list_name, fields, created_at_epoch) VALUES (?, ?, ?, ?)').run('home', MY_RULES_LIST, JSON.stringify(ruleRowFields({
+          ruleId, scopeTier: 'everywhere', scopeName: 'Everywhere', when: '', then, setBy, status, source: setBy === 'owner' ? 'you' : 'request-progress',
+          replacedBy: null, replacedAt: null, quotes: [], timesSeen: 1, latestAt: null, kind: 'directive',
+        })), at);
+      expect(run(['story-input']).dismissedRules).toEqual([]);
+      expect(run(['dismissed-rules'])).toEqual({ dismissedRules: [], activeRules: [] });
+      saveRule('pref_00000000000a', 'Explain findings as slide decks.', 'learned', 'dismissed', NOW - 3 * DAY);
+      saveRule('pref_00000000000b', 'Use decks to explain plans.', 'approved', 'on', NOW - 3 * DAY);
+      // An owner's own rule taken back is gone, not rejected.
+      saveRule('own_00000000000c', 'Never ask twice.', 'owner', 'dismissed', NOW - 3 * DAY);
+      // Rejected, then put back in Suggestions with its words (WorkViewRoutes restore-suggestion).
+      saveRule('pref_00000000000d', 'Ship on Fridays.', 'learned', 'dismissed', NOW - 3 * DAY);
+      database.prepare('INSERT INTO work_state_entries (project, list_name, fields, created_at_epoch) VALUES (?, ?, ?, ?)').run('home', MY_RULES_LIST, JSON.stringify(restoredSuggestionRowFields({
+        ruleId: 'pref_00000000000d', scopeTier: 'everywhere', scopeName: 'Everywhere', when: '', then: 'Ship on Fridays.', source: 'request-progress', replacedBy: null, replacedAt: null,
+      })), NOW - 2 * DAY);
+      // Another list's row naming a dismissed status is no rule.
+      database.prepare('INSERT INTO work_state_entries (project, list_name, fields, created_at_epoch) VALUES (?, ?, ?, ?)').run('home', 'release-cards', JSON.stringify({ task: 'Rule: x', then: 'Not a rule.', status: 'dismissed', set_by: 'learned' }), NOW - DAY);
+      expect(run(['story-input']).dismissedRules).toEqual(['Explain findings as slide decks.']);
+      const scoped = { scopeTier: 'project' as const, scopeName: 'repo/tree', when: 'files: tests/*.ts', then: 'Check types.' };
+      database.prepare('INSERT INTO work_state_entries (project, list_name, fields, created_at_epoch) VALUES (?, ?, ?, ?)').run('home', MY_RULES_LIST, JSON.stringify(ruleRowFields({
+        ...scoped, ruleId: 'pref_00000000000e', setBy: 'learned', status: 'dismissed', source: 'request-progress',
+        replacedBy: null, replacedAt: null, quotes: [], timesSeen: 1, latestAt: null, kind: 'directive',
+      })), NOW);
+      const context = run(['dismissed-rules']);
+      expect(context.dismissedRules).toHaveLength(2);
+      expect(context.dismissedRules).toContainEqual(scoped);
+      expect(context.activeRules).toEqual([{ ruleId: 'pref_00000000000b', scopeTier: 'everywhere', scopeName: 'Everywhere',
+        when: '', then: 'Use decks to explain plans.', status: 'on' }]);
+      expect(run(['story-input'])).toMatchObject(context);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
 
   it('story-input aims an update at the target and asks to condense a previous story past it', () => {
   const dir = ledgerDir();
@@ -708,11 +1180,11 @@ describe('overall requests and progress reviews', () => {
     const database = fixtureDatabase();
     const focus = focusFixture(database);
     const { run, write } = cliRunner(dir, database, focus.save);
-    expect(refreshNeeds({ dir, database, now: NOW, localDeviceId: '' })).toEqual({ due: 0, ungrouped: 3, goalsStale: true, unplaced: 0, otherChanged: false, needed: true });
+    expect(refreshNeeds({ dir, database, now: NOW, localDeviceId: '' })).toEqual({ due: 0, ungrouped: 3, goalsStale: true, unplaced: 0, otherChanged: false, subFocusDue: 0, subFocusFailed: 0, needed: true });
     saveGoals(database, new Date(NOW - 2 * DAY).toISOString());
     run(['apply', write('decisions.json', { groups: [{ title: 'Release cards', conversations: [key('a'), key('b')], links: [{ kind: 'shared-work-list', conversations: [key('a'), key('b')], evidence: 'work list "release-cards" in repo/tree' }] }, { title: 'Pricing page', conversations: [key('c')] }] })]);
     // With no focus areas at all, every request still needs a place (Other, or an area the step proposes).
-    expect(refreshNeeds({ dir, database, now: NOW, localDeviceId: '' })).toEqual({ due: 2, ungrouped: 0, goalsStale: true, unplaced: 2, otherChanged: false, needed: true });
+    expect(refreshNeeds({ dir, database, now: NOW, localDeviceId: '' })).toEqual({ due: 2, ungrouped: 0, goalsStale: true, unplaced: 2, otherChanged: false, subFocusDue: 0, subFocusFailed: 0, needed: true });
     for (const groupId of [groupIdFor(key('a')), groupIdFor(key('c'))]) {
       run(['record-progress', write('review.json', { groupId, state: 'in-progress', percent: 50, summary: 'Under way.', reviewBasis: run(['show', groupId]).reviewBasis })]);
     }
@@ -720,7 +1192,7 @@ describe('overall requests and progress reviews', () => {
     // Two requests newly in Other: the proposal pass is due until it has looked at them.
     expect(refreshNeeds({ dir, database, now: NOW - 2 * DAY + 1000, localDeviceId: '' })).toMatchObject({ otherChanged: true, needed: true });
     await run(['record-focus', '--other', write('other.json', { placements: [], proposals: [] })]);
-    expect(refreshNeeds({ dir, database, now: NOW - 2 * DAY + 1000, localDeviceId: '' })).toEqual({ due: 0, ungrouped: 0, goalsStale: false, unplaced: 0, otherChanged: false, needed: false });
+    expect(refreshNeeds({ dir, database, now: NOW - 2 * DAY + 1000, localDeviceId: '' })).toEqual({ due: 0, ungrouped: 0, goalsStale: false, unplaced: 0, otherChanged: false, subFocusDue: 0, subFocusFailed: 0, needed: false });
     expect(run(['refresh-needs'], NOW - 2 * DAY + 1000).needed).toBe(false);
     const before = ledgerSignature(dir);
     writeFileSync(join(dir, 'refresh.json'), JSON.stringify({ state: 'running' }));
@@ -757,6 +1229,409 @@ describe('overall requests and progress reviews', () => {
 
 });
 
+describe('sub focuses', () => {
+  const RELEASES = ['a', 'b', 'c', 'd', 'e'];
+  /** Five one-conversation requests a–e, all placed by the router in the kept area Releases. */
+  async function releases(dir: string, sessions = RELEASES) {
+    const database = fixtureDatabase();
+    const session = database.prepare('INSERT INTO sdk_sessions VALUES (?, ?, ?, ?, ?, ?, ?)');
+    const prompt = database.prepare('INSERT INTO user_prompts (session_db_id, prompt_number, prompt_text, created_at_epoch) VALUES (?, ?, ?, ?)');
+    for (const [id, name, ask] of [[4, 'd', 'Create the v16.0.0 announcement image'], [5, 'e', 'Create the v15.18.3 announcement image'], [6, 'f', 'Create the v15.18.2 announcement image']] as const) {
+      session.run(id, 'claude', name, `m${id}`, 'repo/tree', ask, NOW - DAY);
+      prompt.run(id, 1, ask, NOW - DAY);
+    }
+    const focus = focusFixture(database);
+    focus.area('fa_releases', 'Releases', 'kept');
+    const { run, write } = cliRunner(dir, database, focus.save);
+    run(['apply', write('d.json', { groups: [...sessions, 'f'].map((name) => ({ title: `Request ${name}`, conversations: [key(name)] })) })]);
+    await run(['record-focus', write('f.json', { placements: [...sessions, 'f'].map((name) => ({ anchor: key(name), focusAreaId: name === 'f' ? 'other' : 'fa_releases', evidence: 'A release task.' })), proposals: [] })]);
+    return { database, focus, run, write };
+  }
+
+  /** The ledger requests My Work serves, built the way the read worker builds them: the agent-written exclusions applied
+   * (applySharedProjection), then buildHumanRequests over the given agents' work. */
+  function servedGroupIds(database: Database, dir: string, agents: any[] = []) {
+    const records = {
+      sessions: database.prepare('SELECT id, project, platform_source, content_session_id, memory_session_id, user_prompt, started_at_epoch FROM sdk_sessions').all(),
+      prompts: database.prepare('SELECT id, session_db_id, prompt_number, prompt_text, created_at_epoch FROM user_prompts').all(),
+    };
+    const projected = applySharedProjection(database, null, { ledger: readLedger(dir), records });
+    return new Set(buildHumanRequests({ agents, recentActivity: [] }, projected.records, { ledger: projected.ledger, localFiles: false }).humanRequests.map((request: any) => request.groupId).filter(Boolean));
+  }
+  /** The setup scan judges these conversations' prompts agent-written (the whole list, replacing any earlier one). */
+  function excludeAsAgentWritten(database: Database, dir: string, ...sessions: string[]) {
+    const promptOf = (session: string) => (database.prepare('SELECT p.id FROM user_prompts p JOIN sdk_sessions s ON s.id = p.session_db_id WHERE s.content_session_id = ?').get(session) as { id: number }).id;
+    writeFileSync(join(dir, AGENT_WRITTEN_PROMPTS_FILE), JSON.stringify({ promptIds: sessions.map(promptOf) }));
+  }
+  /** A pass hash as it was recorded before passes counted only shown requests: over every request placed in the area. */
+  const hashOverPlaced = (sessions: string[]) => createHash('sha256').update(JSON.stringify(sessions.map(key).sort())).digest('hex').slice(0, 16);
+
+  it('the validator refuses unknown ids and double membership, and ungroups a group of one', async () => {
+    const dir = ledgerDir();
+    try {
+      const { run } = await releases(dir);
+      const input = run(['sub-focus-input', '--area', 'fa_releases']);
+      expect(input).toMatchObject({ area: { focusAreaId: 'fa_releases', name: 'Releases', goal: 'Make Releases good.' }, subFocuses: [], passHash: expect.stringMatching(/^[0-9a-f]{16}$/) });
+      expect(input.requests.map((request: any) => [request.anchor, request.title, request.summary])).toEqual(RELEASES.map((name) => [key(name), `Request ${name}`, null]));
+      const images = { name: 'Announcement images', anchors: [key('d'), key('e')] };
+      const answer = (change: Record<string, unknown>) => ({ groups: [], newGroups: [images], ungrouped: [key('a'), key('b'), key('c')], ...change });
+      expect(() => validateSubFocusAnswer(answer({ ungrouped: [key('a'), key('b'), key('c'), key('zzz')] }), input)).toThrow(/ungrouped\[3\] names .+, which was not asked about/);
+      expect(() => validateSubFocusAnswer(answer({ groups: [{ subFocusId: 'sf_nope', anchors: [key('a')] }], ungrouped: [key('b'), key('c')] }), input)).toThrow(/"sf_nope", which is not a listed sub focus/);
+      expect(() => validateSubFocusAnswer(answer({ ungrouped: [key('a'), key('b'), key('c'), key('d')] }), input)).toThrow(/places .+ a second time; a request sits in one sub focus/);
+      expect(() => validateSubFocusAnswer(answer({ ungrouped: [key('a'), key('b')] }), input)).toThrow(/Decide every request asked about.+missing/);
+      expect(() => validateSubFocusAnswer({ groups: [], newGroups: [] }, input)).toThrow(/needs a ungrouped array/);
+      // A group of one is not a group: that request is left ungrouped, and the rest of the answer stands.
+      const body = validateSubFocusAnswer(answer({ newGroups: [{ name: 'Lonely', anchors: [key('a')] }, images], ungrouped: [key('b'), key('c')] }), input);
+      expect(body.subFocus.newSubFocuses).toEqual([{ name: 'Announcement images', anchorConversationKeys: [key('d'), key('e')] }]);
+      expect(body.subFocus.placements).toEqual([key('a'), key('b'), key('c')].map((anchor) => ({ anchorConversationKey: anchor, subFocusId: null })));
+      expect(body.subFocus.passHash).toBe(input.passHash);
+      expect(validateSubFocusAnswer(answer({}), input, { recordPass: false }).subFocus.passHash).toBeNull();
+      // The retry keeps what it can: an unknown request and a second mention are dropped, and a left-out request is ungrouped.
+      const coerced = validateSubFocusAnswer(answer({ groups: [{ subFocusId: 'sf_nope', anchors: [key('a')] }], ungrouped: [key('zzz'), key('b'), key('d')] }), input, { coerce: true });
+      expect(coerced.subFocus.newSubFocuses).toEqual([{ name: 'Announcement images', anchorConversationKeys: [key('d'), key('e')] }]);
+      expect(coerced.subFocus.placements.map((placement) => placement.anchorConversationKey).sort()).toEqual([key('a'), key('b'), key('c')].sort());
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('record-sub-focus saves through the worker; an area is due again only when its set of requests changes, and an area of 3 never', async () => {
+    const dir = ledgerDir();
+    try {
+      const { database, focus, run, write } = await releases(dir);
+      expect(run(['sub-focus-input'])).toEqual({ due: [{ focusAreaId: 'fa_releases', name: 'Releases', requests: 5 }], failed: [] });
+      expect(refreshNeeds({ dir, database, now: NOW, localDeviceId: '' })).toMatchObject({ subFocusDue: 1, needed: true });
+      const rowsBefore = focus.rows();
+      await expect(run(['record-sub-focus', '--area', 'fa_releases', write('s0.json', { groups: [], newGroups: [], ungrouped: [key('a')] })])).rejects.toThrow(/Decide every request/);
+      expect(() => runCli(['record-sub-focus', write('s0b.json', {})], { dir, database, now: NOW, print: () => {}, localDeviceId: '', saveFocus: focus.save })).toThrow(/needs --area/);
+      expect(focus.rows()).toBe(rowsBefore);
+      expect(await run(['record-sub-focus', '--area', 'fa_releases', write('s1.json', { groups: [], newGroups: [{ name: 'Announcement images', anchors: [key('d'), key('e')] }], ungrouped: [key('a'), key('b'), key('c')] })]))
+        .toEqual({ grouped: 2, ungrouped: 3, newSubFocuses: 1 });
+      const saved = readFocus(database, { localDeviceId: '' });
+      const subFocusId = saved.focusAreas[0].subFocuses[0].subFocusId;
+      expect(saved.focusAreas[0].subFocuses).toEqual([{ subFocusId, name: 'Announcement images', decidedBy: 'system' }]);
+      expect(subFocusId).toMatch(/^sf_[0-9a-f]{12}$/);
+      expect([key('d'), key('e')].map((anchor) => saved.subFocusIdByAnchor.get(anchor))).toEqual([subFocusId, subFocusId]);
+      // The pass is recorded: a quiet refresh asks nothing, and a new review does not change the set.
+      expect(run(['sub-focus-input']).due).toEqual([]);
+      run(['record-progress', write('r.json', { groupId: groupIdFor(key('a')), state: 'in-progress', percent: 40, summary: 'Under way.', reviewBasis: run(['show', groupIdFor(key('a'))]).reviewBasis })]);
+      expect(refreshNeeds({ dir, database, now: NOW, localDeviceId: '' })).toMatchObject({ subFocusDue: 0 });
+      // The next pass keeps the group with its members, and lists the requests left ungrouped to decide again.
+      const next = run(['sub-focus-input', '--area', 'fa_releases']);
+      expect(next.subFocuses).toEqual([{ subFocusId, name: 'Announcement images', members: [key('d'), key('e')].map((anchor, index) => ({ anchor, title: `Request ${['d', 'e'][index]}`, summary: null })) }]);
+      expect(next.requests.map((request: any) => request.anchor)).toEqual([key('a'), key('b'), key('c')]);
+      expect(next.requests[0].summary).toBe('Under way.');
+      // A request the owner placed is the owner's: never listed to decide, wherever they put it.
+      focus.insert(subFocusPlacementRowFields({ anchorConversationKey: key('a'), subFocusId, focusAreaId: 'fa_releases', placedBy: 'owner' }));
+      focus.insert(subFocusPlacementRowFields({ anchorConversationKey: key('b'), subFocusId: null, focusAreaId: 'fa_releases', placedBy: 'owner' }));
+      const owned = run(['sub-focus-input', '--area', 'fa_releases']);
+      expect(owned.requests.map((request: any) => request.anchor)).toEqual([key('c')]);
+      expect(owned.subFocuses[0].members.map((member: any) => member.anchor)).toEqual([key('a'), key('d'), key('e')]);
+      // A request moves into the area: its set changed, so it is due again.
+      focus.insert(placementRowFields({ anchorConversationKey: key('f'), focusAreaId: 'fa_releases', placedBy: 'owner', evidence: 'Moved by you in My Work.' }));
+      expect(run(['sub-focus-input']).due).toEqual([{ focusAreaId: 'fa_releases', name: 'Releases', requests: 6 }]);
+      expect(refreshNeeds({ dir, database, now: NOW, localDeviceId: '' }).subFocusDue).toBe(1);
+      expect(() => run(['sub-focus-input', '--area', 'fa_nope'])).toThrow(/not a kept focus area/);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('the step counts only the requests My Work shows: one whose every ask is agent-written is never asked about', async () => {
+    const dir = ledgerDir();
+    try {
+      const { database, run } = await releases(dir);
+      const served = () => servedGroupIds(database, dir);
+      const exclude = (...sessions: string[]) => excludeAsAgentWritten(database, dir, ...sessions);
+      expect(shownGroupIds(readLedger(dir), database)).toEqual(served());
+      const before = run(['sub-focus-input', '--area', 'fa_releases']);
+      // The setup scan judged e's only ask agent-written after e was grouped: My Work shows no card for it.
+      exclude('e');
+      expect(served().has(groupIdFor(key('e')))).toBe(false);
+      expect(shownGroupIds(readLedger(dir), database)).toEqual(served());
+      expect(run(['sub-focus-input'])).toEqual({ due: [{ focusAreaId: 'fa_releases', name: 'Releases', requests: 4 }], failed: [] });
+      const after = run(['sub-focus-input', '--area', 'fa_releases']);
+      expect(after.requests.map((request: any) => request.anchor)).toEqual([key('a'), key('b'), key('c'), key('d')]);
+      // The pass looks at a different set, so it records a different hash.
+      expect(after.passHash).not.toBe(before.passHash);
+      // An answer naming the hidden request is refused: it was not asked about.
+      expect(() => validateSubFocusAnswer({ groups: [], newGroups: [{ name: 'Announcement images', anchors: [key('d'), key('e')] }], ungrouped: [key('a'), key('b'), key('c')] }, after)).toThrow(/not asked about/);
+      // A request whose conversation is not recorded on this computer still shows, from the first ask the ledger stored.
+      database.prepare("DELETE FROM user_prompts WHERE session_db_id = (SELECT id FROM sdk_sessions WHERE content_session_id = 'c')").run();
+      database.prepare("DELETE FROM sdk_sessions WHERE content_session_id = 'c'").run();
+      expect(served().has(groupIdFor(key('c')))).toBe(true);
+      expect(shownGroupIds(readLedger(dir), database)).toEqual(served());
+      // Three shown requests cannot make two groups of two: the area is not asked, though the ledger places five in it.
+      exclude('d', 'e');
+      expect(shownGroupIds(readLedger(dir), database)).toEqual(served());
+      expect(run(['sub-focus-input']).due).toEqual([]);
+      expect(refreshNeeds({ dir, database, now: NOW, localDeviceId: '' }).subFocusDue).toBe(0);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('shownGroupIds counts two kinds of request My Work shows no card for: asks carrying explicit request ids, and another root\'s only ask', async () => {
+    const dir = ledgerDir();
+    try {
+      const { database } = await releases(dir);
+      expect(shownGroupIds(readLedger(dir), database)).toEqual(servedGroupIds(database, dir));
+      // Explicit request ids: an agent recorded a's work with a request_id. My Work files it under an explicit-request
+      // card and makes no card for the request a anchors; shownGroupIds reads no work-state, so it counts that request.
+      const agents = [{ id: 'agent-a', label: 'Agent', sessionId: 1, work: [{ id: 'work-a', requestId: 'release-cards', requestText: 'Build the release cards', lastUpdateEpoch: NOW, sourceRefs: [] }], activity: [] }];
+      expect(servedGroupIds(database, dir, agents).has(groupIdFor(key('a')))).toBe(false);
+      expect(shownGroupIds(readLedger(dir), database).has(groupIdFor(key('a')))).toBe(true);
+      // Another root: a request with no stored root, whose anchor x (repo/tree) has no ask left and whose only asking
+      // member y is in another root. My Work turns y away from the request and gives y a card of its own.
+      database.prepare('INSERT INTO sdk_sessions VALUES (?, ?, ?, ?, ?, ?, ?)').run(7, 'claude', 'x', 'm7', 'repo/tree', 'Plan the docs site', NOW - DAY);
+      database.prepare('INSERT INTO sdk_sessions VALUES (?, ?, ?, ?, ?, ?, ?)').run(8, 'claude', 'y', 'm8', 'other/site', 'Write the docs landing page', NOW - DAY);
+      for (const [id, ask] of [[7, 'Plan the docs site'], [8, 'Write the docs landing page']] as const) database.prepare('INSERT INTO user_prompts (session_db_id, prompt_number, prompt_text, created_at_epoch) VALUES (?, ?, ?, ?)').run(id, 1, ask, NOW - DAY);
+      const ledger = JSON.parse(readFileSync(join(dir, 'request-groups.json'), 'utf8'));
+      const docs = groupIdFor(key('x'));
+      ledger.groups[docs] = { title: 'Docs site', anchor: key('x'), links: [] };
+      ledger.conversations[key('x')] = docs;
+      ledger.conversations[key('y')] = docs;
+      writeFileSync(join(dir, 'request-groups.json'), JSON.stringify(ledger));
+      excludeAsAgentWritten(database, dir, 'x');
+      expect(servedGroupIds(database, dir).has(docs)).toBe(false);
+      expect(shownGroupIds(readLedger(dir), database).has(docs)).toBe(true);
+      // Every other request is counted alike.
+      const shown = shownGroupIds(readLedger(dir), database);
+      shown.delete(docs);
+      expect(shown).toEqual(servedGroupIds(database, dir));
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('an upgrade alone never asks an area again: a hash recorded over every placed request still names an answered set', async () => {
+    const dir = ledgerDir();
+    try {
+      const { database, focus, run, write } = await releases(dir);
+      // Answered while all five requests showed: the pass hash then covers every placed request, as before passes
+      // counted only shown ones.
+      expect(run(['sub-focus-input', '--area', 'fa_releases']).passHash).toBe(hashOverPlaced(RELEASES));
+      await run(['record-sub-focus', '--area', 'fa_releases', write('s.json', { groups: [], newGroups: [{ name: 'Announcement images', anchors: [key('d'), key('e')] }], ungrouped: [key('a'), key('b'), key('c')] })]);
+      // e has no card any more, so the pass would now count four requests and name another hash. Nothing was placed in
+      // the area or moved out, so it is not asked again: no paid question for an upgrade or a rescan alone.
+      excludeAsAgentWritten(database, dir, 'e');
+      expect(run(['sub-focus-input', '--area', 'fa_releases']).passHash).not.toBe(hashOverPlaced(RELEASES));
+      expect(run(['sub-focus-input'])).toEqual({ due: [], failed: [] });
+      expect(refreshNeeds({ dir, database, now: NOW, localDeviceId: '' })).toMatchObject({ subFocusDue: 0, subFocusFailed: 0 });
+      // A request moved into the area changes its set: it is asked, about the requests that show.
+      focus.insert(placementRowFields({ anchorConversationKey: key('f'), focusAreaId: 'fa_releases', placedBy: 'owner', evidence: 'Moved by you in My Work.' }));
+      expect(run(['sub-focus-input'])).toEqual({ due: [{ focusAreaId: 'fa_releases', name: 'Releases', requests: 5 }], failed: [] });
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('an upgrade alone never turns a failed pass into a due one: a failed hash over every placed request still names its set', async () => {
+    const dir = ledgerDir();
+    try {
+      const { database, focus, run } = await releases(dir);
+      const releasesArea = { focusAreaId: 'fa_releases', name: 'Releases', requests: 4 };
+      // The last pass failed while all five showed (refresh-task.ts records the hash it asked about).
+      await focus.save({ placements: [], proposals: [], subFocus: { focusAreaId: 'fa_releases', newSubFocuses: [], placements: [], passHash: null, failedPassHash: hashOverPlaced(RELEASES) } });
+      excludeAsAgentWritten(database, dir, 'e');
+      // Still the failed set: no scheduled refresh pays for the same question again; the owner's Refresh asks it.
+      expect(run(['sub-focus-input'])).toEqual({ due: [], failed: [releasesArea] });
+      expect(refreshNeeds({ dir, database, now: NOW, localDeviceId: '' })).toMatchObject({ subFocusDue: 0, subFocusFailed: 1 });
+      // A request moved into the area is a new set: due again.
+      focus.insert(placementRowFields({ anchorConversationKey: key('f'), focusAreaId: 'fa_releases', placedBy: 'owner', evidence: 'Moved by you in My Work.' }));
+      expect(run(['sub-focus-input'])).toEqual({ due: [{ ...releasesArea, requests: 5 }], failed: [] });
+      expect(refreshNeeds({ dir, database, now: NOW, localDeviceId: '' })).toMatchObject({ subFocusDue: 1, subFocusFailed: 0 });
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('a sub focus left with one request is no group: the router\'s member is decided again, and the owner\'s stays', async () => {
+    const dir = ledgerDir();
+    try {
+      const { focus, run, write } = await releases(dir);
+      await run(['record-sub-focus', '--area', 'fa_releases', write('s1.json', { groups: [], newGroups: [{ name: 'Announcement images', anchors: [key('d'), key('e')] }], ungrouped: [key('a'), key('b'), key('c')] })]);
+      const { subFocusId } = run(['sub-focus-input', '--area', 'fa_releases']).subFocuses[0];
+      // The owner moves d out of the sub focus: e is left alone in it, which is not a group.
+      focus.insert(subFocusPlacementRowFields({ anchorConversationKey: key('d'), subFocusId: null, focusAreaId: 'fa_releases', placedBy: 'owner' }));
+      const alone = run(['sub-focus-input', '--area', 'fa_releases']);
+      expect(alone.subFocuses).toEqual([{ subFocusId, name: 'Announcement images', members: [] }]);
+      expect(alone.requests.map((request: any) => request.anchor)).toEqual([key('a'), key('b'), key('c'), key('e')]);
+      expect(alone.alreadyUngrouped).toEqual([key('a'), key('b'), key('c')]);
+      // Put back alone it stays ungrouped (a group of one); with another request it holds again.
+      const back = (anchors: string[]) => validateSubFocusAnswer({ groups: [{ subFocusId, anchors }], newGroups: [], ungrouped: [key('a'), key('b'), key('c'), key('e')].filter((anchor) => !anchors.includes(anchor)) }, alone).subFocus.placements;
+      expect(back([key('e')])).toEqual([{ anchorConversationKey: key('e'), subFocusId: null }]);
+      expect(back([key('e'), key('a')])).toEqual([{ anchorConversationKey: key('e'), subFocusId }, { anchorConversationKey: key('a'), subFocusId }]);
+      // A member the owner placed stays where the owner put it, even alone.
+      focus.insert(subFocusPlacementRowFields({ anchorConversationKey: key('e'), subFocusId, focusAreaId: 'fa_releases', placedBy: 'owner' }));
+      const owned = run(['sub-focus-input', '--area', 'fa_releases']);
+      expect(owned.subFocuses[0].members.map((member: any) => member.anchor)).toEqual([key('e')]);
+      expect(owned.requests.map((request: any) => request.anchor)).toEqual([key('a'), key('b'), key('c')]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('leaving an already ungrouped request ungrouped writes no row; only a changed decision and the pass are saved', async () => {
+    const dir = ledgerDir();
+    try {
+      const { database, focus, run, write } = await releases(dir);
+      await run(['record-sub-focus', '--area', 'fa_releases', write('s1.json', { groups: [], newGroups: [{ name: 'Announcement images', anchors: [key('d'), key('e')] }], ungrouped: [key('a'), key('b'), key('c')] })]);
+      focus.insert(placementRowFields({ anchorConversationKey: key('f'), focusAreaId: 'fa_releases', placedBy: 'owner', evidence: 'Moved by you in My Work.' }));
+      const input = run(['sub-focus-input', '--area', 'fa_releases']);
+      expect(input.requests.map((request: any) => request.anchor)).toEqual([key('a'), key('b'), key('c'), key('f')]);
+      expect(input.alreadyUngrouped).toEqual([key('a'), key('b'), key('c')]);
+      const answer = { groups: [], newGroups: [], ungrouped: [key('a'), key('b'), key('c'), key('f')] };
+      expect(validateSubFocusAnswer(answer, input).subFocus.placements).toEqual([{ anchorConversationKey: key('f'), subFocusId: null }]);
+      const rowsBefore = focus.rows();
+      await run(['record-sub-focus', '--area', 'fa_releases', write('s2.json', answer)]);
+      // f's placement and the pass row.
+      expect(focus.rows() - rowsBefore).toBe(2);
+      expect(run(['sub-focus-input']).due).toEqual([]);
+      expect(readFocus(database, { localDeviceId: '' }).subFocusPlacementFor(key('a'), 'fa_releases')).toEqual({ placedBy: 'router', subFocusId: null });
+      // Grouping one of them now is a change, and is saved.
+      focus.insert(placementRowFields({ anchorConversationKey: key('f'), focusAreaId: 'other', placedBy: 'owner', evidence: 'Moved by you in My Work.' }));
+      const next = run(['sub-focus-input', '--area', 'fa_releases']);
+      const regrouped = validateSubFocusAnswer({ groups: [], newGroups: [{ name: 'Docs', anchors: [key('a'), key('b')] }], ungrouped: [key('c')] }, next).subFocus;
+      expect(regrouped.newSubFocuses).toEqual([{ name: 'Docs', anchorConversationKeys: [key('a'), key('b')] }]);
+      expect(regrouped.placements).toEqual([]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('refuses a new group named like a listed sub focus, and the retry puts its requests in that sub focus', async () => {
+    const dir = ledgerDir();
+    try {
+      const { focus, run, write } = await releases(dir);
+      await run(['record-sub-focus', '--area', 'fa_releases', write('s1.json', { groups: [], newGroups: [{ name: 'Announcement images', anchors: [key('d'), key('e')] }], ungrouped: [key('a'), key('b'), key('c')] })]);
+      focus.insert(placementRowFields({ anchorConversationKey: key('f'), focusAreaId: 'fa_releases', placedBy: 'owner', evidence: 'Moved by you in My Work.' }));
+      const input = run(['sub-focus-input', '--area', 'fa_releases']);
+      const { subFocusId } = input.subFocuses[0];
+      const answer = { groups: [], newGroups: [{ name: ' announcement  IMAGES ', anchors: [key('f')] }], ungrouped: [key('a'), key('b'), key('c')] };
+      expect(() => validateSubFocusAnswer(answer, input)).toThrow(`newGroups[0] is named "announcement  IMAGES", like the listed sub focus ${subFocusId}. Put its requests in "groups" with "subFocusId": "${subFocusId}" instead of making a second one.`);
+      const coerced = validateSubFocusAnswer(answer, input, { coerce: true });
+      expect(coerced.subFocus.newSubFocuses).toEqual([]);
+      expect(coerced.subFocus.placements).toEqual([{ anchorConversationKey: key('f'), subFocusId }]);
+      // A different name is a new sub focus as before.
+      expect(validateSubFocusAnswer({ ...answer, newGroups: [{ name: 'Announcement copy', anchors: [key('f'), key('a')] }], ungrouped: [key('b'), key('c')] }, input).subFocus.newSubFocuses).toEqual([{ name: 'Announcement copy', anchorConversationKeys: [key('f'), key('a')] }]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('the retry names each new group it dropped, so the refresh can report it; a group of one the model wrote is not a drop', async () => {
+    const dir = ledgerDir();
+    try {
+      const { run } = await releases(dir);
+      const input = run(['sub-focus-input', '--area', 'fa_releases']);
+      const answer = { groups: [], ungrouped: [], newGroups: [
+        { name: 'x'.repeat(81), anchors: [key('a'), key('b')] },
+        { name: 'Announcement images', anchors: [key('d'), key('zzz')] },
+        { name: 'Lonely', anchors: [key('c')] },
+      ] };
+      expect(() => validateSubFocusAnswer(answer, input)).toThrow(/newGroups\[0\]\.name/);
+      const dropped = new Set<string>();
+      const body = validateSubFocusAnswer(answer, input, { coerce: true, droppedNewGroups: dropped });
+      expect([...dropped]).toEqual(['newGroups[0]', 'newGroups[1]']);
+      expect(body.subFocus.newSubFocuses).toEqual([]);
+      // Nothing is lost: every listed request is recorded ungrouped.
+      expect(body.subFocus.placements.map((placement) => placement.anchorConversationKey).sort()).toEqual(RELEASES.map(key).sort());
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('a failed pass keeps its area from being due until its set of requests changes, and an answered pass clears it', async () => {
+    const dir = ledgerDir();
+    try {
+      const { database, focus, run, write } = await releases(dir);
+      const releasesArea = { focusAreaId: 'fa_releases', name: 'Releases', requests: 5 };
+      const { passHash } = run(['sub-focus-input', '--area', 'fa_releases']);
+      // The refresh records a failed pass on the requests it looked at (refresh-task.ts).
+      await focus.save({ placements: [], proposals: [], subFocus: { focusAreaId: 'fa_releases', newSubFocuses: [], placements: [], passHash: null, failedPassHash: passHash } });
+      expect(run(['sub-focus-input'])).toEqual({ due: [], failed: [releasesArea] });
+      expect(refreshNeeds({ dir, database, now: NOW, localDeviceId: '' })).toMatchObject({ subFocusDue: 0, subFocusFailed: 1 });
+      // Not an answered pass: nothing was grouped, and the pass record names no set.
+      expect(readFocus(database, { localDeviceId: '' }).subFocusPassHashes.has('fa_releases')).toBe(false);
+      // A request joins the area: a new set, so it is due again.
+      focus.insert(placementRowFields({ anchorConversationKey: key('f'), focusAreaId: 'fa_releases', placedBy: 'owner', evidence: 'Moved by you in My Work.' }));
+      expect(run(['sub-focus-input'])).toEqual({ due: [{ ...releasesArea, requests: 6 }], failed: [] });
+      expect(refreshNeeds({ dir, database, now: NOW, localDeviceId: '' })).toMatchObject({ subFocusDue: 1, subFocusFailed: 0 });
+      // That pass is answered, which clears the failure: moving the request out again is a change, so the area is due.
+      await run(['record-sub-focus', '--area', 'fa_releases', write('s.json', { groups: [], newGroups: [], ungrouped: [...RELEASES, 'f'].map(key) })]);
+      expect(run(['sub-focus-input'])).toEqual({ due: [], failed: [] });
+      focus.insert(placementRowFields({ anchorConversationKey: key('f'), focusAreaId: 'other', placedBy: 'owner', evidence: 'Moved by you in My Work.' }));
+      expect(run(['sub-focus-input'])).toEqual({ due: [releasesArea], failed: [] });
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('an area with fewer than four placed requests is never due, and a suggested area is never grouped', async () => {
+    const dir = ledgerDir();
+    try {
+      const { database, run, focus } = await releases(dir, ['a', 'b', 'c']);
+      expect(run(['sub-focus-input']).due).toEqual([]);
+      expect(refreshNeeds({ dir, database, now: NOW, localDeviceId: '' }).subFocusDue).toBe(0);
+      // A fourth request makes two groups of two possible.
+      focus.insert(placementRowFields({ anchorConversationKey: key('f'), focusAreaId: 'fa_releases', placedBy: 'owner', evidence: 'Moved by you in My Work.' }));
+      expect(run(['sub-focus-input']).due.map((area: any) => area.requests)).toEqual([4]);
+      // The same area back among suggestions: not kept, so not grouped.
+      focus.area('fa_releases', 'Releases', 'suggested', 'owner');
+      expect(run(['sub-focus-input']).due).toEqual([]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe('request titles', () => {
+  it('a title is still the placeholder when it is the opening ask copied, in any case or with a closing period', () => {
+    expect(placeholderTitleFromAsk('figure it out')).toBe('figure it out');
+    expect(placeholderTitleFromAsk(null)).toBe('Untitled request');
+    expect(hasPlaceholderTitle({ title: 'Figure it out.', anchorAsk: { text: 'figure it out' } })).toBe(true);
+    expect(hasPlaceholderTitle({ title: 'Fix the checkout page loading error', anchorAsk: { text: 'figure it out' } })).toBe(false);
+    // Words the ask starts with are a copy too, wherever a grouping answer ended its first sentence, with or without markdown.
+    expect(hasPlaceholderTitle({ title: 'check the status; the deploy looked stuck', anchorAsk: { text: 'check the status; the deploy looked stuck since noon' } })).toBe(true);
+    expect(hasPlaceholderTitle({ title: 'look at `refresh-task.ts` and figure it out', anchorAsk: { text: 'look at `refresh-task.ts` and figure it out' } })).toBe(true);
+    expect(hasPlaceholderTitle({ title: 'hmm let us look at the refresh', anchorAsk: { text: 'hmm\nlet us look at the refresh task' } })).toBe(true);
+    expect(hasPlaceholderTitle({ title: 'Release cards for the launch page', anchorAsk: { text: 'Build the release cards' } })).toBe(false);
+    // The judge titles from the ask as grouping-input shows it (400 characters), so a GOAL line past that is not the placeholder.
+    const longAsk = `${'Context about the release. '.repeat(16)}\nGOAL: ship the release cards`;
+    expect(placeholderTitleFromAsk(longAsk)).toBe('Context about the release.');
+    expect(hasPlaceholderTitle({ title: 'Context about the release.', anchorAsk: { text: longAsk } })).toBe(true);
+  });
+
+  it('naming round trip: only requests still titled with their ask are listed, with their review, and each is named once', () => {
+    const dir = ledgerDir();
+    try {
+      const database = fixtureDatabase();
+      let output: any;
+      const run = (argv: string[]) => { runCli(argv, { dir, database, now: NOW, print: (value: unknown) => { output = value; }, localDeviceId: '' }); return output; };
+      const write = (name: string, value: unknown) => { const path = join(dir, name); writeFileSync(path, JSON.stringify(value)); return path; };
+      // The card request has a written title; the pricing request still shows its ask, as the judge leaves it.
+      run(['apply', write('decisions.json', { groups: [
+        { title: 'Release cards', conversations: [key('a'), key('b')], links: [{ kind: 'shared-work-list', conversations: [key('a'), key('b')], evidence: 'work list "release-cards"' }] },
+        { title: placeholderTitleFromAsk('Write the pricing page'), conversations: [key('c')] },
+      ] })]);
+      const pricing = groupIdFor(key('c'));
+      run(['record-progress', write('review.json', { groupId: pricing, state: 'in-progress', percent: 40, summary: 'Pricing page drafted with three plans.', reviewBasis: run(['show', pricing]).reviewBasis })]);
+
+      const input = run(['title-input']);
+      expect(input).toMatchObject({ remaining: 0, requests: [{ groupId: pricing, title: 'Write the pricing page', summary: 'Pricing page drafted with three plans.', conversationAsks: ['Write the pricing page'] }] });
+      expect(input.requests).toHaveLength(1);
+
+      // The ask copied again, or a request the ledger does not hold, is refused before anything is written.
+      const before = readFileSync(join(dir, 'request-groups.json'), 'utf8');
+      expect(() => run(['record-titles', write('titles.json', { titles: [{ groupId: pricing, title: 'write the pricing page.' }] })])).toThrow(/repeats the owner's ask/);
+      expect(() => run(['record-titles', write('titles.json', { titles: [{ groupId: pricing, title: 'Write the pricing' }] })])).toThrow(/repeats the owner's ask/);
+      expect(() => run(['record-titles', write('titles.json', { titles: [{ groupId: 'g_000000000000', title: 'Pricing page with three plans' }] })])).toThrow(/unknown group/);
+      expect(readFileSync(join(dir, 'request-groups.json'), 'utf8')).toBe(before);
+
+      expect(run(['record-titles', write('titles.json', { titles: [{ groupId: pricing, title: 'Pricing page with three plans' }] })])).toEqual({ titled: 1, kept: 0 });
+      expect(readLedger(dir).groups.groups[pricing].title).toBe('Pricing page with three plans');
+      expect(run(['title-input']).requests).toEqual([]);
+      // A late answer for a request named meanwhile (another device, a second run) keeps the written title.
+      expect(run(['record-titles', write('titles.json', { titles: [{ groupId: pricing, title: 'Three-plan pricing page' }] })])).toEqual({ titled: 0, kept: 1 });
+      expect(readLedger(dir).groups.groups[pricing].title).toBe('Pricing page with three plans');
+      expect(readLedger(dir).groups.groups[groupIdFor(key('a'))].title).toBe('Release cards');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('a naming answer names every listed request once; the refresh\'s retry drops what it would refuse', () => {
+    const input = { requests: [{ groupId: 'g_000000000001', title: 'figure it out', firstAsk: 'figure it out' }, { groupId: 'g_000000000002', title: 'check the status', firstAsk: 'check the status' }] };
+    const named = (title1: string, title2: string) => ({ titles: [{ groupId: 'g_000000000001', title: title1 }, { groupId: 'g_000000000002', title: title2 }] });
+    expect(validateTitleAnswer(named('Fix the checkout page loading error', 'Status of the v16 release'), input).titles.map((entry) => entry.title))
+      .toEqual(['Fix the checkout page loading error', 'Status of the v16 release']);
+    expect(() => validateTitleAnswer({ titles: [{ groupId: 'g_000000000001', title: 'Fix the checkout page loading error' }] }, input)).toThrow(/missing g_000000000002/);
+    expect(() => validateTitleAnswer(named('Figure it out.', 'Status of the v16 release'), input)).toThrow(/titles\[0\]\.title repeats the owner's ask/);
+    expect(() => validateTitleAnswer(named('Figure it', 'Status of the v16 release'), input)).toThrow(/titles\[0\]\.title repeats the owner's ask/);
+    expect(() => validateTitleAnswer({ titles: [...named('A', 'B').titles, { groupId: 'g_000000000003', title: 'C' }] }, input)).toThrow(/not asked about/);
+    expect(() => validateTitleAnswer({ titles: [...named('A', 'B').titles, { groupId: 'g_000000000001', title: 'C' }] }, input)).toThrow(/a second time/);
+    expect(() => validateTitleAnswer(named('x'.repeat(121), 'B'), input)).toThrow(/must be 1–120/);
+    // On the retry a refused title is dropped and its request keeps the placeholder until a later run.
+    expect(validateTitleAnswer(named('figure it out', 'Status of the v16 release'), input, { coerce: true }))
+      .toEqual({ titles: [{ groupId: 'g_000000000002', title: 'Status of the v16 release' }] });
+  });
+});
+
 function saveGoals(database: Database, generatedAt: string) {
   const write = database.prepare('INSERT INTO work_state_entries (project, list_name, fields, created_at_epoch) VALUES (?, ?, ?, ?)');
   write.run('owner', 'owner-goals', JSON.stringify({ human_summary: 'Ship the cards.', generated_at: generatedAt }), 1);
@@ -790,9 +1665,99 @@ function focusFixture(database: Database) {
 function cliRunner(dir: string, database: Database, saveFocus: (body: RouterFocusBody) => { placed: number; focusAreaIds: string[] }) {
   let output: any;
   const options = (now: number) => ({ dir, database, now, print: (value: unknown) => { output = value; }, saveFocus, localDeviceId: '' });
-  const run = (argv: string[], now = NOW): any => argv[0] === 'record-focus'
+  const run = (argv: string[], now = NOW): any => argv[0] === 'record-focus' || argv[0] === 'record-sub-focus'
     ? Promise.resolve().then(() => runCli(argv, options(now))).then(() => output)
     : (runCli(argv, options(now)), output);
   const write = (name: string, value: unknown) => { const path = join(dir, name); writeFileSync(path, JSON.stringify(value)); return path; };
   return { run, write };
 }
+
+it('persists only fingerprints of current, valid semantic pairs, without changing saved rules', () => {
+  const dir = ledgerDir(), database = fixtureDatabase();
+  try {
+    const scope = { scopeTier: 'project' as const, scopeName: 'org/web', when: 'files: docs/**' };
+    const left = '引用必须给出原始链接。', right = 'Cite the original link for every reference.';
+    const add = (then: string, ruleId: string) => database.prepare(
+      'INSERT INTO work_state_entries (project, list_name, fields, created_at_epoch) VALUES (?, ?, ?, ?)',
+    ).run('home', MY_RULES_LIST, JSON.stringify(ruleRowFields({ ...scope, then, ruleId, setBy: 'owner', status: 'on',
+      source: 'you', timesSeen: 1, quotes: [], latestAt: null, replacedBy: null, replacedAt: null })), NOW);
+    add(left, 'own_left');
+    add(right, 'own_right');
+    const file = join(dir, 'model.json');
+    const pair = { ...scope, left, right };
+    writeFileSync(file, JSON.stringify({ narrative: 'Story.', preferences: [], mergeSuggestions: [pair,
+      { ...pair, right: 'Made up.' }, { ...pair, scopeName: 'elsewhere' }, { ...pair, when: '' }, null, {}] }));
+    runCli(['record-story', file], { database, dir, now: NOW, localDeviceId: '', print: () => {} });
+    const story = readLedger(dir).story;
+    expect(story.ruleMergePairs).toHaveLength(1);
+    expect(story.ruleMergePairs[0]).toMatch(/^pref_[a-f0-9]{12}:pref_[a-f0-9]{12}$/);
+    expect(JSON.stringify(story)).not.toContain(left);
+    expect(database.prepare('SELECT count(*) AS n FROM work_state_entries').get()).toEqual({ n: 2 });
+  } finally { database.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+it('keeps group membership index in sync when conversations move across groups in applyGroupDecisions', () => {
+  const c1 = key('s1'), c2 = key('s2'), c3 = key('s3');
+
+  // Start First before projects were known (NO_PROJECT) with c1 and c2, and Second in beta/other.
+  const initial = applyGroupDecisions(null, {
+    groups: [
+      { title: 'First', conversations: [c1, c2], links: [{ kind: 'agent-judgment', conversations: [c1, c2], evidence: 'paired' }] },
+      { title: 'Second', conversations: [c3], links: [] },
+    ],
+  }, NOW, { projectOf: new Map([[c3, 'beta/other']]) });
+
+  // Once projects are known (c1 in alpha/app, c2 in beta/other), move c2 into Second and then update First in the same
+  // batch. A stale membership index would keep c2 on First and throw a cross-project error when updating First.
+  const projectOf = new Map([[c1, 'alpha/app'], [c2, 'beta/other'], [c3, 'beta/other']]);
+  const moved = applyGroupDecisions(initial, {
+    groups: [
+      { title: 'Second expanded', conversations: [c3, c2], links: [{ kind: 'agent-judgment', conversations: [c3, c2], evidence: 'reassigned' }] },
+      { title: 'First trimmed', conversations: [c1], links: [] },
+    ],
+  }, NOW + 1000, { projectOf });
+
+  const firstId = moved.conversations[c1];
+  const secondId = moved.conversations[c3];
+  expect(moved.conversations[c2]).toBe(secondId);
+  expect(moved.groups[firstId].projectRoot).toBe('alpha');
+  expect(moved.groups[secondId].projectRoot).toBe('beta');
+  expect(moved.groups[firstId].links).toEqual([]);
+  expect(moved.groups[secondId].links).toHaveLength(1);
+});
+
+it('grounds story preference quotes with whitespace, smart quotes, prefixes, ellipsis, and emoji via prefilter', () => {
+  const dir = ledgerDir(), database = fixtureDatabase();
+  try {
+    let output: { refusedPreferences?: Array<{ preference: string }> } | undefined;
+    const run = (args: string[], value: unknown) => {
+      const file = join(dir, 'input.json');
+      writeFileSync(file, JSON.stringify(value));
+      runCli([...args, file], { database, dir, now: NOW, localDeviceId: '', print: (v: unknown) => { output = v as typeof output; } });
+    };
+    const insertPrompt = database.prepare('INSERT INTO user_prompts (session_db_id, prompt_number, prompt_text, created_at_epoch) VALUES (?, ?, ?, ?)');
+    insertPrompt.run(1, 2, 'Always\t\trun\n\u3000"bun test"\u201d before   pushing 🚀 changes', NOW - 9_000);
+    insertPrompt.run(1, 3, 'Keep diffs focused and verify every edge case', NOW - 8_000);
+
+    run(['apply'], { groups: [{ title: 'Release cards', conversations: [key('a')] }] });
+    run(['record-progress'], {
+      groupId: groupIdFor(key('a')), state: 'in-progress', percent: 45,
+      summary: 'Writing.', reviewBasis: { checkedThrough: new Date(NOW).toISOString(), conversations: [key('a')] },
+    });
+
+    run(['record-story'], {
+      narrative: 'Story narrative.',
+      preferences: [
+        // Prefix overlap ("run 'bun test'") + smart quotes + irregular whitespace + emoji + ellipsis
+        { preference: 'Run bun test', scopeTier: 'everywhere', quotes: [{ quote: "run 'bun test'", at: null }] },
+        { preference: 'Run bun test before pushing', scopeTier: 'everywhere', quotes: [{ quote: "run 'bun test'…pushing 🚀", at: null }] },
+        { preference: 'Keep diffs focused', scopeTier: 'everywhere', quotes: [{ quote: 'keep diffs focused...edge case', at: null }] },
+        { preference: 'Fabricated rule', scopeTier: 'everywhere', quotes: [{ quote: 'never actually said by owner', at: null }] },
+      ],
+    });
+
+    const kept = readLedger(dir).story.preferences.map((p: { preference: string }) => p.preference);
+    expect(kept).toEqual(['Run bun test', 'Run bun test before pushing', 'Keep diffs focused']);
+    expect(output?.refusedPreferences?.map((r: { preference: string }) => r.preference)).toEqual(['Fabricated rule']);
+  } finally { database.close(); rmSync(dir, { recursive: true, force: true }); }
+});

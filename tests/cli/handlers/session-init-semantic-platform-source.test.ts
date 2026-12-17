@@ -1,89 +1,73 @@
-import { afterAll, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
-import { homedir } from 'os';
-import { join } from 'path';
-
+import { afterEach, describe, expect, it } from 'bun:test';
+import { sessionInitHandler, setSessionInitDependenciesForTesting } from '../../../src/cli/handlers/session-init.js';
+import { SEMANTIC_CONTEXT_MIN_QUERY_CHARS } from '../../../src/shared/semantic-context.js';
 import { HOOK_TIMEOUTS } from '../../../src/shared/hook-constants.js';
-import * as realSettingsDefaultsManager from '../../../src/shared/SettingsDefaultsManager.js';
-import * as realHookSettings from '../../../src/shared/hook-settings.js';
-import * as realWorkerUtils from '../../../src/shared/worker-utils.js';
+import { SettingsDefaultsManager } from '../../../src/shared/SettingsDefaultsManager.js';
+import type { ServerClient } from '../../../src/services/hooks/server-client.js';
 
-const realSettingsSnapshot = { ...realSettingsDefaultsManager };
-const realHookSettingsSnapshot = { ...realHookSettings };
-const realWorkerUtilsSnapshot = { ...realWorkerUtils };
-const originalInternalEnv = process.env.CLAUDE_MEM_INTERNAL;
 const SESSION_INIT_TIMEOUT_MS = HOOK_TIMEOUTS.SESSION_INIT_REQUEST;
 
-mock.module('../../../src/shared/SettingsDefaultsManager.js', () => ({
-  SettingsDefaultsManager: {
-    get: (key: string) => {
-      if (key === 'CLAUDE_MEM_DATA_DIR') return join(homedir(), '.claude-mem');
-      return '';
-    },
-    getInt: () => 0,
-    loadFromFile: () => ({
-      CLAUDE_MEM_EXCLUDED_PROJECTS: '',
-      CLAUDE_MEM_RUNTIME: 'worker',
-      CLAUDE_MEM_SEMANTIC_INJECT: 'true',
-      CLAUDE_MEM_SEMANTIC_INJECT_LIMIT: '7',
-    }),
-  },
-}));
-
-mock.module('../../../src/shared/hook-settings.js', () => ({
-  loadFromFileOnce: () => ({
-    CLAUDE_MEM_EXCLUDED_PROJECTS: '',
-    CLAUDE_MEM_RUNTIME: 'worker',
-    CLAUDE_MEM_SEMANTIC_INJECT: 'true',
-    CLAUDE_MEM_SEMANTIC_INJECT_LIMIT: '7',
-  }),
-}));
-
-const workerCallLog: Array<{ path: string; method: string; body: unknown }> = [];
-
-mock.module('../../../src/shared/worker-utils.js', () => ({
-  executeWithWorkerFallback: async (apiPath: string, method: string, body: unknown) => {
-    workerCallLog.push({ path: apiPath, method, body });
-    if (apiPath === '/api/sessions/init') {
-      return { sessionDbId: 42, promptNumber: 1 };
-    }
-    if (apiPath === '/api/context/semantic') {
-      return { context: 'semantic context', count: 1 };
-    }
-    throw new Error(`Unexpected worker call: ${apiPath}`);
-  },
-  isWorkerFallback: () => false,
-}));
-
-import { logger } from '../../../src/utils/logger.js';
-
-let loggerSpies: ReturnType<typeof spyOn>[] = [];
-
-beforeEach(() => {
-  delete process.env.CLAUDE_MEM_INTERNAL;
-  workerCallLog.length = 0;
-  loggerSpies.forEach(spy => spy.mockRestore());
-  loggerSpies = [
-    spyOn(logger, 'info').mockImplementation(() => {}),
-    spyOn(logger, 'debug').mockImplementation(() => {}),
-    spyOn(logger, 'warn').mockImplementation(() => {}),
-    spyOn(logger, 'error').mockImplementation(() => {}),
-    spyOn(logger, 'failure').mockImplementation(() => {}),
-  ];
-});
-
-afterAll(() => {
-  if (originalInternalEnv === undefined) {
-    delete process.env.CLAUDE_MEM_INTERNAL;
-  } else {
-    process.env.CLAUDE_MEM_INTERNAL = originalInternalEnv;
-  }
-  loggerSpies.forEach(spy => spy.mockRestore());
-  mock.module('../../../src/shared/SettingsDefaultsManager.js', () => realSettingsSnapshot);
-  mock.module('../../../src/shared/hook-settings.js', () => realHookSettingsSnapshot);
-  mock.module('../../../src/shared/worker-utils.js', () => realWorkerUtilsSnapshot);
-});
-
 describe('sessionInitHandler semantic injection platform source', () => {
+  afterEach(() => setSessionInitDependenciesForTesting());
+
+  for (const runtime of ['worker', 'server'] as const) {
+    for (const sharing of [false, true]) {
+      it(`${runtime} searches only public text with cross-platform sharing ${sharing ? 'on' : 'off'}`, async () => {
+        const starts: string[] = [];
+        const searches: Record<string, unknown>[] = [];
+        const client = {
+          startSession: async ({ platformSource }: { platformSource: string }) => { starts.push(platformSource); },
+          semanticContext: async (input: Record<string, unknown>) => {
+            searches.push(input);
+            return { context: 'matched', count: 1 };
+          },
+        } as unknown as ServerClient;
+        setSessionInitDependenciesForTesting({
+          shouldTrackProject: () => true,
+          getSessionInitRequestTimeoutMs: () => SESSION_INIT_TIMEOUT_MS,
+          loadFromFileOnce: () => ({
+            ...SettingsDefaultsManager.getAllDefaults(),
+            CLAUDE_MEM_SEMANTIC_INJECT: 'true',
+            CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES: String(sharing),
+          }),
+          resolveRuntimeContext: () => runtime === 'server'
+            ? { runtime, projectId: 'shared', serverBaseUrl: 'http://server.test', client }
+            : { runtime },
+          executeWithWorkerFallback: async <T>(path: string, _method: string, body?: unknown) => {
+            const payload = body as Record<string, unknown>;
+            if (path === '/api/sessions/init') {
+              starts.push(String(payload.platformSource));
+              return { sessionDbId: 42, promptNumber: 1 } as T;
+            }
+            if (path !== '/api/context/semantic') throw new Error(`Unexpected call ${path}`);
+            searches.push(payload);
+            return { context: 'matched', count: 1 } as T;
+          },
+        });
+
+        const submit = (prompt: string) => sessionInitHandler.execute({
+          sessionId: 'shared', cwd: '/tmp/semantic-test', platform: runtime === 'server' ? 'cursor' : 'codex-cli', prompt,
+        });
+        const source = runtime === 'server' ? 'cursor' : 'codex';
+        const hidden = '<private>hidden text</private><claude-mem-context>previous note</claude-mem-context>';
+        const visible = 'a'.repeat(SEMANTIC_CONTEXT_MIN_QUERY_CHARS);
+        await submit(hidden);
+        await submit(visible.slice(1) + hidden);
+        expect(searches).toHaveLength(0);
+        const result = await submit(visible + hidden);
+        expect(starts).toEqual([source, source, source]);
+        expect(searches).toHaveLength(1);
+        expect(searches[0][runtime === 'server' ? 'query' : 'q']).toBe(visible);
+        if (sharing) expect(searches[0]).not.toHaveProperty('platformSource');
+        else expect(searches[0].platformSource).toBe(source);
+        expect(result.hookSpecificOutput?.additionalContext).toBe('matched');
+        // An Antigravity turn with any private block stays out of semantic search entirely (#7262).
+        await sessionInitHandler.execute({ sessionId: 'agy-private', cwd: '/tmp/semantic-test', platform: 'agy', prompt: visible + hidden });
+        expect(searches).toHaveLength(1);
+      });
+    }
+  }
+
   it('includes normalized platformSource in semantic context request payload', async () => {
     const env = { ...process.env };
     delete env.CLAUDE_MEM_INTERNAL;

@@ -9,11 +9,13 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { gunzipSync } from "node:zlib";
 import { treeSitterBinaryName } from "./tree-sitter-bin-name.js";
-import { isExecutableFile } from "./tree-sitter-bin-path.js";
+import { hasIndependentTreeSitterOnPath, isExecutableFile } from "./tree-sitter-bin-path.js";
 import {
   glibcCompatibleTreeSitterBuild,
   pinnedTreeSitterExecutableSha256,
+  treeSitterReleaseAssetUrl,
   type GlibcCompatibleTreeSitterBuild,
 } from "./tree-sitter-cli-checksums.js";
 import { condaPackageUnsupportedReason, treeSitterExecutableFromCondaPackage } from "./tree-sitter-cli-conda.js";
@@ -131,16 +133,94 @@ function sha256OfBytes(bytes: Buffer): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
+function treeSitterCliPackageVersion(cliDir: string): string | undefined {
+  try {
+    return String((JSON.parse(readFileSync(join(cliDir, "package.json"), "utf-8")) as { version?: unknown }).version);
+  } catch {
+    return undefined;
+  }
+}
+
 /** Where a glibc-compatible build comes from; tests replace both. */
 export interface GlibcCompatibleFallback {
   buildFor: (version: string) => GlibcCompatibleTreeSitterBuild | undefined;
   download: (url: string, timeoutMs: number) => Promise<Buffer>;
 }
 
-async function downloadArchive(url: string, timeoutMs: number): Promise<Buffer> {
+/**
+ * The pinned assets are a few megabytes; a mirror or a proxy that answers with
+ * more is not the asset, and buffering it would defeat the digest check that
+ * runs on the whole buffer afterwards.
+ */
+export const MAX_TREE_SITTER_DOWNLOAD_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Read a downloaded body of at most `maxBytes`, then cancel the rest. A body
+ * past the cap is an error, never a truncated buffer: the digest below is
+ * checked on the whole buffer, so it can only protect what fits.
+ *
+ * Kept in this module (like its siblings) so it stays free of imports beyond
+ * node builtins: the npx installer and the worker share this file.
+ */
+async function readCappedBodyBytes(response: Response, maxBytes: number): Promise<Buffer> {
+  if (!response.body) return Buffer.alloc(0);
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let bytesRead = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytesRead += value.byteLength;
+      if (bytesRead > maxBytes) {
+        throw new Error(`the download exceeds the ${maxBytes} byte cap`);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    try {
+      await reader.cancel();
+    } catch {
+      // The body already finished or already failed; the error above wins.
+    }
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, bytesRead);
+}
+
+/** Exported for its size-cap test: both the fallback and the release-asset path default to it. */
+export async function downloadArchive(url: string, timeoutMs: number): Promise<Buffer> {
   const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), redirect: "follow" });
   if (!response.ok) throw new Error(`GET ${url} answered HTTP ${response.status}`);
-  return Buffer.from(await response.arrayBuffer());
+  return readCappedBodyBytes(response, MAX_TREE_SITTER_DOWNLOAD_BYTES);
+}
+
+/** Fetches the gzipped release executable; tests replace it. */
+export type TreeSitterReleaseAssetDownload = (url: string, timeoutMs: number) => Promise<Buffer>;
+
+/**
+ * Put the release executable of `version` at `stagedExecutable` without
+ * install.js: fetch the asset install.js would, and keep it only when it
+ * unpacks to the pinned SHA-256. install.js turns keep-alive off and has no
+ * error handler, so on some networks its request is reset every time, or it
+ * exits 0 on a truncated file, while a plain fetch of the same URL succeeds.
+ */
+async function downloadReleaseExecutable(
+  version: string,
+  pinnedSha256: string,
+  stagedExecutable: string,
+  timeoutMs: number,
+  download: TreeSitterReleaseAssetDownload,
+): Promise<void> {
+  const url = treeSitterReleaseAssetUrl(version);
+  if (!url) throw new Error(`no release asset is known for ${process.platform}-${process.arch}`);
+  const executable = gunzipSync(await download(url, timeoutMs));
+  const executableSha256 = sha256OfBytes(executable);
+  if (executableSha256 !== pinnedSha256) {
+    throw new Error(`${url} unpacks to SHA-256 ${executableSha256}, not the pinned ${pinnedSha256}; it was not run`);
+  }
+  writeFileSync(stagedExecutable, executable);
+  chmodSync(stagedExecutable, 0o755);
 }
 
 const CONDA_FORGE_FALLBACK: GlibcCompatibleFallback = {
@@ -216,21 +296,60 @@ export type TreeSitterCliBinarySource = "already-usable" | "release" | "glibc-co
  * GLIBC_COMPATIBLE_TREE_SITTER_BUILDS. Resolves to where the working
  * executable came from.
  *
- * `pinnedSha256ForVersion` and `glibcFallback` exist for tests; callers pass none.
+ * When install.js fails or leaves anything but the pinned executable, the same
+ * release asset is fetched directly, once, in what is left of
+ * `installTimeoutMs`, and passes the same two checks. If that fails too, the
+ * install.js error is thrown with the direct download's reason appended.
+ *
+ * `pinnedSha256ForVersion`, `glibcFallback` and `downloadReleaseAsset` exist
+ * for tests. The installer also accepts an independent PATH CLI before
+ * downloading a replacement.
  */
 export async function ensureTreeSitterCliBinary(
   pluginRoot: string,
   installTimeoutMs: number,
   pinnedSha256ForVersion: (version: string) => string | undefined = pinnedTreeSitterExecutableSha256,
   glibcFallback: GlibcCompatibleFallback = CONDA_FORGE_FALLBACK,
+  downloadReleaseAsset: TreeSitterReleaseAssetDownload = downloadArchive,
+  allowPathFallback = false,
 ): Promise<TreeSitterCliBinarySource> {
   const cliDir = treeSitterCliPackageDir(pluginRoot);
   if (existsSync(cliDir) && !statSync(cliDir).isDirectory()) {
     throw new Error(`tree-sitter-cli package path is not a directory: ${cliDir}`);
   }
   const existingBinaryPath = treeSitterCliBinaryPath(pluginRoot);
-  const existingProbe = await answersTreeSitterVersion(existingBinaryPath);
-  if (existingProbe.usable) return "already-usable";
+  let intactProbe: TreeSitterCliVersionProbe | undefined;
+  let needsVerifiedReplacement = false;
+
+  // An existing executable is hashed before it is run: a replaced or stale
+  // binary must never execute, not even for the --version probe (#6404). A
+  // binary with no pinned digest is treated as unverified, not as usable.
+  if (existsSync(existingBinaryPath)) {
+    const existingVersion = treeSitterCliPackageVersion(cliDir);
+    const existingPin = existingVersion === undefined ? undefined : pinnedSha256ForVersion(existingVersion);
+    const fallbackPin = existingVersion === undefined ? undefined : glibcFallback.buildFor(existingVersion)?.executableSha256;
+    let existingSha256 = "(unreadable)";
+    try {
+      existingSha256 = sha256OfFile(existingBinaryPath);
+    } catch {
+      // Fall through to the download; it cannot make things worse.
+    }
+    const matchesRelease = existingSha256 === existingPin;
+    const isPinned = matchesRelease || existingSha256 === fallbackPin;
+    // The runtime prefers the package binary; PATH must not leave an
+    // unverified executable in place for it to run.
+    needsVerifiedReplacement = !isPinned;
+    if (isPinned && isExecutableFile(existingBinaryPath)) {
+      const probe = await answersTreeSitterVersion(existingBinaryPath);
+      if (probe.usable) return "already-usable";
+      // Only a failed release executable rules out reinstalling the release.
+      if (matchesRelease) intactProbe = probe;
+    }
+  }
+
+  if (allowPathFallback && !needsVerifiedReplacement && hasIndependentTreeSitterOnPath(cliDir, process.env.PATH ?? "")) {
+    return "already-usable";
+  }
 
   const installScript = join(cliDir, "install.js");
   if (!existsSync(installScript)) {
@@ -270,33 +389,44 @@ export async function ensureTreeSitterCliBinary(
   // instead of burning a download on every worker start. A corrupt or stale
   // binary (SHA mismatch) still falls through to the download below, as does
   // a binary that merely lost its executable bit: the download restores 755.
-  if (existsSync(existingBinaryPath)) {
-    let existingSha256 = "(unreadable)";
-    try {
-      existingSha256 = sha256OfFile(existingBinaryPath);
-    } catch {
-      // Fall through to the download; it cannot make things worse.
-    }
-    if (existingSha256 === pinnedSha256 && isExecutableFile(existingBinaryPath)) {
-      return await useGlibcCompatibleBuildOrThrow(existingProbe, new Error(
-        `The tree-sitter ${version} executable at ${existingBinaryPath} is intact (SHA-256 matches the pinned value) `
-        + `but ${TREE_SITTER_CLI_CANNOT_RUN}${existingProbe.reason ? `: ${existingProbe.reason}` : ""}. `
-        + "smart_search, smart_outline and smart_unfold cannot parse here, and the File Read Gate stays off.",
-      ));
-    }
+  if (intactProbe !== undefined) {
+    return await useGlibcCompatibleBuildOrThrow(intactProbe, new Error(
+      `The tree-sitter ${version} executable at ${existingBinaryPath} is intact (SHA-256 matches the pinned value) `
+      + `but ${TREE_SITTER_CLI_CANNOT_RUN}${intactProbe.reason ? `: ${intactProbe.reason}` : ""}. `
+      + "smart_search, smart_outline and smart_unfold cannot parse here, and the File Read Gate stays off.",
+    ));
   }
 
   // Inside the package, so the final rename stays on one filesystem.
   const stagingDir = mkdtempSync(join(cliDir, ".provision-"));
+  const deadline = Date.now() + installTimeoutMs;
   try {
-    const installOutput = await runInstallScript(installScript, stagingDir, installTimeoutMs);
     const stagedExecutable = join(stagingDir, treeSitterBinaryName());
-    const downloadedSha256 = existsSync(stagedExecutable) ? sha256OfFile(stagedExecutable) : "(no file)";
-    if (downloadedSha256 !== pinnedSha256) {
-      throw Object.assign(
-        new Error(`The downloaded tree-sitter ${version} executable has SHA-256 ${downloadedSha256}, not the pinned ${pinnedSha256}; it was not run`),
-        installOutput,
-      );
+    let installOutput: { stdout: string; stderr: string } | undefined;
+    let installFailure: Error | undefined;
+    try {
+      installOutput = await runInstallScript(installScript, stagingDir, installTimeoutMs);
+      const downloadedSha256 = existsSync(stagedExecutable) ? sha256OfFile(stagedExecutable) : "(no file)";
+      if (downloadedSha256 !== pinnedSha256) {
+        installFailure = Object.assign(
+          new Error(`The downloaded tree-sitter ${version} executable has SHA-256 ${downloadedSha256}, not the pinned ${pinnedSha256}; it was not run`),
+          installOutput,
+        );
+      }
+    } catch (error) {
+      installFailure = error instanceof Error ? error : new Error(String(error));
+    }
+    if (installFailure) {
+      // A run that used up the budget keeps its own error: nothing is left to download in.
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) throw installFailure;
+      try {
+        await downloadReleaseExecutable(version, pinnedSha256, stagedExecutable, remainingMs, downloadReleaseAsset);
+      } catch (directError) {
+        const detail = directError instanceof Error ? directError.message : String(directError);
+        installFailure.message += ` Downloading the release asset directly failed too: ${detail}`;
+        throw installFailure;
+      }
     }
     const stagedProbe = await answersTreeSitterVersion(stagedExecutable);
     if (!stagedProbe.usable) {

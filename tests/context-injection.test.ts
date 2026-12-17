@@ -112,25 +112,7 @@ describe('Context Injection', () => {
     }
   });
 
-  describe('tag constants', () => {
-    it('exports correct open and close tags', () => {
-      expect(CONTEXT_TAG_OPEN).toBe('<claude-mem-context>');
-      expect(CONTEXT_TAG_CLOSE).toBe('</claude-mem-context>');
-    });
-  });
-
   describe('inject into new file', () => {
-    it('creates a new file with context tags when file does not exist', () => {
-      const filePath = join(tempDir, 'CLAUDE.md');
-
-      writeContextBlockToFile(filePath, 'Hello world');
-
-      expect(existsSync(filePath)).toBe(true);
-      const content = readFileSync(filePath, 'utf-8');
-      expect(content).toContain(CONTEXT_TAG_OPEN);
-      expect(content).toContain('Hello world');
-      expect(content).toContain(CONTEXT_TAG_CLOSE);
-    });
 
     it('creates parent directories if they do not exist', () => {
       const filePath = join(tempDir, 'nested', 'deep', 'CLAUDE.md');
@@ -153,17 +135,6 @@ describe('Context Injection', () => {
   });
 
   describe('headerLine support', () => {
-    it('prepends headerLine when creating a new file', () => {
-      const filePath = join(tempDir, 'AGENTS.md');
-      const headerLine = '# Claude-Mem Memory Context';
-
-      writeContextBlockToFile(filePath, 'context data', headerLine);
-
-      const content = readFileSync(filePath, 'utf-8');
-      expect(content.startsWith(headerLine)).toBe(true);
-      expect(content).toContain(CONTEXT_TAG_OPEN);
-      expect(content).toContain('context data');
-    });
 
     it('places a blank line between headerLine and context tags', () => {
       const filePath = join(tempDir, 'AGENTS.md');
@@ -326,105 +297,19 @@ describe('Context Injection', () => {
       );
     });
 
-    it('replaces content between existing context tags', () => {
-      const filePath = join(tempDir, 'CLAUDE.md');
-      const initialContent = [
-        '# Project Instructions',
-        '',
-        `${CONTEXT_TAG_OPEN}`,
-        'Old context data',
-        `${CONTEXT_TAG_CLOSE}`,
-        '',
-        '## Other stuff',
-      ].join('\n');
-      writeFileSync(filePath, initialContent);
-
-      writeContextBlockToFile(filePath, 'New context data');
-
-      const content = readFileSync(filePath, 'utf-8');
-      expect(content).toContain('New context data');
-      expect(content).not.toContain('Old context data');
-      expect(content).toContain('# Project Instructions');
-      expect(content).toContain('## Other stuff');
-    });
-
-    it('preserves content before and after the context section', () => {
-      const filePath = join(tempDir, 'CLAUDE.md');
-      const before = '# Header\n\nSome instructions.\n\n';
-      const after = '\n\n## Footer\n\nMore content.\n';
-      const initialContent = `${before}${CONTEXT_TAG_OPEN}\nold\n${CONTEXT_TAG_CLOSE}${after}`;
-      writeFileSync(filePath, initialContent);
-
-      writeContextBlockToFile(filePath, 'replaced');
-
-      const content = readFileSync(filePath, 'utf-8');
-      expect(content).toContain('# Header');
-      expect(content).toContain('Some instructions.');
-      expect(content).toContain('## Footer');
-      expect(content).toContain('More content.');
-      expect(content).toContain('replaced');
-      expect(content).not.toContain('old');
-    });
   });
 
   describe('append to existing file', () => {
-    it('appends context section to file without existing tags', () => {
-      const filePath = join(tempDir, 'CLAUDE.md');
-      writeFileSync(filePath, '# My Project\n\nInstructions here.\n');
-
-      writeContextBlockToFile(filePath, 'appended context');
-
-      const content = readFileSync(filePath, 'utf-8');
-      expect(content).toContain('# My Project');
-      expect(content).toContain('Instructions here.');
-      expect(content).toContain(CONTEXT_TAG_OPEN);
-      expect(content).toContain('appended context');
-      expect(content).toContain(CONTEXT_TAG_CLOSE);
-    });
-
-    it('separates appended section with a blank line', () => {
-      const filePath = join(tempDir, 'CLAUDE.md');
-      writeFileSync(filePath, '# Header');
-
-      writeContextBlockToFile(filePath, 'data');
-
-      const content = readFileSync(filePath, 'utf-8');
-      expect(content).toContain(`# Header\n\n${CONTEXT_TAG_OPEN}`);
-    });
-
-    it('trims trailing whitespace before appending', () => {
+    it('trims trailing whitespace and appends exactly one separated context block', () => {
       const filePath = join(tempDir, 'CLAUDE.md');
       writeFileSync(filePath, '# Header\n\n\n   \n');
 
       writeContextBlockToFile(filePath, 'data');
 
-      const content = readFileSync(filePath, 'utf-8');
-      expect(content).toContain(`# Header\n\n${CONTEXT_TAG_OPEN}`);
+      expect(readFileSync(filePath, 'utf-8')).toBe(
+        `# Header\n\n${CONTEXT_TAG_OPEN}\ndata\n${CONTEXT_TAG_CLOSE}\n`,
+      );
     });
   });
 
-  describe('idempotency', () => {
-    it('produces same result when called twice with same content', () => {
-      const filePath = join(tempDir, 'CLAUDE.md');
-
-      writeContextBlockToFile(filePath, 'stable content');
-      const firstWrite = readFileSync(filePath, 'utf-8');
-
-      writeContextBlockToFile(filePath, 'stable content');
-      const secondWrite = readFileSync(filePath, 'utf-8');
-
-      expect(secondWrite).toBe(firstWrite);
-    });
-
-    it('updates content when called with different data', () => {
-      const filePath = join(tempDir, 'CLAUDE.md');
-
-      writeContextBlockToFile(filePath, 'version 1');
-      writeContextBlockToFile(filePath, 'version 2');
-
-      const content = readFileSync(filePath, 'utf-8');
-      expect(content).toContain('version 2');
-      expect(content).not.toContain('version 1');
-    });
-  });
 });

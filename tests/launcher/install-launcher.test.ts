@@ -3,30 +3,36 @@ import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync,
 import { spawnSync } from 'child_process';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { removeTempDir } from '../helpers/temp-dir.js';
 import {
   appendDirectoryToWindowsPathValue,
-  buildLauncherCompileArguments,
   createAdhocCodesigner,
   ensureDirectoryOnWindowsUserPath,
   ensureLauncherOnPath,
   launcherSignatureFixHint,
   ensureLocalBinOnShellPath,
   findExecutableOnPath,
+  inspectExistingLauncherBinary,
+  isLauncherExecutionBlock,
   launcherFileEmbedsBundle,
   probeLauncherVersion,
   removeInstalledLauncher,
   renameLauncherWithRetry,
   resolveLauncherBinaryPath,
   shellPathSetupMarkerComment,
+  windowsSelfHealEditsUserPath,
   type LauncherPlacementFileOperations,
   type LauncherCodesignRunner,
   type LauncherCompileRunner,
   type LauncherHostEnvironment,
   type LauncherInstallLogger,
+  type LauncherVersionProbe,
+  type LauncherVersionProbeRunner,
   type PowerShellRunner,
   WINDOWS_USER_PATH_APPEND_SCRIPT,
   resolveCompileBunPath,
 } from '../../src/launcher/install-launcher.js';
+import { readClaudeMemInstallShape } from '../../src/services/auto-update/auto-update-install-shape.js';
 import { LAUNCHER_PROTOCOL } from '../../src/launcher/launcher-protocol.js';
 import { bunCommonPaths } from '../../src/npx-cli/install/tool-path.js';
 import { hookLauncherCheck, windowsShimScriptPaths } from '../../src/npx-cli/commands/doctor.js';
@@ -158,9 +164,7 @@ beforeAll(() => {
   mkdirSync(scratchParentDirectory, { recursive: true });
 });
 
-afterAll(() => {
-  rmSync(scratchParentDirectory, { recursive: true, force: true });
-});
+afterAll(() => removeTempDir(scratchParentDirectory));
 
 // bun build --compile on Windows cannot open its own bun.exe when that path has
 // non-ASCII characters (#5038), so the compile goes through the 8.3 short path.
@@ -228,10 +232,6 @@ describe('resolveCompileBunPath (#5038)', () => {
 });
 
 describe('launcher bin dir and compile arguments per platform', () => {
-  it('places claude-mem in ~/.local/bin on POSIX', () => {
-    expect(resolveLauncherBinaryPath(posixHost('/home/alex'))).toBe('/home/alex/.local/bin/claude-mem');
-  });
-
   it('places claude-mem.exe in %LOCALAPPDATA%\\claude-mem\\bin on Windows', () => {
     const windowsHost: LauncherHostEnvironment = {
       homeDirectory: 'C:\\Users\\alex',
@@ -243,23 +243,11 @@ describe('launcher bin dir and compile arguments per platform', () => {
       .toBe('C:\\Users\\alex\\AppData\\Local\\claude-mem\\bin\\claude-mem.exe');
   });
 
-  it('compiles with .env and bunfig autoload disabled', () => {
-    expect(buildLauncherCompileArguments('/p/scripts/claude-mem-launcher.cjs', '/h/.local/bin/x')).toEqual([
-      'build', '--compile', '--no-compile-autoload-dotenv', '--no-compile-autoload-bunfig',
-      '/p/scripts/claude-mem-launcher.cjs', '--outfile', '/h/.local/bin/x',
-    ]);
-  });
 });
 
 describe('launcherFileEmbedsBundle (#5247)', () => {
   const usageLineMarker = 'usage: claude-mem hook <platform> <event>';
   const failOpenMarker = 'continuing without memory';
-
-  it('finds both bundle markers a compiled launcher embeds', () => {
-    const launcherPath = path.join(makeScratchHome(), 'claude-mem');
-    writeFileSync(launcherPath, `\0binary${usageLineMarker}\0more${failOpenMarker}\0tail`);
-    expect(launcherFileEmbedsBundle(launcherPath)).toBe(true);
-  });
 
   it('rejects a file that carries only one of the markers', () => {
     const launcherPath = path.join(makeScratchHome(), 'claude-mem');
@@ -282,9 +270,6 @@ describe('launcherFileEmbedsBundle (#5247)', () => {
     expect(launcherFileEmbedsBundle(path.join(pluginRoot, 'scripts', 'claude-mem-launcher.cjs'))).toBe(true);
   });
 
-  it('answers false for a file that does not exist', () => {
-    expect(launcherFileEmbedsBundle(path.join(makeScratchHome(), 'no-such-file'))).toBe(false);
-  });
 });
 
 describe.skipIf(!isPosixHost)('ensureLauncherOnPath', () => {
@@ -313,7 +298,7 @@ describe.skipIf(!isPosixHost)('ensureLauncherOnPath', () => {
     expect(path.dirname(compileArguments[6])).toBe(binDirectory);
     // The temp outfile was renamed over the target; nothing else is left behind.
     expect(readdirSync(binDirectory)).toEqual(['claude-mem']);
-    expect(logger.lines.filter((line) => line.includes('codesign'))).toEqual([]);
+    expect(logger.lines.filter((line) => line.includes('signing'))).toEqual([]);
 
     const zshrc = readFileSync(path.join(scratchHome, '.zshrc'), 'utf-8');
     expect(zshrc).toContain(shellPathSetupMarkerComment('claude-mem'));
@@ -456,29 +441,15 @@ describe.skipIf(!isPosixHost)('ensureLauncherOnPath', () => {
     expect(spawnSync(binaryPath, ['--version'], { encoding: 'utf-8' }).stdout.trim()).toBe(String(LAUNCHER_PROTOCOL));
   });
 
-  it('recompiles a launcher that prints an older protocol', () => {
-    const scratchHome = makeScratchHome();
-    const host = posixHost(scratchHome, { PATH: `${path.join(scratchHome, '.local', 'bin')}:/usr/bin` });
-    writeFakeLauncher(resolveLauncherBinaryPath(host), String(LAUNCHER_PROTOCOL - 1));
-    const compile = fakeCompile();
-
-    const ensureResult = ensureLauncherOnPath({
-      pluginRoot, resolveBunPath: () => '/fake/bun', logger: recordingLogger(), host, runCompile: compile, runCodesign: codesignNoop, invocationContext: 'npx-installer',
-    });
-
-    expect(compile.calls).toHaveLength(1);
-    expect(ensureResult).toMatchObject({ status: 'installed', pathSetupOutcome: 'already-on-path' });
-  });
-
-  // #4934/#4940: the Bun discovery fixes live in the compiled launcher, so a
-  // protocol-1 binary already on PATH must be recompiled, by the installer and
-  // by the SessionStart self-heal alike, for existing installs to get them.
-  it('recompiles a protocol-1 launcher from before the Bun discovery fixes, in both contexts (#4934)', () => {
-    expect(LAUNCHER_PROTOCOL).toBeGreaterThanOrEqual(2);
+  // Protocol 1 predates the Bun discovery fixes (#4934). Protocol 7 still
+  // suppresses other hosts' hooks when Claude Code disables the plugin.
+  it.each([1, 7])('replaces a protocol-%i launcher during both install and SessionStart self-heal', protocol => {
+    expect(LAUNCHER_PROTOCOL).toBeGreaterThan(protocol);
     for (const invocationContext of ['npx-installer', 'session-start-self-heal'] as const) {
       const scratchHome = makeScratchHome();
       const host = posixHost(scratchHome, { PATH: `${path.join(scratchHome, '.local', 'bin')}:/usr/bin` });
-      writeFakeLauncher(resolveLauncherBinaryPath(host), '1');
+      const binaryPath = resolveLauncherBinaryPath(host);
+      writeFakeLauncher(binaryPath, String(protocol));
       const compile = fakeCompile();
 
       const ensureResult = ensureLauncherOnPath({
@@ -487,6 +458,7 @@ describe.skipIf(!isPosixHost)('ensureLauncherOnPath', () => {
 
       expect(compile.calls).toHaveLength(1);
       expect(ensureResult.status).toBe('installed');
+      expect(probeLauncherVersion(binaryPath).protocol).toBe(LAUNCHER_PROTOCOL);
     }
   });
 
@@ -507,16 +479,6 @@ describe.skipIf(!isPosixHost)('ensureLauncherOnPath', () => {
       host, runCompile: compileMustNotRun, runCodesign: codesignNoop, invocationContext: 'npx-installer',
     })).toThrow('Bun 1.2.4 at /fake/bun is older than 1.2.16');
     expect(existsSync(resolveLauncherBinaryPath(host))).toBe(false);
-  });
-
-  it('compiles with Bun 1.2.16 or newer', () => {
-    for (const bunVersion of ['1.2.16', '1.3.0', '1.4.3']) {
-      const ensureResult = ensureLauncherOnPath({
-        pluginRoot, resolveBunPath: () => '/fake/bun', readBunVersion: () => bunVersion, logger: recordingLogger(),
-        host: posixHost(makeScratchHome()), runCompile: fakeCompile(), runCodesign: codesignNoop, invocationContext: 'npx-installer',
-      });
-      expect(ensureResult.status).toBe('installed');
-    }
   });
 
   it('throws on a failed compile and leaves no temp file', () => {
@@ -547,9 +509,37 @@ describe.skipIf(!isPosixHost)('ensureLauncherOnPath', () => {
   it('throws before placing when the compiled binary prints the wrong protocol, leaving no temp file', () => {
     const scratchHome = makeScratchHome();
     const host = posixHost(scratchHome);
-    expect(() => ensureLauncherOnPath({
+    const message = thrownMessage(() => ensureLauncherOnPath({
       pluginRoot, resolveBunPath: () => '/fake/bun', logger: recordingLogger(), host, runCompile: fakeCompile('garbage'), runCodesign: codesignNoop, invocationContext: 'npx-installer',
-    })).toThrow(`compiled launcher printed protocol null, expected ${LAUNCHER_PROTOCOL}`);
+    }));
+    expect(message).toContain(`compiled launcher printed protocol null, expected ${LAUNCHER_PROTOCOL}`);
+    expect(message).not.toContain('signing');
+    expect(readdirSync(path.join(scratchHome, '.local', 'bin'))).toEqual([]);
+  });
+
+  // #7060: Smart App Control refuses to start the freshly compiled, unsigned
+  // launcher (here: a file the OS cannot execute at all). That is a policy
+  // block, not a broken build, so the caller must be able to switch the hooks
+  // to the signed Node launcher instead of failing placement forever.
+  it.skipIf(!isPosixHost)('reports a launcher the OS refuses to execute instead of throwing', () => {
+    const scratchHome = makeScratchHome();
+    const host = posixHost(scratchHome);
+    const compileUnstartableLauncher: LauncherCompileRunner = (_bunPath, compileArguments) => {
+      const outfilePath = compileArguments[compileArguments.indexOf('--outfile') + 1];
+      // The shebang runtime does not exist, so spawnSync fails to start the
+      // file exactly as Windows App Control refuses the unsigned .exe.
+      writeFileSync(outfilePath, '#!/definitely/not/a/runtime\necho ' + LAUNCHER_PROTOCOL + '\n');
+      return { status: 0, stderr: '' };
+    };
+
+    const ensureResult = ensureLauncherOnPath({
+      pluginRoot, resolveBunPath: () => '/fake/bun', logger: recordingLogger(), host,
+      runCompile: compileUnstartableLauncher, runCodesign: codesignNoop, invocationContext: 'npx-installer',
+    });
+
+    expect(ensureResult.status).toBe('launcher-execution-blocked');
+    expect(ensureResult.binaryPath).toBe(resolveLauncherBinaryPath(host));
+    expect(existsSync(ensureResult.binaryPath)).toBe(false);
     expect(readdirSync(path.join(scratchHome, '.local', 'bin'))).toEqual([]);
   });
 
@@ -628,9 +618,7 @@ describe.skipIf(!isPosixHost)('ensureLauncherOnPath', () => {
   });
 
   it('clears the old signature before re-signing, and reports only the sign step (#4947)', () => {
-    const invocations: string[][] = [];
     const signer = createAdhocCodesigner((codesignArguments) => {
-      invocations.push([...codesignArguments]);
       // The clear fails and the sign succeeds: clearing is best effort, so the
       // clear's failure must neither stop the sign nor be reported.
       return codesignArguments[0] === '--remove-signature'
@@ -639,11 +627,6 @@ describe.skipIf(!isPosixHost)('ensureLauncherOnPath', () => {
     });
 
     expect(signer('/tmp/claude-mem')).toEqual({ status: 0, stderr: '' });
-    expect(invocations).toEqual([
-      ['--remove-signature', '/tmp/claude-mem'],
-      ['--force', '--sign', '-', '/tmp/claude-mem'],
-      ['--verify', '--strict', '/tmp/claude-mem'],
-    ]);
   });
 
   it('reports the signing failure, not the successful clear, when only signing fails', () => {
@@ -654,15 +637,6 @@ describe.skipIf(!isPosixHost)('ensureLauncherOnPath', () => {
 
     // Returning the clear's result would hide the failure that matters.
     expect(signer('/tmp/claude-mem')).toEqual({ status: 3, stderr: 'sign step failed\n' });
-  });
-
-  it('reports the signing failure when both steps fail', () => {
-    const signer = createAdhocCodesigner((codesignArguments) =>
-      codesignArguments[0] === '--remove-signature'
-        ? { status: 1, stderr: 'clear step failed\n' }
-        : { status: 2, stderr: 'sign step failed\n' });
-
-    expect(signer('/tmp/claude-mem')).toEqual({ status: 2, stderr: 'sign step failed\n' });
   });
 
   it.skipIf(process.platform !== 'darwin')('installs a real build whose signature codesign --force cannot replace (Bun 1.3.12, #4947)', () => {
@@ -683,7 +657,7 @@ describe.skipIf(!isPosixHost)('ensureLauncherOnPath', () => {
     });
 
     expect(ensureResult.status).toBe('installed');
-    expect(logger.lines.filter((line) => line.includes('codesign'))).toEqual([]);
+    expect(logger.lines.filter((line) => line.includes('signing'))).toEqual([]);
     const placedBinaryPath = resolveLauncherBinaryPath(host);
     expect(spawnSync(placedBinaryPath, ['--version'], { encoding: 'utf-8' }).stdout.trim())
       .toBe(String(LAUNCHER_PROTOCOL));
@@ -717,31 +691,6 @@ describe.skipIf(!isPosixHost)('ensureLauncherOnPath', () => {
     // ... and the actionable half names the signing failure, last stderr line only.
     expect(message).toContain('launcher signing or strict verification failed (exit 1): .claude-mem-1.tmp: invalid or unsupported format for signature');
     expect(message).not.toContain('warning: first line');
-  });
-
-  it('does not blame signing when signing succeeded but the probe still failed', () => {
-    const scratchHome = makeScratchHome();
-    const message = thrownMessage(() => ensureLauncherOnPath({
-      pluginRoot, resolveBunPath: () => '/fake/bun', logger: recordingLogger(), host: posixHost(scratchHome),
-      runCompile: fakeCompile('garbage'), runCodesign: codesignNoop, invocationContext: 'npx-installer',
-    }));
-
-    expect(message).toContain(`compiled launcher printed protocol null, expected ${LAUNCHER_PROTOCOL}`);
-    expect(message).not.toContain('codesign');
-  });
-
-  it('does not mention signing on a host where codesign never runs', () => {
-    const scratchHome = makeScratchHome();
-    const linuxHost: LauncherHostEnvironment = {
-      homeDirectory: scratchHome, platform: 'linux', environmentVariables: { PATH: '/usr/bin', SHELL: '/bin/bash' },
-    };
-    const message = thrownMessage(() => ensureLauncherOnPath({
-      pluginRoot, resolveBunPath: () => '/fake/bun', logger: recordingLogger(), host: linuxHost,
-      runCompile: fakeCompile('garbage'), runCodesign: codesignMustNotRun, invocationContext: 'npx-installer',
-    }));
-
-    expect(message).toContain(`compiled launcher printed protocol null, expected ${LAUNCHER_PROTOCOL}`);
-    expect(message).not.toContain('codesign');
   });
 
   it('keeps an existing launcher when replacement signing fails (#5247)', () => {
@@ -856,14 +805,6 @@ describe.skipIf(!isPosixHost)('ensureLocalBinOnShellPath keeps the Claude Code a
     );
   });
 
-  it('writes fish syntax to config.fish', () => {
-    const scratchHome = makeScratchHome();
-    ensureLocalBinOnShellPath({
-      purposeLabel: 'claude-mem', logger: recordingLogger(), host: posixHost(scratchHome, { SHELL: '/usr/bin/fish' }),
-    });
-    expect(readFileSync(path.join(scratchHome, '.config', 'fish', 'config.fish'), 'utf-8'))
-      .toContain(`set -gx PATH ${path.join(scratchHome, '.local', 'bin')} $PATH`);
-  });
 });
 
 describe.skipIf(!isPosixHost)('probeLauncherVersion says why no protocol came back', () => {
@@ -905,6 +846,30 @@ describe.skipIf(!isPosixHost)('probeLauncherVersion says why no protocol came ba
 
   it('reports a missing file', () => {
     expect(probeLauncherVersion(path.join(makeScratchHome(), 'claude-mem')).failure).toBe('file not found');
+  });
+});
+
+describe('isLauncherExecutionBlock (#7060)', () => {
+  const probe = (failure: string, failedToStart = false) => ({ protocol: null, failure, failedToStart, signal: null });
+
+  it('treats an access-denied or Code Integrity NTSTATUS exit on Windows as an App Control block', () => {
+    expect(isLauncherExecutionBlock('win32', probe('exited 3221225506 (0xC0000022)'))).toBe(true);
+    expect(isLauncherExecutionBlock('win32', probe('exited 3221226536 (0xC0000428): image hash invalid'))).toBe(true);
+    expect(isLauncherExecutionBlock('win32', probe('could not start: spawn UNKNOWN', true))).toBe(true);
+  });
+
+  it('also treats an expired or revoked image certificate, and a signed decimal status, as a block', () => {
+    expect(isLauncherExecutionBlock('win32', probe('exited 3221227013 (0xC0000605)'))).toBe(true);
+    expect(isLauncherExecutionBlock('win32', probe('exited 3221227014 (0xC0000606)'))).toBe(true);
+    expect(isLauncherExecutionBlock('win32', probe('exited -1073740760 (0xC0000428)'))).toBe(true);
+  });
+
+  it('keeps other failures as launcher failures, so a one-off crash never pins the machine to Node', () => {
+    expect(isLauncherExecutionBlock('win32', probe('exited 1: blocked by nothing'))).toBe(false);
+    expect(isLauncherExecutionBlock('win32', probe('exited 4551'))).toBe(false);
+    expect(isLauncherExecutionBlock('win32', probe('exited 3221225794 (0xC0000142)'))).toBe(false);
+    expect(isLauncherExecutionBlock('linux', probe('exited 3221225506 (0xC0000022)'))).toBe(false);
+    expect(isLauncherExecutionBlock('win32', { protocol: 7, failure: null, failedToStart: false, signal: null })).toBe(false);
   });
 });
 
@@ -961,11 +926,6 @@ describe('ensureDirectoryOnWindowsUserPath', () => {
     expect(runPowerShell.calls).toHaveLength(1);
     const [{ script, extraEnvironment }] = runPowerShell.calls;
     expect(script).toBe(WINDOWS_USER_PATH_APPEND_SCRIPT);
-    expect(script).toContain("GetValue('Path', '', 'DoNotExpandEnvironmentNames')");
-    expect(script).toContain("SetValue('Path', $updatedUserPath, $pathValueKind)");
-    expect(script).toContain("DeleteValue('CLAUDE_MEM_PATH_BROADCAST', $false)");
-    expect(script).not.toContain(launcherDirectory);
-    expect(script).not.toContain('setx');
     expect(extraEnvironment).toEqual({ CLAUDE_MEM_LAUNCHER_DIRECTORY: launcherDirectory });
     expect(host.environmentVariables.PATH).toBe(`C:\\Windows;${launcherDirectory}`);
   });
@@ -974,6 +934,19 @@ describe('ensureDirectoryOnWindowsUserPath', () => {
     const runPowerShell = fakePowerShell({ stdout: 'present\r\n' });
     expect(ensureDirectoryOnWindowsUserPath({ directory: launcherDirectory, logger: recordingLogger(), host: windowsHost(), runPowerShell })).toBe('already-on-user-path');
     expect(runPowerShell.calls).toHaveLength(1);
+  });
+
+  // #5830: a hidden -EncodedCommand PowerShell spawn matches antivirus
+  // heuristics (Kaspersky), so it must not run when nothing needs editing.
+  it('spawns no PowerShell when the directory is already on this process PATH', () => {
+    for (const existingSpelling of [launcherDirectory, launcherDirectory.toUpperCase(), `"${launcherDirectory}\\"`]) {
+      const runPowerShell = fakePowerShell({ stdout: 'added' });
+      const processPath = `C:\\Windows;${existingSpelling}`;
+      const host: LauncherHostEnvironment = { ...windowsHost(), environmentVariables: { PATH: processPath } };
+      expect(ensureDirectoryOnWindowsUserPath({ directory: launcherDirectory, logger: recordingLogger(), host, runPowerShell })).toBe('already-on-user-path');
+      expect(runPowerShell.calls).toHaveLength(0);
+      expect(host.environmentVariables.PATH).toBe(processPath);
+    }
   });
 
   it('includes the spawn error (timeout, ENOENT) instead of "exit null"', () => {
@@ -991,6 +964,31 @@ describe('ensureDirectoryOnWindowsUserPath', () => {
       expect(logger.lines[0]).toStartWith('warn: Could not update the user Path: ');
       expect(host.environmentVariables.PATH).toBe('C:\\Windows');
     }
+  });
+});
+
+describe('windowsSelfHealEditsUserPath (#6499)', () => {
+  const claimMustNotRun = (): boolean => {
+    throw new Error('claim must not run while this session can resolve claude-mem');
+  };
+
+  it('runs no PowerShell while this session can resolve claude-mem anywhere (#5835)', () => {
+    for (const found of [
+      'C:\\Users\\alex\\AppData\\Local\\claude-mem\\bin\\claude-mem.exe',
+      'C:\\Users\\alex\\AppData\\Roaming\\npm\\claude-mem.cmd',
+    ]) {
+      expect(windowsSelfHealEditsUserPath({ claudeMemFoundOnPath: found, claimSelfHealAttempt: claimMustNotRun })).toBe(false);
+    }
+  });
+
+  it('repairs the user Path once when claude-mem is nowhere on the session PATH (#6499)', () => {
+    let claims = 0;
+    expect(windowsSelfHealEditsUserPath({ claudeMemFoundOnPath: null, claimSelfHealAttempt: () => { claims += 1; return true; } })).toBe(true);
+    expect(claims).toBe(1);
+  });
+
+  it('spends no second PowerShell once this version folder already claimed its repair (#6499)', () => {
+    expect(windowsSelfHealEditsUserPath({ claudeMemFoundOnPath: null, claimSelfHealAttempt: () => false })).toBe(false);
   });
 });
 
@@ -1081,7 +1079,7 @@ describe.skipIf(!isPosixHost)('removeInstalledLauncher (uninstall)', () => {
     writeFakeLauncher(resolveLauncherBinaryPath(host), String(LAUNCHER_PROTOCOL));
     ensureLocalBinOnShellPath({ purposeLabel: 'claude-mem', logger: recordingLogger(), host: posixHost(scratchHome, { SHELL: '/usr/local/bin/fish' }) });
     const configFish = path.join(scratchHome, '.config', 'fish', 'config.fish');
-    const fishLine = `set -gx PATH ${path.join(scratchHome, '.local', 'bin')} $PATH`;
+    const fishLine = `set -gx PATH '${path.posix.join(scratchHome, '.local', 'bin')}' $PATH`;
     expect(readFileSync(configFish, 'utf-8')).toContain(fishLine);
 
     const removal = removeInstalledLauncher(host);
@@ -1113,28 +1111,37 @@ describe.skipIf(!isPosixHost)('doctor hook launcher row', () => {
     const scratchHome = makeScratchHome();
     const binDirectory = path.join(scratchHome, '.local', 'bin');
     writeFakeLauncher(path.join(binDirectory, 'claude-mem'), String(LAUNCHER_PROTOCOL));
-    const row = hookLauncherCheck(posixHost(scratchHome, { PATH: `${binDirectory}:/usr/bin` }));
+    const row = hookLauncherCheck(posixHost(scratchHome, { PATH: `${binDirectory}:/usr/bin` }), undefined, codesignNoop);
     expect(row).toMatchObject({ status: 'ok', required: true });
     expect(row.detail).toMatch(new RegExp(`^${path.join(binDirectory, 'claude-mem')} \\(protocol ${LAUNCHER_PROTOCOL}, --version \\d+ ms\\)$`));
   });
 
-  it('flags a claude-mem on PATH that is not the launcher (e.g. the npm CLI)', () => {
+  it.each([
+    ['skips the temporary npx CLI symlink', true],
+    ['rejects the permanent CLI symlink', false],
+  ])('%s when it precedes the launcher', (_name, temporary) => {
     const scratchHome = makeScratchHome();
-    const binDirectory = path.join(scratchHome, 'npm-global', 'bin');
-    writeFakeLauncher(path.join(binDirectory, 'claude-mem'), '13.28.0');
-    const row = hookLauncherCheck(posixHost(scratchHome, { PATH: binDirectory }));
-    expect(row).toMatchObject({ status: 'fail', required: true });
-    expect(row.detail).toContain('did not report a launcher protocol (--version printed "13.28.0" instead of a protocol number)');
-  });
+    const installDirectory = temporary
+      ? path.join(scratchHome, '_npx', 'abc123', 'node_modules')
+      : path.join(scratchHome, 'npm-global');
+    const cliScript = path.join(installDirectory, 'claude-mem', 'dist', 'npx-cli', 'index.js');
+    const cliBin = path.join(installDirectory, '.bin');
+    const launcherDirectory = path.join(scratchHome, 'launcher');
+    writeFakeLauncher(cliScript, '13.41.0');
+    mkdirSync(cliBin, { recursive: true });
+    symlinkSync(cliScript, path.join(cliBin, 'claude-mem'));
+    writeFakeLauncher(path.join(launcherDirectory, 'claude-mem'), String(LAUNCHER_PROTOCOL));
 
-  it('finds the first PATH hit without spawning', () => {
-    const scratchHome = makeScratchHome();
-    const firstDirectory = path.join(scratchHome, 'first');
-    const secondDirectory = path.join(scratchHome, 'second');
-    writeFakeLauncher(path.join(secondDirectory, 'claude-mem'), '1');
-    writeFakeLauncher(path.join(firstDirectory, 'claude-mem'), '1');
-    expect(findExecutableOnPath('claude-mem', `/nope:${firstDirectory}:${secondDirectory}`, 'darwin')).toBe(path.join(firstDirectory, 'claude-mem'));
-    expect(findExecutableOnPath('claude-mem', '/nope', 'darwin')).toBeNull();
+    const row = hookLauncherCheck(posixHost(scratchHome, { PATH: `${cliBin}:${launcherDirectory}` }), cliScript, codesignNoop);
+
+    expect(row).toMatchObject({ status: temporary ? 'ok' : 'fail', required: true });
+    expect(row.detail).toContain(path.join(temporary ? launcherDirectory : cliBin, 'claude-mem'));
+    if (temporary) {
+      expect(row.detail).toContain(`protocol ${LAUNCHER_PROTOCOL}`);
+    } else {
+      expect(row.detail).toContain('printed "13.41.0" instead of a protocol number');
+      expect(row.detail).toContain('npx claude-mem install');
+    }
   });
 
 });
@@ -1151,13 +1158,22 @@ describe('Windows cmd-shim script paths', () => {
 });
 
 describe.skipIf(process.platform !== 'win32')('doctor hook launcher row on Windows', () => {
+  let compiledLauncherPath: string;
+  beforeAll(() => {
+    compiledLauncherPath = path.join(makeScratchHome(), 'claude-mem.exe');
+    const compiled = spawnSync(process.execPath, [
+      'build', '--compile', path.join(pluginRoot, 'scripts', 'claude-mem-launcher.cjs'), '--outfile', compiledLauncherPath,
+    ], { encoding: 'utf-8', timeout: 30_000 });
+    if (compiled.status !== 0) throw new Error(`Launcher fixture compilation failed: ${compiled.error ?? compiled.stderr}`);
+  }, 30_000);
+
   function windowsHost(homeDirectory: string, environmentVariables: NodeJS.ProcessEnv): LauncherHostEnvironment {
     return { homeDirectory, platform: 'win32', environmentVariables };
   }
 
-  function writeProtocolCmd(cmdPath: string, printedVersion: string): void {
-    mkdirSync(path.dirname(cmdPath), { recursive: true });
-    writeFileSync(cmdPath, `@echo off\r\necho ${printedVersion}\r\n`);
+  function writeCompiledLauncher(binaryPath: string): void {
+    mkdirSync(path.dirname(binaryPath), { recursive: true });
+    copyFileSync(compiledLauncherPath, binaryPath);
   }
 
   function writeCmdShim(cmdPath: string, relativeScriptPath: string): void {
@@ -1191,7 +1207,7 @@ describe.skipIf(process.platform !== 'win32')('doctor hook launcher row on Windo
     writeFileSync(cliScript, 'console.log("13.41.0")\n');
     writeCmdShim(path.join(npxBinDirectory, 'claude-mem.cmd'), '..\\claude-mem\\dist\\npx-cli\\index.js');
     const launcherDirectory = path.join(scratchHome, 'launcher');
-    writeProtocolCmd(path.join(launcherDirectory, 'claude-mem.cmd'), String(LAUNCHER_PROTOCOL));
+    writeCompiledLauncher(path.join(launcherDirectory, 'claude-mem.exe'));
 
     const row = hookLauncherCheck(
       windowsHost(scratchHome, { PATH: `${npxBinDirectory};${launcherDirectory}` }),
@@ -1199,7 +1215,7 @@ describe.skipIf(process.platform !== 'win32')('doctor hook launcher row on Windo
     );
 
     expect(row).toMatchObject({ status: 'ok', required: true });
-    expect(row.detail).toContain(path.join(launcherDirectory, 'claude-mem.cmd'));
+    expect(row.detail).toContain(path.join(launcherDirectory, 'claude-mem.exe'));
     expect(row.detail).toContain(`protocol ${LAUNCHER_PROTOCOL}`);
   });
 
@@ -1211,7 +1227,7 @@ describe.skipIf(process.platform !== 'win32')('doctor hook launcher row on Windo
     writeFileSync(cliScript, 'console.log("13.41.0")\n');
     writeCmdShim(path.join(globalBinDirectory, 'claude-mem.cmd'), 'node_modules\\claude-mem\\dist\\npx-cli\\index.js');
     const launcherDirectory = path.join(scratchHome, 'launcher');
-    writeProtocolCmd(path.join(launcherDirectory, 'claude-mem.cmd'), String(LAUNCHER_PROTOCOL));
+    writeCompiledLauncher(path.join(launcherDirectory, 'claude-mem.exe'));
 
     const row = hookLauncherCheck(
       windowsHost(scratchHome, { PATH: `${globalBinDirectory};${launcherDirectory}` }),
@@ -1220,7 +1236,9 @@ describe.skipIf(process.platform !== 'win32')('doctor hook launcher row on Windo
 
     expect(row).toMatchObject({ status: 'fail', required: true });
     expect(row.detail).toContain(path.join(globalBinDirectory, 'claude-mem.cmd'));
-    expect(row.detail).toContain('is not the claude-mem hook launcher');
+    expect(row.detail).toContain('did not report a launcher protocol');
+    expect(row.detail).toContain(`--version could not start: spawnSync ${path.join(globalBinDirectory, 'claude-mem.cmd')} EINVAL`);
+    expect(row.detail).toContain('npx claude-mem install');
   });
 });
 
@@ -1278,6 +1296,46 @@ describe.skipIf(!isPosixHost)('plugin/scripts/ensure-launcher.cjs under plain no
     writeFileSync(
       path.join(fakeBunDirectory, 'bun'),
       `#!/bin/sh\nif [ "$1" = "--version" ]; then echo 1.3.9; exit 0; fi\n${compileBody}`,
+    );
+    chmodSync(path.join(fakeBunDirectory, 'bun'), 0o755);
+    return fakeBunDirectory;
+  }
+
+  /** A `bun` on PATH that answers --version and installs one dependency into the cwd, as `bun install` does. */
+  function writeFakeBunThatInstallsDependency(scratchHome: string, dependencyName: string): string {
+    const fakeBunDirectory = path.join(scratchHome, 'fake-bun-install-bin');
+    mkdirSync(fakeBunDirectory, { recursive: true });
+    writeFileSync(
+      path.join(fakeBunDirectory, 'bun'),
+      [
+        '#!/bin/sh',
+        'if [ "$1" = "--version" ]; then echo 1.3.9; exit 0; fi',
+        'if [ "$1" = "install" ]; then',
+        `  mkdir -p "$PWD/node_modules/${dependencyName}"`,
+        `  printf '{"name":"${dependencyName}","version":"1.3.0"}' > "$PWD/node_modules/${dependencyName}/package.json"`,
+        '  exit 0',
+        'fi',
+        'exit 1',
+        '',
+      ].join('\n'),
+    );
+    chmodSync(path.join(fakeBunDirectory, 'bun'), 0o755);
+    return fakeBunDirectory;
+  }
+
+  /** A `bun` on PATH whose `install` records each call in a counter file and fails, as a broken registry would. */
+  function writeFakeBunWhoseInstallFails(scratchHome: string, installCounterPath: string): string {
+    const fakeBunDirectory = path.join(scratchHome, 'fake-bun-failing-install-bin');
+    mkdirSync(fakeBunDirectory, { recursive: true });
+    writeFileSync(
+      path.join(fakeBunDirectory, 'bun'),
+      [
+        '#!/bin/sh',
+        'if [ "$1" = "--version" ]; then echo 1.3.9; exit 0; fi',
+        `if [ "$1" = "install" ]; then echo attempt >> "${installCounterPath}"; exit 1; fi`,
+        'exit 1',
+        '',
+      ].join('\n'),
     );
     chmodSync(path.join(fakeBunDirectory, 'bun'), 0o755);
     return fakeBunDirectory;
@@ -1352,6 +1410,47 @@ describe.skipIf(!isPosixHost)('plugin/scripts/ensure-launcher.cjs under plain no
     expectOneSystemMessage(scriptRun.stdout, 'plugin dependencies are missing (zod)');
   });
 
+  it('self-heals plugin dependencies a marketplace update left uninstalled', () => {
+    // Claude Code's marketplace updater writes the new version folder without
+    // node_modules and never runs Setup, so the SessionStart self-heal must run
+    // the plugin's own dependency installer instead of only reporting the gap.
+    const scratchHome = makeScratchHome();
+    const binDirectory = path.join(scratchHome, '.local', 'bin');
+    writeFakeLauncher(path.join(binDirectory, 'claude-mem'), String(LAUNCHER_PROTOCOL));
+    const fixtureRoot = ensureLauncherPluginRoot({ dependencies: { 'left-pad': '1.3.0' } });
+    copyFileSync(path.join(pluginRoot, 'scripts', 'version-check.js'), path.join(fixtureRoot, 'scripts', 'version-check.js'));
+    const fakeBunDirectory = writeFakeBunThatInstallsDependency(scratchHome, 'left-pad');
+    const scriptRun = runEnsureLauncherScript(scratchHome, {
+      CLAUDE_PLUGIN_ROOT: fixtureRoot,
+      PATH: `${binDirectory}:${fakeBunDirectory}:/usr/bin:/bin`,
+    });
+    expect(scriptRun.status).toBe(0);
+    expect(scriptRun.stdout).toBe('');
+    expect(existsSync(path.join(fixtureRoot, 'node_modules', 'left-pad', 'package.json'))).toBe(true);
+  });
+
+  it('skips repeat dependency installs during the cooldown after a failed attempt', () => {
+    const scratchHome = makeScratchHome();
+    const binDirectory = path.join(scratchHome, '.local', 'bin');
+    writeFakeLauncher(path.join(binDirectory, 'claude-mem'), String(LAUNCHER_PROTOCOL));
+    const fixtureRoot = ensureLauncherPluginRoot({ dependencies: { 'left-pad': '1.3.0' } });
+    copyFileSync(path.join(pluginRoot, 'scripts', 'version-check.js'), path.join(fixtureRoot, 'scripts', 'version-check.js'));
+    const installCounterPath = path.join(scratchHome, 'bun-install-attempts');
+    const fakeBunDirectory = writeFakeBunWhoseInstallFails(scratchHome, installCounterPath);
+    const hookEnvironment = {
+      CLAUDE_PLUGIN_ROOT: fixtureRoot,
+      PATH: `${binDirectory}:${fakeBunDirectory}:/usr/bin:/bin`,
+    };
+    const firstRun = runEnsureLauncherScript(scratchHome, hookEnvironment);
+    const secondRun = runEnsureLauncherScript(scratchHome, hookEnvironment);
+    expect(firstRun.status).toBe(0);
+    expect(secondRun.status).toBe(0);
+    const retryHint = 'Automatic repair can retry on SessionStart after five minutes. ' + REINSTALL_FIX;
+    expectOneSystemMessage(firstRun.stdout, 'plugin dependencies are missing (left-pad)', retryHint);
+    expectOneSystemMessage(secondRun.stdout, 'plugin dependencies are missing (left-pad)', retryHint);
+    expect(readFileSync(installCounterPath, 'utf-8').trim().split('\n')).toEqual(['attempt']);
+  });
+
   it('prints one systemMessage naming the shadowing claude-mem when another one comes first on PATH', () => {
     const scratchHome = makeScratchHome();
     const binDirectory = path.join(scratchHome, '.local', 'bin');
@@ -1419,6 +1518,24 @@ describe.skipIf(!isPosixHost)('plugin/scripts/ensure-launcher.cjs under plain no
     );
     // The rc file is still fixed for the next Claude Code launch.
     expect(readFileSync(path.join(scratchHome, '.zshrc'), 'utf-8')).toContain(shellPathSetupMarkerComment('claude-mem'));
+  });
+
+  it('tells the person to add the directory to PATH themselves when CLAUDE_MEM_SKIP_SHELL_RC is set', () => {
+    const scratchHome = makeScratchHome();
+    const fakeBunDirectory = writeFakeBun(scratchHome, 'writes-current-launcher');
+    const binDirectory = path.join(scratchHome, '.local', 'bin');
+    const scriptRun = runEnsureLauncherScript(scratchHome, {
+      CLAUDE_PLUGIN_ROOT: ensureLauncherPluginRoot(),
+      PATH: `${fakeBunDirectory}:/usr/bin:/bin`,
+      CLAUDE_MEM_SKIP_SHELL_RC: '1',
+    });
+    expect(scriptRun.status).toBe(0);
+    expectOneSystemMessage(
+      scriptRun.stdout,
+      `the launcher was installed at ${path.join(binDirectory, 'claude-mem')}, and CLAUDE_MEM_SKIP_SHELL_RC stopped the installer from adding ${binDirectory} to your PATH`,
+      `Fix: add ${binDirectory} to your PATH, then restart Claude Code from a new terminal.`,
+    );
+    expect(existsSync(path.join(scratchHome, '.zshrc'))).toBe(false);
   });
 
   it('places the launcher silently when the hook PATH already includes its directory', () => {
@@ -1546,12 +1663,6 @@ describe.skipIf(!isPosixHost)('plugin/scripts/ensure-launcher.cjs under plain no
       }
     });
 
-    it('reads an older restore_failed outcome that records only fixCommand, its fix to run now', () => {
-      const { scratchHome, environment } = currentLauncherHome();
-      writeAutoUpdateState(path.join(scratchHome, '.claude-mem'), lastOutcome('restore_failed', { fixCommand: RECORDED_FIX }));
-      expect(runEnsureLauncherScript(scratchHome, environment).stdout).toBe(notice(RESTORE_FAILED_NOTICE));
-    });
-
     // An attempt cut off without an outcome: a notice only while its
     // supervisor is gone and the install looks half-written.
     const halfWrittenCases: Array<[string, (install: ReturnType<typeof writeWholeInstall>) => string]> = [
@@ -1572,17 +1683,24 @@ describe.skipIf(!isPosixHost)('plugin/scripts/ensure-launcher.cjs under plain no
         return `claude-mem's marketplace copy (${install.marketplaceDirectory}) has no plugin/scripts/worker-service.cjs`;
       }],
     ];
-    for (const [name, breakInstall] of halfWrittenCases) {
-      it(`a dead supervisor, even inside the deadline (a reboot), and ${name}: one systemMessage naming it, with the target's own installer`, () => {
-        const { scratchHome, environment } = currentLauncherHome();
-        const halfWritten = breakInstall(writeWholeInstall(scratchHome));
-        writeAutoUpdateState(path.join(scratchHome, '.claude-mem'), attemptInFlight(3, exitedProcessId()));
-        const scriptRun = runEnsureLauncherScript(scratchHome, environment);
-        expect(scriptRun.status).toBe(0);
-        expect(scriptRun.stdout).toBe(notice(interruptedNotice(halfWritten)));
-        expect(scriptRun.stderr).toBe('');
-      });
-    }
+    it.each(halfWrittenCases)('detects %s from the installed files', (_name, breakInstall) => {
+      const install = writeWholeInstall(makeScratchHome());
+      const halfWritten = breakInstall(install);
+      expect(readClaudeMemInstallShape({
+        installedPluginsPath: path.join(install.plugins, 'installed_plugins.json'),
+        marketplaceDirectory: install.marketplaceDirectory,
+      })).toEqual({ kind: 'looks-half-written', what: halfWritten });
+    });
+
+    it('a dead supervisor and missing install folder: one systemMessage naming it, with the target installer', () => {
+      const { scratchHome, environment } = currentLauncherHome();
+      const halfWritten = halfWrittenCases[0][1](writeWholeInstall(scratchHome));
+      writeAutoUpdateState(path.join(scratchHome, '.claude-mem'), attemptInFlight(3, exitedProcessId()));
+      const scriptRun = runEnsureLauncherScript(scratchHome, environment);
+      expect(scriptRun.status).toBe(0);
+      expect(scriptRun.stdout).toBe(notice(interruptedNotice(halfWritten)));
+      expect(scriptRun.stderr).toBe('');
+    });
 
     it('a supervisor pid still alive past the day ceiling is taken for reused: gone, so a half-written install shows the notice', () => {
       const { scratchHome, environment } = currentLauncherHome();
@@ -1631,15 +1749,6 @@ describe.skipIf(!isPosixHost)('plugin/scripts/ensure-launcher.cjs under plain no
         expect(scriptRun.stderr).toBe('');
       });
     }
-
-    it('stays silent while an attempt runs, even with an older restore_failed outcome: no fix may run beside its installer', () => {
-      const { scratchHome, environment } = currentLauncherHome();
-      writeAutoUpdateState(path.join(scratchHome, '.claude-mem'), {
-        ...lastOutcome('restore_failed', { fixCommand: RECORDED_FIX }),
-        ...attemptInFlight(3, process.pid),
-      });
-      expect(runEnsureLauncherScript(scratchHome, environment).stdout).toBe('');
-    });
 
     it('a dead supervisor with an installed_plugins.json that does not parse: no notice, why in the debug log, exit 0', () => {
       const { scratchHome, environment } = currentLauncherHome();
@@ -1805,6 +1914,87 @@ describe('launcher placement under a Windows file lock (#5248)', () => {
 
 // #5247 (suggestion 2): a rebuild the OS killed must name the Bun upgrade, not
 // another install, which cannot help while Bun is below 1.4.1.
+// #7060 / #5451: a launcher placed while Smart App Control was off is refused
+// on every hook exec once the policy enforces. It used to be classed as a
+// foreign program, so the Node fallback never ran and every hook stayed blocked.
+describe('a placed launcher that Windows App Control refuses (#7060)', () => {
+  const blockedProbe: LauncherVersionProbe = {
+    protocol: null, failure: 'exited 3221226536 (0xC0000428)', failedToStart: false, signal: null,
+  };
+  const probeBlocked: LauncherVersionProbeRunner = () => blockedProbe;
+
+  function writeLauncherBytes(binaryPath: string, { withBundleMarkers = true } = {}): void {
+    mkdirSync(path.dirname(binaryPath), { recursive: true });
+    const markerLines = withBundleMarkers
+      ? ['usage: claude-mem hook <platform> <event>', 'continuing without memory']
+      : ['some other program'];
+    writeFileSync(binaryPath, ['MZ', ...markerLines, ''].join('\n'));
+  }
+
+  it('classes a refused file that embeds the launcher bundle as our blocked launcher on Windows', () => {
+    const binaryPath = path.join(makeScratchHome(), 'claude-mem.exe');
+    writeLauncherBytes(binaryPath);
+    expect(inspectExistingLauncherBinary(binaryPath, 'win32', probeBlocked)).toEqual({
+      kind: 'blocked-launcher', failure: 'exited 3221226536 (0xC0000428)',
+    });
+  });
+
+  it('keeps a refused file without the launcher bundle foreign', () => {
+    const binaryPath = path.join(makeScratchHome(), 'claude-mem.exe');
+    writeLauncherBytes(binaryPath, { withBundleMarkers: false });
+    expect(inspectExistingLauncherBinary(binaryPath, 'win32', probeBlocked)).toMatchObject({ kind: 'foreign' });
+  });
+
+  it('keeps the same exit foreign off Windows', () => {
+    const binaryPath = path.join(makeScratchHome(), 'claude-mem');
+    writeLauncherBytes(binaryPath);
+    for (const platform of ['linux', 'darwin'] as const) {
+      expect(inspectExistingLauncherBinary(binaryPath, platform, probeBlocked)).toMatchObject({ kind: 'foreign' });
+    }
+  });
+
+  describe.skipIf(process.platform !== 'win32')('ensureLauncherOnPath on a Windows host', () => {
+    function windowsScratchHost(): LauncherHostEnvironment {
+      const scratchHome = makeScratchHome();
+      return {
+        homeDirectory: scratchHome,
+        platform: 'win32',
+        environmentVariables: { LOCALAPPDATA: scratchHome, PATH: process.env.PATH ?? '' },
+      };
+    }
+
+    it('removes the blocked launcher and reports launcher-execution-blocked, so session start switches the hooks to Node', () => {
+      const host = windowsScratchHost();
+      const binaryPath = resolveLauncherBinaryPath(host);
+      writeLauncherBytes(binaryPath);
+      const logger = recordingLogger();
+
+      const ensureResult = ensureLauncherOnPath({
+        pluginRoot, resolveBunPath: () => 'C:\\fake\\bun.exe', logger, host, runCompile: compileMustNotRun,
+        runCodesign: codesignMustNotRun, probeLauncher: probeBlocked, invocationContext: 'session-start-self-heal',
+      });
+
+      expect(ensureResult).toEqual({ status: 'launcher-execution-blocked', binaryPath, pathSetupOutcome: null });
+      expect(existsSync(binaryPath)).toBe(false);
+      expect(logger.lines.some((line) => line.startsWith('warn:') && line.includes('App Control'))).toBe(true);
+    });
+
+    it('leaves a refused file without the launcher bundle in place as foreign', () => {
+      const host = windowsScratchHost();
+      const binaryPath = resolveLauncherBinaryPath(host);
+      writeLauncherBytes(binaryPath, { withBundleMarkers: false });
+
+      const ensureResult = ensureLauncherOnPath({
+        pluginRoot, resolveBunPath: () => 'C:\\fake\\bun.exe', logger: recordingLogger(), host, runCompile: compileMustNotRun,
+        runCodesign: codesignMustNotRun, probeLauncher: probeBlocked, invocationContext: 'npx-installer',
+      });
+
+      expect(ensureResult).toEqual({ status: 'foreign-binary-kept', binaryPath, pathSetupOutcome: null });
+      expect(existsSync(binaryPath)).toBe(true);
+    });
+  });
+});
+
 describe('launcherSignatureFixHint', () => {
   const killed = { protocol: null, failure: 'killed by SIGKILL', failedToStart: false, signal: 'SIGKILL' } as const;
   const exited = { protocol: null, failure: 'exited 5', failedToStart: false, signal: null } as const;

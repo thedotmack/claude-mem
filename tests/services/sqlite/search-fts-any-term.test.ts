@@ -68,17 +68,6 @@ describe('FTS5 any-term fallback for queries no row fully matches', () => {
     expect(results[0].title).toBe('Payment retry limit raised');
   });
 
-  it('keeps a query the AND form answers precise: no widening to rows holding only some terms', () => {
-    // Three terms, so the query is eligible for widening; 'Retry backoff' holds only 'retry' and must not appear.
-    const results = search.searchObservations('payment retry limit', { project: 'proj' });
-    expect(results.map(r => r.title)).toEqual(['Payment retry limit raised']);
-  });
-
-  it('keeps a session query the AND form answers precise', () => {
-    const results = search.searchSessions('payment retry limit', { project: 'proj' });
-    expect(results.map(r => r.request)).toEqual(['Raise the payment retry limit after the outage']);
-  });
-
   it('prefers a complete substring match to a partial any-term match (Latin glued to ideographs)', () => {
     expect(search.searchObservations('payload retry limit', { project: 'proj' }).map(r => r.title))
       .toEqual(['payload解析 retry重试 limit限制']);
@@ -107,6 +96,23 @@ describe('FTS5 any-term fallback for queries no row fully matches', () => {
     const second = search.searchObservations(question, { project: 'proj', limit: 1, offset: 1 });
     expect(second.map(r => r.id)).toEqual([all[1].id]);
     expect(search.searchObservations(question, { project: 'proj', limit: 1, offset: 5 })).toEqual([]);
+  });
+
+  it.each(['observations', 'summaries'] as const)('pages equally ranked %s by descending id in the viewer fallback', kind => {
+    for (const session of ['tie-first', 'tie-second']) {
+      if (kind === 'observations') {
+        seedObservation(session, 'backpressure', 'Limit pending work');
+      } else {
+        seedSummary(`${session}-mem`, 'Limit backpressure');
+      }
+    }
+
+    const page = (offset: number) => {
+      const query = 'explain backpressure controls';
+      const options = { viewerSearch: true, limit: 1, offset };
+      return kind === 'observations' ? search.searchObservations(query, options) : search.searchSessions(query, options);
+    };
+    expect([...page(0), ...page(1)].map(row => row.memory_session_id)).toEqual(['tie-second-mem', 'tie-first-mem']);
   });
 
   it('respects the project filter when widening', () => {

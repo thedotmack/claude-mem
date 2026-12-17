@@ -39,7 +39,7 @@ Grok Bot has no session-start, file-read, or tool-use hooks. Claude-mem wires up
 
 Do not install Claude CLI for this host. Do not pass an xAI API key. There is no `--provider grok` flag.
 
-Grok Bot does **not** use Claude Code hook stdin, so the `#2188` empty-stdin / `CAPTURE_BROKEN` path does not apply. Capture is the transcript watcher. Each watch now carries `agentId` into ingest so observations stay labeled with the bot they came from.
+Grok Bot does **not** use Claude Code hook stdin, so the `#2188` empty-stdin path does not apply. Capture is the transcript watcher. Each watch now carries `agentId` into ingest so observations stay labeled with the bot they came from.
 
 ## Install
 
@@ -166,6 +166,26 @@ Writes from this host stamp `platformSource=grok-bot`. When reading, do not drop
 
 ## Verify it worked
 
+Send a test turn from the bot, then run:
+
+```bash
+npx claude-mem grok bot-status
+npx claude-mem grok bot-status --agent <bot-id>
+```
+
+The first command lists the configured transcript locations, each detected bot ID,
+the latest transcript write, and watcher checkpoints. The second also checks for
+a saved tool event for that bot and project. A checkpoint may have been created
+at the end of an existing file on startup, so it alone does not confirm capture.
+A plain chat turn may have no tool event. For the tool-event check, ask the bot to
+make a harmless read from its workspace and look for a new receipt after the turn.
+
+If the latest transcript write does not change, verify that the bot exports its
+JSONL to the configured `agent-transcripts/<bot-id>/` directory. If your host
+exposes an agent-data root at a different location, use its supported export and
+set `GROK_BOT_AGENT_DATA` to that root at installation. When the host does not
+provide a transcript, use on-demand MCP recall where the client supports it.
+
 1. Worker health: open `http://127.0.0.1:<worker-port>/api/health` (port is in `~/.claude-mem/.worker.port` or settings).
 2. Memory viewer: open the worker URL printed at install.
 3. Do a small unit of work in Grok Bot, then search. New observations should show `platformSource=grok-bot`.
@@ -200,7 +220,7 @@ Cursor uses hooks (`npx claude-mem hook cursor …`) and `platformSource=cursor`
 
 The Grok **Build** CLI marketplace (`xai-org/plugin-marketplace`) is a different catalog. This page is Grok Bot only.
 
-Grok Build loads the Claude plugin's `hooks/hooks.json` (this plugin's skills and `mcp-search` stay on that host). Runtime hooks there are exec form (`claude-mem` plus arguments, no shell command string). The claude-code adapter accepts Grok Build's camelCase payload (`toolName`, `toolInput`, `toolResult`, `lastAssistantMessage`, `userPrompt`), and the file-context matcher includes Grok Build's `read_file` tool, whose `target_file` is read as the file path. Grok Build does not inject SessionStart or UserPromptSubmit stdout into the model; capture still runs.
+Grok Build loads the Claude plugin's `hooks/hooks.json` (this plugin's skills and `mcp-search` stay on that host). Runtime hooks there are exec form (`claude-mem` plus arguments, no shell command string). The claude-code adapter accepts Grok Build's camelCase payload (`toolName`, `toolInput`, `toolResult`, `lastAssistantMessage`, `userPrompt`), and the file-context matcher includes Grok Build's `read_file` tool, whose `target_file` is read as the file path. Grok Build does not inject SessionStart or UserPromptSubmit stdout into the model; capture still runs. For memory at session start there, see [Grok Build Integration](/grok-build).
 
 ## Next steps
 

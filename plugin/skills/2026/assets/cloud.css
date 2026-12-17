@@ -1,0 +1,117 @@
+.carry {
+  position: relative;
+  border-top: 1px solid var(--rule);
+  margin-top: clamp(18px, 2.7vh, 32px);
+  padding-top: clamp(16px, 2.7vh, 32px);
+  animation: reveal 0.65s 0.2s both;
+}
+.carry .label {
+  font-size: 12px;
+  color: var(--peach);
+}
+.carry .dismiss {
+  position: absolute;
+  top: 5px;
+  right: 0;
+  width: 40px;
+  height: 40px;
+  font-size: 22px;
+  color: var(--ice);
+}
+.carry .dismiss:hover {
+  color: white;
+}
+.carry .primary {
+  background: var(--peach);
+}
+.trial-offer h2 {
+  font-size: clamp(23px, 2.4vw, 36px);
+  line-height: 1.12;
+}
+.trial-offer h2 span {
+  color: var(--peach);
+  white-space: nowrap;
+}
+.trial-offer .sync-context {
+  text-wrap: balance;
+}
+.trial-offer .primary {
+  width: 100%;
+  min-height: 54px;
+  font-size: 18px;
+  box-shadow: 0 5px 24px #ff966320;
+}
+.trial-offer .primary:hover {
+  background: #ffc1a5;
+  box-shadow: 0 5px 26px #ff966336;
+}
+.trial-offer .terms {
+  text-align: center;
+  max-width: none;
+  text-wrap: pretty;
+}
+.trial-offer .terms::first-line {
+  color: var(--paper);
+  font-weight: 530;
+}
+.trial-offer + .actions {
+  border-top: 1px solid var(--rule);
+  padding-top: 16px;
+  justify-content: center;
+}
+.label svg {
+  width: 20px;
+  height: 20px;
+}
+.carry h2 {
+  margin: 9px 0;
+  font-size: clamp(22px, 2vw, 30px);
+}
+.carry .sync-context {
+  margin: 0;
+  max-width: 35em;
+  color: var(--ice);
+  font-size: clamp(14px, 1.1vw, 16px);
+  line-height: 1.4;
+}
+#tool-mix .pair {
+  align-items: baseline;
+  gap: 0.6em;
+  flex-wrap: wrap;
+}
+.terms {
+  display: block;
+  color: var(--ice);
+  font-size: 13px;
+  margin-top: 10px;
+  max-width: 35em;
+  line-height: 1.45;
+}
+.carry .actions {
+  margin-top: 12px;
+}
+.carry .quiet {
+  font-size: 15px;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+@media (max-width: 760px) {
+  .carry {
+    margin-top: 14px;
+    padding-top: 14px;
+  }
+  .carry .action {
+    font-size: 14px;
+    gap: 6px;
+  }
+  .trial-offer .primary {
+    font-size: 16px;
+    min-height: 48px;
+  }
+  .trial-offer + .actions {
+    padding-top: 10px;
+  }
+  .terms {
+    font-size: 12px;
+  }
+}

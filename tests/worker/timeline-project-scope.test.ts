@@ -1,3 +1,4 @@
+import { fixedVectorSearch, rankedHits } from '../helpers/vector-search.js';
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import express from 'express';
 import type { Server } from 'node:http';
@@ -172,11 +173,7 @@ describe('Smart search project scope across index, timeline, and selected detail
   it('uses a semantic query anchor project to scope the surrounding timeline', async () => {
     const localSearch = new SessionSearch(store.db);
     localSearch.searchObservations = () => { throw new Error('Semantic anchor should not need keyword fallback'); };
-    const semantic = new SearchManager(localSearch, store, {
-      queryChroma: async () => ({ ids: [anchor], metadatas: [
-        { doc_type: 'observation', created_at_epoch: epoch },
-      ] }),
-    } as never, new FormattingService(), new TimelineService(), 0);
+    const semantic = new SearchManager(localSearch, store, fixedVectorSearch(rankedHits('observation', [anchor])), new FormattingService(), new TimelineService(), 0);
     const result = await semantic.timeline({ query: 'Needle', depth_before: 20, depth_after: 20 });
     expect(result.isError).not.toBe(true);
     expect(ids(text(result))).toEqual([anchor]);
@@ -199,12 +196,7 @@ describe('Smart search project scope across index, timeline, and selected detail
   it('hydrates semantic query anchors with the same project aliases before reading context', async () => {
     const localSearch = new SessionSearch(store.db);
     localSearch.searchObservations = () => { throw new Error('Semantic anchor should not need keyword fallback'); };
-    const semantic = new SearchManager(localSearch, store, {
-      queryChroma: async () => ({ ids: [foreign, anchor], metadatas: [
-        { doc_type: 'observation', created_at_epoch: epoch },
-        { doc_type: 'observation', created_at_epoch: epoch },
-      ] }),
-    } as never, new FormattingService(), new TimelineService(), 0);
+    const semantic = new SearchManager(localSearch, store, fixedVectorSearch(rankedHits('observation', [foreign, anchor])), new FormattingService(), new TimelineService(), 0);
     const result = await semantic.timeline({ query: 'Needle', project, projects: [project, parent], depth_before: 10, depth_after: 10 });
     expect(result.isError).not.toBe(true);
     expect(ids(text(result))).toContain(anchor);

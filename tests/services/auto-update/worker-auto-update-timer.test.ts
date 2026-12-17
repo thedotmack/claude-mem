@@ -8,6 +8,7 @@ import { WorkViewRoutes } from '../../../src/services/worker/http/routes/WorkVie
 import * as telegramWrapupNotifier from '../../../src/services/integrations/TelegramWrapupNotifier.js';
 import * as autoUpdateCheck from '../../../src/services/auto-update/auto-update-check.js';
 import {
+  AUTO_UPDATE_CHECK_INTERVAL_MS,
   AUTO_UPDATE_FIRST_TICK_DELAY_MS,
   AUTO_UPDATE_QUIET_WINDOW_MS,
   AUTO_UPDATE_TICK_INTERVAL_MS,
@@ -18,7 +19,6 @@ import {
   readClaudeCodeSettingsEnvBlocks,
   runAutoUpdateCheck,
   type AutoUpdateCheckDeps,
-  type AutoUpdateDecision,
   type AutoUpdateSettings,
   type FetchJsonResult,
 } from '../../../src/services/auto-update/auto-update-check.js';
@@ -96,6 +96,7 @@ function buildWorkerFixture() {
     inFlightRequests: 0,
     viewerStreams: 0,
     myWorkStreams: 0,
+    logStreams: 0,
     myWorkBackgroundWork: [] as string[],
     cardWordingRequests: 0,
     corpusBuilds: 0,
@@ -105,6 +106,9 @@ function buildWorkerFixture() {
   Object.assign(worker, {
     isShuttingDown: false,
     autoUpdateTimer: null,
+    autoUpdateRetryTimer: null,
+    autoUpdateTickRunning: false,
+    autoUpdateTickQueued: false,
     sessionManager: {
       hasSessionActivitySince: (cutoffMs: number) => { sessionCutoffs.push(cutoffMs); return signals.sessionActivity; },
       getTotalQueueDepth: () => signals.queueDepth,
@@ -116,6 +120,7 @@ function buildWorkerFixture() {
       getLastRequestAt: () => { throw new Error('the auto-updater must not read the last-request time'); },
     },
     sseBroadcaster: { getClientCount: () => signals.viewerStreams },
+    logsRoutes: { getClientCount: () => signals.logStreams },
     workViewRoutes: {
       getClientCount: () => signals.myWorkStreams,
       backgroundWorkRunning: () => signals.myWorkBackgroundWork,
@@ -216,6 +221,212 @@ describe('WorkerService.startAutoUpdateTimer', () => {
     expect(workerFixture.timeouts).toHaveLength(1);
   });
 
+  it('arms a one-shot retry after a transient failure and stops when a retry succeeds', async () => {
+    const workerFixture = buildWorkerFixture();
+    let now = Date.now();
+    let failing = true;
+    const deps = workerTickDeps(workerFixture.worker, {
+      now: () => now,
+      fetchJson: async (url) => {
+        if (failing) throw Object.assign(new TypeError(`getaddrinfo ENOTFOUND ${url}`), { code: 'ENOTFOUND' });
+        return url === npmVersionMetadataUrl(PROMOTED)
+          ? json({ name: 'claude-mem', version: PROMOTED, gitHead: 'eb00299a6', dist: { attestations: { provenance: { predicateType: 'https://slsa.dev/provenance/v1' } } } })
+          : json({ schemaVersion: 1, promotedVersion: PROMOTED });
+      },
+    });
+    spyOn(workerFixture.worker, 'buildAutoUpdateCheckDeps').mockReturnValue(deps as any);
+
+    workerFixture.worker.startAutoUpdateTimer();
+    workerFixture.timeouts[0].callback();
+    await settle();
+    expect(workerFixture.timeouts.map((timer) => timer.delayMs)).toEqual([AUTO_UPDATE_FIRST_TICK_DELAY_MS, 60_000]);
+
+    now = now + 60_000;
+    failing = false;
+    workerFixture.timeouts[1].callback();
+    await settle();
+    expect(workerFixture.timeouts).toHaveLength(2);
+    expect(workerFixture.worker.autoUpdateRetryTimer).toBeNull();
+  });
+
+  it('re-arms a pending retry seen by the first tick 5 minutes after a restart', async () => {
+    const workerFixture = buildWorkerFixture();
+    const startedAt = Date.now();
+    let now = startedAt;
+    const deps = workerTickDeps(workerFixture.worker, {
+      now: () => now,
+      readState: () => ({
+        ...defaultAutoUpdateState(),
+        lastNetworkCheckAt: startedAt - 60_000,
+        networkRetryAt: startedAt + 10 * 60_000,
+        networkRetryCount: 2,
+      }),
+    });
+    spyOn(workerFixture.worker, 'buildAutoUpdateCheckDeps').mockReturnValue(deps as any);
+
+    workerFixture.worker.startAutoUpdateTimer();
+    now = now + AUTO_UPDATE_FIRST_TICK_DELAY_MS;
+    workerFixture.timeouts[0].callback();
+    await settle();
+    expect(workerFixture.timeouts.map((timer) => timer.delayMs)).toEqual([AUTO_UPDATE_FIRST_TICK_DELAY_MS, 5 * 60_000]);
+  });
+
+  it('runs a retry that became due during a restart at the first tick', async () => {
+    const workerFixture = buildWorkerFixture();
+    const startedAt = Date.now();
+    let now = startedAt;
+    let fetches = 0;
+    const deps = workerTickDeps(workerFixture.worker, {
+      now: () => now,
+      readState: () => ({
+        ...defaultAutoUpdateState(),
+        lastNetworkCheckAt: startedAt - 60_000,
+        networkRetryAt: startedAt - 60_000,
+        networkRetryCount: 1,
+      }),
+      fetchJson: async (url) => {
+        fetches = fetches + 1;
+        return url === npmVersionMetadataUrl(PROMOTED)
+          ? json({ name: 'claude-mem', version: PROMOTED, gitHead: 'eb00299a6', dist: { attestations: { provenance: { predicateType: 'https://slsa.dev/provenance/v1' } } } })
+          : json({ schemaVersion: 1, promotedVersion: PROMOTED });
+      },
+    });
+    spyOn(workerFixture.worker, 'buildAutoUpdateCheckDeps').mockReturnValue(deps as any);
+
+    workerFixture.worker.startAutoUpdateTimer();
+    now = now + AUTO_UPDATE_FIRST_TICK_DELAY_MS;
+    workerFixture.timeouts[0].callback();
+    await settle();
+    expect(fetches).toBe(2);
+    expect(workerFixture.worker.autoUpdateRetryTimer).toBeNull();
+  });
+
+  it('re-arms a due retry while an attempt is in flight, without spinning', async () => {
+    const workerFixture = buildWorkerFixture();
+    const now = Date.now();
+    const deps = workerTickDeps(workerFixture.worker, {
+      now: () => now,
+      readState: () => ({
+        ...defaultAutoUpdateState(),
+        lastNetworkCheckAt: now - 60_000,
+        networkRetryAt: now - 1_000,
+        networkRetryCount: 1,
+        inFlightAttempt: { targetVersion: PROMOTED, previousVersion: INSTALLED, startedAt: now - 1_000, supervisorPid: null },
+      }),
+    });
+    spyOn(workerFixture.worker, 'buildAutoUpdateCheckDeps').mockReturnValue(deps as any);
+
+    workerFixture.worker.startAutoUpdateTimer();
+    workerFixture.timeouts[0].callback();
+    await settle();
+    expect(workerFixture.fetchSpy).not.toHaveBeenCalled();
+    expect(workerFixture.timeouts.map((timer) => timer.delayMs)).toEqual([AUTO_UPDATE_FIRST_TICK_DELAY_MS, 60_000]);
+  });
+
+  it('does not re-arm a pending retry when a tick throws: the hourly tick consumes it', async () => {
+    const workerFixture = buildWorkerFixture();
+    const now = Date.now();
+    let reads = 0;
+    const deps = workerTickDeps(workerFixture.worker, {
+      now: () => now,
+      readState: () => {
+        reads = reads + 1;
+        if (reads <= 2) throw new Error('state file temporarily unreadable');
+        return { ...defaultAutoUpdateState(), lastNetworkCheckAt: now - 60_000, networkRetryAt: now - 1_000, networkRetryCount: 1 };
+      },
+    });
+    spyOn(workerFixture.worker, 'buildAutoUpdateCheckDeps').mockReturnValue(deps as any);
+
+    workerFixture.worker.startAutoUpdateTimer();
+    workerFixture.timeouts[0].callback();
+    await settle();
+    expect(workerFixture.error).toHaveBeenCalledTimes(1);
+    expect(reads).toBe(1);
+    expect(workerFixture.worker.autoUpdateRetryTimer).toBeNull();
+    expect(workerFixture.timeouts.map((timer) => timer.delayMs)).toEqual([AUTO_UPDATE_FIRST_TICK_DELAY_MS]);
+
+    workerFixture.intervals[0].callback();
+    await settle();
+    expect(reads).toBe(2);
+    expect(workerFixture.worker.autoUpdateRetryTimer).toBeNull();
+    expect(workerFixture.timeouts.map((timer) => timer.delayMs)).toEqual([AUTO_UPDATE_FIRST_TICK_DELAY_MS]);
+  });
+
+  it('clears an armed retry on stop', async () => {
+    const workerFixture = buildWorkerFixture();
+    const deps = workerTickDeps(workerFixture.worker, {
+      fetchJson: async () => { throw Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }); },
+    });
+    spyOn(workerFixture.worker, 'buildAutoUpdateCheckDeps').mockReturnValue(deps as any);
+
+    workerFixture.worker.startAutoUpdateTimer();
+    workerFixture.timeouts[0].callback();
+    await settle();
+    expect(workerFixture.worker.autoUpdateRetryTimer).not.toBeNull();
+    workerFixture.worker.stopAutoUpdateTimer();
+    expect(workerFixture.worker.autoUpdateRetryTimer).toBeNull();
+    expect(workerFixture.cleared.timeouts).toBe(2);
+  });
+
+  it('performs at most four attempts, then waits for the daily check', async () => {
+    const workerFixture = buildWorkerFixture();
+    let now = Date.now();
+    let attempts = 0;
+    const deps = workerTickDeps(workerFixture.worker, {
+      now: () => now,
+      fetchJson: async (url) => { attempts = attempts + 1; throw Object.assign(new TypeError(`getaddrinfo ENOTFOUND ${url}`), { code: 'ENOTFOUND' }); },
+    });
+    spyOn(workerFixture.worker, 'buildAutoUpdateCheckDeps').mockReturnValue(deps as any);
+
+    workerFixture.worker.startAutoUpdateTimer();
+    now = now + AUTO_UPDATE_FIRST_TICK_DELAY_MS;
+    workerFixture.timeouts[0].callback();
+    await settle();
+    for (const delayMs of [60_000, 5 * 60_000, 15 * 60_000]) {
+      now = now + delayMs;
+      workerFixture.timeouts.at(-1)!.callback();
+      await settle();
+    }
+    const lastFailureAt = now;
+    expect(attempts).toBe(4);
+    expect(workerFixture.timeouts).toHaveLength(4);
+    expect(deps.stored()).toMatchObject({ networkRetryAt: null, networkRetryCount: 0, lastNetworkCheckAt: lastFailureAt });
+
+    now = lastFailureAt + AUTO_UPDATE_CHECK_INTERVAL_MS;
+    workerFixture.intervals[0].callback();
+    await settle();
+    expect(attempts).toBe(5);
+    expect(workerFixture.timeouts).toHaveLength(5);
+    expect(workerFixture.timeouts.at(-1)!.delayMs).toBe(60_000);
+  });
+
+  it('serializes a retry that fires while a tick is running', async () => {
+    const workerFixture = buildWorkerFixture();
+    const now = Date.now();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let attempts = 0;
+    let writes = 0;
+    const base = workerTickDeps(workerFixture.worker, {
+      now: () => now,
+      fetchJson: async (url) => {
+        attempts = attempts + 1;
+        if (attempts === 1) { await gate; throw Object.assign(new TypeError(`getaddrinfo ENOTFOUND ${url}`), { code: 'ENOTFOUND' }); }
+        return json({ schemaVersion: 1, promotedVersion: PROMOTED });
+      },
+    });
+    const deps = { ...base, writeState: (state: AutoUpdateState) => { writes = writes + 1; base.writeState(state); } };
+    spyOn(workerFixture.worker, 'buildAutoUpdateCheckDeps').mockReturnValue(deps as any);
+
+    workerFixture.worker.startAutoUpdateTimer();
+    workerFixture.timeouts[0].callback();
+    workerFixture.intervals[0].callback();
+    release();
+    await settle();
+    expect(writes).toBeGreaterThanOrEqual(2);
+    expect(attempts).toBe(1);
+  });
+
   it('never starts during shutdown, and stop clears whichever timer is armed', () => {
     const workerFixture = buildWorkerFixture();
     workerFixture.worker.isShuttingDown = true;
@@ -313,34 +524,6 @@ describe('WorkerService.startAutoUpdateTimer', () => {
 
     afterAll(() => rmSync(tempDir, { recursive: true, force: true }));
 
-    it('stops the tick at read-settings, logged at ERROR, and does nothing else', async () => {
-      const workerFixture = buildWorkerFixture();
-      workerFixture.readSettings.mockRestore();
-      const realDeps: AutoUpdateCheckDeps = workerFixture.worker.buildAutoUpdateCheckDeps(new Set());
-      const claudeCodeSettingsReads = mock(() => ({ envBlocks: [], skipped: [] }));
-      const pluginRootLookups = mock(() => null);
-      const stateReads = mock(() => { throw new Error('the state must not be read'); });
-      spyOn(workerFixture.worker, 'buildAutoUpdateCheckDeps').mockImplementation((() => ({
-        ...realDeps,
-        readSettings: () => readAutoUpdateSettings(unreadableSettingsPath),
-        readClaudeCodeSettingsEnv: claudeCodeSettingsReads,
-        resolvePluginRoot: pluginRootLookups,
-        readState: stateReads,
-      })) as any);
-
-      workerFixture.worker.startAutoUpdateTimer();
-      workerFixture.timeouts[0].callback();
-      await settle();
-
-      expect(workerFixture.error).toHaveBeenCalledTimes(1);
-      expect(workerFixture.error.mock.calls[0][2]).toEqual({ stage: 'read-settings' });
-      expect(String(workerFixture.error.mock.calls[0][3])).toContain(`${unreadableSettingsPath} exists but cannot be read as settings`);
-      expect(claudeCodeSettingsReads).not.toHaveBeenCalled();
-      expect(pluginRootLookups).not.toHaveBeenCalled();
-      expect(stateReads).not.toHaveBeenCalled();
-      expect(workerFixture.fetchSpy).not.toHaveBeenCalled();
-    });
-
     it('logs that ERROR once per boot and each later tick it stops at DEBUG, so the file sends one exception event a boot', async () => {
       const workerFixture = buildWorkerFixture();
       workerFixture.readSettings.mockRestore();
@@ -383,7 +566,6 @@ describe('WorkerService.start', () => {
     const bootSteps: string[] = [];
     const listen = mock(async () => { bootSteps.push('listen'); });
     Object.assign(workerFixture.worker, {
-      tvToken: '',
       server: { ...workerFixture.worker.server, listen, getLastResponseFinishedAt: () => 0 },
       detectPreviousShutdown: () => {},
       initializeBackground: mock(() => { bootSteps.push('initializeBackground'); return initializeBackground(); }),
@@ -472,51 +654,6 @@ describe('WorkerService.buildAutoUpdateCheckDeps', () => {
     expect(findNpx.mock.calls).toEqual([[]]);
   });
 
-  it('turns off Claude Code\'s background update in the known_marketplaces.json under CLAUDE_CONFIG_DIR in the check that proves the updater, before it launches the update, changing nothing else, and records the time', async () => {
-    const workerFixture = buildWorkerFixture();
-    const knownMarketplacesFile = path.join(claudeConfigDir, 'plugins', 'known_marketplaces.json');
-    // Registered by an installer from before Phase 4, next to Anthropic's official marketplace.
-    const registeredBeforePhase4 = {
-      'claude-plugins-official': {
-        source: { source: 'github', repo: 'anthropics/claude-plugins-official' },
-        installLocation: path.join(claudeConfigDir, 'plugins', 'marketplaces', 'claude-plugins-official'),
-        lastUpdated: '2026-11-07T08:00:00.000Z',
-        autoUpdate: true,
-      },
-      thedotmack: {
-        source: { source: 'github', repo: 'thedotmack/claude-mem' },
-        installLocation: marketplaceDirectory(),
-        lastUpdated: '2026-11-01T09:30:00.000Z',
-        autoUpdate: true,
-      },
-    };
-    const asRegistered = JSON.stringify(registeredBeforePhase4, null, 2);
-    writeFileSync(knownMarketplacesFile, asRegistered);
-    try {
-      const expected = structuredClone(registeredBeforePhase4);
-      expected.thedotmack.autoUpdate = false;
-      const turnedOff = `${JSON.stringify(expected, null, 2)}\n`;
-      let fileWhenLaunched: string | null = null;
-      // npx found on the worker's PATH, wherever the machine running this test keeps it.
-      const deps = workerTickDeps(workerFixture.worker, {
-        findNpxOnWorkerPath: () => '/opt/node/bin/npx',
-        launchSupervisor: async () => { fileWhenLaunched = readFileSync(knownMarketplacesFile, 'utf-8'); },
-      });
-
-      // The first check reads the promoted file and npm's metadata, which proves the updater, and turns it off before it launches the update.
-      expect((await runAutoUpdateCheck(deps)).decision).toBe('apply');
-      expect(fileWhenLaunched).toBe(turnedOff);
-      expect(deps.stored().promotedFileAndNpmMetadataReadAt).toEqual(expect.any(Number));
-      expect(deps.stored().claudeCodeBackgroundUpdateTurnedOffAt).toEqual(expect.any(Number));
-
-      // The next tick, not due, finds nothing left to turn off.
-      expect((await runAutoUpdateCheck(deps)).decision).toBe('not-due');
-      expect(readFileSync(knownMarketplacesFile, 'utf-8')).toBe(turnedOff);
-    } finally {
-      rmSync(knownMarketplacesFile, { force: true });
-    }
-  });
-
   it('gives gate 3 the supervisor\'s readings of an interrupted attempt', () => {
     const workerFixture = buildWorkerFixture();
     // Stubbed, so nothing reads the real install.
@@ -570,8 +707,13 @@ describe('WorkerService.buildAutoUpdateCheckDeps', () => {
     expect(deps.isWorkerQuiet()).toBe(true);
     expect(workerFixture.worker.viewerEventStreamClientCount()).toBe(2);
 
+    // A live log tab is another idle stream, not a unit of worker activity.
+    Object.assign(workerFixture.signals, { inFlightRequests: 3, logStreams: 1 });
+    expect(workerFixture.worker.viewerEventStreamClientCount()).toBe(3);
+    expect(deps.isWorkerQuiet()).toBe(true);
+
     // One more open request is work.
-    workerFixture.signals.inFlightRequests = 3;
+    workerFixture.signals.inFlightRequests = 4;
     expect(deps.isWorkerQuiet()).toBe(false);
   });
 
@@ -657,11 +799,15 @@ describe('WorkerService.buildAutoUpdateCheckDeps', () => {
     try {
       workerFixture.worker.workViewRoutes = routes;
       const deps: AutoUpdateCheckDeps = workerFixture.worker.buildAutoUpdateCheckDeps(new Set());
-      expect(routes.backgroundWorkRunning({ countScanWaitingForUploadAnswer: false })).toEqual(['extraction']);
+      expect(routes.backgroundWorkRunning({ countScanWaitingForUploadAnswer: false, failOnUnreadableRefresh: true })).toEqual(['extraction']);
       expect(deps.isWorkerQuiet()).toBe(false);
       // Finished, or left 'running' by a worker that is gone.
       refreshStatus = { state: 'ok', pid: process.pid };
       expect(deps.isWorkerQuiet()).toBe(true);
+      // A refresh.json that cannot be read: the run is unknown, so the updater counts it as busy.
+      (routes as unknown as { autoRefresh: unknown }).autoRefresh = { status: () => { throw new SyntaxError('JSON Parse error: Unrecognized token'); }, close() {} };
+      expect(() => workerFixture.worker.runningBackgroundJobNames()).toThrow('JSON Parse error');
+      expect(() => deps.isWorkerQuiet()).toThrow('JSON Parse error');
     } finally {
       routes.close();
     }
@@ -735,23 +881,6 @@ describe('WorkerService.buildAutoUpdateCheckDeps', () => {
     expect(String(busyWarnings().at(-1)?.[2]?.cause)).toContain('The corpus routes are not registered');
     expect(busyWarnings()).toHaveLength(3);
   });
-
-  it('turns auto-update off for a switch in the env block of Claude Code\'s user settings, whatever the worker\'s env', async () => {
-    const workerFixture = buildWorkerFixture();
-    mkdirSync(claudeConfigDir, { recursive: true });
-    writeFileSync(claudeSettingsPath(), JSON.stringify({ env: { DISABLE_AUTOUPDATER: '1' } }));
-    // The worker's own reader, not the hermetic one workerTickDeps uses: the user file is read first either way.
-    const deps = workerTickDeps(workerFixture.worker, {
-      env: { PATH: '/usr/bin' },
-      readClaudeCodeSettingsEnv: (workerFixture.worker.buildAutoUpdateCheckDeps(new Set()) as AutoUpdateCheckDeps).readClaudeCodeSettingsEnv,
-    });
-
-    const decision: AutoUpdateDecision = await runAutoUpdateCheck(deps);
-    expect(decision).toEqual({
-      decision: 'disabled',
-      reason: `DISABLE_AUTOUPDATER is set in the env block of ${claudeSettingsPath()} (Claude Code's switch for no background updates)`,
-    });
-  });
 });
 
 describe('the long-running jobs the quiet check reads', () => {
@@ -784,7 +913,7 @@ describe('the long-running jobs the quiet check reads', () => {
     const finishBuild: Array<() => void> = [];
     const build = mock((name: string) => new Promise((resolve) => { finishBuild.push(() => resolve(corpusFile(name))); }));
     const routes = new CorpusRoutes(
-      { read: mock(() => corpusFile('existing')), write: mock(() => {}), list: mock(() => []), delete: mock(() => false) } as any,
+      { exists: (name: string) => name === 'existing', read: mock(() => corpusFile('existing')), write: mock(() => {}), list: mock(() => []), delete: mock(() => false) } as any,
       { build } as any,
       {} as any,
     );

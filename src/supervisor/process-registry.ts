@@ -1,5 +1,5 @@
 import { ChildProcess, spawnSync } from 'child_process';
-import { spawnHidden } from '../shared/spawn.js';
+import { commandInvocation, spawnHidden } from '../shared/spawn.js';
 import { existsSync, readFileSync } from 'fs';
 import path from 'path';
 import { logger } from '../utils/logger.js';
@@ -11,7 +11,7 @@ import { ensureDir, OBSERVER_SESSIONS_DIR, paths } from '../shared/paths.js';
 // here so every existing caller keeps its import path.
 import { captureProcessName, captureProcessStartToken, isSameProcess, isSameProcessName, isSameProcessStartToken, normalizeProcessName } from '../shared/process-identity.js';
 export { captureProcessName, captureProcessStartToken, isSameProcess, isSameProcessName, isSameProcessStartToken, normalizeProcessName };
-import { killProcessTree } from '../shared/kill-process-tree.js';
+import { collectProcessGroupMembers, killProcessTree, type ProcessGroupMember } from '../shared/kill-process-tree.js';
 
 const REAP_SESSION_SIGTERM_TIMEOUT_MS = 5_000;
 const REAP_SESSION_SIGKILL_TIMEOUT_MS = 1_000;
@@ -68,15 +68,71 @@ export function isPidAlive(pid: number): boolean {
   }
 }
 
-// Poll until every record's pid is gone or the timeout elapses. Shared by the
+/**
+ * Whether the process group `processGroupId` still has a process in it that has not exited.
+ *
+ * kill(2) with signal 0 to the group answers first: ESRCH, no process at all is left in it. Any other answer can come
+ * from zombies alone: processes that have exited and that their parent has not collected. Linux counts them as
+ * processes it may signal, and macOS answers EPERM for a group left with nothing else (both seen with real processes).
+ * A zombie runs nothing and writes nothing, and no signal ends it. Its parent may never collect it: a container's PID 1
+ * that does not reap the orphans it adopts (a worker run as PID 1 with no init, under Bun or Node, does not). So the
+ * process table decides (collectProcessGroupMembers): the group has processes while it lists one of them that has not
+ * exited. When it lists none of them, kill(2)'s answer stands: they exited between the two reads, which the next look
+ * sees, or the table could not be read, which its reader logs at WARN. EPERM from a group with processes that have not
+ * exited means some are left that this process may not signal.
+ *
+ * Only a look that kill(2) does not answer with ESRCH reads the table, and that read is the whole table: one ps(1) run on
+ * macOS, about 25 ms with 710 processes, and a /proc scan on Linux, about 4 to 6 ms with 600 (measured under Bun and
+ * Node). Its callers look again every PROCESS_EXIT_POLL_INTERVAL_MS while processes are left in a group they watch.
+ *
+ * A read that lists only processes that have exited is read once more before it is believed. On Linux the table is read
+ * as a list of process ids and then one process at a time, so a process can start a child after the list was taken and
+ * exit before its own line is read: that read shows the parent as exited and does not list the child, which may still be
+ * running. Every process the first read listed had exited before the second read began, and a process that has exited
+ * starts nothing, so a second read that lists no process the first did not, and none that has not exited, means none is
+ * left. A second read that lists nothing at all is not believed either: the next look asks kill(2) again.
+ *
+ * While any process is left in a group, a zombie too, the system gives its id to no new process or group (POSIX), so a
+ * group a caller has watched since it was made is still that group.
+ *
+ * `readGroupMembers` reads the table; tests pass their own reads in its place.
+ */
+export async function processGroupHasProcessesThatHaveNotExited(
+  processGroupId: number,
+  readGroupMembers: (processGroupId: number) => Promise<ProcessGroupMember[]> = collectProcessGroupMembers,
+): Promise<boolean> {
+  try {
+    process.kill(-processGroupId, 0);
+  } catch (error: unknown) {
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false;
+  }
+  const members = await readGroupMembers(processGroupId);
+  if (members.length === 0 || members.some(member => !member.hasExited)) return true;
+  const idsOfMembersThatHadExited = new Set(members.map(member => member.pid));
+  const membersReadAgain = await readGroupMembers(processGroupId);
+  return membersReadAgain.length === 0
+    || membersReadAgain.some(member => !member.hasExited || !idsOfMembersThatHadExited.has(member.pid));
+}
+
+/**
+ * How often waitForExit, and the waits like it, look again for the processes they wait on. 100 ms has been the
+ * supervisor's interval since it was added (#1370); no measurement behind it is recorded.
+ */
+export const PROCESS_EXIT_POLL_INTERVAL_MS = 100;
+
+// Poll until no record is running or the timeout elapses: by default a record runs while its pid is alive. Shared by the
 // reapSession wait phase and shutdown.ts's SIGTERM grace period.
-export async function waitForExit(records: ManagedProcessRecord[], timeoutMs: number): Promise<void> {
+export async function waitForExit<RecordWaitedOn extends ManagedProcessRecord>(
+  records: RecordWaitedOn[],
+  timeoutMs: number,
+  isRunning: (record: RecordWaitedOn) => boolean | Promise<boolean> = record => isPidAlive(record.pid),
+): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (records.every(record => !isPidAlive(record.pid))) {
+    if (!(await Promise.all(records.map(record => isRunning(record)))).includes(true)) {
       return;
     }
-    await new Promise(resolve => setTimeout(resolve, 100));
+    await new Promise(resolve => setTimeout(resolve, PROCESS_EXIT_POLL_INTERVAL_MS));
   }
 }
 
@@ -245,7 +301,7 @@ export class ProcessRegistry {
    * Keep a still-running process that is about to lose its registry id.
    *
    * Ids are caller-supplied and some are fixed for the life of the product —
-   * chroma always registers under `chroma-mcp` — so a new generation's
+   * a fixed process key can be reused — so a new generation's
    * `register()` replaced the previous generation's record while that
    * process was still running. Nothing signals a pid that is not in the map:
    * `runShutdownCascade` walks `getAll()` and `pruneDeadEntries` only visits
@@ -465,7 +521,7 @@ export class ProcessRegistry {
       while (Date.now() < sigkillDeadline) {
         const remaining = survivors.filter(r => isPidAlive(r.pid));
         if (remaining.length === 0) break;
-        await new Promise(resolve => setTimeout(resolve, 100));
+        await new Promise(resolve => setTimeout(resolve, PROCESS_EXIT_POLL_INTERVAL_MS));
       }
     }
 
@@ -643,7 +699,7 @@ export async function ensureSdkProcessExit(
   await Promise.race([sigkillExit, sigkillTimeout]);
 }
 
-const TOTAL_PROCESS_HARD_CAP = 10;
+export const TOTAL_PROCESS_HARD_CAP = 10;
 const SLOT_RECHECK_INTERVAL_MS = 5_000;
 
 // #2756: a session parked here for longer than this gets one WARN log line
@@ -886,13 +942,36 @@ export function normalizeSpawnSdkCwd(sessionDbId: number): string {
   return path.join(OBSERVER_SESSIONS_DIR, String(sessionDbId));
 }
 
+/**
+ * Registry record type of an SDK child that no generation owns: a standalone
+ * observer call (field compression, the Telegram wrap-up). The shutdown
+ * cascade still reaches it, because it walks every record. The slot count
+ * (getActiveSdkCount) and the duplicate-SDK kill in createSdkSpawnFactory only
+ * look at 'sdk' records, so a standalone child never takes a generation slot
+ * and never stops, or is stopped by, another SDK child of the same session.
+ */
+export const STANDALONE_SDK_PROCESS_TYPE = 'sdk-standalone';
+
+/**
+ * How to start an SDK child. A `.cmd`/`.bat` shim cannot be spawned directly on
+ * Windows, so it runs through cmd.exe with every argument quoted; a native
+ * executable is spawned directly. Extracted so the quoting policy is testable.
+ */
+export function buildSdkSpawnInvocation(
+  command: string,
+  args: readonly string[],
+  platform: NodeJS.Platform = process.platform,
+): { command: string; args: string[]; windowsVerbatimArguments: boolean } {
+  return commandInvocation(command, args, platform);
+}
+
 export function spawnSdkProcess(
   sessionDbId: number,
-  options: SpawnSdkOptions
+  options: SpawnSdkOptions,
+  recordType: 'sdk' | typeof STANDALONE_SDK_PROCESS_TYPE = 'sdk',
 ): { process: SpawnedSdkProcess; pid: number; pgid: number } | null {
   const registry = getProcessRegistry();
 
-  const useCmdWrapper = process.platform === 'win32' && options.command.endsWith('.cmd');
   const env = sanitizeEnv(options.env ?? process.env);
   const filteredArgs = normalizeSpawnSdkArgs(options.args, options.extraArgs);
   const cwd = normalizeSpawnSdkCwd(sessionDbId);
@@ -908,23 +987,18 @@ export function spawnSdkProcess(
   }
 
   const isWin = process.platform === 'win32';
-  const child = useCmdWrapper
-    ? spawnHidden('cmd.exe', ['/d', '/c', options.command, ...filteredArgs], {
-        cwd,
-        env,
-        detached: !isWin,
-        stdio: ['pipe', 'pipe', 'pipe'],
-        signal: options.signal,
-        windowsHide: true,
-      })
-    : spawnHidden(options.command, filteredArgs, {
-        cwd,
-        env,
-        detached: !isWin,
-        stdio: ['pipe', 'pipe', 'pipe'],
-        signal: options.signal,
-        windowsHide: true,
-      });
+  // commandInvocation() routes a .cmd/.bat shim through cmd.exe with per-arg
+  // quoting (and windowsVerbatimArguments); a native binary spawns directly.
+  const invocation = buildSdkSpawnInvocation(options.command, filteredArgs);
+  const child = spawnHidden(invocation.command, invocation.args, {
+    cwd,
+    env,
+    detached: !isWin,
+    stdio: ['pipe', 'pipe', 'pipe'],
+    signal: options.signal,
+    windowsHide: true,
+    windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+  });
 
   child.on('error', (err: Error) => {
     logger.warn('SDK_SPAWN', `[session-${sessionDbId}] child emitted error event`, {
@@ -957,10 +1031,10 @@ export function spawnSdkProcess(
     });
   }
 
-  const recordId = `sdk:${sessionDbId}:${pid}`;
+  const recordId = `${recordType}:${sessionDbId}:${pid}`;
   registry.register(recordId, {
     pid,
-    type: 'sdk',
+    type: recordType,
     sessionId: sessionDbId,
     startedAt: new Date().toISOString(),
     pgid,
@@ -1082,6 +1156,25 @@ export function createSdkSpawnFactory(sessionDbId: number, slotReservation?: Slo
       throw new Error(`Failed to spawn SDK subprocess for session ${sessionDbId}`);
     }
 
+    return result.process;
+  };
+}
+
+/**
+ * Spawn factory for a standalone observer SDK call. The child is registered as
+ * a STANDALONE_SDK_PROCESS_TYPE record, so the shutdown cascade reaches it.
+ * It stops no other process before it starts: the two field compressions of
+ * one observation run at once, and both must finish. It takes no waitForSlot
+ * reservation and does not count toward CLAUDE_MEM_MAX_CONCURRENT_AGENTS, as
+ * before it was registered: compression runs inside a generation that already
+ * holds a slot, and the wrap-up is one bounded turn after a stored summary.
+ */
+export function createStandaloneSdkSpawnFactory(registrySessionId: number) {
+  return (spawnOptions: SpawnSdkOptions): SpawnedSdkProcess => {
+    const result = spawnSdkProcess(registrySessionId, spawnOptions, STANDALONE_SDK_PROCESS_TYPE);
+    if (!result) {
+      throw new Error(`Failed to spawn standalone SDK subprocess for registry session ${registrySessionId}`);
+    }
     return result.process;
   };
 }

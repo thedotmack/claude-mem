@@ -34,7 +34,7 @@
  * real; see its comment.
  */
 
-import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, rmSync, writeFileSync } from 'fs';
+import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, rmSync, writeFileSync, writeSync } from 'fs';
 import path from 'path';
 import type { ChildProcess } from 'child_process';
 import { installedPluginsPath, marketplaceDirectory, pluginCacheDirectory } from '../../npx-cli/utils/paths.js';
@@ -47,7 +47,7 @@ import { readPackageVersion, resolvePluginRoot, resolveWorkerScriptPath, type Wo
 import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
 import { readOwnedWorkerPidInfo, type PidInfo } from '../../supervisor/process-registry.js';
 import { logger } from '../../utils/logger.js';
-import { daemonWorkingDirectory, getPlatformTimeout, WORKER_BOOT_PROBE_TIMEOUT_MS } from '../infrastructure/ProcessManager.js';
+import { daemonWorkingDirectory, getPlatformTimeout } from '../infrastructure/ProcessManager.js';
 import { getCurrentWorkerPid, verifyWorkerFinishedStarting } from '../restart-verify.js';
 import { LATEST_SCHEMA_VERSION, openReaderDatabase, readSchemaWriterStamp } from '../sqlite/connection.js';
 import { captureEvent, shutdownTelemetry } from '../telemetry/telemetry.js';
@@ -90,16 +90,23 @@ const EXIT_SUCCESS = 0;
 const EXIT_FAILURE = 1;
 
 /**
- * How long the worker waits for the hop to exit. The hop is one Bun process
- * that loads the worker bundle, starts one process and exits: the same work
- * as probeWorkerBootFailure's `status` probe (load the bundle, run one short
- * command, exit), so it gets that probe's budget,
- * getPlatformTimeout(WORKER_BOOT_PROBE_TIMEOUT_MS) in ProcessManager.ts: 5 s,
- * 10 s on Windows. Measured: `bun plugin/scripts/worker-service.cjs --version`
- * took 0.20 s on the owner's Mac (2026-11-08). A hop still running then is
- * killed, and the launch counts as failed.
+ * Base hop exit budget before platform scaling: 15 s (30 s on Windows via
+ * getPlatformTimeout). Decoupled from WORKER_BOOT_PROBE_TIMEOUT_MS (5 s / 10 s):
+ * on Windows, healthy worker-launched hops measured 5.05–5.84 s total (~5.0–5.8 s
+ * in process start + bundle load before the hop's first line, ~2 ms to spawn the
+ * supervisor), and a slower start exceeded the old 10 s limit (#6625). Waiting
+ * longer only delays the worker's background check tick, whereas killing a
+ * healthy hop early loses the attempt until the next due check.
  */
-export const AUTO_UPDATE_HOP_EXIT_BUDGET_MS = getPlatformTimeout(WORKER_BOOT_PROBE_TIMEOUT_MS);
+const AUTO_UPDATE_HOP_EXIT_BASE_BUDGET_MS = 15_000;
+
+/**
+ * How long the worker waits for the hop to exit. The hop is one Bun process
+ * that loads the worker bundle, starts the detached supervisor, and exits. A
+ * hop still running when this budget expires is killed, and the launch counts
+ * as failed.
+ */
+export const AUTO_UPDATE_HOP_EXIT_BUDGET_MS = getPlatformTimeout(AUTO_UPDATE_HOP_EXIT_BASE_BUDGET_MS);
 
 /** Unit conversion, so log lines state budgets in seconds. */
 const MILLISECONDS_PER_SECOND = 1000;
@@ -208,6 +215,8 @@ export interface DetachedAutoUpdateProcessOptions {
   logPath: string;
   env: NodeJS.ProcessEnv;
   cwd: string;
+  /** Runs after the attempt log is open, immediately before spawning. */
+  beforeSpawn?: () => void;
   /** spawn.ts spawnHidden in production. */
   spawnImplementation?: typeof spawnHidden;
 }
@@ -252,6 +261,7 @@ export function startDetachedAutoUpdateProcess(
   return new Promise<StartedAutoUpdateProcess>((resolve, reject) => {
     let child: ChildProcess;
     try {
+      options.beforeSpawn?.();
       child = spawnImplementation(command, args, { detached: true, stdio: ['ignore', logFd, logFd], cwd: options.cwd, env: options.env });
     } catch (error: unknown) {
       closeLog();
@@ -406,7 +416,7 @@ export function autoUpdateLaunchDeps(options: { scriptPath: string }): AutoUpdat
 
 export interface AutoUpdateApplyCommandDeps {
   /** Start `<runtime> <worker script> auto-update-apply ...` without the hop flag (startDetachedAutoUpdateProcess). */
-  startSupervisor: (attempt: AutoUpdateApplyAttempt) => Promise<StartedAutoUpdateProcess>;
+  startSupervisor: (attempt: AutoUpdateApplyAttempt, beforeSpawn: () => void) => Promise<StartedAutoUpdateProcess>;
   /** The supervisor's effects, built only when this process is the supervisor. */
   buildApplyDeps: (attempt: AutoUpdateApplyAttempt) => AutoUpdateApplyDeps;
   /** Flush queued telemetry before the supervisor exits (telemetry.ts shutdownTelemetry, which never rejects). */
@@ -431,11 +441,22 @@ export async function runAutoUpdateApplyCommand(args: readonly string[], deps: A
   return parsed.detachedHop ? runDetachedHop(attempt, deps) : runSupervisor(attempt, deps);
 }
 
+function writeHopMilestone(message: string): void {
+  // The worker already redirected this hop's stderr to the attempt log.
+  // Write before spawning so the marker survives even if the hop is killed.
+  try {
+    writeSync(process.stderr.fd, `[auto-update ${new Date().toISOString()}] ${message}\n`);
+  } catch {
+    // An unavailable diagnostic stream must not prevent the update.
+  }
+}
+
 /** The hop: start the supervisor and exit as soon as it exists. */
 async function runDetachedHop(attempt: AutoUpdateApplyAttempt, deps: AutoUpdateApplyCommandDeps): Promise<number> {
+  writeHopMilestone('Auto-update hop started');
   let supervisor: StartedAutoUpdateProcess;
   try {
-    supervisor = await deps.startSupervisor(attempt);
+    supervisor = await deps.startSupervisor(attempt, () => writeHopMilestone('Auto-update hop is spawning the supervisor'));
   } catch (error: unknown) {
     logger.error('AUTO_UPDATE', 'Auto-update hop could not start the supervisor', {
       targetVersion: attempt.targetVersion,
@@ -491,10 +512,10 @@ export async function runAutoUpdateApplyCli(args: readonly string[], options: { 
 export function productionAutoUpdateApplyCommandDeps(options: { scriptPath: string; port: number }): AutoUpdateApplyCommandDeps {
   assertRealAutoUpdateAllowed('run the auto-update hop or supervisor');
   return {
-    startSupervisor: (attempt) => startDetachedAutoUpdateProcess(
+    startSupervisor: (attempt, beforeSpawn) => startDetachedAutoUpdateProcess(
       process.execPath,
       autoUpdateApplyArgv(options.scriptPath, attempt, { detachedHop: false }),
-      { logPath: autoUpdateAttemptLogPath(attempt.startedAt), env: sanitizeEnv(process.env), cwd: daemonWorkingDirectory() },
+      { logPath: autoUpdateAttemptLogPath(attempt.startedAt), env: sanitizeEnv(process.env), cwd: daemonWorkingDirectory(), beforeSpawn },
     ),
     buildApplyDeps: (attempt) => productionAutoUpdateApplyDeps({
       port: options.port,

@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'path';
+import { SessionSearch } from '../../../src/services/sqlite/SessionSearch.js';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { SetupScan, type SetupScanState } from '../../../src/services/prompt-import/setup-scan.js';
 import { SettingsDefaultsManager } from '../../../src/shared/SettingsDefaultsManager.js';
@@ -39,6 +43,67 @@ beforeEach(() => { store = new SessionStore(':memory:'); });
 afterEach(() => { store.close(); });
 
 describe('setup prompt scan', () => {
+  it('imports Claude worktree prompts under the same project key as live capture', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'setup-worktree-prompts-'));
+    const repo = join(root, 'app');
+    const worktree = join(root, 'feature');
+    const nested = join(worktree, 'src');
+    const profile = join(root, 'claude-profile');
+    const previousProfile = process.env.CLAUDE_CONFIG_DIR;
+    const previousNameSource = process.env.CLAUDE_MEM_PROJECT_NAME_SOURCE;
+    const previousEnvironments = process.env.CLAUDE_MEM_PROJECT_ENVIRONMENTS;
+    process.env.CLAUDE_CONFIG_DIR = profile;
+    process.env.CLAUDE_MEM_PROJECT_NAME_SOURCE = 'path';
+    process.env.CLAUDE_MEM_PROJECT_ENVIRONMENTS = '[]';
+    try {
+      const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'ignore' });
+      mkdirSync(repo);
+      git('init', '-q', '-b', 'main');
+      git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com',
+        '-c', 'commit.gpgsign=false', 'commit', '-qm', 'initial', '--allow-empty');
+      git('worktree', 'add', '-qb', 'feature', worktree);
+      mkdirSync(nested);
+
+      const projects = join(profile, 'projects', '-fixture');
+      mkdirSync(projects, { recursive: true });
+      for (const [cwd, sessionId, text] of [
+        [repo, CLAUDE_SESSION, 'Keep ordinary checkout history'],
+        [nested, '11111111-aaaa-bbbb-cccc-000000000002', 'Keep linked checkout history'],
+      ]) {
+        writeFileSync(join(projects, `${sessionId}.jsonl`), JSON.stringify({
+          type: 'user', message: { role: 'user', content: text }, uuid: sessionId + '-first-prompt',
+          timestamp: '2026-10-01T10:01:00.000Z', origin: { kind: 'human' },
+          promptSource: 'typed', entrypoint: 'cli', cwd, sessionId,
+        }) + '\n');
+      }
+
+      const scan = new SetupScan({
+        getStore: () => store, now: () => NOW, detectAgents: async () => [],
+        scanOptions: { agents: ['claude-code'], excludedProjects: '' },
+      });
+      scan.start();
+      expect(await scan.finished()).toMatchObject({ phase: 'done', added: 2 });
+
+      const search = new SessionSearch(store.db);
+      const promptsIn = (project: string) =>
+        search.searchUserPrompts(undefined, { project }).map(prompt => prompt.prompt_text);
+      expect(promptsIn('app')).toEqual(['Keep ordinary checkout history']);
+      expect([promptsIn('app/feature'), promptsIn('feature')]).toEqual([['Keep linked checkout history'], []]);
+
+      scan.start();
+      expect(await scan.finished()).toMatchObject({ phase: 'done', added: 0 });
+      expect(promptsIn('app/feature')).toEqual(['Keep linked checkout history']);
+    } finally {
+      if (previousProfile === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+      else process.env.CLAUDE_CONFIG_DIR = previousProfile;
+      if (previousNameSource === undefined) delete process.env.CLAUDE_MEM_PROJECT_NAME_SOURCE;
+      else process.env.CLAUDE_MEM_PROJECT_NAME_SOURCE = previousNameSource;
+      if (previousEnvironments === undefined) delete process.env.CLAUDE_MEM_PROJECT_ENVIRONMENTS;
+      else process.env.CLAUDE_MEM_PROJECT_ENVIRONMENTS = previousEnvironments;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('marks each found agent that cannot run setup, with the detection\'s reason (Gemini credentials Google refuses)', async () => {
     const reason = "Gemini is installed, but this Google account can't use it: This client is no longer supported for Gemini Code Assist for individuals.";
     const scan = new SetupScan({
@@ -190,6 +255,37 @@ describe('setup prompt scan', () => {
     expect(done.hostedNotice).toContain('You can continue');
   });
 
+  it('reports each tool\'s share of the upload, never more than the upload itself', async () => {
+    hookRecorded('claude', 'session-size', 'alpha', 'a prompt', '2026-10-05T09:00:00.000Z');
+    let uploaded = 0;
+    const scan = setupScan();
+    scan.setExtractor(async prompts => { uploaded = Buffer.byteLength(JSON.stringify({ ownerPrompts: prompts, improveProduct: true, timezoneOffsetMinutes: 0 })); });
+    scan.start();
+    const state = await scan.finished();
+    const total = state.agents.reduce((sum, agent) => sum + agent.uploadBytes, 0);
+    expect(state.agents.every(agent => (agent.uploadBytes > 0) === (agent.prompts > 0))).toBe(true);
+    await scan.confirmUpload(true);
+    expect(total).toBeGreaterThan(0);
+    expect(total).toBeLessThanOrEqual(uploaded);
+  });
+
+  it('finishes locally with a notice when the hosted history exceeds the upload cap', async () => {
+    hookRecorded('claude', 'session-too-large', 'alpha', 'a prompt', '2026-10-05T09:00:00.000Z');
+    const batches: unknown[][] = [];
+    const scan = setupScan();
+    scan.setExtractor(async prompts => {
+      batches.push(prompts);
+      if (prompts.length) throw Object.assign(new Error('Hosted setup exceeds the 2 MiB upload cap. No prompts were truncated or uploaded.'), { code: 'hosted-too-large', sent: false });
+    });
+    scan.start();
+    await scan.finished();
+    const done = await scan.confirmUpload(true);
+    expect(done).toMatchObject({ phase: 'done', done: true, uploadedAgents: [], error: null });
+    expect(done.hostedNotice).toContain('larger than the hosted setup limit');
+    expect(done.hostedNotice).toContain('You can continue');
+    expect(batches[1]).toEqual([]);
+  });
+
   it('fails with no tools marked uploaded when the run stopped before sending anything', async () => {
     hookRecorded('claude', 'session-unsent', 'alpha', 'a prompt', '2026-10-05T09:00:00.000Z');
     const scan = setupScan();
@@ -307,5 +403,82 @@ describe('setup prompt scan', () => {
     const state = await scan.finished();
     expect(state).toMatchObject({ phase: 'failed', done: true, error: 'database is locked' });
     expect(state.agents.every(agent => agent.prompts === 0)).toBe(true);
+  });
+});
+
+describe('setup prompt scan: organizing with the owner\'s own AI', () => {
+  /** A scan whose local extraction the test finishes by hand, like a refresh still working through a backlog. */
+  function organizingScan(organizingWaitMs: number) {
+    const scan = new SetupScan({
+      getStore: () => store, now: () => NOW, organizingWaitMs,
+      scanOptions: { homeDirectory: FIXTURE_HOME, resolveProject: cwd => (cwd ?? 'unknown').split('/').pop()! },
+    });
+    let calls = 0;
+    let settle!: (finished: boolean) => void;
+    let fail!: (error: Error) => void;
+    scan.setLocalExtractor(() => {
+      calls++;
+      return new Promise<boolean>((resolve, reject) => { settle = resolve; fail = reject; });
+    });
+    const phase = (wanted: SetupScanState['phase']) => new Promise<void>(resolve => {
+      if (scan.state().phase === wanted) return resolve();
+      const stop = scan.subscribe(state => { if (state.phase === wanted) { stop(); resolve(); } });
+    });
+    return { scan, phase, calls: () => calls, settle: (finished: boolean) => settle(finished), fail: (error: Error) => fail(error) };
+  }
+
+  it('finishes in place when the refresh ends within the wait limit', async () => {
+    const { scan, phase, settle } = organizingScan(60_000);
+    scan.start();
+    await phase('organizing');
+    expect(scan.state()).toMatchObject({ percent: 98, done: false });
+    settle(true);
+    expect(await scan.finished()).toMatchObject({ phase: 'done', done: true, percent: 100 });
+  });
+
+  it('moves on after the wait limit and leaves the refresh running in the background', async () => {
+    const { scan, settle, calls } = organizingScan(15);
+    scan.start();
+    expect(await scan.finished()).toMatchObject({ phase: 'done', done: true, percent: 100, error: null });
+    settle(true);
+    await Bun.sleep(0);
+    expect(scan.state()).toMatchObject({ phase: 'done', done: true, error: null });
+    expect(calls()).toBe(1);
+  });
+
+  it('keeps a finished scan finished when the background refresh later fails', async () => {
+    const { scan, fail } = organizingScan(15);
+    scan.start();
+    await scan.finished();
+    fail(new Error('the agent stopped'));
+    await Bun.sleep(0);
+    expect(scan.state()).toMatchObject({ phase: 'done', error: null });
+  });
+
+  it('Continue ends the wait at once and the refresh keeps running in the background', async () => {
+    const { scan, phase, settle, calls } = organizingScan(60_000);
+    scan.start();
+    await phase('organizing');
+    // The page's Continue must answer the finished scan, not the organizing state it interrupts.
+    expect(await scan.continueNow()).toMatchObject({ phase: 'done', done: true, percent: 100, error: null });
+    expect(calls()).toBe(1);
+    // The refresh was not abandoned with the wait: a new scan joins it instead of starting a second one.
+    scan.start();
+    await phase('organizing');
+    expect(calls()).toBe(1);
+    settle(true);
+    await Bun.sleep(0);
+    expect(scan.state()).toMatchObject({ phase: 'done', error: null });
+  });
+
+  it('a second scan joins the refresh still running in the background instead of starting another', async () => {
+    const { scan, phase, settle, calls } = organizingScan(15);
+    scan.start();
+    await scan.finished();
+    scan.start();
+    await phase('organizing');
+    settle(true);
+    expect(await scan.finished()).toMatchObject({ phase: 'done' });
+    expect(calls()).toBe(1);
   });
 });

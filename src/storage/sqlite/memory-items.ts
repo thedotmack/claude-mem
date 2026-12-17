@@ -14,13 +14,31 @@ import {
   type MemorySource,
   type MemorySourceType
 } from '../../core/schemas/memory-item.js';
+import { LIKE_METACHARACTER, serverSearchTokens, UNSEGMENTED_SCRIPT } from '../../shared/search-terms.js';
 import { ensureServerStorageSchema } from './schema.js';
 import { parseJsonArray, parseJsonObject, stringifyJson } from './serde.js';
+import { stripMemoryTagsFromJsonStrings } from '../../utils/tag-stripping.js';
+import { redactJsonStrings } from '../../utils/redaction.js';
+
+/** Sanitize content without rewriting identifiers, categories or omitted PATCH fields. */
+export function sanitizeMemoryItemContent<T extends Partial<CreateMemoryItem>>(input: T): T {
+  const sanitized = { ...input };
+  for (const key of ['title', 'subtitle', 'text', 'narrative', 'facts', 'concepts',
+    'filesRead', 'filesModified', 'metadata'] as const) {
+    if (!Object.prototype.hasOwnProperty.call(input, key)) continue;
+    const value = redactJsonStrings(stripMemoryTagsFromJsonStrings(input[key]));
+    // These nullable fields reject empty strings in the public schema. A fully
+    // private title has no remaining content, so represent it as absent.
+    Object.assign(sanitized, { [key]: (key === 'title' || key === 'subtitle') && value === '' ? null : value });
+  }
+  return sanitized;
+}
 
 interface MemoryItemRow {
   id: string;
   project_id: string;
   server_session_id: string | null;
+  platform_source: string | null;
   legacy_observation_id: number | null;
   kind: MemoryItemKind;
   type: string;
@@ -53,6 +71,7 @@ function mapMemoryItemRow(row: MemoryItemRow): MemoryItem {
     id: row.id,
     projectId: row.project_id,
     serverSessionId: row.server_session_id,
+    platformSource: row.platform_source,
     legacyObservationId: row.legacy_observation_id,
     kind: row.kind,
     type: row.type,
@@ -83,24 +102,21 @@ function mapMemorySourceRow(row: MemorySourceRow): MemorySource {
   });
 }
 
-// unicode61 indexes these unsegmented runs as a single token. A user term
-// inside a run needs a literal substring predicate, as in worker-local search.
-const UNSEGMENTED_SCRIPT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}\p{Script=Lao}\p{Script=Myanmar}\p{Script=Khmer}\p{Script=Bopomofo}]/u;
 export const MAX_MEMORY_SEARCH_TERMS = 64;
 
-function searchTokens(query: string): string[] {
-  return [...new Set(query.match(/[\p{L}\p{N}\p{S}_][\p{L}\p{N}\p{M}\p{S}_]*/gu) ?? [])];
+function searchTokens(query: string) {
+  return serverSearchTokens(query, MAX_MEMORY_SEARCH_TERMS + 1);
 }
 
 export function isMemorySearchQueryWithinLimit(query: string): boolean {
   return searchTokens(query).length <= MAX_MEMORY_SEARCH_TERMS;
 }
 
-function buildSearchQuery(query: string): { words: string; symbols: Array<{ literal: string; expanded: string }>; substrings: Array<{ literal: string; words: string }> } {
+function buildSearchQuery(query: string) {
   const tokenQuery = (text: string): string => text
     .trim()
     .split(/\s+/)
-    .flatMap(token => token.split(/[^\p{L}\p{N}_]+/gu))
+    .flatMap(token => token.split(/[^\p{L}\p{N}\p{M}_]+/gu))
     .filter(Boolean)
     .map(token => `"${token}"`)
     .join(' ');
@@ -116,15 +132,21 @@ function buildSearchQuery(query: string): { words: string; symbols: Array<{ lite
       ? `(${forms.map(text => `(${text})`).join(' OR ')})`
       : forms[0] ?? '';
   };
-  const unsegmented = (token: string): boolean =>
-    UNSEGMENTED_SCRIPT.test(token) || UNSEGMENTED_SCRIPT.test(token.normalize('NFKC'));
-  const words = tokens.filter(token => tokenQuery(token) && !unsegmented(token))
-    .map(alternatives).filter(Boolean).join(' AND ');
-  const symbols = tokens.filter(token => !tokenQuery(token))
-    .map(literal => ({ literal, expanded: tokenQuery(literal.normalize('NFKC')) }))
-    .filter(symbol => symbol.expanded);
-  return { words, symbols, substrings: tokens.filter(unsegmented)
-    .map(literal => ({ literal, words: alternatives(literal) })) };
+  const words: string[] = [];
+  const symbols: Array<{ literal: string; expanded: string }> = [];
+  const substrings: Array<{ literal: string; words: string }> = [];
+  for (const { literal, substring } of tokens) {
+    const normalized = literal.normalize('NFKC');
+    if (substring || UNSEGMENTED_SCRIPT.test(normalized)) {
+      substrings.push({ literal, words: LIKE_METACHARACTER.test(literal) ? '' : alternatives(literal) });
+    } else if (tokenQuery(literal)) {
+      words.push(alternatives(literal));
+    } else {
+      const expanded = tokenQuery(normalized);
+      if (expanded) symbols.push({ literal, expanded });
+    }
+  }
+  return { words: words.join(' AND '), symbols, substrings };
 }
 
 export class MemoryItemsRepository {
@@ -133,21 +155,30 @@ export class MemoryItemsRepository {
   }
 
   create(input: CreateMemoryItem): MemoryItem {
-    const item = CreateMemoryItemSchema.parse(input);
+    const item = CreateMemoryItemSchema.parse(sanitizeMemoryItemContent(input));
     const now = Date.now();
     const id = randomUUID();
+    // Provenance: an explicit platform wins; otherwise inherit the session's,
+    // so every item answers "which agent made this". No session leaves NULL.
+    let platformSource = item.platformSource ?? null;
+    if (!platformSource && item.serverSessionId) {
+      const session = this.db.prepare('SELECT platform_source FROM server_sessions WHERE id = ?')
+        .get(item.serverSessionId) as { platform_source: string | null } | null;
+      platformSource = session?.platform_source ?? null;
+    }
 
     this.db.prepare(`
       INSERT INTO memory_items (
-        id, project_id, server_session_id, legacy_observation_id, kind, type,
+        id, project_id, server_session_id, platform_source, legacy_observation_id, kind, type,
         title, subtitle, text, narrative, facts, concepts, files_read,
         files_modified, metadata, created_at_epoch, updated_at_epoch
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       id,
       item.projectId,
       item.serverSessionId ?? null,
+      platformSource,
       item.legacyObservationId ?? null,
       item.kind,
       item.type,
@@ -228,7 +259,7 @@ export class MemoryItemsRepository {
     if (!existing) {
       return null;
     }
-    const next = CreateMemoryItemSchema.parse({
+    const next = CreateMemoryItemSchema.parse(sanitizeMemoryItemContent({
       projectId: input.projectId ?? existing.projectId,
       serverSessionId: input.serverSessionId !== undefined ? input.serverSessionId : existing.serverSessionId,
       legacyObservationId: input.legacyObservationId !== undefined ? input.legacyObservationId : existing.legacyObservationId,
@@ -243,7 +274,7 @@ export class MemoryItemsRepository {
       filesRead: input.filesRead ?? existing.filesRead,
       filesModified: input.filesModified ?? existing.filesModified,
       metadata: input.metadata ?? existing.metadata,
-    });
+    }));
     const now = Date.now();
 
     this.db.prepare(`

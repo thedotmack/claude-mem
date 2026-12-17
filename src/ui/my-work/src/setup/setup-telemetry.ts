@@ -1,4 +1,5 @@
-import { SETUP_STEPS, isSetupId, type SetupAction, type SetupError, type SetupEvent, type SetupStep, type SetupTelemetryContext } from '../../../../shared/setup-funnel.ts'
+import { SETUP_FUNNEL_VERSION, SETUP_STEPS, isSetupId, type SetupAction, type SetupCheckoutFailure, type SetupCloudSyncOffer, type SetupError, type SetupEvent, type SetupStep, type SetupTelemetryContext } from '../../../../shared/setup-funnel.ts'
+import { setTimeoutThenWaitUntilCloudPageVisible } from '../live/served-from.ts'
 
 export interface VisitState { branch: 'home' | 'go'; branch_confirmed: boolean; importComplete?: boolean }
 type PendingEvent = Omit<SetupEvent, 'setup_flow_id' | 'already_pro'>
@@ -24,13 +25,13 @@ export function createSetupTracker(send: (event: SetupEvent) => Promise<void>, o
     sending = sending.then(async () => { await send(payload); unacknowledged.delete(payload.event_id) }).catch(() => {})
   }
   const event = (name: SetupEvent['event'], extra: Partial<PendingEvent> = {}, origin = visit): PendingEvent | null => origin ? ({
-    event: name, event_id: uuid(), setup_funnel_version: 1, visit_id: origin.id, step: origin.step,
+    event: name, event_id: uuid(), setup_funnel_version: SETUP_FUNNEL_VERSION, visit_id: origin.id, step: origin.step,
     branch: origin.state.branch, branch_confirmed: origin.state.branch_confirmed, occurred_at: now(), ...extra,
   }) : null
-  const recordError = (error_code: SetupError, origin = visit) => {
+  const recordError = (error_code: SetupError, checkout_failure?: SetupCheckoutFailure, origin = visit) => {
     const key = `${origin?.id}:${error_code}`
     if (errors.has(key)) return
-    const item = event('setup_step_error', { error_code }, origin)
+    const item = event('setup_step_error', { error_code, ...(checkout_failure ? { checkout_failure } : {}) }, origin)
     if (item) { errors.add(key); deliver(item) }
   }
   return {
@@ -50,13 +51,13 @@ export function createSetupTracker(send: (event: SetupEvent) => Promise<void>, o
       visit = { id: uuid(), step, state: { ...state } }; hidden = false
       deliver(event('setup_step_viewed')!)
     },
-    action(action: SetupAction, state?: VisitState) {
-      const item = event('setup_step_action', { action, ...(state ? { branch: state.branch, branch_confirmed: state.branch_confirmed } : {}) })
+    action(action: SetupAction, state?: VisitState, offer?: SetupCloudSyncOffer) {
+      const item = event('setup_step_action', { action, ...(state ? { branch: state.branch, branch_confirmed: state.branch_confirmed } : {}), ...(offer ? { cloud_sync_offer: offer } : {}) })
       if (item && !completed) deliver(item)
     },
     error: recordError,
     /** An async request may fail after navigation; keep the visit that launched it. */
-    failure(error_code: SetupError) { const origin = visit; return () => recordError(error_code, origin) },
+    failure(error_code: SetupError) { const origin = visit; return () => recordError(error_code, undefined, origin) },
     visibility(visible: boolean) {
       if (visible) { hidden = false; return }
       if (hidden || completed) return
@@ -91,13 +92,14 @@ export async function readSetupTelemetryContext(): Promise<SetupTelemetryContext
 export function connectSetupTelemetry(ready: (context: SetupTelemetryContext | null) => void,
   read = readSetupTelemetryContext, retryMs = 1_000): () => void {
   let stopped = false
-  let timer: ReturnType<typeof setTimeout> | undefined
+  let cancelRetry: (() => void) | undefined
   const connect = async () => {
     try { const context = await read(); if (!stopped) ready(context) }
-    catch { if (!stopped) timer = setTimeout(() => void connect(), retryMs) }
+    // A hidden cloud tab retries once it is shown again, so it does not keep the cloud viewer's machine awake.
+    catch { if (!stopped) cancelRetry = setTimeoutThenWaitUntilCloudPageVisible(() => void connect(), retryMs) }
   }
   void connect()
-  return () => { stopped = true; clearTimeout(timer) }
+  return () => { stopped = true; cancelRetry?.() }
 }
 
 export async function sendSetupEvent(event: SetupEvent): Promise<void> {

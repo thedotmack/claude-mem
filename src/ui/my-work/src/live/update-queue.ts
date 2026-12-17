@@ -1,5 +1,5 @@
-// Which requests changed between two work models, so their cards can show the "Just updated" dot, and what changed,
-// so My Work can say it out loud ("Shipped: Move embeddings into their own table").
+// Which requests changed between two work models, so their rows can show the "Just updated" mark, and what changed,
+// so a Team row's status can riffle into its new word (components/request-rows.tsx ListStatus).
 import type { LiveState, Request } from '../data.ts'
 
 /** Requests whose recorded content changed, or that are new, since the shown model. */
@@ -15,9 +15,6 @@ export type RequestChange =
   | { kind: 'new'; requestId: string; title: string; at: number }
   | { kind: 'state'; requestId: string; title: string; from: LiveState; to: LiveState; at: number }
   | { kind: 'progress'; requestId: string; title: string; from: number | null; to: number; at: number }
-
-/** How many changes My Work keeps to show. */
-export const RECENT_CHANGES_KEPT = 12
 
 const titleOf = (request: Request) => request.title ?? request.resolvesTo?.title ?? 'New request, title being written'
 
@@ -47,11 +44,4 @@ export function requestChanges(shown: Request[], next: Request[], at: number): R
     }
   }
   return changes
-}
-
-/** Adds the newest changes in front, keeping one entry per request (its newest) and at most RECENT_CHANGES_KEPT. */
-export function mergeRecentChanges(recent: RequestChange[], latest: RequestChange[]): RequestChange[] {
-  if (latest.length === 0) return recent
-  const latestIds = new Set(latest.map((change) => change.requestId))
-  return [...latest, ...recent.filter((change) => !latestIds.has(change.requestId))].slice(0, RECENT_CHANGES_KEPT)
 }

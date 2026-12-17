@@ -1,22 +1,149 @@
 // The installer's side of the install funnel: open the setup page, wait for the storage choice, apply it, then wait
 // until the page finishes setup. The worker holds the state (GET /api/setup/state); the terminal only waits.
-// There is no time limit anywhere: if the browser never connects, the URL is on screen and the wait goes on.
-import type { SetupCheckoutState, SetupChoice, SetupInstallerStage, SetupStateView } from '../../shared/setup-state.js';
+// There is no overall time limit for the person: the URL is printed once the worker answers, and if the browser
+// never connects the wait goes on. Individual worker requests are bounded so an unresponsive connection cannot pin
+// a poll or keep the installer waiting after checkout has finished.
+import type { SetupCheckoutState, SetupChoice, SetupDeviceCode, SetupInstallerStage, SetupStateView } from '../../shared/setup-state.js';
+import type { SetupCheckoutFailure } from '../../shared/setup-funnel.js';
+import type { SetupInstallCatalog, SetupInstallSelection, SetupInstallStatus } from '../../shared/setup-install.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { settingsTarget, type SettingsDocument } from '../../shared/settings-document.js';
 
+// Every request here goes to the local worker on loopback, and these routes answer from a small local JSON file
+// (WorkViewRoutes setup-state handlers), so 5 s only trips on a stalled connection, never on a slow answer. Same
+// budget as READ_TIMEOUT_MS in usage-summary.ts for the installer's other loopback reads.
+/** How long one request to the local worker may take. */
+export const WORKER_REQUEST_TIMEOUT_MS = 5_000;
+
+/**
+ * Puts the code of the pairing the open checkout waits on beside "Waiting for this device to connect…" on the setup
+ * page. A resumed installer runs hidden, so the page is the only place the person can see it.
+ */
+export type ShowDeviceCode = (code: SetupDeviceCode) => Promise<void>;
+
 /** On The Go checkout on the existing pairing path (funnel Phase 8). */
 export interface BrowserCheckout {
-  /** Opens the pairing's checkout and waits for it however long it takes; true once paid and the settings are saved. */
-  run: () => Promise<boolean>;
-  /** The page asked again while a checkout is open: open the same checkout page again. */
-  reopen: () => void;
+  /**
+   * Opens the pairing's checkout and waits for it however long it takes; true once paid and the settings are saved.
+   * Shows each pairing's code before opening that pairing's page.
+   */
+  run: (showCode: ShowDeviceCode) => Promise<boolean>;
+  /** The page asked again while a checkout is open: open the same checkout page again (a fresh one once it expired). */
+  reopen: (showCode: ShowDeviceCode) => void | Promise<void>;
+  /** Why the latest run ended unpaid, for setup telemetry. */
+  failureReason?: () => SetupCheckoutFailure | null;
+}
+
+/** What the checkout needs of a pairing (install.ts InstallerOAuthPairing). `expiresAt` is epoch ms. */
+export interface CheckoutPairing { userCode: string; checkoutUrl: string; expiresAt?: number }
+
+export function deviceCodeOf(pairing: CheckoutPairing): SetupDeviceCode {
+  return { userCode: pairing.userCode, expiresAt: pairing.expiresAt === undefined ? null : new Date(pairing.expiresAt).toISOString() };
+}
+
+/**
+ * On The Go's checkout on the pairing the installer holds; install.ts wires cmem.ai into it. The pairing the choice
+ * started is held for the first ask. A pairing whose checkout failed, or one past its expiry, is never opened again:
+ * the next ask, or a reopen after the expiry, starts a fresh pairing with a new code. Without an expiry from cmem.ai,
+ * a reopen opens the same page, as before.
+ */
+export function createPairingCheckout<P extends CheckoutPairing>(deps: {
+  /** Starts a new pairing (startOnTheGoPairing). Throws when cmem.ai cannot start one. */
+  start: () => Promise<P>;
+  /**
+   * Opens the pairing's page and notes its code unless `opened`, waits for it, and saves what it delivers: true once
+   * paid. `superseded` answers true once a fresh pairing replaced this one, so its wait ends without a timeout notice.
+   */
+  complete: (pairing: P, opened: boolean, superseded: () => Promise<boolean>) => Promise<boolean>;
+  /** Prints the code in the terminal, as `complete` does for a page it opens itself. */
+  noteCode: (pairing: P) => void;
+  openBrowser: (url: string) => void;
+  log: { warn: (message: string) => void };
+  failureReason?: () => SetupCheckoutFailure | null;
+  now?: () => number;
+}): BrowserCheckout & { hold: (pairing: P) => void } {
+  const now = deps.now ?? Date.now;
+  const expired = (pairing: P) => pairing.expiresAt !== undefined && now() >= pairing.expiresAt;
+  let held: P | null = null;
+  // A reopen after the held pairing expired starts its replacement here, and the open checkout moves on to it: the
+  // old pairing's wait ends at that same expiry.
+  let replacement: Promise<P | null> | null = null;
+  // Each run of the checkout, and whether it still waits. A replacement still starting once its run has returned
+  // (paid, failed or thrown) is dropped, so a pairing approved meanwhile never gets a second code or checkout tab.
+  let runs = 0;
+  let running = false;
+  return {
+    hold: (pairing) => { held = pairing; },
+    failureReason: deps.failureReason,
+    run: async (showCode) => {
+      runs++;
+      running = true;
+      // A replacement left by an earlier run belongs to that run.
+      replacement = null;
+      try {
+        if (!held || expired(held)) held = await deps.start();
+        let pairing: P = held;
+        let opened = false;
+        for (;;) {
+          await showCode(deviceCodeOf(pairing));
+          const current = pairing;
+          // The replacement a reopen is starting for this pairing, if any: its wait then ends quietly.
+          const superseded = async () => {
+            const next = replacement ? await replacement : null;
+            return next !== null && next !== current;
+          };
+          if (await deps.complete(pairing, opened, superseded)) return true;
+          const next = replacement ? await replacement : null;
+          replacement = null;
+          if (!next) { held = null; return false; }
+          pairing = next;
+          opened = true;
+        }
+      } finally {
+        running = false;
+      }
+    },
+    reopen: async (showCode) => {
+      const pairing = held;
+      if (!pairing) return;
+      if (!expired(pairing)) { deps.openBrowser(pairing.checkoutUrl); return; }
+      // One replacement at a time: it opens its own page once cmem.ai answers.
+      if (replacement) { await replacement; return; }
+      const forRun = runs;
+      const settled = () => !running || runs !== forRun;
+      replacement = (async () => {
+        let fresh: P;
+        try {
+          fresh = await deps.start();
+        } catch (error) {
+          // The expired checkout then reports failed, and the page's next ask tries a fresh pairing again.
+          deps.log.warn(error instanceof Error ? error.message : String(error));
+          return null;
+        }
+        // The old pairing was approved while cmem.ai started this one: nothing waits on it.
+        if (settled()) return null;
+        held = fresh;
+        deps.noteCode(fresh);
+        // The terminal has the code (noteCode); a worker that did not take it must not stop the fresh pairing.
+        try {
+          await showCode(deviceCodeOf(fresh));
+        } catch (error) {
+          deps.log.warn(`Could not show the device code on the setup page: ${error instanceof Error ? error.message : String(error)}`);
+        }
+        if (settled()) return null;
+        deps.openBrowser(fresh.checkoutUrl);
+        return fresh;
+      })();
+      await replacement;
+    },
+  };
 }
 
 /**
  * GUI mode: a person at a terminal, with nothing on the command line that already answers the setup questions.
  * Non-TTY (agent-run) installs, `--provider`, `--no-auto-start` and the server runtime keep the terminal flow, and
- * a machine that already finished the funnel never sees it again.
+ * a plain interactive reinstall also opens the GUI after the optional terminal signup. `npx claude-mem update` on a
+ * machine keeps the terminal: it reuses installed choices and asks only for missing configuration there.
  */
 export function shouldUseBrowserSetup(input: {
   interactive: boolean;
@@ -24,8 +151,10 @@ export function shouldUseBrowserSetup(input: {
   noAutoStart?: boolean;
   runtime: 'worker' | 'server';
   setupComplete: boolean;
+  update?: boolean;
 }): boolean {
-  return input.interactive && !input.provider && !input.noAutoStart && input.runtime === 'worker' && !input.setupComplete;
+  if (input.update) return false;
+  return input.interactive && !input.provider && !input.noAutoStart && input.runtime === 'worker';
 }
 
 /**
@@ -47,13 +176,17 @@ export function shouldPrintAgentBrowserSetupHint(input: {
 }
 
 export const AGENT_BROWSER_SETUP_HINT =
-  "AGENT: To finish setup with the user, run npx claude-mem install --runtime worker in an interactive terminal (PTY) on their computer. Open the printed setup URL in their browser if it hasn't opened automatically. Keep the installer running while the user goes through setup.";
+  "AGENT: If the user is available, run npx claude-mem install --setup browser on their computer. Open the printed setup URL if needed and keep the installer running. If the user is unavailable, use --setup defer and show them the saved setup URL at their first interaction.";
 
 export interface BrowserSetupDeps {
   /** e.g. http://127.0.0.1:37777 */
   workerBaseUrl: string;
   openBrowser: (url: string) => void;
   log: { info: (message: string) => void; warn: (message: string) => void };
+  /** Install choices are collected before the memory/storage part of setup. */
+  install?: { catalog: SetupInstallCatalog; apply: (selection: SetupInstallSelection) => Promise<void> };
+  /** The worker launched a local continuation after deferred setup was submitted. */
+  resume?: boolean;
   /** Applies the choice and returns the stage to report. Throwing reports `failed` and ends the hand-off. */
   applyChoice: (choice: SetupChoice, state: SetupStateView) => Promise<SetupInstallerStage>;
   /** Runs when the page asks for checkout after the choice left the installer at `go-awaiting-checkout`. */
@@ -92,20 +225,32 @@ export async function runBrowserSetup(deps: BrowserSetupDeps): Promise<BrowserSe
   const pollIntervalMs = deps.pollIntervalMs ?? 1000;
   const stateUrl = `${deps.workerBaseUrl}/api/setup/state`;
   let unreachableNoted = false;
+  const noteUnreachable = (): null => {
+    if (!unreachableNoted) deps.log.warn(`Waiting for the worker at ${deps.workerBaseUrl}…`);
+    unreachableNoted = true;
+    return null;
+  };
 
   /** A worker that is still starting (or restarting) is waited for; a refusal from it is an error. */
   const readState = async (): Promise<SetupStateView | null> => {
+    const signal = AbortSignal.timeout(WORKER_REQUEST_TIMEOUT_MS);
     let response: Response;
     try {
-      response = await request(stateUrl, { cache: 'no-store' });
+      response = await request(stateUrl, { cache: 'no-store', signal });
     } catch {
-      if (!unreachableNoted) deps.log.warn(`Waiting for the worker at ${deps.workerBaseUrl}…`);
-      unreachableNoted = true;
-      return null;
+      return noteUnreachable();
     }
     if (!response.ok) throw await workerResponseError(response, 'The worker refused the setup state');
-    unreachableNoted = false;
-    return await response.json() as SetupStateView;
+    try {
+      const state = await response.json() as SetupStateView;
+      unreachableNoted = false;
+      return state;
+    } catch (error) {
+      // A request can stall after its headers. Keep waiting for the worker on
+      // deadline expiry, but surface malformed JSON instead of retrying it.
+      if (!signal.aborted) throw error;
+      return noteUnreachable();
+    }
   };
   const waitFor = async (done: (state: SetupStateView) => boolean): Promise<SetupStateView> => {
     for (;;) {
@@ -114,32 +259,72 @@ export async function runBrowserSetup(deps: BrowserSetupDeps): Promise<BrowserSe
       await sleep(pollIntervalMs);
     }
   };
-  const report = async (stage: SetupInstallerStage, error: string | null = null, checkout?: Exclude<SetupCheckoutState, 'requested'>): Promise<void> => {
+  const report = async (stage: SetupInstallerStage, error: string | null = null, checkout?: Exclude<SetupCheckoutState, 'requested'>, deviceCode?: SetupDeviceCode | null, checkoutFailure?: SetupCheckoutFailure): Promise<void> => {
     const response = await request(`${deps.workerBaseUrl}/api/setup/installer`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(checkout ? { stage, error, checkout } : { stage, error }),
+      // Only a waiting checkout carries the code; paid and failed reports leave it out, which clears it.
+      body: JSON.stringify(checkout ? { stage, error, checkout, ...(checkout === 'waiting' && deviceCode ? { deviceCode } : {}), ...(checkoutFailure ? { checkoutFailure } : {}) } : { stage, error }),
+      signal: AbortSignal.timeout(WORKER_REQUEST_TIMEOUT_MS),
     });
     if (!response.ok) throw await workerResponseError(response, `The worker did not take the installer stage ${stage}`);
+    // The report response has no data the installer needs.
+    await response.body?.cancel().catch(() => {});
   };
 
   const url = setupPageUrl(deps.workerBaseUrl);
+  const reportInstall = async (status: SetupInstallStatus, error: string | null = null): Promise<void> => {
+    const response = await request(`${deps.workerBaseUrl}/api/setup/install/installer`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status, error, ...(status === 'waiting' ? { catalog: deps.install!.catalog } : {}) }),
+      signal: AbortSignal.timeout(WORKER_REQUEST_TIMEOUT_MS),
+    });
+    if (!response.ok) throw await workerResponseError(response, 'The worker did not accept the installation progress');
+    await response.body?.cancel().catch(() => {});
+  };
+  // Clear the previous run before exposing the page: opening it (or following the
+  // printed URL) can submit a new choice before a later reset would arrive.
+  const opening = await waitFor(() => true);
+  if (!deps.resume) {
+    await report('waiting-for-choice');
+    if (deps.install) await reportInstall('waiting');
+  } else if (!opening.installer && !opening.choice) {
+    await report('waiting-for-choice');
+  }
   deps.log.info(`Continue setup in your browser: ${url}`);
-  deps.openBrowser(url);
-  // Wait for the worker before the first report, then start a fresh hand-off: an earlier run's choice is cleared.
-  await waitFor(() => true);
-  await report('waiting-for-choice');
+  if (!deps.resume) deps.openBrowser(url);
   deps.log.info('Waiting for you in the browser. This terminal finishes when setup does.');
 
-  const chosen = await waitFor((state) => state.choice !== null);
-  const choice = chosen.choice as SetupChoice;
+  if (deps.install) {
+    for (;;) {
+      const state = await waitFor(current => current.install?.status === 'ready'
+        || current.install?.status === 'installing' && !!current.install.selection);
+      if (state.install?.status === 'ready') break;
+      try {
+        await deps.install.apply(state.install!.selection!);
+      } catch (error) {
+        await reportInstall('failed', error instanceof Error ? error.message : String(error));
+        continue; // Only a new, explicit browser submission authorizes another attempt.
+      }
+      await reportInstall('ready');
+      break;
+    }
+  }
+
+  let chosen = await waitFor((state) => state.choice !== null);
+  let choice = chosen.choice as SetupChoice;
   let stage: SetupInstallerStage;
-  try {
-    stage = await deps.applyChoice(choice, chosen);
-  } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : String(error);
-    await report('failed', message);
-    throw error;
+  for (;;) {
+    try {
+      stage = await deps.applyChoice(choice, chosen);
+      break;
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      await report('failed', message);
+      // A new browser submission, even of the same branch, explicitly authorizes retry.
+      chosen = await waitFor(state => state.choice !== null && state.choice.chosenAt !== choice.chosenAt);
+      choice = chosen.choice as SetupChoice;
+    }
   }
   await report(stage);
 
@@ -153,8 +338,15 @@ export async function runBrowserSetup(deps: BrowserSetupDeps): Promise<BrowserSe
     const state = await waitFor((current) => current.status === 'complete' || newRequest(current));
     if (state.status === 'complete') return { choice, stage, state, checkoutPaid };
     handledRequests = state.checkout!.requests;
+    // A new run may start a new pairing, so no code shows until the run says which pairing it waits on.
+    let deviceCode = null as SetupDeviceCode | null;
     await report(stage, null, 'waiting');
     let settled = false;
+    // Every waiting report from here on carries the code of the pairing the open checkout waits on.
+    const showCode: ShowDeviceCode = async (code) => {
+      deviceCode = code;
+      if (!settled) await report(stage, null, 'waiting', code);
+    };
     // While the checkout is open, a repeat Continue on the page opens it again.
     const watchForRepeats = (async () => {
       while (!settled) {
@@ -162,8 +354,10 @@ export async function runBrowserSetup(deps: BrowserSetupDeps): Promise<BrowserSe
         const current = settled ? null : await readState();
         if (current && newRequest(current)) {
           handledRequests = current.checkout!.requests;
-          deps.checkout!.reopen();
-          await report(stage, null, 'waiting');
+          await deps.checkout!.reopen(showCode);
+          // A reopen past the pairing's expiry that started no fresh pairing leaves a dead code: the page shows none.
+          if (deviceCode?.expiresAt && Date.now() >= Date.parse(deviceCode.expiresAt)) deviceCode = null;
+          if (!settled) await report(stage, null, 'waiting', deviceCode);
         }
       }
     })().then(
@@ -176,12 +370,12 @@ export async function runBrowserSetup(deps: BrowserSetupDeps): Promise<BrowserSe
       },
     );
     let failure: string | null = null;
-    try { checkoutPaid = await deps.checkout!.run(); }
+    try { checkoutPaid = await deps.checkout!.run(showCode); }
     catch (error: unknown) { failure = error instanceof Error ? error.message : String(error); }
     settled = true;
     const watcherOutcome = await watchForRepeats;
     if (checkoutPaid) await report(stage, null, 'paid');
-    else await report(stage, failure ?? 'Checkout did not finish. Continue to open it again.', 'failed');
+    else await report(stage, failure ?? 'Checkout did not finish. Continue to open it again.', 'failed', null, deps.checkout!.failureReason?.() ?? 'unknown');
     if (!watcherOutcome.ok) throw watcherOutcome.error;
   }
 }
@@ -220,28 +414,64 @@ export const BACKGROUND_WORK_LABELS: Record<NonNullable<SetupStateView['backgrou
 };
 
 /**
- * Waits, with no time limit, until the worker runs no extraction or history import, so a restart cannot kill one.
- * Losing contact cannot prove work finished: fail visibly and leave the worker running.
+ * Waits until the worker runs no extraction or history import, so a restart cannot kill one. With no `maxWaitMs` it
+ * waits however long that work takes; with one it gives up after that long and throws, leaving the worker running.
+ * `headers` go with every read: in local API token mode (#5141) GET /api/setup/state needs the token.
+ * A read that hits the per-request deadline is a busy worker, not a finished one: poll again. Losing contact
+ * (a refused connection), a refusal or malformed state cannot prove work finished: fail visibly and leave the
+ * worker running.
  */
-export async function waitForBackgroundWorkToFinish(deps: Pick<BrowserSetupDeps, 'workerBaseUrl' | 'log' | 'fetch' | 'sleep' | 'pollIntervalMs'>): Promise<void> {
+export async function waitForBackgroundWorkToFinish(deps: Pick<BrowserSetupDeps, 'workerBaseUrl' | 'log' | 'fetch' | 'sleep' | 'pollIntervalMs'> & {
+  headers?: Record<string, string>;
+  maxWaitMs?: number;
+  now?: () => number;
+}): Promise<void> {
   const request = deps.fetch ?? fetch;
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const now = deps.now ?? Date.now;
+  const deadline = deps.maxWaitMs === undefined ? null : now() + deps.maxWaitMs;
+  const headers = deps.headers && Object.keys(deps.headers).length > 0 ? { headers: deps.headers } : {};
   let announced = '';
+  let slowNoted = false;
+  const readFailed = (error: unknown) =>
+    new Error(`Could not read the worker's background work state: ${error instanceof Error ? error.message : String(error)}`);
+  const stopAtDeadline = (doing: string): void => {
+    if (deadline === null || now() < deadline) return;
+    throw new Error(`The worker was still ${doing || 'not answering'} after ${Math.ceil(deps.maxWaitMs! / 1000)}s.`);
+  };
+  // A late answer means the worker is busy (goal extraction, history import), not that its work finished.
+  const waitForSlowWorker = async () => {
+    if (!slowNoted) deps.log.warn('Waiting for the worker to answer…');
+    slowNoted = true;
+    stopAtDeadline(announced);
+    await sleep(deps.pollIntervalMs ?? 1000);
+  };
   for (;;) {
+    const signal = AbortSignal.timeout(WORKER_REQUEST_TIMEOUT_MS);
     let response: Response;
     try {
-      response = await request(`${deps.workerBaseUrl}/api/setup/state`, { cache: 'no-store' });
+      response = await request(`${deps.workerBaseUrl}/api/setup/state`, { cache: 'no-store', signal, ...headers });
     } catch (error) {
-      throw new Error(`Could not read the worker's background work state: ${error instanceof Error ? error.message : String(error)}`);
+      if (signal.aborted) { await waitForSlowWorker(); continue; }
+      throw readFailed(error);
     }
     if (!response.ok) throw await workerResponseError(response, 'The worker refused the background work state');
-    const running = ((await response.json()) as SetupStateView).backgroundWorkRunning ?? [];
+    let state: SetupStateView;
+    try {
+      state = await response.json() as SetupStateView;
+    } catch (error) {
+      if (signal.aborted) { await waitForSlowWorker(); continue; }
+      throw readFailed(error);
+    }
+    slowNoted = false;
+    const running = state.backgroundWorkRunning ?? [];
     if (!running.length) return;
     const doing = running.map(work => BACKGROUND_WORK_LABELS[work]).join(' and ');
     if (doing !== announced) {
       deps.log.info(`Setup is complete. The worker restarts to apply your settings once it finishes ${doing}; that work keeps going until then.`);
       announced = doing;
     }
+    stopAtDeadline(doing);
     await sleep(deps.pollIntervalMs ?? 1000);
   }
 }

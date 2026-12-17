@@ -14,6 +14,7 @@
  * at the call, which is what the existing suite asserts.
  */
 import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync, existsSync } from 'fs';
+import { randomUUID } from 'crypto';
 import { dirname, join } from 'path';
 import { resolveDataDir } from '../../shared/paths.js';
 import { logger } from '../../utils/logger.js';
@@ -28,7 +29,27 @@ const DAILY_ROLLUP_EVENTS = new Set([
   'context_injected_rollup',
   'search_performed',
   'skill_invoked',
+  // One summed event per feature (or per window outcome) per day, so a busy
+  // tool does not become one PostHog event per call and the day's tools do
+  // not collapse into whichever one was used most.
+  'feature_used',
+  'mcp_tool_used',
+  'messages_window',
+  'messages_checked',
+  'messages_chats_listed',
 ]);
+
+/**
+ * Bucket these events by a closed property so the daily sum keeps each value.
+ * The property is also stored on the bucket and sent back with the rollup.
+ */
+const ROLLUP_SPLIT: Record<string, readonly string[]> = {
+  feature_used: ['feature'],
+  mcp_tool_used: ['feature'],
+  messages_window: ['error_category'],
+  messages_checked: ['access'],
+  messages_chats_listed: ['source'],
+};
 
 const DAILY_LIFECYCLE_EVENTS = new Set(['worker_started', 'worker_stopped']);
 
@@ -45,6 +66,8 @@ export interface PendingTelemetryEvent {
 interface ModeCount { [value: string]: number }
 
 interface RollupBucket {
+  /** Event name. Absent on files written before split buckets; the key is the name then. */
+  event?: string;
   events: number;
   /** Sum of incoming `count` when any event carried one; otherwise unused. */
   counted: number | null;
@@ -129,9 +152,16 @@ function writeState(state: DailyFile): void {
   const path = statePath();
   try {
     mkdirSync(dirname(path), { recursive: true });
-    const tmp = `${path}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(state));
-    renameSync(tmp, path);
+    const tmp = `${path}.${randomUUID()}.tmp`;
+    try {
+      writeFileSync(tmp, JSON.stringify(state), { flag: 'wx' });
+      renameSync(tmp, path);
+    } catch (error) {
+      // A failed write or rename (Windows EPERM/EBUSY while the target is held)
+      // would otherwise leave this randomly named temp behind on every attempt.
+      try { unlinkSync(tmp); } catch { /* the temp may not exist */ }
+      throw error;
+    }
   } catch (error) {
     logger.warn('SYSTEM', 'Telemetry daily file could not be written', undefined, error instanceof Error ? error : new Error(String(error)));
   }
@@ -146,8 +176,25 @@ function plainProps(props: Record<string, unknown>): Record<string, unknown> {
   return copy;
 }
 
-function emptyBucket(): RollupBucket {
-  return { events: 0, counted: null, sums: {}, weighted: {}, weight: 0, min: {}, max: {}, modes: {} };
+function emptyBucket(event: string): RollupBucket {
+  return { event, events: 0, counted: null, sums: {}, weighted: {}, weight: 0, min: {}, max: {}, modes: {} };
+}
+
+/** A closed enum token safe to put in a bucket key. Anything else stays in the unsplit bucket. */
+function splitToken(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 64) return null;
+  return /^[a-z0-9_-]+$/.test(value) ? value : null;
+}
+
+function bucketKey(event: string, props: Record<string, unknown>): string {
+  const keys = ROLLUP_SPLIT[event];
+  if (!keys) return event;
+  const parts = [event];
+  for (const key of keys) {
+    const token = splitToken(props[key]);
+    if (token) parts.push(`${key}=${token}`);
+  }
+  return parts.join('|');
 }
 
 function mergeRollup(bucket: RollupBucket, props: Record<string, unknown>): void {
@@ -217,9 +264,9 @@ function errorIdentity(event: string, props: Record<string, unknown>): string {
 
 function closedEvents(state: DailyFile): PendingTelemetryEvent[] {
   const pending: PendingTelemetryEvent[] = [];
-  for (const [event, bucket] of Object.entries(state.rollups)) {
+  for (const [key, bucket] of Object.entries(state.rollups)) {
     if (bucket.events <= 0) continue;
-    pending.push({ event, properties: rollupProperties(bucket) });
+    pending.push({ event: bucket.event ?? key.split('|')[0], properties: rollupProperties(bucket) });
   }
   for (const [event, entry] of Object.entries(state.lifecycle)) {
     if (entry.count <= 0) continue;
@@ -278,9 +325,11 @@ export function observeTelemetryVolume(
   }
 
   if (DAILY_ROLLUP_EVENTS.has(event)) {
-    const bucket = state.rollups[event] ?? emptyBucket();
+    const key = bucketKey(event, props);
+    const bucket = state.rollups[key] ?? emptyBucket(event);
+    bucket.event = event;
     mergeRollup(bucket, props);
-    state.rollups[event] = bucket;
+    state.rollups[key] = bucket;
     writeState(state);
     return { forward: false, closed };
   }

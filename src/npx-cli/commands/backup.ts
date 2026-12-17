@@ -5,7 +5,7 @@
  */
 
 import { styleText } from 'node:util';
-import { getWorkerBaseUrl } from '../../shared/worker-utils.js';
+import { getWorkerBaseUrl, withWorkerAuth } from '../../shared/worker-utils.js';
 
 function printBackupUsage(): void {
   console.error(`Usage: npx claude-mem backup [run|status|list]`);
@@ -22,7 +22,7 @@ function workerBaseUrl(): string {
  */
 export async function fetchWorkerBackupApi(pathname: string, init?: RequestInit): Promise<Response> {
   try {
-    return await fetch(`${workerBaseUrl()}${pathname}`, init);
+    return await fetch(`${workerBaseUrl()}${pathname}`, withWorkerAuth(init, { readOnly: true }));
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
     const cause = error instanceof Error ? (error as any).cause : undefined;
@@ -53,9 +53,13 @@ async function readJsonOrExit(response: Response, label: string): Promise<Record
 }
 
 function formatBytes(bytes: number): string {
-  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${bytes} B`;
+  // The divisor is 1024, so the units are the binary ones. This was the one size formatter in the CLI
+  // that divided by 1024 and then said "KB" / "MB", which in SI mean 1,000 bytes — doctor's readableBytes
+  // and the viewer's formatMediaBytes both say KiB / MiB. Step up when a rounded figure reaches the next unit.
+  if (bytes < 1024) return `${bytes} B`;
+  if (Number((bytes / 1024).toFixed(1)) < 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  if (Number((bytes / (1024 * 1024)).toFixed(1)) < 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GiB`;
 }
 
 function formatTimestamp(ms: number | null | undefined): string {
@@ -108,10 +112,6 @@ async function runBackupRun(): Promise<void> {
   });
   const data = await readJsonOrExit(response, 'Backup run');
 
-  if (response.status === 409) {
-    console.log(styleText('yellow', 'A snapshot is already running.'));
-    return;
-  }
   if (!response.ok) {
     console.error(styleText('red', `Backup run failed: ${data.error ?? `HTTP ${response.status}`}`));
     process.exit(1);
@@ -121,6 +121,9 @@ async function runBackupRun(): Promise<void> {
   console.log(styleText('green', 'Snapshot created.'));
   console.log(`  ${styleText('bold', 'Path:')}  ${snapshot.path}`);
   console.log(`  ${styleText('bold', 'Size:')}  ${typeof snapshot.bytes === 'number' ? formatBytes(snapshot.bytes) : 'n/a'}`);
+  if (typeof snapshot.retentionError === 'string') {
+    console.error(styleText('yellow', `Could not clean up old snapshots: ${snapshot.retentionError}`));
+  }
 }
 
 async function runBackupList(): Promise<void> {

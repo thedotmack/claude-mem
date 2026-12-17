@@ -31,18 +31,27 @@ import { DEFAULT_LLM_TIMEOUT_MS, SettingsDefaultsManager } from '../../shared/Se
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { FIELD_OPTIMIZE_TIMEOUT_MS } from './field-optimizer.js';
 
+// The three HTTP-date forms (RFC 9110 5.6.7): IMF-fixdate, RFC 850 and asctime.
+// A partial value such as "Mon, 01" must not reach Date.parse, which reads it as a 2001 date.
+const IMF_FIXDATE = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/;
+const RFC850_DATE = /^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), \d{2}-(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-\d{2}(?:\d{2})? \d{2}:\d{2}:\d{2} GMT$/;
+const ASCTIME_DATE = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [ \d]\d \d{2}:\d{2}:\d{2} \d{4}$/;
+
 /**
  * Parse Retry-After header (seconds or HTTP-date).
  * Returns ms or undefined.
  */
 export function parseRetryAfterMs(value: string | null): number | undefined {
-  if (!value) return undefined;
-  const seconds = Number(value);
-  const milliseconds = seconds * 1000;
-  if (Number.isFinite(milliseconds) && seconds >= 0) {
-    return Math.floor(milliseconds);
+  const text = value?.trim();
+  if (!text) return undefined;
+  // Delay-seconds is plain digits. Number() alone also reads "", "0x10" and "1e3",
+  // and Date.parse() reads "-1" as a date in 2001, which became a 0 ms (immediate) retry.
+  if (/^\d+(?:\.\d+)?$/.test(text)) {
+    const milliseconds = Number(text) * 1000;
+    return Number.isFinite(milliseconds) ? Math.floor(milliseconds) : undefined;
   }
-  const dateMs = Date.parse(value);
+  if (![IMF_FIXDATE, RFC850_DATE, ASCTIME_DATE].some((form) => form.test(text))) return undefined;
+  const dateMs = Date.parse(text);
   if (!Number.isNaN(dateMs)) {
     const delta = dateMs - Date.now();
     return delta > 0 ? delta : 0;
@@ -195,6 +204,81 @@ export function resolveFieldOptimizeTimeoutMs(
   const raw = env.CLAUDE_MEM_FIELD_OPTIMIZE_TIMEOUT_MS
     ?? SettingsDefaultsManager.loadFromFile(settingsPath, false).CLAUDE_MEM_FIELD_OPTIMIZE_TIMEOUT_MS;
   return parseTimeoutMs(raw, 'CLAUDE_MEM_FIELD_OPTIMIZE_TIMEOUT_MS', FIELD_OPTIMIZE_TIMEOUT_MS);
+}
+
+/**
+ * Whether an oversized tool field may be condensed by a model call
+ * (field-optimizer.ts) before its observation is sent. Only an explicit
+ * "false" turns it off; the field then goes straight to the prompt builder's
+ * head/tail elision, with no request made (#6503). Same env-first, then
+ * settings.json rules as resolveFieldOptimizeTimeoutMs, and passed lazily so
+ * the file is read only when a field is actually oversized.
+ */
+export function resolveFieldCondenseEnabled(
+  env: NodeJS.ProcessEnv = process.env,
+  settingsPath: string = USER_SETTINGS_PATH,
+): boolean {
+  const raw = env.CLAUDE_MEM_FIELD_CONDENSE_ENABLED
+    ?? SettingsDefaultsManager.loadFromFile(settingsPath, false).CLAUDE_MEM_FIELD_CONDENSE_ENABLED;
+  return String(raw ?? '').trim().toLowerCase() !== 'false';
+}
+
+const lastWarnedOptionalIntByKey = new Map<string, string>();
+
+/**
+ * Parse an optional positive whole-integer setting (env or settings.json).
+ * Unset or empty string returns undefined (no cap, no warning). Any other
+ * non-positive or non-integer value warns once per value and returns undefined.
+ */
+function parseOptionalPositiveInt(raw: unknown, settingName: string): number | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'string' && typeof raw !== 'number') {
+    const shown = JSON.stringify(raw);
+    if (lastWarnedOptionalIntByKey.get(settingName) !== shown) {
+      lastWarnedOptionalIntByKey.set(settingName, shown);
+      logger.warn('SDK', `Ignoring ${settingName} ${shown}: use a positive whole number; leaving uncapped`);
+    }
+    return undefined;
+  }
+  const trimmed = String(raw).trim();
+  if (trimmed === '') return undefined;
+  const parsed = /^\d+$/.test(trimmed) ? Number(trimmed) : NaN;
+  if (Number.isSafeInteger(parsed) && parsed > 0) return parsed;
+  const shown = JSON.stringify(trimmed);
+  if (lastWarnedOptionalIntByKey.get(settingName) !== shown) {
+    lastWarnedOptionalIntByKey.set(settingName, shown);
+    logger.warn('SDK', `Ignoring ${settingName} ${shown}: use a positive whole number; leaving uncapped`);
+  }
+  return undefined;
+}
+
+/**
+ * Optional streaming thinking-token cap (cumulative `estimated_tokens`) for
+ * Claude oversized-field condense calls (#6503). Unset by default until backed
+ * by measurements. Env overrides settings.json.
+ */
+export function resolveFieldCondenseMaxThinkingTokens(
+  env: NodeJS.ProcessEnv = process.env,
+  settingsPath: string = USER_SETTINGS_PATH,
+): number | undefined {
+  const raw: unknown = env.CLAUDE_MEM_FIELD_CONDENSE_MAX_THINKING_TOKENS
+    ?? SettingsDefaultsManager.loadFromFile(settingsPath, false).CLAUDE_MEM_FIELD_CONDENSE_MAX_THINKING_TOKENS;
+  return parseOptionalPositiveInt(raw, 'CLAUDE_MEM_FIELD_CONDENSE_MAX_THINKING_TOKENS');
+}
+
+/**
+ * Optional streaming reply-character cap (cumulative `text_delta` chars) for
+ * Claude oversized-field condense calls (#6503). Kept separate from the
+ * thinking budget and unset by default until backed by measurements. Env
+ * overrides settings.json.
+ */
+export function resolveFieldCondenseMaxReplyChars(
+  env: NodeJS.ProcessEnv = process.env,
+  settingsPath: string = USER_SETTINGS_PATH,
+): number | undefined {
+  const raw: unknown = env.CLAUDE_MEM_FIELD_CONDENSE_MAX_REPLY_CHARS
+    ?? SettingsDefaultsManager.loadFromFile(settingsPath, false).CLAUDE_MEM_FIELD_CONDENSE_MAX_REPLY_CHARS;
+  return parseOptionalPositiveInt(raw, 'CLAUDE_MEM_FIELD_CONDENSE_MAX_REPLY_CHARS');
 }
 
 const DEFAULT_OPTIONS: Required<Pick<RetryOptions, 'maxRetries' | 'baseDelayMs' | 'maxDelayMs'>> = {

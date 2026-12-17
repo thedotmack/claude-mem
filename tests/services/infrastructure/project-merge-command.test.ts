@@ -1,68 +1,44 @@
-// Gate P2-4: the CLI's `project merge` runs inside the running worker, which
-// holds the Chroma writer lock (a merge run in a second process could update
-// SQLite but never Chroma). Only when no worker answers does the CLI process run
-// the merge itself; it is then the only writer.
+// Gate P2-4: the CLI's `project merge` runs inside the running worker. Only when
+// no worker answers does the CLI process run the merge itself; it is then the
+// only writer.
 //
 // The worker request is passed in directly: many test files mock the shared
 // worker-utils module for the whole test process.
-import { afterAll, afterEach, describe, expect, it, mock } from 'bun:test';
-import type { Server } from 'node:http';
-import express from 'express';
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { afterAll, afterEach, describe, expect, it } from 'bun:test';
+import { mkdtempSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
-import * as realChromaMcpManager from '../../../src/services/sync/ChromaMcpManager.js';
 
-const realChromaMcpManagerSnapshot = { ...realChromaMcpManager };
 
-mock.module('../../../src/services/sync/ChromaMcpManager.js', () => ({
-  ChromaMcpManager: {
-    getInstance: () => ({
-      callTool: async () => ({})
-    })
-  }
-}));
 
 import { runProjectMergeCommand } from '../../../src/services/infrastructure/ProjectMerge.js';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
+import { removeTempDir } from '../../helpers/temp-dir.js';
 
 type WorkerRequest = NonNullable<Parameters<typeof runProjectMergeCommand>[1]>;
 
-let server: Server | undefined;
 let tempRoot: string | undefined;
 
 afterEach(async () => {
-  await new Promise<void>(resolve => (server ? server.close(() => resolve()) : resolve()));
-  server = undefined;
-  if (tempRoot) rmSync(tempRoot, { recursive: true, force: true });
+  if (tempRoot) {
+    // Unfinalized SQLite statements keep the files open on Windows until GC.
+    Bun.gc(true);
+    await removeTempDir(tempRoot);
+  }
   tempRoot = undefined;
 });
 
 afterAll(() => {
-  mock.module('../../../src/services/sync/ChromaMcpManager.js', () => realChromaMcpManagerSnapshot);
 });
 
-/** A fake worker serving the merge route, and a request function aimed at it. */
-async function fakeWorker(handler: express.RequestHandler): Promise<WorkerRequest> {
-  const app = express();
-  app.use(express.json());
-  app.post('/api/projects/merge', handler);
-  const port = await new Promise<number>((resolve, reject) => {
-    server = app.listen(0, '127.0.0.1', () => {
-      const addr = server!.address();
-      if (!addr || typeof addr === 'string') reject(new Error('fake worker did not bind a port'));
-      else resolve(addr.port);
-    });
-  });
-  return (apiPath, options = {}) => fetch(`http://127.0.0.1:${port}${apiPath}`, {
-    method: options.method,
-    headers: options.headers,
-    body: options.body,
-  });
-}
+const answering = (status: number, body: unknown, received: unknown[] = []): WorkerRequest =>
+  async (_path, options = {}) => {
+    received.push(JSON.parse(String(options.body)));
+    return Response.json(body, { status });
+  };
 
 const noWorker: WorkerRequest = async () => {
-  throw new TypeError('fetch failed: connection refused');
+  throw new TypeError('fetch failed', { cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }) });
 };
 
 function seedDatabase(): string {
@@ -96,15 +72,13 @@ function seedDatabase(): string {
 describe('project merge from the CLI (gate P2-4)', () => {
   it('runs the merge inside the running worker', async () => {
     const received: unknown[] = [];
-    const requestWorker = await fakeWorker((req, res) => {
-      received.push(req.body);
-      res.json({ from: 'frontend', into: 'work', mergedObservations: 3, mergedSummaries: 1, chromaUpdates: 4, chromaFailed: 0, dryRun: false });
-    });
+    const requestWorker = answering(200,
+      { from: 'frontend', into: 'work', mergedObservations: 3, mergedSummaries: 1, dryRun: false }, received);
 
     const result = await runProjectMergeCommand({ from: 'frontend', into: 'work' }, requestWorker);
 
     expect(received).toEqual([{ from: 'frontend', into: 'work', dryRun: false }]);
-    expect(result).toMatchObject({ ranIn: 'worker', mergedObservations: 3, chromaUpdates: 4 });
+    expect(result).toMatchObject({ ranIn: 'worker', mergedObservations: 3 });
   });
 
   it('runs the merge in this process when no worker answers', async () => {
@@ -112,14 +86,12 @@ describe('project merge from the CLI (gate P2-4)', () => {
 
     const result = await runProjectMergeCommand({ from: 'frontend', into: 'work', dataDirectory }, noWorker);
 
-    expect(result).toMatchObject({ ranIn: 'cli', mergedObservations: 1, chromaUpdates: 1 });
+    expect(result).toMatchObject({ ranIn: 'cli', mergedObservations: 1 });
   });
 
   it('runs the merge in this process when the worker predates the merge route', async () => {
     const dataDirectory = seedDatabase();
-    const requestWorker = await fakeWorker((_req, res) => {
-      res.status(404).json({ error: 'Not found' });
-    });
+    const requestWorker = answering(404, { error: 'Not found' });
 
     const result = await runProjectMergeCommand({ from: 'frontend', into: 'work', dataDirectory }, requestWorker);
 
@@ -127,9 +99,7 @@ describe('project merge from the CLI (gate P2-4)', () => {
   });
 
   it('fails loudly when the worker refuses the merge instead of running it twice', async () => {
-    const requestWorker = await fakeWorker((_req, res) => {
-      res.status(500).json({ error: 'database is locked' });
-    });
+    const requestWorker = answering(500, { error: 'database is locked' });
 
     await expect(runProjectMergeCommand({ from: 'frontend', into: 'work' }, requestWorker)).rejects.toThrow('database is locked');
   });

@@ -44,7 +44,9 @@ function isValidPathForClaudeMd(filePath: string, projectRoot?: string): boolean
   if (filePath.includes('#')) return false;
 
   if (projectRoot) {
-    const resolved = path.isAbsolute(filePath) ? filePath : path.resolve(projectRoot, filePath);
+    // Resolve an absolute path too: on Windows `/repo/src/x.ts` or `C:/repo/src/x.ts`
+    // must be compared in the same normalized form as the root, `C:\repo`.
+    const resolved = path.resolve(projectRoot, filePath);
     const normalizedRoot = path.resolve(projectRoot);
     if (!resolved.startsWith(normalizedRoot + path.sep) && resolved !== normalizedRoot) {
       return false;
@@ -234,6 +236,27 @@ function isProjectRoot(folderPath: string): boolean {
   return existsSync(gitPath);
 }
 
+/**
+ * A folder list setting. settings.json is hand-edited JSON, so the list may be
+ * saved as a JSON list (`["/path"]`) as well as the JSON text of one (an env
+ * override is always text). Anything else counts as an empty list.
+ */
+function parseFolderListSetting(
+  settings: ReturnType<typeof SettingsDefaultsManager.loadFromFile>,
+  key: 'CLAUDE_MEM_FOLDER_MD_EXCLUDE' | 'CLAUDE_MEM_FOLDER_MD_SKELETON_DENYLIST',
+): string[] {
+  const raw: unknown = settings[key];
+  try {
+    const parsed: unknown = Array.isArray(raw) ? raw : JSON.parse(typeof raw === 'string' && raw ? raw : '[]');
+    if (Array.isArray(parsed)) {
+      return parsed.filter((p): p is string => typeof p === 'string');
+    }
+  } catch {
+    logger.warn('FOLDER_INDEX', `Failed to parse ${key} setting`);
+  }
+  return [];
+}
+
 function isExcludedFolder(folderPath: string, excludePaths: string[]): boolean {
   const normalizedFolder = path.resolve(folderPath);
   for (const excludePath of excludePaths) {
@@ -246,10 +269,60 @@ function isExcludedFolder(folderPath: string, excludePaths: string[]): boolean {
   return false;
 }
 
+// Folders whose CLAUDE.md mirror update failed and has not succeeded since,
+// keyed by project. In-memory only — nothing is persisted or replayed: the
+// next observation that touches the folder runs the update again through the
+// normal path, and a successful write removes the entry. The set exists so a
+// failure is visible state, not only a log line, and so the retry is logged
+// as a retry. The set is capped per project: a folder that is never touched
+// again would otherwise stay marked for the worker's lifetime. Dropping the
+// oldest mark loses only its retry log line — a later observation for that
+// folder still runs the update through the normal path.
+const MAX_FAILED_FOLDER_CLAUDE_MD_UPDATES_PER_PROJECT = 100;
+const failedFolderClaudeMdUpdates = new Map<string, Set<string>>();
+
+function markFolderClaudeMdUpdateFailed(project: string, folderPath: string): void {
+  let folders = failedFolderClaudeMdUpdates.get(project);
+  if (!folders) {
+    folders = new Set<string>();
+    failedFolderClaudeMdUpdates.set(project, folders);
+  }
+  folders.add(folderPath);
+  while (folders.size > MAX_FAILED_FOLDER_CLAUDE_MD_UPDATES_PER_PROJECT) {
+    const oldest = folders.values().next().value;
+    if (oldest === undefined) break;
+    folders.delete(oldest);
+  }
+}
+
+function clearFolderClaudeMdUpdateFailure(project: string, folderPath: string): void {
+  const folders = failedFolderClaudeMdUpdates.get(project);
+  if (!folders) return;
+  folders.delete(folderPath);
+  if (folders.size === 0) failedFolderClaudeMdUpdates.delete(project);
+}
+
+// Folder updates are independent, so a few run at once. The bound keeps a
+// large batch from flooding the worker that also serves live requests.
+const FOLDER_UPDATE_CONCURRENCY = 8;
+
+async function runWithConcurrency<T>(
+  items: T[],
+  limit: number,
+  task: (item: T) => Promise<void>
+): Promise<void> {
+  let next = 0;
+  const runNext = async (): Promise<void> => {
+    while (next < items.length) {
+      await task(items[next++]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, runNext));
+}
+
 export async function updateFolderClaudeMdFiles(
   filePaths: string[],
   project: string,
-  _port: number,
   projectRoot?: string
 ): Promise<void> {
   const settings = SettingsDefaultsManager.loadFromFile(SETTINGS_PATH);
@@ -258,29 +331,13 @@ export async function updateFolderClaudeMdFiles(
   if (limit === 0) return;
   const targetFilename = getTargetFilename(settings);
 
-  let folderMdExcludePaths: string[] = [];
-  try {
-    const parsed = JSON.parse(settings.CLAUDE_MEM_FOLDER_MD_EXCLUDE || '[]');
-    if (Array.isArray(parsed)) {
-      folderMdExcludePaths = parsed.filter((p): p is string => typeof p === 'string');
-    }
-  } catch {
-    logger.warn('FOLDER_INDEX', 'Failed to parse CLAUDE_MEM_FOLDER_MD_EXCLUDE setting');
-  }
+  const folderMdExcludePaths = parseFolderListSetting(settings, 'CLAUDE_MEM_FOLDER_MD_EXCLUDE');
 
   // #2400 — deny-list of glob patterns where an empty/skeleton CLAUDE.md must
   // NOT be injected. Unlike CLAUDE_MEM_FOLDER_MD_EXCLUDE (which excludes the
   // folder entirely), this only suppresses injection when the generated content
   // is empty/skeleton; folders with real activity still get a CLAUDE.md.
-  let skeletonDenylistPatterns: string[] = [];
-  try {
-    const parsed = JSON.parse(settings.CLAUDE_MEM_FOLDER_MD_SKELETON_DENYLIST || '[]');
-    if (Array.isArray(parsed)) {
-      skeletonDenylistPatterns = parsed.filter((p): p is string => typeof p === 'string');
-    }
-  } catch {
-    logger.warn('FOLDER_INDEX', 'Failed to parse CLAUDE_MEM_FOLDER_MD_SKELETON_DENYLIST setting');
-  }
+  const skeletonDenylistPatterns = parseFolderListSetting(settings, 'CLAUDE_MEM_FOLDER_MD_SKELETON_DENYLIST');
 
   const foldersWithActiveClaudeMd = new Set<string>();
 
@@ -293,7 +350,8 @@ export async function updateFolderClaudeMdFiles(
         absoluteFilePath = path.join(projectRoot, filePath);
       }
       const folderPath = path.dirname(absoluteFilePath);
-      foldersWithActiveClaudeMd.add(folderPath);
+      // Keyed resolved: on Windows one batch can spell the same folder with `\` and `/`.
+      foldersWithActiveClaudeMd.add(path.resolve(folderPath));
       logger.debug('FOLDER_INDEX', 'Detected active context file, will skip folder', { folderPath, basename });
     }
   }
@@ -322,7 +380,7 @@ export async function updateFolderClaudeMdFiles(
         logger.debug('FOLDER_INDEX', 'Skipping unsafe directory for CLAUDE.md', { folderPath });
         continue;
       }
-      if (foldersWithActiveClaudeMd.has(folderPath)) {
+      if (foldersWithActiveClaudeMd.has(path.resolve(folderPath))) {
         logger.debug('FOLDER_INDEX', 'Skipping folder with active CLAUDE.md to avoid race condition', { folderPath });
         continue;
       }
@@ -336,16 +394,16 @@ export async function updateFolderClaudeMdFiles(
 
   if (folderPaths.size === 0) return;
 
-  logger.debug('FOLDER_INDEX', 'Updating CLAUDE.md files', {
-    project,
-    folderCount: folderPaths.size
-  });
+  const updateFolder = async (folderPath: string): Promise<void> => {
+    if (failedFolderClaudeMdUpdates.get(project)?.has(folderPath)) {
+      logger.warn('FOLDER_INDEX', 'Retrying CLAUDE.md update for folder whose previous update failed', { folderPath, project });
+    }
 
-  for (const folderPath of folderPaths) {
     let response: Response;
     try {
+      // The folder mirror is chronological. An explicit date order keeps the lookup on SQLite.
       response = await workerHttpRequest(
-        `/api/search/by-file?filePath=${encodeURIComponent(folderPath)}&limit=${limit}&project=${encodeURIComponent(project)}&isFolder=true`
+        `/api/search/by-file?filePath=${encodeURIComponent(folderPath)}&limit=${limit}&project=${encodeURIComponent(project)}&isFolder=true&orderBy=date_desc`
       );
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
@@ -355,42 +413,69 @@ export async function updateFolderClaudeMdFiles(
         errorMessage: message,
         errorStack: stack
       });
-      continue;
+      markFolderClaudeMdUpdateFailed(project, folderPath);
+      return;
     }
 
     if (!response.ok) {
       logger.error('FOLDER_INDEX', 'Failed to fetch timeline', { folderPath, status: response.status });
-      continue;
+      markFolderClaudeMdUpdateFailed(project, folderPath);
+      return;
     }
 
-    const result = await response.json() as { content?: Array<{ text?: string }> };
-    if (!result.content?.[0]?.text) {
-      logger.debug('FOLDER_INDEX', 'No content for folder', { folderPath });
-      continue;
+    // Parsing and writing are per-folder steps: a failure here (bad payload,
+    // unwritable folder) must not reject the whole update and skip the
+    // remaining folders. Log it with the folder, remember the folder, and
+    // let the next observation for it retry through the normal path.
+    try {
+      const result = await response.json() as { content?: Array<{ text?: string }> };
+      if (!result.content?.[0]?.text) {
+        logger.debug('FOLDER_INDEX', 'No content for folder', { folderPath });
+        return;
+      }
+
+      const formatted = formatTimelineForClaudeMd(result.content[0].text);
+
+      const claudeMdPath = path.join(folderPath, targetFilename);
+      const hasNoActivity = formatted.includes('*No recent activity*');
+      const isEmptyOrSkeleton = formatted.trim() === '' || hasNoActivity;
+      const fileExists = existsSync(claudeMdPath);
+
+      // #2400 — when the generated content is empty/skeleton AND the folder
+      // matches the user's deny-list, never inject (skip even if the file exists,
+      // so we don't pollute non-content dirs with empty skeletons).
+      if (isEmptyOrSkeleton && matchesAnyGlob(folderPath, skeletonDenylistPatterns)) {
+        logger.debug('FOLDER_INDEX', 'Skipping skeleton CLAUDE.md in deny-listed folder', { folderPath, targetFilename });
+        return;
+      }
+
+      if (isEmptyOrSkeleton && !fileExists) {
+        logger.debug('FOLDER_INDEX', 'Skipping empty context file creation', { folderPath, targetFilename });
+        return;
+      }
+
+      writeClaudeMdToFolder(folderPath, formatted, targetFilename);
+      clearFolderClaudeMdUpdateFailure(project, folderPath);
+
+      logger.debug('FOLDER_INDEX', 'Updated context file', { folderPath, targetFilename });
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      const stack = error instanceof Error ? error.stack : undefined;
+      logger.error('FOLDER_INDEX', `Failed to update ${targetFilename}; will retry on the next observation for this folder`, {
+        folderPath,
+        project,
+        errorMessage: message,
+        errorStack: stack
+      });
+      markFolderClaudeMdUpdateFailed(project, folderPath);
     }
+  };
 
-    const formatted = formatTimelineForClaudeMd(result.content[0].text);
-
-    const claudeMdPath = path.join(folderPath, targetFilename);
-    const hasNoActivity = formatted.includes('*No recent activity*');
-    const isEmptyOrSkeleton = formatted.trim() === '' || hasNoActivity;
-    const fileExists = existsSync(claudeMdPath);
-
-    // #2400 — when the generated content is empty/skeleton AND the folder
-    // matches the user's deny-list, never inject (skip even if the file exists,
-    // so we don't pollute non-content dirs with empty skeletons).
-    if (isEmptyOrSkeleton && matchesAnyGlob(folderPath, skeletonDenylistPatterns)) {
-      logger.debug('FOLDER_INDEX', 'Skipping skeleton CLAUDE.md in deny-listed folder', { folderPath, targetFilename });
-      continue;
-    }
-
-    if (isEmptyOrSkeleton && !fileExists) {
-      logger.debug('FOLDER_INDEX', 'Skipping empty context file creation', { folderPath, targetFilename });
-      continue;
-    }
-
-    writeClaudeMdToFolder(folderPath, formatted, targetFilename);
-
-    logger.debug('FOLDER_INDEX', 'Updated context file', { folderPath, targetFilename });
-  }
+  const startedAt = Date.now();
+  await runWithConcurrency([...folderPaths], FOLDER_UPDATE_CONCURRENCY, updateFolder);
+  logger.debug('FOLDER_INDEX', 'Finished CLAUDE.md updates', {
+    project,
+    folderCount: folderPaths.size,
+    durationMs: Date.now() - startedAt
+  });
 }

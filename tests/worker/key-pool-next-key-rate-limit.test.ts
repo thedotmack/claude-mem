@@ -17,6 +17,7 @@ const ENV_KEYS = [
   'CLAUDE_MEM_GEMINI_API_KEY', 'CLAUDE_MEM_GEMINI_API_KEYS', 'CLAUDE_MEM_GEMINI_RATE_LIMITING_ENABLED',
   'CLAUDE_MEM_OPENROUTER_API_KEY', 'CLAUDE_MEM_OPENROUTER_API_KEYS', 'CLAUDE_MEM_OPENROUTER_BASE_URL',
   'CLAUDE_MEM_OPENAI_COMPAT_PRESET', 'CLAUDE_MEM_OPENAI_COMPAT_BASE_URL', 'CLAUDE_MEM_OPENAI_COMPAT_MODEL',
+  'CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION', 'CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_HOST',
   'CLAUDE_MEM_OPENAI_COMPAT_API_KEY', 'CLAUDE_MEM_OPENAI_COMPAT_API_KEYS',
 ];
 
@@ -41,7 +42,11 @@ const CASES: Array<{
       CLAUDE_MEM_GEMINI_API_KEYS: 'gemini-key-two',
       CLAUDE_MEM_GEMINI_RATE_LIMITING_ENABLED: 'false',
     },
-    keyOf: url => new URL(url).searchParams.get('key') ?? '',
+    keyOf: (url, init) => {
+      // The key travels in the x-goog-api-key header, never the query string.
+      expect(new URL(url).searchParams.get('key')).toBeNull();
+      return String((init?.headers as Record<string, string>)?.['x-goog-api-key'] ?? '');
+    },
     respond: reply => reply === 'ok'
       ? Response.json({ candidates: [{ content: { parts: [{ text: 'ok' }] } }] })
       : reply === 'throttled'

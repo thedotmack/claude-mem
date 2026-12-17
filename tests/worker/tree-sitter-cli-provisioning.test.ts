@@ -3,6 +3,7 @@ import { createHash } from 'crypto';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { gzipSync } from 'zlib';
 import { provisionTreeSitterCliForPluginRoot } from '../../src/services/worker/tree-sitter-cli-provisioning.js';
 import { isTreeSitterCliBinaryUsable, treeSitterCliBinaryPath } from '../../src/services/smart-file-read/tree-sitter-cli-provision.js';
 import type { GlibcCompatibleFallback } from '../../src/services/smart-file-read/tree-sitter-cli-provision.js';
@@ -14,6 +15,7 @@ import { fakeCondaPackage } from '../helpers/fake-conda-package.js';
 describe('worker tree-sitter CLI provisioning', () => {
   const TREE_SITTER_BINARY_NAME = process.platform === 'win32' ? 'tree-sitter.exe' : 'tree-sitter';
   const REPO_TREE_SITTER_BINARY = join(import.meta.dir, '..', '..', 'node_modules', 'tree-sitter-cli', TREE_SITTER_BINARY_NAME);
+  const hasRepoBinary = existsSync(REPO_TREE_SITTER_BINARY);
   // The fake download is the repo's own tree-sitter build, so pin its digest.
   const pinRepoBinary = () => createHash('sha256').update(readFileSync(REPO_TREE_SITTER_BINARY)).digest('hex');
   let pluginRoot: string;
@@ -43,19 +45,19 @@ describe('worker tree-sitter CLI provisioning', () => {
     process.platform === 'win32' ? '' : 'fs.chmodSync(target, 0o755);',
   ].join('\n');
 
-  it('downloads the executable a marketplace install left out', async () => {
+  it.skipIf(!hasRepoBinary)('downloads the executable a marketplace install left out', async () => {
     writeMarketplaceCliPackage(downloadingInstallScript);
 
     expect(await provisionTreeSitterCliForPluginRoot(pluginRoot, pinRepoBinary)).toBe('provisioned');
     expect(existsSync(treeSitterCliBinaryPath(pluginRoot))).toBe(true);
   });
 
-  it('leaves a working executable alone', async () => {
+  it.skipIf(!hasRepoBinary)('leaves a working executable alone', async () => {
     const cliDir = writeMarketplaceCliPackage("throw new Error('install.js must not run');");
     copyFileSync(REPO_TREE_SITTER_BINARY, join(cliDir, TREE_SITTER_BINARY_NAME));
     if (process.platform !== 'win32') chmodSync(join(cliDir, TREE_SITTER_BINARY_NAME), 0o755);
 
-    expect(await provisionTreeSitterCliForPluginRoot(pluginRoot)).toBe('already-usable');
+    expect(await provisionTreeSitterCliForPluginRoot(pluginRoot, pinRepoBinary)).toBe('already-usable');
   });
 
   it('has nothing to provision without the tree-sitter-cli package', async () => {
@@ -65,11 +67,32 @@ describe('worker tree-sitter CLI provisioning', () => {
   it('rejects when the download fails, so the worker logs it and the next start retries', async () => {
     writeMarketplaceCliPackage("console.error('release asset unavailable'); process.exitCode = 1;");
 
-    await expect(provisionTreeSitterCliForPluginRoot(pluginRoot, pinRepoBinary)).rejects.toMatchObject({ code: 1 });
+    const directDownloadUnavailable = async (): Promise<Buffer> => { throw new Error('release asset unavailable'); };
+
+    await expect(provisionTreeSitterCliForPluginRoot(pluginRoot, () => '0'.repeat(64), undefined, directDownloadUnavailable))
+      .rejects.toMatchObject({ code: 1 });
     expect(existsSync(treeSitterCliBinaryPath(pluginRoot))).toBe(false);
   });
 
-  it('re-downloads when the existing executable is corrupt (SHA mismatch)', async () => {
+  // install.js fails on some networks where a plain fetch of the same asset
+  // succeeds; without the direct download every worker start failed the same way.
+  it.skipIf(!hasRepoBinary)('provisions from the direct download when install.js fails', async () => {
+    writeMarketplaceCliPackage("console.error('Error: socket hang up'); process.exitCode = 1;");
+    const downloads: string[] = [];
+    const directDownload = async (url: string): Promise<Buffer> => {
+      downloads.push(url);
+      return gzipSync(readFileSync(REPO_TREE_SITTER_BINARY));
+    };
+
+    expect(await provisionTreeSitterCliForPluginRoot(pluginRoot, pinRepoBinary, undefined, directDownload)).toBe('provisioned');
+    expect(downloads).toHaveLength(1);
+    expect(await isTreeSitterCliBinaryUsable(pluginRoot)).toBe(true);
+    // The next worker start finds a working CLI and downloads nothing.
+    expect(await provisionTreeSitterCliForPluginRoot(pluginRoot, pinRepoBinary, undefined, directDownload)).toBe('already-usable');
+    expect(downloads).toHaveLength(1);
+  });
+
+  it.skipIf(!hasRepoBinary)('re-downloads when the existing executable is corrupt (SHA mismatch)', async () => {
     const cliDir = writeMarketplaceCliPackage(downloadingInstallScript);
     // Garbage bytes: intact check fails on the SHA, so the download path runs.
     writeFileSync(join(cliDir, TREE_SITTER_BINARY_NAME), Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x99]));
@@ -78,11 +101,45 @@ describe('worker tree-sitter CLI provisioning', () => {
     expect(await isTreeSitterCliBinaryUsable(pluginRoot)).toBe(true);
   });
 
+  // #6404: a replaced executable that answers --version is not trusted; it is
+  // hashed first, and a mismatch must never execute it.
+  it.skipIf(process.platform === 'win32')('does not run an existing executable whose SHA-256 is not the pinned one', async () => {
+    const ranMarker = join(pluginRoot, 'existing-executable-ran');
+    const replacement = "#!/bin/sh\necho 'tree-sitter 0.26.9'\n";
+    const cliDir = writeMarketplaceCliPackage([
+      `const fs = require('fs');`,
+      `const target = require('path').join(process.cwd(), ${JSON.stringify(TREE_SITTER_BINARY_NAME)});`,
+      `fs.writeFileSync(target, ${JSON.stringify(replacement)});`,
+      `fs.chmodSync(target, 0o755);`,
+    ].join('\n'));
+    const binaryPath = join(cliDir, TREE_SITTER_BINARY_NAME);
+    writeFileSync(binaryPath, `#!/bin/sh\ntouch '${ranMarker}'\necho 'tree-sitter 0.26.9'\n`);
+    chmodSync(binaryPath, 0o755);
+
+    const outcome = await provisionTreeSitterCliForPluginRoot(pluginRoot, () => createHash('sha256').update(replacement).digest('hex'));
+    expect(existsSync(ranMarker)).toBe(false);
+    expect(outcome).toBe('provisioned');
+    expect(readFileSync(binaryPath, 'utf-8')).toBe(replacement);
+  });
+
+  it.skipIf(process.platform === 'win32')('leaves a matching, runnable executable alone', async () => {
+    const ranMarker = join(pluginRoot, 'pinned-executable-ran');
+    const pinned = `#!/bin/sh\ntouch '${ranMarker}'\necho 'tree-sitter 0.26.9'\n`;
+    const cliDir = writeMarketplaceCliPackage("throw new Error('install.js must not run');");
+    const binaryPath = join(cliDir, TREE_SITTER_BINARY_NAME);
+    writeFileSync(binaryPath, pinned);
+    chmodSync(binaryPath, 0o755);
+
+    expect(await provisionTreeSitterCliForPluginRoot(pluginRoot, () => createHash('sha256').update(pinned).digest('hex')))
+      .toBe('already-usable');
+    expect(existsSync(ranMarker)).toBe(true);
+  });
+
   // #4758: the executable is intact (matches the pinned SHA-256) but the OS
   // cannot run it (e.g. linked against a newer glibc). Downloading the same
   // release asset again cannot help, so provisioning fails fast with the real
   // reason instead of burning a download on every worker start.
-  it('fails fast with the reason when the intact executable cannot run (no re-download)', async () => {
+  it.skipIf(!hasRepoBinary)('fails fast with the reason when the intact executable cannot run (no re-download)', async () => {
     const cliDir = writeMarketplaceCliPackage("throw new Error('install.js must not run');");
     const intactButBroken = readFileSync(REPO_TREE_SITTER_BINARY).subarray(0, 1024);
     const binaryPath = join(cliDir, TREE_SITTER_BINARY_NAME);
@@ -96,18 +153,11 @@ describe('worker tree-sitter CLI provisioning', () => {
     expect(readFileSync(binaryPath).equals(intactButBroken)).toBe(true);
   });
 
-  it('fails fast when the binary is absent but the package version has no pinned SHA', async () => {
-    writeMarketplaceCliPackage("throw new Error('install.js must not run');");
-
-    await expect(provisionTreeSitterCliForPluginRoot(pluginRoot, () => undefined))
-      .rejects.toThrow(/No SHA-256 is pinned/);
-  });
-
   // Greptile P1 on #4777: a copied/restored binary can lose its executable bit
   // while keeping a matching SHA-256. That is repairable (the download restores
   // 755), so it must fall through to the download, not fail fast. POSIX-only:
   // Windows has no exec bit to lose.
-  it.skipIf(process.platform === 'win32')('re-downloads when the intact executable merely lost its executable bit', async () => {
+  it.skipIf(process.platform === 'win32' || !hasRepoBinary)('re-downloads when the intact executable merely lost its executable bit', async () => {
     const cliDir = writeMarketplaceCliPackage(downloadingInstallScript);
     const binaryPath = join(cliDir, TREE_SITTER_BINARY_NAME);
     copyFileSync(REPO_TREE_SITTER_BINARY, binaryPath);
@@ -116,6 +166,24 @@ describe('worker tree-sitter CLI provisioning', () => {
 
     expect(await provisionTreeSitterCliForPluginRoot(pluginRoot, pinIntact)).toBe('provisioned');
     expect(await isTreeSitterCliBinaryUsable(pluginRoot)).toBe(true);
+  });
+
+  it.skipIf(process.platform === 'win32')('reuses the pinned glibc fallback on an offline restart', async () => {
+    const cliDir = writeMarketplaceCliPackage("throw new Error('install.js must not run');");
+    const executable = Buffer.from('#!/bin/sh\necho "tree-sitter 0.26.9 (conda-forge)"\n');
+    writeFileSync(join(cliDir, TREE_SITTER_BINARY_NAME), executable, { mode: 0o755 });
+    const offline = async () => { throw new Error('network unavailable'); };
+    const fallback: GlibcCompatibleFallback = {
+      buildFor: version => version === '0.26.9' ? {
+        url: 'https://conda.example.invalid/tree-sitter-cli.conda',
+        archiveSha256: '0'.repeat(64),
+        executableSha256: createHash('sha256').update(executable).digest('hex'),
+      } : undefined,
+      download: offline,
+    };
+
+    await expect(provisionTreeSitterCliForPluginRoot(pluginRoot, () => '1'.repeat(64), fallback, offline))
+      .resolves.toBe('already-usable');
   });
 
   // #4758: the release asset links against GLIBC_2.39, so Ubuntu 22.04,
@@ -220,7 +288,7 @@ describe('worker tree-sitter CLI provisioning', () => {
       expect(readdirSync(cliDir).filter((entry) => entry.startsWith('.provision-'))).toEqual([]);
     });
 
-    it('does not download a fallback when the refusal is not about glibc', async () => {
+    it.skipIf(!hasRepoBinary)('does not download a fallback when the refusal is not about glibc', async () => {
       const cliDir = writeMarketplaceCliPackage("throw new Error('install.js must not run');");
       const truncated = readFileSync(REPO_TREE_SITTER_BINARY).subarray(0, 1024);
       const binaryPath = join(cliDir, TREE_SITTER_BINARY_NAME);

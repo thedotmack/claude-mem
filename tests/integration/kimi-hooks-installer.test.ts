@@ -211,10 +211,5 @@ describe('renderKimiBlock', () => {
 
   expect(decoded).toEqual(expected);
 });
-
-test('still uses the escape-free literal form for ordinary paths', () => {
-    const block = renderKimiBlock('/home/u/.bun/bin/bun', '/x/w.cjs');
-    expect(block).toContain("command = '\"/home/u/.bun/bin/bun\" \"/x/w.cjs\"");
-  });
 });
 

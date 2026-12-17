@@ -44,7 +44,7 @@ describe('cursorAdapter: postToolUse payloads', () => {
       tool_output: '{"ignored":true}',
     } as any);
 
-    expect(normalized.toolResponse).toBe('{"ok":true}');
+    expect(normalized.toolResponse).toEqual({ ok: true });
   });
 });
 
@@ -86,4 +86,10 @@ describe('Cursor postToolUseFailure through the ingest shape', () => {
 
     expect(evidence.files_read).toEqual(['src/a.ts']);
   });
+});
+
+it('delivers model context on Cursor’s native startup response field', () => {
+  expect(cursorAdapter.formatOutput({
+    hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: 'Exact saved detail' },
+  })).toEqual({ continue: true, additional_context: 'Exact saved detail' });
 });

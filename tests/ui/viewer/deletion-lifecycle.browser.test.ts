@@ -39,36 +39,38 @@ for(const scenario of ['item','recreated-visible','recreated-session','late-dele
           async function paint(){for(let i=0;i<4;i++)await new Promise(requestAnimationFrame)}
           (async()=>{try{
             await fetch('/ready');
-            await until(()=>document.querySelector('.session-card-count')?.textContent==='1 memory');
+            await until(()=>document.querySelector('.mem-session-count')?.textContent==='1 memory');
             await fetch('/snapshot-started');
             if(['late-delete-response','live-before-delete'].includes(${JSON.stringify(scenario)})) {
-              window.confirm=()=>true;
-              document.querySelector('.session-card-menu-trigger').click();await paint();
-              document.querySelector('.session-card-menu-item--danger').click();
+              window.confirm=()=>{throw Error('The viewer must not use the browser confirm box')};
+              document.querySelector('.mem-session-menu-trigger').click();await paint();
+              document.querySelector('.mem-session-menu-item--danger').click();await paint();
+              // The row asks in the page how many memories go; confirm there.
+              document.querySelector('.mem-session-row .inline-confirm-danger').click();
             } else await fetch('/delete');
             await paint();
             if(${JSON.stringify(scenario)}!=='item') {
-              if(!['live-before-delete'].includes(${JSON.stringify(scenario)})) await until(()=>document.querySelectorAll('.session-card').length===0);
+              if(!['live-before-delete'].includes(${JSON.stringify(scenario)})) await until(()=>document.querySelectorAll('.mem-session-row').length===0);
               await fetch('/recreate');
               if(${JSON.stringify(scenario)}==='catalog-recreated') {
                 location.hash='';await paint();location.hash='#/sessions';
-                await until(()=>document.querySelector('.session-card-count')?.textContent==='1 memory');
-                document.querySelector('.session-card').click();
+                await until(()=>document.querySelector('.mem-session-count')?.textContent==='1 memory');
+                document.querySelector('.mem-session-link').click();
                 await until(()=>document.body.textContent.includes('RECREATED_CAPTURE')||document.body.textContent.includes('No items to display'));
                 await fetch('/result',{method:'POST',body:JSON.stringify({detailFresh:document.body.textContent.includes('RECREATED_CAPTURE')})});return;
               }
-              await until(()=>document.querySelector('.session-card-count')?.textContent===(${JSON.stringify(scenario)}==='live-before-delete'?'2 memories':'1 memory'));
+              await until(()=>document.querySelector('.mem-session-count')?.textContent===(${JSON.stringify(scenario)}==='live-before-delete'?'2 memories':'1 memory'));
               if(['late-delete-response','live-before-delete'].includes(${JSON.stringify(scenario)})) {await fetch('/release-delete');await new Promise(resolve=>setTimeout(resolve,250));}
               if(${JSON.stringify(scenario)}==='recreated-session') {await fetch('/delete');await paint();}
             } else await new Promise(resolve=>setTimeout(resolve,150));
-            const count=document.querySelector('.session-card-count')?.textContent??null;
+            const count=document.querySelector('.mem-session-count')?.textContent??null;
             await fetch('/release');
             await new Promise(resolve=>setTimeout(resolve,150));
             location.hash='';await paint();
             await until(()=>document.body.textContent.includes('CONTROL_VISIBLE'));
             const end=Date.now()+3000;
             while(!document.body.textContent.includes('NEXT_CURSOR_CONTROL')&&Date.now()<end) {
-              document.querySelector('.feed-content')?.lastElementChild?.scrollIntoView({block:'end'});
+              document.querySelector('.mem-feed .mem-page')?.lastElementChild?.scrollIntoView({block:'end'});
               await new Promise(resolve=>setTimeout(resolve,20));
             }
             const offsets=await(await fetch('/offsets')).json();
@@ -129,7 +131,9 @@ for(const scenario of ['item','recreated-visible','recreated-session','late-dele
         if(url.pathname==='/result'){finish(await request.json());return new Response('received')}
         return Response.json({});
       }});
-      chrome=launchChrome(server.url.href,{profilePrefix:'cm-viewer-deletion-',extraFlags:UNTHROTTLED_TIMER_FLAGS});
+      // Tall enough that every loaded row is drawn: the checks read the page text, and the
+      // list recycles rows outside the window once it passes 50 (FEED_WINDOW_THRESHOLD).
+      chrome=launchChrome(server.url.href,{profilePrefix:'cm-viewer-deletion-',extraFlags:[...UNTHROTTLED_TIMER_FLAGS,'--window-size=1280,12000']});
       // Chrome's cold start gets its own window; the page's phases start at /ready.
       await withTimeout(ready,30000,'Viewer did not become ready');
       const received=await withTimeout(result,25000,'Browser page timed out');

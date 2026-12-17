@@ -48,7 +48,7 @@ describe('DataRoutes import platform scoping', () => {
   it('imports prompts for overlapping raw ids into their platform sessions', () => {
     const routes = new DataRoutes(
       {} as any,
-      { getSessionStore: () => store, getChromaSync: () => null } as any,
+      { getSessionStore: () => store } as any,
       {} as any,
       {} as any,
       {} as any,
@@ -132,6 +132,15 @@ describe('DataRoutes import platform scoping', () => {
         promptsRejected: 0,
       },
       rejected: { sessions: [], summaries: [], observations: [], prompts: [] },
+      sessionIdentities: {
+        memorySessionIds: [['claude-memory', 'claude-memory'], ['cursor-memory', 'cursor-memory']],
+        contentSessionIds: [[contentSessionId, [
+          { id: store.findSessionDbIdByContentSessionId(contentSessionId, 'claude'), platformSource: 'claude' },
+          { id: store.findSessionDbIdByContentSessionId(contentSessionId, 'cursor'), platformSource: 'cursor' },
+        ]]],
+        rejectedMemorySessionIds: [],
+        rejectedContentSessionIds: [],
+      },
     });
 
     const rows = store.db.prepare(`

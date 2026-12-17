@@ -54,6 +54,11 @@ export interface RecordDeliverableInput {
 }
 
 export function createDeliverablesSchema(db: Database): void {
+  // Direct remote clients retain the file. Keep only the card's session ownership for erasure.
+  db.run(`CREATE TABLE IF NOT EXISTS remote_deliverable_reviews (
+    platform_source TEXT NOT NULL, content_session_id TEXT NOT NULL, card_key TEXT PRIMARY KEY
+  )`);
+  db.run('CREATE INDEX IF NOT EXISTS idx_remote_deliverable_reviews_session ON remote_deliverable_reviews(platform_source, content_session_id)');
   db.run(`
     CREATE TABLE IF NOT EXISTS deliverables (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -79,9 +84,17 @@ export function createDeliverablesSchema(db: Database): void {
   db.run('CREATE UNIQUE INDEX IF NOT EXISTS ux_deliverables_session_copy ON deliverables(platform_source, content_session_id, bucket_path)');
   db.run('CREATE INDEX IF NOT EXISTS idx_deliverables_project ON deliverables(project COLLATE NOCASE, created_at_epoch)');
   db.run('CREATE INDEX IF NOT EXISTS idx_deliverables_created ON deliverables(created_at_epoch DESC)');
+  // Local lookup only. The synced card contains the opaque key, never this row ID or a disk path.
+  db.run(`CREATE TABLE IF NOT EXISTS deliverable_review_files (
+    deliverable_id INTEGER PRIMARY KEY REFERENCES deliverables(id) ON DELETE CASCADE,
+    card_key TEXT NOT NULL UNIQUE,
+    preview_due INTEGER
+  )`);
+  db.run('CREATE INDEX IF NOT EXISTS idx_deliverable_review_previews ON deliverable_review_files(preview_due) WHERE preview_due IS NOT NULL');
+  db.run('CREATE TABLE IF NOT EXISTS deliverable_review_backfill (singleton INTEGER PRIMARY KEY CHECK(singleton=1), last_id INTEGER NOT NULL)');
 }
 
-/** Inserts the row, or finds the one already recorded for this session and bucket copy. */
+/** Inserts the row, or finds the same copy and promotes inferred metadata to an explicit attachment. */
 export function recordDeliverable(db: Database, input: RecordDeliverableInput): { id: number; inserted: boolean } {
   const createdAtEpoch = input.createdAtEpoch ?? Date.now();
   const result = db.prepare(`
@@ -98,6 +111,21 @@ export function recordDeliverable(db: Database, input: RecordDeliverableInput): 
     const id = Number(result.lastInsertRowid);
     logger.debug('DB', 'Deliverable recorded', { id, project: input.project, bucketPath: input.bucketPath });
     return { id, inserted: true };
+  }
+  if (input.declared) {
+    // A later turn can explicitly attach bytes an earlier Stop inferred.
+    // Keep the stored copy and its URL, but retain the agent's title and
+    // attachment provenance. Replayed inferred rows cannot undo this, and
+    // repeated explicit declarations remain idempotent.
+    db.prepare(`
+      UPDATE deliverables SET declared = 1, title = ?, kind = ?, agent_id = ?,
+        source_path = ?, list_name = ?, field = ?, tool_use_id = ?, occurred_at_epoch = ?
+      WHERE platform_source = ? AND content_session_id = ? AND bucket_path = ? AND declared = 0
+    `).run(
+      input.title, input.kind, input.agentId ?? null, input.sourcePath, input.listName ?? null,
+      input.field ?? null, input.toolUseId ?? null, input.occurredAtEpoch,
+      input.platformSource, input.contentSessionId, input.bucketPath,
+    );
   }
   const existing = db.prepare('SELECT id FROM deliverables WHERE platform_source = ? AND content_session_id = ? AND bucket_path = ?')
     .get(input.platformSource, input.contentSessionId, input.bucketPath) as { id: number } | undefined;

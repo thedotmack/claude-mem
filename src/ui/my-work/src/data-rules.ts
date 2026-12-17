@@ -1,5 +1,6 @@
 // Sample data for the My Rules wireframe only (spec §14). The product shows real rule records or an empty state (§12).
 // Examples are neutral placeholders shaped like real standing preferences from instruction files and prompts.
+import type { WorkViewRule } from './live/work-view-api-types.ts'
 
 /** Scope hierarchy, in page order (§14): everywhere, then per repo, then per situation. A repo is a tag on a rule, never a grouping of work. */
 export type RuleTier = 'everywhere' | 'project' | 'situation'
@@ -11,6 +12,14 @@ export const RULE_TIERS: { tier: RuleTier; label: string }[] = [
   { tier: 'situation', label: 'In a situation' },
 ]
 
+/**
+ * The order of scopes on My Rules and in MY-RULES.md: by tier (RULE_TIERS), then by name, as the worker writes the file
+ * (src/services/work-view/my-rules.mjs renderRulesFile). The one definition in My Work: In use's sections and the rules
+ * file's preview sort with it.
+ */
+export const compareRuleScopes = (a: RuleScope, b: RuleScope) =>
+  RULE_TIERS.findIndex(({ tier }) => tier === a.tier) - RULE_TIERS.findIndex(({ tier }) => tier === b.tier) || a.name.localeCompare(b.name)
+
 export const SAMPLE_RULE_SCOPES: RuleScope[] = [
   { id: 'everywhere', tier: 'everywhere', name: 'Everywhere' },
   { id: 'cmem-cloud', tier: 'project', name: 'Hosted app' },
@@ -19,12 +28,34 @@ export const SAMPLE_RULE_SCOPES: RuleScope[] = [
   { id: 'designs', tier: 'situation', name: 'When reviewing designs' },
 ]
 
-/** A dated quote. `kind` is the request-progress preference kind; instruction-file lines are directives. */
-export interface RuleQuote { at: string; quote: string; kind: 'directive' | 'correction' | 'praise' | 'frustration'; where: 'prompt' | 'CLAUDE.md' }
-/** The records a rule was built from: prompts, request-progress reviews, owner-goals runs, instruction files. */
-export interface RuleRecord { kind: 'Prompt' | 'Review' | 'Goals run' | 'Instructions'; label: string; at: string }
+/**
+ * A dated quote. `kind` is the request-progress preference kind; instruction-file lines are directives. `at` is null
+ * when its time is not recorded, a value My Rules words in the reader's language, never English text (workers before
+ * 16.0.0 wrote "Time not recorded" there, which recordedTime in live/to-work-model.ts reads as null, G19).
+ */
+/** `atIso`: `at`'s instant, the same instant as an ISO time, which My Rules words in the reader's language (lib/display-time.ts); absent in the sample's rules, which carry their words only. */
+export interface RuleQuote extends Pick<WorkViewRule['quotes'][number], 'project' | 'folder' | 'conversationId' | 'promptId'> {
+  at: string | null
+  atIso?: string
+  quote: string
+  kind: 'directive' | 'correction' | 'praise' | 'frustration'
+  where: 'prompt' | 'CLAUDE.md'
+}
+/**
+ * What a record mapped from the worker's rules is, as a value the screen words in the reader's language (Phase 0: no
+ * English mapper text shown as data): a prompt you typed (its words in full in `said`), the build story
+ * request-progress wrote, or My Rules on this computer, where you wrote or saved the rule.
+ */
+export type RuleRecordFact = 'your-prompt' | 'build-story' | 'written-here' | 'saved-here'
+/**
+ * The records a rule was built from: prompts, request-progress reviews, owner-goals runs, instruction files. `label`
+ * is the record in English; the screen shows the words for `fact` when the record has one, and the label otherwise
+ * (sample records, and workers before 16.0.0, which send no `fact`: G19).
+ */
+/** `atIso`: `at`'s instant, the same instant as an ISO time, which My Rules words in the reader's language (lib/display-time.ts); absent in the sample's rules, which carry their words only. */
+export interface RuleRecord { kind: 'Prompt' | 'Review' | 'Goals run' | 'Instructions'; label: string; at: string | null; atIso?: string; fact?: RuleRecordFact; said?: string }
 
-export type RuleStatus = 'on' | 'off' | 'suggested' | 'replaced' | 'dismissed'
+export type RuleStatus = WorkViewRule['status']
 export interface OwnerRule {
   id: string
   scopeId: string
@@ -33,15 +64,35 @@ export interface OwnerRule {
   when: string
   then: string
   quotes: RuleQuote[]
+  quotesOmitted?: WorkViewRule['quotesOmitted']
   timesSeen: number
-  latestAt: string
+  /** The latest time it was seen; null when not recorded (as RuleQuote's `at`). */
+  latestAt: string | null
+  /** `latestAt`'s instant: the same instant as an ISO time, which My Rules words in the reader's language (lib/display-time.ts); absent in the sample's rules, which carry their words only. */
+  latestAtIso?: string
   /** For the strength sort: times seen × recency (§14). */
   latestDaysAgo: number
   source: 'request-progress' | 'owner-goals' | 'you'
   status: RuleStatus
-  replacedBy?: { ruleId: string; at: string }
+  /** The rule now in force in its place, and when it was replaced (null when not recorded, as RuleQuote's `at`). */
+  replacedBy?: { ruleId: string; at: string | null; atIso?: string }
+  mergeVersion?: string
+  similarTo?: WorkViewRule['similarTo']
   records: RuleRecord[]
 }
+
+/**
+ * A rule loaded into MY-RULES.md, the file agents load: on, and written or approved by the owner. A learned rule waits
+ * in My Rules until the owner decides it, and a rule turned off stays on In use (live/rules-page.ts) but out of the
+ * file. The one definition in My Work (My Rules' file preview and its count, a decision's result, the sample's file
+ * ask it). The worker writes the file with the same test (src/services/work-view/my-rules.mjs renderRulesFile); the
+ * page cannot import the worker's module, so tests/ui-mywork-interpolation.test.ts checks the two agree on every status
+ * and every setter.
+ */
+export const ruleInMyRulesFile = (rule: Pick<OwnerRule, 'status' | 'setBy'>) => rule.status === 'on' && (rule.setBy === 'owner' || rule.setBy === 'approved')
+
+/** A rule's element on My Rules, which a link to that rule scrolls to (Find work's rule results). */
+export const ruleElementId = (ruleId: string) => `rule-${ruleId}`
 
 export const SAMPLE_OWNER_RULES: OwnerRule[] = [
   // Everywhere
@@ -126,7 +177,11 @@ export const SAMPLE_OWNER_RULES: OwnerRule[] = [
 ]
 
 /** What the last learning run (request-progress) read and found. */
-export interface RulesLearning { preferencesFound: number; newSuggestions: number; reviewsRead: number }
+export interface RulesLearning {
+  preferencesFound: number; newSuggestions: number; reviewsRead: number
+  /** Suggestions held back because they read like a rule the owner rejected, each with that rule's words. */
+  closeToRejected?: { ruleId: string; when: string; then: string; rejectedRuleId: string; rejectedThen: string }[]
+}
 export const SAMPLE_RULES_LEARNING: RulesLearning = { preferencesFound: 14, newSuggestions: 3, reviewsRead: 23 }
 
 /** The file agents load: approved rules only. `loadedInClaudeCode`: the user-level CLAUDE.md (`instructionsPath`) imports it. */
@@ -135,7 +190,12 @@ export interface RulesFile { path: string; instructionsPath?: string; approvedCo
 /** One saved change to My Rules (POST /api/work-view/rules). */
 export interface RuleDraft { scopeTier: RuleTier; scopeName: string; when: string; then: string }
 export interface RuleChange {
-  action: 'approve' | 'edit' | 'turn-off' | 'turn-on' | 'dismiss' | 'add' | 'replace' | 'restore-suggestion'
+  action: 'approve' | 'edit' | 'turn-off' | 'turn-on' | 'dismiss' | 'add' | 'replace' | 'restore-suggestion' | 'merge'
   ruleId?: string
+  sourceRuleIds?: string[]
+  sourceVersions?: string[]
+  intoRuleId?: string
   rule?: RuleDraft
+  /** Version shown when an editor opened. Checked by the UI transport before posting the draft. */
+  expectedRuleVersion?: string | null
 }

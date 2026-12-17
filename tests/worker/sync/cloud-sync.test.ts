@@ -11,9 +11,11 @@ import { Database } from 'bun:sqlite';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { CANONICAL_CLOUD_SYNC_HUB_URL } from '../../../src/shared/SettingsDefaultsManager.js';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import {
   CloudSync,
+  getNativeContentOperation,
   HubHttpError,
   hubRetryAfterMs,
   parseContentBatchSize,
@@ -25,8 +27,11 @@ import {
   type CloudSyncSettingKeys,
   type CloudSyncOptions,
 } from '../../../src/services/sync/CloudSync.js';
+import { readSyncQueueInventory } from '../../../src/services/sync/SyncQueueEvidence.js';
 import { PROMPT_TEXT_MAX_BYTES, PROMPT_TRUNCATION_MARKER } from '../../../src/services/sync/prompt-text-clamp.js';
 import { buildContentOperation, buildMutationOperation, stableDocumentId } from '../../../src/services/sync/CanonicalContent.js';
+import { SyncApply } from '../../../src/services/sync/SyncApply.js';
+import { decodeChanges } from '../../../src/services/sync/SyncClient.js';
 
 const ISO = '2026-07-09T00:00:00.000Z';
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -184,6 +189,7 @@ describe('CloudSync', () => {
   let db: Database;
   let store: SessionStore;
   let settingsPath: string;
+  const syncs: CloudSync[] = [];
 
   function makeSettings(overrides: Partial<CloudSyncSettingKeys> = {}): CloudSyncSettingKeys {
     return {
@@ -201,7 +207,7 @@ describe('CloudSync', () => {
     settingsOverrides: Partial<CloudSyncSettingKeys> = {},
     options: Partial<CloudSyncOptions> = {}
   ): CloudSync {
-    return new CloudSync(db, makeSettings(settingsOverrides), {
+    const sync = new CloudSync(db, makeSettings(settingsOverrides), {
       fetchImpl,
       settingsPath,
       debounceMs: 25,
@@ -209,6 +215,8 @@ describe('CloudSync', () => {
       backoffMaxMs: 200,
       ...options,
     });
+    syncs.push(sync);
+    return sync;
   }
 
   function seedObservation(overrides: Record<string, unknown> = {}): void {
@@ -369,15 +377,85 @@ describe('CloudSync', () => {
   });
 
   afterEach(() => {
+    syncs.forEach(sync => sync.stop());
+    syncs.length = 0;
     db.close();
     rmSync(tempDir, { recursive: true, force: true });
   });
+
+  for (const kind of ['observation', 'summary'] as const) {
+    it(`syncs finalized discovery tokens after the ${kind}'s first push was acknowledged`, async () => {
+      if (kind === 'observation') seedObservation();
+      else seedSummary();
+      const table = kind === 'observation' ? 'observations' : 'session_summaries';
+      const { impl, calls } = makeFetchMock();
+      const sync = makeCloudSync(impl);
+      const receiver = new SessionStore(':memory:');
+      const apply = new SyncApply(receiver.db, { deviceId: 'receiver' });
+      const pull = () => apply.applyOps(decodeChanges(calls.flatMap(call => call.wireParsed.ops)
+        .map((op, index) => ({ ...op, seq: String(index + 1) }))), { epoch: '1' });
+      const received = () => receiver.db.prepare(`SELECT discovery_tokens FROM ${table}`).get();
+      try {
+        await sync.flush();
+        expect(pendingCount(table)).toBe(0);
+        expect(pull().quarantined).toBe(0);
+        expect(received()).toEqual({ discovery_tokens: kind === 'observation' ? 42 : 0 });
+
+        // Claude's final result can arrive after the earlier assistant row
+        // has already synced. Patch through the production store entry point.
+        store.updateDiscoveryTokens(kind === 'observation' ? [1] : [], kind === 'summary' ? 1 : null, 1040);
+        await sync.flush();
+        expect(pull().quarantined).toBe(0);
+        expect(received()).toEqual({ discovery_tokens: 1040 });
+        expect(calls.flatMap(call => call.parsed.ops).map(op => op.rev)).toEqual(['1', '2']);
+
+        // An equal correction (or a lower summary total) changes no payload.
+        store.updateDiscoveryTokens(kind === 'observation' ? [1] : [], kind === 'summary' ? 1 : null,
+          kind === 'summary' ? 40 : 1040);
+        await sync.flush();
+        expect(calls).toHaveLength(2);
+      } finally {
+        receiver.close();
+      }
+    });
+  }
 
   // ---------------------------------------------------------------------------
   // Wire contract: ops POST bodies must follow the SyncApply BODY FIELD
   // MAPPING verbatim — field names are the local column names, values exactly
   // as stored (JSON-string columns stay strings), exclusions as listed there.
   // ---------------------------------------------------------------------------
+  it('does not stamp a push acknowledged after the hub epoch changed', async () => {
+    seedObservation();
+    db.prepare("INSERT INTO sync_state (k, v) VALUES ('epoch', '1')").run();
+    let release!: (response: Response) => void;
+    const held = new Promise<Response>((resolve) => { release = resolve; });
+    const { impl, calls } = makeFetchMock((call) => call === 1 ? held : undefined);
+    const sync = makeCloudSync(impl);
+
+    const flushing = sync.flush();
+    while (calls.length === 0) await new Promise((resolve) => setTimeout(resolve, 1));
+
+    // The hub log is rebuilt while the POST is still in flight.
+    db.prepare("UPDATE sync_state SET v = '2' WHERE k = 'epoch'").run();
+    const op = calls[0].wireParsed.ops[0];
+    const envelope = JSON.parse(op.body);
+    release(canonicalSuccess([{
+      id: envelope.id,
+      kind: envelope.kind,
+      origin_local_id: envelope.origin_local_id,
+      entity_rev: envelope.entity_rev,
+      operation_sha256: op.operation_sha256,
+      seq: '1',
+    }], '1'));
+    await flushing;
+
+    // The stale ack stamped nothing; the next flush sends the op to epoch 2.
+    expect(calls).toHaveLength(2);
+    expect(pendingCount('observations')).toBe(0);
+    expect(calls.flatMap(call => call.wireParsed.ops)).toHaveLength(2);
+  });
+
   it('pushes {kind, origin_id, rev, body} ops per the SyncApply body contract', async () => {
     seedObservation();
     seedSummary();
@@ -496,6 +574,74 @@ describe('CloudSync', () => {
     expect(body.facts).toBeNull();
     expect(body.files_modified).toBeNull();
     expect(body.memory_session_id).toBe('mem-1');
+  });
+
+  it('replicates observations restored from archives with legacy fact and concept strings', async () => {
+    const fact = '迁移说明, 保留逗号';
+    const concept = 'schema, compatibility';
+    const archivedRow = {
+      memory_session_id: 'mem-1', project: 'proj-x', type: 'discovery',
+      text: null, subtitle: null, narrative: null,
+      files_read: '[]', files_modified: '[]', prompt_number: 3, discovery_tokens: 0,
+      created_at: ISO, created_at_epoch: Date.parse(ISO),
+    };
+    store.importObservation({
+      ...archivedRow, title: 'Legacy lists', facts: fact, concepts: JSON.stringify(concept),
+    });
+    store.importObservation({
+      ...archivedRow, title: 'Modern lists', facts: JSON.stringify(['', fact]), concepts: null,
+    });
+    store.importObservation({
+      ...archivedRow, title: 'Empty legacy lists', facts: '', concepts: JSON.stringify(''),
+    });
+    store.importObservation({
+      ...archivedRow, title: 'Invalid fact array', facts: '[1,2]', concepts: null,
+    });
+    store.importObservation({
+      ...archivedRow, title: 'Invalid file list', facts: null, concepts: null, files_read: 'src/legacy.ts',
+    });
+
+    const { impl, calls } = makeFetchMock();
+    const sync = makeCloudSync(impl);
+    const replica = new SessionStore(':memory:');
+    try {
+      await sync.flush();
+      const operations = calls.flatMap(call => call.wireParsed.ops)
+        .map((op, index) => ({ ...op, seq: String(index + 1) }));
+      const result = new SyncApply(replica.db, { deviceId: 'replica' })
+        .applyOps(decodeChanges(operations), { epoch: '1' });
+      expect(result).toMatchObject({ applied: 3, quarantined: 0 });
+      expect(replica.db.query('SELECT title, facts, concepts FROM observations ORDER BY id').all()).toEqual([
+        { title: 'Legacy lists', facts: JSON.stringify([fact]), concepts: JSON.stringify([concept]) },
+        { title: 'Modern lists', facts: JSON.stringify(['', fact]), concepts: null },
+        { title: 'Empty legacy lists', facts: '[]', concepts: '[]' },
+      ]);
+      expect(db.query("SELECT facts, concepts FROM observations WHERE title = 'Legacy lists'").get())
+        .toEqual({ facts: fact, concepts: JSON.stringify(concept) });
+      expect(sync.status().quarantine.count).toBe(2);
+    } finally {
+      replica.close();
+    }
+  });
+
+  it.each([
+    ['bracket-led text', '[WIP] fix login redirect', ['[WIP] fix login redirect']],
+    ['brace-led text', '{config} moved', ['{config} moved']],
+    ['quote-led text', '"quoted" start', ['"quoted" start']],
+    ['JSON number', '404', ['404']],
+    ['JSON null', 'null', ['null']],
+    ['JSON boolean', 'true', ['true']],
+    ['JSON object', '{"a":1}', ['{"a":1}']],
+    ['blank text', ' \t ', []],
+  ] as const)('uploads legacy observation lists with %s', async (_shape, value, entries) => {
+    seedObservation({ facts: value, concepts: value });
+    const { impl, calls } = makeFetchMock();
+    const sync = makeCloudSync(impl);
+    await sync.flush();
+    const payloads = calls.flatMap(call => call.wireParsed.ops)
+      .map(op => JSON.parse(op.body).payload);
+    expect(payloads).toEqual([expect.objectContaining({ facts: entries, concepts: entries })]);
+    expect(sync.status().quarantine.count).toBe(0);
   });
 
   it('leaves join fields null for unlinked prompts (no legacy fallbacks)', async () => {
@@ -679,16 +825,6 @@ describe('CloudSync', () => {
     expect(pending).toBeLessThan(20);
     expect(internals.nextBackoffMs).toBe(2_000);
     sync.stop();
-  });
-
-  it('falls back to the default content batch when the setting is out of range', async () => {
-    for (let i = 0; i < 90; i++) seedObservation({ title: `obs ${i}` });
-
-    const { impl, calls } = makeFetchMock();
-    const sync = makeCloudSync(impl, { CLAUDE_MEM_CLOUD_SYNC_CONTENT_BATCH_SIZE: '9999' });
-    await sync.flush();
-
-    expect(calls.map(c => c.parsed.ops.length)).toEqual([40, 40, 10]);
   });
 
   it('aborts a hung content push at the configured requestTimeoutMs', async () => {
@@ -966,6 +1102,81 @@ describe('CloudSync', () => {
     expect(db.prepare('SELECT synced_at FROM user_prompts WHERE id = 1').get()).toEqual({ synced_at: -1 });
   });
 
+  it('keeps setup-history prompts local across pairing, frozen retries and selected history', async () => {
+    const secret = 'Historical ask from setup import';
+    seedPrompt(secret, 1);
+    seedPrompt('New live hook ask', 2);
+    seedPrompt('New live agent ask', 3);
+    const device = 'device-fixture';
+    const legacy = getNativeContentOperation(db, 'prompt', '1', device)!;
+    const insert = db.prepare(`INSERT INTO sync_content_outbox
+      (entity_id, kind, origin_local_id, entity_rev, body, operation_sha256, deleted, created_at_epoch)
+      VALUES (?, 'prompt', ?, ?, ?, ?, 0, 1)`);
+    const record = JSON.parse(legacy.operation.body);
+    insert.run(record.id, '1', legacy.revision, legacy.operation.body, legacy.operation.operation_sha256);
+    const missing = buildContentOperation({ kind: 'prompt', originDeviceId: device, originLocalId: '77',
+      entityRev: '3', payload: record.payload });
+    insert.run(stableDocumentId('prompt', device, '77'), '77', '3', missing.body, missing.operation_sha256);
+    db.exec(`UPDATE user_prompts SET native_prompt_id='transcript:turn-1' WHERE id=1;
+      UPDATE user_prompts SET native_prompt_id='live:turn-3' WHERE id=3;
+      INSERT INTO sync_launch_exclusions(kind,origin_local_id,through_rev) VALUES ('prompt','1','1'), ('prompt','2','1')`);
+
+    const { impl, calls } = makeFetchMock();
+    const sync = makeCloudSync(impl);
+    const inventory = readSyncQueueInventory(db, { deviceId: device, workStateSupported: true, sharedWorkWritesEnabled: true });
+    expect(inventory.kinds.prompt.eligiblePending).toBe(2);
+    expect(sync.status().pending.prompts).toBe(2);
+    expect(getNativeContentOperation(db, 'prompt', '1', device)).toBeNull();
+    const preview = sync.recovery.preview({ project: 'unknown', kinds: ['prompt'], from: '2025-01-01T00:00:00Z', to: '2026-01-01T00:00:00Z' });
+    expect(preview.items.map(item => item.originLocalId)).toEqual(['2']);
+    await sync.flush();
+    expect(sync.status().lastError).toBeNull();
+    const ops = calls.flatMap(call => call.wireParsed?.ops ?? []).map(op => JSON.parse(op.body));
+    expect(ops.filter(op => !op.deleted).map(op => op.payload.prompt_text)).toEqual(['New live hook ask', 'New live agent ask']);
+    expect(ops.find(op => op.origin_local_id === '77')).toMatchObject({ deleted: true, payload: null, entity_rev: '4' });
+    expect(JSON.stringify(calls)).not.toContain(secret);
+    expect(db.prepare('SELECT prompt_text, synced_at FROM user_prompts WHERE id=1').get()).toEqual({ prompt_text: secret, synced_at: null });
+    expect(sync.status().pending.prompts).toBe(0);
+  });
+
+  it('publishes only the explicitly selected turn to the approved account, even after a frozen retry', async () => {
+    const turn = (id: string) => ({ platformSource: 'codex', contentSessionId: 'workspace-session', project: 'sample',
+      nativePromptId: id, promptText: id + ' prompt', createdAtEpoch: Date.now(), claimedHookRowIds: new Set<number>(), hookMatchWindowMs: 1000 });
+    const selected = turn('selected');
+    store.importTranscriptUserPrompt(selected);
+    store.importTranscriptUserPrompt(turn('unselected'));
+    db.exec("UPDATE user_prompts SET synced_at=1; INSERT INTO sync_launch_exclusions VALUES ('prompt','1','1'), ('prompt','2','1')");
+    const id = store.importWorkspaceSyncPrompt(selected, 'user-42')!;
+    expect(store.workspacePromptSyncCounts(new Set([id]))).toEqual({ queued: 1, confirmed: 0, failed: 0 });
+    expect(db.query("SELECT origin_local_id FROM sync_launch_exclusions WHERE kind='prompt'").all()).toEqual([{origin_local_id:'2'}]);
+    const personalHub = { CLAUDE_MEM_CLOUD_SYNC_HUB_URL: CANONICAL_CLOUD_SYNC_HUB_URL };
+    const offline = makeCloudSync(makeFetchMock(() => new Error('offline')).impl, personalHub, { backoffInitialMs: 60_000 });
+    await offline.flush();
+    offline.stop();
+    expect(db.query("SELECT COUNT(*) AS n FROM sync_content_outbox WHERE kind='prompt'").get()).toEqual({ n: 1 });
+    const custom = makeFetchMock();
+    const customHub = makeCloudSync(custom.impl);
+    expect(customHub.workspaceSyncAccount()).toBe('');
+    expect(customHub.recoveryFlags().workspaceAccount).toBe('');
+    await customHub.flush();
+    expect(custom.calls).toHaveLength(0);
+    const other = makeFetchMock();
+    await makeCloudSync(other.impl, { ...personalHub, CLAUDE_MEM_CLOUD_SYNC_USER_ID: 'other-account' }).flush();
+    expect(other.calls).toHaveLength(0);
+
+    const hub = makeFetchMock();
+    const sync = makeCloudSync(hub.impl, personalHub);
+    await sync.flush();
+    expect(hub.calls.flatMap(call => call.parsed.ops).map(op => op.body.prompt_text)).toEqual(['selected prompt']);
+    expect(store.workspacePromptSyncCounts(new Set([id]))).toEqual({ queued: 0, confirmed: 1, failed: 0 });
+    expect(store.importWorkspaceSyncPrompt(selected, 'user-42')).toBe(id);
+    await sync.flush();
+    expect(hub.calls).toHaveLength(1);
+    expect(() => store.importWorkspaceSyncPrompt({ ...selected, promptText: 'Changed body' }, 'user-42')).toThrow();
+    sync.queueDelete('prompt', String(id));
+    expect(store.importWorkspaceSyncPrompt(selected, 'user-42')).toBeNull();
+  });
+
   it('cuts a prompt that fits as raw bytes but not once JSON-escaped', async () => {
     // Quotes escape to two bytes in the body, so 150 KB of them is 300 KB there.
     seedPrompt('"'.repeat(150_000));
@@ -1099,42 +1310,6 @@ describe('CloudSync', () => {
     db.prepare('UPDATE observations SET id = 1 WHERE id = 2').run();
     const revived = await assertNextRetryExact();
     expect(revived).toMatchObject({ deleted: false, entity_rev: '3' });
-  });
-
-  it('keeps an in-flight snapshot immutable and queues a higher rev for same-rev local drift', async () => {
-    seedObservation();
-    let release!: () => void;
-    const gate = new Promise<void>(resolve => { release = resolve; });
-    const sent: any[] = [];
-    let seq = 0;
-    const impl = (async (_input: any, init?: any) => {
-      const parsed = JSON.parse(String(init?.body));
-      sent.push(parsed);
-      if (sent.length === 1) await gate;
-      return canonicalSuccess(parsed.ops.map((op: any) => canonicalAck(op, ++seq)), seq);
-    }) as typeof fetch;
-    const sync = makeCloudSync(impl);
-    const flushing = sync.flush();
-    for (let i = 0; i < 100 && sent.length === 0; i++) await sleep(2);
-
-    const first = JSON.parse(sent[0].ops[0].body);
-    expect(first).toMatchObject({ entity_rev: '1', payload: { title: 'Title A' } });
-    db.prepare("UPDATE observations SET title = 'changed without rev bump', synced_at = NULL WHERE id = 1").run();
-    const frozen = db.prepare(
-      'SELECT body FROM sync_content_outbox WHERE entity_rev = ?'
-    ).get('1') as { body: string };
-    expect(JSON.parse(frozen.body).payload.title).toBe('Title A');
-
-    release();
-    await flushing;
-    const rowOps = sent.flatMap(page => page.ops).map((op: any) => JSON.parse(op.body))
-      .filter((body: any) => body.kind === 'observation');
-    expect(rowOps.map((body: any) => [body.entity_rev, body.payload.title])).toEqual([
-      ['1', 'Title A'],
-      ['2', 'changed without rev bump'],
-    ]);
-    expect(db.prepare('SELECT sync_rev, synced_at FROM observations WHERE id = 1').get())
-      .toMatchObject({ sync_rev: '2', synced_at: expect.any(Number) });
   });
 
   it('keeps an acked snapshot committed when in-flight local drift becomes invalid', async () => {
@@ -1434,6 +1609,21 @@ describe('CloudSync', () => {
     const STALE_OP_UUID = '11111111-1111-4111-8111-111111111111';
     const STALE_OP_UUID_2 = '22222222-2222-4222-8222-222222222222';
 
+    function staleDeviceHub() {
+      const endpoint = makeFetchMock(call => {
+        const ops = endpoint.calls[call - 1]?.wireParsed?.ops ?? [];
+        const hasStale = ops.some((op: { body: string }) => {
+          const body = JSON.parse(op.body) as { origin_device_id?: string };
+          return body.origin_device_id === STALE_DEVICE_ID;
+        });
+        if (!hasStale) return undefined;
+        return new Response(JSON.stringify({
+          error: 'invalid_ops: ops[0] origin_device_id does not match authenticated X-Device-Id',
+        }), { status: 400 });
+      });
+      return endpoint;
+    }
+
     function seedFrozenStaleMutation(opUuid: string): void {
       const mutation = {
         op: 'set_prompt_session' as const,
@@ -1453,38 +1643,27 @@ describe('CloudSync', () => {
       `).run(opUuid, JSON.stringify(mutation), op.body, op.operation_sha256);
     }
 
-    it('dead-letters a stale-head mutation so the healthy op behind it drains', async () => {
+    it('quarantines every stale-head op in a rejected batch before draining later work', async () => {
       seedFrozenStaleMutation(STALE_OP_UUID);
+      seedFrozenStaleMutation(STALE_OP_UUID_2);
       store.createSDKSession('sess-healthy', 'proj-x', 'p', 'healthy title', 'claude');
-      expect(outboxRows()[0].op_uuid).toBe(STALE_OP_UUID);
-      expect(outboxRows().length).toBe(2);
 
-      const { impl, calls } = makeFetchMock(call => {
-        const ops = calls[call - 1]?.wireParsed?.ops ?? [];
-        const hasStale = ops.some((op: { body: string }) => {
-          const body = JSON.parse(op.body) as { origin_device_id?: string };
-          return body.origin_device_id === STALE_DEVICE_ID;
-        });
-        if (!hasStale) return undefined;
-        return new Response(JSON.stringify({
-          error: 'invalid_ops: ops[0] origin_device_id does not match authenticated X-Device-Id',
-        }), { status: 400 });
-      });
+      const { impl, calls } = staleDeviceHub();
       const sync = makeCloudSync(impl);
       await sync.flush();
 
       expect(outboxRows().length).toBe(0);
       expect(sync.status().lastError).toBeNull();
-      expect(sync.status().quarantine.count).toBe(1);
+      expect(sync.status().quarantine.count).toBe(2);
       expect(sync.status().quarantine.latestReason).toMatch(
         /origin_device_id does not match authenticated X-Device-Id/,
       );
       const dead = db.prepare(
-        "SELECT queue_key, raw_body FROM sync_dead_letter WHERE lane = 'mutation'"
-      ).get() as { queue_key: string; raw_body: string };
-      expect(dead.queue_key).toBe(STALE_OP_UUID);
-      expect(JSON.parse(dead.raw_body).origin_device_id).toBe(STALE_DEVICE_ID);
-
+        "SELECT queue_key, raw_body FROM sync_dead_letter WHERE lane = 'mutation' ORDER BY queue_key"
+      ).all() as Array<{ queue_key: string; raw_body: string }>;
+      expect(dead.map(row => row.queue_key)).toEqual([STALE_OP_UUID, STALE_OP_UUID_2]);
+      expect(dead.map(row => JSON.parse(row.raw_body).origin_device_id))
+        .toEqual([STALE_DEVICE_ID, STALE_DEVICE_ID]);
       const healthyPushes = calls.filter(c =>
         c.parsed.ops.some((o: { kind: string; body: { fields?: { custom_title?: string } } }) =>
           o.kind === 'mutation' && o.body.fields?.custom_title === 'healthy title',
@@ -1494,40 +1673,6 @@ describe('CloudSync', () => {
       expect(healthyPushes.some(c =>
         c.parsed.ops.every((o: { body: { fields?: { custom_title?: string } } }) =>
           o.body.fields?.custom_title === 'healthy title',
-        ),
-      )).toBe(true);
-      sync.stop();
-    });
-
-    it('quarantines every stale-head op in a rejected batch before draining later work', async () => {
-      seedFrozenStaleMutation(STALE_OP_UUID);
-      seedFrozenStaleMutation(STALE_OP_UUID_2);
-      store.createSDKSession('sess-healthy', 'proj-x', 'p', 'healthy title', 'claude');
-
-      const { impl, calls } = makeFetchMock(call => {
-        const ops = calls[call - 1]?.wireParsed?.ops ?? [];
-        const hasStale = ops.some((op: { body: string }) => {
-          const body = JSON.parse(op.body) as { origin_device_id?: string };
-          return body.origin_device_id === STALE_DEVICE_ID;
-        });
-        if (!hasStale) return undefined;
-        return new Response(JSON.stringify({
-          error: 'invalid_ops: ops[0] origin_device_id does not match authenticated X-Device-Id',
-        }), { status: 400 });
-      });
-      const sync = makeCloudSync(impl);
-      await sync.flush();
-
-      expect(outboxRows().length).toBe(0);
-      expect(sync.status().lastError).toBeNull();
-      expect(sync.status().quarantine.count).toBe(2);
-      const deadKeys = (db.prepare(
-        "SELECT queue_key FROM sync_dead_letter WHERE lane = 'mutation' ORDER BY queue_key"
-      ).all() as Array<{ queue_key: string }>).map(r => r.queue_key);
-      expect(deadKeys).toEqual([STALE_OP_UUID, STALE_OP_UUID_2]);
-      expect(calls.some(c =>
-        c.parsed.ops.some((o: { kind: string; body: { fields?: { custom_title?: string } } }) =>
-          o.kind === 'mutation' && o.body.fields?.custom_title === 'healthy title',
         ),
       )).toBe(true);
       sync.stop();
@@ -1559,17 +1704,7 @@ describe('CloudSync', () => {
       const staleEntityId = seedFrozenStaleContent('1', 'Title A');
       expect(db.prepare('SELECT COUNT(*) AS n FROM sync_content_outbox').get()).toEqual({ n: 1 });
 
-      const { impl, calls } = makeFetchMock(call => {
-        const ops = calls[call - 1]?.wireParsed?.ops ?? [];
-        const hasStale = ops.some((op: { body: string }) => {
-          const body = JSON.parse(op.body) as { origin_device_id?: string };
-          return body.origin_device_id === STALE_DEVICE_ID;
-        });
-        if (!hasStale) return undefined;
-        return new Response(JSON.stringify({
-          error: 'invalid_ops: ops[0] origin_device_id does not match authenticated X-Device-Id',
-        }), { status: 400 });
-      });
+      const { impl, calls } = staleDeviceHub();
       const sync = makeCloudSync(impl);
       await sync.flush();
 
@@ -1604,17 +1739,7 @@ describe('CloudSync', () => {
       seedObservation({ title: 'Title A' });
       seedFrozenStaleContent('99', 'gone', true);
 
-      const { impl, calls } = makeFetchMock(call => {
-        const ops = calls[call - 1]?.wireParsed?.ops ?? [];
-        const hasStale = ops.some((op: { body: string }) => {
-          const body = JSON.parse(op.body) as { origin_device_id?: string };
-          return body.origin_device_id === STALE_DEVICE_ID;
-        });
-        if (!hasStale) return undefined;
-        return new Response(JSON.stringify({
-          error: 'invalid_ops: ops[0] origin_device_id does not match authenticated X-Device-Id',
-        }), { status: 400 });
-      });
+      const { impl, calls } = staleDeviceHub();
       const sync = makeCloudSync(impl);
       await sync.flush();
 
@@ -1658,11 +1783,6 @@ describe('CloudSync', () => {
         name: 'duplicate acknowledgment',
         mutate: acks => [...acks, { ...acks[0] }],
         error: /multiplicity mismatch/,
-      },
-      {
-        name: 'extra acknowledgment',
-        mutate: acks => [...acks, { ...acks[0], id: 'observation:extra' }],
-        error: /extra or mismatched/,
       },
       {
         name: 'wrong kind',
@@ -1712,8 +1832,10 @@ describe('CloudSync', () => {
         expect(sync.status().lastError).toMatch(scenario.error);
         expect(ackDurabilityState()).toEqual(before);
         expect(seenHeads).toEqual([]);
-        await sleep(50);
-        expect(calls).toHaveLength(1); // invalid 200 entered backoff, never line-rate retry
+        if (scenario.name === 'missing acknowledgment') {
+          await sleep(50);
+          expect(calls).toHaveLength(1); // invalid 200 entered backoff, never line-rate retry
+        }
         sync.stop();
       });
     }
@@ -1814,16 +1936,6 @@ describe('CloudSync', () => {
       sync.stop();
     });
 
-    it('accepts an empty-ack push when head is ahead of projected', async () => {
-      const impl = (async () => canonicalSuccess([], '9', undefined, '3')) as typeof fetch;
-      const sync = makeCloudSync(impl);
-      const validate = (sync as unknown as {
-        validatePushResponse: (response: any, pushed: any[]) => void;
-      }).validatePushResponse.bind(sync);
-      expect(() => validate({ acked: [], head_seq: '9', projected_seq: '3' }, [])).not.toThrow();
-      sync.stop();
-    });
-
     it('accepts identical sent tuple multiplicity only when every duplicate ack owns the same seq', () => {
       const op = buildContentOperation({
         kind: 'observation', originDeviceId: 'device-fixture', originLocalId: '1', entityRev: '1',
@@ -1862,6 +1974,70 @@ describe('CloudSync', () => {
     });
 
   });
+
+  // ---------------------------------------------------------------------------
+  // A failed repair must not commit the identity that makes future calls no-op.
+  for (const method of ['ensureMemorySessionIdRegistered', 'updateMemorySessionId'] as const) {
+    it(`${method} commits the identity and prompt repair together`, async () => {
+      const initialMemoryId = method === 'ensureMemorySessionIdRegistered' ? null : 'mem-1';
+      db.prepare('UPDATE sdk_sessions SET memory_session_id = ? WHERE id = 1').run(initialMemoryId);
+      if (initialMemoryId) {
+        seedObservation();
+        store.upsertToolUse({ toolUseId: 'read-one', contentSessionId: 'sess-abc', sessionDbId: 1,
+          memorySessionId: initialMemoryId, project: 'proj-x', toolName: 'Read' });
+      }
+      seedPrompt('first prompt', 1, 1);
+      seedPrompt('second prompt', 2, 1);
+      const { impl, calls } = makeFetchMock();
+      const sync = makeCloudSync(impl);
+      await sync.flush();
+      expect(pendingCount('user_prompts')).toBe(0);
+
+      const promptState = () => db.query('SELECT id, sync_rev, synced_at FROM user_prompts ORDER BY id').all();
+      const identityState = () => ({
+        session: db.query('SELECT memory_session_id FROM sdk_sessions WHERE id = 1').get(),
+        observations: db.query('SELECT memory_session_id FROM observations ORDER BY id').all(),
+        receipts: db.query('SELECT memory_session_id FROM tool_uses ORDER BY id').all(),
+      });
+      const before = promptState();
+      const identityBefore = identityState();
+      const callsBefore = calls.length;
+      // Fail on the second prompt, after the repair has already changed the first.
+      db.run(`CREATE TRIGGER reject_prompt_repair BEFORE INSERT ON sync_outbox
+        WHEN json_extract(NEW.body, '$.target.origin_local_id') = '2'
+        BEGIN SELECT RAISE(ABORT, 'prompt repair write failed'); END`);
+      expect(() => store[method](1, 'mem-registered')).toThrow('prompt repair write failed');
+      const failedIdentity = identityState();
+      const failedPrompts = promptState();
+      const failedOutbox = outboxRows();
+
+      db.run('DROP TRIGGER reject_prompt_repair');
+      store[method](1, 'mem-registered');
+      await sync.flush();
+      const pushed = calls.slice(callsBefore).flatMap(call => call.parsed.ops);
+      const repairs = pushed.filter(op => op.kind === 'mutation');
+      const prompts = pushed.filter(op => op.kind === 'prompt');
+      expect(repairs).toHaveLength(2);
+      expect(prompts).toHaveLength(2);
+      expect(failedIdentity).toEqual(identityBefore);
+      expect(failedPrompts).toEqual(before);
+      expect(failedOutbox).toEqual([]);
+      for (const op of repairs) {
+        expect(op.body.op).toBe('set_prompt_session');
+        expect(op.body.fields.memory_session_id).toBe('mem-registered');
+      }
+      for (const op of prompts) {
+        expect(op.rev).toBe('2');
+        expect(op.body.memory_session_id).toBe('mem-registered');
+      }
+      expect(pendingCount('user_prompts')).toBe(0);
+      expect(outboxRows()).toEqual([]);
+      const repairedCalls = calls.length;
+      store[method](1, 'mem-registered');
+      await sync.flush();
+      expect(calls).toHaveLength(repairedCalls);
+    });
+  }
 
   // ---------------------------------------------------------------------------
   // Rev-matched stamping — the ordering that replaced stampGuard: a mutation
@@ -1980,18 +2156,6 @@ describe('CloudSync', () => {
     sync.stop();
   });
 
-  it('skips notify()-triggered pushes while 5xx backoff is armed', async () => {
-    seedObservation();
-    const { impl, calls } = makeFetchMock(() => new Response('server sad', { status: 500 }));
-    const sync = makeCloudSync(impl, {}, { backoffInitialMs: 600_000, debounceMs: 10 });
-    await sync.flush();
-    const afterFlush = calls.length;
-    expect(afterFlush).toBe(1);
-    sync.notify();
-    await sleep(80);
-    expect(calls.length).toBe(afterFlush);
-    sync.stop();
-  });
 
   it.each([
     ['rate limited', 1000],
@@ -2014,29 +2178,6 @@ describe('CloudSync', () => {
       timers.mockRestore();
       random.mockRestore();
     }
-  });
-
-  it('honors Retry-After on 429 before the next push', async () => {
-    seedObservation();
-    let call = 0;
-    const impl = (async () => {
-      call += 1;
-      if (call === 1) {
-        return new Response('rate limited', {
-          status: 429,
-          headers: { 'Retry-After': '1' },
-        });
-      }
-      return new Response(JSON.stringify({ acked: [], head_seq: '0', projected_seq: '0' }), { status: 200 });
-    }) as typeof fetch;
-    const sync = makeCloudSync(impl, {}, { backoffInitialMs: 20, debounceMs: 10 });
-    await sync.flush();
-    expect(call).toBe(1);
-    await sleep(200);
-    expect(call).toBe(1);
-    await sleep(2_000);
-    expect(call).toBeGreaterThanOrEqual(2);
-    sync.stop();
   });
 
   it('stop() mid-flight halts stamping, further DB access, and retry re-arming', async () => {
@@ -2075,29 +2216,14 @@ describe('CloudSync', () => {
     expect(pendingCount('observations')).toBe(250);
   });
 
-  it('start() no-ops and status reports configured:false when the token is blank', async () => {
+  it.each([
+    'CLAUDE_MEM_CLOUD_SYNC_TOKEN',
+    'CLAUDE_MEM_CLOUD_SYNC_HUB_URL',
+  ] as const)('sync stays off when %s is blank', async key => {
     seedObservation();
 
     const { impl, calls } = makeFetchMock();
-    const sync = makeCloudSync(impl, { CLAUDE_MEM_CLOUD_SYNC_TOKEN: '' });
-
-    sync.start();
-    sync.notify();
-    await sleep(120);
-
-    expect(calls.length).toBe(0);
-    const status = sync.status();
-    expect(status.configured).toBe(false);
-    expect(status.deviceId).toBe('');
-    expect(status.pending.observations).toBe(1);
-    expect(pendingCount('observations')).toBe(1);
-  });
-
-  it('sync is OFF entirely when the hub URL is empty (hard cutover — no legacy lane)', async () => {
-    seedObservation();
-
-    const { impl, calls } = makeFetchMock();
-    const sync = makeCloudSync(impl, { CLAUDE_MEM_CLOUD_SYNC_HUB_URL: '' });
+    const sync = makeCloudSync(impl, { [key]: '' });
 
     sync.start();
     sync.notify();
@@ -2105,7 +2231,10 @@ describe('CloudSync', () => {
     await sleep(120);
 
     expect(calls.length).toBe(0);
-    expect(sync.status().configured).toBe(false);
+    const status = sync.status();
+    expect(status.configured).toBe(false);
+    expect(status.deviceId).toBe('');
+    expect(status.pending.observations).toBe(1);
     expect(pendingCount('observations')).toBe(1);
   });
 

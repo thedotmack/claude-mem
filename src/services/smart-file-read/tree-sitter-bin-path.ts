@@ -5,8 +5,8 @@
 // plugin root, so the hook's answer matches what the parser will find.
 import { createRequire } from "node:module";
 import { execFileSync } from "node:child_process";
-import { accessSync, constants, existsSync, statSync } from "node:fs";
-import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
+import { accessSync, constants, existsSync, realpathSync, statSync } from "node:fs";
+import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { treeSitterBinaryName } from "./tree-sitter-bin-name.js";
 
 const _require = typeof __filename !== 'undefined'
@@ -14,7 +14,6 @@ const _require = typeof __filename !== 'undefined'
   : createRequire(import.meta.url);
 
 // tree-sitter-cli installs `tree-sitter.exe` on Windows, not a bare `tree-sitter`
-// (see ChromaMcpManager.resolveUvxCommand for the same platform-suffix idiom).
 // Without the `.exe` suffix the existsSync check below always misses on Windows,
 // silently falling through to a bare `tree-sitter` that may not be on PATH —
 // smart file parsing then returns empty results with no error.
@@ -132,10 +131,13 @@ const loadCheckCache = new Map<string, CachedLoadCheck>();
 
 /**
  * True when the OS would execute this file. On Windows there is no POSIX exec
- * bit, so existence decides and CreateProcess reports the real failure.
+ * bit, so existence decides and CreateProcess reports the real failure: a path
+ * that is not there is not executable there either. The platform is an argument
+ * for tests, the way systemConfigDirectories takes it, never a mutated
+ * `process.platform`.
  */
-export function isExecutableFile(filePath: string): boolean {
-  if (process.platform === 'win32') return true;
+export function isExecutableFile(filePath: string, platform: NodeJS.Platform = process.platform): boolean {
+  if (platform === 'win32') return existsSync(filePath);
   try {
     accessSync(filePath, constants.X_OK);
     return true;
@@ -188,6 +190,19 @@ function probeTreeSitterCliLoadable(absoluteBinPath: string): TreeSitterCliLoadC
         + (detail ? `: ${detail}` : ""),
     };
   }
+}
+
+/** Probe only an independent PATH installation, not the package or its shims. */
+export function hasIndependentTreeSitterOnPath(packageDir: string, searchPath: string): boolean {
+  const candidate = resolveOnPath(treeSitterBinaryName(), searchPath);
+  if (candidate === undefined) return false;
+  const target = realpathSync(candidate);
+  const shimDir = join(dirname(packageDir), ".bin");
+  for (const dir of [packageDir, shimDir]) {
+    if (candidate.startsWith(resolve(dir) + sep)) return false;
+    if (existsSync(dir) && target.startsWith(realpathSync(dir) + sep)) return false;
+  }
+  return loadCheckFor(candidate).loadable;
 }
 
 function resolveOnPath(binName: string, searchPath: string): string | undefined {

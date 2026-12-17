@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
+import { removeTempDir } from '../../helpers/temp-dir.js';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
@@ -20,7 +21,7 @@ function fixture(deviceId: string) {
   disposables.push(() => db.close());
   return { db, store, deviceId };
 }
-afterEach(() => { for (const dispose of disposables.splice(0).reverse()) dispose(); });
+afterEach(async () => { for (const dispose of disposables.splice(0).reverse()) await dispose(); });
 function nativeRows(db: Database) {
   return db.query('SELECT * FROM work_state_entries WHERE origin_device_id IS NULL ORDER BY id').all() as Array<Record<string, any>>;
 }
@@ -38,6 +39,30 @@ function applyWires(target: ReturnType<typeof fixture>, wires: ReturnType<typeof
 const read = (device: ReturnType<typeof fixture>) => readSharedRecords(device.db, { deviceId: device.deviceId });
 
 describe('shared My Work records', () => {
+  test('group history retains both concurrent heads in order with independent record metadata', () => {
+    const a = fixture('device-a'), b = fixture('device-b');
+    const write = (device: ReturnType<typeof fixture>, value: string) => publishSharedRecords(device.db, {
+      deviceId: device.deviceId, project: 'repo', updates: [{ kind: 'group', key: 'g', value }],
+    });
+    write(a, 'original');
+    applyWires(b, wireRows(a));
+    write(b, 'second device');
+    write(a, 'first device');
+    applyWires(a, wireRows(b));
+    const key = sharedRecordKey('group', 'g');
+    const state = readSharedRecords(a.db, { deviceId: a.deviceId, includeHistory: true });
+    const group = state.records.get(key)!, heads = state.heads.get(key)!, history = state.history!.get(key)!;
+    expect(history.map(row => row.value)).toEqual(['original', 'first device', 'second device']);
+    expect(heads).toEqual(history.slice(1));
+    expect(group).toEqual(heads[1]);
+    expect(state.revision).toBe(read(a).revision);
+    expect(state.diagnostics.conflicts).toEqual([{ kind: 'group', key: 'g', revision: '2', writers: ['device-a', 'device-b'] }]);
+    group.writer = 'display label';
+    heads[0].writer = 'another label';
+    expect(heads[1].writer).toBe('device-b');
+    expect(history.map(row => row.writer)).toEqual(['device-a', 'device-a', 'device-b']);
+  });
+
   test('validates preloaded rows without another query and excludes unrelated malformed rows', () => {
     const a = fixture('device-a');
     publishSharedRecords(a.db, { deviceId: a.deviceId, project: 'repo', updates: [{ kind: 'group', key: 'a', value: 'A' }] });
@@ -51,7 +76,7 @@ describe('shared My Work records', () => {
   test('a restarted read-only process reconstructs complete state without writing', () => {
     const dir = mkdtempSync(join(tmpdir(), 'shared-record-restart-'));
     const path = join(dir, 'state.db');
-    disposables.push(() => rmSync(dir, { recursive: true, force: true }));
+    disposables.push(() => removeTempDir(dir));
     const writer = new Database(path);
     new SessionStore(writer);
     publishSharedRecords(writer, { deviceId: 'device-a', project: 'repo', updates: [{ kind: 'group', key: 'g', value: { title: 'Durable' } }] });
@@ -235,7 +260,7 @@ describe('shared My Work records', () => {
     b.store.appendWorkStateEntry({ project: 'repo', listName: 'ordinary', fields: { note: 'local' } });
     publishSharedRecords(a.db, { deviceId: a.deviceId, project: 'repo', now: NOW, updates: [{ kind: 'group', key: 'g', value: { title: 'Shared title' } }] });
     const directory = mkdtempSync(join(tmpdir(), 'shared-record-sync-'));
-    disposables.push(() => rmSync(directory, { recursive: true, force: true }));
+    disposables.push(() => removeTempDir(directory));
     const captured: ReturnType<typeof wireRows> = [];
     let seq = 0;
     const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -262,7 +287,7 @@ describe('shared My Work records', () => {
   test('CloudSync keeps shared rows and frozen bytes pending by default while ordinary work state continues', async () => {
     const a = fixture('device-a');
     const directory = mkdtempSync(join(tmpdir(), 'shared-upload-gate-'));
-    disposables.push(() => rmSync(directory, { recursive: true, force: true }));
+    disposables.push(() => removeTempDir(directory));
     publishSharedRecords(a.db, { deviceId: a.deviceId, project: 'repo', now: NOW,
       updates: [{ kind: 'group', key: 'a', value: { title: 'Frozen shared value' } }] });
     const sent: ReturnType<typeof wireRows> = [];

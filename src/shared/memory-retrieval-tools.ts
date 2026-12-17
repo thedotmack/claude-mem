@@ -2,16 +2,22 @@
 const RETRIEVAL_TOOLS = new Set([
   'dumb_search', 'claude_mem_search', 'claude_mem_timeline', 'claude_mem_get_observations', 'mem_search', 'search', 'timeline', 'get_observations', 'get_summaries',
   'get_tool_uses', 'session_start_context', 'observation_search', 'observation_context',
-  'memory_search', 'memory_context',
+  'memory_search', 'memory_context', 'get_review_stack', 'import_review_cards',
 ]);
 
-function claudeMemToolName(name: string): string | null {
+// Match complete slugs inside plugin namespaces and suffixed aliases (e.g.
+// claude-mem-ro). The letters "cmem" also occur inside "basicmemory".
+const CLAUDE_MEM_SERVER = /(?:^|[-_:./])(?:claude[-_]mem|mcp[-_]search|cmem)(?:$|[-_:./])/i;
+
+export function isClaudeMemServer(server: string): boolean {
+  return CLAUDE_MEM_SERVER.test(server);
+}
+
+/** Return the tool segment only for MCP servers owned by claude-mem. */
+export function claudeMemToolName(name: string): string | null {
   if (!name.startsWith('mcp__')) return null;
   const parts = name.split('__');
-  if (parts.length < 3) return null;
-  const server = parts[1].toLowerCase();
-  if (!server.includes('claude-mem') && !server.includes('claude_mem')
-      && !server.includes('mcp-search') && !server.includes('mcp_search') && !server.includes('cmem')) return null;
+  if (parts.length < 3 || !isClaudeMemServer(parts[1])) return null;
   return parts.slice(2).join('__');
 }
 
@@ -23,6 +29,8 @@ export function isRecursiveMemoryTool(toolName: string): boolean {
   if (toolName.startsWith('claude_mem_memory_search')) return true;
   if (toolName === 'claude_mem_search' || toolName === 'claude_mem_timeline' || toolName === 'claude_mem_get_observations') return true;
   if (toolName === 'dumb_search' || toolName === 'mem_search' || toolName === 'get_summaries') return true;
+  // These return or store the owner's review data directly; neither their source images nor notes need another observation.
+  if (toolName === 'get_review_stack' || toolName === 'import_review_cards') return true;
   const tool = claudeMemToolName(toolName);
   return tool !== null && RETRIEVAL_TOOLS.has(tool);
 }

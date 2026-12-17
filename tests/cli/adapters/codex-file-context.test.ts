@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
 import { extractFilePaths } from '../../../src/cli/adapters/codex-file-context.js';
+import { codexAdapter } from '../../../src/cli/adapters/codex.js';
 
 let tmpDir: string;
 
@@ -27,6 +29,31 @@ describe('extractFilePaths', () => {
     expect(paths).toEqual(['README.md', 'src.ts']);
   });
 
+  for (const [command, expected, output] of [
+    ['cat > captured.txt README.md', ['README.md'], 'readme'],
+    ['cat >| captured.txt README.md', ['README.md'], 'readme'],
+    ['cat >> captured.txt src.ts', ['src.ts'], 'source'],
+    ['> captured.txt cat README.md', ['README.md'], 'readme'],
+    ['cat README.md > captured.txt src.ts', ['README.md', 'src.ts'], 'readmesource'],
+    ['cat > captured.txt README.md && head -n 1 src.ts >> captured.txt', ['README.md', 'src.ts'], 'readmesource'],
+  ] as const) {
+    it.skipIf(process.platform === 'win32')(`keeps the files actually read across output redirection: ${command}`, () => {
+      execFileSync('sh', ['-c', command], { cwd: tmpDir });
+      expect(readFileSync(join(tmpDir, 'captured.txt'), 'utf8')).toBe(output);
+      const normalized = codexAdapter.normalizeInput({
+        hook_event_name: 'PreToolUse', session_id: 'redirect-session', cwd: tmpDir,
+        tool_name: 'Bash', tool_input: { command },
+      });
+      expect((normalized.toolInput as { filePaths?: string[] }).filePaths).toEqual([...expected]);
+      expect(extractFilePaths('Bash', { command }, tmpDir)).not.toContain('captured.txt');
+    });
+  }
+
+  it.skipIf(process.platform === 'win32')('keeps a literal argv filename spelled like a redirection operator', () => {
+    writeFileSync(join(tmpDir, '>'), 'literal filename');
+    expect(extractFilePaths('Bash', { command: ['cat', '>', 'README.md'] }, tmpDir)).toEqual(['>', 'README.md']);
+  });
+
   it('expands ~/ to the home directory, as the shell does, instead of resolving it under cwd', () => {
     // tmpDir stands in for the home directory; cwd is elsewhere.
     const paths = extractFilePaths('Bash', { command: 'cat ~/README.md ~/missing.md' }, '/nonexistent-cwd', tmpDir);
@@ -42,12 +69,14 @@ describe('extractFilePaths', () => {
     expect(paths).toEqual(['README.md']);
   });
 
-  it.skipIf(process.platform === 'win32')('extracts plus-prefixed operands that cat actually reads', () => {
+  it('extracts plus-prefixed read operands', () => {
     writeFileSync(join(tmpDir, '+page.svelte'), 'synthetic page');
-    const child = Bun.spawnSync({ cmd: ['cat', '+page.svelte'], cwd: tmpDir });
-    expect(child.exitCode).toBe(0);
-    expect(child.stdout.toString()).toBe('synthetic page');
     expect(extractFilePaths('Bash', { command: 'cat +page.svelte' }, tmpDir)).toEqual(['+page.svelte']);
+  });
+
+  it.each(['my notes.md', 'notes;draft.md'])('preserves the %s operand in a read-command argv', (name) => {
+    writeFileSync(join(tmpDir, name), 'contents');
+    expect(extractFilePaths('Bash', { command: ['cat', name] }, tmpDir)).toEqual([name]);
   });
 
   it('still excludes plus-prefixed positioning options for tail', () => {
@@ -74,14 +103,6 @@ describe('extractFilePaths', () => {
     writeFileSync(join(tmpDir, '-notes.md'), 'literal filename');
     expect(extractFilePaths('Bash', { command: 'cat -- -notes.md && cat -n README.md' }, tmpDir))
       .toEqual(['-notes.md', 'README.md']);
-  });
-
-  it.skipIf(process.platform === 'win32')('matches an actual cat read of a hyphen-prefixed file', () => {
-    writeFileSync(join(tmpDir, '-notes.md'), 'literal filename');
-    const child = Bun.spawnSync({ cmd: ['cat', '--', '-notes.md'], cwd: tmpDir });
-    expect(child.exitCode).toBe(0);
-    expect(child.stdout.toString()).toBe('literal filename');
-    expect(extractFilePaths('Bash', { command: 'cat -- -notes.md' }, tmpDir)).toEqual(['-notes.md']);
   });
 
   it('ignores non-read Bash commands', () => {
@@ -118,17 +139,54 @@ describe('extractFilePaths', () => {
     expect(() => extractFilePaths('Bash', { command: 'cat ${}' }, tmpDir)).not.toThrow();
     expect(extractFilePaths('Bash', { command: 'cat ${}' }, tmpDir)).toEqual([]);
   });
+});
 
-  it('yields no paths when the unparseable part rides alongside a real read', () => {
-    // The readable file is genuinely there, so this fails only because the
-    // command as a whole cannot be tokenised — not because the path is bad.
-    expect(
-      extractFilePaths('Bash', { command: 'cat README.md && cat ${}' }, tmpDir)
-    ).toEqual([]);
+describe('Codex read-only file context', () => {
+  it.each([
+    "sed -n '1,20p' README.md", "sed -n -e '5,$p' -- README.md", "sed -n '/TODO/p' README.md",
+    'rg -n --glob src.ts notes.txt README.md', 'rg -e src.ts -- README.md',
+    'grep -in -A 2 notes.txt README.md', 'grep -nefoo README.md', 'grep --regexp=notes.txt README.md',
+    'Get-Content README.md', 'get-content -Raw -LiteralPath README.md -Encoding utf8',
+    'Get-Content -Path README.md -TotalCount 10', 'rg x README.md > notes.txt',
+  ])('keeps only the read operand of %s', command => {
+    expect(extractFilePaths('Bash', { command }, tmpDir)).toEqual(['README.md']);
   });
 
-  it('still extracts paths from a command that parses', () => {
-    // The guard must not swallow the feature it protects.
-    expect(extractFilePaths('Bash', { command: 'cat README.md' }, tmpDir)).toEqual(['README.md']);
+  it.each([
+    'sed -i -n 1p README.md', 'sed -n "1w notes.txt" README.md', 'sed -n "p;w notes.txt" README.md',
+    'sed -n -f src.ts README.md', 'rg README.md', 'rg --files README.md', 'rg --pre src.ts x README.md',
+    'grep -e README.md > notes.txt', 'grep --unknown src.ts notes.txt README.md', 'Set-Content README.md src.ts',
+    'sed -n 1p README.md\nrm notes.txt', 'Get-Content > README.md', 'Get-Content -OutFile README.md', 'echo hi >> README.md',
+  ])('does not mistake patterns, options or writes for reads in %s', command => {
+    expect(extractFilePaths('Bash', { command }, tmpDir)).toEqual([]);
+  });
+
+  it('preserves a PowerShell path with separators and spaces', () => {
+    writeFileSync(join(tmpDir, 'my notes.txt'), 'example');
+    expect(extractFilePaths('Bash', { command: String.raw`Get-Content ".\my notes.txt"` }, tmpDir)).toEqual(['./my notes.txt']);
+  });
+
+  it('uses the exact same MCP read matcher in the installed hook and the extractor', async () => {
+    const { MCP_FILE_READER } = await import('../../../src/cli/read-command.js');
+    const { hooks } = JSON.parse(readFileSync(join(import.meta.dir, '../../../plugin/hooks/codex-hooks.json'), 'utf8'));
+    const matcher = hooks.PreToolUse[0].matcher;
+    expect(matcher).toContain(MCP_FILE_READER.source);
+    for (const name of ['read_text_file', 'read_multiple_files', 'read_file', 'view', 'cat', 'read_text_file_write', 'write_file']) {
+      const tool = `mcp__filesystem__${name}`;
+      const reader = !name.includes('write');
+      expect(new RegExp(matcher).test(tool)).toBe(reader);
+      expect(extractFilePaths(tool, { path: 'README.md' }, tmpDir)).toEqual(reader ? ['README.md'] : []);
+    }
+  });
+
+  it.each(['review_only', 'tool_target_is_remote'])('skips all local context for %s', async flag => {
+    const { fileContextHandler } = await import('../../../src/cli/handlers/file-context.js');
+    const raw = { session_id: 'remote', cwd: tmpDir, hook_event_name: 'PreToolUse', tool_name: 'Bash',
+      tool_input: { command: 'cat README.md', file_path: 'src.ts' }, [flag]: true };
+    const input = codexAdapter.normalizeInput(raw);
+    expect(input.toolInput).toEqual(raw.tool_input);
+    expect(await fileContextHandler.execute(input)).toEqual({ continue: true, suppressOutput: true });
+    const local = codexAdapter.normalizeInput({ ...raw, [flag]: 'false' });
+    expect(local.toolInput).toMatchObject({ filePaths: ['README.md'] });
   });
 });

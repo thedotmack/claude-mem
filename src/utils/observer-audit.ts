@@ -55,12 +55,30 @@ function rotateIfNeeded(): void {
   }
 }
 
-function truncateInput(input: unknown, maxBytes = MAX_INPUT_BYTES): string {
+/**
+ * Cut `s` to at most `maxBytes` UTF-8 bytes, on a code point boundary.
+ *
+ * The cap is a byte budget (it bounds how fast the log rotates away its own
+ * history), so it cannot be measured in UTF-16 code units: 4096 CJK characters
+ * are 12 KB, and a `.length` check waved that through. A plain
+ * `Buffer.subarray` cut is not enough either — it can end inside a multi-byte
+ * sequence, and a code-unit cut can end between the two halves of an emoji,
+ * leaving a lone surrogate in the audit trail.
+ */
+export function truncateObserverAuditInput(input: unknown, maxBytes = MAX_INPUT_BYTES): string {
   try {
     const s = typeof input === 'string' ? input : JSON.stringify(input);
     if (s === undefined) return '[UNSERIALIZABLE]';
-    if (s.length <= maxBytes) return s;
-    return s.slice(0, maxBytes) + '…[TRUNCATED]';
+    if (Buffer.byteLength(s, 'utf8') <= maxBytes) return s;
+    let bytes = 0;
+    let end = 0;
+    for (const codePoint of s) {
+      const size = Buffer.byteLength(codePoint, 'utf8');
+      if (bytes + size > maxBytes) break;
+      bytes += size;
+      end += codePoint.length;
+    }
+    return s.slice(0, end) + '…[TRUNCATED]';
   } catch {
     // [ANTI-PATTERN IGNORED]: JSON.stringify of arbitrary tool input is expected
     // to fail on circular/unserializable values; the '[UNSERIALIZABLE]' placeholder
@@ -79,7 +97,7 @@ function writeAuditEntry(attempt: ObserverToolAttempt): void {
     contentSessionId: attempt.contentSessionId ?? null,
     project: attempt.project ?? null,
     tool_name: attempt.tool_name,
-    tool_input: truncateInput(attempt.tool_input),
+    tool_input: truncateObserverAuditInput(attempt.tool_input),
     result: attempt.result,
     error_message: attempt.error_message ?? null,
   };

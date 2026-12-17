@@ -24,9 +24,13 @@ or wrong with **zero data loss**; the HTTP cursor is always the truth.
 The core memory rows replicated between your devices are:
 
 - **Observations** — the compressed memories claude-mem generates from your sessions.
+  For legacy facts and concepts stored outside a JSON array, Cloud Sync sends a
+  decoded JSON string or the original text as one list entry. Blank text becomes
+  an empty list. SQL null stays null. Rows quarantined by an earlier build stay
+  quarantined until a later write requeues them.
 - **Session summaries** — the per-session overview records.
-- **User prompts** — the prompts you typed. A prompt over 200&nbsp;KB uploads as its first 200&nbsp;KB plus a truncation note; the full prompt stays on the device that captured it.
-- **Images (on by default)** — while **Keep images** (`CLAUDE_MEM_MEDIA_CAPTURE_ENABLED`) is on, the converted WebP copies of captured screenshots are uploaded privately to your cmem.ai account, separately from the text log. Images appear in My Work locally and at work.cmem.ai. Other devices and work.cmem.ai download an image the first time it is viewed and show it as *downloading* until then. Original image files and their paths are never uploaded. Turn **Keep images** off in the memory viewer's Settings to stop keeping and uploading new images. See [Screenshots and Images](configuration#screenshots-and-images).
+- **User prompts** — prompts recorded as you work. Prompts reconstructed from transcript files during setup stay on the originating device. If your own inference is unavailable, setup offers a separate choice to send selected conversations to cmem.ai for organization. A prompt over 200&nbsp;KB uploads as its first 200&nbsp;KB plus a truncation note; the full prompt stays on the device that captured it.
+- **Images (on by default)** — while **Keep images** (`CLAUDE_MEM_MEDIA_CAPTURE_ENABLED`) is on, the converted WebP copies of captured screenshots are uploaded privately to your cmem.ai account, separately from the text log. Images appear in My Work locally and in your [private Work View](https://cmem.ai/work). Other devices and the signed-in viewer download an image the first time it is viewed and show it as *downloading* until then. Original image files and their paths are never uploaded. Turn **Keep images** off in the memory viewer's Settings to stop keeping and uploading new images. See [Screenshots and Images](configuration#screenshots-and-images).
 
 When the sync hub supports it, **agent work state** also syncs: the to-do lists
 and working state agents save, including each entry's fields.
@@ -44,6 +48,29 @@ is on, your converted screenshots. Don't enable it if that content must stay
 on your machine.
 </Warning>
 
+## Existing history on two computers
+
+If claude-mem already runs on two computers, connect both to the same account.
+Recent work joins up, and most older work stays where it is:
+
+| What each computer already has | What happens when you connect |
+|---|---|
+| Observations, summaries and prompts saved after it updated to 13.12.0 (July 22, 2026) or later | Uploads, then appears on the other computer. |
+| Observations, summaries and prompts saved before that update | Unchanged records stay on that computer. A record that was changed after the update can upload, including observations whose concept tags the update rewrote. Nothing is deleted. |
+| Prompts rebuilt from transcript files during setup | Stays on that computer unless you choose to upload them. |
+
+The boundary is the moment **that computer** first ran 13.12.0 or later, not the
+release date. If you update an older install today, the memories already on it
+stay local.
+
+An upload that stops partway resumes on the next flush and does not create
+duplicates.
+
+[Export and import](/usage/export-import) can copy older memories to another
+computer, and Cloud Sync then uploads them from there. If the computer you
+copied from is connected too, copied memories can show up twice, because the
+copies count as new records from the second computer.
+
 ## How the push lane works
 
 **The database is the queue.** Every synced table carries a `synced_at` column
@@ -52,7 +79,8 @@ flusher that drains `WHERE synced_at IS NULL` and stamps rows on success. That
 one mechanism handles live sync, offline catch-up, and retry. Rows written
 after the SyncHub launch boundary start as `NULL`; anything that fails to
 upload stays `NULL` until a later flush picks it up. Pre-launch local rows are
-not treated as a cloud migration corpus.
+not treated as a cloud migration corpus. See [Existing history on two
+computers](#existing-history-on-two-computers).
 
 - **Debounced:** write bursts coalesce; the flusher runs ~1.5&nbsp;s after the
   last write (250&nbsp;ms while the speed layer is connected), and only one
@@ -131,6 +159,29 @@ for setup, and verifies the installed client can reach SyncHub. It never asks
 you to paste the token into the chat, because anything pasted there lands in the
 session transcript. For CI or a remote box, see
 [headless setup](/cmem-pro-headless).
+
+On a computer with no CMEM Pro settings yet, setup offers only the Cloud Sync
+plans, even when your account already has Pro (paid, trial or complimentary)
+or a TeamBrain seat. Choose one and sign in: the installer accepts your
+account's sync connection and its plan (`CLAUDE_MEM_PRO_PLAN`), does not write
+hosted memory credentials, and keeps your current memory provider.
+
+### Connect a computer that already has Claude-Mem
+
+If the Cloud Sync page offers `npx claude-mem@latest sync connect --account <account-id>`,
+copy the command from your signed-in account and run it in Terminal on that computer.
+Check the account in your browser and approve the code shown in Terminal.
+An already connected computer verifies the connection without asking for another code.
+
+Approval can sync queued records, full prompts, memories, summaries and Work View data.
+With **Keep images** enabled, saved screenshots and images can sync too.
+This command keeps your capture and model settings and skips transcript import.
+Use `sync setup` only if you also want to import recent workspace prompts.
+
+For an expired code, run the command again. If the worker needs an update, run
+`npx claude-mem@latest update` first. If you manage the worker yourself, restart
+it after approval and rerun the connection command to verify the change.
+Save a decision you are comfortable syncing, then check Cloud Sync for its arrival.
 
 ## Settings
 
@@ -252,8 +303,7 @@ unknown lag rather than zero. Sequence values stay decimal strings.
 Cloud sync does not mean a byte-for-byte copy of every local file. Compatible
 readers can share My Work grouping, progress, story, reviews, decisions and
 published output links when `CLAUDE_MEM_WORK_VIEW_SHARED_STATE=true` and the hub
-supports `work_state`. The setting defaults to `false` for a consumer-first
-rollout: update participating local and hosted readers before enabling writers.
+supports `work_state`. A fresh install enables sharing after you select Cloud Sync with private Work View and approve the device. Local installs, existing explicit settings and older setup choices keep their configuration.
 Local paths, review sidecars and arbitrary deliverable files stay on their
 origin device; the shared state carries bounded semantic records and published
 links. A scope or incomplete-generation warning is distinct from a stopped

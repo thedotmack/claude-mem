@@ -27,7 +27,7 @@ it('keeps repeated native turns in the viewer while deduplicating only legacy de
     const legacyFirst = store.saveUserPrompt('native-feed', 3, 'legacy repeat', sid);
     const legacySecond = store.saveUserPrompt('native-feed', 4, 'legacy repeat', sid);
     [first.id, second.id, legacyFirst, legacySecond].forEach((id, index) => {
-      store.db.run('UPDATE user_prompts SET created_at_epoch = ? WHERE id = ?', [1000 + index * 1000, id]);
+      store.db.run('UPDATE user_prompts SET created_at_epoch = ? WHERE id = ?', [Date.UTC(2024, 0, 1) + index * 1000, id]);
     });
     await withFeed(store, async url => {
       const ids: number[] = [];

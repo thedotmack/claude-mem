@@ -1,5 +1,5 @@
 import { Database } from 'bun:sqlite';
-import { createHash } from 'node:crypto';
+export { contentFingerprint, priorContentFingerprint } from './review-fingerprint.js';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
@@ -10,23 +10,6 @@ export interface LocalReview {
   checkedAtEpoch: number | null;
   actor: 'local-user' | null;
   available: boolean;
-}
-
-function canonical(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(canonical);
-  if (value && typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([key, entry]) => [key, canonical(entry)]));
-  }
-  return value;
-}
-
-export function contentFingerprint(request: Record<string, unknown>): string {
-  // Omit transport health, clock labels and generated summaries. Only recorded
-  // request content invalidates a review. The selected fields include source
-  // links and lifecycle evidence as well as the displayed outcome.
-  const fields = ['id', 'original', 'explicitRequestText', 'scopeUpdates', 'title', 'projects', 'agentIds', 'items', 'lifecycle', 'afterShip', 'shipEstimate', 'stageSourceText', 'sourceContentHashes'];
-  const content = Object.fromEntries(fields.map(key => [key, request[key]]));
-  return createHash('sha256').update(JSON.stringify(canonical(content))).digest('hex');
 }
 
 export class LocalReviewStore {
@@ -72,6 +55,28 @@ export class LocalReviewStore {
     } catch {
       return { checked: false, checkedAtEpoch: null, actor: null, available: false };
     }
+  }
+
+  adoptFingerprint(requestId: string, fromFingerprint: string, toFingerprint: string): void {
+    if (!this.db || fromFingerprint === toFingerprint) return;
+    const db = this.db;
+    try {
+      db.transaction(() => {
+        const tables = ['work_view_reviews', 'work_view_review_overrides'];
+        const hasCurrent = tables.some(table => db.prepare(`SELECT 1 FROM ${table} WHERE request_id = ? AND content_fingerprint = ?`)
+          .get(requestId, toFingerprint));
+        for (const table of tables) {
+          if (hasCurrent) {
+            // A newer decision wins. Retire its superseded rows so a later
+            // product revision cannot adopt an old check again.
+            db.prepare(`DELETE FROM ${table} WHERE request_id = ? AND content_fingerprint = ?`).run(requestId, fromFingerprint);
+          } else {
+            db.prepare(`UPDATE ${table} SET content_fingerprint = ? WHERE request_id = ? AND content_fingerprint = ?`)
+              .run(toFingerprint, requestId, fromFingerprint);
+          }
+        }
+      }).immediate();
+    } catch { /* An optional sidecar failure must not stop source reads. */ }
   }
 
   set(requestId: string, fingerprint: string, checked: boolean): void {

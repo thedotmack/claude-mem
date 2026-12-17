@@ -6,10 +6,12 @@ export const SHARED_WORK_MAX_ROW_BYTES: number;
 export const SHARED_WORK_MAX_UPDATES: number;
 export const SHARED_WORK_MAX_PARTS: number;
 export function isSharedWorkList(value: unknown): boolean;
+export function sharedWorkListSql(expression: string): string;
 export function sharedRecordKey(kind: string, key: string): string;
 export function sharedIdentity(kind: string, key: string): string;
 export function sharedWriter(value: string): string;
 export function sharedValueHash(kind: string, key: string, value: unknown, deleted?: boolean): string;
+export function hasVerifiedReviewCardDisclosure(value: unknown, key: string): boolean;
 export interface SharedEntryFields {
   version: 1; record: 'entry'; batch: string; writer: string; kind: string; key: string;
   revision: string; base: string | null; deleted: boolean; payload: string; hash: string;

@@ -2,6 +2,7 @@
 
 import { parseArgs as parseNodeArgs, styleText } from 'node:util';
 import { logger } from '../../utils/logger.js';
+import type { ServerJobQueueOptions } from '../../server/jobs/ServerJobQueue.js';
 
 // Phase 12 — `claude-mem server jobs <subcommand>` operator console for the
 // Postgres-backed observation generation queue. These commands talk DIRECTLY
@@ -95,11 +96,16 @@ function parseArgs(argv: string[]): ParsedArgs {
     },
     allowPositionals: true,
   });
-  const limit = Number.parseInt(values.limit ?? '', 10);
+  // Like `prune --keep`: `--limit 5x` used to list 5, and `--limit abc` or `0` the default 20.
+  if (values.limit !== undefined && (!/^\d+$/.test(values.limit) || Number(values.limit) < 1)) {
+    console.error(styleText('red', `Invalid --limit value: ${values.limit}. Use a whole positive integer.`));
+    printJobsUsage();
+    process.exit(1);
+  }
   return {
     team: values.team ?? null,
     project: values.project ?? null,
-    limit: Number.isInteger(limit) && limit > 0 ? limit : FAILED_DEFAULT_LIMIT,
+    limit: values.limit === undefined ? FAILED_DEFAULT_LIMIT : Number(values.limit),
     positional: positionals,
   };
 }
@@ -148,7 +154,9 @@ async function runJobsStatus(args: ParsedArgs): Promise<void> {
       scope: { team: scope.team, project: scope.project },
       postgres: pgCounts,
       bullmq: bullmqCounts ?? { unavailable: true },
-      divergence: detectDivergence(pgCounts, bullmqCounts),
+      divergence: bullmqCounts && (scope.team || scope.project)
+        ? { reason: 'queue_counts_are_global' }
+        : detectDivergence(pgCounts, bullmqCounts),
     };
     console.log(JSON.stringify(output, null, 2));
   } finally {
@@ -233,6 +241,10 @@ async function runJobsRetry(args: ParsedArgs): Promise<void> {
       console.error(styleText('red', `Cannot retry an in-flight job. Cancel first or wait. Current status: ${lookup.status}`));
       process.exit(1);
     }
+    if (lookup.status !== 'failed' && lookup.status !== 'cancelled') {
+      console.error(styleText('red', `Cannot retry a ${lookup.status} job. Only failed or cancelled jobs can be retried.`));
+      process.exit(1);
+    }
 
     const newRetriedCount = extractRetriedCount(lookup.payload) + 1;
     const newPayload = {
@@ -255,14 +267,19 @@ async function runJobsRetry(args: ParsedArgs): Promise<void> {
             payload = $2::jsonb,
             updated_at = now()
         WHERE id = $1
-        RETURNING id, status, attempts, bullmq_job_id, source_type
+          -- The status was read by an earlier statement. Another retry and a
+          -- worker may have moved the job to processing or completed since.
+          AND status IN ('failed', 'cancelled')
+        RETURNING id, status, attempts, bullmq_job_id, source_type,
+          -- Identifies this write, losslessly (a JS Date drops the microseconds).
+          extract(epoch from updated_at)::text AS updated_at_token
       `,
       [id, JSON.stringify(newPayload)],
     );
-    type UpdatedRetryRow = { id: string; status: string; attempts: number; bullmq_job_id: string | null; source_type: string };
+    type UpdatedRetryRow = { id: string; status: string; attempts: number; bullmq_job_id: string | null; source_type: string; updated_at_token: string };
     const row = (updated.rows as UpdatedRetryRow[])[0];
     if (!row) {
-      console.error(styleText('red', 'Update returned no rows; the job may have been deleted.'));
+      console.error(styleText('red', `Job was not requeued: it is no longer ${lookup.status} (or was deleted). Check its status and re-run.`));
       process.exit(1);
     }
 
@@ -279,15 +296,40 @@ async function runJobsRetry(args: ParsedArgs): Promise<void> {
       retriedCount: newRetriedCount,
     });
 
-    // Best-effort BullMQ re-publish using the deterministic id.
+    // Re-publish to BullMQ using the deterministic id.
     if (row.bullmq_job_id) {
       try {
         await (testSeams.republishToBullmq ?? republishToBullmq)(row.source_type, row.bullmq_job_id, newPayload);
       } catch (error) {
-        logger.warn('SYSTEM', 'BullMQ re-enqueue failed (will reconcile on startup)', {
-          jobId: id,
-          error: error instanceof Error ? error.message : String(error),
-        });
+        const reason = error instanceof Error ? error.message : String(error);
+        // Nothing publishes a `queued` row later, and retry treats `queued` as
+        // already done, so a row left there could not be retried again. Move
+        // it back to `failed`, as the stale-lock reclaim does when it cannot
+        // republish. Only the row as this command's own UPDATE left it is
+        // moved: every writer sets updated_at, so a row a worker has taken, or
+        // that a later cancel and retry requeued, no longer matches.
+        const unpublished = await pool.query(
+          `
+            UPDATE observation_generation_jobs
+            SET status = 'failed',
+                failed_at = now(),
+                last_error = $2::jsonb,
+                updated_at = now()
+            WHERE id = $1 AND status = 'queued'
+              AND extract(epoch from updated_at)::text = $3
+            RETURNING id
+          `,
+          [id, JSON.stringify({ reason: 'retry_republish_failed', error: reason }), row.updated_at_token],
+        );
+        if (unpublished.rows.length > 0) {
+          await pool.query(
+            `INSERT INTO observation_generation_job_events (id, generation_job_id, event_type, status_after, attempt, details)
+             VALUES (gen_random_uuid(), $1, 'failed', 'failed', $2, $3::jsonb)`,
+            [id, row.attempts, JSON.stringify({ source: 'cli_operator_retry', reason: 'retry_republish_failed', error: reason })],
+          );
+          console.error(styleText('red', `Job was not requeued: publishing it to BullMQ failed (${reason}). The job is now failed; re-run once the queue can take it.`));
+          process.exit(1);
+        }
       }
     }
 
@@ -335,6 +377,9 @@ async function runJobsCancel(args: ParsedArgs): Promise<void> {
             cancelled_at = now(),
             updated_at = now()
         WHERE id = $1
+          -- The status was read by an earlier statement. The worker may have
+          -- completed the job since, or another cancel may have landed.
+          AND status NOT IN ('completed', 'cancelled')
         RETURNING id, status, bullmq_job_id, source_type
       `,
       [id],
@@ -342,7 +387,7 @@ async function runJobsCancel(args: ParsedArgs): Promise<void> {
     type UpdatedCancelRow = { id: string; status: string; bullmq_job_id: string | null; source_type: string };
     const row = (updated.rows as UpdatedCancelRow[])[0];
     if (!row) {
-      console.error(styleText('red', 'Update returned no rows.'));
+      console.error(styleText('red', `Job was not cancelled: it is no longer ${lookup.status} (or was deleted). Check its status and re-run.`));
       process.exit(1);
     }
 
@@ -474,6 +519,7 @@ export interface ServerJobsTestSeams {
   }>;
   collectBullmqCounts?: () => Promise<Record<string, { waiting: number; active: number; completed: number; failed: number; delayed: number; stalled: number }>>;
   republishToBullmq?: (sourceType: string, jobId: string, payload: Record<string, unknown>) => Promise<void>;
+  bullmqQueueFactory?: ServerJobQueueOptions<Record<string, unknown>>['queueFactory'];
   removeFromBullmq?: (sourceType: string, jobId: string) => Promise<void>;
 }
 
@@ -492,11 +538,15 @@ async function openPool(): Promise<{
   releasePool: () => Promise<void>;
 }> {
   if (testSeams.openPool) return testSeams.openPool();
-  const { getSharedPostgresPool } = await import('../../storage/postgres/index.js');
-  const pool = getSharedPostgresPool({ requireDatabaseUrl: true });
+  const { createPostgresPool, parsePostgresConfig } = await import('../../storage/postgres/index.js');
+  const config = parsePostgresConfig({ requireDatabaseUrl: true });
+  if (!config) throw new Error('Postgres requires CLAUDE_MEM_SERVER_DATABASE_URL');
+  // These short-lived commands own their connection lifetime. An idle shared
+  // pool keeps the CLI alive after output and cannot tear itself down on exit.
+  const pool = createPostgresPool(config);
   return {
     pool: pool as never,
-    releasePool: async () => { /* shared pool tears down on process exit */ },
+    releasePool: () => pool.end(),
   };
 }
 
@@ -533,17 +583,34 @@ async function collectBullmqCounts(): Promise<Record<string, { waiting: number; 
 
 async function republishToBullmq(sourceType: string, jobId: string, payload: Record<string, unknown>): Promise<void> {
   const { getRedisQueueConfig } = await import('../../server/queue/redis-config.js');
-  const { Queue } = await import('bullmq');
+  const { ServerJobQueue } = await import('../../server/jobs/ServerJobQueue.js');
   const config = getRedisQueueConfig();
-  if (config.engine !== 'bullmq') return;
+  if (config.engine !== 'bullmq') {
+    throw new Error('CLAUDE_MEM_QUEUE_ENGINE is not "bullmq"');
+  }
   const { SERVER_JOB_QUEUE_NAMES } = await import('../../server/jobs/types.js');
   const lane = sourceType === 'session_summary' ? SERVER_JOB_QUEUE_NAMES.summary : SERVER_JOB_QUEUE_NAMES.event;
-  const queue = new Queue(lane, { connection: config.connection, prefix: config.prefix });
+  // Publish through ServerJobQueue, as POST /v1/jobs/:id/retry does. A bare
+  // Queue.add() leaves BullMQ's attempts at zero, so the first retryable
+  // provider error would strand the job in `queued` with nothing to redeliver it.
+  const queue = new ServerJobQueue<Record<string, unknown>>({
+    name: lane,
+    config,
+    ...(testSeams.bullmqQueueFactory !== undefined ? { queueFactory: testSeams.bullmqQueueFactory } : {}),
+  });
   try {
-    try { await queue.remove(jobId); } catch { /* terminal slot may be missing */ }
-    await queue.add(lane, payload as never, { jobId });
+    // A job cancelled while processing stays with its worker until the
+    // provider call returns. BullMQ keeps it, an add() with the same id is
+    // ignored, and nothing delivers the job again when that run ends.
+    if (!(await queue.remove(jobId))) {
+      throw new Error(`a worker still holds BullMQ job ${jobId} from the run before`);
+    }
+    await queue.add(jobId, payload);
   } finally {
-    await queue.close();
+    // ServerJobQueue.close() logs a close that fails. It must not decide
+    // whether the job was published: after add() the job is in BullMQ, and a
+    // caller that took the close error for a publish error would fail its row.
+    await queue.close().catch(() => undefined);
   }
 }
 

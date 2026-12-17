@@ -24,6 +24,9 @@ const execFileAsync = promisify(execFile);
 const KEYCHAIN_SERVICE_NAME = 'Claude Code-credentials';
 const READ_TIMEOUT_MS = 5000;
 
+/** Starts every reason that means `security` failed to reach the login, not that there is none (#5250). */
+export const MACOS_KEYCHAIN_LOOKUP_FAILED_PREFIX = 'macOS keychain lookup failed';
+
 /**
  * #4037 — Claude Code (measured in 2.1.268 `pk()`) only accepts keychain
  * account names matching `/^[a-zA-Z0-9._-]+$/`. A Unix username that fails
@@ -126,6 +129,20 @@ export function resolveClaudeCredentialProfile(settingValue?: string): ClaudeCre
 }
 
 /**
+ * The credential profile a host session named with its own CLAUDE_CONFIG_DIR.
+ * `null` means the session exported no value and therefore used Claude Code's
+ * bare default keychain entry. A non-null value is explicit even when it names
+ * `~/.claude`: Claude Code treats a SET CLAUDE_CONFIG_DIR as a named profile
+ * (#4149), so the observer must read the same suffixed keychain entry.
+ */
+export function resolveSessionClaudeCredentialProfile(configDir: string | null): ClaudeCredentialProfile {
+  if (configDir === null) {
+    return { configDir: DEFAULT_CLAUDE_CONFIG_DIR, explicitConfigDir: false };
+  }
+  return { configDir: resolveEffectiveClaudeConfigDir(configDir), explicitConfigDir: true };
+}
+
+/**
  * #2753 — macOS derivation, empirically verified on the Studio (see #2756/
  * #2753 background table): Claude Code stores credentials under
  * 'Claude Code-credentials' for the default profile, and under
@@ -150,7 +167,16 @@ const EXPIRY_GRACE_MS = 60_000;
 
 export type OAuthTokenResult =
   | { kind: 'present'; token: string; source: 'keychain' | 'env-fallback' | 'credentials-file'; expiresAt?: number }
-  | { kind: 'expired'; reason: string; expiresAt?: number }
+  /**
+   * `loginEnded` is set when the CLI ended the stored login itself (it blanks
+   * both tokens and records why, #6319). Unlike a lapsed expiry, the child
+   * has no refresh token left to renew it with.
+   *
+   * `keychainLookupFailed` is set when the expired login is only the copy in
+   * `.credentials.json`, read because the macOS keychain could not be (#5250).
+   * The live login may be fine, so /login is not the remedy.
+   */
+  | { kind: 'expired'; reason: string; expiresAt?: number; loginEnded?: string; keychainLookupFailed?: true }
   | { kind: 'absent'; reason: string };
 
 interface ClaudeKeychainPayload {
@@ -159,6 +185,8 @@ interface ClaudeKeychainPayload {
     refreshToken?: string;
     expiresAt?: number;
     scopes?: string[];
+    /** Written by the CLI when a login ends ('time_limit', …), next to blanked tokens. */
+    loginEnded?: string;
   };
 }
 
@@ -195,6 +223,38 @@ function isExpired(expiresAtMs: number | undefined): boolean {
 }
 
 /**
+ * #6319 — keychain `-a` accounts to try, primary first: the sanitized `$USER`
+ * (Claude Code reads it before the OS username), the sanitized OS username,
+ * `claude-code-user`, then the raw names. Deduplicated.
+ */
+function resolveMacOsKeychainAccounts(username?: string): string[] {
+  const candidates: string[] = [];
+  const push = (value: string | undefined) => {
+    if (value && !candidates.includes(value)) candidates.push(value);
+  };
+
+  if (username !== undefined) {
+    push(sanitizeMacOsKeychainAccount(username));
+    push(MACOS_KEYCHAIN_ACCOUNT_FALLBACK);
+    push(username);
+    return candidates;
+  }
+
+  // Claude Code 2.1.328 checks $USER before the OS username (#6319).
+  const envUser = process.env.USER?.trim() || undefined;
+  const osUser = userInfo().username;
+  const primaryRaw = envUser || osUser;
+  push(sanitizeMacOsKeychainAccount(primaryRaw));
+  if (osUser && osUser !== primaryRaw) {
+    push(sanitizeMacOsKeychainAccount(osUser));
+  }
+  push(MACOS_KEYCHAIN_ACCOUNT_FALLBACK);
+  push(primaryRaw);
+  push(osUser);
+  return candidates;
+}
+
+/**
  * macOS: read the JSON blob stored under the given service name (the default
  * "Claude Code-credentials", or a per-config-dir suffixed variant — see
  * deriveMacKeychainServiceName, #2753) in the user's login keychain. The blob
@@ -213,14 +273,74 @@ function isExpired(expiresAtMs: number | undefined): boolean {
  * `username` is the same kind of test seam for #4037: `userInfo()` is also
  * captured at call time from the host OS, so tests pass a raw Unix username
  * here and assert the `-a` account that actually gets queried. Production
- * call sites omit it and we read `userInfo().username`.
+ * call sites omit it and we try `$USER`, then `userInfo().username`, then the
+ * alternate accounts (see resolveMacOsKeychainAccounts).
  */
 export async function readMacOsKeychain(
   serviceName: string,
   execImpl: typeof execFileAsync = execFileAsync,
-  username: string = userInfo().username,
+  username?: string,
 ): Promise<OAuthTokenResult> {
-  const account = sanitizeMacOsKeychainAccount(username);
+  // #6319: Claude Code can hold two items under one service name (the user's
+  // account and `claude-code-user`), and also reads $USER before the OS
+  // username. If the primary account has no usable login, try the alternate
+  // account(s) before giving up.
+  const [primary, ...alternates] = resolveMacOsKeychainAccounts(username);
+  let result = await readMacOsKeychainAccount(serviceName, primary, execImpl, true);
+  if (result.kind === 'present') return result;
+
+  for (const alternate of alternates) {
+    const alternateResult = await readMacOsKeychainAccount(serviceName, alternate, execImpl, false);
+    if (alternateResult.kind === 'present') {
+      logger.info('OAUTH', 'macOS keychain login found under alternate account', {
+        service: serviceName,
+        account: alternate,
+      });
+      return alternateResult;
+    }
+    // #5250: the login was under this account and can no longer be read, which
+    // says more than the primary account having no entry.
+    if (result.kind === 'absent' && !isMacOsKeychainLookupFailure(result) && isMacOsKeychainLookupFailure(alternateResult)) {
+      result = alternateResult;
+    }
+  }
+  return result;
+}
+
+// The keychain items (service + account) this worker process has read (#5250).
+// When a long-running worker loses keychain access, both lookups can start
+// failing with exit code 44 even though the item exists; for an item it never
+// read, exit 44 means a missing entry (e.g. logged out or another
+// CLAUDE_CONFIG_DIR profile, #6319). Per item, because one worker can serve
+// several profiles, and reading one item says nothing about another.
+const macOsKeychainItemsRead = new Set<string>();
+
+const macOsKeychainItemKey = (serviceName: string, account: string): string => `${serviceName}\0${account}`;
+
+function isMacOsKeychainLookupFailure(result: OAuthTokenResult): boolean {
+  return result.kind === 'absent' && result.reason.startsWith(MACOS_KEYCHAIN_LOOKUP_FAILED_PREFIX);
+}
+
+/** Reset in-process macOS keychain history (tests only). */
+export function resetMacOsKeychainReadHistoryForTests(): void {
+  macOsKeychainItemsRead.clear();
+}
+
+function isSecurityItemNotFound(
+  diagnostic: ReturnType<typeof getSecurityCommandDiagnostic>,
+  error: unknown,
+): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return diagnostic.exitCode === 44 ||
+    /could not be found in the keychain|item not found/i.test(`${diagnostic.stderr ?? ''}\n${message}`);
+}
+
+async function readMacOsKeychainAccount(
+  serviceName: string,
+  account: string,
+  execImpl: typeof execFileAsync,
+  logFailure: boolean,
+): Promise<OAuthTokenResult> {
   let stdout: string;
   try {
     ({ stdout } = await execImpl(
@@ -234,17 +354,24 @@ export async function readMacOsKeychain(
     // explicitly before treating the credential as absent.
     const searchListError = error;
     const searchListDiagnostic = getSecurityCommandDiagnostic(searchListError);
-    const searchListMessage = error instanceof Error ? error.message : String(error);
-    if (!/could not be found in the keychain|item not found/i.test(`${searchListDiagnostic.stderr ?? ''}\n${searchListMessage}`)) {
+    if (!isSecurityItemNotFound(searchListDiagnostic, searchListError)) {
       const err = error instanceof Error ? error : new Error(String(error));
-      logger.warn('OAUTH', 'macOS keychain lookup failed', {
-        service: serviceName,
-        account,
-        ...searchListDiagnostic,
-      }, err);
+      if (logFailure) {
+        logger.warn('OAUTH', 'macOS keychain lookup failed', {
+          service: serviceName,
+          account,
+          ...searchListDiagnostic,
+        }, err);
+      } else {
+        logger.debug('OAUTH', 'macOS keychain alternate account lookup failed', {
+          service: serviceName,
+          account,
+          ...searchListDiagnostic,
+        }, err);
+      }
       return {
         kind: 'absent',
-        reason: `macOS keychain lookup failed for service "${serviceName}" (account=${account}): ${err.message}`,
+        reason: `${MACOS_KEYCHAIN_LOOKUP_FAILED_PREFIX} for service "${serviceName}" (account=${account}): ${err.message}`,
       };
     }
     const loginKeychainPath = join(homedir(), 'Library', 'Keychains', 'login.keychain-db');
@@ -261,29 +388,55 @@ export async function readMacOsKeychain(
     } catch (loginKeychainError) {
       const err = loginKeychainError instanceof Error ? loginKeychainError : new Error(String(loginKeychainError));
       const loginKeychainDiagnostic = getSecurityCommandDiagnostic(loginKeychainError);
-      logger.warn('OAUTH', 'macOS keychain lookup failed', {
-        service: serviceName,
-        account,
-        exitCode: loginKeychainDiagnostic.exitCode,
-        errorCode: loginKeychainDiagnostic.errorCode,
-        signal: loginKeychainDiagnostic.signal,
-        stderr: loginKeychainDiagnostic.stderr,
-        searchListExitCode: searchListDiagnostic.exitCode,
-        searchListErrorCode: searchListDiagnostic.errorCode,
-        searchListSignal: searchListDiagnostic.signal,
-        searchListStderr: searchListDiagnostic.stderr,
-      }, err);
+      if (logFailure) {
+        logger.warn('OAUTH', 'macOS keychain lookup failed', {
+          service: serviceName,
+          account,
+          exitCode: loginKeychainDiagnostic.exitCode,
+          errorCode: loginKeychainDiagnostic.errorCode,
+          signal: loginKeychainDiagnostic.signal,
+          stderr: loginKeychainDiagnostic.stderr,
+          searchListExitCode: searchListDiagnostic.exitCode,
+          searchListErrorCode: searchListDiagnostic.errorCode,
+          searchListSignal: searchListDiagnostic.signal,
+          searchListStderr: searchListDiagnostic.stderr,
+        }, err);
+      } else {
+        logger.debug('OAUTH', 'macOS keychain alternate account lookup failed', {
+          service: serviceName,
+          account,
+          exitCode: loginKeychainDiagnostic.exitCode,
+          errorCode: loginKeychainDiagnostic.errorCode,
+          signal: loginKeychainDiagnostic.signal,
+          stderr: loginKeychainDiagnostic.stderr,
+          searchListExitCode: searchListDiagnostic.exitCode,
+          searchListErrorCode: searchListDiagnostic.errorCode,
+          searchListSignal: searchListDiagnostic.signal,
+          searchListStderr: searchListDiagnostic.stderr,
+        }, err);
+      }
+      if (isSecurityItemNotFound(loginKeychainDiagnostic, loginKeychainError) && !macOsKeychainItemsRead.has(macOsKeychainItemKey(serviceName, account))) {
+        return {
+          kind: 'absent',
+          reason: `No macOS keychain entry for service "${serviceName}" (account=${account}): ${err.message}`,
+        };
+      }
       return {
         kind: 'absent',
-        reason: `macOS keychain lookup failed for service "${serviceName}" (account=${account}): ${err.message}`,
+        reason: `${MACOS_KEYCHAIN_LOOKUP_FAILED_PREFIX} for service "${serviceName}" (account=${account}): ${err.message}`,
       };
     }
   }
+  macOsKeychainItemsRead.add(macOsKeychainItemKey(serviceName, account));
+  // #6319: name the item that was read, so a user whose terminal reads a
+  // different profile can see that from the reason alone.
+  const item = `macOS keychain service "${serviceName}", account=${account}`;
   const raw = stdout.trim();
   if (!raw) {
-    return { kind: 'absent', reason: `macOS keychain returned empty value for "${serviceName}"` };
+    return { kind: 'absent', reason: `macOS keychain returned an empty value (${item})` };
   }
-  return parseKeychainPayload(raw);
+  const result = parseKeychainPayload(raw);
+  return result.kind === 'present' ? result : { ...result, reason: `${result.reason} (${item})` };
 }
 
 function getSecurityCommandDiagnostic(error: unknown): {
@@ -552,8 +705,26 @@ function parseKeychainPayload(raw: string): OAuthTokenResult {
   }
   const payload = parsed as ClaudeKeychainPayload;
 
-  const accessToken = payload.claudeAiOauth?.accessToken;
-  const expiresAt = payload.claudeAiOauth?.expiresAt;
+  const login = payload.claudeAiOauth;
+  if (!login || typeof login !== 'object') {
+    return { kind: 'absent', reason: 'The credential store holds no Claude Code login (no claudeAiOauth entry)' };
+  }
+  const accessToken = login.accessToken;
+  const expiresAt = login.expiresAt;
+
+  // #6319: when a login ends, the CLI keeps the entry but blanks both tokens
+  // and records why. /login is the right remedy for that, so it is expired,
+  // not a missing field.
+  const loginEnded = typeof login.loginEnded === 'string' && login.loginEnded
+    ? login.loginEnded
+    : accessToken === '' && login.refreshToken === '' ? 'tokens cleared' : undefined;
+  if (loginEnded) {
+    return {
+      kind: 'expired',
+      reason: `The Claude Code login stored in this credential store has ended (loginEnded=${loginEnded})`,
+      loginEnded,
+    };
+  }
 
   if (typeof accessToken !== 'string' || !accessToken) {
     return { kind: 'absent', reason: 'Keychain payload has no claudeAiOauth.accessToken field' };
@@ -640,8 +811,12 @@ async function readStoredClaudeCredential(
     const keychainResult = await readMacOsKeychain(deriveMacKeychainServiceName(profile), execImpl);
     if (keychainResult.kind !== 'absent') return keychainResult;
     const fileResult = readClaudeCredentialsFile(profile.configDir);
-    if (fileResult.kind !== 'absent') return fileResult;
-    return { kind: 'absent', reason: `${keychainResult.reason}; ${fileResult.reason}` };
+    if (fileResult.kind === 'present') return fileResult;
+    const reason = `${keychainResult.reason}; ${fileResult.reason}`;
+    if (fileResult.kind === 'absent') return { kind: 'absent', reason };
+    return isMacOsKeychainLookupFailure(keychainResult)
+      ? { ...fileResult, reason, keychainLookupFailed: true }
+      : fileResult;
   }
 
   const fileResult = readClaudeCredentialsFile(profile.configDir);
@@ -683,12 +858,16 @@ async function readStoredClaudeCredential(
  */
 export async function readClaudeOAuthToken(
   execImpl: typeof execFileAsync = execFileAsync,
+  profileOverride?: ClaudeCredentialProfile,
 ): Promise<OAuthTokenResult> {
   // #2753 / #4149 — resolve the credential profile (setting > env > default)
   // once per call. Its config dir locates `.credentials.json` on every
   // platform; only the macOS keychain also derives a service name from it.
+  // A per-session observer account supplies its own profile, so one worker can
+  // bill each session to the login its host actually exported.
   const settings = SettingsDefaultsManager.loadFromFile(paths.settings());
-  const credentialProfile = resolveClaudeCredentialProfile(settings.CLAUDE_MEM_CLAUDE_CONFIG_DIR);
+  const credentialProfile = profileOverride
+    ?? resolveClaudeCredentialProfile(settings.CLAUDE_MEM_CLAUDE_CONFIG_DIR);
 
   const storedResult = await readStoredClaudeCredential(credentialProfile, execImpl);
   if (storedResult.kind === 'present') return storedResult;

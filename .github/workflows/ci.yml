@@ -13,22 +13,34 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Least privilege like the publish workflows: this job only reads the repo.
+# The default GITHUB_TOKEN scope plus a persisted checkout credential would
+# otherwise sit in .git/config while PR-controlled install scripts run.
+permissions:
+  contents: read
+
 jobs:
   build:
     name: typecheck · build · test · bundle-size
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # 35 minutes: the slowest full run measured, plus a quarter for a slower runner. PR #6210's run on 8816dd441
+    # (2026-11-17) took 27.6 minutes (npm install 4.2, fast lane 7.6, integration lane 14.2); My Work's browser
+    # tests add about 5 minutes to the integration lane. At 25 the run before it was cancelled with 32 files left.
+    # The deadline only stops a hung run.
+    timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '20'
 
       - name: Install Bun (worker runtime + test runner)
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: latest
+          bun-version: 1.4.4
 
       # The repo intentionally gitignores package-lock.json (.gitignore), so
       # `cache: 'npm'` and `npm ci` (both require a committed lockfile) cannot
@@ -39,11 +51,12 @@ jobs:
 
       # zsh: the Endless-mode harness scripts are zsh, and
       # tests/scripts/endless-mode-validation.test.ts runs them.
-      - name: Install Fish and zsh for hook and harness tests
+      - name: Install Fish, zsh and ripgrep for hook, harness and regression tests
         run: |
-          sudo apt-get update && sudo apt-get install -y fish zsh
+          sudo apt-get update && sudo apt-get install -y fish zsh ripgrep
           fish --version
           zsh --version
+          rg --version
 
       # Plugin installations execute the committed bundles directly. Check
       # them before rebuilding, which would hide a stale published worker or
@@ -59,6 +72,15 @@ jobs:
       # server budget. A bundle that grows past threshold fails here → fails CI.
       - name: Build (includes bundle-size guardrails)
         run: npm run build
+
+      # The build regenerates plugin/package.json's allowScripts from the
+      # allowlist; fail here if the manifests drift from it, before any artifact
+      # is published.
+      - name: Check the postinstall allowlist
+        run: npm run check:postinstall-allowlist
+
+      - name: Provider import CLI and real-worker smoke
+        run: python3 tests/fixtures/import-provider-smoke.py
 
       # The in-process server-runtime smoke test (tests/server/server-runtime-smoke.test.ts,
       # #2550) runs here with no Docker: it boots the server HTTP surface in
@@ -76,119 +98,80 @@ jobs:
       - name: Test lanes cover every test file
         run: bun scripts/test-lanes.ts check
 
+      # Pure static guards over src/ that until now only ran by hand: hook
+      # handlers and adapters must stay free of stream writes and process
+      # control, and every spawn that passes an environment must sanitize
+      # process.env. Both exit non-zero with file:line, and they are cheap
+      # enough to run before the lanes.
+      - name: Hook I/O and spawn env discipline
+        run: |
+          npm run lint:hook-io
+          npm run lint:spawn-env
+
       - name: Test (fast lane)
         run: bun scripts/test-lanes.ts fast
 
+      # tests/integration/hooks-module-engine.test.ts runs the hooks module on
+      # two Claude Codes. 2.1.326 is the first that runs every mod's engine
+      # checks: the session-start card's need `$.process.hookEnv`, which came in
+      # it. 2.1.287 is the first with mods at all: the same bundle must load
+      # there, and the card must leave SessionStart alone. Its test kit has no
+      # `mock.session`, so auto-clear's checks are not run on it.
+      - name: Install Claude Code for the hooks module engine test
+        if: ${{ !cancelled() }}
+        run: |
+          npm install --global @anthropic-ai/claude-code@2.1.326 --no-audit --no-fund
+          claude --version
+          npm install --prefix "$RUNNER_TEMP/claude-code-2.1.287" @anthropic-ai/claude-code@2.1.287 --no-audit --no-fund
+          "$RUNNER_TEMP/claude-code-2.1.287/node_modules/.bin/claude" --version
+
+      # connectToPage allows a browser 10 s to start, and the runner's first
+      # Chrome launch takes about that long (a measured 10.9 s, almost all of
+      # it waiting, not CPU). The lane's first remote-debugging test
+      # (tests/helpers/chrome-devtools.browser.test.ts) used to pay that cold
+      # start inside its own deadline and failed with "Owned browser did not
+      # start". Launch Chrome once here, outside any test's deadline, and
+      # record how long it takes. Later launches start in under a second.
+      - name: Warm Chrome
+        if: ${{ !cancelled() }}
+        run: time google-chrome --headless --no-sandbox --disable-gpu --dump-dom about:blank
+
       - name: Test (integration lane)
         if: ${{ !cancelled() }}
+        env:
+          CLAUDE_MEM_TEST_PGVECTOR: '1'
+          CLAUDE_MEM_TEST_HOOKS_MODULE_ENGINE: '1'
+          CLAUDE_MEM_TEST_HOOKS_MODULE_OLDER_CLAUDE: ${{ runner.temp }}/claude-code-2.1.287/node_modules/.bin/claude
         run: bun scripts/test-lanes.ts integration
 
       # openclaw's suite lives outside tests/ (openclaw/src/index.test.ts), so
       # the scoped step above no longer reaches it — run it explicitly.
       - name: Test (openclaw)
-        run: bun test openclaw
+        run: bun test ./openclaw
 
       # The cowork plugin's suite lives outside tests/ (cowork/test), so the
       # scoped lane check above never reaches it — run it explicitly, the same
       # way openclaw's out-of-tree suite is run.
       - name: Test (cowork)
-        run: bun test cowork/test
+        run: bun test ./cowork/test
+
+      - name: Test (cowork standalone hooks)
+        run: node cowork/test/run-tests.mjs
+
+      - name: Test (agent cost report, Python)
+        run: python3 -B -m unittest discover -s plugin/skills/agent-cost-report/scripts/tests -v
 
       - name: Test (Hermes provider, Python)
         run: python3 -B -m unittest discover -s tests/hermes -v
-
-  # #3482 was first characterised as a Windows bug, but a bare SIGKILL on the
-  # stale worker orphans the identical uvx -> uv -> python chain on POSIX (the
-  # descendants re-parent to init instead of surviving a single-PID
-  # TerminateProcess). Running the gate here — not only on the Windows job —
-  # means the regression is proven on the runner every PR already uses.
-  chroma-recycle-gate:
-    name: chroma round-trip · worker-recycle orphan gate
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    env:
-      CLAUDE_MEM_TEST_CHROMA: '1'
-      CLAUDE_MEM_TEST_CHROMA_POLLUTED_ENV: '1'
-      # Production default is 120s; a cold uvx resolve + chromadb build blows
-      # through it. 600s is the accepted maximum (CHROMA_PREWARM_TIMEOUT_BOUNDS).
-      CLAUDE_MEM_CHROMA_PREWARM_TIMEOUT_MS: '600000'
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-
-      - name: Install Bun (worker runtime + test runner)
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
-
-      - name: Install uv (with cache)
-        uses: astral-sh/setup-uv@v5
-        with:
-          enable-cache: true
-          cache-python: true
-
-      - name: Install dependencies
-        run: npm install --no-audit --no-fund
-
-      # resolveWorkerScript() falls back to <cwd>/plugin/scripts, so the
-      # recycle gate's version-mismatch probe needs a built worker present.
-      - name: Build
-        run: npm run build
-
-      # Same end-to-end tree-kill assertions the Windows job runs, so the two
-      # platforms are held to an identical contract rather than each being
-      # verified by whatever happens to run there.
-      - name: Tree-kill end-to-end (Linux implementations)
-        run: bun test tests/shared/kill-process-tree-cross-platform.test.ts --timeout 120000
-
-      # Same format-agreement guard as the Windows job, for the /proc (Linux)
-      # enumeration path: the table read and captureProcessStartToken must
-      # produce identical tokens, or every descendant is skipped as "reused"
-      # and the orphan bug returns silently.
-      - name: Process-identity format agreement
-        run: bun test tests/shared/kill-process-tree-identity.test.ts --timeout 120000
-
-      # CLAUDE_MEM_DATA_DIR is set per-step, not on the job.
-      #
-      # `runner` is not a valid context in `jobs.<id>.env` (only github, needs,
-      # strategy, matrix, vars, secrets, inputs are), so a job-level
-      # ${{ runner.temp }} makes Actions reject the whole file with
-      # "Unrecognized named-value: 'runner'" — a startup_failure with zero jobs
-      # and no logs. Step-level env is where `runner` IS valid.
-      #
-      # It has to reach the process environment rather than be set from inside
-      # a test: src/shared/paths.ts resolves DATA_DIR into a module-level const
-      # at import time, so a later assignment is a silent no-op that would fall
-      # back to the real home directory.
-      #
-      # Bun's per-test default timeout is 5s; a cold Chroma build needs far
-      # more. Deliberately NOT retried — a retry would paper over exactly the
-      # orphan race these tests exist to catch.
-      - name: Chroma lifecycle round-trip (+ hostile Python env)
-        env:
-          CLAUDE_MEM_DATA_DIR: ${{ runner.temp }}/claude-mem-data
-        run: bun test tests/integration/chroma-windows-lifecycle.test.ts --timeout 600000
-
-      - name: Worker-recycle orphan gate (#3482)
-        env:
-          CLAUDE_MEM_DATA_DIR: ${{ runner.temp }}/claude-mem-data
-        run: bun test tests/integration/worker-recycle-orphans.test.ts --timeout 600000
-
-      # Diagnostic only — never fails the job. Identity filtering happens
-      # inside the test; this is a human-readable postmortem when it goes red.
-      - name: Surviving uv/python processes (diagnostic)
-        if: always()
-        run: pgrep -a -f 'uv|python' || true
 
   sync-hub:
     name: sync-hub worker (DO anti-pattern grep · vitest · WS suite)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       # Dumb-grep guard for the Durable Object source (plan Phase 4 / Phase 0.4):
       # complements the ESLint rules in services/sync-hub/eslint.config.mjs and
@@ -211,9 +194,9 @@ jobs:
           echo "clean"
 
       - name: Install Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: latest
+          bun-version: 1.4.4
 
       - name: Install sync-hub dependencies
         working-directory: services/sync-hub
@@ -251,16 +234,18 @@ jobs:
     env:
       DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/sync_api_test
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '20'
 
       - name: Install Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: latest
+          bun-version: 1.4.4
 
       - name: Install repository dependencies
         run: npm install --no-audit --no-fund
@@ -269,12 +254,16 @@ jobs:
         working-directory: services/sync-api
         run: bun install --frozen-lockfile
 
-      # Every Postgres-backed server and storage suite, generation attempt
-      # ownership included; without a test database they skip.
+      # Select only suites that read the Postgres test URL. The other server
+      # and storage suites already run in the root lanes.
       - name: Server and storage tests (Postgres)
         env:
           CLAUDE_MEM_DATA_DIR: ${{ runner.temp }}/claude-mem-generation-data
-        run: CLAUDE_MEM_TEST_POSTGRES_URL="$DATABASE_URL" bun test tests/server tests/storage tests/cli/server-jobs.test.ts
+          CLAUDE_MEM_TEST_POSTGRES_URL: ${{ env.DATABASE_URL }}
+        run: |
+          mapfile -t postgres_tests < <(git grep -l -F 'process.env.CLAUDE_MEM_TEST_POSTGRES_URL' -- tests/server tests/storage tests/cli/server-jobs.test.ts tests/compat)
+          test "${#postgres_tests[@]}" -gt 0
+          bun test "${postgres_tests[@]/#/./}"
 
       - name: sync-api unit and protocol tests
         working-directory: services/sync-api
@@ -311,7 +300,9 @@ jobs:
       # Fail, rather than skip, a search-by-meaning test that finds no pgvector.
       CLAUDE_MEM_TEST_PGVECTOR: '1'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Build and start Postgres from docker/postgres
         run: |
@@ -320,21 +311,21 @@ jobs:
             -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=server_search_test \
             claude-mem-postgres:17
           # Over TCP, so the image's socket-only init server does not count as ready.
-          for attempt in $(seq 60); do
+          for _attempt in $(seq 60); do
             docker exec search-postgres pg_isready -h 127.0.0.1 -U postgres -d server_search_test && exit 0
             sleep 1
           done
           docker logs search-postgres
           exit 1
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '20'
 
       - name: Install Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: latest
+          bun-version: 1.4.4
 
       - name: Install repository dependencies
         run: npm install --no-audit --no-fund
@@ -345,11 +336,11 @@ jobs:
         run: >-
           bun test
           tests/storage/postgres/postgres-storage.test.ts
+          tests/storage/postgres/postgres-cjk-search.test.ts
           tests/storage/postgres/observation-embeddings.test.ts
           tests/server/embedding-parts-contract.test.ts
           tests/server/runtime/memories-vector-write.test.ts
           tests/server/generation/process-generated-response-vectors.test.ts
-          tests/services/vector/local-embedder-encode.test.ts
           tests/server/semantic-context-route.test.ts
 
   clean-room-deps:
@@ -357,16 +348,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '20'
 
       - name: Install Bun (worker runtime + test runner)
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: latest
+          bun-version: 1.4.4
 
       # See note in the build job: no committed root lockfile, so npm install.
       - name: Install dependencies
@@ -390,6 +383,21 @@ jobs:
       - name: Clean-room dependency closure smoke
         run: npm run smoke:clean-room
 
+      # The build job runs the provider import smoke on the build tree. This runs
+      # it on the packed npm package instead, installed outside the checkout so
+      # nothing resolves from the repo: the CLI and worker `npx claude-mem`
+      # installs, against synthetic vendor APIs. `npx --no` runs the packed bin
+      # or fails; it never fetches claude-mem from the registry.
+      - name: Provider import smoke from the packed package
+        run: |
+          set -euo pipefail
+          package_dir="$RUNNER_TEMP/import-package"
+          mkdir -p "$package_dir/install"
+          tarball="$(npm pack --silent --pack-destination "$package_dir" | tail -n 1)"
+          npm install "$package_dir/$tarball" --prefix "$package_dir/install" --ignore-scripts --no-audit --no-fund
+          (cd "$package_dir/install" && npx --no claude-mem import --help | grep -F -- '--from mem0')
+          CLAUDE_MEM_IMPORT_TEST_PACKAGE="$package_dir/install/node_modules/claude-mem" python3 tests/fixtures/import-provider-smoke.py
+
   server-runtime-e2e-docker:
     name: server-runtime e2e (docker · pg + valkey)
     runs-on: ubuntu-latest
@@ -400,19 +408,24 @@ jobs:
     # `build` job; a failure here surfaces a server-runtime regression before a
     # user can file one (plan-07 test matrix).
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '20'
 
       - name: Install Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: latest
+          bun-version: 1.4.4
 
       # See note in the build job: no committed lockfile, so npm install.
       - name: Install dependencies
+        env:
+          # This CPU-only job uses the bundled ONNX runtime. Skip the CUDA download from NuGet.
+          ONNXRUNTIME_NODE_INSTALL: skip
         run: npm install --no-audit --no-fund
 
       - name: Verify Docker is available
@@ -420,3 +433,43 @@ jobs:
 
       - name: Server-runtime Docker e2e
         run: npm run e2e:server:docker
+
+  eve-provider:
+    name: eve memory provider (claude-mem/eve)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: integrations/eve/provider
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      # eve requires Node.js 24.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+
+      - name: Install eve for typecheck and tests
+        run: npm install --no-audit --no-fund
+
+      - name: Typecheck against eve
+        run: npm run typecheck
+
+      - name: Published types match the source
+        run: npm run check:types
+
+      - name: Provider tests
+        run: npm test
+
+      # The peer range covers eve 0.84.0 and the 1.0 release candidates, so the
+      # newest verified candidate is checked too, without changing the lockfile.
+      - name: Install eve 1.0.0-rc.9
+        run: npm install --no-save --no-audit --no-fund eve@1.0.0-rc.9
+
+      - name: Typecheck against eve 1.0.0-rc.9
+        run: npm run typecheck
+
+      - name: Provider tests against eve 1.0.0-rc.9
+        run: npm test

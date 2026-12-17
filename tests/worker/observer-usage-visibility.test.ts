@@ -156,6 +156,50 @@ describe('accumulateObserverUsage', () => {
 
     expect(session.cumulativeInputTokens).toBe(5);
     expect(session.cumulativeOutputTokens).toBe(2);
+    expect(session.cumulativeCacheReadTokens).toBeUndefined();
+  });
+
+  it('folds cachedInputTokens into cumulativeCacheReadTokens without widening cumulativeInputTokens', () => {
+    const session = makeSession();
+
+    accumulateObserverUsage(session, {
+      tokensUsed: 9720,
+      inputTokens: 9717,
+      outputTokens: 3,
+      cachedInputTokens: 9600,
+    });
+    accumulateObserverUsage(session, {
+      tokensUsed: 9720,
+      inputTokens: 9717,
+      outputTokens: 3,
+      cachedInputTokens: 0,
+    });
+
+    expect(session.cumulativeInputTokens).toBe(19_434);
+    expect(session.cumulativeOutputTokens).toBe(6);
+    expect(session.cumulativeCacheReadTokens).toBe(9600);
+    expect(observerUsageLogFields(session)).toEqual({
+      cumulativeInputTokens: 19_434,
+      cumulativeOutputTokens: 6,
+      cumulativeCacheReadTokens: 9600,
+    });
+  });
+
+  it('omits cumulativeCacheReadTokens when cachedInputTokens is zero or absent', () => {
+    const session = makeSession();
+
+    accumulateObserverUsage(session, {
+      tokensUsed: 9720,
+      inputTokens: 9717,
+      outputTokens: 3,
+      cachedInputTokens: 0,
+    });
+
+    expect(session.cumulativeCacheReadTokens).toBeUndefined();
+    expect(observerUsageLogFields(session)).toEqual({
+      cumulativeInputTokens: 9717,
+      cumulativeOutputTokens: 3,
+    });
   });
 });
 
@@ -213,27 +257,6 @@ describe('observerUsageLogFields', () => {
       cumulativeInputTokens: 900,
       cumulativeOutputTokens: 120,
       cumulativeCacheReadTokens: 21_000_000,
-    });
-  });
-
-  it('matches the fields SessionRoutes spreads into Generator failed logs', () => {
-    const session = makeSession({
-      cumulativeInputTokens: 12_000,
-      cumulativeOutputTokens: 40,
-      cumulativeCacheReadTokens: 84_000,
-    });
-
-    const failureContext = {
-      sessionId: session.sessionDbId,
-      provider: 'claude',
-      error: 'stream died',
-      ...observerUsageLogFields(session),
-    };
-
-    expect(failureContext).toMatchObject({
-      cumulativeInputTokens: 12_000,
-      cumulativeOutputTokens: 40,
-      cumulativeCacheReadTokens: 84_000,
     });
   });
 });

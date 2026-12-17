@@ -1,11 +1,14 @@
+import { syncablePromptSql, workspaceAccountSql } from '../prompt-import/transcript-origin.mjs';
 import type { Database } from 'bun:sqlite';
 import type { Worker } from 'node:worker_threads';
 import type { ContentKind } from './CanonicalContent.js';
 import { createWorkViewReadWorker } from '../work-view/WorkViewReadWorkerClient.js';
+import { sharedWorkListSql } from '../work-view/shared-records.mjs';
 import { affectedByMutationSql, FROZEN_SCOPE, HEAD_MUTATION_SQL, mutationPrerequisiteSql, nativeScope, PENDING_MUTATIONS_SQL } from './SyncScheduling.js';
 
 export interface SyncQueueFlags {
   deviceId: string;
+  workspaceAccount?: string;
   sharedWorkWritesEnabled: boolean;
   workStateSupported: boolean;
 }
@@ -48,7 +51,7 @@ export interface SyncQueueEvidenceSnapshot {
 const TABLES: Record<ContentKind, string> = {
   observation: 'observations', summary: 'session_summaries', prompt: 'user_prompts', work_state: 'work_state_entries',
 };
-const SHARED_LIST = "COALESCE(list_name, '') GLOB '__my_work_v[0-9]*:*'";
+const SHARED_LIST = sharedWorkListSql('list_name');
 type Aggregate = { pending: number; eligible: number; shared: number; mutationHeld: number; tombstones: number; oldest: number | null; oldestEligible: number | null; oldestMutationHeld: number | null };
 
 /** Runs only in the dedicated inventory worker (or an explicit test), never in status(). */
@@ -60,6 +63,8 @@ export function readSyncQueueInventory(db: Database, flags: SyncQueueFlags): Syn
   // A read transaction makes native/frozen deduplication consistent while the uploader advances.
   const read = db.transaction(() => {
     const deviceSql = (db.prepare('SELECT quote(?) AS value').get(flags.deviceId) as { value: string }).value;
+    const hasPromptOrigin = Boolean(db.prepare("SELECT 1 FROM pragma_table_info('user_prompts') WHERE name = 'native_prompt_id'").get());
+    const accountSql = workspaceAccountSql(db, flags.workspaceAccount);
     for (const [kind, table] of Object.entries(TABLES) as Array<[ContentKind, string]>) {
       const scope = nativeScope(kind);
       const nativeAlias = kind === 'prompt' ? 'up' : table;
@@ -74,12 +79,13 @@ export function readSyncQueueInventory(db: Database, flags: SyncQueueFlags): Syn
           COALESCE(SUM(${shared}), 0) AS shared, COALESCE(SUM(${nativeHeld}), 0) AS mutationHeld,
           MIN(${nativeAlias}.created_at_epoch) AS oldest
         FROM ${nativeFrom} WHERE ${nativeAlias}.synced_at IS NULL AND ${nativeAlias}.origin_device_id IS NULL
+          ${kind === 'prompt' && hasPromptOrigin ? `AND ${syncablePromptSql('up.native_prompt_id', accountSql)}` : ''}
           AND (${scope.localId}, ${scope.rev}) NOT IN
             (SELECT origin_local_id, entity_rev FROM sync_content_outbox WHERE kind = ?)
       `).get(kind) as Aggregate;
       // Null list names (including tombstones without payloads) use the existing uploader policy.
       const frozenShared = kind === 'work_state'
-        ? "COALESCE(CASE WHEN json_valid(o.body) THEN json_extract(o.body, '$.payload.list_name') END, '') GLOB '__my_work_v[0-9]*:*'" : '0';
+        ? sharedWorkListSql("CASE WHEN json_valid(o.body) THEN json_extract(o.body, '$.payload.list_name') END") : '0';
       const frozenHeld = `(EXISTS (SELECT 1 FROM ${PENDING_MUTATIONS_SQL} m WHERE
         ${affectedByMutationSql(FROZEN_SCOPE, deviceSql)} AND NOT ${mutationPrerequisiteSql(FROZEN_SCOPE, deviceSql)})
         AND NOT EXISTS (SELECT 1 FROM ${HEAD_MUTATION_SQL} m WHERE ${mutationPrerequisiteSql(FROZEN_SCOPE, deviceSql)}))`;
@@ -93,6 +99,8 @@ export function readSyncQueueInventory(db: Database, flags: SyncQueueFlags): Syn
           MIN(CASE WHEN ${frozenAllowed} THEN o.created_at_epoch END) AS oldestEligible,
           MIN(CASE WHEN ${frozenHeld} THEN o.created_at_epoch END) AS oldestMutationHeld
         FROM sync_content_outbox o WHERE o.kind = ?
+          ${kind === 'prompt' && hasPromptOrigin ? `AND (o.deleted = 1 OR EXISTS (SELECT 1 FROM user_prompts p
+            WHERE p.id = o.origin_local_id AND p.origin_device_id IS NULL AND ${syncablePromptSql('p.native_prompt_id', accountSql)}))` : ''}
       `).get(kind) as Aggregate;
       const deleted = db.prepare(`
         SELECT COUNT(*) AS pending, COALESCE(SUM(${frozenAllowed}), 0) AS eligible,
@@ -193,5 +201,5 @@ export class SyncQueueEvidenceReader {
 }
 
 function sameFlags(a: SyncQueueFlags, b: SyncQueueFlags): boolean {
-  return a.deviceId === b.deviceId && a.sharedWorkWritesEnabled === b.sharedWorkWritesEnabled && a.workStateSupported === b.workStateSupported;
+  return a.deviceId === b.deviceId && a.workspaceAccount === b.workspaceAccount && a.sharedWorkWritesEnabled === b.sharedWorkWritesEnabled && a.workStateSupported === b.workStateSupported;
 }

@@ -15,7 +15,7 @@ import {
   type CreateAuditLog
 } from '../../core/schemas/auth.js';
 import { ensureServerStorageSchema } from './schema.js';
-import { parseJsonArray, parseJsonObject, stringifyJson } from './serde.js';
+import { parseJsonArrayStrict, parseJsonObject, stringifyJson } from './serde.js';
 
 interface ApiKeyRow {
   id: string;
@@ -54,7 +54,7 @@ function mapApiKeyRow(row: ApiKeyRow): ApiKey {
     name: row.name,
     keyHash: row.key_hash,
     prefix: row.prefix,
-    scopes: parseJsonArray(row.scopes),
+    scopes: parseJsonArrayStrict(row.scopes),
     status: row.status,
     lastUsedAtEpoch: row.last_used_at_epoch,
     expiresAtEpoch: row.expires_at_epoch,
@@ -171,12 +171,15 @@ export class AuthRepository {
 
   // Salted hashes are no longer deterministic per raw key, so verification
   // narrows candidates by the (non-secret) key prefix before doing a slow,
-  // timing-safe scrypt comparison against each candidate hash.
+  // timing-safe scrypt comparison against each candidate hash. The LIMIT keeps
+  // the per-request derivation count bounded when many rows share a prefix,
+  // matching the Postgres lookup.
   listActiveApiKeysByPrefix(prefix: string): ApiKey[] {
     const rows = this.db.prepare(`
       SELECT * FROM api_keys
       WHERE status = 'active' AND prefix = ?
       ORDER BY created_at_epoch DESC
+      LIMIT 8
     `).all(prefix) as ApiKeyRow[];
     return rows.map(mapApiKeyRow);
   }

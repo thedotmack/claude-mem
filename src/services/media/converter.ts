@@ -110,6 +110,21 @@ async function loadDecoder(): Promise<Decoder> {
 }
 
 /**
+ * Only sharp's native build decodes here. Its wasm32 build
+ * (@img/sharp-wasm32, the one whose versions name emscripten) blocks Bun's
+ * main thread forever on its first decode, in a WebAssembly atomic wait, so
+ * neither sharp's timeout nor this converter's deadline timer can fire and
+ * the whole worker stops answering (#5601). Workers start with Bun's
+ * auto-install off (src/shared/bun-auto-install.ts), which is what pulled the
+ * wasm build in; this check also covers a worker started some other way.
+ * Without the native build, conversion fails decoder_unavailable and the
+ * worker keeps running.
+ */
+function assertNativeDecoder(decoder: Decoder): void {
+  if ('emscripten' in decoder.versions) throw new MediaError('decoder_unavailable');
+}
+
+/**
  * Local worker capture bounds (docs/media-contract-v1.md, "Where the
  * conversion bounds apply"). This converter runs only in the local worker,
  * off the hook path: the PostToolUse hook writes a spool file and returns, and
@@ -182,6 +197,7 @@ export function createMediaConverter(options: {
   };
   return async function convertMedia(
     source: Uint8Array, claimedMime: string, recipe: MediaRecipe = 'screenshot-v1',
+    reviewThumbnail?: { maxDimension: number; maxBytes: number },
   ): Promise<ConvertedMedia> {
     if (source.byteLength === 0) throw new MediaError('invalid_image');
     if (source.byteLength > LOCAL_MAX_SOURCE_BYTES) throw new MediaError('source_too_large');
@@ -201,6 +217,7 @@ export function createMediaConverter(options: {
         if (claimedMime !== mimeType) throw new MediaError('mime_mismatch');
         if (mimeType === 'image/png') assertStillPng(bytes);
         const decoder = await (options.loadDecoder ?? loadDecoder)();
+        assertNativeDecoder(decoder);
         checkDeadline();
         // Copy the documented constructor limits and strict decoder failure
         // policy, never unlimited input or first-frame animated acceptance.
@@ -253,11 +270,16 @@ export function createMediaConverter(options: {
           return variant;
         };
         const webp = recipe === 'screenshot-v1' ? SCREENSHOT_WEBP : PHOTO_WEBP;
-        const viewer = await shrinkUntilFits(
-          await encode(canonicalLongestEdge, webp), MEDIA_LIMITS.maxEncodedCanonicalBytes, webp);
-        const derivativeLongestEdge = Math.min(sourceLongestEdge, MEDIA_LIMITS.maxDerivativeDimension);
+        const derivativeLongestEdge = Math.min(sourceLongestEdge, MEDIA_LIMITS.maxDerivativeDimension, reviewThumbnail?.maxDimension ?? Infinity);
+        const initialDerivative = await encode(derivativeLongestEdge, webp);
         const llm = await shrinkUntilFits(
-          await encode(derivativeLongestEdge, webp), MEDIA_LIMITS.maxDerivativeBytes, webp);
+          initialDerivative, Math.min(MEDIA_LIMITS.maxDerivativeBytes, reviewThumbnail?.maxBytes ?? Infinity), webp);
+        // A review card only needs its thumbnail. Avoid encoding a second, full-size copy.
+        // Matching dimensions share the initial encode, before the derivative's
+        // smaller byte ceiling can shrink it below the canonical size.
+        const viewer = reviewThumbnail ? llm : await shrinkUntilFits(
+          canonicalLongestEdge === derivativeLongestEdge ? initialDerivative : await encode(canonicalLongestEdge, webp),
+          MEDIA_LIMITS.maxEncodedCanonicalBytes, webp);
         return {
           viewer, llm, source: {
             sha256: createHash('sha256').update(bytes).digest('hex'),

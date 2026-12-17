@@ -6,21 +6,36 @@ import type { EventHandler, NormalizedHookInput, HookResult } from '../types.js'
 import { executeWithWorkerFallback, isWorkerFallback } from '../../shared/worker-utils.js';
 import { logger } from '../../utils/logger.js';
 import { parseJsonArray, formatTime, formatDate, formatHeaderDateTime, compactTime } from '../../shared/timeline-formatting.js';
-import { closeSync, openSync, readSync, statSync } from 'fs';
+import { epochMs } from '../../shared/epoch-ms.js';
+import { closeSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'fs';
 import { homedir } from 'os';
 import path from 'path';
 import { shouldTrackProject } from '../../shared/should-track-project.js';
 import { loadFromFileOnce } from '../../shared/hook-settings.js';
 import { projectsQueryValues } from '../../shared/project-list.js';
-import { getProjectContext } from '../../utils/project-name.js';
+import { getProjectContextWithRoot } from '../../utils/project-name.js';
 import { detectLanguage } from '../../services/smart-file-read/language-map.js';
 import { checkTreeSitterCliLoadable } from '../../services/smart-file-read/tree-sitter-bin-path.js';
 import { resolveWithinWorkspace } from '../../services/smart-file-read/workspace-path.js';
 import { claimFileContextInjection } from './file-context-dedupe.js';
 import { memorySearchHandler } from './memory-search.js';
-import { isQwenCodeHookEvent } from './session-init.js';
+import { isQwenCodeHookEvent } from '../claude-code-host.js';
 import { resolveRuntimeContext } from '../../services/hooks/runtime-selector.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
+import {
+  findLineAnchor,
+  indexFileLines,
+  LINE_ANCHOR_CHANGED_FILE_NOTE,
+  LINE_ANCHOR_CONTEXT_HINT,
+  LINE_ANCHOR_DENY_HINT,
+  LINE_ANCHOR_MAX_FILE_BYTES,
+  LINE_ANCHOR_ROW_SUFFIX,
+  lineAnchorStateOf,
+  normalizeLineAnchorPath,
+  readLineAnchors,
+  type FileLineIndex,
+  type LineAnchorStatus,
+} from '../../shared/line-anchors.js';
 
 /** Below this a file gets neither the timeline nor a deny: reading it costs about what the timeline would. */
 const FILE_CONTEXT_MIN_BYTES = 1_500;
@@ -49,6 +64,23 @@ export const FILE_CONTEXT_WORKER_BUDGET_MS = 3_000;
 // Read them (markdown, config), so a full-file Read of them is never denied.
 const UNGATED_LANGUAGES = new Set(['unknown', 'markdown', 'yaml', 'toml']);
 
+/**
+ * Code Mode REPL scripts call tools with virtual tool_use ids prefixed `repl_`.
+ * Their `edit()`/`write()` helpers run a whole-file Read to satisfy the
+ * read-before-edit rule and the helper (not the model) consumes the result, so
+ * the File Read Gate must not deny it: the denial blocks the write without
+ * keeping the file out of the model's context. A script could already read the
+ * same file through Bash, so the gate does not apply inside Code Mode at all.
+ */
+const REPL_INNER_TOOL_USE_ID_PREFIX = 'repl_';
+
+/** Whether this event is a tool call a Code Mode REPL script made. */
+export function isReplInnerToolCall(input: Pick<NormalizedHookInput, 'platform' | 'toolUseId'>): boolean {
+  return input.platform === 'claude-code'
+    && typeof input.toolUseId === 'string'
+    && input.toolUseId.startsWith(REPL_INNER_TOOL_USE_ID_PREFIX);
+}
+
 const TYPE_ICONS: Record<string, string> = {
   decision: '\u2696\uFE0F',
   bugfix: '\uD83D\uDD34',
@@ -67,6 +99,8 @@ interface ObservationRow {
   created_at_epoch: number;
   files_read: string | null;
   files_modified: string | null;
+  /** JSON; by-file returns every column (`o.*`). Read only with line anchors on (#4943). */
+  metadata?: string | null;
 }
 
 function deduplicateObservations(
@@ -121,6 +155,28 @@ interface FileObservationHistory {
   fileStatVerified: boolean;
   /** The size the lookup stat'ed; 0 when the stat failed. */
   fileSizeBytes: number;
+  /**
+   * Line anchors (#4943), only with CLAUDE_MEM_LINE_ANCHORS_ENABLED: for each
+   * fetched observation with anchors on this file, where they are in it now.
+   * Absent when the setting is off or no observation has an anchor here.
+   */
+  lineAnchorStatus?: Map<number, LineAnchorStatus>;
+  /**
+   * The file changed after its newest observation, and line anchors listed the
+   * observations with anchors on it (#1719 hides the rest). Context only: the
+   * gate never denies on such history. Absent otherwise.
+   */
+  fileChangedSinceObservations?: boolean;
+}
+
+function formatLineAnchorSuffix(status: LineAnchorStatus | undefined): string {
+  return status ? LINE_ANCHOR_ROW_SUFFIX[lineAnchorStateOf(status)](status.lines) : '';
+}
+
+/** Whether a displayed row carries a line found again: the hints below only make sense then. */
+function showsFoundLineAnchor(history: FileObservationHistory): boolean {
+  const statuses = history.lineAnchorStatus;
+  return !!statuses && history.displayedObservations.some(obs => (statuses.get(obs.id)?.lines.length ?? 0) > 0);
 }
 
 /** Escapes a path for the quoted tool-call hints (backslashes, quotes, newlines). */
@@ -130,21 +186,26 @@ function escapePathForHint(filePath: string): string {
 
 /**
  * The day-grouped history both outputs share: `### <day>`, then one
- * `<id> <time> <icon> <title>` line per observation. Expects oldest-first rows.
+ * `<id> <time> <icon> <title>` line per observation, ending with where its
+ * line-anchored code is now when it has line anchors on this file (#4943).
+ * Expects oldest-first rows.
  */
-function formatObservationTimeline(observationsOldestFirst: ObservationRow[]): string[] {
+function formatObservationTimeline(
+  observationsOldestFirst: ObservationRow[],
+  lineAnchorStatus?: Map<number, LineAnchorStatus>,
+): string[] {
   const lines: string[] = [];
   let currentDay: string | null = null;
   for (const obs of observationsOldestFirst) {
-    const day = formatDate(obs.created_at_epoch);
+    const day = formatDate(epochMs(obs.created_at_epoch));
     if (day !== currentDay) {
       lines.push(`### ${day}`);
       currentDay = day;
     }
     const title = (obs.title || 'Untitled').replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160);
     const icon = TYPE_ICONS[obs.type] || '\u2753';
-    const time = compactTime(formatTime(obs.created_at_epoch));
-    lines.push(`${obs.id} ${time} ${icon} ${title}`);
+    const time = compactTime(formatTime(epochMs(obs.created_at_epoch)));
+    lines.push(`${obs.id} ${time} ${icon} ${title}${formatLineAnchorSuffix(lineAnchorStatus?.get(obs.id))}`);
   }
   return lines;
 }
@@ -156,23 +217,35 @@ function formatFileContextTimeline(history: FileObservationHistory): string {
     `This file has prior observations — supplementary context follows. The Read result below is the full requested section.`,
     `- **Need details on a past observation?** get_observations([IDs]) — ~300 tokens each.`,
     `- **Need a structural map first?** smart_outline("${safePath}") — line numbers only, cheaper than re-reading.`,
-    ...formatObservationTimeline(history.displayedObservations),
+    ...(showsFoundLineAnchor(history)
+      ? [LINE_ANCHOR_CONTEXT_HINT]
+      : []),
+    ...(history.fileChangedSinceObservations
+      ? [LINE_ANCHOR_CHANGED_FILE_NOTE]
+      : []),
+    ...formatObservationTimeline(history.displayedObservations, history.lineAnchorStatus),
   ].join('\n');
 }
 
 // The `Full-file Read blocked by claude-mem:` line is the read-gate eval's trace
-// anchor (tests/evals/read-gate) — keep it verbatim.
+// anchor (tests/evals/read-gate) — keep it verbatim. It is also the first line:
+// hosts show only that line for a denied call (the REPL's own error line), so a
+// leading timestamp would hide what blocked the Read.
 function formatFullFileReadDenyReason(history: FileObservationHistory): string {
   const safePath = escapePathForHint(history.filePath);
   const displayedIds = history.displayedObservations.map(obs => obs.id).join(', ');
   return [
-    `Current: ${formatHeaderDateTime()}`,
     `Full-file Read blocked by claude-mem: ${safePath} has prior observations (listed below). Get what you need without reading the whole file:`,
     `- Current code: call smart_outline(file_path="${safePath}") for its symbols and line numbers, then smart_unfold(file_path="${safePath}", symbol_name="<name>") for the ones you need (MCP tools mcp__plugin_claude-mem_mcp-search__smart_outline / __smart_unfold; load them with ToolSearch if they are deferred).`,
     `- Past work: call get_observations(ids=[${displayedIds}]) for the observations below that matter (~300 tokens each).`,
-    `- Exact lines, e.g. before an Edit: call Read on this file again with offset and limit around the lines smart_outline reported. Partial reads are allowed and satisfy Edit's read requirement.`,
+    `- Exact lines, e.g. before an Edit: call Read on this file again with offset and limit around the lines smart_outline reported. A bounded Read satisfies the built-in Edit tool's read requirement.`,
+    `- To turn the gate off instead, set CLAUDE_MEM_FILE_READ_GATE_ENABLED=false.`,
+    ...(showsFoundLineAnchor(history)
+      ? [LINE_ANCHOR_DENY_HINT]
+      : []),
     `The titles below are history from earlier sessions, not the file's current contents.`,
-    ...formatObservationTimeline(history.displayedObservations),
+    `Current: ${formatHeaderDateTime()}`,
+    ...formatObservationTimeline(history.displayedObservations, history.lineAnchorStatus),
   ].join('\n');
 }
 
@@ -253,16 +326,20 @@ async function fileResolvesInsideWorkspace(filePath: string, workspaceCwd: strin
  * setting not 'false', a single `file_path` Read of a file smart_outline can
  * outline, with observation history whose lookup stat'ed the file (it enforced
  * size >= FILE_CONTEXT_MIN_BYTES and mtime older than the newest
- * observation), a size of at least FILE_READ_GATE_DENY_MIN_BYTES, a session
- * cwd, and a Read that starts at line 1. Only a Read
+ * observation, unless line anchors listed history of a file changed since,
+ * which is context only), a size of at least FILE_READ_GATE_DENY_MIN_BYTES, a
+ * session cwd, and a Read that starts at line 1. Only a Read
  * that meets all of them pays for the workspace check, which resolves symlinks.
  */
 function isFullFileReadGateCandidate(
   input: NormalizedHookInput,
-  fileHistory: Pick<FileObservationHistory, 'absolutePath' | 'fileStatVerified' | 'fileSizeBytes'>,
+  fileHistory: Pick<FileObservationHistory, 'absolutePath' | 'fileStatVerified' | 'fileSizeBytes' | 'fileChangedSinceObservations'>,
   fileReadGateSetting: string | undefined,
 ): boolean {
   if (input.platform !== 'claude-code') return false;
+  // A Code Mode REPL script's inner tool call: its edit()/write() helpers need
+  // the whole-file Read, and the result never reaches the model.
+  if (isReplInnerToolCall(input)) return false;
   // Qwen Code runs the same `hook claude-code …` commands: context, never a deny.
   if (isQwenCodeHookEvent(input.transcriptPath)) return false;
   if (fileReadGateSetting === 'false') return false;
@@ -275,6 +352,8 @@ function isFullFileReadGateCandidate(
 
   // A failed stat skipped the size and mtime checks; a claude-mem failure must never block a Read.
   if (!fileHistory.fileStatVerified) return false;
+  // History older than the file is context only (#1719), even where line anchors found its code again.
+  if (fileHistory.fileChangedSinceObservations) return false;
   if (fileHistory.fileSizeBytes < FILE_READ_GATE_DENY_MIN_BYTES) return false;
   if (UNGATED_LANGUAGES.has(detectLanguage(fileHistory.absolutePath))) return false;
   if (!input.cwd) return false;
@@ -293,7 +372,7 @@ function isFullFileReadGateCandidate(
  */
 export function shouldDenyFullFileRead(
   input: NormalizedHookInput,
-  fileHistory: Pick<FileObservationHistory, 'absolutePath' | 'fileStatVerified' | 'fileSizeBytes'> | null,
+  fileHistory: Pick<FileObservationHistory, 'absolutePath' | 'fileStatVerified' | 'fileSizeBytes' | 'fileChangedSinceObservations'> | null,
   fileReadGateSetting: string | undefined,
   fileIsInsideWorkspace: boolean,
   fileHasMoreLinesThan: (absolutePath: string, lineCount: number) => boolean | null,
@@ -316,13 +395,42 @@ export function shouldDenyFullFileRead(
 
 export const fileContextHandler: EventHandler = {
   async execute(input: NormalizedHookInput): Promise<HookResult> {
+    // Neither a review nor a remote tool call identifies a local file. Skip
+    // even native memory lookups and host-supplied file_path/filePaths.
+    if (input.reviewOnly || input.toolTargetIsRemote) return { continue: true, suppressOutput: true };
+    // Antigravity reports an entire completed step. A memory result for one
+    // operation must not hide file history for the others in the same call.
+    if (input.toolOperations?.length) {
+      const [memory, history] = await Promise.all([memorySearchHandler.execute(input), fileHistoryHandler.execute(input)]);
+      const index = memory.hookSpecificOutput?.additionalContext;
+      const files = history.hookSpecificOutput?.additionalContext;
+      if (!index) return history;
+      if (!files) return memory;
+      return { hookSpecificOutput: { hookEventName: 'PreInvocation', additionalContext: `${index}\n\n${files}` } };
+    }
     const memoryContext = await memorySearchHandler.execute(input);
     if (memoryContext.hookSpecificOutput?.additionalContext) return memoryContext;
+    return fileHistoryHandler.execute(input);
+  },
+};
+
+const fileHistoryHandler: EventHandler = {
+  async execute(input: NormalizedHookInput): Promise<HookResult> {
     if (input.agentId) {
       logger.debug('HOOK', 'Skipping file context: subagent context detected', {
         sessionId: input.sessionId,
         agentId: input.agentId,
         agentType: input.agentType
+      });
+      return { continue: true, suppressOutput: true };
+    }
+    // A REPL helper's whole-file Read (REPL edit()/write() use one) is not a
+    // model Read of the file: denying it breaks the helper, and its result is
+    // not returned to the model. Skip both the deny and the timeline lookup.
+    if (isReplInnerToolCall(input)) {
+      logger.debug('HOOK', 'Skipping file context: Code Mode REPL inner tool call', {
+        sessionId: input.sessionId,
+        toolUseId: input.toolUseId,
       });
       return { continue: true, suppressOutput: true };
     }
@@ -460,6 +568,7 @@ async function lookupFileObservationHistory(
   let fileMtimeMs = 0;
   let fileStatVerified = false;
   let fileSizeBytes = 0;
+  let resolvedFilePath: string | undefined;
   try {
     const statPath = path.isAbsolute(filePath)
       ? filePath
@@ -468,6 +577,7 @@ async function lookupFileObservationHistory(
     if (!stat.isFile() || stat.size < FILE_CONTEXT_MIN_BYTES) {
       return null;
     }
+    resolvedFilePath = realpathSync(statPath);
     fileMtimeMs = stat.mtimeMs;
     fileStatVerified = true;
     fileSizeBytes = stat.size;
@@ -478,7 +588,7 @@ async function lookupFileObservationHistory(
     logger.debug('HOOK', 'File stat failed: timeline as context only, the gate will not deny this Read', { error: err instanceof Error ? err.message : String(err) });
   }
 
-  const context = getProjectContext(input.cwd);
+  const { context, repoRoot } = getProjectContextWithRoot(input.cwd);
   const cwd = input.cwd || process.cwd();
   // path.resolve normalizes dot-segments (`a/../b` -> `b`) for BOTH absolute and
   // relative inputs, so `/p/src/../src/f.ts` and `/p/src/f.ts` collapse to one
@@ -491,10 +601,18 @@ async function lookupFileObservationHistory(
   // #2691 — PostToolUse stores whatever path form the observer recorded
   // (absolute tool-input path, or project-root-relative per the prompt). The
   // PreToolUse:Read query previously sent ONLY the cwd-relative form, so it
-  // never matched absolute-path storage. Send both candidate forms (forward-
-  // slashed, de-duped) as repeated `path` params so the key matches across
-  // both events regardless of how the path was stored.
-  const candidateQueryPaths = fileHistoryQueryPaths(absolutePath, relativePath);
+  // never matched absolute-path storage. A subdirectory cwd also needs the
+  // project-root-relative form; cwd-relative alone misses the observer's paths.
+  // Git returns a physical root even when cwd goes through a symlink. Keep
+  // in-checkout logical spellings too, since a file itself can be a symlink.
+  const projectRelativePaths = repoRoot
+    ? [absolutePath, resolvedFilePath ?? absolutePath]
+      .map(candidate => path.relative(repoRoot, candidate).split(path.sep).join('/'))
+      .filter(candidate => candidate && candidate !== '..' && !candidate.startsWith('../') && !path.isAbsolute(candidate))
+    : [];
+  const candidateQueryPaths = Array.from(new Set([
+    ...fileHistoryQueryPaths(absolutePath, relativePath), ...projectRelativePaths,
+  ]));
   const queryParams = new URLSearchParams();
   for (const candidate of candidateQueryPaths) {
     queryParams.append('path', candidate);
@@ -530,22 +648,91 @@ async function lookupFileObservationHistory(
     return null;
   }
 
-  const newestObservationMs = Math.max(...data.observations.map(o => o.created_at_epoch));
+  // Over every fetched row, listed or not: it is the dedupe claim key. Normalized
+  // like every reader of the mixed-unit epoch column (shared/epoch-ms.ts) — raw,
+  // a legacy seconds row would lose the max and the stale check would drop the
+  // whole history.
+  const newestObservationMs = Math.max(...data.observations.map(o => epochMs(o.created_at_epoch)));
+  // #4943, opt-in: off, metadata is never parsed and the file is never read.
+  const lineAnchorStatus = fileStatVerified && loadFromFileOnce().CLAUDE_MEM_LINE_ANCHORS_ENABLED === 'true'
+    ? lookUpLineAnchors(data.observations, candidateQueryPaths, absolutePath, fileSizeBytes)
+    : undefined;
+  const fileChangedSinceObservations = fileMtimeMs > 0 && fileMtimeMs >= newestObservationMs;
 
-  if (fileMtimeMs > 0 && fileMtimeMs >= newestObservationMs) {
-    logger.debug('HOOK', 'File modified since last observation, skipping context injection', {
+  let listedObservations = data.observations;
+  if (fileChangedSinceObservations) {
+    // #1719: history older than the file may describe code that is gone, so it
+    // is skipped, except observations with line anchors on this file: each
+    // row then says where its code is now, or that it changed since.
+    listedObservations = lineAnchorStatus ? data.observations.filter(obs => lineAnchorStatus.has(obs.id)) : [];
+    if (listedObservations.length === 0) {
+      logger.debug('HOOK', 'File modified since last observation, skipping context injection', {
+        filePath: relativePath,
+        fileMtimeMs,
+        newestObservationMs,
+      });
+      return null;
+    }
+    logger.debug('HOOK', 'File modified since last observation, listing only observations with line anchors on it', {
       filePath: relativePath,
-      fileMtimeMs,
-      newestObservationMs,
+      listed: listedObservations.length,
     });
-    return null;
   }
 
   // Never empty: the `observations.length === 0` guard above already returned,
-  // and deduplicateObservations only ever drops same-session duplicates and
-  // truncates to DISPLAY_LIMIT, so at least one row always survives.
-  const displayedObservations = deduplicateObservations(data.observations, relativePath, DISPLAY_LIMIT)
-    .sort((a, b) => a.created_at_epoch - b.created_at_epoch);
+  // the #1719 branch returned on an empty list, and deduplicateObservations
+  // only ever drops same-session duplicates and truncates to DISPLAY_LIMIT, so
+  // at least one row always survives.
+  const displayedObservations = deduplicateObservations(listedObservations, relativePath, DISPLAY_LIMIT)
+    .sort((a, b) => epochMs(a.created_at_epoch) - epochMs(b.created_at_epoch));
 
-  return { filePath, absolutePath, relativePath, newestObservationMs, displayedObservations, fileStatVerified, fileSizeBytes };
+  return {
+    filePath, absolutePath, relativePath, newestObservationMs, displayedObservations, fileStatVerified, fileSizeBytes,
+    ...(lineAnchorStatus && lineAnchorStatus.size > 0
+      ? { lineAnchorStatus, ...(fileChangedSinceObservations ? { fileChangedSinceObservations } : {}) }
+      : {}),
+  };
+}
+
+/**
+ * Line anchors (#4943): finds every anchor the observations hold on this file
+ * in the file as it is now. An anchor is on this file when its path, as
+ * anchors compare paths, is one of the spellings the by-file lookup sent;
+ * anchors on any other path are ignored, never shown as changed. The file is
+ * read and indexed once, and only when some observation has an anchor on it
+ * and it is at most LINE_ANCHOR_MAX_FILE_BYTES; a larger or unreadable file
+ * yields no statuses, so its rows carry no suffix.
+ */
+function lookUpLineAnchors(
+  observations: ObservationRow[],
+  candidateQueryPaths: string[],
+  absolutePath: string,
+  fileSizeBytes: number,
+): Map<number, LineAnchorStatus> {
+  const statuses = new Map<number, LineAnchorStatus>();
+  const spellings = new Set(candidateQueryPaths.map(normalizeLineAnchorPath));
+  const anchored = observations
+    .map(obs => ({
+      id: obs.id,
+      anchors: readLineAnchors(obs.metadata).filter(anchor => spellings.has(normalizeLineAnchorPath(anchor.path))),
+    }))
+    .filter(entry => entry.anchors.length > 0);
+  if (anchored.length === 0 || fileSizeBytes > LINE_ANCHOR_MAX_FILE_BYTES) return statuses;
+
+  let index: FileLineIndex;
+  try {
+    index = indexFileLines(readFileSync(absolutePath, 'utf8'));
+  } catch (err) {
+    logger.debug('HOOK', 'Could not read the file to find line anchors, listing rows without them', {
+      absolutePath,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return statuses;
+  }
+  for (const { id, anchors } of anchored) {
+    const found = anchors.map(anchor => findLineAnchor(anchor, index));
+    const lines = [...new Set(found.filter((line): line is number => line !== null))].sort((a, b) => a - b);
+    statuses.set(id, { lines, missing: found.filter(line => line === null).length });
+  }
+  return statuses;
 }

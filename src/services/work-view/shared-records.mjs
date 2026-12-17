@@ -10,8 +10,17 @@ export const SHARED_WORK_MAX_ROW_BYTES = 128_000;
 export const SHARED_WORK_MAX_UPDATES = 512;
 export const SHARED_WORK_MAX_PARTS = 32;
 export const isSharedWorkList = value => typeof value === 'string' && /^__my_work_v\d+:/.test(value);
+// Match the numeric version grammar in SQLite too. A bare GLOB '*' also
+// matches letters, which would reserve authored names like v1draft:notes.
+export const sharedWorkListSql = expression => `(COALESCE(${expression}, '') GLOB '__my_work_v[0-9]*:*'
+  AND substr(${expression}, 12, instr(substr(${expression}, 12), ':') - 1) NOT GLOB '*[^0-9]*')`;
 export const sharedRecordKey = (kind, key) => canonicalJson([kind, key]);
 export const sharedValueHash = (kind, key, value, deleted = false) => sha256Base64Url(canonicalJson({ kind, key, value: deleted ? null : value, deleted }));
+// Kinds a scheduled My Work refresh writes itself: display wording and the build story. Two devices can generate
+// different values for the same input, so their concurrent heads are not owner decisions. The deterministic head
+// already displayed wins, and the next complete write supersedes both instead of leaving a permanent conflict.
+const AUTO_RESOLVED_KINDS = new Set(['copy', 'story']);
+export const sharedKindResolvesConflict = kind => AUTO_RESOLVED_KINDS.has(kind);
 
 const fail = message => { throw new TypeError(`Shared My Work: ${message}`); };
 const text = (value, max, name) => {
@@ -36,6 +45,8 @@ const bytes = value => Buffer.byteLength(value, 'utf8');
 // Only parseSharedRow can attach this receipt after binding it to a local DB
 // row. A field in a remote record can never opt into redaction verification.
 const verifiedRedactionReference = Symbol('verified-redaction-reference');
+const verifiedReviewCard = Symbol('verified-review-card');
+export const hasVerifiedReviewCardDisclosure = (value, key) => value?.[verifiedReviewCard] === key;
 const exact = (value, keys) => {
   if (!value || typeof value !== 'object' || Array.isArray(value)
     || Object.keys(value).length !== keys.length || keys.some(key => !Object.hasOwn(value, key))) fail('invalid fields');
@@ -65,16 +76,23 @@ export function createSharedBatch(entries, { batchId, writer }) {
   if (!Array.isArray(entries) || !entries.length || entries.length > SHARED_WORK_MAX_UPDATES) fail('invalid batch size');
   const identities = new Set();
   const groups = [[]];
+  let groupBytes = 2; // Array brackets; canonical JSON adds one comma between references.
   for (const entry of entries) {
     if (entry.batch !== batchId || entry.writer !== writer) fail('entry belongs to another batch');
     const identity = sharedIdentity(entry.kind, entry.key);
     if (identities.has(identity)) fail('duplicate logical object in batch');
     identities.add(identity);
     const ref = sharedEntryRef(entry);
+    const refBytes = bytes(canonicalJson(ref));
+    if (refBytes + 2 > SHARED_WORK_MAX_MANIFEST_BYTES) fail('manifest reference exceeds byte limit');
     let group = groups.at(-1);
-    if (bytes(canonicalJson([...group, ref])) > SHARED_WORK_MAX_MANIFEST_BYTES) { group = []; groups.push(group); }
+    if (group.length && groupBytes + 1 + refBytes > SHARED_WORK_MAX_MANIFEST_BYTES) {
+      group = [];
+      groups.push(group);
+      groupBytes = 2;
+    }
+    groupBytes += (group.length ? 1 : 0) + refBytes;
     group.push(ref);
-    if (bytes(canonicalJson(group)) > SHARED_WORK_MAX_MANIFEST_BYTES) fail('manifest reference exceeds byte limit');
   }
   if (groups.length > SHARED_WORK_MAX_PARTS) fail('too many manifest parts');
   const manifests = groups.map((refs, part) => {
@@ -119,11 +137,20 @@ export function parseSharedRow(row, localDeviceId, { redactionReceipt = null } =
         || String(row.origin_local_id) !== receipt.origin_local_id
         || String(row.sync_rev) !== receipt.sync_rev
         || sha256Base64Url(canonicalJson(fields)) !== receipt.stored_fields_hash) fail('entry hash mismatch');
-      const ref = JSON.parse(receipt.original_ref_json);
+      const evidence = JSON.parse(receipt.original_ref_json);
+      const validatedCard = evidence?.domain === 'stack-card-v1';
+      if (validatedCard) {
+        exact(evidence, ['domain', 'ref']);
+        if (fields.kind !== 'stack-card' || fields.deleted || !value || typeof value !== 'object' || Array.isArray(value)) fail('invalid card disclosure');
+      }
+      const ref = validatedCard ? evidence.ref : evidence;
       exact(ref, ['kind', 'key', 'revision', 'hash', 'entryHash']);
       hash(ref.hash); hash(ref.entryHash);
       if (ref.kind !== fields.kind || ref.key !== fields.key || ref.revision !== fields.revision || ref.hash !== fields.hash) fail('redaction receipt does not match entry');
       Object.defineProperty(result, verifiedRedactionReference, { value: ref });
+      // Origin rows cannot supply this symbol. Only the bound local receipt
+      // proves that this card's original key and links passed their domain schema.
+      if (validatedCard) Object.defineProperty(value, verifiedReviewCard, { value: fields.key });
     }
     return result;
   }

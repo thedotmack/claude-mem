@@ -10,9 +10,12 @@ import { getValueByPath, resolveFieldSpec, resolveFields, matchesRule, recordTim
 import { expandHomePath, shouldSuppressNativeCodexAgentsContext } from './config.js';
 import type { TranscriptSchema, WatchTarget, SchemaEvent } from './types.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
-import { projectsQueryString } from '../../shared/project-list.js';
+import { projectsQueryString, projectsQueryValues } from '../../shared/project-list.js';
 import { spoolHookEvent } from '../../cli/spool-hook-event.js';
 import { ingestObservation, ingestSummarize } from '../worker/http/shared.js';
+import { canonicalCaptureToolName } from '../../shared/capture-tool-names.js';
+import { boundValidationIssues, buildQualifiedToolError, parseValidationIssues } from '../../integrations/tool-call-issues.js';
+import { stripMemoryTags } from '../../utils/tag-stripping.js';
 
 const AGENT_ID_IN_PATH =
   /agent-transcripts[/\\]([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:[/\\]|$)/i;
@@ -26,55 +29,9 @@ export function resolveWatchAgentId(watch: WatchTarget): string | undefined {
 }
 
 /**
- * The worker did not record a transcript turn's user prompt. The watcher
- * checkpoints at the start of that turn's line (or zstd frame) and retries it
- * from there, so the turn is replayed rather than its observations being filed
- * under no prompt, and nothing before it is sent twice.
- */
-export class TranscriptAnchorError extends Error {
-  constructor(sessionId: string, cause: unknown) {
-    super(`session init failed for transcript session ${sessionId}: ${cause instanceof Error ? cause.message : String(cause)}`);
-    this.name = 'TranscriptAnchorError';
-    this.cause = cause;
-  }
-}
-
-/** An observation declined before the worker accepted it must retain its line. */
-export class TranscriptObservationError extends Error {
-  constructor(sessionId: string, cause: unknown) {
-    super(`observation not accepted for transcript session ${sessionId}: ${cause instanceof Error ? cause.message : String(cause)}`);
-    this.name = 'TranscriptObservationError';
-    this.cause = cause;
-  }
-}
-
-/** A summary declined before the worker accepted it must retain its line. */
-export class TranscriptSummaryError extends Error {
-  constructor(sessionId: string, cause: unknown) {
-    super(`summary not accepted for transcript session ${sessionId}: ${cause instanceof Error ? cause.message : String(cause)}`);
-    this.name = 'TranscriptSummaryError';
-    this.cause = cause;
-  }
-}
-
-/**
- * An event could not be written to the durable hook spool the worker drains:
- * an observation or summary of the standalone watcher, or any watcher's file
- * edit. The line is retried from its own position, like a turn whose prompt
- * was not recorded.
- */
-export class TranscriptSpoolError extends Error {
-  constructor(sessionId: string, cause: unknown) {
-    super(`transcript event not persisted for session ${sessionId}: ${cause instanceof Error ? cause.message : String(cause)}`);
-    this.name = 'TranscriptSpoolError';
-    this.cause = cause;
-  }
-}
-
-/**
  * How observations and summaries reach the worker. The worker's own watcher
  * ingests in-process; the standalone `transcript watch` command has no ingest
- * context, so it writes them to the hook spool the worker drains.
+ * context, so it uses the common live hook handoff.
  */
 export type TranscriptObservationTransport = 'in-process' | 'spool';
 
@@ -119,6 +76,44 @@ export interface TranscriptFileContext {
 const MAX_REMEMBERED_SUBAGENT_SESSIONS = 4096;
 
 /**
+ * How many transcript sessions the processor keeps in memory. A transcript
+ * that crashes, is truncated, or uses a schema with no session_end never ends
+ * its session, so without a cap that state would live for the worker's
+ * lifetime. Reason for 4096 (memory protection): each entry is a few short
+ * strings, its last user and assistant message, and at most
+ * MAX_PENDING_TOOLS_PER_FILE tools per file; the number matches
+ * MAX_REMEMBERED_SUBAGENT_SESSIONS, the marker set that already outlives these
+ * sessions, and is far above the transcripts one worker tails at once, so a
+ * live session is evicted only after thousands of newer ones were used.
+ */
+const MAX_REMEMBERED_TRANSCRIPT_SESSIONS = 4096;
+
+/**
+ * Trim the least recently used sessions that have no outstanding tools, never
+ * the one named by keepKey (the session the caller is about to use). A session
+ * with a pending tool call is never dropped to satisfy the cap; it waits for
+ * its own cleanup so an interrupted turn keeps the context it needs.
+ * Map order is use order: callers move a session to the end on each use.
+ * Returns how many sessions were evicted.
+ */
+export function evictIdleSessions<T extends { pendingTools?: { size: number } }>(
+  sessions: Map<string, T>,
+  max: number,
+  keepKey?: string,
+): number {
+  let evicted = 0;
+  for (const [key, session] of sessions) {
+    if (sessions.size <= max) break;
+    if (key === keepKey) continue;
+    if ((session.pendingTools?.size ?? 0) === 0) {
+      sessions.delete(key);
+      evicted++;
+    }
+  }
+  return evicted;
+}
+
+/**
  * Outstanding tool calls a file keeps, the newest: calls whose result never
  * comes (an interrupted turn, a schema with no matching result event) would
  * otherwise pile up in the watch state, inputs and all.
@@ -126,9 +121,15 @@ const MAX_REMEMBERED_SUBAGENT_SESSIONS = 4096;
 const MAX_PENDING_TOOLS_PER_FILE = 64;
 
 export class TranscriptEventProcessor {
-  constructor(private observationTransport: TranscriptObservationTransport = 'in-process') {}
+  constructor(
+    private observationTransport: TranscriptObservationTransport = 'in-process',
+    private maxRememberedTranscriptSessions: number = MAX_REMEMBERED_TRANSCRIPT_SESSIONS,
+  ) {}
 
+  /** In least-recently-used order: getOrCreateSession moves a session to the end on each use. */
   private sessions = new Map<string, SessionState>();
+  /** Set while every session over the cap is busy, so that is reported once, not per event. */
+  private sessionCapExceededReported = false;
   /** Ownership is in-memory only; durable snapshots below contain each file's tools. */
   private fileContexts = new Set<TranscriptFileContext>();
   private fileSessionKeys = new WeakMap<TranscriptFileContext, Set<string>>();
@@ -191,15 +192,34 @@ export class TranscriptEventProcessor {
   private getOrCreateSession(watch: WatchTarget, sessionId: string): SessionState {
     const key = this.getSessionKey(watch, sessionId);
     let session = this.sessions.get(key);
-    if (!session) {
-      session = {
-        sessionId,
-        platformSource: normalizePlatformSource(watch.name),
-        ...(this.subagentSessionKeys.has(key) ? { isSubagent: true } : {}),
-      };
+    if (session) {
+      // Move it to the end so eviction goes by last use, not creation.
+      this.sessions.delete(key);
       this.sessions.set(key, session);
+      return session;
     }
+    session = {
+      sessionId,
+      platformSource: normalizePlatformSource(watch.name),
+      ...(this.subagentSessionKeys.has(key) ? { isSubagent: true } : {}),
+    };
+    this.sessions.set(key, session);
+    this.enforceSessionCap(key);
     return session;
+  }
+
+  private enforceSessionCap(keepKey: string): void {
+    const cap = this.maxRememberedTranscriptSessions;
+    const evicted = evictIdleSessions(this.sessions, cap, keepKey);
+    if (evicted > 0) {
+      logger.debug('TRANSCRIPT', 'Evicted idle transcript sessions over cap', { evicted, cap, remaining: this.sessions.size });
+    }
+    if (this.sessions.size <= cap) {
+      this.sessionCapExceededReported = false;
+    } else if (!this.sessionCapExceededReported) {
+      this.sessionCapExceededReported = true;
+      logger.warn('TRANSCRIPT', 'Transcript sessions over cap: every older session has a pending tool, none evicted', { cap, remaining: this.sessions.size });
+    }
   }
 
   private rememberSubagentSession(key: string): void {
@@ -426,33 +446,32 @@ export class TranscriptEventProcessor {
   }
 
   /**
-   * Normalize a message field to text. Transcripts that store messages as
-   * content-block arrays (e.g. DeepSeek Harness assistant messages with
-   * reasoning/text blocks) are joined by newline; strings pass through.
+   * Normalize visible message text. Reasoning and other non-text blocks are
+   * not the assistant's answer. A message with no visible text must not
+   * replace the preceding answer; strings retain their existing behavior.
    */
   private resolveMessageText(value: unknown): string | undefined {
     if (typeof value === 'string') return value;
     if (!Array.isArray(value)) return undefined;
     const parts: string[] = [];
     for (const block of value) {
-      if (block && typeof block === 'object' && typeof (block as { text?: unknown }).text === 'string') {
-        parts.push((block as { text: string }).text);
-      }
+      if (!block || typeof block !== 'object') continue;
+      const { type, text } = block as { type?: unknown; text?: unknown };
+      if (type !== undefined && type !== 'text' && type !== 'input_text' && type !== 'output_text') continue;
+      if (typeof text === 'string' && text.length > 0) parts.push(text);
     }
     return parts.length > 0 ? parts.join('\n') : undefined;
   }
 
   private async handleSessionInit(session: SessionState, fields: Record<string, unknown>, eventOccurredAtEpochMs: number | null): Promise<void> {
-    const prompt = typeof fields.prompt === 'string' ? fields.prompt : '';
+    const prompt = this.resolveMessageText(fields.prompt) ?? '';
     await this.anchorUserPrompt(session, prompt, eventOccurredAtEpochMs);
   }
 
   /**
    * Record the turn's user prompt through the init path the hooks use, so the
-   * worker has a user_prompts row for it. A prompt the worker did not record
-   * (unreachable, a 429/5xx reply, no budget) throws TranscriptAnchorError:
-   * the watcher then checkpoints at this turn's line and retries it, instead
-   * of its observations being filed under no prompt.
+   * worker has a user_prompts row for it. A failed handoff is skipped; the
+   * transcript remains source evidence, not a backlog for later inference.
    */
   private async anchorUserPrompt(session: SessionState, prompt: string, eventOccurredAtEpochMs: number | null): Promise<void> {
     if (prompt) {
@@ -473,7 +492,7 @@ export class TranscriptEventProcessor {
         eventOccurredAtEpochMs,
       });
     } catch (error: unknown) {
-      throw new TranscriptAnchorError(session.sessionId, error);
+      logger.warn('TRANSCRIPT', 'Skipping user prompt after failed live handoff', { sessionId: session.sessionId }, error instanceof Error ? error : undefined);
     }
   }
 
@@ -496,16 +515,6 @@ export class TranscriptEventProcessor {
     const toolInput = this.maybeParseJson(fields.toolInput);
     const toolResponse = this.maybeParseJson(fields.toolResponse);
 
-    if (toolName === 'apply_patch' && typeof toolInput === 'string') {
-      const files = this.parseApplyPatchFiles(toolInput);
-      for (const filePath of files) {
-        await this.sendFileEdit(session, {
-          filePath,
-          edits: [{ type: 'apply_patch', patch: toolInput }]
-        }, eventOccurredAtEpochMs);
-      }
-    }
-
     if (toolName && toolResponse !== undefined) {
       await this.sendObservation(session, watch, {
         toolName,
@@ -524,7 +533,8 @@ export class TranscriptEventProcessor {
   private async handleToolResult(session: SessionState, watch: WatchTarget, fields: Record<string, unknown>, eventOccurredAtEpochMs: number | null, file?: TranscriptFileContext): Promise<void> {
     const toolId = typeof fields.toolId === 'string' ? fields.toolId : undefined;
     let toolName = typeof fields.toolName === 'string' ? fields.toolName : undefined;
-    const toolResponse = this.maybeParseJson(fields.toolResponse);
+    const rawToolResponse = this.maybeParseJson(fields.toolResponse);
+    const toolResponse = fields.isError === true ? this.formatFailedToolResponse(rawToolResponse) : rawToolResponse;
     let toolInput = this.maybeParseJson(fields.toolInput);
 
     const fileTools = file?.pendingTools?.[this.getSessionKey(watch, session.sessionId)];
@@ -572,19 +582,43 @@ export class TranscriptEventProcessor {
     }
   }
 
+  private formatFailedToolResponse(raw: unknown): Record<string, unknown> {
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      const record = raw as Record<string, unknown>;
+      if (record.is_error === true || record.isError === true) {
+        if (typeof record.error === 'string' && record.validationIssues === undefined) {
+          const issues = boundValidationIssues(parseValidationIssues(stripMemoryTags(record.error)));
+          if (issues.length > 0) {
+            return { ...record, validationIssues: issues };
+          }
+        }
+        return record;
+      }
+    }
+    const rawText = Array.isArray(raw)
+      ? (this.resolveMessageText(raw) ?? '')
+      : (this.resolveMessageText(raw) ?? (raw == null ? '' : typeof raw === 'object' ? JSON.stringify(raw) : String(raw)));
+    return buildQualifiedToolError(stripMemoryTags(rawText)) as unknown as Record<string, unknown>;
+  }
+
   private async sendObservation(session: SessionState, watch: WatchTarget, fields: Record<string, unknown>, eventOccurredAtEpochMs: number | null): Promise<void> {
-    const toolName = typeof fields.toolName === 'string' ? fields.toolName : undefined;
-    if (!toolName) return;
+    const rawToolName = typeof fields.toolName === 'string' ? fields.toolName : undefined;
+    if (!rawToolName) return;
     if (!session.cwd) {
       this.skipWithoutCwd(session, 'observation');
       return;
     }
 
+    const toolName = session.platformSource === 'dsh' ? canonicalCaptureToolName(rawToolName) : rawToolName;
+    const toolInput = this.maybeParseJson(fields.toolInput);
     const payload = {
       contentSessionId: session.sessionId,
       cwd: session.cwd,
       toolName,
-      toolInput: this.maybeParseJson(fields.toolInput),
+      ...(toolName !== rawToolName ? { nativeToolName: rawToolName } : {}),
+      // Freeform patch calls need the same recognized field as structured
+      // patch inputs after ingest JSON-encodes them for file evidence.
+      toolInput: toolName === 'apply_patch' && typeof toolInput === 'string' ? { patch: toolInput } : toolInput,
       toolResponse: this.maybeParseJson(fields.toolResponse),
       platformSource: session.platformSource,
       toolUseId: typeof fields.toolUseId === 'string' ? fields.toolUseId : undefined,
@@ -595,7 +629,7 @@ export class TranscriptEventProcessor {
       try {
         spoolHookEvent('observation', payload);
       } catch (error) {
-        throw new TranscriptSpoolError(session.sessionId, error);
+        logger.warn('TRANSCRIPT', 'Skipping transcript event after failed live handoff', { sessionId: session.sessionId }, error instanceof Error ? error : undefined);
       }
       return;
     }
@@ -613,7 +647,7 @@ export class TranscriptEventProcessor {
         }, error instanceof Error ? error : undefined);
         return;
       }
-      throw new TranscriptObservationError(session.sessionId, error);
+      logger.warn('TRANSCRIPT', 'Skipping observation after failed live handoff', { sessionId: session.sessionId }, error instanceof Error ? error : undefined);
     }
   }
 
@@ -635,9 +669,7 @@ export class TranscriptEventProcessor {
         eventOccurredAtEpochMs,
       });
     } catch (error) {
-      // The inputs are checked above, so what throws is the spool write: the
-      // line is retried rather than its edit lost.
-      throw new TranscriptSpoolError(session.sessionId, error);
+      logger.warn('TRANSCRIPT', 'Skipping transcript event after failed live handoff', { sessionId: session.sessionId }, error instanceof Error ? error : undefined);
     }
   }
 
@@ -656,27 +688,6 @@ export class TranscriptEventProcessor {
     }
   }
 
-  private parseApplyPatchFiles(patch: string): string[] {
-    const files: string[] = [];
-    const lines = patch.split('\n');
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (trimmed.startsWith('*** Update File: ')) {
-        files.push(trimmed.replace('*** Update File: ', '').trim());
-      } else if (trimmed.startsWith('*** Add File: ')) {
-        files.push(trimmed.replace('*** Add File: ', '').trim());
-      } else if (trimmed.startsWith('*** Delete File: ')) {
-        files.push(trimmed.replace('*** Delete File: ', '').trim());
-      } else if (trimmed.startsWith('*** Move to: ')) {
-        files.push(trimmed.replace('*** Move to: ', '').trim());
-      } else if (trimmed.startsWith('+++ ')) {
-        const path = trimmed.replace('+++ ', '').replace(/^b\//, '').trim();
-        if (path && path !== '/dev/null') files.push(path);
-      }
-    }
-    return Array.from(new Set(files));
-  }
-
   private async handleSessionEnd(session: SessionState, watch: WatchTarget): Promise<void> {
     // A suppressed top-level session reaches here only to be cleaned up; its
     // summary and context belong to the native hooks, not the transcript watch.
@@ -691,7 +702,6 @@ export class TranscriptEventProcessor {
 
   private async queueSummary(session: SessionState): Promise<void> {
     if (this.observationTransport === 'spool') {
-      // Spooled after the session's observations, which the drain hands over first.
       try {
         spoolHookEvent('summarize', {
           contentSessionId: session.sessionId,
@@ -700,7 +710,7 @@ export class TranscriptEventProcessor {
           ...(session.cwd ? { cwd: session.cwd } : {}),
         });
       } catch (error) {
-        throw new TranscriptSpoolError(session.sessionId, error);
+        logger.warn('TRANSCRIPT', 'Skipping transcript event after failed live handoff', { sessionId: session.sessionId }, error instanceof Error ? error : undefined);
       }
       return;
     }
@@ -722,7 +732,7 @@ export class TranscriptEventProcessor {
         }, error instanceof Error ? error : undefined);
         return;
       }
-      throw new TranscriptSummaryError(session.sessionId, error);
+      logger.warn('TRANSCRIPT', 'Skipping summary after failed live handoff', { sessionId: session.sessionId }, error instanceof Error ? error : undefined);
     }
   }
 
@@ -740,7 +750,11 @@ export class TranscriptEventProcessor {
     const context = getProjectContext(cwd);
     const projectsQuery = projectsQueryString(context.allProjects);
 
-    const contextUrl = `/api/context/inject?${projectsQuery}&platformSource=${encodeURIComponent(session.platformSource)}`;
+    // Several keys could be a whole timeline, so say they are one checkout's: its saved project rules need that.
+    const checkoutParam = context.allProjects.length > 1
+      ? projectsQueryValues(context.allProjects).map(value => `&checkoutProject=${encodeURIComponent(value)}`).join('')
+      : '';
+    const contextUrl = `/api/context/inject?${projectsQuery}&platformSource=${encodeURIComponent(session.platformSource)}${checkoutParam}`;
     const agentsPath = expandHomePath(watch.context.path ?? `${cwd}/AGENTS.md`);
 
     const resolvedAgentsPath = path.resolve(agentsPath);

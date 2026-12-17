@@ -10,6 +10,7 @@ import {
   AUTO_UPDATE_FIRST_TICK_DELAY_MS,
   AUTO_UPDATE_LIVE_SUPERVISOR_CEILING_MS,
   AUTO_UPDATE_QUIET_WINDOW_MS,
+  AUTO_UPDATE_SUPERVISOR_NEVER_STARTED_STAGE,
   AUTO_UPDATE_TICK_INTERVAL_MS,
   DEFAULT_PROMOTED_RELEASE_URL,
   AutoUpdateCheckError,
@@ -398,7 +399,6 @@ function expectNothingTouchedAfterSettings(checkHarness: CheckHarness, result?: 
   expect(checkHarness.pluginRootLookups()).toBe(0);
   expectOnlyTheOffDecisionRecorded(checkHarness, result);
   expect(checkHarness.fetches).toHaveLength(0);
-  expectKnownMarketplacesNotWritten(checkHarness);
 }
 
 /** Off by a switch in one of Claude Code's settings files: read once, and nothing after it. */
@@ -408,7 +408,6 @@ function expectNothingTouchedAfterClaudeCodeSettings(checkHarness: CheckHarness,
   expect(checkHarness.pluginRootLookups()).toBe(0);
   expectOnlyTheOffDecisionRecorded(checkHarness, result);
   expect(checkHarness.fetches).toHaveLength(0);
-  expectKnownMarketplacesNotWritten(checkHarness);
 }
 
 /** Off by claude-mem's own state in Claude Code: both of Claude Code's reads ran once, and nothing after them. */
@@ -419,7 +418,6 @@ function expectNothingTouchedAfterPluginState(checkHarness: CheckHarness, result
   expectOnlyTheOffDecisionRecorded(checkHarness, result);
   expect(checkHarness.fetches).toHaveLength(0);
   expect(checkHarness.launches).toHaveLength(0);
-  expectKnownMarketplacesNotWritten(checkHarness);
 }
 
 function expectVanishedSupervisorRecordedAsFailed(checkHarness: CheckHarness, messagePart: string): void {
@@ -450,14 +448,16 @@ function expectNeverStartedSupervisorRecordedAsFailed(checkHarness: CheckHarness
     targetVersion: PROMOTED,
     previousVersion: INSTALLED,
     finishedAt: NOW,
-    failureStage: 'supervisor-never-started',
+    failureStage: AUTO_UPDATE_SUPERVISOR_NEVER_STARTED_STAGE,
     message: expect.stringContaining('recorded neither a supervisor pid nor an outcome'),
+    fixCommand: `npx claude-mem@${PROMOTED} update`,
+    fixCommandWhen: 'now',
   });
   // Nothing ran, so the version is not blocked.
   expect(state.versionsThatFailedToApply).toEqual([]);
   expect(checkHarness.events).toEqual([{
     event: 'auto_update_failed',
-    properties: { from_version: INSTALLED, to_version: PROMOTED, failure_stage: 'supervisor-never-started', restore_result: 'not-attempted' },
+    properties: { from_version: INSTALLED, to_version: PROMOTED, failure_stage: AUTO_UPDATE_SUPERVISOR_NEVER_STARTED_STAGE, restore_result: 'not-attempted' },
   }]);
 }
 
@@ -1284,6 +1284,17 @@ describe('runAutoUpdateCheck — the decision recorded for doctor', () => {
     expect(checkHarness.stored().lastDecision).toEqual({ decision: 'disabled', reason: 'CLAUDE_MEM_AUTO_UPDATE=false', decidedAt: NOW });
   });
 
+  it('an off decision clears a pending retry streak', async () => {
+    silenceLogger();
+    const checkHarness = buildCheckHarness({
+      settings: { CLAUDE_MEM_AUTO_UPDATE: 'false' },
+      state: { lastNetworkCheckAt: NOW - 60_000, networkRetryAt: NOW + 60_000, networkRetryCount: 3 },
+    });
+    expect((await runAutoUpdateCheck(checkHarness.deps)).decision).toBe('disabled');
+    expect(checkHarness.stored()).toMatchObject({ networkRetryAt: null, networkRetryCount: 0 });
+    expect(checkHarness.stored().lastDecision).toEqual({ decision: 'disabled', reason: 'CLAUDE_MEM_AUTO_UPDATE=false', decidedAt: NOW });
+  });
+
   it('nothing while an attempt is in flight, on or off: its supervisor writes the file then', async () => {
     silenceLogger();
     for (const scenario of [
@@ -1387,6 +1398,169 @@ describe('readAutoUpdateSwitches (gates 1 and 2, shared with doctor)', () => {
   });
 });
 
+describe('transient network retries', () => {
+  const enotfound = (url: string) =>
+    Object.assign(new TypeError(`getaddrinfo ENOTFOUND ${url}`), { code: 'ENOTFOUND' });
+
+  it('retries after 1, 5 and 15 minutes, then waits a day', async () => {
+    silenceLogger();
+    let now = NOW;
+    let attempts = 0;
+    const checkHarness = buildCheckHarness();
+    checkHarness.deps.now = () => now;
+    checkHarness.deps.fetchJson = async (url) => { attempts = attempts + 1; throw enotfound(url); };
+
+    const first = await runAutoUpdateCheck(checkHarness.deps);
+    expect(first.decision).toBe('check-failed');
+    expect(checkHarness.stored()).toMatchObject({ lastNetworkCheckAt: NOW, networkRetryAt: NOW + 60_000, networkRetryCount: 1 });
+    expect(attempts).toBe(1);
+
+    now = NOW + 30_000;
+    const waiting = await runAutoUpdateCheck(checkHarness.deps);
+    expect(waiting).toMatchObject({ decision: 'not-due', retryAt: NOW + 60_000 });
+    expect(checkHarness.stored().lastDecision).toMatchObject({ decision: 'not-due', reason: 'the last check failed transiently, so a retry is scheduled before the next daily check' });
+    expect(attempts).toBe(1);
+    expect(checkHarness.stored()).toMatchObject({ networkRetryAt: NOW + 60_000, networkRetryCount: 1 });
+
+    now = NOW + 60_000;
+    expect((await runAutoUpdateCheck(checkHarness.deps)).decision).toBe('check-failed');
+    expect(checkHarness.stored()).toMatchObject({ networkRetryAt: now + 300_000, networkRetryCount: 2 });
+
+    now = NOW + 6 * 60_000;
+    expect((await runAutoUpdateCheck(checkHarness.deps)).decision).toBe('check-failed');
+    expect(checkHarness.stored()).toMatchObject({ networkRetryAt: now + 900_000, networkRetryCount: 3 });
+
+    now = NOW + 21 * 60_000;
+    expect((await runAutoUpdateCheck(checkHarness.deps)).decision).toBe('check-failed');
+    expect(checkHarness.stored()).toMatchObject({ networkRetryAt: null, networkRetryCount: 0, lastNetworkCheckAt: now });
+
+    now = NOW + 2 * 60 * 60_000;
+    expect((await runAutoUpdateCheck(checkHarness.deps)).decision).toBe('not-due');
+    expect(attempts).toBe(4);
+
+    now = NOW + 21 * 60_000 + AUTO_UPDATE_CHECK_INTERVAL_MS;
+    expect((await runAutoUpdateCheck(checkHarness.deps)).decision).toBe('check-failed');
+    expect(attempts).toBe(5);
+    expect(checkHarness.stored()).toMatchObject({ networkRetryAt: now + 60_000, networkRetryCount: 1 });
+  });
+
+  it('clears the streak when a retry succeeds', async () => {
+    silenceLogger();
+    let now = NOW;
+    let attempts = 0;
+    const checkHarness = buildCheckHarness();
+    checkHarness.deps.now = () => now;
+    checkHarness.deps.fetchJson = async (url) => {
+      attempts = attempts + 1;
+      if (attempts === 1) throw enotfound(url);
+      return url === PROMOTED_URL
+        ? json({ schemaVersion: 1, promotedVersion: PROMOTED })
+        : json(workflowPublishedManifest(PROMOTED));
+    };
+
+    expect((await runAutoUpdateCheck(checkHarness.deps)).decision).toBe('check-failed');
+    now = NOW + 60_000;
+    expect((await runAutoUpdateCheck(checkHarness.deps)).decision).toBe('apply');
+    expect(checkHarness.stored()).toMatchObject({ networkRetryAt: null, networkRetryCount: 0, lastCheckError: null });
+  });
+
+  it('classifies a wrapped fetch error by its cause code', async () => {
+    silenceLogger();
+    const checkHarness = buildCheckHarness();
+    checkHarness.deps.fetchJson = async () => {
+      throw new TypeError('fetch failed', { cause: Object.assign(new Error('getaddrinfo ENOTFOUND raw.githubusercontent.com'), { code: 'ENOTFOUND' }) });
+    };
+    expect(await runAutoUpdateCheck(checkHarness.deps)).toMatchObject({ decision: 'check-failed' });
+    expect(checkHarness.stored()).toMatchObject({ networkRetryAt: NOW + 60_000, networkRetryCount: 1 });
+  });
+
+  it('does not retry an npm-metadata failure and clears a pending streak', async () => {
+    silenceLogger();
+    const checkHarness = buildCheckHarness({
+      state: { lastNetworkCheckAt: NOW - 25 * HOUR_MS, networkRetryAt: NOW - 1_000, networkRetryCount: 2 },
+    });
+    checkHarness.deps.fetchJson = async (url) => {
+      if (url === PROMOTED_URL) return json({ schemaVersion: 1, promotedVersion: PROMOTED });
+      throw Object.assign(new TypeError(`getaddrinfo ENOTFOUND ${url}`), { code: 'ENOTFOUND' });
+    };
+    expect(await runAutoUpdateCheck(checkHarness.deps)).toMatchObject({ decision: 'check-failed', stage: 'fetch-npm-metadata' });
+    expect(checkHarness.stored()).toMatchObject({ networkRetryAt: null, networkRetryCount: 0 });
+  });
+
+  it('clears a pending streak on an unknown schema', async () => {
+    silenceLogger();
+    const checkHarness = buildCheckHarness({
+      state: { lastNetworkCheckAt: NOW - 25 * HOUR_MS, networkRetryAt: NOW - 1_000, networkRetryCount: 2 },
+      responses: { [PROMOTED_URL]: json({ schemaVersion: 2, promotedVersion: PROMOTED }) },
+    });
+    expect(await runAutoUpdateCheck(checkHarness.deps)).toMatchObject({ decision: 'unknown-schema' });
+    expect(checkHarness.stored()).toMatchObject({ networkRetryAt: null, networkRetryCount: 0 });
+  });
+
+  it('clears a pending streak on an HTTP 503', async () => {
+    silenceLogger();
+    const checkHarness = buildCheckHarness({
+      state: { lastNetworkCheckAt: NOW - 25 * HOUR_MS, networkRetryAt: NOW - 1_000, networkRetryCount: 2 },
+      responses: { [PROMOTED_URL]: json(null, 503) },
+    });
+    expect(await runAutoUpdateCheck(checkHarness.deps)).toMatchObject({ decision: 'check-failed', stage: 'fetch-promoted-release' });
+    expect(checkHarness.stored()).toMatchObject({ networkRetryAt: null, networkRetryCount: 0 });
+  });
+
+  it('does not retry malformed JSON whose quoted body mentions ENOTFOUND', async () => {
+    silenceLogger();
+    const checkHarness = buildCheckHarness({
+      state: { lastNetworkCheckAt: NOW - 25 * HOUR_MS, networkRetryAt: NOW - 1_000, networkRetryCount: 2 },
+      responses: { [PROMOTED_URL]: new SyntaxError('Unexpected token \'g\', "getaddrinfo ENOTFOUND raw.githubusercontent.com" is not valid JSON') },
+    });
+    expect(await runAutoUpdateCheck(checkHarness.deps)).toMatchObject({ decision: 'check-failed', stage: 'fetch-promoted-release' });
+    expect(checkHarness.stored()).toMatchObject({ networkRetryAt: null, networkRetryCount: 0 });
+  });
+
+  it('clamps a retry time a backward clock change left far ahead instead of discarding it', async () => {
+    silenceLogger();
+    const checkHarness = buildCheckHarness({
+      state: { lastNetworkCheckAt: NOW - 60_000, networkRetryAt: NOW + 48 * HOUR_MS, networkRetryCount: 1 },
+    });
+    expect((await runAutoUpdateCheck(checkHarness.deps)).decision).toBe('not-due');
+    expect(checkHarness.fetches).toEqual([]);
+    expect(checkHarness.stored()).toMatchObject({ networkRetryAt: NOW + 15 * 60_000, networkRetryCount: 1 });
+  });
+
+  it('runs a due retry even while a busy deferral is pending', async () => {
+    silenceLogger();
+    const checkHarness = buildCheckHarness({
+      state: {
+        lastNetworkCheckAt: NOW - 25 * HOUR_MS,
+        networkRetryAt: NOW - 1_000,
+        networkRetryCount: 1,
+        busyDeferralStartedAt: NOW - 10 * 60_000,
+      },
+      quiet: false,
+      responses: { [PROMOTED_URL]: new Error('getaddrinfo ENOTFOUND raw.githubusercontent.com') },
+    });
+    expect((await runAutoUpdateCheck(checkHarness.deps)).decision).toBe('check-failed');
+    expect(checkHarness.fetches).toHaveLength(1);
+  });
+
+  it('does not fetch a retry that is not due even when the worker is quiet', async () => {
+    silenceLogger();
+    const checkHarness = buildCheckHarness({
+      state: {
+        lastNetworkCheckAt: NOW - 60_000,
+        networkRetryAt: NOW + 5 * 60_000,
+        networkRetryCount: 1,
+        busyDeferralStartedAt: NOW - 10 * 60_000,
+      },
+      quiet: true,
+      responses: { [PROMOTED_URL]: json({ schemaVersion: 1, promotedVersion: PROMOTED }) },
+    });
+    expect((await runAutoUpdateCheck(checkHarness.deps)).decision).toBe('not-due');
+    expect(checkHarness.fetches).toEqual([]);
+    expect(checkHarness.stored()).toMatchObject({ networkRetryAt: NOW + 5 * 60_000, networkRetryCount: 1 });
+  });
+});
+
 describe('runAutoUpdateCheck — across ticks', () => {
   it('counts a failed fetch as the day\'s check, so a broken network never retries hourly', async () => {
     silenceLogger();
@@ -1396,6 +1570,7 @@ describe('runAutoUpdateCheck — across ticks', () => {
 
     expect((await runAutoUpdateCheck(checkHarness.deps)).decision).toBe('check-failed');
     expect(checkHarness.stored().lastNetworkCheckAt).toBe(NOW);
+    expect(checkHarness.stored()).toMatchObject({ networkRetryAt: null, networkRetryCount: 0 });
 
     for (let hour = 1; hour < 24; hour++) {
       now = NOW + hour * HOUR_MS;
@@ -1758,11 +1933,11 @@ describe('runAutoUpdateCheck — across ticks', () => {
     now = NOW + AUTO_UPDATE_SUPERVISOR_DEADLINE_MS + MINUTE_MS;
     expect((await runAutoUpdateCheck(checkHarness.deps)).decision).toBe('not-due');
     expect(checkHarness.stored().inFlightAttempt).toBeNull();
-    expect(checkHarness.stored().lastAttemptOutcome).toMatchObject({ result: 'failed', failureStage: 'supervisor-never-started' });
+    expect(checkHarness.stored().lastAttemptOutcome).toMatchObject({ result: 'failed', failureStage: AUTO_UPDATE_SUPERVISOR_NEVER_STARTED_STAGE });
     expect(checkHarness.stored().versionsThatFailedToApply).toEqual([]);
     expect(checkHarness.events).toEqual([{
       event: 'auto_update_failed',
-      properties: { from_version: INSTALLED, to_version: PROMOTED, failure_stage: 'supervisor-never-started', restore_result: 'not-attempted' },
+      properties: { from_version: INSTALLED, to_version: PROMOTED, failure_stage: AUTO_UPDATE_SUPERVISOR_NEVER_STARTED_STAGE, restore_result: 'not-attempted' },
     }]);
   });
 

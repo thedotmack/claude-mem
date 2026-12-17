@@ -1,6 +1,8 @@
 import { existsSync } from 'fs';
+import { extractCodexFileActivity } from './codex-deliverables-transcript.js';
 import { readTranscriptTail } from './advisor-transcript.js';
 import { stripMemoryTags, stripSystemReminderBlocks } from '../utils/tag-stripping.js';
+import { WORK_STATE_WRITE_TOOL } from './work-state-tool.js';
 
 /**
  * What a Claude Code transcript says the agent made this turn: the files its
@@ -26,13 +28,11 @@ export const DELIVERABLE_SCAN_TAIL_BYTES = 2 * 1024 * 1024;
 
 /** Tools whose call names the file they wrote: `file_path` (Write, Edit, MultiEdit) or `notebook_path` (NotebookEdit). */
 const FILE_WRITING_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
-/** claude-mem's own tool, however the host prefixes it (mcp__plugin_claude-mem_mcp-search__work_state_write). */
-const WORK_STATE_WRITE_TOOL = /(?:^|__)work_state_write$/;
-
 export interface TranscriptFileWrite {
   path: string;
   toolName: string;
-  toolUseId: string;
+  /** A final-answer attachment has a message, but no tool invocation. */
+  toolUseId: string | null;
   occurredAtEpoch: number;
 }
 
@@ -56,6 +56,10 @@ export interface TranscriptFileActivity {
 export interface ExtractFileActivityOptions {
   /** Only the transcript's final turn (after the last user prompt). The Stop hook runs once per turn, so each turn is scanned once. */
   currentTurnOnly?: boolean;
+  /** When a Codex Stop names a turn, require the matching native rollout boundary. */
+  codexTurnId?: string;
+  /** The paired Stop payload can contain the final answer before Codex flushes that message to its rollout. */
+  codexFinalAnswer?: { text: string; at: number };
   maxTailBytes?: number;
   /**
    * Read entries marked `isSidechain` too. A session's transcript marks what
@@ -113,7 +117,10 @@ export function extractTranscriptFileActivityFromJsonl(content: string, options:
   const lines = content.split('\n');
   let lastUserLine = 0;
   let lastPrompt = '';
-  const failed = new Set<string>();
+  // Completion belongs to the invocation seen before a result, not just its
+  // ID: an interrupted call must not borrow an older result or file version.
+  const invocations = new Map<string, object>();
+  const completed = new WeakSet<object>();
   const writes: Array<TranscriptFileWrite & { userTurnLine: number }> = [];
   const workStateWrites: Array<TranscriptWorkStateWrite & { userTurnLine: number }> = [];
 
@@ -127,6 +134,9 @@ export function extractTranscriptFileActivityFromJsonl(content: string, options:
     } catch {
       continue;
     }
+    if (['session_meta', 'turn_context', 'event_msg', 'response_item'].includes(entry?.type)) {
+      return extractCodexFileActivity(lines.slice(i), currentTurnOnly, isPrivatePrompt, options.codexTurnId, options.codexFinalAnswer);
+    }
     if (entry?.isSidechain === true && !options.includeSidechain) continue;
 
     const entryType = entry?.type ?? entry?.message?.role;
@@ -135,11 +145,16 @@ export function extractTranscriptFileActivityFromJsonl(content: string, options:
     if (entryType === 'user') {
       if (Array.isArray(msgContent)) {
         for (const block of msgContent) {
-          if (block && typeof block === 'object' && block.type === 'tool_result' && block.is_error === true && typeof block.tool_use_id === 'string') {
-            failed.add(block.tool_use_id);
+          if (block && typeof block === 'object' && block.type === 'tool_result' && typeof block.tool_use_id === 'string') {
+            const invocation = invocations.get(block.tool_use_id);
+            if (!invocation) continue;
+            if (block.is_error === true) completed.delete(invocation);
+            else completed.add(invocation);
           }
         }
       }
+      // Process acknowledgements above, but do not let automatic notices replace the user's privacy scope.
+      if (entry.isMeta === true) continue;
       const text = stripSystemReminderBlocks(textFromContent(msgContent)).trim();
       // Tool results are user-role records too, but do not start a turn; a prompt with only an image or document does.
       const hasMedia = Array.isArray(msgContent) && msgContent.some(block =>
@@ -158,21 +173,27 @@ export function extractTranscriptFileActivityFromJsonl(content: string, options:
       const input = block.input && typeof block.input === 'object' ? block.input as Record<string, unknown> : {};
       if (FILE_WRITING_TOOLS.has(block.name)) {
         const path = typeof input.file_path === 'string' ? input.file_path : typeof input.notebook_path === 'string' ? input.notebook_path : null;
-        if (path && path.trim()) writes.push({ path: path.trim(), toolName: block.name, toolUseId: block.id, occurredAtEpoch, userTurnLine: lastUserLine });
+        if (path && path.trim()) {
+          const write = { path, toolName: block.name, toolUseId: block.id, occurredAtEpoch, userTurnLine: lastUserLine };
+          writes.push(write);
+          invocations.set(block.id, write);
+        }
         continue;
       }
       if (WORK_STATE_WRITE_TOOL.test(block.name)) {
         const fields = input.fields && typeof input.fields === 'object' && !Array.isArray(input.fields) ? input.fields as Record<string, unknown> : null;
         if (!fields) continue;
-        workStateWrites.push({ list: typeof input.list === 'string' ? input.list : null, fields, toolUseId: block.id, occurredAtEpoch, userTurnLine: lastUserLine });
+        const write = { list: typeof input.list === 'string' ? input.list : null, fields, toolUseId: block.id, occurredAtEpoch, userTurnLine: lastUserLine };
+        workStateWrites.push(write);
+        invocations.set(block.id, write);
       }
     }
   }
 
   // With only the file's tail read, the turn may have started before it; then no user line was seen
   // (lastUserLine 0) and everything in the tail belongs to the current turn, which the filter keeps.
-  const inTurn = <T extends { userTurnLine: number; toolUseId: string }>(record: T) =>
-    (!currentTurnOnly || record.userTurnLine === lastUserLine) && !failed.has(record.toolUseId);
+  const inTurn = <T extends { userTurnLine: number }>(record: T) =>
+    (!currentTurnOnly || record.userTurnLine === lastUserLine) && completed.has(record);
   const lastWriteByPath = new Map<string, TranscriptFileWrite>();
   for (const { userTurnLine: _turn, ...write } of writes.filter(inTurn)) lastWriteByPath.set(write.path, write);
   return {

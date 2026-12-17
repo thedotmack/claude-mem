@@ -91,10 +91,10 @@
     "format_examples": "**Entity Format Examples:**\nWhen recording people, ALWAYS use: \"Full Name <email@address.com>\"\n\n<observation>\n  <type>entity</type>\n  <title>John Smith <john.smith@example.com> identified as sender</title>\n  <facts>\n    <fact>John Smith <john.smith@example.com> sent 15 emails to Jane Doe <jane@corp.com></fact>\n    <fact>Email address john.smith@example.com registered to Acme Corp</fact>\n  </facts>\n  <narrative>John Smith <john.smith@example.com> appears frequently in the email chain...</narrative>\n</observation>",
     "footer": "IMPORTANT! DO NOT do any work right now other than generating this OBSERVATIONS from tool use messages - and remember that you are a memory agent designed to summarize a DIFFERENT investigation session, not this one.\n\nNever reference yourself or your own actions. Do not output anything other than the observation content formatted in the XML structure above. All other output is ignored by the system, and the system has been designed to be smart about token usage. Please spend your tokens wisely on useful observations.\n\nRemember that we record these observations to help track investigation progress and keep important findings at the forefront! Thank you for your help!",
 
-    "xml_title_placeholder": "[**title**: Short title of the entity/event/finding]",
-    "xml_subtitle_placeholder": "[**subtitle**: Brief explanation (max 24 words)]",
+    "xml_title_placeholder": "[Short title of the entity/event/finding]",
+    "xml_subtitle_placeholder": "[Brief explanation (max 24 words)]",
     "xml_fact_placeholder": "[Concise, self-contained statement using Full Name <email@address.com> format]",
-    "xml_narrative_placeholder": "[**narrative**: Full context: What was discovered, how it connects, why it matters]",
+    "xml_narrative_placeholder": "[Full context: What was discovered, how it connects, why it matters]",
     "xml_concept_placeholder": "[knowledge-type-category]",
     "xml_file_placeholder": "[path/to/email/file]",
 

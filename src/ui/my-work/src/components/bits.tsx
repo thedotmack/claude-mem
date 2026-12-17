@@ -1,51 +1,122 @@
-import { displayTime } from '@/lib/display-time'
-import { useEffect, useState, type ReactNode } from 'react'
-import { motion } from 'motion/react'
-import { BotIcon, CloudAlertIcon, CloudCheckIcon, CloudIcon, CloudOffIcon, CornerLeftUpIcon, MessageSquareIcon, RefreshCwIcon, StarIcon, UserIcon } from 'lucide-react'
+import { clockTime, clockTimeOrDay, displayTime } from '@/lib/display-time'
+import { useState, type HTMLAttributes, type ReactNode, type Ref } from 'react'
+import { BotIcon, CheckIcon, LaptopIcon, RefreshCwIcon, UserIcon } from 'lucide-react'
 import { interpolate, useI18n } from '@/lib/i18n'
+import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { HoverCard, HoverCardContent, HoverCardTrigger } from '@/components/ui/hover-card'
-import { Progress } from '@/components/ui/progress'
+import { Collapsible, CollapsibleContent, CollapsibleFoldTrigger } from '@/components/ui/collapsible'
 import { Spinner } from '@/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import { Req } from '@/spec/req'
-import { isSampleHref, measuredEstimate, SAMPLE_DEVICES, OTHER_FOCUS_AREA_ID, type Device, type LiveState, type Request, type Run, type SkillRun } from '@/data'
-import { agentById, deviceById, useConnection, useStore, useWorkModel, useWorkspace } from '@/store'
-import type { AutoRefresh } from '@/live/work-data-source'
-import { focusAreaLabel, resolveFocusAreaId } from '@/live/to-focus-model'
-import { presentSharedState } from '@/live/shared-state-presentation'
+import { isSampleHref, SAMPLE_DEVICES, type AgentTool, type LiveState, type NextStepMissing, type Request, type Run } from '@/data'
+import { agentById, deviceById, useStore, useWorkspace } from '@/store'
+import { nextStepShown, UNRECORDED_AGENT } from '@/live/to-work-model'
+import { agentRoleWords, deviceName } from '@/lib/agent-words'
+import { nextStepWords } from '@/live/next-step-words'
 import { AgentMark } from './brand'
 
-/**
- * The sliding highlight behind the active choice in a nav or toggle group (the `layoutId` pattern from aceternity/tabs).
- * Render it inside the active item only; the item needs `relative` and its content `relative` to sit above it.
- * Each group passes its own `layoutId` so pills never jump between groups.
- */
-export function ActivePill({ layoutId, className }: { layoutId: string; className?: string }) {
-  return <motion.span layoutId={layoutId} transition={{ type: 'spring', bounce: 0.3, duration: 0.6 }} className={cn('absolute inset-0 rounded-[inherit] bg-accent', className)} />
+/** How many requests need the person, as words in a quiet pill (c-shell-focus-nav: was an orange dot). */
+export function NeedsYouPill({ count, className }: { count: number; className?: string }) {
+  const { t } = useI18n()
+  if (count === 0) return null
+  return (
+    <span className={cn('inline-flex shrink-0 items-center gap-1 rounded-full border border-control-edge px-1.5 py-px text-xs font-normal whitespace-nowrap text-attention-foreground tabular', className)}>
+      <span aria-hidden="true" className="size-1.5 rounded-full bg-attention-foreground" />
+      {interpolate(count === 1 ? t('{count} needs you') : t('{count} need you'), { count })}
+    </span>
+  )
 }
 
+/**
+ * The page's translator, as word tables take it: each entry calls it on its own literal words, so the catalog test
+ * (tests/ui-i18n.test.ts, which reads literal t() calls) checks every one.
+ */
+export type Translate = (text: string) => string
 
-/** Agent mark, plus the machine it ran on (§13: remote agents are already synced, say where the work happened). */
-export function AgentIcon({ agentId, withDevice = false }: { agentId: string; withDevice?: boolean }) {
+/** A count of requests in words: "1 request", "8 requests" (a focus area's cards and More, the sub focus dialog's choices). */
+export const requestCountWords = (count: number, t: Translate) => interpolate(t(count === 1 ? '{count} request' : '{count} requests'), { count })
+
+/**
+ * A recorded time in the reader's clock (G9, plan rule 9): short, with the full stamp on hover, keyboard focus and tap
+ * (G10). Times were printed as raw UTC stamps (c-bits-live-indicator, c-bits-device-freshness). `form`: the clock, with
+ * the day on another day (clockTime), or the clock today and the day before (clockTimeOrDay: a record, a review).
+ */
+export function LocalTime({ iso, className, form = 'time' }: { iso: string; className?: string; form?: 'time' | 'time-or-day' }) {
+  const time = form === 'time' ? clockTime(iso) : clockTimeOrDay(iso)
+  if (!time) throw new Error(`LocalTime needs an ISO time, got ${JSON.stringify(iso)}`)
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild><time dateTime={iso} className={cn('tabular', className)}>{time.short}</time></TooltipTrigger>
+      <TooltipContent>{time.full}</TooltipContent>
+    </Tooltip>
+  )
+}
+
+/**
+ * A time the model recorded, in the reader's words (V3: no English word in a time, in any language): from its ISO
+ * instant when the model carries one (LocalTime, with the full stamp on hover and focus), else the words a sample
+ * fixture or an older model carries, said by the one formatter (lib/display-time.ts displayTime).
+ */
+export function RecordedTime({ iso, words, form = 'time', className }: { iso?: string | null; words: string; form?: 'time' | 'time-or-day'; className?: string }) {
+  return iso ? <LocalTime iso={iso} form={form} className={className} /> : <span className={cn('tabular', className)}>{displayTime(words)}</span>
+}
+
+/**
+ * The tool's own name, printed beside its mark where there is room (c-bits-agent-icon M, c-shell-brand M): nearly every
+ * card carries the same mark, and on a phone the name was in a tooltip only. An agent on a platform we have no mark
+ * for shows its own name instead.
+ */
+const AGENT_TOOL_NAME: Record<AgentTool, string | null> = {
+  claude: 'Claude Code',
+  codex: 'Codex',
+  gemini: 'Gemini',
+  other: null,
+}
+
+/**
+ * Agent mark with its name, plus the machine it ran on (§13: remote agents are already synced, say where the work
+ * happened). The tile edge is the ≥3:1 control edge (was 1.34–1.66:1), dashed for "Agent not recorded" so it never
+ * reads as a known agent. `showName={false}` keeps the mark alone where a row has no room (the List).
+ */
+export function AgentIcon({ agentId, withDevice = false, showName = true }: { agentId: string; withDevice?: boolean; showName?: boolean }) {
   const { t } = useI18n()
   const agent = agentById(agentId)
   const device = deviceById(agent.deviceId)
-  const onText = interpolate(t('on {name}'), { name: device.name })
+  const unrecorded = agent.id === UNRECORDED_AGENT.id
+  const name = unrecorded ? t(UNRECORDED_AGENT.name) : AGENT_TOOL_NAME[agent.tool] ?? agent.name
+  const where = deviceName(device, t)
+  // The agent's own name (often a worktree id) and its role only when they add something to the tool's name.
+  const details = unrecorded ? [] : [...(agent.name !== name ? [agent.name] : []), agentRoleWords(agent, t)]
+  const identity = [name, ...details, interpolate(t('on {name}'), { name: where })].join(' · ')
   return (
     <Req ids={['R5.1', 'R10.4']}>
       <Tooltip>
         <TooltipTrigger asChild>
           <span className="inline-flex min-w-0 items-center gap-1.5">
-            <span className="flex size-7 shrink-0 items-center justify-center rounded-lg border bg-card" aria-label={`${agent.name}, ${agent.role}, ${onText}`}>
+            {/* role="img" names the mark with everything known (G10: the trigger is a Tab stop); the words beside it
+                repeat part of that, so readers skip them. */}
+            <span role="img" aria-label={identity} className={cn('flex size-7 shrink-0 items-center justify-center rounded-lg border border-control-edge bg-card', unrecorded && 'border-dashed')}>
               <AgentMark tool={agent.tool} className="size-4" />
             </span>
-            {withDevice && <Req ids={['R13.4']}><span className="truncate text-xs text-muted-foreground">{agent.name} · {agent.role} · {device.name}</span></Req>}
+            {withDevice ? (
+              <Req ids={['R13.4']}>
+                {/* A worktree id is one long word: it wraps instead of running out of its column (B #17 F). */}
+                <span aria-hidden="true" className="min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]">
+                  <span className={unrecorded ? undefined : 'font-medium text-foreground/85'}>{name}</span>
+                  {details.map((detail, index) => <span key={index}> · <span className={index === 0 && agent.name !== name ? 'font-mono' : undefined}>{detail}</span></span>)}
+                  {' · '}<LaptopIcon aria-hidden="true" className="inline size-3.5 align-[-2px]" /> {where}
+                </span>
+              </Req>
+            ) : showName && (
+              // 9rem holds "Agent not recorded" and every tool name; a longer agent name ends in an ellipsis (the full
+              // identity is in the tooltip), so the focus area link beside it keeps its room on a card.
+              <span aria-hidden="true" className={cn('max-w-[9rem] truncate text-xs', unrecorded ? 'text-muted-foreground' : 'text-foreground/80')}>{name}</span>
+            )}
           </span>
         </TooltipTrigger>
-        <TooltipContent>{agent.name} · {agent.role} · {onText}</TooltipContent>
+        <TooltipContent>{identity}</TooltipContent>
       </Tooltip>
     </Req>
   )
@@ -55,127 +126,191 @@ export const STATE_LABEL: Record<LiveState, string> = {
   working: 'Working', 'needs-check': 'Done, not checked', 'your-move': 'Your move', idle: 'Idle', shipped: 'Shipped',
 }
 
-/** Attention first: what waits on you, then what to check, then what is moving, then the rest. */
-export const ATTENTION_ORDER: LiveState[] = ['your-move', 'needs-check', 'working', 'idle', 'shipped']
+/** Attention first (data.ts ATTENTION_ORDER, the one definition), kept here for the screens that import it from bits. */
+export { ATTENTION_ORDER } from '@/data'
 
-/** Each state's colors, shared by the badge and the List view's flipboard so both read as the same state. */
+/**
+ * Each state's colors, shared by the badge and the List view's flipboard so both read as the same state. The edge is
+ * the state's own text colour at 80%: ≥3.18:1 against the card and the page in both themes (plan rule 7; the *-border
+ * tokens measured 1.4–1.9:1 against the card).
+ */
 export const STATE_SURFACE: Record<LiveState, string> = {
-  working: 'border-working-border bg-working text-working-foreground',
-  'needs-check': 'border-review-border bg-review text-review-foreground',
-  'your-move': 'border-attention-border bg-attention font-medium text-attention-foreground',
-  idle: 'border-idle-border bg-idle text-idle-foreground',
-  shipped: 'border-shipped-border bg-shipped text-shipped-foreground',
+  working: 'border-working-foreground/80 bg-working text-working-foreground',
+  'needs-check': 'border-review-foreground/80 bg-review text-review-foreground',
+  'your-move': 'border-attention-foreground/80 bg-attention font-medium text-attention-foreground',
+  idle: 'border-idle-foreground/80 bg-idle text-idle-foreground',
+  shipped: 'border-shipped-foreground/80 bg-shipped text-shipped-foreground',
 }
 
-/** One glance tells working, done-but-unchecked, waiting on you and shipped apart (§6). State is the only thing colored. */
-export function StateBadge({ state }: { state: LiveState }) {
+/**
+ * The mark beside each state's word (decision G11), so a state never rests on colour alone: your move a filled dot,
+ * done but not checked a half dot, working an open ring, idle a hollow ring, shipped a check. Every mark is still:
+ * a turning ring on each working badge put 14 moving things on the home page, and rule 8 allows two per view, so a
+ * card's one activity indicator is what moves. Drawn in the state's text colour, ≥4.6:1 on its fill. One table for
+ * StateBadge, the List status pill and the split-flap rows. Each entry draws at render time, so importing this file
+ * creates no elements.
+ */
+const STATE_MARK: Record<LiveState, () => ReactNode> = {
+  'your-move': () => <span className="size-2 rounded-full bg-current" />,
+  'needs-check': () => <span className="size-2.5 rounded-full border-[1.5px] border-current bg-[linear-gradient(90deg,currentColor_50%,transparent_50%)]" />,
+  working: () => <span className="size-2.5 rounded-full border-[1.5px] border-current border-t-transparent" />,
+  idle: () => <span className="size-2.5 rounded-full border-[1.5px] border-current" />,
+  shipped: () => <CheckIcon className="size-3 stroke-3" />,
+}
+
+export function StateMark({ state, className }: { state: LiveState; className?: string }) {
+  return (
+    <span data-state-mark={state} aria-hidden="true" className={cn('inline-flex size-3 shrink-0 items-center justify-center', className)}>
+      {STATE_MARK[state]()}
+    </span>
+  )
+}
+
+/**
+ * A state's words never break inside a word, at any width, in every language: the chip's own rule breaks a label
+ * anywhere once its row runs out (components/ui/badge.tsx), and squeezed rows stacked "Working" letter by letter. The
+ * badge is never narrower than its longest word, and a label longer than its whole line wraps between words only, as
+ * the split-flap tiles do (components/split-flap.tsx). keep-all keeps Korean and Chinese words whole as well, which
+ * otherwise break between any two syllables or characters.
+ */
+const STATE_BADGE_WORDS_WHOLE = 'min-w-min wrap-normal break-keep'
+
+/**
+ * One glance tells working, done-but-unchecked, waiting on you and shipped apart (§6). State is the only thing colored.
+ * `children` draws the state's word another way inside the same badge and mark (a row's split-flap tiles while its
+ * status changes, request-rows.tsx ListStatus); left out, the badge shows the word.
+ */
+export function StateBadge({ state, children }: { state: LiveState; children?: ReactNode }) {
   const { t } = useI18n()
   return (
     <Req ids={['R6.2']}>
-      <Badge variant="outline" className={cn('shrink-0 gap-1.5 font-normal', STATE_SURFACE[state])}>
-        <span className={cn('size-1.5 rounded-full', {
-          'bg-working-foreground motion-safe:animate-pulse': state === 'working',
-          'bg-review-foreground': state === 'needs-check',
-          'bg-attention-foreground': state === 'your-move',
-          'bg-idle-foreground': state === 'idle',
-          'bg-shipped-foreground': state === 'shipped',
-        })} />
-        {t(STATE_LABEL[state])}
+      {/* A new state's colours come at once (transition-none over the Badge's own): where rows show their status, a live
+          change moves only the newest change's riffle (request-rows.tsx ListStatus); every changed badge fading to its
+          colours was one more moving thing each (Phase 6 verify V2, rule 8). */}
+      <Badge variant="outline" data-state-badge={state} className={cn('shrink-0 gap-1.5 font-normal transition-none', STATE_BADGE_WORDS_WHOLE, STATE_SURFACE[state])}>
+        <StateMark state={state} />
+        {children ?? t(STATE_LABEL[state])}
       </Badge>
     </Req>
   )
 }
 
-/**
- * The focus area a request sits in: the area's name, "Other", or "Sorting…" before the next refresh places it.
- * A quiet link, not a colored pill: color is reserved for state. Opens My Work on that area.
- */
-export function FocusAreaChip({ focusAreaId, onOpen }: { focusAreaId?: string; onOpen?: (focusAreaId: string) => void }) {
+/** Each state's words in its own colour, without the badge's chip (Codex's `.status`): the badge's text colours. */
+const STATE_WORDS_COLOUR: Record<LiveState, string> = {
+  working: 'text-working-foreground',
+  'needs-check': 'text-review-foreground',
+  'your-move': 'text-attention-foreground',
+  idle: 'text-idle-foreground',
+  shipped: 'text-shipped-foreground',
+}
+
+/** A state's mark and word at the end of a row (Find work's requests), quieter than the badge; the mark keeps it off colour alone. */
+export function StateWords({ state }: { state: LiveState }) {
   const { t } = useI18n()
-  const { focusAreas } = useWorkModel()
-  const placed = resolveFocusAreaId(focusAreaId, focusAreas)
-  const label = focusAreaLabel(focusAreaId, focusAreas)
   return (
-    <Req ids={['R16.5']}>
-      {placed ? (
-        <button type="button" onClick={(event) => { event.stopPropagation(); onOpen?.(placed) }} className="inline-flex min-h-11 max-w-full items-center gap-1.5 self-start text-left text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline md:min-h-6">
-          <CornerLeftUpIcon className="size-3.5 shrink-0" />
-          <span className="truncate">{placed === OTHER_FOCUS_AREA_ID ? t('Other') : label}</span>
-        </button>
-      ) : (
-        // Not placed yet is not the same claim as Other: the next refresh places it.
-        <span className="inline-flex min-h-6 items-center gap-1.5 self-start text-xs text-muted-foreground/80 italic">{t(label)}</span>
-      )}
+    <Req ids={['R6.2']}>
+      <span data-state-words={state} className={cn('inline-flex shrink-0 items-center gap-1.5 text-sm font-medium whitespace-nowrap', STATE_WORDS_COLOUR[state])}>
+        <StateMark state={state} />{t(STATE_LABEL[state])}
+      </span>
     </Req>
   )
 }
 
-/** Whose move is next: the agent's or yours (§5). A person's move is the one thing that gets weight. */
-export function NextMove({ next, className }: { next: Request['next']; className?: string }) {
+/** Whose move a next step is, worded on screen (c-bits-next-move: these words were for screen readers only). */
+const NEXT_MOVE_OWNER_WORDS: Record<Request['next']['who'], string> = {
+  human: 'Your move',
+  bot: 'Agent’s move',
+}
+
+/**
+ * Why no step shows (decision G3): what a screen reader hears where the List draws "—". The words for the model's
+ * missing value (data.ts NextStepMissing), one entry per reason.
+ */
+const NEXT_STEP_MISSING_WORDS: Record<NextStepMissing, string> = {
+  'not-recorded': 'No next step recorded',
+  'no-agent-work': 'No agent work recorded yet',
+}
+
+/**
+ * Whose move is next: the agent's or yours (§5), with its words on screen. A person's move is the one thing that gets
+ * weight. A missing step (G3: the model's missing value, or an older worker's English filler, both read by
+ * nextStepShown) draws nothing on cards and pages (`whenMissing="omit"`); the List passes `"dash"` for "—" with
+ * the reason read out. `layout="line"` is the List's one-line cell (c-work-list-view: 48px rows): the step cut with an
+ * ellipsis after its owner's icon, a person's step in the attention colour, and whose move it is read out first.
+ * `layout="lines"` is the same look with the whole step, wrapping under its icon: the rows that give the title a line
+ * of its own (By agent's cards, the Team columns) show the step whole, as HEAD's cards did (rule 2).
+ */
+export function NextMove({ next, className, whenMissing = 'omit', layout = 'block' }: {
+  next: Request['next'] | null | undefined; className?: string; whenMissing?: 'omit' | 'dash'; layout?: 'block' | 'line' | 'lines'
+}) {
   const { t } = useI18n()
-  if (!next.text) return null
-  const human = next.who === 'human'
+  const shown = nextStepShown(next)
+  if (shown.kind === 'missing') {
+    if (whenMissing === 'omit') return null
+    return (
+      <Req ids={['R5.8', 'R6.3']}>
+        <span data-next-move="missing" className={cn('text-[0.84rem] text-muted-foreground', className)}>
+          <span aria-hidden="true">—</span>
+          <span className="sr-only">{t(NEXT_STEP_MISSING_WORDS[shown.missing])}</span>
+        </span>
+      </Req>
+    )
+  }
+  const human = shown.who === 'human'
+  const small = layout === 'line' || layout === 'lines'
+  const ownerIcon = (
+    <span aria-hidden="true" className={cn('flex shrink-0 items-center justify-center rounded-full', small ? 'size-4' : 'mt-px size-5', layout === 'lines' && 'mt-0.5', human ? 'bg-attention text-attention-foreground' : 'bg-muted text-muted-foreground')}>
+      {human ? <UserIcon className={small ? 'size-2.5' : 'size-3'} /> : <BotIcon className={small ? 'size-2.5' : 'size-3'} />}
+    </span>
+  )
+  if (small) {
+    const words = nextStepWords(shown, t)
+    return (
+      <Req ids={['R5.8', 'R6.3']}>
+        <span data-next-move={shown.who} className={cn('flex min-w-0 gap-1.5 text-[0.84rem]', layout === 'line' ? 'items-center' : 'items-start leading-snug', className)}>
+          {ownerIcon}
+          <span className={cn('min-w-0', layout === 'line' ? 'truncate' : 'wrap-break-word', human ? 'font-medium text-attention-foreground' : 'text-foreground/80')}>
+            <span className="sr-only">{interpolate(t('{owner}: {step}'), { owner: t(NEXT_MOVE_OWNER_WORDS[shown.who]), step: words })}</span>
+            <span aria-hidden="true">{words}</span>
+          </span>
+        </span>
+      </Req>
+    )
+  }
   return (
     <Req ids={['R5.8', 'R6.3']}>
-      <div className={cn('flex items-start gap-2 text-[0.84rem] leading-snug', human ? 'font-medium text-attention-foreground' : 'text-foreground/80', className)}>
-        <span className={cn('mt-px flex size-5 shrink-0 items-center justify-center rounded-full', human ? 'bg-attention' : 'bg-muted')}>
-          {human ? <UserIcon className="size-3" /> : <BotIcon className="size-3" />}
+      <div data-next-move={shown.who} className={cn('flex items-start gap-2 text-[0.84rem] leading-snug', className)}>
+        {ownerIcon}
+        <span className="min-w-0">
+          <span className={cn('block text-xs font-medium', human ? 'text-attention-foreground' : 'text-muted-foreground')}>{t(NEXT_MOVE_OWNER_WORDS[shown.who])}</span>
+          <span className={human ? 'font-medium text-foreground' : 'text-foreground/80'}>{nextStepWords(shown, t)}</span>
         </span>
-        <span><span className="sr-only">{human ? t('Your move: ') : t('Agent’s move: ')}</span>{next.text}</span>
       </div>
     </Req>
   )
 }
 
-/** What the last memory review covered: "2 of 3 workstreams reviewed". */
-export function reviewCoverage(request: Request, t?: (s: string) => string) {
-  const { coverage, readings, reviewedAt } = request.progress
-  const tr = t ?? ((s: string) => s)
-  if (!readings) return tr('Not reviewed yet')
-  if (!coverage) return interpolate(tr('reviewed {reviewedAt}'), { reviewedAt })
-  const template = coverage.total === 1 ? tr('{reviewed} of {total} workstream reviewed {reviewedAt}') : tr('{reviewed} of {total} workstreams reviewed {reviewedAt}')
-  return interpolate(template, { reviewed: coverage.reviewed, total: coverage.total, reviewedAt })
-}
-
-/** Progress from the last memory review (§5), with the measured-pace estimate only when it exists (decision 3). */
-export function ProgressMeter({ request, compact = false }: { request: Request; compact?: boolean }) {
+/**
+ * A work-product link (c-bits-product-link). A real link opens a new tab and says so to a screen reader (F: nothing
+ * showed that). Fixture links have nothing behind them, so they say so instead of looking real (§12). No href: a
+ * recorded item with nothing to open (a commit whose remote is not GitHub), drawn as plain text; a request page's list
+ * offers Copy beside it (deliverable-list.tsx). Other props, such as a tooltip trigger's handlers and its ref, reach
+ * the element drawn, so a caller can give a chip its full name on focus.
+ */
+export function ProductLink({ href, children, className, ref, ...props }: { href?: string; children: ReactNode; className?: string; ref?: Ref<HTMLElement> } & Omit<HTMLAttributes<HTMLElement>, 'children' | 'className'>) {
   const { t } = useI18n()
-  const { progress } = request
-  const estimate = measuredEstimate(request)
-  const translatedEstimate = estimate
-    ? (estimate.startsWith('at this pace, about ')
-      ? interpolate(t('at this pace, about {date}'), { date: estimate.slice('at this pace, about '.length) })
-      : t(estimate))
-    : null
-  return (
-    <Req ids={['R5.9', 'R5.6', 'R5.11']}>
-      <div className="space-y-1.5">
-        <Progress value={progress.percent ?? 0} aria-label={progress.percent === null ? t('Not reviewed yet') : interpolate(t('{percent}% complete'), { percent: progress.percent })} className={cn('h-1.5 bg-muted [&_[data-slot=progress-indicator]]:duration-700 [&_[data-slot=progress-indicator]]:ease-out', request.state === 'working' && 'progress-sweep', {
-          '[&_[data-slot=progress-indicator]]:bg-working-foreground/75': request.state === 'working',
-          '[&_[data-slot=progress-indicator]]:bg-review-foreground/75': request.state === 'needs-check',
-          '[&_[data-slot=progress-indicator]]:bg-attention-foreground/75': request.state === 'your-move',
-          '[&_[data-slot=progress-indicator]]:bg-idle-foreground/75': request.state === 'idle',
-          '[&_[data-slot=progress-indicator]]:bg-shipped-foreground/75': request.state === 'shipped',
-        })} />
-        <div className="flex flex-wrap justify-between gap-x-2 text-xs text-muted-foreground">
-          <span>{progress.completedAt ? interpolate(t('Completed {completedAt}'), { completedAt: progress.completedAt }) : progress.readings ? <><span className="font-medium text-foreground/80 tabular-nums">{progress.percent}%</span>{compact ? '' : ` · ${reviewCoverage(request, t)}`}</> : t('Not reviewed yet')}</span>
-          {!compact && translatedEstimate && <span>{translatedEstimate}</span>}
-        </div>
-      </div>
-    </Req>
-  )
-}
-
-/** A work-product link. Fixture links have nothing behind them, so they say so instead of looking real (§12). */
-/** No href: a recorded item with nothing to open (a commit whose remote is not GitHub). */
-export function ProductLink({ href, children, className }: { href?: string; children: ReactNode; className?: string }) {
-  const { t } = useI18n()
-  if (href === undefined) return <span className={className}>{children}</span>
-  if (!isSampleHref(href)) return <a href={href} target="_blank" rel="noreferrer" className={className}>{children}</a>
+  if (href === undefined) return <span ref={ref} className={className} {...props}>{children}</span>
+  if (!isSampleHref(href)) {
+    return (
+      <a ref={ref as Ref<HTMLAnchorElement>} href={href} target="_blank" rel="noreferrer" className={className} {...props}>
+        {children}<span className="sr-only"> {t('(opens in a new tab)')}</span>
+      </a>
+    )
+  }
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <span tabIndex={0} className={cn('cursor-help', className)}>
+        <span ref={ref} tabIndex={0} className={cn('cursor-help', className)} {...props}>
           {children}
           <span className="ml-2 shrink-0 rounded border border-dashed px-1.5 text-[10px] text-muted-foreground">{t('sample')}</span>
         </span>
@@ -185,138 +320,29 @@ export function ProductLink({ href, children, className }: { href?: string; chil
   )
 }
 
+export const CLAUDE_MEM_REPO_URL = 'https://github.com/thedotmack/claude-mem'
+
+/** The My Work feedback form on GitHub (.github/ISSUE_TEMPLATE/my-work-feedback.yml), linked from Workspace's Help and feedback. */
+export const MY_WORK_FEEDBACK_URL = 'https://github.com/thedotmack/claude-mem/issues/new?template=my-work-feedback.yml'
+
+/** Where My Work can be set to review through an API provider when no agent is logged in (#6214): Machine and sync's Focus review and My Rules' empty state. */
+export const API_PROVIDER_GUIDE_URL = 'https://docs.claude-mem.ai/configuration#my-work-refresh-models'
+
 /**
- * Live connection indicator (§6). Sample mode demonstrates the placement. A live source shows the feed's measured
- * health (getConnectionStatus): it reads "Live updates" only while SSE messages keep arriving, never from an HTTP read.
+ * How long the sample's pretend run shows as running (or queued) before it reads idle again. Sample mode only, so a
+ * press can be seen to do something; nothing is started, the timer only resets this fixture button. 2.4 s: its longer
+ * line, Machine and sync's "Running request-progress on Mac Studio…" (5 words; "Queued for MacBook Pro" is 4), reads in
+ * 1.3 s at the 238 words a minute adults read silently (Brysbaert 2019, Journal of Memory and Language 109), which
+ * leaves about a second to find the line; and it stays under WCAG 2.2.2's 5 s, past which moving content needs a pause
+ * control.
  */
-export function LiveIndicator() {
-  const { t } = useI18n()
-  const { mode } = useWorkspace()
-  const { sourceKind, sharedState } = useWorkModel()
-  const shared = sourceKind === 'sample' ? null : presentSharedState(sharedState)
-  const connection = useConnection()
-  const demonstration = sourceKind === 'sample'
-  const live = demonstration || connection.isLive
-  return (
-    <Req ids={['R6.1', 'R6.4', 'R8.1']}>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <span tabIndex={0} data-connection-state={demonstration ? 'demonstration' : connection.state} className="inline-flex h-8 items-center gap-1.5 px-1 text-xs text-muted-foreground">
-            <span className="relative flex size-2">
-              {live && <span className="absolute inline-flex size-full rounded-full bg-shipped-foreground/40 motion-safe:animate-ping" />}
-              <span className={cn('relative inline-flex size-2 rounded-full', live ? 'bg-shipped-foreground' : connection.tone === 'warning' ? 'bg-attention-foreground' : 'bg-idle-foreground')} />
-            </span>
-            {/* Keep transport and cloud freshness distinct on phones as well as wider screens. */}
-            <span className="sr-only sm:not-sr-only">{demonstration ? t('Live') : t(connection.label)}</span>
-            {!demonstration && connection.sync && (
-              <span role="status" aria-label={`${connection.sync.label}. ${connection.sync.detail}`} data-sync-state={connection.sync.state} className={cn('inline-flex items-center border-l pl-2', connection.sync.tone === 'warning' ? 'text-attention-foreground' : 'text-muted-foreground')}>
-                {connection.sync.tone === 'warning' ? <CloudAlertIcon aria-hidden="true" className="size-4 shrink-0 sm:hidden" />
-                  : connection.sync.isCurrent ? <CloudCheckIcon aria-hidden="true" className="size-4 shrink-0 sm:hidden" />
-                    : <CloudIcon aria-hidden="true" className="size-4 shrink-0 sm:hidden" />}
-                <span className="sr-only sm:not-sr-only">{connection.sync.label}</span>
-              </span>
-            )}
-            {shared && <span role="status" aria-label={`${shared.label}. ${shared.detail}`} data-shared-state={shared.state} className={cn('inline-flex items-center border-l pl-2', shared.attention && 'text-attention-foreground')}>
-              {shared.attention ? <CloudAlertIcon aria-hidden="true" className="size-4 sm:hidden" /> : shared.state === 'disabled' ? <CloudOffIcon aria-hidden="true" className="size-4 sm:hidden" /> : <CloudIcon aria-hidden="true" className="size-4 sm:hidden" />}
-              <span className="sr-only sm:not-sr-only">{shared.label}</span>
-            </span>}
-          </span>
-        </TooltipTrigger>
-        <TooltipContent className="max-w-72">
-          {demonstration
-            ? mode === 'home' ? t('Streams from the local worker, localhost:37777 (demonstration)') : t('Checks cmem.ai for new sync changes every few seconds (demonstration)')
-            : <>{t(connection.detail)} {connection.tooltip} {connection.sync?.detail} {shared?.detail}</>}
-        </TooltipContent>
-      </Tooltip>
-    </Req>
-  )
-}
+const SAMPLE_RUN_SHOWN_FOR_MS = 2400
 
-/** Which machines are reporting and how fresh each one is (§13.6). This computer's freshness is the live feed's. */
-export function DeviceFreshness() {
-  const { t } = useI18n()
-  const { sourceKind, devices } = useWorkModel()
-  const connection = useConnection()
-  const reportingNow = (device: Device) => sourceKind === 'sample' || device.syncedMinutesAgo !== 0 ? device.online : connection.isLive
-  return (
-    <Req ids={['R13.8', 'R13.2']}>
-      <HoverCard openDelay={100}>
-        <HoverCardTrigger asChild>
-          <Button variant="ghost" size="sm" className="px-2 text-xs text-muted-foreground">{devices.length}<span className="hidden sm:inline">{devices.length === 1 ? t('machine') : t('machines')}</span><span className="sr-only sm:hidden">{devices.length === 1 ? t('machine') : t('machines')}</span></Button>
-        </HoverCardTrigger>
-        <HoverCardContent className="w-64 space-y-2">
-          <p className="text-xs font-medium">{t('Machines reporting into this view')}</p>
-          {devices.map((device) => (
-            <div key={device.id} className="flex items-center justify-between text-xs">
-              <span className="flex items-center gap-2">
-                <span className={cn('size-1.5 rounded-full', reportingNow(device) ? 'bg-shipped-foreground' : 'bg-idle-foreground')} />
-                {device.name}
-              </span>
-              <span className="text-muted-foreground">{device.syncedMinutesAgo !== 0 ? interpolate(t('synced {minutes} min ago'), { minutes: device.syncedMinutesAgo }) : sourceKind === 'sample' ? t('this machine') : t(connection.label)}</span>
-            </div>
-          ))}
-          {sourceKind !== 'sample' && <p className="text-xs text-muted-foreground">{connection.tooltip}</p>}
-        </HoverCardContent>
-      </HoverCard>
-    </Req>
-  )
-}
-
-const CLAUDE_MEM_REPO_URL = 'https://github.com/thedotmack/claude-mem'
-const CLAUDE_MEM_REPO_API_URL = 'https://api.github.com/repos/thedotmack/claude-mem'
-
-/** The repo's GitHub star count, read once from the public API. Shows no number until a real one arrives. */
-export function GitHubStars() {
-  const { t, locale } = useI18n()
-  const [stargazerCount, setStargazerCount] = useState<number | null>(null)
-  useEffect(() => {
-    let cancelled = false
-    fetch(CLAUDE_MEM_REPO_API_URL)
-      .then((response) => {
-        if (!response.ok) throw new Error(`GitHub repo read failed: HTTP ${response.status}`)
-        return response.json() as Promise<{ stargazers_count: number }>
-      })
-      .then((repo) => { if (!cancelled) setStargazerCount(repo.stargazers_count) })
-      .catch((error: unknown) => console.warn('[my-work] GitHub star count unavailable:', error))
-    return () => { cancelled = true }
-  }, [])
-  return (
-    <Button asChild variant="outline" size="sm" className="h-7 gap-1.5 px-2 text-xs">
-      <a href={CLAUDE_MEM_REPO_URL} target="_blank" rel="noreferrer" aria-label={t('Star claude-mem on GitHub')}>
-        <StarIcon className="size-3.5" />
-        <span className="hidden sm:inline">{t('Star')}</span>
-        {stargazerCount !== null && <span className="tabular-nums">{new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 1 }).format(stargazerCount)}</span>}
-      </a>
-    </Button>
-  )
-}
-
-/** Opens the My Work feedback form on GitHub (.github/ISSUE_TEMPLATE/my-work-feedback.yml). */
-const MY_WORK_FEEDBACK_URL = `${CLAUDE_MEM_REPO_URL}/issues/new?template=my-work-feedback.yml`
-
-export function FeedbackLink() {
-  const { t } = useI18n()
-  return (
-    <Button asChild variant="outline" size="sm" className="h-7 gap-1.5 px-2 text-xs">
-      <a href={MY_WORK_FEEDBACK_URL} target="_blank" rel="noreferrer" aria-label={t('Send feedback about My Work on GitHub')}>
-        <MessageSquareIcon className="size-3.5" />
-        <span className="hidden sm:inline">{t('Feedback')}</span>
-      </a>
-    </Button>
-  )
-}
-
-/** The previous memory viewer, still served by the worker at /viewer. */
-export function ClassicViewerLink() {
-  const { t } = useI18n()
-  return (
-    <a href="/viewer" className="hidden text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline md:inline" title={t('Open the previous memory viewer')}>
-      {t('Classic viewer')}
-    </a>
-  )
-}
-
-/** Sample runs only (their machines are fixtures). Runs a skill from the GUI (§14): last run time, machine and progress (cost display dropped by the owner, Oct 20, 2026). On the web it queues for an online machine. */
+/**
+ * Sample runs only (their machines are fixtures): Machine and sync's Focus review in the sample. Runs a skill from the
+ * GUI (§14): last run time, machine and progress (cost display dropped by the owner, Oct 20, 2026), in the words the
+ * real review uses ("Review now"). On the web it queues for an online machine.
+ */
 export function RefreshButton({ run, ids }: { run: Run; ids: string[] }) {
   const { t } = useI18n()
   const { mode } = useWorkspace()
@@ -326,7 +352,7 @@ export function RefreshButton({ run, ids }: { run: Run; ids: string[] }) {
   if (!runMachine) throw new Error(`Sample run ${run.label} names no sample device ${run.deviceId}`)
   const start = () => {
     setState(mode === 'web' ? 'queued' : 'running')
-    setTimeout(() => setState('idle'), 2400)
+    setTimeout(() => setState('idle'), SAMPLE_RUN_SHOWN_FOR_MS)
   }
   return (
     <Req ids={[...ids, 'R14.10', 'R14.11']}>
@@ -336,9 +362,10 @@ export function RefreshButton({ run, ids }: { run: Run; ids: string[] }) {
           {state === 'running' && <>{interpolate(t('Running {label} on {name}…'), { label: run.label, name: runMachine.name })}</>}
           {state === 'idle' && <>{interpolate(t('Last run {lastRunAt}'), { lastRunAt: displayTime(run.lastRunAt) })}<br />{interpolate(t('on {name}'), { name: runMachine.name })}</>}
         </span>
-        <Button variant="outline" size="sm" className="h-11 min-w-11 md:h-8 md:min-w-0" onClick={start} disabled={state !== 'idle'} aria-label={interpolate(t('Refresh {label}'), { label: run.label })}>
+        {/* The Button owns the 44px touch size (plan rule 6); the page adds no size of its own. */}
+        <Button variant="outline" size="sm" onClick={start} disabled={state !== 'idle'}>
           {state === 'idle' ? <RefreshCwIcon /> : <Spinner />}
-          {t('Refresh')}
+          {t('Review now')}
         </Button>
       </div>
     </Req>
@@ -346,50 +373,65 @@ export function RefreshButton({ run, ids }: { run: Run; ids: string[] }) {
 }
 
 /**
- * The worker's automatic refresh: it runs owner-goals and request-progress on
- * the user's own logged-in agent whenever something is due, so there is no
- * command to copy. Before its first run, the last saved run shows instead.
+ * A failure in plain words, then its raw cause folded under Details in monospace (G17), so no internal id, database
+ * message or browser error is the visible text. Nothing to fold when there is no cause. The Details row is the shared
+ * fold row as it is (G5): 44px on touch by its own rule, so no size is set here. The cause keeps its own line breaks,
+ * as a CLI printed them (a turn that did not finish).
  */
-export function RefreshStatus({ refresh, run, ids, label = 'Last run' }: { refresh: AutoRefresh | null; run: SkillRun | null; ids: string[]; label?: string }) {
+export function FailureDetails({ cause }: { cause: string | null | undefined }) {
   const { t } = useI18n()
-  let text: ReactNode = null
-  if (refresh?.state === 'running') text = <span className="inline-flex items-center gap-1.5"><Spinner />{t('Updating your goals and progress…')}</span>
-  else if (refresh?.error) text = refresh.state === 'waiting-for-agent' ? <>{interpolate(t('Waiting to refresh: {error}'), { error: refresh.error })}</> : <>{interpolate(t('Refresh failed: {error}'), { error: refresh.error })}</>
-  else if (refresh?.finishedAt) text = <>{interpolate(t('Last refreshed {finishedAt}'), { finishedAt: refresh.finishedAt })}</>
-  else if (run) text = <>{t(label)} {displayTime(run.lastRunAt)}<br />{interpolate(t('on {name}'), { name: run.deviceName })}</>
-  if (!text) return null
+  if (!cause) return null
   return (
-    <Req ids={[...ids, 'R14.10']}>
-      <span className="block w-full text-xs leading-tight text-muted-foreground sm:w-auto sm:text-right" aria-live="polite">{text}</span>
-    </Req>
+    <Collapsible>
+      <CollapsibleFoldTrigger className="mt-1.5 w-auto text-xs">{t('Details')}</CollapsibleFoldTrigger>
+      <CollapsibleContent>
+        <p className="mt-2 rounded-md bg-card px-3 py-2 font-mono text-xs whitespace-pre-wrap break-words text-foreground/80">{cause}</p>
+      </CollapsibleContent>
+    </Collapsible>
   )
 }
 
-/** Starts the local goals and progress refresh on demand. */
-export function ManualRefreshButton({ ids, running = false }: { ids: string[]; running?: boolean }) {
+/**
+ * The work could not be read, as one alert (G17): plain words, the raw cause folded under Details, and Try again, which
+ * reads the work again (the store's retryWorkRead). The one alert for both failed reads: the worker's records
+ * (SourceReadAlert, below) and the read after a save (ReadAfterSaveNotice).
+ */
+export function WorkReadFailureAlert({ title, description, cause }: { title: string; description?: string; cause: string | null }) {
   const { t } = useI18n()
-  const refreshWork = useStore((state) => state.refreshWork)
-  const [pending, setPending] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [nothingNew, setNothingNew] = useState(false)
-  const start = async () => {
-    setPending(true)
-    setError(null)
-    setNothingNew(false)
-    try { setNothingNew((await refreshWork()).state === 'idle') }
-    catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)) }
-    finally { setPending(false) }
-  }
+  const retryWorkRead = useStore((state) => state.retryWorkRead)
+  const [retrying, setRetrying] = useState(false)
   return (
-    <Req ids={ids}>
-      <div className="flex items-center gap-2">
-        {error && <span role="alert" className="text-xs text-attention-foreground">{error}</span>}
-        {nothingNew && !running && <span aria-live="polite" className="text-xs text-muted-foreground">{t('Nothing new to refresh')}</span>}
-        <Button variant="outline" size="sm" className="h-11 min-w-11 md:h-8 md:min-w-0" onClick={start} disabled={pending || running}>
-          {pending || running ? <Spinner /> : <RefreshCwIcon />}
-          {t('Refresh now')}
-        </Button>
-      </div>
-    </Req>
+    <Alert variant="attention" role="alert">
+      <AlertTitle>{title}</AlertTitle>
+      <AlertDescription className="text-foreground/80">
+        {description}
+        <FailureDetails cause={cause} />
+      </AlertDescription>
+      <AlertAction>
+        <Button variant="outline" size="sm" busy={retrying} onClick={async () => { setRetrying(true); try { await retryWorkRead() } finally { setRetrying(false) } }}>{t('Try again')}</Button>
+      </AlertAction>
+    </Alert>
   )
+}
+
+/**
+ * The work model could not be read from the worker's records (sourceHealth): plain words, the worker's own message
+ * folded under Details in monospace, and Try again (G17; it printed the raw message as the description). The home page
+ * and Requests show it first (pages/my-work.tsx, pages/requests.tsx), and so do Focus areas and a focus area's page.
+ */
+export function SourceReadAlert({ error }: { error: string | null }) {
+  const { t } = useI18n()
+  return <WorkReadFailureAlert title={t("Can't read local work right now")} description={t('The worker answered, but could not read your saved work. It may be busy; try again in a moment.')} cause={error} />
+}
+
+/**
+ * A save went through but reading the work after it failed (the store's work.readAfterSaveFailure, which nothing
+ * showed before): the save stands and the screen may be behind until a read succeeds. A successful read clears it,
+ * and so does a newer model from the live feed (store/slices/work-slice.ts).
+ */
+export function ReadAfterSaveNotice() {
+  const { t } = useI18n()
+  const failure = useStore((state) => state.work.readAfterSaveFailure)
+  if (!failure) return null
+  return <WorkReadFailureAlert title={t('Saved. The newest work could not be read, so this page may be behind.')} cause={failure} />
 }

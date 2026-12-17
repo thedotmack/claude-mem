@@ -1,5 +1,5 @@
 ---
-name: Agent Cost Report
+name: agent-cost-report
 description: >-
   Believable agent cost report for any period, default the last 7 full days PT, not counting today.
   Measured tokens from Claude Code transcripts priced at OpenRouter list prices (ESTIMATED), measured
@@ -19,7 +19,9 @@ allowed-tools:
 
 **Claude-Mem / Claude Code skill.** Runtime is the `scripts/` pipeline (transcripts → tokens → dollars → Timing-style report) plus a progressive Mem Search review pass that confirms the drafted labels. The Notion draft is SPEC history only — never the product, never the runtime, never the ship vehicle.
 
-Resolve the absolute directory containing this `SKILL.md`; all helper paths are relative to that directory. `${CLAUDE_SKILL_DIR}` is the shortcut: `python3 "${CLAUDE_SKILL_DIR}/scripts/acr.py" …`. Python 3.9+ standard library only, with IANA timezone data for `America/Los_Angeles`; no pip installs. `tzdata` is the only exception to the no-pip-installs rule, and only when `acr.py` exits saying that timezone data is unavailable (stock Windows Python ships none): show the user the lines it printed and ask (AskUserQuestion) before installing it. On a yes, run the line for your shell (the plain quoted line in Bash or cmd, the `PowerShell:` line in PowerShell), then rerun the failed command. Setting `PYTHONTZPATH` instead needs no install. The look lives in `scripts/acr/render.py`, never here.
+Resolve the absolute directory containing this `SKILL.md`; all helper paths are relative to that directory. `${CLAUDE_SKILL_DIR}` is the shortcut: `python3 "${CLAUDE_SKILL_DIR}/scripts/acr.py" …`. The examples use `python3` on macOS and Linux. On Windows, use `py -3 -X utf8` instead of `python3` in each command (including the shortcut above); if the Python launcher is not installed, use a verified Python 3 interpreter as `python -X utf8`. Check that the chosen interpreter reports Python 3.9 or newer with `py -3 --version` or `python --version`. Do not use the Microsoft Store alias as the interpreter.
+
+Python 3.9+ standard library only, with IANA timezone data for `America/Los_Angeles`; no pip installs. `tzdata` is the only exception to the no-pip-installs rule, and only when `acr.py` exits saying that timezone data is unavailable (stock Windows Python ships none): show the user the lines it printed and ask (AskUserQuestion) before installing it. On a yes, run the line for your shell (the plain quoted line in Bash or cmd, the `PowerShell:` line in PowerShell), then rerun the failed command. Setting `PYTHONTZPATH` instead needs no install. The look lives in `scripts/acr/render.py`, never here.
 
 ## Purpose
 
@@ -49,14 +51,14 @@ The headline is dollars, to two decimals, labeled. The dollars come from Claude 
 
 Memory dig mechanics: the claude-mem `mem-search` skill (progressive recall).
 
-## Default scope (ALWAYS)
+## Default scope
 
 - Unless the user names a **specific session / range / project**, the window is the **last 7 full days in PT, not counting today**: `end` = the PT midnight that started today (exclusive), `start` = `end − 7 days`. The default window never contains a partial day (G3, Alex 2026-09-25).
 - Explicit windows: `--start YYYY-MM-DD --end YYYY-MM-DD` (PT calendar days, end exclusive). An explicit `--end` later than today marks the last day "partial, generated HH:MM PT".
 - One session: `--session <content_session_id>`. One project plus a period: `--project <name> --start … --end …` (worktrees of the project are included).
 - The report **Scope** strip shows the PT range, and Details list every session id in scope.
 
-## Progressive Mem Search (ALWAYS)
+## Progressive Mem Search
 
 Follow the claude-mem `mem-search` three layers. Keep spend light.
 
@@ -83,15 +85,15 @@ ADHD process bullets:
 
 In this skill the search pass is the **review step** (see Recipe step 4): the pipeline drafts categories and failure types from keywords (`label_source: keyword`); the orchestrator confirms or changes each line item's `category` and `failure_type` from its cited evidence IDs and applies the result with `review --apply`. Items left unreviewed keep the "draft label" mark and the footer counts them.
 
-## Work categories (ALWAYS)
+## Work categories
 
 `Feature` · `Bug fix` · `Incident` · `Maintenance` · `Investigation` · `Experiment`
 
-## Failure / waste types (ALWAYS)
+## Failure / waste types
 
 `Looping` · `Hedging` · `Wrong turn` · `Rework` · `Regression` · `Premature completion` · `Unauthorized action` · `Suboptimal path` · `Duplicate work` · `Blocked work` · `Missed requirement` · `Unnecessary escalation` · `Context re-read` · `Model thrash` · `Fan-out waste` · `Recovery after miss`
 
-**Rework lock (ALWAYS):** Rework lives **only** under `failure_type` — never as a work category. Keep category as the intended job type; set `failure_type: Rework` when rework occurred.
+**Rework lock:** Rework lives **only** under `failure_type` — never as a work category. Keep category as the intended job type; set `failure_type: Rework` when rework occurred.
 
 A line item can have a work category **and** a failure_type (e.g. Maintenance + Looping).
 
@@ -125,9 +127,9 @@ Unpriced models (not in the price list, or a negative "variable" price) are list
 
 ## Behavior metrics (heuristic until reviewed)
 
-A second pass over the same transcripts tags every user turn human / bot / unknown (relayed agent prompts are never Alex's words), finds frustration episodes, and runs the pattern detectors from the Frustration Arc study: invented human gates, broke working things, wrong or expensive model, over-engineering, did something not asked, fake output, false "done", wrong tool or contact, bad outbound (incidents × recipients, never dollars), memory or rule loss, jargon, unclear cause, plus tool errors and hedging (Alex's definition: a caveat given when the answer was already available). Four summary tiles; everything else in Details. Every count is labeled `heuristic` until reviewed or classified. The optional classifier (`--classify`) is off by default, capped at $2.00 per run, uses only a regular inference `OPENROUTER_API_KEY`, and its spend is shown separately.
+A second pass over the same transcripts tags every user turn human / bot / unknown (relayed agent prompts are not the report owner's own words), finds frustration episodes, and runs the pattern detectors from the Frustration Arc study: invented human gates, broke working things, wrong or expensive model, over-engineering, did something not asked, fake output, false "done", wrong tool or contact, bad outbound (incidents × recipients, never dollars), memory or rule loss, jargon, unclear cause, plus tool errors and hedging (a caveat given when the answer was already available). Four summary tiles; everything else in Details. Explicit `STEER from <name>:`, `RESET from <name>:` and `CORRECTION from <name>:` labels are treated as automated relays for any name. A configured owner name also treats a third-person relay (`<name> asked`, `said`, `wants`, `greened`, or `approved`) as automated; with no owner name that check stays name-free. Every count is labeled `heuristic` until reviewed or classified. The optional classifier (`--classify`) is off by default, capped at $2.00 per run, uses only a regular inference `OPENROUTER_API_KEY`, and its spend is shown separately.
 
-## Money labeling (ALWAYS)
+## Money labeling
 
 | Label | Meaning |
 |-------|---------|
@@ -166,7 +168,7 @@ Each row in `line-items.csv` / `report.json.line_items`:
 | `behavior_counts` | Pattern hits in this session |
 | `recommended_action` / `confidence` / `date_pt` / `notes` | One lever; high/medium/low; PT day; one plain sentence |
 
-## Deliverables (ALWAYS)
+## Deliverables
 
 `acr.py` writes one directory containing:
 
@@ -187,18 +189,18 @@ Each row in `line-items.csv` / `report.json.line_items`:
 6. **Worth your attention** — at most three, computed
 7. **Details & evidence** (folded; open in the PDF) — wins, mistakes by day, behavior pattern table with the upper bound, rule effectiveness, spend and pricing, models, failure accounting, line items, devices, unmatched transcripts, unpriced models, label counts, the honesty rules, links to the CSV and JSON
 
-## Truthfulness ALWAYS rules
+## Truthfulness rules
 
 Positive truth rules only:
 
-1. Always label estimate vs measured (`cost_basis` = `estimated_usage` or `measured_provider`).
-2. Always say **measured spend unavailable** when unmatched — never "$0 spent" for unknown.
-3. Always use **completed outcomes** as the unit (cost per completed outcome).
-4. Always keep `risk_exposure` non-dollar unless real cash/remediation is at stake.
-5. Always invent human work-item titles; observation titles are evidence-only.
-6. Always progressive Mem Search; evidence IDs live in the appendix.
-7. Always put Rework under `failure_type` only.
-8. Always default scope to most recent sessions unless the user names another.
+1. Label estimate vs measured (`cost_basis` = `estimated_usage` or `measured_provider`).
+2. Say **measured spend unavailable** when unmatched — never "$0 spent" for unknown.
+3. Use **completed outcomes** as the unit (cost per completed outcome).
+4. Keep `risk_exposure` non-dollar unless real cash/remediation is at stake.
+5. Invent human work-item titles; observation titles are evidence-only.
+6. Progressive Mem Search; evidence IDs live in the appendix.
+7. Put Rework under `failure_type` only.
+8. Default scope to most recent sessions unless the user names another.
 
 Added by the rebuild, same spirit: the note-taker's cost is separate and never in the headline; keyword labels are drafts until reviewed; Grok Bot and Mac figures are "unavailable" or "extrapolated (low confidence)", never $0 and never guessed; the live database is only ever opened read-only (every run works on a snapshot).
 
@@ -208,24 +210,24 @@ All commands from the skill directory; `OUT` is one run directory (for example `
 
 1. **Prices** — `python3 scripts/acr.py prices --out $OUT` (OpenRouter list prices; `--prices <saved prices.json>` to run offline; no key needed).
 2. **Collect** — `python3 scripts/acr.py collect --out $OUT` (default window) or `… --start YYYY-MM-DD --end YYYY-MM-DD`, `… --session <id>`, `… --project <name> --start … --end …`.
-3. **Rollup** — `python3 scripts/acr.py rollup --out $OUT` with the same period flags. Writes report.json, line-items.csv, evidence.json, labels.review.json. Options: `--no-gh` (skip the read-only `gh pr view` confirmation of merged PRs), `--classify` (see above), `--rules-dir <house rules>` (rule effectiveness).
-4. **Review** — for each line item in `labels.review.json`, `get_observations` on its `evidence_ids` (not whole timelines), confirm or change `category`, `failure_type`, `status`, and the title; write the reviewed file with `reviewed_by` (model id or `Alex`); apply with `python3 scripts/acr.py review --apply <reviewed.json> --out $OUT`. Items left unreviewed stay marked "draft label".
+3. **Rollup**: `python3 scripts/acr.py rollup --out $OUT` with the same period flags. Writes report.json, line-items.csv, evidence.json, labels.review.json. Options: `--wins-repo OWNER/REPO` (opt into repository-wide merged PRs; repeatable, off by default), `--no-gh` (skip all GitHub lookups), `--classify` (see above), `--rules-dir <house rules>` (rule effectiveness), `--owner-name NAME` (name-keyed detectors, which match the full name and its first word; default `ACR_OWNER_NAME`, then `git config user.name`; name-free patterns when those are unset, and an empty `ACR_OWNER_NAME` forces the name-free patterns).
+4. **Review**: for each line item in `labels.review.json`, `get_observations` on its `evidence_ids` (not whole timelines), confirm or change `category`, `failure_type`, `status`, and the title; write the reviewed file with `reviewed_by` (the actual model id or the human reviewer's name). A review counts as human when the entry sets `"label_source": "human"`, or when `reviewed_by` matches the report owner's name or first name (`--owner-name`, else `ACR_OWNER_NAME`, else `git config user.name`). With no owner name configured, set `"label_source": "human"`; no personal name is assumed. Apply with `python3 scripts/acr.py review --apply <reviewed.json> --out $OUT` (pass the same `--owner-name` when you use one). Items left unreviewed stay marked "draft label".
 5. **Render** — `python3 scripts/acr.py render --in $OUT/report.json --out $OUT --print`.
 6. **PDF** — `python3 scripts/acr.py pdf --out $OUT` (skipped with a message when Chrome is missing).
-7. **Optional, needs Alex's go — measured OpenRouter spend**: with a regular inference key in the environment, `OPENROUTER_API_KEY=… python3 scripts/acr.py measure-openrouter --out $OUT` before step 3. Without the key the file says `unavailable` and nothing else changes.
-8. **Optional, needs Alex's go — Mac export merge**: `python3 scripts/acr.py rollup … --device-usage <device-usage-mac.json>` (see Gaps and gates).
+7. **Optional, needs the user's approval, measured OpenRouter spend**: with a regular inference key in the environment, `OPENROUTER_API_KEY=… python3 scripts/acr.py measure-openrouter --out $OUT` before step 3. Without the key the file says `unavailable` and nothing else changes.
+8. **Optional, needs the user's approval, additional device export**: `python3 scripts/acr.py rollup … --device-usage <device-usage-mac.json>` (see Gaps and gates).
 9. Return absolute paths, the skill slug `agent-cost-report`, the headline dollars with their label, the mistakes line, the wins, PDF yes/no, and how the report answers the five product questions.
 
 ## Gaps and gates
 
-Each of these needs Alex's explicit go; the report shows the honest fallback until then.
+The optional credential and device steps need the report owner's explicit approval. Without those inputs, keep the report's unavailable or extrapolated labels.
 
-- **OpenRouter key (needs Alex)** — a regular inference `OPENROUTER_API_KEY` supplied as an environment variable through the house's secure secret flow; never a management or provisioning key, never read from a settings file, never printed or written to any output. The per-key endpoint gives UTC day/week/month snapshots, so the figure is shown with its bucket label and switches the hero to MEASURED only when the bucket fully covers the report window. A range-by-day source (`/api/v1/activity`) exists but needs a management key, so it is not implemented (G5).
-- **Mac transcripts (needs Alex)** — sessions from Alex's Mac have no transcript on the box, so their cost is EXTRAPOLATED (low confidence) until a device export is merged. Either Alex runs, on the Mac, from a plain checkout of this skill (system `python3` 3.9+): `python3 scripts/acr.py collect --export-device mac --start YYYY-MM-DD --end YYYY-MM-DD --out ~/acr-export` and shares `~/acr-export/device-usage-mac.json` (ids, timestamps, token counts, model names; no prompt or observation text, no settings, no paths); or, only after Alex's explicit go for that specific run (window, machine, destination named), an orchestrating agent runs the same command on the registered Mac through the house's registered-machine tooling and copies only `device-usage-mac.json` to the box. A go for one run is not a go for the next (G6 covered Sep 18–26 only). Merge with `--device-usage`; joined sessions flip to `estimated_usage` with `device: mac`.
-- **Grok Bot (ALWAYS unavailable, no seat count)** — Grok Bot is Cursor's cloud agent. Cursor shows its weekly usage only on the plan screen; there is no API or export, and the house has no xAI key for it. The report says exactly "Grok Bot usage: unavailable" (G4): no dollars, no guessed per-seat price, no seat count. A figure Alex supplies by hand would be entered as `measured_manual` with `entered_by: Alex` and the date, never inferred; that would be a new decision.
-- **Wins from GitHub (read-only)** — besides box transcripts and ship observations, `rollup` lists merged PRs with `gh pr list --state merged` for the repos in `--wins-repo` (default `thedotmack/claude-mem`), filtered by merge time inside the PT window and deduplicated by repo and PR number. When `gh` is missing, unauthenticated or rate-limited, that source reads "unavailable" in Details and the report still completes; it is never a zero. `--no-gh` turns every gh call off.
+- **OpenRouter key (needs the user's approval)**: a regular inference `OPENROUTER_API_KEY` supplied as an environment variable through the user's secure credential mechanism; never a management or provisioning key, never read from a settings file, never printed or written to any output. The per-key endpoint gives UTC day/week/month snapshots, so the figure is shown with its bucket label and switches the hero to MEASURED only when the bucket fully covers the report window. A range-by-day source (`/api/v1/activity`) exists but needs a management key, so it is not implemented (G5).
+- **Additional devices (optional, needs the user's approval)**: if relevant sessions exist on another device, merge a usage export to replace extrapolated cost with token-based estimates. For example, the device owner can run `python3 scripts/acr.py collect --export-device mac --start YYYY-MM-DD --end YYYY-MM-DD --out ~/acr-export` from a checkout of this skill (Python 3.9+) and share `~/acr-export/device-usage-mac.json`. This export contains IDs, timestamps, token counts and model names, without prompt or observation text, settings or paths. An agent may run the export and transfer only that file through authorized device tooling after the user approves the specific window, device and destination. Approval for one run does not authorize another. Merge with `--device-usage`; joined sessions become `estimated_usage` with the export's device label. Skip this step when there is no additional device.
+- **Grok Bot usage (optional service)**: this report does not retrieve Grok Bot account usage and shows "Grok Bot usage: unavailable". Do not infer dollars or seat counts. A future manual measurement would need the actual submitter's name and date, rather than a fixed identity.
+- **Wins from GitHub (read-only)** — besides box transcripts and ship observations, `rollup` lists merged PRs with `gh pr list --state merged` for the repos in `--wins-repo` (disabled unless supplied; repeat the flag to select multiple repositories), filtered by merge time inside the PT window and deduplicated by repo and PR number. This explicit source lists repository-wide activity, not just PRs authored by you. When `gh` is missing, unauthenticated or rate-limited, that source reads "unavailable" in Details and the report still completes; it is never a zero. `--no-gh` turns every gh call off.
 - **Win cost (unmeasured until R4)** — sessions are not linked to PRs today, so every win reads "unmeasured (session not linked to PR)". Once commits carry a `Claude-Session: <content_session_id>` trailer (G13: trailer only, bare id), PR and publish wins get `ESTIMATED · session-linked` costs. There is no fallback estimate (G11).
-- **Merge to main, npm publish, `/version-bump`** — each needs Alex's separate go. Pushing the work branch and opening the PR are routine.
+- **Merge to main, npm publish, `/version-bump`**: each needs the repository owner's separate approval. Follow the repository's contribution rules for branches and pull requests.
 
 ## Keeping copies in sync
 

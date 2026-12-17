@@ -21,12 +21,16 @@ export interface RecordedRequest {
   path: string;
   query: URLSearchParams;
   authorization: string | null;
+  /** The local API token header (#5141) the request carried. */
+  localApiToken: string | null;
+  teamViewer?: boolean;
   userId: string | null;
   body: unknown;
 }
 
 export interface MockReply {
   status?: number;
+  headers?: Record<string, string>;
   body?: unknown;
   /** Send this text as the body instead of JSON. */
   raw?: string;
@@ -44,17 +48,30 @@ export interface TeamBrainMockState {
   status: MockReply | null;
   /** Replaces the worker's /api/health answer. */
   health: MockReply | null;
+  /** Replaces the worker's POST /api/admin/restart answer; the worker then does not restart. */
+  restart: MockReply | null;
+  /** The worker's GET /api/setup/state answer; null answers 404 (no such route). */
+  setupState: MockReply | null;
+  /** When set, worker routes other than GET /api/health need this local API token (#5141), as the real guard does. */
+  localApiToken: string | null;
   teams: Array<Record<string, unknown>>;
   brief: MockReply;
   search: MockReply;
   board: MockReply;
+  memories: MockReply;
   membership: MockReply;
   leave: MockReply;
   projects: string[];
   workerPid: number;
+  /** The worker's GET and POST /api/teambrain/sharing; null answers 404 (a worker without the route). */
+  sharing: MockReply | null;
+  /** Replaces the answer to the POST. */
+  sharingSave: MockReply | null;
   syncConfigured: boolean;
   /** What /api/sync/status reports after a restart. */
   syncConfiguredAfterRestart: boolean;
+  /** Replaces the worker's /api/sync/status answer (e.g. a backlog or an HTTP failure). */
+  syncStatus: MockReply | null;
   /** The bearer and user id TeamBrain calls must carry. */
   expectedToken: string;
   expectedUserId: string;
@@ -87,8 +104,10 @@ function json(body: unknown, status = 200): Response {
 
 async function reply(answer: MockReply, fallback: unknown): Promise<Response> {
   if (answer.delayMs) await new Promise(resolve => setTimeout(resolve, answer.delayMs));
-  if (answer.raw !== undefined) return new Response(answer.raw, { status: answer.status ?? 200 });
-  return json(answer.body ?? fallback, answer.status ?? 200);
+  const response = answer.raw !== undefined ? new Response(answer.raw, { status: answer.status ?? 200 })
+    : json(answer.body ?? fallback, answer.status ?? 200);
+  for (const [key, value] of Object.entries(answer.headers ?? {})) response.headers.set(key, value);
+  return response;
 }
 
 export async function startTeamBrainMock(overrides: Partial<TeamBrainMockState> = {}): Promise<TeamBrainMock> {
@@ -112,6 +131,8 @@ export async function startTeamBrainMock(overrides: Partial<TeamBrainMockState> 
         path: url.pathname,
         query: url.searchParams,
         authorization: request.headers.get('authorization'),
+        localApiToken: request.headers.get('x-claude-mem-token'),
+        ...(request.headers.has('x-cmem-team-viewer') ? { teamViewer: true } : {}),
         userId: request.headers.get('x-user-id'),
         body,
       };
@@ -133,11 +154,16 @@ export async function startTeamBrainMock(overrides: Partial<TeamBrainMockState> 
       }
       if (route === 'POST /api/pro/trial/poll') return state.poll ? reply(state.poll, {}) : json(state.readyBody);
 
+      if (url.pathname === '/api/teambrain/sharing') {
+        const sharing = request.method === 'POST' && state.sharing ? state.sharingSave ?? state.sharing : state.sharing;
+        return sharing ? reply(sharing, {}) : json({ error: 'Not found' }, 404);
+      }
       if (url.pathname.startsWith('/api/teambrain/')) {
         if (recorded.authorization !== `Bearer ${state.expectedToken}` || recorded.userId !== state.expectedUserId) {
           return json({ error: 'unauthorized' }, 401);
         }
         if (route === 'GET /api/teambrain/cli/status') return state.status ? reply(state.status, {}) : json({ teams: state.teams });
+        if (route === 'GET /api/teambrain/cli/memories') return reply(state.memories, { scopes: [], memories: [], next: null });
         if (route === 'GET /api/teambrain/cli/board') return reply(state.board, { lists: [], findings: [] });
         if (route === 'POST /api/teambrain/cli/membership') return reply(state.membership, { ok: true });
         if (route === 'POST /api/teambrain/cli/leave') {
@@ -152,13 +178,35 @@ export async function startTeamBrainMock(overrides: Partial<TeamBrainMockState> 
       }
 
       if (route === 'GET /api/health') return state.health ? reply(state.health, {}) : json({ status: 'ok', pid: state.workerPid });
+      if (state.localApiToken && !url.pathname.startsWith('/api/teambrain/') && !url.pathname.startsWith('/api/pro/')
+        && !url.pathname.startsWith('/api/installer/') && recorded.localApiToken !== state.localApiToken) {
+        return json({ error: 'Unauthorized', message: 'Missing or invalid local API token' }, 401);
+      }
+      if (route === 'GET /api/setup/state' && state.setupState) return reply(state.setupState, {});
+      if (route === 'POST /api/admin/restart' && state.restart) return reply(state.restart, {});
       if (route === 'POST /api/admin/restart') {
         state.workerPid += 1;
         state.syncConfigured = state.syncConfiguredAfterRestart;
         return json({ status: 'restarting' });
       }
       if (route === 'GET /api/sync/status') {
-        return json(state.syncConfigured ? { configured: true, hub: { reachable: true, error: null } } : { configured: false });
+        if (state.syncStatus) return reply(state.syncStatus, {});
+        return json(state.syncConfigured
+          ? {
+            configured: true,
+            pending: { observations: 0, summaries: 0, prompts: 0, workState: 0, mutations: 0, tombstones: 0 },
+            lastFlushAt: null,
+            health: { state: 'ok', message: null },
+            hub: { reachable: true, error: null },
+            // The worker always adds the composed state (ViewerSyncService.statusWithProbe).
+            sync: {
+              configured: true,
+              state: 'current',
+              message: 'Shared records are current with the last confirmed cloud check.',
+              upload: { pending: 0, lastSuccessAt: null, error: null },
+            },
+          }
+          : { configured: false });
       }
       if (route === 'GET /api/projects') return json({ projects: state.projects, sources: [], projectsBySource: {} });
 
@@ -173,16 +221,23 @@ export async function startTeamBrainMock(overrides: Partial<TeamBrainMockState> 
     poll: null,
     status: null,
     health: null,
+    restart: null,
+    setupState: null,
+    localApiToken: null,
     teams: [{ ...MOCK_TEAM, role: 'member', broadcasting: false, projects: null, seats_used: 2, seat_limit: 5 }],
     brief: {},
     search: {},
     board: {},
+    memories: {},
     membership: {},
     leave: {},
     projects: ['proj-a', 'proj-b'],
     workerPid: 100,
+    sharing: null,
+    sharingSave: null,
     syncConfigured: false,
     syncConfiguredAfterRestart: true,
+    syncStatus: null,
     expectedToken: MOCK_SEAT_SETUP_TOKEN,
     expectedUserId: MOCK_SEAT_USER_ID,
     ...overrides,

@@ -13,11 +13,12 @@
  * never used). No `/opt/homebrew/bin` or
  * `/usr/local/bin` symlink (SPIKE Decision 2).
  */
-import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'fs';
+import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, renameSync, rmSync, statSync } from 'fs';
 import { spawnSync, type SpawnSyncReturns } from 'child_process';
 import { homedir } from 'os';
 import { posix as posixPath, win32 as windowsPath } from 'path';
 import { buildSpawnSyncInvocation } from '../shared/spawn.js';
+import { writeTextFileAtomic } from '../shared/atomic-json.js';
 import { sanitizeEnv } from '../supervisor/env-sanitizer.js';
 import { LAUNCHER_PROTOCOL } from './launcher-protocol.js';
 import { MINIMUM_BUN_VERSION_FOR_BUN_BE_BUN, MINIMUM_BUN_VERSION_FOR_SIGNED_LAUNCHER_ON_DARWIN, bunVersionHonoursBunBeBun, bunVersionHonoursMacosSignatureFix } from './bun-be-bun-support.js';
@@ -184,20 +185,59 @@ function sleepSync(milliseconds: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
 }
 
+/** Runs one `--version` probe, so tests can stand in for the OS's verdict. */
+export type LauncherVersionProbeRunner = (binaryPath: string, timeoutMs?: number) => LauncherVersionProbe;
+
 /**
  * Probes a just-compiled launcher. On Windows, antivirus can hold a new .exe
  * open while it scans it, so the first launch fails to start; that case gets
  * one retry after a pause.
  */
-function probeCompiledLauncher(binaryPath: string, platform: NodeJS.Platform): LauncherVersionProbe {
+function probeCompiledLauncher(
+  binaryPath: string,
+  platform: NodeJS.Platform,
+  probeLauncher: LauncherVersionProbeRunner,
+): LauncherVersionProbe {
   const timeoutMs = platform === 'win32' ? WINDOWS_LAUNCHER_VERSION_PROBE_TIMEOUT_MS : LAUNCHER_VERSION_PROBE_TIMEOUT_MS;
-  const firstProbe = probeLauncherVersion(binaryPath, timeoutMs);
+  const firstProbe = probeLauncher(binaryPath, timeoutMs);
   if (platform !== 'win32' || !firstProbe.failedToStart) return firstProbe;
   sleepSync(WINDOWS_COMPILED_PROBE_RETRY_DELAY_MS);
-  return probeLauncherVersion(binaryPath, timeoutMs);
+  return probeLauncher(binaryPath, timeoutMs);
+}
+
+/**
+ * Windows reports an App Control block as a spawn failure (`could not start`)
+ * or as the process exiting with an NTSTATUS code in formatExitStatus's
+ * `exited <decimal> (0x<hex>)` shape: STATUS_ACCESS_DENIED (0xC0000022),
+ * STATUS_INVALID_IMAGE_HASH (0xC0000428, Code Integrity refusing an unsigned
+ * image), or STATUS_IMAGE_CERT_EXPIRED / STATUS_IMAGE_CERT_REVOKED
+ * (0xC0000605 / 0xC0000606). The decimal may be signed when the runtime
+ * reports the status as an int32. Anything else, including a crash such as
+ * STATUS_DLL_INIT_FAILED, stays a launcher failure: the fallback marker is
+ * permanent, so a one-off failure must not pin the machine to Node.
+ */
+const WINDOWS_EXECUTION_BLOCK_FAILURE = /^(could not start\b|exited -?\d+ \(0x(C0000022|C0000428|C0000605|C0000606)\)(:|$))/i;
+
+/**
+ * True when the launcher could not be executed at all, rather than answering
+ * with the wrong protocol. A compiled launcher that the OS or
+ * an App Control policy refuses to start is exactly the case a Node fallback
+ * can serve, so the installer hands the decision to the caller instead of
+ * failing the whole install. `failedToStart` also covers a plain permission
+ * error on POSIX, where the same fallback is useful.
+ */
+export function isLauncherExecutionBlock(platform: NodeJS.Platform, probe: LauncherVersionProbe): boolean {
+  if (probe.protocol !== null) return false;
+  if (probe.failedToStart) return true;
+  return platform === 'win32' && probe.failure !== null && WINDOWS_EXECUTION_BLOCK_FAILURE.test(probe.failure);
 }
 
 const DEFAULT_WINDOWS_PATH_EXTENSIONS = '.COM;.EXE;.BAT;.CMD';
+
+/** Returns the directory represented by one PATH entry. */
+export function pathEntryDirectory(pathEntry: string): string {
+  return pathEntry.trim().replace(/^"(.*)"$/, '$1');
+}
 
 /**
  * First `<dir>/<name>` on a PATH value, no spawn. On Windows each directory is
@@ -218,7 +258,7 @@ export function findExecutableOnPath(
       .map((extension) => `${executableName}${extension.toLowerCase()}`)
     : [executableName];
   for (const pathEntry of pathValue.split(pathDelimiter)) {
-    const directory = pathEntry.trim().replace(/^"(.*)"$/, '$1');
+    const directory = pathEntryDirectory(pathEntry);
     if (!directory) continue;
     for (const candidateFileName of candidateFileNames) {
       const candidatePath = platformPath.join(directory, candidateFileName);
@@ -226,6 +266,26 @@ export function findExecutableOnPath(
     }
   }
   return null;
+}
+
+/**
+ * Whether a Windows session-start self-heal whose launcher is already placed
+ * still edits the user Path. While this session can resolve `claude-mem` on
+ * PATH at all, there is nothing to repair — and a shadowing copy is not a
+ * Path problem — so no hidden PowerShell runs (#5835). When `claude-mem` is
+ * nowhere on the session's PATH, no restart of Claude Code can fix the
+ * session, and the persistent user Path may be the thing that is broken: an
+ * install-time write that failed, or a directory later removed from the user
+ * Path, would otherwise warn on every session and never heal. That repair
+ * runs here, at most once per version folder, gated by `claimSelfHealAttempt`
+ * (#6499).
+ */
+export function windowsSelfHealEditsUserPath(options: {
+  claudeMemFoundOnPath: string | null;
+  claimSelfHealAttempt: () => boolean;
+}): boolean {
+  if (options.claudeMemFoundOnPath !== null) return false;
+  return options.claimSelfHealAttempt();
 }
 
 // ---------------------------------------------------------------------------
@@ -251,10 +311,22 @@ export function detectShellConfigFile(
   return { path: posixPath.join(homeDirectory, '.bashrc'), shell: 'bash' };
 }
 
+/**
+ * The directory as one single-quoted fish word. fish splits a bare word on
+ * whitespace and expands `$` and `(...)` inside double quotes too, so a home
+ * directory with a space wrote two PATH entries and a name with metacharacters
+ * made this line run something else at every shell start. Inside single quotes
+ * fish treats only `\'` and `\\` as escapes, which is what the two replacements
+ * keep intact.
+ */
+function fishQuotedWord(value: string): string {
+  return `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
+}
+
 /** The PATH line the installer writes for this shell (and that uninstall names). */
 function shellPathExportLine(shell: 'zsh' | 'bash' | 'fish', localBinDirectory: string): string {
   return shell === 'fish'
-    ? `set -gx PATH ${localBinDirectory} $PATH`
+    ? `set -gx PATH ${fishQuotedWord(localBinDirectory)} $PATH`
     : 'export PATH="$HOME/.local/bin:$PATH"';
 }
 
@@ -266,12 +338,23 @@ export type ShellPathSetupOutcome =
   | 'already-on-path'
   | 'rc-file-already-configured'
   | 'rc-file-updated'
-  | 'rc-file-update-failed';
+  | 'rc-file-update-failed'
+  | 'rc-file-skipped';
+
+/** Set to 1 or true to keep the installer from editing shell rc files. */
+export const SKIP_SHELL_RC_ENV_VAR = 'CLAUDE_MEM_SKIP_SHELL_RC';
+
+/** Whether the person asked the installer to leave shell rc files alone. */
+export function isShellRcSkipRequested(environmentVariables: NodeJS.ProcessEnv): boolean {
+  const value = environmentVariables[SKIP_SHELL_RC_ENV_VAR];
+  return value !== undefined && ['1', 'true'].includes(value.trim().toLowerCase());
+}
 
 /**
  * Appends `export PATH="$HOME/.local/bin:$PATH"` to the user's shell rc when
  * `~/.local/bin` is not on PATH and the rc does not already mention it, then
  * prepends it to this process's PATH. Never rewrites existing rc content.
+ * `CLAUDE_MEM_SKIP_SHELL_RC=1` skips the rc edit and returns 'rc-file-skipped'.
  */
 export function ensureLocalBinOnShellPath(options: {
   purposeLabel: string;
@@ -283,14 +366,24 @@ export function ensureLocalBinOnShellPath(options: {
   const localBinDirectory = posixPath.join(host.homeDirectory, '.local', 'bin');
 
   const currentPath = host.environmentVariables.PATH ?? '';
-  if (currentPath.split(':').includes(localBinDirectory)) return 'already-on-path';
+  if (currentPath.split(':').some((entry) => entry.replace(/\/+$/, '') === localBinDirectory)) return 'already-on-path';
+
+  if (isShellRcSkipRequested(host.environmentVariables)) {
+    logger.info(
+      `${SKIP_SHELL_RC_ENV_VAR} is set, so ${purposeLabel} left your shell rc files alone. `
+      + `Keep ${localBinDirectory} on your PATH yourself.`,
+    );
+    return 'rc-file-skipped';
+  }
 
   const { path: configFile, shell } = detectShellConfigFile(
     host.homeDirectory,
     host.environmentVariables.SHELL ?? '',
     host.platform,
   );
-  const binPathLiteral = '$HOME/.local/bin';
+  // The spellings an rc uses for this directory: the absolute path, $HOME,
+  // ${HOME} and the unquoted tilde form.
+  const binPathLiterals = [localBinDirectory, '$HOME/.local/bin', '${HOME}/.local/bin', '~/.local/bin'];
   const exportLine = shellPathExportLine(shell, localBinDirectory);
 
   let existingContent = '';
@@ -311,20 +404,30 @@ export function ensureLocalBinOnShellPath(options: {
   }
 
   let outcome: ShellPathSetupOutcome;
-  if (existingContent.includes(localBinDirectory) || existingContent.includes(binPathLiteral)) {
+  // The exact line this installer writes counts as configured too. A directory that
+  // needs shell quoting (an apostrophe, a backslash) is escaped in the rc, so its raw
+  // spelling is no longer a substring and a second run would append a duplicate block.
+  if (binPathLiterals.some((literal) => existingContent.includes(literal))
+    || existingContent.includes(exportLine)) {
     logger.info(`${purposeLabel} PATH already configured in ${configFile}`);
     outcome = 'rc-file-already-configured';
   } else {
     try {
       const trailingNewline = existingContent.length === 0 || existingContent.endsWith('\n') ? '' : '\n';
       const appendedBlock = `${trailingNewline}\n${shellPathSetupMarkerComment(purposeLabel)}\n${exportLine}\n`;
-      writeFileSync(configFile, existingContent + appendedBlock, 'utf-8');
+      // The user's own shell rc: a crash mid-write must leave the previous
+      // contents, never a truncated file, so write through the shared helper.
+      writeTextFileAtomic(configFile, existingContent + appendedBlock);
       logger.success(`Added ${purposeLabel} to PATH in ${configFile}`);
       outcome = 'rc-file-updated';
     } catch (error: unknown) {
       // [ANTI-PATTERN IGNORED]: surfaced through the caller's logger together with the manual remediation command.
       logger.warn(`Could not update ${configFile}: ${error instanceof Error ? error.message : String(error)}`);
-      logger.info(`Run manually: echo '${exportLine}' >> ${configFile}`);
+      // The hint is meant to be copied into the user's own shell, and the fish line
+      // carries single quotes of its own: escaped the POSIX and fish way (close the
+      // quote, escape one, reopen it) so the copied command cannot end the quote early
+      // and drop the directory's protection.
+      logger.info(`Run manually: echo '${exportLine.replace(/'/g, "'\\''")}' >> ${configFile}`);
       return 'rc-file-update-failed';
     }
   }
@@ -338,7 +441,7 @@ export function ensureLocalBinOnShellPath(options: {
 // ---------------------------------------------------------------------------
 
 function normalizeWindowsPathEntry(pathEntry: string): string {
-  return pathEntry.trim().replace(/^"(.*)"$/, '$1').replace(/[\\/]+$/, '').toLowerCase();
+  return pathEntryDirectory(pathEntry).replace(/[\\/]+$/, '').toLowerCase();
 }
 
 /**
@@ -498,6 +601,12 @@ export function ensureDirectoryOnWindowsUserPath(options: {
   const host = options.host ?? currentLauncherHostEnvironment();
   const runPowerShell = options.runPowerShell ?? runPowerShellHidden;
 
+  // Already on this process's PATH (inherited from the user or machine Path):
+  // nothing to edit, so no hidden PowerShell spawn, which antivirus
+  // heuristics flag (#5830).
+  const currentProcessPath = host.environmentVariables.PATH ?? '';
+  if (appendDirectoryToWindowsPathValue(currentProcessPath, directory).alreadyPresent) return 'already-on-user-path';
+
   const powerShellResult = runPowerShell(WINDOWS_USER_PATH_APPEND_SCRIPT, {
     [LAUNCHER_DIRECTORY_ENVIRONMENT_VARIABLE]: directory,
   });
@@ -516,7 +625,6 @@ export function ensureDirectoryOnWindowsUserPath(options: {
     logger.info(`Add ${directory} to your user Path (Settings → System → About → Advanced system settings → Environment Variables).`);
     return 'user-path-update-failed';
   }
-  const currentProcessPath = host.environmentVariables.PATH ?? '';
   host.environmentVariables.PATH = appendDirectoryToWindowsPathValue(currentProcessPath, directory).updatedPathValue;
   return outcome;
 }
@@ -580,6 +688,13 @@ const runCodesignCommand = (codesignArguments: readonly string[]): ReturnType<La
   };
 };
 
+export function verifyLauncherSignature(
+  binaryPath: string,
+  runCommand: (args: readonly string[]) => ReturnType<LauncherCodesignRunner> = runCodesignCommand,
+): ReturnType<LauncherCodesignRunner> {
+  return runCommand(['--verify', '--strict', binaryPath]);
+}
+
 /** The `codesign` argv lists that ad-hoc sign `binaryPath`, in the order they must run. */
 const adhocCodesignArguments = (binaryPath: string): [clearSignature: string[], sign: string[]] => [
   ['--remove-signature', binaryPath],
@@ -617,7 +732,7 @@ export function createAdhocCodesigner(
     runCommand(clearSignature);
     const signed = runCommand(sign);
     if (signed.status !== 0) return signed;
-    return runCommand(['--verify', '--strict', binaryPath]);
+    return verifyLauncherSignature(binaryPath, runCommand);
   };
 }
 
@@ -625,10 +740,12 @@ const runAdhocCodesign = createAdhocCodesigner(runCodesignCommand);
 
 /**
  * Who runs the ensure flow. The SessionStart self-heal never downgrades (an
- * installed protocol >= ours is current) and skips the Windows registry
- * check (a PowerShell spawn) when nothing was placed, to keep session start
- * cheap. The npx installer wants an exact protocol match, warns on a newer
- * one, and always re-checks the user Path.
+ * installed protocol >= ours is current) and keeps session start cheap by
+ * skipping the Windows registry check (a PowerShell spawn) unless nothing
+ * was placed and `claude-mem` is nowhere on the session PATH — the one
+ * repair a version folder then makes so a lost user Path entry heals itself
+ * (#6499, windowsSelfHealEditsUserPath). The npx installer wants an exact
+ * protocol match, warns on a newer one, and always re-checks the user Path.
  */
 export type LauncherEnsureInvocationContext = 'npx-installer' | 'session-start-self-heal';
 
@@ -637,7 +754,8 @@ export type LauncherEnsureStatus =
   | 'newer-protocol-kept'
   | 'installed'
   | 'bun-not-found'
-  | 'foreign-binary-kept';
+  | 'foreign-binary-kept'
+  | 'launcher-execution-blocked';
 
 export interface LauncherEnsureResult {
   status: LauncherEnsureStatus;
@@ -650,7 +768,8 @@ type ExistingLauncherBinary =
   | { kind: 'dangling-symlink' }
   | { kind: 'foreign'; reason: string }
   | { kind: 'launcher'; protocol: number }
-  | { kind: 'killed-launcher'; signal: NodeJS.Signals };
+  | { kind: 'killed-launcher'; signal: NodeJS.Signals }
+  | { kind: 'blocked-launcher'; failure: string };
 
 /**
  * The strings that `bun build --compile` embeds from claude-mem-launcher.ts:
@@ -706,21 +825,32 @@ export function launcherFileEmbedsBundle(filePath: string): boolean {
  * What sits at the launcher path. A symlink, or anything whose `--version` is
  * not a bare integer, is someone else's `claude-mem` (e.g. the npm CLI) and is
  * never overwritten. A dangling symlink (an old plugin-cache link whose target
- * is gone) is dead weight and may be replaced. The exception is a file that
- * embeds the launcher bundle and whose probe was killed by a signal: macOS 27
- * SIGKILLs a launcher whose code signature it rejects (#5247), and that copy is
- * ours to rebuild.
+ * is gone) is dead weight and may be replaced. Two exceptions are files that
+ * embed the launcher bundle, so they are ours:
+ * - a probe killed by a signal: macOS 27 SIGKILLs a launcher whose code
+ *   signature it rejects (#5247), and that copy is rebuilt;
+ * - on Windows, a probe that Smart App Control / WDAC refused
+ *   (isLauncherExecutionBlock): a launcher placed before the policy started
+ *   enforcing is blocked on every hook exec (#5451), and that copy can never
+ *   run under the policy, so the caller switches the hooks to Node (#7060).
  */
-function inspectExistingLauncherBinary(binaryPath: string): ExistingLauncherBinary {
+export function inspectExistingLauncherBinary(
+  binaryPath: string,
+  platform: NodeJS.Platform,
+  probeLauncher: LauncherVersionProbeRunner = probeLauncherVersion,
+): ExistingLauncherBinary {
   const linkStats = lstatSync(binaryPath, { throwIfNoEntry: false });
   if (!linkStats) return { kind: 'absent' };
   if (linkStats.isSymbolicLink()) {
     return existsSync(binaryPath) ? { kind: 'foreign', reason: 'it is a symlink' } : { kind: 'dangling-symlink' };
   }
-  const versionProbe = probeLauncherVersion(binaryPath);
+  const versionProbe = probeLauncher(binaryPath);
   if (versionProbe.protocol !== null) return { kind: 'launcher', protocol: versionProbe.protocol };
   if (versionProbe.signal !== null && launcherFileEmbedsBundle(binaryPath)) {
     return { kind: 'killed-launcher', signal: versionProbe.signal };
+  }
+  if (platform === 'win32' && isLauncherExecutionBlock(platform, versionProbe) && launcherFileEmbedsBundle(binaryPath)) {
+    return { kind: 'blocked-launcher', failure: versionProbe.failure ?? 'the start was refused' };
   }
   return { kind: 'foreign', reason: `--version ${versionProbe.failure}` };
 }
@@ -854,7 +984,9 @@ function moveCompiledLauncherIntoPlace(
  * LauncherEnsureInvocationContext) nothing is compiled, but the cheap PATH
  * step still runs. `resolveBunPath` runs only when a compile is needed.
  * A foreign `claude-mem` at the launcher path is never replaced; a launcher of
- * ours that a signal killed on exec is rebuilt (#5247).
+ * ours that a signal killed on exec is rebuilt (#5247), and one a Windows
+ * app-control policy refuses is removed and reported as
+ * `launcher-execution-blocked`, the same as a refused fresh compile (#7060).
  * Throws on a missing bundle, a Bun older than 1.2.16 (#4933), a Windows Bun
  * path with no ASCII form (#5038), a failed compile or an unusable result,
  * and on macOS when signing fails while an older launcher of ours still runs
@@ -870,9 +1002,20 @@ export function ensureLauncherOnPath(options: {
   readBunVersion?: LauncherBunVersionReader;
   runCodesign?: LauncherCodesignRunner;
   runPowerShell?: PowerShellRunner;
+  /**
+   * Gates the one Windows user-Path repair a session-start self-heal makes
+   * when `claude-mem` is nowhere on the session PATH
+   * (windowsSelfHealEditsUserPath). The bundled ensure-launcher claims a
+   * marker in the version folder, so at most one repair runs per version; a
+   * caller without a gate always attempts the (idempotent) repair.
+   */
+  claimWindowsUserPathSelfHealAttempt?: () => boolean;
   placementFileOperations?: LauncherPlacementFileOperations;
+  /** Stands in for the `--version` probes of the existing and the compiled binary. */
+  probeLauncher?: LauncherVersionProbeRunner;
 }): LauncherEnsureResult {
   const { logger, invocationContext } = options;
+  const probeLauncher = options.probeLauncher ?? probeLauncherVersion;
   const host = options.host ?? currentLauncherHostEnvironment();
   const platformPath = pathModuleFor(host.platform);
   const binDirectory = resolveLauncherBinDirectory(host);
@@ -880,14 +1023,41 @@ export function ensureLauncherOnPath(options: {
 
   const runPathSetup = (binaryWasJustPlaced: boolean) => {
     if (host.platform !== 'win32') return ensureLocalBinOnShellPath({ purposeLabel: 'claude-mem', logger, host });
-    if (!binaryWasJustPlaced && invocationContext === 'session-start-self-heal') return null;
+    if (!binaryWasJustPlaced && invocationContext === 'session-start-self-heal') {
+      const claudeMemFoundOnPath = findExecutableOnPath(
+        'claude-mem',
+        host.environmentVariables.PATH ?? '',
+        host.platform,
+        host.environmentVariables.PATHEXT,
+      );
+      if (!windowsSelfHealEditsUserPath({
+        claudeMemFoundOnPath,
+        claimSelfHealAttempt: options.claimWindowsUserPathSelfHealAttempt ?? (() => true),
+      })) return null;
+    }
     return ensureDirectoryOnWindowsUserPath({ directory: binDirectory, logger, host, runPowerShell: options.runPowerShell });
   };
 
-  const existingBinary = inspectExistingLauncherBinary(binaryPath);
+  const existingBinary = inspectExistingLauncherBinary(binaryPath, host.platform, probeLauncher);
   if (existingBinary.kind === 'foreign') {
     logger.warn(`${binaryPath} exists and is not the claude-mem hook launcher (${existingBinary.reason}); not replacing`);
     return { status: 'foreign-binary-kept', binaryPath, pathSetupOutcome: null };
+  }
+  if (existingBinary.kind === 'blocked-launcher') {
+    // Our launcher, placed before Smart App Control / WDAC started enforcing
+    // (#5451). It can never run under the policy, and left in place every
+    // `claude-mem` exec keeps raising a Windows Security notice, so it is
+    // removed. Recompiling would only build another blocked copy; the caller
+    // switches the hooks to the signed Node launcher instead.
+    logger.warn(`${binaryPath} is the claude-mem launcher, but it cannot be executed (--version ${existingBinary.failure}); Windows App Control may be blocking the unsigned launcher, so it is being removed`);
+    try {
+      rmSync(binaryPath, { force: true });
+    } catch (removalError: unknown) {
+      // [ANTI-PATTERN IGNORED]: the Node fallback works whether or not the
+      // blocked copy is gone; the warning names the file to delete by hand.
+      logger.warn(`Could not remove ${binaryPath}: ${removalError instanceof Error ? removalError.message : String(removalError)}`);
+    }
+    return { status: 'launcher-execution-blocked', binaryPath, pathSetupOutcome: null };
   }
   if (existingBinary.kind === 'killed-launcher') {
     // The file is our launcher, but the OS killed it before it could answer
@@ -963,8 +1133,16 @@ export function ensureLauncherOnPath(options: {
     }
     // Verified before the move: after it, a concurrent session may already
     // have renamed its own build over the target.
-    const compiledProbe = probeCompiledLauncher(temporaryOutfilePath, host.platform);
+    const compiledProbe = probeCompiledLauncher(temporaryOutfilePath, host.platform, probeLauncher);
     if (compiledProbe.protocol !== LAUNCHER_PROTOCOL) {
+      if (isLauncherExecutionBlock(host.platform, compiledProbe)) {
+        // Windows Smart App Control / WDAC (and some antivirus sandboxes)
+        // refuse to start the freshly compiled, unsigned .exe. Executing the
+        // temporary probe is what triggers the block; the caller switches the
+        // installed hooks to the signed Node launcher instead.
+        logger.warn(`${binaryPath} cannot be executed (--version ${compiledProbe.failure ?? 'printed no protocol'}); Windows App Control may be blocking the unsigned launcher`);
+        return { status: 'launcher-execution-blocked', binaryPath, pathSetupOutcome: null };
+      }
       const probeFailure = compiledProbe.failure ? ` (--version ${compiledProbe.failure})` : '';
       // An unusable signature is the usual reason the probe cannot run the
       // binary (macOS SIGKILLs it on exec), and its stderr is the actionable

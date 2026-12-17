@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import type { Request } from '../data.ts'
-import { freshlyUpdatedRequestIds, mergeRecentChanges, RECENT_CHANGES_KEPT, requestChanges } from './update-queue.ts'
+import { freshlyUpdatedRequestIds, requestChanges } from './update-queue.ts'
 
 const request = (id: string, contentFingerprint: string) => ({ id, contentFingerprint }) as Request
 
@@ -45,21 +45,5 @@ describe('requestChanges', () => {
   it('uses the title being written while a request has no title yet', () => {
     const untitled = live('u', 'working', null, { title: null, resolvesTo: { title: 'Pending title', summary: '' } })
     assert.equal(requestChanges([live('x', 'idle', null)], [live('x', 'idle', null), untitled], 1)[0].title, 'Pending title')
-  })
-})
-
-describe('mergeRecentChanges', () => {
-  const change = (requestId: string, at: number) => ({ kind: 'new' as const, requestId, title: requestId, at })
-
-  it('puts the newest first, keeps one entry per request, and caps the list', () => {
-    const recent = [change('a', 1), change('b', 1)]
-    assert.deepEqual(mergeRecentChanges(recent, [change('b', 2)]).map((entry) => `${entry.requestId}${entry.at}`), ['b2', 'a1'])
-    const many = Array.from({ length: RECENT_CHANGES_KEPT + 5 }, (_, index) => change(`r${index}`, 3))
-    assert.equal(mergeRecentChanges(recent, many).length, RECENT_CHANGES_KEPT)
-  })
-
-  it('returns the same list when nothing changed', () => {
-    const recent = [change('a', 1)]
-    assert.equal(mergeRecentChanges(recent, []), recent)
   })
 })

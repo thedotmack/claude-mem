@@ -6,6 +6,7 @@
 // - the LiveState, stage and next.who columns the wireframe needs.
 // One normalized status drives state, stage and whose move is next, so those fields agree by construction.
 import type { LiveState, Stage } from '../data.ts'
+import type { WorkViewLifecycle, WorkViewProgress } from './work-view-api-types.ts'
 
 export const STALE_AFTER_MS = 6 * 60 * 60 * 1000
 
@@ -26,10 +27,12 @@ export function normalizeRecordedStatus(value: unknown): string {
   return status
 }
 
-interface StatusItem { kind: string; status: string; lastUpdateEpoch?: number }
+/** `judgedStatus`: the recorded status Jev's label stands for (work-state-labels.mjs), shown instead of `status`. */
+interface StatusItem { kind: string; status: string; judgedStatus?: string | null; lastUpdateEpoch?: number }
 
 /** Item statuses only. Done needs an explicit lifecycle, so all-done items alone are `done` here and `unknown` after the override. */
-export function statusFor(items: StatusItem[], now: number): NormalizedStatus {
+export function statusFor(rawItems: StatusItem[], now: number): NormalizedStatus {
+  const items = rawItems.map((item) => item.judgedStatus ? { ...item, status: item.judgedStatus } : item)
   const states = items.map((item) => normalizeRecordedStatus(item.status))
   if (states.includes('needs-you')) return 'needs-you'
   if (states.includes('needs-review')) return 'needs-review'
@@ -66,10 +69,28 @@ export interface RequestStatusInput {
   progressState?: string | null
   /** The latest review's percent. 100 means the work is done, even while recorded items still say doing. */
   progressPercent?: number | null
+  /** The latest review recorded a move the owner has to make (its `ownerMove`) and nothing was recorded after it. The
+   * caller decides that (to-work-model.ts); this rule only reads it. */
+  ownerMoveRecorded?: boolean
 }
 
+/** An explicit lifecycle change after a review supersedes that review. */
+export function reviewIsNewerThanLifecycle(review: Pick<WorkViewProgress, 'checkedAt'>, lifecycle?: Partial<WorkViewLifecycle> | null): boolean {
+  if (!lifecycle?.explicit || !lifecycle.atEpoch) return true
+  const reviewedAt = Date.parse(review.checkedAt ?? '')
+  return Number.isFinite(reviewedAt) && reviewedAt >= lifecycle.atEpoch
+}
+
+/** A recorded owner move remains current only until new evidence arrives. Call with a review that counts. */
+export function currentOwnerMove(review: WorkViewProgress | null, updatedAt: number) {
+  return review?.ownerMove && Date.parse(review.reviewedThrough ?? '') >= updatedAt ? review.ownerMove : null
+}
+
+/** What recorded items leave open: a review that counts decides these (done at 100%, or the owner's move). */
+const OPEN_STATUSES_A_CURRENT_REVIEW_OVERRIDES: NormalizedStatus[] = ['in-progress', 'todo', 'unknown', 'quiet']
+
 /** Lifecycle first (an explicit request_status / request_complete), then item statuses. */
-export function normalizeRequestStatus({ items, lifecycle, checked, progressState, progressPercent }: RequestStatusInput, now: number): NormalizedStatus {
+export function normalizeRequestStatus({ items, lifecycle, checked, progressState, progressPercent, ownerMoveRecorded }: RequestStatusInput, now: number): NormalizedStatus {
   let status = statusFor(items, now)
   const recordedStatus = lifecycle?.explicit ? normalizeRecordedStatus(lifecycle.status) : null
   const lifecycleStatus = !lifecycle?.explicit ? null
@@ -81,7 +102,9 @@ export function normalizeRequestStatus({ items, lifecycle, checked, progressStat
   if (lifecycleStatus && lifecycleStatus in STATUS) status = lifecycleStatus as NormalizedStatus
   if (progressState === 'shipped') status = 'shipped'
   // Reviewed as finished but not shipped: done, waiting on a person's check, never still "working" at 100%.
-  else if (progressPercent === 100 && ['in-progress', 'todo', 'unknown', 'quiet'].includes(status)) status = 'needs-review'
+  else if (progressPercent === 100 && OPEN_STATUSES_A_CURRENT_REVIEW_OVERRIDES.includes(status)) status = 'needs-review'
+  // Reviewed as waiting on the owner (confirm, reply, review, decide, merge): their move until something new is recorded.
+  else if (ownerMoveRecorded && OPEN_STATUSES_A_CURRENT_REVIEW_OVERRIDES.includes(status)) status = 'needs-you'
   if (checked && (status === 'done' || status === 'needs-review')) status = 'checked'
   return status
 }

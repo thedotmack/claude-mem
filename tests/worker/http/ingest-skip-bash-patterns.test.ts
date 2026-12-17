@@ -1,5 +1,8 @@
 
 import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
+import { readFileSync } from 'fs';
+import { join } from 'path';
+import { antigravityCliAdapter } from '../../../src/cli/adapters/antigravity-cli.js';
 import { ingestObservation, setIngestContext } from '../../../src/services/worker/http/shared.js';
 import { logger } from '../../../src/utils/logger.js';
 
@@ -8,9 +11,12 @@ import { logger } from '../../../src/utils/logger.js';
 // applied through the env override in SettingsDefaultsManager.loadFromFile.
 describe('ingestObservation — CLAUDE_MEM_SKIP_BASH_PATTERNS', () => {
   let prevPattern: string | undefined;
+  let prevMatchEverySegment: string | undefined;
 
   beforeEach(() => {
     prevPattern = process.env.CLAUDE_MEM_SKIP_BASH_PATTERNS;
+    prevMatchEverySegment = process.env.CLAUDE_MEM_SKIP_BASH_PATTERNS_MATCH_EVERY_SEGMENT;
+    delete process.env.CLAUDE_MEM_SKIP_BASH_PATTERNS_MATCH_EVERY_SEGMENT;
     setIngestContext({
       sessionManager: {} as any,
       dbManager: {} as any,
@@ -21,6 +27,8 @@ describe('ingestObservation — CLAUDE_MEM_SKIP_BASH_PATTERNS', () => {
   afterEach(() => {
     if (prevPattern === undefined) delete process.env.CLAUDE_MEM_SKIP_BASH_PATTERNS;
     else process.env.CLAUDE_MEM_SKIP_BASH_PATTERNS = prevPattern;
+    if (prevMatchEverySegment === undefined) delete process.env.CLAUDE_MEM_SKIP_BASH_PATTERNS_MATCH_EVERY_SEGMENT;
+    else process.env.CLAUDE_MEM_SKIP_BASH_PATTERNS_MATCH_EVERY_SEGMENT = prevMatchEverySegment;
   });
 
   const bash = (command: string) =>
@@ -35,6 +43,60 @@ describe('ingestObservation — CLAUDE_MEM_SKIP_BASH_PATTERNS', () => {
     process.env.CLAUDE_MEM_SKIP_BASH_PATTERNS = '^(ls|cat|pwd)\\b';
     const result = await bash('ls -la');
     expect(result).toEqual({ ok: true, status: 'skipped', reason: 'bash_pattern_excluded' });
+  });
+
+  it('keeps a compound command if any segment does not match in opt-in mode', async () => {
+    process.env.CLAUDE_MEM_SKIP_BASH_PATTERNS = '^(ls|cat|pwd)\\b';
+    process.env.CLAUDE_MEM_SKIP_BASH_PATTERNS_MATCH_EVERY_SEGMENT = 'true';
+    await expect(bash('cat a && rm -rf b')).rejects.toThrow();
+  });
+
+  it('skips only when every compound segment matches, respecting quoted separators', async () => {
+    process.env.CLAUDE_MEM_SKIP_BASH_PATTERNS = '^(ls|cat|pwd)\\b';
+    process.env.CLAUDE_MEM_SKIP_BASH_PATTERNS_MATCH_EVERY_SEGMENT = 'true';
+    expect(await bash('cat "a;b" && pwd; ls | cat')).toEqual({ ok: true, status: 'skipped', reason: 'bash_pattern_excluded' });
+  });
+
+  it('keeps ambiguous shell syntax in opt-in mode', async () => {
+    process.env.CLAUDE_MEM_SKIP_BASH_PATTERNS = '^(ls|cat|pwd)\\b';
+    process.env.CLAUDE_MEM_SKIP_BASH_PATTERNS_MATCH_EVERY_SEGMENT = 'true';
+    for (const command of ['ls $(touch x)', 'ls "$(touch x)"', 'ls > out', 'cat <(echo x)', 'ls `touch x`', 'ls "unterminated', 'ls \\', 'ls # comment', 'ls %VAR%', 'ls ^& rm', "ls '%VAR%'", "ls 'a & rm'", "ls ' >out'", "ls ' <in'", 'ls "a\nrm"']) {
+      await expect(bash(command)).rejects.toThrow();
+    }
+  });
+
+  it('applies the opt-in to PowerShell and Codex shell observations too', async () => {
+    process.env.CLAUDE_MEM_SKIP_BASH_PATTERNS = '^(ls|cat|pwd)\\b';
+    process.env.CLAUDE_MEM_SKIP_BASH_PATTERNS_MATCH_EVERY_SEGMENT = 'true';
+    for (const [toolName, toolInput] of [
+      ['PowerShell', { command: 'ls; rm -r b' }],
+      ['exec_command', { cmd: 'ls && rm -rf b' }],
+    ] as const) {
+      await expect(ingestObservation({ contentSessionId: 'test-session', toolName, toolInput, toolResponse: {} })).rejects.toThrow();
+    }
+  });
+
+  it('retains whole-command matching when the opt-in is absent', async () => {
+    process.env.CLAUDE_MEM_SKIP_BASH_PATTERNS = '^(ls|cat|pwd)\\b';
+    expect(await bash('cat a && rm -rf b')).toEqual({ ok: true, status: 'skipped', reason: 'bash_pattern_excluded' });
+  });
+
+  it('does not introduce skips for commands that failed whole-command matching', async () => {
+    process.env.CLAUDE_MEM_SKIP_BASH_PATTERNS = '^(ls|pwd)$';
+    process.env.CLAUDE_MEM_SKIP_BASH_PATTERNS_MATCH_EVERY_SEGMENT = 'true';
+    await expect(bash('ls && pwd')).rejects.toThrow();
+  });
+
+  // The trade-off the docs state: per-segment matching keeps any command with
+  // a `$`, so a pattern used to keep secrets out of capture stops skipping it.
+  it('captures a command with a variable that a secret pattern skips when the opt-in is off', async () => {
+    process.env.CLAUDE_MEM_SKIP_BASH_PATTERNS = 'password';
+    expect(await bash('echo password=$SECRET')).toEqual({ ok: true, status: 'skipped', reason: 'bash_pattern_excluded' });
+
+    process.env.CLAUDE_MEM_SKIP_BASH_PATTERNS_MATCH_EVERY_SEGMENT = 'true';
+    await expect(bash('echo password=$SECRET')).rejects.toThrow();
+    // Without a variable, backslash or other kept syntax the pattern still skips it.
+    expect(await bash('echo password=Hunter22Example')).toEqual({ ok: true, status: 'skipped', reason: 'bash_pattern_excluded' });
   });
 
   // A command that is not skipped falls through to the database path, which the
@@ -87,6 +149,30 @@ describe('ingestObservation — CLAUDE_MEM_SKIP_BASH_PATTERNS', () => {
     })).rejects.toThrow();
   });
 
+  // Antigravity's agy names its shell tool `run_command`. This is the
+  // PostToolUse agy 1.4.9 sent for `ls -la`, through the agy adapter.
+  const agyLsLa = () => {
+    const fixture = JSON.parse(readFileSync(join(import.meta.dir, '../../fixtures/hosts/antigravity-cli-1.4.9-post-tool-use.json'), 'utf8'));
+    const input = antigravityCliAdapter.normalizeInput(fixture.runCommand);
+    return ingestObservation({
+      contentSessionId: input.sessionId!,
+      platformSource: 'antigravity-cli',
+      toolName: input.toolName!,
+      toolInput: input.toolInput,
+      toolResponse: input.toolResponse,
+    });
+  };
+
+  it('skips an Antigravity run_command that matches the pattern', async () => {
+    process.env.CLAUDE_MEM_SKIP_BASH_PATTERNS = '^(ls|cat|pwd)\\b';
+    expect(await agyLsLa()).toEqual({ ok: true, status: 'skipped', reason: 'bash_pattern_excluded' });
+  });
+
+  it('does not skip an Antigravity run_command that fails to match', async () => {
+    process.env.CLAUDE_MEM_SKIP_BASH_PATTERNS = '^(cat|pwd)\\b';
+    await expect(agyLsLa()).rejects.toThrow();
+  });
+
   it('never applies the pattern to non-shell tools', async () => {
     process.env.CLAUDE_MEM_SKIP_BASH_PATTERNS = '.*';
     await expect(ingestObservation({
@@ -95,11 +181,6 @@ describe('ingestObservation — CLAUDE_MEM_SKIP_BASH_PATTERNS', () => {
       toolInput: { command: 'ls', pattern: 'x' },
       toolResponse: {},
     })).rejects.toThrow();
-  });
-
-  it('ignores an invalid regex instead of dropping the observation', async () => {
-    process.env.CLAUDE_MEM_SKIP_BASH_PATTERNS = '(unbalanced';
-    await expect(bash('ls -la')).rejects.toThrow();
   });
 
   it('warns once for a persistent invalid regex, not on every observation', async () => {

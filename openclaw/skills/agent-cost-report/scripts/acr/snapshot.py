@@ -4,19 +4,39 @@ The live DB runs in WAL mode (src/services/sqlite/connection.ts:53-55), so a pla
 is wrong; the sqlite3 backup API is used instead. The live connection is opened with
 `mode=ro` and closed right after the backup. Nothing here ever writes to the live DB.
 """
+import json
 import os
 import sqlite3
+from pathlib import Path
 
 DB_FILE = "claude-mem.db"
 SNAPSHOT_FILE = "snapshot.db"
 
 
 def data_dir(env=None):
-    """Mirrors src/shared/paths.ts:20-66: $CLAUDE_MEM_DATA_DIR if set, else ~/.claude-mem.
-    settings.json is never consulted."""
+    """Match src/shared/data-dir.ts: environment, home settings redirect, then ~/.claude-mem."""
     env = os.environ if env is None else env
-    d = env.get("CLAUDE_MEM_DATA_DIR")
-    return os.path.expanduser(d) if d else os.path.expanduser(os.path.join("~", ".claude-mem"))
+    home = os.path.expanduser("~")
+    directory = env.get("CLAUDE_MEM_DATA_DIR")
+    if not directory:
+        default = Path(home, ".claude-mem")
+        try:
+            settings = json.loads((default / "settings.json").read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            return str(default)
+        if not isinstance(settings, dict):
+            return str(default)
+        nested = settings.get("env")
+        if isinstance(nested, dict) and any(key.startswith("CLAUDE_MEM_") for key in nested):
+            settings = nested
+        directory = settings.get("CLAUDE_MEM_DATA_DIR")
+        if not isinstance(directory, str) or not directory:
+            return str(default)
+    if directory == "~":
+        return home
+    if directory.startswith("~/") or (os.name == "nt" and directory.startswith("~\\")):
+        return os.path.join(home, directory[2:])
+    return directory
 
 
 def db_path(env=None):
@@ -36,7 +56,7 @@ def snapshot(outdir, live=None):
             os.remove(snap + ext)
     # copied from /workspace/weekly-cost-workflow/weekly_report.py:17
     # src = sqlite3.connect(f"file:{LIVE}?mode=ro", uri=True); dst = sqlite3.connect(SNAP); src.backup(dst); dst.close(); src.close()
-    src = sqlite3.connect(f"file:{live}?mode=ro", uri=True)
+    src = sqlite3.connect(Path(live).absolute().as_uri() + "?mode=ro", uri=True)
     try:
         dst = sqlite3.connect(snap)
         try:

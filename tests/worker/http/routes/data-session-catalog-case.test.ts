@@ -3,6 +3,8 @@ import express from 'express';
 import { SessionStore } from '../../../../src/services/sqlite/SessionStore.js';
 import { PaginationHelper } from '../../../../src/services/worker/PaginationHelper.js';
 import { DataRoutes } from '../../../../src/services/worker/http/routes/DataRoutes.js';
+import { MEDIA_PROMPT_PLACEHOLDER } from '../../../../src/services/sqlite/prompt-storage.js';
+import { SESSION_FIRST_PROMPT_MAX_CHARS } from '../../../../src/shared/session-first-prompt.js';
 
 for (const project of ['acme/repo', 'ACME/REPO']) {
   it(`keeps the Sessions catalog aligned with the feed for project ${project}`, async () => {
@@ -45,3 +47,36 @@ for (const project of ['acme/repo', 'ACME/REPO']) {
     }
   });
 }
+
+it('serves each session\'s opening prompt as first_prompt: trimmed, cut, and null for the [media prompt] stand-in', async () => {
+  const store = new SessionStore(':memory:', { syncOpsEnabled: false });
+  const facade = { getSessionStore: () => store } as any;
+  const app = express();
+  new DataRoutes(new PaginationHelper(facade), facade, {} as any, {} as any, {} as any, Date.now()).setupRoutes(app);
+  const server = await new Promise<ReturnType<typeof app.listen>>(resolve => {
+    const listener = app.listen(0, '127.0.0.1', () => resolve(listener));
+  });
+  try {
+    const longPrompt = `${'Explain the session catalog '.repeat(10)}in detail`;
+    for (const [id, prompt, startedAt] of [
+      ['asked', '  Fix the focus area links\n', 3], ['long', longPrompt, 2], ['media', MEDIA_PROMPT_PLACEHOLDER, 1],
+    ] as const) {
+      const sid = store.createSDKSession(id, 'acme/repo', prompt, undefined, 'claude');
+      store.db.prepare('UPDATE sdk_sessions SET started_at_epoch = ? WHERE id = ?').run(startedAt, sid);
+    }
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('No owned HTTP listener');
+    const response = await fetch(`http://127.0.0.1:${address.port}/api/sessions?project=acme/repo`);
+    expect(response.status).toBe(200);
+    const catalog = await response.json() as { sessions: Array<{ content_session_id: string; first_prompt?: string | null }> };
+    expect(catalog.sessions.map(row => [row.content_session_id, row.first_prompt])).toEqual([
+      ['asked', 'Fix the focus area links'],
+      ['long', `${longPrompt.slice(0, SESSION_FIRST_PROMPT_MAX_CHARS - 1).trimEnd()}…`],
+      ['media', null],
+    ]);
+    // Present on every row, null included, so the viewer can tell this worker from one that does not send it.
+    expect(catalog.sessions.every(row => Object.hasOwn(row, 'first_prompt'))).toBe(true);
+  } finally {
+    server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); store.close();
+  }
+});

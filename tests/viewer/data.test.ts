@@ -2,52 +2,12 @@ import { describe, it, expect } from 'bun:test';
 import { mergeAndDeduplicateByProject, buildFeedItems } from '../../src/ui/viewer/utils/data';
 import { Observation, Summary, UserPrompt } from '../../src/ui/viewer/types';
 
-function makeObservation(overrides: Partial<Observation> = {}): Observation {
-  return {
-    id: 1,
-    memory_session_id: 'mem-1',
-    content_session_id: 'sess-1',
-    project: 'claude-mem',
-    platform_source: 'claude',
-    type: 'discovery',
-    title: 'Title',
-    subtitle: null,
-    narrative: null,
-    text: null,
-    facts: null,
-    concepts: null,
-    files_read: null,
-    files_modified: null,
-    prompt_number: null,
-    created_at: '2026-01-01T00:00:00.000Z',
-    created_at_epoch: 1000,
-    ...overrides,
-  };
-}
-
-function makeSummary(overrides: Partial<Summary> = {}): Summary {
-  return {
-    id: 1,
-    session_id: 'sess-1',
-    project: 'claude-mem',
-    platform_source: 'claude',
-    created_at_epoch: 1000,
-    ...overrides,
-  };
-}
-
-function makePrompt(overrides: Partial<UserPrompt> = {}): UserPrompt {
-  return {
-    id: 1,
-    content_session_id: 'sess-1',
-    project: 'claude-mem',
-    platform_source: 'claude',
-    prompt_number: 1,
-    prompt_text: 'hello',
-    created_at_epoch: 1000,
-    ...overrides,
-  };
-}
+const makeObservation = (overrides: Partial<Observation> = {}): Observation =>
+  ({ id: 1, created_at_epoch: 1000, ...overrides }) as Observation;
+const makeSummary = (overrides: Partial<Summary> = {}): Summary =>
+  ({ id: 1, created_at_epoch: 1000, ...overrides }) as Summary;
+const makePrompt = (overrides: Partial<UserPrompt> = {}): UserPrompt =>
+  ({ id: 1, created_at_epoch: 1000, ...overrides }) as UserPrompt;
 
 describe('buildFeedItems', () => {
   it('tags each item with its itemType', () => {
@@ -69,6 +29,23 @@ describe('buildFeedItems', () => {
       [makePrompt({ id: 3, created_at_epoch: 200 })]
     );
     expect(items.map(i => i.id)).toEqual([2, 3, 1]);
+  });
+
+  it('sorts a converted seconds row by the instant it names, not its stored units', () => {
+    // A restore or an import leaves a legacy row in seconds beside milliseconds rows.
+    // This sort runs on every render of the feed, so comparing the raw value would put
+    // the 2025 row after the 2024 one and undo the order the pages arrived in.
+    const items = buildFeedItems(
+      [makeObservation({ id: 1, created_at_epoch: 1_750_000_000 })],
+      [makeSummary({ id: 2, created_at_epoch: 1_760_000_000_000 })],
+      [makePrompt({ id: 3, created_at_epoch: 1_704_000_000_000 })]
+    );
+    expect(items.map(i => i.id)).toEqual([2, 1, 3]);
+  });
+
+  it('keeps the stored value on the row it sorts', () => {
+    const items = buildFeedItems([makeObservation({ id: 1, created_at_epoch: 1_750_000_000 })], [], []);
+    expect(items[0].created_at_epoch).toBe(1_750_000_000);
   });
 
   it('returns an empty array when given no items', () => {

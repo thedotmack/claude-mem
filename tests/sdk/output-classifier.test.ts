@@ -196,6 +196,16 @@ describe('isQuotaLimitedObserverOutput (continued)', () => {
   it('does not treat ordinary observer prose as quota prose', () => {
     expect(isQuotaLimitedObserverOutput('No observations to record.')).toBe(false);
   });
+
+  it('does not treat prose that mentions a session limit or credits as quota prose', () => {
+    expect(isQuotaLimitedObserverOutput('The application session limit is configurable.')).toBe(false);
+    expect(
+      isQuotaLimitedObserverOutput('Nothing to record: the test wallet ran out of credits by design.'),
+    ).toBe(false);
+    // The notices themselves still match.
+    expect(isQuotaLimitedObserverOutput('Session limit reached ∙ resets 5pm')).toBe(true);
+    expect(isQuotaLimitedObserverOutput("You're out of credits.")).toBe(true);
+  });
 });
 
 describe('isAuthFailureObserverOutput', () => {
@@ -393,6 +403,15 @@ describe('isTransportFailureObserverOutput (#3752)', () => {
     expect(isTransportFailureObserverOutput(
       'API Error: Connection refused - a firewall or proxy may be blocking it (ConnectionRefused)'
     )).toBe(true);
+  });
+
+  it('classifies the #6927 TLS verification failure as transport, not observer prose', () => {
+    expect(isTransportFailureObserverOutput(
+      'API Error: Unable to connect to API: SSL certificate verification failed (UNABLE_TO_VERIFY_LEAF_SIGNATURE).'
+    )).toBe(true);
+    expect(isTransportFailureObserverOutput(
+      '<observation><title>SSL certificate verification failed</title></observation>'
+    )).toBe(false);
   });
 
   it('classifies the common transport surfaces', () => {

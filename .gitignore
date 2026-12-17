@@ -1,4 +1,6 @@
 datasets/
+# The eval's dataset loaders are source code.
+!/scripts/eval/datasets/
 node_modules
 dist/
 /dsh/lib/
@@ -26,6 +28,7 @@ bun.lock
 !services/sync-hub/bun.lock
 !services/sync-api/bun.lock
 !src/ui/my-work/package-lock.json
+!integrations/imessage-mac/observer/package-lock.json
 private/
 Auto Run Docs/
 
@@ -75,3 +78,10 @@ __pycache__/
 
 # Fixture homes written by tests (tests/services/prompt-import/token-usage.test.ts)
 tests/**/.generated/
+
+# bun test --coverage output
+coverage/
+
+# Downloaded data, embeddings and local reports from the search eval.
+/scripts/eval/.cache/
+/scripts/eval/results/

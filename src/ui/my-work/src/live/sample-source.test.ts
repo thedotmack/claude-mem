@@ -1,34 +1,52 @@
-// The sample source applies My Focus changes the way the worker does (WorkViewRoutes `saveFocus`), refusals included.
+// Sample mode answers the sub focus edits as the worker does (WorkViewRoutes saveFocus), word for word.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import type { FocusChange } from '../data.ts'
 import { sampleSource } from './sample-source.ts'
 
-const ids = (areas: { id: string }[]) => areas.map((area) => area.id)
+const refusal = (change: FocusChange) => sampleSource.saveFocusChange(change).then(() => null, (error: Error) => error.message)
 
-test('areas are in the worker\'s order from the start: the owner\'s order, then suggested priority', async () => {
-  const { focusAreas } = await sampleSource.loadWorkModel()
-  assert.deepEqual(ids(focusAreas.slice(0, 4)), ['fa-viewer', 'fa-sync', 'fa-search', 'fa-behavior'])
+test('an action the worker does not know is refused as unknown, before any area is looked up', async () => {
+  assert.equal(await refusal({ action: 'split-sub-focus' } as unknown as FocusChange), 'Unknown focus change: split-sub-focus')
 })
 
-test('reorder covers kept areas only, all of them, and never touches a suggestion', async () => {
-  await assert.rejects(sampleSource.saveFocusChange({ action: 'reorder', focusAreaIds: ['fa-sync', 'fa-viewer', 'fa-search', 'fa-behavior', 'fa-decks'] }), /List every kept focus area, each once/)
-  await assert.rejects(sampleSource.saveFocusChange({ action: 'reorder', focusAreaIds: ['fa-sync', 'fa-viewer'] }), /List every kept focus area, each once/)
-  await assert.rejects(sampleSource.saveFocusChange({ action: 'reorder', focusAreaIds: ['fa-sync', 'fa-sync'] }), /Each focus area can appear once/)
-  const model = await sampleSource.saveFocusChange({ action: 'reorder', focusAreaIds: ['fa-sync', 'fa-viewer', 'fa-search', 'fa-behavior'] })
-  assert.deepEqual(ids(model.focusAreas.slice(0, 4)), ['fa-sync', 'fa-viewer', 'fa-search', 'fa-behavior'])
-  assert.equal(model.focusAreas.find((area) => area.id === 'fa-decks')!.ownerRank, null)
+test('a sub focus rename or merge names a sub focus the areas hold', async () => {
+  assert.equal(await refusal({ action: 'rename-sub-focus', subFocusId: 'sf_missing', name: 'New' }), 'That sub focus is not in your focus areas.')
+  assert.equal(await refusal({ action: 'merge-sub-focus', subFocusId: 'sf_missing', intoSubFocusId: 'sf_other' }), 'That sub focus is not in your focus areas.')
 })
 
-test('a rename that reuses a nav word, or a name past 80 characters, is refused as the worker refuses it', async () => {
-  await assert.rejects(sampleSource.saveFocusChange({ action: 'rename', focusAreaId: 'fa-search', name: 'My Work' }), /"My Work" reuses the nav word "my work"/)
-  await assert.rejects(sampleSource.saveFocusChange({ action: 'rename', focusAreaId: 'fa-search', name: 'x'.repeat(81) }), /ValidationError/)
-  await assert.rejects(sampleSource.saveFocusChange({ action: 'edit-goal', focusAreaId: 'fa-search', goal: 'x'.repeat(301) }), /ValidationError/)
-  const model = await sampleSource.saveFocusChange({ action: 'rename', focusAreaId: 'fa-search', name: 'Work search' })
-  assert.equal(model.focusAreas.find((area) => area.id === 'fa-search')!.name, 'Work search')
+test('a move to a sub focus stays inside the request\'s own area, and a move to none leaves it ungrouped there', async () => {
+  assert.equal(await refusal({ action: 'move-to-sub-focus', requestId: 'r1' }), 'Choose the request and the sub focus to move it to.')
+  assert.equal(await refusal({ action: 'move-to-sub-focus', requestId: 'missing', subFocusId: null }), 'That request is not in your work.')
+  // r5 is in Other, which has no sub focuses.
+  assert.equal(await refusal({ action: 'move-to-sub-focus', requestId: 'r5', subFocusId: null }), 'Put this request in a focus area before choosing its sub focus.')
+  assert.equal(await refusal({ action: 'move-to-sub-focus', requestId: 'r1', subFocusId: 'sf_elsewhere' }), 'Move it to a sub focus of the area it is in.')
+  // r1 sits in a sub focus of Viewer since design pass Phase 8 (data-sub-focuses.ts); the move takes it out, and moving it
+  // back puts the shared sample as it was for the test files that run after this one in the same process.
+  const before = (await sampleSource.loadWorkModel()).requests.find((entry) => entry.id === 'r1')!.subFocusId
+  assert.ok(before)
+  const model = await sampleSource.saveFocusChange({ action: 'move-to-sub-focus', requestId: 'r1', subFocusId: null })
+  const request = model.requests.find((entry) => entry.id === 'r1')!
+  assert.equal(request.focusAreaId, 'fa-viewer')
+  assert.equal('subFocusId' in request, false)
+  const back = await sampleSource.saveFocusChange({ action: 'move-to-sub-focus', requestId: 'r1', subFocusId: before })
+  assert.equal(back.requests.find((entry) => entry.id === 'r1')!.subFocusId, before)
 })
 
-test('merge refusals match the worker, and an unknown action throws', async () => {
-  await assert.rejects(sampleSource.saveFocusChange({ action: 'merge', focusAreaId: 'fa-growth', intoFocusAreaId: 'fa-growth' }), /An area cannot be merged into itself/)
-  await assert.rejects(sampleSource.saveFocusChange({ action: 'merge', focusAreaId: 'fa-growth', intoFocusAreaId: 'missing' }), /That focus area is not in your focus areas/)
-  await assert.rejects(sampleSource.saveFocusChange({ action: 'archive' as never, focusAreaId: 'fa-growth' }), /Unknown focus change: archive/)
+test('a sample merge replaces only selected rules and agrees with the preview count', async () => {
+  const { mergeVersion, previewRules } = await import('./rules-page.ts')
+  const draft = { scopeTier: 'project' as const, scopeName: 'sample-merge', when: 'files: src/**', then: 'Verify links.' }
+  for (const then of ['Verify links.', 'Verify  links', 'Check spelling.']) {
+    await sampleSource.saveRuleChange({ action: 'add', rule: { ...draft, then } })
+  }
+  const before = await sampleSource.loadWorkModel()
+  const rules = before.rules.filter(rule => rule.scopeId === 'project:sample-merge')
+  assert.equal(previewRules(rules).length, 2)
+  assert.equal(before.rulesFile?.approvedCount, previewRules(before.rules).length)
+  const selected = [rules[0], rules[2]]
+  const change = { action: 'merge' as const, sourceRuleIds: selected.map(rule => rule.id),
+    sourceVersions: selected.map(mergeVersion), intoRuleId: rules[0].id, rule: { ...draft, then: 'Check both.' } }
+  const { model } = await sampleSource.saveRuleChange(change)
+  assert.deepEqual(model.rules.filter(rule => rules.some(r => r.id === rule.id)).map(rule => rule.status), ['on', 'on', 'replaced'])
+  await assert.rejects(sampleSource.saveRuleChange(change), /changed/)
 })

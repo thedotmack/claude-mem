@@ -6,7 +6,7 @@ plugin and makes no changes to the underlying agent's configuration.
 
 The ODS extension runs a local Claude-Mem worker, stores memory in
 `data/claude-mem`, and uses the existing ODS model gateway (`ods/current`) for
-observation extraction. SQLite search is enabled; Chroma and telemetry are off
+observation extraction. SQLite search is enabled; Search by meaning and telemetry are off
 in this lightweight deployment.
 
 ## Install from source

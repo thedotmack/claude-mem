@@ -1,71 +1,10 @@
 import { existsSync, statSync } from 'fs';
 import { homedir } from 'os';
 import path from 'path';
-import { parse, quote, type ParsedToken } from 'shell-quote';
+import { expandHomeDirectory, MCP_FILE_READER, shellReads } from '../read-command.js';
 
+export { expandHomeDirectory };
 const MAX_FILE_PATHS = 10;
-const READ_COMMANDS = new Set(['cat', 'head', 'tail', 'less', 'more', 'bat', 'view', 'nl', 'tac']);
-const FLAGS_WITH_VALUES_BY_COMMAND: Record<string, Set<string>> = {
-  head: new Set(['-n', '-c', '--lines', '--bytes']),
-  tail: new Set(['-n', '-c', '--lines', '--bytes']),
-};
-const NO_FLAGS_WITH_VALUES = new Set<string>();
-
-function isOperatorToken(token: ParsedToken): boolean {
-  return typeof token === 'object' && token !== null && 'op' in token;
-}
-
-function splitSegments(tokens: ParsedToken[]): string[][] {
-  const segments: string[][] = [];
-  let current: string[] = [];
-
-  for (const token of tokens) {
-    if (isOperatorToken(token)) {
-      if (current.length > 0) segments.push(current);
-      current = [];
-      continue;
-    }
-    if (typeof token === 'string') {
-      current.push(token);
-    }
-  }
-
-  if (current.length > 0) segments.push(current);
-  return segments;
-}
-
-function normalizeCommand(command: unknown): string | null {
-  if (typeof command === 'string') return command;
-  if (Array.isArray(command)) {
-    const parts = command.filter((part): part is string => typeof part === 'string');
-    return parts.length > 0 ? quote(parts) : null;
-  }
-  return null;
-}
-
-function isFlagLike(value: string): boolean {
-  return value.startsWith('-') || value.startsWith('+');
-}
-
-function flagsWithValues(command: string): Set<string> {
-  return FLAGS_WITH_VALUES_BY_COMMAND[command] ?? NO_FLAGS_WITH_VALUES;
-}
-
-function dropFlagValue(flag: string, command: string): boolean {
-  const valueFlags = flagsWithValues(command);
-  if (valueFlags.has(flag)) return true;
-  const eqIndex = flag.indexOf('=');
-  return eqIndex > 0 && valueFlags.has(flag.slice(0, eqIndex));
-}
-
-// A shell expands `~/` before `cat` sees it, so a command that reads
-// `~/notes/x.md` reads a file under the home directory. Resolving the literal
-// token against cwd would point at `<cwd>/~/notes/x.md`, which never exists.
-export function expandHomeDirectory(candidate: string, homeDirectory: string = homedir()): string {
-  if (candidate === '~') return homeDirectory;
-  if (candidate.startsWith('~/')) return path.join(homeDirectory, candidate.slice(2));
-  return candidate;
-}
 
 function isExistingFile(candidate: string, cwd: string): boolean {
   const absolutePath = path.isAbsolute(candidate) ? candidate : path.resolve(cwd, candidate);
@@ -95,59 +34,12 @@ function dedupeAndCap(paths: string[]): string[] {
 }
 
 function extractFromBash(toolInput: unknown, cwd: string, homeDirectory: string): string[] {
-  const command = normalizeCommand((toolInput as { command?: unknown } | undefined)?.command);
-  if (!command) return [];
-
-  // `parse` throws on substitutions it cannot resolve — `${}` raises
-  // "Bad substitution" on every shell-quote 1.x, including 1.10.x. This is a
-  // best-effort enrichment that only adds `filePaths` for read commands, so an
-  // unparseable command must yield no paths rather than propagate: the throw
-  // escaped to the generic hook handler, which answers BLOCKING_ERROR and
-  // discards the tool call entirely (#3688). Failing to enrich is invisible;
-  // blocking the user's command is not.
-  let tokens: ParsedToken[];
-  try {
-    tokens = parse(command);
-  } catch {
-    return [];
-  }
-  const paths: string[] = [];
-
-  for (const segment of splitSegments(tokens)) {
-    const argv0Index = segment.findIndex(token => token && !isFlagLike(token));
-    if (argv0Index === -1) continue;
-
-    const argv0 = path.basename(segment[argv0Index]);
-    if (!READ_COMMANDS.has(argv0)) continue;
-
-    let skipNext = false;
-    let optionsEnded = false;
-    for (const token of segment.slice(argv0Index + 1)) {
-      if (skipNext) {
-        skipNext = false;
-        continue;
-      }
-      if (!optionsEnded && token === '--') {
-        optionsEnded = true;
-        continue;
-      }
-      // cat accepts +name as a filename; other readers can use + for positioning.
-      if (!optionsEnded && (token.startsWith('-') || (argv0 !== 'cat' && token.startsWith('+')))) {
-        skipNext = dropFlagValue(token, argv0) && !token.includes('=');
-        continue;
-      }
-      const candidate = expandHomeDirectory(token, homeDirectory);
-      if (isExistingFile(candidate, cwd)) {
-        paths.push(candidate);
-      }
-    }
-  }
-
-  return dedupeAndCap(paths);
+  const reads = shellReads((toolInput as { command?: unknown })?.command, homeDirectory);
+  return dedupeAndCap(reads.flatMap(read => read.files).filter(file => isExistingFile(file, cwd)));
 }
 
 function extractFromMcp(toolName: string, toolInput: unknown, cwd: string, homeDirectory: string): string[] {
-  if (!/^mcp__.+__(read|view|cat)(?:_file|_files)?$/.test(toolName)) return [];
+  if (!MCP_FILE_READER.test(toolName)) return [];
 
   const input = (toolInput ?? {}) as { path?: unknown; paths?: unknown };
   const candidates: string[] = [];

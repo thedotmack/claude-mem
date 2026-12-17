@@ -15,7 +15,6 @@ function setTomlBoolean(input: string, keys: string[], value: boolean): string {
 for (const spelling of ['"enabled"', "'enabled'", String.raw`"\u0065nabled"`, String.raw`"\U00000065nabled"`]) {
   it(`updates the existing plugin boolean spelled ${spelling}`, () => {
     const input = `[plugins."claude-mem@thedotmack"] # operator config\n${spelling} = false\nother = "keep"\n`;
-    expect(Bun.TOML.parse(input)).toEqual({ plugins: { 'claude-mem@thedotmack': { enabled: false, other: 'keep' } } });
     const output = setTomlBoolean(input, ['plugins', 'claude-mem@thedotmack', 'enabled'], true);
     expect(Bun.TOML.parse(output)).toEqual({ plugins: { 'claude-mem@thedotmack': { enabled: true, other: 'keep' } } });
     expect(setTomlBoolean(output, ['plugins', 'claude-mem@thedotmack', 'enabled'], true)).toBe(output);

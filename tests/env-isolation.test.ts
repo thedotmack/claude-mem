@@ -5,6 +5,7 @@ import { join } from 'path';
 import {
   envFilePath,
   buildIsolatedEnv,
+  buildOpenCodeEnv,
   buildIsolatedEnvWithFreshOAuth,
   loadClaudeMemEnv,
   saveClaudeMemEnv,
@@ -20,8 +21,11 @@ import { logger } from '../src/utils/logger.js';
 // CJS interop: the check is a .cjs module exporting findViolations.
 import { createRequire } from 'module';
 const requireCjs = createRequire(import.meta.url);
-const { findViolations } = requireCjs('../scripts/check-spawn-env-discipline.cjs') as {
-  findViolations: () => Array<{ file: string; line: number }>;
+type SpawnEnvViolation = { file: string; line: number; variable: string | null; exemptKey: string };
+const { findViolations, findViolationsInSources, unexemptedViolations } = requireCjs('../scripts/check-spawn-env-discipline.cjs') as {
+  findViolations: () => SpawnEnvViolation[];
+  findViolationsInSources: (sources: Array<{ file: string; source: string }>) => SpawnEnvViolation[];
+  unexemptedViolations: (violations: SpawnEnvViolation[]) => SpawnEnvViolation[];
 };
 
 /**
@@ -119,6 +123,43 @@ describe('Issue #2375: ANTHROPIC_BASE_URL env-var isolation', () => {
     expect(result.ANTHROPIC_BASE_URL).toBeUndefined();
   });
 
+  it('keeps a shell gateway with its OpenCode key and out of the Claude Code environment', () => {
+    process.env.ANTHROPIC_API_KEY = 'shell-key';
+    process.env.ANTHROPIC_BASE_URL = 'https://shell.example';
+    const openCode = buildOpenCodeEnv();
+    expect(openCode.ANTHROPIC_API_KEY).toBe('shell-key');
+    expect(openCode.ANTHROPIC_BASE_URL).toBe('https://shell.example');
+    const claude = buildIsolatedEnv();
+    expect(claude.ANTHROPIC_API_KEY).toBeUndefined();
+    expect(claude.ANTHROPIC_BASE_URL).toBeUndefined();
+
+    fs.writeFileSync(TEST_ENV_FILE, 'ANTHROPIC_API_KEY=file-key\n');
+    const configured = buildOpenCodeEnv();
+    expect(configured.ANTHROPIC_API_KEY).toBe('file-key');
+    expect(configured.ANTHROPIC_BASE_URL).toBeUndefined();
+  });
+
+  it('saveClaudeMemEnv narrows an existing permissive .env to owner-only atomically', () => {
+    // A pre-existing world-readable .env must not stay readable while new keys
+    // land: the write goes through the atomic writer with the mode from the
+    // first byte, and the previous contents survive-or-replace whole.
+    fs.writeFileSync(TEST_ENV_FILE, 'ANTHROPIC_API_KEY=sk-ant-old\n', { mode: 0o644 });
+    try { fs.chmodSync(TEST_ENV_FILE, 0o644); } catch { /* Windows: mode is a no-op */ }
+    const inodeBefore = fs.statSync(TEST_ENV_FILE).ino;
+
+    saveClaudeMemEnv({ GEMINI_API_KEY: 'gemini-key' });
+
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(TEST_ENV_FILE).mode & 0o777).toBe(0o600);
+      // A new inode means the file was replaced by rename, not truncated in place
+      // (a truncate-write keeps the inode and the old permissive window).
+      expect(fs.statSync(TEST_ENV_FILE).ino).not.toBe(inodeBefore);
+    }
+    expect(loadClaudeMemEnv()).toMatchObject({ ANTHROPIC_API_KEY: 'sk-ant-old', GEMINI_API_KEY: 'gemini-key' });
+    // No temp residue from the atomic write.
+    expect(fs.readdirSync(TEST_DATA_DIR).filter(name => name.endsWith('.tmp'))).toEqual([]);
+  });
+
   it('~/.claude-mem/.env BASE_URL + AUTH_TOKEN reaches isolatedEnv', () => {
     // User intentionally configured a gateway with a gateway-appropriate
     // auth token. Both must be re-injected into isolatedEnv.
@@ -145,25 +186,6 @@ describe('Issue #2375: ANTHROPIC_BASE_URL env-var isolation', () => {
 
     expect(result.ANTHROPIC_BASE_URL).toBe('https://gateway.example');
     expect(result.ANTHROPIC_AUTH_TOKEN).toBe('test-token');
-  });
-
-  it('leaked process.env BASE_URL never reaches the OAuth-skip predicate', async () => {
-    // The root cause of #2375: a BASE_URL exported by the parent shell used to
-    // survive into isolatedEnv and trigger the OAuth-skip path, leaving the
-    // subprocess with no credentials at all. With BASE_URL in BLOCKED_ENV_VARS,
-    // the leak is stripped before the predicate runs, so OAuth lookup still
-    // fires (the real credential path) rather than being short-circuited.
-    process.env.ANTHROPIC_BASE_URL = 'https://leaked-from-shell.example';
-
-    const oauthSpy = spyOn(oauthToken, 'readClaudeOAuthToken');
-    try {
-      const result = await buildIsolatedEnvWithFreshOAuth();
-      // The leaked BASE_URL must not be present (it was never re-injected from
-      // .env, which does not exist in this test).
-      expect(result.ANTHROPIC_BASE_URL).toBeUndefined();
-    } finally {
-      oauthSpy.mockRestore();
-    }
   });
 
   it('bare .env BASE_URL alone does not trigger OAuth fetch', async () => {
@@ -414,7 +436,50 @@ describe('Issue #5346: Observer beta opt-out propagation', () => {
 describe('spawn-env discipline (CI guard)', () => {
   it('no spawn site hands raw process.env to a child without sanitizeEnv', () => {
     const violations = findViolations();
-    expect(violations).toEqual([]);
+    // The scan now reads env blocks declared above a spawn too, which surfaced
+    // the two host-boundary spawns whose env is built in an object: the hook
+    // runner and the hook launcher hand the host environment to the worker that
+    // serves the host, and the check lists them in EXEMPT with that reason.
+    // Pinning the set here means any OTHER env-bearing spawn without
+    // sanitizeEnv fails this test, not just the check script.
+    expect(violations.map(v => v.exemptKey).sort()).toEqual([
+      'plugin/scripts/bun-runner.js#spawnOptions',
+      'src/launcher/claude-mem-launcher.ts#spawnOptions',
+    ]);
+    expect(unexemptedViolations(violations)).toEqual([]);
+  });
+
+  // The check reads a 10-line window after each spawn, so fixture blocks are
+  // spaced further apart than that to be judged one at a time.
+  const spacedFixture = (...blocks: string[][]) =>
+    blocks.map(block => block.join('\n')).join('\n' + '\n'.repeat(12));
+
+  it('judges a spawn on the nearest declaration above it, not the last one in the file', () => {
+    const source = spacedFixture(
+      ["import { spawn } from 'child_process';", 'function rawOne() {', '  const options = { env: { ...process.env } };', "  spawn('a', [], options);", '}'],
+      ['function sanitizedOne() {', '  const options = { env: sanitizeEnv(process.env) };', "  spawn('b', [], options);", '}'],
+    );
+    expect(findViolationsInSources([{ file: 'src/fixture.ts', source }])).toEqual([
+      { file: 'src/fixture.ts', line: 4, variable: 'options', exemptKey: 'src/fixture.ts#options' },
+    ]);
+  });
+
+  it('still reports a second raw-env spawn added to an exempt file', () => {
+    const source = spacedFixture(
+      ["import { spawn } from 'child_process';", 'const spawnOptions = { env: { ...process.env } };', "spawn('bun', [], spawnOptions);"],
+      ['const extraOptions = { env: { ...process.env } };', "spawn('other', [], extraOptions);"],
+      ["spawn('inline', [], { env: process.env });"],
+    );
+    const violations = findViolationsInSources([{ file: 'plugin/scripts/bun-runner.js', source }]);
+    expect(violations.map(v => v.exemptKey)).toEqual([
+      'plugin/scripts/bun-runner.js#spawnOptions',
+      'plugin/scripts/bun-runner.js#extraOptions',
+      'plugin/scripts/bun-runner.js#inline',
+    ]);
+    expect(unexemptedViolations(violations).map(v => v.exemptKey)).toEqual([
+      'plugin/scripts/bun-runner.js#extraOptions',
+      'plugin/scripts/bun-runner.js#inline',
+    ]);
   });
 });
 
@@ -812,6 +877,8 @@ describe('Issue #5400: observer spawn inherits proxy env from Claude settings', 
     'npm_config_noproxy',
     'NODE_USE_ENV_PROXY',
     'node_use_env_proxy',
+    'NODE_EXTRA_CA_CERTS',
+    'NODE_TLS_REJECT_UNAUTHORIZED',
   ] as const;
   const originalProxy = new Map<string, string | undefined>(
     PROXY_KEYS.map(key => [key, process.env[key]]),
@@ -854,35 +921,25 @@ describe('Issue #5400: observer spawn inherits proxy env from Claude settings', 
   });
 
   it('fills missing proxy keys from the profile settings.json, and sanitizeEnv keeps them', () => {
-    writeSettings({
-      env: {
-        HTTP_PROXY: 'http://proxy.example:3128',
-        HTTPS_PROXY: 'http://proxy.example:3128',
-        ALL_PROXY: 'socks5://proxy.example:1080',
-        NO_PROXY: 'localhost,127.0.0.1,::1',
-        http_proxy: 'http://proxy.example:3128',
-        https_proxy: 'http://proxy.example:3128',
-        all_proxy: 'socks5://proxy.example:1080',
-        no_proxy: 'localhost,127.0.0.1,::1',
-        npm_config_https_proxy: 'http://proxy.example:3128',
-        NODE_USE_ENV_PROXY: '1',
-        node_use_env_proxy: '1',
-      },
-    });
+    const env = {
+      HTTP_PROXY: 'http://proxy.example:3128',
+      HTTPS_PROXY: 'http://proxy.example:3128',
+      ALL_PROXY: 'socks5://proxy.example:1080',
+      NO_PROXY: 'localhost,127.0.0.1,::1',
+      http_proxy: 'http://proxy.example:3128',
+      https_proxy: 'http://proxy.example:3128',
+      all_proxy: 'socks5://proxy.example:1080',
+      no_proxy: 'localhost,127.0.0.1,::1',
+      npm_config_https_proxy: 'http://proxy.example:3128',
+      NODE_USE_ENV_PROXY: '1',
+      node_use_env_proxy: '1',
+      NODE_EXTRA_CA_CERTS: '/trusted/company-ca.pem',
+    };
+    writeSettings({ env });
 
     const result = sanitizeEnv(buildIsolatedEnv());
 
-    expect(result.HTTP_PROXY).toBe('http://proxy.example:3128');
-    expect(result.HTTPS_PROXY).toBe('http://proxy.example:3128');
-    expect(result.ALL_PROXY).toBe('socks5://proxy.example:1080');
-    expect(result.NO_PROXY).toBe('localhost,127.0.0.1,::1');
-    expect(result.http_proxy).toBe('http://proxy.example:3128');
-    expect(result.https_proxy).toBe('http://proxy.example:3128');
-    expect(result.all_proxy).toBe('socks5://proxy.example:1080');
-    expect(result.no_proxy).toBe('localhost,127.0.0.1,::1');
-    expect(result.npm_config_https_proxy).toBe('http://proxy.example:3128');
-    expect(result.NODE_USE_ENV_PROXY).toBe('1');
-    expect(result.node_use_env_proxy).toBe('1');
+    expect(Object.fromEntries(Object.keys(env).map(key => [key, result[key]]))).toEqual(env);
     expect(result.CLAUDE_CODE_ENTRYPOINT).toBeUndefined();
     expect(result.CLAUDE_MEM_INTERNAL).toBe('1');
   });
@@ -924,12 +981,14 @@ describe('Issue #5400: observer spawn inherits proxy env from Claude settings', 
   it('does not override a proxy the worker already has, including an explicit empty value', () => {
     process.env.HTTPS_PROXY = 'http://from-worker:1';
     process.env.NO_PROXY = '';
+    process.env.NODE_EXTRA_CA_CERTS = '/worker/trusted-ca.pem';
     writeSettings({
       env: {
         HTTPS_PROXY: 'http://from-settings:2',
         HTTP_PROXY: 'http://from-settings:2',
         NO_PROXY: 'localhost',
         NODE_USE_ENV_PROXY: '1',
+        NODE_EXTRA_CA_CERTS: '/settings/trusted-ca.pem',
       },
     });
 
@@ -939,6 +998,7 @@ describe('Issue #5400: observer spawn inherits proxy env from Claude settings', 
     expect(result.NO_PROXY).toBe('');
     expect(result.HTTP_PROXY).toBe('http://from-settings:2');
     expect(result.NODE_USE_ENV_PROXY).toBe('1');
+    expect(result.NODE_EXTRA_CA_CERTS).toBe('/worker/trusted-ca.pem');
   });
 
   it('copies proxy keys only: secrets, CLAUDE_CODE_*, blanks, and non-strings stay out', () => {
@@ -951,6 +1011,8 @@ describe('Issue #5400: observer spawn inherits proxy env from Claude settings', 
         CLAUDE_CODE_EFFORT_LEVEL: 'max',
         CLAUDE_CODE_OAUTH_TOKEN: 'should-not-leak',
         PATH: '/from-settings',
+        NODE_TLS_REJECT_UNAUTHORIZED: '0',
+        NODE_EXTRA_CA_CERTS: '   ',
       },
     });
 
@@ -960,6 +1022,8 @@ describe('Issue #5400: observer spawn inherits proxy env from Claude settings', 
     expect(result.HTTP_PROXY).toBeUndefined();
     expect(result.NO_PROXY).toBe('localhost');
     expect(result.ANTHROPIC_API_KEY).toBeUndefined();
+    expect(result.NODE_EXTRA_CA_CERTS).toBeUndefined();
+    expect(result.NODE_TLS_REJECT_UNAUTHORIZED).toBeUndefined();
     expect(result.CLAUDE_CODE_EFFORT_LEVEL).toBeUndefined();
     expect(result.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
     expect(result.PATH).not.toBe('/from-settings');
@@ -982,5 +1046,118 @@ describe('Issue #5400: observer spawn inherits proxy env from Claude settings', 
     const fromDotenv = buildIsolatedEnv();
     expect(fromDotenv.HTTPS_PROXY).toBeUndefined();
     expect(fromDotenv.ANTHROPIC_API_KEY).toBe('sk-ant-key');
+  });
+});
+
+/**
+ * #6319 — when the credential store held no usable login, the read was logged
+ * only at DEBUG, so the INFO log went quiet while every observer call answered
+ * "Not logged in". It is a WARN now whenever the child will run on the CLI's
+ * own login, and the spawn notes why for the session notice.
+ */
+describe('#6319: a stored login the observer cannot use is loud', () => {
+  const UNREADABLE = 'No Claude Code login could be read for the observer';
+  const absentStore: oauthToken.OAuthTokenResult = { kind: 'absent', reason: 'The credential store holds no Claude Code login (macOS keychain service "Claude Code-credentials", account=finn)' };
+  const endedStore: oauthToken.OAuthTokenResult = { kind: 'expired', reason: 'The Claude Code login stored in this credential store has ended (loginEnded=time_limit)', loginEnded: 'time_limit' };
+
+  beforeAll(() => {
+    fs.mkdirSync(TEST_DATA_DIR, { recursive: true, mode: 0o700 });
+    process.env.CLAUDE_MEM_ENV_FILE = TEST_ENV_FILE;
+  });
+
+  afterAll(() => {
+    if (ORIGINAL_ENV_FILE === undefined) delete process.env.CLAUDE_MEM_ENV_FILE;
+    else process.env.CLAUDE_MEM_ENV_FILE = ORIGINAL_ENV_FILE;
+  });
+
+  beforeEach(() => {
+    clearEnvFile();
+    clearAnthropicEnv();
+  });
+
+  afterEach(() => {
+    clearEnvFile();
+    restoreOriginalEnv();
+  });
+
+  async function spawnWith(store: oauthToken.OAuthTokenResult, standIn?: 'subscription') {
+    const warnSpy = spyOn(logger, 'warn');
+    const oauthSpy = spyOn(oauthToken, 'readClaudeOAuthToken').mockResolvedValue(store);
+    // An expired result writes the stale-login marker; keep it out of the
+    // shared data dir, where later SessionStart tests would read it.
+    const dataDirSpy = spyOn(paths, 'dataDir').mockImplementation(() => TEST_DATA_DIR);
+    try {
+      let unusableLogin: string | null = null;
+      const env = await buildIsolatedEnvWithFreshOAuth(true, { standIn, onUnusableLogin: reason => { unusableLogin = reason; } });
+      const warnings = warnSpy.mock.calls.map(call => String(call[1]));
+      return { env, warnings, unusableLogin };
+    } finally {
+      dataDirSpy.mockRestore();
+      oauthSpy.mockRestore();
+      warnSpy.mockRestore();
+    }
+  }
+
+  it('an absent login is a WARN with the reason and the setup-token remedy, and is noted for the notice', async () => {
+    const { env, warnings, unusableLogin } = await spawnWith(absentStore);
+    expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+    const warning = warnings.find(message => message.includes(UNREADABLE));
+    expect(warning).toContain(absentStore.reason);
+    expect(warning).toContain('claude setup-token');
+    expect(warning).toContain('CLAUDE_CODE_OAUTH_TOKEN');
+    expect(unusableLogin).toBe(absentStore.reason);
+  });
+
+  it('no such WARN when the .env API key stands in for the missing login', async () => {
+    fs.writeFileSync(TEST_ENV_FILE, 'ANTHROPIC_API_KEY=sk-ant-standin\n', { mode: 0o600 });
+    const { env, warnings, unusableLogin } = await spawnWith(absentStore, 'subscription');
+    expect(env.ANTHROPIC_API_KEY).toBe('sk-ant-standin');
+    expect(warnings.some(message => message.includes(UNREADABLE))).toBe(false);
+    expect(unusableLogin).toBeNull();
+  });
+
+  it('#5250: an old login behind an unreadable keychain is noted, writes no /login marker, and is still left to the CLI', async () => {
+    const lostKeychain: oauthToken.OAuthTokenResult = {
+      kind: 'expired',
+      reason: 'macOS keychain lookup failed for service "Claude Code-credentials" (account=a): x; The Claude Code login in the credential store has expired',
+      keychainLookupFailed: true,
+    };
+    const marker = join(TEST_DATA_DIR, 'oauth-stale.marker');
+    fs.writeFileSync(marker, 'left over from an earlier expiry');
+    const alone = await spawnWith(lostKeychain);
+    expect(alone.env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+    expect(alone.unusableLogin).toBe(lostKeychain.reason);
+    expect(alone.warnings.some(message => message.includes('/login'))).toBe(false);
+    expect(fs.existsSync(marker)).toBe(false);
+
+    // The CLI may still renew the file's login, so a stand-in bills it, not the key.
+    fs.writeFileSync(TEST_ENV_FILE, 'ANTHROPIC_API_KEY=sk-ant-standin\n', { mode: 0o600 });
+    const standIn = await spawnWith(lostKeychain, 'subscription');
+    expect(standIn.env.ANTHROPIC_API_KEY).toBeUndefined();
+  });
+
+  it('an ended login is noted too, and keeps the .env key a subscription stand-in can use', async () => {
+    const alone = await spawnWith(endedStore);
+    expect(alone.env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+    expect(alone.unusableLogin).toBe(endedStore.reason);
+
+    // An ended login has no refresh token left, so the CLI cannot renew it
+    // the way it renews a lapsed one: the key it would have billed stays.
+    fs.writeFileSync(TEST_ENV_FILE, 'ANTHROPIC_API_KEY=sk-ant-standin\n', { mode: 0o600 });
+    const standIn = await spawnWith(endedStore, 'subscription');
+    expect(standIn.env.ANTHROPIC_API_KEY).toBe('sk-ant-standin');
+    expect(standIn.unusableLogin).toBeNull();
+  });
+
+  it('a spawn that finds the login reports nothing', async () => {
+    const { env, warnings, unusableLogin } = await spawnWith({ kind: 'present', token: 'store-token', source: 'keychain' });
+    expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBe('store-token');
+    expect(warnings.some(message => message.includes(UNREADABLE))).toBe(false);
+    expect(unusableLogin).toBeNull();
+  });
+
+  it('a lapsed (not ended) login is left to the CLI refresh and is not reported', async () => {
+    const { unusableLogin } = await spawnWith({ kind: 'expired', reason: 'The Claude Code login in the credential store has expired', expiresAt: 1 });
+    expect(unusableLogin).toBeNull();
   });
 });

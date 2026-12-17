@@ -8,6 +8,8 @@ icon: feather
 
 claude-mem plugs into [Hermes Agent](https://hermes-agent.nousresearch.com) as a memory provider. Hermes records its prompts, tool calls and memory notes in claude-mem, and at the start of each turn it is handed the notes that match the prompt. A Hermes session and a Claude Code session in the same checkout read and write the same project memory.
 
+For community Hermes One / Hermes Desktop, see the separate [Desktop MCP setup](/hermes-desktop-integration). It covers on-demand recall and explicit save using the existing MCP server.
+
 ## Install
 
 ```bash
@@ -42,6 +44,8 @@ Hermes runs one external memory provider at a time. If another one was selected,
 </Info>
 
 ## How it works
+
+Run `npx claude-mem hermes status` with `HERMES_HOME` set to the profile your backend uses. It reports the profile and configuration paths, selected memory provider, provider files, and MCP registration. This inspects files on disk. Verify automatic capture and context in a fresh backend session.
 
 | Hermes event | claude-mem call | Purpose |
 | --- | --- | --- |

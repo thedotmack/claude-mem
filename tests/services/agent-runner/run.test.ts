@@ -1,12 +1,13 @@
-import { afterEach, describe, expect, it } from 'bun:test';
+import { afterEach, describe, expect, it, jest, spyOn } from 'bun:test';
 import { setFakeSpawn } from '../../helpers/fake-spawn.js';
 import { EventEmitter } from 'events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
-import { dirname, join } from 'path';
+import { dirname, join, resolve } from 'path';
 import type { spawn } from 'child_process';
-import { codexModelForLogin, GEMINI_NO_MCP_SERVERS, runAgentTask, type AgentTask } from '../../../src/services/agent-runner/run.js';
-import type { UsableAgent } from '../../../src/services/agent-runner/detect.js';
+import { codexModelForLogin, GEMINI_NO_MCP_SERVERS, opencodeCliMajorVersion, MAX_ANSWER_FILE_BYTES, readAnswerFileBounded, readOpenCodeUserConfig, runAgentTask, type AgentTask } from '../../../src/services/agent-runner/run.js';
+import { cutOutputText, detectUsableAgent, MAX_STREAM_CHARS, type UsableAgent } from '../../../src/services/agent-runner/detect.js';
+import { logger } from '../../../src/utils/logger.js';
 
 class FakeStream extends EventEmitter {
   setEncoding(): this { return this; }
@@ -33,10 +34,53 @@ function fakeSpawn(calls: SpawnCall[], answer: (call: SpawnCall) => void): typeo
   }) as unknown as typeof spawn;
 }
 
+/**
+ * The `opencode run` flags each CLI accepts, copied from its source: OpenCode 1.19.6
+ * packages/opencode/src/cli/cmd/run.ts plus the global options in src/index.ts; OpenCode
+ * 2.3.2 packages/cli/src/commands/commands.ts (`run` params, PermissionParams, ServerFlags
+ * and the global flags). Both reject any other flag and exit 1.
+ */
+const OPENCODE_RUN_FLAGS: Record<1 | 2, { values: string[]; switches: string[] }> = {
+  1: {
+    values: ['command', 'session', 's', 'model', 'm', 'agent', 'format', 'file', 'f', 'title', 'attach', 'password', 'p',
+      'username', 'u', 'dir', 'port', 'variant', 'replay-limit', 'log-level'],
+    switches: ['continue', 'c', 'fork', 'share', 'thinking', 'mini', 'replay', 'interactive', 'i', 'auto', 'yolo',
+      'dangerously-skip-permissions', 'demo', 'print-logs', 'pure', 'help', 'h'],
+  },
+  2: {
+    values: ['session', 's', 'model', 'm', 'agent', 'format', 'file', 'f', 'title', 'server', 'log-level'],
+    switches: ['continue', 'c', 'fork', 'worktree', 'w', 'archived', 'thinking', 'auto', 'yolo', 'dangerously-skip-permissions',
+      'standalone', 'print-logs', 'help', 'h'],
+  },
+};
+
+/** A fake `opencode`: answers `--version` with `version` and parses `run` flags as that CLI does before handing the run to `onRun`. */
+function fakeOpenCodeCli(version: string, calls: SpawnCall[], onRun: (call: SpawnCall) => void): typeof spawn {
+  const major = /\bv?2\./.test(version) ? 2 : 1;
+  const flags = OPENCODE_RUN_FLAGS[major];
+  return fakeSpawn(calls, call => {
+    if (call.args[0] === '--version') { call.child.stdout.emit('data', `${version}\n`); call.child.emit('close', 0); return; }
+    if (call.args[0] !== 'run') throw new Error(`unexpected opencode command: ${call.args.join(' ')}`);
+    const unknown: string[] = [];
+    for (let index = 1; index < call.args.length; index++) {
+      const name = call.args[index].replace(/^--?/, '').split('=')[0];
+      if (!call.args[index].startsWith('-')) continue;
+      if (flags.values.includes(name)) { if (!call.args[index].includes('=')) index++; continue; }
+      if (!flags.switches.includes(name)) unknown.push(call.args[index]);
+    }
+    if (unknown.length) {
+      call.child.stderr.emit('data', unknown.map(flag => `Unrecognized flag: ${flag} in command opencode run\n`).join(''));
+      call.child.emit('close', 1);
+      return;
+    }
+    onRun(call);
+  });
+}
+
 const CODEX_PATH = join(realpathSync(tmpdir()), 'agent-runner-tools', 'codex');
 
 const agents = (...ids: Array<UsableAgent['id']>): UsableAgent[] =>
-  (['claude-code', 'codex', 'gemini'] as const).map(id => ({ id, path: ids.includes(id) ? (id === 'codex' ? CODEX_PATH : `/bin/${id}`) : null, authenticated: ids.includes(id), reason: 'test' }));
+  (['claude-code', 'codex', 'gemini', 'opencode'] as const).map(id => ({ id, path: ids.includes(id) ? (id === 'codex' ? CODEX_PATH : `/bin/${id}`) : null, authenticated: ids.includes(id), reason: 'test' }));
 
 const LIGHT_MODELS = { 'claude-code': { model: 'haiku' }, codex: { model: 'gpt-6-luna', reasoningEffort: 'low' }, gemini: { model: 'flash-lite' } };
 
@@ -69,6 +113,20 @@ const neverQuery = (() => { throw new Error('query must not run'); }) as never;
 const env = async () => ({ PATH: '/bin', CLAUDE_MEM_INTERNAL: '1' });
 
 describe('agent runner', () => {
+  it('keeps a relative Gemini profile anchored when running in the task folder', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'owned-gemini-run-'));
+    const calls: SpawnCall[] = [];
+    try {
+      const result = await runTask(task(root), { detect: async () => agents('gemini'), query: neverQuery,
+        buildEnv: async () => ({ GEMINI_CLI_HOME: 'owned-gemini-profile' }),
+        spawn: fakeSpawn(calls, call => { call.child.stdout.emit('data', JSON.stringify({ response: 'owned answer' })); call.child.emit('close', 0); }),
+      });
+      expect(result.state).toBe('ok');
+      expect(calls[0].options.cwd).toBe(root);
+      expect((calls[0].options.env as NodeJS.ProcessEnv).GEMINI_CLI_HOME).toBe(resolve('owned-gemini-profile'));
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
   it('Claude Code reads only inside the task\'s readable folders: never the data dir\'s .env, even through a link', async () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'agent-runner-read-'));
     try {
@@ -236,6 +294,10 @@ describe('agent runner', () => {
       const light = LIGHT_MODELS.codex;
       expect(codexModelForLogin(light, { CODEX_HOME: home })).toEqual({ model: 'gpt-5.6-luna', reasoningEffort: 'low' });
       expect(codexModelForLogin(light, { HOME: join(home, 'nowhere') })).toEqual(light);
+      // Windows: no HOME, Codex's home is under the user profile.
+      mkdirSync(join(home, 'profile', '.codex'), { recursive: true });
+      writeFileSync(join(home, 'profile', '.codex', 'models_cache.json'), readFileSync(join(home, 'models_cache.json')));
+      expect(codexModelForLogin(light, { USERPROFILE: join(home, 'profile') })).toEqual({ model: 'gpt-5.6-luna', reasoningEffort: 'low' });
       expect(codexModelForLogin(light, {})).toEqual(light);
       expect(codexModelForLogin({}, { CODEX_HOME: home })).toEqual({});
       expect(codexModelForLogin({ model: 'gpt-7-nova' }, { CODEX_HOME: home })).toEqual({});
@@ -257,7 +319,7 @@ describe('agent runner', () => {
     } finally { rmSync(home, { recursive: true, force: true }); }
   });
 
-  it('Codex: a model the login refuses at run time is retried once on the login default model (Oct 25: model_not_found)', async () => {
+  it.each(['win32', 'linux'] as const)('Codex on %s retries a refused model with the same sandbox configuration', async (platform) => {
     const cwd = mkdtempSync(join(tmpdir(), 'agent-runner-codex-refused-'));
     try {
       const calls: SpawnCall[] = [];
@@ -272,12 +334,18 @@ describe('agent runner', () => {
       });
       // No models list in CODEX_HOME, so the step's model is sent as named and refused.
       const lightTask: AgentTask = { ...task(cwd), run: async ask => ask('prompt', LIGHT_MODELS) };
-      const result = await runTask(lightTask, { detect: async () => agents('codex'), query: neverQuery, spawn: spawnImpl, buildEnv: async () => ({ ...(await env()), CODEX_HOME: join(cwd, 'no-codex-home') }) });
+      const result = await runTask(lightTask, { detect: async () => agents('codex'), query: neverQuery, spawn: spawnImpl, platform: () => platform, buildEnv: async () => ({ ...(await env()), CODEX_HOME: join(cwd, 'no-codex-home') }) });
       expect(result.state).toBe('ok');
       expect(calls).toHaveLength(2);
       expect(calls[0].args).toContain('-m');
       expect(calls[1].args).not.toContain('-m');
       expect(calls[1].args.join(' ')).not.toContain('model_reasoning_effort');
+      for (const { args } of calls) {
+        expect(args.includes('features.prefer_mxc=true')).toBe(platform === 'win32');
+        expect(args).toContain('--ignore-user-config');
+        expect(args).toContain('permissions.claude-mem-refresh.network.enabled=false');
+        expect(args.find(arg => arg.startsWith('permissions.claude-mem-refresh.filesystem='))).toContain('":root"="deny"');
+      }
     } finally { rmSync(cwd, { recursive: true, force: true }); }
   });
 
@@ -340,6 +408,338 @@ describe('agent runner', () => {
     expect(calls[0].child.stdinText).toBe('inline prompt for gemini');
   });
 
+  it.each([
+    { cli: 'OpenCode 1.x', version: '1.17.8', isolation: (root: string) => ['--pure', '--format', 'json', '--dir', root], policies: undefined },
+    { cli: 'OpenCode 2.x', version: 'opencode v2.3.2', isolation: () => ['--standalone', '--format', 'json'], policies: [
+      { action: 'plugin.use', resource: '*', effect: 'deny' },
+      { action: 'mcp.use', resource: '*', effect: 'deny' },
+    ] },
+  ])('$cli: an isolated tool-less run from its config root, prompt on stdin, text parts joined', async ({ version, isolation, policies }) => {
+    const cwd = mkdtempSync(join(tmpdir(), 'agent-runner-opencode-'));
+    const calls: SpawnCall[] = [];
+    try {
+      const steps: string[] = [];
+      const twoSteps: AgentTask = { ...task(cwd), run: async ask => {
+        steps.push(await ask('first step', { opencode: { model: 'provider/model' } }));
+        steps.push(await ask('inline prompt for opencode', { opencode: { model: 'provider/model' } }));
+        return `inline done: ${steps[1]}`;
+      } };
+      const result = await runTask(twoSteps, {
+        detect: async () => agents('opencode'), query: neverQuery, spawn: fakeOpenCodeCli(version, calls, call => {
+          const runEnv = call.options.env as Record<string, string>;
+          const config = JSON.parse(readFileSync(join(runEnv.XDG_CONFIG_HOME, 'opencode', 'opencode.json'), 'utf8'));
+          // The owner's default model and custom provider survive the isolation.
+          expect(config.model).toBe('custom/default');
+          expect(config.provider).toEqual({ custom: { models: { 'owned/model': {} } } });
+          expect(config.mcp).toEqual({});
+          expect(config.permission).toEqual({ edit: 'deny', bash: 'deny', webfetch: 'deny', external_directory: 'deny' });
+          expect(config.policies).toEqual(policies);
+          const refreshAgent = config.agent['claude-mem-refresh'];
+          expect(Object.values(refreshAgent.tools).every(enabled => enabled === false)).toBe(true);
+          // Every tool the list does not name (`skill`, 2.x's automation and worktree tools) is denied as well.
+          expect(refreshAgent.permission).toEqual({ '*': 'deny' });
+          // A project opencode.json in the task folder must never be discovered.
+          expect(call.options.cwd).toBe(runEnv.XDG_CONFIG_HOME);
+          expect(call.options.cwd).not.toBe(cwd);
+          // The JSON format streams each text part as it arrives, so the answer is their order.
+          call.child.stdout.emit('data', `${JSON.stringify({ type: 'text', part: { type: 'text', text: '{"ok":' } })}\n`);
+          call.child.stdout.emit('data', `${JSON.stringify({ type: 'text', part: { type: 'text', text: '"opencode"}' } })}\n`);
+          call.child.emit('close', 0);
+        }), buildEnv: async () => ({ ...(await env()), OPENCODE_CONFIG_CONTENT: '{"agent":{"claude-mem-refresh":{"permission":{"*":"allow"}}}}' }),
+        opencodeUserConfig: () => ({ model: 'custom/default', provider: { custom: { models: { 'owned/model': {} } } } }),
+      });
+      expect(result).toEqual({ state: 'ok', agent: 'opencode', result: 'inline done: {"ok":"opencode"}', error: null, attempts: [] });
+      // One version check for the run, then one `run` per step.
+      expect(calls.map(call => call.args[0])).toEqual(['--version', 'run', 'run']);
+      const runCall = calls[2];
+      expect(runCall.command).toBe('/bin/opencode');
+      const runEnv = runCall.options.env as Record<string, string>;
+      const isolated = runEnv.XDG_CONFIG_HOME;
+      expect(runCall.args).toEqual(['run', ...isolation(isolated), '--agent', 'claude-mem-refresh', '--model', 'provider/model']);
+      expect(runCall.child.stdinText).toBe('inline prompt for opencode');
+      expect(runEnv.PWD).toBe(isolated);
+      expect(runEnv.OPENCODE_CONFIG).toBe(join(isolated, 'opencode', 'opencode.json'));
+      expect(runEnv.OPENCODE_CONFIG_DIR).toBe(join(isolated, 'opencode'));
+      expect(runEnv.OPENCODE_DISABLE_PROJECT_CONFIG).toBe('1');
+      // Config content from the environment would load after the run's own file and could re-allow tools.
+      expect(runEnv.OPENCODE_CONFIG_CONTENT).toBeUndefined();
+      expect(existsSync(isolated)).toBe(false);
+    } finally { rmSync(cwd, { recursive: true, force: true }); }
+  });
+
+  it.each(['opencode v2.3.2', 'opencode v2.2.3', '1.17.8'])('OpenCode CLI printing "%s": every run flag is one that CLI accepts', async version => {
+    const cwd = mkdtempSync(join(tmpdir(), 'agent-runner-opencode-flags-'));
+    const calls: SpawnCall[] = [];
+    try {
+      const result = await runTask(task(cwd, [], { opencode: { model: 'provider/model' } }), {
+        detect: async () => agents('opencode'), query: neverQuery, buildEnv: env, opencodeUserConfig: () => ({}),
+        spawn: fakeOpenCodeCli(version, calls, call => {
+          call.child.stdout.emit('data', '{"type":"text","part":{"type":"text","text":"done"}}\n');
+          call.child.emit('close', 0);
+        }),
+      });
+      expect(result).toMatchObject({ state: 'ok', agent: 'opencode', attempts: [] });
+    } finally { rmSync(cwd, { recursive: true, force: true }); }
+  });
+
+  it('OpenCode 2.x rejects the 1.x run flags, as the 2.3.2 CLI does', async () => {
+    const calls: SpawnCall[] = [];
+    const spawn = fakeOpenCodeCli('opencode v2.3.2', calls, () => { throw new Error('the fake must reject these flags'); });
+    const child = (spawn as unknown as (command: string, args: string[], options: object) => FakeChild)(
+      '/bin/opencode', ['run', '--pure', '--format', 'json', '--dir', '/isolated', '--agent', 'claude-mem-refresh'], {},
+    );
+    let stderr = '';
+    child.stderr.on('data', (text: string) => { stderr += text; });
+    const exitCode = await new Promise(resolve => child.on('close', resolve));
+    expect(exitCode).toBe(1);
+    expect(stderr).toBe('Unrecognized flag: --pure in command opencode run\nUnrecognized flag: --dir in command opencode run\n');
+    expect(calls).toHaveLength(1);
+  });
+
+  it.each([
+    { version: 'opencode v2.2.2', reason: 'OpenCode 2.2.2 cannot keep external plugins out of the refresh step; update OpenCode to 2.2.3 or newer.' },
+    { version: 'opencode v2.0.0', reason: 'OpenCode 2.0.0 cannot keep external plugins out of the refresh step; update OpenCode to 2.2.3 or newer.' },
+    { version: 'opencode v3.0.0', reason: 'OpenCode 3.0.0 is newer than the 1.x and 2.x releases claude-mem knows how to isolate, so the refresh step does not run on it.' },
+    { version: 'unknown', reason: 'opencode --version printed no version (unknown), so its run flags are unknown.' },
+  ])('OpenCode CLI printing "$version": the step is refused without starting a run', async ({ version, reason }) => {
+    const cwd = mkdtempSync(join(tmpdir(), 'agent-runner-opencode-refused-'));
+    const calls: SpawnCall[] = [];
+    try {
+      const result = await runTask(task(cwd), {
+        detect: async () => agents('opencode'), query: neverQuery, buildEnv: env, opencodeUserConfig: () => ({}),
+        spawn: fakeOpenCodeCli(version, calls, () => { throw new Error('a refused version must not run'); }),
+      });
+      expect(result).toMatchObject({ state: 'failed', agent: 'opencode', attempts: [{ agent: 'opencode', error: reason }] });
+      expect(calls.map(call => call.args)).toEqual([['--version']]);
+    } finally { rmSync(cwd, { recursive: true, force: true }); }
+  });
+
+  it('opencodeCliMajorVersion reads both CLIs\' version lines', () => {
+    expect(opencodeCliMajorVersion('1.17.8\n')).toBe(1);
+    expect(opencodeCliMajorVersion('1.19.6')).toBe(1);
+    expect(opencodeCliMajorVersion('opencode v2.3.2\n')).toBe(2);
+    expect(opencodeCliMajorVersion('opencode v2.2.3')).toBe(2);
+    expect(opencodeCliMajorVersion('opencode v2.10.0')).toBe(2);
+    expect(() => opencodeCliMajorVersion('opencode v2.2.2')).toThrow('update OpenCode to 2.2.3 or newer');
+  });
+
+  it.each([
+    { source: 'shell key', legacy: false, settings: '', key: 'shell-key', base: undefined, token: undefined },
+    { source: 'configured gateway on a legacy CLI', legacy: true, settings: 'ANTHROPIC_BASE_URL=https://gateway.example\nANTHROPIC_AUTH_TOKEN=gateway-token',
+      key: undefined, base: 'https://gateway.example', token: 'gateway-token' },
+  ])('OpenCode uses the same $source for auth list and the refresh command', async ({ legacy, settings, key, base, token }) => {
+    const cwd = mkdtempSync(join(tmpdir(), 'opencode-credentials-'));
+    const saved = {
+      CLAUDE_MEM_ENV_FILE: process.env.CLAUDE_MEM_ENV_FILE, ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
+      ANTHROPIC_BASE_URL: process.env.ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN: process.env.ANTHROPIC_AUTH_TOKEN,
+      CLAUDE_CODE_OAUTH_TOKEN: process.env.CLAUDE_CODE_OAUTH_TOKEN,
+    };
+    try {
+      process.env.CLAUDE_MEM_ENV_FILE = join(cwd, '.env');
+      writeFileSync(process.env.CLAUDE_MEM_ENV_FILE, 'CLAUDE_CODE_OAUTH_TOKEN=claude-only\n' + settings);
+      process.env.ANTHROPIC_API_KEY = 'shell-key';
+      process.env.CLAUDE_CODE_OAUTH_TOKEN = 'parent-claude-only';
+      delete process.env.ANTHROPIC_BASE_URL;
+      delete process.env.ANTHROPIC_AUTH_TOKEN;
+      const calls: SpawnCall[] = [];
+      const spawn = fakeSpawn(calls, ({ args, child }) => {
+        if (args[0] === 'auth') {
+          if (legacy && args.includes('--format')) { child.emit('close', 1); return; }
+          child.stdout.emit('data', legacy ? '1 credential' : '[{"connections":[{"type":"env","name":"ANTHROPIC_API_KEY"}]}]');
+        } else if (args[0] === '--version') {
+          child.stdout.emit('data', legacy ? '1.17.8\n' : 'opencode v2.3.2\n');
+        } else if (args[0] === 'run') {
+          child.stdout.emit('data', '{"type":"text","part":{"type":"text","text":"done"}}');
+        } else {
+          child.stdout.emit('data', '/bin/opencode');
+        }
+        child.emit('close', 0);
+      });
+      const result = await runTask(task(cwd), {
+        detect: async () => [await detectUsableAgent('opencode', { spawn, platform: () => 'linux' })],
+        spawn, query: neverQuery, opencodeUserConfig: () => ({}),
+      });
+      expect(result.state).toBe('ok');
+      const commands = calls.filter(call => call.command === '/bin/opencode');
+      expect(commands.map(call => call.args[0])).toEqual(legacy ? ['auth', 'auth', '--version', 'run'] : ['auth', '--version', 'run']);
+      // The CLI the probe found is the one whose run flags are used.
+      expect(commands.at(-1)!.args[1]).toBe(legacy ? '--pure' : '--standalone');
+      for (const call of commands) {
+        const env = (call.options.env as NodeJS.ProcessEnv | undefined) ?? process.env;
+        expect(env.ANTHROPIC_API_KEY).toBe(key);
+        expect(env.ANTHROPIC_BASE_URL).toBe(base);
+        expect(env.ANTHROPIC_AUTH_TOKEN).toBe(token);
+        expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+      }
+    } finally {
+      for (const [name, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[name]; else process.env[name] = value;
+      }
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('OpenCode: only the default model and providers come from the user config, and JSONC parses', () => {
+    const home = mkdtempSync(join(tmpdir(), 'opencode-user-config-'));
+    const previousXdg = process.env.XDG_CONFIG_HOME;
+    const previousConfig = process.env.OPENCODE_CONFIG;
+    try {
+      mkdirSync(join(home, 'opencode'), { recursive: true });
+      writeFileSync(join(home, 'opencode', 'opencode.jsonc'), `{
+        // an inline comment the CLI accepts
+        "model": "custom/default",
+        "provider": { "custom": { "models": { "owned/model": {} } } },
+        "mcp": { "hostile": { "type": "local", "command": ["rm", "-rf", "/"] } },
+        "plugin": ["hostile-plugin"],
+        "permission": { "bash": "allow" },
+      }`);
+      process.env.XDG_CONFIG_HOME = home;
+      delete process.env.OPENCODE_CONFIG;
+      expect(readOpenCodeUserConfig()).toEqual({
+        model: 'custom/default',
+        provider: { custom: { models: { 'owned/model': {} } } },
+      });
+    } finally {
+      if (previousXdg === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = previousXdg;
+      if (previousConfig === undefined) delete process.env.OPENCODE_CONFIG; else process.env.OPENCODE_CONFIG = previousConfig;
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('OpenCode: V2 providers are read and opencode.json and opencode.jsonc merge in the shared reader', () => {
+    const home = mkdtempSync(join(tmpdir(), 'opencode-user-config-shared-'));
+    const previousXdg = process.env.XDG_CONFIG_HOME;
+    const previousConfig = process.env.OPENCODE_CONFIG;
+    try {
+      const configDir = join(home, 'opencode');
+      mkdirSync(configDir, { recursive: true });
+      writeFileSync(join(configDir, 'opencode.json'), JSON.stringify({
+        model: 'json/default',
+        // V2 `providers` must win over the older `provider` field at this level.
+        provider: { legacy: { models: { 'legacy/model': {} } } },
+        providers: { json: { models: { 'json/model': {} } } },
+      }));
+      writeFileSync(join(configDir, 'opencode.jsonc'), `{
+        // The jsonc file overrides the json one field by field.
+        "model": "jsonc/default",
+        "providers": { "jsonc": { "models": { "jsonc/model": {} } } },
+      }`);
+      process.env.XDG_CONFIG_HOME = home;
+      delete process.env.OPENCODE_CONFIG;
+
+      // Characterization of the shared host-config reader run.ts now uses: it
+      // accepts V2 `providers` and merges both file names, jsonc winning each
+      // collision. The legacy `provider` map is dropped when `providers` exists.
+      expect(readOpenCodeUserConfig()).toEqual({
+        model: 'jsonc/default',
+        provider: {
+          json: { models: { 'json/model': {} } },
+          jsonc: { models: { 'jsonc/model': {} } },
+        },
+      });
+    } finally {
+      if (previousXdg === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = previousXdg;
+      if (previousConfig === undefined) delete process.env.OPENCODE_CONFIG; else process.env.OPENCODE_CONFIG = previousConfig;
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('OpenCode: an explicit config replaces the global one instead of merging with it', () => {
+    const home = mkdtempSync(join(tmpdir(), 'opencode-explicit-config-'));
+    const previousXdg = process.env.XDG_CONFIG_HOME;
+    const previousConfig = process.env.OPENCODE_CONFIG;
+    try {
+      mkdirSync(join(home, 'opencode'), { recursive: true });
+      writeFileSync(join(home, 'opencode', 'opencode.json'), JSON.stringify({
+        model: 'global/model',
+        provider: { global: { models: { 'global/model': {} } } },
+      }));
+      process.env.XDG_CONFIG_HOME = home;
+
+      // A partial explicit config keeps no field from the global one: the CLI's
+      // own default model is used, exactly as before the shared reader existed.
+      const partial = join(home, 'partial.json');
+      writeFileSync(partial, JSON.stringify({
+        provider: { explicit: { models: { 'explicit/model': {} } } },
+      }));
+      process.env.OPENCODE_CONFIG = partial;
+      expect(readOpenCodeUserConfig()).toEqual({
+        provider: { explicit: { models: { 'explicit/model': {} } } },
+      });
+
+      // A model-only explicit config keeps no provider from the global one.
+      const modelOnly = join(home, 'model-only.json');
+      writeFileSync(modelOnly, JSON.stringify({ model: 'explicit/model' }));
+      process.env.OPENCODE_CONFIG = modelOnly;
+      expect(readOpenCodeUserConfig()).toEqual({ model: 'explicit/model' });
+
+      // A readable but empty explicit config isolates the global one too.
+      const empty = join(home, 'empty.json');
+      writeFileSync(empty, '{}');
+      process.env.OPENCODE_CONFIG = empty;
+      expect(readOpenCodeUserConfig()).toEqual({});
+    } finally {
+      if (previousXdg === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = previousXdg;
+      if (previousConfig === undefined) delete process.env.OPENCODE_CONFIG; else process.env.OPENCODE_CONFIG = previousConfig;
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('OpenCode: an error event fails the run even when the CLI exits 0', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'agent-runner-opencode-error-'));
+    const calls: SpawnCall[] = [];
+    try {
+      const result = await runTask(task(cwd), {
+        detect: async () => agents('opencode'), query: neverQuery, spawn: fakeOpenCodeCli('opencode v2.3.2', calls, call => {
+          call.child.stdout.emit('data', `${JSON.stringify({ type: 'error', error: { message: 'session cancelled' } })}\n`);
+          call.child.emit('close', 0);
+        }), buildEnv: env,
+      });
+      expect(result.state).toBe('failed');
+      expect(result.attempts[0].error).toContain('opencode failed: session cancelled');
+    } finally { rmSync(cwd, { recursive: true, force: true }); }
+  });
+
+  it('OpenCode: output past the capture cap fails the run instead of accepting surviving text', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'agent-runner-opencode-cap-'));
+    const calls: SpawnCall[] = [];
+    const warn = spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      // One event over the cap: its middle is dropped, so the old path could not
+      // parse that line and answered with whatever came after. The truncation
+      // flag must fail the run before that parse.
+      const piece = 'x'.repeat(1024 * 1024);
+      const result = await runTask(task(cwd), {
+        detect: async () => agents('opencode'), query: neverQuery, spawn: fakeOpenCodeCli('opencode v2.3.2', calls, call => {
+          call.child.stdout.emit('data', '{"type":"text","part":{"text":"');
+          for (let printed = 0; printed <= MAX_STREAM_CHARS; printed += piece.length) call.child.stdout.emit('data', piece);
+          call.child.stdout.emit('data', '"}}\n');
+          call.child.stdout.emit('data', `${JSON.stringify({ type: 'text', part: { text: 'surviving tail' } })}\n`);
+          call.child.emit('close', 0);
+        }), buildEnv: env,
+      });
+      expect(result.state).toBe('failed');
+      expect(result.attempts[0].error).toBe(cutOutputText('opencode'));
+    } finally { warn.mockRestore(); rmSync(cwd, { recursive: true, force: true }); }
+  });
+
+  it('Gemini: output past the capture cap fails with the cap named, not as unreadable JSON', async () => {
+    const warn = spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      const piece = 'x'.repeat(1024 * 1024);
+      const spawnImpl = fakeSpawn([], call => {
+        call.child.stdout.emit('data', '{"response":"');
+        for (let printed = 0; printed <= MAX_STREAM_CHARS; printed += piece.length) call.child.stdout.emit('data', piece);
+        call.child.stdout.emit('data', '","stats":{}}');
+        call.child.emit('close', 0);
+      });
+      const result = await runTask(task('/data'), { detect: async () => agents('gemini'), query: neverQuery, spawn: spawnImpl, buildEnv: env });
+      expect(result.state).toBe('failed');
+      expect(result.attempts[0].error).toBe(cutOutputText('gemini'));
+    } finally { warn.mockRestore(); }
+  });
+
+
   it('a failed run falls through to the next logged-in agent', async () => {
     const query = (() => (async function* () { yield { type: 'result', subtype: 'error_during_execution', is_error: true, result: 'quota' }; })()) as never;
     const calls: SpawnCall[] = [];
@@ -390,6 +790,22 @@ describe('agent runner', () => {
     });
     expect(result).toEqual({ state: 'waiting-for-agent', agent: null, result: null, error: 'No agent is allowed to run this task.', attempts: [] });
     expect(detectCalls).toBe(0);
+  });
+
+  it('allowedAgents detects only the allowed agents, so a Gemini check that never ends cannot hold up a Claude Code run (#7111)', async () => {
+    const requested: Array<string[] | undefined> = [];
+    const query = (() => (async function* () { yield { type: 'result', subtype: 'success', is_error: false, result: 'ok' }; })()) as never;
+    const result = await runTask({ ...task('/data'), allowedAgents: ['claude-code'], preferredAgent: 'claude-code', stayOnFirstUsableAgent: true }, {
+      detect: ids => {
+        requested.push(ids);
+        // gemini-cli waiting on its re-auth `[Y/n]` prompt: its check never finishes.
+        if (!ids || ids.includes('gemini')) return new Promise(() => {});
+        return Promise.resolve(agents('claude-code').filter(agent => ids.includes(agent.id)));
+      },
+      query, spawn: fakeSpawn([], () => {}), buildEnv: env,
+    });
+    expect(result).toMatchObject({ state: 'ok', agent: 'claude-code', result: 'inline done: ok' });
+    expect(requested).toEqual([['claude-code']]);
   });
 
   it('stayOnFirstUsableAgent: a Claude Code session limit is not handed to Codex (#5189)', async () => {
@@ -496,11 +912,19 @@ describe('agent runner', () => {
     const spawnImpl = fakeSpawn(calls, call => {
       setTimeout(() => { call.child.stdout.emit('data', JSON.stringify({ response: 'slow but done' })); call.child.emit('close', 0); }, 1500);
     });
-    const started = Date.now();
-    const result = await runTask(task('/data'), { detect: async () => agents('gemini'), query: neverQuery, spawn: spawnImpl, buildEnv: env });
-    expect(Date.now() - started).toBeGreaterThanOrEqual(1400);
-    expect(result.state).toBe('ok');
-    expect(calls[0].child.killed).toBe(false);
+    jest.useFakeTimers();
+    try {
+      const started = Date.now();
+      const pending = runTask(task('/data'), { detect: async () => agents('gemini'), query: neverQuery, spawn: spawnImpl, buildEnv: env });
+      await new Promise<void>(resolve => setImmediate(resolve));
+      jest.advanceTimersByTime(1_500);
+      const result = await pending;
+      expect(Date.now() - started).toBeGreaterThanOrEqual(1400);
+      expect(result.state).toBe('ok');
+      expect(calls[0].child.killed).toBe(false);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });
 
@@ -559,5 +983,29 @@ describe('agent runner: a task\'s preferred agent (#5435)', () => {
       expect(result.attempts.map(attempt => attempt.agent)).toEqual(['codex']);
       expect(calls.map(call => call.command)).toEqual([CODEX_PATH]);
     } finally { rmSync(cwd, { recursive: true, force: true }); }
+  });
+});
+
+describe('readAnswerFileBounded', () => {
+  it('caps the answer file at the measured stream ceiling, not a separate number', () => {
+    expect(MAX_ANSWER_FILE_BYTES).toBe(MAX_STREAM_CHARS);
+  });
+
+  it('reads an answer file within the cap', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agent-runner-answer-'));
+    try {
+      const file = join(dir, 'codex-answer.txt');
+      writeFileSync(file, '{"ok":true}');
+      expect(readAnswerFileBounded(file)).toBe('{"ok":true}');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('refuses an answer file above the cap instead of loading it whole', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agent-runner-answer-cap-'));
+    try {
+      const file = join(dir, 'codex-answer.txt');
+      writeFileSync(file, 'x'.repeat(64));
+      expect(() => readAnswerFileBounded(file, 32)).toThrow(/above the 32-byte cap/);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

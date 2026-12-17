@@ -8,6 +8,23 @@ import { viewerKo } from './viewer-ko';
 import { myworkKo } from './mywork-ko';
 import { setupKo } from './setup-ko';
 import { settingsKo } from './settings-ko';
+import { myworkTr } from './mywork-tr';
+import { viewerPtBr } from './viewer-pt-BR';
+import { myworkPtBr } from './mywork-pt-BR';
+import { setupPtBr } from './setup-pt-BR';
+import { settingsPtBr } from './settings-pt-BR';
+import { viewerFr } from './viewer-fr';
+import { myworkFr } from './mywork-fr';
+import { setupFr } from './setup-fr';
+import { settingsFr } from './settings-fr';
+import { viewerRu } from './viewer-ru';
+import { myworkRu } from './mywork-ru';
+import { setupRu } from './setup-ru';
+import { settingsRu } from './settings-ru';
+import { viewerJa } from './viewer-ja';
+import { myworkJa } from './mywork-ja';
+import { setupJa } from './setup-ja';
+import { settingsJa } from './settings-ja';
 import { LANGUAGE_STORAGE_KEY, parseLocale, type Locale } from './locale';
 
 export type { Locale } from './locale';
@@ -15,6 +32,11 @@ export { interpolate, LOCALES, LOCALE_NAMES } from './locale';
 const catalogs: Partial<Record<Locale, Record<string, string>>> = {
   'zh-CN': { ...viewerZh, ...myworkZh, ...setupZh, ...settingsZh },
   ko: { ...viewerKo, ...myworkKo, ...setupKo, ...settingsKo },
+  tr: myworkTr,
+  'pt-BR': { ...viewerPtBr, ...myworkPtBr, ...setupPtBr, ...settingsPtBr },
+  fr: { ...viewerFr, ...myworkFr, ...setupFr, ...settingsFr },
+  ru: { ...viewerRu, ...myworkRu, ...setupRu, ...settingsRu },
+  ja: { ...viewerJa, ...myworkJa, ...setupJa, ...settingsJa },
 };
 const listeners = new Set<() => void>();
 let sessionLocale: Locale = 'en';

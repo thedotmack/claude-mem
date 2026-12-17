@@ -11,6 +11,16 @@ import { runShutdownSequence, type ShutdownSequenceOptions, type WorkerShutdownR
 const PORT = 45678;
 const SCRIPT = '/marketplace/plugin/scripts/worker-service.cjs';
 
+it('stops meaning search through database close inside the graceful shutdown deadline', async () => {
+  const worker = await Bun.file(new URL('../../src/services/worker-service.ts', import.meta.url)).text();
+  const manager = await Bun.file(new URL('../../src/services/worker/DatabaseManager.ts', import.meta.url)).text();
+  const beforeDrain = worker.slice(worker.indexOf('beforeGracefulShutdown:'),
+    worker.indexOf('performGracefulShutdown:'));
+  expect(beforeDrain.length).toBeGreaterThan(0);
+  expect(beforeDrain).not.toContain('stopMeaningSearch');
+  expect(manager).toMatch(/async close\(\).*\{\s*await this\.stopMeaningSearch\(\)/);
+});
+
 interface Harness {
   options: ShutdownSequenceOptions;
   guard: { shuttingDown: boolean };
@@ -18,6 +28,8 @@ interface Harness {
   counters: {
     beforeGraceful: number;
     graceful: number;
+    forceStop: number;
+    supervisorCascade: number;
     waitForPortFree: number;
     removePidFile: number;
     spawnDaemon: number;
@@ -30,6 +42,8 @@ function makeHarness(overrides: {
   gracefulDeadlineMs?: number;
   beforeGracefulThrows?: boolean;
   graceful?: () => Promise<void>;
+  forceStop?: () => Promise<void>;
+  supervisorCascade?: () => Promise<void>;
   portFree?: boolean;
   spawnResult?: number | undefined;
   spawnThrows?: boolean;
@@ -39,6 +53,8 @@ function makeHarness(overrides: {
   const counters = {
     beforeGraceful: 0,
     graceful: 0,
+    forceStop: 0,
+    supervisorCascade: 0,
     waitForPortFree: 0,
     removePidFile: 0,
     spawnDaemon: 0,
@@ -62,6 +78,16 @@ function makeHarness(overrides: {
       return overrides.graceful ? overrides.graceful() : Promise.resolve();
     },
     gracefulDeadlineMs: overrides.gracefulDeadlineMs ?? 1000,
+    forceStopCommandsStillRunning: () => {
+      counters.forceStop++;
+      calls.push('forceStopCommandsStillRunning');
+      return overrides.forceStop ? overrides.forceStop() : Promise.resolve();
+    },
+    stopEveryRegisteredChildProcess: () => {
+      counters.supervisorCascade++;
+      calls.push('stopEveryRegisteredChildProcess');
+      return overrides.supervisorCascade ? overrides.supervisorCascade() : Promise.resolve();
+    },
     restartHandoff: {
       port: PORT,
       portFreeTimeoutMs: 1000,
@@ -90,6 +116,31 @@ function makeHarness(overrides: {
   return { options, guard, calls, counters, spawnArgs };
 }
 
+it('hands off a restart after the HTTP server closes with only unreferenced cleanup left', () => {
+  // The test runner itself keeps the event loop alive. Run the actual sequence
+  // in a child with the same fire-and-forget entry as the HTTP finish listener.
+  const source = new URL('../../src/services/worker-shutdown.ts', import.meta.url).href;
+  const child = Bun.spawnSync([process.execPath, '-e', `
+    import { runShutdownSequence } from ${JSON.stringify(source)};
+    const noop = () => {};
+    void runShutdownSequence({
+      reason: 'restart', isShuttingDown: () => false, markShuttingDown: noop,
+      beforeGracefulShutdown: noop, gracefulDeadlineMs: 1000,
+      performGracefulShutdown: () => new Promise(resolve => {
+        setTimeout(() => { console.log('drained'); resolve(); }, 50).unref();
+      }),
+      forceStopCommandsStillRunning: noop, stopEveryRegisteredChildProcess: noop,
+      restartHandoff: {
+        port: 45678, portFreeTimeoutMs: 100, resolveSuccessorScript: () => 'worker.cjs',
+        waitForPortFree: async () => true, removePidFile: noop,
+        spawnDaemon: () => { console.log('spawned'); return 9999; },
+      },
+    });
+  `]);
+  expect(child.exitCode).toBe(0);
+  expect(child.stdout.toString()).toContain('drained\nspawned');
+});
+
 describe('runShutdownSequence — re-entrancy guard', () => {
   it('runs performGracefulShutdown exactly once when shutdown is invoked twice', async () => {
     const h = makeHarness({ reason: 'stop' });
@@ -99,6 +150,7 @@ describe('runShutdownSequence — re-entrancy guard', () => {
 
     expect(h.counters.graceful).toBe(1);
     expect(h.counters.beforeGraceful).toBe(1);
+    expect(h.counters.forceStop).toBe(1);
     expect(h.guard.shuttingDown).toBe(true);
   });
 
@@ -160,6 +212,123 @@ describe('runShutdownSequence — graceful-shutdown deadline', () => {
 
     await runShutdownSequence(h.options); // must not throw
 
+    expect(h.counters.spawnDaemon).toBe(1);
+  });
+});
+
+describe('runShutdownSequence — force-stopping the commands still running, before the worker exits', () => {
+  // The callers exit the process once the sequence returns (flushResponseThen, the supervisor's signal handler, the idle
+  // exit), and a restart spawns its successor in it: the force stop comes after the graceful shutdown and before both.
+  it('runs once the graceful shutdown has finished, and before the restart handoff', async () => {
+    const h = makeHarness({ reason: 'restart' });
+
+    await runShutdownSequence(h.options);
+
+    expect(h.counters.forceStop).toBe(1);
+    expect(h.calls).toEqual(['beforeGraceful', 'graceful', 'forceStopCommandsStillRunning', `waitForPortFree:${PORT}`, 'removePidFile', 'spawnDaemon']);
+  });
+
+  it('runs when the graceful shutdown runs out of its deadline, before the sequence returns', async () => {
+    const h = makeHarness({
+      reason: 'signal',
+      gracefulDeadlineMs: 50,
+      graceful: () => new Promise<void>(() => { /* hangs forever — unbounded session drain */ }),
+    });
+
+    await runShutdownSequence(h.options);
+
+    expect(h.calls).toEqual(['beforeGraceful', 'graceful', 'forceStopCommandsStillRunning', 'stopEveryRegisteredChildProcess']);
+  });
+
+  it('runs when the graceful shutdown fails', async () => {
+    const h = makeHarness({ reason: 'idle', graceful: () => Promise.reject(new Error('db close failed')) });
+
+    await runShutdownSequence(h.options);
+
+    expect(h.calls).toEqual(['beforeGraceful', 'graceful', 'forceStopCommandsStillRunning', 'stopEveryRegisteredChildProcess']);
+  });
+
+  it('returns only once the force stop has finished, since the process exits then', async () => {
+    let finishForceStop!: () => void;
+    const h = makeHarness({ reason: 'signal', forceStop: () => new Promise<void>(resolve => { finishForceStop = resolve; }) });
+    let returned = false;
+
+    const sequence = runShutdownSequence(h.options).then(() => { returned = true; });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(h.counters.forceStop).toBe(1);
+    expect(returned).toBe(false);
+
+    finishForceStop();
+    await sequence;
+    expect(returned).toBe(true);
+  });
+
+  it('still hands off to the successor (and does not reject) when the force stop throws', async () => {
+    const h = makeHarness({ reason: 'restart', forceStop: () => Promise.reject(new Error('process table unreadable')) });
+
+    await runShutdownSequence(h.options); // must not throw
+
+    expect(h.counters.forceStop).toBe(1);
+    expect(h.counters.spawnDaemon).toBe(1);
+  });
+});
+
+describe("runShutdownSequence — the supervisor's cascade, when the graceful shutdown did not finish", () => {
+  // performGracefulShutdown runs the cascade as its last step. Past the deadline it may not have got there, or may be
+  // running it, released by the force stop; spawnDaemon refuses while it runs. So it is run, or waited for, again.
+  it('runs after the force stop when the graceful shutdown runs out of its deadline, and before the restart handoff', async () => {
+    const h = makeHarness({
+      reason: 'restart',
+      gracefulDeadlineMs: 50,
+      graceful: () => new Promise<void>(() => { /* hangs forever — unbounded session drain */ }),
+    });
+
+    await runShutdownSequence(h.options);
+
+    expect(h.counters.supervisorCascade).toBe(1);
+    expect(h.calls).toEqual([
+      'beforeGraceful', 'graceful', 'forceStopCommandsStillRunning', 'stopEveryRegisteredChildProcess', `waitForPortFree:${PORT}`, 'removePidFile', 'spawnDaemon',
+    ]);
+  });
+
+  it('returns only once the cascade has finished, since the process exits then', async () => {
+    let finishCascade!: () => void;
+    const h = makeHarness({
+      reason: 'signal',
+      gracefulDeadlineMs: 50,
+      graceful: () => new Promise<void>(() => { /* hangs forever — unbounded session drain */ }),
+      supervisorCascade: () => new Promise<void>(resolve => { finishCascade = resolve; }),
+    });
+    let returned = false;
+
+    const sequence = runShutdownSequence(h.options).then(() => { returned = true; });
+    while (h.counters.supervisorCascade === 0) await new Promise(resolve => setTimeout(resolve, 10));
+    await new Promise(resolve => setImmediate(resolve));
+    expect(returned).toBe(false);
+
+    finishCascade();
+    await sequence;
+    expect(returned).toBe(true);
+  });
+
+  it('is not run again when the graceful shutdown finished: its last step ran it', async () => {
+    const h = makeHarness({ reason: 'stop' });
+
+    await runShutdownSequence(h.options);
+
+    expect(h.counters.supervisorCascade).toBe(0);
+  });
+
+  it('still hands off to the successor (and does not reject) when the cascade throws', async () => {
+    const h = makeHarness({
+      reason: 'restart',
+      graceful: () => Promise.reject(new Error('db close failed')),
+      supervisorCascade: () => Promise.reject(new Error('process table unreadable')),
+    });
+
+    await runShutdownSequence(h.options); // must not throw
+
+    expect(h.counters.supervisorCascade).toBe(1);
     expect(h.counters.spawnDaemon).toBe(1);
   });
 });

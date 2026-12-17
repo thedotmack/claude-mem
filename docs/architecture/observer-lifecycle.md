@@ -15,21 +15,65 @@ capture skips that event. If quota or credentials stop the observer, pending
 inputs are discarded. Later activity can start fresh work through the existing
 provider gates. Timer-driven and operator paths cannot revive discarded work.
 
+A live generation can span several user turns. The opening prompt supplies
+the first request. Each queued tool event or summary carries the saved request
+text that passed the privacy check for its prompt number. When that number
+changes, the observer includes the request with the event in the same call.
+Later events for that turn reuse the conversation history.
+
 The RAM buffer holds at most 128 messages per session and 1,024 per worker.
 Unsent inputs expire after five minutes. An in-flight paid request may finish;
 the expiry does not abort it. Releasing a failed claim does not reset its age.
-Source timestamps stay separate from time spent in the buffer.
+Source timestamps stay separate from time spent in the buffer. Expired inputs
+are never replayed, so the worker reports their running total as
+`expiredObserverInputs` in its processing-status output. Parked inputs (a
+batch whose paid-send budget is spent) are never resent and do not block live
+input, but they still count toward both caps: a live input that has room
+evicts parked entries oldest first, and the worker reports the running total
+as `evictedParkedObserverInputs`.
+
+Every worker-side removal is accounted in one of four kinds: `expired`,
+`evicted_parked`, `full_buffer`, and `discarded` (explicit quota/auth,
+response-stall, capture-disabled, manual, or teardown removal). A duplicate is
+not a loss. The four cumulative totals are persisted in a dedicated
+`observer-loss.json` under the data directory, written atomically under a
+shared file lock, and survive worker restarts without being replayed. A
+graceful restart gives accepted live work at most half of the platform
+graceful-shutdown deadline to finish; on timeout the generator is aborted and
+only unclaimed live inputs are discarded and counted before teardown, while
+claimed in-flight work is left to its bounded exit and parked batches stay
+visible in the end-of-session log. `stop` does not drain; it runs the normal
+graceful shutdown without that extra wait. Nothing in this ledger is replayed
+or turned into a backlog. A live handoff the hook itself skips (the worker is
+unreachable or the handoff deadline passes) never reaches the worker, so the
+hook process records it in the same ledger as `skippedHandoffObserverInputsTotal`
+with `lastInputLossKind: handoff_skipped`. That includes handoffs skipped
+during the restart drain, when the HTTP server is already closed, and a
+remote-worker hook records the skip in its own local data directory. The hook
+waits for the ledger lock only within its handoff budget and never writes
+unlocked; if the lock stays busy, the skip is logged at WARN and not counted.
+Both writers move the last loss point only forward in time.
 
 The common hook handoff sends observations, file edits, and summaries directly
-to the existing worker endpoints, with a 250 ms transport deadline and no disk
-outbox or transport retry. Remote delivery uses the authenticated endpoint and
+to the existing worker endpoints, with a transport deadline
+(`CLAUDE_MEM_HOOK_HANDOFF_TIMEOUT_MS`, 250 ms by default, at most 14000 ms) and no
+disk outbox or transport retry. A missed deadline skips the event, logs it at
+WARN, and increments `skippedHandoffObserverInputsTotal`; the event is never
+replayed. Remote delivery uses the authenticated endpoint and
 stores only an at-most-once receipt before dispatch. That receipt is not an
 observation-completion checkpoint. Old observer entries in the disk spool are
 retired without inference. The non-inference metadata spool remains separate.
 
 An outage can leave a gap in generated memory. Preserve the original source
 transcript and saved observations. Do not hide that gap by quietly replaying
-fragments. A future recovery operation needs explicit authorization, a source
+fragments. A trusted cmem gateway HTTP 402 `allowance_exhausted` is a pre-inference
+refusal. If a configured provider can take the current live batch immediately
+and no send of the batch may have been billed, the worker hands it over within
+the same bounded session and paid-send budget. If no provider can take it, the
+normal quota discard applies. This exception never creates a disk backlog or
+replays after a restart or billing reset.
+
+A future recovery operation needs explicit authorization, a source
 position that includes valid skips, matching observer state or a specified
 reconstruction boundary, deduplication, and a known spend scope.
 

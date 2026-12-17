@@ -11,7 +11,7 @@ description: "Build from source, run tests, and contribute to Claude-Mem"
 
 - Node.js satisfying `^20.19.0 || >=22.12.0` (see `package.json`)
 - npm (comes with Node.js)
-- Bun 1.1.31 or higher (required to run tests)
+- Bun 1.2.16 or higher (required by the installer and launcher, and to run tests)
 - Git
 
 ### Clone and Build
@@ -33,13 +33,13 @@ npm run build
 The build process uses esbuild to compile TypeScript:
 
 1. Compiles TypeScript to JavaScript
-2. Creates standalone executables for each hook in `plugin/scripts/`
+2. Bundles the shared hook CLI into `plugin/scripts/hook-service.cjs`
 3. Bundles MCP search server to `plugin/scripts/mcp-server.cjs`
 4. Bundles worker service to `plugin/scripts/worker-service.cjs`
 5. Bundles web viewer UI to `plugin/ui/viewer.html`
 
 **Build Output**:
-- Hook executables: `*-hook.js` (ESM format)
+- Hook CLI: `hook-service.cjs` (CJS format), dispatched by `claude-mem hook <agent> <event>`
 - Setup version-check: `version-check.js` (ESM format, hand-written; installs missing plugin dependencies and records the install marker)
 - Worker service: `worker-service.cjs` (CJS format)
 - MCP server: `mcp-server.cjs` (CJS format)
@@ -69,9 +69,6 @@ another recycle attempt.
 # Build everything
 npm run build
 
-# Build only hooks
-npm run build:hooks
-
 # The build script is defined in scripts/build-hooks.js
 ```
 
@@ -83,7 +80,7 @@ Edit TypeScript source files in `src/`:
 
 ```
 src/
-├── hooks/           # Hook implementations (entry points + logic)
+├── cli/             # Shared hook entry point, platform adapters and event handlers
 ├── services/        # Worker service and database
 ├── servers/         # MCP search server
 ├── sdk/             # Claude Agent SDK integration
@@ -133,8 +130,8 @@ npm run worker:status
 # View logs
 npm run worker:logs
 
-# Test hooks manually
-echo '{"session_id":"test-123","cwd":"'$(pwd)'","source":"startup"}' | node plugin/scripts/context-hook.js
+# Test the SessionStart hook with the installed claude-mem CLI on PATH
+node -e 'console.log(JSON.stringify({session_id: "test-123", cwd: process.cwd(), source: "startup"}))' | claude-mem hook claude-code context
 ```
 
 ### 5. Iterate
@@ -250,47 +247,82 @@ import { YourCard } from './cards/YourCard';
 
 ### Adding a New Hook
 
-1. Create hook implementation in `src/hooks/your-hook.ts`:
+Hooks run through `claude-mem hook <agent> <event>`, not separate per-hook
+executables. Before adding a handler, check whether an existing event in
+`src/cli/handlers/index.ts` already covers the behavior.
 
-```typescript
-#!/usr/bin/env node
-import { readStdin } from '../shared/stdin';
+1. Normalize host input in `src/cli/adapters/`. The selected `PlatformAdapter`
+   converts the agent's payload to `NormalizedHookInput` and formats the returned
+   `HookResult` for that agent. Register a new adapter in
+   `src/cli/adapters/index.ts` when adding a platform.
 
-async function main() {
-  const input = await readStdin();
+2. Implement shared behavior in `src/cli/handlers/`. A handler implements
+   `EventHandler` from `src/cli/types.ts` and returns a `HookResult`:
 
-  // Hook implementation
-  const result = {
-    hookSpecificOutput: 'Optional output'
-  };
+   ```typescript
+   import type { EventHandler } from '../types.js';
+   import { HOOK_EXIT_CODES } from '../../shared/hook-constants.js';
+   import { logger } from '../../utils/logger.js';
 
-  console.log(JSON.stringify(result));
-}
+   export const yourEventHandler: EventHandler = {
+     async execute(input) {
+       // Add the event's behavior here. Use logger for diagnostics.
+       logger.debug('HOOK', 'Handling event', { sessionId: input.sessionId });
+       return {
+         continue: true,
+         suppressOutput: true,
+         exitCode: HOOK_EXIT_CODES.SUCCESS,
+       };
+     },
+   };
+   ```
 
-main().catch(console.error);
-```
+   Handlers and adapters must not read stdin, write stdout or stderr, call
+   `console.*`, or exit the process. `src/cli/hook-command.ts` reads input and
+   routes output and process exit through `src/shared/hook-io.ts`. Return model
+   context in `hookSpecificOutput` with `hookEventName` and `additionalContext`;
+   do not print it yourself.
 
-**Note**: As of v4.3.1, hooks are self-contained files. The shebang will be added automatically by esbuild during the build process.
+   For capture, handoff, or inference changes, read
+   [the observer lifecycle contract](https://github.com/thedotmack/claude-mem/blob/main/docs/architecture/observer-lifecycle.md)
+   first. Use the common live handoff and bounded `SessionMessageBuffer`;
+   do not add a durable inference queue or automatically replay missed events.
 
-2. Add to `plugin/hooks/hooks.json`:
+3. If a new shared event is needed, add its name to `EventType` and map it to
+   the handler in `src/cli/handlers/index.ts`. Wire the agent's actual lifecycle
+   event to the shared CLI event in its hook configuration. For example, Claude
+   Code's existing `PostToolUse` hook in `plugin/hooks/hooks.json` invokes the
+   `observation` handler through the shared CLI:
 
-```json
-{
-  "YourHook": [{
-    "hooks": [{
-      "type": "command",
-      "command": "node ${CLAUDE_PLUGIN_ROOT}/scripts/your-hook.js",
-      "timeout": 120
-    }]
-  }]
-}
-```
+   ```json
+   {
+     "hooks": {
+       "PostToolUse": [{
+         "matcher": "*",
+         "hooks": [{
+           "type": "command",
+           "command": "claude-mem",
+           "args": ["hook", "claude-code", "observation"],
+           "timeout": 120,
+           "async": true
+         }]
+       }]
+     }
+   }
+   ```
 
-3. Rebuild:
+   This is an existing mapping, not an additional hook to register. Use the
+   event name you added to `EventType` above when wiring your own handler.
 
-```bash
-npm run build
-```
+4. Test the handler and adapter behavior, check the shared hook pipeline, and
+   rebuild the installed bundles:
+
+   ```bash
+   npm run lint:hook-io
+   bun test tests/hook-command.test.ts tests/cli/hook-io.test.ts tests/cli/hook-io-discipline.test.ts
+   npm run typecheck:root
+   npm run build
+   ```
 
 ### Modifying Database Schema
 
@@ -405,7 +437,10 @@ into two lanes: the fast lane is the default for `npm test`; the integration lan
 includes browser tests, tests under `tests/integration/`, and smart-file-read
 service tests. Use `npm run test:all` to run both lanes, and
 `npm run test:lanes:check` to check that the lanes are disjoint and cover every
-discovered test file.
+discovered test file. Build first with `npm run build`, because some tests
+read the built bundles. The tests ignore the Claude Code settings in your shell,
+such as `CLAUDE_CONFIG_DIR` and `DISABLE_AUTOUPDATER`, so you can run them from
+inside Claude Code.
 
 Run tests relevant to your change during development. Manual verification can
 then check host integration, database state, logs, and worker health in a real
@@ -450,9 +485,9 @@ When developing new features:
 # Worker status
 npm run worker:status
 
-# Queue inspection
+# Processing status
 WORKER_PORT=$(jq -r .CLAUDE_MEM_WORKER_PORT ~/.claude-mem/settings.json)
-curl http://127.0.0.1:$WORKER_PORT/api/pending-queue
+curl http://127.0.0.1:$WORKER_PORT/api/processing-status
 
 # Database integrity
 sqlite3 ~/.claude-mem/claude-mem.db "PRAGMA integrity_check;"
@@ -461,10 +496,10 @@ sqlite3 ~/.claude-mem/claude-mem.db "PRAGMA integrity_check;"
 **Hook Testing**:
 ```bash
 # Test context hook manually
-echo '{"session_id":"test-123","cwd":"'$(pwd)'","source":"startup"}' | node plugin/scripts/context-hook.js
+node -e 'console.log(JSON.stringify({session_id: "test-123", cwd: process.cwd(), source: "startup"}))' | claude-mem hook claude-code context
 
-# Test new hook
-echo '{"session_id":"test-123","cwd":"'$(pwd)'","prompt":"test"}' | node plugin/scripts/new-hook.js
+# Test the UserPromptSubmit hook
+node -e 'console.log(JSON.stringify({session_id: "test-123", cwd: process.cwd(), prompt: "test"}))' | claude-mem hook claude-code session-init
 ```
 
 **Data Verification**:
@@ -490,26 +525,22 @@ sqlite3 ~/.claude-mem/claude-mem.db "
 
 For manual recovery features specifically:
 
-1. **Simulate stuck messages**:
-   ```bash
-   # Manually create stuck message (for testing only)
-   sqlite3 ~/.claude-mem/claude-mem.db "
-     UPDATE pending_messages
-     SET status = 'processing',
-         started_processing_at_epoch = strftime('%s', 'now', '-10 minutes') * 1000
-     WHERE id = 123;
-   "
-   ```
-
-2. **Test recovery**:
+1. **Read the live processing state**:
    ```bash
    bun scripts/check-pending-queue.ts
    ```
 
-3. **Verify results**:
+2. **Trigger processing**:
    ```bash
    WORKER_PORT=$(jq -r .CLAUDE_MEM_WORKER_PORT ~/.claude-mem/settings.json)
-   curl http://127.0.0.1:$WORKER_PORT/api/pending-queue | jq '.queue'
+   curl -X POST http://127.0.0.1:$WORKER_PORT/api/processing \
+     -H "Content-Type: application/json" \
+     -d '{"isProcessing": false}'
+   ```
+
+3. **Verify the store advances**:
+   ```bash
+   curl -s http://127.0.0.1:$WORKER_PORT/api/processing-status | jq '.lastSuccessfulStoreAt'
    ```
 
 ### Regression Testing
@@ -528,10 +559,10 @@ Before releasing:
    - Observation processing (summaries generated)
    - MCP search tools (search returns results)
    - Viewer UI (loads at the worker URL)
-   - Manual recovery (stuck messages recovered)
+   - Manual recovery (`POST /api/processing` restarts a stalled live session)
 
 3. **Test edge cases**:
-   - Worker crash recovery
+   - Worker restart (nothing is replayed after a restart)
    - Database locks
    - Port conflicts
    - Large databases
@@ -621,10 +652,10 @@ Run hooks manually with test input:
 
 ```bash
 # Test context hook
-echo '{"session_id":"test-123","cwd":"'$(pwd)'","source":"startup"}' | node plugin/scripts/context-hook.js
+node -e 'console.log(JSON.stringify({session_id: "test-123", cwd: process.cwd(), source: "startup"}))' | claude-mem hook claude-code context
 
-# Test new hook
-echo '{"session_id":"test-123","cwd":"'$(pwd)'","prompt":"test"}' | node plugin/scripts/new-hook.js
+# Test the UserPromptSubmit hook
+node -e 'console.log(JSON.stringify({session_id: "test-123", cwd: process.cwd(), prompt: "test"}))' | claude-mem hook claude-code session-init
 ```
 
 ## Publishing
@@ -727,12 +758,6 @@ Do not hand-edit `docs/CHANGELOG.md`; it is generated from GitHub releases.
 # Check TypeScript types
 npx tsc --noEmit
 
-# Lint code (if configured)
-npm run lint
-
-# Format code (if configured)
-npm run format
-
 # Clean build artifacts
 rm -rf plugin/scripts/*.js plugin/scripts/*.cjs
 ```
@@ -749,7 +774,7 @@ rm -rf plugin/scripts/*.js plugin/scripts/*.cjs
 
 2. Check Node.js version:
    ```bash
-   node --version  # Should be >= 20.0.0
+   node --version  # Should be >= 20.19 in the 20.x line, or >= 22.12
    ```
 
 3. Check for syntax errors:

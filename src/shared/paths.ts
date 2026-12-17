@@ -1,6 +1,6 @@
 import { join, dirname, basename, sep } from 'path';
 import { homedir } from 'os';
-import { chmodSync, mkdirSync } from 'fs';
+import { mkdirSync, chmodSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { SettingsDefaultsManager } from './SettingsDefaultsManager.js';
 import { resolveDataDir } from './data-dir.js';
@@ -83,6 +83,28 @@ export function ensureWireGatewayDirs(root: string = WIRE_GATEWAY_DIR): string {
   return root;
 }
 
+/** The owner-only mode for a directory that holds credentials or captured content. */
+export const OWNER_ONLY_DIR_MODE = 0o700;
+
+/**
+ * Create a directory only its owner can read, and narrow an existing one to the same mode.
+ *
+ * `mkdirSync` alone is subject to the umask, so an install created under a permissive umask would
+ * leave `~/.claude-mem` — the database, `.env` and the hook spool live there — readable by every
+ * other account on the machine. The chmod tightens directories that already exist, the way
+ * `claude-mem-launcher.ts` and `auto-update-launch.ts` treat the folders they own. Windows applies
+ * no mode: the profile's own ACL already limits the data directory to the user.
+ */
+export function ensurePrivateDir(dirPath: string): void {
+  mkdirSync(dirPath, { recursive: true, mode: OWNER_ONLY_DIR_MODE });
+  if (process.platform === 'win32') return;
+  try {
+    chmodSync(dirPath, OWNER_ONLY_DIR_MODE);
+  } catch {
+    // A filesystem that refuses chmod (some network mounts) must not stop startup; the mkdir mode still applies.
+  }
+}
+
 /** mkdir failures that retrying can never fix: the data dir is a file, sits under one, or is not writable. */
 const PERMANENT_DIRECTORY_ERROR_CODES = new Set(['ENOTDIR', 'EEXIST', 'EACCES', 'EPERM', 'EROFS']);
 
@@ -146,6 +168,8 @@ export const paths = {
   serverPort: () => join(DATA_DIR, '.server-beta.port'),
   serverRuntime: () => join(DATA_DIR, '.server-beta.runtime.json'),
   settings: () => join(DATA_DIR, 'settings.json'),
+  // Which connected apps may be part of the folders shared with a TeamBrain (shared/team-apps.ts).
+  teamApps: () => join(DATA_DIR, 'teambrain-apps.json'),
   database: () => join(DATA_DIR, DB_FILENAME),
   // Automatic snapshot target (BackupManager). Nested under backups/auto so
   // the manager's retention sweep never touches the legacy one-off backups
@@ -155,7 +179,6 @@ export const paths = {
   // boot before it opens the database, and the outcome of the last one.
   pendingRestore: () => join(DATA_DIR, 'backups', 'restore-pending.json'),
   lastRestore: () => join(DATA_DIR, 'backups', 'last-restore.json'),
-  chroma: () => join(DATA_DIR, 'chroma'),
   combinedCerts: () => join(DATA_DIR, 'combined_certs.pem'),
   transcriptsConfig: () => join(DATA_DIR, 'transcript-watch.json'),
   transcriptsState: () => join(DATA_DIR, 'transcript-watch-state.json'),

@@ -8,7 +8,9 @@ import type { WorkViewGoalList, WorkViewSnapshot } from './work-view-api-types.t
 
 const appRoot = new URL('../../', import.meta.url)
 const readJson = <T>(path: string) => JSON.parse(readFileSync(new URL(path, appRoot), 'utf8')) as T
-const baseSnapshot = readJson<WorkViewSnapshot>('test-fixtures/work-view-snapshot.trimmed.json')
+// The trimmed fixture's own my-focus area (design pass Phase 8) is left out: these runs are read with no area kept, so
+// any area on the model would have come from the owner-goals run, which never makes one.
+const { focusAreas: _servedAreas, ...baseSnapshot } = readJson<WorkViewSnapshot>('test-fixtures/work-view-snapshot.trimmed.json')
 const scrubbedGoals = readJson<{ goals: WorkViewGoalList; goalHistory: WorkViewGoalList[] }>('test-fixtures/work-view-goals.scrubbed.json')
 const now = Date.parse(baseSnapshot.generatedAt)
 const mapWithGoals = (goals: Partial<Pick<WorkViewSnapshot, 'goals' | 'goalHistory'>>) => toWorkModel({ ...baseSnapshot, ...goals }, now)
@@ -17,7 +19,7 @@ test('mined areas with no my-focus area add no area; an ask with no area keeps i
   const model = mapWithGoals(scrubbedGoals)
   assert.equal(model.goalsReadError, null)
   assert.deepEqual(model.focusAreas, [], 'areas come only from the my-focus list')
-  assert.deepEqual(model.otherAsks, [{ id: scrubbedGoals.goals.asks[0].id, title: 'Dark mode for the planner', timesAsked: 3, latestAt: '10-17 06:40', quotes: [{ at: '10-17 06:40', quote: 'can we get a dark mode yet?' }] }])
+  assert.deepEqual(model.otherAsks, [{ id: scrubbedGoals.goals.asks[0].id, title: 'Dark mode for the planner', timesAsked: 3, latestAt: '10-17 06:40', quotes: [{ at: '10-17 06:40', recordedAt: '2026-10-17 06:40', quote: 'can we get a dark mode yet?' }] }])
 })
 
 test('the current period and last run come from the run itself, with no cost', () => {
@@ -32,7 +34,7 @@ test('past months: label from the period, prompt count, summary headline and fir
   const model = mapWithGoals(scrubbedGoals)
   assert.deepEqual(model.pastPeriods, [
     { id: 'owner-goals/2026-08-18', label: 'Aug 18 – Sep 17', promptCount: 54, headline: 'The sample owner set up the seed catalog.',
-      areas: [{ title: 'Seed catalog', label: 'Catalog', timesAsked: 3, quote: { at: '09-15 10:04', quote: 'add every tomato variety to the catalog' } }] },
+      areas: [{ title: 'Seed catalog', label: 'Catalog', timesAsked: 3, quote: { at: '09-15 10:04', recordedAt: '2026-09-15 10:04', quote: 'add every tomato variety to the catalog' } }] },
     { id: 'owner-goals/2025-12-18', label: 'Dec 18, 2025 – Jan 17, 2026', promptCount: 7, headline: 'No summary recorded for this month.',
       areas: [{ title: 'Winter plan', label: 'Planner', timesAsked: 1, quote: null }] },
   ])

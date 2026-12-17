@@ -1,12 +1,18 @@
-import { describe, expect, it, setSystemTime } from 'bun:test';
+import { describe, expect, it, setSystemTime, spyOn } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
 import { SessionStore } from '../../../../src/services/sqlite/SessionStore.js';
+import { SessionSearch } from '../../../../src/services/sqlite/SessionSearch.js';
+import { FormattingService } from '../../../../src/services/worker/FormattingService.js';
+import { SearchManager } from '../../../../src/services/worker/SearchManager.js';
 import { SessionRoutes } from '../../../../src/services/worker/http/routes/SessionRoutes.js';
+import { SearchRoutes } from '../../../../src/services/worker/http/routes/SearchRoutes.js';
 import { SessionManager } from '../../../../src/services/worker/SessionManager.js';
+import { TimelineService } from '../../../../src/services/worker/TimelineService.js';
 import { setIngestContext } from '../../../../src/services/worker/http/shared.js';
+import { insertTestVectors, sqliteVectorSearch } from '../../../helpers/vector-search.js';
 import { onContextInvalidation } from '../../../../src/shared/context-invalidation.js';
 
 async function createRealSessionFixture() {
@@ -20,7 +26,6 @@ async function createRealSessionFixture() {
       return row;
     },
     getCloudSync: () => undefined,
-    getChromaSync: () => undefined,
   };
   const manager = new SessionManager(dbManager as any);
   const starts: { source: string; promptNumber?: number; userPrompt?: string }[] = [];
@@ -80,6 +85,7 @@ describe('native prompt init HTTP contract', () => {
     const active = new Map<number, any>();
     const manager = {
       getSession: (id: number) => active.get(id),
+      setSessionMode: () => false,
       initializeSession: (id: number, _prompt: string, promptNumber: number) => {
         const row = store.getSessionById(id)!;
         const session = { contentSessionId: row.content_session_id, project: row.project, lastPromptNumber: promptNumber };
@@ -88,7 +94,7 @@ describe('native prompt init HTTP contract', () => {
       getMessageBuffer: () => ({ getPendingCount: () => 0 }),
     };
     const routes = new SessionRoutes(manager as any,
-      { getSessionStore: () => store, getCloudSync: () => undefined, getChromaSync: () => undefined } as any,
+      { getSessionStore: () => store, getCloudSync: () => undefined } as any,
       {} as any, {} as any, {} as any, { broadcastNewPrompt() {}, broadcastSessionStarted() {} } as any,
       {} as any, {} as any);
     const app = express(); app.use(express.json({ limit: '1mb' })); routes.setupRoutes(app);
@@ -105,6 +111,10 @@ describe('native prompt init HTTP contract', () => {
       const capability = await fetch('http://127.0.0.1:' + address.port + '/api/sessions/native-prompt-capability');
       expect(capability.status).toBe(200);
       expect(await capability.json()).toEqual({ nativePromptId: 1 });
+      process.env.CLAUDE_MEM_RULES_INJECT_MODE = 'smart';
+      const withRules = await fetch('http://127.0.0.1:' + address.port + '/api/sessions/native-prompt-capability');
+      delete process.env.CLAUDE_MEM_RULES_INJECT_MODE;
+      expect(await withRules.json()).toEqual({ nativePromptId: 1, dynamicRules: 1 });
       expect(store.db.query('SELECT COUNT(*) AS count FROM sdk_sessions').get()).toEqual({ count: 0 });
       const base = { contentSessionId: 'real-session', project: 'fixture', prompt: 'repeat me', platformSource: 'hermes' };
       const first = await init({ ...base, nativePromptId: 'native-1' });
@@ -126,7 +136,11 @@ describe('native prompt init HTTP contract', () => {
       expect(other.body.sessionDbId).not.toBe(first.body.sessionDbId);
       const privateTurn = await init({ ...base, prompt: '<private>hidden</private>', nativePromptId: 'private-turn' });
       expect(privateTurn.body.reason).toBe('private');
-      expect(store.getPromptNumberFromUserPrompts('real-session', first.body.sessionDbId)).toBe(2);
+      // The private turn anchors turn 3: it saves no user_prompts row, but the
+      // resolver numbers it so tool uses during it resolve to it, and the next
+      // public turn is numbered after it (long-ask below lands on 4).
+      expect(privateTurn.body.promptNumber).toBe(3);
+      expect(store.getPromptNumberFromUserPrompts('real-session', first.body.sessionDbId)).toBe(3);
       const longPrompt = 'x'.repeat(270_000);
       expect((await init({ ...base, nativePromptId: 'long-ask', prompt: longPrompt + 'first' })).status).toBe(200);
       expect((await init({ ...base, nativePromptId: 'long-ask', prompt: longPrompt + 'different' })).status).toBe(409);
@@ -142,11 +156,16 @@ describe('native prompt init HTTP contract', () => {
     }
   });
 
-  it('broadcasts and vector-syncs each turn\'s own prompt when two native turns are saved in the same millisecond', async () => {
-    const store = new SessionStore(':memory:', { syncOpsEnabled: false });
+  it('broadcasts and schedules indexing for each turn\'s own prompt when two native turns are saved in the same millisecond', async () => {
+    const savedPromptIds: number[] = [];
+    const store = new SessionStore(':memory:', {
+      syncOpsEnabled: false,
+      onSearchDocumentSaved: (kind, id) => { if (kind === 'prompt') savedPromptIds.push(id); },
+    });
     const active = new Map<number, any>();
     const manager = {
       getSession: (id: number) => active.get(id),
+      setSessionMode: () => false,
       initializeSession: (id: number, _prompt: string, promptNumber: number) => {
         const row = store.getSessionById(id)!;
         const session = { contentSessionId: row.content_session_id, project: row.project, lastPromptNumber: promptNumber };
@@ -155,10 +174,8 @@ describe('native prompt init HTTP contract', () => {
       getMessageBuffer: () => ({ getPendingCount: () => 0 }),
     };
     const broadcast: { id: number; prompt_text: string }[] = [];
-    const synced: { id: number; text: string }[] = [];
     const routes = new SessionRoutes(manager as any, {
       getSessionStore: () => store, getCloudSync: () => undefined,
-      getChromaSync: () => ({ syncUserPrompt: async (id: number, _memorySessionId: unknown, _project: unknown, text: string) => { synced.push({ id, text }); } }),
     } as any, {} as any, {} as any, {} as any, {
       broadcastNewPrompt(prompt: { id: number; prompt_text: string }) { broadcast.push({ id: prompt.id, prompt_text: prompt.prompt_text }); },
       broadcastSessionStarted() {},
@@ -181,7 +198,7 @@ describe('native prompt init HTTP contract', () => {
       expect(rows[0]!.created_at_epoch).toBe(rows[1]!.created_at_epoch);
       const own = rows.map(row => ({ id: row.id, prompt_text: row.prompt_text }));
       expect(broadcast).toEqual(own);
-      expect(synced).toEqual(own.map(row => ({ id: row.id, text: row.prompt_text })));
+      expect(savedPromptIds).toEqual(rows.map(row => row.id));
     } finally {
       setSystemTime();
       await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
@@ -355,4 +372,74 @@ describe('native prompt init HTTP contract', () => {
         .toEqual([receipt.promptNumber, receipt.promptNumber]);
     } finally { await fixture.close(); }
   });
+});
+
+it('finds a saved Cursor prompt by meaning in its own project and platform', async () => {
+  const project = 'payments/retry-worktree';
+  const directory = mkdtempSync(join(tmpdir(), 'cmem-cursor-prompt-index-'));
+  const store = new SessionStore(join(directory, 'claude-mem.db'), { syncOpsEnabled: false });
+  const dbManager = {
+    getSessionStore: () => store,
+    getSessionById: (id: number) => store.getSessionById(id),
+    getCloudSync: () => null,
+  };
+  const sessions = new SessionManager(dbManager as any);
+  const started = spyOn(sessions, 'initializeSession');
+  const broadcaster = { broadcastNewPrompt() {}, broadcastSessionStarted() {} };
+  const routes = new SessionRoutes(sessions, dbManager as any,
+    {} as any, {} as any, {} as any, broadcaster as any, {} as any, {} as any);
+  routes.ensureGeneratorRunning = async () => {};
+  const keywords = new SessionSearch(store.db);
+  const app = express();
+  app.use(express.json());
+  routes.setupRoutes(app);
+  new SearchRoutes(new SearchManager(keywords, store, sqliteVectorSearch(store.db),
+    new FormattingService(), new TimelineService())).setupRoutes(app);
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>(resolve => server.once('listening', resolve));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const submit = async (platformSource: string, prompt: string) => {
+    const response = await fetch(`${base}/api/sessions/init`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ contentSessionId: `chat-${platformSource}`, platformSource, project, prompt }),
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ skipped: false });
+    // The indexer embeds a saved prompt; this fixes its vector.
+    const { id } = store.db.query('SELECT MAX(id) AS id FROM user_prompts').get() as { id: number };
+    insertTestVectors(store.db, 'prompt', id, Float32Array.of(1, 0));
+  };
+  const query = 'prevent duplicate charges';
+  const search = async (platformSource: string, scope = project, viewer = false) => {
+    const response = await fetch(`${base}/api/search?` + new URLSearchParams({
+      query, project: scope, platformSource, type: 'prompts', format: 'json',
+      ...(viewer && { viewer: 'true' }),
+    }));
+    expect(response.status).toBe(200);
+    return (await response.json() as { prompts: Array<{ id: number; prompt_text: string }> }).prompts;
+  };
+  try {
+    await submit('cursor', 'Use an idempotency key for payment retries <private>fixture secret</private>');
+    expect(started).not.toHaveBeenCalled();
+    const [cursor] = store.db.query('SELECT id FROM user_prompts').all() as Array<{ id: number }>;
+    const saved = store.getUserPromptById(cursor.id)!;
+    expect(saved).toMatchObject({ project, platform_source: 'cursor', memory_session_id: null });
+    expect(saved.prompt_text.trim()).toBe('Use an idempotency key for payment retries');
+    expect(keywords.searchUserPrompts(query, { project })).toEqual([]);
+    const live = await search('cursor');
+    const viewer = await search('cursor', project, true);
+
+    await submit('claude', 'Continue work on the retry handler');
+    expect(started).toHaveBeenCalledTimes(1);
+    expect((await search('claude')).map(row => row.prompt_text)).toEqual(['Continue work on the retry handler']);
+    expect(await search('cursor', 'other-project')).toEqual([]);
+    expect({ live: live.map(row => row.id), viewer: viewer.map(row => row.id), later: (await search('cursor')).map(row => row.id) })
+      .toEqual({ live: [cursor.id], viewer: [cursor.id], later: [cursor.id] });
+    expect(viewer).toMatchObject([{ matchedBy: 'meaning' }]);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
 });

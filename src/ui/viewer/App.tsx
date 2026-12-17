@@ -1,38 +1,51 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef, useLayoutEffect } from 'react';
-import { useI18n } from '../i18n';
-import { Header } from './components/Header';
-import { Feed } from './components/Feed';
+import { useI18n, interpolate } from '../i18n';
+import { Header, PlaceBottomBar } from './components/Header';
+import { TimelineGift, useTimelineGiftDismissal } from './components/TimelineGift';
+import { Feed, type FeedEmptyHint } from './components/Feed';
+import { CategoryFilter } from './components/CategoryFilter';
+import { ProjectPicker } from './components/ProjectPicker';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { MemorySearchDateFilter, MemorySearchInput, MemorySearchToolErrorFilter, useMemorySearchKeys } from './components/MemorySearchControls';
+import { MemorySearchResults } from './components/MemorySearchResults';
 import { ViewTabs, type ViewTab } from './components/ViewTabs';
 import { SessionList } from './components/SessionList';
 import { SessionDetailPage } from './components/SessionDetailPage';
 import { WirePage } from './components/WirePage';
-import { ContextSettingsModal } from './components/ContextSettingsModal';
-import { LogsDrawer } from './components/LogsModal';
+import { SettingsPage } from './components/ContextSettingsModal';
+import { ContextPreviewPage } from './components/ContextPreviewPage';
+import { LogsPage } from './components/LogsPage';
 import { WelcomeCard, getStoredWelcomeDismissed, setStoredWelcomeDismissed } from './components/WelcomeCard';
 import { useSSE, type MemoryChange } from './hooks/useSSE';
 import { useSettings } from './hooks/useSettings';
+import { useSettingsDraft } from './hooks/useSettingsDraft';
 import { PageRejectedError, usePagination } from './hooks/usePagination';
 import { useSessionCatalog } from './hooks/useSessionCatalog';
 import { useTheme } from './hooks/useTheme';
-import { Observation, Summary, UserPrompt, FeedItemType } from './types';
+import { useAppearance } from './hooks/useAppearance';
+import { useFeedDeletes } from './hooks/useFeedItemDelete';
+import { useMemorySearch, useMemorySearchCapability } from './hooks/useMemorySearch';
+import { Observation, Summary, UserPrompt, FeedItemType, type FeedItem } from './types';
 import { buildFeedItems, mergeAndDeduplicateByProject } from './utils/data';
+import { categoryOf, countByCategory, type Category } from './utils/category';
+import { matchesSearch } from './utils/feed-display';
+import { formatCount } from './utils/formatters';
+import { memorySearchUrl, type MemorySearchDates } from './utils/memory-search';
 import { removeLoadedRow } from './utils/feed-deletion';
 import {
   catalogEntryRef,
   deleteSession,
-  parseViewRoute,
   removeSessionRows,
   rowInProject,
   sameSession,
-  sessionHash,
   sessionKey,
   sessionRefOf,
-  sessionsHash,
-  wireHash,
+  parseAppRoute,
+  type AppRoute,
   type SessionRef,
   type SessionScopedRow,
-  type ViewRoute,
 } from './utils/sessions';
+import { parseViewRoute, sessionHash, sessionsHash, tabOfRoute, timelineHash, type ViewRoute } from './utils/memory-route';
 
 /** What the feed shows: the project timeline, or one session's rows. */
 interface FeedScope {
@@ -44,12 +57,15 @@ function feedScopeKey(scope: FeedScope): string {
   return `${scope.project}|${scope.session ? sessionKey(scope.session) : ''}`;
 }
 
-function scopeForRoute(route: ViewRoute, project: string): FeedScope | null {
-  // The Sessions list and the Wire page keep the last feed scope (no feed rows to load).
-  if (route.view === 'sessions' || route.view === 'wire') return null;
+/** The feed a page shows, or null for a page with no feed (the Sessions list, settings, logs, the Wire page), which keeps the last one. */
+function scopeForRoute(route: AppRoute, project: string): FeedScope | null {
   if (route.view === 'session') return { project: '', session: route.session };
-  return { project, session: null };
+  if (route.view === 'timeline') return { project, session: null };
+  return null;
 }
+
+/** What the settings draft sees while the Wire page is open: a page that is not a settings page. */
+const WIRE_PAGE_AS_MEMORY_ROUTE: ViewRoute = { view: 'timeline', find: null };
 
 function navigate(hash: string): void {
   window.location.hash = hash;
@@ -58,8 +74,6 @@ function navigate(hash: string): void {
 export function App() {
   const { t } = useI18n();
   const [currentFilter, setCurrentFilter] = useState('');
-  const [contextPreviewOpen, setContextPreviewOpen] = useState(false);
-  const [logsModalOpen, setLogsModalOpen] = useState(false);
   const [welcomeDismissed, setWelcomeDismissed] = useState<boolean>(getStoredWelcomeDismissed);
   const [paginatedObservations, setPaginatedObservations] = useState<Observation[]>([]);
   const [paginatedSummaries, setPaginatedSummaries] = useState<Summary[]>([]);
@@ -67,6 +81,23 @@ export function App() {
   const [feedLoadError, setFeedLoadError] = useState<string | null>(null);
   // The last feed error the server gave as a refusal (4xx): retrying repeats it.
   const rejectedFeedErrorRef = useRef<string | null>(null);
+  // A failed "load older" stays on screen until a load succeeds or the reader
+  // retries; a later successful refresh of the newest rows does not answer it (B2).
+  const loadMoreErrorRef = useRef<string | null>(null);
+  const [timelineKinds, setTimelineKinds] = useState<Set<Category>>(() => new Set());
+  // The search box opens with the words of `#/?find=<words>` (My Work's Find work links here).
+  const [timelineQuery, setTimelineQuery] = useState(() => {
+    const opened = parseViewRoute(window.location.hash);
+    return opened.view === 'timeline' ? opened.find ?? '' : '';
+  });
+  const timelineSearchRef = useRef<HTMLInputElement>(null);
+  const [searchDates, setSearchDates] = useState<MemorySearchDates>({ start: '', end: '' });
+  const [searchToolErrorsOnly, setSearchToolErrorsOnly] = useState(false);
+  const healthSupportsMemorySearch = useMemorySearchCapability();
+  const clearSearch = useCallback(() => setTimelineQuery(''), []);
+  // "Show welcome card" in the bar's menu brought the panel back: it takes focus, so it is seen wherever the page was.
+  const [welcomeFocus, setWelcomeFocus] = useState(false);
+  const timelineGift = useTimelineGiftDismissal();
   const [showLatestRefresh, setShowLatestRefresh] = useState(false);
   const [feedRefreshNotice, setFeedRefreshNotice] = useState<string | null>(null);
   const handledDeletionsRef = useRef(new Set<string>());
@@ -89,12 +120,22 @@ export function App() {
   const runResyncRef = useRef<() => Promise<void>>(async () => {});
   const disposedRef = useRef(false);
   const [connectionWaitExpired, setConnectionWaitExpired] = useState(false);
-  const [route, setRoute] = useState<ViewRoute>(() => parseViewRoute(window.location.hash));
+  const [route, setRoute] = useState<AppRoute>(() => parseAppRoute(window.location.hash));
+  const searchQuery = timelineQuery.trim();
   // The Sessions list keeps the last timeline/session scope, so switching back
   // does not reload pages that are still correct.
   const [feedScope, setFeedScope] = useState<FeedScope>(
     () => scopeForRoute(route, currentFilter) ?? { project: currentFilter, session: null }
   );
+  // The feed follows the route in the same render, never an effect later: a session page's first frame must not draw
+  // the previous scope's rows (they would vanish when its own load starts). React re-renders before committing.
+  const routeScope = scopeForRoute(route, currentFilter);
+  if (routeScope && feedScopeKey(routeScope) !== feedScopeKey(feedScope)) {
+    setFeedScope(routeScope);
+    setPaginatedObservations([]);
+    setPaginatedSummaries([]);
+    setPaginatedPrompts([]);
+  }
   const scopeKey = feedScopeKey(feedScope);
   const activeFeedScopeRef = useRef({ key: scopeKey, version: 0 });
   const feedVisit = activeFeedScopeRef.current.key === scopeKey
@@ -105,8 +146,8 @@ export function App() {
   const feedVersion = feedVisit.version;
 
   const catalog = useSessionCatalog();
-  const { observations, summaries, prompts, projects, isProcessing, queueDepth, isConnected, syncStatus, removeLiveItem, removeLiveSession,
-    captureLiveVersion, clearLiveThrough, refreshProjects } = useSSE({
+  const { observations, summaries, prompts, projects, isProcessing, isConnected, syncStatus, removeLiveItem, removeLiveSession,
+    captureLiveVersion, clearLiveThrough, refreshProjects, streamSupportsMemorySearch } = useSSE({
     onItemDeleted: removeDeletedItem,
     onSessionDeleted: removeDeletedSession,
     onLiveItem: item => {
@@ -115,12 +156,25 @@ export function App() {
     },
     onDataChanged: queueDataRefresh,
   });
+  const supportsMemorySearch = healthSupportsMemorySearch || streamSupportsMemorySearch;
+  const searchUrl = supportsMemorySearch && route.view === 'timeline'
+    ? memorySearchUrl(searchQuery, currentFilter, timelineKinds, searchDates, searchToolErrorsOnly) : null;
+  const memorySearch = useMemorySearch(searchUrl);
+  useMemorySearchKeys(supportsMemorySearch && route.view === 'timeline', timelineQuery, timelineSearchRef, clearSearch);
   const {
-    settings, saveSettings, isSaving, saveStatus,
+    settings, saveSettings, isSaving, saveStatus, metadata, isMetadataRefreshing, metadataLoadError,
     isLoaded: settingsLoaded, loadError: settingsLoadError, reload: reloadSettings,
   } = useSettings();
+  // The settings draft and its save state, above the settings and preview pages so the trip between them keeps both.
+  // Declared before the hashchange listener below: its own (capturing) listener asks before the settings pages are left.
+  // The Wire page is no settings page: the draft reads it as the timeline does (a constant, so its effects stay put).
+  const settingsDraft = useSettingsDraft({ settings, isSaving, saveStatus }, route.view === 'wire' ? WIRE_PAGE_AS_MEMORY_ROUTE : route);
   const { preference, setThemePreference } = useTheme();
+  // The reading palette, face and size (src/ui/theme-appearance.ts): applied here so every page and the error card share it.
+  useAppearance();
   const pagination = usePagination(feedScope.project, feedScope.session);
+  // Held here, above the views, so a delete's refusal is still on its card after the reader leaves and comes back.
+  const feedDeletes = useFeedDeletes(removeDeletedItem);
 
   useEffect(() => {
     disposedRef.current = false;
@@ -141,11 +195,12 @@ export function App() {
   }
 
   function queueDataRefresh(change: MemoryChange): void {
+    if (change.kinds && !change.kinds.some(kind => ['observation', 'summary', 'prompt', 'mutation'].includes(kind))) return;
+    memorySearch.invalidate();
     // The initial baseline starts after stream admission. If HTTP already
     // started via the outage fallback, this first connection must catch up.
     if (!initialReadStartedRef.current) return;
     if (resyncPausedRef.current) return;
-    if (change.kinds && !change.kinds.some(kind => ['observation', 'summary', 'prompt', 'mutation'].includes(kind))) return;
     // These three lists share one displayed visit/generation. Cancelling an
     // older read must also refresh its siblings, even if only one kind changed.
     const kinds = ['observation', 'summary', 'prompt'] as const;
@@ -229,7 +284,7 @@ export function App() {
         }
       }));
       if (current()) {
-        setFeedLoadError(previous => errors.length ? `Could not refresh saved memories. ${errors.join(' ')}` : failedResyncRef.current.size ? previous : null);
+        setFeedLoadError(previous => errors.length ? `Could not refresh saved memories. ${errors.join(' ')}` : failedResyncRef.current.size ? previous : loadMoreErrorRef.current);
         setShowLatestRefresh(failedResyncRef.current.size > 0);
         if (latest && !errors.length) setFeedRefreshNotice('Showing the newest memories. Load more to browse older history.');
         resyncInterruptionsRef.current = 0;
@@ -245,15 +300,26 @@ export function App() {
   useLayoutEffect(() => { runResyncRef.current = runDataRefresh; });
 
   useEffect(() => {
-    const onHashChange = () => setRoute(parseViewRoute(window.location.hash));
+    const onHashChange = () => setRoute(parseAppRoute(window.location.hash));
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
+  // A link to `#/?find=<words>` (or Back to one) puts its words in the find box; `#/` alone keeps what was typed.
   useEffect(() => {
-    const next = scopeForRoute(route, currentFilter);
-    if (next) setFeedScope(prev => (feedScopeKey(prev) === feedScopeKey(next) ? prev : next));
-  }, [route, currentFilter]);
+    if (route.view === 'timeline' && route.find !== null) setTimelineQuery(route.find);
+  }, [route]);
+
+  // The address says what the find box holds: each change replaces the timeline's address, never adding a history
+  // entry per key, so Back still leaves the timeline in one step. replaceState fires no hashchange, so `route` keeps
+  // the words it was opened with; only a real navigation changes it.
+  useEffect(() => {
+    if (route.view !== 'timeline') return;
+    const shown = parseViewRoute(window.location.hash);
+    const words = timelineQuery.trim();
+    if (shown.view === 'timeline' && (shown.find ?? '') === words) return;
+    window.history.replaceState(window.history.state, '', timelineHash(words));
+  }, [route, timelineQuery]);
 
   const refreshCatalog = catalog.refresh;
   useEffect(() => {
@@ -285,28 +351,53 @@ export function App() {
 
   const allPrompts = useMemo(() => {
     const live = prompts.filter(matchesScope);
-    const paginated = paginatedPrompts.filter(matchesScope);
+    // The worker already scoped these pages to the selected project, including merges.
+    const paginated = feedScope.session ? paginatedPrompts.filter(matchesScope) : paginatedPrompts;
     return mergeAndDeduplicateByProject(live, paginated);
-  }, [prompts, paginatedPrompts, matchesScope]);
+  }, [prompts, paginatedPrompts, feedScope.session, matchesScope]);
 
   const feedItems = useMemo(
     () => buildFeedItems(allObservations, allSummaries, allPrompts),
     [allObservations, allSummaries, allPrompts]
   );
 
+  const timelineCounts = useMemo(() => countByCategory(feedItems), [feedItems]);
+  const timelineFiltered = !!searchUrl || timelineKinds.size > 0 || searchQuery !== '' || searchToolErrorsOnly;
+  const loadedQuery = supportsMemorySearch ? '' : timelineQuery;
+  const loadedFiltered = timelineKinds.size > 0 || loadedQuery.trim() !== '';
+  const plan = settings.CLAUDE_MEM_PRO_PLAN?.trim() || 'none';
+  const showTimelineGift = route.view === 'timeline' && !currentFilter && !timelineFiltered
+    && !timelineGift.dismissed && settingsLoaded && plan === 'none'
+    && !settings.CLAUDE_MEM_TEAMBRAIN_URL?.trim() && !settings.CLAUDE_MEM_CLOUD_SYNC_HUB_URL?.trim()
+    && syncStatus.state === 'unconfigured';
+  // The kinds and the search. The feed applies them after folding prompt repeats over the whole timeline (G2), so
+  // "<n> times in a row" stays true under a search; the counts below are the memories that match.
+  const timelineMatches = useMemo(() => loadedFiltered
+    ? (item: FeedItem) =>
+        (timelineKinds.size === 0 || timelineKinds.has(categoryOf(item)))
+        && (!searchToolErrorsOnly || (item.itemType === 'observation' && item.hasToolError === true))
+        && matchesSearch(item, loadedQuery)
+    : undefined, [timelineKinds, searchToolErrorsOnly, loadedQuery, loadedFiltered]);
+  const timelineItems = useMemo(() => timelineMatches ? feedItems.filter(timelineMatches) : feedItems, [feedItems, timelineMatches]);
+  const toggleTimelineKind = useCallback((kind: Category) => {
+    setTimelineKinds(previous => {
+      const next = new Set(previous);
+      if (next.has(kind)) next.delete(kind); else next.add(kind);
+      return next;
+    });
+  }, []);
+  const clearTimelineFilters = useCallback(() => {
+    setTimelineKinds(new Set());
+    setTimelineQuery('');
+    setSearchDates({ start: '', end: '' });
+    setSearchToolErrorsOnly(false);
+  }, []);
+
   const visibleSessions = useMemo(() => {
     return catalog.sessions
       .filter(session => !currentFilter || rowInProject(session, currentFilter))
       .sort((a, b) => b.started_at_epoch - a.started_at_epoch);
   }, [catalog.sessions, currentFilter]);
-
-  const toggleContextPreview = useCallback(() => {
-    setContextPreviewOpen(prev => !prev);
-  }, []);
-
-  const toggleLogsModal = useCallback(() => {
-    setLogsModalOpen(prev => !prev);
-  }, []);
 
   const handleLoadMore = useCallback(async () => {
     // A second visit to the same scope has a new owner, even if its key matches.
@@ -322,7 +413,10 @@ export function App() {
     const requestFeedVersion = feedVersion;
     const contentGeneration = contentGenerationRef.current;
     const deletionVersion = deletionVersionRef.current;
-    const isCurrentVisit = () => activeFeedScopeRef.current.version === requestFeedVersion && contentGenerationRef.current === contentGeneration;
+    // Rows from a page that started before the view changed or memory changed are stale.
+    const isCurrentVisit = () => activeFeedScopeRef.current.version === requestFeedVersion
+      && contentGenerationRef.current === contentGeneration;
+    loadMoreErrorRef.current = null;
     setFeedLoadError(null);
     const retainPageRows = <T extends SessionScopedRow & { id: number }>(rows: T[], itemType: FeedItemType): T[] => {
       return rows.filter(row => {
@@ -363,9 +457,15 @@ export function App() {
       ]);
     } catch (error) {
       console.error('Failed to load more data:', error);
+      // A page in flight when memory changes is not lost: queueDataRefresh
+      // invalidates it (it resolves empty, so it never lands here) and, once the
+      // refresh is in, the end of the list asks for it again. A failure that does
+      // land here belongs to the current visit and shows in the list with Retry;
+      // loadMoreErrorRef keeps it there through later refreshes (B2).
       if (isCurrentVisit()) {
         const message = error instanceof Error ? error.message : 'Failed to load more data';
         if (error instanceof PageRejectedError) rejectedFeedErrorRef.current = message;
+        loadMoreErrorRef.current = message;
         setFeedLoadError(message);
       }
     }
@@ -386,9 +486,12 @@ export function App() {
 
     const liveRows = { observation: observations, summary: summaries, prompt: prompts };
     const deletedRow = liveRows[itemType].find(row => row.id === id)
-      ?? loadedRowsRef.current[itemType].find(row => row.id === id);
+      ?? loadedRowsRef.current[itemType].find(row => row.id === id)
+      ?? memorySearch.page?.rows.find(row => row.itemType === itemType && row.id === id);
     const deletedSession = deletedRow ? sessionRefOf(deletedRow) : null;
     if (deletedSession) catalog.noteItemRemoved(deletedSession);
+
+    memorySearch.afterDelete(row => row.itemType !== itemType || row.id !== id);
 
     removeLiveItem(itemType, id);
     if (itemType === 'observation') {
@@ -414,6 +517,10 @@ export function App() {
 
     catalog.remove(session);
     removeLiveSession(session);
+    memorySearch.afterDelete(row => {
+      const rowSession = sessionRefOf(row);
+      return !rowSession || !sameSession(rowSession, session);
+    });
     const loaded = loadedRowsRef.current;
     const lostObservations = removeSessionRows(loaded.observation, session).removedCount;
     const lostSummaries = removeSessionRows(loaded.summary, session).removedCount;
@@ -430,11 +537,11 @@ export function App() {
     }
   }
 
-  /** Rejects with a user-facing reason; the card shows it. */
-  async function handleDeleteSession(session: SessionRef): Promise<void> {
+  /** Rejects with a user-facing reason; the row shows it. `signal` stops waiting for the worker. */
+  async function handleDeleteSession(session: SessionRef, signal?: AbortSignal): Promise<void> {
     const key = sessionKey(session);
     const deletionVersion = sessionDeletionVersionsRef.current.get(key) ?? 0;
-    await deleteSession(session);
+    await deleteSession(session, fetch, { signal });
     // The stream may have already delivered this delete, followed by a new
     // live row recreating the session. Its HTTP acknowledgment must not delete
     // that newer incarnation a second time.
@@ -462,42 +569,96 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [feedScopeKey(feedScope), isConnected, connectionWaitExpired]);
 
+  // A new scope's first frame, before its load starts, is loading too: the previous scope's "nothing more" must not
+  // draw this page's empty state.
   const isLoading = (!initialReadStartedRef.current && !isConnected && !connectionWaitExpired)
+    || (initialReadStartedRef.current && loadedVisitRef.current !== feedVersion)
     || pagination.observations.isLoading || pagination.summaries.isLoading || pagination.prompts.isLoading;
   const hasMore = pagination.observations.hasMore || pagination.summaries.hasMore || pagination.prompts.hasMore;
   const feedOffsetCapReachedAt = hasMore ? null : pagination.observations.offsetCapReachedAt
     ?? pagination.summaries.offsetCapReachedAt ?? pagination.prompts.offsetCapReachedAt;
   // Retry still helps when a sibling list has more, even if one list was refused.
   const feedCanRetry = hasMore || feedLoadError !== rejectedFeedErrorRef.current;
-  const activeTab: ViewTab = route.view === 'timeline' ? 'timeline' : route.view === 'wire' ? 'wire' : 'sessions';
+  const activeTab: ViewTab | null = route.view === 'wire' ? 'wire' : tabOfRoute(route);
+  // Below the heading and tabs, so its arrival never moves them.
+  const notices = (showLatestRefresh || feedRefreshNotice) ? (
+    <div className="memory-page-notices">
+      {showLatestRefresh && <button type="button" className="mem-btn mem-btn--primary" onClick={() => {
+        resyncPausedRef.current = false;
+        resyncInterruptionsRef.current = 0;
+        refreshLatestRef.current = true;
+        queueDataRefresh({});
+      }}>{t('Refresh latest memories')}</button>}
+      {feedRefreshNotice && <p role="status">{t(feedRefreshNotice)}</p>}
+    </div>
+  ) : null;
+  // The All projects picker: one project filter for the timeline and the Sessions list (Codex's toolbar).
+  const projectPicker = <ProjectPicker projects={projects} value={currentFilter} onChange={setCurrentFilter} />;
+  // A session's own page heads itself (breadcrumb, its real title, id and time span: SessionDetailPage).
   const tabs = (
     <>
-      <div className="memory-page-heading">
-        <div>
-          <p className="memory-eyebrow">{route.view === 'wire' ? t('Wire gateway') : t('Your saved context')}</p>
-          <h2>{route.view === 'timeline' ? t('Memory timeline') : route.view === 'sessions' ? t('Sessions') : route.view === 'wire' ? t('Wire') : t('Session memory')}</h2>
-          <p>{route.view === 'timeline'
-            ? t('Browse observations, summaries, and prompts from your work.')
-            : route.view === 'sessions'
-              ? t('Open a session to revisit what happened and what was learned.')
-              : route.view === 'wire'
-                ? t('Agents wired through the gateway, their live model calls, and what memory costs and saves.')
-                : t('Review the context captured during this session.')}</p>
-          {showLatestRefresh && <button type="button" onClick={() => {
-            resyncPausedRef.current = false;
-            resyncInterruptionsRef.current = 0;
-            refreshLatestRef.current = true;
-            queueDataRefresh({});
-          }}>{t('Refresh latest memories')}</button>}
-          {feedRefreshNotice && <p role="status">{t(feedRefreshNotice)}</p>}
-        </div>
-        <ViewTabs
-          active={activeTab}
-          onSelect={tab => navigate(tab === 'sessions' ? sessionsHash() : tab === 'wire' ? wireHash() : '')}
-        />
-      </div>
+      <header className="mem-pagehead">
+        <h1 className="mem-title" tabIndex={-1}>{route.view === 'timeline' ? t('Memory timeline') : route.view === 'wire' ? t('Wire') : t('Sessions')}</h1>
+        {route.view === 'sessions' && <p className="mem-leadtext">{t('Revisit one agent conversation and what it saved.')}</p>}
+        {route.view === 'wire' && <p className="mem-leadtext">{t('Agents wired through the gateway, their live model calls, and what memory costs and saves.')}</p>}
+      </header>
+      {activeTab && <ViewTabs active={activeTab} />}
+      {notices}
     </>
   );
+  const gift = showTimelineGift && <TimelineGift onDismiss={() => {
+    timelineGift.dismiss();
+    timelineSearchRef.current?.focus({ preventScroll: true });
+  }} />;
+  const timelineHeader = (
+    <>
+      {tabs}
+      {!welcomeDismissed && (
+        <WelcomeCard focusOnShow={welcomeFocus} onFocused={() => setWelcomeFocus(false)} onDismiss={() => {
+          setWelcomeDismissed(true);
+          setWelcomeFocus(false);
+          timelineSearchRef.current?.focus({ preventScroll: true });
+        }} />
+      )}
+      {!supportsMemorySearch && gift}
+      <div className="mem-toolbar">
+        <MemorySearchInput supported={supportsMemorySearch} inputRef={timelineSearchRef} query={timelineQuery}
+          onChange={setTimelineQuery} onClear={clearSearch} />
+        {projectPicker}
+        <CategoryFilter
+          categoryCounts={timelineCounts}
+          activeCategories={timelineKinds}
+          onToggle={toggleTimelineKind}
+          onClear={() => setTimelineKinds(new Set())}
+          filteredCount={timelineItems.length}
+          totalCount={feedItems.length}
+          totalIsPartial={hasMore}
+          wholeMemory={!!searchUrl}
+        />
+        {supportsMemorySearch && <MemorySearchDateFilter dates={searchDates} onChange={setSearchDates} />}
+        {supportsMemorySearch && (
+          <MemorySearchToolErrorFilter
+            active={searchToolErrorsOnly}
+            onToggle={() => setSearchToolErrorsOnly(current => !current)}
+          />
+        )}
+      </div>
+      {supportsMemorySearch && gift}
+      {/* Under a search or a type: how many loaded memories match, and that older ones are not looked at yet. */}
+      {loadedFiltered && !searchUrl && (
+        <p className="mem-meta mem-find-note" role="status">
+          {interpolate(t('{count} of the {total} loaded memories match. Older memories are not searched until they load.'), {
+            count: formatCount(timelineItems.length), total: formatCount(feedItems.length),
+          })}
+        </p>
+      )}
+    </>
+  );
+  const timelineEmptyHint: FeedEmptyHint | undefined = timelineFiltered
+    ? { actions: [{ label: t('Clear filters'), onClick: clearTimelineFilters }] }
+    : currentFilter
+      ? { detail: interpolate(t('Project filter: {project}'), { project: currentFilter }), actions: [{ label: t('Show all projects'), onClick: () => setCurrentFilter('') }] }
+      : undefined;
 
   let content: React.ReactNode;
   if (route.view === 'wire') {
@@ -506,12 +667,15 @@ export function App() {
     content = (
       <SessionList
         header={tabs}
+        projectPicker={projectPicker}
         sessions={visibleSessions}
         isLoading={catalog.isLoading}
         hasMore={catalog.hasMore}
         loadError={catalog.loadError}
         canRetry={!catalog.loadErrorIsFinal}
         offsetCapReachedAt={catalog.offsetCapReachedAt}
+        projectFilter={currentFilter}
+        onClearProjectFilter={() => setCurrentFilter('')}
         onOpen={session => navigate(sessionHash(session))}
         onDelete={handleDeleteSession}
         onLoadMore={catalog.loadMore}
@@ -522,9 +686,9 @@ export function App() {
     const catalogEntry = catalog.sessions.find(entry => sameSession(catalogEntryRef(entry), route.session));
     content = (
       <SessionDetailPage
-        tabs={tabs}
+        notices={notices}
         session={route.session}
-        title={catalogEntry?.custom_title ?? catalogEntry?.project ?? null}
+        catalogEntry={catalogEntry}
         items={feedItems}
         isLoading={isLoading}
         hasMore={hasMore}
@@ -533,80 +697,106 @@ export function App() {
         offsetCapReachedAt={feedOffsetCapReachedAt}
         onLoadMore={handleLoadMore}
         onDeleted={removeDeletedItem}
+        deletes={feedDeletes}
         onBack={() => navigate(sessionsHash())}
+      />
+    );
+  } else if (route.view === 'logs') {
+    content = <LogsPage />;
+  } else if (route.view === 'settings') {
+    content = (
+      <SettingsPage
+        route={route}
+        settings={settings}
+        isLoaded={settingsLoaded}
+        loadError={settingsLoadError}
+        metadata={metadata}
+        metadataLoadError={metadataLoadError}
+        isMetadataRefreshing={isMetadataRefreshing}
+        onRetryLoad={reloadSettings}
+        onSave={saveSettings}
+        isSaving={isSaving}
+        saveStatus={saveStatus}
+        draft={settingsDraft}
+        onThemeChange={setThemePreference}
+      />
+    );
+  } else if (route.view === 'context-preview') {
+    content = (
+      <ContextPreviewPage
+        settings={settings}
+        draft={settingsDraft}
+        onShowInTimeline={project => {
+          // A shortened preview's left-out observations, all of them: the timeline filtered to that project, with no
+          // kind or search left from before to hide some. Run as the page is left (after asking, with unsaved changes).
+          clearTimelineFilters();
+          setCurrentFilter(project);
+        }}
       />
     );
   } else {
     content = (
       <Feed
-        header={tabs}
+        header={timelineHeader}
+        supportsSearch={supportsMemorySearch}
+        searchResults={memorySearch.page && <MemorySearchResults key={memorySearch.page.url} page={memorySearch.page} query={searchQuery}
+          onLoadMore={memorySearch.loadMore} deletes={feedDeletes} />}
         items={feedItems}
+        matches={timelineMatches}
         onLoadMore={handleLoadMore}
         onDeleted={removeDeletedItem}
+        deletes={feedDeletes}
         isLoading={isLoading}
         hasMore={hasMore}
         loadError={feedLoadError ? t(feedLoadError) : null}
         canRetry={feedCanRetry}
         offsetCapReachedAt={feedOffsetCapReachedAt}
+        emptyHint={timelineEmptyHint}
+        autoLoad={!timelineFiltered}
       />
     );
   }
+  const contentKey = route.view === 'session' ? `session|${sessionKey(route.session)}` : route.view;
+  // An in-app page change (a breadcrumb, a row, a tab, a "…" item) takes focus to the new page's heading when the old
+  // focus went with the old page or stayed in the bar, so the next Tab starts in the page, not at the top of the
+  // document. Not on the first page, and not when the new page put focus somewhere itself (the welcome panel).
+  const shownPageRef = useRef(contentKey);
+  useEffect(() => {
+    if (shownPageRef.current === contentKey) return;
+    shownPageRef.current = contentKey;
+    const page = document.querySelector('main');
+    const focused = document.activeElement;
+    if (focused && focused !== document.body && page?.contains(focused)) return;
+    page?.querySelector<HTMLElement>('h1[tabindex="-1"]')?.focus({ preventScroll: true });
+  }, [contentKey]);
 
   return (
     <>
       <Header
-        projects={projects}
-        currentFilter={currentFilter}
-        onFilterChange={setCurrentFilter}
         isProcessing={isProcessing}
-        queueDepth={queueDepth}
-        isConnected={isConnected}
-        syncStatus={syncStatus}
         themePreference={preference}
         onThemeChange={setThemePreference}
-        onContextPreviewToggle={toggleContextPreview}
+        onNavigate={settingsDraft.requestLeave}
         onShowHelp={() => {
-          setStoredWelcomeDismissed(false);
-          setWelcomeDismissed(false);
+          const showWelcome = () => {
+            setStoredWelcomeDismissed(false);
+            setWelcomeDismissed(false);
+            setWelcomeFocus(true);
+          };
+          // From another page it is a move to the timeline, asked first when unsaved settings would be lost: on Cancel
+          // the saved flag and the focus stay as they were.
+          if (route.view === 'timeline') showWelcome();
+          else settingsDraft.requestLeave(timelineHash(), showWelcome);
         }}
+        showProTrialLink={route.view !== 'timeline'}
         showTeamBrainLink={settingsLoaded && !settings.CLAUDE_MEM_TEAMBRAIN_URL?.trim()}
       />
 
-      {content}
+      <ErrorBoundary resetKey={contentKey}>
+        {content}
+      </ErrorBoundary>
 
-      {!welcomeDismissed && (
-        <WelcomeCard onDismiss={() => setWelcomeDismissed(true)} />
-      )}
-
-      <ContextSettingsModal
-        isOpen={contextPreviewOpen}
-        onClose={toggleContextPreview}
-        settings={settings}
-        isLoaded={settingsLoaded}
-        loadError={settingsLoadError}
-        onRetryLoad={reloadSettings}
-        onSave={saveSettings}
-        isSaving={isSaving}
-        saveStatus={saveStatus}
-      />
-
-      <button
-        className="console-toggle-btn"
-        onClick={toggleLogsModal}
-        title={t('Open memory logs')}
-        aria-label={logsModalOpen ? t('Close memory logs') : t('Open memory logs')}
-        aria-expanded={logsModalOpen}
-      >
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-          <polyline points="4 17 10 11 4 5"></polyline>
-          <line x1="12" y1="19" x2="20" y2="19"></line>
-        </svg>
-      </button>
-
-      <LogsDrawer
-        isOpen={logsModalOpen}
-        onClose={toggleLogsModal}
-      />
+      <PlaceBottomBar />
     </>
   );
 }
