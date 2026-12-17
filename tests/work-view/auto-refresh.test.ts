@@ -666,7 +666,7 @@ describe('refresh task', () => {
       const review = (show: any) => ({ groupId: show.groupId, state: 'in-progress', percent: 40, summary: 'Cards are being built.', reviewBasis: show.reviewBasis,
         preferences: [{ kind: 'directive', preference: 'Short replies.', quote: 'keep it short', at: null }, { kind: 'directive', preference: 'Tests first.', quote: '', at: null }] });
       const summary = await runRefreshWithReviewAnswers(dir, show => review(show));
-      expect(summary).toBe('1 new conversations grouped, 1 requests reviewed (1 preferences without a quote or text dropped after retry), 1 requests placed, story written.');
+      expect(summary).toBe('1 new conversations grouped, 1 requests reviewed (1 preferences without a quote, text or valid scope dropped after retry), 1 requests placed, story written.');
       const [saved] = Object.values(readLedger(dir).progress) as any[];
       expect(saved.preferences.map((preference: any) => preference.preference)).toEqual(['Short replies.']);
     } finally { rmSync(dir, { recursive: true, force: true }); }
