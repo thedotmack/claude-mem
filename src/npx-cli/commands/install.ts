@@ -21,6 +21,7 @@ import { clearPortCache, formatHostForUrl, workerAuthHeaders } from '../../share
 import {
   ensureBun,
   ensureUv,
+  runtimeFailureStage,
   installPluginDependencies,
   provisionTreeSitterCli,
   writeInstallMarker,
@@ -3460,8 +3461,11 @@ export async function runInstallCommand(options: InstallOptions = {}): Promise<v
     const err = error instanceof Error ? error : new Error(String(error));
     if (err instanceof InstallAbortError) {
       // err.category.id is OUR taxonomy id (error-taxonomy.ts), never a message.
+      const stage = runtimeFailureStage(err);
       await captureInstallFailed({
         error_category: err.category.id,
+        ...(stage ? { stage } : {}),
+        ...(err.phase ? { phase: err.phase } : {}),
         interactive: isInteractive,
         install_method: detectInstallMethod(),
         claude_code_version: detectClaudeCodeVersion(),
