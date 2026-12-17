@@ -6,6 +6,7 @@ import * as worker from '../../src/shared/worker-utils.js';
 import * as settings from '../../src/shared/hook-settings.js';
 import { logger } from '../../src/utils/logger.js';
 import { HookSpool } from '../../src/shared/hook-spool.js';
+import { readObserverLoss } from '../../src/shared/observer-loss.js';
 import { spoolHookEvent, settleHookSpoolNudges } from '../../src/cli/spool-hook-event.js';
 import { parseHandoffTimeoutMs } from '../../src/cli/live-observer-event.js';
 
@@ -35,6 +36,7 @@ describe('live observation handoff', () => {
     await settleHookSpoolNudges();
     expect(post.mock.calls.map(call => call[0])).toEqual(['/api/sessions/observations', '/api/sessions/observations', '/api/sessions/summarize']);
     expect(new HookSpool().hasEntries()).toBe(false);
+    expect(readObserverLoss(join(dir, 'observer-loss.json'))).toBeNull();
   });
 
   it('skips a failed handoff and never replays it when the worker returns', async () => {
@@ -45,6 +47,43 @@ describe('live observation handoff', () => {
     await settleHookSpoolNudges();
     expect(post).toHaveBeenCalledTimes(1);
     expect(new HookSpool().hasEntries()).toBe(false);
+  });
+
+  it('counts a skipped handoff in the observer-loss ledger without replaying it', async () => {
+    const post = spyOn(worker, 'workerHttpRequest').mockRejectedValue(new Error('ECONNREFUSED'));
+    spoolHookEvent('observation', { contentSessionId: 's', platformSource: 'claude', toolName: 'Read' });
+    await settleHookSpoolNudges();
+
+    const loss = readObserverLoss(join(dir, 'observer-loss.json'))!;
+    expect(loss.skippedHandoffObserverInputsTotal).toBe(1);
+    expect(loss.expiredObserverInputsTotal).toBe(0);
+    expect(loss.lastInputLossKind).toBe('handoff_skipped');
+    expect(loss.lastInputLossAt).toEqual(expect.any(Number));
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(new HookSpool().hasEntries()).toBe(false);
+  });
+
+  it('counts a handoff the worker refused with HTTP 500 as skipped', async () => {
+    const post = spyOn(worker, 'workerHttpRequest').mockImplementation(async () => new Response('', { status: 500 }));
+    spoolHookEvent('summarize', { contentSessionId: 's', platformSource: 'claude', lastAssistantMessage: 'done' });
+    await settleHookSpoolNudges();
+
+    expect(readObserverLoss(join(dir, 'observer-loss.json'))!.skippedHandoffObserverInputsTotal).toBe(1);
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it('counts a remote handoff skipped because no ingest token is configured', async () => {
+    const post = spyOn(worker, 'workerHttpRequest').mockImplementation(async () => new Response('{}'));
+    spyOn(settings, 'loadFromFileOnce').mockReturnValue({
+      CLAUDE_MEM_HOOK_SPOOL_TRANSPORT: 'http',
+      CLAUDE_MEM_WORKER_URL: '',
+      CLAUDE_MEM_WORKER_INGEST_TOKEN: '',
+    } as any);
+    spoolHookEvent('observation', { contentSessionId: 's', platformSource: 'claude', toolName: 'Read' });
+    await settleHookSpoolNudges();
+
+    expect(post).not.toHaveBeenCalled();
+    expect(readObserverLoss(join(dir, 'observer-loss.json'))!.skippedHandoffObserverInputsTotal).toBe(1);
   });
 
   it('sends each tool field and summary text once, in the shape the worker route reads', async () => {

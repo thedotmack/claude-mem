@@ -5,6 +5,7 @@ import { remoteHookSpoolToken, usesRemoteHookSpool, REMOTE_SPOOL_PROTOCOL_VERSIO
 import { logger } from '../utils/logger.js';
 import { HOOK_TIMEOUTS } from '../shared/hook-constants.js';
 import { deliverLiveObserverHandoff, LIVE_OBSERVER_HANDOFF_TIMEOUT_MS } from '../shared/live-observer-handoff.js';
+import { recordSkippedHandoffLoss } from '../shared/observer-loss.js';
 
 /** One live handoff, no disk outbox, background child, or delivery retry. */
 export { LIVE_OBSERVER_HANDOFF_TIMEOUT_MS };
@@ -34,7 +35,10 @@ export function sendLiveObserverEvent(entry: HookSpoolEntry, deadlineAt?: number
   const receipt = remoteHookSpoolReceipt(entry);
   const handoff = deliver(entry, deadlineAt).catch(() => {
     // An ambiguous handoff is never resent: the worker may already have it.
+    // Count the skip where observer-loss.json records the worker-side losses
+    // so an outage is visible without reading hook logs.
     logger.warn('HOOK', 'Live observer handoff unavailable; skipped event', { kind: entry.kind });
+    recordSkippedHandoffLoss();
   });
   handoffs.add(handoff);
   void handoff.finally(() => handoffs.delete(handoff));
@@ -55,7 +59,7 @@ async function deliver(entry: HookSpoolEntry, deadlineAt?: number): Promise<void
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (usesRemoteHookSpool(getWorkerHost(), settings.CLAUDE_MEM_HOOK_SPOOL_TRANSPORT, settings.CLAUDE_MEM_WORKER_URL)) {
     const token = remoteHookSpoolToken(settings.CLAUDE_MEM_WORKER_INGEST_TOKEN);
-    if (!token) return;
+    if (!token) throw new Error('Remote hook handoff has no ingest token');
     path = '/api/spool/ingest';
     headers.Authorization = `Bearer ${token}`;
     body = { protocolVersion: REMOTE_SPOOL_PROTOCOL_VERSION, entry };
