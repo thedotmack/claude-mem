@@ -118,7 +118,11 @@ export class WorkerClient {
 
   async getObservations(request: MemGetObservationsRequest, signal?: AbortSignal): Promise<MemSearchResult> {
     if (request.ids.length === 0) throw new MemError('at least one observation id is required', 'MEM_INVALID_REQUEST')
-    const body: Record<string, unknown> = { ids: request.ids }
+    // Dedupe requested ids client-side, keeping the first occurrence of each id
+    // in order. Duplicate ids in one batch would post duplicate full records and
+    // burn tokens against the completed-observation deduplication budget.
+    const ids = [...new Set(request.ids)]
+    const body: Record<string, unknown> = { ids }
     if (request.project !== undefined) body.project = request.project
     const raw: unknown = await this.requestJson<unknown>('/api/observations/batch', { method: 'POST', body }, signal)
     // Records requested by id are returned as asked: collapsing equal content
