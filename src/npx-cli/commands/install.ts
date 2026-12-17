@@ -5,7 +5,6 @@ import { explainTelemetryConsent, loadTelemetryConfig, recordTelemetryDecision, 
 import { captureCliEvent } from '../../services/telemetry/cli-telemetry.js';
 import { spawnHidden } from '../../shared/spawn.js';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'fs';
-import { refreshCodexReviewShortcut } from '../../services/integrations/codex-review-shortcut.js';
 import { applyConfiguredSkillSelection, readDisabledSkills, skillSelectionFailureMessage } from '../../shared/skill-selection.js';
 import { RUNTIME_REQUIRED_SKILLS } from '../../shared/runtime-skills.js';
 import type { SetupInstallCatalog, SetupInstallSelection, SetupMode } from '../../shared/setup-install.js';
@@ -1157,7 +1156,6 @@ function applyInstalledSkillSelection(pluginRoot: string): void {
   let result;
   try {
     result = applyConfiguredSkillSelection(pluginRoot);
-    if (pluginRoot === join(marketplaceDirectory(), 'plugin')) refreshCodexReviewShortcut();
   } catch (error) {
     // [ANTI-PATTERN IGNORED]: surfaced to the user via log.warn; the skill selection is optional and install must finish.
     log.warn(skillSelectionFailureMessage(error));
@@ -3901,7 +3899,6 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
                 const applied = applyConfiguredSkillSelection(root);
                 for (const warning of applied.warnings) log.warn(warning);
               }
-              refreshCodexReviewShortcut();
               registerMarketplace();
               registerPlugin(version);
               if (selection.agents.includes('claude-code')) enablePluginInClaudeSettings();
