@@ -31,7 +31,7 @@ import { formatUsageSummaryLines, readUsageSummary, type UsageSummary } from '..
 import { parseWebRef } from '../install/web-ref.js';
 import { playBanner } from '../banner.js';
 import { normalizeRuntimeFlag } from './server-runtime-setup.js';
-import { ErrorSeverity } from '../install/error-taxonomy.js';
+import { ErrorSeverity, WORKER_START_FAILURE_CATEGORY } from '../install/error-taxonomy.js';
 import {
   clearLastInstallError,
   createInstallSummary,
@@ -4323,7 +4323,7 @@ export async function captureInstallCompleted(properties: Record<string, unknown
 /** A bounded category, no boot log, path or customer data. Same consent and update guards. */
 async function captureInstallWorkerStartFailed(): Promise<void> {
   await captureInstallFailed({
-    error_category: 'worker-start-failed',
+    error_category: WORKER_START_FAILURE_CATEGORY,
     phase: 'worker-start',
     interactive: isInteractive,
     install_method: detectInstallMethod(),
