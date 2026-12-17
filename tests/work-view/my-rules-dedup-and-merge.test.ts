@@ -234,7 +234,7 @@ describe('my-rules bilingual similarity, auto-dedup, and merge', () => {
     const rebuilt = buildRules(workStateWithRows(rows), null);
     const rendered = renderRulesFile(rebuilt.rules);
     expect(rendered.approvedCount).toBe(1);
-    expect(rendered.markdown).toContain('## 月度账单');
+    expect(rendered.markdown).toContain('## Situation: 月度账单');
     expect(rendered.markdown).toContain('When 导出月度账单时');
   });
 
