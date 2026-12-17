@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
-import { mkdtempSync, readdirSync, rmSync, statSync } from 'fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'fs';
 import * as os from 'os';
 import { tmpdir } from 'os';
 import path from 'path';
-import { installOmpHooks } from '../../src/services/integrations/OmpHooksInstaller.js';
+import { installOmpHooks, uninstallOmpHooks } from '../../src/services/integrations/OmpHooksInstaller.js';
 
 function walk(dir: string): string[] {
   const out: string[] = [];
@@ -63,10 +63,18 @@ describe('OMP installs its hook file atomically', () => {
     const hookPath = installed[0];
     // Fail loudly rather than assert against a file outside the sandbox.
     expect(hookPath.startsWith(tmp)).toBe(true);
+    const hookBytes = readFileSync(hookPath, 'utf-8');
 
+    // The Library engine writes a file only when its bytes change, so a
+    // reinstall over its own unchanged copy leaves the file alone. The case
+    // that can truncate is an install over another copy: an older install's.
+    expect(uninstallOmpHooks()).toBe(0);
+    mkdirSync(path.dirname(hookPath), { recursive: true });
+    writeFileSync(hookPath, '// an older claude-mem OMP hook\n');
     const first = statSync(hookPath);
     expect(await installOmpHooks()).toBe(0);
     const second = statSync(hookPath);
+    expect(readFileSync(hookPath, 'utf-8')).toBe(hookBytes);
 
     // Either signal proves the file was replaced, not rewritten: a fresh inode
     // on POSIX, or a new creation time where the filesystem reports one.

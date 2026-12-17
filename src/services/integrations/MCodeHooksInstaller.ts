@@ -15,8 +15,25 @@ import { homedir } from 'os';
 import path from 'path';
 import { parseJsonWithBom, writeJsonFileAtomic } from '../../shared/atomic-json.js';
 import { readJsonSafe } from '../../utils/json-utils.js';
-import { getBunAbsolutePath, getMcpServerAbsolutePath, getWorkerServiceAbsolutePath } from './install-paths.js';
-import { writeMcpJsonConfig } from './McpIntegrations.js';
+import { buildMcpServerEntry, getBunAbsolutePath, getMcpServerAbsolutePath, getWorkerServiceAbsolutePath } from './install-paths.js';
+
+/**
+ * claude-mem in MiniMax Code's mcp.json (MiniMax Code is not on the Library).
+ * Kept here, not in McpIntegrations.ts: the worker loads this installer at
+ * startup, and McpIntegrations.ts resolves its project-level paths from
+ * process.cwd() when it loads, which must happen only after a `library`
+ * command has returned to the caller's directory.
+ */
+function writeMcpJsonConfig(configFilePath: string, mcpServerPath: string, serversKeyName: string = 'mcpServers'): void {
+  mkdirSync(path.dirname(configFilePath), { recursive: true });
+  const existingConfig = readJsonSafe<Record<string, any>>(configFilePath, {});
+  if (!existingConfig[serversKeyName]) existingConfig[serversKeyName] = {};
+  existingConfig[serversKeyName]['claude-mem'] = buildMcpServerEntry(mcpServerPath);
+  // Other MCP servers live in this file too, so replace it rather than truncate
+  // it: an interrupted write must not leave a config every MCP host then fails
+  // to parse.
+  writeJsonFileAtomic(configFilePath, existingConfig);
+}
 
 interface MCodeHookCommand {
   type: string;

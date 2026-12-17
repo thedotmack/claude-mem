@@ -37,7 +37,8 @@ describe('the MCP tool table environment is per table', () => {
     // The stdio table, built first, still defaults to its workspace's project.
     const saved = await stdioTable.callTool('save_memory', { text: 'a note' });
     expect(saved.isError).toBeFalsy();
-    expect(stdioBodies).toEqual([{ text: 'a note', project: getProjectContext(process.cwd()).primary }]);
+    // The checkout goes along so the worker applies CLAUDE_MEM_EXCLUDED_PROJECTS (#6098).
+    expect(stdioBodies).toEqual([{ text: 'a note', project: getProjectContext(process.cwd()).primary, cwd: process.cwd() }]);
 
     // The /mcp table has no workspace folder: no project, no default, and nothing sent.
     const refused = await mcpTable.callTool('save_memory', { text: 'a note' });

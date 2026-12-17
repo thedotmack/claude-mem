@@ -389,9 +389,20 @@ export function uninstallCursorHooks(target: CursorInstallTarget): number {
     // Built for removal: a plugin folder that is gone must not stop the uninstall (libraryRemovalEnvironment).
     const environment = libraryRemovalEnvironment(currentLibraryInstallEnvironment());
     const request = cursorLibraryRequest(targetDir, workspaceRoot, target === 'project' ? null : undefined, environment);
-    const items = [...request.items, cursorMcpItem(environment.mcpServerPath!, path.join(targetDir, 'mcp.json')).item];
-    removeLibraryForInstaller({ agentId: 'cursor', items, jsonStyles: request.jsonStyles, groups: [...request.ownedGroups, `mcp:${targetDir}`] });
+    removeLibraryForInstaller({ agentId: 'cursor', items: request.items, jsonStyles: request.jsonStyles, groups: request.ownedGroups });
     console.log(`  Removed claude-mem entries from hooks.json (other hooks preserved)`);
+
+    // The MCP entry is its own change: an mcp.json that does not parse is left
+    // as it is and fails the uninstall, but never keeps the hooks (or the rules
+    // above) from going, as before the Library.
+    let mcpRemoveFailed = false;
+    try {
+      const mcp = cursorMcpItem(environment.mcpServerPath!, path.join(targetDir, 'mcp.json'));
+      removeLibraryForInstaller({ agentId: 'cursor', items: [mcp.item], jsonStyles: mcp.jsonStyles, groups: [mcp.item.group] });
+    } catch (error) {
+      mcpRemoveFailed = true;
+      console.error(`  Could not remove claude-mem from mcp.json: ${error instanceof Error ? error.message : String(error)}`);
+    }
 
     // Scripts older installers copied next to hooks.json; hooks.json no longer runs them.
     for (const name of CURSOR_LEGACY_HOOK_SCRIPT_BASENAMES) {
@@ -409,6 +420,10 @@ export function uninstallCursorHooks(target: CursorInstallTarget): number {
       console.log(`  Unregistered from auto-context updates`);
     }
 
+    if (mcpRemoveFailed) {
+      console.error(`\nUninstallation incomplete: the claude-mem MCP server is still in ${path.join(targetDir, 'mcp.json')}`);
+      return 1;
+    }
     console.log(`\nUninstallation complete!\n`);
     console.log('Restart Cursor to apply changes.');
     return 0;
@@ -467,7 +482,6 @@ function readExistingCursorHooksJson(hooksJsonPath: string): Record<string, any>
     logger.error('WORKER', 'Corrupt hooks.json', { path: hooksJsonPath }, cause);
     throw new Error(`Corrupt hooks.json at ${hooksJsonPath} (${cause.message})`);
   }
-}
 }
 
 export function checkCursorHooksStatus(): number {

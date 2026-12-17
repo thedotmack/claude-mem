@@ -21,7 +21,7 @@ function call(id: string, seq: number, time: string, overrides: Partial<WireTrac
 describe('the Wire route', () => {
   it('parses #/wire and round-trips its hash', () => {
     expect(parseViewRoute(wireHash())).toEqual({ view: 'wire' });
-    expect(parseViewRoute('#/wire/extra')).toEqual({ view: 'timeline' });
+    expect(parseViewRoute('#/wire/extra')).toEqual({ view: 'timeline', find: null });
   });
 });
 

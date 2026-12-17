@@ -52,7 +52,8 @@ describe('Amp MCP config', () => {
   }
   const install = (env?: Record<string, string>) => run(`MCP_IDE_INSTALLERS['amp']()`, env);
   const uninstall = () => run('uninstallAmpMcpIntegration()');
-  const readConfig = (file: string) => JSON.parse(readFileSync(file, 'utf-8'));
+  // The Library keeps a byte order mark, so read past one.
+  const readConfig = (file: string) => JSON.parse(readFileSync(file, 'utf-8').replace(/^\uFEFF/, ''));
   const backupName = () => `settings.json.bak-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}`;
 
   // The user's own server, shaped like Amp's local-server example.
@@ -180,11 +181,13 @@ describe('Amp MCP config', () => {
     expect(readFileSync(configPath, 'utf-8')).toBe(original);
   });
 
-  it('uninstall leaves an empty amp.mcpServers object when claude-mem was the only server', () => {
+  // Main left `{ "amp.mcpServers": {} }`; the Library deletes a file it
+  // created once claude-mem's entry was all it held.
+  it('uninstall deletes the settings file it created when claude-mem was the only server', () => {
     expect(install().exitCode).toBe(0);
     expect(uninstall().exitCode).toBe(0);
 
-    expect(readConfig(configPath)).toEqual({ 'amp.mcpServers': {} });
+    expect(existsSync(configPath)).toBe(false);
   });
 
   it('uninstall leaves a claude-mem entry it did not write alone', () => {
@@ -223,8 +226,9 @@ describe('Amp MCP config', () => {
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toContain('Corrupt JSON file, refusing to overwrite');
     expect(readFileSync(configPath, 'utf-8')).toBe('{ not json');
-    // The backup still holds the user's bytes even though the merge refused.
-    expect(readFileSync(path.join(path.dirname(configPath), backupName()), 'utf-8')).toBe('{ not json');
+    // The Library refuses before it writes or backs up anything (its backups
+    // live in its own folder), so no `.bak-` file appears beside the settings.
+    expect(existsSync(path.join(path.dirname(configPath), backupName()))).toBe(false);
   });
 
   it('install refuses a non-object amp.mcpServers value and leaves it untouched', () => {
@@ -242,6 +246,7 @@ describe('Amp MCP config', () => {
 
     expect(install().exitCode).toBe(0);
 
+    expect(readFileSync(configPath, 'utf-8').startsWith('\uFEFF')).toBe(true);
     const config = readConfig(configPath);
     expect(config['amp.mcpServers']).toEqual({ filesystem, 'claude-mem': { command: process.execPath, args: [serverPath] } });
   });

@@ -1,11 +1,10 @@
 
 import path from 'path';
 import { homedir } from 'os';
-import { existsSync, readFileSync, mkdirSync, writeFileSync } from 'fs';
+import { existsSync, readFileSync, writeFileSync } from 'fs';
 import { toBmpSafe } from '../../utils/bmp-safe.js';
-import { buildMcpServerEntry, getMcpServerAbsolutePath, getNodeAbsolutePath } from './install-paths.js';
-import { readJsonSafe } from '../../utils/json-utils.js';
-import { parseJsonWithBom, parseJsonc, writeJsonFileAtomic } from '../../shared/atomic-json.js';
+import { getMcpServerAbsolutePath, getNodeAbsolutePath } from './install-paths.js';
+import { parseJsonWithBom, parseJsonc } from '../../shared/atomic-json.js';
 import {
   LIBRARY_GROUPS,
   PLACEHOLDER_CONTEXT,
@@ -21,37 +20,6 @@ import {
   withoutInstructionsWhenWireInjects,
 } from '../wire-gateway/library/library-runtime.js';
 import type { ConfigMemberItem, LibraryItem, LibraryValue } from '../wire-gateway/library/types.js';
-
-// One definition (install-paths.ts); the hooks installers that came with the
-// MCP-only ones import it from here.
-export { buildMcpServerEntry };
-
-/**
- * Raw writer kept for installers not on the Library yet (MCodeHooksInstaller).
- * The MCP-only installers below write through the Library instead.
- */
-export function writeMcpJsonConfig(
-  configFilePath: string,
-  mcpServerPath: string,
-  serversKeyName: string = 'mcpServers',
-  entryExtras: Record<string, unknown> = {},
-): void {
-  const parentDirectory = path.dirname(configFilePath);
-  mkdirSync(parentDirectory, { recursive: true });
-
-  const existingConfig = readJsonSafe<Record<string, any>>(configFilePath, {});
-
-  if (!existingConfig[serversKeyName]) {
-    existingConfig[serversKeyName] = {};
-  }
-
-  existingConfig[serversKeyName]['claude-mem'] = { ...buildMcpServerEntry(mcpServerPath), ...entryExtras };
-
-  // Other MCP servers live in this file too, so replace it rather than truncate
-  // it: an interrupted write must not leave a config every MCP host then fails
-  // to parse. writeJsonFileAtomic writes the same bytes via a temp file + rename.
-  writeJsonFileAtomic(configFilePath, existingConfig);
-}
 
 interface McpInstallerConfig {
   ideId: string;

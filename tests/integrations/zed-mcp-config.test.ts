@@ -61,7 +61,8 @@ describe('Zed MCP config', () => {
   }
   const install = (env?: Record<string, string>) => run(`MCP_IDE_INSTALLERS['zed']()`, env);
   const uninstall = () => run('uninstallZedMcpIntegration()');
-  const readConfig = (file: string) => JSON.parse(readFileSync(file, 'utf-8'));
+  // The Library keeps a byte order mark, so read past one.
+  const readConfig = (file: string) => JSON.parse(readFileSync(file, 'utf-8').replace(/^\uFEFF/, ''));
   const backupName = () => `settings.json.bak-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}`;
 
   // The user's own server, shaped like the Zed docs' local-server example.
@@ -158,11 +159,13 @@ describe('Zed MCP config', () => {
     expect(readFileSync(configPath, 'utf-8')).toBe(original);
   });
 
-  it('uninstall leaves an empty context_servers object when claude-mem was the only server', () => {
+  // Main left `{ "context_servers": {} }`; the Library deletes a file it
+  // created once claude-mem's entry was all it held.
+  it('uninstall deletes the settings.json it created when claude-mem was the only server', () => {
     expect(install().exitCode).toBe(0);
     expect(uninstall().exitCode).toBe(0);
 
-    expect(readConfig(configPath)).toEqual({ context_servers: {} });
+    expect(existsSync(configPath)).toBe(false);
   });
 
   it('uninstall leaves a claude-mem entry it did not write alone', () => {
@@ -201,8 +204,9 @@ describe('Zed MCP config', () => {
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toContain('Corrupt JSON file, refusing to overwrite');
     expect(readFileSync(configPath, 'utf-8')).toBe('{ not json');
-    // The backup still holds the user's bytes even though the merge refused.
-    expect(readFileSync(path.join(path.dirname(configPath), backupName()), 'utf-8')).toBe('{ not json');
+    // The Library refuses before it writes or backs up anything (its backups
+    // live in its own folder), so no `.bak-` file appears beside the settings.
+    expect(existsSync(path.join(path.dirname(configPath), backupName()))).toBe(false);
   });
 
   it('install refuses a non-object context_servers value and leaves it untouched', () => {
@@ -220,6 +224,7 @@ describe('Zed MCP config', () => {
 
     expect(install().exitCode).toBe(0);
 
+    expect(readFileSync(configPath, 'utf-8').startsWith('\uFEFF')).toBe(true);
     const config = readConfig(configPath);
     expect(config.theme).toBe('One Dark');
     expect(config.context_servers).toEqual({ filesystem, 'claude-mem': { command: process.execPath, args: [serverPath] } });
@@ -255,18 +260,13 @@ describe('Zed MCP config', () => {
 
     expect(install().exitCode).toBe(0);
     const afterInstall = readFileSync(configPath, 'utf-8');
-    expect(afterInstall).toContain('// Zed settings.');
-    expect(JSON.parse(afterInstall.replace(/\/\/.*$/gm, '')).context_servers['claude-mem'].args).toEqual([serverPath]);
+    expect(afterInstall).toContain('// Zed settings.\n  "theme": "One Dark",\n}');
+    expect((parseJsonc(afterInstall) as Record<string, any>).context_servers['claude-mem'].args).toEqual([serverPath]);
 
+    // The Library created context_servers, so uninstall takes it out again
+    // and the file is back to its own bytes (main left `context_servers: {}`).
     expect(uninstall().exitCode).toBe(0);
-    // Uninstall leaves an empty context_servers object (the same behaviour
-    // as the plain-JSON path), but the comment survives and no entry remains.
-    const afterUninstall = readFileSync(configPath, 'utf-8');
-    expect(afterUninstall).toContain('// Zed settings.');
-    expect(JSON.parse(afterUninstall.replace(/\/\/.*$/gm, '').replace(/,(\s*[}\]])/g, '$1'))).toEqual({
-      theme: 'One Dark',
-      context_servers: {},
-    });
+    expect(readFileSync(configPath, 'utf-8')).toBe(original);
   });
 
   it('merges into JSONC settings when a literal or number is followed by an inline comment containing punctuation', () => {
@@ -283,8 +283,10 @@ describe('Zed MCP config', () => {
     const result = install();
     expect(result.exitCode).toBe(0);
     const afterInstall = readFileSync(configPath, 'utf-8');
-    expect(afterInstall).toContain('"tab_size": 2 /* 2 spaces, not 4 */,');
-    expect(afterInstall).toContain('"vim_mode": true, // enable vim, keep } inside comment\n  "context_servers":');
+    // The Library's JSONC editor adds a missing key as the first member, so
+    // the user's lines, comments included, stay exactly as they were.
+    expect(afterInstall.startsWith('{\n  "context_servers": {\n')).toBe(true);
+    expect(afterInstall).toEndWith('\n  "tab_size": 2 /* 2 spaces, not 4 */,\n  "vim_mode": true // enable vim, keep } inside comment\n}\n');
     const parsed = parseJsonc(afterInstall) as Record<string, any>;
     expect(parsed.tab_size).toBe(2);
     expect(parsed.vim_mode).toBe(true);
@@ -305,7 +307,8 @@ describe('Zed MCP config', () => {
 
     expect(install().exitCode).toBe(0);
     const afterInstall = readFileSync(configPath, 'utf-8');
-    expect(afterInstall).toContain(', // local notes, read-only\n    "claude-mem":');
+    // claude-mem goes in as the first member; the user's line keeps its comment.
+    expect(afterInstall).toContain(`    },\n    "filesystem": ${JSON.stringify(filesystem)}, // local notes, read-only\n  },`);
     const parsed = parseJsonc(afterInstall) as Record<string, any>;
     expect(parsed.context_servers.filesystem).toEqual(filesystem);
     expect(parsed.context_servers['claude-mem'].args).toEqual([serverPath]);
@@ -354,7 +357,8 @@ describe('Zed MCP config', () => {
     const after = readFileSync(configPath, 'utf-8');
     expect(after).not.toContain('{,}');
     expect(after).not.toContain(',,');
-    expect(after).toBe('{\n  "context_servers": {\n  },\n}\n');
+    // The emptied object collapses to `{}`.
+    expect(after).toBe('{\n  "context_servers": {},\n}\n');
     expect(parseJsonc(after)).toEqual({ context_servers: {} });
   });
 
@@ -397,8 +401,8 @@ describe('Zed MCP config', () => {
 
   it('uninstall of a last claude-mem entry without a trailing comma leaves valid JSONC', () => {
     // JSONC only because of the comment; context_servers itself has no
-    // trailing comma after claude-mem. The separating comma stays behind
-    // as a trailing comma, which JSONC allows.
+    // trailing comma after claude-mem. The Library's editor takes the
+    // separating comma with the member (main left it as a trailing comma).
     const original = `{\n  // Zed settings.\n  "context_servers": {\n    "other": {},\n    "claude-mem": ${claudeMemJsonc}\n  }\n}\n`;
     mkdirSync(path.dirname(configPath), { recursive: true });
     writeFileSync(configPath, original);
@@ -406,7 +410,7 @@ describe('Zed MCP config', () => {
     expect(uninstall().exitCode).toBe(0);
     const after = readFileSync(configPath, 'utf-8');
     expect(after).not.toContain(',,');
-    expect(after).toBe('{\n  // Zed settings.\n  "context_servers": {\n    "other": {},\n  }\n}\n');
+    expect(after).toBe('{\n  // Zed settings.\n  "context_servers": {\n    "other": {}\n  }\n}\n');
     expect(parseJsonc(after)).toEqual({ context_servers: { other: {} } });
   });
 
@@ -473,13 +477,8 @@ describe('Zed MCP config', () => {
       expect(config).not.toHaveProperty('mcpServers');
 
       expect(uninstall().exitCode).toBe(0);
-      if (fixture.endsWith('-bom.json')) {
-        // The merge re-serializes without the BOM, so the restored file
-        // matches the fixture parsed, not byte for byte.
-        expect(readConfig(configPath)).toEqual(originalParsed);
-      } else {
-        expect(readFileSync(configPath, 'utf-8')).toBe(original);
-      }
+      // The Library restores the fixture byte for byte, a byte order mark included.
+      expect(readFileSync(configPath, 'utf-8')).toBe(original);
     });
   }
 });

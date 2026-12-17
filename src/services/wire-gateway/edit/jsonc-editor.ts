@@ -45,7 +45,13 @@ function isJsonWhitespace(byte: number): boolean {
  * copy is the same byte in the original. One linear pass each.
  */
 export function blankJsoncCommentsAndTrailingCommas(bytes: Uint8Array): Uint8Array {
+  return blankJsonc(bytes).blanked;
+}
+
+/** The blanked copy, and where the trailing commas it blanked were (a removal takes a last member's own trailing comma with it). */
+function blankJsonc(bytes: Uint8Array): { blanked: Uint8Array; trailingCommas: Set<number> } {
   const blanked = Uint8Array.from(bytes);
+  const trailingCommas = new Set<number>();
   let position = 0;
   while (position < blanked.length) {
     const byte = blanked[position];
@@ -96,16 +102,19 @@ export function blankJsoncCommentsAndTrailingCommas(bytes: Uint8Array): Uint8Arr
     }
     if ((byte === CLOSE_BRACE || byte === CLOSE_BRACKET) && pendingCommaPosition !== -1) {
       blanked[pendingCommaPosition] = SPACE;
+      trailingCommas.add(pendingCommaPosition);
     }
     pendingCommaPosition = byte === COMMA ? position : -1;
     position++;
   }
-  return blanked;
+  return { blanked, trailingCommas };
 }
 
 interface ScannedJsoncDocument {
   original: Uint8Array;
   blanked: Uint8Array;
+  /** Positions of the trailing commas blanked in `blanked`. */
+  trailingCommas: Set<number>;
   root: JsonSpan;
   /** Filled on first use (lineFeedPositions, indentUnitAt). */
   lineFeeds?: number[];
@@ -119,15 +128,16 @@ interface ScannedJsoncDocument {
  */
 function scanJsoncDocument(original: Uint8Array): ScannedJsoncDocument {
   let blanked: Uint8Array;
+  let trailingCommas: Set<number>;
   let root: JsonSpan;
   try {
-    blanked = blankJsoncCommentsAndTrailingCommas(original);
+    ({ blanked, trailingCommas } = blankJsonc(original));
     root = scanDocument(blanked);
   } catch (error) {
     throw new Error(`invalid JSON/JSONC: ${error instanceof Error ? error.message : String(error)}`);
   }
   if (root.type !== 'object' && root.type !== 'array') throw new Error('the top level is not a JSON object');
-  return { original, blanked, root };
+  return { original, blanked, trailingCommas, root };
 }
 
 const ARRAY_INDEX_PATTERN = /^(?:0|[1-9][0-9]{0,14})$/;
@@ -403,8 +413,10 @@ function memberRemovalRange(document: ScannedJsoncDocument, member: JsonObjectMe
   const lineStart = lineStartBefore(document, start);
   const aloneOnLine = onlyWhitespaceBetween(original, lineStart, start);
   let next = end;
-  while (next < blanked.length && isJsonWhitespace(blanked[next])) next++;
-  const followedByComma = blanked[next] === COMMA;
+  // A last member's own trailing comma is blanked; it goes with the member,
+  // or an only member would leave `{,}` behind (main #6111).
+  while (next < blanked.length && isJsonWhitespace(blanked[next]) && !document.trailingCommas.has(next)) next++;
+  const followedByComma = blanked[next] === COMMA || document.trailingCommas.has(next);
   if (followedByComma) end = next + 1;
   let precedingCommaPosition = -1;
   if (!followedByComma) {

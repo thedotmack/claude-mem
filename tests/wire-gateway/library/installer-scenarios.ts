@@ -43,7 +43,16 @@ function seedMarketplace(): void {
   write(join(marketplace, 'plugin', '.claude-plugin', 'plugin.json'), '{"name":"claude-mem"}\n');
   write(join(marketplace, 'plugin', '.codex-plugin', 'plugin.json'), '{"name":"claude-mem"}\n');
   write(join(marketplace, 'plugin', '.mcp.json'), '{}\n');
-  write(join(marketplace, 'plugin', 'hooks', 'codex-hooks.json'), '{}\n');
+  // The Codex installer turns these generated definitions into ~/.codex/hooks.json
+  // and refuses a file with no "hooks" object (a broken build), so this is a
+  // short copy of the real file's shape: one group with one `hook codex <event>`
+  // handler per event.
+  write(join(marketplace, 'plugin', 'hooks', 'codex-hooks.json'), `${JSON.stringify({
+    hooks: {
+      SessionStart: [{ matcher: 'startup|resume|clear|compact|fork', hooks: [{ type: 'command', command: 'worker-service.cjs hook codex context', timeout: 20 }] }],
+      Stop: [{ hooks: [{ type: 'command', command: 'worker-service.cjs hook codex summarize', timeout: 60 }] }],
+    },
+  }, null, 2)}\n`);
   write(join(marketplace, 'plugin', 'hooks', 'hooks.json'), '{}\n');
   write(join(marketplace, 'plugin', 'skills', 'mem-search', 'SKILL.md'), '# mem-search\n');
   write(join(marketplace, '.claude-plugin', 'marketplace.json'), '{"name":"thedotmack"}\n');

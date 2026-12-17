@@ -15,6 +15,7 @@ import {
   LIBRARY_GROUPS,
   WINDSURF_HOOK_TABLE,
   WINDSURF_PLACEHOLDER_RULES,
+  isClaudeMemWindsurfHook,
   libraryRemovalEnvironment,
   rulesFileItem,
   windsurfHookItems,
@@ -124,18 +125,6 @@ ${toBmpSafe(context)}
   writeTextFileAtomic(rulesFile, content);
 }
 
-/** Only the complete command this installer writes is owned. A user's audit
- * script, echo, or shell wrapper can also mention both worker-service and
- * windsurf; removing that entry would delete the user's automation. */
-function isClaudeMemWindsurfHook(hook: unknown): boolean {
-  const command = (hook as { command?: unknown } | null)?.command;
-  if (typeof command !== 'string') return false;
-  const match = /^(?:&\s+)?"([^"]+)"\s+"([^"]+)"\s+hook windsurf (?:session-init|file-edit|observation)$/.exec(command.trim());
-  if (!match) return false;
-  const runtime = match[1].split(/[\\/]/).pop()!;
-  return /^bun(?:\.exe)?$/i.test(runtime) && /(?:^|[\\/])worker-service\.cjs$/.test(match[2]);
-}
-
 /**
  * Windsurf's hooks and (for this workspace) its rules file, through the
  * Library engine: only entries claude-mem wrote are replaced, and every other
@@ -145,8 +134,7 @@ function windsurfLibraryRequest(workspaceRoot: string, rulesContents: string | n
   const installEnvironment = { ...currentLibraryInstallEnvironment(), cwd: workspaceRoot };
   const environment = forRemoval ? libraryRemovalEnvironment(installEnvironment) : installEnvironment;
   const hookItems = windsurfHookItems(environment);
-  // Only the complete command this installer writes is claude-mem's (see isClaudeMemWindsurfHook).
-  const items: LibraryItem[] = hookItems.items.map((item) => (item.place === 'json-array-entry' ? { ...item, isPreLibraryEntry: isClaudeMemWindsurfHook } : item));
+  const items: LibraryItem[] = [...hookItems.items];
   const jsonStyles = hookItems.jsonStyles;
   const ownedGroups: string[] = [LIBRARY_GROUPS.hooks];
   if (rulesContents !== undefined) {

@@ -2162,8 +2162,14 @@
     .wire-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
     .wire-chip { font-size: 11px; border: 1px solid var(--color-border-primary); border-radius: 999px; padding: 1px 8px; color: var(--color-text-secondary); }
     .wire-chip--on { color: var(--color-text-primary); border-color: color-mix(in srgb, var(--color-accent-primary) 45%, var(--color-border-primary)); background: color-mix(in srgb, var(--color-accent-primary) 10%, var(--color-bg-card)); }
-    .wire-consent .toggle-row { padding: 0 0 12px; }
+    /* The consent card's switch row and save line (ToggleSwitch, saveStatusClass): the main
+       .toggle-row, .toggle-description and .save-status rules apply only inside .settings-page. */
+    .wire-consent .toggle-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 0 0 12px; }
+    .wire-consent .toggle-description { color: var(--color-text-secondary); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
     .wire-consent .toggle-switch { margin-left: 0; }
+    .wire-consent .save-status { color: var(--color-text-secondary); font-size: 13px; }
+    .wire-consent .save-status.success { color: var(--color-accent-success); }
+    .wire-consent .save-status.error { color: var(--color-accent-error); }
     .wire-consent-facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; font-size: 13px; line-height: 1.55; margin: 4px 0 14px; }
     .wire-consent-facts dt { font-weight: 650; color: var(--color-text-secondary); }
     .wire-consent-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }

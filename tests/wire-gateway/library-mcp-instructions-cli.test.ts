@@ -128,6 +128,18 @@ describe('claude-mem library status|sync|remove', () => {
     expect(report.find((entry) => entry.agent === 'goose')!.items).toHaveLength(1);
   });
 
+  it('knows the MCP-only hosts install.ts and uninstall.ts hand to a Bun child (junie, zed, amp, copilot-vscode)', async () => {
+    const { lines, errors, runtime } = capture();
+    const file = join(ROOT, 'copilot-mcp-config.json');
+    applyLibrary({ agentId: 'copilot-cli', items: [mcpMemberItem(file, ['mcpServers', 'claude-mem'], { command: 'node' })], ownedGroups: ['mcp'] }, runtime.context);
+    for (const agent of ['junie', 'zed', 'amp']) expect(await runLibraryCli(['status', agent], runtime)).toBe(0);
+    // Copilot in VS Code writes Copilot CLI's file under copilot-cli's record.
+    expect(await runLibraryCli(['status', 'copilot-vscode'], runtime)).toBe(0);
+    expect(errors).toEqual([]);
+    expect(lines.slice(0, 3)).toEqual(['JetBrains Junie: nothing recorded', 'Zed: nothing recorded', 'Amp: nothing recorded']);
+    expect(lines[3]).toMatch(/^Copilot CLI \(copilot-cli\), recorded /);
+  });
+
   it('refuses an unknown agent and prints usage', async () => {
     const { errors, runtime } = capture();
     expect(await runLibraryCli(['sync', 'not-an-agent'], runtime)).toBe(1);

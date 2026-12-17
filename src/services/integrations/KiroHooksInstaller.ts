@@ -20,8 +20,7 @@ import { homedir } from 'os';
 import path from 'path';
 import { parseJsonWithBom, writeJsonFileAtomic } from '../../shared/atomic-json.js';
 import { backupOnce } from './config-backup.js';
-import { getBunAbsolutePath, getMcpServerAbsolutePath, getWorkerServiceAbsolutePath } from './install-paths.js';
-import { buildMcpServerEntry } from './McpIntegrations.js';
+import { buildMcpServerEntry, getBunAbsolutePath, getMcpServerAbsolutePath, getWorkerServiceAbsolutePath } from './install-paths.js';
 
 export interface KiroHook {
   name: string;

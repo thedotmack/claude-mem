@@ -75,7 +75,8 @@ describe('Warp MCP config', () => {
 
     const result = uninstall();
     expect(result.exitCode).not.toBe(0);
-    expect(result.stderr).toContain('Corrupt JSON file, refusing to overwrite');
+    // The Library refuses it in its own words (main said "Corrupt JSON file, refusing to overwrite").
+    expect(result.stderr).toContain(`${configPath} is not JSON claude-mem can read`);
     expect(readFileSync(configPath, 'utf-8')).toBe('{ not json');
   });
 });

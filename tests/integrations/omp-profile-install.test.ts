@@ -69,8 +69,9 @@ describe('OMP installation follows the host-selected agent directory', () => {
     expect(mcpConfig.mcpServers?.['claude-mem']?.args?.[0]).toEndWith('mcp-server.cjs');
     expect(uninstallOmpHooks()).toBe(0);
     expect(existsSync(destination)).toBe(false);
-    const afterUninstall = JSON.parse(readFileSync(mcpPath, 'utf8')) as { mcpServers?: Record<string, unknown> };
-    expect(afterUninstall.mcpServers?.['claude-mem']).toBeUndefined();
+    // The Library created this mcp.json, so it deletes it once claude-mem's
+    // entry was the only thing in it (main kept an emptied file).
+    expect(existsSync(mcpPath)).toBe(false);
   }
 
   it('installs and removes only the named profile, ahead of legacy and explicit agent overrides', async () => {
@@ -177,15 +178,17 @@ describe('OMP installation follows the host-selected agent directory', () => {
       expect(errorSpy.mock.calls.flat().join('\n')).toContain(mcpAt(agentDir()));
     });
 
-    it('does not overwrite the first backup of the day', async () => {
+    // Main kept a `.bak-` copy of the first version of the day beside mcp.json.
+    // The Library keeps its backups in its own folder instead, and puts the
+    // user's original bytes back on uninstall.
+    it('restores the original bytes after reinstalls, with no backup beside the file', async () => {
       const original = '{"mcpServers":{"other":{"command":"other-server"}}}';
       seedMcp(original);
       expect(await installOmpHooks()).toBe(0);
-      expect(backups()).toHaveLength(1);
       expect(await installOmpHooks()).toBe(0);
       expect(uninstallOmpHooks()).toBe(0);
-      expect(backups()).toHaveLength(1);
-      expect(readFileSync(path.join(agentDir(), backups()[0]), 'utf8')).toBe(original);
+      expect(backups()).toEqual([]);
+      expect(readFileSync(mcpAt(agentDir()), 'utf8')).toBe(original);
     });
   });
 

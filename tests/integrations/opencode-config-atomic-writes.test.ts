@@ -56,6 +56,9 @@ describe('OpenCode writes its config and AGENTS.md atomically', () => {
   });
 
   it('replaces opencode.json instead of truncating it in place when deregistering', () => {
+    // The Library deletes a file it created once emptied, so the file starts
+    // with a setting of the user's and stays for the uninstall to rewrite.
+    writeFileSync(configPath, JSON.stringify({ theme: 'dark' }, null, 2) + '\n');
     expect(registerOpenCodePluginInConfig()).toBe(0);
     const first = statSync(configPath);
 

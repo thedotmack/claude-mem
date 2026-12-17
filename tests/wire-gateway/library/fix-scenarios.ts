@@ -74,6 +74,12 @@ const agyHooks = join(home, '.gemini', 'config', 'hooks.json');
 const agyMcp = join(home, '.gemini', 'antigravity', 'mcp_config.json');
 const geminiMd = join(home, '.gemini', 'GEMINI.md');
 const agyRules = join(home, '.agents', 'rules', 'claude-mem-context.md');
+const agyPluginHooks = join(home, '.gemini', 'config', 'plugins', 'claude-mem', 'hooks.json');
+// A handler a pre-Library install wrote under the `claude-mem` named hook: the
+// generated Bun + worker-service route agy splits on spaces. Only such a
+// command is claude-mem's (main's route-aware rule, #7262); another handler
+// under that name, such as a `claude-mem` CLI command the user wrote, is theirs.
+const AGY_PRE_LIBRARY_STOP = { type: 'command', command: '/old/bun /old/plugin/scripts/worker-service.cjs hook antigravity-cli summarize' };
 
 const scenarios: Record<string, Scenario> = {
   'kimi-upgrade-uninstall': async () => {
@@ -121,14 +127,16 @@ const scenarios: Record<string, Scenario> = {
     return { exitCodes: [windsurf.uninstallWindsurfHooks()], files: { hooks: readOrNull(windsurfHooks) } };
   },
   'antigravity-remove-without-plugin': async () => {
-    write(agyHooks, json({ 'my-guard': { Stop: [{ type: 'command', command: './guard.sh' }] }, 'claude-mem': { Stop: [{ type: 'command', command: 'old summarize' }] } }));
-    write(agyMcp, json({ mcpServers: { github: { command: 'gh' }, 'claude-mem': { command: 'node', args: ['/old/mcp-server.cjs'] } } }));
+    write(agyHooks, json({ 'my-guard': { Stop: [{ type: 'command', command: './guard.sh' }] }, 'claude-mem': { Stop: [AGY_PRE_LIBRARY_STOP] } }));
+    // What an older standalone install registered: its Node (since upgraded away) and the marketplace's
+    // mcp-server.cjs. Only that exact generated entry is claude-mem's to remove (main's rule, #7262).
+    write(agyMcp, json({ mcpServers: { github: { command: 'gh' }, 'claude-mem': { command: '/old/bin/node', args: [join(marketplace, 'plugin', 'scripts', 'mcp-server.cjs')] } } }));
     const agy = await import('../../../src/services/integrations/AntigravityCliHooksInstaller.js');
     return { exitCodes: [agy.uninstallAntigravityCliHooks()], files: { hooks: readOrNull(agyHooks), mcp: readOrNull(agyMcp) } };
   },
   'antigravity-upgrade-uninstall': async () => {
     seedPlugin();
-    write(agyHooks, json({ 'my-guard': { Stop: [{ type: 'command', command: './guard.sh' }] }, 'claude-mem': { Stop: [{ type: 'command', command: 'old summarize' }] } }));
+    write(agyHooks, json({ 'my-guard': { Stop: [{ type: 'command', command: './guard.sh' }] }, 'claude-mem': { Stop: [AGY_PRE_LIBRARY_STOP] } }));
     const agy = await import('../../../src/services/integrations/AntigravityCliHooksInstaller.js');
     const exitCodes = [await agy.installAntigravityCliHooks(), agy.uninstallAntigravityCliHooks()];
     return { exitCodes, files: { hooks: readOrNull(agyHooks) } };
@@ -137,7 +145,8 @@ const scenarios: Record<string, Scenario> = {
     seedPlugin();
     seedInjectingRoute('antigravity-cli');
     const agy = await import('../../../src/services/integrations/AntigravityCliHooksInstaller.js');
-    return { exitCodes: [await agy.installAntigravityCliHooks()], files: { geminiMd: readOrNull(geminiMd), rules: readOrNull(agyRules), hooks: readOrNull(agyHooks) === null ? null : 'written' } };
+    // agy loads claude-mem as a native plugin; its hooks.json is in the plugin folder.
+    return { exitCodes: [await agy.installAntigravityCliHooks()], files: { geminiMd: readOrNull(geminiMd), rules: readOrNull(agyRules), hooks: readOrNull(agyPluginHooks) === null ? null : 'written' } };
   },
   'roo-code-wire-injects': async () => {
     seedPlugin();

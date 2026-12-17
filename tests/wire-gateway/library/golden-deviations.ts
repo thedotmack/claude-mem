@@ -34,7 +34,7 @@ export const GOLDEN_DEVIATION_REASONS: readonly GoldenDeviationReason[] = [
   {
     scenario: /^antigravity-uninstall$/,
     path: /^home\/\.gemini\/config\/hooks\.json$/,
-    reason: 'Never remove unrecorded entries: the old uninstall deleted the whole `claude-mem` named hook, including a `Notification` handler claude-mem never wrote.',
+    reason: 'Never remove unrecorded entries: the old uninstall deleted the whole `claude-mem` named hook, including a `Notification` handler claude-mem never wrote. Main\'s route-aware ownership (#7262) also keeps the scenario\'s `old context hook` and `legacy` handlers: only a generated `bun … worker-service.cjs hook antigravity-cli <route>` command is claude-mem\'s.',
   },
   {
     scenario: /^antigravity-uninstall$/,
@@ -50,12 +50,42 @@ export const GOLDEN_DEVIATION_REASONS: readonly GoldenDeviationReason[] = [
   {
     scenario: /^cursor-(fresh|existing|reinstall|project)$/,
     path: /^(home|workspace)\/\.cursor\/hooks\.json$/,
-    reason: 'Cursor also records reads, searches and failed calls through postToolUse (matcher Read|Grep|Task) and postToolUseFailure (Read|Grep|Task|Write) (#5399). The Library appends them after stop so the recorded ids of the older rows never move.',
+    reason: 'Cursor also records reads, searches and failed calls through postToolUse (matcher Read|Grep|Task) and postToolUseFailure (Read|Grep|Task|Write) (#5399). The Library appends them after stop so the recorded ids of the older rows never move. The context hook runs once per chat on sessionStart instead of on every beforeSubmitPrompt (#7104).',
+  },
+  {
+    scenario: /^cursor-project$/,
+    path: /^data\/cursor-projects\.json$/,
+    reason: 'The Cursor project registry is written atomically through writeJsonFileAtomic, which ends the file with a newline (#6958).',
+  },
+  {
+    scenario: /^opencode-v2-existing$/,
+    path: /^home\/\.config\/opencode\/opencode\.json$/,
+    reason: 'A config that already uses OpenCode v2\'s `mcp.servers` form gets the server there, as a local command array, instead of a v1 `mcp.claude-mem` entry (#7073).',
+  },
+  {
+    scenario: /^omp-fresh$/,
+    path: /^home\/\.omp\/agent\/mcp\.json$/,
+    reason: 'OMP also registers the claude-mem stdio MCP server in <agentDir>/mcp.json (#7182).',
+  },
+  {
+    scenario: /^(codex|t3code)-(fresh|existing|uninstall)$/,
+    path: /^home\/(\.codex|t3-codex-home)\/hooks\.json$/,
+    reason: 'Codex hooks are registered in the user-level <codexHome>/hooks.json so one approval lasts across updates (#6058). Uninstall leaves `{"hooks": {}}`, which main\'s own test pins (tests/integration/codex-user-hooks.test.ts).',
+  },
+  {
+    scenario: /^codex-(fresh|existing|uninstall)$/,
+    path: /^cli-calls\.log$/,
+    reason: 'Install verification lists only claude-mem\'s own marketplace, as JSON (`codex plugin list --marketplace claude-mem-local --json`, #7043).',
   },
   {
     scenario: /^antigravity-(fresh|existing|reinstall)$/,
-    path: /^home\/\.gemini\/config\/hooks\.json$/,
-    reason: 'agy no longer gets a PreToolUse hook, whose "allow" auto-approved every tool call, and PreInvocation runs session-init to record the prompt (#5078).',
+    path: /^home\/(\.gemini\/config\/(hooks\.json|mcp_config\.json|plugins\/claude-mem\/.*)|\.gemini\/antigravity\/mcp_config\.json|\.gemini\/GEMINI\.md|\.agents\/rules\/claude-mem-context\.md)$/,
+    reason: 'agy gets claude-mem as a native plugin in ~/.gemini/config/plugins/claude-mem (manifest, hooks.json, mcp_config.json, static rules and mem-search skill) instead of the standalone hooks.json, MCP registrations and GEMINI.md/rules context blocks (#7262). Its hooks have no PreToolUse, whose "allow" auto-approved every tool call, and PreInvocation runs session-init (#5078). Handlers in the user\'s hooks.json that are not generated worker routes stay (#7262).',
+  },
+  {
+    scenario: /^antigravity-uninstall$/,
+    path: /^home\/\.gemini\/config\/plugins\/$/,
+    reason: 'Uninstall removes the claude-mem plugin folder (#7262) but leaves agy\'s own plugins folder, as main\'s uninstall does.',
   },
   {
     scenario: /^dsh-(fresh|uninstall)$/,
@@ -65,7 +95,7 @@ export const GOLDEN_DEVIATION_REASONS: readonly GoldenDeviationReason[] = [
   {
     scenario: /^mcp-(fresh|existing)$/,
     path: /^home\/(\.copilot\/mcp-config\.json|\.github\/copilot\/mcp\.json)$/,
-    reason: 'Copilot CLI loads user-level MCP servers from mcpServers in ~/.copilot/mcp-config.json (or $COPILOT_HOME), not ~/.github/copilot/mcp.json (#5305).',
+    reason: 'Copilot CLI loads user-level MCP servers from mcpServers in ~/.copilot/mcp-config.json (or $COPILOT_HOME), not ~/.github/copilot/mcp.json (#5305), and the entry names `type: "local"` and `tools: ["*"]` (#6286).',
   },
   {
     scenario: /^windsurf-(fresh|existing|reinstall|uninstall)$/,

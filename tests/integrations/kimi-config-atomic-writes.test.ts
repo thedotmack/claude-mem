@@ -72,6 +72,9 @@ describe('Kimi writes config.toml and mcp.json atomically', () => {
   });
 
   it('replaces mcp.json instead of truncating it in place on uninstall', () => {
+    // The Library deletes a file it created once emptied, so the file starts
+    // with a setting of the user's and stays for the uninstall to rewrite.
+    writeFileSync(mcpPath, JSON.stringify({ mcpServers: { other: { command: 'other' } } }, null, 2) + '\n');
     expect(configureKimiMcp()).toBe(0);
     const first = statSync(mcpPath);
 
@@ -83,6 +86,9 @@ describe('Kimi writes config.toml and mcp.json atomically', () => {
   });
 
   it('replaces config.toml instead of truncating it in place on uninstall', () => {
+    // The Library deletes a file it created once emptied, so the file starts
+    // with a setting of the user's and stays for the uninstall to rewrite.
+    writeFileSync(configPath, 'theme = "dark"\n');
     expect(installKimiHooks()).toBe(0);
     const first = statSync(configPath);
 
