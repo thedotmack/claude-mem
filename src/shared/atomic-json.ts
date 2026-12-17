@@ -221,26 +221,40 @@ export interface AtomicJsonWriteOptions {
   mode?: number;
 }
 
-/** Write JSON (2-space indent, trailing newline) through writeFileAtomic. */
+export interface AtomicFileWriteOptions extends AtomicJsonWriteOptions {
+  /**
+   * A file with other hard links is written in place so every name sees the
+   * change (true, the default, for config files a person links between tools),
+   * or replaced by rename like any other file (false: crash-safe, the other
+   * names keep the old bytes).
+   */
+  writeHardLinksInPlace?: boolean;
+}
+
+/**
+ * Write JSON (2-space indent, trailing newline) through writeFileAtomic. The
+ * file is always replaced by rename, a hard-linked one too, so a crash or a
+ * concurrent reader never sees half a file through any of its names.
+ */
 export function writeJsonFileAtomic(
   filepath: string,
   data: any,
   options: AtomicJsonWriteOptions = {}
 ): void {
-  writeFileAtomic(filepath, Buffer.from(JSON.stringify(data, null, 2) + '\n', 'utf-8'), options);
+  writeFileAtomic(filepath, Buffer.from(JSON.stringify(data, null, 2) + '\n', 'utf-8'), { ...options, writeHardLinksInPlace: false });
 }
 
 /**
  * Write a text file (YAML, TOML, plain text) to disk atomically via
  * writeFileAtomic, writing exactly the bytes given: no serialization, no
- * added trailing newline.
+ * added trailing newline. Replaced by rename like writeJsonFileAtomic.
  */
 export function writeTextFileAtomic(
   filepath: string,
   text: string,
   options: AtomicJsonWriteOptions = {}
 ): void {
-  writeFileAtomic(filepath, Buffer.from(text, 'utf-8'), options);
+  writeFileAtomic(filepath, Buffer.from(text, 'utf-8'), { ...options, writeHardLinksInPlace: false });
 }
 
 /**
@@ -386,13 +400,14 @@ function writeHardLinkedFileInPlace(resolvedTargetPath: string, payload: Uint8Ar
  * then fsync the parent directory (skipped on Windows). A crash mid-write
  * leaves either the old contents or the new contents, never a truncated file.
  * The existing mode is kept unless `options.mode` forces one. A file with
- * other hard links is written in place instead. Temp files older than
+ * other hard links is written in place instead, unless
+ * `options.writeHardLinksInPlace` is false. Temp files older than
  * STALE_ATOMIC_TEMP_FILE_AGE_MS that earlier writes left are removed after.
  */
 export function writeFileAtomic(
   filepath: string,
   payload: Uint8Array,
-  options: AtomicJsonWriteOptions = {}
+  options: AtomicFileWriteOptions = {}
 ): void {
   const resolved = resolveSymlinkWriteTarget(filepath);
   const dir = dirname(resolved);
@@ -407,7 +422,7 @@ export function writeFileAtomic(
 
   const mode = options.mode ?? (existing ? Number(existing.mode) & 0o777 : undefined);
   // The side temp file takes the target's mode too: it holds the same (maybe secret) text.
-  if (existing && existing.isFile() && existing.nlink > 1 && writeHardLinkedFileInPlace(resolved, payload, mode, options.mode !== undefined)) {
+  if (options.writeHardLinksInPlace !== false && existing && existing.isFile() && existing.nlink > 1 && writeHardLinkedFileInPlace(resolved, payload, mode, options.mode !== undefined)) {
     removeStaleAtomicTempFiles(resolved);
     return;
   }
