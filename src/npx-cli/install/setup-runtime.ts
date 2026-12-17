@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'fs';
 import { execFile, spawnSync } from 'child_process';
 import { createHash } from 'crypto';
 import { createRequire } from 'module';
@@ -700,10 +700,13 @@ export async function installPluginDependencies(
   // installer's clack spinner for the duration of the install, which reads as a
   // stall. execFile (not exec) passes bunPath as argv[0] with no shell, so a
   // resolved path with spaces or shell metacharacters is never parsed.
+  // cwd is the real path: when targetDir sits under a symlink/junction (e.g.
+  // ~/.claude linked to another drive), bun records workspace packages as
+  // absolute real paths, so --frozen-lockfile sees a "changed" lockfile (#7034).
   const runBunInstall = (): Promise<void> =>
     new Promise<void>((resolve, reject) => {
       execFile(bunPath, ['install', '--frozen-lockfile', '--ignore-scripts', ...(options.optional ? [] : ['--filter', 'claude-mem-plugin'])], {
-        cwd: targetDir,
+        cwd: realpathSync.native(targetDir),
         timeout: INSTALL_TIMEOUT_MS,
         maxBuffer: 16 * 1024 * 1024,
         ...(IS_WINDOWS ? { windowsHide: true } : {}),
