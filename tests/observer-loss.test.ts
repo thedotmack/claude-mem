@@ -7,6 +7,7 @@ import {
   readObserverLoss,
   recordObserverInputLoss,
   recordObserverInputLosses,
+  recordSkippedHandoffLoss,
   toObserverLossStatus,
 } from '../src/shared/observer-loss.js';
 
@@ -53,6 +54,77 @@ describe('observer-loss ledger', () => {
     expect(readObserverLoss(lossPath)!.lastInputLossAt).toBe(1_700_000_000_123);
   });
 
+  it('counts skipped hook handoffs alongside the worker-side totals', () => {
+    recordObserverInputLosses({ expired: 2 }, { kind: 'expired', at: 1_700_000_000_123 }, lossPath);
+    expect(recordSkippedHandoffLoss(1_700_000_000_456, lossPath)).toBe(true);
+    expect(recordSkippedHandoffLoss(1_700_000_000_789, lossPath)).toBe(true);
+
+    const state = readObserverLoss(lossPath)!;
+    expect(state.expiredObserverInputsTotal).toBe(2);
+    expect(state.skippedHandoffObserverInputsTotal).toBe(2);
+    expect(state.lastInputLossAt).toBe(1_700_000_000_789);
+    expect(state.lastInputLossKind).toBe('handoff_skipped');
+  });
+
+  it('reads a persisted handoff_skipped last loss kind', () => {
+    writeFileSync(lossPath, JSON.stringify({
+      skippedHandoffObserverInputsTotal: 5,
+      lastInputLossKind: 'handoff_skipped',
+      lastInputLossAt: 42,
+    }));
+    const state = readObserverLoss(lossPath)!;
+    expect(state.skippedHandoffObserverInputsTotal).toBe(5);
+    expect(state.lastInputLossKind).toBe('handoff_skipped');
+    expect(state.lastInputLossAt).toBe(42);
+  });
+
+  it('keeps the handoff total when a buffer delta is recorded later', () => {
+    recordSkippedHandoffLoss(1_700_000_000_000, lossPath);
+    recordObserverInputLoss('discarded', 1, lossPath);
+
+    const state = readObserverLoss(lossPath)!;
+    expect(state.skippedHandoffObserverInputsTotal).toBe(1);
+    expect(state.discardedObserverInputsTotal).toBe(1);
+    expect(state.lastInputLossKind).toBe('discarded');
+  });
+
+  it('keeps a newer hook skip as the last loss when an older worker loss is saved after it', () => {
+    // The worker saves losses up to a second late with their original times.
+    recordSkippedHandoffLoss(1_700_000_002_000, lossPath);
+    recordObserverInputLosses({ expired: 1 }, { kind: 'expired', at: 1_700_000_001_000 }, lossPath);
+
+    const state = readObserverLoss(lossPath)!;
+    expect(state.expiredObserverInputsTotal).toBe(1);
+    expect(state.skippedHandoffObserverInputsTotal).toBe(1);
+    expect(state.lastInputLossAt).toBe(1_700_000_002_000);
+    expect(state.lastInputLossKind).toBe('handoff_skipped');
+  });
+
+  it('keeps a newer worker loss as the last loss when an older hook skip is counted after it', () => {
+    recordObserverInputLosses({ discarded: 1 }, { kind: 'discarded', at: 1_700_000_002_000 }, lossPath);
+    recordSkippedHandoffLoss(1_700_000_001_000, lossPath);
+
+    const state = readObserverLoss(lossPath)!;
+    expect(state.skippedHandoffObserverInputsTotal).toBe(1);
+    expect(state.lastInputLossAt).toBe(1_700_000_002_000);
+    expect(state.lastInputLossKind).toBe('discarded');
+  });
+
+  it('does not wait past its budget or write unlocked when another process holds the ledger lock', () => {
+    recordObserverInputLoss('expired', 3, lossPath);
+    writeFileSync(`${lossPath}.lock`, '99999');
+
+    const startedAt = Date.now();
+    expect(recordSkippedHandoffLoss(Date.now(), lossPath, 50)).toBe(false);
+    // The worker-side writer would wait up to 2 s here.
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+
+    const state = readObserverLoss(lossPath)!;
+    expect(state.expiredObserverInputsTotal).toBe(3);
+    expect(state.skippedHandoffObserverInputsTotal).toBe(0);
+    expect(state.lastInputLossKind).toBe('expired');
+  });
+
   it('reads a missing or corrupt file as null and projects zero totals', () => {
     expect(readObserverLoss(lossPath)).toBeNull();
     expect(toObserverLossStatus(null)).toEqual(EMPTY_OBSERVER_LOSS);
@@ -70,6 +142,7 @@ describe('observer-loss ledger', () => {
       evictedParkedObserverInputsTotal: -1,
       skippedFullBufferObserverInputsTotal: null,
       discardedObserverInputsTotal: 2,
+      skippedHandoffObserverInputsTotal: 'many',
       lastInputLossKind: 'bogus',
       lastInputLossAt: 'now',
     }));
@@ -79,6 +152,7 @@ describe('observer-loss ledger', () => {
     expect(state.evictedParkedObserverInputsTotal).toBe(0);
     expect(state.skippedFullBufferObserverInputsTotal).toBe(0);
     expect(state.discardedObserverInputsTotal).toBe(2);
+    expect(state.skippedHandoffObserverInputsTotal).toBe(0);
     expect(state.lastInputLossKind).toBeNull();
     expect(state.lastInputLossAt).toBeNull();
   });

@@ -1,13 +1,25 @@
 import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
 import { logger } from '../utils/logger.js';
-import { paths } from './paths.js';
+import { resolveDataDir } from './paths.js';
 import { writeJsonFileAtomic } from './atomic-json.js';
 import {
   OBSERVER_INPUT_LOSS_KINDS,
   type ObserverInputLossKind,
 } from './observer-work-policy.js';
-import { withFileLedgerLock } from './ledger-lock.js';
+import { withFileLedgerLock, withFileLedgerLockWithin } from './ledger-lock.js';
+
+/**
+ * A live handoff the hook could not deliver was skipped, not buffered: it
+ * never reaches the worker's RAM buffer, so it is counted here by the hook
+ * process itself instead of by `ObserverInputLossKind`.
+ */
+export const SKIPPED_HANDOFF_LOSS_KIND = 'handoff_skipped' as const;
+
+/** Every kind the ledger can name as the most recent loss. */
+export type ObserverLossKind = ObserverInputLossKind | typeof SKIPPED_HANDOFF_LOSS_KIND;
+
+const KNOWN_LOSS_KINDS: readonly string[] = [...OBSERVER_INPUT_LOSS_KINDS, SKIPPED_HANDOFF_LOSS_KIND];
 
 /**
  * Cumulative live-input loss totals. Reporting only: no input content, no
@@ -20,8 +32,10 @@ export interface ObserverLossState {
   evictedParkedObserverInputsTotal: number;
   skippedFullBufferObserverInputsTotal: number;
   discardedObserverInputsTotal: number;
+  /** Handoffs the hook skipped because the worker could not be reached in time. */
+  skippedHandoffObserverInputsTotal: number;
   lastInputLossAt: number | null;
-  lastInputLossKind: ObserverInputLossKind | null;
+  lastInputLossKind: ObserverLossKind | null;
 }
 
 export const EMPTY_OBSERVER_LOSS: ObserverLossState = {
@@ -29,6 +43,7 @@ export const EMPTY_OBSERVER_LOSS: ObserverLossState = {
   evictedParkedObserverInputsTotal: 0,
   skippedFullBufferObserverInputsTotal: 0,
   discardedObserverInputsTotal: 0,
+  skippedHandoffObserverInputsTotal: 0,
   lastInputLossAt: null,
   lastInputLossKind: null,
 };
@@ -49,7 +64,9 @@ const LOSS_FIELD: Record<ObserverInputLossKind, LossTotalField> = {
 };
 
 export function defaultLossFilePath(): string {
-  return join(paths.dataDir(), OBSERVER_LOSS_FILENAME);
+  // Resolved at call time like the hook spool: hook processes and tests can
+  // point CLAUDE_MEM_DATA_DIR at a directory after this module loads.
+  return join(resolveDataDir(), OBSERVER_LOSS_FILENAME);
 }
 
 function normalizeTotal(value: unknown): number {
@@ -58,9 +75,9 @@ function normalizeTotal(value: unknown): number {
     : 0;
 }
 
-function normalizeKind(value: unknown): ObserverInputLossKind | null {
-  return typeof value === 'string' && (OBSERVER_INPUT_LOSS_KINDS as readonly string[]).includes(value)
-    ? value as ObserverInputLossKind
+function normalizeKind(value: unknown): ObserverLossKind | null {
+  return typeof value === 'string' && KNOWN_LOSS_KINDS.includes(value)
+    ? value as ObserverLossKind
     : null;
 }
 
@@ -84,6 +101,7 @@ export function readObserverLoss(filePath: string = defaultLossFilePath()): Obse
       evictedParkedObserverInputsTotal: normalizeTotal(doc.evictedParkedObserverInputsTotal),
       skippedFullBufferObserverInputsTotal: normalizeTotal(doc.skippedFullBufferObserverInputsTotal),
       discardedObserverInputsTotal: normalizeTotal(doc.discardedObserverInputsTotal),
+      skippedHandoffObserverInputsTotal: normalizeTotal(doc.skippedHandoffObserverInputsTotal),
       lastInputLossAt: typeof doc.lastInputLossAt === 'number' && Number.isFinite(doc.lastInputLossAt)
         ? doc.lastInputLossAt
         : null,
@@ -99,6 +117,17 @@ export function readObserverLoss(filePath: string = defaultLossFilePath()): Obse
 /** A copy safe to spread into an HTTP response. */
 export function toObserverLossStatus(state: ObserverLossState | null): ObserverLossState {
   return { ...(state ?? EMPTY_OBSERVER_LOSS) };
+}
+
+function writeLossState(filePath: string, next: ObserverLossState): boolean {
+  try {
+    writeJsonFileAtomic(filePath, next, { mode: 0o600 });
+    return true;
+  } catch (error) {
+    logger.warn('SESSION', 'Failed to write observer-loss file', { filePath },
+      error instanceof Error ? error : new Error(String(error)));
+    return false;
+  }
 }
 
 /**
@@ -123,17 +152,9 @@ export function recordObserverInputLosses(
     }
     if (!changed) return true;
     if (lastLoss && Number.isFinite(lastLoss.at) && normalizeKind(lastLoss.kind) !== null) {
-      next.lastInputLossAt = lastLoss.at;
-      next.lastInputLossKind = lastLoss.kind;
+      advanceLastLoss(next, lastLoss.kind, lastLoss.at);
     }
-    try {
-      writeJsonFileAtomic(filePath, next, { mode: 0o600 });
-      return true;
-    } catch (error) {
-      logger.warn('SESSION', 'Failed to write observer-loss file', { filePath },
-        error instanceof Error ? error : new Error(String(error)));
-      return false;
-    }
+    return writeLossState(filePath, next);
   });
 }
 
@@ -145,4 +166,46 @@ export function recordObserverInputLoss(
 ): boolean {
   const deltas: Partial<Record<ObserverInputLossKind, number>> = { [kind]: count };
   return recordObserverInputLosses(deltas, { kind, at: Date.now() }, filePath);
+}
+
+/**
+ * Move the last loss point only forward. The worker saves its losses up to a
+ * second after they happen and keeps their original times, so a hook's newer
+ * skip can already be on disk when an older worker loss arrives.
+ */
+function advanceLastLoss(next: ObserverLossState, kind: ObserverLossKind, at: number): void {
+  if (next.lastInputLossAt !== null && at < next.lastInputLossAt) return;
+  next.lastInputLossAt = at;
+  next.lastInputLossKind = kind;
+}
+
+/**
+ * Count a live handoff the hook skipped because the worker was unreachable or
+ * the handoff deadline passed. The event is never retried, so this total is
+ * the only trace that a live input was lost before the worker could see it.
+ *
+ * The hook runs inside its host's deadline, so it waits for the shared lock no
+ * longer than `lockWaitMs` (what is left of the handoff budget) and never
+ * updates unlocked, which could overwrite a worker's concurrent counts. When
+ * the lock stays busy the skip is not counted and that is logged at WARN.
+ */
+export function recordSkippedHandoffLoss(
+  at: number = Date.now(),
+  filePath: string = defaultLossFilePath(),
+  lockWaitMs: number = 0,
+): boolean {
+  const written = withFileLedgerLockWithin(filePath, lockWaitMs, (): boolean => {
+    const prior = readObserverLoss(filePath) ?? EMPTY_OBSERVER_LOSS;
+    const next: ObserverLossState = {
+      ...prior,
+      skippedHandoffObserverInputsTotal: prior.skippedHandoffObserverInputsTotal + 1,
+    };
+    advanceLastLoss(next, SKIPPED_HANDOFF_LOSS_KIND, Number.isFinite(at) ? at : Date.now());
+    return writeLossState(filePath, next);
+  });
+  if (written === undefined) {
+    logger.warn('HOOK', 'Observer-loss ledger busy past the hook budget; skipped handoff not counted', { filePath });
+    return false;
+  }
+  return written;
 }
