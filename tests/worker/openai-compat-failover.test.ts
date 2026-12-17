@@ -125,14 +125,18 @@ describe('openai-compat-failover', () => {
     expect(selectFailoverTarget(primary, settings, poolFor, () => false).model).toBe('iceman');
 
     // Recovery: succeeding on a target clears any endpoint-pool cooldown for its pool; explicit clear and FIFO cap also work.
+    // Arm with the real clock so the hold is still live when withFailoverPool reads it:
+    // the final assertion then proves the success-time clear, not an expiry.
     resetFailoverTargetCooldownsForTesting();
-    armFailoverEndpointPoolCooldown(primary.apiUrl, 'primary-pool', 60_000, 'auth_invalid', 1_000);
-    expect(isFailoverTargetCoolingDown(primary.apiUrl, 'iceman', 'primary-pool', 2_000)).toBe(true);
+    armFailoverEndpointPoolCooldown(primary.apiUrl, 'primary-pool', 60_000, 'auth_invalid');
+    expect(isFailoverTargetCoolingDown(primary.apiUrl, 'iceman', 'primary-pool')).toBe(true);
+    const servedModels: string[] = [];
     await withFailoverPool(
       { primary, initial: primary, settings, keyPoolIdFor: poolFor, isModelRefused: () => false },
-      async () => 'recovered',
+      async (candidate) => { servedModels.push(candidate.model); return 'recovered'; },
     );
-    expect(isFailoverTargetCoolingDown(primary.apiUrl, 'iceman', 'primary-pool', 2_000)).toBe(false);
+    expect(servedModels).toEqual(['beam']);
+    expect(isFailoverTargetCoolingDown(primary.apiUrl, 'iceman', 'primary-pool')).toBe(false);
 
     armFailoverEndpointPoolCooldown(primary.apiUrl, 'primary-pool', 60_000, 'quota_exhausted', 1_000);
     clearFailoverEndpointPoolCooldown(primary.apiUrl, 'primary-pool');
