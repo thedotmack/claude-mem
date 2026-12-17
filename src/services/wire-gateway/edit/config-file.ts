@@ -6,7 +6,8 @@
 // Ported from magpie internal/edit/file.go:314-366 `Remove`/`Atomically`
 // (MIT, Copyright (c) 2026 yetone).
 
-import { chmodSync, lstatSync, readFileSync, statSync, unlinkSync } from 'fs';
+import { chmodSync, existsSync, lstatSync, readFileSync, readdirSync, rmdirSync, statSync, unlinkSync } from 'fs';
+import { dirname } from 'path';
 import { resolveSymlinkWriteTarget, writeFileAtomic } from '../../../shared/atomic-json.js';
 
 function isMissingFileError(error: unknown): boolean {
@@ -58,6 +59,20 @@ interface ConfigFileSnapshot {
   existedBefore: boolean;
   bytesBefore: Uint8Array;
   modeBefore: number;
+  /** Folders that did not exist yet and that writing this file would make, deepest first. */
+  foldersMissingBefore: string[];
+}
+
+function missingFolders(filePath: string): string[] {
+  const folders: string[] = [];
+  let current = dirname(filePath);
+  while (!existsSync(current)) {
+    folders.push(current);
+    const parent = dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return folders;
 }
 
 /**
@@ -72,10 +87,11 @@ function snapshotConfigFile(configFilePath: string): ConfigFileSnapshot {
   } catch (error) {
     if (!isMissingFileError(error)) throw error;
     // A link to nothing yet stays; only what the group made at its target goes.
-    return { configFilePath: resolveSymlinkWriteTarget(configFilePath), existedBefore: false, bytesBefore: new Uint8Array(0), modeBefore: 0 };
+    const target = resolveSymlinkWriteTarget(configFilePath);
+    return { configFilePath: target, existedBefore: false, bytesBefore: new Uint8Array(0), modeBefore: 0, foldersMissingBefore: missingFolders(target) };
   }
   if (!stats.isFile()) throw new Error(`${configFilePath} is not a regular file`);
-  return { configFilePath, existedBefore: true, bytesBefore: readFileSync(configFilePath), modeBefore: Number(stats.mode) & 0o777 };
+  return { configFilePath, existedBefore: true, bytesBefore: readFileSync(configFilePath), modeBefore: Number(stats.mode) & 0o777, foldersMissingBefore: [] };
 }
 
 function restoreConfigFile(snapshot: ConfigFileSnapshot): void {
@@ -100,6 +116,18 @@ function restoreConfigFile(snapshot: ConfigFileSnapshot): void {
   }
   if (currentMode !== snapshot.modeBefore) {
     chmodSync(snapshot.configFilePath, snapshot.modeBefore);
+  }
+}
+
+/** Take away the folders the group made for files that did not exist, when nothing else is in them, deepest first. */
+function removeFoldersTheGroupMade(snapshots: readonly ConfigFileSnapshot[]): void {
+  const folders = [...new Set(snapshots.flatMap((snapshot) => snapshot.foldersMissingBefore))].sort((a, b) => b.length - a.length);
+  for (const folder of folders) {
+    try {
+      if (existsSync(folder) && readdirSync(folder).length === 0) rmdirSync(folder);
+    } catch {
+      // A folder that cannot be taken away stays; it holds nothing of the group's.
+    }
   }
 }
 
@@ -130,6 +158,7 @@ export function atomically<T>(configFilePaths: readonly string[], editGroup: () 
         restoreErrors.push(new Error(`put ${snapshot.configFilePath} back: ${restoreError instanceof Error ? restoreError.message : String(restoreError)}`));
       }
     }
+    removeFoldersTheGroupMade(snapshots);
     if (restoreErrors.length === 0) throw groupError;
     const groupMessage = groupError instanceof Error ? groupError.message : String(groupError);
     throw new ConfigFilesNotPutBackError([groupError, ...restoreErrors], `${groupMessage} (and ${restoreErrors.length} file(s) could not be put back)`);

@@ -62,7 +62,7 @@ describe('Antigravity installer paths', () => {
     }
     return { home, global, native, scripts, run };
   }
-  const read = (dir: string, name: string) => JSON.parse(readFileSync(join(dir, name), 'utf8'));
+  const read = (dir: string, name: string) => parseJsonWithBom<any>(readFileSync(join(dir, name), 'utf8'));
 
   it('installs the native plugin once, migrating legacy hooks and owned MCP servers', () => {
     const { global, native, scripts, run } = fixture();
@@ -101,7 +101,8 @@ describe('Antigravity installer paths', () => {
     writeFileSync(join(global, 'hooks.json'), JSON.stringify({ 'claude-mem': { enabled: false } }));
     run();
     expect(read(native, 'hooks.json')['claude-mem'].Stop[0].command).toContain('worker-service.cjs hook antigravity-cli summarize');
-    expect(read(native, 'mcp_config.json').mcpServers).toEqual({});
+    // The user's own server stays, so the plugin gets no MCP config of its own.
+    expect(existsSync(join(native, 'mcp_config.json'))).toBe(false);
     const extra = { mcpServers: { 'claude-mem': { command: 'custom' }, other: { command: 'keep' } } };
     writeFileSync(join(native, 'mcp_config.json'), JSON.stringify(extra));
     run();
@@ -123,7 +124,8 @@ describe('Antigravity installer paths', () => {
     const beforeMcp = BOM + JSON.stringify({ mcpServers: { 'claude-mem': server } });
     writeFileSync(hooks, before);
     writeFileSync(mcp, beforeMcp);
-    run('install', 1, failure === 'hooks' ? hooks : failure === 'mcp' ? mcp : native);
+    // The Library writes the plugin's files in place; its hooks.json is the promotion step.
+    run('install', 1, failure === 'hooks' ? hooks : failure === 'mcp' ? mcp : join(native, 'hooks.json'));
     expect(existsSync(native)).toBe(false);
     expect(readFileSync(hooks, 'utf8')).toBe(before);
     expect(readFileSync(mcp, 'utf8')).toBe(beforeMcp);
@@ -140,7 +142,7 @@ describe('Antigravity installer paths', () => {
     expect(run('status')).toMatch(/Duplicate active.*: Stop\n/);
     writeFileSync(join(native, 'rules', 'AGENTS.md'), 'custom');
     writeFileSync(join(scripts, 'hook-service.cjs'), '');
-    run('install', 1, native);
+    run('install', 1, join(native, 'hooks.json'));
     expect(readFileSync(join(native, 'hooks.json'), 'utf8')).toBe(original);
     expect(read(global, 'hooks.json')).toEqual(duplicate);
     run();
@@ -209,8 +211,10 @@ describe('Antigravity installer paths', () => {
   });
 
   it('adds the platform source to a native entry installed before it existed', () => {
-    const { native, scripts, run } = fixture();
+    const { home, native, scripts, run } = fixture();
     run();
+    // That release kept only the receipt; it had no Library record.
+    rmSync(join(home, '.claude-mem', 'wire-gateway', 'library'), { recursive: true, force: true });
     const withoutSource = { command: process.execPath, args: [join(scripts, 'mcp-server.cjs')] };
     writeFileSync(join(native, 'mcp_config.json'), JSON.stringify({ mcpServers: { 'claude-mem': withoutSource } }));
     writeFileSync(join(native, '.claude-mem-mcp.json'), JSON.stringify(withoutSource));
