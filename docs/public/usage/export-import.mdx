@@ -64,10 +64,17 @@ already accepted parent sessions remain, since a multi-request import is not a
 single transaction.
 
 **Duplicate Detection Strategy:**
-- **Sessions**: By `claude_session_id` (unique)
-- **Summaries**: By `sdk_session_id` (unique)
-- **Observations**: By `sdk_session_id` + `title` + `created_at_epoch` (composite)
-- **Prompts**: By `claude_session_id` + `prompt_number` (composite)
+- **Sessions**: By platform source + `content_session_id`
+- **Summaries**: By `memory_session_id` + `created_at_epoch` + every content field (request, investigated, learned, completed, next steps, files read, files edited, notes, prompt number)
+- **Observations**: By `memory_session_id` + `created_at_epoch` + every content field (text, type, title, subtitle, facts, narrative, concepts, files read, files modified, prompt number, agent type, agent ID)
+- **Prompts**: By the prompt's native receipt within its session when it has one. If it has none, by session + `prompt_number` + prompt text + `created_at_epoch`, including local prompts with receipts. If it has a receipt that no local prompt has, the same fallback checks only local prompts without a receipt
+
+`project` and `discovery_tokens` are not part of the match, because they can change after a row is created.
+
+A summary or observation is skipped only when all of its content still matches. If a shared file is edited after
+someone imported it (for example, to strip private paths), importing the edited file adds a second copy of each
+changed summary or observation next to the first. Changes to `project` or `discovery_tokens` alone do not, and
+sessions and prompts keep their existing match. Remove private details before you share a file for the first time.
 
 ## Usage
 
@@ -167,6 +174,8 @@ If you run the import again on the same file, duplicates are automatically skipp
    ```bash
    npx tsx scripts/export-memories.ts "windows" windows-memories.json
    ```
+   Remove private paths and other private details now, before anyone imports the file. Editing a file people
+   have already imported gives them a second copy of each changed summary or observation (see Duplicate Detection Strategy).
 
 2. **Share the JSON file** via:
    - GitHub gist

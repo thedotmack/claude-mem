@@ -447,7 +447,8 @@
       ])}
     </div>
     <div id="image-preview"></div>
-    <p class="fine">Only the image you see here. No prompts, saved titles or account details.</p>`,
+    <div id="suggested-caption"></div>
+    <p class="fine">Sharing sends only the image you see here. Copy the caption separately if you like.</p>`,
     );
     preview();
   }
@@ -484,6 +485,44 @@
     note.className = 'fine';
     box.append(preview, actions, note);
     imageActions(preview, card + '-' + format, actions, note, false);
+    captionForCard(project(v), card);
+  }
+
+  // Use the same public fields as the artwork. The link is always the public
+  // landing page, never the private report, a referral or an account link.
+  function captionForCard(view, kind) {
+    const line = {
+      identity: view.hasStyle
+        ? 'I’m ' + view.hero.label + '. What are you?'
+        : 'My 2026 in code, remembered. What does your card say?',
+      run: view.streak.length > 1
+        ? 'My longest Claude-Mem streak was ' + plural(view.streak.length, 'day') + '. What was yours?'
+        : 'My busiest day had ' + plural(view.peak.count, 'memory', 'memories') + '. What was yours?',
+      year: 'Claude-Mem saved ' + plural(view.total, 'memory', 'memories') + ' for me in 2026. How about you?',
+    };
+    const caption = document.createElement('p');
+    caption.id = 'card-caption';
+    const lead = view.sample ? 'What would your Claude-Mem Wrapped card say?'
+      : (view.scope === 'FILTERED' ? 'In my filtered recap — ' : '') + line[kind];
+    caption.textContent = lead + '\nhttps://cmem.ai/2026';
+    const copy = document.createElement('button');
+    copy.className = 'quiet';
+    copy.textContent = 'Copy caption and link';
+    copy.setAttribute('aria-describedby', caption.id);
+    const status = document.createElement('span');
+    status.className = 'fine';
+    status.setAttribute('role', 'status');
+    copy.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(caption.textContent);
+        status.textContent = 'Caption copied.';
+      } catch {
+        if (!caption.isConnected) return;
+        window.getSelection()?.selectAllChildren(caption);
+        status.textContent = 'Copy the selected caption manually.';
+      }
+    };
+    el('suggested-caption').replaceChildren(caption, copy, status);
   }
 
   // Prepare the exact visible PNG before the click. Web Share and clipboard
