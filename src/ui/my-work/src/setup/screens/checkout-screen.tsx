@@ -156,9 +156,10 @@ export function CheckoutScreen({ checkout, asked, installerStopped, cloudSyncOff
         <div className="panel checkout-handoff">
           {!monthlyTrial && <SecureCardArt />}
           <h2>{t(monthlyTrial ? 'Start your free trial' : 'Secure checkout with Stripe')}</h2>
-          {/* Before the first press the line names the order: the trial tab first, then Connect your device here. */}
+          {/* Before the first press the line names the order: the trial tab first, then Connect your device here. A stopped
+              installer hides that button (the page's alert says how to restart), so the line does not name it then. */}
           <p>{t(!monthlyTrial ? 'Finish checkout in the new tab, then connect this device. Setup continues here.'
-            : state ? 'Start Cloud Sync in the new tab. Connect this computer after your trial is active.'
+            : state || installerStopped ? 'Start Cloud Sync in the new tab. Connect this computer after your trial is active.'
               : '1. Start your trial in the new tab. 2. Come back here and press Connect your device.')}</p>
           {status && (state === 'paid' ? <p className="checkout-status" role="status">{t(status)}</p>
             : <p className="checkout-status" role="status"><Spinner className="checkout-spinner" />{t(status)}</p>)}

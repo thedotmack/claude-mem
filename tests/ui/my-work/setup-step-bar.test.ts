@@ -270,6 +270,11 @@ describe('setup checkout', () => {
     expect(navyButtons(app.renderCheckout({ state: 'failed', error: 'Device unavailable' }, false))).toHaveLength(1);
     expect(waiting).not.toContain('press Connect your device');
     expect(waiting).toContain('Connect this computer after your trial is active.');
+    // A stopped installer hides Connect your device, so the line before the first press does not name it.
+    const stopped = app.renderCheckout(null, false, { installerStopped: true });
+    expect(stopped).not.toMatch(/>Connect your device/);
+    expect(stopped).not.toContain('press Connect your device');
+    expect(stopped).toContain('Connect this computer after your trial is active.');
     // Paid moves on: no trial link left to press.
     expect(app.renderCheckout({ state: 'paid', error: null }, false)).not.toContain('Trial tab didn’t open?');
   });
