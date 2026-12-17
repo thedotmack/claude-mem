@@ -9,6 +9,7 @@ import { readTomlBooleanInTable } from '../../shared/codex-toml.js';
 import { CODEX_PLUGIN_CONFIG_TABLE } from '../../shared/plugin-state.js';
 import { marketplaceDirectory } from '../../shared/claude-code-plugin-paths.js';
 import { checkInstalledRoot, readDisabledSkills } from '../../shared/skill-selection.js';
+import { logger } from '../../utils/logger.js';
 
 const stat = (file: string) => lstatSync(file, { throwIfNoEntry: false });
 const signature = (text: string) => '\n<!-- claude-mem 2026 ' + createHash('sha256').update(text).digest('hex') + ' -->\n';
@@ -101,7 +102,9 @@ export function syncCodexReviewShortcut(codexHome: string, remove = false, home 
     const body = readFileSync(join(skill, 'SKILL.md'), 'utf8');
     return ensureParent(home, codexHome, true) && reconcile(codexHome, target, body + signature(body));
   } catch (error) {
-    console.warn('Codex $2026 shortcut:', error instanceof Error ? error.message : String(error));
+    logger.warn('WORKER', 'Could not update the Codex $2026 shortcut', {
+      error: error instanceof Error ? error.message : String(error),
+    });
     return false;
   }
 }
@@ -115,6 +118,8 @@ export function refreshCodexReviewShortcut(): void {
     const enabled = readTomlBooleanInTable(readFileSync(config, 'utf8'), CODEX_PLUGIN_CONFIG_TABLE, 'enabled');
     if (enabled !== undefined) syncCodexReviewShortcut(root, !enabled);
   } catch (error) {
-    console.warn('Could not refresh Codex $2026:', error instanceof Error ? error.message : String(error));
+    logger.warn('WORKER', 'Could not read Codex settings for the $2026 shortcut', {
+      error: error instanceof Error ? error.message : String(error),
+    });
   }
 }

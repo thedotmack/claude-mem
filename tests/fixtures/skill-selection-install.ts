@@ -83,7 +83,9 @@ try {
     writeFileSync(join(plugin, 'skills', '2026', 'scripts', 'open.cjs'), '');
     copyPluginToMarketplace();
     assert(!existsSync(alias), 'do not enable a shortcut for a non-Codex installation');
-    writeFileSync(join(codex, 'config.toml'), '[plugins."claude-mem@claude-mem-local"]\nenabled = true\n');
+    const setCodex = (enabled: boolean) =>
+      writeFileSync(join(codex, 'config.toml'), `[plugins."claude-mem@claude-mem-local"]\nenabled = ${enabled}\n`);
+    setCodex(true);
     await copyPluginToCache('15.15.2');
     copyPluginToMarketplace();
     assert(existsSync(active(paths.pluginCacheDirectory('15.15.2'))));
@@ -108,6 +110,13 @@ try {
     assert(existsSync(active(paths.pluginCacheDirectory('15.15.3'))));
     assert(existsSync(active(marketplace)));
     assert(existsSync(alias), 'repair must restore the re-enabled shortcut');
+    setCodex(false);
+    copyPluginToMarketplace();
+    assert(!existsSync(alias), 'repair must remove the shortcut when the Codex plugin is disabled');
+    assert(existsSync(join(marketplace, 'skills', '2026', 'SKILL.md')), 'other clients keep the shared skill');
+    setCodex(true);
+    copyPluginToMarketplace();
+    assert(existsSync(alias), 'repair must restore the shortcut when the Codex plugin is enabled again');
     console.log('skill install/update boundaries passed');
   }
 } finally {
