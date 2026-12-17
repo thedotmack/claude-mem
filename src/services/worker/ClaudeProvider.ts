@@ -48,7 +48,7 @@ import {
   windowAwareConversationMaxChars,
 } from '../../shared/observer-recycle.js';
 import { resolveContextWindowTokens, observationFieldMaxChars, resolveObserverMaxOutputTokens } from './context-window.js';
-import { recycleObserverConversation, loadSessionStartContext, openObserverGeneration, observesBarePrompts } from './session/recycle-conversation.js';
+import { recycleObserverConversation, loadSessionStartContext, openObserverGeneration, appendObserverTurn, observesBarePrompts } from './session/recycle-conversation.js';
 import { MAX_CONSECUTIVE_SDK_STREAM_EXITS, RESPONSE_STALL_MS, ObserverResponsePacer } from './session/response-pacer.js';
 import { recordObserverFailure } from '../../shared/observer-health.js';
 import type { ClaudeCredential } from '../../shared/quota-cooldown.js';
@@ -1815,7 +1815,7 @@ export class ClaudeProvider {
 
         if (!beginBatchSend()) return;
 
-        session.conversationHistory.push({ role: 'user', content: batchPrompt });
+        const turn = appendObserverTurn(session, message, batchPrompt);
 
         session.lastPromptSentAt = Date.now();
         session.lastGeneratorSource = 'ingest';
@@ -1824,7 +1824,7 @@ export class ClaudeProvider {
           type: 'user',
           message: {
             role: 'user',
-            content: withPendingInitPrompt(batchPrompt)
+            content: withPendingInitPrompt(turn)
           },
           session_id: session.contentSessionId,
           parent_tool_use_id: null,
@@ -1847,7 +1847,7 @@ export class ClaudeProvider {
 
         if (!beginBatchSend()) return;
 
-        session.conversationHistory.push({ role: 'user', content: summaryPrompt });
+        const turn = appendObserverTurn(session, message, summaryPrompt);
 
         session.lastPromptSentAt = Date.now();
         session.lastGeneratorSource = 'summarize';
@@ -1856,7 +1856,7 @@ export class ClaudeProvider {
           type: 'user',
           message: {
             role: 'user',
-            content: withPendingInitPrompt(summaryPrompt)
+            content: withPendingInitPrompt(turn)
           },
           session_id: session.contentSessionId,
           parent_tool_use_id: null,

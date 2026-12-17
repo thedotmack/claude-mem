@@ -156,6 +156,13 @@ function withObserverInstructions(mode: ModeConfig, body: string, includeObserve
   return includeObserverInstructions ? `${observerInstructions(mode)}\n${body}` : body.trimStart();
 }
 
+export function buildUserRequest(userPrompt: string): string {
+  return `<observed_from_primary_session>
+  <user_request>${boundedUserRequest(userPrompt)}</user_request>
+  <requested_at>${new Date().toISOString().split('T')[0]}</requested_at>
+</observed_from_primary_session>`;
+}
+
 export function buildInitPrompt(
   project: string,
   sessionId: string,
@@ -166,10 +173,7 @@ export function buildInitPrompt(
 ): string {
   return withObserverInstructions(mode, `${wrapPriorContext(priorContext)}
 
-<observed_from_primary_session>
-  <user_request>${boundedUserRequest(userPrompt)}</user_request>
-  <requested_at>${new Date().toISOString().split('T')[0]}</requested_at>
-</observed_from_primary_session>
+${buildUserRequest(userPrompt)}
 
 ${getPrompt(mode, 'header_memory_start')}`, includeObserverInstructions);
 }
@@ -566,10 +570,7 @@ export function buildContinuationPrompt(
 ${getPrompt(mode, 'continuation_greeting')}
 ${wrapPriorContext(priorContext)}
 
-<observed_from_primary_session>
-  <user_request>${boundedUserRequest(userPrompt)}</user_request>
-  <requested_at>${new Date().toISOString().split('T')[0]}</requested_at>
-</observed_from_primary_session>
+${buildUserRequest(userPrompt)}
 
 ${getPrompt(mode, 'continuation_instruction')}
 

@@ -15,6 +15,12 @@ capture skips that event. If quota or credentials stop the observer, pending
 inputs are discarded. Later activity can start fresh work through the existing
 provider gates. Timer-driven and operator paths cannot revive discarded work.
 
+A live generation can span several user turns. The opening prompt supplies
+the first request. Each queued tool event or summary carries the saved request
+text that passed the privacy check for its prompt number. When that number
+changes, the observer includes the request with the event in the same call.
+Later events for that turn reuse the conversation history.
+
 The RAM buffer holds at most 128 messages per session and 1,024 per worker.
 Unsent inputs expire after five minutes. An in-flight paid request may finish;
 the expiry does not abort it. Releasing a failed claim does not reset its age.

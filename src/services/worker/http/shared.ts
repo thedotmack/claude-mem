@@ -437,6 +437,7 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
     tool_input: cleanedToolInput,
     tool_response: cleanedToolResponse,
     prompt_number: promptNumber,
+    userRequest: privacy.prompt,
     cwd: cwd || (() => {
       // A host with no checkout (ODS, other HTTP hosts) names its project at
       // session init and never sends a cwd; that is expected. Without a
@@ -597,7 +598,7 @@ export async function ingestSummarize(
     }
   }
   const queuedMessageId = sessionManager.queueSummarize(sessionDbId, cleanedLastAssistantMessage, promptNumber, payload.enqueuedAtEpochMs, payload.cwd,
-    sanitizeGitHeadFields(payload.branch, payload.commitSha));
+    sanitizeGitHeadFields(payload.branch, payload.commitSha), privacy.prompt);
   if (queuedMessageId === 0) return { status: 'skipped', reason: 'live_buffer_limit' };
   // Enqueued: the hand-off point. Synchronously, before the generator kick.
   handoff.markHandedOff?.();

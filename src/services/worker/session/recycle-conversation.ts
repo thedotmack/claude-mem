@@ -15,9 +15,10 @@
  */
 
 import { randomUUID } from 'crypto';
-import type { ActiveSession } from '../../worker-types.js';
+import type { ActiveSession, PendingMessage } from '../../worker-types.js';
 import type { ModeConfig } from '../../domain/types.js';
 import type { ContextConfig } from '../../context/types.js';
+import { buildUserRequest } from '../../../sdk/prompts.js';
 import type { SessionManager } from '../SessionManager.js';
 import type { WorkerRef } from '../agents/types.js';
 import { generateContext } from '../../context-generator.js';
@@ -112,6 +113,7 @@ export function openObserverGeneration(session: ActiveSession, initPrompt: strin
   // A new conversation gets a new id, the trace id every request of this
   // generation carries.
   session.observerGenerationId = randomUUID();
+  session.observerPromptNumber = session.lastPromptNumber;
   // The last generation's measured context says nothing about this one (#2957).
   session.lastContextTokens = undefined;
   if (discardedMessages > 0) {
@@ -120,6 +122,16 @@ export function openObserverGeneration(session: ActiveSession, initPrompt: strin
       discardedMessages,
     });
   }
+}
+
+/** A generation can span several user turns. Only the opening request is in its framing prompt. */
+export function appendObserverTurn(session: ActiveSession, message: PendingMessage, content: string): string {
+  if (message.userRequest && message.prompt_number !== session.observerPromptNumber) {
+    content = `${buildUserRequest(message.userRequest)}\n\n${content}`;
+    session.observerPromptNumber = message.prompt_number;
+  }
+  session.conversationHistory.push({ role: 'user', content });
+  return content;
 }
 
 /**
