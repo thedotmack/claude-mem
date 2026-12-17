@@ -132,9 +132,7 @@ mock.module('../../src/npx-cli/install/setup-runtime.js', () => ({
     throw new Error('Unexpected runtime setup');
   },
   ensureUv: async () => {
-    runtimeTaskCalls++;
-    if (allowInstall) return { uvPath: join(bin, 'uv'), version: '0.9.0' };
-    throw new Error('Unexpected runtime setup');
+    throw new Error('Core runtime must not depend on uv');
   },
   isInstallCurrent: () => true,
   provisionTreeSitterCli: async () => {},
@@ -243,7 +241,7 @@ it('keeps a persisted OpenRouter account without making an OAuth request', async
   allowInstall = true;
   await runInstallCommand({ ide: 'pi', runtime: 'worker', noAutoStart: true });
   expect(process.stdin.isTTY).toBe(false);
-  expect(runtimeTaskCalls).toBe(2);
+  expect(runtimeTaskCalls).toBe(1);
   expect(integrationCalls).toBe(1);
   expect(lines.join('\n')).toContain('Kept existing account (no login this run)');
   expect(lines.join('\n')).toContain('claude-mem installed successfully!');
