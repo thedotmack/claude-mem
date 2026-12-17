@@ -64,6 +64,8 @@ const UV_REMEDIATION = (ctx: RemediationContext): string =>
  * returns the first matching category. The trailing `unknown-install-error`
  * default is ABORT — an unclassified failure is a fail-loud failure.
  */
+export const WORKER_START_FAILURE_CATEGORY = 'worker-start-failed';
+
 export const ERROR_CATEGORIES: ErrorCategory[] = [
   {
     id: 'bun-missing-after-install',
@@ -206,6 +208,12 @@ export const ERROR_CATEGORIES: ErrorCategory[] = [
     match: (_cause, ctx) => ctx.component === 'provider-credentials',
     remediation: () =>
       'The selected provider needs a personal API key on non-interactive runs. Save it in settings first, or run the installer interactively so it can ask securely.',
+  },
+  {
+    id: WORKER_START_FAILURE_CATEGORY,
+    severity: ErrorSeverity.ABORT,
+    match: (_cause, ctx) => ctx.component === 'worker-start',
+    remediation: () => 'Run `npx claude-mem doctor`, then `npx claude-mem start` or retry setup.',
   },
   {
     id: 'unknown-install-error',
