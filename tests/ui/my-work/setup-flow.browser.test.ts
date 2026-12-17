@@ -211,6 +211,8 @@ function fakeWorker(initialRun: object, setupChanges: object = {}, scanChanges: 
   let connections = 0;
   let run: any = initialRun;
   let persisted = setupChanges;
+  // Whether the installer's terminal still runs (the worker reads its setup session).
+  let installerAlive = true;
   const state = () => ({
     status: 'pending', alreadyPro: true, choice: null, install: null, checkout: null, installer: null,
     history: { projects: 3, sessions: 24, observations: 128 }, historyImport: run, backgroundWorkRunning: [],
@@ -262,6 +264,13 @@ function fakeWorker(initialRun: object, setupChanges: object = {}, scanChanges: 
       reportSetup({ choice, installer: { stage }, checkout: openCheckout ? { state: 'waiting', error: null } : null });
       return Response.json(state());
     }
+    if (route === 'POST /api/setup/checkout') {
+      // As the worker does: with no live installer it records the stop instead of a request nothing would read.
+      if (!installerAlive) reportSetup({ installer: { stage: 'failed', error: 'The setup program is no longer running, so it cannot open Cloud Sync.' } });
+      else reportSetup({ checkout: { state: 'requested', requests: ((state() as any).checkout?.requests ?? 0) + 1, error: null } });
+      return Response.json(state());
+    }
+    if (route === 'POST /api/setup/resume') { installerAlive = true; return Response.json(state(), { status: 202 }); }
     if (route === 'POST /api/setup/import') {
       // One run at a time: a start while one runs answers with that run and starts nothing.
       if (run.state === 'running') return Response.json(run, { status: 202 });
@@ -282,6 +291,7 @@ function fakeWorker(initialRun: object, setupChanges: object = {}, scanChanges: 
   return {
     handle, send, state, reportSetup,
     setRun(next: object) { run = next; },
+    closeTerminal() { installerAlive = false; },
     connections: () => connections,
     drop() { for (const stream of [...streams]) { streams.delete(stream); stream.close(); } },
     /** The page's POSTs other than telemetry, in order. */
@@ -317,6 +327,29 @@ function fakeWorker(initialRun: object, setupChanges: object = {}, scanChanges: 
     expect(await page.browser.evaluate(`!!document.querySelector('a[href="https://cmem.ai/hosted-tokens"]')`)).toBe(false);
     expect(worker.posts()).toEqual(['/api/setup/choice']);
     expect(worker.telemetry().filter(e => e.event === 'setup_step_viewed').map(e => e.step)).not.toContain('choice');
+  }, worker);
+}, 30_000);
+
+(chromeExecutablePath ? it : it.skip)('a checkout press after the terminal closed shows Setup stopped, and Retry setup brings back a working Connect your device', async () => {
+  const worker = fakeWorker(uploadRun({ state: 'idle' }), { alreadyPro: false });
+  await withSetupPage('', { width: 1280, height: 900, phone: false }, async page => {
+    await page.atStep('reveal');
+    await page.press('.reveal-trial .primary');
+    await page.atStep('checkout');
+    worker.closeTerminal();
+    await page.press('.setup-actions button', 'Connect your device');
+    await page.until(`document.querySelector('.setup-error')?.textContent.includes('Setup stopped.')`, 'the stopped installer alert');
+    // Nothing spins on a request no installer will read, and the trial link stays.
+    expect(await page.browser.evaluate(`document.querySelector('.checkout-handoff').textContent.includes('Opening Cloud Sync…')`)).toBe(false);
+    expect(await page.browser.evaluate(`!!document.querySelector('[data-slot="spinner"]')`)).toBe(false);
+    expect(await page.browser.evaluate(`document.querySelector('.setup-actions a.primary').href`)).toContain('flow=account_first');
+    await page.press('.setup-error button', 'Retry setup');
+    await page.until(`[...document.querySelectorAll('.setup-actions button')].some(button => button.textContent.trim() === 'Connect your device' && !button.disabled)`, 'Connect your device after Retry setup');
+    expect(await page.browser.evaluate(`!!document.querySelector('.setup-error')`)).toBe(false);
+    await page.press('.setup-actions button', 'Connect your device');
+    await page.until(`document.querySelector('.checkout-handoff').textContent.includes('Opening Cloud Sync…')`, 'the checkout request to a live installer');
+    expect(worker.posts()).toEqual(['/api/setup/choice', '/api/setup/checkout', '/api/setup/resume', '/api/setup/choice', '/api/setup/checkout']);
+    expect(worker.state().checkout).toMatchObject({ state: 'requested', requests: 1 });
   }, worker);
 }, 30_000);
 

@@ -1259,6 +1259,13 @@ export class WorkViewRoutes extends BaseRouteHandler {
       res.status(409).json({ error: 'Checkout opens once the terminal has started your CMEM Pro sign-in.', state: this.setupStateView(state) });
       return;
     }
+    // Only a live installer reads the request. With its terminal closed, a saved request would wait forever, so record
+    // the stop instead: the page then shows its "Setup stopped." alert, whose Retry setup starts the installer again.
+    if (!hasActiveSetupSession(this.setupStatePath)) {
+      const error = 'The setup program is no longer running, so it cannot open Cloud Sync. Retry setup in this page, or run npx claude-mem install --setup browser.';
+      this.saveSetupState({ ...state, installer: { stage: 'failed', error, updatedAt: new Date().toISOString() } }, res);
+      return;
+    }
     const requests = (state.checkout?.requests ?? 0) + 1;
     this.saveSetupState({ ...state, checkout: { state: 'requested', requests, error: null, updatedAt: new Date().toISOString() } }, res);
   };

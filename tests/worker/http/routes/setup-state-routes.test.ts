@@ -149,8 +149,42 @@ describe('setup state endpoints', () => {
     for (const body of [await served(), ...frames]) expect(body).not.toContain(signup.email);
   });
 
+  it('records a stopped installer instead of a checkout request no installer can read, so the page offers Retry setup', async () => {
+    await start();
+    const frames: Array<{ installer: { stage: string; error: string | null } | null; checkout: { state: string } | null }> = [];
+    (routes as unknown as { broadcast: (event: string, value: unknown) => void }).broadcast = (event, value) => {
+      if (event === 'setup-state') frames.push(value as never);
+    };
+    await post('/api/setup/installer', { stage: 'waiting-for-choice' });
+    await post('/api/setup/choice', { branch: 'go', memoryBilling: 'existing' });
+    await post('/api/setup/installer', { stage: 'go-awaiting-checkout' });
+    // The person closed the terminal: its session marker names a process that no longer runs (or is gone entirely).
+    for (const closedTerminal of [() => writeFileSync(sessionPath, JSON.stringify({ pid: 2 ** 22 + 12345 })), () => rmSync(sessionPath, { force: true })]) {
+      await post('/api/setup/installer', { stage: 'go-awaiting-checkout' });
+      closedTerminal();
+      frames.length = 0;
+      const response = await post('/api/setup/checkout', {});
+      expect(response.status).toBe(200);
+      const answered = await response.json();
+      expect(answered.installer).toMatchObject({ stage: 'failed', error: expect.stringContaining('no longer running') });
+      // Nothing was asked of an installer that is not there.
+      expect(answered.checkout).toBeNull();
+      expect(JSON.parse(readFileSync(statePath, 'utf8')).checkout).toBeNull();
+      // The open page hears it at once, without a reload.
+      expect(frames.at(-1)?.installer?.stage).toBe('failed');
+    }
+    // A live installer is unchanged: the press is saved for it to read.
+    await post('/api/setup/installer', { stage: 'go-awaiting-checkout' });
+    writeFileSync(sessionPath, JSON.stringify({ pid: process.pid }));
+    const live = await (await post('/api/setup/checkout', {})).json();
+    expect(live.installer.stage).toBe('go-awaiting-checkout');
+    expect(live.checkout).toMatchObject({ state: 'requested', requests: 1 });
+  });
+
   it('stores the waiting checkout\'s device code, serves it only to the setup page\'s own origin, and clears it when the checkout ends', async () => {
     await start();
+    // The installer that reports these stages holds a live session; the page's checkout press reads it.
+    writeFileSync(sessionPath, JSON.stringify({ pid: process.pid }));
     const frames: string[] = [];
     (routes as unknown as { broadcast: (event: string, value: unknown) => void }).broadcast = (event, value) => {
       if (event === 'setup-state') frames.push(JSON.stringify(value));
@@ -500,6 +534,7 @@ describe('setup state endpoints', () => {
 
   it('defaults own-provider Cloud Sync to monthly, persists annual, and locks the chosen offer', async () => {
     await start();
+    writeFileSync(sessionPath, JSON.stringify({ pid: process.pid }));
     await post('/api/setup/installer', { stage: 'waiting-for-choice' });
     expect((await post('/api/setup/choice', { branch: 'go', memoryBilling: 'existing' })).status).toBe(200);
     expect((await state()).choice).toMatchObject({ branch: 'go', memoryBilling: 'existing', cloudSyncOffer: 'cloud_sync_monthly' });

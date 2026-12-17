@@ -335,6 +335,8 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
   const retrySetup = async () => {
     if (!source || retryingSetup) return
     setRetryingSetup(true)
+    // The restarted installer starts a fresh hand-off with no checkout, so an earlier press must not read as opening.
+    setCheckoutAsked(false)
     // No "Try again" of its own: the "Retry setup" button right above it sends the same requests.
     await handOff(async () => {
       await source.resume()
