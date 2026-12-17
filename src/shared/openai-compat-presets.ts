@@ -320,6 +320,15 @@ export const OPENAI_COMPAT_PRESETS: readonly OpenAICompatPreset[] = [
     hint: 'Key from API Keys at cloud.atlara.ai; model ids such as DeepSeek-V4.1-Flash or GLM-5.3, listed with prices by GET api.atlara.ai/v1/model-catalogue, no key needed.',
   },
   {
+    id: 'kunavo',
+    label: 'Kunavo (kunavo.com)',
+    baseUrl: 'https://api.kunavo.com/v1',
+    // The catalog mixes paid chat and media models. Let the user choose a chat id.
+    defaultModel: '',
+    requiresApiKey: true,
+    hint: 'Get a key at kunavo.com/app/keys. Copy the id of a model with kunavo.endpoint = "chat" from GET /v1/models.',
+  },
+  {
     id: 'deepseek',
     label: 'DeepSeek',
     baseUrl: 'https://api.deepseek.com/v1',
