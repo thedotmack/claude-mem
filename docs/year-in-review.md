@@ -16,6 +16,8 @@ The terminal command works without a running worker. Use `--no-open` to print th
 
 The recap plays automatically. With reduced motion enabled, you go straight to the cards. Use **Share** for a PNG. Based on your browser, it opens a share sheet, copies the image or saves it. You choose where to post it.
 
+In **More cards**, each card has a suggested caption. **Copy caption and link** copies the visible text and the public [Wrapped page](https://cmem.ai/2026). Sharing a PNG never attaches a caption or a link to the private report.
+
 The private recap can show which tools you used most. It counts distinct eligible sessions by their recorded source. A session with ten memories still counts once, regardless of duration. Legacy sessions can carry a default label. Unrecognized sources are left out of the tool breakdown, and a tie has no single winner. Open **What counted** to see details.
 
 The recap uses eligible local records from calendar year 2026. Remote copies, imports and explicit recap commands are excluded. A new installation with no qualifying history explains how to get started. By default the report omits saved titles. Only use `--with-titles` if you want them included in the private file.
