@@ -27,11 +27,18 @@ jobs:
           Invoke-WebRequest -UseBasicParsing -Uri 'https://bun.sh/install.ps1' -OutFile $installer
           $hash = (Get-FileHash -Algorithm SHA256 -Path $installer).Hash.ToLower()
           if ($hash -ne '11195a540a5e7ce6c6992e044b8c0dde17dbb254448098a24d21dd878c796daa') { throw 'Build Bun installer SHA256 mismatch' }
+          # The vendor installer can rebuild process PATH from registry values,
+          # dropping actions/setup-node's temporary toolcache entry. Keep the
+          # exact CI PATH and npm entry point before invoking it.
+          $buildPath = $env:PATH
+          $npm = (Get-Command npm.cmd -ErrorAction Stop).Source
+          $node = (Get-Command node.exe -ErrorAction Stop).Source
           & ([scriptblock]::Create((Get-Content -Raw $installer))) -Version 1.4.4
-          $env:PATH = "$(Join-Path $env:USERPROFILE '.bun\bin');$env:PATH"
-          npm install --no-audit --no-fund
+          $env:PATH = "$(Join-Path $env:USERPROFILE '.bun\bin');$buildPath"
+          if ((Get-Command node.exe -ErrorAction Stop).Source -ne $node) { throw 'Build Node PATH changed' }
+          & $npm install --no-audit --no-fund
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm run build
+          & $npm run build
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Fresh packed install, no Bun or uv, real worker readiness and deferred setup
         shell: pwsh
