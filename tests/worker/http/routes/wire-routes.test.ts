@@ -92,7 +92,7 @@ describe('POST /api/wire/tool-observations', () => {
       type: 'discovery', title: 'Parser read', subtitle: null, facts: ['parser in src/', 'tests pass'],
       narrative: 'The parser was read.', concepts: [], files_read: [], files_modified: [],
     });
-    store.linkToolUsesToObservation({ contentSessionId: 'wire-session', toolUseIds: ['call_1', 'call_2'], observationId: observation.id });
+    store.linkToolUsesToObservation({ contentSessionId: 'wire-session', platformSource: 'codex', toolUseIds: ['call_1', 'call_2'], observationId: observation.id });
 
     const answer = lookup({ platformSource: 'codex', contentSessionId: 'wire-session', toolUseIds: ['call_1', 'call_2', 'call_3', 'call_unknown'] });
     expect(answer.status).toBe(200);
@@ -110,7 +110,7 @@ describe('POST /api/wire/tool-observations', () => {
     const observation = store.storeObservation('wire-memory', 'wire-project', {
       type: 'bugfix', title: 'Parser fixed', subtitle: null, facts: [], narrative: null, concepts: [], files_read: [], files_modified: [],
     });
-    store.linkToolUsesToObservation({ contentSessionId: 'wire-session', toolUseIds: ['call_1'], observationId: observation.id });
+    store.linkToolUsesToObservation({ contentSessionId: 'wire-session', platformSource: 'codex', toolUseIds: ['call_1'], observationId: observation.id });
 
     const [answered] = lookup({ platformSource: 'codex', contentSessionId: 'wire-session', toolUseIds: ['call_1'] }).body.observations;
     // AgentFormatter's row: "<id> <compact time> <type icon> <title>", e.g. "12 3:04p 🔴 Parser fixed".
@@ -125,10 +125,10 @@ describe('POST /api/wire/tool-observations', () => {
     const fields = { subtitle: null, facts: [], narrative: null, concepts: [], files_read: [], files_modified: [] };
     const first = store.storeObservation('wire-memory', 'wire-project', { type: 'discovery', title: 'Parser read', ...fields });
     const second = store.storeObservation('wire-memory', 'wire-project', { type: 'change', title: 'Parser fixed', ...fields });
-    store.linkToolUsesToObservation({ contentSessionId: 'wire-session', toolUseIds: ['call_1', 'call_2'], observationId: first.id, batchObservationIds: [first.id, second.id] });
+    store.linkToolUsesToObservation({ contentSessionId: 'wire-session', platformSource: 'codex', toolUseIds: ['call_1', 'call_2'], observationId: first.id, batchObservationIds: [first.id, second.id] });
     // A later batch that re-claims call_1 adds nothing to it: the first batch owns it.
     const later = store.storeObservation('wire-memory', 'wire-project', { type: 'discovery', title: 'Later', ...fields });
-    store.linkToolUsesToObservation({ contentSessionId: 'wire-session', toolUseIds: ['call_1'], observationId: later.id, batchObservationIds: [later.id] });
+    store.linkToolUsesToObservation({ contentSessionId: 'wire-session', platformSource: 'codex', toolUseIds: ['call_1'], observationId: later.id, batchObservationIds: [later.id] });
 
     const answered = lookup({ platformSource: 'codex', contentSessionId: 'wire-session', toolUseIds: ['call_1', 'call_2'] }).body.observations;
     expect(answered.map((row: any) => [row.toolUseId, row.observationId, row.title])).toEqual([
@@ -143,7 +143,7 @@ describe('POST /api/wire/tool-observations', () => {
       type: 'discovery', title: 'Parser read', subtitle: 'How input is parsed', facts: ['parser in src/', 'tests pass'],
       narrative: 'The parser was read end to end.', concepts: ['parsing'], files_read: ['src/parser.ts'], files_modified: ['src/lexer.ts'],
     });
-    store.linkToolUsesToObservation({ contentSessionId: 'wire-session', toolUseIds: ['call_1'], observationId: observation.id });
+    store.linkToolUsesToObservation({ contentSessionId: 'wire-session', platformSource: 'codex', toolUseIds: ['call_1'], observationId: observation.id });
     const rowIn = (rowFormat?: string) => {
       const answer = lookup({ platformSource: 'codex', contentSessionId: 'wire-session', toolUseIds: ['call_1'], ...(rowFormat ? { rowFormat } : {}) });
       expect(answer.status).toBe(200);
@@ -166,8 +166,8 @@ describe('POST /api/wire/tool-observations', () => {
     const observation = store.storeObservation('wire-memory', 'wire-project', {
       type: 'discovery', title: 'Elsewhere', subtitle: null, facts: [], narrative: null, concepts: [], files_read: [], files_modified: [],
     });
-    store.linkToolUsesToObservation({ contentSessionId: 'other-session', toolUseIds: ['call_1'], observationId: observation.id });
-    store.linkToolUsesToObservation({ contentSessionId: 'wire-session', toolUseIds: ['call_2'], observationId: observation.id });
+    store.linkToolUsesToObservation({ contentSessionId: 'other-session', platformSource: 'codex', toolUseIds: ['call_1'], observationId: observation.id });
+    store.linkToolUsesToObservation({ contentSessionId: 'wire-session', platformSource: 'gemini-cli', toolUseIds: ['call_2'], observationId: observation.id });
     expect(lookup({ platformSource: 'codex', contentSessionId: 'wire-session', toolUseIds: ['call_1', 'call_2'] }).body).toEqual({ observations: [] });
   });
 
