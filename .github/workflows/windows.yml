@@ -182,6 +182,12 @@ jobs:
       # check gate) until the 0o600 mode assertion and fixture caps were fixed
       # for Windows; run them here so installer regressions ship unseen on no
       # lane. The Pi+DSH detection describe stays skipped (needs real installs).
+      - name: Runtime recovery on Windows Node
+        shell: pwsh
+        run: |
+          $bun = Join-Path $env:USERPROFILE '.bun\\bin\\bun.exe'
+          & $bun test tests/npx-cli/windows-runtime-recovery.test.ts --timeout 60000
+
       - name: Combined-installer boundary suites
         shell: pwsh
         run: |
