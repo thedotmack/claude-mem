@@ -20,20 +20,46 @@ const LEDGER_LOCK_RETRY_MS = 10;
  */
 export function withFileLedgerLock<T>(filePath: string, mutate: () => T): T {
   const lockPath = `${filePath}.lock`;
-  const deadline = Date.now() + LEDGER_LOCK_MAX_WAIT_MS;
-  let held = false;
+  const attempt = acquireLedgerLock(lockPath, LEDGER_LOCK_MAX_WAIT_MS);
+  if (attempt.outcome === 'refused') {
+    logger.warn('SESSION', 'Ledger lock unavailable; updating unlocked', { lockPath, code: attempt.code },
+      attempt.error);
+  } else if (attempt.outcome === 'timed_out') {
+    logger.warn('SESSION', 'Timed out waiting for the ledger lock; updating unlocked', { lockPath });
+  }
+  return runAndRelease(lockPath, attempt.outcome === 'held', mutate);
+}
 
-  while (!held && Date.now() < deadline) {
+/**
+ * Like withFileLedgerLock, but for a caller whose time belongs to someone else
+ * (a hook running inside its host's deadline): wait at most `maxWaitMs`, make
+ * at least one attempt, and never update unlocked. Returns `undefined` without
+ * running `mutate` when the lock was not taken, so the caller can report it.
+ */
+export function withFileLedgerLockWithin<T>(filePath: string, maxWaitMs: number, mutate: () => T): T | undefined {
+  const lockPath = `${filePath}.lock`;
+  const attempt = acquireLedgerLock(lockPath, maxWaitMs);
+  if (attempt.outcome !== 'held') return undefined;
+  return runAndRelease(lockPath, true, mutate);
+}
+
+type LockAttempt =
+  | { outcome: 'held' }
+  | { outcome: 'timed_out' }
+  | { outcome: 'refused'; code: string | undefined; error: Error };
+
+function acquireLedgerLock(lockPath: string, maxWaitMs: number): LockAttempt {
+  const deadline = Date.now() + Math.max(0, maxWaitMs);
+  // The first create is always tried, so a zero budget still takes a free lock.
+  for (let attemptNumber = 0; attemptNumber === 0 || Date.now() < deadline; attemptNumber++) {
     try {
       mkdirSync(dirname(lockPath), { recursive: true, mode: 0o700 });
       writeFileSync(lockPath, String(process.pid), { flag: 'wx', mode: 0o600 });
-      held = true;
+      return { outcome: 'held' };
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== 'EEXIST') {
-        logger.warn('SESSION', 'Ledger lock unavailable; updating unlocked', { lockPath, code },
-          error instanceof Error ? error : new Error(String(error)));
-        break;
+        return { outcome: 'refused', code, error: error instanceof Error ? error : new Error(String(error)) };
       }
       let mtimeMs: number;
       try {
@@ -51,14 +77,15 @@ export function withFileLedgerLock<T>(filePath: string, mutate: () => T): T {
         }
         continue;
       }
-      sleepSync(LEDGER_LOCK_RETRY_MS);
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) break;
+      sleepSync(Math.min(LEDGER_LOCK_RETRY_MS, remainingMs));
     }
   }
+  return { outcome: 'timed_out' };
+}
 
-  if (!held && Date.now() >= deadline) {
-    logger.warn('SESSION', 'Timed out waiting for the ledger lock; updating unlocked', { lockPath });
-  }
-
+function runAndRelease<T>(lockPath: string, held: boolean, mutate: () => T): T {
   try {
     return mutate();
   } finally {

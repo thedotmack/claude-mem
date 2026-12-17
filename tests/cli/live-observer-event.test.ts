@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
-import { mkdtempSync, rmSync } from 'fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import * as worker from '../../src/shared/worker-utils.js';
@@ -61,6 +61,19 @@ describe('live observation handoff', () => {
     expect(loss.lastInputLossAt).toEqual(expect.any(Number));
     expect(post).toHaveBeenCalledTimes(1);
     expect(new HookSpool().hasEntries()).toBe(false);
+  });
+
+  it('does not hold the hook on a busy loss ledger after the handoff fails', async () => {
+    spyOn(worker, 'workerHttpRequest').mockRejectedValue(new Error('ECONNREFUSED'));
+    writeFileSync(join(dir, 'observer-loss.json.lock'), '99999');
+
+    const startedAt = Date.now();
+    spoolHookEvent('observation', { contentSessionId: 's', platformSource: 'claude', toolName: 'Read' }, Date.now() + 100);
+    await settleHookSpoolNudges();
+
+    // The shared lock's default wait is 2 s; the hook stays inside its deadline.
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+    expect(readObserverLoss(join(dir, 'observer-loss.json'))).toBeNull();
   });
 
   it('counts a handoff the worker refused with HTTP 500 as skipped', async () => {

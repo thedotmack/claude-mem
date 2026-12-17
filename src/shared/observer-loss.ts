@@ -7,7 +7,7 @@ import {
   OBSERVER_INPUT_LOSS_KINDS,
   type ObserverInputLossKind,
 } from './observer-work-policy.js';
-import { withFileLedgerLock } from './ledger-lock.js';
+import { withFileLedgerLock, withFileLedgerLockWithin } from './ledger-lock.js';
 
 /**
  * A live handoff the hook could not deliver was skipped, not buffered: it
@@ -152,8 +152,7 @@ export function recordObserverInputLosses(
     }
     if (!changed) return true;
     if (lastLoss && Number.isFinite(lastLoss.at) && normalizeKind(lastLoss.kind) !== null) {
-      next.lastInputLossAt = lastLoss.at;
-      next.lastInputLossKind = lastLoss.kind;
+      advanceLastLoss(next, lastLoss.kind, lastLoss.at);
     }
     return writeLossState(filePath, next);
   });
@@ -170,22 +169,43 @@ export function recordObserverInputLoss(
 }
 
 /**
+ * Move the last loss point only forward. The worker saves its losses up to a
+ * second after they happen and keeps their original times, so a hook's newer
+ * skip can already be on disk when an older worker loss arrives.
+ */
+function advanceLastLoss(next: ObserverLossState, kind: ObserverLossKind, at: number): void {
+  if (next.lastInputLossAt !== null && at < next.lastInputLossAt) return;
+  next.lastInputLossAt = at;
+  next.lastInputLossKind = kind;
+}
+
+/**
  * Count a live handoff the hook skipped because the worker was unreachable or
  * the handoff deadline passed. The event is never retried, so this total is
  * the only trace that a live input was lost before the worker could see it.
+ *
+ * The hook runs inside its host's deadline, so it waits for the shared lock no
+ * longer than `lockWaitMs` (what is left of the handoff budget) and never
+ * updates unlocked, which could overwrite a worker's concurrent counts. When
+ * the lock stays busy the skip is not counted and that is logged at WARN.
  */
 export function recordSkippedHandoffLoss(
   at: number = Date.now(),
   filePath: string = defaultLossFilePath(),
+  lockWaitMs: number = 0,
 ): boolean {
-  return withFileLedgerLock(filePath, (): boolean => {
+  const written = withFileLedgerLockWithin(filePath, lockWaitMs, (): boolean => {
     const prior = readObserverLoss(filePath) ?? EMPTY_OBSERVER_LOSS;
     const next: ObserverLossState = {
       ...prior,
       skippedHandoffObserverInputsTotal: prior.skippedHandoffObserverInputsTotal + 1,
-      lastInputLossAt: Number.isFinite(at) ? at : Date.now(),
-      lastInputLossKind: SKIPPED_HANDOFF_LOSS_KIND,
     };
+    advanceLastLoss(next, SKIPPED_HANDOFF_LOSS_KIND, Number.isFinite(at) ? at : Date.now());
     return writeLossState(filePath, next);
   });
+  if (written === undefined) {
+    logger.warn('HOOK', 'Observer-loss ledger busy past the hook budget; skipped handoff not counted', { filePath });
+    return false;
+  }
+  return written;
 }

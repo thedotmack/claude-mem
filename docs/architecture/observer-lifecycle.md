@@ -43,7 +43,10 @@ unreachable or the handoff deadline passes) never reaches the worker, so the
 hook process records it in the same ledger as `skippedHandoffObserverInputsTotal`
 with `lastInputLossKind: handoff_skipped`. That includes handoffs skipped
 during the restart drain, when the HTTP server is already closed, and a
-remote-worker hook records the skip in its own local data directory.
+remote-worker hook records the skip in its own local data directory. The hook
+waits for the ledger lock only within its handoff budget and never writes
+unlocked; if the lock stays busy, the skip is logged at WARN and not counted.
+Both writers move the last loss point only forward in time.
 
 The common hook handoff sends observations, file edits, and summaries directly
 to the existing worker endpoints, with a transport deadline

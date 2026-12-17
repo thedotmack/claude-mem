@@ -33,12 +33,15 @@ export function parseHandoffTimeoutMs(raw: string | undefined): number {
 
 export function sendLiveObserverEvent(entry: HookSpoolEntry, deadlineAt?: number): string {
   const receipt = remoteHookSpoolReceipt(entry);
+  // Counting a skip must fit inside the time the hook already gave the
+  // handoff: the host deadline when there is one, else the default window.
+  const countBy = deadlineAt ?? Date.now() + LIVE_OBSERVER_HANDOFF_TIMEOUT_MS;
   const handoff = deliver(entry, deadlineAt).catch(() => {
     // An ambiguous handoff is never resent: the worker may already have it.
     // Count the skip where observer-loss.json records the worker-side losses
     // so an outage is visible without reading hook logs.
     logger.warn('HOOK', 'Live observer handoff unavailable; skipped event', { kind: entry.kind });
-    recordSkippedHandoffLoss();
+    recordSkippedHandoffLoss(Date.now(), undefined, Math.max(0, countBy - Date.now()));
   });
   handoffs.add(handoff);
   void handoff.finally(() => handoffs.delete(handoff));
