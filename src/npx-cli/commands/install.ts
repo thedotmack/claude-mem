@@ -3779,6 +3779,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
       // --no-auto-start skips the start on purpose; that run leaves the worker to the caller.
       log.error('Setup is saved, but the worker did not start, so the setup page is not available. Run npx claude-mem doctor, then retry npx claude-mem install --setup defer.');
       process.exitCode = 1;
+      await captureInstallWorkerStartFailed();
       return;
     }
     log.info(`Installed. Setup is waiting at http://127.0.0.1:${getSetting('CLAUDE_MEM_WORKER_PORT')}/?setup=1`);
@@ -3870,6 +3871,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
         },
       }]);
       if ((workerStartResult as WorkerStartResult) === 'dead') {
+        await captureInstallWorkerStartFailed();
         throw new Error('The setup page needs the worker, which did not start. Run npx claude-mem doctor, then retry npx claude-mem install.');
       } else {
         browserOutcome = await runBrowserSetup({
@@ -4279,6 +4281,12 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   // After promptTelemetryOptIn so a just-made consent choice is honored.
   // ide/provider/runtime_mode/install_method are installer enums, the
   // *_version values are tool version strings — never user data.
+  // The terminal already declared this install failed and set a nonzero exit code.
+  // Do not also emit a successful completion (which hides it in ID-level funnels).
+  if (workerFailedToStart) {
+    await captureInstallWorkerStartFailed();
+    return;
+  }
   await captureInstallCompleted({
     ide: selectedIDEs.join(','),
     provider: selectedProvider,
@@ -4312,6 +4320,17 @@ export async function captureInstallCompleted(properties: Record<string, unknown
  * auto_update_failed reports that run, with the stage it failed at
  * (shared/auto-update-install-run.ts).
  */
+/** A bounded category, no boot log, path or customer data. Same consent and update guards. */
+async function captureInstallWorkerStartFailed(): Promise<void> {
+  await captureInstallFailed({
+    error_category: 'worker-start-failed',
+    phase: 'worker-start',
+    interactive: isInteractive,
+    install_method: detectInstallMethod(),
+    claude_code_version: detectClaudeCodeVersion(),
+  });
+}
+
 export async function captureInstallFailed(properties: Record<string, unknown>): Promise<void> {
   if (isInstallRunByAutoUpdate()) return;
   await captureCliEvent('install_failed', properties, { person: true });
