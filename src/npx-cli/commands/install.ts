@@ -20,7 +20,7 @@ import { getInstalledPluginPath } from '../../services/integrations/OpenCodeInst
 import { clearPortCache, formatHostForUrl, workerAuthHeaders } from '../../shared/worker-utils.js';
 import {
   ensureBun,
-  ensureUv,
+  runtimeFailureStage,
   installPluginDependencies,
   provisionTreeSitterCli,
   writeInstallMarker,
@@ -3460,8 +3460,11 @@ export async function runInstallCommand(options: InstallOptions = {}): Promise<v
     const err = error instanceof Error ? error : new Error(String(error));
     if (err instanceof InstallAbortError) {
       // err.category.id is OUR taxonomy id (error-taxonomy.ts), never a message.
+      const stage = runtimeFailureStage(err);
       await captureInstallFailed({
         error_category: err.category.id,
+        ...(stage ? { stage } : {}),
+        ...(err.phase ? { phase: err.phase } : {}),
         interactive: isInteractive,
         install_method: detectInstallMethod(),
         claude_code_version: detectClaudeCodeVersion(),
@@ -3517,7 +3520,6 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   // Captured by the runtime-setup task below; reported on install_completed
   // so funnel dropoff can be sliced by toolchain versions.
   let installedBunVersion: string | undefined;
-  let installedUvVersion: string | undefined;
 
   if (isInteractive) {
     if (!options.update) await playBanner();
@@ -3664,10 +3666,10 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
         task: async (message) => {
           message('Checking Bun…');
           const { version: bunVersion } = await ensureBun(summary);
-          message('Checking uv…');
-          const { version: uvVersion } = await ensureUv(summary);
+          // Since v17.5 the built-in vector index no longer launches Chroma/uvx.
+          // Optional Python skills can install uv themselves; never gate core onboarding on it.
+          const uvVersion = 'not-required';
           installedBunVersion = bunVersion;
-          installedUvVersion = uvVersion;
           const cacheDir = pluginCacheDirectory(version);
           if (!isInstallCurrent(cacheDir, version)) {
             const { bunPath } = await ensureBun();
@@ -3693,7 +3695,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
           writeInstallMarker(join(marketplaceDirectory(), 'plugin'), version, bunVersion, uvVersion);
           message('Placing the claude-mem hook launcher on PATH…');
           const launcherStatus = placeHookLauncherOnPath(cacheDir, summary);
-          return `Runtime ready (Bun ${bunVersion}, uv ${uvVersion}) ${styleText('green', 'OK')}\n  ${launcherStatus}`;
+          return `Runtime ready (Bun ${bunVersion}) ${styleText('green', 'OK')}\n  ${launcherStatus}`;
         },
       },
     ];
@@ -3746,7 +3748,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
               marketplaceDirectory(),
               version,
               installedBunVersion ?? 'unknown',
-              installedUvVersion ?? 'unknown',
+              'not-required',
             );
           } finally {
             stopHeartbeat();
@@ -4290,7 +4292,6 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     interactive: isInteractive,
     install_method: detectInstallMethod(),
     bun_version: installedBunVersion,
-    uv_version: installedUvVersion,
     claude_code_version: detectClaudeCodeVersion(),
   });
 }
@@ -4322,7 +4323,7 @@ async function runRepairCommandInner(summary: InstallSummary): Promise<void> {
   const cacheDir = pluginCacheDirectory(version);
   const marketplaceDir = marketplaceDirectory();
   let bunVersion = 'unknown';
-  let uvVersion = 'unknown';
+  const uvVersion = 'not-required';
 
   if (isInteractive) {
     p.intro(styleText(['bgCyan', 'black'], ' claude-mem repair '));
@@ -4338,9 +4339,6 @@ async function runRepairCommandInner(summary: InstallSummary): Promise<void> {
         message('Checking Bun…');
         const bun = await ensureBun(summary);
         bunVersion = bun.version;
-        message('Checking uv…');
-        const uv = await ensureUv(summary);
-        uvVersion = uv.version;
         // Repair must regenerate the cache if it was wiped (e.g. user ran
         // `rm -rf ~/.claude/plugins/cache`). Without this, bun install would
         // fail immediately with no package.json to install against.
@@ -4357,7 +4355,7 @@ async function runRepairCommandInner(summary: InstallSummary): Promise<void> {
         writeInstallMarker(cacheDir, version, bunVersion, uvVersion);
         message('Placing the claude-mem hook launcher on PATH…');
         const launcherStatus = placeHookLauncherOnPath(cacheDir, summary);
-        return `Runtime ready (Bun ${bunVersion}, uv ${uvVersion}) ${styleText('green', 'OK')}\n  ${launcherStatus}`;
+        return `Runtime ready (Bun ${bunVersion}) ${styleText('green', 'OK')}\n  ${launcherStatus}`;
       },
     },
     {
