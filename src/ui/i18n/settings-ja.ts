@@ -371,6 +371,8 @@ export const settingsJa: Record<string, string> & MeaningSearchTranslations = {
   "For providers that summarize long tool outputs, turning this off skips the extra call and cuts those outputs, losing some details.": "長いツール出力を要約する AI の提供元では、オフにすると追加の呼び出しを省けますが、出力が切り詰められ、細部が失われます。",
   "Keep conversation transcripts": "会話の記録を保存",
   "Keep the words of each turn on this computer so search can show the conversation behind a memory. Turning this off stops keeping new turns.": "各ターンの発言をこのコンピューターに保存し、検索で記憶の元になった会話を表示できるようにします。オフにすると新しいターンは保存されません。",
+  "Archive transcript events": "会話中のイベントを保存",
+  "Requires Memory capture and Keep conversation transcripts. Save messages, tool inputs and results locally with gzip and a SQLite text index. Archiving does not sync data or call a model. Search can return excerpts to your agent.": "「記録の作成」と「会話の記録を保存」が必要です。メッセージ、ツールへの入力と実行結果を gzip で圧縮してこの端末に保存し、SQLite でテキストを索引化します。保存時にデータの同期やモデルの呼び出しは行いません。検索時に抜粋がエージェントに渡ることがあります。",
   "Conversation signals": "会話のシグナル",
   "After each turn, make one extra observer call to note corrections, commitments, frustration and overconfident claims. Turning this off skips that call.": "各ターンの後に観察 AI を 1 回追加で呼び出し、訂正、約束、不満、根拠のない断定を記録します。オフにするとその呼び出しを省きます。",
   "Tools excluded from recording": "記録から除外するツール",

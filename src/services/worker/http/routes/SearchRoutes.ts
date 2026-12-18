@@ -15,6 +15,13 @@ import { epochMs } from '../../../../shared/epoch-ms.js';
 import { MAX_LISTING_OFFSET } from '../../../../shared/listing-offset-cap.js';
 import { scopedProjects } from '../../../sqlite/project-read-keys.js';
 import { validateBody } from '../middleware/validateBody.js';
+import { requireLocalhost } from '../middleware.js';
+import { isTrustedMediaRead } from './MediaRoutes.js';
+import { isTranscriptArchiveEnabled } from '../../../../shared/archived-turn.js';
+import { projectReadKeysFor } from '../../search/project-where-filter.js';
+import { readArchivedTurn, searchArchivedEvents } from '../../../sqlite/transcript-archive.js';
+import { resolveBranchScope } from '../../../git/branch-visibility.js';
+import { formatTranscriptMatches } from '../../../../shared/transcript-archive-format.js';
 import { isForeignBrowserRead, isForeignLoopbackBrowserWrite, isOwnViewerOrigin } from './SettingsRoutes.js';
 import { logger } from '../../../../utils/logger.js';
 import { stripMemoryTags } from '../../../../utils/tag-stripping.js';
@@ -184,6 +191,35 @@ const SEMANTIC_CONTEXT_FALLBACK_RESERVE_MS = 500;
 // Drex retrieval's budget when the caller names none. The prompt hook always
 // sends budgetMs; this keeps another caller inside the hook's default 10 s.
 const DREX_RETRIEVAL_DEFAULT_BUDGET_MS = 8_000;
+
+const archiveTurnSchema = z.object({
+  project: z.string().trim().min(1).max(512),
+  sessionDbId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  promptNumber: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  cursor: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+  question: z.string().trim().min(1).max(2_000),
+  platformSource: z.string().trim().min(1).max(128).optional(),
+  headRepo: z.string().optional(),
+  headBranch: z.string().optional(),
+  headSha: z.string().optional(),
+  headRefs: z.string().optional(),
+}).strict();
+
+const reobserveSchema = archiveTurnSchema.omit({ promptNumber: true, platformSource: true }).extend({
+  question: z.string().trim().min(1).max(512),
+  sessionDbId: archiveTurnSchema.shape.sessionDbId.optional(),
+  from: archiveTurnSchema.shape.promptNumber.optional(),
+  to: archiveTurnSchema.shape.promptNumber.optional(),
+  apply: z.boolean().optional(),
+}).strict();
+
+// Fail closed for observation-only filters and new filters until the archive
+// can honor them. Never add source material to exports, hooks or the viewer.
+const archiveSearchKeys = new Set([
+  'query', 'project', 'projects', 'platformSource', 'platform_source', 'includeTranscripts',
+  'type', 'format', 'deep', 'offset', 'limit', 'orderBy', 'headRepo', 'headBranch', 'headSha', 'headRefs',
+  'dateStart', 'dateEnd', 'date_start', 'date_end', 'date_from', 'date_to',
+]);
 
 const semanticContextSchema = z.object({
   q: z.string().optional(),
@@ -424,6 +460,8 @@ export class SearchRoutes extends BaseRouteHandler {
     // carry the depth/economics stats computed during generation.
 
     app.get('/api/search', this.handleUnifiedSearch.bind(this));
+    app.post('/api/transcript/reobserve', requireLocalhost, validateBody(reobserveSchema), this.handleReobserve.bind(this));
+    app.post('/api/transcript/turn', requireLocalhost, validateBody(archiveTurnSchema), this.handleArchivedTurn.bind(this));
     app.post('/api/dumb-search', this.handleDumbSearch.bind(this));
     app.get('/api/timeline', this.handleUnifiedTimeline.bind(this));
 
@@ -448,6 +486,9 @@ export class SearchRoutes extends BaseRouteHandler {
     const searchTelemetry: SearchTelemetryEnvelope = {};
     res.locals.searchTelemetry = searchTelemetry;
     const args = this.searchArgsFromRequest(req);
+    if (args.includeTranscripts !== undefined && !['true', 'false'].includes(args.includeTranscripts)) {
+      throw new AppError('includeTranscripts must be true or false', 400, 'INVALID_SEARCH_REQUEST');
+    }
     const viewer = args.format === 'json' && args.viewer === 'true';
     if (viewer) {
       args.limit ??= SEARCH_CONSTANTS.DEFAULT_LIMIT;
@@ -485,7 +526,112 @@ export class SearchRoutes extends BaseRouteHandler {
     const content = notice && first?.type === 'text'
       ? [{ ...first, text: `${notice}\n${first.text}` }, ...remaining]
       : result.content;
+    const transcriptEvents = result.isError ? [] : await this.archiveMatches(req, args, searchTelemetry.result_count);
+    if (transcriptEvents.length) {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ...result, meaningSearch, transcriptEvents,
+        ...(content && { content: [...content, { type: 'text', text: formatTranscriptMatches(transcriptEvents) }] }),
+      });
+      return;
+    }
     res.json({ ...result, content, meaningSearch });
+  });
+
+  private async archiveProjects(req: Request, args: Record<string, any>): Promise<string[]> {
+    if (!req.socket || !isTrustedMediaRead(req) || typeof args.project !== 'string' || !args.project.trim()) return [];
+    const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
+    if (!isTranscriptArchiveEnabled(settings)) return [];
+    const head = parseBranchHead(args.headRepo, args.headBranch, args.headSha, args.headRefs);
+    // Transcript events do not carry commit stamps. Never widen a scoped read.
+    if (!head && (args.headRepo || args.headBranch || args.headSha)) return [];
+    if (head && await resolveBranchScope(null, { head, setting: settings.CLAUDE_MEM_BRANCH_SCOPED_MEMORY })) return [];
+    // Resolve aliases of the single named project, never an arbitrary projects list.
+    const projects = projectReadKeysFor(this.searchManager.getSessionStore(), args.project.trim(), undefined);
+    if (projects.some(key => isProjectExcluded(key, settings.CLAUDE_MEM_EXCLUDED_PROJECTS))) return [];
+    return projects;
+  }
+
+  private async archiveMatches(req: Request, args: Record<string, any>, count?: number) {
+    if (args.includeTranscripts === 'false' || (count !== 0 && args.includeTranscripts !== 'true')
+      || typeof args.query !== 'string' || !/[\p{L}\p{N}]/u.test(args.query)
+      || args.offset || args.deep === 'true' || args.format === 'export'
+      || (args.type !== undefined && args.type !== 'all')
+      || Object.keys(args).some(key => !archiveSearchKeys.has(key))) return [];
+    const projects = await this.archiveProjects(req, args);
+    if (!projects.length) return [];
+    const start = args.dateStart ?? args.date_start ?? args.date_from;
+    const end = args.dateEnd ?? args.date_end ?? args.date_to;
+    try {
+      return searchArchivedEvents(this.searchManager.getSessionStore().db, {
+        projects, query: args.query, platformSource: args.platformSource,
+        limit: Math.min(args.limit ?? 5, 5),
+        dateStart: start ? resolveDateBound(start, 'start') : undefined,
+        dateEnd: end ? resolveDateBound(end, 'end') : undefined,
+      });
+    } catch {
+      // A missing or damaged optional archive must not break ordinary recall.
+      logger.warn('SEARCH', 'Could not search the local transcript archive');
+      return [];
+    }
+  }
+
+  // An explicitly requested pass uses the local model. Never queue or save.
+  private reobserving = false;
+  private handleReobserve = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!req.is('application/json') || Object.keys(req.query).length || !(await this.archiveProjects(req, req.body)).length) {
+      return this.notFound(res, 'Transcript evidence unavailable for this scope.');
+    }
+    const { project, question, sessionDbId, from, to, cursor, apply } = req.body as z.infer<typeof reobserveSchema>;
+    if ((sessionDbId == null) !== (from == null) || (to != null && (from == null || to < from || to - from >= 16))) {
+      return this.badRequest(res, 'Select a project or a session with up to 16 turns.');
+    }
+    const args = ['--dynamic', '--project=' + project, '--question=' + question];
+    if (sessionDbId != null) args.push('--session-db-id=' + sessionDbId, '--from=' + from);
+    if (to != null) args.push('--to=' + to);
+    if (cursor != null) args.push('--cursor=' + cursor);
+    if (apply) args.push('--apply');
+    const { dreamFromArchive, DreamError } = await import('../../../../cli/observer-dream.js');
+    if (apply && this.reobserving) {
+      res.status(409).json({ error: 'A local observation is already running.' });
+      return;
+    }
+    if (apply) this.reobserving = true;
+    try {
+      const result = await dreamFromArchive(args, {
+        dbPath: this.searchManager.getSessionStore().db.filename,
+        settingsPath: USER_SETTINGS_PATH,
+        embeddings: apply ? this.searchManager.getReplayEmbeddings() : undefined,
+        isCancelled: () => res.destroyed,
+      });
+      res.json(result);
+    } catch (error) {
+      if (error instanceof DreamError) return this.badRequest(res, error.message);
+      res.status(503).json({ error: 'Local re-observation unavailable. Check the archive and installed Ollama model.' });
+    } finally {
+      if (apply) this.reobserving = false;
+    }
+  });
+
+  private handleArchivedTurn = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!req.is('application/json') || Object.keys(req.query).length) return this.badRequest(res, 'Pass transcript arguments in a JSON request body.');
+    const projects = await this.archiveProjects(req, req.body);
+    if (!projects.length) return this.notFound(res, 'Transcript turn unavailable for this scope.');
+    const { sessionDbId, promptNumber, cursor, question } = req.body;
+    let page: ReturnType<typeof readArchivedTurn>;
+    try {
+      page = readArchivedTurn(this.searchManager.getSessionStore().db, {
+        projects, sessionDbId, promptNumber, cursor, limit: 3,
+        platformSource: this.getOptionalPlatformSourceFromRequest(req),
+      });
+    } catch {
+      // A decompressor or JSON parser error can include historical text.
+      res.status(503).json({ error: 'Could not read the archived turn.' });
+      return;
+    }
+    if (!page.events.length) return this.notFound(res, 'Transcript turn unavailable for this scope.');
+    res.json({ ...page, question });
   });
 
   private handleDumbSearch = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {

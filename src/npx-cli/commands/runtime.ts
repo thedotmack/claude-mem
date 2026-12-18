@@ -359,6 +359,10 @@ export function runObserverGapsCommand(extraArgs: string[] = []): void {
   spawnBunWorkerCommand('observer', ['gaps', ...extraArgs]);
 }
 
-export function runObserverSubcommand(subcommand: 'gaps' | 'recover', extraArgs: string[] = []): void {
+export function runObserverSubcommand(subcommand: 'gaps' | 'recover' | 'dream', extraArgs: string[] = []): void {
+  if (subcommand === 'dream') {
+    // Like import chats, use the matching CLI bundle and preserve the checkout's exclusion scope.
+    return spawnPlugin(resolveBunOrExit(), [packagePluginScriptPath('worker-service.cjs'), 'observer', subcommand, ...extraArgs], process.cwd());
+  }
   spawnBunWorkerCommand('observer', [subcommand, ...extraArgs]);
 }

@@ -23,10 +23,44 @@ import { observerConfigDirForHook } from '../../shared/observer-account.js';
 import { isObserverCaptureEnabled } from '../../shared/observer-capture.js';
 import { captureDeliverables } from '../deliverables-capture.js';
 import { gitHeadFields } from '../../utils/git-head.js';
+import { isTranscriptArchiveEnabled, transcriptTurnSchema } from '../../shared/archived-turn.js';
+import { readTurnTranscript } from '../../shared/turn-transcript.js';
+import type { SpooledSummarizePayload } from '../../shared/hook-spool.js';
+import { usesRemoteHookSpool } from '../../shared/hook-spool-remote.js';
+import { getWorkerBaseUrl, getWorkerHost } from '../../shared/worker-utils.js';
+import { isLoopbackHostname } from '../../shared/worker-url.js';
+import { WORKER_JSON_BODY_LIMIT_BYTES } from '../../shared/worker-http-limits.js';
 
 // The ingest route accepts at most this many calls per request; one spool
 // entry carries at most the same.
 const ADVISOR_CALLS_PER_REQUEST = 50;
+
+/** The optional archive rides only the existing local live handoff. Check
+ * the actual destination too, even if a remote host forces filesystem mode.
+ * Neither a malformed host file nor a large turn may cost the summary. */
+function attachLocalTurn(input: NormalizedHookInput, payload: SpooledSummarizePayload): void {
+  const { transcriptPath } = input;
+  const { contentSessionId, platformSource, lastAssistantMessage } = payload;
+  const settings = loadFromFileOnce();
+  if (!transcriptPath || (platformSource !== 'claude' && platformSource !== 'codex')
+    || !isTranscriptArchiveEnabled(settings)) return;
+  try {
+    if (settings.CLAUDE_MEM_WORKER_URL?.trim()
+      || usesRemoteHookSpool(getWorkerHost(), settings.CLAUDE_MEM_HOOK_SPOOL_TRANSPORT, settings.CLAUDE_MEM_WORKER_URL)
+      || !isLoopbackHostname(new URL(getWorkerBaseUrl()).hostname)) return;
+    const transcriptTurn = readTurnTranscript(transcriptPath, {
+      sessionId: contentSessionId, platformSource, turnId: input.turnId, lastAssistantMessage, settings,
+    });
+    // Reserve space for the live handoff timestamp and snake_case field names.
+    if (transcriptTurn && transcriptTurnSchema.safeParse(transcriptTurn).success
+      && Buffer.byteLength(JSON.stringify({ ...payload, transcriptTurn })) + 128 <= WORKER_JSON_BODY_LIMIT_BYTES) {
+      payload.transcriptTurn = transcriptTurn;
+    }
+  } catch {
+    // A JSON parser's error can include a fragment of the private source.
+    logger.warn('HOOK', 'Unable to read the current transcript turn. Continuing with summary.');
+  }
+}
 
 /**
  * Opt-in capture of the turn's `advisor` tool calls
@@ -274,7 +308,7 @@ export const summarizeHandler: EventHandler = {
       }
     }
 
-    spoolHookEvent('summarize', {
+    const summary: SpooledSummarizePayload = {
       contentSessionId: sessionId,
       platformSource,
       lastAssistantMessage,
@@ -283,7 +317,9 @@ export const summarizeHandler: EventHandler = {
       ...(observerClaudeConfigDir !== undefined ? { observerClaudeConfigDir } : {}),
       // Branch-scoped memory: the summary belongs to the checkout the session ended on.
       ...gitHeadFields(input.cwd),
-    });
+    };
+    if (runtime.runtime === 'worker') attachLocalTurn(input, summary);
+    spoolHookEvent('summarize', summary);
 
     logger.debug('HOOK', 'Summary request spooled, exiting hook');
     return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };

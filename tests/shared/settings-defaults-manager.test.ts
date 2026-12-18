@@ -79,6 +79,15 @@ describe('SettingsDefaultsManager', () => {
     expect(SettingsDefaultsManager.loadFromFile(settingsPath)).toMatchObject(defaults);
   });
 
+  it('requires a separate opt-in to archive tool inputs and results on existing and new installs', () => {
+    const key = 'CLAUDE_MEM_TRANSCRIPT_ARCHIVE_ENABLED';
+    expect(SettingsDefaultsManager.getAllDefaults()[key]).toBe('false');
+    writeFileSync(settingsPath, JSON.stringify({ CLAUDE_MEM_TRANSCRIPT_SEGMENTS_ENABLED: 'true' }));
+    expect(SettingsDefaultsManager.loadFromFile(settingsPath)[key]).toBe('false');
+    writeFileSync(settingsPath, JSON.stringify({ [key]: 'true' }));
+    expect(SettingsDefaultsManager.loadFromFile(settingsPath)[key]).toBe('true');
+  });
+
   it('ships line anchors off until settings.json turns them on (#4943)', () => {
     expect(SettingsDefaultsManager.getAllDefaults().CLAUDE_MEM_LINE_ANCHORS_ENABLED).toBe('false');
     expect(SettingsDefaultsManager.loadFromFile(settingsPath).CLAUDE_MEM_LINE_ANCHORS_ENABLED).toBe('false');

@@ -18,7 +18,7 @@ const serverBetaOnlyToolNameSet = new Set<string>(SERVER_BETA_ONLY_TOOL_NAMES);
  * Tools whose handlers require worker runtime (local search, note writes and raw tool I/O). Advertising them there only invites a call
  * that always fails with unsupported_runtime.
  */
-export const WORKER_ONLY_TOOL_NAMES = ['dumb_search', 'save_memory', 'get_tool_uses', 'get_transcript_segment', 'get_review_stack', 'import_review_cards'] as const;
+export const WORKER_ONLY_TOOL_NAMES = ['dumb_search', 'save_memory', 'get_tool_uses', 'get_transcript_segment', 'reobserve_transcript', 'save_meta_observation', 'get_review_stack', 'import_review_cards'] as const;
 
 const workerOnlyToolNameSet = new Set<string>(WORKER_ONLY_TOOL_NAMES);
 
@@ -45,7 +45,7 @@ export function getAdvertisedMcpToolsForRuntime<T extends { name: string }>(
 export const SERVER_RUNTIME_RECALL_SCHEMAS: Readonly<Record<string, { description: string; omit: readonly string[] }>> = {
   search: {
     description: 'Smart search (default), step 1: search server memory for an index with IDs. Review it, use timeline for context, then get_observations only for selected IDs. Params: query, limit, projectId, platformSource',
-    omit: ['deep', 'project', 'type', 'obs_type', 'dateStart', 'dateEnd', 'offset', 'orderBy'],
+    omit: ['deep', 'includeTranscripts', 'project', 'type', 'obs_type', 'dateStart', 'dateEnd', 'offset', 'orderBy'],
   },
   timeline: {
     description: 'Step 2: Get context around results. Params: anchor (observation ID from search, required), depth_before, depth_after, projectId',

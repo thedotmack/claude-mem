@@ -165,6 +165,8 @@ export const SETTINGS_SCHEMA = {
     'For providers that summarize long tool outputs, turning this off skips the extra call and cuts those outputs, losing some details.', boolean),
   CLAUDE_MEM_TRANSCRIPT_SEGMENTS_ENABLED: field('record-and-summarize', 'Keep conversation transcripts',
     'Keep the words of each turn on this computer so search can show the conversation behind a memory. Turning this off stops keeping new turns.', boolean),
+  CLAUDE_MEM_TRANSCRIPT_ARCHIVE_ENABLED: field('record-and-summarize', 'Archive transcript events',
+    'Requires Memory capture and Keep conversation transcripts. Save messages, tool inputs and results locally with gzip and a SQLite text index. Archiving does not sync data or call a model. Search can return excerpts to your agent.', boolean),
   CLAUDE_MEM_CONVERSATION_OBSERVER_ENABLED: field('record-and-summarize', 'Conversation signals',
     'After each turn, make one extra observer call to note corrections, commitments, frustration and overconfident claims. Turning this off skips that call.', boolean),
   CLAUDE_MEM_SKIP_TOOLS: field('record-and-summarize', 'Tools excluded from recording',

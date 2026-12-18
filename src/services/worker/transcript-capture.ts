@@ -1,3 +1,5 @@
+import { appendArchivedEvents } from '../sqlite/transcript-archive.js';
+import { isTranscriptArchiveEnabled } from '../../shared/archived-turn.js';
 import type { Database } from 'bun:sqlite';
 import { logger } from '../../utils/logger.js';
 import { isObserverCaptureEnabled } from '../../shared/observer-capture.js';
@@ -5,6 +7,7 @@ import { saveTranscriptText, type TranscriptRole } from '../sqlite/transcript-se
 
 export interface TranscriptCaptureSettings {
   CLAUDE_MEM_OBSERVER_ENABLED?: unknown;
+  CLAUDE_MEM_TRANSCRIPT_ARCHIVE_ENABLED?: unknown;
   CLAUDE_MEM_TRANSCRIPT_SEGMENTS_ENABLED?: unknown;
 }
 
@@ -31,6 +34,9 @@ export function keepTurnTranscript(
   if (typeof input.text !== 'string' || !input.text.trim()) return;
   try {
     saveTranscriptText(db, { sessionDbId: input.sessionDbId, promptNumber: input.promptNumber, role: input.role, text: input.text });
+    if (input.role === 'user' && isTranscriptArchiveEnabled(settings)) {
+      appendArchivedEvents(db, { ...input, requireLivePrompt: true }, 'prompt', [{ role: 'user', text: input.text }]);
+    }
   } catch (error) {
     logger.warn('SESSION', 'Could not keep the turn transcript', {
       sessionId: input.sessionDbId,

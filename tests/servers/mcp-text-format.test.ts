@@ -292,3 +292,23 @@ describe('transcript segment responses (Layer 3)', () => {
     expect(result.content[0].text).toContain('matching part');
   });
 });
+
+describe('temporary re-observation results', () => {
+  it('preserves citations and continuation without presenting an answer for incomplete evidence', () => {
+    const result = formatWorkerMcpResponse('archive-reobserve', {
+      preview: false, calls: 2, maxCalls: 3, events: 16, coverageComplete: false,
+      answer: 'UNSUPPORTED_TOTAL', matched: [1], next: { from: 4, cursor: 9 },
+      findings: Array.from({ length: 64 }, (_, i) => ({
+        text: '内容'.repeat(400), sourceEventIds: [i + 1], sourceObservationIds: [],
+        evidence: [{ eventId: i + 1, quote: 'historical text', extra: 'PRIVATE' }], extra: 'PRIVATE',
+      })),
+      content: [{ type: 'text', text: 'PRIVATE' }],
+    });
+    expect(result.structuredContent).toMatchObject({ answer: null, matched: [1], next: { from: 4, cursor: 9 } });
+    expect(result.structuredContent?.findings).toHaveLength(64);
+    expect(result.content[0].text).toContain('Additional findings omitted');
+    expect(Buffer.byteLength(result.content[0].text)).toBeLessThanOrEqual(128 * 1024);
+    expect(JSON.stringify(result)).not.toContain('UNSUPPORTED_TOTAL');
+    expect(JSON.stringify(result)).not.toContain('PRIVATE');
+  });
+});

@@ -6,6 +6,7 @@ import { getNativeContentOperation } from '../../../src/services/sync/CloudSync.
 import { buildContentOperation, buildMutationOperation } from '../../../src/services/sync/CanonicalContent.js';
 import { decodeChanges } from '../../../src/services/sync/SyncClient.js';
 import { SyncApply } from '../../../src/services/sync/SyncApply.js';
+import { readArchivedTurn, saveArchivedTurn } from '../../../src/services/sqlite/transcript-archive.js';
 import { getTranscriptText, saveTranscriptText } from '../../../src/services/sqlite/transcript-segments.js';
 
 const CONTENT = 'codex-content-session';
@@ -156,6 +157,9 @@ describe('late remote session associations after a deletion cutoff', () => {
         .toEqual({ content_session_id: CONTENT, platform_source: 'codex' });
       const contentStubId = (f.target.db.query('SELECT id FROM sdk_sessions WHERE memory_session_id IS NULL').get() as { id: number }).id;
       saveTranscriptText(f.target.db, { sessionDbId: contentStubId, promptNumber: 1, role: 'user', text: 'Resume the project' });
+      saveArchivedTurn(f.target.db, { sessionDbId: contentStubId, promptNumber: 1, events: [
+        { role: 'user', text: 'Resume the project' }, { role: 'assistant', text: 'Resuming' },
+      ] });
       expect(f.publish('observation', f.observation).quarantined).toBe(0);
       const result = f.publish('prompt', f.prompt);
       expect(result.quarantined).toBe(0);
@@ -164,6 +168,8 @@ describe('late remote session associations after a deletion cutoff', () => {
       expect(stub).toMatchObject({ content_session_id: MEMORY, platform_source: 'codex' });
       expect(f.target.db.query('SELECT session_db_id FROM user_prompts ORDER BY id').all())
         .toEqual([{ session_db_id: stub.id }, { session_db_id: stub.id }]);
+      expect(readArchivedTurn(f.target.db, { sessionDbId: stub.id, promptNumber: 1, projects: [PROJECT] })
+        .events.map(event => event.text)).toEqual(['Resume the project', 'Resuming']);
       expect(f.target.db.query('SELECT COUNT(*) AS count FROM sdk_sessions').get()).toEqual({ count: 1 });
       expect(getTranscriptText(f.target.db, stub.id, 1, 'user')).toBe('Resume the project');
       expect(f.target.db.query('SELECT COUNT(*) AS count FROM sync_pull_quarantine').get()).toEqual({ count: 0 });

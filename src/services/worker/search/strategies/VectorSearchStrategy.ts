@@ -1,4 +1,4 @@
-import type { EmbeddingService } from '../../../vector/EmbeddingService.js';
+import type { EmbeddingService, ReplayEmbeddings } from '../../../vector/EmbeddingService.js';
 import type { VectorCache } from '../../../vector/VectorCache.js';
 import type { VectorIndexer } from '../../../vector/VectorIndexer.js';
 import { DOC_KINDS, type DocKind } from '../../../vector/doc-kind.js';
@@ -53,6 +53,7 @@ export interface VectorSearchSource {
   /** Which of these records the index holds. */
   indexedIds(kind: DocKind, ids: number[]): Set<number>;
   startBackfill?(): void;
+  getReplayEmbeddings?(): ReplayEmbeddings | undefined;
 }
 
 export class VectorSearchStrategy implements VectorSearchSource {
@@ -61,7 +62,8 @@ export class VectorSearchStrategy implements VectorSearchSource {
   constructor(private readonly options: {
     cache: VectorCache;
     model: string;
-    embeddings: Pick<EmbeddingService, 'embedQuery' | 'state' | 'onStateChange' | 'unavailableReason'>;
+    embeddings: Pick<EmbeddingService, 'embedQuery' | 'state' | 'onStateChange' | 'unavailableReason'>
+      & Partial<Pick<EmbeddingService, 'getReplayEmbeddings'>>;
     indexer: Pick<VectorIndexer, 'observeChanges' | 'unavailableReason'>
       & { progress(): { indexed: number; total: number; running: boolean; quarantined?: number } }
       & Partial<Pick<VectorIndexer, 'start' | 'warm'>>;
@@ -82,6 +84,12 @@ export class VectorSearchStrategy implements VectorSearchSource {
 
   startBackfill(): void {
     this.options.indexer.start?.();
+  }
+
+  getReplayEmbeddings(): ReplayEmbeddings | undefined {
+    const { embeddings, indexer } = this.options;
+    if (embeddings.state() !== 'ready' || indexer.unavailableReason()) return undefined;
+    return embeddings.getReplayEmbeddings?.();
   }
 
   indexedIds(kind: DocKind, ids: number[]): Set<number> {

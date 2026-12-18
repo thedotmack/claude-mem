@@ -373,6 +373,8 @@ export const settingsZh: Record<string, string> & MeaningSearchTranslations = {
   "For providers that summarize long tool outputs, turning this off skips the extra call and cuts those outputs, losing some details.": "如果当前提供商会总结过长的工具输出，关闭此项会跳过额外的调用并截断这些输出，从而丢失部分细节。",
   "Keep conversation transcripts": "保存对话记录",
   "Keep the words of each turn on this computer so search can show the conversation behind a memory. Turning this off stops keeping new turns.": "在本机保存每一轮对话的原文，以便搜索时显示记忆背后的对话。关闭后不再保存新的对话轮次。",
+  "Archive transcript events": "归档对话事件",
+  "Requires Memory capture and Keep conversation transcripts. Save messages, tool inputs and results locally with gzip and a SQLite text index. Archiving does not sync data or call a model. Search can return excerpts to your agent.": "需先开启“记忆捕获”和“保存对话记录”。使用 gzip 在本机压缩保存消息、工具输入和结果，并建立 SQLite 文本索引。归档时不会同步数据或调用模型。搜索时可能会向智能体返回摘录。",
   "Conversation signals": "对话信号",
   "After each turn, make one extra observer call to note corrections, commitments, frustration and overconfident claims. Turning this off skips that call.": "每轮对话结束后额外调用一次观察模型，记录纠正、承诺、不满和缺乏依据的断言。关闭后跳过这次调用。",
   "Tools excluded from recording": "不生成记录的工具",
