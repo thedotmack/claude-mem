@@ -25,6 +25,7 @@ import path from 'path';
 import type { Database } from 'bun:sqlite';
 import { readBranchHead, type BranchHead } from '../../utils/git-head.js';
 import { logger } from '../../utils/logger.js';
+import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
 
 export interface BranchScope {
   repoRoot: string;
@@ -68,7 +69,7 @@ function runGit(cwd: string, args: string[], stdin?: string, env?: Record<string
     const child = spawn('git', ['-C', cwd, ...args], {
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'ignore'],
-      ...(env ? { env: { ...process.env, ...env } } : {}),
+      ...(env ? { env: { ...sanitizeEnv(process.env), ...env } } : {}),
     });
     const timer = setTimeout(() => {
       child.kill('SIGKILL');

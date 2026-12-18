@@ -263,7 +263,7 @@ describe('resolveBranchScope', () => {
       const hidden = (await resolveBranchScope(dir))?.hiddenCommitShas ?? [];
       expect(hidden).toHaveLength(1);
       expect(tips).toContain(hidden[0]);
-    });
+    }, 30_000); // about 120 git commands: over Bun's default 5 s on a busy machine
 
     it('keeps it hidden when git has no merge-tree --write-tree', async () => {
       const r = published();
