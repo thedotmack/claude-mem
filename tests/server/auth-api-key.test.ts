@@ -203,6 +203,33 @@ describe('server API key auth', () => {
     expect(result.status).toBe(401);
   });
 
+  it('middleware blocks local-dev bypass for a non-loopback peer, whatever Host it sends', async () => {
+    const result = await runAuth({ authMode: 'local-dev', allowLocalDevBypass: true }, {
+      ip: '10.0.0.5', headers: { host: 'localhost:37777' },
+    });
+    expect(result.nexted).toBe(false);
+    expect(result.status).toBe(401);
+  });
+
+  it('middleware blocks local-dev bypass when only the Host header is not loopback', async () => {
+    const result = await runAuth({ authMode: 'local-dev', allowLocalDevBypass: true }, {
+      headers: { host: 'claude-mem.example.com' },
+    });
+    expect(result.nexted).toBe(false);
+    expect(result.status).toBe(401);
+  });
+
+  it.each([
+    ['Authorization', { authorization: 'Bearer cmem_wrong-key' }],
+    ['X-Api-Key', { 'x-api-key': 'cmem_wrong-key' }],
+  ])('middleware checks a key sent in %s instead of granting the local-dev bypass', async (_header, keyHeader) => {
+    const result = await runAuth({ authMode: 'local-dev', allowLocalDevBypass: true }, {
+      headers: { host: 'localhost:37777', ...keyHeader },
+    });
+    expect(result.nexted).toBe(false);
+    expect(result.status).toBe(403);
+  });
+
   it('middleware accepts bracketed IPv6 loopback host headers in explicit local-dev mode', async () => {
     const result = await runAuth({ authMode: 'local-dev', allowLocalDevBypass: true }, {
       ip: '::1', headers: { host: '[::1]:37777' },
