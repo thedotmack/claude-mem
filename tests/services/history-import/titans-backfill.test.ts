@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
 import { once } from 'node:events';
@@ -17,6 +18,7 @@ const answer = '<observation><type>correction</type><title>Archive first</title>
 const epoch = Date.parse('2021-03-01T00:00:00Z');
 const no = () => false;
 let store: SessionStore;
+let home: string; // Never scan the developer's own Claude Code and Codex transcripts.
 let settings = SettingsDefaultsManager.getAllDefaults();
 let sdk: number;
 let prompts: string[];
@@ -26,7 +28,7 @@ let reply: (prompt: string) => Promise<string>;
 let runner: TitansBackfill;
 function make(extra: Partial<ConstructorParameters<typeof TitansBackfill>[0]> = {}) {
   return new TitansBackfill({
-    store, shutdown: no, active: no, mode: () => mode, settings: () => settings, health: () => null,
+    store, home, shutdown: no, active: no, mode: () => mode, settings: () => settings, health: () => null,
     configured: () => async input => {
       paid++;
       return { text: await reply(input.prompt), model: 'configured' };
@@ -36,6 +38,7 @@ function make(extra: Partial<ConstructorParameters<typeof TitansBackfill>[0]> = 
   });
 }
 beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), 'titans-backfill-'));
   prompts = []; notified = []; paid = 0;
   settings = { ...SettingsDefaultsManager.getAllDefaults() };
   reply = async () => answer;
@@ -46,7 +49,10 @@ beforeEach(() => {
   store.updateMemorySessionId(sdk, 'mem');
   runner = make();
 });
-afterEach(() => store.close());
+afterEach(() => {
+  store.close();
+  rmSync(home, { recursive: true, force: true });
+});
 
 function add(n: number, text = 'Archive first', response = 'Understood', sessionDbId = sdk) {
   const id = store.saveUserPrompt(store.getSessionById(sessionDbId)!.content_session_id, n, text, sessionDbId,

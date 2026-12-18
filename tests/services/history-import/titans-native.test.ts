@@ -164,3 +164,48 @@ test('an old repeated prompt cannot cross a different checkout, a private anchor
   store.db.run('INSERT INTO private_prompt_turns VALUES (?, 1, ?)', [id, at]);
   expect(await scan()).toHaveLength(0);
 });
+
+test('repeated and growing Claude snapshots of one API reply are read once', async () => {
+  prepare('claude');
+  const reply = (id: string, text: string) => ({
+    type: 'assistant', sessionId: 'session', cwd, timestamp, message: { id, role: 'assistant', content: [{ type: 'text', text }] },
+  });
+  write(join(claude, 'session.jsonl'), [
+    message('user', 'ask'),
+    reply('a', 'Checking.'), reply('a', 'Checking.'), reply('a', 'Checking. Found it.'), reply('a', 'Checking.'),
+    reply('b', 'Checking.'),
+  ]);
+  expect((await scan()).map(turn => turn.assistantText)).toEqual(['Checking.\nFound it.\nChecking.']);
+});
+
+test('Codex turns that were aborted or stopped before a final answer are not exchanges', async () => {
+  prepare('codex');
+  const event = (type: string, fields = {}) => ({ type: 'event_msg', timestamp, payload: { type, turn_id: 'turn', ...fields } });
+  const prompt = { type: 'response_item', timestamp, payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'ask' }] } };
+  const says = (text: string, phase?: string) => ({ type: 'response_item', timestamp, payload: {
+    type: 'message', role: 'assistant', phase, content: [{ type: 'output_text', text }],
+  } });
+  const file = join(codex, 'rollout.jsonl');
+  const start = [{ type: 'session_meta', payload: { source: 'cli', id: 'session', cwd } }, event('task_started'), prompt];
+  const texts = async (...rows: unknown[]) => {
+    write(file, [...start, ...rows]);
+    return (await scan()).map(turn => turn.assistantText);
+  };
+  expect(await texts(says('looking', 'commentary'), event('turn_aborted'))).toEqual([]);
+  // Older rollouts have no phase, so a half-finished reply looks like a final one until the abort.
+  expect(await texts(says('looking'), event('turn_aborted'))).toEqual([]);
+  expect(await texts(says('looking', 'commentary'))).toEqual([]);
+  expect(await texts(says('looking', 'commentary'), says('done', 'final_answer'))).toEqual(['looking\ndone']);
+  expect(await texts(says('looking', 'commentary'), event('task_complete'))).toEqual(['looking']);
+});
+
+test('a Claude reply the user interrupted is not a finished exchange', async () => {
+  prepare('claude');
+  const file = join(claude, 'session.jsonl');
+  for (const marker of ['[Request interrupted by user]', '[Request interrupted by user for tool use]']) {
+    write(file, [message('user', 'ask'), message('assistant', 'half an ans'), message('user', [{ type: 'text', text: marker }])]);
+    expect(await scan()).toHaveLength(0);
+  }
+  write(file, [message('user', 'ask'), message('assistant', 'answer'), message('user', 'next')]);
+  expect(await scan()).toHaveLength(1);
+});

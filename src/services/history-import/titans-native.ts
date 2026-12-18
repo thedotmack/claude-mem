@@ -10,12 +10,12 @@ import { HOOK_MATCH_WINDOW_MS } from '../prompt-import/setup-scan.js';
 import { isStoredPromptTextCut, normalizeStoredPromptText } from '../sqlite/prompt-storage.js';
 import type { SessionStore } from '../sqlite/SessionStore.js';
 import { messageTime, plainTextBlocks, record, string } from './chat-shape.js';
-import { visibleClaudeRole } from './native-sources.js';
+import { unseenReplyText, visibleClaudeRole } from './native-sources.js';
 
 const MAX_BYTES = 256 * 1024 * 1024; // Same decompressed per-file bound as workspace imports.
 const directory = (value: unknown) => typeof value === 'string' ? value : ''; // Spaces can be part of a path.
 interface Source { path: string; valid: () => boolean }
-interface Exchange { userText: string; at: number; id: string; replies: string[]; untagged: boolean }
+interface Exchange { userText: string; at: number; id: string; replies: string[]; untagged: boolean; finished: boolean }
 
 // Reject links anywhere below the native profile, including replacements while
 // a local model was reading the turn. Don't trust the path from a DB record.
@@ -49,10 +49,11 @@ async function exchanges(path: string, platform: string, session: string, allowe
     current = undefined;
     if (!userText || !Number.isSafeInteger(at) || isInternalProtocolPayload(userText)
       || (platform === 'codex' && isCodexInternalPrompt(userText))) return;
-    current = { userText, at, id: string(id), replies: [], untagged };
+    current = { userText, at, id: string(id), replies: [], untagged, finished: platform !== 'codex' };
     turns.push(current);
   }
 
+  const seenReplies = new Map<string, Set<string>>();
   const rollout: string[] = [];
   let cwd = '';
   for await (const line of readLines(path, MAX_BYTES)) {
@@ -90,15 +91,27 @@ async function exchanges(path: string, platform: string, session: string, allowe
     const role = visibleClaudeRole(row, !!row.origin);
     if (row.type === 'user') {
       // End the previous exchange even for private, non-human and image-only prompts.
+      if (current && text.trim().startsWith('[Request interrupted by user')) current.finished = false;
       current = undefined;
       if (role && !/^<(?:command-|local-command-|task-notification>|system-reminder>)/i.test(text.trim())) {
         start(text, row.timestamp, row.uuid, !row.origin?.kind);
       }
-    } else if (role && text) current?.replies.push(text);
+    } else if (role && text && current) {
+      const id = string(message.id);
+      const seen = seenReplies.get(id) ?? new Set<string>();
+      if (id) seenReplies.set(id, seen);
+      const unseen = unseenReplyText(seen, text.trim());
+      if (unseen) current.replies.push(unseen);
+    }
   }
 
   for (const item of codexRolloutItems(rollout)) {
-    if (item.boundary) { current = undefined; continue; }
+    if (item.boundary) {
+      // Older rollouts have no phase, so an aborted reply can look final.
+      if ('aborted' in item && current) current.finished = false;
+      current = undefined;
+      continue;
+    }
     if (item.record.type === 'turn_context') {
       cwd = directory(item.item.cwd);
       if (!allowed(cwd)) current = undefined;
@@ -109,6 +122,7 @@ async function exchanges(path: string, platform: string, session: string, allowe
     }
     if (!current || (item.item.channel != null && item.item.channel !== 'final' && item.item.channel !== 'commentary')) continue;
     let answer = item.answer;
+    if (answer?.trim() || item.event === 'task_complete') current.finished = true;
     if (item.record.type === 'response_item' && item.item.role === 'assistant' && item.item.phase === 'commentary'
       && Array.isArray(item.item.content)) {
       const blocks: unknown[] = item.item.content;
@@ -189,7 +203,8 @@ export async function* nativeTitansTurns(store: SessionStore, excluded: string, 
       }
       for (const [promptId, turn] of matches) {
         if (!turn) continue;
-        const assistantText = stripMemoryTags(turn.replies.join('\n'));
+        // An unfinished turn still counts above, as a second occurrence of its prompt.
+        const assistantText = turn.finished ? stripMemoryTags(turn.replies.join('\n')) : '';
         const valid = () => file.valid() && match(turn) === promptId;
         if (assistantText && valid()) yield { promptId, userText: turn.userText, assistantText, valid };
       }

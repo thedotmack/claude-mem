@@ -37,6 +37,7 @@ interface Dependencies {
   local?: (model?: string) => Promise<ChatObserver>;
   mode?: () => ModeConfig;
   health?: typeof readObserverHealth;
+  home?: string;
 }
 
 function settings() {
@@ -137,7 +138,7 @@ export class TitansBackfill {
     // data_version sees other writers, total_changes sees this connection.
     const revision = () => store.db.query<{ v: string }, []>(
       "SELECT total_changes() || '/' || data_version AS v FROM pragma_data_version").get()!.v;
-    turns: for await (const candidate of candidates(store, through, excluded, stop)) {
+    turns: for await (const candidate of candidates(store, through, excluded, stop, this.deps.home)) {
       if (stop() || (result.scanned % 128 === 0 && !allowed())) { result.stopped = true; break; }
       if (!candidate.native) result.scanned++;
       const sourceRevision = options.apply ? revision() : null;

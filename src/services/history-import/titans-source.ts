@@ -25,7 +25,8 @@ export function lastPrompt(store: SessionStore): number {
 }
 
 /** Never retain a SQLite cursor or a read transaction across a model call. */
-export async function* candidates(store: SessionStore, through: number, excluded: string, stop: () => boolean): AsyncGenerator<Candidate> {
+export async function* candidates(store: SessionStore, through: number, excluded: string, stop: () => boolean,
+  home?: string): AsyncGenerator<Candidate> {
   const missing = new Set<number>();
   let cursor = 0;
   const page = store.db.query<{ id: number }, [number, number]>(
@@ -38,7 +39,7 @@ export async function* candidates(store: SessionStore, through: number, excluded
     await new Promise<void>(resolve => setImmediate(resolve));
   }
   if (missing.size && !stop()) {
-    for await (const native of nativeTitansTurns(store, excluded, undefined, missing, stop)) {
+    for await (const native of nativeTitansTurns(store, excluded, home, missing, stop)) {
       if (stop()) return;
       if (native.promptId <= through) yield { promptId: native.promptId, native };
     }
