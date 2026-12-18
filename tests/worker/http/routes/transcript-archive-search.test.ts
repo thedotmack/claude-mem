@@ -146,6 +146,32 @@ describe('Layer 3 local recall on an ordinary search miss', () => {
     expect(page.metaObservations).toEqual([note]);
   });
 
+  it('previews, searches and saves findings from a project merged into the requested one', async () => {
+    store.storeObservation('memory', options.project, {
+      type: 'discovery', title: 'Logs', subtitle: null, narrative: 'No details', facts: [],
+      concepts: [], files_read: [], files_modified: [],
+    }, 1, 0);
+    store.db.query("UPDATE observations SET merged_into_project = 'farm'").run();
+    expect(await (await preview({ project: 'farm' })).json()).toMatchObject({ events: 5, preview: true });
+    const [hit] = (await search({ project: 'farm', includeTranscripts: 'true' })).transcriptEvents;
+    const saved = await fetch(base + '/api/transcript/meta', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ project: 'farm', text: 'Recurring outage', sourceEventIds: [hit.eventId] }),
+    });
+    expect(saved.status).toBe(200);
+  });
+
+  it('does not apply an exclusion of the worker directory to a requested project', async () => {
+    const previous = process.env.CLAUDE_MEM_EXCLUDED_PROJECTS;
+    try {
+      process.env.CLAUDE_MEM_EXCLUDED_PROJECTS = process.cwd();
+      expect((await preview()).status).toBe(200);
+    } finally {
+      if (previous === undefined) delete process.env.CLAUDE_MEM_EXCLUDED_PROJECTS;
+      else process.env.CLAUDE_MEM_EXCLUDED_PROJECTS = previous;
+    }
+  });
+
   it('requires trusted local writes, a single enabled project and valid citations for every finding', async () => {
     const { eventId } = (await search()).transcriptEvents[0];
     const write = (patch = {}, headers = {}, suffix = '') => fetch(base + '/api/transcript/meta' + suffix, {

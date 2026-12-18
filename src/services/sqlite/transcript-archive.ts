@@ -194,19 +194,20 @@ export function readArchivedTurn(db: Database, input: Scope & Turn & { cursor?: 
 
 /** Scan persisted fragments independently of text matches. The cursor is an exclusive
  * archive event ID, including across session boundaries and after privacy deletions. */
-export function readArchiveSeries(db: Database, input: { project: string; cursor?: number; limit?: number }) {
+export function readArchiveSeries(db: Database, input: { projects: string[]; cursor?: number; limit?: number }) {
   const turns = new Map<string, Turn & { partial: boolean; sourceObservationIds: number[] }>();
   const cursor = input.cursor ?? 0;
   const limit = input.limit ?? 16;
-  if (!input.project.trim() || !Number.isSafeInteger(cursor) || cursor < 0 ||
+  if (!input.projects.length || !Number.isSafeInteger(cursor) || cursor < 0 ||
       !Number.isSafeInteger(limit) || limit < 1 || !installed(db)) {
     return { events: [] as ArchiveEvent[], turns: [], nextCursor: null };
   }
+  const where = scope(input);
   return db.transaction(() => {
     const count = Math.min(limit, 64);
     const rows = db.prepare(`SELECT ${COLUMNS} FROM ${FROM}
-      WHERE e.id > ? AND s.project = ? COLLATE NOCASE ORDER BY e.id LIMIT ?`)
-      .all(cursor, input.project, count + 1) as Row[];
+      WHERE e.id > ? AND ${where.sql} ORDER BY e.id LIMIT ?`)
+      .all(cursor, ...where.params, count + 1) as Row[];
     const events = rows.slice(0, count).map(row => {
       const event = unpack(row);
       const { sessionDbId, promptNumber } = event;

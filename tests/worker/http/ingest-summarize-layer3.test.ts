@@ -178,6 +178,22 @@ describe('default transcript evidence at Stop', () => {
     expect(read().partial).toBe(true);
   });
 
+  it('leaves session-memory files out, whether their path is relative or absolute', async () => {
+    start();
+    const readCall = (id: string, file_path: string) => [
+      { role: 'tool_use', toolName: 'Read', toolUseId: id, text: JSON.stringify({ file_path }) },
+      { role: 'tool_result', toolName: 'Read', toolUseId: id, text: 'contents of ' + file_path },
+    ];
+    await summarize({ transcriptTurn: { partial: false, events: [
+      { role: 'user', text: 'Ship it' },
+      ...readCall('relative', 'session-memory/foo.md'), ...readCall('absolute', '/home/me/session-memory/foo.md'),
+      ...readCall('source', 'src/session-memory.ts'),
+      { role: 'assistant', text: 'Released and tagged.' },
+    ] } });
+    expect(read().events.flatMap(e => e.toolUseId ?? [])).toEqual(['source', 'source']);
+    expect(read().partial).toBe(true);
+  });
+
   it('keeps live fragments when the native prompt belongs to a different turn', async () => {
     start();
     await stop('Wrong turn');

@@ -16,6 +16,7 @@ import { resolveSessionMode } from '../session/session-mode.js';
 import { SettingsDefaultsManager } from '../../../shared/SettingsDefaultsManager.js';
 import { isObserverCaptureEnabled } from '../../../shared/observer-capture.js';
 import { archiveTool, archiveReply } from '../archive-capture.js';
+import { isSessionMemoryFileCall } from '../../../shared/session-memory-file.js';
 import type { TranscriptTurn } from '../../../shared/archived-turn.js';
 import { keepTurnTranscript } from '../transcript-capture.js';
 import { observeConversationTurn, shouldObserveConversation } from '../conversation-observation.js';
@@ -256,15 +257,8 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
     return { ok: true, status: 'skipped', reason: `team_app_${teamAppHold}` };
   }
 
-  const fileOperationTools = new Set(['Edit', 'Write', 'Read', 'NotebookEdit']);
-  if (fileOperationTools.has(filterToolName) && payload.toolInput && typeof payload.toolInput === 'object') {
-    const input = payload.toolInput as { file_path?: string; notebook_path?: string; path?: unknown };
-    const filePath = input.file_path || input.notebook_path
-      || (platformSource === 'hermes' && typeof input.path === 'string' ? input.path : '');
-    if (filePath && filePath.includes('session-memory')
-      && (typeof filePath !== 'string' || /(?:^|[/\\])session-memory[/\\]/.test(filePath))) {
-      return { ok: true, status: 'skipped', reason: 'session_memory_meta' };
-    }
+  if (isSessionMemoryFileCall(filterToolName, payload.toolInput, platformSource)) {
+    return { ok: true, status: 'skipped', reason: 'session_memory_meta' };
   }
 
   const store = dbManager.getSessionStore();

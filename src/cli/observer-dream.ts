@@ -14,6 +14,7 @@ import { assertSchemaWriterCompatible, LATEST_SCHEMA_VERSION, openReaderDatabase
 import { localChatObserver } from '../services/history-import/local-observer.js';
 import type { ChatObserver } from '../services/history-import/replay.js';
 import { DreamError, runDynamicObservation, verify, type DynamicEmbeddings } from '../services/history-import/dynamic-observation.js';
+import { projectReadKeys, projectScopeSql } from '../services/sqlite/project-read-keys.js';
 import { readArchivedTurn, readArchiveSeries, saveMetaObservation, searchArchivedEvents, type ArchiveEvent } from '../services/sqlite/transcript-archive.js';
 
 export { DreamError };
@@ -67,17 +68,19 @@ function parse(args: string[]) {
   }
 }
 
-function readPage(db: Database, input: ReturnType<typeof parse>, settingsPath: string) {
+function readPage(db: Database, input: ReturnType<typeof parse>, settingsPath: string, checkoutPath?: string) {
   if (loadDocument(settingsPath).error) throw new DreamError('Unreadable local settings.');
   const settings = SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true });
   if (settings.CLAUDE_MEM_RUNTIME !== 'worker' || settings.CLAUDE_MEM_WORKER_URL.trim() ||
-      !isTranscriptArchiveEnabled(settings) ||
-      isProjectExcluded(input.project, settings.CLAUDE_MEM_EXCLUDED_PROJECTS) ||
-      isProjectExcluded(process.cwd(), settings.CLAUDE_MEM_EXCLUDED_PROJECTS)) {
+      !isTranscriptArchiveEnabled(settings)) {
     throw new DreamError('Dreaming requires local transcript archiving enabled for this project.');
   }
+  // The same keys archive search reads: every stored spelling, and the projects merged into this one.
+  const projects = projectReadKeys(db, [input.project]);
+  if ([...projects, ...(checkoutPath ? [checkoutPath] : [])].some(key => isProjectExcluded(key, settings.CLAUDE_MEM_EXCLUDED_PROJECTS))) {
+    throw new DreamError('This project is excluded from observation.');
+  }
 
-  const projects = [input.project];
   const matches = input.range || input.dynamic ? [] : searchArchivedEvents(db, { projects, query: input.question, limit: MAX_MATCHES })
     .map(({ sessionDbId, promptNumber, sequence, eventId, partial }) => ({ sessionDbId, promptNumber, sequence, eventId, partial }));
   // Search hits can land late in a long turn. Start just before each hit, including the
@@ -96,7 +99,7 @@ function readPage(db: Database, input: ReturnType<typeof parse>, settingsPath: s
   let next: { from?: number; cursor?: number } | null = null;
   const scan = input.dynamic && !range;
   if (scan) {
-    const series = readArchiveSeries(db, { project: input.project, cursor: input.cursor, limit: PAGE_EVENTS });
+    const series = readArchiveSeries(db, { projects, cursor: input.cursor, limit: PAGE_EVENTS });
     for (const event of series.events) events.set(event.eventId, event);
     for (const turn of series.turns) {
       if (turn.partial) incompleteTurns.push({ sessionDbId: turn.sessionDbId, promptNumber: turn.promptNumber });
@@ -124,22 +127,19 @@ function readPage(db: Database, input: ReturnType<typeof parse>, settingsPath: s
     }
   }
   if (input.range && !events.size) throw new DreamError('No archived events found for this project, session and turn range.');
-  // SQLite accepts case variants of the key. Check original spellings against project globs, too.
   const ordered = [...events.values()];
-  if (ordered.some(event => isProjectExcluded(event.project, settings.CLAUDE_MEM_EXCLUDED_PROJECTS))) {
-    throw new DreamError('This project is excluded from observation.');
-  }
   if (ordered.some(event => event.toolName && isToolSkipped(event.toolName, settings.CLAUDE_MEM_SKIP_TOOLS))) {
     throw new DreamError('This archive page contains a tool now excluded from observation.');
   }
-  const observations = db.query<ObservationTitle, [string, string]>(
+  const where = projectScopeSql('observations', projects, { includeMerged: false });
+  const observations = db.query<ObservationTitle, string[]>(
     `SELECT id, prompt_number AS promptNumber, substr(title,1,160) AS title FROM observations
-     WHERE project = ? COLLATE NOCASE AND id IN (SELECT value FROM json_each(?)) AND title IS NOT NULL ORDER BY id DESC LIMIT 8`,
-  ).all(input.project, JSON.stringify([...observationSessions.keys()]))
+     WHERE ${where.sql} AND id IN (SELECT value FROM json_each(?)) AND title IS NOT NULL ORDER BY id DESC LIMIT 8`,
+  ).all(...where.params, JSON.stringify([...observationSessions.keys()]))
     .map(row => ({ ...row, sessionDbId: observationSessions.get(row.id) }));
   if (!scan) ordered.sort((a, b) =>
     a.sessionDbId - b.sessionDbId || a.promptNumber - b.promptNumber || a.sequence - b.sequence);
-  return { events: ordered, matches: range || scan ? undefined : matches, observations, incompleteTurns, next };
+  return { projects, events: ordered, matches: range || scan ? undefined : matches, observations, incompleteTurns, next };
 }
 
 const INSTRUCTIONS = `Re-observe the supplied historical evidence for the requested question, or find durable insights if no question was given.
@@ -152,6 +152,8 @@ Cite only provided event IDs. Include only prior observation IDs that informed t
 interface DreamDependencies {
   dbPath?: string;
   settingsPath?: string;
+  /** The caller's checkout, when known. Its exclusion applies too. The worker has none of its own. */
+  checkoutPath?: string;
   embeddings?: DynamicEmbeddings;
   observer?: (model?: string) => Promise<ChatObserver>;
   isCancelled?: () => boolean;
@@ -167,7 +169,7 @@ export async function dreamFromArchive(args: string[], deps: DreamDependencies =
       assertSchemaWriterCompatible(db, LATEST_SCHEMA_VERSION);
       db.run('PRAGMA foreign_keys = ON');
     }
-    const page = db.transaction(() => readPage(db, input, path))();
+    const page = db.transaction(() => readPage(db, input, path, deps.checkoutPath))();
     // The archive already splits long events. Keep each model call small enough for the history importer's local model.
     const windows: ArchiveEvent[][] = [];
     let size = 0;
@@ -198,7 +200,7 @@ export async function dreamFromArchive(args: string[], deps: DreamDependencies =
     const observer = await (deps.observer ?? localChatObserver)(input.model);
     const assertCurrent = db.transaction(() => {
       checkCancellation();
-      if (JSON.stringify(readPage(db, input, path)) !== JSON.stringify(page)) {
+      if (JSON.stringify(readPage(db, input, path, deps.checkoutPath)) !== JSON.stringify(page)) {
         throw new DreamError('Archive evidence changed during observation. Preview the range again.');
       }
     });
@@ -232,7 +234,7 @@ export async function dreamFromArchive(args: string[], deps: DreamDependencies =
       assertCurrent();
       return verified.map(item => {
         if (!input.save) return item;
-        const saved = saveMetaObservation(db, { project: input.project, question: input.question, text: item.text,
+        const saved = saveMetaObservation(db, { projects: page.projects, question: input.question, text: item.text,
           sourceEventIds: item.sourceEventIds, sourceObservationIds: item.sourceObservationIds });
         return { ...item, id: saved.id };
       });
@@ -247,7 +249,7 @@ export async function dreamFromArchive(args: string[], deps: DreamDependencies =
 export async function runObserverDream(args: string[], deps: DreamDependencies = {}): Promise<number> {
   if (args.includes('--help') || args.includes('-h')) { console.log(HELP); return 0; }
   try {
-    const result = await dreamFromArchive(args, deps);
+    const result = await dreamFromArchive(args, { checkoutPath: process.cwd(), ...deps });
     process.stdout.write(JSON.stringify(result) + '\n');
     return 0;
   } catch (err) {

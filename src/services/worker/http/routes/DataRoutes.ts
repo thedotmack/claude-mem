@@ -506,11 +506,11 @@ export class DataRoutes extends BaseRouteHandler {
     try {
       const store = this.dbManager.getSessionStore();
       // SQLite matches citations with NOCASE. Check stored spellings as on transcript reads.
-      const excluded = settings.CLAUDE_MEM_EXCLUDED_PROJECTS;
-      if (excluded && projectReadKeysFor(store, input.project, undefined).some(key => isProjectExcluded(key, excluded))) {
+      const projects = projectReadKeysFor(store, input.project, undefined);
+      if (projects.some(key => isProjectExcluded(key, settings.CLAUDE_MEM_EXCLUDED_PROJECTS))) {
         return this.badRequest(res, 'Transcript archive unavailable for this project.');
       }
-      res.json(saveMetaObservation(store.db, input));
+      res.json(saveMetaObservation(store.db, { ...input, projects }));
     } catch {
       this.badRequest(res, 'Cannot save this finding. Check the source events, observations and their project.');
     }

@@ -156,14 +156,14 @@ it('limits dynamic scans to one project, includes partial events, and resumes ex
   saveArchivedTurn(store.db, { sessionDbId, promptNumber: 2, events: [{ role: 'user', text: 'Retry.' }] });
   args = ['--project', 'builds', '--question', 'Which remedy masks outages?', '--dynamic'];
   const first = await run();
-  const archived = readArchiveSeries(store.db, { project: 'builds', limit: 64 });
+  const archived = readArchiveSeries(store.db, { projects: ['builds'], limit: 64 });
   expect(archived.events).toHaveLength(17);
   expect(archived.turns).toMatchObject([{ sessionDbId }, { sessionDbId: second, partial: true }, { sessionDbId }]);
   const cursor = archived.events[15].eventId;
   expect(first).toMatchObject({ events: 16, next: { cursor }, coverageComplete: false, maxCalls: 6 });
   const secondPage = await run('--cursor', String(cursor));
   expect(secondPage).toMatchObject({ events: 1, next: null, coverageComplete: false });
-  expect(readArchiveSeries(store.db, { project: 'builds', cursor }).events).toEqual(archived.events.slice(16));
+  expect(readArchiveSeries(store.db, { projects: ['builds'], cursor }).events).toEqual(archived.events.slice(16));
   expect(observer).not.toHaveBeenCalled();
 });
 
@@ -365,4 +365,33 @@ it('falls back to temporary FTS and rejects out-of-range answer citations before
     },
   })).rejects.toThrow('unknown finding');
   expect(readArchivedTurn(store.db, scope()).metaObservations).toHaveLength(0);
+});
+
+it('replays, cites and saves the history of a project merged into the requested one', async () => {
+  const id = store.storeObservation('memory-builds', 'builds', {
+    title: 'Stream repaired', type: 'bugfix', subtitle: null, narrative: null, facts: [],
+    concepts: [], files_read: [], files_modified: [],
+  }, 1).id;
+  store.db.query("UPDATE observations SET merged_into_project = 'platform' WHERE project = 'builds'").run();
+  const target = store.createSDKSession('platform-session', 'platform', 'Ship it.');
+  saveArchivedTurn(store.db, { sessionDbId: target, promptNumber: 1, events: [{ role: 'user', text: 'Ship it.' }] });
+
+  args = ['--project', 'platform', '--question', 'Which remedy masks outages?', '--dynamic'];
+  expect(await run()).toMatchObject({ events: 5, coverageComplete: true });
+
+  args = ['--project', 'platform', '--session-db-id', String(sessionDbId), '--from', '1'];
+  const result = finding([id]);
+  observe.mockResolvedValue(JSON.stringify([result]));
+  expect(await run('--apply', '--save')).toMatchObject({ events: 4, findings: [{ sourceObservationIds: [id] }] });
+  expect(readArchivedTurn(store.db, scope()).metaObservations).toMatchObject([{ text: result.text, sourceObservationIds: [id] }]);
+
+  // Excluding the source project still withholds its evidence from the merged one.
+  settings({ CLAUDE_MEM_EXCLUDED_PROJECTS: 'builds' });
+  await expect(run('--apply')).rejects.toThrow('excluded');
+});
+
+it('honors the exclusion of the checkout it was asked about, not the process directory', async () => {
+  settings({ CLAUDE_MEM_EXCLUDED_PROJECTS: process.cwd() });
+  expect(await run()).toMatchObject({ preview: true, events: 4 });
+  await expect(dreamFromArchive(args, { dbPath, settingsPath, observer, checkoutPath: process.cwd() })).rejects.toThrow('excluded');
 });

@@ -10,7 +10,8 @@ export interface MetaObservation {
 }
 
 interface MetaInput extends Omit<MetaObservation, 'id'> {
-  project: string;
+  /** Every key the project reads, including projects merged into it. */
+  projects: string[];
   platformSource?: string;
   question?: string;
 }
@@ -85,7 +86,7 @@ function sourceIds(ids: number[]): number[] {
 export function saveMetaObservation(db: Database, input: MetaInput): MetaObservation {
   const sourceEventIds = sourceIds(input.sourceEventIds);
   const sourceObservationIds = sourceIds(input.sourceObservationIds);
-  if (!sourceEventIds.length || !input.project?.trim() || !input.text || input.text.length > 4000 ||
+  if (!sourceEventIds.length || !input.projects.length || !input.text || input.text.length > 4000 ||
     (input.question?.length ?? 0) > 2000) throw new Error('Invalid meta-observation');
   const text = stripMemoryTags(input.text);
   if (!text) throw new Error('Missing meta-observation text');
@@ -98,8 +99,8 @@ export function saveMetaObservation(db: Database, input: MetaInput): MetaObserva
       SELECT e.session_db_id, e.prompt_number
       FROM transcript_events e JOIN sdk_sessions s ON s.id = e.session_db_id
       WHERE e.id IN (SELECT value FROM json_each(?))
-        AND s.project = ? COLLATE NOCASE AND (? IS NULL OR s.platform_source = ?)
-    `).all(JSON.stringify(sourceEventIds), input.project, input.platformSource ?? null, input.platformSource ?? null);
+        AND s.project COLLATE NOCASE IN (SELECT value FROM json_each(?)) AND (? IS NULL OR s.platform_source = ?)
+    `).all(JSON.stringify(sourceEventIds), JSON.stringify(input.projects), input.platformSource ?? null, input.platformSource ?? null);
     if (events.length !== sourceEventIds.length || events.some(e => e.session_db_id !== events[0].session_db_id)) {
       throw new Error('Unavailable transcript sources');
     }

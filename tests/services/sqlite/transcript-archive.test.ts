@@ -64,7 +64,7 @@ describe('local transcript archive', () => {
     write();
     const id = search()[0].eventId;
     const note = saveMetaObservation(store.db, {
-      project: 'demo', text: 'Rollout blocker', sourceEventIds: [id], sourceObservationIds: [],
+      projects: ['demo'], text: 'Rollout blocker', sourceEventIds: [id], sourceObservationIds: [],
     });
     write();
     appendArchivedEvents(store.db, turn, 'reply', [{ role: 'assistant', text: 'late arrival' }]);
@@ -80,7 +80,7 @@ describe('local transcript archive', () => {
     it('forgets payloads, terms and derived notes after erasing ' + table, () => {
       write();
       saveMetaObservation(store.db, {
-        project: 'demo', text: 'blocker', sourceEventIds: [search()[0].eventId], sourceObservationIds: [],
+        projects: ['demo'], text: 'blocker', sourceEventIds: [search()[0].eventId], sourceObservationIds: [],
       });
       store.db.run('DELETE FROM ' + table);
       appendArchivedEvents(store.db, { ...turn, requireLivePrompt: true }, 'reply', [{ role: 'assistant', text: 'late' }]);

@@ -6,7 +6,7 @@ import {
 
 let db: Database;
 const note = {
-  project: 'alpha', text: 'Prefer push notifications', sourceEventIds: [1, 2], sourceObservationIds: [11],
+  projects: ['alpha'], text: 'Prefer push notifications', sourceEventIds: [1, 2], sourceObservationIds: [11],
 };
 const query = { projects: ['alpha'], match: '"notifications"', limit: 3 };
 
@@ -65,7 +65,7 @@ it('rejects unrelated observations, stale IDs, mixed sessions and out-of-scope w
     { sourceEventIds: [] }, { sourceEventIds: [1, 2, 3] }, { sourceEventIds: [1, 4] }, { sourceEventIds: [1, 999] },
     { sourceObservationIds: [12] }, { sourceObservationIds: [13] }, { sourceObservationIds: [11, 14] },
     { sourceObservationIds: [15] }, { sourceObservationIds: [11, 999] }, { sourceObservationIds: [1.5] },
-    { project: 'beta' }, { platformSource: 'codex' }, { text: '<private>secret</private>' },
+    { projects: [] }, { projects: ['beta'] }, { platformSource: 'codex' }, { text: '<private>secret</private>' },
   ]) expect(() => saveMetaObservation(db, { ...note, ...patch })).toThrow();
   expect(searchMetaObservations(db, query)).toEqual([]);
   expect(db.query('SELECT COUNT(*) AS n FROM transcript_meta_events').get()).toEqual({ n: 0 });

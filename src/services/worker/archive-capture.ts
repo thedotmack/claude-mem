@@ -2,6 +2,7 @@ import type { Database } from 'bun:sqlite';
 import { randomUUID } from 'node:crypto';
 import { isTranscriptArchiveEnabled, type TranscriptEvent, type TranscriptTurn } from '../../shared/archived-turn.js';
 import { isToolSkipped } from '../../shared/is-tool-skipped.js';
+import { isSessionMemoryFileCall } from '../../shared/session-memory-file.js';
 import { isShellCommandSkipped } from '../../shared/shell-command-skip.js';
 import { isRecursiveMemoryTool, isExplicitMemoryWrite } from '../../shared/memory-retrieval-tools.js';
 import { teamBrainConnection } from '../../shared/teambrain.js';
@@ -40,7 +41,9 @@ function allowedCall(db: Database, settings: SettingsDefaults, address: Address,
     || isToolSkipped(toolName, settings.CLAUDE_MEM_SKIP_TOOLS)) return false;
   let args: unknown;
   try { args = JSON.parse(event.text); } catch { args = { command: event.text }; }
-  if (isShellCommandSkipped(toolName, args, settings) || /[/\\]session-memory[/\\]/.test(event.text)) return false;
+  // The text check also covers shell commands that name an absolute session-memory path.
+  if (isShellCommandSkipped(toolName, args, settings) || isSessionMemoryFileCall(toolName, args)
+    || /[/\\]session-memory[/\\]/.test(event.text)) return false;
   // Shared folders can exclude apps. Require the receipt that passed the
   // normal TeamBrain and media gates, without another network call.
   if (teamBrainConnection(settings)) {
