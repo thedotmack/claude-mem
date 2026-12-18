@@ -32,12 +32,12 @@ OpenRouter actively supports democratizing AI access by offering free models. Th
 
 | Model | ID | Parameters | Context | Best For |
 |-------|------|------------|---------|----------|
-| **Meta Muse Ember 1.1** | `meta/muse-ember-1.1:free` | — | 1M | Default; high-volume coding and agent work |
-| **Google Gemma 4 31B** | `google/gemma-4-31b-it:free` | 31B | 256K | Coding and general observations |
-| **NVIDIA Nemotron 3 Ultra** | `nvidia/nemotron-3-ultra-550b-a55b:free` | 550B (55B active, MoE) | 1M | Reasoning, orchestration |
+| **NVIDIA Nemotron 3.5 Super VL** | `nvidia/nemotron-3.5-super-vl:free` | 120B (12B active, MoE) | 1M | Default; coding and general observations |
+| **NVIDIA Nemotron 3.5 Lightning** | `nvidia/nemotron-3.5-lightning:free` | 30B (3B active, MoE) | 1M | High-volume agent work |
+| **Recursive Flint 1.1** | `recursive/flint-v1.1:free` | — | 262K | An option from another provider |
 
 <Note>
-**Default Model**: Claude-mem uses `meta/muse-ember-1.1:free` by default, a lightweight execution model tuned for high-volume coding and agent work, with a 1M-token context window.
+**Default Model**: Claude-mem uses `nvidia/nemotron-3.5-super-vl:free` by default, an open mixture-of-experts model with a 1M-token context window.
 </Note>
 
 ### Free Model Considerations
@@ -74,7 +74,7 @@ All free models support:
 |---------|--------|---------|-------------|
 | `CLAUDE_MEM_PROVIDER` | `claude`, `codex`, `gemini`, `openrouter`, `openai-compatible` | `claude` | AI provider for observation extraction |
 | `CLAUDE_MEM_OPENROUTER_API_KEY` | string | — | Your OpenRouter API key |
-| `CLAUDE_MEM_OPENROUTER_MODEL` | string or array | `meta/muse-ember-1.1:free` | Model identifier, or a list to fall back through (see [Model fallbacks](#model-fallbacks)) |
+| `CLAUDE_MEM_OPENROUTER_MODEL` | string or array | `nvidia/nemotron-3.5-super-vl:free` | Model identifier, or a list to fall back through (see [Model fallbacks](#model-fallbacks)) |
 | `CLAUDE_MEM_OPENROUTER_BASE_URL` | string | — | Optional: custom OpenAI-compatible base URL, set in the settings file or environment only (see [Custom OpenAI-compatible gateways](#custom-openai-compatible-gateways)) |
 | `CLAUDE_MEM_OPENROUTER_SITE_URL` | string | — | Optional: URL for analytics attribution |
 | `CLAUDE_MEM_OPENROUTER_REASONING_EFFORT` | `none`, `minimal`, `low`, `medium`, `high` | — | Optional: reasoning effort for openrouter.ai models. `none` turns reasoning off, the fix for a model that spends the output budget thinking and answers with nothing. Every other value is sent as a reasoning token cap (`reasoning.max_tokens`: 455, 1,024, 4,096 or 16,384 tokens, matching OpenRouter's effort shares at the default 4,096-token answer cap) and added to `max_tokens`, so thinking cannot use the answer's budget. Summary turns cap a set effort at `low`. Unset sends nothing. Never sent to custom base URLs or the claude-mem observer |
@@ -106,7 +106,7 @@ Edit `~/.claude-mem/settings.json`:
 {
   "CLAUDE_MEM_PROVIDER": "openrouter",
   "CLAUDE_MEM_OPENROUTER_API_KEY": "sk-or-v1-your-key-here",
-  "CLAUDE_MEM_OPENROUTER_MODEL": "meta/muse-ember-1.1:free"
+  "CLAUDE_MEM_OPENROUTER_MODEL": "nvidia/nemotron-3.5-super-vl:free"
 }
 ```
 
@@ -201,13 +201,14 @@ This applies to every endpoint the provider serves: openrouter.ai, the claude-me
 
 ### Free Models
 
-**Recommended**: `meta/muse-ember-1.1:free` (the default)
+**Recommended**: `nvidia/nemotron-3.5-super-vl:free` (the default)
 - 1M-token context window handles large observations
-- Served by two providers (Meta and Google), so a single provider dropping the model does not take the default down
+- Had the lowest error rate of the widely used free models in claude-mem's own telemetry (December 2026)
+- OpenRouter can stop serving a free model without notice. List a second one to keep memory running (see [Model fallbacks](#model-fallbacks))
 
 **Alternatives**:
-- `google/gemma-4-31b-it:free` - Dense 31B model, 256K context
-- `nvidia/nemotron-3-ultra-550b-a55b:free` - 1M context, strong reasoning
+- `nvidia/nemotron-3.5-lightning:free` - 1M context, tuned for high-volume agent work
+- `recursive/flint-v1.1:free` - 262K context, from another provider
 
 ### Premium Models (Higher Quality/Speed)
 
@@ -232,7 +233,7 @@ Logs include detailed usage information:
 
 ```
 OpenRouter API usage: {
-  model: "meta/muse-ember-1.1:free",
+  model: "nvidia/nemotron-3.5-super-vl:free",
   inputTokens: 2500,
   outputTokens: 1200,
   totalTokens: 3700,
@@ -320,7 +321,7 @@ The observer reports `OpenRouter model unavailable` when OpenRouter says the con
 - Use the `:free` suffix for free model variants
 - Model IDs are case-sensitive
 
-If you were still on a retired default (`xiaomi/mimo-v2-flash:free` or `cohere/north-mini-code:free`), claude-mem already moved you to `meta/muse-ember-1.1:free` the first time it loaded your settings.
+If you were still on a retired default (`xiaomi/mimo-v2-flash:free`, `cohere/north-mini-code:free` or `meta/muse-ember-1.1:free`), claude-mem already moved you to `nvidia/nemotron-3.5-super-vl:free` the first time it loaded your settings.
 
 ### High Token Usage
 
@@ -353,7 +354,7 @@ Content-Type: application/json
 **Request Format**:
 ```json
 {
-  "model": "meta/muse-ember-1.1:free",
+  "model": "nvidia/nemotron-3.5-super-vl:free",
   "messages": [
     {"role": "system", "content": "..."},
     {"role": "user", "content": "..."}
@@ -375,7 +376,7 @@ Content-Type: application/json
 | **Setup** | Automatic | API key required | API key required |
 
 <Tip>
-**Recommendation**: The claude-mem observer (chosen at install) is the easiest way to run memory off-plan. Bringing your own key? Start with the free `meta/muse-ember-1.1:free` model. If you need higher quality or encounter rate limits, switch to a premium model or the Claude provider.
+**Recommendation**: The claude-mem observer (chosen at install) is the easiest way to run memory off-plan. Bringing your own key? Start with the free `nvidia/nemotron-3.5-super-vl:free` model. If you need higher quality or encounter rate limits, switch to a premium model or the Claude provider.
 </Tip>
 
 ## Next Steps
