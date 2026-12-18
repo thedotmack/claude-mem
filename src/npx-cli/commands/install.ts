@@ -1753,9 +1753,6 @@ export const CLAUDE_MODEL_CHOICES: ReadonlySet<string> = new Set([
   'haiku',
   'sonnet',
   'opus',
-  'claude-haiku-4-5-20251001',
-  'claude-sonnet-5',
-  'claude-opus-4-8',
 ]);
 
 /** `interactive: false` keeps the defaults (or `--model`) without asking: the browser funnel's At Home branch. */
