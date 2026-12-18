@@ -88,11 +88,14 @@ function liveOtherBranchTips(forEachRef: string, currentRef: string, headSha: st
 }
 
 /**
- * Tips whose changes are already in HEAD: the branch changes something since
- * it forked, and merging it into HEAD would leave HEAD's tree as it is. That
- * is what a squash or rebase merge leaves behind, since the branch's own
- * commits never enter HEAD's history. A branch with no net change (empty
- * commits, or a change and its revert) is not landed. A conflict, an unrelated
+ * Tips whose changes are already in HEAD: the branch has a net change against
+ * its merge base with HEAD, and merging it into HEAD would leave HEAD's tree as
+ * it is. That is what a squash or rebase merge leaves behind, since the
+ * branch's own commits never enter HEAD's history. A branch with no net change
+ * against that merge base (empty commits, or a change and its revert) is not
+ * landed. Judged per branch: an experiment and its revert stacked on a
+ * squash-merged branch still net to the landed work, so that branch counts as
+ * landed and the experiment's memories show. A conflict, an unrelated
  * history, a git without `merge-tree --write-tree` (before 2.38), an error or a
  * timeout counts as not landed, so the branch stays hidden.
  * `merge-tree` stores the trees it builds; for a landed branch they already

@@ -115,7 +115,7 @@ describe('resolveBranchScope', () => {
     it('shows it once its pull request was squash-merged', async () => {
       const r = published();
       landOnMain(r, other => {
-        git(other, 'merge', '-q', '--squash', 'origin/feature');
+        git(other, ...id, 'merge', '-q', '--squash', 'origin/feature');
         git(other, ...id, 'commit', '-q', '-m', 'Feature (#1)');
       });
       expect(await resolveBranchScope(r.dir)).toBeNull();
@@ -151,7 +151,7 @@ describe('resolveBranchScope', () => {
       git(r.dir, 'checkout', '-q', '-b', 'follow-up', 'feature');
       const followUp = commit(r.dir, 'follow-up-work');
       landOnMain(r, other => {
-        git(other, 'merge', '-q', '--squash', 'origin/feature');
+        git(other, ...id, 'merge', '-q', '--squash', 'origin/feature');
         git(other, ...id, 'commit', '-q', '-m', 'Feature (#1)');
       });
       expect((await resolveBranchScope(r.dir))?.hiddenCommitShas).toEqual([followUp]);
@@ -217,7 +217,7 @@ describe('resolveBranchScope', () => {
     it('still reports other branch work outside history for unstamped reads', async () => {
       const r = published();
       landOnMain(r, other => {
-        git(other, 'merge', '-q', '--squash', 'origin/feature');
+        git(other, ...id, 'merge', '-q', '--squash', 'origin/feature');
         git(other, ...id, 'commit', '-q', '-m', 'Feature (#1)');
       });
       const head = readBranchHead(r.dir)!;
@@ -227,6 +227,24 @@ describe('resolveBranchScope', () => {
       git(r.dir, 'branch', '-q', '-D', 'feature');
       resetBranchScopeCacheForTests();
       expect(await otherBranchesOutsideHistory(head)).toBe(false);
+    });
+
+    it('shows a reverted experiment stacked on a squash-merged branch (known per-branch limit)', async () => {
+      // `follow` adds an experiment to feature and reverts it. Its net change
+      // against the merge base with main is feature's work, which landed, so
+      // follow counts as landed and the experiment and its revert show on main.
+      // Archived events stay closed: follow is still outside main's history.
+      const r = published();
+      git(r.dir, 'checkout', '-q', '-b', 'follow', 'feature');
+      const experiment = commit(r.dir, 'experiment');
+      git(r.dir, ...id, 'revert', '--no-edit', 'HEAD');
+      landOnMain(r, other => {
+        git(other, ...id, 'merge', '-q', '--squash', 'origin/feature');
+        git(other, ...id, 'commit', '-q', '-m', 'Feature (#1)');
+      });
+      expect(git(r.dir, 'branch', '--contains', experiment, '--list', 'main')).toBe('');
+      expect(await resolveBranchScope(r.dir)).toBeNull();
+      expect(await otherBranchesOutsideHistory(readBranchHead(r.dir)!)).toBe(true);
     });
 
     it('checks at most 16 branches for having landed; the rest stay hidden', async () => {
@@ -239,7 +257,7 @@ describe('resolveBranchScope', () => {
         git(dir, 'checkout', '-q', '-b', `b${i}`, 'main');
         tips.push(commit(dir, `b${i}`));
         git(dir, 'checkout', '-q', 'main');
-        git(dir, 'merge', '-q', '--squash', `b${i}`);
+        git(dir, ...id, 'merge', '-q', '--squash', `b${i}`);
         git(dir, ...id, 'commit', '-q', '-m', `b${i} (#${i})`);
       }
       const hidden = (await resolveBranchScope(dir))?.hiddenCommitShas ?? [];
@@ -250,7 +268,7 @@ describe('resolveBranchScope', () => {
     it('keeps it hidden when git has no merge-tree --write-tree', async () => {
       const r = published();
       landOnMain(r, other => {
-        git(other, 'merge', '-q', '--squash', 'origin/feature');
+        git(other, ...id, 'merge', '-q', '--squash', 'origin/feature');
         git(other, ...id, 'commit', '-q', '-m', 'Feature (#1)');
       });
       // A git before 2.38 rejects these arguments with a usage error.
@@ -270,7 +288,7 @@ describe('resolveBranchScope', () => {
     it('keeps it hidden when merging it into this branch would conflict', async () => {
       const r = published();
       landOnMain(r, other => {
-        git(other, 'merge', '-q', '--squash', 'origin/feature');
+        git(other, ...id, 'merge', '-q', '--squash', 'origin/feature');
         git(other, ...id, 'commit', '-q', '-m', 'Feature (#1)');
         // main later rewrites a line the branch added: merging the branch conflicts.
         writeFileSync(path.join(other, 'feature-two.txt'), 'changed on main');

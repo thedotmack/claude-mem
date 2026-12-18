@@ -284,7 +284,7 @@ describe('Layer 3 local recall on an ordinary search miss', () => {
       git('add', '.');
       commit('feature');
       git('checkout', '-q', 'main');
-      git('merge', '-q', '--squash', 'feature');
+      git('-c', 'user.name=test', '-c', 'user.email=t@example.org', 'merge', '-q', '--squash', 'feature');
       commit('Feature (#1)');
       const head = { headRepo: dir, headBranch: 'main', headSha: git('rev-parse', 'HEAD') };
       expect((await search(head)).transcriptEvents).toBeUndefined();
