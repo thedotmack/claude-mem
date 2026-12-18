@@ -1,7 +1,7 @@
 import { describe, it, expect, mock } from 'bun:test';
 import type { Request, Response } from 'express';
 import { SearchRoutes } from '../../../../src/services/worker/http/routes/SearchRoutes.js';
-import { SEMANTIC_CONTEXT_MAX_QUERY_CHARS } from '../../../../src/shared/semantic-context.js';
+import { prepareSemanticInjectQuery, SEMANTIC_CONTEXT_MAX_QUERY_CHARS } from '../../../../src/shared/semantic-context.js';
 
 type SemanticHandler = (req: Request, res: Response) => void;
 
@@ -65,5 +65,14 @@ describe('/api/context/semantic query preparation (#7399)', () => {
     const exact = 'w'.repeat(SEMANTIC_CONTEXT_MAX_QUERY_CHARS);
     const query = await searchedQuery({ q: exact });
     expect(query).toBe(exact);
+  });
+
+  it('reads a prompt full of unclosed tags in linear time', () => {
+    // 1 MB of tag openings that never close. A pattern that rescans to the end
+    // for each one needs over 10 s here; the linear one needs a few ms.
+    const malformed = '<agent-message '.repeat(70_000);
+    const startedAt = performance.now();
+    expect(prepareSemanticInjectQuery(malformed)).toHaveLength(SEMANTIC_CONTEXT_MAX_QUERY_CHARS);
+    expect(performance.now() - startedAt).toBeLessThan(1_000);
   });
 });

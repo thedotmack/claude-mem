@@ -13,7 +13,8 @@ export const SEMANTIC_CONTEXT_MAX_LIMIT = 20;
  */
 export const SEMANTIC_CONTEXT_MAX_QUERY_CHARS = 1500;
 
-const AGENT_MESSAGE_TAG = /<\/?agent-message\b[^>]*>/g;
+// `[^<>]` stops an unclosed tag at the next `<`, so a malformed prompt costs linear time.
+const AGENT_MESSAGE_TAG = /<\/?agent-message\b[^<>]*>/g;
 
 /**
  * What the worker searches a semantic-inject prompt on: a subagent hand-back
