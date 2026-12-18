@@ -7,6 +7,7 @@ import { resolveDataDir } from '../shared/paths.js';
 import { sanitizeEnv } from '../supervisor/env-sanitizer.js';
 import { loadFromFileOnce } from '../shared/hook-settings.js';
 import { selectRuntime } from '../services/hooks/runtime-selector.js';
+import { resolveWorkerRuntimePath } from '../services/infrastructure/ProcessManager.js';
 import { REMOTE_SPOOL_PROTOCOL_VERSION, REMOTE_SPOOL_TIMEOUT_MS, REMOTE_SPOOL_REQUEST_TIMEOUT_MS, REMOTE_SPOOL_MAX_ENTRIES,
   usesRemoteHookSpool, remoteHookSpoolToken } from '../shared/hook-spool-remote.js';
 import { logger } from '../utils/logger.js';
@@ -118,6 +119,11 @@ function startRemoteHookSpoolUpload(): void {
     logger.warn('HOOK', 'Remote hook upload entrypoint is unavailable; retaining the outbox');
     return;
   }
+  const runtime = resolveWorkerRuntimePath();
+  if (!runtime) {
+    logger.warn('HOOK', 'Bun runtime is unavailable for remote hook upload; retaining the outbox');
+    return;
+  }
   remoteUploadInFlight = true;
   let completed = false;
   const finish = () => {
@@ -130,7 +136,7 @@ function startRemoteHookSpoolUpload(): void {
     }
   };
   try {
-    const child = spawn(process.execPath, [script, 'upload-spool'], {
+    const child = spawn(runtime, [script, 'upload-spool'], {
       cwd: resolveDataDir(), env: sanitizeEnv(process.env),
       detached: true, windowsHide: true, stdio: 'ignore',
     });
