@@ -10,6 +10,7 @@ import { formatDeepSearch } from '../../src/shared/deep-search-format.js';
 import type { DeepSearchResult } from '../../src/services/sqlite/tool-use-search.js';
 import { expectSafeMcpToolNames } from './mcp-tool-name-assertions.js';
 import { WORK_STATE_WRITE_ARGS_ERROR } from '../../src/shared/work-state-batch.js';
+import { MAX_WORK_STATE_FIELDS_JSON_CHARS } from '../../src/shared/work-state-fields.js';
 import { treeSitterCliUnavailableMessage } from '../../src/services/smart-file-read/tree-sitter-bin-path.js';
 
 const mcpServerPath = fileURLToPath(new URL('../../src/servers/mcp-server.ts', import.meta.url));
@@ -224,6 +225,9 @@ describe('MCP tool inputSchema declarations', () => {
     const description = tools.get('work_state_write')?.description ?? '';
     expect(description).toContain('one call per entry');
     expect(description).toContain('fields is an object of scalar values, not an array of tasks');
+    expect(description).toContain(`at most ${MAX_WORK_STATE_FIELDS_JSON_CHARS} characters as JSON`);
+    const fieldsProp = tools.get('work_state_write')?.inputSchema.properties?.fields as { description?: string } | undefined;
+    expect(fieldsProp?.description).toContain(`at most ${MAX_WORK_STATE_FIELDS_JSON_CHARS} characters`);
   });
 });
 
@@ -314,6 +318,8 @@ describe('work_state_write grouped writes (opt-in)', () => {
       expect(tool.description).toContain('Call once per entry, or pass `items` to append several entries in one call.');
       expect(tool.description).toContain('`fields` is an object of scalar keys, not an array. Supply exactly one of `fields` or `items`.');
       expect(tool.description).toContain('Params: list (required), plus exactly one of fields or items.');
+      expect(tool.description).toContain(`at most ${MAX_WORK_STATE_FIELDS_JSON_CHARS} characters as JSON`);
+      expect(properties.items.items.description).toContain(`at most ${MAX_WORK_STATE_FIELDS_JSON_CHARS} characters`);
       // The single-entry wording must not reach the form that accepts a batch.
       expect(tool.description).not.toContain('not a batch of tasks');
       expect(tool.description).not.toContain('fields (required)');
