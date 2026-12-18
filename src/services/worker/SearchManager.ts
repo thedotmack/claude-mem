@@ -6,7 +6,7 @@ import { AppError } from '../server/ErrorHandler.js';
 import { SessionSearch } from '../sqlite/SessionSearch.js';
 import { viewerRecordIdText } from '../sqlite/search-query.js';
 import { SessionStore } from '../sqlite/SessionStore.js';
-import type { ContextReadWorkerClient } from '../context/ContextReadWorkerClient.js';
+import { slowContextReadFields, type ContextReadWorkerClient } from '../context/ContextReadWorkerClient.js';
 import type { VectorSearchSource } from './search/strategies/VectorSearchStrategy.js';
 import type { ReplayEmbeddings } from '../vector/EmbeddingService.js';
 import { FormattingService, branchTag, singleLineTitle } from './FormattingService.js';
@@ -531,6 +531,7 @@ export class SearchManager {
     let prompts: UserPromptSearchResult[] = [];
     let vectorUsed = false;
     const keywordFailures: { category: SearchCategory; message: string }[] = [];
+    let keywordFailureCause: Error | undefined;
     let strategy: SearchTelemetryEnvelope['search_strategy'] = query ? 'fts' : 'filter_only';
     let fallbackReason: SearchFallbackReason = 'none';
     let semanticMatches: SearchResults | undefined;
@@ -682,7 +683,10 @@ export class SearchManager {
           if (format === 'export') throw new AppError(message, 500, 'KEYWORD_SEARCH_FAILED');
           // Deep search has an explicit observation-error result and must
           // distinguish it from an empty observation read eligible for raw search.
-          logger.error('WORKER', message, {}, cause);
+          const slowRead = slowContextReadFields(cause);
+          if (slowRead) logger.warn('WORKER', message, slowRead, cause);
+          else logger.error('WORKER', message, {}, cause);
+          keywordFailureCause ??= cause;
           keywordFailures.push({ category: failedCategory, message });
           return [];
         }
@@ -741,7 +745,7 @@ export class SearchManager {
     const keywordFailed = keywordFailures.length > 0;
     const failureNotice = keywordFailures.map(failure => failure.message).join('\n');
     if (keywordFailed && totalResults === 0 && args.deep !== true && args.deep !== 'true') {
-      throw new AppError(failureNotice, 500, 'KEYWORD_SEARCH_FAILED');
+      throw Object.assign(new AppError(failureNotice, 500, 'KEYWORD_SEARCH_FAILED'), { cause: keywordFailureCause });
     }
 
     if (format === 'json' || format === 'export') {

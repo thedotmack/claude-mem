@@ -9,6 +9,11 @@ import { SearchRoutes } from '../../src/services/worker/http/routes/SearchRoutes
 import { ContextCacheService } from '../../src/services/worker/ContextCacheService.js';
 import { contextCacheKeys } from '../../src/shared/context-cache.js';
 import { logger } from '../../src/utils/logger.js';
+import { SearchManager } from '../../src/services/worker/SearchManager.js';
+import { FormattingService } from '../../src/services/worker/FormattingService.js';
+import { TimelineService } from '../../src/services/worker/TimelineService.js';
+import { SessionSearch } from '../../src/services/sqlite/SessionSearch.js';
+import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
 
 async function inject(contextReader: unknown, query = 'projects=app'): Promise<{ status: number; body: unknown }> {
   const routes = new SearchRoutes({ getSessionStore: () => ({ getLocalSyncDeviceId: () => '' }) } as any, undefined, null, contextReader as any);
@@ -80,6 +85,35 @@ describe('context injection when a context read runs past the deadline', () => {
 
     expect(result.status).toBe(500);
     expect(sunk.length).toBeGreaterThan(0);
+  });
+
+  it.each([
+    ['a timed-out search', new ContextReadTimeoutError(120_000, 'searchObservations', 0, 120_000), 0],
+    ['a paused search', new ContextReadPausedError('searchObservations'), 0],
+    ['any other search failure', new Error('database disk image is malformed'), 1],
+  ])('reports %s from per-prompt recall to error tracking only when it is not a slow read', async (_label, failure, minimumReported) => {
+    const store = new SessionStore(':memory:');
+    const manager = new SearchManager(new SessionSearch(store.db), store, null, new FormattingService(), new TimelineService(),
+      undefined, { searchObservations: () => Promise.reject(failure) } as any);
+    const app = express();
+    app.use(express.json());
+    new SearchRoutes(manager).setupRoutes(app);
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise(resolve => server.once('listening', resolve));
+    logger.setErrorSink(error => sunk.push(error));
+    try {
+      const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/api/context/semantic`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ q: 'why does the context reader time out so often', project: 'app' }),
+      });
+      expect(await response.json()).toEqual({ context: '', count: 0 });
+      if (minimumReported) expect(sunk.length).toBeGreaterThan(0);
+      else expect(sunk).toHaveLength(0);
+    } finally {
+      server.closeAllConnections();
+      await new Promise(resolve => server.close(resolve));
+      store.close();
+    }
   });
 
   it('logs a cache re-render that hits the deadline as a warning', async () => {

@@ -49,7 +49,7 @@ import {
   type ContextCacheKeys,
 } from '../../../../shared/context-cache.js';
 import type { ContextCacheService, ContextVariantRender } from '../../ContextCacheService.js';
-import { ContextReadPausedError, ContextReadTimeoutError, type ContextReadWorkerClient } from '../../../context/ContextReadWorkerClient.js';
+import { ContextReadPausedError, ContextReadTimeoutError, slowContextReadFields, type ContextReadWorkerClient } from '../../../context/ContextReadWorkerClient.js';
 import type { WorkStateEntry } from '../../../sqlite/work-state.js';
 
 interface ContextInjectRequest {
@@ -1226,13 +1226,11 @@ export class SearchRoutes extends BaseRouteHandler {
       }
     } catch (error) {
       const normalizedError = error instanceof Error ? error : new Error(String(error));
-      // A slow store times out on many prompts: name the read, and leave error
-      // tracking to failures that are not the deadline (#7399).
-      if (error instanceof ContextReadTimeoutError) {
-        const { method, queuedMs, runningMs } = error;
-        logger.warn('HTTP', 'Semantic context query ran past the deadline', { project, platformSource, method, queuedMs, runningMs }, error);
-      } else if (error instanceof ContextReadPausedError) {
-        logger.warn('HTTP', 'Semantic context query failed: this context read is paused', { project, platformSource }, error);
+      // Keyword search wraps the reader's error and keeps it as the cause. A
+      // slow store fails many prompts this way (#7399).
+      const slowRead = slowContextReadFields(normalizedError.cause ?? normalizedError);
+      if (slowRead) {
+        logger.warn('HTTP', 'Semantic context query failed: a context read was too slow', { project, platformSource, ...slowRead }, normalizedError);
       } else {
         logger.error('HTTP', 'Semantic context query failed', { project, platformSource }, normalizedError);
       }

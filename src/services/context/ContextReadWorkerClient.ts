@@ -66,6 +66,18 @@ export class ContextReadPausedError extends Error {
   }
 }
 
+/**
+ * Log fields for a read that ran past the deadline or was refused behind ones
+ * that did, else null. Both are expected on a slow store, so callers log them as
+ * a warning and leave error tracking to real failures.
+ */
+export function slowContextReadFields(error: unknown): Record<string, unknown> | null {
+  if (error instanceof ContextReadTimeoutError) {
+    return { method: error.method, queuedMs: error.queuedMs, runningMs: error.runningMs };
+  }
+  return error instanceof ContextReadPausedError ? { method: error.method, paused: true } : null;
+}
+
 type PendingRead = {
   method: ContextReadMethod;
   queuedAt: number;
