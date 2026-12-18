@@ -72,6 +72,7 @@ import { loadFromFileOnce, readLocalApiToken } from '../shared/hook-settings.js'
 import { teamBrainConnection } from '../shared/teambrain.js';
 import { isWorkStateBatchEnabled, isWorkStateEnabled } from '../shared/work-state-setting.js';
 import { parseWorkStateWriteArgs } from '../shared/work-state-batch.js';
+import { MAX_WORK_STATE_FIELDS_JSON_CHARS } from '../shared/work-state-fields.js';
 import { getProjectContext, type ProjectContext } from '../utils/project-name.js';
 import { withCheckoutProjects } from './checkout-search-scope.js';
 import { parseProjectList, projectsQueryValues } from '../shared/project-list.js';
@@ -616,14 +617,14 @@ async function workStateWriteGrouped(args: any): Promise<McpTextResult> {
 const WORK_STATE_WRITE_FORMS: Record<BatchEnabled, McpToolDefinition> = (() => {
   const base = {
     name: 'work_state_write',
-    description: 'Your canonical to-do list and working state for this project, kept across sessions: whatever is still open is shown at the start of every session. Each call appends one entry to a list. To-do item: fields {"task": "<name>", "status": "todo" | "doing" | "done" | "dropped", ...details}. State on the list itself: any other fields (the latest value of each key wins; null clears a key; "status": "done" closes the list). Returns what is still open in the list. Params: list (required), fields (required).',
+    description: `Your canonical to-do list and working state for this project, kept across sessions: whatever is still open is shown at the start of every session. Each call appends one entry to a list. To-do item: fields {"task": "<name>", "status": "todo" | "doing" | "done" | "dropped", ...details}. State on the list itself: any other fields (the latest value of each key wins; null clears a key; "status": "done" closes the list). One entry's fields must serialize to at most ${MAX_WORK_STATE_FIELDS_JSON_CHARS} characters of JSON; an oversized entry is refused and nothing is stored. Returns what is still open in the list. Params: list (required), fields (required).`,
     inputSchema: {
       type: 'object',
       properties: {
         list: { type: 'string', description: 'The to-do list or tracked thing this entry belongs to, e.g. "release" or "auth-refactor"' },
         fields: {
           type: 'object',
-          description: 'Keys to set. Include "task" to update a to-do item. Values are strings, numbers, booleans, or null to clear a key.',
+          description: `Keys to set. Include "task" to update a to-do item. Values are strings, numbers, booleans, or null to clear a key. Must serialize to at most ${MAX_WORK_STATE_FIELDS_JSON_CHARS} characters as JSON.`,
           additionalProperties: { type: ['string', 'number', 'boolean', 'null'] },
         },
       },
@@ -654,7 +655,7 @@ const WORK_STATE_WRITE_FORMS: Record<BatchEnabled, McpToolDefinition> = (() => {
             maxItems: 25,
             items: {
               type: 'object',
-              description: 'One entry: an object of scalar keys, e.g. {"task":"a","status":"todo"}.',
+              description: `One entry: an object of scalar keys, e.g. {"task":"a","status":"todo"}, at most ${MAX_WORK_STATE_FIELDS_JSON_CHARS} characters as JSON.`,
               additionalProperties: { type: ['string', 'number', 'boolean', 'null'] },
             },
             description: 'Append up to 25 entries in one call, in order. Validation is complete before the first write; a later worker failure leaves earlier entries saved.',

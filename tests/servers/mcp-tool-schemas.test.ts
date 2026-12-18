@@ -10,6 +10,7 @@ import { formatDeepSearch } from '../../src/shared/deep-search-format.js';
 import type { DeepSearchResult } from '../../src/services/sqlite/tool-use-search.js';
 import { expectSafeMcpToolNames } from './mcp-tool-name-assertions.js';
 import { WORK_STATE_WRITE_ARGS_ERROR } from '../../src/shared/work-state-batch.js';
+import { MAX_WORK_STATE_FIELDS_JSON_CHARS } from '../../src/shared/work-state-fields.js';
 import { treeSitterCliUnavailableMessage } from '../../src/services/smart-file-read/tree-sitter-bin-path.js';
 
 const mcpServerPath = fileURLToPath(new URL('../../src/servers/mcp-server.ts', import.meta.url));
@@ -225,6 +226,16 @@ describe('MCP tool inputSchema declarations', () => {
     expect(description).toContain('one call per entry');
     expect(description).toContain('fields is an object of scalar values, not an array of tasks');
   });
+
+  // #7418: the worker refuses an entry whose fields serialize past the shared cap,
+  // so tools/list must advertise that cap before the client sends anything.
+  it('work_state_write advertises the fields size cap in its description and schema', () => {
+    const tool = tools.get('work_state_write');
+    const cap = `at most ${MAX_WORK_STATE_FIELDS_JSON_CHARS} characters`;
+    expect(tool?.description).toContain(`One entry's fields must serialize to ${cap} of JSON`);
+    const fields = tool?.inputSchema.properties?.fields as { description?: string } | undefined;
+    expect(fields?.description).toContain(`Must serialize to ${cap} as JSON`);
+  });
 });
 
 // OpenHands Agent Canvas rejected an undeclared `project` on get_observations, which
@@ -311,6 +322,7 @@ describe('work_state_write grouped writes (opt-in)', () => {
       expect(properties.items.maxItems).toBe(25);
       expect(properties.items.items.type).toBe('object');
       expect(properties.items.items.additionalProperties.type).toEqual(['string', 'number', 'boolean', 'null']);
+      expect(properties.items.items.description).toContain(`at most ${MAX_WORK_STATE_FIELDS_JSON_CHARS} characters as JSON`);
       expect(tool.description).toContain('Call once per entry, or pass `items` to append several entries in one call.');
       expect(tool.description).toContain('`fields` is an object of scalar keys, not an array. Supply exactly one of `fields` or `items`.');
       expect(tool.description).toContain('Params: list (required), plus exactly one of fields or items.');
