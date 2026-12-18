@@ -16,6 +16,7 @@ import {
   ServerSessionsRepository,
 } from '../../../storage/sqlite/index.js';
 import { requireServerAuth } from '../../middleware/auth.js';
+import { revokeServerApiKey } from '../../auth/sqlite-api-key-service.js';
 import { isMemorySearchQueryWithinLimit, MAX_MEMORY_SEARCH_TERMS, sanitizeMemoryItemContent } from '../../../storage/sqlite/memory-items.js';
 
 declare const __DEFAULT_PACKAGE_VERSION__: string;
@@ -310,6 +311,19 @@ export class ServerV1Routes implements RouteHandler {
       }
       if (!this.ensureProjectAllowed(req, res, projectId)) return;
       res.json({ audit: new AuthRepository(this.options.getDatabase()).listAuditLogByProject(projectId) });
+    });
+
+    app.delete('/v1/keys/:id', writeAuth, (req, res) => {
+      const id = this.routeParam(req.params.id);
+      const db = this.options.getDatabase();
+      const revoked = revokeServerApiKey(db, id);
+      if (!revoked) {
+        res.status(404).json({ error: 'NotFound', message: 'API key not found' });
+        return;
+      }
+      if (!this.ensureProjectAllowed(req, res, revoked.projectId ?? '')) return;
+      this.audit(req, 'key.revoke', revoked.id, revoked.projectId ?? null);
+      res.json({ revoked: { id: revoked.id, status: revoked.status } });
     });
   }
 

@@ -410,6 +410,43 @@ describe('server REST API v1 routes', () => {
     expect(response.status).toBe(403);
   });
 
+  it('revokes an API key via DELETE /v1/keys/:id', async () => {
+    const key = createServerApiKey(db, {
+      name: 'to-be-revoked',
+      scopes: ['memories:write'],
+    });
+    const response = await fetch(`http://127.0.0.1:${port}/v1/keys/${key.record.id}`, {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Bearer ${key.rawKey}`,
+      },
+    });
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.revoked.id).toBe(key.record.id);
+    expect(body.revoked.status).toBe('revoked');
+
+    // Revoked key can no longer authenticate (403, not 401, since the key exists but is revoked).
+    const denied = await fetch(`http://127.0.0.1:${port}/v1/projects`, {
+      headers: { Authorization: `Bearer ${key.rawKey}` },
+    });
+    expect(denied.status).toBe(403);
+  });
+
+  it('returns 404 when revoking a nonexistent API key', async () => {
+    const key = createServerApiKey(db, {
+      name: 'auth-key',
+      scopes: ['memories:write'],
+    });
+    const response = await fetch(`http://127.0.0.1:${port}/v1/keys/nonexistent-key-id`, {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Bearer ${key.rawKey}`,
+      },
+    });
+    expect(response.status).toBe(404);
+  });
+
   it('authorizes a DEFAULT-scoped API key for the read and write routes it must access (#2428)', async () => {
     // A key created with NO explicit scopes must work against the v1 routes
     // (which require memories:read for reads and memories:write for writes).
