@@ -111,17 +111,32 @@ export function remoteHookSpoolToken(value: unknown): string {
   return token.length <= 1024 && /^[\x20-\x7e]+$/.test(token) ? token : '';
 }
 
+function isLoopbackHostname(normalized: string): boolean {
+  return normalized === 'localhost' || normalized.endsWith('.localhost')
+    || normalized === '0.0.0.0' || normalized === '::' || normalized === '::1'
+    || /^127\.\d+\.\d+\.\d+$/.test(normalized)
+    || /^::ffff:127\.\d+\.\d+\.\d+$/.test(normalized)
+    || /^::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}$/.test(normalized);
+}
+
+function isLoopbackWorkerUrl(url: string): boolean {
+  let hostname = '';
+  try { hostname = new URL(url).hostname; } catch {
+    try { hostname = new URL(`http://${url}`).hostname; } catch { return false; }
+  }
+  return isLoopbackHostname(hostname.toLowerCase().replace(/^\[|\]$/g, ''));
+}
+
 export function usesRemoteHookSpool(host: string | undefined, transport: string = 'auto', workerUrl = ''): boolean {
   transport = transport.trim().toLowerCase();
   if (transport === 'http') return true;
   if (transport === 'filesystem') return false;
-  if (workerUrl.trim()) return true;
+  if (workerUrl.trim()) {
+    // A loopback URL names this machine's own worker: spool locally like a loopback host.
+    return !isLoopbackWorkerUrl(workerUrl.trim());
+  }
   if (!host) return false;
   let normalized = host.toLowerCase().replace(/^\[|\]$/g, '');
   try { normalized = new URL(`http://${formatHostForUrl(host)}`).hostname.replace(/^\[|\]$/g, ''); } catch {}
-  return !(normalized === 'localhost' || normalized.endsWith('.localhost')
-    || normalized === '0.0.0.0' || normalized === '::' || normalized === '::1'
-    || /^127\.\d+\.\d+\.\d+$/.test(normalized)
-    || /^::ffff:127\.\d+\.\d+\.\d+$/.test(normalized)
-    || /^::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}$/.test(normalized));
+  return !isLoopbackHostname(normalized);
 }
