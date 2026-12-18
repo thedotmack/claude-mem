@@ -7,6 +7,7 @@ type SchemaNode = {
   properties?: Record<string, SchemaNode>
   items?: SchemaNode
   additionalProperties?: boolean
+  required?: string[]
 }
 
 interface RegisteredTool {
@@ -58,8 +59,9 @@ function registerTools(worker: unknown): Map<string, RegisteredTool> {
 
 /**
  * Minimal structural check of the tool output schemas the plugin declares to
- * the host: every field in the value must be declared unless the schema allows
- * extra properties, and declared primitive types must match.
+ * the host: every required field must be present, every field in the value must
+ * be declared unless the schema allows extra properties, and declared primitive
+ * types must match.
  */
 function schemaViolations(schema: SchemaNode, value: unknown, path = '$'): string[] {
   if (schema.type === 'string') {
@@ -82,6 +84,9 @@ function schemaViolations(schema: SchemaNode, value: unknown, path = '$'): strin
       return [`${path}: expected object, got ${value === null ? 'null' : typeof value}`]
     }
     const violations: string[] = []
+    for (const key of schema.required ?? []) {
+      if ((value as Record<string, unknown>)[key] === undefined) violations.push(`${path}.${key}: required field is missing`)
+    }
     for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
       const property = schema.properties?.[key]
       if (property === undefined) {
@@ -109,6 +114,12 @@ describe('DSH memory tool output contracts', () => {
     const itemKeys = (name: string) =>
       Object.keys(tools.get(name)!.output.schema.properties!.items!.items!.properties!).sort()
     expect(itemKeys('mem_timeline')).toEqual(itemKeys('mem_search'))
+  })
+
+  it('reports a missing required field', () => {
+    const { schema } = registerTools(stubWorker()).get('mem_timeline')!.output
+    expect(schemaViolations(schema, {})).toEqual(['$.items: required field is missing'])
+    expect(schemaViolations(schema, { items: [{ id: 7 }] })).toEqual(['$.items[0].title: required field is missing'])
   })
 
   it('every registered memory tool returns values accepted by its declared output schema', async () => {
