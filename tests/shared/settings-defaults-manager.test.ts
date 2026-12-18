@@ -819,9 +819,10 @@ describe('SettingsDefaultsManager', () => {
     });
 
     // Installs were seeded with shipped OpenRouter defaults that OpenRouter
-    // has since stopped serving: xiaomi/mimo-v2-flash:free (#3659) and later
-    // cohere/north-mini-code:free (#7179). Each observer call to a retired id
-    // 404s and nothing is remembered. Only the openrouter.ai tuple is rewritten.
+    // has since stopped serving: xiaomi/mimo-v2-flash:free (#3659),
+    // cohere/north-mini-code:free (#7179) and meta/muse-ember-1.1:free (#7440).
+    // Each observer call to a retired id 404s and nothing is remembered. Only
+    // the openrouter.ai tuple is rewritten.
     describe('retired OpenRouter default model migration', () => {
       const RETIRED = 'xiaomi/mimo-v2-flash:free';
       const CURRENT = SettingsDefaultsManager.getAllDefaults().CLAUDE_MEM_OPENROUTER_MODEL;
@@ -832,7 +833,7 @@ describe('SettingsDefaultsManager', () => {
       }
 
       it('ships a default that is not itself retired', () => {
-        expect(CURRENT).toBe('meta/muse-ember-1.1:free');
+        expect(CURRENT).toBe('nvidia/nemotron-3.5-super-vl:free');
         expect(CURRENT).not.toBe(RETIRED);
       });
 
@@ -879,11 +880,14 @@ describe('SettingsDefaultsManager', () => {
         expect(migrationWarnings(second.warnings)).toEqual([]);
       });
 
-      it('moves a saved cohere/north-mini-code:free default once and keeps the key (#7179)', () => {
+      it.each([
+        ['cohere/north-mini-code:free', '#7179'],
+        ['meta/muse-ember-1.1:free', '#7440'],
+      ])('moves a saved %s default once and keeps the key (%s)', (retiredModel) => {
         writeFileSync(settingsPath, JSON.stringify({
           CLAUDE_MEM_PROVIDER: 'openrouter',
           CLAUDE_MEM_OPENROUTER_API_KEY: 'sk-or-personal',
-          CLAUDE_MEM_OPENROUTER_MODEL: 'cohere/north-mini-code:free',
+          CLAUDE_MEM_OPENROUTER_MODEL: retiredModel,
         }));
 
         const first = captureWarnings(() => SettingsDefaultsManager.loadFromFile(settingsPath));
@@ -892,7 +896,7 @@ describe('SettingsDefaultsManager', () => {
         expect(JSON.parse(readFileSync(settingsPath, 'utf-8')).CLAUDE_MEM_OPENROUTER_MODEL).toBe(CURRENT);
         const [logLine, ...extra] = migrationWarnings(first.warnings);
         expect(extra).toEqual([]);
-        expect(logLine).toContain('cohere/north-mini-code:free to meta/muse-ember-1.1:free');
+        expect(logLine).toContain(`${retiredModel} to ${CURRENT}`);
         expect(logLine).toContain(settingsPath);
 
         expect(JSON.parse(readFileSync(settingsPath, 'utf-8')).CLAUDE_MEM_OPENROUTER_API_KEY).toBe('sk-or-personal');
