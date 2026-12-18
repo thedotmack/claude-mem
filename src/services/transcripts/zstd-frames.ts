@@ -1,5 +1,6 @@
 import * as zlib from 'node:zlib';
 import { closeSync, openSync, readSync } from 'node:fs';
+import { open } from 'node:fs/promises';
 import { logger } from '../../utils/logger.js';
 
 type ZstdDecompressSync = (data: Uint8Array, options?: { maxOutputLength?: number }) => Buffer;
@@ -109,85 +110,121 @@ export function scanZstdFramesInFile(
 ): ZstdScanResult {
   const fd = openSync(filePath, 'r');
   try {
-    let window = Buffer.alloc(0);
-    let windowStart = 0;
-    // The requested bytes, or null when they run past `end` (a torn frame).
-    const bytesAt = (position: number, length: number): Buffer | null => {
-      if (position + length > end) return null;
-      if (position < windowStart || position + length > windowStart + window.length) {
-        const size = Math.min(Math.max(length, HEADER_WINDOW_BYTES), end - position);
-        const buffer = Buffer.alloc(size);
-        window = buffer.subarray(0, readSync(fd, buffer, 0, size, position));
-        windowStart = position;
-        if (window.length < length) return null;
-      }
-      return window.subarray(position - windowStart, position - windowStart + length);
-    };
-
-    const frames: ZstdFrameRange[] = [];
-    let offset = start;
-    while (offset < end && (frames.length === 0 || offset - start < maxBytes)) {
-      const frameStart = offset;
-      const magic = bytesAt(offset, 4);
-      if (!magic) return { frames, tornStart: frameStart };
-      if (magic.readUInt32LE(0) !== ZSTD_MAGIC) {
-        throw new Error(`invalid Zstandard frame magic at byte ${offset}`);
-      }
-      offset += 4;
-
-      const descriptorByte = bytesAt(offset, 1);
-      if (!descriptorByte) return { frames, tornStart: frameStart };
-      const descriptor = descriptorByte.readUInt8(0);
-      offset += 1;
-      // Bit 4 is unused and must be ignored by decoders (RFC 8878).
-      // Bit 3 is reserved and must still be rejected.
-      if ((descriptor & 8) !== 0) {
-        throw new Error(`reserved Zstandard frame-header bit at byte ${offset - 1}`);
-      }
-
-      const contentSizeFlag = descriptor >>> 6;
-      const singleSegment = (descriptor & 32) !== 0;
-      const checksum = (descriptor & 4) !== 0;
-      const dictionaryFlag = descriptor & 3;
-      const dictionaryBytes = dictionaryFlag === 3 ? 4 : dictionaryFlag;
-      const contentSizeBytes = contentSizeFlag === 0 ? (singleSegment ? 1 : 0) : 1 << contentSizeFlag;
-      const remainingHeaderBytes = (singleSegment ? 0 : 1) + dictionaryBytes + contentSizeBytes;
-      if (offset + remainingHeaderBytes > end) return { frames, tornStart: frameStart };
-      let contentSize: number | undefined;
-      if (contentSizeBytes > 0) {
-        const field = bytesAt(offset + (singleSegment ? 0 : 1) + dictionaryBytes, contentSizeBytes);
-        if (field) contentSize = readContentSize(field, contentSizeBytes);
-      }
-      offset += remainingHeaderBytes;
-
-      for (;;) {
-        const blockHeaderBytes = bytesAt(offset, 3);
-        if (!blockHeaderBytes) return { frames, tornStart: frameStart };
-        const blockHeader = blockHeaderBytes.readUIntLE(0, 3);
-        offset += 3;
-        const lastBlock = (blockHeader & 1) !== 0;
-        const blockType = (blockHeader >>> 1) & 3;
-        const blockSize = blockHeader >>> 3;
-        if (blockType === 3) {
-          throw new Error(`reserved Zstandard block type at byte ${offset - 3}`);
-        }
-        const payloadBytes = blockType === 1 ? 1 : blockSize;
-        if (offset + payloadBytes > end) return { frames, tornStart: frameStart };
-        offset += payloadBytes;
-        if (lastBlock) break;
-      }
-
-      if (checksum) {
-        if (offset + 4 > end) return { frames, tornStart: frameStart };
-        offset += 4;
-      }
-      frames.push(contentSize === undefined ? { start: frameStart, end: offset } : { start: frameStart, end: offset, contentSize });
+    const scan = scanFrames(start, end, maxBytes);
+    let step = scan.next();
+    while (!step.done) {
+      const { position, size } = step.value;
+      const buffer = Buffer.alloc(size);
+      step = scan.next(buffer.subarray(0, readSync(fd, buffer, 0, size, position)));
     }
-
-    return { frames, tornStart: null };
+    return step.value;
   } finally {
     closeSync(fd);
   }
+}
+
+/**
+ * The same scan of [start, end) with asynchronous reads. `maxBytes` cannot
+ * bound a file that is one large frame (compressed Codex history), and a
+ * synchronous walk over its blocks holds up live captures in the worker.
+ */
+export async function scanZstdFramesInFileAsync(filePath: string, start: number, end: number): Promise<ZstdScanResult> {
+  const file = await open(filePath, 'r');
+  try {
+    const scan = scanFrames(start, end, Number.POSITIVE_INFINITY);
+    let step = scan.next();
+    while (!step.done) {
+      const { position, size } = step.value;
+      const buffer = Buffer.alloc(size);
+      const { bytesRead } = await file.read(buffer, 0, size, position);
+      step = scan.next(buffer.subarray(0, bytesRead));
+    }
+    return step.value;
+  } finally {
+    await file.close();
+  }
+}
+
+/** The frame walk both scans share: it yields each read it needs and is resumed with the bytes read. */
+function* scanFrames(
+  start: number,
+  end: number,
+  maxBytes: number,
+): Generator<{ position: number; size: number }, ZstdScanResult, Buffer> {
+  let window: Buffer = Buffer.alloc(0);
+  let windowStart = 0;
+  // The requested bytes, or null when they run past `end` (a torn frame).
+  function* bytesAt(position: number, length: number): Generator<{ position: number; size: number }, Buffer | null, Buffer> {
+    if (position + length > end) return null;
+    if (position < windowStart || position + length > windowStart + window.length) {
+      window = yield { position, size: Math.min(Math.max(length, HEADER_WINDOW_BYTES), end - position) };
+      windowStart = position;
+      if (window.length < length) return null;
+    }
+    return window.subarray(position - windowStart, position - windowStart + length);
+  }
+
+  const frames: ZstdFrameRange[] = [];
+  let offset = start;
+  while (offset < end && (frames.length === 0 || offset - start < maxBytes)) {
+    const frameStart = offset;
+    const magic = yield* bytesAt(offset, 4);
+    if (!magic) return { frames, tornStart: frameStart };
+    if (magic.readUInt32LE(0) !== ZSTD_MAGIC) {
+      throw new Error(`invalid Zstandard frame magic at byte ${offset}`);
+    }
+    offset += 4;
+
+    const descriptorByte = yield* bytesAt(offset, 1);
+    if (!descriptorByte) return { frames, tornStart: frameStart };
+    const descriptor = descriptorByte.readUInt8(0);
+    offset += 1;
+    // Bit 4 is unused and must be ignored by decoders (RFC 8878).
+    // Bit 3 is reserved and must still be rejected.
+    if ((descriptor & 8) !== 0) {
+      throw new Error(`reserved Zstandard frame-header bit at byte ${offset - 1}`);
+    }
+
+    const contentSizeFlag = descriptor >>> 6;
+    const singleSegment = (descriptor & 32) !== 0;
+    const checksum = (descriptor & 4) !== 0;
+    const dictionaryFlag = descriptor & 3;
+    const dictionaryBytes = dictionaryFlag === 3 ? 4 : dictionaryFlag;
+    const contentSizeBytes = contentSizeFlag === 0 ? (singleSegment ? 1 : 0) : 1 << contentSizeFlag;
+    const remainingHeaderBytes = (singleSegment ? 0 : 1) + dictionaryBytes + contentSizeBytes;
+    if (offset + remainingHeaderBytes > end) return { frames, tornStart: frameStart };
+    let contentSize: number | undefined;
+    if (contentSizeBytes > 0) {
+      const field = yield* bytesAt(offset + (singleSegment ? 0 : 1) + dictionaryBytes, contentSizeBytes);
+      if (field) contentSize = readContentSize(field, contentSizeBytes);
+    }
+    offset += remainingHeaderBytes;
+
+    for (;;) {
+      const blockHeaderBytes = yield* bytesAt(offset, 3);
+      if (!blockHeaderBytes) return { frames, tornStart: frameStart };
+      const blockHeader = blockHeaderBytes.readUIntLE(0, 3);
+      offset += 3;
+      const lastBlock = (blockHeader & 1) !== 0;
+      const blockType = (blockHeader >>> 1) & 3;
+      const blockSize = blockHeader >>> 3;
+      if (blockType === 3) {
+        throw new Error(`reserved Zstandard block type at byte ${offset - 3}`);
+      }
+      const payloadBytes = blockType === 1 ? 1 : blockSize;
+      if (offset + payloadBytes > end) return { frames, tornStart: frameStart };
+      offset += payloadBytes;
+      if (lastBlock) break;
+    }
+
+    if (checksum) {
+      if (offset + 4 > end) return { frames, tornStart: frameStart };
+      offset += 4;
+    }
+    frames.push(contentSize === undefined ? { start: frameStart, end: offset } : { start: frameStart, end: offset, contentSize });
+  }
+
+  return { frames, tornStart: null };
 }
 
 /**

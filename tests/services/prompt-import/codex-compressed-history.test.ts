@@ -191,6 +191,28 @@ it('reports a decoder error after a complete frame passes the structural scan', 
   expect((await scanTokenUsage(options)).agents[0].skippedSources).toBe(1);
 });
 
+it('lets other work run while it checks one large compressed frame', async () => {
+  const { directory } = fixture();
+  // One frame of raw 128 KiB blocks with no last block: the header check walks
+  // all of them, then reports the frame as incomplete before decoding starts.
+  const blocks = 64;
+  const block = Buffer.alloc(3 + 128 * 1024);
+  block.writeUIntLE((128 * 1024) << 3, 0, 3);
+  const path = join(directory, 'rollout-large-frame.jsonl.zst');
+  writeFileSync(path, Buffer.concat([Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0, 0x58]), ...Array(blocks).fill(block)]));
+
+  let turns = 0;
+  let checking = true;
+  const countTurn = () => { if (checking) { turns++; setImmediate(countTurn); } };
+  setImmediate(countTurn);
+  try {
+    await expect(readLines(path).next()).rejects.toThrow('incomplete Zstandard frame');
+  } finally {
+    checking = false;
+  }
+  expect(turns).toBeGreaterThanOrEqual(blocks / 2);
+});
+
 it('propagates a compressed input file read error to the caller', async () => {
   const { directory } = fixture();
   const missing = join(directory, 'missing.jsonl.zst');

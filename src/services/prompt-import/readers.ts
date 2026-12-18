@@ -17,7 +17,7 @@ import { homedir } from 'os';
 import { pipeline, type Transform } from 'node:stream';
 import * as zlib from 'node:zlib';
 import { logger } from '../../utils/logger.js';
-import { scanZstdFramesInFile } from '../transcripts/zstd-frames.js';
+import { scanZstdFramesInFileAsync } from '../transcripts/zstd-frames.js';
 import { streamRows } from '../sqlite/stream-rows.js';
 
 export type PromptAgentId = 'claude-code' | 'codex' | 'gemini-cli' | 'antigravity-cli' | 'opencode';
@@ -73,7 +73,7 @@ export async function* readLines(path: string, maxBytes = Infinity): AsyncGenera
     }
     // Bun's streaming decoder can finish without rejecting a truncated frame.
     // Reuse the bounded header scan so a partial history is reported as unreadable.
-    const frames = scanZstdFramesInFile(path, 0, statSync(path).size);
+    const frames = await scanZstdFramesInFileAsync(path, 0, statSync(path).size);
     if (frames.tornStart !== null || !frames.frames.length) {
       throw new Error('incomplete Zstandard frame in compressed Codex history');
     }
