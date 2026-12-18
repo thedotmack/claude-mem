@@ -87,6 +87,7 @@ ${styleText('bold', 'Runtime Commands')} (requires Bun, delegates to installed p
   ${styleText('cyan', 'npx claude-mem work-state recover --from opencode [--apply]')}   Preview or recover lost work_state_write entries from a host SQLite DB
   ${styleText('cyan', 'npx claude-mem import --from mem0 --source-account <label> --user <id> --project <name>')}   Import Mem0 memories (MEM0_API_KEY)
   ${styleText('cyan', 'npx claude-mem import --from supermemory --source-account <label> --namespace <id> --project <name>')}   Import Supermemory memories (SUPERMEMORY_API_KEY); add --documents for source text, --platform <host> for a host other than Claude Code, or --dry-run to preview
+  ${styleText('cyan', 'npx claude-mem observer backfill-titans [--apply]')}   Preview or fill historical conversation memories across projects. See --help for model and cost controls
   ${styleText('cyan', 'npx claude-mem observer dream --project NAME --question TEXT [--dynamic] [--apply]')}   Preview matching transcript events or re-observe locally with Ollama. See --help for turn ranges and saving
   ${styleText('cyan', 'npx claude-mem transcript watch')}     Start transcript watcher
   ${styleText('cyan', 'npx claude-mem memory ingest [--source <dir> | --all] [--dry-run] [--require-cwd]')}   Import Claude Code auto-memory notes as observations
@@ -585,12 +586,12 @@ async function runCommand(): Promise<void> {
 
     case 'observer': {
       const subCommand = args[1]?.toLowerCase();
-      if (subCommand === 'gaps' || subCommand === 'recover' || subCommand === 'dream') {
+      if (subCommand === 'gaps' || subCommand === 'recover' || subCommand === 'dream' || subCommand === 'backfill-titans') {
         const { runObserverSubcommand } = await import('./commands/runtime.js');
         runObserverSubcommand(subCommand, args.slice(2));
       } else {
         console.error(styleText('red', `Unknown observer subcommand: ${subCommand ?? '(none)'}`));
-        console.error(`Usage: npx claude-mem observer <gaps|recover|dream> ...`);
+        console.error(`Usage: npx claude-mem observer <gaps|recover|dream|backfill-titans> ...`);
         process.exit(1);
       }
       break;

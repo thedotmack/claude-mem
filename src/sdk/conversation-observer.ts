@@ -41,7 +41,7 @@ function placeholder(mode: ModeConfig, key: 'xml_title_placeholder' | 'xml_subti
   return typeof value === 'string' && value.trim() ? value : fallback;
 }
 
-export function buildConversationObservationPrompt(exchange: ConversationExchange, mode: ModeConfig): string {
+export function buildConversationObservationPrompt(exchange: ConversationExchange, mode: ModeConfig, explicitSkip = false): string {
   const typeLines = CONVERSATION_OBSERVATION_TYPES
     .map(type => `- ${type.id}: ${type.description}`)
     .join('\n');
@@ -71,10 +71,10 @@ Put the claim itself in <facts> and what in this exchange shows it is unsupporte
 
 Tag each observation with at least one concept from this list, so later sessions can find it: ${conceptIds.join(', ')}.
 
-Record significant moments only and skip routine exchanges. Most exchanges have none: then reply with nothing at all.
+Record significant moments only and skip routine exchanges. Most exchanges have none: then reply with ${explicitSkip ? 'exactly <skip/>' : 'nothing at all'}.
 ${language}
 
-Reply only with zero or more of these blocks; any other text is discarded:
+${explicitSkip ? 'Otherwise reply with one' : 'Reply only with zero'} or more of these blocks; any other text is discarded:
 <observation>
   <type>[ ${CONVERSATION_OBSERVATION_TYPE_IDS.join(' | ')} ]</type>
   <title>${placeholder(mode, 'xml_title_placeholder', '[Short title]')}</title>

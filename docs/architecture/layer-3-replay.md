@@ -6,7 +6,7 @@ The local worker can now keep the evidence for that second pass. A transcript re
 
 ## What gets recorded
 
-**Archive transcript events** is on by default for new installs and upgrades. It applies to new turns when Memory capture and Keep conversation transcripts are on. To opt out, turn off **Archive transcript events** in Record and summarize or set `"CLAUDE_MEM_TRANSCRIPT_ARCHIVE_ENABLED": "false"`. Existing opt-outs are preserved. No backlog is swept and no extra model runs at capture time.
+**Archive transcript events** is on by default for new installs and upgrades. It applies to new turns when Memory capture and Keep conversation transcripts are on. To opt out, turn off **Archive transcript events** in Record and summarize or set `"CLAUDE_MEM_TRANSCRIPT_ARCHIVE_ENABLED": "false"`. Existing opt-outs are preserved. Capture adds no model call. Historical TITANS runs separately after a session ends.
 
 ```mermaid
 flowchart TD
@@ -26,7 +26,7 @@ The Stop hook reads the current turn from the host's local JSONL. It checks sess
 
 The archive is a normalized text record. It omits private blocks, hidden reasoning and raw images. An image description is useful only for what it actually describes. Reading the original pixels with a visual observer would be a separate feature. Existing redaction settings still matter. Tool inputs and output may contain sensitive information.
 
-A missing, malformed, oversized or unsupported transcript leaves whatever eligible live events arrived, marked partial. The native handoff is bounded by the existing 5 MiB request limit and 4,096 events. The prompt check uses the existing transcript text limit of 200,000 characters. Other integrations can retain live fragments. There is no promise of byte-for-byte reconstruction, historical backfill or recovery of lost host events.
+A missing, malformed, oversized or unsupported transcript leaves whatever eligible live events arrived, marked partial. The native handoff is bounded by the existing 5 MiB request limit and 4,096 events. The prompt check uses the existing transcript text limit of 200,000 characters. Other integrations can retain live fragments. There is no promise of byte-for-byte reconstruction or recovery of lost host events.
 
 ## Where the data lives
 
@@ -42,6 +42,40 @@ The default database is `~/.claude-mem/claude-mem.db`. A custom data directory m
 | `observations` and `search_vectors` | Existing memory and semantic search, including ordinary conversation observations when indexed |
 
 The new tables stay local. Returning evidence to a connected agent makes that evidence available in its context. Consider that agent's provider when deciding which projects to exclude. Disabling the option stops new capture and archive access. It leaves existing rows on disk. Deleting the prompt, its numbered summary or the session removes the corresponding archive records and index entries. This is a logical deletion, with no guarantee of physical erasure from backups.
+
+## Backfill TITANS after upgrading
+
+TITANS reads what the user and assistant said. For example, a tool observation might record a deployment while missing the user's correction to deploy only after the archive is ready. The historical pass can recover that correction on the original project's timeline.
+
+After Layer 3 storage is ready, the local worker records the highest existing prompt ID once. This startup step runs no model and reads no transcript bodies. The first session completion gives the worker an opportunity to run one background pass over that fixed history across projects. New live turns never enlarge the automatic pass. The worker uses an installed, loopback Ollama completion model only. If none is available, history stays pending. A later worker can continue after a session ends. There is no timer or automatic switch to a paid provider.
+
+With the local worker running, use these commands to check coverage or process history on demand. An explicit run considers all current local prompts, including imports made after the upgrade.
+
+```sh
+# Preview counts and estimated model requests. No generation or writes.
+claude-mem observer backfill-titans
+
+# Process all eligible turns locally. Add --model NAME to select an installed model.
+claude-mem observer backfill-titans --apply
+
+# Process up to ten new turns locally. Repeat to continue.
+claude-mem observer backfill-titans --apply --limit 10
+
+# Explicitly share historical conversation text with the configured observer.
+# This can incur charges. Stop after at most five provider requests.
+claude-mem observer backfill-titans --apply --max-paid-sends 5
+```
+
+The configured-provider option accepts 1–50 sends per command. Long turns need multiple requests. A turn that cannot fit the remaining budget is left for a larger budget or a local run. The worker stops on an unhealthy observer, quota cooldown or provider failure. No paid run resumes automatically. The CLI streams progress to stderr and prints aggregate JSON to stdout.
+
+### Coverage and privacy
+
+- The pass looks for a retained local human prompt and an assistant response. It reads compressed events through the last page, including intermediate assistant words. It falls back to older transcript segments even when the event table has never been created.
+- For missing replies, it checks local Claude Code and Codex files for a unique match to an existing prompt by session, checkout, text, time and available native identity. There is no date cutoff. Ambiguous, unreadable, oversized (over 256 MiB), unanchored and unsupported sources can leave gaps. Replies that were interrupted or aborted are skipped. A summary cannot stand in for a reply.
+- Memory, transcript, archive and conversation-observer opt-outs apply. Private turns, excluded projects, replica prompts, child agents and tool payloads are excluded. A setup-only prompt without a workspace sharing grant needs an explicit run. A grant for another account stays out. Saved TITANS observations follow ordinary memory and Cloud Sync settings. Raw transcripts stay out of the sync payload.
+- Each exchange is independent. The observer reads long exchanges in bounded windows and must return valid TITANS blocks or an explicit skip for every window. An existing TITANS observation for that turn counts as covered. A newer observation elsewhere in the session does not hide an earlier gap.
+- The worker rechecks the source and settings before committing. New memories and a receipt in `history_replay_receipts` commit together. The receipt holds a source key, digest and observation IDs, including an empty list for a valid skip. Reruns skip completed turns and preserve deleted results. Incomplete replies and changed evidence receive no receipt.
+- In the report, `scanned` counts prompt rows inspected. `eligible` counts new exchanges with both speakers, including `native` matches. `windows` is the number of requests those exchanges need. `calls` counts actual requests. `completed` includes `nothingNoted` skips. `stored` counts new observations. Review `busy`, `changed`, `failed`, `limited` and `stopped` for partial runs.
 
 ## When ordinary search falls short
 

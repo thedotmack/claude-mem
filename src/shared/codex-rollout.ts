@@ -59,7 +59,7 @@ export function* codexRolloutItems(lines: string[]) {
       if (event === 'turn_aborted') {
         reset();
         aborted = true;
-        yield { boundary: true } as const;
+        yield { boundary: true, aborted: true } as const;
         continue;
       }
       completed = true;

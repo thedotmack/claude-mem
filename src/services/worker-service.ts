@@ -252,6 +252,7 @@ import { CloudSyncRoutes } from './worker/http/routes/CloudSyncRoutes.js';
 import { SyncRecoveryRoutes } from './worker/http/routes/SyncRecoveryRoutes.js';
 import { ObserverCoverageRoutes } from './worker/http/routes/ObserverCoverageRoutes.js';
 import { ObserverRecoveryRunner } from './worker/observer-recovery.js';
+import { TitansBackfill } from './history-import/titans-backfill.js';
 import { runObserverCommand } from '../cli/observer-gaps.js';
 import { ViewerSyncService, ViewerActivity } from './sync/ViewerSyncService.js';
 import { TeamBrainRoutes } from './worker/http/routes/TeamBrainRoutes.js';
@@ -419,6 +420,7 @@ export class WorkerService implements WorkerRef {
   private corpusRoutes: CorpusRoutes | null = null;
   private workViewRoutes: WorkViewRoutes | null = null;
   private logsRoutes: LogsRoutes | null = null;
+  private titansBackfill?: TitansBackfill;
   private observerRecoveryRunner: ObserverRecoveryRunner | null = null;
   private sessionRoutes: SessionRoutes | null = null;
   /**
@@ -479,6 +481,7 @@ export class WorkerService implements WorkerRef {
       this.sessionManager,
       this.sessionEventBroadcaster,
       this.dbManager,
+      () => this.titansBackfill?.onSessionCompleted(),
     );
     this.sessionManager.setCompletionHandler(this.completionHandler);
     this.corpusStore = new CorpusStore();
@@ -1615,7 +1618,21 @@ export class WorkerService implements WorkerRef {
           maybeSelfHealStaleClaudeSpawn: () => false,
         },
       });
-      this.server.registerRoutes(new ObserverCoverageRoutes(this.dbManager, this.sessionManager, this.observerRecoveryRunner));
+      // SessionStore has finished its Layer 3 migrations. Freeze only the
+      // prompt boundary here. Fresh live turns are outside the automatic pass.
+      this.titansBackfill = new TitansBackfill({
+        store: this.dbManager.getSessionStore(),
+        configured: () => this.sessionManager.getConversationObserver(),
+        workspaceAccount: () => this.dbManager.getCloudSync()?.workspaceSyncAccount(),
+        active: id => this.sessionManager.hasActiveOrPendingWork(id) || this.sessionManager.isSessionDeleting(id)
+          || !!this.sessionRoutes?.hasPendingGeneratorStart(id),
+        shutdown: () => this.isShuttingDown,
+      });
+      try { this.titansBackfill.prepare(); }
+      catch { logger.warn('WORKER', 'Could not prepare TITANS history. Live capture remains available.'); }
+      this.server.registerRoutes(new ObserverCoverageRoutes(
+        this.dbManager, this.sessionManager, this.observerRecoveryRunner, this.titansBackfill,
+      ));
       logger.info('WORKER', 'CloudSyncRoutes registered');
       this.viewerSync.start();
       // TeamBrain proxy for the team_* MCP tools, beside cloud sync because it
