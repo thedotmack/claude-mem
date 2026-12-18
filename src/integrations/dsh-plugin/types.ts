@@ -96,6 +96,8 @@ export interface MemSaveRequest {
   readonly project?: string
   readonly cwd?: string
   readonly metadata?: Readonly<Record<string, unknown>>
+  /** Optional idempotency key: reusing one key dedupes repeated saves. */
+  readonly idempotencyKey?: string
 }
 
 export interface MemSaveResult {

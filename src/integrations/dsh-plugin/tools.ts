@@ -17,6 +17,13 @@ import type {
   MemTimelineRequest,
 } from './types.js'
 
+/** Max bytes for the memory text a model may save in one `mem_save` call. */
+export const MAX_SAVE_TEXT_BYTES = 64 * 1024
+/** Max bytes for the JSON-encoded metadata a model may attach in one `mem_save` call. */
+export const MAX_SAVE_METADATA_BYTES = 16 * 1024
+/** Max bytes for the idempotency key a model may supply with `mem_save`. */
+export const MAX_SAVE_IDEMPOTENCY_KEY_BYTES = 128
+
 export interface ToolsConfig {
   search?: boolean
   timeline?: boolean
@@ -305,6 +312,7 @@ function applySaveTool(ctx: Context, worker: WorkerClient, timeoutMs: number): v
       title: { type: 'string', description: 'Optional title.' },
       project: { type: 'string', description: 'Optional project.' },
       metadata: { type: 'object', additionalProperties: true, description: 'Optional free-form metadata.' },
+      idempotencyKey: { type: 'string', description: 'Optional idempotency key: reusing one key dedupes repeated saves.' },
     },
     output: {
       schema: {
@@ -323,11 +331,41 @@ function applySaveTool(ctx: Context, worker: WorkerClient, timeoutMs: number): v
     timeoutMs,
     isConcurrencySafe: () => true,
     async execute(args, exec) {
+      const text = args.text.trim()
+      if (Buffer.byteLength(text, 'utf8') > MAX_SAVE_TEXT_BYTES) {
+        throw new Error(
+          `mem_save text exceeds ${MAX_SAVE_TEXT_BYTES} bytes (${Buffer.byteLength(text, 'utf8')} bytes). ` +
+            'Shorten the text or split it into multiple saves.',
+        )
+      }
+      const metadata = args.metadata !== undefined ? { metadata: args.metadata } : {}
+      if (metadata.metadata !== undefined) {
+        const metadataBytes = Buffer.byteLength(JSON.stringify(metadata.metadata), 'utf8')
+        if (metadataBytes > MAX_SAVE_METADATA_BYTES) {
+          throw new Error(
+            `mem_save metadata exceeds ${MAX_SAVE_METADATA_BYTES} bytes (${metadataBytes} bytes). ` +
+              'Reduce the metadata size.',
+          )
+        }
+      }
+      const idempotencyKey = args.idempotencyKey
+      if (idempotencyKey !== undefined) {
+        if (typeof idempotencyKey !== 'string' || idempotencyKey.trim().length === 0) {
+          throw new Error('mem_save idempotencyKey must be a non-empty string.')
+        }
+        if (Buffer.byteLength(idempotencyKey, 'utf8') > MAX_SAVE_IDEMPOTENCY_KEY_BYTES) {
+          throw new Error(
+            `mem_save idempotencyKey exceeds ${MAX_SAVE_IDEMPOTENCY_KEY_BYTES} bytes (${Buffer.byteLength(idempotencyKey, 'utf8')} bytes). ` +
+              'Use a shorter key.',
+          )
+        }
+      }
       const input: MemSaveRequest = {
-        text: args.text.trim(),
+        text,
         ...args.title !== undefined ? { title: args.title } : {},
         ...args.project !== undefined ? { project: args.project } : {},
-        ...args.metadata !== undefined ? { metadata: args.metadata } : {},
+        ...metadata,
+        ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
       }
       return await worker.save(input, exec.signal)
     },
