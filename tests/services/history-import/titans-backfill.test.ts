@@ -87,6 +87,16 @@ test('preview, fill earlier holes, preserve original dates and projects, and reu
   expect(paid).toBe(0);
 });
 
+test('preview counts turns and windows without selecting a local or a configured model', async () => {
+  add(1);
+  add(2);
+  add(3);
+  const unexpected = (which: string) => () => { throw new Error(`preview selected the ${which} model`); };
+  const preview = make({ local: unexpected('local'), configured: unexpected('configured') });
+  expect(await preview.run({ apply: false }, no)).toMatchObject({ scanned: 3, eligible: 3, windows: 3, calls: 0 });
+  expect(receipts()).toEqual([]);
+});
+
 test('reads the entire archive across pages and preserves the middle of a long reply without including tools', async () => {
   store.saveUserPrompt('host', 1, 'ask', sdk);
   saveArchivedTurn(store.db, { sessionDbId: sdk, promptNumber: 1, events: [
