@@ -19,7 +19,7 @@ import { resetBranchScopeCacheForTests } from '../../../../src/services/git/bran
 const settings = ['CLAUDE_MEM_OBSERVER_ENABLED', 'CLAUDE_MEM_TRANSCRIPT_SEGMENTS_ENABLED', 'CLAUDE_MEM_TRANSCRIPT_ARCHIVE_ENABLED'];
 const options = { project: 'orchard', platformSource: 'claude', promptNumber: 1, question: 'Why did we stop?' };
 const query = 'apricot';
-const now = Date.parse('2026-01-05T18:00:00Z');
+const now = Date.parse('2026-01-05T18:00:00');
 
 describe('Layer 3 local recall on an ordinary search miss', () => {
   let server: Server;

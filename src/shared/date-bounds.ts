@@ -1,6 +1,6 @@
 import { AppError } from '../services/server/ErrorHandler.js';
+import { DATE_ONLY_PATTERN, localDateBound } from './local-date-bound.js';
 
-const DATE_ONLY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const ISO_DATE_PREFIX = /^(\d{4})-(\d{2})-(\d{2})/;
 const EPOCH_MS_PATTERN = /^\d{5,}$/;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
@@ -8,28 +8,30 @@ const MS_PER_DAY = 24 * 60 * 60 * 1000;
 /**
  * Convert a date-range bound to an epoch for a `created_at_epoch` comparison.
  *
- * A date-only end bound (e.g. "2025-01-01") means "through the end of that day".
- * `new Date("2025-01-01").getTime()` returns midnight UTC, so without this an
- * end equal to the start matches only the exact midnight millisecond and the
- * range returns nothing. The end bound therefore extends to the last
- * millisecond of the named day.
+ * Only local search requests use the worker's calendar. Server filters and
+ * stored corpus ranges keep UTC days. Both include the last millisecond.
  *
  * A value that is not a date throws a 400 `AppError`. It used to come back as
  * NaN, which binds as NULL in SQLite and silently matched nothing.
  */
-export function resolveDateBound(value: string | number, boundary: 'start' | 'end'): number {
+export function resolveDateBound(
+  value: string | number,
+  boundary: 'start' | 'end',
+  dayZone: 'utc' | 'local' = 'utc',
+): number {
   if (typeof value === 'number') return requireValidEpoch(value, value, boundary);
 
-  // Trim before parsing as well as classification: padded ISO dates otherwise
-  // use the runtime local timezone instead of date-only UTC semantics.
+  // Trim before classification so padding cannot change which time zone applies.
   const normalized = value.trim();
   // HTTP and MCP deliver every bound as a string, so an epoch ms arrives as
   // digits. Date parsing reads only four digits as a year and returns NaN for
   // an epoch, so read anything longer as the number it is.
   if (EPOCH_MS_PATTERN.test(normalized)) return requireValidEpoch(Number(normalized), value, boundary);
-  const parsed = isCalendarDatePrefix(normalized) ? new Date(normalized).getTime() : Number.NaN;
-  const epoch = requireValidEpoch(parsed, value, boundary);
-  if (boundary === 'end' && DATE_ONLY_PATTERN.test(normalized)) {
+  const date = dayZone === 'local' && DATE_ONLY_PATTERN.test(normalized)
+    ? localDateBound(normalized, boundary)
+    : new Date(normalized);
+  const epoch = requireValidEpoch(isCalendarDatePrefix(normalized) ? date.getTime() : Number.NaN, value, boundary);
+  if (dayZone === 'utc' && boundary === 'end' && DATE_ONLY_PATTERN.test(normalized)) {
     return epoch + MS_PER_DAY - 1;
   }
   return epoch;

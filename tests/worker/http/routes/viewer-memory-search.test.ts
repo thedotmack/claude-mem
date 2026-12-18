@@ -19,7 +19,7 @@ import { fixedVectorSearch, rankedHits } from '../../../helpers/vector-search.js
 import { asMs } from '../../../../src/services/telemetry/common.js';
 import { MAX_LISTING_OFFSET } from '../../../../src/shared/listing-offset-cap.js';
 import { OBSERVER_SESSIONS_PROJECT } from '../../../../src/shared/paths.js';
-import { fetchMemorySearchPage } from '../../../../src/ui/viewer/utils/memory-search';
+import { fetchMemorySearchPage, memorySearchDateBound } from '../../../../src/ui/viewer/utils/memory-search';
 import { sessionRefOf } from '../../../../src/ui/viewer/utils/sessions';
 
 const oldest = Date.UTC(2024, 0, 1);
@@ -364,8 +364,49 @@ it('returns the timeline row and Codex session reference for keyword and semanti
   }
 });
 
+it('returns the same local day as the viewer for each pair of search date aliases', async () => {
+  const previousTZ = process.env.TZ;
+  process.env.TZ = 'America/Los_Angeles';
+  try {
+    const day = '2026-12-18';
+    seed('calendar', [
+      ['discovery', 'Previous day', Date.parse('2026-12-18T07:59:59.999Z')],
+      ['discovery', 'First', Date.parse('2026-12-18T08:00:00.000Z')],
+      ['discovery', 'Last', Date.parse('2026-12-19T07:59:59.999Z')],
+      ['discovery', 'Next day', Date.parse('2026-12-19T08:00:00.000Z')],
+    ]);
+    const base = `${url}?project=calendar&type=observations&format=json&orderBy=date_asc`;
+    const rows = async (params: Record<string, string>, headers?: Record<string, string>) => {
+      const response = await fetch(`${base}&${new URLSearchParams(params)}`, { headers });
+      expect(response.status).toBe(200);
+      return (await response.json()).observations.map(({ title }: { title: string }) => title);
+    };
+    const viewer = await rows({
+      viewer: 'true', dateStart: memorySearchDateBound(day, false)!, dateEnd: memorySearchDateBound(day, true)!,
+    });
+    expect(viewer).toEqual(['First', 'Last']);
+    for (const start of ['dateStart', 'date_start', 'date_from']) {
+      for (const end of ['dateEnd', 'date_end', 'date_to']) {
+        expect(await rows({ [start]: day, [end]: day })).toEqual(viewer);
+      }
+    }
+    expect(await rows({ dateStart: day, dateEnd: day }, { 'X-Forwarded-For': '192.0.2.1' }))
+      .toEqual(['Previous day', 'First']);
+  } finally {
+    if (previousTZ === undefined) delete process.env.TZ;
+    else process.env.TZ = previousTZ;
+  }
+});
+
+it('keeps full ISO timestamps as inclusive instants', async () => {
+  const instant = new Date(oldest + 1000).toISOString();
+  const response = await fetch(`${url}?project=alpha&type=observations&format=json&dateStart=${instant}&dateEnd=${instant}`);
+  expect(response.status).toBe(200);
+  expect((await response.json()).observations.map(({ title }: { title: string }) => title)).toEqual(['Custom newest']);
+});
+
 it('applies Other, project and date filters before paginating observations', async () => {
-  const base = `${url}?query=needle&viewer=true&format=json&type=observations,sessions&obs_other=true&project=alpha&dateEnd=2024-01-01&limit=1&orderBy=date_desc`;
+  const base = `${url}?query=needle&viewer=true&format=json&type=observations,sessions&obs_other=true&project=alpha&dateEnd=2024-01-01T23:59:59.999Z&limit=1&orderBy=date_desc`;
   const first = await (await fetch(base)).json();
   expect(first.observations).toMatchObject([{ title: 'Custom newest', matchedBy: 'keyword' }]);
   expect(first.sessions).toHaveLength(1);
@@ -378,7 +419,7 @@ it('applies Other, project and date filters before paginating observations', asy
 });
 
 it('filters saved rows by date without a search term', async () => {
-  const result = await (await fetch(`${url}?viewer=true&format=json&project=alpha&dateEnd=2024-01-01`)).json();
+  const result = await (await fetch(`${url}?viewer=true&format=json&project=alpha&dateEnd=2024-01-01T23:59:59.999Z`)).json();
   expect(result.observations.map((row: { title: string }) => row.title)).toEqual(['Custom newest', 'Custom oldest']);
   expect(result.observations[0].matchedBy).toBeUndefined();
   expect(result.meaningSearch).toBeUndefined();
@@ -406,8 +447,8 @@ it('filters and orders mixed seconds and milliseconds in both viewer search path
   store.db.run('UPDATE observations SET created_at_epoch = created_at_epoch / 1000 WHERE id IN (?, ?)', [included, excluded]);
   store.db.run("UPDATE session_summaries SET created_at_epoch = created_at_epoch / 1000 WHERE project = 'alpha'");
   store.db.run('UPDATE user_prompts SET created_at_epoch = ?', [seconds(oldest + 1000)]);
-  const day = `${url}?viewer=true&format=json&project=alpha&dateEnd=2024-01-01`;
-  for (const bounds of ['', '&dateStart=2024-01-01']) {
+  const day = `${url}?viewer=true&format=json&project=alpha&dateEnd=2024-01-01T23:59:59.999Z`;
+  for (const bounds of ['', '&dateStart=2024-01-01T00:00:00.000Z']) {
     const result = await (await fetch(day + bounds)).json();
     expect(result.observations.map((row: { title: string }) => row.title)).toEqual(['Custom newest', 'Custom oldest']);
     expect(result.sessions).toMatchObject([{ project: 'alpha' }]);

@@ -437,11 +437,11 @@ GET /api/search?query=authentication&type=observations&format=index&limit=20
 </ParamField>
 
 <ParamField query="dateStart" type="string">
-  ISO timestamp (filter start)
+  Inclusive start. Use an ISO timestamp, epoch milliseconds or `YYYY-MM-DD` for the start of the day. Direct loopback requests use the worker's local calendar. Remote and forwarded requests use UTC days.
 </ParamField>
 
 <ParamField query="dateEnd" type="string">
-  ISO timestamp (filter end)
+  Inclusive end. A `YYYY-MM-DD` value includes the last millisecond of the day under the same rule as `dateStart`.
 </ParamField>
 
 ```json Response
