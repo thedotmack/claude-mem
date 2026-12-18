@@ -328,6 +328,14 @@ export const OPENAI_COMPAT_PRESETS: readonly OpenAICompatPreset[] = [
     hint: 'Use a Cheaper Inference key with Run inference access. GET /v1/models lists the model IDs available to that key. Observer inputs are sent to a hosted service.',
   },
   {
+    id: 'niceai',
+    label: 'NiceAI (niceai.dev)',
+    baseUrl: 'https://api.niceai.dev/v1',
+    defaultModel: 'gpt-6.2-sol',
+    requiresApiKey: true,
+    hint: 'Key from niceai.dev/keys (choose a group that includes the model). GET api.niceai.dev/v1/models lists the model IDs available to that key and needs the key. Observer inputs are sent to a hosted service.',
+  },
+  {
     id: 'deepseek',
     label: 'DeepSeek',
     baseUrl: 'https://api.deepseek.com/v1',
