@@ -9,7 +9,7 @@ import {
   UserPromptSearchResult
 } from '../types.js';
 import { SessionSearch } from '../../../sqlite/SessionSearch.js';
-import type { ContextReadWorkerClient } from '../../../context/ContextReadWorkerClient.js';
+import { slowContextReadFields, type ContextReadWorkerClient } from '../../../context/ContextReadWorkerClient.js';
 import { logger } from '../../../../utils/logger.js';
 
 export type KeywordSearchReader = Pick<ContextReadWorkerClient, 'searchObservations' | 'searchSessions' | 'searchUserPrompts'>;
@@ -57,7 +57,9 @@ export class SQLiteSearchStrategy {
       return await this.executeSqliteSearch(query, obsOptions, searchSessions, searchPrompts, baseOptions);
     } catch (error) {
       const errorObj = error instanceof Error ? error : new Error(String(error));
-      logger.error('WORKER', 'SQLiteSearchStrategy: Search failed', {}, errorObj);
+      const slowRead = slowContextReadFields(errorObj);
+      if (slowRead) logger.warn('WORKER', 'SQLiteSearchStrategy: Search failed', slowRead, errorObj);
+      else logger.error('WORKER', 'SQLiteSearchStrategy: Search failed', {}, errorObj);
       throw errorObj;
     }
   }
