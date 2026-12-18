@@ -209,6 +209,7 @@ function applyTimelineTool(ctx: Context, worker: WorkerClient, timeoutMs: number
               title: { type: 'string', required: true },
               type: { type: 'string' },
               project: { type: 'string' },
+              createdAtEpoch: { type: 'number' },
               narrative: { type: 'string' },
             },
           } },
