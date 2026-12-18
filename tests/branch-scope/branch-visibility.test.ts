@@ -3,7 +3,7 @@
 // everything whenever it can't tell.
 import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
 import { execFileSync } from 'child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { Database } from 'bun:sqlite';
@@ -283,6 +283,37 @@ describe('resolveBranchScope', () => {
       } finally {
         process.env.PATH = savedPath;
       }
+    });
+
+    it('checks without writing to the repository or running its merge drivers', async () => {
+      // Both sides changed notes.txt, so the check has to build a merged file,
+      // and notes.txt has a merge driver of the user's own.
+      const dir = path.join(root, 'driver:repo');
+      const ran = path.join(root, 'driver-ran');
+      execFileSync('mkdir', ['-p', dir]);
+      git(dir, 'init', '-q', '-b', 'main');
+      const notes = (first: string, last: string) => writeFileSync(path.join(dir, 'notes.txt'), [first, 'b', 'c', 'd', 'e', last, ''].join('\n'));
+      notes('a', 'f');
+      writeFileSync(path.join(dir, '.gitattributes'), 'notes.txt merge=own\n');
+      git(dir, 'config', 'merge.own.driver', `touch '${ran}'`);
+      commit(dir, 'base');
+      git(dir, 'checkout', '-q', '-b', 'feature');
+      notes('A', 'f');
+      const feature = commit(dir, 'feature');
+      git(dir, 'checkout', '-q', 'main');
+      notes('a', 'F');
+      commit(dir, 'main-work');
+      const landedTip = commit(dir, 'landed');
+      git(dir, 'branch', 'landed');
+      git(dir, 'reset', '-q', '--hard', 'HEAD~1');
+      commit(dir, 'landed');
+      git(dir, ...id, 'commit', '-q', '--amend', '-m', 'Landed (#1)');
+      expect(git(dir, 'rev-parse', 'HEAD')).not.toBe(landedTip);
+
+      const before = git(dir, 'count-objects', '-v');
+      expect((await resolveBranchScope(dir))?.hiddenCommitShas).toEqual([feature]);
+      expect(git(dir, 'count-objects', '-v')).toBe(before);
+      expect(existsSync(ran)).toBe(false);
     });
 
     it('keeps it hidden when merging it into this branch would conflict', async () => {

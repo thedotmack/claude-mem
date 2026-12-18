@@ -19,6 +19,9 @@
  * froze /api/health for the whole timeout (#4741).
  */
 import { spawn } from 'child_process';
+import { mkdtemp, rm } from 'fs/promises';
+import { tmpdir } from 'os';
+import path from 'path';
 import type { Database } from 'bun:sqlite';
 import { readBranchHead, type BranchHead } from '../../utils/git-head.js';
 import { logger } from '../../utils/logger.js';
@@ -32,7 +35,11 @@ export interface BranchScope {
 }
 
 const GIT_TIMEOUT_MS = 5_000;
-/** At most this many other branches (most recently committed first) are checked for having landed in HEAD. */
+/**
+ * At most this many other branches (most recently committed first) are checked
+ * for having landed in HEAD. Cost cap: each check is a git process, and 16 of
+ * them took 1.3 s together on a repository with 1,380 unmerged branches.
+ */
 const MAX_LANDED_CHECKS = 16;
 /** Above this many unmerged commits on other branches, show everything rather than bind a huge list. */
 export const MAX_HIDDEN_COMMITS = 20_000;
@@ -41,11 +48,15 @@ const MAX_GIT_OUTPUT_BYTES = (MAX_HIDDEN_COMMITS + 2) * 65 * 3 + 1024 * 64;
 /** Repeated reads in one burst (context, search, timeline) share one git pass. */
 const RESULT_TTL_MS = 2_000;
 const CACHE_LIMIT = 32;
+/** Whether a tip's changes are in a HEAD. Both are commits, so an answer never goes stale. */
+const landedVerdicts = new Map<string, boolean>();
+/** Memory bound: the verdicts of as many HEADs as `cache` holds. */
+const LANDED_VERDICT_LIMIT = CACHE_LIMIT * MAX_LANDED_CHECKS;
 
 /** `code` is git's exit code, null when it could not run, was killed or overflowed. */
 interface GitResult { ok: boolean; stdout: string; code: number | null }
 
-function runGit(cwd: string, args: string[], stdin?: string): Promise<GitResult> {
+function runGit(cwd: string, args: string[], stdin?: string, env?: Record<string, string>): Promise<GitResult> {
   return new Promise<GitResult>(resolve => {
     let settled = false;
     const settle = (result: GitResult) => {
@@ -54,7 +65,11 @@ function runGit(cwd: string, args: string[], stdin?: string): Promise<GitResult>
       clearTimeout(timer);
       resolve(result);
     };
-    const child = spawn('git', ['-C', cwd, ...args], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+    const child = spawn('git', ['-C', cwd, ...args], {
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'ignore'],
+      ...(env ? { env: { ...process.env, ...env } } : {}),
+    });
     const timer = setTimeout(() => {
       child.kill('SIGKILL');
       settle({ ok: false, stdout: '', code: null });
@@ -98,24 +113,65 @@ function liveOtherBranchTips(forEachRef: string, currentRef: string, headSha: st
  * landed and the experiment's memories show. A conflict, an unrelated
  * history, a git without `merge-tree --write-tree` (before 2.38), an error or a
  * timeout counts as not landed, so the branch stays hidden.
- * `merge-tree` stores the trees it builds; for a landed branch they already
- * exist, for any other they are unreachable objects that `git gc` prunes.
+ *
+ * This runs on every read, so it must leave the repository alone. `merge-tree`
+ * stores the files and trees it builds (18 MB for 16 old branches, measured,
+ * and again for every new HEAD), so they go to a throwaway object directory.
+ * It also runs the user's own merge drivers; those are replaced by `false`,
+ * which is a conflict. Nothing is fetched into a partial clone.
  */
 async function landedTips(repoRoot: string, headSha: string, tips: string[]): Promise<string[]> {
   const checked = tips.slice(0, MAX_LANDED_CHECKS);
-  if (checked.length === 0) return [];
-  const [headTree, ...merges] = await Promise.all([
+  const verdictKey = (tip: string) => `${repoRoot}\0${headSha}\0${tip}`;
+  const unknown = checked.filter(tip => !landedVerdicts.has(verdictKey(tip)));
+  if (unknown.length > 0) {
+    for (const [tip, landed] of await checkLanded(repoRoot, headSha, unknown)) {
+      landedVerdicts.set(verdictKey(tip), landed);
+    }
+  }
+  const landed = checked.filter(tip => landedVerdicts.get(verdictKey(tip)));
+  for (const key of landedVerdicts.keys()) {
+    if (landedVerdicts.size <= LANDED_VERDICT_LIMIT) break;
+    landedVerdicts.delete(key);
+  }
+  return landed;
+}
+
+/** A verdict for each tip git could judge; a tip it could not (an error, a timeout) is left out and asked again. */
+async function checkLanded(repoRoot: string, headSha: string, tips: string[]): Promise<Map<string, boolean>> {
+  const verdicts = new Map<string, boolean>();
+  const [headTree, objects, drivers] = await Promise.all([
     runGit(repoRoot, ['rev-parse', '--verify', '--quiet', `${headSha}^{tree}`]),
-    ...checked.map(tip => runGit(repoRoot, ['merge-tree', '--write-tree', '--no-messages', headSha, tip])),
+    runGit(repoRoot, ['rev-parse', '--path-format=absolute', '--git-path', 'objects']),
+    runGit(repoRoot, ['config', '--name-only', '--get-regexp', '^merge\\..*\\.driver$']),
   ]);
   const tree = headTree.stdout.trim();
-  if (!headTree.ok || !tree) return [];
-  const merged = checked.filter((_, i) => merges[i].ok && merges[i].stdout.split('\n', 1)[0] === tree);
-  // `diff --quiet` exits 1 when the branch changed something since its fork point.
-  const changed = await Promise.all(merged.map(tip => runGit(repoRoot, [
-    'diff', '--quiet', '--no-ext-diff', '--no-textconv', `${headSha}...${tip}`,
-  ])));
-  return merged.filter((_, i) => changed[i].code === 1);
+  // `config` exits 1 when no driver is set.
+  if (!headTree.ok || !tree || !objects.ok || (drivers.code !== 0 && drivers.code !== 1)) return verdicts;
+  const noDrivers = drivers.stdout.split('\n').filter(name => name.length > 0).flatMap(name => ['-c', `${name}=false`]);
+  const scratchObjects = await mkdtemp(path.join(tmpdir(), 'claude-mem-merge-tree-'));
+  try {
+    const env = {
+      GIT_OBJECT_DIRECTORY: scratchObjects,
+      // Quoted, so a path that holds the list separator stays one path.
+      GIT_ALTERNATE_OBJECT_DIRECTORIES: `"${objects.stdout.trim().replace(/["\\]/g, '\\$&')}"`,
+      GIT_NO_LAZY_FETCH: '1',
+    };
+    await Promise.all(tips.map(async tip => {
+      const merge = await runGit(repoRoot, [...noDrivers, 'merge-tree', '--write-tree', '--no-messages', headSha, tip], undefined, env);
+      // Exit 1 is a conflict; anything else but 0 is an error.
+      if (merge.code === 1 || (merge.ok && merge.stdout.split('\n', 1)[0] !== tree)) {
+        verdicts.set(tip, false);
+      } else if (merge.ok) {
+        // `diff --quiet` exits 1 when the branch changed something since its fork point.
+        const changed = await runGit(repoRoot, ['diff', '--quiet', '--no-ext-diff', '--no-textconv', `${headSha}...${tip}`], undefined, env);
+        if (changed.code === 0 || changed.code === 1) verdicts.set(tip, changed.code === 1);
+      }
+    }));
+  } finally {
+    await rm(scratchObjects, { recursive: true, force: true });
+  }
+  return verdicts;
 }
 
 /**
@@ -160,7 +216,8 @@ async function computeHiddenCommits(repoRoot: string, branch: string, headSha: s
   if (!refs.ok) return null;
   const tips = liveOtherBranchTips(refs.stdout, `refs/heads/${branch}`, headSha);
   if (tips.length === 0) return { hidden: [], outsideHistory: false };
-  const landed = new Set(await landedTips(repoRoot, headSha, tips));
+  // A failed check must hide, as before; only the steps around it may show everything.
+  const landed = new Set(await landedTips(repoRoot, headSha, tips).catch(() => []));
   const live = tips.filter(tip => !landed.has(tip));
   if (live.length === 0) return { hidden: [], outsideHistory: true };
 
@@ -283,4 +340,5 @@ export function cutBranchScopeToStamped(scope: BranchScope | null | undefined, s
 /** Test seam: forget cached git results. */
 export function resetBranchScopeCacheForTests(): void {
   cache.clear();
+  landedVerdicts.clear();
 }
