@@ -71,6 +71,28 @@ describe('readTranscriptSegment', () => {
     expect(readTranscriptSegment(store.db, observation(1), '回滚').chunks).toEqual([]);
   });
 
+  it('matches composed kana against decomposed evidence without changing the returned text', () => {
+    const source = 'ビルドが失敗しました。'.normalize('NFD');
+    saveTranscriptText(store.db, { sessionDbId, promptNumber: 1, role: 'user', text: '何が起きましたか？' });
+    saveTranscriptText(store.db, { sessionDbId, promptNumber: 1, role: 'assistant', text: source });
+
+    const segment = readTranscriptSegment(store.db, observation(1), 'ビルド');
+
+    expect(segment.mode).toBe('scoped');
+    expect(segment.chunks.map(chunk => chunk.text)).toEqual([source]);
+    expect(segment.omitted_chunks).toBe(1);
+  });
+
+  it('matches a decomposed query against composed Hangul evidence', () => {
+    const source = '배포가 완료되었습니다.';
+    saveTranscriptText(store.db, { sessionDbId, promptNumber: 1, role: 'assistant', text: source });
+
+    const segment = readTranscriptSegment(store.db, observation(1), '배포'.normalize('NFD'));
+
+    expect(segment.mode).toBe('scoped');
+    expect(segment.chunks.map(chunk => chunk.text)).toEqual([source]);
+  });
+
   it('ranks chunks by how often they mention a query word written without spaces around it', () => {
     const chunkOf = (text: string) => text.padEnd(TRANSCRIPT_CHUNK_CHARS, '。');
     const mentions = [1, 1, 1, 1, 1, 3, 2];
