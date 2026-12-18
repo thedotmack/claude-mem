@@ -70,6 +70,8 @@ import {
 import type { TelegramWrapupFormatterInput } from '../../../integrations/TelegramWrapupNotifier.js';
 import { isValidModeId } from '../../../domain/mode-validation.js';
 import { readProjectModeId } from '../../../../utils/project-mode-file.js';
+import { transcriptTurnSchema } from '../../../../shared/archived-turn.js';
+import { isTrustedMediaRead } from './MediaRoutes.js';
 import { keepTurnTranscript } from '../../transcript-capture.js';
 import type { ConversationObserverInput, ConversationObserverReply } from '../../conversation-observation.js';
 
@@ -994,6 +996,9 @@ export class SessionRoutes extends BaseRouteHandler {
       contentSessionId,
       platformSource: this.getPlatformSourceFromRequest(req),
       lastAssistantMessage: last_assistant_message,
+      // The optional evidence cannot make an otherwise valid summary fail.
+      transcriptTurn: req.body.transcriptTurn && req.socket && isTrustedMediaRead(req)
+        ? transcriptTurnSchema.safeParse(req.body.transcriptTurn).data : undefined,
       enqueuedAtEpochMs: typeof req.body.enqueuedAtEpochMs === 'number' ? req.body.enqueuedAtEpochMs : undefined,
       agentId,
       observedModel,

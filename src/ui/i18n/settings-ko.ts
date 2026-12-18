@@ -373,6 +373,8 @@ export const settingsKo: Record<string, string> & MeaningSearchTranslations = {
   "For providers that summarize long tool outputs, turning this off skips the extra call and cuts those outputs, losing some details.": "제공업체가 긴 도구 출력을 요약하는 경우 이 옵션을 끄면 추가 호출을 건너뛰고 출력을 잘라내므로 일부 세부 정보가 사라집니다.",
   "Keep conversation transcripts": "대화 기록 보관",
   "Keep the words of each turn on this computer so search can show the conversation behind a memory. Turning this off stops keeping new turns.": "각 턴의 대화 내용을 이 컴퓨터에 보관해 검색에서 메모리의 근거가 된 대화를 보여 줍니다. 끄면 새 턴은 보관하지 않습니다.",
+  "Archive transcript events": "대화 이벤트 보관",
+  "Requires Memory capture and Keep conversation transcripts. Save messages, tool inputs and results locally with gzip and a SQLite text index. Archiving does not sync data or call a model. Search can return excerpts to your agent.": "「메모리 캡처」와 「대화 기록 보관」을 켜야 합니다. 메시지와 도구 입력 및 결과를 gzip으로 압축해 이 기기에 저장하고 SQLite 텍스트 색인을 만듭니다. 보관할 때 데이터를 동기화하거나 모델을 호출하지 않습니다. 검색 결과로 에이전트에 발췌문이 전달될 수 있습니다.",
   "Conversation signals": "대화 신호",
   "After each turn, make one extra observer call to note corrections, commitments, frustration and overconfident claims. Turning this off skips that call.": "각 턴이 끝난 뒤 관찰 모델을 한 번 더 호출해 정정, 약속, 불만, 근거 없는 단정을 기록합니다. 끄면 이 호출을 건너뜁니다.",
   "Tools excluded from recording": "기록에서 제외할 도구",

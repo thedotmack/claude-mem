@@ -1,0 +1,93 @@
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
+import {
+  appendArchivedEvents, readArchivedTurn, saveArchivedTurn, saveMetaObservation, searchArchivedEvents,
+} from '../../../src/services/sqlite/transcript-archive.js';
+
+let store: SessionStore;
+let turn: { sessionDbId: number; promptNumber: number };
+const projects = ['demo'];
+const at = 1_790_000_000_000;
+const query = 'Why did the canary fail?';
+const search = () => searchArchivedEvents(store.db, { projects, query });
+const read = () => readArchivedTurn(store.db, { ...turn, projects });
+const write = (text = 'canary failed') => saveArchivedTurn(store.db, {
+  ...turn, events: [{ role: 'tool_result', text, createdAtEpoch: at }],
+});
+
+beforeEach(() => {
+  store = new SessionStore(':memory:');
+  const sessionDbId = store.createSDKSession('local', 'demo', 'ship it', undefined, 'codex');
+  store.saveUserPrompt('local', 1, 'ship it', sessionDbId);
+  turn = { sessionDbId, promptNumber: 1 };
+});
+afterEach(() => store.close());
+
+describe('local transcript archive', () => {
+  it('reads an old database without creating an archive', () => {
+    expect(search()).toEqual([]);
+    expect(read().events).toEqual([]);
+    expect(store.db.query("SELECT 1 FROM sqlite_master WHERE name='transcript_events'").get()).toBeNull();
+  });
+
+  it('round-trips long Unicode output in independently seekable gzip fragments', () => {
+    const text = 'x'.repeat(7999) + '🤔 canary ' + 'deploy output\n'.repeat(18_000) + 'done';
+    write(text);
+    const first = read();
+    expect(first.events.length).toBe(16);
+    const rest = readArchivedTurn(store.db, { ...turn, projects, cursor: first.nextCursor!, limit: 64 });
+    expect(rest.nextCursor).toBeNull();
+    expect([...first.events, ...rest.events].map(e => e.text).join('')).toBe(text);
+    expect(store.db.query("SELECT hex(substr(payload,1,2)) AS magic FROM transcript_events LIMIT 1").get())
+      .toEqual({ magic: '1F8B' });
+    expect(store.db.query("SELECT body FROM transcript_event_fts LIMIT 1").get()).toEqual({ body: null });
+    store.db.run("UPDATE transcript_events SET payload=x'00' WHERE sequence=1");
+    expect(search()[0]).toMatchObject({ part: 1, sequence: 2, sourceObservationIds: [] });
+    expect(() => read()).toThrow();
+  });
+
+  it('bounds search to the project, platform and dates, with no FTS operators or private content', () => {
+    write('canary <private>secret</private> failed');
+    expect(search()[0].excerpt).not.toContain('secret');
+    expect(searchArchivedEvents(store.db, { projects, query: 'secret' })).toEqual([]);
+    expect(searchArchivedEvents(store.db, { projects: [], query })).toEqual([]);
+    expect(searchArchivedEvents(store.db, { projects: ['other'], query })).toEqual([]);
+    expect(searchArchivedEvents(store.db, { projects, query, platformSource: 'claude' })).toEqual([]);
+    expect(searchArchivedEvents(store.db, { projects, query, dateStart: at + 1 })).toEqual([]);
+    expect(searchArchivedEvents(store.db, { projects, query, dateEnd: at - 1 })).toEqual([]);
+    expect(searchArchivedEvents(store.db, { projects, query: '"canary" OR (', dateStart: at, dateEnd: at })).toHaveLength(1);
+  });
+
+  it('replaces partial capture once, keeps IDs on retries and invalidates notes on corrections', () => {
+    appendArchivedEvents(store.db, turn, 'prompt', [{ role: 'user', text: 'ship it' }]);
+    expect(read().partial).toBe(true);
+    write();
+    const id = search()[0].eventId;
+    const note = saveMetaObservation(store.db, {
+      projects: ['demo'], text: 'Rollout blocker', sourceEventIds: [id], sourceObservationIds: [],
+    });
+    write();
+    appendArchivedEvents(store.db, turn, 'reply', [{ role: 'assistant', text: 'late arrival' }]);
+    expect(read()).toMatchObject({ partial: false, events: [{ eventId: id }], metaObservations: [note] });
+    expect(searchArchivedEvents(store.db, { projects, query: 'blocker' })[0].metaObservation).toEqual(note);
+    write('new result');
+    expect(read().events[0].eventId).toBeGreaterThan(id);
+    expect(read().metaObservations).toEqual([]);
+    expect(search()).toEqual([]);
+  });
+
+  for (const table of ['user_prompts', 'sdk_sessions']) {
+    it('forgets payloads, terms and derived notes after erasing ' + table, () => {
+      write();
+      saveMetaObservation(store.db, {
+        projects: ['demo'], text: 'blocker', sourceEventIds: [search()[0].eventId], sourceObservationIds: [],
+      });
+      store.db.run('DELETE FROM ' + table);
+      appendArchivedEvents(store.db, { ...turn, requireLivePrompt: true }, 'reply', [{ role: 'assistant', text: 'late' }]);
+      for (const name of ['transcript_events', 'transcript_event_fts', 'transcript_meta', 'transcript_meta_events']) {
+        expect(store.db.query('SELECT * FROM ' + name).all()).toEqual([]);
+      }
+      expect(search()).toEqual([]);
+    });
+  }
+});

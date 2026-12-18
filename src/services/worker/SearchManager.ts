@@ -8,6 +8,7 @@ import { viewerRecordIdText } from '../sqlite/search-query.js';
 import { SessionStore } from '../sqlite/SessionStore.js';
 import type { ContextReadWorkerClient } from '../context/ContextReadWorkerClient.js';
 import type { VectorSearchSource } from './search/strategies/VectorSearchStrategy.js';
+import type { ReplayEmbeddings } from '../vector/EmbeddingService.js';
 import { FormattingService, branchTag, singleLineTitle } from './FormattingService.js';
 import { TimelineService } from './TimelineService.js';
 import type { TimelineItem } from './TimelineService.js';
@@ -107,6 +108,10 @@ export class SearchManager {
 
   getSessionStore(): SessionStore {
     return this.sessionStore;
+  }
+
+  getReplayEmbeddings(): ReplayEmbeddings | undefined {
+    return this.vectorSearch?.getReplayEmbeddings?.();
   }
 
   /** Counts a large index in slices, so that other requests do not wait for it. */

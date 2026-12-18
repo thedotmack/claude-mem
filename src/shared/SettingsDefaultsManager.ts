@@ -458,6 +458,7 @@ export interface SettingsDefaults {
   CLAUDE_MEM_FIELD_OPTIMIZE_TIMEOUT_MS: string;
   CLAUDE_MEM_FIELD_CONDENSE_ENABLED: string;
   CLAUDE_MEM_TRANSCRIPT_SEGMENTS_ENABLED: string;   // 'false' stops keeping each turn's words on this device (Layer 3 transcripts)
+  CLAUDE_MEM_TRANSCRIPT_ARCHIVE_ENABLED: string;    // 'false' disables local gzip storage of transcript events, including tool inputs and results
   CLAUDE_MEM_CONVERSATION_OBSERVER_ENABLED: string; // 'false' skips the per-turn conversation-signal observer call (TITANS)
   CLAUDE_MEM_FIELD_CONDENSE_MAX_THINKING_TOKENS: string;
   CLAUDE_MEM_FIELD_CONDENSE_MAX_REPLY_CHARS: string;
@@ -855,6 +856,7 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_FIELD_OPTIMIZE_TIMEOUT_MS: String(DEFAULT_LLM_TIMEOUT_MS),  // Oversized-field condensation deadline (field-optimizer.ts); a request to the same backend, so the same deadline
     CLAUDE_MEM_FIELD_CONDENSE_ENABLED: 'true',  // 'false' skips the oversized-field condense model call; the field is cut by head/tail elision instead (#6503)
     CLAUDE_MEM_TRANSCRIPT_SEGMENTS_ENABLED: 'true',    // keep each turn's user and assistant words locally so search can show the conversation behind a memory
+    CLAUDE_MEM_TRANSCRIPT_ARCHIVE_ENABLED: 'true',
     CLAUDE_MEM_CONVERSATION_OBSERVER_ENABLED: 'true',  // one extra observer call per turn for conversation signals (corrections, commitments, frustration, overconfidence)
     CLAUDE_MEM_FIELD_CONDENSE_MAX_THINKING_TOKENS: '',  // Optional streaming thinking-token cap (estimated_tokens) for Claude condense calls; empty = uncapped (#6503)
     CLAUDE_MEM_FIELD_CONDENSE_MAX_REPLY_CHARS: '',  // Optional streaming reply-character cap (text_delta) for Claude condense calls; empty = uncapped (#6503)

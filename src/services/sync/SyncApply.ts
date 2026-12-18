@@ -1282,6 +1282,15 @@ export class SyncApply {
         this.db.prepare('UPDATE OR IGNORE transcript_segments SET session_db_id = ? WHERE session_db_id = ?')
           .run(targetId, other.id);
       }
+      if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='transcript_events'").get()) {
+        // Keep a whole turn together, including its event IDs and citations.
+        // Never attach a local transcript to a different project's stub.
+        this.db.prepare(`UPDATE transcript_events SET session_db_id = ?
+          WHERE session_db_id = ?
+            AND prompt_number NOT IN (SELECT prompt_number FROM transcript_events WHERE session_db_id = ?)
+            AND EXISTS (SELECT 1 FROM sdk_sessions l JOIN sdk_sessions r ON l.project = r.project COLLATE NOCASE
+              WHERE l.id = ? AND r.id = ?)`).run(targetId, other.id, targetId, other.id, targetId);
+      }
       // Delete first: the target cannot take the content id while the other row
       // still holds it under the (platform_source, content_session_id) index.
       this.db.prepare('DELETE FROM sdk_sessions WHERE id = ?').run(other.id);

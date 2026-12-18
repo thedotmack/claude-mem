@@ -6,6 +6,7 @@ import { homedir, tmpdir } from 'os';
 import { SettingsDefaultsManager, type SettingsDefaults } from '../../src/shared/SettingsDefaultsManager.js';
 import { getDefaultServerPort, getDefaultWorkerPort } from '../../src/shared/install-port.js';
 import { readFlatSettings } from '../../src/npx-cli/utils/settings.js';
+import { isTranscriptArchiveEnabled } from '../../src/shared/archived-turn.js';
 import { SETTING_KEYS } from '../../src/shared/settings-schema.js';
 
 /** Run `run` and collect every console.warn line it printed (the migration log channel). */
@@ -77,6 +78,33 @@ describe('SettingsDefaultsManager', () => {
     };
     expect(SettingsDefaultsManager.getAllDefaults()).toMatchObject(defaults);
     expect(SettingsDefaultsManager.loadFromFile(settingsPath)).toMatchObject(defaults);
+  });
+
+  it('archives eligible transcript events by default on new installs and upgrades', () => {
+    const key = 'CLAUDE_MEM_TRANSCRIPT_ARCHIVE_ENABLED';
+    expect(SettingsDefaultsManager.getAllDefaults()[key]).toBe('true');
+    expect(isTranscriptArchiveEnabled({})).toBe(true);
+    expect(isTranscriptArchiveEnabled(SettingsDefaultsManager.loadFromFile(settingsPath))).toBe(true);
+    const previous = { CLAUDE_MEM_TRANSCRIPT_SEGMENTS_ENABLED: 'true' };
+    for (const config of [previous, { env: previous }]) {
+      writeFileSync(settingsPath, JSON.stringify(config));
+      const settings = SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true });
+      expect(settings[key]).toBe('true');
+      expect(isTranscriptArchiveEnabled(settings)).toBe(true);
+      expect(JSON.parse(readFileSync(settingsPath, 'utf8'))).toEqual(config);
+    }
+  });
+
+  it('keeps archive, transcript and memory opt-outs in effect after upgrade', () => {
+    for (const key of ['CLAUDE_MEM_TRANSCRIPT_ARCHIVE_ENABLED', 'CLAUDE_MEM_TRANSCRIPT_SEGMENTS_ENABLED', 'CLAUDE_MEM_OBSERVER_ENABLED']) {
+      for (const config of [{ [key]: 'false' }, { env: { [key]: false } }]) {
+        writeFileSync(settingsPath, JSON.stringify(config));
+        expect(isTranscriptArchiveEnabled(SettingsDefaultsManager.loadFromFile(settingsPath))).toBe(false);
+      }
+    }
+    writeFileSync(settingsPath, '{}');
+    process.env.CLAUDE_MEM_TRANSCRIPT_ARCHIVE_ENABLED = 'false';
+    expect(isTranscriptArchiveEnabled(SettingsDefaultsManager.loadFromFile(settingsPath))).toBe(false);
   });
 
   it('ships line anchors off until settings.json turns them on (#4943)', () => {

@@ -1,0 +1,397 @@
+// SPDX-License-Identifier: Apache-2.0
+import { afterEach, beforeEach, expect, it, mock } from 'bun:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { dreamFromArchive } from '../../src/cli/observer-dream.js';
+import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
+import { readArchivedTurn, readArchiveSeries, saveArchivedTurn } from '../../src/services/sqlite/transcript-archive.js';
+
+let dir: string, dbPath: string, settingsPath: string;
+let store: SessionStore;
+let sessionDbId: number;
+let args: string[];
+const scope = () => ({ projects: ['builds'], sessionDbId, promptNumber: 1 });
+const settings = (changes = {}) => writeFileSync(settingsPath, JSON.stringify(changes));
+const observe = mock(async (_system: string, _request: string) => '[]');
+const observer = mock(async () => ({ model: 'local-fixture', observe }));
+const run = (...flags: string[]) => dreamFromArchive([...args, ...flags], { dbPath, settingsPath, observer });
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'layer3-dream-'));
+  dbPath = join(dir, 'db.sqlite');
+  settingsPath = join(dir, 'settings.json');
+  settings();
+  store = new SessionStore(dbPath);
+  sessionDbId = store.createSDKSession('build-session', 'builds', 'Stream builds.');
+  store.updateMemorySessionId(sessionDbId, 'memory-builds');
+  store.saveUserPrompt('build-session', 1, 'Stream builds.', sessionDbId);
+  saveArchivedTurn(store.db, { sessionDbId, promptNumber: 1, events: [
+    { role: 'user', text: 'Stream builds.' },
+    { role: 'tool_use', toolName: 'Connect', toolUseId: 'a', text: 'open' },
+    { role: 'tool_result', toolName: 'Connect', toolUseId: 'a', text: 'first connection timed out' },
+    { role: 'assistant', text: 'Retry worked.' },
+  ] });
+  args = ['--project', 'builds', '--session-db-id', String(sessionDbId), '--from', '1'];
+  observer.mockClear();
+  observe.mockClear();
+  observe.mockResolvedValue('[]');
+});
+
+afterEach(() => {
+  store.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+function finding(sourceObservationIds: number[] = []) {
+  const { eventId } = readArchivedTurn(store.db, scope()).events[2];
+  return { text: 'Retry may hide failure.', evidence: [{ eventId, quote: 'connection timed out' }], sourceObservationIds };
+}
+
+it('previews only counts and omissions without loading a model or exposing evidence', async () => {
+  const preview = await run('--to', '2');
+  expect(preview).toMatchObject({ preview: true, events: 4, incompleteTurns: [2], maxCalls: 1, calls: 0 });
+  expect(JSON.stringify(preview)).not.toContain('timed out');
+  expect(observer).not.toHaveBeenCalled();
+});
+
+it('can re-observe a turn without any notes and answer a new question without saving it', async () => {
+  const result = finding();
+  observe.mockResolvedValue(JSON.stringify([result, result]));
+  const report = await run('--question', 'Did any connection fail?', '--apply');
+  expect(report).toMatchObject({ calls: 1, findings: [{ ...result, sourceEventIds: [result.evidence[0].eventId] }] });
+  expect(JSON.parse(observe.mock.calls[0][1])).toMatchObject({
+    question: 'Did any connection fail?', observations: [],
+    events: readArchivedTurn(store.db, scope()).events,
+  });
+  expect(readArchivedTurn(store.db, scope()).metaObservations).toHaveLength(0);
+});
+
+it('searches by question, includes nearby evidence late in a turn and merges overlapping hits', async () => {
+  args = ['--project', 'builds', '--question', 'Why did the upload stall?'];
+  saveArchivedTurn(store.db, { sessionDbId, promptNumber: 1, events: [
+    ...Array.from({ length: 25 }, (_, i) => ({ role: 'assistant' as const, text: 'Preamble ' + i })),
+    { role: 'tool_use', toolName: 'Connect', text: 'open' },
+    { role: 'tool_result', toolName: 'Connect', text: 'upload timed out' },
+    { role: 'assistant', text: 'Retry upload.' },
+  ] });
+  const other = store.createSDKSession('elsewhere', 'other', 'upload');
+  saveArchivedTurn(store.db, { sessionDbId: other, promptNumber: 1, events: [{ role: 'user', text: 'upload stall' }] });
+  const preview = await run();
+  expect(preview).toMatchObject({ events: 3, maxCalls: 1, calls: 0 });
+  expect(preview.matches).toHaveLength(2);
+  expect(JSON.stringify(preview)).not.toContain('upload');
+  expect(observer).not.toHaveBeenCalled();
+  const eventId = preview.matches!.find(hit => hit.sequence === 27)!.eventId;
+  observe.mockResolvedValue(JSON.stringify([{
+    text: 'Upload timeout.', evidence: [{ eventId, quote: 'upload timed out' }], sourceObservationIds: [],
+  }]));
+  const answer = await run('--apply');
+  expect(answer).toMatchObject({ calls: 1, findings: [{ sourceEventIds: [eventId] }] });
+  const request = JSON.parse(observe.mock.calls[0][1]);
+  expect(request.question).toBe(args[3]);
+  expect(request.events.map((event: { text: string }) => event.text)).toEqual(['open', 'upload timed out', 'Retry upload.']);
+  expect(readArchivedTurn(store.db, scope()).metaObservations).toHaveLength(0);
+});
+
+it('isolates question windows and prior titles by session, even at the same prompt number', async () => {
+  const second = store.createSDKSession('second', 'builds', 'Retry');
+  store.updateMemorySessionId(second, 'second-memory');
+  saveArchivedTurn(store.db, { sessionDbId: second, promptNumber: 1, events: [{ role: 'user', text: 'Retry again' }] });
+  const id = store.storeObservation('second-memory', 'builds', {
+    title: 'Another issue', type: 'discovery', subtitle: null, narrative: null, facts: [],
+    concepts: [], files_read: [], files_modified: [],
+  }, 1).id;
+  args = ['--project', 'builds', '--question', 'Retry'];
+  observe.mockImplementation(async (_, json) => {
+    const { events, observations } = JSON.parse(json);
+    const event = events.find((e: { text: string }) => e.text.includes('Retry'));
+    return JSON.stringify([{
+      text: 'Retry mentioned.', evidence: [{ eventId: event.eventId, quote: 'Retry' }],
+      sourceObservationIds: observations.map((row: { id: number }) => row.id),
+    }]);
+  });
+  expect(await run('--apply', '--save')).toMatchObject({ calls: 2 });
+  expect(readArchivedTurn(store.db, scope()).metaObservations).toMatchObject([{ sourceObservationIds: [] }]);
+  expect(readArchivedTurn(store.db, { ...scope(), sessionDbId: second }).metaObservations)
+    .toMatchObject([{ sourceObservationIds: [id] }]);
+});
+
+it('does not infer without hits and rejects incomplete or ambiguous ranges', async () => {
+  args = ['--project', 'builds'];
+  await expect(run('--apply')).rejects.toThrow('Usage');
+  args.push('--question', 'quartz');
+  for (const field of ['--from', '--to', '--cursor', '--session-db-id']) {
+    await expect(run('--apply', field, '1')).rejects.toThrow('Usage');
+  }
+  expect(await run('--apply')).toMatchObject({ events: 0, calls: 0, findings: [] });
+  expect(observer).not.toHaveBeenCalled();
+});
+
+const plan = { lens: 'Identify retries that hide an underlying failure', terms: ['retry', 'failure'] };
+
+it('can scan without keyword overlap, preview the cost, then save only the cited findings', async () => {
+  args = ['--project', 'builds', '--question', 'Which remedy masks outages?'];
+  expect(await run()).toMatchObject({ events: 0 });
+  const preview = await run('--dynamic');
+  expect(preview).toMatchObject({ dynamic: true, events: 4, maxCalls: 3, calls: 0, coverageComplete: true });
+  expect(JSON.stringify(preview)).not.toContain('timed out');
+  expect(observer).not.toHaveBeenCalled();
+  const result = finding();
+  observe.mockResolvedValueOnce(JSON.stringify(plan))
+    .mockResolvedValueOnce(JSON.stringify([result]))
+    .mockResolvedValueOnce(JSON.stringify({ answer: result.text, matched: [0] }));
+  const report = await run('--dynamic', '--apply', '--save');
+  expect(report).toMatchObject({ calls: 3, lens: plan.lens, answer: result.text, matched: [0], retrieval: 'fts',
+    coverageComplete: true, findings: [{ sourceEventIds: [result.evidence[0].eventId] }] });
+  expect(readArchivedTurn(store.db, scope()).metaObservations).toMatchObject([{ text: result.text }]);
+});
+
+it('limits dynamic scans to one project, includes partial events, and resumes exclusively by event ID', async () => {
+  const other = store.createSDKSession('other', 'other-project', 'Hidden.');
+  saveArchivedTurn(store.db, { sessionDbId: other, promptNumber: 1, events: [{ role: 'user', text: 'Hidden.' }] });
+  const second = store.createSDKSession('next', 'builds', 'Another build.');
+  saveArchivedTurn(store.db, { sessionDbId: second, promptNumber: 1, partial: true,
+    events: Array.from({ length: 12 }, (_, i) => ({ role: 'assistant' as const, text: 'Step ' + i })) });
+  saveArchivedTurn(store.db, { sessionDbId, promptNumber: 2, events: [{ role: 'user', text: 'Retry.' }] });
+  args = ['--project', 'builds', '--question', 'Which remedy masks outages?', '--dynamic'];
+  const first = await run();
+  const archived = readArchiveSeries(store.db, { projects: ['builds'], limit: 64 });
+  expect(archived.events).toHaveLength(17);
+  expect(archived.turns).toMatchObject([{ sessionDbId }, { sessionDbId: second, partial: true }, { sessionDbId }]);
+  const cursor = archived.events[15].eventId;
+  expect(first).toMatchObject({ events: 16, next: { cursor }, coverageComplete: false, maxCalls: 6 });
+  const secondPage = await run('--cursor', String(cursor));
+  expect(secondPage).toMatchObject({ events: 1, next: null, coverageComplete: false });
+  expect(readArchiveSeries(store.db, { projects: ['builds'], cursor }).events).toEqual(archived.events.slice(16));
+  expect(observer).not.toHaveBeenCalled();
+});
+
+it('requires a question and withholds synthesis for incomplete or missing turns in an explicit range', async () => {
+  await expect(run('--dynamic', '--apply')).rejects.toThrow('Usage');
+  args.push('--dynamic', '--question', 'Which remedy masks outages?');
+  expect(await run('--to', '2')).toMatchObject({ coverageComplete: false, incompleteTurns: [2] });
+  saveArchivedTurn(store.db, { sessionDbId, promptNumber: 2, partial: true, events: [{ role: 'user', text: 'Retry' }] });
+  expect(await run()).toMatchObject({ coverageComplete: true, events: 4 });
+  observe.mockResolvedValueOnce(JSON.stringify(plan)).mockResolvedValueOnce(JSON.stringify([finding()]));
+  const report = await run('--to', '2', '--apply');
+  expect(report).toMatchObject({ coverageComplete: false, events: 5, incompleteTurns: [2], answer: null, calls: 3 });
+  expect(observe).toHaveBeenCalledTimes(3);
+  expect(observe.mock.calls.slice(1).map(([, json]) => JSON.parse(json).events.length)).toEqual([4, 1]);
+  expect(readArchivedTurn(store.db, scope()).metaObservations).toHaveLength(0);
+});
+
+it('stops before the next call or save if the caller disconnects during dynamic observation', async () => {
+  let cancelled = false;
+  observe.mockResolvedValueOnce(JSON.stringify(plan)).mockImplementationOnce(async () => {
+    cancelled = true;
+    return JSON.stringify([finding()]);
+  });
+  await expect(dreamFromArchive([...args, '--dynamic', '--question', 'Which remedy masks outages?', '--apply', '--save'], {
+    dbPath, settingsPath, observer, isCancelled: () => cancelled,
+  })).rejects.toThrow('cancelled');
+  expect(observe).toHaveBeenCalledTimes(2);
+  expect(readArchivedTurn(store.db, scope()).metaObservations).toHaveLength(0);
+});
+
+it('keeps resumed ranges incomplete even when a page ended at a turn boundary', async () => {
+  saveArchivedTurn(store.db, { sessionDbId, promptNumber: 1,
+    events: Array.from({ length: 16 }, (_, i) => ({ role: 'assistant' as const, text: 'Step ' + i })) });
+  saveArchivedTurn(store.db, { sessionDbId, promptNumber: 2, events: [{ role: 'user', text: 'Retry.' }] });
+  args.push('--dynamic', '--question', 'Which remedy masks outages?', '--to', '2');
+  const first = await run();
+  expect(first).toMatchObject({ next: { from: 2, cursor: 0 }, coverageComplete: false });
+  args[5] = String(first.next!.from);
+  expect(await run('--cursor', String(first.next!.cursor))).toMatchObject({ next: null, events: 1, coverageComplete: false });
+});
+
+it('saves only explicitly cited event and observation edges when requested', async () => {
+  const id = store.storeObservation('memory-builds', 'builds', {
+    title: 'Stream repaired', type: 'bugfix', subtitle: null, narrative: null, facts: [],
+    concepts: [], files_read: [], files_modified: [],
+  }, 1).id;
+  const result = finding([id]);
+  observe.mockResolvedValue(JSON.stringify([result]));
+  await run('--apply', '--save');
+  expect(JSON.parse(observe.mock.calls[0][1]).observations).toEqual([{ id, promptNumber: 1, title: 'Stream repaired' }]);
+  expect(readArchivedTurn(store.db, scope()).metaObservations).toMatchObject([{
+    sourceEventIds: [result.evidence[0].eventId], sourceObservationIds: [id], text: result.text,
+  }]);
+});
+
+it('requires a cited event from each turn whose prior observations informed the finding', async () => {
+  store.saveUserPrompt('build-session', 2, 'Follow up', sessionDbId);
+  saveArchivedTurn(store.db, { sessionDbId, promptNumber: 2, partial: true, events: [
+    { role: 'user', text: 'Follow up' }, { role: 'assistant', text: 'It failed again.' },
+  ] });
+  const id = store.storeObservation('memory-builds', 'builds', {
+    title: 'Regression', type: 'discovery', subtitle: null, narrative: null, facts: [],
+    concepts: [], files_read: [], files_modified: [],
+  }, 2).id;
+  const result = finding([id]);
+  observe.mockResolvedValue(JSON.stringify([result]));
+  await expect(run('--to', '2', '--apply', '--save')).rejects.toThrow('unverifiable');
+  const turn2 = { ...scope(), promptNumber: 2 };
+  const { eventId } = readArchivedTurn(store.db, turn2).events[1];
+  result.evidence.push({ eventId, quote: 'failed again' });
+  observe.mockResolvedValue(JSON.stringify([result, { ...result, evidence: [...result.evidence].reverse() }]));
+  const report = await run('--to', '2', '--apply', '--save');
+  expect(report).toMatchObject({ incompleteTurns: [2], findings: [{ sourceObservationIds: [id] }] });
+  expect(readArchivedTurn(store.db, scope()).metaObservations).toEqual(readArchivedTurn(store.db, turn2).metaObservations);
+});
+
+it('refuses bogus quotes, event IDs, unrelated observation IDs and partial saves', async () => {
+  for (const unsupported of [
+    { ...finding(), evidence: [{ eventId: 500, quote: 'connection timed out' }] },
+    { ...finding(), evidence: [{ eventId: finding().evidence[0].eventId, quote: 'invented' }] },
+    finding([700]),
+  ]) {
+    observe.mockResolvedValue(JSON.stringify([finding(), unsupported]));
+    await expect(run('--apply', '--save')).rejects.toThrow('unverifiable');
+  }
+  expect(readArchivedTurn(store.db, scope()).metaObservations).toHaveLength(0);
+});
+
+it('refuses missing consent, broad scopes and excluded projects before querying a model', async () => {
+  await expect(run('--save')).rejects.toThrow('Usage');
+  await expect(run('--apply', '--from', '1')).rejects.toThrow('Usage');
+  await expect(run('--apply', '--to', '17')).rejects.toThrow('Usage');
+  args[1] = 'other';
+  await expect(run('--apply')).rejects.toThrow();
+  args[1] = 'BUILDS';
+  settings({ CLAUDE_MEM_EXCLUDED_PROJECTS: 'builds' });
+  await expect(run('--apply')).rejects.toThrow('excluded');
+  args[1] = 'builds';
+  for (const config of [
+    { CLAUDE_MEM_TRANSCRIPT_ARCHIVE_ENABLED: 'false' },
+    { CLAUDE_MEM_TRANSCRIPT_SEGMENTS_ENABLED: 'false' },
+    { CLAUDE_MEM_OBSERVER_ENABLED: 'false' },
+    { CLAUDE_MEM_EXCLUDED_PROJECTS: 'builds' },
+    { CLAUDE_MEM_SKIP_TOOLS: 'Connect' },
+  ]) {
+    settings(config);
+    await expect(run('--apply')).rejects.toThrow();
+  }
+  expect(observer).not.toHaveBeenCalled();
+});
+
+it('fails closed if evidence disappears during local inference', async () => {
+  const result = finding();
+  observe.mockImplementationOnce(async () => {
+    store.db.query('DELETE FROM user_prompts WHERE session_db_id = ?').run(sessionDbId);
+    return JSON.stringify([result]);
+  });
+  await expect(run('--apply', '--save')).rejects.toThrow();
+  expect(observe).toHaveBeenCalledTimes(1);
+});
+
+it('reports the model-call budget and stops if archiving is switched off between calls', async () => {
+  saveArchivedTurn(store.db, { sessionDbId, promptNumber: 1, events: [
+    { role: 'user', text: 'Stream builds.' }, { role: 'assistant', text: 'x'.repeat(15_000) },
+  ] });
+  expect(await run()).toMatchObject({ preview: true, maxCalls: 2, calls: 0 });
+  observe.mockImplementationOnce(async () => {
+    settings({ CLAUDE_MEM_TRANSCRIPT_ARCHIVE_ENABLED: 'false' });
+    return '[]';
+  });
+  await expect(run('--apply')).rejects.toThrow('requires local transcript');
+  expect(observe).toHaveBeenCalledTimes(1);
+});
+
+it('stops at one page and resumes explicitly without seeing any event twice', async () => {
+  store.saveUserPrompt('build-session', 2, 'New request', sessionDbId);
+  saveArchivedTurn(store.db, { sessionDbId, promptNumber: 2, events: [
+    { role: 'user', text: 'New request' },
+    ...Array.from({ length: 18 }, (_, i) => ({ role: 'assistant' as const, text: 'Step ' + i })),
+  ] });
+  const first = await run('--apply', '--to', '2');
+  expect(first.events).toBe(16);
+  expect(first.next?.from).toBe(2);
+  expect(observe).toHaveBeenCalledTimes(1);
+  const next = first.next!;
+  args[5] = String(next.from);
+  const second = await run('--apply', '--cursor', String(next.cursor));
+  expect(second.next).toBeNull();
+  const ids = observe.mock.calls.flatMap(([, json]) => JSON.parse(json).events.map((e: { eventId: number }) => e.eventId));
+  expect(ids).toHaveLength(23);
+  expect(new Set(ids).size).toBe(23);
+});
+
+it('changes the observation rule, ranks new findings and counts distinct participants with evidence', async () => {
+  const id = store.storeObservation('memory-builds', 'builds', {
+    title: 'Two cats, Pip and Lou', type: 'discovery', subtitle: null, narrative: null, facts: [],
+    concepts: [], files_read: [], files_modified: [],
+  }, 1).id;
+  const captions = ['Lou slept beside a glass bead.', 'Pip batted the glass bead.', 'Pip chased it again.'];
+  saveArchivedTurn(store.db, { sessionDbId, promptNumber: 1,
+    events: captions.map(text => ({ role: 'tool_result' as const, text })) });
+  const { events } = readArchivedTurn(store.db, scope());
+  const question = 'How many cats played with marbles?';
+  const findings = ['Lou asleep nearby', 'Pip playing with marble', 'Pip chasing it again'].map((text, i) => ({
+    text, evidence: [{ eventId: events[i].eventId, quote: captions[i] }], sourceObservationIds: [id],
+  }));
+  const lens = 'Record physical interaction per named animal and exclude mere proximity.';
+  const responses = [
+    { lens, terms: ['batted', 'glass bead'], distinctUnit: 'cats' },
+    findings,
+    { answer: 'Two sightings', matched: [1, 2], entities: [
+      { identity: 'Pip', matched: [1] }, { identity: ' PIP ', matched: [2] },
+    ] },
+  ];
+  const embeddings = {
+    embedQuery: mock(async (_query: string) => Float32Array.of(1, 0)),
+    embedDocuments: mock(async (_texts: string[]) => [
+      [Float32Array.of(0, 1)], [Float32Array.of(1, 0)], [Float32Array.of(0.8, 0.6)],
+    ]),
+  };
+  observe.mockImplementation(async () => JSON.stringify(responses.shift()));
+  const report = await dreamFromArchive([...args, '--question', question, '--dynamic', '--apply'], {
+    dbPath, settingsPath, observer, embeddings,
+  });
+  expect(JSON.parse(observe.mock.calls[1][1]).lens).toBe(lens);
+  expect(embeddings.embedQuery).toHaveBeenCalledWith(question);
+  expect(embeddings.embedDocuments).toHaveBeenCalledWith(findings.map(f => f.text));
+  expect(JSON.parse(observe.mock.calls[2][1]).candidates.map((row: { index: number }) => row.index)).toEqual([1, 2, 0]);
+  expect(report).toMatchObject({ count: 1, matched: [1, 2], retrieval: 'vector', calls: 3 });
+  expect(readArchivedTurn(store.db, scope()).metaObservations).toHaveLength(0);
+});
+
+it('falls back to temporary FTS and rejects out-of-range answer citations before saving', async () => {
+  observe.mockResolvedValueOnce(JSON.stringify(plan)).mockResolvedValueOnce(JSON.stringify([finding()]))
+    .mockResolvedValueOnce(JSON.stringify({ answer: 'Unsupported', matched: [1] }));
+  await expect(dreamFromArchive([...args, '--question', 'Why did it fail?', '--dynamic', '--apply', '--save'], {
+    dbPath, settingsPath, observer, embeddings: {
+      embedQuery: async () => { throw new Error('busy'); }, embedDocuments: async () => [],
+    },
+  })).rejects.toThrow('unknown finding');
+  expect(readArchivedTurn(store.db, scope()).metaObservations).toHaveLength(0);
+});
+
+it('replays, cites and saves the history of a project merged into the requested one', async () => {
+  const id = store.storeObservation('memory-builds', 'builds', {
+    title: 'Stream repaired', type: 'bugfix', subtitle: null, narrative: null, facts: [],
+    concepts: [], files_read: [], files_modified: [],
+  }, 1).id;
+  store.db.query("UPDATE observations SET merged_into_project = 'platform' WHERE project = 'builds'").run();
+  const target = store.createSDKSession('platform-session', 'platform', 'Ship it.');
+  saveArchivedTurn(store.db, { sessionDbId: target, promptNumber: 1, events: [{ role: 'user', text: 'Ship it.' }] });
+
+  args = ['--project', 'platform', '--question', 'Which remedy masks outages?', '--dynamic'];
+  expect(await run()).toMatchObject({ events: 5, coverageComplete: true });
+
+  args = ['--project', 'platform', '--session-db-id', String(sessionDbId), '--from', '1'];
+  const result = finding([id]);
+  observe.mockResolvedValue(JSON.stringify([result]));
+  expect(await run('--apply', '--save')).toMatchObject({ events: 4, findings: [{ sourceObservationIds: [id] }] });
+  expect(readArchivedTurn(store.db, scope()).metaObservations).toMatchObject([{ text: result.text, sourceObservationIds: [id] }]);
+
+  // Excluding the source project still withholds its evidence from the merged one.
+  settings({ CLAUDE_MEM_EXCLUDED_PROJECTS: 'builds' });
+  await expect(run('--apply')).rejects.toThrow('excluded');
+});
+
+it('honors the exclusion of the checkout it was asked about, not the process directory', async () => {
+  settings({ CLAUDE_MEM_EXCLUDED_PROJECTS: process.cwd() });
+  expect(await run()).toMatchObject({ preview: true, events: 4 });
+  await expect(dreamFromArchive(args, { dbPath, settingsPath, observer, checkoutPath: process.cwd() })).rejects.toThrow('excluded');
+});

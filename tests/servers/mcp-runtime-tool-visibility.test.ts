@@ -22,6 +22,8 @@ const allTools = [
   { name: 'save_memory', description: '', inputSchema: {} },
   { name: 'dumb_search', description: '', inputSchema: {} },
   { name: 'get_review_stack', description: '', inputSchema: {} },
+  { name: 'reobserve_transcript', description: '', inputSchema: {} },
+  { name: 'save_meta_observation', description: '', inputSchema: {} },
   { name: 'get_transcript_segment', description: '', inputSchema: {} },
   { name: 'import_review_cards', description: '', inputSchema: {} },
   { name: 'work_state_write', description: '', inputSchema: {} },

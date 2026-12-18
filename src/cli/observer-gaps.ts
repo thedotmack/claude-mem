@@ -283,11 +283,15 @@ export async function runObserverCommand(
   args: string[],
   deps: ObserverCommandDeps = {},
 ): Promise<number> {
+  if (subcommand === 'dream') {
+    const { runObserverDream } = await import('./observer-dream.js');
+    return runObserverDream(args, deps);
+  }
   if (subcommand === 'recover') {
     return runRecoverSubcommand(args, deps);
   }
   if (subcommand !== 'gaps') {
-    process.stderr.write(`Unknown observer subcommand: ${subcommand ?? '(none)'}\nUsage: claude-mem observer <gaps|recover> ...\n`);
+    process.stderr.write(`Unknown observer subcommand: ${subcommand ?? '(none)'}\nUsage: claude-mem observer <gaps|recover|dream> ...\n`);
     return 1;
   }
 

@@ -15,6 +15,9 @@ import { ModeManager } from '../../domain/ModeManager.js';
 import { resolveSessionMode } from '../session/session-mode.js';
 import { SettingsDefaultsManager } from '../../../shared/SettingsDefaultsManager.js';
 import { isObserverCaptureEnabled } from '../../../shared/observer-capture.js';
+import { archiveTool, archiveReply } from '../archive-capture.js';
+import { isSessionMemoryFileCall } from '../../../shared/session-memory-file.js';
+import type { TranscriptTurn } from '../../../shared/archived-turn.js';
 import { keepTurnTranscript } from '../transcript-capture.js';
 import { observeConversationTurn, shouldObserveConversation } from '../conversation-observation.js';
 import { USER_SETTINGS_PATH } from '../../../shared/paths.js';
@@ -254,15 +257,8 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
     return { ok: true, status: 'skipped', reason: `team_app_${teamAppHold}` };
   }
 
-  const fileOperationTools = new Set(['Edit', 'Write', 'Read', 'NotebookEdit']);
-  if (fileOperationTools.has(filterToolName) && payload.toolInput && typeof payload.toolInput === 'object') {
-    const input = payload.toolInput as { file_path?: string; notebook_path?: string; path?: unknown };
-    const filePath = input.file_path || input.notebook_path
-      || (platformSource === 'hermes' && typeof input.path === 'string' ? input.path : '');
-    if (filePath && filePath.includes('session-memory')
-      && (typeof filePath !== 'string' || /(?:^|[/\\])session-memory[/\\]/.test(filePath))) {
-      return { ok: true, status: 'skipped', reason: 'session_memory_meta' };
-    }
+  if (isSessionMemoryFileCall(filterToolName, payload.toolInput, platformSource)) {
+    return { ok: true, status: 'skipped', reason: 'session_memory_meta' };
   }
 
   const store = dbManager.getSessionStore();
@@ -388,6 +384,11 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
     return { ok: true, status: 'skipped', reason: 'explicit_memory_write' };
   }
 
+  if (privacy.prompt.trim()) {
+    archiveTool(store.db, settings, { sessionDbId, promptNumber }, payload.toolName, payload.toolUseId,
+      cleanedToolInput, cleanedToolResponse, payload.eventOccurredAtEpochMs);
+  }
+
   // Keep the raw side-index upsert above even on a replay: it may add a late
   // tool response. A terminal result marker, unlike that pre-commit raw row,
   // proves the observer result was stored before the worker buffer disappeared.
@@ -488,6 +489,7 @@ export type SessionIngestOutcome =
   | { status: 'unknown_session' };
 
 export interface SummarizePayload {
+  transcriptTurn?: TranscriptTurn;
   contentSessionId: string;
   /** Already normalized (normalizePlatformSource). */
   platformSource: string;
@@ -588,6 +590,9 @@ export async function ingestSummarize(
   keepTurnTranscript(store.db, settings, {
     sessionDbId, promptNumber, role: 'assistant', text: cleanedLastAssistantMessage,
   });
+  if (privacy.prompt.trim() && cleanedLastAssistantMessage) {
+    archiveReply(store.db, settings, { sessionDbId, promptNumber }, cleanedLastAssistantMessage, payload.transcriptTurn);
+  }
   if (payload.enqueuedAtEpochMs !== undefined && isExpiredObserverEvent(payload.enqueuedAtEpochMs)) {
     return { status: 'skipped', reason: 'expired_live_capture' };
   }

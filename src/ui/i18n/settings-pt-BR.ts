@@ -371,6 +371,8 @@ export const settingsPtBr: Record<string, string> & MeaningSearchTranslations = 
   "For providers that summarize long tool outputs, turning this off skips the extra call and cuts those outputs, losing some details.": "Se o provedor resume saídas longas de ferramentas, desativar esta opção evita a chamada extra e corta essas saídas, com perda de alguns detalhes.",
   "Keep conversation transcripts": "Guardar transcrições das conversas",
   "Keep the words of each turn on this computer so search can show the conversation behind a memory. Turning this off stops keeping new turns.": "Guarda as palavras de cada turno neste computador para que a busca mostre a conversa por trás de uma memória. Desativar deixa de guardar novos turnos.",
+  "Archive transcript events": "Arquivar eventos da conversa",
+  "Requires Memory capture and Keep conversation transcripts. Save messages, tool inputs and results locally with gzip and a SQLite text index. Archiving does not sync data or call a model. Search can return excerpts to your agent.": "Requer “Captura de memórias” e “Guardar transcrições das conversas”. Salva mensagens, entradas e resultados de ferramentas neste dispositivo com compressão gzip e índice de texto SQLite. O arquivamento não sincroniza dados nem chama um modelo. A busca pode enviar trechos ao seu agente.",
   "Conversation signals": "Sinais da conversa",
   "After each turn, make one extra observer call to note corrections, commitments, frustration and overconfident claims. Turning this off skips that call.": "Após cada turno, faz uma chamada extra ao observador para registrar correções, compromissos, frustração e afirmações confiantes demais. Desativar evita essa chamada.",
   "Tools excluded from recording": "Ferramentas excluídas do registro",
