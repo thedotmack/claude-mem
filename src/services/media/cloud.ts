@@ -269,6 +269,11 @@ export class MediaCloudClient {
 
   /** 204 and 404 both mean "gone": a foreign or absent id is indistinguishable. */
   async deleteAttachment(attachmentId: string): Promise<CloudCallOutcome<null>> {
+    // The id goes straight into the request path, so refuse one that cannot
+    // name a single object before building the URL. resolveOnce validates
+    // before calling in; the deletion drain reads its id from the DB, so the
+    // boundary check has to live here too.
+    if (!UUID_V4.test(attachmentId)) return { kind: 'final', code: 'invalid_manifest' };
     const response = await this.request(`/${attachmentId}`, { method: 'DELETE' });
     if (!response) return { kind: 'retry', code: 'storage_unavailable' };
     if (response.ok || response.status === 404) {
@@ -281,6 +286,7 @@ export class MediaCloudClient {
   }
 
   async describe(attachmentId: string): Promise<CloudCallOutcome<CloudMediaDescriptor>> {
+    if (!UUID_V4.test(attachmentId)) return { kind: 'final', code: 'invalid_manifest' };
     const response = await this.request(`/${attachmentId}`, { method: 'GET' });
     if (!response) return { kind: 'retry', code: 'storage_unavailable' };
     if (!response.ok) return classifyFailure(response.status, await errorCodeOf(response));
@@ -295,6 +301,7 @@ export class MediaCloudClient {
   }
 
   async readVariant(attachmentId: string, variant: 'viewer' | 'llm', expected: VariantMetadata): Promise<CloudCallOutcome<Buffer>> {
+    if (!UUID_V4.test(attachmentId)) return { kind: 'final', code: 'invalid_manifest' };
     const response = await this.request(`/${attachmentId}/${variant}`, { method: 'GET' });
     if (!response) return { kind: 'retry', code: 'storage_unavailable' };
     if (!response.ok) return classifyFailure(response.status, await errorCodeOf(response));
