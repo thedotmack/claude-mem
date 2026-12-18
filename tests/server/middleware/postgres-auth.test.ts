@@ -1,142 +1,94 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import type { NextFunction, Request, Response } from 'express';
+import { describe, expect, it } from 'bun:test';
+import type { Request, Response } from 'express';
 import { requirePostgresServerAuth } from '../../../src/server/middleware/postgres-auth.js';
 import type { PostgresPool } from '../../../src/storage/postgres/pool.js';
-import { hashApiKeyAsync } from '../../../src/server/auth/api-key-hash.js';
+import { hashApiKey } from '../../../src/server/auth/api-key-hash.js';
 
-interface ApiKeyRow {
-  id: string;
-  keyHash: string;
-  keyPrefix: string;
-  teamId: string | null;
-  projectId: string | null;
-  scopes: unknown;
-  revokedAtEpoch: number | null;
-  expiresAtEpoch: number | null;
-}
+const rawKey = 'cmem_test-0123456789-valid';
+const keyHash = hashApiKey(rawKey);
 
-/** Fake Postgres pool returning a single api_keys row. */
-function poolWithKey(rows: ApiKeyRow[]): PostgresPool {
+/** An api_keys row as Postgres returns it. */
+function keyRow(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
-    async query(_sql: string, _params: unknown[]) {
-      return { rows };
-    },
-  } as unknown as PostgresPool;
+    id: 'k1',
+    key_hash: keyHash,
+    team_id: 'team-1',
+    project_id: 'proj-1',
+    scopes: ['memories:read'],
+    revoked_at: null,
+    expires_at: null,
+    ...overrides,
+  };
 }
 
-function makeRes() {
-  let status = 200;
-  let body: unknown;
+/** Fake Postgres pool: every api_keys read returns `rows`. */
+function poolWith(...rows: Record<string, unknown>[]): PostgresPool {
+  return { query: async () => ({ rows, rowCount: rows.length }) } as unknown as PostgresPool;
+}
+
+async function send(pool: PostgresPool, headers: Record<string, string>, requiredScopes: string[] = ['memories:read']) {
+  const req = {
+    method: 'GET',
+    path: '/v1/events',
+    header: (name: string) => headers[name.toLowerCase()],
+  } as unknown as Request;
+  let status: number | undefined;
   const res = {
     setHeader() {},
     status(code: number) { status = code; return res; },
-    json(value: unknown) { body = value; return res; },
-    get statusCode() { return status; },
-    get body() { return body; },
-  };
-  return res;
+    json() { return res; },
+  } as unknown as Response;
+  const nextCalls: unknown[][] = [];
+  await requirePostgresServerAuth(pool, { authMode: 'api-key', requiredScopes })(req, res, (...args: unknown[]) => { nextCalls.push(args); });
+  return { status, nextCalls, authContext: req.authContext };
 }
 
-async function send(pool: PostgresPool, rawKey = 'sk_test_abcdef', requiredScopes: string[] = []) {
-  const req = ({ method: 'GET', path: '/v1/events', authContext: undefined } as unknown) as Request;
-  const res = makeRes();
-  let passed = false;
-  const next: NextFunction = () => { passed = true; };
-  await requirePostgresServerAuth(pool, { requiredScopes })(req, res, next);
-  return { status: res.statusCode, body: res.body, passed };
-}
+const bearer = { authorization: `Bearer ${rawKey}` };
+const admitted = [[]];
 
-describe('postgres-auth.ts', () => {
-  let goodHash: string;
-
-  beforeEach(async () => {
-    delete process.env.CLAUDE_MEM_AUTH_MODE;
-    delete process.env.CLAUDE_MEM_ALLOW_LOCAL_DEV_BYPASS;
-    goodHash = await hashApiKeyAsync('sk_test_abcdef');
+describe('requirePostgresServerAuth', () => {
+  it('admits a valid key and scopes the request from its row', async () => {
+    const result = await send(poolWith(keyRow()), bearer);
+    expect(result.nextCalls).toEqual(admitted);
+    expect(result.status).toBeUndefined();
+    expect(result.authContext).toMatchObject({
+      apiKeyId: 'k1', teamId: 'team-1', projectId: 'proj-1', scopes: ['memories:read'], mode: 'api-key',
+    });
   });
 
-  const goodKey = (overrides: Partial<ApiKeyRow> = {}): ApiKeyRow => ({
-    id: 'k1',
-    keyHash: goodHash,
-    keyPrefix: 'sk_test',
-    teamId: 'team-1',
-    projectId: 'proj-1',
-    scopes: ['*'],
-    revokedAtEpoch: null,
-    expiresAtEpoch: null,
-    ...overrides,
+  it('accepts the key from X-Api-Key when there is no bearer token', async () => {
+    expect((await send(poolWith(keyRow()), { 'x-api-key': rawKey })).nextCalls).toEqual(admitted);
   });
 
-  it('authenticates a valid salted key with required scopes', async () => {
-    const pool = poolWithKey([goodKey()]);
-    const result = await send(pool, 'sk_test_abcdef', ['memories:read']);
-    expect(result.status).toBe(200);
-    expect(result.passed).toBe(true);
+  it('answers 401 when no key is sent', async () => {
+    const result = await send(poolWith(keyRow()), {});
+    expect(result).toEqual({ status: 401, nextCalls: [], authContext: undefined });
   });
 
-  it('rejects a key missing a required scope', async () => {
-    const pool = poolWithKey([goodKey({ scopes: ['memories:read'] })]);
-    const result = await send(pool, 'sk_test_abcdef', ['memories:write']);
-    expect(result.status).toBe(403);
-    expect(result.passed).toBe(false);
+  it.each([
+    ['an unknown key', []],
+    ['a revoked key', [keyRow({ revoked_at: new Date(0) })]],
+    ['an expired key', [keyRow({ expires_at: new Date(0) })]],
+  ])('answers 403 for %s', async (_name, rows) => {
+    const result = await send(poolWith(...rows), bearer);
+    expect(result).toEqual({ status: 403, nextCalls: [], authContext: undefined });
   });
 
-  it('rejects an unknown key', async () => {
-    const pool = poolWithKey([]);
-    const result = await send(pool, 'sk_unknown');
-    expect(result.status).toBe(403);
+  it('answers 403 for a key without the required scope, and admits a wildcard key', async () => {
+    expect((await send(poolWith(keyRow()), bearer, ['memories:write'])).status).toBe(403);
+    expect((await send(poolWith(keyRow({ scopes: ['*'] })), bearer, ['memories:write'])).nextCalls).toEqual(admitted);
   });
 
-  it('rejects a revoked key', async () => {
-    const pool = poolWithKey([goodKey({ revokedAtEpoch: Date.now() - 1000 })]);
-    const result = await send(pool, 'sk_test_abcdef');
-    expect(result.status).toBe(403);
+  it('answers 403 when a route declares no scopes, unless the key is a wildcard', async () => {
+    expect((await send(poolWith(keyRow()), bearer, [])).status).toBe(403);
+    expect((await send(poolWith(keyRow({ scopes: ['*'] })), bearer, [])).nextCalls).toEqual(admitted);
   });
 
-  it('rejects an expired key', async () => {
-    const pool = poolWithKey([goodKey({ expiresAtEpoch: Date.now() - 1000 })]);
-    const result = await send(pool, 'sk_test_abcdef');
-    expect(result.status).toBe(403);
-  });
-
-  it('requires an API key (no raw key = 401)', async () => {
-    const pool = poolWithKey([goodKey()]);
-    const req = ({ method: 'GET', path: '/v1/events', authContext: undefined } as unknown) as Request;
-    const res = makeRes();
-    await requirePostgresServerAuth(pool, {})(req, res, () => {});
-    expect(res.statusCode).toBe(401);
-  });
-
-  it('allows wildcard scope (*) for any required scope', async () => {
-    const pool = poolWithKey([goodKey()]);
-    const result = await send(pool, 'sk_test_abcdef', ['memories:admin']);
-    expect(result.status).toBe(200);
-    expect(result.passed).toBe(true);
-  });
-
-  it('denies empty required scopes for a non-wildcard key', async () => {
-    const pool = poolWithKey([goodKey({ scopes: ['memories:read'] })]);
-    const result = await send(pool, 'sk_test_abcdef', []);
-    expect(result.status).toBe(403);
-  });
-
-  it('fails closed with 503 when key verification throws', async () => {
-    const badPool = { async query() { throw new Error('db down'); } } as unknown as PostgresPool;
-    const res = makeRes();
-    let passed = false;
-    const next: NextFunction = () => { passed = true; };
-    await requirePostgresServerAuth(badPool, {})(makeReq(), res, next);
-    expect(res.statusCode).toBe(503);
-    expect(passed).toBe(false);
-  });
-
-  it('scopes req.authContext from the verified row', async () => {
-    const pool = poolWithKey([goodKey({ teamId: 'team-1', projectId: 'proj-1' })]);
-    const req = ({ method: 'GET', path: '/v1/events', authContext: undefined } as unknown) as Request;
-    const res = makeRes();
-    await requirePostgresServerAuth(pool, {})(req, res, () => {});
-    expect((req as any).authContext?.teamId).toBe('team-1');
-    expect((req as any).authContext?.projectId).toBe('proj-1');
-    expect((req as any).authContext?.mode).toBe('api-key');
+  it('hands a storage failure to the error handler and never admits the request', async () => {
+    const failure = new Error('db down');
+    const badPool = { query: async () => { throw failure; } } as unknown as PostgresPool;
+    const result = await send(badPool, bearer);
+    expect(result.nextCalls).toEqual([[failure]]);
+    expect(result.authContext).toBeUndefined();
   });
 });
