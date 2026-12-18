@@ -247,7 +247,7 @@ export async function dreamFromArchive(args: string[], deps: DreamDependencies =
 }
 
 export async function runObserverDream(args: string[], deps: DreamDependencies = {}): Promise<number> {
-  if (args.includes('--help') || args.includes('-h')) { console.log(HELP); return 0; }
+  if (args.includes('--help') || args.includes('-h')) { process.stdout.write(HELP + '\n'); return 0; }
   try {
     const result = await dreamFromArchive(args, { checkoutPath: process.cwd(), ...deps });
     process.stdout.write(JSON.stringify(result) + '\n');
