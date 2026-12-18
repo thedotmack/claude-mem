@@ -136,6 +136,7 @@ export class HumanCopyWorker {
     this.warnedFailures = new Set(); this.providerConfigKey = undefined;
     this.revision = 0; this.closed = false; this.saveChain = Promise.resolve(); this.timer = null;
     this.shouldPause = () => false;
+    this.copyListeners = new Set();
   }
 
   refreshProviderConfigKey() {
@@ -176,10 +177,22 @@ export class HumanCopyWorker {
         if (typeof entry.fingerprint === 'string' && entry.copy && Number.isFinite(entry.generatedAt)) this.cache.set(id, entry);
       }
     } catch { /* Cold or invalid cache: source data stays available. */ }
+    if (this.cache.size) this.notifyCopyAvailable();
   }
 
   start() { this.timer = setInterval(() => this.pump(), 1000); this.timer.unref(); }
-  close() { this.closed = true; clearInterval(this.timer); this.pending.clear(); }
+  close() { this.closed = true; clearInterval(this.timer); this.pending.clear(); this.copyListeners.clear(); }
+  /** Notify only when usable copy has landed, not on a queue tick or provider failure. */
+  subscribeCopyAvailable(listener) {
+    this.copyListeners.add(listener);
+    return () => this.copyListeners.delete(listener);
+  }
+  notifyCopyAvailable() {
+    if (this.closed) return;
+    for (const listener of this.copyListeners) {
+      try { listener(); } catch { /* A consumer must not turn accepted copy into a generation failure. */ }
+    }
+  }
   /** The GUI's subsidized setup must not start display-copy calls on the owner's token plan. */
   pauseWhile(shouldPause) { this.shouldPause = shouldPause; }
 
@@ -291,6 +304,7 @@ export class HumanCopyWorker {
       if (this.persistSharedCopy) await this.persistSharedCopy(job.id, { fingerprint: entry.fingerprint, copy: entry.copy, generatedAt: entry.generatedAt });
       if (this.closed || this.refreshProviderConfigKey() !== configKeyAtStart || this.pending.get(job.id)?.fingerprint !== job.fingerprint) return;
       this.cache.set(job.id, entry); this.pending.delete(job.id); this.failures.delete(job.id); this.revision++;
+      this.notifyCopyAvailable();
       if (this.cachePath) {
         await this.save();
       }

@@ -697,9 +697,11 @@ export function createLocalSource(options: LocalSourceOptions = {}): WorkDataSou
               reportConnection()
               return
             }
-            if (typeof beat.source?.connected !== 'boolean') return
+            const hasSource = typeof beat.source?.connected === 'boolean'
+            if (!hasSource && (!beat.at || !Number.isFinite(Date.parse(beat.at)))) return
             markEventReceived()
-            recordSourceHealth(beat.source, beat.at)
+            // A transport-only heartbeat does not certify a new source read.
+            if (hasSource) recordSourceHealth(beat.source, beat.at)
             recordSync(beat.sync)
             reportConnection()
           })

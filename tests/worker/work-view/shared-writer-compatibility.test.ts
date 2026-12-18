@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { removeTempDir } from '../../helpers/temp-dir.js';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -7,6 +7,7 @@ import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { SharedLedgerAdapter } from '../../../src/services/work-view/shared-ledger-adapter.mjs';
 import { readSharedRecords } from '../../../src/services/work-view/shared-record-store.mjs';
 import { sharedRecordKey } from '../../../src/services/work-view/shared-records.mjs';
+import { externalWorkCommitSignalPath } from '../../../src/services/work-view/external-commit-signal.js';
 import { resolvePythonCommand } from '../../../src/services/work-view/python.js';
 
 const disposals: Array<() => void> = [];
@@ -102,6 +103,7 @@ test('the offline CLI persists directly to the local database without requiring 
   // A best-effort wake is now expected, but the rejected notification must
   // never make the local durable write depend on an HTTP acknowledgement.
   expect(httpCalls).toEqual([{ method: 'POST', path: '/api/work-view/shared-ledger/wake', body: { committed: true, rulesChanged: true } }]);
+  expect(readFileSync(externalWorkCommitSignalPath(f.store.db.filename), 'utf8')).toMatch(/^[0-9a-f-]{36}$/);
   const settings = JSON.parse(readFileSync(join(f.directory, 'settings.json'), 'utf8'));
   const deviceId = settings.env?.CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID ?? settings.CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID;
   expect(deviceId).toBeTruthy();
@@ -121,6 +123,7 @@ test('a disabled CLI preserves legacy file writes without authoring shared recor
   expect(JSON.parse(stdout)).toMatchObject({ recorded: 'story' });
   expect(JSON.parse(readFileSync(join(f.ledger, 'story.json'), 'utf8'))).toMatchObject({ narrative: 'Legacy file only' });
   expect(read(f).records.size).toBe(0);
+  expect(existsSync(externalWorkCommitSignalPath(f.store.db.filename))).toBe(false);
   expect(f.store.db.query('SELECT * FROM my_work_file_state').all()).toEqual([]);
   expect(f.store.db.query("SELECT name FROM sqlite_master WHERE name='local_work_view_identity'").all()).toEqual([]);
 }, 10_000);

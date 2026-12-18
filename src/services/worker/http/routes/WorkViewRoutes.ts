@@ -4,7 +4,7 @@ import type { Request, Response, NextFunction } from 'express';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, extname, join } from 'node:path';
+import { basename, dirname, extname, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { Database } from 'bun:sqlite';
 import { CLAUDE_CONFIG_DIR, DATA_DIR, DB_PATH, getPackageRoot, USER_SETTINGS_PATH } from '../../../../shared/paths.js';
@@ -39,6 +39,11 @@ import { buildRefreshTask } from '../../../work-view/refresh-task.js';
 import { HostedIntent } from '../../../work-view/hosted-intent.js';
 import { FocusShareError, FocusShares } from '../../../work-view/focus-share.js';
 import { FocusSharePublisher } from '../../../work-view/focus-share-publisher.js';
+import { externalWorkCommitSignalPath } from '../../../work-view/external-commit-signal.js';
+import { SharedLedgerFileWatch } from '../../../work-view/SharedLedgerFileWatch.js';
+import { ProductFileWatch } from '../../../work-view/ProductFileWatch.js';
+import { RuleEvidenceFileWatch } from '../../../work-view/RuleEvidenceFileWatch.js';
+import { isSharedLedgerInputFile } from '../../../work-view/shared-ledger-adapter.mjs';
 import { cmemProOrigin } from '../../../../shared/cmem-gateway.js';
 import { isOpenRouterApiUrl } from '../../../../shared/openrouter-base-url.js';
 import { FOCUS_CHANGED_MESSAGE, focusChangeVersion } from '../../../../shared/focus-change-version.js';
@@ -46,7 +51,7 @@ import { REFRESH_START_REFUSAL } from '../../../../shared/work-view-refresh-reas
 import { runAgentTask } from '../../../agent-runner/run.js';
 import { ledgerSignature, readLedger } from '../../../work-view/request-groups.mjs';
 import { configuredDecisionClient, configuredJudge, decideSuggestion } from '../../../work-view/request-judge.mjs';
-import { labelOpenWorkState } from '../../../work-view/work-state-labels.mjs';
+import { labelOpenWorkState, WORK_STATE_LABELS_FILE } from '../../../work-view/work-state-labels.mjs';
 import { isReportedReadyForCheck } from '../../../work-view/review-readiness.js';
 export { isReportedReadyForCheck } from '../../../work-view/review-readiness.js';
 import { configuredFocusJudge } from '../../../work-view/focus-judge.mjs';
@@ -336,8 +341,8 @@ interface WorkViewOptions {
   hostedIntent?: Pick<HostedIntent, 'run' | 'state'> | null;
   /** Shared focus pages on cmem.ai. Defaults to the cloud sync credential and focus-shares.json beside settings.json. */
   focusShares?: Pick<FocusShares, 'connected' | 'list' | 'publish' | 'stop' | 'comments' | 'comment'> | null;
-  /** How often shared focus pages are republished from this worker; 0 stops the timer (tests). */
-  focusSharePublishEveryMs?: number;
+  /** Disable background focus publication in isolated tests. */
+  backgroundFocusShares?: boolean;
   /**
    * Sends the owner's message from My Work to a Claude Code or Codex conversation as one turn. Without it the
    * conversation routes answer 503. Its onChange should be publishConversationContinuation, as the worker's is.
@@ -574,6 +579,14 @@ export function defaultAutoRefresh(ledgerDir: string, settingsPath = USER_SETTIN
  * measurement as the regression check. Work-state, title-cache and ledger changes always bypass it.
  */
 const ACTIVITY_REFRESH_WINDOW_MS = 120_000;
+// Same leading/trailing gap as the shared focus publisher. Raw WAL notifications
+// are noisy and can force a full projection; owner operations remain immediate.
+const RAW_SOURCE_PUBLISH_GAP_MS = 1_000;
+// Native WAL writes may be notified before the transaction is visible to a
+// second SQLite connection. Coalesce the notification burst at its leading
+// edge before asking either publisher to read. This is a bounded one-shot
+// event debounce, not a periodic source probe or a commit acknowledgment.
+const RAW_SOURCE_SETTLE_MS = 50;
 
 export class WorkViewRoutes extends BaseRouteHandler {
   private readonly saveSharedReview: WorkViewOptions['saveSharedReview'];
@@ -592,19 +605,25 @@ export class WorkViewRoutes extends BaseRouteHandler {
   private ownerEditsDone: Promise<unknown> = Promise.resolve();
   private freshPublishReading = false;
   private freshPublishWanted = false;
+  private rawSourceWakeTimer: ReturnType<typeof setTimeout> | null = null;
+  private rawSourcePublishWanted = false;
+  private rawSourcePublishTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastRawSourcePublish = -Infinity;
   private reviews: LocalReviewStore;
   private clients = new Set<Response>();
   private overviewClients = new Set<Response>();
   private pendingBootstrap: { fence: string; promise: Promise<WorkViewSnapshot> } | null = null;
+  private hasOpenedEventStream = false;
   private ownerReadFence = 0;
   private ownerEditActive = false;
   private overviewSignature = '';
   private poll: ReturnType<typeof setInterval> | null = null;
   private heartbeat: ReturnType<typeof setInterval> | null = null;
-  private lastSnapshotSource: { source: WorkViewSnapshot['source']; at: number } | null = null;
+  private pendingHeartbeatSource: { source: WorkViewSnapshot['source']; at: number } | undefined;
   private signature = '';
   private reviewStackWorkRevision?: WorkViewSnapshot['revision'];
   private closed = false;
+  private closing: Promise<void> | null = null;
   private pollIntervalMs: number;
   private heartbeatIntervalMs: number;
   private getLocalDeviceId: () => string;
@@ -628,6 +647,11 @@ export class WorkViewRoutes extends BaseRouteHandler {
   private hostedIntent: Pick<HostedIntent, 'run' | 'state'> | null;
   private focusShares: NonNullable<WorkViewOptions['focusShares']> | null;
   private focusSharePublisher: FocusSharePublisher | null;
+  private focusShareLedgerWatch: SharedLedgerFileWatch | null = null;
+  private ruleEvidenceWatch: RuleEvidenceFileWatch | null = null;
+  private productWakeTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly productFileWatch = new ProductFileWatch(() => this.scheduleProductWake());
+  private readonly focusShareInputWatches: SharedLedgerFileWatch[] = [];
   private resumeSetup: (retry?: boolean) => Promise<void>;
   private readonly conversationContinuationRunner: ConversationContinuationRunner | null;
 
@@ -654,7 +678,8 @@ export class WorkViewRoutes extends BaseRouteHandler {
       ledgerDir,
     });
     this.sourceReader = new WorkViewReadWorkerClient({ databasePath: options.databasePath ?? DB_PATH, ledgerDir, pollIntervalMs: this.pollIntervalMs });
-    this.reviews = new LocalReviewStore(options.reviewPath ?? join(DATA_DIR, 'work-view-reviews.db'));
+    const reviewPath = options.reviewPath ?? join(DATA_DIR, 'work-view-reviews.db');
+    this.reviews = new LocalReviewStore(reviewPath);
     this.humanCopy = options.humanCopy === undefined
       ? new HumanCopyWorker({ provider: configuredHumanCopyProvider(), cachePath: join(DATA_DIR, 'work-view', 'human-copy.json'), persistSharedCopy: options.persistSharedCopy,
         warn: message => logger.warn('WORKER', message) })
@@ -704,11 +729,16 @@ export class WorkViewRoutes extends BaseRouteHandler {
         },
       })
       : options.focusShares;
-    // Shared pages keep updating with My Work closed (R17.3): the worker publishes them on its own timer.
+    // Shared pages keep updating with My Work closed (R17.3): the worker publishes them after committed changes.
     this.focusSharePublisher = this.focusShares
-      ? new FocusSharePublisher({ shares: this.focusShares, snapshot: () => this.snapshot(0, 'shared-focus'), everyMs: options.focusSharePublishEveryMs })
+      ? new FocusSharePublisher({ shares: this.focusShares, snapshot: () => this.snapshot(0, 'shared-focus'), background: options.backgroundFocusShares })
       : null;
-    this.focusSharePublisher?.start();
+    // Accepted display copy is a view change even when public sharing is off.
+    // Reuse the coalesced SSE publication path; it skips reads with no clients.
+    this.humanCopy?.subscribeCopyAvailable(() => {
+      this.focusSharePublisher?.wake();
+      this.publish();
+    });
     if (this.autoRefresh) this.setupScan?.setLocalExtractor(async () => {
       const result = await this.autoRefresh!.runNow({ reason: 'setup-scan' });
       if (result === 'ok' || result === 'idle') return true;
@@ -725,11 +755,13 @@ export class WorkViewRoutes extends BaseRouteHandler {
     // Rule rows pulled from another device change what Claude Code should load; rebuild the file then too.
     this.stopRulesSync = onContextInvalidation(({ reason, kind, changes }) => {
       if (kind === 'removal' || reason.startsWith('SyncApply.') || changes?.kinds.some(kind => ['observation', 'summary', 'prompt', 'work_state', 'mutation'].includes(kind))
-        || ['storeObservations', 'storeSummary', 'importObservation', 'importSessionSummary'].includes(reason)) {
-        this.sourceReader.invalidateActivity(kind === 'removal' || (!changes && reason.startsWith('SyncApply.'))
+        || ['storeObservations', 'storeSummary', 'importObservation', 'importSessionSummary', 'worktree-adoption'].includes(reason)) {
+        this.sourceReader.invalidateActivity(kind === 'removal' || reason === 'worktree-adoption' || (!changes && reason.startsWith('SyncApply.'))
           || Boolean(changes?.kinds.some(kind => kind === 'work_state' || kind === 'mutation')));
+        this.focusSharePublisher?.wake();
         if (!this.ownerEditActive) this.publish();
       }
+      if (reason === 'settings') this.focusSharePublisher?.wake();
       if (!reason.startsWith('SyncApply.')) return;
       // A remote commit can complete an earlier page of reserved rows. Announce it after SQLite commits.
       if (!changes || changes.kinds.includes('mutation') ||
@@ -743,6 +775,93 @@ export class WorkViewRoutes extends BaseRouteHandler {
         this.scheduleRulesFileRebuild();
       }
     });
+    // Ledger writes are local view changes independently of sharing.
+    if (ledgerDir) {
+      this.ruleEvidenceWatch = new RuleEvidenceFileWatch(ledgerDir, () => {
+        // Archived quote provenance is local-only. Do not publish a public share
+        // just because an archive or its origin index changed.
+        this.sourceReader.invalidateLedger();
+        this.publish();
+      });
+      this.ruleEvidenceWatch.refresh();
+      this.focusShareLedgerWatch = new SharedLedgerFileWatch(ledgerDir, () => {
+        // The read worker has its own cache; a native file wake can represent
+        // an in-place progress edit invisible to the directory signature.
+        this.ruleEvidenceWatch?.refresh();
+        this.sourceReader.invalidateLedger();
+        this.focusSharePublisher?.wake();
+        this.publish();
+      },
+        name => isSharedLedgerInputFile(name) || name === WORK_STATE_LABELS_FILE);
+      this.focusShareLedgerWatch.refresh();
+    }
+    // Standalone writers announce committed source changes by replacing a
+    // database-scoped marker. Subscribe even without public sharing so local
+    // SSE consumers receive those writes without a recurring snapshot read.
+    if (this.databasePath !== ':memory:') {
+      const marker = resolve(externalWorkCommitSignalPath(this.databasePath));
+      const normalize = (name: string) => process.platform === 'win32' ? name.toLowerCase() : name;
+      const name = normalize(basename(marker));
+      const watcher = new SharedLedgerFileWatch(dirname(marker), () => {
+        // A standalone writer can leave a durable pending ledger file when its
+        // loopback notification fails. The same marker must wake the existing
+        // background reconciler, even when there are no viewers. The marker
+        // carries no rule metadata; the worker discovers changes from SQLite.
+        this.wakeSharedLedger?.(true, false);
+        this.sourceReader.invalidateActivity(true);
+        this.focusSharePublisher?.wake();
+        this.publish();
+      }, file => normalize(file) === name, false, [name]);
+      this.focusShareInputWatches.push(watcher);
+      watcher.refresh();
+    }
+    {
+      // Raw external commits must wake local viewers as well as public shares.
+      // Subscribe independently of sharing; exclude SQLite SHM (readers touch
+      // it) and the registry written by publication itself. Keep the explicit
+      // database marker above for writers whose WAL changes are not reported.
+      const normalize = (name: string) => process.platform === 'win32' ? name.toLowerCase() : name;
+      // Keep source and auxiliary notifications distinct even when they share
+      // a directory: local reviews and settings are enriched by the route,
+      // not by the source projection. They must not force a source rebuild.
+      const reviewFiles = reviewPath === ':memory:' ? [] : [reviewPath, reviewPath + '-wal', externalWorkCommitSignalPath(reviewPath)];
+      const databaseFiles = this.databasePath === ':memory:' ? [] : [this.databasePath, this.databasePath + '-wal'];
+      const settingsFiles = this.focusSharePublisher && options.backgroundFocusShares !== false ? [this.settingsPath] : [];
+      const subscribe = (paths: string[], invalidateSource: boolean, wakeShare = true) => {
+        const namesByDirectory = new Map<string, Set<string>>();
+        for (const path of paths) {
+          const absolute = resolve(path);
+          const directory = dirname(absolute);
+          const names = namesByDirectory.get(directory) ?? new Set<string>();
+          names.add(normalize(basename(absolute)));
+          namesByDirectory.set(directory, names);
+        }
+        for (const [directory, names] of namesByDirectory) {
+          const watcher = new SharedLedgerFileWatch(directory, () => {
+            // Raw source writes can edit a row without advancing its ID or
+            // sync revision. Auxiliary inputs only affect route enrichment.
+            if (invalidateSource) {
+              // Direct owner reads must still reconcile immediately. The
+              // publication wake below invalidates again in case a read
+              // between the filesystem event and commit consumed this flag.
+              this.sourceReader.invalidateRawSource();
+              this.scheduleRawSourceWake();
+            } else {
+              if (wakeShare) this.focusSharePublisher?.wake();
+              if (!this.ownerEditActive) this.publish();
+            }
+          }, name => names.has(normalize(name)), false, [...names]);
+          this.focusShareInputWatches.push(watcher);
+          watcher.refresh();
+        }
+      };
+      subscribe(databaseFiles, true);
+      subscribe([...reviewFiles, ...settingsFiles], false);
+      // The loaded-in-Claude-Code status is local route enrichment, not shared
+      // content or source work. External edits must wake connected viewers too.
+      subscribe([this.claudeInstructionsPath], false, false);
+    }
+    this.focusSharePublisher?.start();
     // A MY-RULES.md written by an older version lacks the RULES-AND-TOOLS.md import; bring it up to date
     // once. Never creates the file: only someone who loaded My Rules in Claude Code has one. A file that
     // already has the import costs no read of the saved rules.
@@ -823,6 +942,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
         // can reuse a projection from before the write.
         this.ownerReadFence++;
         this.ownerEditActive = false;
+        if (this.rawSourcePublishWanted) this.queueRawSourcePublish();
       }
     });
     this.ownerEditsDone = result.catch(() => undefined);
@@ -1301,7 +1421,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
   }
 
   /**
-   * The event stream's tick and heartbeat, the only reads that may share a result: nothing they send promises to show
+   * The event stream's background tick may share a result: nothing it sends promises to show
    * a write. Every other read posts its own request, so it starts after any write that came before it (the reader
    * answers strictly in order). That order also means a tick's older read can never arrive after a newer publish.
    */
@@ -1332,6 +1452,11 @@ export class WorkViewRoutes extends BaseRouteHandler {
     const read = await this.sourceReader.read(maxActivityAgeMs, this.getLocalDeviceId(), purpose);
     const startedAt = process.hrtime.bigint();
     this.source.agentRevision = read.agentRevision;
+    if (read.agentView.source.connected && read.productInputPaths && this.productFileWatch.refresh(read.productInputPaths)) {
+      // Reconcile once after a changed watch set to cover a write between
+      // the reader's stat and native subscription installation.
+      this.scheduleProductWake();
+    }
     // A coalesced bootstrap may have multiple consumers. Enrichment must never
     // mutate the reader's cached or shared raw projection.
     const snapshot = structuredClone(read.agentView);
@@ -1906,6 +2031,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
     try { outcome = decideSuggestion({ dir: this.ledgerDir, database, conversationKey, action, now: Date.now() }); }
     finally { database.close(); }
     if (!outcome) { this.notFound(res, 'That suggestion is not waiting for an answer.'); return; }
+    this.focusSharePublisher?.wake();
     logger.debug('HTTP', 'Request suggestion answered', { action, status: outcome.status });
     const updated = { ...await this.snapshot(), save: { scope: 'local', state: 'saved' } };
     res.setHeader('Cache-Control', 'no-store');
@@ -2074,6 +2200,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
       this.reviews.set(requestId, request.legacyContentFingerprint ?? expectedFingerprint, checked);
       save = { scope: 'local', state: 'saved' };
     }
+    this.focusSharePublisher?.wake();
     logger.debug('HTTP', 'Work review updated', { checked, scope: save.scope });
     const updated = { ...await this.snapshot(), save };
     res.setHeader('Cache-Control', 'no-store');
@@ -2105,7 +2232,13 @@ export class WorkViewRoutes extends BaseRouteHandler {
     socket?.on('close', cleanup);
     res.on('error', () => { cleanup(); res.destroy(); });
     let initial: WorkViewSnapshot;
-    try { initial = await (overview ? this.readWorkSnapshot() : this.snapshot(0, 'event-initial')); }
+    try {
+      // A new transport is an explicit catch-up boundary. A lost native
+      // notification can leave a same-ID work-state edit outside the cached
+      // aggregate signature, even on a normal fresh read. Reconcile before
+      // sending the initial frame; do not wait for a periodic snapshot.
+      initial = await this.snapshot(0, 'event-initial');
+    }
     catch (error) {
       // An open stream with no first view would look connected forever. Ending it makes the page reconnect.
       logger.warn('HTTP', 'Could not read work view for a new event stream', { error: error instanceof Error ? error.message : String(error) });
@@ -2114,8 +2247,19 @@ export class WorkViewRoutes extends BaseRouteHandler {
       return;
     }
     if (!this.clients.has(res) || res.destroyed || res.writableEnded) return;
-    this.lastSnapshotSource = { source: initial.source, at: Date.now() };
     this.send(res, overview ? 'work-view-overview' : 'work-view', overview ? workViewOverview(initial) : initial);
+    // Other connected tabs may have missed the same change. Publish the
+    // reconciled view to peers, excluding the tab that just received it.
+    // The initial frame already carries source health; never renew it on a
+    // heartbeat just because a new stream opened.
+    if (this.hasOpenedEventStream && this.clients.size > 1) this.publish(initial, res);
+    else {
+      // Seed deduplication from the initial frame so an unchanged reconnect
+      // does not resend the same snapshot to already connected peers.
+      this.signature = this.publicationSignature(initial);
+      this.overviewSignature = `${this.signature}:${Math.floor(Date.now() / 60_000)}`;
+    }
+    this.hasOpenedEventStream = true;
     const scan: SetupScanState | undefined = this.setupScan?.state();
     if (scan && scan.phase !== 'idle') this.send(res, 'setup-scan', scan);
     // A reconnecting setup page may have missed checkout being paid or an import finishing: send where setup stands.
@@ -2133,20 +2277,16 @@ export class WorkViewRoutes extends BaseRouteHandler {
         .catch(error => logger.warn('HTTP', 'Could not read work view for event stream', { error: error instanceof Error ? error.message : String(error) }));
     }, this.pollIntervalMs);
     if (!this.heartbeat) this.heartbeat = setInterval(() => {
-      const cached = this.lastSnapshotSource;
-      // The poll refreshes this every tick. Two missed ticks mean it has stalled and the source may be gone, so read
-      // again: a heartbeat must never call a source connected on an old read.
-      const maxSourceAgeMs = this.pollIntervalMs * 2;
-      if (cached && Date.now() - cached.at <= maxSourceAgeMs) {
-        const payload = { at: new Date().toISOString(), source: cached.source, ...(this.getSyncStatus ? { sync: this.getSyncStatus() } : {}) };
-        for (const client of this.clients) this.send(client, 'heartbeat', payload);
-        return;
-      }
-      void this.backgroundSnapshot().then(snapshot => {
-        this.lastSnapshotSource = { source: snapshot.source, at: Date.now() };
-        const payload = { at: new Date().toISOString(), source: snapshot.source, ...(this.getSyncStatus ? { sync: this.getSyncStatus() } : {}) };
-        for (const client of this.clients) this.send(client, 'heartbeat', payload);
-      }).catch(error => logger.warn('HTTP', 'Could not read work view for heartbeat', { error: error instanceof Error ? error.message : String(error) }));
+      // Transport liveness is independent of reading saved work. A completed
+      // publication can supply health evidence once; a quiet or blocked reader
+      // must not have its old source check renewed by repeated heartbeats.
+      const pending = this.pendingHeartbeatSource;
+      this.pendingHeartbeatSource = undefined;
+      const source = pending && Date.now() - pending.at <= this.pollIntervalMs * 2 ? pending.source : undefined;
+      // Sync diagnostics already have their own sync_status event and may probe
+      // the source when requested. Do not invoke that getter from a heartbeat.
+      const frame = { at: new Date().toISOString(), ...(source ? { source } : {}) };
+      for (const client of this.clients) this.send(client, 'heartbeat', frame);
     }, this.heartbeatIntervalMs);
     this.poll?.unref(); this.heartbeat?.unref();
   };
@@ -2164,17 +2304,21 @@ export class WorkViewRoutes extends BaseRouteHandler {
     catch { this.clients.delete(res); this.overviewClients.delete(res); res.destroy(); }
   }
 
-  private publish(snapshot?: WorkViewSnapshot): void {
+  private publicationSignature(snapshot: WorkViewSnapshot): string {
+    return JSON.stringify([snapshot.revision, snapshot.source.connected, snapshot.source.error, snapshot.setup, snapshot.rulesFile]);
+  }
+
+  private publish(snapshot?: WorkViewSnapshot, exclude?: Response): void {
     // With no event stream open there is no one to send to: skip the rebuild. A stream that opens later
     // gets a fresh snapshot first, before any publish.
     if (this.closed || !this.clients.size) return;
     if (!snapshot) { this.publishFreshRead(); return; }
-    this.lastSnapshotSource = { source: snapshot.source, at: Date.now() };
+    if (!exclude) this.pendingHeartbeatSource = { source: snapshot.source, at: Date.now() };
     // rulesFile changes without a new revision when the rules are loaded in Claude Code; other tabs must still see it.
-    const signature = JSON.stringify([snapshot.revision, snapshot.source.connected, snapshot.source.error, snapshot.setup, snapshot.rulesFile]);
+    const signature = this.publicationSignature(snapshot);
     if (signature !== this.signature) {
       this.signature = signature;
-      for (const client of this.clients) if (!this.overviewClients.has(client)) this.send(client, 'work-view', snapshot);
+      for (const client of this.clients) if (client !== exclude && !this.overviewClients.has(client)) this.send(client, 'work-view', snapshot);
     }
     // Mapped time labels age once a minute even while the underlying activity
     // snapshot is cached; this does not renew its source data freshness.
@@ -2187,7 +2331,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
     if (this.overviewClients.size && overviewSignature !== this.overviewSignature) {
       this.overviewSignature = overviewSignature;
       const overview = workViewOverview(snapshot);
-      for (const client of this.overviewClients) this.send(client, 'work-view-overview', overview);
+      for (const client of this.overviewClients) if (client !== exclude) this.send(client, 'work-view-overview', overview);
     }
   }
 
@@ -2208,14 +2352,72 @@ export class WorkViewRoutes extends BaseRouteHandler {
       });
   }
 
+  /** One bounded delay per native event burst, independent of SSE clients:
+   * disconnected shares also need the committed value. */
+  private scheduleProductWake(): void {
+    if (this.closed || this.productWakeTimer) return;
+    this.productWakeTimer = setTimeout(() => {
+      this.productWakeTimer = null;
+      if (this.closed) return;
+      this.focusSharePublisher?.wake();
+      this.publish();
+    }, RAW_SOURCE_SETTLE_MS);
+    this.productWakeTimer.unref?.();
+  }
+
+  private scheduleRawSourceWake(): void {
+    if (this.closed || this.rawSourceWakeTimer) return;
+    this.rawSourceWakeTimer = setTimeout(() => {
+      this.rawSourceWakeTimer = null;
+      if (this.closed) return;
+      this.sourceReader.invalidateRawSource();
+      this.focusSharePublisher?.wake();
+      this.queueRawSourcePublish();
+    }, RAW_SOURCE_SETTLE_MS);
+    this.rawSourceWakeTimer.unref?.();
+  }
+
+  /** A raw source wake retains a trailing publication, not an idle read timer.
+   * Invalidations still reach the reader immediately for direct owner checks. */
+  private queueRawSourcePublish(): void {
+    if (this.closed || !this.clients.size) return;
+    this.rawSourcePublishWanted = true;
+    if (this.ownerEditActive || this.rawSourcePublishTimer) return;
+    const delay = RAW_SOURCE_PUBLISH_GAP_MS - (performance.now() - this.lastRawSourcePublish);
+    if (delay > 0) {
+      this.rawSourcePublishTimer = setTimeout(() => {
+        this.rawSourcePublishTimer = null;
+        if (this.rawSourcePublishWanted) this.queueRawSourcePublish();
+      }, Math.ceil(delay));
+      this.rawSourcePublishTimer.unref?.();
+      return;
+    }
+    this.rawSourcePublishWanted = false;
+    this.lastRawSourcePublish = performance.now();
+    this.publish();
+  }
+
   private stopTimers(): void {
+    if (this.rawSourcePublishTimer) clearTimeout(this.rawSourcePublishTimer);
+    this.rawSourcePublishTimer = null;
+    this.rawSourcePublishWanted = false;
+    this.lastRawSourcePublish = -Infinity;
     if (this.poll) clearInterval(this.poll);
     if (this.heartbeat) clearInterval(this.heartbeat);
-    this.poll = null; this.heartbeat = null;
-    this.lastSnapshotSource = null;
+    this.poll = null; this.heartbeat = null; this.pendingHeartbeatSource = undefined;
   }
 
   getClientCount(): number { return this.clients.size; }
+
+  /** An authenticated sync catch-up has reached the local replica. Refresh both
+   * live viewers and pending shared pages, even if a native wake was missed. */
+  wakeFocusShares(): void {
+    // A missed notification can hide an in-place change from cached source
+    // signatures. Catch-up is a committed synchronization boundary, not a tick.
+    this.sourceReader.invalidateActivity(true);
+    this.focusSharePublisher?.wake();
+    this.publish();
+  }
 
   publishSyncStatus(sync: ViewerSyncStatus): void {
     this.broadcast('sync_status', { sync });
@@ -2237,7 +2439,8 @@ export class WorkViewRoutes extends BaseRouteHandler {
     this.broadcast('conversation-continuation', notice);
   }
 
-  close(): void {
+  close(): Promise<void> {
+    if (this.closing) return this.closing;
     this.closed = true;
     // Stops every turn and open started from My Work, and refuses new ones (ConversationContinuationRunner.close).
     this.conversationContinuationRunner?.close();
@@ -2245,14 +2448,21 @@ export class WorkViewRoutes extends BaseRouteHandler {
     this.unsubscribeHistoryImport?.();
     this.stopRulesSync();
     this.stopTimers();
+    if (this.rawSourceWakeTimer) clearTimeout(this.rawSourceWakeTimer);
+    this.rawSourceWakeTimer = null;
+    if (this.productWakeTimer) clearTimeout(this.productWakeTimer);
+    this.productWakeTimer = null;
+    const watchClosures = [this.focusShareLedgerWatch?.close(), this.ruleEvidenceWatch?.close(), this.productFileWatch.close(),
+      ...this.focusShareInputWatches.map(watcher => watcher.close())];
     this.focusSharePublisher?.close();
     for (const client of this.clients) client.end();
     this.clients.clear();
     this.overviewClients.clear();
     this.source.close();
-    void this.sourceReader.close();
+    this.closing = Promise.all([this.sourceReader.close(), ...watchClosures]).then(() => undefined);
     this.reviews.close();
     this.humanCopy?.close();
     this.autoRefresh?.close();
+    return this.closing;
   }
 }

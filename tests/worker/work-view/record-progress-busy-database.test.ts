@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, constants, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { externalWorkCommitSignalPath } from '../../../src/services/work-view/external-commit-signal.js';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { SQLITE_BUSY_TIMEOUT_MS } from '../../../src/services/sqlite/connection.js';
 import { ensureLocalDeviceIdentity } from '../../../src/services/sync/local-device-identity.js';
@@ -253,6 +254,7 @@ test('a committed CLI decision wakes the local worker once, with token, not the 
   expect(result.exitCode, result.stderr).toBe(0);
   expect(calls).toEqual([{ path: '/api/work-view/shared-ledger/wake', token: 'fixture-token',
     body: { committed: true, rulesChanged: false }, saved: true }]);
+  expect(existsSync(externalWorkCommitSignalPath(f.store.db.filename))).toBe(false);
 });
 
 testWithFilePermissions('a pending CLI decision wakes the worker without a compatibility file event and is not repeated', async () => {
@@ -334,4 +336,5 @@ test('a settings-only relocated database uses the worker bind settings and activ
   expect(result.exitCode, result.stderr).toBe(0);
   expect(wrong).toEqual([]);
   expect(calls).toEqual([{ token: 'active-token', body: { committed: true, rulesChanged: false }, saved: true }]);
+  expect(existsSync(externalWorkCommitSignalPath(f.store.db.filename))).toBe(false);
 });

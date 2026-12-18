@@ -10,6 +10,7 @@ import { SharedLedgerAdapter } from './shared-ledger-adapter.mjs';
 import { registerSharedFileWriter } from './shared-file-hooks.mjs';
 import { ensureLocalDeviceIdentity } from '../sync/local-device-identity.js';
 import { SQLITE_BUSY_TIMEOUT_MS } from '../sqlite/connection.js';
+import { signalExternalWorkCommitPath } from './external-commit-signal.js';
 import { isTransientSqliteBusy } from '../worker/db-init-retry.js';
 
 /** record-focus: the worker writes the my-focus rows (they sync); a 400 means it refused before writing anything. */
@@ -40,20 +41,21 @@ const writes = [];
 // command, after the last write has finished (including a partial failure).
 let committed = false, rulesChanged = false, pending = false;
 async function wakeLocalWorker() {
-  if (!committed && !pending) return;
+  if (!committed && !pending) return false;
   try {
     // This command writes the local DB, never the configured remote worker.
     const connection = resolveHarnessLocalWriterConnection(resolveDataDir());
-    if (!connection) return;
+    if (!connection) return false;
     const { baseUrl: base, auth } = connection;
-    await fetch(base + '/api/work-view/shared-ledger/wake', withHarnessAuth({
+    const response = await fetch(base + '/api/work-view/shared-ledger/wake', withHarnessAuth({
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ committed, rulesChanged }),
       // The route only schedules a timer, so a healthy local worker answers at once. The command waits for this before it
       // exits, so a worker that hangs may cost it one second; the save is done and the compatibility sweep covers the wake.
       signal: AbortSignal.timeout(1_000), redirect: 'error',
     }, auth));
-  } catch { /* The save is durable; worker startup/compatibility catch-up still sees it. */ }
+    return response.ok;
+  } catch { return false; }
 }
 const command = process.argv[2];
 const writesLedger = ['apply', 'record-progress', 'record-titles', 'record-story'].includes(command) || (command === 'judge' && process.argv.includes('--apply'));
@@ -117,7 +119,14 @@ try {
   await runCli(process.argv.slice(2), { saveFocus, localDeviceId, print });
 }
 catch (error) { console.error(error.message); process.exitCode = 1; }
-finally { stopSharedWriter?.(); sharedDatabase?.close(); await wakeLocalWorker(); }
+finally {
+  stopSharedWriter?.();
+  // The marker is a fallback push to the live views and shared-ledger
+  // reconciler when the primary loopback notification fails.
+  const committedPath = committed && sharedDatabase && !sharedDatabase.inTransaction ? sharedDatabase.filename : null;
+  sharedDatabase?.close();
+  if (!(await wakeLocalWorker()) && committedPath) signalExternalWorkCommitPath(committedPath);
+}
 const notes = savedNotes(writes, process.exitCode === 1);
 if (notes) console.error(notes);
 if (output) await new Promise((resolve, reject) => process.stdout.write(output, (error) => error ? reject(error) : resolve()));

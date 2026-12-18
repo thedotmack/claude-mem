@@ -119,17 +119,23 @@ function originIndex(folder) {
   return index;
 }
 
-function activeExport(ledgerDir) {
+// Share the exact bounded candidate set with the native change subscriber.
+// Do not watch the entire archive or unrelated files in an export directory.
+export function evidenceCandidateDirectories(ledgerDir) {
   try {
     const root = join(ledgerDir, 'owner-goals');
-    const days = readdirSync(root, { withFileTypes: true })
+    return readdirSync(root, { withFileTypes: true })
       .filter(item => item.isDirectory() && /^\d{4}-\d{2}-\d{2}$/.test(item.name))
-      .map(item => item.name).sort().reverse();
+      .map(item => item.name).sort().reverse().slice(0, 3).map(day => join(root, day));
+  } catch { return []; }
+}
+
+function activeExport(ledgerDir) {
+  try {
     // Each export covers the whole prompt window, so the newest is enough. Two older ones stand in
     // when today's folder has no export yet, or yesterday's run stopped before writing one.
-    for (const day of days.slice(0, 3)) {
-      const file = join(root, day, 'owner-prompts.md');
-      if (readableExport(file)) return join(root, day);
+    for (const folder of evidenceCandidateDirectories(ledgerDir)) {
+      if (readableExport(join(folder, 'owner-prompts.md'))) return folder;
     }
   } catch { /* Local exports are optional. */ }
   return null;

@@ -111,6 +111,8 @@ if (workerData.kind === 'shared-work-sync') {
   const source = new WorkStateSource(workerData);
   parentPort.on('message', (request: WorkViewReaderMessage) => {
     if (request.kind === 'invalidate-activity') { source.invalidateActivity(request.workState); return; }
+    if (request.kind === 'invalidate-raw-source') { source.invalidateRawSource(); return; }
+    if (request.kind === 'invalidate-ledger') { source.invalidateLedger(); return; }
     const startedAtNs = process.hrtime.bigint();
     parentPort!.postMessage({ id: request.id, started: true } satisfies WorkViewReadStarted);
     const timing = () => ({ readMs: boundedDurationMs(Number(process.hrtime.bigint() - startedAtNs) / 1e6) });
@@ -119,8 +121,8 @@ if (workerData.kind === 'shared-work-sync') {
       source.localDeviceId = request.localDeviceId;
       const read = request.kind === 'rules'
         ? { agentView: { ...source.readRules(), humanRequests: [], revision: 0 } }
-        : source.read({ maxActivityAgeMs: request.maxActivityAgeMs });
-      response = { id: request.id, ok: true, result: { agentView: read.agentView, agentRevision: source.agentRevision }, timing: timing() };
+        : source.read({ maxActivityAgeMs: request.maxActivityAgeMs, reconcileWorkState: request.reconcileWorkState, ownerStateOnly: request.ownerStateOnly });
+      response = { id: request.id, ok: true, result: { agentView: read.agentView, agentRevision: source.agentRevision, ...(request.kind === 'rules' ? {} : { productInputPaths: source.productInputPaths() }) }, timing: timing() };
     } catch (error) {
       response = {
         id: request.id,

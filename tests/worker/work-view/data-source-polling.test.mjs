@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, expect, setSystemTime, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WorkStateSource } from '../../../src/services/work-view/data-source.mjs';
 import { activitySignature } from '../../../src/services/work-view/agent-view.mjs';
+import { AGENT_WRITTEN_PROMPTS_FILE } from '../../../src/services/work-view/request-groups.mjs';
+import { WORK_STATE_LABELS_FILE } from '../../../src/services/work-view/work-state-labels.mjs';
 import { workStateRowsRevision } from '../../../src/services/work-view/shared-record-store.mjs';
 
 const START = Date.parse('2026-10-28T00:00:00Z');
@@ -139,6 +141,51 @@ test('ledger updates bypass the activity window', () => {
   expect(source.read(POLL).agentView.revision).toBe(initial + 1);
 });
 
+test('agent-written prompt exclusions refresh the cached ledger without a database write', () => {
+  const initial = source.read(POLL).agentView.revision;
+  const path = join(directory, AGENT_WRITTEN_PROMPTS_FILE);
+  const replace = (ids) => {
+    writeFileSync(path + '.tmp', JSON.stringify({ promptIds: ids }));
+    renameSync(path + '.tmp', path);
+  };
+  replace([1]);
+  expect(source.read(POLL).agentView.revision).toBe(initial + 1);
+  expect([...source.ledger.agentWrittenPromptIds]).toEqual([1]);
+  replace([2]);
+  expect(source.read(POLL).agentView.revision).toBe(initial + 2);
+  expect([...source.ledger.agentWrittenPromptIds]).toEqual([2]);
+  rmSync(path);
+  expect(source.read(POLL).agentView.revision).toBe(initial + 3);
+  expect([...source.ledger.agentWrittenPromptIds]).toEqual([]);
+  expect(source.read(POLL).agentView.revision).toBe(initial + 3);
+});
+
+test('a same-size, same-mtime atomic label replacement invalidates the live projection', () => {
+  writer.prepare('INSERT INTO work_state_entries VALUES (1, ?, ?, ?, ?)')
+    .run('project', 'work', JSON.stringify({ task: 'Review the result', status: 'doing' }), START);
+  const path = join(directory, WORK_STATE_LABELS_FILE);
+  const fixed = new Date(START);
+  const replace = (state) => {
+    writeFileSync(path + '.tmp', JSON.stringify({ schemaVersion: 1, labels: { 1: { state, stateP: 0.99 } }, failures: {} }) + (state === 'working' ? ' ' : ''));
+    utimesSync(path + '.tmp', fixed, fixed);
+    renameSync(path + '.tmp', path);
+  };
+  replace('finished');
+  const first = source.read(POLL).agentView;
+  expect(first.agents.flatMap(agent => agent.work).find(item => item.title === 'Review the result').judgedStatus).toBe('needs-review');
+  const before = statSync(path);
+  // The replacement has the same mtime and byte length.
+  replace('working');
+  const after = statSync(path);
+  expect([after.size, after.mtimeMs]).toEqual([before.size, before.mtimeMs]);
+  const updated = source.read(POLL).agentView;
+  expect(updated.revision).toBe(first.revision + 1);
+  const task = updated.agents.flatMap(agent => agent.work).find(item => item.title === 'Review the result');
+  expect(task.judgment.state).toBe('working');
+  expect(task.judgedStatus).toBeNull();
+  expect(source.read(POLL).agentView.revision).toBe(updated.revision);
+});
+
 test('source health is still checked while activity is cached', () => {
   source.read(POLL);
   writer.exec('DROP TABLE work_state_entries');
@@ -192,4 +239,84 @@ test('revisions summed past the integer range do not fail the read', () => {
   const snapshot = source.read();
   expect(snapshot.source.error).toBeNull();
   expect(snapshot.source.connected).toBe(true);
+});
+
+test('a ledger invalidation refreshes in-place progress edits and then reuses quiet reads', () => {
+  const groupId = 'g_123456789abc';
+  writeFileSync(join(directory, 'request-groups.json'), JSON.stringify({
+    version: 1, groups: { [groupId]: { title: 'Test work' } }, conversations: {}, ignored: {},
+  }));
+  const progressDir = join(directory, 'progress');
+  mkdirSync(progressDir);
+  const path = join(progressDir, groupId + '.json');
+  const write = percent => writeFileSync(path, JSON.stringify({ groupId, state: 'in-progress', percent }));
+  write(10);
+  const initial = source.read(POLL).agentView.revision;
+  expect(source.ledger.progress[groupId].percent).toBe(10);
+  const signature = source.ledgerSignature;
+  const directoryBefore = statSync(progressDir, { bigint: true });
+  write(20);
+  expect(statSync(progressDir, { bigint: true }).mtimeNs).toBe(directoryBefore.mtimeNs);
+  source.invalidateLedger();
+  expect(source.read(POLL).agentView.revision).toBe(initial + 1);
+  expect(source.ledger.progress[groupId].percent).toBe(20);
+  expect(source.ledgerSignature).toBe(signature);
+  expect(source.read(POLL).agentView.revision).toBe(initial + 1);
+});
+
+test('raw WAL notifications reconcile each committed version once, including in-place rows', () => {
+  writer.prepare('INSERT INTO work_state_entries VALUES (1, ?, ?, ?, ?)')
+    .run('project', 'work', JSON.stringify({ task: 'Review the result', status: 'todo' }), START);
+  const initial = source.read(POLL);
+  // A native file event is not necessarily a commit.
+  source.invalidateRawSource();
+  expect(source.read().agentView.revision).toBe(initial.agentView.revision);
+  for (const status of ['doing', 'done']) {
+    writer.prepare('UPDATE work_state_entries SET fields = ? WHERE id = 1')
+      .run(JSON.stringify({ task: 'Review the result', status }));
+    source.invalidateRawSource();
+    const changed = source.read(POLL);
+    expect(changed.lists[0].tasks[0].status).toBe(status);
+    // Directory and direct WAL watchers may both report this same commit.
+    for (let repeat = 0; repeat < 3; repeat++) {
+      source.invalidateRawSource();
+      expect(source.read().agentView.revision).toBe(changed.agentView.revision);
+    }
+  }
+  expect(source.agentRevision).toBe(initial.agentView.revision + 2);
+});
+
+
+test('owner precheck reuses unchanged rows without consuming a raw commit wake', () => {
+  writer.prepare('INSERT INTO work_state_entries VALUES (1, ?, ?, ?, ?)')
+    .run('project', 'work', JSON.stringify({ task: 'Review the result', status: 'todo' }), START);
+  const initial = source.read(POLL);
+  writer.exec('INSERT INTO unrelated_activity VALUES (1)');
+  source.invalidateRawSource();
+  const checked = source.read({ ...POLL, ownerStateOnly: true });
+  expect(checked.agentView.revision).toBe(initial.agentView.revision);
+  // A subsequent full read still reconciles the raw version even inside the
+  // activity window. The precheck must not consume the event.
+  expect(source.read(POLL).agentView.revision).toBe(initial.agentView.revision + 1);
+});
+
+test('owner precheck sees in-place work-state changes without needing a native wake', () => {
+  writer.prepare('INSERT INTO work_state_entries VALUES (1, ?, ?, ?, ?)')
+    .run('project', 'work', JSON.stringify({ task: 'Review the result', status: 'todo' }), START);
+  const initial = source.read(POLL);
+  writer.prepare('UPDATE work_state_entries SET fields = ? WHERE id = 1')
+    .run(JSON.stringify({ task: 'Review the result', status: 'done' }));
+  const checked = source.read({ ...POLL, ownerStateOnly: true });
+  expect(checked.lists[0].tasks[0].status).toBe('done');
+  expect(checked.agentView.revision).toBe(initial.agentView.revision + 1);
+});
+
+
+test('owner precheck does not reuse a projection with shared work-state rows', () => {
+  writer.prepare('INSERT INTO work_state_entries VALUES (1, ?, ?, ?, ?)')
+    .run('project', '__my_work_v1:example', '{}', START);
+  const initial = source.read(POLL);
+  writer.exec('INSERT INTO unrelated_activity VALUES (1)');
+  source.invalidateRawSource();
+  expect(source.read({ ...POLL, ownerStateOnly: true }).agentView.revision).toBe(initial.agentView.revision + 1);
 });

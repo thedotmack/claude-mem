@@ -32,6 +32,8 @@ export interface WorkViewReaderDiagnostics {
 export type WorkViewReadResult = {
   agentView: WorkViewSnapshot;
   agentRevision: number;
+  /** Private route-to-reader metadata; never serialize into a viewer payload. */
+  productInputPaths?: string[];
 };
 
 export interface WorkViewReadRequest {
@@ -39,8 +41,10 @@ export interface WorkViewReadRequest {
   maxActivityAgeMs: number;
   localDeviceId: string;
   kind?: 'view' | 'rules';
+  reconcileWorkState?: boolean;
+  ownerStateOnly?: boolean;
 }
-export type WorkViewReaderMessage = WorkViewReadRequest | { kind: 'invalidate-activity'; workState?: boolean };
+export type WorkViewReaderMessage = WorkViewReadRequest | { kind: 'invalidate-activity'; workState?: boolean } | { kind: 'invalidate-ledger' } | { kind: 'invalidate-raw-source' };
 
 export interface WorkViewRulesReadResult {
   rules: import('./my-rules.mjs').SavedRule[];

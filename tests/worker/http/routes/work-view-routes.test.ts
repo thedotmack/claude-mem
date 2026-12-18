@@ -1,15 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import express from 'express';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Server } from 'node:http';
 import { isReportedReadyForCheck, WorkViewRoutes } from '../../../../src/services/worker/http/routes/WorkViewRoutes.js';
-import { contentFingerprint } from '../../../../src/services/work-view/review-store.js';
+import { SharedLedgerFileWatch } from '../../../../src/services/work-view/SharedLedgerFileWatch.js';
+import { LocalReviewStore, contentFingerprint } from '../../../../src/services/work-view/review-store.js';
 import { reduceWorkState } from '../../../../src/services/work-view/data-source.mjs';
 import { HumanCopyWorker } from '../../../../src/services/work-view/human-copy-worker.mjs';
+import { signalExternalWorkCommit } from '../../../../src/services/work-view/external-commit-signal.js';
 import { boundedDurationMs } from '../../../../src/services/work-view/WorkViewReadProtocol.js';
 
 let directory: string;
@@ -27,8 +29,8 @@ function append(fields: Record<string, unknown>) {
     .run(nextId++, 'example-project', 'example-work', JSON.stringify(fields), Date.now());
 }
 
-async function start(humanCopy: HumanCopyWorker | null = null, ledgerDir: string | null = null) {
-  routes = new WorkViewRoutes({ databasePath, reviewPath, pollIntervalMs: 20, humanCopy, ledgerDir, autoRefresh: null, setupStatePath: join(directory, 'setup-state.json') });
+async function start(humanCopy: HumanCopyWorker | null = null, ledgerDir: string | null = null, pollIntervalMs = 20, sharingEnabled = true, rulePaths?: { rulesFilePath: string; claudeInstructionsPath: string }) {
+  routes = new WorkViewRoutes({ databasePath, reviewPath, pollIntervalMs, humanCopy, ledgerDir, autoRefresh: null, focusShares: sharingEnabled ? undefined : null, setupStatePath: join(directory, 'setup-state.json'), ...rulePaths });
   const app = express();
   app.use(express.json());
   routes.setupRoutes(app);
@@ -41,27 +43,32 @@ async function start(humanCopy: HumanCopyWorker | null = null, ledgerDir: string
 
 async function stop() {
   controllers.forEach(controller => controller.abort());
-  routes.close();
+  const closed = routes.close();
   await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  // Windows cannot remove a fixture while the reader still holds SQLite handles.
+  await closed;
 }
 
-beforeEach(async () => {
-  directory = mkdtempSync(join(tmpdir(), 'work-view-test-'));
-  databasePath = join(directory, 'source.db');
-  reviewPath = join(directory, 'private-review.db');
-  source = new Database(databasePath);
-  source.exec('PRAGMA journal_mode=WAL');
-  source.exec('CREATE TABLE work_state_entries (id INTEGER PRIMARY KEY, project TEXT, list_name TEXT, fields TEXT, created_at_epoch INTEGER)');
-  nextId = 1; controllers = [];
-  append({ task: 'Build the local viewer', status: 'done', request_id: 'viewer-request', human_request: 'Build a local work viewer', request_complete: true, outcome: 'The local viewer is ready to use.' });
-  await start();
-});
 
-afterEach(async () => {
-  await stop();
-  source.close();
-  rmSync(directory, { recursive: true, force: true });
-});
+function registerWorkViewFixtures() {
+  beforeEach(async () => {
+    directory = mkdtempSync(join(tmpdir(), 'work-view-test-'));
+    databasePath = join(directory, 'source.db');
+    reviewPath = join(directory, 'private-review.db');
+    source = new Database(databasePath);
+    source.exec('PRAGMA journal_mode=WAL');
+    source.exec('CREATE TABLE work_state_entries (id INTEGER PRIMARY KEY, project TEXT, list_name TEXT, fields TEXT, created_at_epoch INTEGER)');
+    nextId = 1; controllers = [];
+    append({ task: 'Build the local viewer', status: 'done', request_id: 'viewer-request', human_request: 'Build a local work viewer', request_complete: true, outcome: 'The local viewer is ready to use.' });
+    await start();
+  });
+
+  afterEach(async () => {
+    await stop();
+    source.close(true);
+    rmSync(directory, { recursive: true, force: true });
+  });
+}
 
 async function snapshot() { return (await fetch(`${origin}/api/work-view`)).json(); }
 async function review(request: any, checked = true, headers: Record<string, string> = {}) {
@@ -108,10 +115,12 @@ function seedLinkedEvidence(promptText = 'Build a local work viewer') {
 }
 
 describe('local work view', () => {
+  registerWorkViewFixtures();
+
   /** A database in rollback-journal mode, where another connection's lock really blocks a reader (WAL readers never wait). */
   async function restartOnLockableDatabase() {
     await stop();
-    source.close();
+    source.close(true);
     databasePath = join(directory, 'lockable.db');
     source = new Database(databasePath);
     source.exec('CREATE TABLE work_state_entries (id INTEGER PRIMARY KEY, project TEXT, list_name TEXT, fields TEXT, created_at_epoch INTEGER)');
@@ -121,6 +130,45 @@ describe('local work view', () => {
     await snapshot(); // Starts the worker, so the next read reaches a lock at once rather than while it loads.
     return new Database(databasePath);
   }
+
+  it('exposes the same reader shutdown completion to repeated close callers', async () => {
+    await snapshot();
+    const reader = (routes as any).sourceReader;
+    const closeReader = reader.close.bind(reader);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let closed = false;
+    reader.close = async () => { await closeReader(); await gate; };
+    const closing = routes.close();
+    const completion = closing.then(() => { closed = true; });
+    try {
+      expect(routes.close()).toBe(closing);
+      await Promise.resolve();
+      expect(closed).toBe(false);
+    } finally { release(); await completion; }
+    expect(closed).toBe(true);
+  });
+
+  it('awaits rule evidence watcher shutdown alongside reader shutdown', async () => {
+    await stop();
+    const ledger = join(directory, 'ledger');
+    mkdirSync(ledger);
+    await start(null, ledger, 60_000, false);
+    const watcher = (routes as any).ruleEvidenceWatch;
+    const closeWatch = watcher.close.bind(watcher);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    watcher.close = async () => { await closeWatch(); await gate; };
+    let finished = false;
+    const closing = routes.close();
+    const completion = closing.then(() => { finished = true; });
+    try {
+      expect(routes.close()).toBe(closing);
+      await Promise.resolve();
+      expect(finished).toBe(false);
+    } finally { release(); await completion; }
+    expect(finished).toBe(true);
+  });
 
   it('answers another request while a real read is held open in the worker thread', async () => {
     const lock = await restartOnLockableDatabase();
@@ -142,7 +190,7 @@ describe('local work view', () => {
       expect(diagnostic.roundTripMs).toBeGreaterThanOrEqual(diagnostic.readMs);
     } finally {
       if (lock.inTransaction) lock.exec('ROLLBACK');
-      lock.close();
+      lock.close(true);
     }
   });
 
@@ -194,7 +242,7 @@ describe('local work view', () => {
       expect(reader.getDiagnostics().lastRead.purpose).toBe('snapshot');
     } finally {
       if (lock.inTransaction) lock.exec('ROLLBACK');
-      lock.close();
+      lock.close(true);
     }
   });
 
@@ -225,7 +273,7 @@ describe('local work view', () => {
       expect(reader.getDiagnostics()).toMatchObject({ pendingCount: 0, completedReads: 2, failedReads: 1, lastRead: { ok: false } });
     } finally {
       if (lock.inTransaction) lock.exec('ROLLBACK');
-      lock.close();
+      lock.close(true);
     }
   });
 
@@ -258,7 +306,7 @@ describe('local work view', () => {
       append({ task: 'Keep the newest view', status: 'done', request_id: 'newest-request', human_request: 'Keep the newest view' });
     } finally {
       if (lock.inTransaction) lock.exec('ROLLBACK');
-      lock.close();
+      lock.close(true);
     }
     while (!views().some(view => view.includes('Keep the newest view'))) await Bun.sleep(5);
     await Bun.sleep(200); // Ten more ticks.
@@ -286,7 +334,7 @@ describe('local work view', () => {
       expect(reads).toBeLessThanOrEqual(2); // One tick's read and one publish's read, with 20 ticks and 20 asks waiting on them.
     } finally {
       lock.exec('ROLLBACK');
-      lock.close();
+      lock.close(true);
     }
   });
 
@@ -407,7 +455,7 @@ describe('local work view', () => {
       await stop(); await start();
       expect((await snapshot()).humanRequests[0].review.checked).toBe(false);
       expect((await review(updated)).status).toBe(200);
-    } finally { sidecar.close(); }
+    } finally { sidecar.close(true); }
   });
 
   /** A conversation with a real ask and nothing else recorded (no observation, no work), so its card has no items. */
@@ -438,7 +486,7 @@ describe('local work view', () => {
       // The owner can still undo that check from the card as it reads now.
       expect((await review(named, false)).status).toBe(200);
       expect((await snapshot()).humanRequests.find((request: any) => request.id === card.id).review.checked).toBe(false);
-    } finally { sidecar.close(); }
+    } finally { sidecar.close(true); }
   });
 
   it('still counts the agents that recorded work names: a check for the same card without them does not apply', async () => {
@@ -452,7 +500,7 @@ describe('local work view', () => {
     try {
       sidecar.prepare('INSERT INTO work_view_reviews VALUES (?, ?, ?, ?)').run(card.id, unattributed, 1234, 'local-user');
       expect((await snapshot()).humanRequests[0].review.checked).toBe(false);
-    } finally { sidecar.close(); }
+    } finally { sidecar.close(true); }
   });
 
   it('adopts an explicit pre-product unchecked override without inventing a check', async () => {
@@ -466,7 +514,7 @@ describe('local work view', () => {
       expect(sidecar.prepare('SELECT content_fingerprint, checked, changed_at_epoch, shared_review_hash FROM work_view_review_overrides WHERE request_id=?').get(before.id))
         .toEqual({ content_fingerprint: before.contentFingerprint, checked: 0, changed_at_epoch: 1234, shared_review_hash: null });
       expect(sidecar.prepare('SELECT COUNT(*) AS n FROM work_view_reviews').get()).toEqual({ n: 0 });
-    } finally { sidecar.close(); }
+    } finally { sidecar.close(true); }
   });
 
   it('adopts a legacy check with no products before invalidating it on the first publication', async () => {
@@ -488,7 +536,7 @@ describe('local work view', () => {
         JSON.stringify({ stdout: 'https://github.com/example/project/pull/42', exitCode: 0 }), Date.now());
       expect((await snapshot()).humanRequests[0].review.checked).toBe(false);
       expect((await review(before)).status).toBe(409);
-    } finally { sidecar.close(); }
+    } finally { sidecar.close(true); }
   });
 
   it('rolls back both adoption writes if the override update fails and retries on the next read', async () => {
@@ -509,7 +557,7 @@ describe('local work view', () => {
       }
       sidecar.exec('DROP TRIGGER refuse_override_adoption');
       expect((await snapshot()).humanRequests[0].review).toMatchObject({ checked: true, checkedAtEpoch: checkedAt });
-    } finally { sidecar.close(); }
+    } finally { sidecar.close(true); }
   });
 
   it.each([
@@ -558,7 +606,7 @@ describe('local work view', () => {
       expect((await review({ ...before, contentFingerprint: prior })).status).toBe(409);
       expect((await review(updated)).status).toBe(200);
       expect((await snapshot()).humanRequests[0].review.checked).toBe(true);
-    } finally { sidecar.close(); }
+    } finally { sidecar.close(true); }
   });
 
   it('preserves a current local decision instead of reviving an older check', async () => {
@@ -584,7 +632,7 @@ describe('local work view', () => {
       const updated = (await snapshot()).humanRequests[0];
       expect(updated.contentFingerprint).not.toBe(before.contentFingerprint);
       expect(updated.review.checked).toBe(false);
-    } finally { sidecar.close(); }
+    } finally { sidecar.close(true); }
   });
 
   it('requires another check when a new deliverable revision is recorded for the same request', async () => {
@@ -915,7 +963,7 @@ describe('local work view', () => {
 
   it('serves a retained snapshot with unavailable-source health and refuses reviews', async () => {
     const request = (await snapshot()).humanRequests[0];
-    source.close();
+    source.close(true);
     rmSync(databasePath);
     const unavailable = await snapshot();
     expect(unavailable.source.connected).toBe(false);
@@ -925,7 +973,11 @@ describe('local work view', () => {
     // afterEach may safely close an already closed handle.
   });
 
-  it('coalesces background activity without accepting stale evidence reviews', async () => {
+  it('coalesces fallback background activity without accepting stale evidence reviews', async () => {
+    // Isolate the remaining compatibility poll, not the native push path.
+    // Push is expected to deliver immediately; the fallback must still bound
+    // its rebuilds and must never allow a stale review when native events fail.
+    for (const watcher of (routes as any).focusShareInputWatches) watcher.close();
     seedLinkedEvidence();
     const request = (await snapshot()).humanRequests[0];
     const controller = new AbortController(); controllers.push(controller);
@@ -948,6 +1000,465 @@ describe('local work view', () => {
     expect(liveSource.agentRevision).toBeGreaterThan(initialRevision);
     controller.abort();
   });
+
+  it('sends transport heartbeats without starting or repeating source reads', async () => {
+    await stop();
+    await start(null, null, 60_000);
+    const originalInterval = globalThis.setInterval;
+    let tick: (() => void) | undefined;
+    globalThis.setInterval = ((callback: () => void, delay: number, ...args: unknown[]) => {
+      if (delay === 15_000) tick = callback;
+      return originalInterval(callback, delay, ...args);
+    }) as typeof setInterval;
+    const controller = new AbortController(); controllers.push(controller);
+    try {
+      const response = await fetch(`${origin}/api/work-view/events`, { signal: controller.signal });
+      const reader = response.body!.getReader();
+      const decoder = new TextDecoder(); let buffer = '';
+      const nextFrame = async (event: string): Promise<any> => {
+        const timeout = setTimeout(() => controller.abort(), 3000);
+        try {
+          for (;;) {
+            const end = buffer.indexOf('\n\n');
+            if (end >= 0) {
+              const frame = buffer.slice(0, end); buffer = buffer.slice(end + 2);
+              if (frame.startsWith(`event: ${event}\n`)) return JSON.parse(frame.split('\n').find(line => line.startsWith('data: '))!.slice(6));
+            } else {
+              const part = await reader.read(); if (part.done) throw new Error('stream ended');
+              buffer += decoder.decode(part.value, { stream: true });
+            }
+          }
+        } finally { clearTimeout(timeout); }
+      };
+      const initial = await nextFrame('work-view');
+      expect(tick).toBeDefined();
+      const worker = (routes as any).sourceReader;
+      const originalRead = worker.read.bind(worker);
+      let reads = 0;
+      let syncReads = 0;
+      (routes as any).getSyncStatus = () => { syncReads++; return undefined; };
+      worker.read = (...args: unknown[]) => { reads++; return originalRead(...args); };
+      // A heartbeat before the next data read is transport-only.
+      tick!();
+      expect(await nextFrame('heartbeat')).not.toHaveProperty('source');
+      expect(reads).toBe(0);
+      expect(syncReads).toBe(0);
+      // The existing refresh path can provide actual source health once.
+      const refreshed = await (routes as any).backgroundSnapshot();
+      (routes as any).publish(refreshed);
+      tick!();
+      const fresh = await nextFrame('heartbeat');
+      expect(fresh.source.lastCheckedAt).toBe(refreshed.source.lastCheckedAt);
+      tick!();
+      expect(await nextFrame('heartbeat')).not.toHaveProperty('source');
+      expect(reads).toBe(1);
+      expect(syncReads).toBe(1); // Only the explicit refresh can inspect sync.
+      expect(initial.source.connected).toBe(true);
+    } finally { globalThis.setInterval = originalInterval; controller.abort(); }
+  });
+
+  it('pushes ledger labels to a connected viewer without sharing or a snapshot tick', async () => {
+    await stop();
+    source.prepare('UPDATE work_state_entries SET fields=? WHERE id=1').run(JSON.stringify({
+      task: 'Build the local viewer', status: 'doing', request_id: 'viewer-request',
+      human_request: 'Build a local work viewer', progress: 'Merged and verified.',
+    }));
+    const ledgerDir = join(directory, 'work-view');
+    mkdirSync(ledgerDir, { recursive: true });
+    await start(null, ledgerDir, 60_000, false);
+    const controller = new AbortController(); controllers.push(controller);
+    const timeout = setTimeout(() => controller.abort(), 3500);
+    try {
+      const reader = (await fetch(`${origin}/api/work-view/events`, { signal: controller.signal })).body!.getReader();
+      const decoder = new TextDecoder(); let buffer = '';
+      const nextView = async (): Promise<any> => {
+        for (;;) {
+          const end = buffer.indexOf('\n\n');
+          if (end >= 0) {
+            const frame = buffer.slice(0, end); buffer = buffer.slice(end + 2);
+            if (frame.startsWith('event: work-view\n')) return JSON.parse(frame.split('\n').find(line => line.startsWith('data: '))!.slice(6));
+          } else {
+            const part = await reader.read(); if (part.done) throw new Error('stream ended before ledger label');
+            buffer += decoder.decode(part.value, { stream: true });
+          }
+        }
+      };
+      const initial = (await nextView()).humanRequests[0];
+      expect(initial.items[0].judgedStatus).toBeNull();
+      writeFileSync(join(ledgerDir, 'work-state-labels.json'), JSON.stringify({ schemaVersion: 1, failures: {}, labels: {
+        1: { at: new Date().toISOString(), model: 'typesafe/jev-1.14-test', state: 'finished', stateP: 0.9, nextField: null, nextP: null, resultField: null, resultP: null },
+      } }));
+      let updated = (await nextView()).humanRequests[0];
+      while (updated.items[0].judgedStatus !== 'needs-review') updated = (await nextView()).humanRequests[0];
+      expect(updated.items[0].judgedStatus).toBe('needs-review');
+    } finally { clearTimeout(timeout); controller.abort(); }
+  }, 6000);
+
+  it('pushes external Claude instructions edits without sharing or a snapshot tick', async () => {
+    await stop();
+    const config = join(directory, 'claude-config');
+    mkdirSync(config);
+    const claudeInstructionsPath = join(config, 'CLAUDE.md');
+    const rulesFilePath = join(directory, 'MY-RULES.md');
+    writeFileSync(claudeInstructionsPath, 'Existing instructions');
+    await start(null, null, 60_000, false, { claudeInstructionsPath, rulesFilePath });
+    const controller = new AbortController(); controllers.push(controller);
+    const timeout = setTimeout(() => controller.abort(), 3000);
+    try {
+      const reader = (await fetch(`${origin}/api/work-view/events`, { signal: controller.signal })).body!.getReader();
+      const decoder = new TextDecoder(); let buffer = '';
+      const nextView = async (): Promise<any> => {
+        for (;;) {
+          const end = buffer.indexOf('\n\n');
+          if (end >= 0) {
+            const frame = buffer.slice(0, end); buffer = buffer.slice(end + 2);
+            if (frame.startsWith('event: work-view\n')) return JSON.parse(frame.split('\n').find(line => line.startsWith('data: '))!.slice(6));
+          } else {
+            const part = await reader.read(); if (part.done) throw new Error('stream ended before rules status');
+            buffer += decoder.decode(part.value, { stream: true });
+          }
+        }
+      };
+      expect((await nextView()).rulesFile.loadedInClaudeCode).toBe(false);
+      writeFileSync(claudeInstructionsPath, `Existing instructions\n@${rulesFilePath}\n`);
+      let view = await nextView();
+      while (!view.rulesFile.loadedInClaudeCode) view = await nextView();
+      expect(view.rulesFile.loadedInClaudeCode).toBe(true);
+      writeFileSync(claudeInstructionsPath, 'Existing instructions');
+      view = await nextView();
+      while (view.rulesFile.loadedInClaudeCode) view = await nextView();
+      expect(view.rulesFile.loadedInClaudeCode).toBe(false);
+    } finally { clearTimeout(timeout); controller.abort(); }
+  }, 6000);
+
+  it('pushes two explicit external commit signals to a connected viewer with sharing disabled', async () => {
+    await stop();
+    await start(null, null, 60_000, false);
+    const controller = new AbortController(); controllers.push(controller);
+    const timeout = setTimeout(() => controller.abort(), 3500);
+    try {
+      const reader = (await fetch(`${origin}/api/work-view/events`, { signal: controller.signal })).body!.getReader();
+      const decoder = new TextDecoder(); let buffer = '';
+      const nextView = async (): Promise<any> => {
+        for (;;) {
+          const end = buffer.indexOf('\n\n');
+          if (end >= 0) {
+            const frame = buffer.slice(0, end); buffer = buffer.slice(end + 2);
+            if (frame.startsWith('event: work-view\n')) return JSON.parse(frame.split('\n').find(line => line.startsWith('data: '))!.slice(6));
+          } else {
+            const part = await reader.read(); if (part.done) throw new Error('stream ended before committed update');
+            buffer += decoder.decode(part.value, { stream: true });
+          }
+        }
+      };
+      let previous = await nextView();
+      for (const outcome of ['First external result.', 'Second external result.']) {
+        source.prepare('UPDATE work_state_entries SET fields=? WHERE id=1').run(JSON.stringify({
+          task: 'Build the local viewer', status: 'done', request_id: 'viewer-request',
+          human_request: 'Build a local work viewer', request_complete: true, outcome,
+        }));
+        signalExternalWorkCommit(source);
+        let updated = await nextView();
+        while (updated.humanRequests[0].contentFingerprint === previous.humanRequests[0].contentFingerprint) updated = await nextView();
+        expect(JSON.stringify(updated.humanRequests[0])).toContain(outcome);
+        previous = updated;
+      }
+    } finally { clearTimeout(timeout); controller.abort(); }
+  }, 6000);
+
+  it('refreshes a connected viewer on sync catch-up even when native notifications were missed', async () => {
+    await stop();
+    await start(null, null, 60_000, false);
+    // Model a lost filesystem notification; keep the original SQLite writer open.
+    for (const watch of (routes as any).focusShareInputWatches) watch.close();
+    const controller = new AbortController(); controllers.push(controller);
+    const timeout = setTimeout(() => controller.abort(), 3500);
+    try {
+      const reader = (await fetch(`${origin}/api/work-view/events`, { signal: controller.signal })).body!.getReader();
+      const decoder = new TextDecoder(); let buffer = '';
+      const nextView = async (): Promise<any> => {
+        for (;;) {
+          const end = buffer.indexOf('\n\n');
+          if (end >= 0) {
+            const frame = buffer.slice(0, end); buffer = buffer.slice(end + 2);
+            if (frame.startsWith('event: work-view\n')) return JSON.parse(frame.split('\n').find(line => line.startsWith('data: '))!.slice(6));
+          } else {
+            const part = await reader.read(); if (part.done) throw new Error('stream ended before catch-up');
+            buffer += decoder.decode(part.value, { stream: true });
+          }
+        }
+      };
+      let previous = await nextView();
+      for (const outcome of ['First caught-up result.', 'Second caught-up result.']) {
+        source.prepare('UPDATE work_state_entries SET fields=? WHERE id=1').run(JSON.stringify({
+          task: 'Build the local viewer', status: 'done', request_id: 'viewer-request',
+          human_request: 'Build a local work viewer', request_complete: true, outcome,
+        }));
+        routes.wakeFocusShares(); // Existing authenticated sync catch-up callback.
+        let updated = await nextView();
+        while (updated.humanRequests[0].items[0].outcome?.text !== outcome) updated = await nextView();
+        expect(updated.humanRequests[0].contentFingerprint).not.toBe(previous.humanRequests[0].contentFingerprint);
+        previous = updated;
+      }
+    } finally { clearTimeout(timeout); controller.abort(); }
+  }, 6000);
+
+  it('catches up both viewers when one reconnects after a missed native same-row commit', async () => {
+    await stop();
+    await start(null, null, 60_000, false);
+    for (const watch of (routes as any).focusShareInputWatches) watch.close();
+    const open = async () => {
+      const controller = new AbortController(); controllers.push(controller);
+      const reader = (await fetch(`${origin}/api/work-view/events`, { signal: controller.signal })).body!.getReader();
+      const decoder = new TextDecoder(); let buffer = '';
+      const nextView = async (): Promise<any> => {
+        const timeout = setTimeout(() => controller.abort(), 2500);
+        try {
+          for (;;) {
+            const end = buffer.indexOf('\n\n');
+            if (end >= 0) {
+              const frame = buffer.slice(0, end); buffer = buffer.slice(end + 2);
+              if (frame.startsWith('event: work-view\n')) return JSON.parse(frame.split('\n').find(line => line.startsWith('data: '))!.slice(6));
+            } else {
+              const part = await reader.read(); if (part.done) throw new Error('stream ended before reconnect catch-up');
+              buffer += decoder.decode(part.value, { stream: true });
+            }
+          }
+        } finally { clearTimeout(timeout); }
+      };
+      return { controller, nextView };
+    };
+    const persistent = await open();
+    const initial = await persistent.nextView();
+    const second = await open();
+    await second.nextView();
+    second.controller.abort();
+    try {
+      const outcome = 'Same row corrected while native notifications were lost.';
+      source.prepare('UPDATE work_state_entries SET fields=? WHERE id=1').run(JSON.stringify({
+        task: 'Build the local viewer', status: 'done', request_id: 'viewer-request',
+        human_request: 'Build a local work viewer', request_complete: true, outcome,
+      }));
+      const reconnect = await open();
+      try {
+        const fresh = await reconnect.nextView();
+        expect(fresh.humanRequests[0].items[0].outcome?.text).toBe(outcome);
+        expect(fresh.humanRequests[0].contentFingerprint).not.toBe(initial.humanRequests[0].contentFingerprint);
+        let updated = await persistent.nextView();
+        while (updated.humanRequests[0].items[0].outcome?.text !== outcome) updated = await persistent.nextView();
+        expect(updated.humanRequests[0].contentFingerprint).toBe(fresh.humanRequests[0].contentFingerprint);
+      } finally { reconnect.controller.abort(); }
+    } finally { persistent.controller.abort(); }
+  }, 8000);
+
+  it('coalesces sustained raw source wakes and delivers the trailing committed state without idle reads', async () => {
+    await stop();
+    await start(null, null, 60_000, false);
+    const watches = (routes as any).focusShareInputWatches;
+    const raw = watches.find((watch: any) => watch.directFiles.includes('source.db-wal'));
+    // Supply native notifications deterministically; separate tests cover actual OS delivery.
+    for (const watch of watches) watch.close();
+    const controller = new AbortController(); controllers.push(controller);
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const reader = (await fetch(`${origin}/api/work-view/events`, { signal: controller.signal })).body!.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      const nextView = async (): Promise<any> => {
+        for (;;) {
+          const end = buffer.indexOf('\n\n');
+          if (end >= 0) {
+            const frame = buffer.slice(0, end); buffer = buffer.slice(end + 2);
+            if (frame.startsWith('event: work-view\n')) return JSON.parse(frame.split('\n').find(line => line.startsWith('data: '))!.slice(6));
+          } else {
+            const part = await reader.read(); if (part.done) throw new Error('stream ended before trailing update');
+            buffer += decoder.decode(part.value, { stream: true });
+          }
+        }
+      };
+      await nextView();
+      const sourceReader = (routes as any).sourceReader;
+      const read = sourceReader.read.bind(sourceReader);
+      let publications = 0;
+      sourceReader.read = (...args: any[]) => {
+        if (args[2] === 'publish') publications++;
+        return read(...args);
+      };
+      const commit = (outcome: string) => {
+        source.prepare('UPDATE work_state_entries SET fields=? WHERE id=1').run(JSON.stringify({
+          task: 'Build the local viewer', status: 'done', request_id: 'viewer-request',
+          human_request: 'Build a local work viewer', request_complete: true, outcome,
+        }));
+        raw.wake();
+      };
+      // The first raw wake can precede visibility of the only committed
+      // update. No subsequent native notification is available to rescue it.
+      raw.wake();
+      await Bun.sleep(20);
+      source.prepare('UPDATE work_state_entries SET fields=? WHERE id=1').run(JSON.stringify({
+        task: 'Build the local viewer', status: 'done', request_id: 'viewer-request',
+        human_request: 'Build a local work viewer', request_complete: true, outcome: 'First burst update.',
+      }));
+      expect((await nextView()).humanRequests[0].items[0].outcome.text).toBe('First burst update.');
+      for (let i = 1; i <= 4; i++) {
+        commit('Burst update ' + i);
+        await Bun.sleep(100);
+      }
+      let updated = await nextView();
+      while (updated.humanRequests[0].items[0].outcome?.text !== 'Burst update 4') updated = await nextView();
+      expect(publications).toBe(2);
+      await Bun.sleep(1150);
+      expect(publications).toBe(2);
+    } finally { clearTimeout(timer); controller.abort(); }
+  }, 8000);
+
+  it.each(['existing', 'missing-parent', 'bucket'])('pushes recorded local product availability changes without a snapshot tick (%s)', async mode => {
+    await stop();
+    const missingParent = mode === 'missing-parent';
+    const product = missingParent ? join(directory, 'new', 'nested', 'push-product.html') : join(directory, 'push-product.html');
+    const original = join(directory, 'original.html');
+    if (!missingParent) writeFileSync(product, '<h1>Product</h1>');
+    if (mode === 'bucket') {
+      seedLinkedEvidence();
+      source.exec(`CREATE TABLE deliverables (id INTEGER PRIMARY KEY, project TEXT, content_session_id TEXT,
+        platform_source TEXT, title TEXT, kind TEXT, source_path TEXT, bucket_path TEXT, created_at_epoch INTEGER)`);
+      source.exec('ALTER TABLE observations ADD COLUMN files_modified TEXT');
+      source.prepare('UPDATE observations SET files_modified=? WHERE id=1').run(JSON.stringify([original]));
+      writeFileSync(original, '<h1>Original</h1>');
+      const recordedAt = Date.now();
+      const oldTime = new Date(recordedAt - 5000);
+      utimesSync(original, oldTime, oldTime);
+      source.prepare('INSERT INTO deliverables VALUES (1,?,?,?,?,?,?,?,?)').run('example-project', 'conversation', 'codex', 'Push product', 'page', original, product, recordedAt);
+    } else {
+      append({ task: 'Build the local viewer', work_product: [{ title: 'Push product', path: product }] });
+    }
+    await start(null, null, 60_000, false);
+    const controller = new AbortController(); controllers.push(controller);
+    const timeout = setTimeout(() => controller.abort(), 5000);
+    try {
+      const reader = (await fetch(`${origin}/api/work-view/events`, { signal: controller.signal })).body!.getReader();
+      const decoder = new TextDecoder(); let buffer = '';
+      const nextAvailability = async (wanted: boolean, productCount?: number) => {
+        for (;;) {
+          const end = buffer.indexOf('\n\n');
+          if (end >= 0) {
+            const frame = buffer.slice(0, end); buffer = buffer.slice(end + 2);
+            if (frame.startsWith('event: work-view\n')) {
+              const view = JSON.parse(frame.split('\n').find(line => line.startsWith('data: '))!.slice(6));
+              expect(view.productInputPaths).toBeUndefined();
+              const products = view.humanRequests.flatMap((request: any) => request.workProduct);
+              const match = products.find((entry: any) => entry.title === 'Push product');
+              if (match?.available === wanted && (productCount === undefined || products.length === productCount)) return;
+            }
+          } else {
+            const part = await reader.read(); if (part.done) throw new Error('stream ended before product update');
+            buffer += decoder.decode(part.value, { stream: true });
+          }
+        }
+      };
+      await nextAvailability(!missingParent, mode === 'bucket' ? 1 : undefined);
+      if (mode === 'bucket') {
+        // The hidden source still affects whether the bucket copy covers it.
+        const newer = new Date(Date.now() + 5000);
+        utimesSync(original, newer, newer);
+        await nextAvailability(true, 2);
+      }
+      if (missingParent) {
+        mkdirSync(join(directory, 'new', 'nested'), { recursive: true });
+        writeFileSync(product, '<h1>Created</h1>');
+        await nextAvailability(true);
+      }
+      rmSync(product);
+      await nextAvailability(false);
+      writeFileSync(product, '<h1>Restored</h1>');
+      await nextAvailability(true);
+    } finally { clearTimeout(timeout); controller.abort(); }
+  }, 7000);
+
+  it('pushes local rule evidence archive changes without a snapshot tick', async () => {
+    await stop();
+    const ledger = join(directory, 'ledger');
+    mkdirSync(ledger);
+    const at = new Date(2026, 11, 11, 8).toISOString();
+    writeFileSync(join(ledger, 'story.json'), JSON.stringify({ preferences: [{
+      kind: 'directive', preference: 'Always run tests', supportCount: 2,
+      quotes: [{ quote: 'Always run tests', at }],
+    }] }));
+    await start(null, ledger, 60_000, false);
+    const controller = new AbortController(); controllers.push(controller);
+    const timeout = setTimeout(() => controller.abort(), 5000);
+    try {
+      const reader = (await fetch(`${origin}/api/work-view/events`, { signal: controller.signal })).body!.getReader();
+      const decoder = new TextDecoder(); let buffer = '';
+      const nextQuote = async (): Promise<any> => {
+        for (;;) {
+          const end = buffer.indexOf('\n\n');
+          if (end >= 0) {
+            const frame = buffer.slice(0, end); buffer = buffer.slice(end + 2);
+            if (frame.startsWith('event: work-view\n')) {
+              const view = JSON.parse(frame.split('\n').find(line => line.startsWith('data: '))!.slice(6));
+              return view.rules[0].quotes[0];
+            }
+          } else {
+            const part = await reader.read(); if (part.done) throw new Error('stream ended before evidence update');
+            buffer += decoder.decode(part.value, { stream: true });
+          }
+        }
+      };
+      expect((await nextQuote()).conversationId).toBeUndefined();
+      const day = join(ledger, 'owner-goals', '2026-12-11');
+      mkdirSync(day, { recursive: true });
+      const file = join(day, 'owner-prompts.md');
+      const block = (id: string) => `## 2026-12-11 08:00 · Claude · org/web\nsession \`${id}\`\n\nAlways run tests`;
+      for (const id of ['1234abcd', 'abcd1234']) {
+        writeFileSync(file, block(id));
+        let quote = await nextQuote();
+        while (quote.conversationId !== id) quote = await nextQuote();
+        expect(quote.project).toBe('org/web');
+      }
+      rmSync(file);
+      let quote = await nextQuote();
+      while (quote.conversationId !== undefined) quote = await nextQuote();
+      expect(quote.quote).toBe('Always run tests');
+    } finally { clearTimeout(timeout); controller.abort(); }
+  }, 7000);
+
+  it('pushes two raw external WAL commits to a connected viewer with sharing disabled', async () => {
+    await stop();
+    await start(null, null, 60_000, false);
+    const controller = new AbortController(); controllers.push(controller);
+    const timeout = setTimeout(() => controller.abort(), 3500);
+    try {
+      const reader = (await fetch(`${origin}/api/work-view/events`, { signal: controller.signal })).body!.getReader();
+      const decoder = new TextDecoder(); let buffer = '';
+      const nextView = async (): Promise<any> => {
+        for (;;) {
+          const end = buffer.indexOf('\n\n');
+          if (end >= 0) {
+            const frame = buffer.slice(0, end); buffer = buffer.slice(end + 2);
+            if (frame.startsWith('event: work-view\n')) return JSON.parse(frame.split('\n').find(line => line.startsWith('data: '))!.slice(6));
+          } else {
+            const part = await reader.read(); if (part.done) throw new Error('stream ended before committed update');
+            buffer += decoder.decode(part.value, { stream: true });
+          }
+        }
+      };
+      let previous = await nextView();
+      for (const outcome of ['First external result.', 'Second external result.']) {
+        source.prepare('UPDATE work_state_entries SET fields=? WHERE id=1').run(JSON.stringify({
+          task: 'Build the local viewer', status: 'done', request_id: 'viewer-request',
+          human_request: 'Build a local work viewer', request_complete: true, outcome,
+        }));
+        // Raw SQLite writer: no application commit marker.
+        let updated = await nextView();
+        while (updated.humanRequests[0].items[0].outcome?.text !== outcome) updated = await nextView();
+        expect(updated.humanRequests[0].contentFingerprint).not.toBe(previous.humanRequests[0].contentFingerprint);
+        previous = updated;
+        // Let coalesced filesystem notifications settle before the next commit.
+        await Bun.sleep(250);
+      }
+    } finally { clearTimeout(timeout); controller.abort(); }
+  }, 6000);
 
   it('streams genuine external source changes and releases disconnected clients', async () => {
     const controller = new AbortController(); controllers.push(controller);
@@ -982,7 +1493,196 @@ describe('local work view', () => {
   });
 });
 
+describe('native work view teardown controls', () => {
+  it('awaits rule evidence watcher shutdown alongside reader shutdown (review statements release native handles)', () => {
+    const root = mkdtempSync(join(tmpdir(), 'work-view-review-close-'));
+    const path = join(root, 'private-review.db');
+    const store = new LocalReviewStore(path);
+    try {
+      store.set('request', 'old', true);
+      store.setOverride('request', 'old', true);
+      store.adoptFingerprint('request', 'old', 'new');
+      expect(store.read('request', 'new').checked).toBe(true);
+      expect(store.readOverride('request', 'new')?.checked).toBe(true);
+      store.close();
+      const reopened = new LocalReviewStore(path);
+      try {
+        expect(reopened.read('request', 'new').checked).toBe(true);
+        expect(reopened.readOverride('request', 'new')?.checked).toBe(true);
+      } finally { reopened.close(); }
+      if (process.platform === 'linux') {
+        // Unlink succeeds on Linux even with retained SQLite descriptors.
+        const held = readdirSync('/proc/self/fd').flatMap(fd => {
+          try { return [readlinkSync('/proc/self/fd/' + fd)]; } catch { return []; }
+        }).filter(target => target.startsWith(root + '/'));
+        expect(held).toEqual([]);
+      }
+      rmSync(root, { recursive: true, force: true });
+    } finally {
+      store.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('awaits rule evidence watcher shutdown alongside reader shutdown (failed review migration releases handles)', () => {
+    const root = mkdtempSync(join(tmpdir(), 'work-view-review-migration-'));
+    const path = join(root, 'private-review.db');
+    const seed = new Database(path);
+    seed.exec('CREATE VIEW work_view_review_overrides AS SELECT 1 AS checked');
+    seed.close(true);
+    const store = new LocalReviewStore(path);
+    try {
+      expect(store.read('request', 'old').available).toBe(false);
+      store.close();
+      if (process.platform === 'linux') {
+        const held = readdirSync('/proc/self/fd').flatMap(fd => {
+          try { return [readlinkSync('/proc/self/fd/' + fd)]; } catch { return []; }
+        }).filter(target => target.startsWith(root + '/'));
+        expect(held).toEqual([]);
+      }
+      rmSync(root, { recursive: true, force: true });
+    } finally {
+      store.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('awaits rule evidence watcher shutdown alongside reader shutdown (review adoption rollback and commit wake)', () => {
+    const root = mkdtempSync(join(tmpdir(), 'work-view-review-rollback-'));
+    const path = join(root, 'private-review.db');
+    const marker = path + '.work-view-commit';
+    const store = new LocalReviewStore(path);
+    try {
+      store.set('request', 'old', true);
+      const reviewWake = readFileSync(marker, 'utf8');
+      store.setOverride('request', 'old', false, 'shared');
+      const overrideWake = readFileSync(marker, 'utf8');
+      expect(overrideWake).not.toBe(reviewWake);
+      const seed = new Database(path);
+      seed.exec("CREATE TRIGGER fail_adoption BEFORE UPDATE ON work_view_review_overrides BEGIN SELECT RAISE(ABORT, 'injected failure'); END");
+      seed.close(true);
+      store.adoptFingerprint('request', 'old', 'new');
+      expect(store.read('request', 'old').checked).toBe(true);
+      expect(store.read('request', 'new').checked).toBe(false);
+      expect(store.readOverride('request', 'old', 'shared')?.checked).toBe(false);
+      expect(readFileSync(marker, 'utf8')).toBe(overrideWake);
+      const repair = new Database(path);
+      repair.exec('DROP TRIGGER fail_adoption');
+      repair.close(true);
+      store.adoptFingerprint('request', 'old', 'new');
+      expect(store.read('request', 'new').checked).toBe(true);
+      expect(store.readOverride('request', 'new', 'shared')?.checked).toBe(false);
+      expect(readFileSync(marker, 'utf8')).not.toBe(overrideWake);
+      // A current decision wins over an older override; no stale adoption.
+      store.setOverride('request', 'older', true);
+      store.adoptFingerprint('request', 'older', 'new');
+      expect(store.readOverride('request', 'older')).toBeNull();
+      expect(store.read('request', 'new').checked).toBe(true);
+      store.set('request', 'new', false);
+      expect(store.read('request', 'new').checked).toBe(false);
+      store.close();
+      store.close();
+      if (process.platform === 'linux') {
+        const held = readdirSync('/proc/self/fd').flatMap(fd => {
+          try { return [readlinkSync('/proc/self/fd/' + fd)]; } catch { return []; }
+        }).filter(target => target.startsWith(root + '/'));
+        expect(held).toEqual([]);
+      }
+      rmSync(root, { recursive: true, force: true });
+    } finally {
+      store.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // Real SQLite handles, selectively combined with the exact route input
+  // subscriptions. Synthetic file-only watcher controls already pass Windows.
+  for (const [label, withWriter, withReview, watchInputs] of [
+    ['writer only', true, false, []],
+    ['review only', false, true, []],
+    ['writer and review', true, true, []],
+    ['writer and review with source watch', true, true, ['source.db', 'source.db-wal']],
+    ['writer and review with review watch', true, true, ['private-review.db']],
+    ['writer and review with both watches', true, true, ['source.db', 'source.db-wal', 'private-review.db']],
+  ] as const) {
+    it(`awaits rule evidence watcher shutdown alongside reader shutdown (SQLite control: ${label})`, async () => {
+      const root = mkdtempSync(join(tmpdir(), 'work-view-sqlite-control-'));
+      let writer: Database | undefined;
+      let reviews: LocalReviewStore | undefined;
+      const watches: SharedLedgerFileWatch[] = [];
+      try {
+        if (withWriter) {
+          writer = new Database(join(root, 'source.db'));
+          writer.exec('PRAGMA journal_mode=WAL');
+          writer.exec('CREATE TABLE work_state_entries (id INTEGER PRIMARY KEY)');
+          writer.exec('INSERT INTO work_state_entries VALUES (1)');
+        }
+        if (withReview) {
+          reviews = new LocalReviewStore(join(root, 'private-review.db'));
+          expect(reviews.read('request', 'fingerprint').available).toBe(true);
+        }
+        // Keep the source and review subscriptions separate, just like the route.
+        for (const names of [watchInputs.filter(name => name.startsWith('source')), watchInputs.filter(name => name.startsWith('private'))]) {
+          if (!names.length) continue;
+          const watch = new SharedLedgerFileWatch(root, () => {}, name => names.some(input => input === name), false, names);
+          watches.push(watch);
+          watch.refresh();
+        }
+      } finally {
+        try { await Promise.all(watches.map(watch => watch.close())); }
+        finally { reviews?.close(); writer?.close(true); }
+      }
+      // First attempt, without retries or arbitrary sleeps.
+      rmSync(root, { recursive: true, force: true });
+    });
+  }
+
+  // Independent controls: no concurrent default HTTP fixture, no worker read,
+  // no public publisher. The earlier fresh/reopened controls failed on Windows.
+  for (const [label, reopen, withLedger] of [
+    ['fresh route without ledger', false, false],
+    ['fresh route with ledger', false, true],
+    ['reopened route without ledger', true, false],
+    ['reopened route with newly created ledger', true, true],
+  ] as const) {
+    it(`awaits rule evidence watcher shutdown alongside reader shutdown (native control: ${label})`, async () => {
+      const root = mkdtempSync(join(tmpdir(), 'work-view-close-control-'));
+      const dbPath = join(root, 'source.db');
+      const writer = new Database(dbPath);
+      let current: WorkViewRoutes | undefined;
+      const makeRoutes = (ledgerDir: string | null) => new WorkViewRoutes({
+        databasePath: dbPath, reviewPath: join(root, 'private-review.db'),
+        setupStatePath: join(root, 'setup.json'), settingsPath: join(root, 'settings.json'),
+        rulesFilePath: join(root, 'MY-RULES.md'), claudeInstructionsPath: join(root, 'CLAUDE.md'),
+        ledgerDir, pollIntervalMs: 60_000, humanCopy: null, autoRefresh: null, focusShares: null,
+      });
+      try {
+        writer.exec('PRAGMA journal_mode=WAL');
+        writer.exec('CREATE TABLE work_state_entries (id INTEGER PRIMARY KEY, project TEXT, list_name TEXT, fields TEXT, created_at_epoch INTEGER)');
+        writer.exec("INSERT INTO work_state_entries VALUES (1, 'project', 'work', '{}', 1)");
+        if (reopen) {
+          current = makeRoutes(null);
+          await current.close();
+          current = undefined;
+        }
+        const ledger = withLedger ? join(root, 'ledger') : null;
+        if (ledger) mkdirSync(ledger);
+        current = makeRoutes(ledger);
+        expect((current as any).sourceReader.getDiagnostics().completedReads).toBe(0);
+      } finally {
+        try { await current?.close(); }
+        finally { writer.close(true); }
+      }
+      // Do not retry or wait: this is precisely the failing route assertion.
+      rmSync(root, { recursive: true, force: true });
+    });
+  }
+
+});
+
 describe('review content versions', () => {
+  registerWorkViewFixtures();
+
   it('matches canonical device and origin-row ordering at the same timestamp', () => {
     const row = { project: 'example', list_name: 'work', created_at_epoch: 1000 };
     const state = reduceWorkState([
@@ -1016,6 +1716,43 @@ describe('review content versions', () => {
     expect(request.humanCopy.summary).toBe('The viewer is ready to use.');
     expect(request.contentFingerprint).toBe(before.contentFingerprint);
   });
+
+  it('pushes newly generated display copy to a connected viewer without sharing or a snapshot tick', async () => {
+    await stop();
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const humanCopy = new HumanCopyWorker({ cachePath: null, quietMs: 0, minIntervalMs: 0, provider: async (input: any) => {
+      await gate;
+      return { output: { title: 'Build a local work viewer', summary: 'Fresh copy delivered by push.', next: '',
+        workstreams: input.workstreams.map((stream: { id: string }) => ({ id: stream.id, title: 'Viewer', summary: 'Ready.' })) } };
+    } });
+    await start(humanCopy, null, 60_000, false);
+    const controller = new AbortController(); controllers.push(controller);
+    const timeout = setTimeout(() => controller.abort(), 3500);
+    try {
+      const reader = (await fetch(`${origin}/api/work-view/events`, { signal: controller.signal })).body!.getReader();
+      const decoder = new TextDecoder(); let buffer = '';
+      const nextView = async (): Promise<any> => {
+        for (;;) {
+          const end = buffer.indexOf('\n\n');
+          if (end >= 0) {
+            const frame = buffer.slice(0, end); buffer = buffer.slice(end + 2);
+            if (frame.startsWith('event: work-view\n')) return JSON.parse(frame.split('\n').find(line => line.startsWith('data: '))!.slice(6));
+          } else {
+            const part = await reader.read(); if (part.done) throw new Error('stream ended before generated copy');
+            buffer += decoder.decode(part.value, { stream: true });
+          }
+        }
+      };
+      const initial = (await nextView()).humanRequests[0];
+      expect(initial.humanCopy?.state).not.toBe('current');
+      release();
+      let updated = (await nextView()).humanRequests[0];
+      while (updated.humanCopy?.state !== 'current') updated = (await nextView()).humanRequests[0];
+      expect(updated.humanCopy.summary).toBe('Fresh copy delivered by push.');
+      expect(updated.contentFingerprint).toBe(initial.contentFingerprint);
+    } finally { release(); clearTimeout(timeout); controller.abort(); }
+  }, 6000);
 
   it('does not spend user tokens on display copy during hosted setup, then resumes after completion', async () => {
     await stop();
@@ -1055,7 +1792,7 @@ describe('review content versions', () => {
     expect(JSON.parse(readFileSync(setupPath, 'utf8'))).toEqual(saved);
   });
 
-  it('reuses the recent snapshot source for SSE heartbeats without triggering extra snapshot reads', async () => {
+  it('keeps SSE transport alive without repeating initial source evidence or reading again', async () => {
     await stop();
     routes = new WorkViewRoutes({
       databasePath,
@@ -1089,7 +1826,7 @@ describe('review content versions', () => {
     const stream = response.body!.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
-    const heartbeats: Array<{ at: string; source: { connected: boolean } }> = [];
+    const heartbeats: Array<{ at: string; source?: { connected: boolean } }> = [];
     const deadline = Date.now() + 3_000;
     while (heartbeats.length < 2 && Date.now() < deadline) {
       const chunk = await stream.read();
@@ -1105,11 +1842,11 @@ describe('review content versions', () => {
     controller.abort();
 
     expect(heartbeats.length).toBeGreaterThanOrEqual(2);
-    expect(heartbeats[0].source.connected).toBe(true);
+    expect(heartbeats.every(frame => Number.isFinite(Date.parse(frame.at)) && frame.source === undefined)).toBe(true);
     expect(readerCalls).toBe(1);
   });
 
-  it('reads again instead of sending a heartbeat from before the poll stalled', async () => {
+  it('sends a transport-only heartbeat when the poll has stalled', async () => {
     await stop();
     routes = new WorkViewRoutes({
       databasePath,
@@ -1151,6 +1888,12 @@ describe('review content versions', () => {
 
     expect(reads).toBeGreaterThan(3);
     expect(received).toContain('event: work-view');
-    expect(received).not.toContain('event: heartbeat');
+    const heartbeats = received.split('\n\n').filter(frame => frame.startsWith('event: heartbeat\n'));
+    expect(heartbeats.length).toBeGreaterThanOrEqual(1);
+    for (const frame of heartbeats) {
+      const payload = JSON.parse(frame.split('\n').find(line => line.startsWith('data: '))!.slice(6));
+      expect(Number.isFinite(Date.parse(payload.at))).toBe(true);
+      expect(payload).not.toHaveProperty('source');
+    }
   });
 });

@@ -93,7 +93,7 @@ export async function openMatrixViewer(device: ViewerDevice, hosted: boolean, ow
     saveSharedLedgerFile: (name, value) => shared.saveFile(name, value),
     appendWorkStateEntry: entry => { device.store.appendWorkStateEntry(entry); device.cloudSync.notify(); },
     rulesFilePath: join(device.dir, 'MY-RULES.md'), claudeInstructionsPath: join(device.dir, 'CLAUDE.md'),
-    focusSharePublishEveryMs: 0,
+    backgroundFocusShares: false,
   });
   sync.start();
   const app = express(); app.use(express.json()); routes.setupRoutes(app);

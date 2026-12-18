@@ -593,6 +593,19 @@ describe('My Focus routes', () => {
       expect((await saveRule({ action: 'turn-off', ruleId })).status).toBe(200);
     });
 
+    it('rejects a stale focus version after an external same-ID edit', async () => {
+      const initial = await snapshot();
+      const change = { action: 'rename', focusAreaId: 'fa_viewer', name: 'Old edit' };
+      const model = toWorkModel(initial, Date.now());
+      const expectedVersion = focusChangeVersion(change, model.focusAreas, model.requests);
+      // An external SQL edit keeps the count, ID, and sync revision unchanged.
+      source.prepare("UPDATE work_state_entries SET fields = json_set(fields, '$.name', ?) WHERE id = 1")
+        .run('External edit');
+      const response = await saveFocus({ ...change, expectedVersion });
+      expect(response.status).toBe(409);
+      expect(areaById((await response.json()).snapshot, 'fa_viewer').name).toBe('External edit');
+    });
+
     it('moving a request still checks against a fresh view, so a request newer than the window can be moved', async () => {
       await snapshot();
       const now = Date.now();

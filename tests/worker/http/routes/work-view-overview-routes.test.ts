@@ -34,9 +34,9 @@ beforeEach(async () => {
   origin = `http://127.0.0.1:${address.port}`;
 });
 afterEach(async () => {
-  controllers.forEach(controller => controller.abort()); routes.close();
+  controllers.forEach(controller => controller.abort()); const closed = routes.close();
   await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
-  writer.close(); rmSync(dir, { recursive: true, force: true });
+  await closed; writer.close(true); rmSync(dir, { recursive: true, force: true });
 });
 
 const overview = async () => (await fetch(`${origin}/api/work-view/overview`)).json();
@@ -98,7 +98,7 @@ describe('work view overview and detail', () => {
     expect((await fetch(`${origin}/api/work-view/requests/${encodeURIComponent(card.id)}`)).status).toBe(404);
   });
 
-  it('shares one concurrent bootstrap for four tabs and sends no full snapshot to compact clients', async () => {
+  it('shares concurrent HTTP bootstrap reads while each compact transport reconciles independently', async () => {
     const reader = (routes as any).sourceReader; const read = reader.read.bind(reader);
     let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });
     let reads = 0;
@@ -106,7 +106,7 @@ describe('work view overview and detail', () => {
     const http = Promise.all(Array.from({ length: 4 }, () => overview()));
     while (!reads) await Bun.sleep(1);
     const streams = await Promise.all(Array.from({ length: 4 }, () => firstOverviewEvent()));
-    await Bun.sleep(20); expect(reads).toBe(1);
+    await Bun.sleep(20); expect(reads).toBe(5);
     release();
     const [bodies, events] = await Promise.all([http, Promise.all(streams.map(stream => stream.read()))]);
     expect(bodies.every(body => body.revision === events[0].value.revision)).toBe(true);
@@ -116,6 +116,122 @@ describe('work view overview and detail', () => {
     }
     streams.forEach(stream => stream.stop());
   });
+
+  it('reconciles overlapping first compact streams across a missed same-row commit', async () => {
+    for (const watch of (routes as any).focusShareInputWatches) watch.close();
+    const reader = (routes as any).sourceReader;
+    const read = reader.read.bind(reader);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let releaseSecond!: () => void;
+    const secondGate = new Promise<void>(resolve => { releaseSecond = resolve; });
+    let captured!: () => void;
+    const ready = new Promise<void>(resolve => { captured = resolve; });
+    reader.read = (...args: any[]) => {
+      reader.read = (...next: any[]) => {
+        reader.read = read;
+        return read(...next).then(async (value: unknown) => { await secondGate; return value; });
+      };
+      return read(...args).then(async (value: unknown) => { captured(); await gate; return value; });
+    };
+    const first = await firstOverviewEvent();
+    try {
+      await ready;
+      writer.prepare('UPDATE work_state_entries SET fields=? WHERE id=1').run(JSON.stringify({
+        task: 'Build the viewer', request_id: 'request-a', human_request: 'Build the viewer', status: 'done',
+        request_complete: true, outcome: 'Committed between the first two stream subscriptions.',
+      }));
+      const second = await firstOverviewEvent();
+      try {
+        release();
+        const older = (await first.read()).value.model.requests[0];
+        releaseSecond();
+        const fresh = (await second.read()).value.model.requests[0];
+        expect(fresh.contentFingerprint).not.toBe(older.contentFingerprint);
+        const updated = (await first.read()).value.model.requests[0];
+        expect(updated.contentFingerprint).toBe(fresh.contentFingerprint);
+      } finally { second.stop(); }
+    } finally { release(); releaseSecond(); first.stop(); }
+  }, 6000);
+
+  it('reconciles a same-row commit on compact reconnect without rebuilding unchanged work', async () => {
+    // No native notification and no compatibility tick can rescue the view.
+    for (const watch of (routes as any).focusShareInputWatches) watch.close();
+    const persistent = await firstOverviewEvent();
+    const before = (await persistent.read()).value.model.requests[0];
+    const second = await firstOverviewEvent();
+    await second.read();
+    second.stop();
+    const source = (routes as any).source;
+    const reader = (routes as any).sourceReader;
+    const read = reader.read.bind(reader);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let oldReadFinished = false;
+    reader.read = (...args: any[]) => {
+      reader.read = read;
+      return read(...args).then(async (value: unknown) => { oldReadFinished = true; await gate; return value; });
+    };
+    const old = overview();
+    const deadline = Date.now() + 1500;
+    try {
+      while (!oldReadFinished && Date.now() < deadline) await Bun.sleep(5);
+      expect(oldReadFinished).toBe(true);
+      writer.prepare('UPDATE work_state_entries SET fields=? WHERE id=1').run(JSON.stringify({
+        task: 'Build the viewer', request_id: 'request-a', human_request: 'Build the viewer', status: 'done',
+        request_complete: true, outcome: 'Corrected in place during the old bootstrap.',
+      }));
+      const reconnect = await firstOverviewEvent();
+      const fresh = (await reconnect.read()).value.model.requests[0];
+      expect(fresh.contentFingerprint).not.toBe(before.contentFingerprint);
+      let updated = (await persistent.read()).value.model.requests[0];
+      while (updated.contentFingerprint === before.contentFingerprint) updated = (await persistent.read()).value.model.requests[0];
+      expect(updated.contentFingerprint).toBe(fresh.contentFingerprint);
+      const builds = source.agentRevision;
+      release();
+      expect((await old).model.requests[0].contentFingerprint).toBe(before.contentFingerprint);
+      reconnect.stop();
+      const unchanged = await firstOverviewEvent();
+      expect((await unchanged.read()).value.model.requests[0].contentFingerprint).toBe(fresh.contentFingerprint);
+      expect(source.agentRevision).toBe(builds);
+      unchanged.stop();
+    } finally { release(); await old; persistent.stop(); }
+  }, 6000);
+
+  it('reconciles overlapping compact reconnects across a missed same-row commit', async () => {
+    for (const watch of (routes as any).focusShareInputWatches) watch.close();
+    const persistent = await firstOverviewEvent();
+    const before = (await persistent.read()).value.model.requests[0];
+    const reader = (routes as any).sourceReader;
+    const read = reader.read.bind(reader);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let captured!: () => void;
+    const ready = new Promise<void>(resolve => { captured = resolve; });
+    reader.read = (...args: any[]) => {
+      reader.read = read;
+      return read(...args).then(async (value: unknown) => { captured(); await gate; return value; });
+    };
+    const first = await firstOverviewEvent();
+    try {
+      await ready;
+      writer.prepare('UPDATE work_state_entries SET fields=? WHERE id=1').run(JSON.stringify({
+        task: 'Build the viewer', request_id: 'request-a', human_request: 'Build the viewer', status: 'done',
+        request_complete: true, outcome: 'Committed after the first reconnect captured its view.',
+      }));
+      const second = await firstOverviewEvent();
+      try {
+        // Both reconnect handlers have begun; only the second read can see the commit.
+        release();
+        const older = (await first.read()).value.model.requests[0];
+        const fresh = (await second.read()).value.model.requests[0];
+        expect(older.contentFingerprint).toBe(before.contentFingerprint);
+        expect(fresh.contentFingerprint).not.toBe(before.contentFingerprint);
+        const updated = (await persistent.read()).value.model.requests[0];
+        expect(updated.contentFingerprint).toBe(fresh.contentFingerprint);
+      } finally { second.stop(); }
+    } finally { release(); first.stop(); persistent.stop(); }
+  }, 6000);
 
   it('does not reuse a pre-commit bootstrap after a committed change or for the legacy fresh read', async () => {
     const reader = (routes as any).sourceReader; const read = reader.read.bind(reader);

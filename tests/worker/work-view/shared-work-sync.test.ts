@@ -16,6 +16,8 @@ import { isSharedProjectionValue } from '../../../src/services/work-view/shared-
 import { SyncApply } from '../../../src/services/sync/SyncApply.js';
 import { decodeChanges } from '../../../src/services/sync/SyncClient.js';
 import { buildContentOperation } from '../../../src/services/sync/CanonicalContent.js';
+import { WorkViewRoutes } from '../../../src/services/worker/http/routes/WorkViewRoutes.js';
+import { signalExternalWorkCommit } from '../../../src/services/work-view/external-commit-signal.js';
 import { emitContextInvalidation } from '../../../src/shared/context-invalidation.js';
 
 const disposals: Array<() => void> = [];
@@ -322,26 +324,141 @@ test('the standalone runtime finds its embedded shared worker with no adjacent s
   await assertPackagedRun(f, [outfile]);
 }, 60_000);
 
-test('a separate SQLite commit wakes cloud listeners and materializes a pending file before the sweep', async () => {
-  const f = fixture();
-  let notifications = 0;
-  f.options.notify = () => { notifications++; };
-  const sync = createSync(f);
-  sync.start(); await sync.reconcile();
-  const before = notifications;
-  const external = new Database(f.databasePath);
-  disposals.push(() => external.close());
-  const adapter = new SharedLedgerAdapter(external, { directory: f.ledger, deviceId: f.options.deviceId });
-  const story = { narrative: 'External SQLite decision', preferences: [] };
-  // Simulate the exact window after a canonical commit but before any file
-  // materialization (or after a crash/failure in finishWrite).
-  expect(adapter.beforeWrite('story.json', story)).toBeDefined();
-  expect(f.store.db.query("SELECT pending_json FROM my_work_file_state WHERE name = 'story.json'").get()).toMatchObject({ pending_json: expect.any(String) });
-  sync.wakeExternalWriter(true, true);
-  expect(notifications).toBeGreaterThan(before);
-  await waitForCommit(() => {
-    try { return JSON.parse(readFileSync(join(f.ledger, 'story.json'), 'utf8')).narrative === story.narrative; }
-    catch { return false; }
+for (const mode of ['commit', 'rollback', 'silent'] as const) {
+  test(`one explicit external writer wake settles only durable SQLite intent (${mode})`, async () => {
+    const f = fixture();
+    let notifications = 0;
+    f.options.notify = () => { notifications++; };
+    const sync = createSync(f);
+    const baseline = { narrative: 'Previously acknowledged decision', preferences: [] };
+    sync.saveFile('story.json', baseline);
+    // Isolate the explicit wake from startup, the filesystem and any
+    // in-process writer traffic. Never request a second reconciliation.
+    const runtime = sync as unknown as {
+      pending: Promise<void> | null;
+      commitWake: ReturnType<typeof setTimeout> | null;
+      fileWatch: { close(): Promise<void> } | null;
+      worker: import('node:worker_threads').Worker;
+    };
+    sync.start();
+    const startup = runtime.pending;
+    expect(startup).not.toBeNull();
+    await runtime.fileWatch?.close();
+    await startup;
+    expect(runtime.pending).toBeNull();
+    expect(runtime.commitWake).toBeNull();
+    const before = notifications;
+    const external = new Database(f.databasePath);
+    disposals.push(() => external.close());
+    const reader = new Database(f.databasePath, { readonly: true });
+    disposals.push(() => reader.close());
+    const receipt = () => {
+      const stmt = reader.query("SELECT pending_json, observed_hash, bases FROM my_work_file_state WHERE name = 'story.json'");
+      try { return stmt.get() as { pending_json: string | null; observed_hash: string | null; bases: string } | null; }
+      finally { stmt.finalize(); }
+    };
+    const story = { narrative: 'External SQLite decision', preferences: [] };
+    const path = join(f.ledger, 'story.json');
+    const adapter = new SharedLedgerAdapter(external, { directory: f.ledger, deviceId: f.options.deviceId });
+    const initial = receipt();
+    expect(initial).toMatchObject({ pending_json: null, observed_hash: expect.any(String) });
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual(baseline);
+    const sharedStory = () => [...readSharedRecords(reader, { deviceId: f.options.deviceId }).records.values()].find(item => item.kind === 'story');
+    expect(sharedStory()?.value).toEqual(baseline);
+    if (mode === 'rollback') {
+      external.exec('BEGIN IMMEDIATE');
+      try { expect(adapter.stageFile('story.json', story)).not.toBeNull(); }
+      finally { external.exec('ROLLBACK'); }
+    } else {
+      expect(adapter.beforeWrite('story.json', story)).toBeDefined();
+      expect(receipt()?.pending_json).toBe(JSON.stringify(story));
+    }
+    if (mode === 'rollback') expect(receipt()).toEqual(initial);
+    const worker = runtime.worker;
+    // Capture one actual worker reply, not the earlier immediate notification
+    // or an intermediate file rename before its SQL receipt is acknowledged.
+    let timer: ReturnType<typeof setTimeout>;
+    let listener: (reply: unknown) => void;
+    const reply = new Promise<unknown>(resolve => {
+      listener = value => resolve(value);
+      worker.once('message', listener);
+      timer = setTimeout(() => resolve(null), mode === 'silent' ? 800 : 5_000);
+    });
+    try {
+      if (mode !== 'silent') sync.wakeExternalWriter(mode === 'commit', mode === 'commit');
+      expect(notifications).toBe(mode === 'commit' ? before + 1 : before);
+      const result = await reply;
+      if (mode === 'silent') {
+        expect(result).toBeNull();
+        expect(receipt()?.pending_json).toBe(JSON.stringify(story));
+        expect(notifications).toBe(before);
+        expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual(baseline);
+        expect(sharedStory()?.value).toEqual(story);
+        return;
+      }
+      expect(result).toMatchObject({ diagnostic: { invalid: 0, files: [] } });
+      expect(sync.status()).toMatchObject({ invalid: 0, files: [] });
+      expect(sync.status().retryNeeded).not.toBe(true);
+      if (mode === 'rollback') {
+        expect(receipt()).toEqual(initial);
+        expect(notifications).toBe(before);
+        expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual(baseline);
+        expect(sharedStory()?.value).toEqual(baseline);
+      } else {
+        expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual(story);
+        const acknowledged = receipt();
+        expect(acknowledged).toMatchObject({ pending_json: null, observed_hash: expect.any(String) });
+        const saved = sharedStory();
+        expect(saved?.value).toEqual(story);
+        expect(Object.values(JSON.parse(acknowledged!.bases))).toContain(saved?.hash);
+      }
+    } finally {
+      clearTimeout(timer!);
+      worker.off('message', listener!);
+    }
+  }, 15_000);
+}
+
+test('one explicit external writer wake via commit marker settles unattended materialization', async () => {
+  const f = fixture(), sync = createSync(f);
+  const baseline = { narrative: 'Previously acknowledged decision', preferences: [] };
+  const updated = { narrative: 'Committed by standalone writer', preferences: [] };
+  sync.saveFile('story.json', baseline);
+  const runtime = sync as unknown as {
+    pending: Promise<void> | null;
+    fileWatch: { close(): Promise<void> } | null;
+  };
+  sync.start();
+  const startup = runtime.pending;
+  await runtime.fileWatch?.close();
+  await startup;
+  const routes = new WorkViewRoutes({
+    databasePath: f.databasePath, reviewPath: join(f.directory, 'review.db'),
+    ledgerDir: null, humanCopy: null, autoRefresh: null, focusShares: null,
+    settingsPath: join(f.directory, 'settings.json'),
+    setupStatePath: join(f.directory, 'setup-state.json'),
+    rulesFilePath: join(f.directory, 'MY-RULES.md'),
+    claudeInstructionsPath: join(f.directory, 'CLAUDE.md'),
+    pollIntervalMs: 60_000,
+    wakeSharedLedger: (committed, rulesChanged) => sync.wakeExternalWriter(committed, rulesChanged),
   });
-  expect(f.store.db.query("SELECT pending_json FROM my_work_file_state WHERE name = 'story.json'").get()).toEqual({ pending_json: null });
+  disposals.push(() => routes.close());
+  expect(routes.getClientCount()).toBe(0);
+  const external = new Database(f.databasePath);
+  disposals.push(() => external.close(true));
+  const adapter = new SharedLedgerAdapter(external, { directory: f.ledger, deviceId: f.options.deviceId });
+  const path = join(f.ledger, 'story.json');
+  const pending = () => {
+    const stmt = external.query("SELECT pending_json FROM my_work_file_state WHERE name = 'story.json'");
+    try { return (stmt.get() as { pending_json: string | null }).pending_json; }
+    finally { stmt.finalize(); }
+  };
+  expect(adapter.beforeWrite('story.json', updated)).toBeDefined();
+  expect(pending()).toBe(JSON.stringify(updated));
+  expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual(baseline);
+  // No HTTP wake, SSE client, direct reconcile or compatibility tick.
+  signalExternalWorkCommit(external);
+  await waitForCommit(() => pending() === null);
+  expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual(updated);
+  expect(sync.status()).toMatchObject({ invalid: 0, files: [] });
 }, 15_000);

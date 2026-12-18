@@ -21,6 +21,17 @@ export { reduceWorkState } from './work-state-reduce.mjs';
 // Kept here for the callers that already import it from the data source.
 export { readFocus, readFocusAreas } from './my-focus.mjs';
 
+// Use the rows already loaded for the reducer, not only their aggregate
+// revision: an external writer can edit one without changing its ID.
+function ordinaryRowsDigest(entries, revision) {
+  // The aggregate includes shared rows. Their separate projection and repair
+  // semantics are not covered by this comparison; keep those reads conservative.
+  if (entries.length !== Number(revision.split(':', 1)[0])) return null;
+  const hash = createHash('sha256');
+  for (const entry of [...entries].sort((a, b) => a.id - b.id)) hash.update(JSON.stringify(entry) + '\n');
+  return hash.digest('hex');
+}
+
 const normalizedKey = (value) => String(value).replace(/[A-Z]/g, (letter) => letter.toLowerCase());
 
 // Compare against the observations used to build the view, not a second stat
@@ -93,6 +104,9 @@ export class WorkStateSource {
     this.signature = null;
     this.workStateRevision = null;
     this.workStateDataVersion = null;
+    this.workStateVerifiedDataVersion = null;
+    this.ordinaryRowsDigest = null;
+    this.rawSourceDirty = false;
     this.sharedState = null;
     this.source = {
       kind: 'claude-mem-work-state', mode: 'read-only-sqlite', connected: false,
@@ -119,7 +133,7 @@ export class WorkStateSource {
     return this.database;
   }
 
-  read({ maxActivityAgeMs = 0 } = {}) {
+  read({ maxActivityAgeMs = 0, reconcileWorkState = false, ownerStateOnly = false } = {}) {
     this.source.lastCheckedAt = new Date().toISOString();
     try {
       const database = this.openDatabase();
@@ -134,38 +148,54 @@ export class WorkStateSource {
         this.workStateDataVersion = dataVersion;
       }
       const signature = `${revision}:${this.localDeviceId}`;
+      // Explicit bootstrap/catch-up reads must detect edits that keep row
+      // counts, IDs and sync revisions unchanged. The version checked when
+      // computing the aggregate is not proof that the rows were reduced.
+      // Reconcile once per changed SQLite version, never on an idle timer.
+      const needsReconcile = (reconcileWorkState || this.rawSourceDirty || ownerStateOnly) && dataVersion !== this.workStateVerifiedDataVersion;
+      // A focus/rule precheck may reuse activity within its existing window,
+      // but only after verifying the exact owner rows have not changed. Do
+      // not consume the raw wake or mark the new version fully reconciled.
+      const now = Date.now();
+      const deferReconcile = needsReconcile && ownerStateOnly && this.source.connected
+        && signature === this.signature && this.ordinaryRowsDigest !== null
+        && this.activityCheckedAt !== null && now >= this.activityCheckedAt
+        && now - this.activityCheckedAt < maxActivityAgeMs
+        && ordinaryRowsDigest(readWorkStateRows(database), revision) === this.ordinaryRowsDigest
+        && database.prepare('PRAGMA data_version').get().data_version === dataVersion;
+      const reconcile = needsReconcile && !deferReconcile;
       const previousTitles = this.titleCacheSignature;
       const previousLedger = this.ledgerSignature;
       const previousLabels = this.labelsSignature;
       this.readTitleCache();
       this.readLedger();
       this.readWorkStateLabels();
-      if (!this.sharedState || signature !== this.signature) this.sharedState = readSharedRecords(database, { deviceId: this.localDeviceId, validateValue: isSharedProjectionValue, reviewStack: 'exclude' });
-      const now = Date.now();
-      // Only background polling opts into this window. Direct reads (including
-      // review writes) must still notice evidence edits that retain row IDs.
-      // Owner edits and generated copy bypass it, even during a busy session.
-      const reuseActivity = this.source.connected && signature === this.signature
+      if (!this.sharedState || signature !== this.signature || reconcile) this.sharedState = readSharedRecords(database, { deviceId: this.localDeviceId, validateValue: isSharedProjectionValue, reviewStack: 'exclude' });
+      // Background reads and verified owner-state prechecks may reuse activity.
+      // Full publication, evidence checks and edit responses read fresh.
+      const reuseActivity = !reconcile && this.source.connected && signature === this.signature
         && previousTitles === this.titleCacheSignature && previousLedger === this.ledgerSignature && previousLabels === this.labelsSignature
         && this.activityCheckedAt !== null && now >= this.activityCheckedAt
         && now - this.activityCheckedAt < maxActivityAgeMs;
       const activity = reuseActivity ? this.activitySignature
         : `${activitySignature(database)}|titles:${this.titleCacheSignature}|ledger:${this.ledgerSignature}|labels:${this.labelsSignature}`;
       const filesChanged = !reuseActivity && productFilesChanged(this.productFiles);
-      if (signature !== this.signature || activity !== this.activitySignature || filesChanged || !this.source.connected) {
+      if (signature !== this.signature || activity !== this.activitySignature || filesChanged || !this.source.connected || reconcile) {
         database.exec('BEGIN');
         try {
           // Resolve shared evidence only when rebuilding. A cached poll needs
           // no per-object lookup; each fresh build resolves again so a prompt
           // or work-state row arriving after its shared reference is visible.
           const sharedLedger = applySharedProjection(database, this.sharedState, { ledger: this.ledger, deviceId: this.localDeviceId }).ledger;
-          if (signature !== this.signature || !this.source.connected) {
+          if (signature !== this.signature || !this.source.connected || reconcile) {
             const entries = readWorkStateRows(database);
+            this.ordinaryRowsDigest = ordinaryRowsDigest(entries, revision);
             const currentProjectScope = resolveReadScope(database, [this.parentProject, this.currentProject]);
             const requested = new Set([this.parentProject, this.currentProject].map(normalizedKey));
             // Match worker's scope_project only for directly requested legacy keys.
             const scopedEntries = entries.map((entry) => requested.has(normalizedKey(entry.project)) ? { ...entry, scope_project: this.currentProject } : entry);
             this.cachedState = reduceWorkState(scopedEntries, { currentProject: this.currentProject, currentProjectScope, localDeviceId: this.localDeviceId });
+            this.workStateVerifiedDataVersion = dataVersion;
           }
           this.agentRevision++;
           const records = readAgentRecords(database, { workState: this.cachedState, ledger: sharedLedger });
@@ -207,6 +237,10 @@ export class WorkStateSource {
           throw error;
         }
       }
+      // Keep the version owed to a full reader when an owner check reused
+      // activity. If other inputs forced a rebuild, they still do not prove
+      // that the raw source version was fully reduced.
+      this.rawSourceDirty = deferReconcile;
       if (!reuseActivity) this.activityCheckedAt = now;
       this.source.activityCheckedAt = this.activityCheckedAt === null ? null : new Date(this.activityCheckedAt).toISOString();
       this.source.connected = true;
@@ -254,6 +288,27 @@ export class WorkStateSource {
     }
   }
 
+  /** Raw WAL notifications can be duplicates or precede commit. Reconcile on
+   * the next ordered read only if the committed SQLite version is new. */
+  invalidateRawSource() {
+    this.rawSourceDirty = true;
+  }
+
+  /** An accepted filesystem event can change a progress file in place without
+   * changing the directory identity. Invalidate both the ledger and its
+   * derived projection; resetting just the activity age would reuse the same
+   * signature. Do not rescan the work-state aggregate or add an idle probe. */
+  invalidateLedger() {
+    this.ledgerSignature = null;
+    this.activitySignature = null;
+    this.activityCheckedAt = null;
+  }
+
+  /** Reader-internal paths only, never part of the viewer or share payload. */
+  productInputPaths() {
+    return [...new Set(this.productFiles.flatMap(({ product }) => [product.path, product.bucketPath, product.sourcePath]).filter(path => typeof path === 'string'))];
+  }
+
   snapshot() {
     return {
       ...this.cachedState, generatedAt: new Date().toISOString(),
@@ -283,7 +338,12 @@ export class WorkStateSource {
   readWorkStateLabels() {
     let signature = 'disabled';
     if (this.ledgerDir) {
-      try { const stat = statSync(join(this.ledgerDir, WORK_STATE_LABELS_FILE)); signature = `${stat.mtimeMs}:${stat.size}`; }
+      try {
+        // Atomic replacement may preserve size and mtime. Include file identity
+        // so the existing change wake cannot reuse obsolete judgments.
+        const stat = statSync(join(this.ledgerDir, WORK_STATE_LABELS_FILE), { bigint: true });
+        signature = [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+      }
       catch (error) { signature = error?.code === 'ENOENT' ? 'missing' : `unreadable:${error?.code ?? 'error'}`; }
     }
     if (signature === this.labelsSignature) return;
@@ -363,5 +423,7 @@ export class WorkStateSource {
     this.databaseIdentity = null;
     this.workStateRevision = null;
     this.workStateDataVersion = null;
+    this.workStateVerifiedDataVersion = null;
+    this.ordinaryRowsDigest = null;
   }
 }

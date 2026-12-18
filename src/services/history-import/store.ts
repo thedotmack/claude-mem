@@ -1,5 +1,6 @@
 import type { ParsedObservation } from '../../sdk/parser.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
+import { signalExternalWorkCommit } from '../work-view/external-commit-signal.js';
 import type { SessionStore } from '../sqlite/SessionStore.js';
 import { hasStorableTitle } from '../sqlite/observations/store.js';
 import type { HistoricalChat } from './chat-shape.js';
@@ -101,7 +102,10 @@ export class HistoryReplayStore {
         .run(unit.key, unit.sourceDigest, JSON.stringify(ids));
       return this.lookup(unit.key)!;
     }).immediate();
-    if (!receipt.existing) this.store.notifySearchDocumentsSaved(receipt.ids);
+    if (!receipt.existing) {
+      this.store.notifySearchDocumentsSaved(receipt.ids);
+      if (receipt.ids.length) signalExternalWorkCommit(this.store.db);
+    }
     return receipt;
   }
 }

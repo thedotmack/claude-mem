@@ -976,6 +976,7 @@ describe('the long-running jobs the quiet check reads', () => {
     const humanCopy = {
       status: () => ({ cached: 0, queued: 3, generating, failures: [], revision: 0 }),
       pauseWhile() {}, load: async () => {}, start() {}, close() {}, observe: (view: unknown) => view,
+      subscribeCopyAvailable: () => () => {},
     };
     const withCopy = new WorkViewRoutes({ ...options, humanCopy: humanCopy as never });
     const withoutCopy = new WorkViewRoutes({ ...options, humanCopy: null });

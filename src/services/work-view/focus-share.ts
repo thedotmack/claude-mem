@@ -71,7 +71,7 @@ export class FocusShares {
 
   /**
    * Shares the area, or publishes its page to the link it already has. Starting a share always reaches cmem.ai;
-   * a publish of the same page as last time does not. With `create: false` (the timed updates) an area that is not
+   * a publish of the same page as last time does not. With `create: false` (background updates) an area that is not
    * shared, or was stopped meanwhile, is refused with 410 instead of getting a new link.
    */
   publish(focusAreaId: string, page: unknown, { create = true }: { create?: boolean } = {}): Promise<{ entry: FocusShareEntry; sent: boolean }> {
@@ -201,6 +201,7 @@ export class FocusShares {
     const reason = stringOr(answer.body?.message, '') || stringOr(answer.body?.error, '') || `cmem.ai answered ${answer.status}`;
     if (answer.status === 401) throw new FocusShareError(`Could not ${what}: the cloud sync key was refused. Reconnect cmem.ai.`, 409);
     if (answer.status === 403) throw new FocusShareError(`Could not ${what}: cloud sync is not active on this account.`, 409);
+    if (answer.status === 429) throw new FocusShareError(`Could not ${what}: ${reason}`, 429);
     throw new FocusShareError(`Could not ${what}: ${reason}`, answer.status >= 400 && answer.status < 500 ? 400 : 502);
   }
 

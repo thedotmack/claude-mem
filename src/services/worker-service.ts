@@ -1515,6 +1515,7 @@ export class WorkerService implements WorkerRef {
           // While the socket is live, pushes debounce at the fast tier —
           // fan-out makes the push the delivery (Phase 4 task 3).
           onSocketLiveChange: (live) => cloudSyncForPull.setFastDebounce(live),
+          onRealtimeCaughtUpChange: caughtUp => { if (caughtUp) this.workViewRoutes?.wakeFocusShares(); },
         });
         // Push piggyback: a flush that reveals unseen hub ops pulls without
         // waiting for the poll timer (free poll for the active device).
