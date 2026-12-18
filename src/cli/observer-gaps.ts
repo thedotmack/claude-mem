@@ -283,6 +283,10 @@ export async function runObserverCommand(
   args: string[],
   deps: ObserverCommandDeps = {},
 ): Promise<number> {
+  if (subcommand === 'backfill-titans') {
+    const { runObserverTitans } = await import('./observer-titans.js');
+    return runObserverTitans(args, deps);
+  }
   if (subcommand === 'dream') {
     const { runObserverDream } = await import('./observer-dream.js');
     return runObserverDream(args, deps);
@@ -291,7 +295,7 @@ export async function runObserverCommand(
     return runRecoverSubcommand(args, deps);
   }
   if (subcommand !== 'gaps') {
-    process.stderr.write(`Unknown observer subcommand: ${subcommand ?? '(none)'}\nUsage: claude-mem observer <gaps|recover|dream> ...\n`);
+    process.stderr.write(`Unknown observer subcommand: ${subcommand ?? '(none)'}\nUsage: claude-mem observer <gaps|recover|dream|backfill-titans> ...\n`);
     return 1;
   }
 

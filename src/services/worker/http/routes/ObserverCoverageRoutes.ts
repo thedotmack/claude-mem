@@ -17,6 +17,7 @@ import type { SessionManager } from '../../SessionManager.js';
 import type { ObserverRecoveryRunner } from '../../observer-recovery.js';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { gapsQuerySchema } from '../../observer-gaps-query.js';
+import { backfillOptions, type TitansBackfill } from '../../../history-import/titans-backfill.js';
 import { requireRecoveryLocal } from './SyncRecoveryRoutes.js';
 
 // Request fields are length-bounded so a malformed body cannot allocate
@@ -40,16 +41,35 @@ export class ObserverCoverageRoutes extends BaseRouteHandler {
     private readonly dbManager: DatabaseManager,
     private readonly sessionManager?: SessionManager,
     protected readonly recoveryRunner?: ObserverRecoveryRunner,
+    private readonly titans?: TitansBackfill,
   ) {
     super();
   }
 
   setupRoutes(app: express.Application): void {
     // Register static routes BEFORE parameterized /:id route.
+    app.post('/api/observer/backfill-titans', requireRecoveryLocal, this.wrapHandler(this.handleTitans.bind(this)));
     app.get('/api/observer/gaps', requireRecoveryLocal, this.wrapHandler(this.handleGetGaps.bind(this)));
     app.post('/api/observer/recovery/preview', requireRecoveryLocal, this.wrapHandler(this.handleRecoveryPreview.bind(this)));
     app.post('/api/observer/recovery/start', requireRecoveryLocal, this.wrapHandler(this.handleRecoveryStart.bind(this)));
     app.get('/api/observer/recovery/:id', requireRecoveryLocal, this.wrapHandler(this.handleGetRecoveryRun.bind(this)));
+  }
+
+  private async handleTitans(req: Request, res: Response): Promise<void> {
+    const parsed = backfillOptions.safeParse(req.body);
+    if (!parsed.success) { res.status(400).json({ error: 'Invalid TITANS backfill options.' }); return; }
+    if (!this.titans) { res.status(503).json({ error: 'TITANS backfill unavailable.' }); return; }
+    res.type('application/x-ndjson');
+    res.flushHeaders();
+    try {
+      const result = await this.titans.run(parsed.data, () => res.destroyed, progress => {
+        res.write(JSON.stringify({ progress }) + '\n');
+      });
+      res.end(JSON.stringify({ result }) + '\n');
+    } catch {
+      // Provider errors can contain transcript text. Do not echo them.
+      res.end(JSON.stringify({ error: 'TITANS stopped. Check capture settings, concurrent runs and model availability.' }) + '\n');
+    }
   }
 
   protected collectInFlightToolUseIds(): Set<string> {
