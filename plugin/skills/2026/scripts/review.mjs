@@ -268,7 +268,7 @@ if (import.meta.main) {
   try {
     const root = dataDir();
     if (process.argv[2] === '--dismiss') {
-      announcement.stop(root);
+      if (announcement.stop(root) === undefined) throw new ReviewError('Cannot save dismissal. Check local folder permissions.');
       process.stdout.write(JSON.stringify({ dismissed: true }));
       process.exit(0);
     }

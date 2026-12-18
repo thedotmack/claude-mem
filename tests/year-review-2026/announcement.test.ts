@@ -116,11 +116,43 @@ test('renderer adds the CTA to one nonempty recap only and dismissal leaves revi
   expect(run().empty).toBe(false);
 });
 
-test.skipIf(process.platform !== 'darwin' || !!process.env.CI)('AppKit routes both buttons without showing the panel', () => {
-  for (const [tag, action] of [['1', 'open'], ['2', 'dismiss']]) {
+test.skipIf(process.platform !== 'darwin' || !!process.env.CI)('AppKit supports focus on click, all three shortcuts and click actions', () => {
+  for (const [tag, action] of [['1', 'open'], ['2', 'dismiss'], ['3', 'thread'],
+    ['keys', '["thread","open","dismiss","","open"]'], ['focus', '[true,true,true,false,true]']]) {
     const child = spawnSync('/usr/bin/osascript', ['-l', 'JavaScript', join(base, 'scripts/desktop-panel.js'),
       'test', '/2026', 'Test', 'Test', '', tag], { encoding: 'utf8', timeout: 5000 });
     expect(child.status).toBe(0);
     expect(child.stdout.trim()).toBe(action);
+  }
+});
+
+test('recognizes both desktop clients and local terminals without guessing unknown hosts', () => {
+  expect(campaign.panelHost(false, { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' })).toBe('com.anthropic.claudefordesktop');
+  expect(campaign.panelHost(true, { CODEX_INTERNAL_ORIGINATOR_OVERRIDE: 'Codex Desktop' })).toBe('com.openai.codex');
+  for (const codex of [false, true]) {
+    expect(campaign.panelHost(codex, { TERM_PROGRAM: 'Apple_Terminal' })).toBe('com.apple.Terminal');
+    expect(campaign.panelHost(codex, { TERM_PROGRAM: 'iTerm.app' })).toBe('com.googlecode.iterm2');
+    expect(campaign.panelHost(codex, { TERM_PROGRAM: 'iTerm.app', TMUX: 'yes' })).toBe('');
+    expect(campaign.panelHost(codex, { TERM_PROGRAM: 'unknown' })).toBe('');
+  }
+});
+
+test('standalone terminal menu owns only its TTY, ignores paste and restores input', async () => {
+  const { menu } = require('../../plugin/skills/2026/scripts/menu.cjs');
+  const { PassThrough } = require('node:stream');
+  expect(() => menu(new PassThrough(), new PassThrough())).toThrow('interactive terminal');
+  for (const [keys, action] of [['\r', 'thread'], ['/2026\r', 'open'], ['\x1b', 'dismiss'],
+    ['/202\r\x03', 'cancel'], ['\x1b[200~\r\x1b[201~\x03', 'cancel'], ['\x1b[A\x03', 'cancel']]) {
+    const input = new PassThrough();
+    input.isTTY = true;
+    input.setRawMode = (raw: boolean) => { input.isRaw = raw; };
+    const output = new PassThrough();
+    output.isTTY = true;
+    const result = menu(input, output);
+    expect(input.isRaw).toBe(true);
+    input.write(keys);
+    expect(await result).toBe(action);
+    expect(input.isRaw).toBe(false);
+    expect(input.listenerCount('keypress')).toBe(0);
   }
 });

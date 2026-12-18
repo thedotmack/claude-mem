@@ -69,7 +69,7 @@ function copy(kind, stats) {
 }
 function message(kind, stats, command) {
   const { headline, summary } = copy(kind, stats);
-  const hide = 'Hide: npx claude-mem@latest 2026 --dismiss';
+  const hide = 'X thread / recap / hide → npx claude-mem@latest 2026 --menu';
   if (kind === 'compact') return '❄ Wrapped · ' + summary + ' → ' + command + ' · ' + hide;
   const reveal = stats.style ? 'What kind of developer are you?' : 'See your year in code.';
   return ['✳ CLAUDE-MEM   ✦   WINTER / 26', headline, summary, reveal + ' → Run ' + command, hide].join('\n');
@@ -102,6 +102,22 @@ async function statsFor(root, now) {
   });
   return cached();
 }
+// Only offer a native panel for known foreground hosts. Do not assume
+// integrated editors, multiplexers or remote sessions own the active window.
+function panelHost(codex, env) {
+  const host = codex ? 'com.openai.codex' : 'com.anthropic.claudefordesktop';
+  if (env.__CFBundleIdentifier === host || (codex
+    ? env.CODEX_INTERNAL_ORIGINATOR_OVERRIDE === 'Codex Desktop'
+    : env.CLAUDE_CODE_ENTRYPOINT === 'claude-desktop')) return host;
+  if (env.TMUX || env.STY) return '';
+  switch (env.TERM_PROGRAM) {
+    case 'Apple_Terminal': return 'com.apple.Terminal';
+    case 'iTerm.app': return 'com.googlecode.iterm2';
+    case 'ghostty': return 'com.mitchellh.ghostty';
+    case 'WezTerm': return 'com.github.wez.wezterm';
+    default: return '';
+  }
+}
 async function offer(root, compact, codex) {
   if (!campaign() || !fs.existsSync(join(root, 'claude-mem.db'))) return '';
   if (!ledger(root, db => due(db, compact, Date.now()))) return '';
@@ -110,11 +126,8 @@ async function offer(root, compact, codex) {
   const kind = claim(root, compact, Date.now());
   if (!kind) return '';
   const command = codex ? '$claude-mem:2026' : '/2026';
-  const host = codex ? 'com.openai.codex' : 'com.anthropic.claudefordesktop';
-  const desktop = process.env.__CFBundleIdentifier === host || (codex
-    ? process.env.CODEX_INTERNAL_ORIGINATOR_OVERRIDE === 'Codex Desktop'
-    : process.env.CLAUDE_CODE_ENTRYPOINT === 'claude-desktop');
-  if (process.platform === 'darwin' && desktop && process.env.CLAUDE_MEM_WRAPPED_PANEL !== 'off') {
+  const host = panelHost(codex, process.env);
+  if (process.platform === 'darwin' && host && process.env.CLAUDE_MEM_WRAPPED_PANEL !== 'off') {
     const { headline, summary } = copy(kind, stats);
     const panel = spawn(process.execPath, ['--no-env-file', join(__dirname, 'announcement-panel.mjs'),
       host, command, headline, summary, compact ? 'compact' : ''], {
@@ -122,8 +135,8 @@ async function offer(root, compact, codex) {
     });
     panel.on('error', () => {});
     panel.unref();
-    return '❄ CMEM Wrapped · ' + command + ' · Hide: npx claude-mem@latest 2026 --dismiss';
+    return '❄ CMEM Wrapped · ' + command + ' · X thread / recap / hide → npx claude-mem@latest 2026 --menu';
   }
   return message(kind, stats, command);
 }
-module.exports = { destination, campaign, stop, next, claim, message, offer, ledger, end };
+module.exports = { panelHost, destination, campaign, stop, next, claim, message, offer, ledger, end };

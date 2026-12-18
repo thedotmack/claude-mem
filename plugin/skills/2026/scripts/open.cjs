@@ -53,7 +53,7 @@ function launch(uri) {
   if (process.env.CMEM_REVIEW_NO_OPEN === '1' || process.env.SSH_CONNECTION || process.env.SSH_TTY || process.env.CI)
     return false;
   let cmd;
-  if (process.platform === 'darwin') cmd = ['/usr/bin/open', fileURLToPath(uri)];
+  if (process.platform === 'darwin') cmd = ['/usr/bin/open', uri.startsWith('file:') ? fileURLToPath(uri) : uri];
   else if (windows)
     cmd = [installed([join(process.env.SystemRoot || 'C:\\Windows', 'explorer.exe')]), fileURLToPath(uri)];
   else if (process.env.WAYLAND_DISPLAY || process.env.DISPLAY) cmd = [installed(viaPath('xdg-open')), uri];
@@ -62,14 +62,29 @@ function launch(uri) {
   const res = spawnSync(cmd[0], cmd.slice(1), { stdio: 'ignore', timeout: 5500, windowsHide: true });
   return res.status === 0;
 }
-function main() {
+async function main() {
+  let option = process.argv.length === 3 ? process.argv[2] : '';
+  if (option === '--menu') {
+    const { campaign } = require('./announcement.cjs');
+    const post = campaign();
+    if (!post || process.env.CMEM_REVIEW_NO_OPEN === '1')
+      throw Error('The thread is unavailable. Run npx claude-mem@latest 2026 for your recap.');
+    const action = await require('./menu.cjs').menu();
+    if (action === 'cancel') return;
+    if (action === 'thread') {
+      if (campaign() !== post) throw Error('The thread is no longer available.');
+      if (!launch(post)) console.log('Open the thread on X: ' + post);
+      return;
+    }
+    option = action === 'dismiss' ? '--dismiss' : '';
+  }
   const bun = findBun();
   if (!bun)
     throw Error(
       'Claude-Mem needs Bun to read this device’s history. Repair the Claude-Mem installation and retry /2026.',
     );
   const args = ['--no-env-file', join(__dirname, 'review.mjs')];
-  if (process.argv.length === 3 && ['--with-titles', '--dismiss'].includes(process.argv[2])) args.push(process.argv[2]);
+  if (['--with-titles', '--dismiss'].includes(option)) args.push(option);
   const sub = spawnSync(bun, args, {
     cwd: __dirname,
     encoding: 'utf8',
@@ -100,9 +115,7 @@ function main() {
   console.log(msg + '\n[Claude-Mem 2026: Year in Review](<' + uri + '>)' +
     (post ? '\nEnjoyed Claude-Mem? [Support on X](' + post + ') · Reposting is optional.' : ''));
 }
-try {
-  main();
-} catch (e) {
+main().catch(e => {
   console.error(e.message);
   process.exitCode = 1;
-}
+});

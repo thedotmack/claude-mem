@@ -18,10 +18,12 @@ describe('npx claude-mem 2026', () => {
     expect(lines.join('\n')).not.toMatch(/private recap/i);
   });
 
-  test('refuses any argument other than --no-open and --with-titles', () => {
+  test('rejects unknown arguments and mixed menu actions', () => {
     const original = console.error;
     console.error = () => {};
     try {
+      expect(runYearReview(['--menu', '--dismiss'])).toBe(2);
+      expect(runYearReview(['--menu', '--no-open'])).toBe(2);
       expect(runYearReview(['--upload'])).toBe(2);
       expect(runYearReview(['--no-open', '--with-titles', 'extra'])).toBe(2);
     } finally {

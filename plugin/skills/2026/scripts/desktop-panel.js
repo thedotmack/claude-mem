@@ -10,11 +10,18 @@ function run(args) {
   if (!dry && front() !== host) return 'skip';
   const screen = $.NSScreen.mainScreen.visibleFrame;
   const width = Math.min(740, screen.size.width - 40);
-  const height = compact ? 84 : 148;
+  const height = compact ? 120 : 156;
   const rect = $.NSMakeRect(screen.origin.x + (screen.size.width - width) / 2, screen.origin.y + 84, width, height);
-  const panel = $.NSPanel.alloc.initWithContentRectStyleMaskBackingDefer(
+  ObjC.registerSubclass({
+    name: 'WrappedPanel', superclass: 'NSPanel',
+    methods: {
+      canBecomeKeyWindow: { types: ['bool', []], implementation() { return true; } },
+    },
+  });
+  const panel = $.WrappedPanel.alloc.initWithContentRectStyleMaskBackingDefer(
     rect, $.NSWindowStyleMaskNonactivatingPanel, $.NSBackingStoreBuffered, false);
   panel.floatingPanel = true;
+  panel.becomesKeyOnlyIfNeeded = true;
   panel.hidesOnDeactivate = false;
   panel.opaque = false;
   panel.backgroundColor = $.NSColor.clearColor;
@@ -34,15 +41,17 @@ function run(args) {
   }
   const orange = $.NSColor.systemOrangeColor;
   const cyan = $.NSColor.systemTealColor;
-  if (!compact) {
-    label('✳  CLAUDE-MEM     /     WINTER  26', 22, 110, 13, orange);
-    label(headline, 22, 75, 21, $.NSColor.whiteColor);
-    label(summary, 22, 49, 15, cyan);
-    label('Open your private recap on this Mac.', 22, 19, 13, $.NSColor.lightGrayColor);
-  } else {
-    label('❄  CMEM Wrapped', 20, 46, 14, orange);
-    label(summary, 20, 19, 15, $.NSColor.whiteColor);
-  }
+  if (!compact) label('✳  CLAUDE-MEM     /     WINTER  26', 22, 124, 13, orange);
+  label(compact ? '❄  CMEM Wrapped' : headline, 22, height - (compact ? 33 : 62), compact ? 16 : 20, $.NSColor.whiteColor);
+  label(summary, 22, compact ? 62 : 68, 15, cyan);
+  // An editable control gives a nonactivating panel a local first responder
+  // only when clicked. No global hotkey, event monitor or host keystroke.
+  const field = $.NSTextField.textFieldWithString('');
+  field.placeholderString = 'Click here for shortcuts';
+  field.frame = $.NSMakeRect(22, 32, width - 320, 24);
+  field.usesSingleLineMode = true;
+  body.addSubview(field);
+  label('Enter → X thread    /2026 ↵ → recap    Esc → hide for good', 22, 10, 12, $.NSColor.lightGrayColor);
   const reduced = $.NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
   const stars = [cyan, $.NSColor.systemPinkColor, orange].map((color, i) =>
     label('✳', width - 278 + i * 3, height / 2 - 33, 52, color));
@@ -52,7 +61,7 @@ function run(args) {
     methods: {
       'choose:': { types: ['void', ['id']], implementation(sender) {
         const tag = Number(sender.tag);
-        if (tag === 1 || tag === 2) result = tag === 1 ? 'open' : 'dismiss';
+        result = ['', 'open', 'dismiss', 'thread'][tag] || '';
       } },
     },
   });
@@ -65,18 +74,41 @@ function run(args) {
     body.addSubview(b);
     if (dry === String(tag)) b.performClick(null);
   }
-  button(command + '  ↗', height / 2, 1);
-  button('Hide Wrapped', height / 2 - 32, 2);
+  button('Open thread on X  ↗', height / 2 + 16, 3);
+  button('/2026   Your recap', height / 2 - 16, 1);
+  button('Hide for good', height / 2 - 48, 2);
+  function shortcut(code, value) {
+    if (code === 53) return 'dismiss';
+    if (code !== 36 && code !== 76) return '';
+    if (value === '') return 'thread';
+    if (value === '/2026' || value === command) return 'open';
+    return '';
+  }
+  if (dry === 'focus') return JSON.stringify([panel.canBecomeKeyWindow, field.needsPanelToBecomeKey,
+    panel.becomesKeyOnlyIfNeeded, panel.isKeyWindow, field.acceptsFirstResponder]);
+  if (dry === 'keys') return JSON.stringify([shortcut(36, ''), shortcut(36, '/2026'),
+    shortcut(53, ''), shortcut(36, '/202'), shortcut(76, command)]);
   if (dry) return result || 'ready';
   panel.orderFrontRegardless;
   const start = Date.now();
-  while (!result && Date.now() - start < (compact ? 10000 : 15000) && front() === host) {
+  while (!result && Date.now() - start < (panel.isKeyWindow ? 30000 : compact ? 10000 : 15000) && front() === host) {
     if (!reduced) stars.forEach((star, i) => {
       star.setFrameOrigin($.NSMakePoint(width - 278 + i * 3, height / 2 - 33 + Math.sin((Date.now() - start) / 400 + i * 0.3) * 4));
     });
     const e = app.nextEventMatchingMaskUntilDateInModeDequeue(
       $.NSEventMaskAny, $.NSDate.dateWithTimeIntervalSinceNow(0.04), $.NSDefaultRunLoopMode, true);
-    if (e && !e.isNil()) app.sendEvent(e);
+    if (!e || e.isNil()) continue;
+    if (Number(e.type) === Number($.NSEventTypeKeyDown) && panel.isKeyWindow &&
+        Number(e.windowNumber) === Number(panel.windowNumber) && !field.currentEditor.isNil() &&
+        !(Number(e.modifierFlags) & 0x1e0000)) {
+      const code = Number(e.keyCode);
+      if (code === 36 || code === 76 || code === 53) {
+        result = shortcut(code, ObjC.unwrap(field.currentEditor.string));
+        if (!result) $.NSBeep();
+        continue;
+      }
+    }
+    app.sendEvent(e);
   }
   panel.orderOut(null);
   return result;

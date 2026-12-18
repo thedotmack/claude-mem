@@ -36,7 +36,7 @@ The dedicated Cursor, Grok Bot, Cowork and OpenClaw plugins include instructions
 
 ## Wrapped launch handoff
 
-Keep `plugin/skills/2026/scripts/launch.json` blank until the video is public.
+Keep `plugin/skills/2026/scripts/launch.json` blank until the opening post of the X thread is public.
 Set only `postUrl` to the permalink from @Claude_Memory in the form
 `https://x.com/Claude_Memory/status/<numeric-id>`. Remove tracking parameters.
 An empty or invalid URL disables invitations and the X link. The recap still works.
@@ -52,13 +52,31 @@ Check Claude Code and Codex in a terminal and in their desktop coding sessions.
    All hosts using the same local data directory share four opportunities at most,
    one per rolling day. After the welcome and optional compact reminder, follow-ups
    are eligible on days three and seven. Missed slots are skipped.
-3. Verify the private recap opens and **Support on X** opens the exact public
-   post only on click. No automatic likes or reposts. A successful nonempty
-   interactive recap or dismissal ends reminders. The skill remains available.
+3. Click the announcement's shortcut field. Press Enter with the field empty
+   to open the first post on X. Type `/2026` and press Enter for the recap.
+   Press Esc to permanently dismiss this campaign for the local profile.
+   Each shortcut also has a button. Check that typing in the host composer
+   still works normally. A panel timeout leaves later reminders eligible.
+4. Verify the thread opens only on request and never likes or reposts anything.
+   Opening X leaves the recap available. A successful nonempty interactive
+   recap or dismissal ends reminders across clients sharing this profile.
+   The recap command still works after dismissal.
 
-The host controls visibility of hook messages. Recognized foreground macOS
-desktop apps can also show a temporary floating panel. It doesn't change the
-composer. Set `CLAUDE_MEM_WRAPPED_PANEL=off` to use only hook messages.
+### Where keyboard shortcuts work
+
+Claude Code and Codex session hooks can show a message. They don't control
+the chat input. The floating panel runs on macOS for recognized foreground
+Claude Desktop coding sessions, Codex Desktop, Apple Terminal, iTerm2,
+Ghostty and WezTerm. Its shortcuts work only inside its own field. It never
+types into the host, listens globally or reads the terminal behind a session.
+Set `CLAUDE_MEM_WRAPPED_PANEL=off` to use only hook messages.
+
+For other terminals, multiplexers or a hidden panel, run
+`npx claude-mem@latest 2026 --menu` **in a local interactive shell** during
+the campaign. It supports the same keys. Ctrl+C closes without dismissal.
+The normal Codex composer uses `$claude-mem:2026` for the skill.
+The hook message depends on the host's display support.
+
 Use `npx claude-mem@latest 2026 --dismiss` to dismiss locally, or set
 `CLAUDE_MEM_ANNOUNCEMENTS=off` in the host environment. Timing and cached
 aggregate counts live in `year-in-review/announcements-2026.sqlite` under the
