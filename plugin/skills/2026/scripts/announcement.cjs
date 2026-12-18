@@ -72,10 +72,9 @@ function copy(kind, stats) {
 }
 function message(kind, stats, command) {
   const { headline, summary } = copy(kind, stats);
-  const hide = 'X thread / recap / hide → npx claude-mem@latest 2026 --menu';
-  if (kind === 'compact') return '❄ Wrapped · ' + summary + ' → ' + command + ' · ' + hide;
-  const reveal = stats.style ? 'What kind of developer are you?' : 'See your year in code.';
-  return ['✳ CLAUDE-MEM   ✦   WINTER / 26', headline, summary, reveal + ' → Run ' + command, hide].join('\n');
+  const options = 'Options → npx claude-mem@latest 2026 --menu';
+  if (kind === 'compact') return '❄ Wrapped · ' + summary + ' → ' + command + ' · ' + options;
+  return ['✳ ' + headline.replace(/^🎁 /, ''), summary, 'View recap → ' + command + ' · ' + options].join('\n');
 }
 
 // Never hold a session up for a large database. Let the renderer warm a
@@ -135,12 +134,12 @@ async function offer(root, compact, codex) {
   if (process.platform === 'darwin' && host && preferences().panel) {
     const { headline, summary } = copy(kind, stats);
     const panel = spawn(process.execPath, ['--no-env-file', join(__dirname, 'announcement-panel.mjs'),
-      host, command, headline, summary, compact ? 'compact' : ''], {
+      host, command, headline.replace(/^🎁 /, ''), summary.replace(/ of building$/, ''), compact ? 'compact' : ''], {
       cwd: __dirname, env: { ...process.env, CLAUDE_MEM_DATA_DIR: root }, detached: true, stdio: 'ignore',
     });
     panel.on('error', () => {});
     panel.unref();
-    return '❄ CMEM Wrapped · ' + command + ' · X thread / recap / hide → npx claude-mem@latest 2026 --menu';
+    return '❄ CMEM Wrapped · ' + command;
   }
   return message(kind, stats, command);
 }

@@ -15,7 +15,8 @@ if (process.platform === 'darwin' && post) {
   if (active()) {
     // The focused panel lives for up to 30 s. Allow 6 s for AppKit startup and shutdown.
     const response = spawnSync('/usr/bin/osascript',
-      ['-l', 'JavaScript', join(import.meta.dir, 'desktop-panel.js'), host, command, headline, summary, compact],
+      ['-l', 'JavaScript', join(import.meta.dir, 'desktop-panel.js'), host, command, headline, summary, compact, '',
+        join(import.meta.dir, '..', 'assets', 'winter-mark.json')],
       { encoding: 'utf8', timeout: 36000, stdio: ['ignore', 'pipe', 'ignore'] });
     if (response.status === 0 && active() && announcement.campaign() === post) {
       const choice = response.stdout.trim();

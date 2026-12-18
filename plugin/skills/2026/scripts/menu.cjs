@@ -1,6 +1,21 @@
 'use strict';
 const { emitKeypressEvents } = require('node:readline');
 
+// Only the explicitly opened menu writes ANSI. Hook messages stay plain text.
+function prompt(output, env = process.env) {
+  const title = '✳ Claude-Mem Wrapped 2026';
+  const plain = title + '\n/2026 + Enter  View recap\nEnter  Open thread on X\nEsc  Hide permanently\nCtrl+C  Close for now\n';
+  if (!(output.columns >= 55) || env.NO_COLOR !== undefined || env.TERM === 'dumb' ||
+      !/^(truecolor|24bit)$/.test(env.COLORTERM || '') && !output.hasColors?.(1 << 24)) return plain;
+
+  const foil = ['246;189;227','172;240;255','188;184;255','255;240;183','172;255;219','247;194;226'];
+  const colored = (text, color) => '\x1b[38;2;' + color + 'm' + text + '\x1b[0m';
+  const shine = [...title].map((c,i) => colored(c,foil[Math.floor(i * foil.length / title.length)])).join('');
+  return shine + '\n' +
+    colored('/2026 + Enter', foil[1]) + '  View recap     ' + colored('Enter', '255;163;92') + '  Open thread on X\n' +
+    'Esc  Hide permanently         Ctrl+C  Close for now\n';
+}
+
 // Only an explicitly invoked foreground command owns stdin. Never read a
 // host's terminal from an event hook or attach to another process's TTY.
 function menu(input = process.stdin, output = process.stdout) {
@@ -42,8 +57,8 @@ function menu(input = process.stdin, output = process.stdout) {
     emitKeypressEvents(input);
     input.setRawMode(true);
     input.on('keypress', key);
-    output.write('✳ Claude-Mem Wrapped 2026\nEnter  Open thread on X   /2026 + Enter  Your recap   Esc  Hide permanently\nCtrl+C  Close for now\n\x1b[?2004h> ');
+    output.write(prompt(output) + '\x1b[?2004h> ');
     input.resume();
   });
 }
-module.exports = { menu };
+module.exports = { menu, prompt };

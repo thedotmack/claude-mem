@@ -119,15 +119,17 @@ test('renderer adds the CTA to one nonempty recap only and dismissal leaves revi
   expect(run().empty).toBe(false);
 });
 
-test.skipIf(process.platform !== 'darwin' || !!process.env.CI)('AppKit supports focus on click, all three shortcuts and click actions', () => {
-  for (const [tag, action] of [['1', 'open'], ['2', 'dismiss'], ['3', 'thread'],
-    ['keys', '["thread","open","dismiss","","open"]'], ['focus', '[true,true,true,false,true]']]) {
-    const child = spawnSync('/usr/bin/osascript', ['-l', 'JavaScript', join(base, 'scripts/desktop-panel.js'),
-      'test', '/2026', 'Test', 'Test', '', tag], { encoding: 'utf8', timeout: 5000 });
-    expect(child.status).toBe(0);
-    expect(child.stdout.trim()).toBe(action);
-  }
-});
+for (const mode of ['', 'compact']) {
+  test.skipIf(process.platform !== 'darwin' || !!process.env.CI)(`AppKit ${mode || 'startup'} supports focus on click, all three shortcuts and click actions`, () => {
+    for (const [tag, action] of [['1', 'open'], ['2', 'dismiss'], ['3', 'thread'],
+      ['keys', '["thread","open","dismiss","","open"]'], ['focus', '[true,true,true,false,true]']]) {
+      const child = spawnSync('/usr/bin/osascript', ['-l', 'JavaScript', join(base, 'scripts/desktop-panel.js'),
+        'test', '$claude-mem:2026', 'Test', 'Test', mode, tag, join(base, 'assets/winter-mark.json')], { encoding: 'utf8', timeout: 5000 });
+      expect(child.status).toBe(0);
+      expect(child.stdout.trim()).toBe(action);
+    }
+  });
+}
 
 test('recognizes both desktop clients and local terminals without guessing unknown hosts', () => {
   expect(campaign.panelHost(false, { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' })).toBe('com.anthropic.claudefordesktop');
@@ -137,6 +139,23 @@ test('recognizes both desktop clients and local terminals without guessing unkno
     expect(campaign.panelHost(codex, { TERM_PROGRAM: 'iTerm.app' })).toBe('com.googlecode.iterm2');
     expect(campaign.panelHost(codex, { TERM_PROGRAM: 'iTerm.app', TMUX: 'yes' })).toBe('');
     expect(campaign.panelHost(codex, { TERM_PROGRAM: 'unknown' })).toBe('');
+  }
+});
+
+test('terminal menu keeps a single label per action and respects plain output', () => {
+  const { prompt } = require('../../plugin/skills/2026/scripts/menu.cjs');
+  const env = { COLORTERM: 'truecolor' };
+  const color = prompt({ columns: 55 }, env);
+  expect(color).toContain('\x1b[38;2;');
+  const plain = prompt({ columns: 55 }, { ...env, NO_COLOR: '1' });
+  expect(plain).not.toContain('\x1b');
+  expect(prompt({ columns: 40 }, env)).toBe(plain);
+  expect(prompt({ columns: 55 }, { ...env, TERM: 'dumb' })).toBe(plain);
+  for (const s of [plain, color.replace(/\x1b\[[\d;]+m/g, '')]) {
+    expect(s.match(/View recap/g)).toHaveLength(1);
+    expect(s.match(/Open thread on X/g)).toHaveLength(1);
+    expect(s.match(/Hide permanently/g)).toHaveLength(1);
+    expect(s.split('\n').every(line => line.length < 55)).toBe(true);
   }
 });
 

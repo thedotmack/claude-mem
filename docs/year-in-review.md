@@ -52,10 +52,10 @@ Check Claude Code and Codex in a terminal and in their desktop coding sessions.
    All hosts using the same local data directory share four opportunities at most,
    one per rolling day. After the welcome and optional compact reminder, follow-ups
    are eligible on days three and seven. Missed slots are skipped.
-3. Click the announcement's shortcut field. Press Enter with the field empty
+3. Click the memory count to show keyboard hints on the buttons. Press Enter with the field empty
    to open the first post on X. Type `/2026` and press Enter for the recap.
    Press Esc to permanently dismiss this campaign for the local profile.
-   Each shortcut also has a button. Check that typing in the host composer
+   You can also click **View recap**, **Support on X** or **×** (permanent dismissal). Check that typing in the host composer
    still works normally. A panel timeout leaves later reminders eligible.
 4. Verify the thread opens only on request and never likes or reposts anything.
    Opening X leaves the recap available. A successful nonempty interactive
@@ -67,7 +67,7 @@ Check Claude Code and Codex in a terminal and in their desktop coding sessions.
 Claude Code and Codex session hooks can show a message. They don't control
 the chat input. The floating panel runs on macOS for recognized foreground
 Claude Desktop coding sessions, Codex Desktop, Apple Terminal, iTerm2,
-Ghostty and WezTerm. Its shortcuts work only inside its own field. It never
+Ghostty and WezTerm. Its shortcuts work only while the memory count has focus. It never
 types into the host, listens globally or reads the terminal behind a session.
 Set `CLAUDE_MEM_WRAPPED_PANEL=off` to use only hook messages.
 
