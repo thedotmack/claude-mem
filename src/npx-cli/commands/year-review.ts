@@ -12,6 +12,11 @@ Requires Bun and a local Claude-Mem history. No sign-in or running worker needed
   --no-open      Write the HTML and print its link without opening a browser.
   --with-titles  Include saved titles in the HTML. Shared PNGs omit titles.`;
 
+// --no-open travels in the environment. The skill accepts one optional flag.
+export function yearReviewScriptArgs(args: string[]): string[] {
+  return [...new Set(args.filter(arg => arg !== '--no-open'))];
+}
+
 /** Run the packaged skill, never a script resolved from the current project. */
 export function runYearReview(args: string[]): number {
   if (args.includes('--help') || args.includes('-h')) {
@@ -25,7 +30,7 @@ export function runYearReview(args: string[]): number {
     return 2;
   }
   const script = join(npmPackagePluginDirectory(), 'skills', '2026', 'scripts', 'open.cjs');
-  const result = spawnSync(process.execPath, [script, ...args.filter(arg => arg !== '--no-open')], {
+  const result = spawnSync(process.execPath, [script, ...yearReviewScriptArgs(args)], {
     env: sanitizeEnv(args.includes('--no-open') ? { ...process.env, CMEM_REVIEW_NO_OPEN: '1' } : process.env),
     stdio: [menu ? 'inherit' : 'ignore', 'inherit', 'inherit'],
     windowsHide: true,

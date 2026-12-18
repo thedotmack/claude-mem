@@ -1,5 +1,5 @@
 import { afterEach, expect, test, setSystemTime } from 'bun:test';
-import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -78,6 +78,9 @@ test('real local counts, user-only output, shared Claude/Codex suppression and c
   process.env.SSH_TTY = '/dev/test';
   expect((await hook('codex')).systemMessage).toBe('Original');
   delete process.env.SSH_TTY;
+  writeFileSync(join(root, 'settings.json'), JSON.stringify({ env: { CLAUDE_MEM_ANNOUNCEMENTS: 'off' } }));
+  expect((await hook('codex')).systemMessage).toBe('Original');
+  writeFileSync(join(root, 'settings.json'), '{}');
   let first = await hook('claude-code');
   // A cold stats worker can finish after the hook's 180 ms wait.
   for (let i = 0; i < 40 && first.systemMessage === 'Original'; i++) {
@@ -155,4 +158,79 @@ test('standalone terminal menu owns only its TTY, ignores paste and restores inp
     expect(input.isRaw).toBe(false);
     expect(input.listenerCount('keypress')).toBe(0);
   }
+});
+
+test('file and environment opt-outs work with flat, nested and redirected settings', () => {
+  const { preferences } = require('../../plugin/skills/2026/scripts/profile.cjs');
+  const home = profile(), data = profile();
+  const dir = join(home, '.claude-mem');
+  mkdirSync(dir);
+  const file = join(dir, 'settings.json');
+  writeFileSync(file, JSON.stringify({ CLAUDE_MEM_ANNOUNCEMENTS: 'off' }));
+  expect(preferences({}, home).announcements).toBe(false);
+  writeFileSync(file, '\uFEFF' + JSON.stringify({
+    CLAUDE_MEM_ANNOUNCEMENTS: 'off', // stale root copy
+    env: { CLAUDE_MEM_DATA_DIR: data, CLAUDE_MEM_WRAPPED_PANEL: 'off' },
+  }));
+  expect(preferences({}, home)).toEqual({ announcements: true, panel: false });
+  expect(preferences({ CLAUDE_MEM_ANNOUNCEMENTS: 'off' }, home).announcements).toBe(false);
+  writeFileSync(join(data, 'settings.json'), JSON.stringify({ CLAUDE_MEM_ANNOUNCEMENTS: false }));
+  expect(preferences({ CLAUDE_MEM_WRAPPED_PANEL: 'on' }, home)).toEqual({ announcements: false, panel: false });
+  writeFileSync(file, '{}');
+  expect(preferences({ CLAUDE_MEM_WRAPPED_PANEL: 'off' }, home)).toEqual({ announcements: true, panel: false });
+  writeFileSync(file, '{');
+  expect(preferences({}, home).announcements).toBe(false);
+});
+
+test('only successful interactive recaps end reminders even with no thread or disabled announcements', () => {
+  for (const disabled of [true, false]) {
+    const root = profile();
+    const skill = join(root, 'skill');
+    cpSync(base, skill, { recursive: true });
+    fill(root, 12);
+    writeFileSync(join(skill, 'scripts/launch.json'), JSON.stringify({ postUrl: disabled ? post : '' }));
+    const run = (noOpen: boolean) => {
+      const child = spawnSync(process.execPath, ['--no-env-file', join(skill, 'scripts/review.mjs')], {
+        env: { ...process.env, CLAUDE_MEM_DATA_DIR: root, CMEM_REVIEW_NO_OPEN: noOpen ? '1' : '',
+          CLAUDE_MEM_ANNOUNCEMENTS: disabled ? 'off' : '', CI: '', SSH_CONNECTION: '', SSH_TTY: '' },
+        encoding: 'utf8',
+      });
+      expect(child.status).toBe(0);
+      expect(JSON.parse(child.stdout)).toMatchObject({ empty: false, post: '' });
+    };
+    run(true);
+    expect(campaign.claim(root, false, now)).toBe('welcome');
+    run(false);
+    expect(campaign.claim(root, true, now + day)).toBe('');
+  }
+});
+
+test('Windows menu hands the HTTPS thread to FileProtocolHandler as one argument', () => {
+  const root = profile();
+  const skill = join(root, 'skill');
+  cpSync(base, skill, { recursive: true });
+  const exe = join(root, 'System32', 'rundll32.exe');
+  mkdirSync(join(root, 'System32'));
+  writeFileSync(exe, '', { mode: 0o700 });
+  const scripts = join(skill, 'scripts');
+  writeFileSync(join(scripts, 'launch.json'), JSON.stringify({ postUrl: post }));
+  // Exercise the real menu path without starting a browser or requiring Windows.
+  const mock = join(scripts, 'windows-test.cjs');
+  writeFileSync(mock, `
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    Date.now = () => ${now};
+    require('./menu.cjs').menu = async () => 'thread';
+    require('node:child_process').spawnSync = (cmd, args) => {
+      console.log(JSON.stringify([cmd, ...args]));
+      return { status: 0 };
+    };
+    require('./open.cjs');
+  `);
+  const result = spawnSync('node', [mock, '--menu'], {
+    env: { ...process.env, HOME: root, USERPROFILE: root, SystemRoot: root, CLAUDE_MEM_DATA_DIR: root,
+      CLAUDE_MEM_ANNOUNCEMENTS: '', CMEM_REVIEW_NO_OPEN: '', CI: '', SSH_CONNECTION: '', SSH_TTY: '' },
+    encoding: 'utf8',
+  });
+  expect(result.status).toBe(0);
+  expect(JSON.parse(result.stdout)).toEqual([exe, 'url.dll,FileProtocolHandler', post]);
 });

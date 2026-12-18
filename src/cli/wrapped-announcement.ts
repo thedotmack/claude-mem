@@ -19,6 +19,7 @@ export async function appendWrappedAnnouncement(
   const compact = codex && event === 'post-compact';
   if (!compact && (event !== 'context' || !['startup', 'compact'].includes(input.sessionSource ?? ''))) return;
   try {
+    // Reserve 512 bytes for the longest UTF-8 invitation, JSON escaping and separators.
     if (result.decision === 'block' || !shouldTrackProject(input.cwd) ||
         Buffer.byteLength(JSON.stringify(result)) > CONTEXT_OUTPUT_LIMIT - 512) return;
     // The hook-service and worker bundles live in plugin/scripts. Resolve

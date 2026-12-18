@@ -4,6 +4,7 @@
 const fs = require('node:fs');
 const { join } = require('node:path');
 const { spawn } = require('node:child_process');
+const { preferences } = require('./profile.cjs');
 const day = 86400000;
 const end = Date.parse('2027-01-13T08:00:00Z');
 function destination(raw) {
@@ -11,10 +12,11 @@ function destination(raw) {
   return /^https:\/\/x\.com\/Claude_Memory\/status\/[1-9][0-9]{0,19}$/.test(raw) ? raw : '';
 }
 function campaign(env = process.env, now = Date.now()) {
-  if (env.CLAUDE_MEM_ANNOUNCEMENTS === 'off' || env.CI || env.SSH_TTY || env.SSH_CONNECTION ||
+  if (env.CI || env.SSH_TTY || env.SSH_CONNECTION ||
       now >= end || now < Date.parse('2026-12-18T00:00:00Z')) return '';
   try {
-    return destination(JSON.parse(fs.readFileSync(join(__dirname, 'launch.json'), 'utf8')).postUrl);
+    const post = destination(JSON.parse(fs.readFileSync(join(__dirname, 'launch.json'), 'utf8')).postUrl);
+    return post && preferences(env).announcements ? post : '';
   } catch { return ''; }
 }
 
@@ -30,6 +32,7 @@ function ledger(root, action) {
   if (fs.existsSync(file) && !fs.lstatSync(file).isFile()) return;
   const db = new Database(file, { create: true });
   try {
+    // Allow a competing session one short write (25 ms), then skip instead of stalling startup.
     db.exec('PRAGMA busy_timeout=25; CREATE TABLE IF NOT EXISTS events(kind TEXT PRIMARY KEY, at INTEGER NOT NULL)');
     return db.transaction(() => action(db)).immediate();
   } finally { db.close(); }
@@ -87,6 +90,7 @@ async function statsFor(root, now) {
   });
   const hit = cached();
   if (hit) return hit;
+  // A one-minute lease prevents a startup burst spawning duplicate scans but recovers after a crash.
   const start = ledger(root, db => db.run("INSERT INTO stats(id,stamp) VALUES (2,?) ON CONFLICT(id) DO UPDATE SET stamp=excluded.stamp WHERE stamp < ?",
     now, now - 60000).changes);
   if (!start) return;
@@ -95,6 +99,7 @@ async function statsFor(root, now) {
     env: { ...process.env, CLAUDE_MEM_DATA_DIR: root },
   });
   await new Promise(resolve => {
+    // Give small profiles 180 ms on first use. Larger scans finish off the hook's critical path.
     const timer = setTimeout(done, 180);
     function done() { clearTimeout(timer); child.unref(); resolve(); }
     child.once('error', done);
@@ -127,7 +132,7 @@ async function offer(root, compact, codex) {
   if (!kind) return '';
   const command = codex ? '$claude-mem:2026' : '/2026';
   const host = panelHost(codex, process.env);
-  if (process.platform === 'darwin' && host && process.env.CLAUDE_MEM_WRAPPED_PANEL !== 'off') {
+  if (process.platform === 'darwin' && host && preferences().panel) {
     const { headline, summary } = copy(kind, stats);
     const panel = spawn(process.execPath, ['--no-env-file', join(__dirname, 'announcement-panel.mjs'),
       host, command, headline, summary, compact ? 'compact' : ''], {

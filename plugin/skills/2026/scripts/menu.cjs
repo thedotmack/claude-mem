@@ -18,6 +18,8 @@ function menu(input = process.stdin, output = process.stdout) {
       output.write('\x1b[?2004l\n');
       resolve(choice);
     }
+    // Leave room to correct /2026 without buffering arbitrarily long input.
+    const maxInput = 32;
     function key(ch, k = {}) {
       if (k.ctrl && (k.name === 'c' || k.name === 'd')) return finish('cancel');
       if (k.name === 'paste-start') { pasted = true; return; }
@@ -32,7 +34,7 @@ function menu(input = process.stdin, output = process.stdout) {
       } else if (k.name === 'backspace' && typed) {
         typed = typed.slice(0, -1);
         output.write('\b \b');
-      } else if (ch && !/[\x00-\x1f\x7f]/.test(ch) && typed.length < 32) {
+      } else if (ch && !/[\x00-\x1f\x7f]/.test(ch) && typed.length < maxInput) {
         typed += ch;
         output.write(ch);
       }

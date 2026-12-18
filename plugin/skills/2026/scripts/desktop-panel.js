@@ -91,10 +91,12 @@ function run(args) {
   if (dry) return result || 'ready';
   panel.orderFrontRegardless;
   const start = Date.now();
+  // Allow 15 s to read the welcome, 10 s for the shorter reminder and 30 s for keyboard input.
   while (!result && Date.now() - start < (panel.isKeyWindow ? 30000 : compact ? 10000 : 15000) && front() === host) {
     if (!reduced) stars.forEach((star, i) => {
       star.setFrameOrigin($.NSMakePoint(width - 278 + i * 3, height / 2 - 33 + Math.sin((Date.now() - start) / 400 + i * 0.3) * 4));
     });
+    // At most 25 idle animation frames per second. Input wakes the loop immediately.
     const e = app.nextEventMatchingMaskUntilDateInModeDequeue(
       $.NSEventMaskAny, $.NSDate.dateWithTimeIntervalSinceNow(0.04), $.NSDefaultRunLoopMode, true);
     if (!e || e.isNil()) continue;

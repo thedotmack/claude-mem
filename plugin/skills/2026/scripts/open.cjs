@@ -54,9 +54,14 @@ function launch(uri) {
     return false;
   let cmd;
   if (process.platform === 'darwin') cmd = ['/usr/bin/open', uri.startsWith('file:') ? fileURLToPath(uri) : uri];
-  else if (windows)
-    cmd = [installed([join(process.env.SystemRoot || 'C:\\Windows', 'explorer.exe')]), fileURLToPath(uri)];
-  else if (process.env.WAYLAND_DISPLAY || process.env.DISPLAY) cmd = [installed(viaPath('xdg-open')), uri];
+  else if (windows) {
+    const system = process.env.SystemRoot || 'C:\\Windows';
+    // Match browserOpenCommand. Explorer opens the local HTML, while
+    // FileProtocolHandler hands a validated thread URL to the default browser.
+    if (uri.startsWith('file:')) cmd = [installed([join(system, 'explorer.exe')]), fileURLToPath(uri)];
+    else if (require('./announcement.cjs').destination(uri))
+      cmd = [installed([join(system, 'System32', 'rundll32.exe')]), 'url.dll,FileProtocolHandler', uri];
+  } else if (process.env.WAYLAND_DISPLAY || process.env.DISPLAY) cmd = [installed(viaPath('xdg-open')), uri];
   if (!cmd || !cmd[0]) return false;
   // Openers hand off and exit at once. If one hangs, give up after 5.5 s: the file link is printed either way.
   const res = spawnSync(cmd[0], cmd.slice(1), { stdio: 'ignore', timeout: 5500, windowsHide: true });

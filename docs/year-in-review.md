@@ -78,6 +78,8 @@ The normal Codex composer uses `$claude-mem:2026` for the skill.
 The hook message depends on the host's display support.
 
 Use `npx claude-mem@latest 2026 --dismiss` to dismiss locally, or set
-`CLAUDE_MEM_ANNOUNCEMENTS=off` in the host environment. Timing and cached
+`CLAUDE_MEM_ANNOUNCEMENTS=off` in the host environment. Both switches also accept "off" in
+`~/.claude-mem/settings.json` or the active data directory’s settings file.
+An opt-out in either location wins. Timing and cached
 aggregate counts live in `year-in-review/announcements-2026.sqlite` under the
 local profile. The campaign ends January 13, 2027 at 08:00 UTC.
