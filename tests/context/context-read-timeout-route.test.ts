@@ -93,6 +93,7 @@ describe('context injection when a context read runs past the deadline', () => {
   }] as const;
   const search = ['/api/search?query=reader&project=app&format=json', {}] as const;
   const searchByDate = ['/api/search?query=reader&project=app&format=json&orderBy=date_desc', {}] as const;
+  const exported = ['/api/search?query=reader&project=app&format=export', {}] as const;
   const timedOut = new ContextReadTimeoutError(120_000, 'searchObservations', 0, 120_000);
   const paused = new ContextReadPausedError('searchObservations');
   const broken = new Error('database disk image is malformed');
@@ -105,6 +106,8 @@ describe('context injection when a context read runs past the deadline', () => {
     ['search: any other failure', search, broken, 500, true],
     ['search by date: a timed-out read', searchByDate, timedOut, 500, false],
     ['search by date: any other failure', searchByDate, broken, 500, true],
+    ['export: a timed-out read', exported, timedOut, 500, false],
+    ['export: any other failure', exported, broken, 500, true],
   ] as const)('sends only real failures to error tracking (%s)', async (_label, [path, init], failure, status, reported) => {
     const fail = () => Promise.reject(failure);
     const store = new SessionStore(':memory:');

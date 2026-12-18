@@ -680,7 +680,7 @@ export class SearchManager {
           if (viewer) throw cause;
           const message = `Keyword search failed for ${failedCategory}: ${cause.message}`;
           // The exporter can replace an existing archive only after all requested reads succeed.
-          if (format === 'export') throw new AppError(message, 500, 'KEYWORD_SEARCH_FAILED');
+          if (format === 'export') throw Object.assign(new AppError(message, 500, 'KEYWORD_SEARCH_FAILED'), { cause });
           // Deep search has an explicit observation-error result and must
           // distinguish it from an empty observation read eligible for raw search.
           const slowRead = slowContextReadFields(cause);
