@@ -58,6 +58,32 @@ describe('readTranscriptSegment', () => {
     expect(segment.omitted_chunks).toBe(2);
   });
 
+  it('keeps the chunks that mention a query word written without spaces around it', () => {
+    saveTranscriptText(store.db, { sessionDbId, promptNumber: 1, role: 'user', text: '为什么部署失败了？' });
+    saveTranscriptText(store.db, { sessionDbId, promptNumber: 1, role: 'assistant', text: 'ロックファイルが古いためビルドが失敗しました。' });
+
+    const chinese = readTranscriptSegment(store.db, observation(1), '部署');
+    const japanese = readTranscriptSegment(store.db, observation(1), 'ロックファイル');
+
+    expect(chinese.chunks.map(chunk => chunk.role)).toEqual(['user']);
+    expect(chinese.omitted_chunks).toBe(1);
+    expect(japanese.chunks.map(chunk => chunk.role)).toEqual(['assistant']);
+    expect(readTranscriptSegment(store.db, observation(1), '回滚').chunks).toEqual([]);
+  });
+
+  it('ranks chunks by how often they mention a query word written without spaces around it', () => {
+    const chunkOf = (text: string) => text.padEnd(TRANSCRIPT_CHUNK_CHARS, '。');
+    const mentions = [1, 1, 1, 1, 1, 3, 2];
+    saveTranscriptText(store.db, {
+      sessionDbId, promptNumber: 1, role: 'assistant', text: mentions.map(count => chunkOf('部署失败了'.repeat(count))).join(''),
+    });
+
+    const segment = readTranscriptSegment(store.db, observation(1), '部署');
+
+    expect(segment.chunks.map(chunk => chunk.chunk_index)).toEqual([0, 1, 2, 5, 6]);
+    expect(segment.omitted_chunks).toBe(2);
+  });
+
   it('reports a turn with no kept words as unavailable', () => {
     expect(readTranscriptSegment(store.db, observation(7)).available).toBe(false);
     expect(readTranscriptSegment(store.db, observation(null)).available).toBe(false);
