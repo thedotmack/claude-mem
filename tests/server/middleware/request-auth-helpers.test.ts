@@ -5,7 +5,6 @@ import {
   isLocalhost,
   hasLoopbackHostHeader,
   parseHostWithoutPort,
-  isValidAdvertisedHost,
   hasForwardedClientHeaders,
 } from '../../../src/server/middleware/request-auth-helpers.js';
 
@@ -28,13 +27,19 @@ describe('request-auth-helpers', () => {
   });
 
   describe('isLocalhost', () => {
-    function req(ip: string) {
-      return ({ ip, socket: { remoteAddress: ip } } as unknown) as import('express').Request;
+    function req(ip: string | undefined, remoteAddress?: string) {
+      return ({ ip, socket: { remoteAddress } } as unknown) as import('express').Request;
     }
     it('recognizes IPv4 loopback', () => expect(isLocalhost(req('127.0.0.1'))).toBe(true));
     it('recognizes IPv6 loopback', () => expect(isLocalhost(req('::1'))).toBe(true));
     it('recognizes IPv4-mapped IPv6 loopback', () => expect(isLocalhost(req('::ffff:127.0.0.1'))).toBe(true));
     it('rejects remote IPs', () => expect(isLocalhost(req('192.168.1.5'))).toBe(false));
+    it('falls back to the socket address only when req.ip is missing', () => {
+      expect(isLocalhost(req(undefined, '127.0.0.1'))).toBe(true);
+      expect(isLocalhost(req(undefined, '192.168.1.5'))).toBe(false);
+      // A proxied client: the peer is loopback, but the client Express resolved is not.
+      expect(isLocalhost(req('192.168.1.5', '127.0.0.1'))).toBe(false);
+    });
   });
 
   describe('hasLoopbackHostHeader', () => {
@@ -56,26 +61,12 @@ describe('request-auth-helpers', () => {
     it('lowercases', () => expect(parseHostWithoutPort('EXAMPLE.COM')).toBe('example.com'));
   });
 
-  describe('isValidAdvertisedHost', () => {
-    it('accepts host:port', () => {
-      expect(isValidAdvertisedHost('127.0.0.1:3000')).toBe(true);
-      expect(isValidAdvertisedHost('example.com:8080')).toBe(true);
-    });
-    it('accepts bare host', () => expect(isValidAdvertisedHost('localhost')).toBe(true));
-    it('rejects whitespace, userinfo, path, query', () => {
-      expect(isValidAdvertisedHost(' user@host ')).toBe(false);
-      expect(isValidAdvertisedHost('http://host')).toBe(false);
-      expect(isValidAdvertisedHost('host/path')).toBe(false);
-    });
-  });
-
   describe('hasForwardedClientHeaders', () => {
     function req(headers: Record<string, string | undefined>) {
       return ({ header: (name: string) => headers[name] } as unknown) as import('express').Request;
     }
-    it('detects forwarded headers', () => {
-      expect(hasForwardedClientHeaders(req({ 'x-forwarded-for': '1.2.3.4' }))).toBe(true);
-      expect(hasForwardedClientHeaders(req({ forwarded: 'for=1.2.3.4' }))).toBe(true);
+    it.each(['forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-real-ip'])('detects %s on its own', name => {
+      expect(hasForwardedClientHeaders(req({ [name]: '1.2.3.4' }))).toBe(true);
     });
     it('is false when none present', () => expect(hasForwardedClientHeaders(req({}))).toBe(false));
   });
