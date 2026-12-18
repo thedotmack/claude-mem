@@ -34,6 +34,7 @@ function fixture() {
 describe('real deep search process', () => {
   it('cleans up the production child after host death during an observed raw SQL read', async () => {
     const f = fixture(); f.write('a');
+    // Terms are tested longest first, so the one that never matches must be one character or the scan ends at once.
     const body = '一 ' + Array.from({ length: 400 }, (_, i) => `x${i}`).join(' ');
     f.store.db.transaction(() => { for (let i = 0; i < 32000; i++) f.write(`slow-${i}`, 'slow', body); })();
     configureToolUseIndex(f.store.db, true);
@@ -44,7 +45,7 @@ describe('real deep search process', () => {
       const client = new DeepSearchClient(${JSON.stringify(f.dbPath)}, {deadlineMs:10000, spawn: (...args) => {
         const child=spawn(...args); console.log(JSON.stringify({pid:child.pid})); return child;
       }});
-      try { await client.search(${JSON.stringify(body + ' absent')}, {project:'slow'}); }
+      try { await client.search(${JSON.stringify(body + ' 二')}, {project:'slow'}); }
       finally { await client.close(); }
     `], { cwd: process.cwd(), stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, BUN_BE_BUN: '1' } });
     const hostExited = new Promise<void>(resolveExit => host.once('close', () => resolveExit()));
