@@ -3,11 +3,11 @@
 // everything whenever it can't tell.
 import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
 import { execFileSync } from 'child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { Database } from 'bun:sqlite';
-import { resolveBranchScope, branchScopeSql, cutBranchScopeToStamped, resetBranchScopeCacheForTests } from '../../src/services/git/branch-visibility.js';
+import { resolveBranchScope, branchScopeSql, cutBranchScopeToStamped, otherBranchesOutsideHistory, resetBranchScopeCacheForTests } from '../../src/services/git/branch-visibility.js';
 import { parseBranchHead, readBranchHead } from '../../src/utils/git-head.js';
 
 let root: string;
@@ -79,6 +79,254 @@ describe('resolveBranchScope', () => {
     git(r.dir, 'fetch', '-q', '--prune', 'origin');
     resetBranchScopeCacheForTests();
     expect(await resolveBranchScope(r.dir)).toBeNull();
+  });
+
+  describe('a kept local branch with its upstream still present', () => {
+    // GitHub's "Squash and merge" / "Rebase and merge" leave the branch's own
+    // commits out of main's history; the local branch and its upstream stay.
+    function published(): { dir: string; other: string; base: string; first: string; second: string } {
+      const dir = path.join(root, 'repo');
+      const remote = path.join(root, 'remote.git');
+      const other = path.join(root, 'other');
+      execFileSync('mkdir', ['-p', dir]);
+      git(root, 'init', '-q', '--bare', '-b', 'main', remote);
+      git(dir, 'init', '-q', '-b', 'main');
+      const base = commit(dir, 'base');
+      git(dir, 'remote', 'add', 'origin', remote);
+      git(dir, 'push', '-q', '-u', 'origin', 'main');
+      git(dir, 'checkout', '-q', '-b', 'feature');
+      const first = commit(dir, 'feature-one');
+      const second = commit(dir, 'feature-two');
+      git(dir, 'push', '-q', '-u', 'origin', 'feature');
+      git(root, 'clone', '-q', remote, other);
+      commit(other, 'main-work');
+      return { dir, other, base, first, second };
+    }
+    function landOnMain(r: { dir: string; other: string }, how: (other: string) => void): void {
+      how(r.other);
+      git(r.other, 'push', '-q', 'origin', 'main');
+      git(r.dir, 'checkout', '-q', 'main');
+      git(r.dir, 'pull', '-q', '--ff-only');
+      expect(git(r.dir, 'branch', '-vv', '--list', 'feature')).not.toContain('gone');
+      resetBranchScopeCacheForTests();
+    }
+    const id = ['-c', 'user.name=t', '-c', 'user.email=t@example.com'];
+
+    it('shows it once its pull request was squash-merged', async () => {
+      const r = published();
+      landOnMain(r, other => {
+        git(other, ...id, 'merge', '-q', '--squash', 'origin/feature');
+        git(other, ...id, 'commit', '-q', '-m', 'Feature (#1)');
+      });
+      expect(await resolveBranchScope(r.dir)).toBeNull();
+    });
+
+    it('shows it once its pull request was rebase-merged', async () => {
+      const r = published();
+      landOnMain(r, other => {
+        git(other, ...id, 'cherry-pick', `${r.base}..origin/feature`);
+      });
+      expect(git(r.dir, 'branch', '--contains', r.second, '--list', 'main')).toBe('');
+      expect(await resolveBranchScope(r.dir)).toBeNull();
+    });
+
+    it('keeps an unmerged one hidden', async () => {
+      const r = published();
+      landOnMain(r, () => {});
+      expect((await resolveBranchScope(r.dir))?.hiddenCommitShas.sort()).toEqual([r.first, r.second].sort());
+    });
+
+    it('keeps one hidden when only part of it was squash-merged', async () => {
+      // Landing is judged per branch: the second commit's change is not in
+      // main, so both commits stay hidden until the rest lands or the branch goes.
+      const r = published();
+      landOnMain(r, other => {
+        git(other, ...id, 'cherry-pick', r.first);
+      });
+      expect((await resolveBranchScope(r.dir))?.hiddenCommitShas.sort()).toEqual([r.first, r.second].sort());
+    });
+
+    it('shows the landed commits even when an unmerged branch is built on them', async () => {
+      const r = published();
+      git(r.dir, 'checkout', '-q', '-b', 'follow-up', 'feature');
+      const followUp = commit(r.dir, 'follow-up-work');
+      landOnMain(r, other => {
+        git(other, ...id, 'merge', '-q', '--squash', 'origin/feature');
+        git(other, ...id, 'commit', '-q', '-m', 'Feature (#1)');
+      });
+      expect((await resolveBranchScope(r.dir))?.hiddenCommitShas).toEqual([followUp]);
+    });
+
+    it('keeps a branch with no net change hidden (empty commit, or a change and its revert)', async () => {
+      const r = published();
+      landOnMain(r, () => {});
+      git(r.dir, 'checkout', '-q', '-b', 'empty', 'main');
+      git(r.dir, ...id, 'commit', '-q', '--allow-empty', '-m', 'empty');
+      const empty = git(r.dir, 'rev-parse', 'HEAD');
+      git(r.dir, 'checkout', '-q', '-b', 'reverted', 'main');
+      const change = commit(r.dir, 'reverted-change');
+      git(r.dir, ...id, 'revert', '--no-edit', 'HEAD');
+      const revert = git(r.dir, 'rev-parse', 'HEAD');
+      git(r.dir, 'checkout', '-q', 'main');
+      git(r.dir, 'branch', '-q', '-D', 'feature');
+      resetBranchScopeCacheForTests();
+      expect((await resolveBranchScope(r.dir))?.hiddenCommitShas.sort()).toEqual([empty, change, revert].sort());
+    });
+
+    // `feature` adds cache.ts; main adds its own cache.ts, so merging feature
+    // conflicts and feature is not landed. `undo` starts from feature.
+    function conflictingFeatureWithUndo(undo: (dir: string) => void): { dir: string; feature: string } {
+      const dir = path.join(root, 'undo-repo');
+      execFileSync('mkdir', ['-p', dir]);
+      git(dir, 'init', '-q', '-b', 'main');
+      commit(dir, 'base');
+      git(dir, 'checkout', '-q', '-b', 'feature');
+      writeFileSync(path.join(dir, 'cache.ts'), 'export const ttl = 60;\n');
+      git(dir, 'add', '.');
+      git(dir, ...id, 'commit', '-q', '-m', 'cache ttl 60');
+      const feature = git(dir, 'rev-parse', 'HEAD');
+      git(dir, 'checkout', '-q', '-b', 'undo');
+      git(dir, ...id, 'revert', '--no-edit', 'HEAD');
+      undo(dir);
+      git(dir, 'checkout', '-q', 'main');
+      writeFileSync(path.join(dir, 'cache.ts'), 'export const ttl = 120;\n');
+      git(dir, 'add', '.');
+      git(dir, ...id, 'commit', '-q', '-m', 'cache ttl 120');
+      return { dir, feature };
+    }
+
+    it('keeps a conflicting branch hidden when another branch built on it reverts it', async () => {
+      const r = conflictingFeatureWithUndo(() => {});
+      expect((await resolveBranchScope(r.dir))?.hiddenCommitShas).toContain(r.feature);
+    });
+
+    it('keeps a conflicting branch hidden when a landed branch is built on it', async () => {
+      // `undo` reverts feature and adds other.txt; main gets other.txt too, so
+      // undo has landed. Its history still holds feature's commit.
+      const r = conflictingFeatureWithUndo(dir => {
+        commit(dir, 'other');
+      });
+      git(r.dir, 'checkout', '-q', 'main');
+      writeFileSync(path.join(r.dir, 'other.txt'), 'other');
+      git(r.dir, 'add', '.');
+      git(r.dir, ...id, 'commit', '-q', '-m', 'other (#2)');
+      resetBranchScopeCacheForTests();
+      expect((await resolveBranchScope(r.dir))?.hiddenCommitShas).toEqual([r.feature]);
+    });
+
+    it('still reports other branch work outside history for unstamped reads', async () => {
+      const r = published();
+      landOnMain(r, other => {
+        git(other, ...id, 'merge', '-q', '--squash', 'origin/feature');
+        git(other, ...id, 'commit', '-q', '-m', 'Feature (#1)');
+      });
+      const head = readBranchHead(r.dir)!;
+      expect(await resolveBranchScope(r.dir)).toBeNull();
+      expect(await otherBranchesOutsideHistory(head)).toBe(true);
+      expect(await otherBranchesOutsideHistory(head, 'false')).toBe(false);
+      git(r.dir, 'branch', '-q', '-D', 'feature');
+      resetBranchScopeCacheForTests();
+      expect(await otherBranchesOutsideHistory(head)).toBe(false);
+    });
+
+    it('shows a reverted experiment stacked on a squash-merged branch (known per-branch limit)', async () => {
+      // `follow` adds an experiment to feature and reverts it. Its net change
+      // against the merge base with main is feature's work, which landed, so
+      // follow counts as landed and the experiment and its revert show on main.
+      // Archived events stay closed: follow is still outside main's history.
+      const r = published();
+      git(r.dir, 'checkout', '-q', '-b', 'follow', 'feature');
+      const experiment = commit(r.dir, 'experiment');
+      git(r.dir, ...id, 'revert', '--no-edit', 'HEAD');
+      landOnMain(r, other => {
+        git(other, ...id, 'merge', '-q', '--squash', 'origin/feature');
+        git(other, ...id, 'commit', '-q', '-m', 'Feature (#1)');
+      });
+      expect(git(r.dir, 'branch', '--contains', experiment, '--list', 'main')).toBe('');
+      expect(await resolveBranchScope(r.dir)).toBeNull();
+      expect(await otherBranchesOutsideHistory(readBranchHead(r.dir)!)).toBe(true);
+    });
+
+    it('checks at most 16 branches for having landed; the rest stay hidden', async () => {
+      const dir = path.join(root, 'many');
+      execFileSync('mkdir', ['-p', dir]);
+      git(dir, 'init', '-q', '-b', 'main');
+      commit(dir, 'base');
+      const tips: string[] = [];
+      for (let i = 0; i < 17; i++) {
+        git(dir, 'checkout', '-q', '-b', `b${i}`, 'main');
+        tips.push(commit(dir, `b${i}`));
+        git(dir, 'checkout', '-q', 'main');
+        git(dir, ...id, 'merge', '-q', '--squash', `b${i}`);
+        git(dir, ...id, 'commit', '-q', '-m', `b${i} (#${i})`);
+      }
+      const hidden = (await resolveBranchScope(dir))?.hiddenCommitShas ?? [];
+      expect(hidden).toHaveLength(1);
+      expect(tips).toContain(hidden[0]);
+    }, 30_000); // about 120 git commands: over Bun's default 5 s on a busy machine
+
+    it('keeps it hidden when git has no merge-tree --write-tree', async () => {
+      const r = published();
+      landOnMain(r, other => {
+        git(other, ...id, 'merge', '-q', '--squash', 'origin/feature');
+        git(other, ...id, 'commit', '-q', '-m', 'Feature (#1)');
+      });
+      // A git before 2.38 rejects these arguments with a usage error.
+      const bin = path.join(root, 'old-git');
+      execFileSync('mkdir', ['-p', bin]);
+      const realGit = execFileSync('which', ['git'], { encoding: 'utf-8' }).trim();
+      writeFileSync(path.join(bin, 'git'), `#!/bin/sh\n[ "$3" = merge-tree ] && exit 129\nexec "${realGit}" "$@"\n`, { mode: 0o755 });
+      const savedPath = process.env.PATH;
+      process.env.PATH = `${bin}${path.delimiter}${savedPath}`;
+      try {
+        expect((await resolveBranchScope(r.dir))?.hiddenCommitShas.sort()).toEqual([r.first, r.second].sort());
+      } finally {
+        process.env.PATH = savedPath;
+      }
+    });
+
+    it('checks without writing to the repository or running its merge drivers', async () => {
+      // Both sides changed notes.txt, so the check has to build a merged file,
+      // and notes.txt has a merge driver of the user's own.
+      const dir = path.join(root, 'driver:repo');
+      const ran = path.join(root, 'driver-ran');
+      execFileSync('mkdir', ['-p', dir]);
+      git(dir, 'init', '-q', '-b', 'main');
+      const notes = (first: string, last: string) => writeFileSync(path.join(dir, 'notes.txt'), [first, 'b', 'c', 'd', 'e', last, ''].join('\n'));
+      notes('a', 'f');
+      writeFileSync(path.join(dir, '.gitattributes'), 'notes.txt merge=own\n');
+      git(dir, 'config', 'merge.own.driver', `touch '${ran}'`);
+      commit(dir, 'base');
+      git(dir, 'checkout', '-q', '-b', 'feature');
+      notes('A', 'f');
+      const feature = commit(dir, 'feature');
+      git(dir, 'checkout', '-q', 'main');
+      notes('a', 'F');
+      commit(dir, 'main-work');
+      const landedTip = commit(dir, 'landed');
+      git(dir, 'branch', 'landed');
+      git(dir, 'reset', '-q', '--hard', 'HEAD~1');
+      commit(dir, 'landed');
+      git(dir, ...id, 'commit', '-q', '--amend', '-m', 'Landed (#1)');
+      expect(git(dir, 'rev-parse', 'HEAD')).not.toBe(landedTip);
+
+      const before = git(dir, 'count-objects', '-v');
+      expect((await resolveBranchScope(dir))?.hiddenCommitShas).toEqual([feature]);
+      expect(git(dir, 'count-objects', '-v')).toBe(before);
+      expect(existsSync(ran)).toBe(false);
+    });
+
+    it('keeps it hidden when merging it into this branch would conflict', async () => {
+      const r = published();
+      landOnMain(r, other => {
+        git(other, ...id, 'merge', '-q', '--squash', 'origin/feature');
+        git(other, ...id, 'commit', '-q', '-m', 'Feature (#1)');
+        // main later rewrites a line the branch added: merging the branch conflicts.
+        writeFileSync(path.join(other, 'feature-two.txt'), 'changed on main');
+        git(other, ...id, 'commit', '-q', '-am', 'edit');
+      });
+      expect((await resolveBranchScope(r.dir))?.hiddenCommitShas.sort()).toEqual([r.first, r.second].sort());
+    });
   });
 
   it('keeps only commits that some memory was stamped with', async () => {

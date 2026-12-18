@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import express from 'express';
 import type { Server } from 'node:http';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SessionStore } from '../../../../src/services/sqlite/SessionStore.js';
@@ -14,6 +14,7 @@ import { SearchManager } from '../../../../src/services/worker/SearchManager.js'
 import { FormattingService } from '../../../../src/services/worker/FormattingService.js';
 import { TimelineService } from '../../../../src/services/worker/TimelineService.js';
 import { formatWorkerMcpResponse } from '../../../../src/servers/mcp-text-format.js';
+import { resetBranchScopeCacheForTests } from '../../../../src/services/git/branch-visibility.js';
 
 const settings = ['CLAUDE_MEM_OBSERVER_ENABLED', 'CLAUDE_MEM_TRANSCRIPT_SEGMENTS_ENABLED', 'CLAUDE_MEM_TRANSCRIPT_ARCHIVE_ENABLED'];
 const options = { project: 'orchard', platformSource: 'claude', promptNumber: 1, question: 'Why did we stop?' };
@@ -263,6 +264,36 @@ describe('Layer 3 local recall on an ordinary search miss', () => {
     } finally {
       if (previous === undefined) delete process.env.CLAUDE_MEM_EXCLUDED_PROJECTS;
       else process.env.CLAUDE_MEM_EXCLUDED_PROJECTS = previous;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps archived events closed while a squash-merged branch is kept', async () => {
+    // Its stamped memories show on main, but archived events carry no commit.
+    const dir = mkdtempSync(join(tmpdir(), 'cm-archive-landed-'));
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8',
+      env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' } }).trim();
+    const commit = (message: string) => git('-c', 'user.name=test', '-c', 'user.email=t@example.org', 'commit', '-qm', message);
+    try {
+      git('init', '-q', '-b', 'main');
+      writeFileSync(join(dir, 'base.txt'), 'base');
+      git('add', '.');
+      commit('base');
+      git('checkout', '-qb', 'feature');
+      writeFileSync(join(dir, 'cache.ts'), 'export const ttl = 60;');
+      git('add', '.');
+      commit('feature');
+      git('checkout', '-q', 'main');
+      git('-c', 'user.name=test', '-c', 'user.email=t@example.org', 'merge', '-q', '--squash', 'feature');
+      commit('Feature (#1)');
+      const head = { headRepo: dir, headBranch: 'main', headSha: git('rev-parse', 'HEAD') };
+      expect((await search(head)).transcriptEvents).toBeUndefined();
+      expect((await turn(head)).status).toBe(404);
+      expect((await preview(head)).status).toBe(404);
+      git('branch', '-q', '-D', 'feature');
+      resetBranchScopeCacheForTests();
+      expect((await turn(head)).status).toBe(200);
+    } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
