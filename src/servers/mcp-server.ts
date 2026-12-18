@@ -72,6 +72,7 @@ import { loadFromFileOnce, readLocalApiToken } from '../shared/hook-settings.js'
 import { teamBrainConnection } from '../shared/teambrain.js';
 import { isWorkStateBatchEnabled, isWorkStateEnabled } from '../shared/work-state-setting.js';
 import { parseWorkStateWriteArgs } from '../shared/work-state-batch.js';
+import { MAX_WORK_STATE_FIELDS_JSON_CHARS } from '../shared/work-state-fields.js';
 import { getProjectContext, type ProjectContext } from '../utils/project-name.js';
 import { withCheckoutProjects } from './checkout-search-scope.js';
 import { parseProjectList, projectsQueryValues } from '../shared/project-list.js';
@@ -613,6 +614,9 @@ async function workStateWriteGrouped(args: any): Promise<McpTextResult> {
   return result;
 }
 
+// The worker refuses a longer entry whole, so the limit is stated where the agent writes the entry (#7418).
+const WORK_STATE_FIELDS_LIMIT = `One entry is at most ${MAX_WORK_STATE_FIELDS_JSON_CHARS} characters as JSON; a longer one is refused, so split it across entries.`;
+
 const WORK_STATE_WRITE_FORMS: Record<BatchEnabled, McpToolDefinition> = (() => {
   const base = {
     name: 'work_state_write',
@@ -623,7 +627,7 @@ const WORK_STATE_WRITE_FORMS: Record<BatchEnabled, McpToolDefinition> = (() => {
         list: { type: 'string', description: 'The to-do list or tracked thing this entry belongs to, e.g. "release" or "auth-refactor"' },
         fields: {
           type: 'object',
-          description: 'Keys to set. Include "task" to update a to-do item. Values are strings, numbers, booleans, or null to clear a key.',
+          description: 'Keys to set. Include "task" to update a to-do item. Values are strings, numbers, booleans, or null to clear a key. ' + WORK_STATE_FIELDS_LIMIT,
           additionalProperties: { type: ['string', 'number', 'boolean', 'null'] },
         },
       },
@@ -654,7 +658,7 @@ const WORK_STATE_WRITE_FORMS: Record<BatchEnabled, McpToolDefinition> = (() => {
             maxItems: 25,
             items: {
               type: 'object',
-              description: 'One entry: an object of scalar keys, e.g. {"task":"a","status":"todo"}.',
+              description: 'One entry: an object of scalar keys, e.g. {"task":"a","status":"todo"}. ' + WORK_STATE_FIELDS_LIMIT,
               additionalProperties: { type: ['string', 'number', 'boolean', 'null'] },
             },
             description: 'Append up to 25 entries in one call, in order. Validation is complete before the first write; a later worker failure leaves earlier entries saved.',
