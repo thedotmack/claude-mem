@@ -44,6 +44,29 @@ describe('buildObservationPrompt', () => {
     expect(stripImagePayloadsFromField(plain)).toBe(plain);
   });
 
+  // #7401: four modes told the observer the working directory arrives as "tool_cwd", a name no prompt sends.
+  // A mode that names the field in its instructions has to name the element the observation carries it in.
+  const shippedModes = join(import.meta.dir, '../../plugin/modes');
+  const observation = buildObservationPrompt({ id: 1, tool_name: 'Bash', tool_input: '{}', tool_output: '{}',
+    created_at_epoch: Date.now(), cwd: '/work/repo-7401' });
+  const cwdElement = observation.match(/<([a-z_]+)>\/work\/repo-7401<\/\1>/)?.[1];
+
+  it('sends the working directory in one named element', () => {
+    expect(cwdElement).toBe('working_directory');
+  });
+
+  for (const file of readdirSync(shippedModes).filter(name => name.endsWith('.json'))) {
+    it(`names the working directory element the observation sends in ${file}`, () => {
+      const instruction = JSON.parse(readFileSync(join(shippedModes, file), 'utf8')).prompts?.spatial_awareness;
+      // A mode without its own instruction inherits its parent's, which is checked under the parent's file.
+      if (typeof instruction !== 'string') return;
+      expect(instruction).not.toContain('tool_cwd');
+      const named = instruction.match(/working directory \(([^)]*)\)/);
+      // Modes that describe where things are without naming a field (group-chat, gbrain) have nothing to match.
+      if (named) expect(named[1]).toBe(`<${cwdElement}>`);
+    });
+  }
+
   it('instructs the observer to avoid prose skip responses', () => {
     const prompt = buildObservationPrompt({
       id: 1,
