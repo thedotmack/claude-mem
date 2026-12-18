@@ -7,8 +7,9 @@
  * an unmerged experiment somewhere else. Everything else stays visible:
  * unstamped rows, work merged into this branch (its commits are ancestors of
  * HEAD), work on branches that were deleted or whose upstream is gone (the
- * usual end of a squash-merged pull request), and commits from other
- * repositories (git never lists them).
+ * usual end of a squash-merged pull request), a kept branch whose changes are
+ * already in HEAD (squash- or rebase-merged, upstream still there), and
+ * commits from other repositories (git never lists them).
  *
  * Any doubt shows everything: the setting off, no readable checkout (also a
  * worker on another machine), a detached HEAD, a shallow clone, a git error or
@@ -31,6 +32,8 @@ export interface BranchScope {
 }
 
 const GIT_TIMEOUT_MS = 5_000;
+/** At most this many other branches (most recently committed first) are checked for having landed in HEAD. */
+const MAX_LANDED_CHECKS = 16;
 /** Above this many unmerged commits on other branches, show everything rather than bind a huge list. */
 export const MAX_HIDDEN_COMMITS = 20_000;
 const MAX_GIT_OUTPUT_BYTES = (MAX_HIDDEN_COMMITS + 2) * 65 + 1024 * 64;
@@ -79,23 +82,51 @@ function liveOtherBranchTips(forEachRef: string, currentRef: string, headSha: st
     if (track?.includes('gone')) continue;
     if (/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(sha)) tips.add(sha);
   }
-  return [...tips].sort();
+  return [...tips];
+}
+
+/**
+ * Tips whose changes are already in HEAD: merging one into HEAD would leave
+ * HEAD's tree as it is. That is what a squash or rebase merge leaves behind,
+ * since the branch's own commits never enter HEAD's history. A conflict, an
+ * unrelated history, a git without `merge-tree --write-tree` (before 2.38), an
+ * error or a timeout counts as not landed, so the branch stays hidden.
+ * `merge-tree` stores the trees it builds; for a landed branch they already
+ * exist, for any other they are unreachable objects that `git gc` prunes.
+ */
+async function landedTips(repoRoot: string, headSha: string, tips: string[]): Promise<string[]> {
+  const checked = tips.slice(0, MAX_LANDED_CHECKS);
+  if (checked.length === 0) return [];
+  const [headTree, ...merges] = await Promise.all([
+    runGit(repoRoot, ['rev-parse', '--verify', '--quiet', `${headSha}^{tree}`]),
+    ...checked.map(tip => runGit(repoRoot, ['merge-tree', '--write-tree', '--no-messages', headSha, tip])),
+  ]);
+  const tree = headTree.stdout.trim();
+  if (!headTree.ok || !tree) return [];
+  return checked.filter((_, i) => merges[i].ok && merges[i].stdout.split('\n', 1)[0] === tree);
 }
 
 async function computeHiddenCommits(repoRoot: string, branch: string, headSha: string): Promise<string[] | null> {
   const shallow = await runGit(repoRoot, ['rev-parse', '--is-shallow-repository']);
   if (!shallow.ok || shallow.stdout.trim() !== 'false') return null;
 
-  const refs = await runGit(repoRoot, ['for-each-ref', '--format=%(objectname)%09%(refname)%09%(upstream:track)', 'refs/heads']);
+  const refs = await runGit(repoRoot, [
+    'for-each-ref', '--format=%(objectname)%09%(refname)%09%(upstream:track)',
+    '--sort=-committerdate', `--no-merged=${headSha}`, 'refs/heads',
+  ]);
   if (!refs.ok) return null;
   const tips = liveOtherBranchTips(refs.stdout, `refs/heads/${branch}`, headSha);
   if (tips.length === 0) return [];
+  const landed = new Set(await landedTips(repoRoot, headSha, tips));
+  const live = tips.filter(tip => !landed.has(tip));
+  if (live.length === 0) return [];
 
-  // Commits on the other live branches that this checkout's history lacks.
+  // Commits on the other live branches that neither this checkout's history
+  // nor a landed branch has.
   const listed = await runGit(
     repoRoot,
     ['rev-list', `--max-count=${MAX_HIDDEN_COMMITS + 1}`, '--stdin'],
-    [...tips, `^${headSha}`].join('\n') + '\n',
+    [...live, `^${headSha}`, ...[...landed].map(tip => `^${tip}`)].join('\n') + '\n',
   );
   if (!listed.ok) return null;
   const hidden = listed.stdout.split('\n').filter(line => line.length > 0);
