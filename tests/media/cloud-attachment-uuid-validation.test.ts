@@ -53,9 +53,16 @@ test('readVariant refuses a non-UUID id without sending a request', async () => 
 });
 
 test('a valid UUID id still reaches the network', async () => {
-  const { client, capturedUrl } = capturingClient();
-  await client.deleteAttachment(validId);
-  assert.ok(capturedUrl()!.includes(`/${validId}`));
-  await client.describe(validId);
-  assert.ok(capturedUrl()!.includes(`/${validId}`));
+  const variant = { sha256: '0'.repeat(64), width: 1, height: 1, byteLength: 0, mimeType: 'image/webp' as const };
+  const calls: Array<[string, (client: MediaCloudClient) => Promise<unknown>]> = [
+    [`/${validId}`, client => client.deleteAttachment(validId)],
+    [`/${validId}`, client => client.describe(validId)],
+    [`/${validId}/viewer`, client => client.readVariant(validId, 'viewer', variant)],
+  ];
+  for (const [path, call] of calls) {
+    // A fresh client each time, so one call's URL cannot satisfy the next assertion.
+    const { client, capturedUrl } = capturingClient();
+    await call(client);
+    assert.ok(capturedUrl()?.endsWith(path), `expected a request to ${path}`);
+  }
 });
