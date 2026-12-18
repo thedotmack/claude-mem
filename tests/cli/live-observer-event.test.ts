@@ -39,6 +39,19 @@ describe('live observation handoff', () => {
     expect(readObserverLoss(join(dir, 'observer-loss.json'))).toBeNull();
   });
 
+  it.each([
+    ['without an ingest token, to this machine\'s worker', '', '/api/sessions/observations'],
+    ['with an ingest token, through the forward', 'token', '/api/spool/ingest'],
+  ])('a loopback CLAUDE_MEM_WORKER_URL hands an observation over %s (#7432)', async (_name, ingestToken, path) => {
+    spyOn(settings, 'loadFromFileOnce').mockReturnValue({ CLAUDE_MEM_HOOK_SPOOL_TRANSPORT: 'auto',
+      CLAUDE_MEM_WORKER_URL: 'http://127.0.0.1:37700', CLAUDE_MEM_WORKER_INGEST_TOKEN: ingestToken } as any);
+    const post = spyOn(worker, 'workerHttpRequest').mockImplementation(async () => new Response('{}'));
+    spoolHookEvent('observation', { contentSessionId: 's', platformSource: 'claude', toolName: 'Read' });
+    await settleHookSpoolNudges();
+    expect(post.mock.calls.map(call => call[0])).toEqual([path]);
+    expect(new HookSpool().hasEntries()).toBe(false);
+  });
+
   it('skips a failed handoff and never replays it when the worker returns', async () => {
     const post = spyOn(worker, 'workerHttpRequest').mockRejectedValue(new Error('ECONNREFUSED'));
     spoolHookEvent('observation', { contentSessionId: 's', platformSource: 'claude', toolName: 'Read' });

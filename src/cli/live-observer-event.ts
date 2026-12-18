@@ -60,7 +60,7 @@ async function deliver(entry: HookSpoolEntry, deadlineAt?: number): Promise<void
   let path: string;
   let body: unknown;
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (usesRemoteHookSpool(getWorkerHost(), settings.CLAUDE_MEM_HOOK_SPOOL_TRANSPORT, settings.CLAUDE_MEM_WORKER_URL)) {
+  if (usesRemoteHookSpool(getWorkerHost(), settings.CLAUDE_MEM_HOOK_SPOOL_TRANSPORT, settings.CLAUDE_MEM_WORKER_URL, settings.CLAUDE_MEM_WORKER_INGEST_TOKEN)) {
     const token = remoteHookSpoolToken(settings.CLAUDE_MEM_WORKER_INGEST_TOKEN);
     if (!token) throw new Error('Remote hook handoff has no ingest token');
     path = '/api/spool/ingest';
