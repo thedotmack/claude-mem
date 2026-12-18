@@ -173,6 +173,7 @@ import type { Database } from 'bun:sqlite';
 import { logger } from '../../utils/logger.js';
 import { DEFAULT_PLATFORM_SOURCE, normalizePlatformSource } from '../../shared/platform-source.js';
 import { replaceObservationFileIndex } from '../sqlite/observations/files.js';
+import { hasTranscriptArchive } from '../sqlite/transcript-archive.js';
 import { DOC_KINDS } from '../vector/doc-kind.js';
 import {
   assertCanonicalDecimal,
@@ -1282,7 +1283,7 @@ export class SyncApply {
         this.db.prepare('UPDATE OR IGNORE transcript_segments SET session_db_id = ? WHERE session_db_id = ?')
           .run(targetId, other.id);
       }
-      if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='transcript_events'").get()) {
+      if (hasTranscriptArchive(this.db)) {
         // Keep a whole turn together, including its event IDs and citations.
         // Never attach a local transcript to a different project's stub.
         this.db.prepare(`UPDATE transcript_events SET session_db_id = ?

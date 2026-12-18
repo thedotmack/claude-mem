@@ -30,6 +30,29 @@ describe('local transcript archive', () => {
     expect(store.db.query("SELECT 1 FROM sqlite_master WHERE name='transcript_events'").get()).toBeNull();
   });
 
+  it('keeps the unrelated table an old release left under the same name, and archives beside it', () => {
+    // Releases before the current migration runner created this empty-by-default table.
+    store.db.exec(`
+      CREATE TABLE transcript_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, project TEXT, event_index INTEGER NOT NULL,
+        event_type TEXT, raw_json TEXT NOT NULL, captured_at TEXT NOT NULL, captured_at_epoch INTEGER NOT NULL,
+        FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE CASCADE, UNIQUE(session_id, event_index)
+      );
+      CREATE INDEX idx_transcript_events_session ON transcript_events(session_id, event_index);
+      PRAGMA foreign_keys = OFF;
+      INSERT INTO transcript_events (session_id, event_index, raw_json, captured_at, captured_at_epoch)
+        VALUES ('old', 1, '{"kept":true}', '2025-09-01', 1);
+      PRAGMA foreign_keys = ON;
+    `);
+    expect(search()).toEqual([]);
+    expect(read().events).toEqual([]);
+    write();
+    write();
+    expect(search()).toHaveLength(1);
+    expect(read().events.map(event => event.text)).toEqual(['canary failed']);
+    expect(store.db.query('SELECT raw_json FROM legacy_transcript_events').all()).toEqual([{ raw_json: '{"kept":true}' }]);
+  });
+
   it('round-trips long Unicode output in independently seekable gzip fragments', () => {
     const text = 'x'.repeat(7999) + '🤔 canary ' + 'deploy output\n'.repeat(18_000) + 'done';
     write(text);
