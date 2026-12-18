@@ -1,4 +1,4 @@
-import { describe, expect, it, spyOn } from 'bun:test';
+import { beforeAll, describe, expect, it, spyOn } from 'bun:test';
 import { readdirSync, readFileSync } from 'fs';
 import { join } from 'path';
 
@@ -7,9 +7,11 @@ import {
   buildContinuationPrompt,
   buildInitPrompt,
   buildObservationPrompt,
+  buildObserverSystemPrompt,
   buildSummaryPrompt,
   stripImagePayloadsFromField,
 } from '../../src/sdk/prompts.js';
+import { ModeManager } from '../../src/services/domain/ModeManager.js';
 import type { ModeConfig } from '../../src/services/domain/types.js';
 
 const summaryMode = {
@@ -598,4 +600,60 @@ describe('mode observation placeholders', () => {
     }
     expect(labelled).toEqual([]);
   });
+});
+
+describe('summary prompt accepts the skip sentinel in every bundled mode (#7400)', () => {
+  const modesFolder = join(import.meta.dir, '../../plugin/modes');
+  const modeIds = readdirSync(modesFolder)
+    .filter(name => name.endsWith('.json'))
+    .map(name => name.slice(0, -'.json'.length))
+    .sort();
+  // Unconditional "summary only" wording contradicts the skip rule later in
+  // the prompt. The mode footer may use this language, but only after it has
+  // been scoped to replies that actually contain a <summary> block.
+  const RULES_OUT_SKIP = [
+    'Always write at least a minimal summary',
+    'You MUST wrap your ENTIRE response in <summary>...</summary> tags.',
+    'The ONLY accepted root tag is <summary>',
+    'Your response MUST use <summary> as the root tag, NOT <observation>.',
+    'Answer a summary request with <summary>...</summary> XML only.',
+    'Do not output anything other than the summary',
+  ];
+  const session = {
+    id: 1,
+    memory_session_id: 'memory-session-1',
+    project: '/repo',
+    user_prompt: 'summarize',
+    last_assistant_message: 'Hello! What would you like to work on?',
+  };
+  const footerScope = 'When returning a <summary> block rather than the skip sentinel:';
+
+  beforeAll(() => {
+    ModeManager.getInstance().loadMode('code');
+  });
+
+  for (const id of modeIds) {
+    it(`${id} allows the skip reply and scopes its footer to summary replies`, () => {
+      const mode = ModeManager.getInstance().resolveMode(id);
+      expect(mode.id).toBe(id);
+
+      const prompt = buildSummaryPrompt(session, mode);
+      const scopedFooterIndex = prompt.indexOf(footerScope);
+      expect(scopedFooterIndex).toBeGreaterThan(0);
+      expect(prompt).toContain('reply with exactly <skip_summary reason="nothing durable" /> instead of an empty response or prose');
+      expect(prompt).toContain('unless the skip rule at the end of this prompt applies');
+      expect(prompt).toContain('The ONLY accepted replies are one <summary> block or the <skip_summary /> sentinel.');
+      expect(prompt).toContain('REMINDER: Unless you are skipping, your response MUST use <summary> as the root tag, NOT <observation>.');
+
+      const beforeFooter = prompt.slice(0, scopedFooterIndex);
+      for (const wording of RULES_OUT_SKIP) {
+        expect(beforeFooter).not.toContain(wording);
+      }
+      expect(prompt.slice(scopedFooterIndex + footerScope.length)).toContain(mode.prompts.summary_footer);
+
+      const systemPrompt = buildObserverSystemPrompt(mode);
+      expect(systemPrompt).toContain('or with the <skip_summary /> sentinel when that request allows it.');
+      expect(systemPrompt).not.toContain('Answer a summary request with <summary>...</summary> XML only.');
+    });
+  }
 });

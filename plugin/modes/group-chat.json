@@ -114,7 +114,7 @@
     "header_summary_checkpoint": "GROUP CHAT SUMMARY CHECKPOINT\n=============================",
     "continuation_greeting": "You are continuing to keep notes on the same group chat.",
     "continuation_instruction": "IMPORTANT: Continue writing observations from the new chat messages using the XML structure above.",
-    "summary_instruction": "Write a short summary of this stretch of the group chat: the topics covered, what was decided, who promised what, what was asked and not yet answered, and what happens next. The chat is ongoing, so write next steps as what the group is about to do. Always write at least a minimal summary.",
+    "summary_instruction": "Write a short summary of this stretch of the group chat: the topics covered, what was decided, who promised what, what was asked and not yet answered, and what happens next. The chat is ongoing, so write next steps as what the group is about to do. If there is any progress to record, write at least a minimal summary.",
     "summary_context_label": "Latest chat messages:",
     "summary_format_instruction": "Respond in this XML format:",
     "summary_footer": "IMPORTANT! Do nothing right now other than write this SUMMARY of the group chat. You are keeping notes on a conversation between other people, not taking part in it.\n\nNever reference yourself or your own actions. Do not output anything other than the summary content in the XML structure above."
