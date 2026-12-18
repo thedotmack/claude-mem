@@ -114,7 +114,7 @@
     "header_summary_checkpoint": "GBRAIN SUMMARY CHECKPOINT\n=========================",
     "continuation_greeting": "You are continuing to keep notes on the owner's GBrain pages.",
     "continuation_instruction": "IMPORTANT: Continue writing observations from the new GBrain pages using the XML structure above.",
-    "summary_instruction": "Write a short summary of the GBrain pages read in this batch: the subjects they covered, the main facts and decisions, the plans and next steps they name, and the questions they leave open. Always write at least a minimal summary.",
+    "summary_instruction": "Write a short summary of the GBrain pages read in this batch: the subjects they covered, the main facts and decisions, the plans and next steps they name, and the questions they leave open. If there is any progress to record, write at least a minimal summary.",
     "summary_context_label": "Latest GBrain page:",
     "summary_format_instruction": "Respond in this XML format:",
     "summary_footer": "IMPORTANT! Do nothing right now other than write this SUMMARY of the GBrain pages. You are keeping notes on the owner's knowledge, not editing it.\n\nNever reference yourself or your own actions. Do not output anything other than the summary content in the XML structure above."
