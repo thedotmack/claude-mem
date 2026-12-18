@@ -62,12 +62,6 @@ function claim(root, compact, now) {
     return kind;
   });
 }
-// A background host can decline the panel after the hook has returned.
-// Undo only our own reservation. Keep newer claims and permanent stops intact.
-function releaseSkipped(root, kind, stamp) {
-  if (!['welcome', 'compact', 'discovery', 'final'].includes(kind) || !Number.isSafeInteger(stamp)) return false;
-  return ledger(root, db => db.run('DELETE FROM events WHERE kind=? AND at=?', kind, stamp).changes === 1);
-}
 function copy(kind, stats) {
   const count = stats.total.toLocaleString('en-US');
   const summary = count + (stats.total === 1 ? ' memory' : ' memories') + ' · ' +
@@ -143,23 +137,24 @@ async function offer(root, compact, codex) {
   if (!ledger(root, db => due(db, compact, Date.now()))) return '';
   const stats = await statsFor(root, Date.now());
   if (!stats || !stats.total || !stats.active) return '';
-  const stamp = Date.now();
-  const kind = claim(root, compact, stamp);
+  const kind = claim(root, compact, Date.now());
   if (!kind) return '';
   const command = codex ? '$claude-mem:2026' : '/2026';
   const host = panelHost(codex, process.env);
   if (['darwin', 'win32'].includes(process.platform) && host && preferences().panel) {
     const { headline, summary } = copy(kind, stats);
-    const panel = spawn(process.execPath, ['--no-env-file', join(__dirname, 'announcement-panel.mjs'),
-      host, command, headline.replace(/^🎁 /, ''), summary.replace(/ of building$/, ''), compact ? 'compact' : '', kind, String(stamp)], {
-      cwd: __dirname, env: { ...process.env, CLAUDE_MEM_DATA_DIR: root }, detached: true, windowsHide: true, stdio: 'ignore',
-    });
-    panel.on('error', () => {
-      try { releaseSkipped(root, kind, stamp); } catch {} // Preserve host output on a locked profile.
-    });
-    panel.unref();
+    // The hook returns the menu even if the panel loses focus or fails to start.
+    // Keep its claim so a background session cannot repeat the invitation.
+    try {
+      const panel = spawn(process.execPath, ['--no-env-file', join(__dirname, 'announcement-panel.mjs'),
+        host, command, headline.replace(/^🎁 /, ''), summary.replace(/ of building$/, ''), compact ? 'compact' : ''], {
+        cwd: __dirname, env: { ...process.env, CLAUDE_MEM_DATA_DIR: root }, detached: true, windowsHide: true, stdio: 'ignore',
+      });
+      panel.on('error', () => {});
+      panel.unref();
+    } catch { /* The hook message is still available. */ }
     return message(kind, stats, command, true);
   }
   return message(kind, stats, command);
 }
-module.exports = { panelHost, destination, campaign, stop, next, claim, releaseSkipped, message, offer, ledger, end };
+module.exports = { panelHost, destination, campaign, stop, next, claim, message, offer, ledger, end };

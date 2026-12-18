@@ -9,7 +9,7 @@ import announcement from './announcement.cjs';
 const post = announcement.campaign();
 const windows = process.platform === 'win32';
 if ((process.platform === 'darwin' || windows) && post) {
-  const [host, command, headline, summary, compact, kind, stamp] = process.argv.slice(2);
+  const [host, command, headline, summary, compact] = process.argv.slice(2);
   const root = dataDir();
   const active = () => profile.preferences().panel && announcement.ledger(root, db =>
     !db.query("SELECT 1 FROM events WHERE kind='stop'").get());
@@ -26,9 +26,7 @@ if ((process.platform === 'darwin' || windows) && post) {
     const response = spawnSync(executable, args, {
       cwd: import.meta.dir, encoding: 'utf8', timeout: 40000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
     });
-    if (response.status === 0 && response.stdout.trim() === 'skip') {
-      announcement.releaseSkipped(root, kind, Number(stamp));
-    } else if (response.status === 0 && active() && announcement.campaign() === post) {
+    if (response.status === 0 && active() && announcement.campaign() === post) {
       const choice = response.stdout.trim();
       if (choice === 'thread' && process.env.CMEM_REVIEW_NO_OPEN !== '1') {
         // Match the CLI opener budget so a stuck browser handoff cannot hold the helper.

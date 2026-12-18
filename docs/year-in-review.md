@@ -50,7 +50,8 @@ Check Claude Code and Codex in a terminal and in their desktop coding sessions.
    to test each first impression. Slow counts can defer the invitation to a later session.
 2. On a profile that hasn't opened the recap, check compaction after 24 hours.
    All hosts using the same local data directory share four opportunities at most,
-   one per rolling day. After the welcome and optional compact reminder, follow-ups
+   one per rolling day. A hook message counts even if the floating panel skips a background window.
+   After the welcome and optional compact reminder, follow-ups
    are eligible on days three and seven. Missed slots are skipped.
 3. Click the memory count to show keyboard hints on the buttons. Press Enter with the field empty
    to open the first post on X. Type `/2026` and press Enter for the recap.

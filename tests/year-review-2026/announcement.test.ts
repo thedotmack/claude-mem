@@ -48,19 +48,28 @@ test('one profile shares the cooldown and skips missed slots', () => {
   expect(campaign.claim(other, true, now + 8 * day)).toBe('');
   expect(campaign.claim(profile(), false, campaign.end)).toBe('');
 });
-test('skipped panels do not spend a reminder or clear a newer claim or dismissal', () => {
+test.skipIf(process.platform !== 'darwin')('a skipped panel cannot repeat a hook message within the shared cooldown', () => {
   const root = profile();
-  expect(campaign.claim(root, false, now)).toBe('welcome');
-  expect(campaign.releaseSkipped(root, 'welcome', now)).toBe(true);
-  expect(campaign.claim(root, false, now + 1)).toBe('welcome');
-  expect(campaign.releaseSkipped(root, 'welcome', now)).toBe(false);
-  expect(campaign.claim(root, true, now + day + 1)).toBe('compact');
-  expect(campaign.releaseSkipped(root, 'compact', now + day + 1)).toBe(true);
-  expect(campaign.claim(root, true, now + day + 2)).toBe('compact');
-  campaign.stop(root, now + day + 3);
-  expect(campaign.releaseSkipped(root, 'stop', now + day + 3)).toBe(false);
-  campaign.releaseSkipped(root, 'compact', now + day + 2);
-  expect(campaign.claim(root, true, now + day + 4)).toBe('');
+  const scripts = join(root, 'skill', 'scripts');
+  cpSync(base, join(root, 'skill'), { recursive: true });
+  writeFileSync(join(scripts, 'launch.json'), JSON.stringify({ postUrl: post }));
+  const stub = join(root, 'background-host.mjs');
+  writeFileSync(stub, 'Date.now = () => ' + now);
+  // Run the detached helper with an offscreen AppKit result, even in a foreground session.
+  writeFileSync(join(scripts, 'desktop-panel.js'), "function run() { return 'skip'; }");
+  for (const [i, kind] of ['welcome', 'compact', 'discovery', 'final'].entries()) {
+    const at = now + [0, 1, 2, 6][i] * day;
+    const compact = kind === 'compact';
+    expect(campaign.claim(root, compact, at)).toBe(kind);
+    const child = spawnSync(process.execPath, ['--no-env-file', '--preload', stub, join(scripts, 'announcement-panel.mjs'),
+      'com.openai.codex', '$claude-mem:2026', 'Wrapped', '12 memories', compact ? 'compact' : '', kind, String(at)], {
+      env: { PATH: process.env.PATH, HOME: root, USERPROFILE: root, CLAUDE_MEM_DATA_DIR: root }, encoding: 'utf8',
+    });
+    expect(child.status).toBe(0);
+    expect(child.stderr.trim()).toBe('');
+    expect(campaign.claim(root, compact, at + 1)).toBe('');
+  }
+  expect(campaign.claim(root, false, now + 7 * day)).toBe('');
 });
 
 test('compact fallback fits an 80-column Codex hook line', () => {
