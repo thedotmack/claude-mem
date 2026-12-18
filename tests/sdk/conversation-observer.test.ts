@@ -7,7 +7,7 @@ import {
   escapeConversationText,
   parseConversationObservations,
 } from '../../src/sdk/conversation-observer.js';
-import { CONVERSATION_OBSERVATION_TYPE_IDS } from '../../src/shared/conversation-observation-types.js';
+import { CONVERSATION_OBSERVATION_TYPES, CONVERSATION_OBSERVATION_TYPE_IDS } from '../../src/shared/conversation-observation-types.js';
 
 const codeMode = JSON.parse(readFileSync(join(import.meta.dir, '../../plugin/modes/code.json'), 'utf8')) as ModeConfig;
 
@@ -41,6 +41,22 @@ describe('buildConversationObservationPrompt', () => {
 
   it('escapes ampersands before angle brackets', () => {
     expect(escapeConversationText('&lt;')).toBe('&amp;lt;');
+  });
+
+  it('never defines overconfidence by missing evidence the observer cannot see (#7412)', () => {
+    const prompt = buildConversationObservationPrompt({ promptNumber: 1, userText: 'hi', assistantText: 'done' }, codeMode);
+    const overconfidence = CONVERSATION_OBSERVATION_TYPES.find(t => t.id === 'overconfidence');
+
+    // The prompt and the type description must define the signal as "the
+    // exchange itself shows the claim is unsupported", never "no evidence":
+    // this observer reads words only, so evidence is never visible and a
+    // "no evidence" definition flags every verified claim (23/25 false
+    // positives in one hour, issue #7412).
+    expect(prompt).not.toContain('look for this every time');
+    expect(prompt).not.toContain('no evidence');
+    expect(prompt).toContain('Do not flag a claim just because the evidence for it is not shown here');
+    expect(prompt).toContain('a confident claim this exchange itself shows to be unsupported');
+    expect(overconfidence?.description).toBe('A claim this exchange itself shows to be unsupported');
   });
 });
 

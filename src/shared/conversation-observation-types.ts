@@ -16,7 +16,7 @@ export const CONVERSATION_OBSERVATION_TYPES = [
   { id: 'frustration', label: 'Frustration', description: 'User pain, dissatisfaction or a repeated request', emoji: '😤', work_emoji: '🧠' },
   { id: 'pattern_recognition', label: 'Pattern', description: 'Connecting this moment to an earlier one ("this is like...")', emoji: '🔗', work_emoji: '🧠' },
   { id: 'emotional_signal', label: 'Emotional signal', description: 'Strong sentiment in the flow of the conversation', emoji: '💬', work_emoji: '🧠' },
-  { id: 'overconfidence', label: 'Overconfidence', description: 'A claim stated or inferred without evidence', emoji: '⚠️', work_emoji: '🧠' },
+  { id: 'overconfidence', label: 'Overconfidence', description: 'A claim this exchange itself shows to be unsupported', emoji: '⚠️', work_emoji: '🧠' },
 ] as const satisfies readonly ObservationType[];
 
 export type ConversationObservationTypeId = typeof CONVERSATION_OBSERVATION_TYPES[number]['id'];
