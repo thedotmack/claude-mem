@@ -30,6 +30,7 @@ import { createTimelineDateFormatters } from '../../../../shared/timeline-format
 import {
   SEMANTIC_CONTEXT_MAX_LIMIT,
   SEMANTIC_CONTEXT_MIN_QUERY_CHARS,
+  prepareSemanticInjectQuery,
   renderSemanticContext,
   unwrapLeadingFieldLabel,
 } from '../../../../shared/semantic-context.js';
@@ -1124,7 +1125,9 @@ export class SearchRoutes extends BaseRouteHandler {
 
   private handleSemanticContext = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
     const receivedAt = Date.now();
-    const query = stripMemoryTags(SearchRoutes.firstString(req.body?.q) ?? SearchRoutes.firstString(req.query.q) ?? '');
+    // Subagent hand-backs arrive as multi-kilobyte <agent-message> reports; the
+    // reader searches the report, capped (#7399).
+    const query = prepareSemanticInjectQuery(stripMemoryTags(SearchRoutes.firstString(req.body?.q) ?? SearchRoutes.firstString(req.query.q) ?? ''));
     let project = SearchRoutes.firstString(req.body?.project) ?? SearchRoutes.firstString(req.query.project);
     let projects = SearchRoutes.parseProjectsParam(req.body?.projects ?? req.query.projects);
     const limit = Math.min(Math.max(parseInt(String(req.body?.limit || req.query.limit || '5'), 10) || 5, 1), SEMANTIC_CONTEXT_MAX_LIMIT);

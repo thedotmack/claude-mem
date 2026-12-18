@@ -70,8 +70,9 @@ describe('context reader deadlines', () => {
     const first = rejectionOf(reader.readKeys(['a']));
     const second = rejectionOf(reader.readKeys(['b']));
     const [firstError, secondError] = await Promise.all([first, second]);
-    expect(firstError.message).toBe('Context reader timed out after 40ms');
-    expect(secondError.message).toBe('Context reader timed out after 40ms');
+    expect(firstError.message).toContain('Context reader timed out after 40ms');
+    expect(firstError.message).toContain('(method=readKeys, queued=0ms');
+    expect(secondError.message).toBe(firstError.message);
     expect(workers).toHaveLength(1);
     expect(workers[0].terminateCalls).toBe(1);
     expect(workers[0].messages.map(message => message.method)).toEqual(['readKeys', 'readKeys']);
@@ -107,7 +108,8 @@ describe('context reader deadlines', () => {
     const error = await stuck;
     expect(error).toBeInstanceOf(ContextReadTimeoutError);
     const timeout = error as ContextReadTimeoutError;
-    expect(timeout.message).toBe('Context reader timed out after 300ms');
+    expect(timeout.message).toContain('Context reader timed out after 300ms');
+    expect(timeout.message).toContain('(method=workState,');
     expect(timeout.method).toBe('workState');
     expect(timeout.queuedMs).toBeGreaterThanOrEqual(100);
     expect(timeout.runningMs).toBeGreaterThanOrEqual(100);
