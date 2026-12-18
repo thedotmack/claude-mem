@@ -101,6 +101,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $bun test tests/infrastructure/plugin-distribution.test.ts --test-name-pattern 'Codex Windows payload dependency check'
 
+      - name: Wrapped desktop and terminal panel layouts
+        shell: pwsh
+        run: |
+          $bun = Join-Path $env:USERPROFILE '.bun\bin\bun.exe'
+          & $bun test tests/year-review-2026/announcement.test.ts --test-name-pattern 'Windows (panel routes|builds both WPF layouts)'
+
       - name: Path and executable assertions
         shell: pwsh
         run: |

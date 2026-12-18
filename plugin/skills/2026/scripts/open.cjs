@@ -112,7 +112,7 @@ async function main() {
   const uri = outcome.uri;
   const open = launch(uri);
   const msg = outcome.empty
-    ? 'No qualifying prompt links were found for 2026. See the review for the breakdown.'
+    ? 'No memories are available for your 2026 recap in this profile.'
     : open
       ? 'Your 2026 recap is opening. Pick a card to share at the end.'
       : 'Your 2026 recap is ready. Pick a card to share at the end.';

@@ -7,7 +7,12 @@ function run(args) {
   const app = $.NSApplication.sharedApplication;
   app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
   const front = () => ObjC.unwrap($.NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier);
-  if (!dry && front() !== host) return 'skip';
+  // A session can start before macOS finishes switching applications.
+  if (!dry) {
+    const deadline = Date.now() + 1500;
+    while (front() !== host && Date.now() < deadline) $.NSThread.sleepForTimeInterval(0.1);
+    if (front() !== host) return 'skip';
+  }
   const screen = $.NSScreen.mainScreen.visibleFrame;
   const width = Math.min(738, screen.size.width - 40);
   const wide = width >= 680;
@@ -188,6 +193,7 @@ function run(args) {
   if (dry === 'keys') return JSON.stringify([shortcut(36, ''), shortcut(36, '/2026'),
     shortcut(53, ''), shortcut(36, '/202'), shortcut(76, command)]);
   if (dry) return result || 'ready';
+  if (front() !== host) return 'skip';
   panel.orderFrontRegardless;
   const opened = Date.now();
   // Allow 15 s to read the welcome, 10 s for the shorter reminder and 30 s for keyboard input.

@@ -27,7 +27,7 @@ function ledger(root, action) {
   const folder = join(root, 'year-in-review');
   fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
   const st = fs.lstatSync(folder);
-  if (!st.isDirectory() || (process.getuid && (st.uid !== process.getuid() || st.mode & 0o077))) return;
+  if (!st.isDirectory() || (process.platform !== 'win32' && process.getuid && (st.uid !== process.getuid() || st.mode & 0o077))) return;
   const file = join(folder, 'announcements-2026.sqlite');
   if (fs.existsSync(file) && !fs.lstatSync(file).isFile()) return;
   const db = new Database(file, { create: true });
@@ -62,6 +62,12 @@ function claim(root, compact, now) {
     return kind;
   });
 }
+// A background host can decline the panel after the hook has returned.
+// Undo only our own reservation. Keep newer claims and permanent stops intact.
+function releaseSkipped(root, kind, stamp) {
+  if (!['welcome', 'compact', 'discovery', 'final'].includes(kind) || !Number.isSafeInteger(stamp)) return false;
+  return ledger(root, db => db.run('DELETE FROM events WHERE kind=? AND at=?', kind, stamp).changes === 1);
+}
 function copy(kind, stats) {
   const count = stats.total.toLocaleString('en-US');
   const summary = count + (stats.total === 1 ? ' memory' : ' memories') + ' · ' +
@@ -73,7 +79,7 @@ function copy(kind, stats) {
 function message(kind, stats, command) {
   const { headline, summary } = copy(kind, stats);
   const options = 'Options → npx claude-mem@latest 2026 --menu';
-  if (kind === 'compact') return '❄ Wrapped · ' + summary + ' → ' + command + ' · ' + options;
+  if (kind === 'compact') return '❄ Wrapped · ' + summary.replace(/ of building$/, '') + ' → ' + command;
   return ['✳ ' + headline.replace(/^🎁 /, ''), summary, 'View recap → ' + command + ' · ' + options].join('\n');
 }
 
@@ -108,7 +114,14 @@ async function statsFor(root, now) {
 }
 // Only offer a native panel for known foreground hosts. Do not assume
 // integrated editors, multiplexers or remote sessions own the active window.
-function panelHost(codex, env) {
+function panelHost(codex, env, platform = process.platform) {
+  if (platform === 'win32') {
+    if (codex && env.CODEX_INTERNAL_ORIGINATOR_OVERRIDE === 'Codex Desktop') return 'Codex';
+    if (!codex && env.CLAUDE_CODE_ENTRYPOINT === 'claude-desktop') return 'Claude';
+    if (env.TMUX || env.STY || env.TERM_PROGRAM === 'vscode') return '';
+    if (env.TERM_PROGRAM === 'WezTerm') return 'wezterm-gui';
+    return env.WT_SESSION ? 'WindowsTerminal' : '';
+  }
   const host = codex ? 'com.openai.codex' : 'com.anthropic.claudefordesktop';
   if (env.__CFBundleIdentifier === host || (codex
     ? env.CODEX_INTERNAL_ORIGINATOR_OVERRIDE === 'Codex Desktop'
@@ -127,20 +140,25 @@ async function offer(root, compact, codex) {
   if (!ledger(root, db => due(db, compact, Date.now()))) return '';
   const stats = await statsFor(root, Date.now());
   if (!stats || !stats.total || !stats.active) return '';
-  const kind = claim(root, compact, Date.now());
+  const stamp = Date.now();
+  const kind = claim(root, compact, stamp);
   if (!kind) return '';
   const command = codex ? '$claude-mem:2026' : '/2026';
   const host = panelHost(codex, process.env);
-  if (process.platform === 'darwin' && host && preferences().panel) {
+  if (['darwin', 'win32'].includes(process.platform) && host && preferences().panel) {
     const { headline, summary } = copy(kind, stats);
     const panel = spawn(process.execPath, ['--no-env-file', join(__dirname, 'announcement-panel.mjs'),
-      host, command, headline.replace(/^🎁 /, ''), summary.replace(/ of building$/, ''), compact ? 'compact' : ''], {
-      cwd: __dirname, env: { ...process.env, CLAUDE_MEM_DATA_DIR: root }, detached: true, stdio: 'ignore',
+      host, command, headline.replace(/^🎁 /, ''), summary.replace(/ of building$/, ''), compact ? 'compact' : '', kind, String(stamp)], {
+      cwd: __dirname, env: { ...process.env, CLAUDE_MEM_DATA_DIR: root }, detached: true, windowsHide: true, stdio: 'ignore',
     });
-    panel.on('error', () => {});
+    panel.on('error', () => {
+      try { releaseSkipped(root, kind, stamp); } catch {} // Preserve host output on a locked profile.
+    });
     panel.unref();
-    return '❄ CMEM Wrapped · ' + command;
+    // A policy-restricted Windows host can still use the local menu.
+    return '❄ CMEM Wrapped · ' + command +
+      (process.platform === 'win32' ? ' · Options → npx claude-mem@latest 2026 --menu' : '');
   }
   return message(kind, stats, command);
 }
-module.exports = { panelHost, destination, campaign, stop, next, claim, message, offer, ledger, end };
+module.exports = { panelHost, destination, campaign, stop, next, claim, releaseSkipped, message, offer, ledger, end };

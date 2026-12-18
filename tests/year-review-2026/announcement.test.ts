@@ -48,6 +48,27 @@ test('one profile shares the cooldown and skips missed slots', () => {
   expect(campaign.claim(other, true, now + 8 * day)).toBe('');
   expect(campaign.claim(profile(), false, campaign.end)).toBe('');
 });
+test('skipped panels do not spend a reminder or clear a newer claim or dismissal', () => {
+  const root = profile();
+  expect(campaign.claim(root, false, now)).toBe('welcome');
+  expect(campaign.releaseSkipped(root, 'welcome', now)).toBe(true);
+  expect(campaign.claim(root, false, now + 1)).toBe('welcome');
+  expect(campaign.releaseSkipped(root, 'welcome', now)).toBe(false);
+  expect(campaign.claim(root, true, now + day + 1)).toBe('compact');
+  expect(campaign.releaseSkipped(root, 'compact', now + day + 1)).toBe(true);
+  expect(campaign.claim(root, true, now + day + 2)).toBe('compact');
+  campaign.stop(root, now + day + 3);
+  expect(campaign.releaseSkipped(root, 'stop', now + day + 3)).toBe(false);
+  campaign.releaseSkipped(root, 'compact', now + day + 2);
+  expect(campaign.claim(root, true, now + day + 4)).toBe('');
+});
+
+test('compact fallback fits an 80-column Codex hook line', () => {
+  const line = campaign.message('compact', { total: 123456, active: 123 }, '$claude-mem:2026');
+  expect(line).toBe('❄ Wrapped · 123,456 memories · 123 days → $claude-mem:2026');
+  expect(('↳ Hook · ' + line).length).toBeLessThan(80);
+});
+
 test('completion and dismissal are durable and idempotent', () => {
   const root = profile();
   expect(campaign.stop(root, now)).toBe(true);
@@ -131,14 +152,40 @@ for (const mode of ['', 'compact']) {
   });
 }
 
-test('recognizes both desktop clients and local terminals without guessing unknown hosts', () => {
-  expect(campaign.panelHost(false, { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' })).toBe('com.anthropic.claudefordesktop');
-  expect(campaign.panelHost(true, { CODEX_INTERNAL_ORIGINATOR_OVERRIDE: 'Codex Desktop' })).toBe('com.openai.codex');
+test('Windows panel routes only known desktop and terminal entry points', () => {
+  const win = (codex: boolean, env: Record<string, string>) => campaign.panelHost(codex, env, 'win32');
+  expect(win(false, { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' })).toBe('Claude');
+  expect(win(true, { CODEX_INTERNAL_ORIGINATOR_OVERRIDE: 'Codex Desktop' })).toBe('Codex');
   for (const codex of [false, true]) {
-    expect(campaign.panelHost(codex, { TERM_PROGRAM: 'Apple_Terminal' })).toBe('com.apple.Terminal');
-    expect(campaign.panelHost(codex, { TERM_PROGRAM: 'iTerm.app' })).toBe('com.googlecode.iterm2');
-    expect(campaign.panelHost(codex, { TERM_PROGRAM: 'iTerm.app', TMUX: 'yes' })).toBe('');
-    expect(campaign.panelHost(codex, { TERM_PROGRAM: 'unknown' })).toBe('');
+    expect(win(codex, { WT_SESSION: 'test' })).toBe('WindowsTerminal');
+    expect(win(codex, { TERM_PROGRAM: 'WezTerm' })).toBe('wezterm-gui');
+    expect(win(codex, { WT_SESSION: 'test', TERM_PROGRAM: 'vscode' })).toBe('');
+    expect(win(codex, { WT_SESSION: 'test', TMUX: '1' })).toBe('');
+    expect(win(codex, {})).toBe('');
+  }
+});
+
+test.skipIf(process.platform !== 'win32')('Windows builds both WPF layouts without displaying them', () => {
+  for (const [layout, height] of [['startup', 96], ['compact', 52]]) {
+    const ps = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const child = spawnSync(ps, ['-NoProfile', '-NonInteractive', '-STA', '-File', join(base, 'scripts/windows-panel.ps1'),
+      '-Client', 'Claude', '-Headline', 'Wrapped', '-Summary', '12 memories', '-Layout', String(layout), '-CheckLayout'],
+      { encoding: 'utf8', timeout: 15000 });
+    expect(child.stderr.trim()).toBe('');
+    expect(child.status).toBe(0);
+    expect(child.stdout.trim()).toBe('ready ' + height);
+  }
+}, 32000);
+
+test('recognizes both desktop clients and local terminals without guessing unknown hosts', () => {
+  const mac = (codex: boolean, env: Record<string, string>) => campaign.panelHost(codex, env, 'darwin');
+  expect(mac(false, { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' })).toBe('com.anthropic.claudefordesktop');
+  expect(mac(true, { CODEX_INTERNAL_ORIGINATOR_OVERRIDE: 'Codex Desktop' })).toBe('com.openai.codex');
+  for (const codex of [false, true]) {
+    expect(mac(codex, { TERM_PROGRAM: 'Apple_Terminal' })).toBe('com.apple.Terminal');
+    expect(mac(codex, { TERM_PROGRAM: 'iTerm.app' })).toBe('com.googlecode.iterm2');
+    expect(mac(codex, { TERM_PROGRAM: 'iTerm.app', TMUX: 'yes' })).toBe('');
+    expect(mac(codex, { TERM_PROGRAM: 'unknown' })).toBe('');
   }
 });
 

@@ -151,7 +151,7 @@ export function readYear(databasePath, endExclusive = Date.now(), { titles = fal
     );
     const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     let next = CLOUD_VIEWS.includes(cloud) ? cloud : 'none';
-    if (!result.views.all.total) next = 'none';
+    if (!result.views.standard.total) next = 'none';
     if (next === 'synced') next = 'check'; // No caller may assert a receipt.
     if (next !== 'none' && hasOwnReceipt(db)) {
       // An old receipt with missing settings means reconnect, even on a fresh local setup.
@@ -252,7 +252,7 @@ if (import.meta.main) {
     const titles = process.argv.length === 3 && process.argv[2] === '--with-titles';
     const now = Date.now();
     const data = readYear(join(root, 'claude-mem.db'), now, { titles, cloud: cloudView(root, now) });
-    const completed = data.views.all.total > 0 && process.env.CMEM_REVIEW_NO_OPEN !== '1';
+    const completed = data.views.standard.total > 0 && process.env.CMEM_REVIEW_NO_OPEN !== '1';
     const url = completed ? announcement.campaign() : '';
     let post = '';
     if (url) {
@@ -265,7 +265,7 @@ if (import.meta.main) {
     if (completed) {
       try { if (!announcement.stop(root)) post = ''; } catch { post = ''; }
     }
-    process.stdout.write(JSON.stringify({ uri: pathToFileURL(filename).href, post, empty: data.views.all.total === 0 }));
+    process.stdout.write(JSON.stringify({ uri: pathToFileURL(filename).href, post, empty: data.views.standard.total === 0 }));
   } catch (e) {
     process.stdout.write(
       JSON.stringify({

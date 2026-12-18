@@ -1,6 +1,6 @@
 # Your Claude-Mem 2026 Year in Review
 
-Open your recap on the computer where Claude-Mem saved your work. All your supported tools on that computer can contribute to the same recap. You can watch, replay and share for free.
+Open your recap on the computer where Claude-Mem saved your work. All your supported tools on that computer can contribute to the same recap. You can watch and share for free. Reopen the file to watch again.
 
 | Where you work | How to open the recap |
 | --- | --- |
@@ -14,21 +14,21 @@ The terminal command works without a running worker. Use `--no-open` to print th
 
 ## What you’ll see
 
-The recap plays automatically. With reduced motion enabled, you go straight to the cards. Use **Share** for a PNG. Based on your browser, it opens a share sheet, copies the image or saves it. You choose where to post it.
+The recap plays automatically. With reduced motion enabled, you go straight to the cards. Choose **Share My Card** to pick a design and size. You can share, copy or save the PNG depending on your browser. You choose where to post it.
 
 [Watch @thedotmack’s public film](https://claude-mem.ai/2026/thedotmack) to see how a published recap works. Choose **Share** to copy the film link. Running the local command creates your recap on this computer. It does not reserve a username or upload a page.
 
-In **More cards**, each card has a suggested caption. **Copy caption and link** copies the visible text and the public [Wrapped page](https://cmem.ai/2026). Sharing a PNG never attaches a caption or a link to the local report.
+In **Share My Card**, each card has a suggested caption. **Copy caption and link** copies the visible text and the public [Wrapped page](https://cmem.ai/2026). Sharing a PNG never attaches a caption or a link to the local report.
 
-The recap can show which tools you used most. It counts distinct eligible sessions by their recorded source. A session with ten memories still counts once, regardless of duration. Legacy sessions can carry a default label. Unrecognized sources are left out of the tool breakdown, and a tie has no single winner. Open **What counted** to see details.
+The recap can show which tools you used most. It counts distinct eligible sessions by their recorded source. A session with ten memories still counts once, regardless of duration. Legacy sessions can carry a default label. Unrecognized sources are left out of the tool breakdown, and a tie has no single winner.
 
 The recap uses eligible local records from calendar year 2026. Remote copies, imports and explicit recap commands are excluded. A new installation with no qualifying history explains how to get started. By default the report omits saved titles. Only use `--with-titles` if you want them included in the HTML file. The PNG cards omit titles.
 
 ## Cloud Sync is optional
 
-Your tools can already share one local history. Cloud Sync brings new memories across computers. After the cards, you can explore a trial, connect an existing account or check sync status. Opening the recap does not start a trial. The website checks your signed-in account after you choose to continue. The cards and the link to Cloud Sync contain no tool breakdown or memory text.
+Your agents can already share one local history. Cloud Sync makes new memories available to your connected agents wherever you work. After the cards, you can explore a trial, connect an existing account or check sync status. Opening the recap does not start a trial. The website checks your signed-in account after you choose to continue. The cards and the link to Cloud Sync contain no tool breakdown or memory text.
 
-If you set up local memory and have no previous Cloud Sync activity on this computer, the end slide highlights **Start my free 30-day trial** with the count from your current view. You can still share your card in one click. Dismiss the offer to put sharing first for the rest of the recap. Signing in alone won’t start a trial.
+If you set up local memory and have no previous Cloud Sync activity on this computer, the end slide shows **Bring your memory everywhere.** above **Start my free 30-day trial**. Your memory count stays with your active days. You can still choose **Share My Card** to open the card picker. Dismiss the offer to put sharing first for the rest of the recap. Signing in alone won’t start a trial.
 
 ## Other plugins
 
@@ -65,9 +65,12 @@ Check Claude Code and Codex in a terminal and in their desktop coding sessions.
 ### Where keyboard shortcuts work
 
 Claude Code and Codex session hooks can show a message. They don't control
-the chat input. The floating panel runs on macOS for recognized foreground
-Claude Desktop coding sessions, Codex Desktop, Apple Terminal, iTerm2,
-Ghostty and WezTerm. Its shortcuts work only while the memory count has focus. It never
+the chat input. The floating panel supports recognized Claude Desktop coding
+sessions and Codex Desktop on macOS and native Windows. It also recognizes
+Apple Terminal, iTerm2, Ghostty and WezTerm on macOS, and Windows Terminal
+and WezTerm on Windows. Windows uses a local WPF view when Windows PowerShell
+and local policy allow the bundled script. WSL and restricted hosts can use
+the text command. Shortcuts work only while the memory count has focus. It never
 types into the host, listens globally or reads the terminal behind a session.
 Set `CLAUDE_MEM_WRAPPED_PANEL=off` to use only hook messages.
 
