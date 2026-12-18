@@ -49,7 +49,7 @@ import {
   type ContextCacheKeys,
 } from '../../../../shared/context-cache.js';
 import type { ContextCacheService, ContextVariantRender } from '../../ContextCacheService.js';
-import { ContextReadTimeoutError, type ContextReadWorkerClient } from '../../../context/ContextReadWorkerClient.js';
+import { ContextReadersStuckError, ContextReadTimeoutError, type ContextReadWorkerClient } from '../../../context/ContextReadWorkerClient.js';
 import type { WorkStateEntry } from '../../../sqlite/work-state.js';
 
 interface ContextInjectRequest {
@@ -775,9 +775,15 @@ export class SearchRoutes extends BaseRouteHandler {
   /**
    * The reader deadline (#5374) is expected on a slow database, and the client
    * already opened a new reader: answer 500 with a warning, not an
-   * error-tracking exception. Returns false for any other error.
+   * error-tracking exception. Reads paused behind readers that are still stuck
+   * (#7399) answer the same way. Returns false for any other error.
    */
   private answerContextReadTimeout(res: Response, error: unknown, context: Record<string, unknown>): boolean {
+    if (error instanceof ContextReadersStuckError) {
+      logger.warn('HTTP', 'Context injection failed: context reads are paused', context, error);
+      res.status(503).json({ error: error.message });
+      return true;
+    }
     if (!(error instanceof ContextReadTimeoutError)) return false;
     const { method, queuedMs, runningMs } = error;
     logger.warn('HTTP', 'Context injection failed: a context read ran past the deadline',
@@ -1220,7 +1226,16 @@ export class SearchRoutes extends BaseRouteHandler {
       }
     } catch (error) {
       const normalizedError = error instanceof Error ? error : new Error(String(error));
-      logger.error('HTTP', 'Semantic context query failed', { project, platformSource }, normalizedError);
+      // A slow store times out on many prompts: name the read, and leave error
+      // tracking to failures that are not the deadline (#7399).
+      if (error instanceof ContextReadTimeoutError) {
+        const { method, queuedMs, runningMs } = error;
+        logger.warn('HTTP', 'Semantic context query ran past the deadline', { project, platformSource, method, queuedMs, runningMs }, error);
+      } else if (error instanceof ContextReadersStuckError) {
+        logger.warn('HTTP', 'Semantic context query failed: context reads are paused', { project, platformSource }, error);
+      } else {
+        logger.error('HTTP', 'Semantic context query failed', { project, platformSource }, normalizedError);
+      }
       res.json({ context: '', count: 0 });
       return;
     }

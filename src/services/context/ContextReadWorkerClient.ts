@@ -27,6 +27,15 @@ export const CONTEXT_READ_REQUEST_TIMEOUT_MS = 120_000;
  */
 export const CONTEXT_READ_TERMINATE_TIMEOUT_MS = 2_000;
 
+/**
+ * Retired readers that may still be running before reads are refused (#7399).
+ * terminate() does not stop a SQLite statement: the thread holds a core until
+ * the statement ends. One stuck reader gets a replacement, so a single hung
+ * read never takes context away. When the replacement gets stuck too, the
+ * reads themselves are slow, and a third thread would only slow them further.
+ */
+const MAX_STUCK_READERS = 2;
+
 export type ContextReadMethod = keyof ContextReadMethods;
 
 /**
@@ -44,6 +53,14 @@ export class ContextReadTimeoutError extends Error {
   ) {
     super(`Context reader timed out after ${timeoutMs}ms`);
     this.name = 'ContextReadTimeoutError';
+  }
+}
+
+/** Refused without a new thread: the readers already retired are still running. */
+export class ContextReadersStuckError extends Error {
+  constructor(stuckReaders: number) {
+    super(`Context reads are paused: ${stuckReaders} timed-out context readers are still running. They resume when one finishes, or after "npx claude-mem restart"`);
+    this.name = 'ContextReadersStuckError';
   }
 }
 
@@ -75,6 +92,8 @@ function unrefTimer(timer: ReturnType<typeof setTimeout>): void {
 export class ContextReadWorkerClient {
   private worker: ContextReadWorkerHandle | null = null;
   private readonly pending = new Map<number, PendingRead>();
+  /** Timed-out readers whose terminate() has not settled, so their thread still runs. */
+  private readonly stuckReaders = new Set<ContextReadWorkerHandle>();
   private nextId = 0;
   private closed = false;
   private timeoutListener: ((error: ContextReadTimeoutError) => void) | null = null;
@@ -176,6 +195,9 @@ export class ContextReadWorkerClient {
     input: ContextReadMethods[Method]['input'],
   ): Promise<ContextReadMethods[Method]['result']> {
     if (this.pending.size >= MAX_PENDING_READS) return Promise.reject(new Error('Context reader queue is full'));
+    if (!this.worker && !this.closed && this.stuckReaders.size >= MAX_STUCK_READERS) {
+      return Promise.reject(new ContextReadersStuckError(this.stuckReaders.size));
+    }
     const worker = this.getWorker();
     const id = ++this.nextId;
     const queuedAt = Date.now();
@@ -215,6 +237,7 @@ export class ContextReadWorkerClient {
   private retireWorker(worker: ContextReadWorkerHandle, error: Error): boolean {
     if (!this.detachWorker(worker, error)) return false;
     worker.unref();
+    this.stuckReaders.add(worker);
     void this.boundedTerminate(worker);
     return true;
   }
@@ -248,6 +271,7 @@ export class ContextReadWorkerClient {
     } catch {
       terminated = Promise.resolve();
     }
+    void terminated.then(() => this.stuckReaders.delete(worker));
     return Promise.race([terminated, timeout]).finally(() => {
       if (timer !== undefined) clearTimeout(timer);
     });

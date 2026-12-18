@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ContextReadTimeoutError } from '../../src/services/context/ContextReadWorkerClient.js';
+import { ContextReadersStuckError, ContextReadTimeoutError } from '../../src/services/context/ContextReadWorkerClient.js';
 import { SearchRoutes } from '../../src/services/worker/http/routes/SearchRoutes.js';
 import { ContextCacheService } from '../../src/services/worker/ContextCacheService.js';
 import { contextCacheKeys } from '../../src/shared/context-cache.js';
@@ -61,6 +61,15 @@ describe('context injection when a context read runs past the deadline', () => {
     const result = await inject(readerThatFails(new ContextReadTimeoutError(120_000, 'render', 80_000, 40_000)), query);
 
     expect(result).toEqual({ status: 500, body: { error: 'Context reader timed out after 120000ms' } });
+    expect(sunk).toHaveLength(0);
+  });
+
+  it('answers 503 without an error-tracking exception while reads are paused behind stuck readers', async () => {
+    logger.setErrorSink(error => sunk.push(error));
+
+    const result = await inject(readerThatFails(new ContextReadersStuckError(2)));
+
+    expect(result.status).toBe(503);
     expect(sunk).toHaveLength(0);
   });
 
