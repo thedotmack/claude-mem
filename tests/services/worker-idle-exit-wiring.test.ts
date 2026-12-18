@@ -40,6 +40,8 @@ function fixture(options: { shutdownSettles?: boolean } = {}) {
   }) as any);
   spyOn(globalThis, 'clearInterval').mockImplementation(() => {});
   const exit = spyOn(process, 'exit').mockImplementation((() => undefined) as any);
+  // On Windows the idle exit SIGKILLs the process (exitWorkerProcess); keep that from reaching the test runner.
+  const kill = spyOn(process, 'kill').mockImplementation((() => true) as any);
   return {
     worker,
     signals,
@@ -47,6 +49,7 @@ function fixture(options: { shutdownSettles?: boolean } = {}) {
     warn,
     interval,
     exit,
+    kill,
     advance: (ms: number) => { nowMs += ms; },
     tick: () => tick(),
   };
@@ -144,7 +147,8 @@ describe('WorkerService.startIdleExitMonitor', () => {
     expect(h.shutdown).toHaveBeenCalledWith('idle');
     await new Promise<void>(resolve => queueMicrotask(resolve));
     await new Promise<void>(resolve => queueMicrotask(resolve));
-    expect(h.exit).toHaveBeenCalledWith(0);
+    if (process.platform === 'win32') expect(h.kill).toHaveBeenCalledWith(process.pid, 'SIGKILL');
+    else expect(h.exit).toHaveBeenCalledWith(0);
   });
 });
 
