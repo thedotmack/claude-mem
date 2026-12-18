@@ -1222,3 +1222,64 @@ describe("OpenCode plugin lifecycle (#3208)", () => {
     }
   });
 });
+
+describe("OpenCode captureSummary without a client", () => {
+  function captureSummaryRequests() {
+    const requests: Array<{ path: string; body: Record<string, unknown> }> = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      requests.push({
+        path: url.pathname,
+        body: init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {},
+      });
+      return new Response("{}", { status: 200 });
+    }) as typeof fetch;
+    return { requests, restore: () => { globalThis.fetch = originalFetch; } };
+  }
+
+  it("omits last_assistant_message when no reply is available", async () => {
+    const { requests, restore } = captureSummaryRequests();
+    try {
+      const { createCore } = await import("../../src/integrations/opencode-plugin/core.ts");
+      const core = createCore({ directory: "/tmp/x" });
+
+      await core.captureSummary("ses_no_client", { lastAssistantMessage: "" });
+
+      const summary = requests.find((request) => request.path === "/api/sessions/summarize");
+      expect(summary).toBeTruthy();
+      expect(Object.prototype.hasOwnProperty.call(summary!.body, "last_assistant_message")).toBe(false);
+    } finally {
+      restore();
+    }
+  });
+
+  it("falls back to the client message list when the cached reply is empty", async () => {
+    const { requests, restore } = captureSummaryRequests();
+    try {
+      const { createCore } = await import("../../src/integrations/opencode-plugin/core.ts");
+      const core = createCore({
+        directory: "/tmp/x",
+        client: {
+          session: {
+            messages: async () => ({
+              data: [
+                {
+                  info: { role: "assistant", time: { completed: 2 } },
+                  parts: [{ type: "text", text: "final reply" }],
+                },
+              ],
+            }),
+          },
+        } as never,
+      });
+
+      await core.captureSummary("ses_with_client", { lastAssistantMessage: "" });
+
+      const summary = requests.find((request) => request.path === "/api/sessions/summarize");
+      expect(summary!.body.last_assistant_message).toBe("final reply");
+    } finally {
+      restore();
+    }
+  });
+});

@@ -463,10 +463,14 @@ export function createCore(ctx: CoreContext): ClaudeMemCore {
     options: { lastAssistantMessage?: string } = {},
   ): Promise<void> {
     const contentSessionId = resolveContentSessionId(sessionID);
+    const provided = options.lastAssistantMessage?.trim()
+      ? options.lastAssistantMessage
+      : "";
+    const lastAssistantMessage =
+      provided || await latestAssistantText(ctx.client, sessionID, ctx.directory);
     await workerPost("/api/sessions/summarize", {
       contentSessionId,
-      last_assistant_message:
-        options.lastAssistantMessage ?? await latestAssistantText(ctx.client, sessionID, ctx.directory),
+      ...(lastAssistantMessage ? { last_assistant_message: lastAssistantMessage } : {}),
       // The worker skips an excluded checkout; the plugin cannot check it.
       cwd: ctx.directory,
       platform_source: PLATFORM_SOURCE,
