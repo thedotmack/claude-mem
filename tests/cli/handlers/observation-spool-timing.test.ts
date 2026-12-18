@@ -19,6 +19,12 @@ import { LIVE_OBSERVER_HANDOFF_TIMEOUT_MS } from '../../../src/cli/live-observer
 const HOOK_WALL_TIME_BUDGET_MS = 200;
 // Handler plus the bounded live handoff, with scheduler headroom on shared CI.
 const HOOK_EXIT_WORST_CASE_BUDGET_MS = LIVE_OBSERVER_HANDOFF_TIMEOUT_MS + 500;
+// A stalled CI runner only ever adds time (one sample of 354ms against a usual
+// 55-95ms), so the budgets judge the fastest of three samples. A hook that got
+// slower slows all three and still fails.
+const HOOK_TIMING_SAMPLES = 3;
+// Three child processes; the slowest one seen on CI took 816ms. Bun's default is 5s.
+const HOOK_TIMING_TEST_TIMEOUT_MS = 15_000;
 
 const REPO_ROOT = join(import.meta.dir, '..', '..', '..');
 const moduleUrl = (relativePath: string) => pathToFileURL(join(REPO_ROOT, relativePath)).href;
@@ -104,6 +110,16 @@ async function timeObservationHookInChild(workerPort: number): Promise<HookTimin
   return JSON.parse(resultLine) as HookTiming;
 }
 
+async function sampleObservationHook(workerPort: number) {
+  const samples: HookTiming[] = [];
+  for (let i = 0; i < HOOK_TIMING_SAMPLES; i++) samples.push(await timeObservationHookInChild(workerPort));
+  return {
+    fastestHandlerMs: Math.min(...samples.map(sample => sample.handlerMs)),
+    fastestThroughNudgeSettleMs: Math.min(...samples.map(sample => sample.throughNudgeSettleMs)),
+    spooledToolUseIds: samples.flatMap(sample => sample.spooledToolUseIds),
+  };
+}
+
 afterEach(async () => {
   if (blackHole) {
     blackHole.sockets.forEach(socket => socket.destroy());
@@ -115,20 +131,20 @@ afterEach(async () => {
 
 describe('observation hook wall time with the worker unavailable', () => {
   it(`returns in < ${HOOK_WALL_TIME_BUDGET_MS}ms when the worker port refuses connections, and the event is skipped`, async () => {
-    const timing = await timeObservationHookInChild(await closedPort());
+    const timing = await sampleObservationHook(await closedPort());
 
-    expect(timing.handlerMs).toBeLessThan(HOOK_WALL_TIME_BUDGET_MS);
+    expect(timing.fastestHandlerMs).toBeLessThan(HOOK_WALL_TIME_BUDGET_MS);
     expect(timing.spooledToolUseIds).toEqual([]);
-    expect(timing.throughNudgeSettleMs).toBeLessThan(HOOK_WALL_TIME_BUDGET_MS);
-  });
+    expect(timing.fastestThroughNudgeSettleMs).toBeLessThan(HOOK_WALL_TIME_BUDGET_MS);
+  }, HOOK_TIMING_TEST_TIMEOUT_MS);
 
   it(`returns in < ${HOOK_WALL_TIME_BUDGET_MS}ms when the worker accepts but never answers (wedged)`, async () => {
-    const timing = await timeObservationHookInChild(await blackHolePort());
+    const timing = await sampleObservationHook(await blackHolePort());
 
-    expect(timing.handlerMs).toBeLessThan(HOOK_WALL_TIME_BUDGET_MS);
+    expect(timing.fastestHandlerMs).toBeLessThan(HOOK_WALL_TIME_BUDGET_MS);
     expect(timing.spooledToolUseIds).toEqual([]);
     // Proves the handoff reached the wedged worker and waited out its timeout.
-    expect(timing.throughNudgeSettleMs).toBeGreaterThanOrEqual(LIVE_OBSERVER_HANDOFF_TIMEOUT_MS - 50);
-    expect(timing.throughNudgeSettleMs).toBeLessThan(HOOK_EXIT_WORST_CASE_BUDGET_MS);
-  });
+    expect(timing.fastestThroughNudgeSettleMs).toBeGreaterThanOrEqual(LIVE_OBSERVER_HANDOFF_TIMEOUT_MS - 50);
+    expect(timing.fastestThroughNudgeSettleMs).toBeLessThan(HOOK_EXIT_WORST_CASE_BUDGET_MS);
+  }, HOOK_TIMING_TEST_TIMEOUT_MS);
 });

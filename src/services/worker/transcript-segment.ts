@@ -33,9 +33,14 @@ export interface SegmentObservation {
   prompt_number: number | null;
 }
 
-/** Lower-cased word tokens; one-letter tokens say nothing about a match. */
+// Compare canonically equivalent spellings; keep the archived evidence unchanged.
+function searchText(text: string): string {
+  return text.normalize('NFC').toLowerCase();
+}
+
+/** Word tokens from normalized text; one-letter tokens say nothing about a match. */
 function terms(text: string): string[] {
-  return (text.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? []).filter(term => term.length > 1);
+  return (text.match(/[\p{L}\p{N}_]+/gu) ?? []).filter(term => term.length > 1);
 }
 
 /**
@@ -45,9 +50,9 @@ function terms(text: string): string[] {
  * wherever it appears, not only as a whole token.
  */
 function matchScore(chunk: string, queryTerms: Set<string>): number {
-  const text = chunk.toLowerCase();
+  const text = searchText(chunk);
   let score = 0;
-  for (const term of terms(chunk)) if (queryTerms.has(term) && !UNSEGMENTED_SCRIPT.test(term)) score += 1;
+  for (const term of terms(text)) if (queryTerms.has(term) && !UNSEGMENTED_SCRIPT.test(term)) score += 1;
   for (const term of queryTerms) if (UNSEGMENTED_SCRIPT.test(term)) score += text.split(term).length - 1;
   return score;
 }
@@ -62,7 +67,7 @@ export function readTranscriptSegment(db: Database, observation: SegmentObservat
   const empty = (mode: 'full' | 'scoped'): TranscriptSegment => ({
     observation_id: observation.id, prompt_number: promptNumber, mode, available: false, total_chunks: 0, omitted_chunks: 0, chunks: [],
   });
-  const queryTerms = new Set(terms(query ?? ''));
+  const queryTerms = new Set(terms(searchText(query ?? '')));
   const mode: 'full' | 'scoped' = queryTerms.size > 0 ? 'scoped' : 'full';
   if (promptNumber === null || promptNumber < 1) return empty(mode);
 
