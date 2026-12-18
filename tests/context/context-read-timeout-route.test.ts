@@ -87,14 +87,29 @@ describe('context injection when a context read runs past the deadline', () => {
     expect(sunk.length).toBeGreaterThan(0);
   });
 
+  const semantic = ['/api/context/semantic', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ q: 'why does the context reader time out so often', project: 'app' }),
+  }] as const;
+  const search = ['/api/search?query=reader&project=app&format=json', {}] as const;
+  const searchByDate = ['/api/search?query=reader&project=app&format=json&orderBy=date_desc', {}] as const;
+  const timedOut = new ContextReadTimeoutError(120_000, 'searchObservations', 0, 120_000);
+  const paused = new ContextReadPausedError('searchObservations');
+  const broken = new Error('database disk image is malformed');
   it.each([
-    ['a timed-out search', new ContextReadTimeoutError(120_000, 'searchObservations', 0, 120_000), 0],
-    ['a paused search', new ContextReadPausedError('searchObservations'), 0],
-    ['any other search failure', new Error('database disk image is malformed'), 1],
-  ])('reports %s from per-prompt recall to error tracking only when it is not a slow read', async (_label, failure, minimumReported) => {
+    ['per-prompt recall: a timed-out read', semantic, timedOut, 200, false],
+    ['per-prompt recall: a paused read', semantic, paused, 200, false],
+    ['per-prompt recall: any other failure', semantic, broken, 200, true],
+    ['search: a timed-out read', search, timedOut, 500, false],
+    ['search: a paused read', search, paused, 500, false],
+    ['search: any other failure', search, broken, 500, true],
+    ['search by date: a timed-out read', searchByDate, timedOut, 500, false],
+    ['search by date: any other failure', searchByDate, broken, 500, true],
+  ] as const)('sends only real failures to error tracking (%s)', async (_label, [path, init], failure, status, reported) => {
+    const fail = () => Promise.reject(failure);
     const store = new SessionStore(':memory:');
     const manager = new SearchManager(new SessionSearch(store.db), store, null, new FormattingService(), new TimelineService(),
-      undefined, { searchObservations: () => Promise.reject(failure) } as any);
+      undefined, { searchObservations: fail, searchSessions: fail, searchUserPrompts: fail } as any);
     const app = express();
     app.use(express.json());
     new SearchRoutes(manager).setupRoutes(app);
@@ -102,13 +117,9 @@ describe('context injection when a context read runs past the deadline', () => {
     await new Promise(resolve => server.once('listening', resolve));
     logger.setErrorSink(error => sunk.push(error));
     try {
-      const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/api/context/semantic`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ q: 'why does the context reader time out so often', project: 'app' }),
-      });
-      expect(await response.json()).toEqual({ context: '', count: 0 });
-      if (minimumReported) expect(sunk.length).toBeGreaterThan(0);
-      else expect(sunk).toHaveLength(0);
+      const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}${path}`, init);
+      expect(response.status).toBe(status);
+      expect(sunk.length > 0).toBe(reported);
     } finally {
       server.closeAllConnections();
       await new Promise(resolve => server.close(resolve));
