@@ -52,6 +52,9 @@ export const SAFETY_TIMEOUT_MS = 30000;
 export interface ReadJsonFromStdinOptions {
   safetyTimeoutMs?: number;
   stdin?: Readable;
+  /** Bound stdin accumulation so a host streaming a large tool result cannot
+   * exhaust the hook process memory before EOF or an early parse. Unset = no cap. */
+  maxStdinBytes?: number;
 }
 
 export async function readJsonFromStdin(options: ReadJsonFromStdinOptions = {}): Promise<unknown> {
@@ -114,8 +117,14 @@ export async function readJsonFromStdin(options: ReadJsonFromStdinOptions = {}):
       }
     }, safetyTimeoutMs);
 
+    const maxStdinBytes = options.maxStdinBytes;
+
     const onData = (chunk: Buffer | string) => {
       input += chunk;
+      if (maxStdinBytes !== undefined && Buffer.byteLength(input, 'utf8') > maxStdinBytes) {
+        rejectWith(new Error(`stdin exceeds the ${maxStdinBytes} byte cap`));
+        return;
+      }
 
       // EOF and the safety timeout still parse whatever arrived, so other
       // JSON values are read as before; only the early resolve is gated.
