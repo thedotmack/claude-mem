@@ -90,12 +90,19 @@ export interface MemGetObservationsRequest {
   readonly project?: string
 }
 
+/** Size caps so a single mem_save cannot burn the paid-send budget with an oversized payload. */
+export const MAX_SAVE_TEXT_BYTES = 64 * 1024
+export const MAX_SAVE_METADATA_BYTES = 16 * 1024
+export const MAX_SAVE_IDEMPOTENCY_KEY_BYTES = 128
+
 export interface MemSaveRequest {
   readonly text: string
   readonly title?: string
   readonly project?: string
   readonly cwd?: string
   readonly metadata?: Readonly<Record<string, unknown>>
+  /** Client-generated idempotency key: repeated saves with the same key are not re-billed. */
+  readonly idempotencyKey?: string
 }
 
 export interface MemSaveResult {

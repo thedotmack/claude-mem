@@ -4,9 +4,15 @@
  * @module dsh-claude-mem/tools
  */
 
+import { MemError } from './types.js'
 import type { Context } from './sdk-contract.js'
 import { defineTool } from './vendor/sdk.mjs'
 import type { WorkerClient } from './worker.js'
+import {
+  MAX_SAVE_IDEMPOTENCY_KEY_BYTES,
+  MAX_SAVE_METADATA_BYTES,
+  MAX_SAVE_TEXT_BYTES,
+} from './types.js'
 import type {
   MemGetObservationsRequest,
   MemObservation,
@@ -305,6 +311,10 @@ function applySaveTool(ctx: Context, worker: WorkerClient, timeoutMs: number): v
       title: { type: 'string', description: 'Optional title.' },
       project: { type: 'string', description: 'Optional project.' },
       metadata: { type: 'object', additionalProperties: true, description: 'Optional free-form metadata.' },
+      idempotencyKey: {
+        type: 'string',
+        description: 'Optional idempotency key. Repeated saves with the same key are not re-billed.',
+      },
     },
     output: {
       schema: {
@@ -323,11 +333,28 @@ function applySaveTool(ctx: Context, worker: WorkerClient, timeoutMs: number): v
     timeoutMs,
     isConcurrencySafe: () => true,
     async execute(args, exec) {
+      const textBytes = Buffer.byteLength(args.text, 'utf8')
+      if (textBytes > MAX_SAVE_TEXT_BYTES) {
+        throw new MemError(`memory text exceeds ${MAX_SAVE_TEXT_BYTES} bytes`, 'MEM_TOO_LARGE')
+      }
+      if (args.metadata !== undefined) {
+        const metadataBytes = Buffer.byteLength(JSON.stringify(args.metadata), 'utf8')
+        if (metadataBytes > MAX_SAVE_METADATA_BYTES) {
+          throw new MemError(`memory metadata exceeds ${MAX_SAVE_METADATA_BYTES} bytes`, 'MEM_TOO_LARGE')
+        }
+      }
+      if (args.idempotencyKey !== undefined) {
+        const keyBytes = Buffer.byteLength(args.idempotencyKey, 'utf8')
+        if (keyBytes > MAX_SAVE_IDEMPOTENCY_KEY_BYTES) {
+          throw new MemError(`idempotency key exceeds ${MAX_SAVE_IDEMPOTENCY_KEY_BYTES} bytes`, 'MEM_TOO_LARGE')
+        }
+      }
       const input: MemSaveRequest = {
         text: args.text.trim(),
         ...args.title !== undefined ? { title: args.title } : {},
         ...args.project !== undefined ? { project: args.project } : {},
         ...args.metadata !== undefined ? { metadata: args.metadata } : {},
+        ...args.idempotencyKey !== undefined ? { idempotencyKey: args.idempotencyKey } : {},
       }
       return await worker.save(input, exec.signal)
     },
