@@ -69,6 +69,17 @@ test('compact fallback fits an 80-column Codex hook line', () => {
   expect(('↳ Hook · ' + line).length).toBeLessThan(80);
 });
 
+test('a skipped native panel still leaves the menu and recap commands visible', () => {
+  for (const command of ['/2026', '$claude-mem:2026']) {
+    for (const kind of ['welcome', 'compact']) {
+      const line = campaign.message(kind, { total: 123456, active: 123 }, command, true);
+      expect(line).toContain(command);
+      expect(line).toContain('npx claude-mem@latest 2026 --menu');
+      expect(('↳ Hook · ' + line).length).toBeLessThan(80);
+    }
+  }
+});
+
 test('completion and dismissal are durable and idempotent', () => {
   const root = profile();
   expect(campaign.stop(root, now)).toBe(true);

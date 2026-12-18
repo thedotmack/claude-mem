@@ -76,9 +76,12 @@ function copy(kind, stats) {
     kind === 'discovery' ? 'Remember what you built this year?' : 'One last look at your 2026.';
   return { headline, summary };
 }
-function message(kind, stats, command) {
+const menuCommand = 'npx claude-mem@latest 2026 --menu';
+function message(kind, stats, command, panel = false) {
+  // The foreground window can change before a detached panel opens.
+  if (panel) return '❄ Wrapped · ' + command + ' · ' + menuCommand;
   const { headline, summary } = copy(kind, stats);
-  const options = 'Options → npx claude-mem@latest 2026 --menu';
+  const options = 'Options → ' + menuCommand;
   if (kind === 'compact') return '❄ Wrapped · ' + summary.replace(/ of building$/, '') + ' → ' + command;
   return ['✳ ' + headline.replace(/^🎁 /, ''), summary, 'View recap → ' + command + ' · ' + options].join('\n');
 }
@@ -155,9 +158,7 @@ async function offer(root, compact, codex) {
       try { releaseSkipped(root, kind, stamp); } catch {} // Preserve host output on a locked profile.
     });
     panel.unref();
-    // A policy-restricted Windows host can still use the local menu.
-    return '❄ CMEM Wrapped · ' + command +
-      (process.platform === 'win32' ? ' · Options → npx claude-mem@latest 2026 --menu' : '');
+    return message(kind, stats, command, true);
   }
   return message(kind, stats, command);
 }
