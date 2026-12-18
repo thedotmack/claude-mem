@@ -152,6 +152,7 @@ describe('resolveOpenAICompatConfig', () => {
     ['ruapi', 'https://www.ruapi.ai/v1', 'deepseek-flash'],
     ['inference', 'https://api.inference.net/v1', 'deepseek-v4.1-flash-1017'],
     ['cheaper-inference', 'https://api.cheaperinference.com/v1', 'gpt-5.4-mini'],
+    ['niceai', 'https://api.niceai.dev/v1', 'gpt-6.2-sol'],
     ['atlara', 'https://api.atlara.ai/v1', 'DeepSeek-V4.1-Flash'],
   ])('resolves %s with its hosted endpoint and default model', (id, baseUrl, defaultModel) => {
     process.env.CLAUDE_MEM_OPENAI_COMPAT_PRESET = id;
