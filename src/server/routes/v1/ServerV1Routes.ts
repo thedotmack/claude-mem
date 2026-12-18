@@ -348,6 +348,7 @@ export class ServerV1Routes implements RouteHandler {
       action,
       targetType: targetId ? action.split('.')[0] : null,
       targetId,
+      metadata: { requestId: req.requestId ?? undefined },
     });
   }
 }
