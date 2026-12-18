@@ -36,12 +36,14 @@ const GIT_TIMEOUT_MS = 5_000;
 const MAX_LANDED_CHECKS = 16;
 /** Above this many unmerged commits on other branches, show everything rather than bind a huge list. */
 export const MAX_HIDDEN_COMMITS = 20_000;
-const MAX_GIT_OUTPUT_BYTES = (MAX_HIDDEN_COMMITS + 2) * 65 + 1024 * 64;
+/** Each listed commit comes with its parents: room for a commit and two parents per line. */
+const MAX_GIT_OUTPUT_BYTES = (MAX_HIDDEN_COMMITS + 2) * 65 * 3 + 1024 * 64;
 /** Repeated reads in one burst (context, search, timeline) share one git pass. */
 const RESULT_TTL_MS = 2_000;
 const CACHE_LIMIT = 32;
 
-interface GitResult { ok: boolean; stdout: string }
+/** `code` is git's exit code, null when it could not run, was killed or overflowed. */
+interface GitResult { ok: boolean; stdout: string; code: number | null }
 
 function runGit(cwd: string, args: string[], stdin?: string): Promise<GitResult> {
   return new Promise<GitResult>(resolve => {
@@ -55,7 +57,7 @@ function runGit(cwd: string, args: string[], stdin?: string): Promise<GitResult>
     const child = spawn('git', ['-C', cwd, ...args], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
     const timer = setTimeout(() => {
       child.kill('SIGKILL');
-      settle({ ok: false, stdout: '' });
+      settle({ ok: false, stdout: '', code: null });
     }, GIT_TIMEOUT_MS);
     let stdout = '';
     child.stdout?.setEncoding('utf8');
@@ -63,14 +65,14 @@ function runGit(cwd: string, args: string[], stdin?: string): Promise<GitResult>
       stdout += chunk;
       if (stdout.length > MAX_GIT_OUTPUT_BYTES) {
         child.kill('SIGKILL');
-        settle({ ok: false, stdout: '' });
+        settle({ ok: false, stdout: '', code: null });
       }
     });
-    child.on('error', () => settle({ ok: false, stdout: '' }));
-    child.on('close', code => settle({ ok: code === 0, stdout }));
+    child.on('error', () => settle({ ok: false, stdout: '', code: null }));
+    child.on('close', code => settle({ ok: code === 0, stdout, code }));
     child.stdin?.on('error', () => {});
     child.stdin?.end(stdin ?? '');
-  }).catch(() => ({ ok: false, stdout: '' }));
+  }).catch(() => ({ ok: false, stdout: '', code: null }));
 }
 
 /** Tips of live local branches other than HEAD's. A branch whose upstream is gone was usually merged and deleted. */
@@ -86,11 +88,13 @@ function liveOtherBranchTips(forEachRef: string, currentRef: string, headSha: st
 }
 
 /**
- * Tips whose changes are already in HEAD: merging one into HEAD would leave
- * HEAD's tree as it is. That is what a squash or rebase merge leaves behind,
- * since the branch's own commits never enter HEAD's history. A conflict, an
- * unrelated history, a git without `merge-tree --write-tree` (before 2.38), an
- * error or a timeout counts as not landed, so the branch stays hidden.
+ * Tips whose changes are already in HEAD: the branch changes something since
+ * it forked, and merging it into HEAD would leave HEAD's tree as it is. That
+ * is what a squash or rebase merge leaves behind, since the branch's own
+ * commits never enter HEAD's history. A branch with no net change (empty
+ * commits, or a change and its revert) is not landed. A conflict, an unrelated
+ * history, a git without `merge-tree --write-tree` (before 2.38), an error or a
+ * timeout counts as not landed, so the branch stays hidden.
  * `merge-tree` stores the trees it builds; for a landed branch they already
  * exist, for any other they are unreachable objects that `git gc` prunes.
  */
@@ -103,10 +107,46 @@ async function landedTips(repoRoot: string, headSha: string, tips: string[]): Pr
   ]);
   const tree = headTree.stdout.trim();
   if (!headTree.ok || !tree) return [];
-  return checked.filter((_, i) => merges[i].ok && merges[i].stdout.split('\n', 1)[0] === tree);
+  const merged = checked.filter((_, i) => merges[i].ok && merges[i].stdout.split('\n', 1)[0] === tree);
+  // `diff --quiet` exits 1 when the branch changed something since its fork point.
+  const changed = await Promise.all(merged.map(tip => runGit(repoRoot, [
+    'diff', '--quiet', '--no-ext-diff', '--no-textconv', `${headSha}...${tip}`,
+  ])));
+  return merged.filter((_, i) => changed[i].code === 1);
 }
 
-async function computeHiddenCommits(repoRoot: string, branch: string, headSha: string): Promise<string[] | null> {
+/**
+ * Commits reachable from a live tip in the listed graph (`rev-list --parents`
+ * output: commits outside HEAD's history with their parents). The walk does
+ * not go through a landed tip, so a branch built on a landed one keeps only
+ * its own commits hidden; a landed tip never uncovers the commits of a branch
+ * that does not reach it.
+ */
+function reachableFromLive(listed: string, live: string[], landed: Set<string>): string[] {
+  const parents = new Map<string, string[]>();
+  for (const line of listed.split('\n')) {
+    const [sha, ...rest] = line.split(' ').filter(part => part.length > 0);
+    if (sha) parents.set(sha, rest);
+  }
+  const seen = new Set<string>();
+  const stack = [...live];
+  while (stack.length > 0) {
+    const sha = stack.pop()!;
+    if (seen.has(sha) || landed.has(sha) || !parents.has(sha)) continue;
+    seen.add(sha);
+    stack.push(...parents.get(sha)!);
+  }
+  return [...seen];
+}
+
+interface HiddenCommits {
+  /** Commits whose memories stay hidden. */
+  hidden: string[];
+  /** Some other live branch has commits outside HEAD's history, landed or not. */
+  outsideHistory: boolean;
+}
+
+async function computeHiddenCommits(repoRoot: string, branch: string, headSha: string): Promise<HiddenCommits | null> {
   const shallow = await runGit(repoRoot, ['rev-parse', '--is-shallow-repository']);
   if (!shallow.ok || shallow.stdout.trim() !== 'false') return null;
 
@@ -116,28 +156,26 @@ async function computeHiddenCommits(repoRoot: string, branch: string, headSha: s
   ]);
   if (!refs.ok) return null;
   const tips = liveOtherBranchTips(refs.stdout, `refs/heads/${branch}`, headSha);
-  if (tips.length === 0) return [];
+  if (tips.length === 0) return { hidden: [], outsideHistory: false };
   const landed = new Set(await landedTips(repoRoot, headSha, tips));
   const live = tips.filter(tip => !landed.has(tip));
-  if (live.length === 0) return [];
+  if (live.length === 0) return { hidden: [], outsideHistory: true };
 
-  // Commits on the other live branches that neither this checkout's history
-  // nor a landed branch has.
+  // Commits on the other live branches that this checkout's history lacks.
   const listed = await runGit(
     repoRoot,
-    ['rev-list', `--max-count=${MAX_HIDDEN_COMMITS + 1}`, '--stdin'],
-    [...live, `^${headSha}`, ...[...landed].map(tip => `^${tip}`)].join('\n') + '\n',
+    ['rev-list', '--parents', `--max-count=${MAX_HIDDEN_COMMITS + 1}`, '--stdin'],
+    [...live, `^${headSha}`].join('\n') + '\n',
   );
   if (!listed.ok) return null;
-  const hidden = listed.stdout.split('\n').filter(line => line.length > 0);
-  if (hidden.length > MAX_HIDDEN_COMMITS) return null;
-  return hidden;
+  if (listed.stdout.split('\n').filter(line => line.length > 0).length > MAX_HIDDEN_COMMITS) return null;
+  return { hidden: reachableFromLive(listed.stdout, live, landed).sort(), outsideHistory: true };
 }
 
-interface CacheEntry { at: number; value: Promise<string[] | null> }
+interface CacheEntry { at: number; value: Promise<HiddenCommits | null> }
 const cache = new Map<string, CacheEntry>();
 
-function cachedHiddenCommits(repoRoot: string, branch: string, headSha: string, now: number): Promise<string[] | null> {
+function cachedHiddenCommits(repoRoot: string, branch: string, headSha: string, now: number): Promise<HiddenCommits | null> {
   const key = `${repoRoot}\0${branch}\0${headSha}`;
   const hit = cache.get(key);
   if (hit && now - hit.at < RESULT_TTL_MS) return hit.value;
@@ -188,7 +226,7 @@ export async function resolveBranchScope(
   try {
     const head = options.head !== undefined ? options.head : readBranchHead(cwd);
     if (!head) return null;
-    const hidden = await cachedHiddenCommits(head.repoRoot, head.branch, head.headSha, options.now ?? Date.now());
+    const hidden = (await cachedHiddenCommits(head.repoRoot, head.branch, head.headSha, options.now ?? Date.now()))?.hidden;
     if (!hidden || hidden.length === 0) return null;
     const stamped = options.stamped?.();
     const relevant = stamped ? hidden.filter(sha => stamped.has(sha)) : hidden;
@@ -199,6 +237,23 @@ export async function resolveBranchScope(
       error: error instanceof Error ? error.message : String(error),
     });
     return null;
+  }
+}
+
+/**
+ * True when another live local branch has commits outside HEAD's history,
+ * whether or not its changes already landed. For reads that carry no commit
+ * stamp (archived transcript events): they cannot be cut to the hidden
+ * commits, and a content check must not open them. False whenever
+ * resolveBranchScope would show everything without looking at branches.
+ */
+export async function otherBranchesOutsideHistory(head: BranchHead, setting?: string): Promise<boolean> {
+  if (setting === 'false') return false;
+  try {
+    const result = await cachedHiddenCommits(head.repoRoot, head.branch, head.headSha, Date.now());
+    return result?.outsideHistory === true;
+  } catch {
+    return false;
   }
 }
 

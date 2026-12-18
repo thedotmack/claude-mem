@@ -20,7 +20,7 @@ import { isTrustedMediaRead } from './MediaRoutes.js';
 import { isTranscriptArchiveEnabled } from '../../../../shared/archived-turn.js';
 import { projectReadKeysFor } from '../../search/project-where-filter.js';
 import { readArchivedTurn, searchArchivedEvents } from '../../../sqlite/transcript-archive.js';
-import { resolveBranchScope } from '../../../git/branch-visibility.js';
+import { otherBranchesOutsideHistory } from '../../../git/branch-visibility.js';
 import { formatTranscriptMatches } from '../../../../shared/transcript-archive-format.js';
 import { isForeignBrowserRead, isForeignLoopbackBrowserWrite, isOwnViewerOrigin } from './SettingsRoutes.js';
 import { logger } from '../../../../utils/logger.js';
@@ -542,9 +542,11 @@ export class SearchRoutes extends BaseRouteHandler {
     const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
     if (!isTranscriptArchiveEnabled(settings)) return [];
     const head = parseBranchHead(args.headRepo, args.headBranch, args.headSha, args.headRefs);
-    // Transcript events do not carry commit stamps. Never widen a scoped read.
+    // Transcript events do not carry commit stamps. Never widen a scoped read:
+    // any other branch outside HEAD's history closes it, even one whose
+    // changes already landed, since that judgment compares content only.
     if (!head && (args.headRepo || args.headBranch || args.headSha)) return [];
-    if (head && await resolveBranchScope(null, { head, setting: settings.CLAUDE_MEM_BRANCH_SCOPED_MEMORY })) return [];
+    if (head && await otherBranchesOutsideHistory(head, settings.CLAUDE_MEM_BRANCH_SCOPED_MEMORY)) return [];
     // Resolve aliases of the single named project, never an arbitrary projects list.
     const projects = projectReadKeysFor(this.searchManager.getSessionStore(), args.project.trim(), undefined);
     if (projects.some(key => isProjectExcluded(key, settings.CLAUDE_MEM_EXCLUDED_PROJECTS))) return [];

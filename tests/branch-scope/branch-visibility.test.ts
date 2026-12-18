@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { Database } from 'bun:sqlite';
-import { resolveBranchScope, branchScopeSql, cutBranchScopeToStamped, resetBranchScopeCacheForTests } from '../../src/services/git/branch-visibility.js';
+import { resolveBranchScope, branchScopeSql, cutBranchScopeToStamped, otherBranchesOutsideHistory, resetBranchScopeCacheForTests } from '../../src/services/git/branch-visibility.js';
 import { parseBranchHead, readBranchHead } from '../../src/utils/git-head.js';
 
 let root: string;
@@ -155,6 +155,78 @@ describe('resolveBranchScope', () => {
         git(other, ...id, 'commit', '-q', '-m', 'Feature (#1)');
       });
       expect((await resolveBranchScope(r.dir))?.hiddenCommitShas).toEqual([followUp]);
+    });
+
+    it('keeps a branch with no net change hidden (empty commit, or a change and its revert)', async () => {
+      const r = published();
+      landOnMain(r, () => {});
+      git(r.dir, 'checkout', '-q', '-b', 'empty', 'main');
+      git(r.dir, ...id, 'commit', '-q', '--allow-empty', '-m', 'empty');
+      const empty = git(r.dir, 'rev-parse', 'HEAD');
+      git(r.dir, 'checkout', '-q', '-b', 'reverted', 'main');
+      const change = commit(r.dir, 'reverted-change');
+      git(r.dir, ...id, 'revert', '--no-edit', 'HEAD');
+      const revert = git(r.dir, 'rev-parse', 'HEAD');
+      git(r.dir, 'checkout', '-q', 'main');
+      git(r.dir, 'branch', '-q', '-D', 'feature');
+      resetBranchScopeCacheForTests();
+      expect((await resolveBranchScope(r.dir))?.hiddenCommitShas.sort()).toEqual([empty, change, revert].sort());
+    });
+
+    // `feature` adds cache.ts; main adds its own cache.ts, so merging feature
+    // conflicts and feature is not landed. `undo` starts from feature.
+    function conflictingFeatureWithUndo(undo: (dir: string) => void): { dir: string; feature: string } {
+      const dir = path.join(root, 'undo-repo');
+      execFileSync('mkdir', ['-p', dir]);
+      git(dir, 'init', '-q', '-b', 'main');
+      commit(dir, 'base');
+      git(dir, 'checkout', '-q', '-b', 'feature');
+      writeFileSync(path.join(dir, 'cache.ts'), 'export const ttl = 60;\n');
+      git(dir, 'add', '.');
+      git(dir, ...id, 'commit', '-q', '-m', 'cache ttl 60');
+      const feature = git(dir, 'rev-parse', 'HEAD');
+      git(dir, 'checkout', '-q', '-b', 'undo');
+      git(dir, ...id, 'revert', '--no-edit', 'HEAD');
+      undo(dir);
+      git(dir, 'checkout', '-q', 'main');
+      writeFileSync(path.join(dir, 'cache.ts'), 'export const ttl = 120;\n');
+      git(dir, 'add', '.');
+      git(dir, ...id, 'commit', '-q', '-m', 'cache ttl 120');
+      return { dir, feature };
+    }
+
+    it('keeps a conflicting branch hidden when another branch built on it reverts it', async () => {
+      const r = conflictingFeatureWithUndo(() => {});
+      expect((await resolveBranchScope(r.dir))?.hiddenCommitShas).toContain(r.feature);
+    });
+
+    it('keeps a conflicting branch hidden when a landed branch is built on it', async () => {
+      // `undo` reverts feature and adds other.txt; main gets other.txt too, so
+      // undo has landed. Its history still holds feature's commit.
+      const r = conflictingFeatureWithUndo(dir => {
+        commit(dir, 'other');
+      });
+      git(r.dir, 'checkout', '-q', 'main');
+      writeFileSync(path.join(r.dir, 'other.txt'), 'other');
+      git(r.dir, 'add', '.');
+      git(r.dir, ...id, 'commit', '-q', '-m', 'other (#2)');
+      resetBranchScopeCacheForTests();
+      expect((await resolveBranchScope(r.dir))?.hiddenCommitShas).toEqual([r.feature]);
+    });
+
+    it('still reports other branch work outside history for unstamped reads', async () => {
+      const r = published();
+      landOnMain(r, other => {
+        git(other, 'merge', '-q', '--squash', 'origin/feature');
+        git(other, ...id, 'commit', '-q', '-m', 'Feature (#1)');
+      });
+      const head = readBranchHead(r.dir)!;
+      expect(await resolveBranchScope(r.dir)).toBeNull();
+      expect(await otherBranchesOutsideHistory(head)).toBe(true);
+      expect(await otherBranchesOutsideHistory(head, 'false')).toBe(false);
+      git(r.dir, 'branch', '-q', '-D', 'feature');
+      resetBranchScopeCacheForTests();
+      expect(await otherBranchesOutsideHistory(head)).toBe(false);
     });
 
     it('checks at most 16 branches for having landed; the rest stay hidden', async () => {
