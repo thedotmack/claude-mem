@@ -1,0 +1,129 @@
+'use strict';
+// Shared by the Bun hook and the standalone review. Never consult a project's
+// files, a remote flag service or an arbitrary link from the environment.
+const fs = require('node:fs');
+const { join } = require('node:path');
+const { spawn } = require('node:child_process');
+const day = 86400000;
+const end = Date.parse('2027-01-13T08:00:00Z');
+function destination(raw) {
+  if (typeof raw !== 'string') return '';
+  return /^https:\/\/x\.com\/Claude_Memory\/status\/[1-9][0-9]{0,19}$/.test(raw) ? raw : '';
+}
+function campaign(env = process.env, now = Date.now()) {
+  if (env.CLAUDE_MEM_ANNOUNCEMENTS === 'off' || env.CI || env.SSH_TTY || env.SSH_CONNECTION ||
+      now >= end || now < Date.parse('2026-12-18T00:00:00Z')) return '';
+  try {
+    return destination(JSON.parse(fs.readFileSync(join(__dirname, 'launch.json'), 'utf8')).postUrl);
+  } catch { return ''; }
+}
+
+// One ledger per local profile. Never modify the memory DB. The hook and
+// renderer both run in Bun. No long-lived connections or network traffic.
+function ledger(root, action) {
+  const { Database } = require('bun:sqlite');
+  const folder = join(root, 'year-in-review');
+  fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+  const st = fs.lstatSync(folder);
+  if (!st.isDirectory() || (process.getuid && (st.uid !== process.getuid() || st.mode & 0o077))) return;
+  const file = join(folder, 'announcements-2026.sqlite');
+  if (fs.existsSync(file) && !fs.lstatSync(file).isFile()) return;
+  const db = new Database(file, { create: true });
+  try {
+    db.exec('PRAGMA busy_timeout=25; CREATE TABLE IF NOT EXISTS events(kind TEXT PRIMARY KEY, at INTEGER NOT NULL)');
+    return db.transaction(() => action(db)).immediate();
+  } finally { db.close(); }
+}
+function stop(root, now = Date.now()) {
+  return ledger(root, db => db.run("INSERT OR IGNORE INTO events VALUES ('stop', ?)", now).changes === 1);
+}
+// Welcome → first eligible compact → day three → day seven. Skip missed
+// reminders. A dismissal or successful recap permanently closes this campaign.
+function next(events, compact, now) {
+  if (now >= end || events.length >= 4 || events.some(e => e.kind === 'stop')) return '';
+  if (!events.length) return compact ? '' : 'welcome';
+  if (now - events.at(-1).at < day) return '';
+  const age = now - events[0].at;
+  const seen = kind => events.some(e => e.kind === kind);
+  if (age >= 6 * day) return seen('final') ? '' : 'final';
+  if (age >= 2 * day) return seen('discovery') ? '' : 'discovery';
+  return compact && !seen('compact') ? 'compact' : '';
+}
+function due(db, compact, now) {
+  return next(db.query('SELECT kind, at FROM events ORDER BY at').all(), compact, now);
+}
+function claim(root, compact, now) {
+  return ledger(root, db => {
+    const kind = due(db, compact, now);
+    if (kind) db.run('INSERT INTO events VALUES (?, ?)', kind, now);
+    return kind;
+  });
+}
+function copy(kind, stats) {
+  const count = stats.total.toLocaleString('en-US');
+  const summary = count + (stats.total === 1 ? ' memory' : ' memories') + ' · ' +
+    stats.active + (stats.active === 1 ? ' day' : ' days') + ' of building';
+  const headline = kind === 'welcome' ? '🎁 Your 2026 CMEM Wrapped is ready.' :
+    kind === 'discovery' ? 'Remember what you built this year?' : 'One last look at your 2026.';
+  return { headline, summary };
+}
+function message(kind, stats, command) {
+  const { headline, summary } = copy(kind, stats);
+  const hide = 'Hide: npx claude-mem@latest 2026 --dismiss';
+  if (kind === 'compact') return '❄ Wrapped · ' + summary + ' → ' + command + ' · ' + hide;
+  const reveal = stats.style ? 'What kind of developer are you?' : 'See your year in code.';
+  return ['✳ CLAUDE-MEM   ✦   WINTER / 26', headline, summary, reveal + ' → Run ' + command, hide].join('\n');
+}
+
+// Never hold a session up for a large database. Let the renderer warm a
+// private aggregate-only cache if this hook runs out of time.
+async function statsFor(root, now) {
+  const { dev, ino } = fs.statSync(join(root, 'claude-mem.db'));
+  const key = dev + ':' + ino;
+  const cached = () => ledger(root, db => {
+    db.exec('CREATE TABLE IF NOT EXISTS stats(id INTEGER PRIMARY KEY, stamp INTEGER, profile TEXT, total INTEGER, active INTEGER, style INTEGER)');
+    return db.query('SELECT total, active, style FROM stats WHERE id=1 AND profile=? AND stamp BETWEEN ? AND ?')
+      .get(key, now - day, now);
+  });
+  const hit = cached();
+  if (hit) return hit;
+  const start = ledger(root, db => db.run("INSERT INTO stats(id,stamp) VALUES (2,?) ON CONFLICT(id) DO UPDATE SET stamp=excluded.stamp WHERE stamp < ?",
+    now, now - 60000).changes);
+  if (!start) return;
+  const child = spawn(process.execPath, ['--no-env-file', join(__dirname, 'announcement-stats.mjs'), String(now)], {
+    cwd: __dirname, stdio: 'ignore', detached: true, windowsHide: true,
+    env: { ...process.env, CLAUDE_MEM_DATA_DIR: root },
+  });
+  await new Promise(resolve => {
+    const timer = setTimeout(done, 180);
+    function done() { clearTimeout(timer); child.unref(); resolve(); }
+    child.once('error', done);
+    child.once('exit', done);
+  });
+  return cached();
+}
+async function offer(root, compact, codex) {
+  if (!campaign() || !fs.existsSync(join(root, 'claude-mem.db'))) return '';
+  if (!ledger(root, db => due(db, compact, Date.now()))) return '';
+  const stats = await statsFor(root, Date.now());
+  if (!stats || !stats.total || !stats.active) return '';
+  const kind = claim(root, compact, Date.now());
+  if (!kind) return '';
+  const command = codex ? '$claude-mem:2026' : '/2026';
+  const host = codex ? 'com.openai.codex' : 'com.anthropic.claudefordesktop';
+  const desktop = process.env.__CFBundleIdentifier === host || (codex
+    ? process.env.CODEX_INTERNAL_ORIGINATOR_OVERRIDE === 'Codex Desktop'
+    : process.env.CLAUDE_CODE_ENTRYPOINT === 'claude-desktop');
+  if (process.platform === 'darwin' && desktop && process.env.CLAUDE_MEM_WRAPPED_PANEL !== 'off') {
+    const { headline, summary } = copy(kind, stats);
+    const panel = spawn(process.execPath, ['--no-env-file', join(__dirname, 'announcement-panel.mjs'),
+      host, command, headline, summary, compact ? 'compact' : ''], {
+      cwd: __dirname, env: { ...process.env, CLAUDE_MEM_DATA_DIR: root }, detached: true, stdio: 'ignore',
+    });
+    panel.on('error', () => {});
+    panel.unref();
+    return '❄ CMEM Wrapped · ' + command + ' · Hide: npx claude-mem@latest 2026 --dismiss';
+  }
+  return message(kind, stats, command);
+}
+module.exports = { destination, campaign, stop, next, claim, message, offer, ledger, end };

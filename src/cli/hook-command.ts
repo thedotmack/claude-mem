@@ -6,6 +6,7 @@
  * and the result goes back in the form that agent expects. A hook must never
  * stall or break the agent's session, so every failure path exits gracefully.
  */
+import { appendWrappedAnnouncement } from './wrapped-announcement.js';
 import { CODEX_POST_TOOL_USE_BUDGET_MS, withinHookDeadline } from './hook-deadline.js';
 import { readJsonFromStdin } from './stdin-reader.js';
 import { getPlatformAdapter } from './adapters/index.js';
@@ -108,6 +109,7 @@ async function executeHookPipeline(
   let result: HookResult;
   try {
     result = await handler.execute(input);
+    await appendWrappedAnnouncement(input, event, result);
     // MODEL_CONTEXT: the only stdout JSON emit, via the platform adapter.
     emitModelContext(adapter, result, { event, deadlineAt: hookDeadlineAt });
     delivered = await waitForModelContext();

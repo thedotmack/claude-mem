@@ -1,0 +1,126 @@
+import { afterEach, expect, test, setSystemTime } from 'bun:test';
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { appendWrappedAnnouncement } from '../../src/cli/wrapped-announcement.ts';
+import { codexAdapter } from '../../src/cli/adapters/codex.ts';
+import { claudeCodeAdapter } from '../../src/cli/adapters/claude-code.ts';
+import { fill } from './fixture.mjs';
+import campaign from '../../plugin/skills/2026/scripts/announcement.cjs';
+
+const base = join(import.meta.dir, '../../plugin/skills/2026');
+const post = 'https://x.com/Claude_Memory/status/123456789';
+const day = 86400000;
+const now = Date.parse('2026-12-21T17:00:00Z');
+const roots: string[] = [];
+const saved = { ...process.env };
+function profile() {
+  const root = mkdtempSync(join(tmpdir(), 'wrapped-test-'));
+  roots.push(root);
+  return root;
+}
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+  for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
+  Object.assign(process.env, saved);
+  setSystemTime();
+});
+test('only a canonical launch post enables invitations', () => {
+  expect(campaign.destination(post)).toBe(post);
+  for (const raw of ['', post + '?x=1', post + '/other', post + '\n', post.replace('Claude_Memory', 'other'),
+    'javascript:alert(1)', 'https://x.com/Claude_Memory', null]) expect(campaign.destination(raw)).toBe('');
+});
+test('one profile shares the cooldown and skips missed slots', () => {
+  const root = profile();
+  const claim = (d: number, compact = false) => campaign.claim(root, compact, now + d * day);
+  expect(claim(0, true)).toBe('');
+  expect(claim(0)).toBe('welcome');
+  expect(claim(0.99, true)).toBe('');
+  expect(claim(1, true)).toBe('compact');
+  expect(claim(2)).toBe('discovery');
+  expect(claim(3, true)).toBe('');
+  expect(claim(6)).toBe('final');
+  expect(claim(7)).toBe('');
+  const other = profile();
+  expect(campaign.claim(other, false, now)).toBe('welcome');
+  expect(campaign.claim(other, true, now + 7 * day)).toBe('final');
+  expect(campaign.claim(other, true, now + 8 * day)).toBe('');
+  expect(campaign.claim(profile(), false, campaign.end)).toBe('');
+});
+test('completion and dismissal are durable and idempotent', () => {
+  const root = profile();
+  expect(campaign.stop(root, now)).toBe(true);
+  expect(campaign.stop(root, now)).toBe(false);
+  expect(campaign.claim(root, false, now + day)).toBe('');
+});
+test('real local counts, user-only output, shared Claude/Codex suppression and compact', async () => {
+  const root = profile();
+  const scripts = join(root, 'skill/scripts');
+  cpSync(base, join(root, 'skill'), { recursive: true });
+  fill(root, 12);
+  process.env.CLAUDE_MEM_DATA_DIR = root;
+  process.env.CLAUDE_MEM_WRAPPED_PANEL = 'off';
+  for (const key of ['CI','SSH_CONNECTION','SSH_TTY','CLAUDE_MEM_ANNOUNCEMENTS','CLAUDE_MEM_INTERNAL']) delete process.env[key];
+  setSystemTime(now);
+  const hook = async (platform: string, event = 'context', extra = {}) => {
+    const result = { systemMessage: 'Original', hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: 'Only context' } };
+    await appendWrappedAnnouncement({ sessionId: 'test', cwd: root, platform, sessionSource: 'startup', ...extra }, event, result, scripts);
+    expect(result.hookSpecificOutput.additionalContext).toBe('Only context');
+    return result;
+  };
+  const config = join(scripts, 'launch.json');
+  writeFileSync(config, '{"postUrl":""}');
+  expect((await hook('codex')).systemMessage).toBe('Original');
+  writeFileSync(config, JSON.stringify({ postUrl: post }));
+  expect((await hook('claude-code','context',{ agentId:'child' })).systemMessage).toBe('Original');
+  expect((await hook('codex','context',{ sessionSource:'resume' })).systemMessage).toBe('Original');
+  process.env.SSH_TTY = '/dev/test';
+  expect((await hook('codex')).systemMessage).toBe('Original');
+  delete process.env.SSH_TTY;
+  let first = await hook('claude-code');
+  // A cold stats worker can finish after the hook's 180 ms wait.
+  for (let i = 0; i < 40 && first.systemMessage === 'Original'; i++) {
+    await Bun.sleep(50);
+    first = await hook('claude-code');
+  }
+  expect(claudeCodeAdapter.formatOutput(first).systemMessage).toContain('Original\n\n✳');
+  expect(first.systemMessage).toContain('/2026');
+  expect(first.systemMessage).toContain('12 memories');
+  expect(first.systemMessage).not.toContain('SENTINEL');
+  expect((await hook('codex')).systemMessage).toBe('Original');
+  setSystemTime(now + day);
+  expect(codexAdapter.formatOutput(await hook('codex','post-compact')).systemMessage).toContain('$claude-mem:2026');
+});
+test('renderer adds the CTA to one nonempty recap only and dismissal leaves review accessible', () => {
+  const root = profile();
+  const skill = join(root, 'skill');
+  cpSync(base, skill, { recursive: true });
+  fill(root, 12);
+  writeFileSync(join(skill,'scripts/launch.json'), JSON.stringify({ postUrl: post }));
+  const clock = join(root, 'clock.mjs');
+  writeFileSync(clock, 'Date.now = () => ' + now);
+  const run = (...args: string[]) => {
+    const child = spawnSync(process.execPath, ['--no-env-file','--preload',clock,join(skill,'scripts/review.mjs'), ...args], {
+      env: { ...process.env, CLAUDE_MEM_DATA_DIR: root, SSH_TTY:'', SSH_CONNECTION:'', CI:'', CLAUDE_MEM_ANNOUNCEMENTS:'', CMEM_REVIEW_NO_OPEN:'' },
+      encoding:'utf8',
+    });
+    expect(child.status).toBe(0);
+    return JSON.parse(child.stdout);
+  };
+  const first = run();
+  expect(first.empty).toBe(false);
+  expect(first.post).toBe(post);
+  expect(run().post).toBe('');
+  expect(run('--dismiss').dismissed).toBe(true);
+  expect(run().empty).toBe(false);
+});
+
+test.skipIf(process.platform !== 'darwin' || !!process.env.CI)('AppKit routes both buttons without showing the panel', () => {
+  for (const [tag, action] of [['1', 'open'], ['2', 'dismiss']]) {
+    const child = spawnSync('/usr/bin/osascript', ['-l', 'JavaScript', join(base, 'scripts/desktop-panel.js'),
+      'test', '/2026', 'Test', 'Test', '', tag], { encoding: 'utf8', timeout: 5000 });
+    expect(child.status).toBe(0);
+    expect(child.stdout.trim()).toBe(action);
+  }
+});

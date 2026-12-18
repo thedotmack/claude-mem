@@ -174,6 +174,16 @@
     <p id="share-note" role="status"></p>
     ${trial ? '' : cloud}`;
     imageActions(film.cards[0], 'identity-portrait', el('featured'), el('share-note'), true);
+    if (!data.sample && data.post && Date.now() < data.postExpiry) {
+      const support = document.createElement('a');
+      support.className = 'action support-post';
+      support.textContent = 'Support on X ↗';
+      support.href = data.post;
+      support.target = '_blank';
+      support.rel = 'noopener noreferrer';
+      support.setAttribute('aria-label', 'Open the Claude-Mem launch post on X. Reposting is optional.');
+      el('featured').parentElement.append(support);
+    }
     el('film').setAttribute(
       'aria-label',
       `It started with ${kinds[v.moments[0].kind][0].toLowerCase()} on ${date(v.first, true)}. ${summary}. ${discovery ? discovery.film + '. ' : ''}${cardDescription()}`,

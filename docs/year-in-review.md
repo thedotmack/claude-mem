@@ -33,3 +33,33 @@ If you set up local memory and have no previous Cloud Sync activity on this comp
 ## Other plugins
 
 The dedicated Cursor, Grok Bot, Cowork and OpenClaw plugins include instructions for using the terminal command. Each plugin needs its own update. A bot or remote workspace cannot read history from your personal computer through this command.
+
+## Wrapped launch handoff
+
+Keep `plugin/skills/2026/scripts/launch.json` blank until the video is public.
+Set only `postUrl` to the permalink from @Claude_Memory in the form
+`https://x.com/Claude_Memory/status/<numeric-id>`. Remove tracking parameters.
+An empty or invalid URL disables invitations and the X link. The recap still works.
+The file ships with the plugin. Changing it requires distributing an updated build.
+
+Before release, use a test profile with local 2026 history and approved hooks.
+Check Claude Code and Codex in a terminal and in their desktop coding sessions.
+
+1. Start a new session. Verify the local memory and active-day counts and try
+   `/2026` in Claude or `$claude-mem:2026` in Codex. Use a separate fresh profile
+   to test each first impression. Slow counts can defer the invitation to a later session.
+2. On a profile that hasn't opened the recap, check compaction after 24 hours.
+   All hosts using the same local data directory share four opportunities at most,
+   one per rolling day. After the welcome and optional compact reminder, follow-ups
+   are eligible on days three and seven. Missed slots are skipped.
+3. Verify the private recap opens and **Support on X** opens the exact public
+   post only on click. No automatic likes or reposts. A successful nonempty
+   interactive recap or dismissal ends reminders. The skill remains available.
+
+The host controls visibility of hook messages. Recognized foreground macOS
+desktop apps can also show a temporary floating panel. It doesn't change the
+composer. Set `CLAUDE_MEM_WRAPPED_PANEL=off` to use only hook messages.
+Use `npx claude-mem@latest 2026 --dismiss` to dismiss locally, or set
+`CLAUDE_MEM_ANNOUNCEMENTS=off` in the host environment. Timing and cached
+aggregate counts live in `year-in-review/announcements-2026.sqlite` under the
+local profile. The campaign ends January 13, 2027 at 08:00 UTC.

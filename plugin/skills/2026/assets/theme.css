@@ -686,3 +686,10 @@ th {
     transition: none !important;
   }
 }
+
+.action.support-post {
+  background: #ff913e;
+  color: #170c08;
+  border-color: transparent;
+}
+.action.support-post:hover { background: #ffaf70; }

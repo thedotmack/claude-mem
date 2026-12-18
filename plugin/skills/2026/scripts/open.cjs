@@ -69,7 +69,7 @@ function main() {
       'Claude-Mem needs Bun to read this device’s history. Repair the Claude-Mem installation and retry /2026.',
     );
   const args = ['--no-env-file', join(__dirname, 'review.mjs')];
-  if (process.argv.length === 3 && process.argv[2] === '--with-titles') args.push('--with-titles');
+  if (process.argv.length === 3 && ['--with-titles', '--dismiss'].includes(process.argv[2])) args.push(process.argv[2]);
   const sub = spawnSync(bun, args, {
     cwd: __dirname,
     encoding: 'utf8',
@@ -84,6 +84,10 @@ function main() {
   } catch {
     throw Error('The local review could not finish. Check that Claude-Mem and Bun are up to date, then retry /2026.');
   }
+  if (!sub.status && outcome.dismissed) {
+    console.log('Wrapped announcements dismissed for this profile.');
+    return;
+  }
   if (sub.status || !outcome.uri) throw Error(outcome.error || 'Unable to create your local review.');
   const uri = outcome.uri;
   const open = launch(uri);
@@ -92,7 +96,9 @@ function main() {
     : open
       ? 'Your 2026 recap is opening. Pick a card to share at the end.'
       : 'Your 2026 recap is ready. Pick a card to share at the end.';
-  console.log(msg + '\n[Claude-Mem 2026: Year in Review](<' + uri + '>)');
+  const post = require('./announcement.cjs').destination(outcome.post);
+  console.log(msg + '\n[Claude-Mem 2026: Year in Review](<' + uri + '>)' +
+    (post ? '\nEnjoyed Claude-Mem? [Support on X](' + post + ') · Reposting is optional.' : ''));
 }
 try {
   main();

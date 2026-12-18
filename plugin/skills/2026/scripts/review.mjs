@@ -1,3 +1,4 @@
+import announcement from './announcement.cjs';
 import { aggregate } from './summarize.mjs';
 import { JOURNEYS, CLOUD_VIEWS, cloudView, hasOwnReceipt } from './cloud.mjs';
 import { Database } from 'bun:sqlite';
@@ -209,7 +210,7 @@ function binary(file) {
 function source(file) {
   return fs.readFileSync(asset(file), 'utf8');
 }
-export function render(year, { sample = false } = {}) {
+export function render(year, { sample = false, post = '' } = {}) {
   const html = source('review.html'),
     styles = source('theme.css') + '\n' + source('cloud.css'),
     code =
@@ -220,7 +221,7 @@ export function render(year, { sample = false } = {}) {
   const sources = {
     // The HTML parser normalizes CRLF. Hash the normalized bundled script only.
     HASH: createHash('sha256').update(code).digest('base64'),
-    MODEL: Buffer.from(JSON.stringify({ ...year, sample })).toString('base64'),
+    MODEL: Buffer.from(JSON.stringify({ ...year, sample, post: sample ? '' : announcement.destination(post), postExpiry: announcement.end })).toString('base64'),
     FACE: binary('geist.woff2'),
     MONO: binary('geist-mono.woff2'),
     WORD: binary('wordmark.svg'),
@@ -266,11 +267,26 @@ export function savePrivate(html, root = join(homedir(), '.claude-mem')) {
 if (import.meta.main) {
   try {
     const root = dataDir();
+    if (process.argv[2] === '--dismiss') {
+      announcement.stop(root);
+      process.stdout.write(JSON.stringify({ dismissed: true }));
+      process.exit(0);
+    }
     const titles = process.argv.length === 3 && process.argv[2] === '--with-titles';
     const now = Date.now();
     const data = readYear(join(root, 'claude-mem.db'), now, { titles, cloud: cloudView(root, now) });
-    const filename = savePrivate(render(data), root);
-    process.stdout.write(JSON.stringify({ uri: pathToFileURL(filename).href, empty: data.views.all.total === 0 }));
+    const url = data.views.all.total && process.env.CMEM_REVIEW_NO_OPEN !== '1' ? announcement.campaign() : '';
+    let post = '';
+    if (url) {
+      try {
+        if (announcement.ledger(root, db => !db.query("SELECT 1 FROM events WHERE kind='stop'").get())) post = url;
+      } catch {} // A campaign failure must never prevent a private recap.
+    }
+    const filename = savePrivate(render(data, { post }), root);
+    if (post) {
+      try { if (!announcement.stop(root)) post = ''; } catch { post = ''; }
+    }
+    process.stdout.write(JSON.stringify({ uri: pathToFileURL(filename).href, post, empty: data.views.all.total === 0 }));
   } catch (e) {
     process.stdout.write(
       JSON.stringify({
