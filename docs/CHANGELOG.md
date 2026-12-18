@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [Unreleased]
+## [17.14.0] - 2026-12-18
 
 ## Memory works again for OpenRouter users on the default model, plus a local conversation archive and 23 more fixes
 
