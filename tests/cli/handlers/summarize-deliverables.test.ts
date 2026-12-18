@@ -425,6 +425,20 @@ describe('Stop hook deliverables capture', () => {
     expect(await spooledEntries('summarize')).toHaveLength(3);
   });
 
+  it('treats a loopback worker URL as another host only when an ingest token is set (#7432)', async () => {
+    const hookSettings = await import('../../../src/shared/hook-settings.js');
+    const { captureDeliverables } = await import('../../../src/cli/deliverables-capture.js');
+    const configured = hookSettings.loadFromFileOnce();
+    for (const [ingestToken, kind] of [['', 'deliverables'], ['token', 'remote_deliverables']] as const) {
+      makeTurn();
+      const settings = spyOn(hookSettings, 'loadFromFileOnce').mockReturnValue({ ...configured,
+        CLAUDE_MEM_WORKER_URL: 'http://127.0.0.1:37700', CLAUDE_MEM_WORKER_INGEST_TOKEN: ingestToken });
+      try { captureDeliverables(stopInput()); } finally { settings.mockRestore(); }
+      expect(await spooledEntries(kind)).toHaveLength(1);
+    }
+    expect(await spooledEntries('deliverables')).toHaveLength(1);
+  });
+
   it('copies the first 50 files of an over-full turn and reports the rest within the remote schema\'s bound', async () => {
     execFileSync('git', ['init', '-q'], { cwd: repo });
     writeFileSync(join(repo, '.gitignore'), '.scratch/\n');
