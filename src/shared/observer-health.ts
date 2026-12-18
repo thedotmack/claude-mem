@@ -236,7 +236,13 @@ export function readObserverHealth(filePath: string = defaultHealthFilePath()): 
     if (!existsSync(filePath)) return null;
     const parsed: unknown = JSON.parse(readFileSync(filePath, 'utf-8'));
     if (typeof parsed !== 'object' || parsed === null) return null;
-    return { ...EMPTY_STATE, ...(parsed as Partial<ObserverHealthState>) };
+    // Re-scrub on read: ledgers written before error scrubbing existed, or by
+    // older builds, may carry raw credentials into session-start context.
+    const scrubbed = { ...EMPTY_STATE, ...(parsed as Partial<ObserverHealthState>) };
+    if (scrubbed.lastErrorMessage) scrubbed.lastErrorMessage = scrubErrorMessage(scrubbed.lastErrorMessage);
+    if (scrubbed.lastErrorAction) scrubbed.lastErrorAction = scrubErrorMessage(scrubbed.lastErrorAction);
+    if (scrubbed.quotaCooldown?.message) scrubbed.quotaCooldown.message = scrubErrorMessage(scrubbed.quotaCooldown.message);
+    return scrubbed;
   } catch (error) {
     logger.warn('SESSION', 'Failed to read observer-health file', { filePath },
       error instanceof Error ? error : new Error(String(error)));
