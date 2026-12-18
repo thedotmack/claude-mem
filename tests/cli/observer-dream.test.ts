@@ -12,9 +12,7 @@ let store: SessionStore;
 let sessionDbId: number;
 let args: string[];
 const scope = () => ({ projects: ['builds'], sessionDbId, promptNumber: 1 });
-const settings = (changes = {}) => writeFileSync(settingsPath, JSON.stringify({
-  CLAUDE_MEM_TRANSCRIPT_ARCHIVE_ENABLED: 'true', ...changes,
-}));
+const settings = (changes = {}) => writeFileSync(settingsPath, JSON.stringify(changes));
 const observe = mock(async (_system: string, _request: string) => '[]');
 const observer = mock(async () => ({ model: 'local-fixture', observe }));
 const run = (...flags: string[]) => dreamFromArchive([...args, ...flags], { dbPath, settingsPath, observer });

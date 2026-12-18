@@ -138,7 +138,7 @@ describe('summary ingest feeds Layer 3 and TITANS', () => {
   });
 });
 
-describe('opt-in transcript evidence at Stop', () => {
+describe('default transcript evidence at Stop', () => {
   const address = () => ({ sessionDbId, promptNumber: 1, projects: ['layer3-project'] });
   const read = () => readArchivedTurn(store.db, address());
   const stop = (prompt = 'Ship it') => summarize({ transcriptTurn: { partial: false, events: [
@@ -154,7 +154,6 @@ describe('opt-in transcript evidence at Stop', () => {
     store.saveUserPrompt(CONTENT, 1, prompt, sessionDbId);
     keepTurnTranscript(store.db, settings, { ...address(), role: 'user', text: prompt });
   }
-  beforeEach(() => { settings.CLAUDE_MEM_TRANSCRIPT_ARCHIVE_ENABLED = 'true'; });
 
   it('finds an intermediate failure with zero saved observations and no additional inference', async () => {
     start();

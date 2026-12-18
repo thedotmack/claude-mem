@@ -7,7 +7,9 @@ interface ArchiveSettings extends ObserverCaptureSettings {
 }
 
 export function isTranscriptArchiveEnabled(settings: ArchiveSettings): boolean {
-  return settings.CLAUDE_MEM_TRANSCRIPT_ARCHIVE_ENABLED === 'true'
+  // Pre-archive configurations can omit the key. Respect an explicit opt-out.
+  const archive = settings.CLAUDE_MEM_TRANSCRIPT_ARCHIVE_ENABLED;
+  return (archive === undefined || archive === 'true' || archive === true)
     && settings.CLAUDE_MEM_TRANSCRIPT_SEGMENTS_ENABLED !== 'false' && isObserverCaptureEnabled(settings);
 }
 

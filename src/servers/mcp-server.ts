@@ -793,7 +793,7 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
       type: 'object',
       properties: {
         query: { type: 'string', description: 'Search query' },
-        includeTranscripts: { type: 'boolean', description: 'For an explicit project on the first page, include local archived events even when memory matched. Default on a miss only. False skips the archive. Requires CLAUDE_MEM_TRANSCRIPT_ARCHIVE_ENABLED. Expand E hits via get_transcript_segment.' },
+        includeTranscripts: { type: 'boolean', description: 'For an explicit project on the first page, include local archived events even when memory matched. Default on a miss only. False skips the archive. Local archiving is on by default and honors capture settings. Expand E hits via get_transcript_segment.' },
         deep: { type: 'boolean', description: 'Opt-in local raw-tool search when observations have no matches. Requires CLAUDE_MEM_TOOL_USES_SEARCH_ENABLED; first page only. Results use T IDs; fetch selected numeric IDs with get_tool_uses.' },
         limit: { type: 'number', description: 'Max results (default 20)' },
         project: { type: 'string', description: 'Worker project name' },

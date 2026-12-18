@@ -30,7 +30,7 @@ describe('Layer 3 local recall on an ordinary search miss', () => {
 
   beforeEach(async () => {
     env = settings.map(key => process.env[key]);
-    for (const key of settings) process.env[key] = 'true';
+    for (const key of settings) delete process.env[key];
     // Re-observation opens its own read-only connection.
     directory = mkdtempSync(join(tmpdir(), 'cm-archive-search-'));
     store = new SessionStore(join(directory, 'memory.db'));

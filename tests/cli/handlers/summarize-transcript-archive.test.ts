@@ -17,7 +17,6 @@ let transcriptPath: string;
 beforeEach(() => {
   temp = useTempHookSpoolDataDir();
   settings = SettingsDefaultsManager.getAllDefaults();
-  settings.CLAUDE_MEM_TRANSCRIPT_ARCHIVE_ENABLED = 'true';
   url = 'http://127.0.0.1:37777';
   spies = [
     spyOn(hookSettings, 'loadFromFileOnce').mockImplementation(() => settings),
@@ -49,7 +48,7 @@ async function stop(reply = 'Done.', middle = row('assistant', 'Working.')) {
 }
 
 describe('Layer 3 archive on the live Stop handoff', () => {
-  it('sends the current turn to a local worker and writes no spool file', async () => {
+  it('sends the current turn to a local worker by default and writes no spool file', async () => {
     expect(await stop()).toMatchObject({ transcriptTurn: { partial: false, events: [
       { role: 'user', text: 'Run tests' }, { role: 'assistant', text: 'Working.' }, { role: 'assistant', text: 'Done.' },
     ] } });

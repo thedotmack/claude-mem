@@ -162,9 +162,9 @@ on, have one; anything else says that no conversation was kept.
 
 ### When the index missed the evidence
 
-On a local worker with `CLAUDE_MEM_TRANSCRIPT_ARCHIVE_ENABLED=true` and transcript
-capture enabled, an empty first page for an explicit project can include up to
-five archived matches. When ordinary hits do not answer the question, repeat
+Local workers archive eligible turns by default. Unless memory capture, transcripts
+or the archive are disabled, an empty first page for an explicit project can
+include up to five archived matches. When ordinary hits do not answer the question, repeat
 the search with `includeTranscripts=true`. Use a concrete term from the task.
 Keep the same project, platform and dates. Archive search skips category,
 observation and tool filters, active branch scopes and `deep=true`.

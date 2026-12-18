@@ -6,7 +6,7 @@ The local worker can now keep the evidence for that second pass. A transcript re
 
 ## What gets recorded
 
-Enable **Archive transcript events** in Record and summarize. It defaults to off and requires both Memory capture and Keep conversation transcripts. The equivalent setting is `"CLAUDE_MEM_TRANSCRIPT_ARCHIVE_ENABLED": "true"`. It applies to new turns. No backlog is swept and no extra model runs at capture time.
+**Archive transcript events** is on by default for new installs and upgrades. It applies to new turns when Memory capture and Keep conversation transcripts are on. To opt out, turn off **Archive transcript events** in Record and summarize or set `"CLAUDE_MEM_TRANSCRIPT_ARCHIVE_ENABLED": "false"`. Existing opt-outs are preserved. No backlog is swept and no extra model runs at capture time.
 
 ```mermaid
 flowchart TD
@@ -41,7 +41,7 @@ The default database is `~/.claude-mem/claude-mem.db`. A custom data directory m
 | `transcript_meta_events` and `transcript_meta_observations` | Indexed links between findings and their evidence |
 | `observations` and `search_vectors` | Existing memory and semantic search, including ordinary conversation observations when indexed |
 
-The new tables stay local. Returning evidence to a connected agent makes that evidence available in its context. Consider that agent's provider before enabling capture. Disabling the option stops new capture and archive access. It leaves existing rows on disk. Deleting the prompt, its numbered summary or the session removes the corresponding archive records and index entries. This is a logical deletion, with no guarantee of physical erasure from backups.
+The new tables stay local. Returning evidence to a connected agent makes that evidence available in its context. Consider that agent's provider when deciding which projects to exclude. Disabling the option stops new capture and archive access. It leaves existing rows on disk. Deleting the prompt, its numbered summary or the session removes the corresponding archive records and index entries. This is a logical deletion, with no guarantee of physical erasure from backups.
 
 ## When ordinary search falls short
 
