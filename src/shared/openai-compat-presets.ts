@@ -320,6 +320,14 @@ export const OPENAI_COMPAT_PRESETS: readonly OpenAICompatPreset[] = [
     hint: 'Key from API Keys at cloud.atlara.ai; model ids such as DeepSeek-V4.1-Flash or GLM-5.3, listed with prices by GET api.atlara.ai/v1/model-catalogue, no key needed.',
   },
   {
+    id: 'cheaper-inference',
+    label: 'Cheaper Inference',
+    baseUrl: 'https://api.cheaperinference.com/v1',
+    defaultModel: 'gpt-5.4-mini',
+    requiresApiKey: true,
+    hint: 'Use a Cheaper Inference key with Run inference access. GET /v1/models lists the model IDs available to that key. Observer inputs are sent to a hosted service.',
+  },
+  {
     id: 'deepseek',
     label: 'DeepSeek',
     baseUrl: 'https://api.deepseek.com/v1',
