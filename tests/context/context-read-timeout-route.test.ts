@@ -65,7 +65,7 @@ describe('context injection when a context read runs past the deadline', () => {
 
     const result = await inject(readerThatFails(new ContextReadTimeoutError(120_000, 'render', 80_000, 40_000)), query);
 
-    expect(result).toEqual({ status: 500, body: { error: 'Context reader timed out after 120000ms' } });
+    expect(result).toEqual({ status: 500, body: { error: 'Context reader timed out after 120000ms (method=render, queued=80000ms, running=40000ms)' } });
     expect(sunk).toHaveLength(0);
   });
 

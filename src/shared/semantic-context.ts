@@ -3,6 +3,33 @@ export const SEMANTIC_CONTEXT_MIN_QUERY_CHARS = 20;
 /** Most observations one prompt's injection returns. */
 export const SEMANTIC_CONTEXT_MAX_LIMIT = 20;
 
+/**
+ * Longest query one semantic inject searches on (#7399). A Claude Code subagent
+ * hand-back arrives as a multi-kilobyte <agent-message> report, and the reader's
+ * keyword search costs grow with the query long past any signal the tail of a
+ * report adds: on the store from that report, a 10,000-character prompt searched
+ * for 92 s while the same prompt capped to 1,500 characters finished in 14 s.
+ * The head of the prompt carries the match, so the cap is generous.
+ */
+export const SEMANTIC_CONTEXT_MAX_QUERY_CHARS = 1500;
+
+// `[^<>]` stops an unclosed tag at the next `<`, so a malformed prompt costs linear time.
+const AGENT_MESSAGE_TAG = /<\/?agent-message\b[^<>]*>/g;
+
+/**
+ * What the worker searches a semantic-inject prompt on: a subagent hand-back
+ * contributes its report text, not the <agent-message> wrapper tags (#7399),
+ * and no query runs past SEMANTIC_CONTEXT_MAX_QUERY_CHARS. The prompt is still
+ * searched: only its terms are bounded, so a long prompt never becomes a
+ * skipped one.
+ */
+export function prepareSemanticInjectQuery(query: string): string {
+  const unwrapped = query.replace(AGENT_MESSAGE_TAG, ' ');
+  return unwrapped.length > SEMANTIC_CONTEXT_MAX_QUERY_CHARS
+    ? unwrapped.slice(0, SEMANTIC_CONTEXT_MAX_QUERY_CHARS)
+    : unwrapped;
+}
+
 /** One observation as per-prompt semantic injection shows it. */
 export interface SemanticContextItem {
   title?: string | null;

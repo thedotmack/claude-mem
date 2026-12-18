@@ -44,6 +44,8 @@ export type ContextReadMethod = keyof ContextReadMethods;
  * The reader retired after a read ran past the deadline. Every read pending on
  * that reader gets this error, and it names the read that timed out: the
  * oldest one, which the reader was running because it answers in order.
+ * The message carries that read's method and its queued/running split (#7399),
+ * so the log line alone tells a slow statement from time spent in the queue.
  */
 export class ContextReadTimeoutError extends Error {
   constructor(
@@ -53,7 +55,7 @@ export class ContextReadTimeoutError extends Error {
     readonly queuedMs: number,
     readonly runningMs: number,
   ) {
-    super(`Context reader timed out after ${timeoutMs}ms`);
+    super(`Context reader timed out after ${timeoutMs}ms (method=${method}, queued=${queuedMs}ms, running=${runningMs}ms)`);
     this.name = 'ContextReadTimeoutError';
   }
 }
