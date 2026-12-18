@@ -50,7 +50,7 @@ import {
   type ContextCacheKeys,
 } from '../../../../shared/context-cache.js';
 import type { ContextCacheService, ContextVariantRender } from '../../ContextCacheService.js';
-import { ContextReadTimeoutError, type ContextReadWorkerClient } from '../../../context/ContextReadWorkerClient.js';
+import { ContextReadPausedError, ContextReadTimeoutError, slowContextReadFields, type ContextReadWorkerClient } from '../../../context/ContextReadWorkerClient.js';
 import type { WorkStateEntry } from '../../../sqlite/work-state.js';
 
 interface ContextInjectRequest {
@@ -776,9 +776,15 @@ export class SearchRoutes extends BaseRouteHandler {
   /**
    * The reader deadline (#5374) is expected on a slow database, and the client
    * already opened a new reader: answer 500 with a warning, not an
-   * error-tracking exception. Returns false for any other error.
+   * error-tracking exception. A read paused behind earlier ones that are
+   * still stuck (#7399) is a warning too, with 503. Returns false for any other error.
    */
   private answerContextReadTimeout(res: Response, error: unknown, context: Record<string, unknown>): boolean {
+    if (error instanceof ContextReadPausedError) {
+      logger.warn('HTTP', 'Context injection failed: this context read is paused', context, error);
+      res.status(503).json({ error: error.message });
+      return true;
+    }
     if (!(error instanceof ContextReadTimeoutError)) return false;
     const { method, queuedMs, runningMs } = error;
     logger.warn('HTTP', 'Context injection failed: a context read ran past the deadline',
@@ -1223,7 +1229,14 @@ export class SearchRoutes extends BaseRouteHandler {
       }
     } catch (error) {
       const normalizedError = error instanceof Error ? error : new Error(String(error));
-      logger.error('HTTP', 'Semantic context query failed', { project, platformSource }, normalizedError);
+      // Keyword search wraps the reader's error and keeps it as the cause. A
+      // slow store fails many prompts this way (#7399).
+      const slowRead = slowContextReadFields(normalizedError.cause ?? normalizedError);
+      if (slowRead) {
+        logger.warn('HTTP', 'Semantic context query failed: a context read was too slow', { project, platformSource, ...slowRead }, normalizedError);
+      } else {
+        logger.error('HTTP', 'Semantic context query failed', { project, platformSource }, normalizedError);
+      }
       res.json({ context: '', count: 0 });
       return;
     }

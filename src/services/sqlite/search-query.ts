@@ -16,6 +16,10 @@ export function buildSubstringClause(query: string, columns: string[], viewerSea
   if (terms.length === 0) {
     terms.push(query);
   }
+  // SQLite tests the terms in this order and leaves a row at its first miss. In
+  // prompt order, opening words that most long rows hold made it read each row's
+  // full text once per word (#7399). Longer words are rarer, so they go first.
+  terms.sort((a, b) => b.length - a.length);
   const params: string[] = [];
   const groups = terms.map(term => {
     const pattern = `%${term.replace(/[\\%_]/g, '\\$&')}%`;

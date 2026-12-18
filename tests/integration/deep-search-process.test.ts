@@ -114,6 +114,7 @@ describe('real deep search process', () => {
     const f = fixture(); f.write('a'); configureToolUseIndex(f.store.db, true);
     // The production process/guard runs a real intentionally expensive substring
     // query. All terms but the last match, forcing a scan rather than LIMIT work.
+    // Terms are tested longest first, so the one that never matches is one character.
     const terms = Array.from({ length: 400 }, (_, i) => `x${i}`);
     const body = '一 ' + terms.join(' ');
     f.store.db.transaction(() => { for (let i = 0; i < 32000; i++) f.write(`slow-${i}`, 'slow', body); })();
@@ -123,7 +124,7 @@ describe('real deep search process', () => {
     const c = f.client(3000, async () => program, launch);
     const pinned = readSnapshotProbe(f.store.db);
     const started = performance.now();
-    const pending = c.search(body + ' missing', { project: 'slow' });
+    const pending = c.search(body + ' 二', { project: 'slow' });
     expect((await c.search('unique_marker')).deep.status).toBe('busy');
     await waitForReadSnapshot(pinned, () => !!children[0]?.signalCode, 2500);
     const result = await pending;
@@ -146,7 +147,7 @@ describe('real deep search process', () => {
         return p;
       }) as typeof spawn;
       const guarded = f.client(3000, async () => program, failingKill);
-      const query = guarded.search(body + ' missing', { project: 'slow' });
+      const query = guarded.search(body + ' 二', { project: 'slow' });
       await waitForReadSnapshot(pinned, () => false, 2500);
       expect((await query).deep.status).toBe('timeout');
       // The unit test pins the busy-before-close boundary deterministically.
