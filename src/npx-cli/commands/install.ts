@@ -3943,7 +3943,17 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
             return 'go-awaiting-checkout';
           },
           // A pairing whose checkout failed, or one past its expiry, is not reused; a fresh one gets a new code.
-          checkout: onTheGoCheckout,
+          checkout: {
+            ...onTheGoCheckout,
+            // Start syncing now, not after the remaining setup screens. When the worker is already on the saved
+            // connection, the end of the install has nothing left to restart it for.
+            onPaid: async () => {
+              if (isInstallWorkerManagedExternally()) return;
+              // maxWaitMs 0: the page waits on this, so a worker busy with extraction keeps going and the end of the
+              // install restarts it instead.
+              if (await restartWorkerToPickUpCloudSync({ log, maxWaitMs: 0 })) settingsBeforeBrowserSetup = readSettingsSnapshot();
+            },
+          },
         });
       }
     } catch (error) {
