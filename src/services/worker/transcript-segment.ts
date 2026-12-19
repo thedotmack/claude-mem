@@ -38,23 +38,49 @@ function searchText(text: string): string {
   return text.normalize('NFC').toLowerCase();
 }
 
-/** Word tokens from normalized text; one-letter tokens say nothing about a match. */
-function terms(text: string): string[] {
-  return (text.match(/[\p{L}\p{N}_][\p{L}\p{N}\p{M}_]*/gu) ?? []).filter(term => term.length > 1);
-}
+const WORD = /[\p{L}\p{N}_][\p{L}\p{N}\p{M}_]*/gu;
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
-/**
- * How often the query's distinct terms occur in the chunk. In the scripts of
- * UNSEGMENTED_SCRIPT a word sits inside a longer run of letters (Chinese and
- * Japanese have no spaces, Korean attaches particles), so such a term counts
- * wherever it appears, not only as a whole token.
- */
-function matchScore(chunk: string, queryTerms: Set<string>): number {
-  const text = searchText(chunk);
-  let score = 0;
-  for (const term of terms(text)) if (queryTerms.has(term) && !UNSEGMENTED_SCRIPT.test(term)) score += 1;
-  for (const term of queryTerms) if (UNSEGMENTED_SCRIPT.test(term)) score += text.split(term).length - 1;
-  return score;
+/** Match one uninterrupted speaker, then map each hit back to the chunks that contain it. */
+function scorePassage(chunks: TranscriptSegmentChunk[], queryTerms: Set<string>) {
+  const raw = chunks.map(chunk => chunk.text).join('');
+  const text = searchText(raw);
+  const segments = graphemes.segment(raw);
+  // A storage cut can even split a base letter from its accent. Both chunks
+  // own that grapheme, whose length can change under normalization.
+  let cut = 0;
+  let offset = 0;
+  let previous = 0;
+  const boundaries = chunks.slice(0, -1).map(chunk => {
+    cut += chunk.text.length;
+    const { index, segment } = segments.containing(cut)!;
+    offset += searchText(raw.slice(previous, index)).length;
+    previous = index;
+    return { left: offset, right: index === cut ? offset : offset + searchText(segment).length };
+  });
+
+  const hits = new Map<string, { chunks: TranscriptSegmentChunk[]; score: number }>();
+  let first = 0;
+  function count(start: number, length: number) {
+    while (first < boundaries.length && boundaries[first].right <= start) first++;
+    let last = first;
+    while (last < boundaries.length && boundaries[last].left < start + length) last++;
+    const key = `${first}:${last}`;
+    const hit = hits.get(key);
+    if (hit) hit.score++;
+    else hits.set(key, { chunks: chunks.slice(first, last + 1), score: 1 });
+  }
+
+  for (const match of text.matchAll(WORD)) {
+    if (queryTerms.has(match[0]) && !UNSEGMENTED_SCRIPT.test(match[0])) count(match.index!, match[0].length);
+  }
+  // In scripts written without spaces, a query can occur inside a longer word.
+  for (const term of queryTerms) {
+    if (!UNSEGMENTED_SCRIPT.test(term)) continue;
+    first = 0;
+    for (let at = text.indexOf(term); at !== -1; at = text.indexOf(term, at + term.length)) count(at, term.length);
+  }
+  return [...hits.values()];
 }
 
 /**
@@ -67,7 +93,7 @@ export function readTranscriptSegment(db: Database, observation: SegmentObservat
   const empty = (mode: 'full' | 'scoped'): TranscriptSegment => ({
     observation_id: observation.id, prompt_number: promptNumber, mode, available: false, total_chunks: 0, omitted_chunks: 0, chunks: [],
   });
-  const queryTerms = new Set(terms(searchText(query ?? '')));
+  const queryTerms = new Set((searchText(query ?? '').match(WORD) ?? []).filter(term => term.length > 1));
   const mode: 'full' | 'scoped' = queryTerms.size > 0 ? 'scoped' : 'full';
   if (promptNumber === null || promptNumber < 1) return empty(mode);
 
@@ -81,13 +107,25 @@ export function readTranscriptSegment(db: Database, observation: SegmentObservat
 
   let chunks: TranscriptSegmentChunk[];
   if (mode === 'scoped') {
-    const scored = all.map((chunk, position) => ({ chunk, position, score: matchScore(chunk.text, queryTerms) }))
-      .filter(entry => entry.score > 0)
-      .sort((a, b) => b.score - a.score || a.position - b.position)
-      .slice(0, SCOPED_SEGMENT_CHUNKS)
-      // Back in reading order: user first, then the reply, each in sequence.
-      .sort((a, b) => a.position - b.position);
-    chunks = scored.map(entry => entry.chunk);
+    const passages: TranscriptSegmentChunk[][] = [];
+    for (const chunk of all) {
+      const passage = passages.at(-1);
+      const previous = passage?.at(-1);
+      if (passage && previous?.role === chunk.role && previous.chunk_index + 1 === chunk.chunk_index) {
+        passage.push(chunk);
+      } else {
+        passages.push([chunk]);
+      }
+    }
+    const scored = passages.flatMap(passage => scorePassage(passage, queryTerms))
+      .sort((a, b) => b.score - a.score || all.indexOf(a.chunks[0]) - all.indexOf(b.chunks[0]));
+    // A hit split over a cut needs room for both halves.
+    const kept = new Set<TranscriptSegmentChunk>();
+    for (const hit of scored) {
+      const extra = hit.chunks.filter(chunk => !kept.has(chunk));
+      if (kept.size + extra.length <= SCOPED_SEGMENT_CHUNKS) extra.forEach(chunk => kept.add(chunk));
+    }
+    chunks = all.filter(chunk => kept.has(chunk));
   } else {
     // A very long question must not push the whole reply out: when both sides
     // do not fit, each keeps at least half the room.
