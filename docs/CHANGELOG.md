@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [Unreleased]
+## [17.15.0] - 2026-12-19
 
 ## Cloud Sync starts the moment you connect, plus better search and about 40 fixes
 
