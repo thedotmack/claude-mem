@@ -41,6 +41,9 @@ for (const indexed of [false, true]) {
       updateFiles.run('{"hidden":"objectvalue"}', 'true', id);
       expect(lookup('objectvalue')).toEqual([]);
       expect(lookup('true')).toEqual([]);
+      updateFiles.run('old\0path\0a\\u0000b', '["otherpath"]', id);
+      expect(lookup('otherpath')).toEqual([id]);
+      expect(lookup(String.raw`a\u0000b`)).toEqual([id]);
       updateFiles.run('null\0legacytail', null, id);
       expect(lookup('legacytail')).toEqual([id]);
     } finally {
