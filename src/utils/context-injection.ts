@@ -8,6 +8,17 @@ export const CONTEXT_TAG_OPEN = '<claude-mem-context>';
 export const CONTEXT_TAG_CLOSE = '</claude-mem-context>';
 
 /**
+ * `content` as a managed block. A context tag inside the content would end the
+ * block early, or start a second one, and the next refresh would leave the rest
+ * behind as permanent instructions. Its `<` is escaped rather than the tag
+ * removed, because removing text can join its neighbours into a new tag.
+ */
+export function wrapInContextBlock(content: string): string {
+  const inertContent = content.replace(/<(?=\/?claude-mem-context>)/g, '&lt;');
+  return `${CONTEXT_TAG_OPEN}\n${inertContent}\n${CONTEXT_TAG_CLOSE}`;
+}
+
+/**
  * Where the managed context block sits in `content`, from its opening tag
  * through its closing tag, or null when there is no complete block.
  *
@@ -103,17 +114,9 @@ export function injectContextIntoMarkdownFile(
   const parentDirectory = path.dirname(filePath);
   mkdirSync(parentDirectory, { recursive: true });
 
-  // Strip any literal close tag inside the injected content so it cannot end the
-  // managed block early. Without this, attacker-controlled observation content
-  // containing `</claude-mem-context>` closes the block prematurely and everything
-  // after it is injected as attacker-controlled context into auto-loaded CLAUDE.md /
-  // AGENTS.md files. Stripping (not escaping) keeps the block detectable on refresh,
-  // so repeated injections replace rather than accumulate.
-  const safeContent = toBmpSafe(contextContent).replace(
-    new RegExp(CONTEXT_TAG_CLOSE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'),
-    '',
-  );
-  const wrappedContent = `${CONTEXT_TAG_OPEN}\n${safeContent}\n${CONTEXT_TAG_CLOSE}`;
+  // #2787: strip astral (surrogate-pair) code points so a Claude Code context
+  // truncation can't split a pair into a lone surrogate and brick the session.
+  const wrappedContent = wrapInContextBlock(toBmpSafe(contextContent));
 
   if (existsSync(filePath)) {
     let existingContent = readFileSync(filePath, 'utf-8');

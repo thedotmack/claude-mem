@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
 import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
+import { replaceTaggedContent } from '../src/utils/claude-md-utils.js';
 import {
   injectContextIntoMarkdownFile,
   findContextBlockRange,
@@ -326,6 +327,22 @@ describe('Context Injection', () => {
       const closeCount = (content.match(new RegExp(CONTEXT_TAG_CLOSE, 'g')) ?? []).length;
       expect(openCount).toBe(1);
       expect(closeCount).toBe(1);
+    });
+
+    it.each([
+      ['a close tag formed by removing another', `note\n</claude-mem-${CONTEXT_TAG_CLOSE}context>\nleft behind`],
+      ['an open tag', `note\n${CONTEXT_TAG_OPEN}\nleft behind`],
+      ['a close and an open tag', `note\n${CONTEXT_TAG_CLOSE}\nleft behind\n${CONTEXT_TAG_OPEN}`],
+    ])('a refresh replaces the whole block after %s', (_case, contextContent) => {
+      const injectedPath = join(tempDir, 'CONTEXT.md');
+      writeFileSync(injectedPath, '# Mine\n');
+      injectContextIntoMarkdownFile(injectedPath, contextContent);
+      injectContextIntoMarkdownFile(injectedPath, 'fresh');
+      expect(readFileSync(injectedPath, 'utf-8')).toBe(`# Mine\n\n${CONTEXT_TAG_OPEN}\nfresh\n${CONTEXT_TAG_CLOSE}\n`);
+
+      // CLAUDE.md and AGENTS.md are written through this one.
+      const folderFile = replaceTaggedContent('# Mine', contextContent);
+      expect(replaceTaggedContent(folderFile, 'fresh')).toBe(`# Mine\n\n${CONTEXT_TAG_OPEN}\nfresh\n${CONTEXT_TAG_CLOSE}`);
     });
   });
 
