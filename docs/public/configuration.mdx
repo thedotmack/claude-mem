@@ -817,7 +817,7 @@ This setting selects default context, not access permissions. Explicit queries
 for other projects and `CLAUDE_MEM_CONTEXT_PROJECTS=all` can still read a broader
 scope. Previously performed whole-project merges also remain in effect.
 
-Environment patterns and `CLAUDE_MEM_EXCLUDED_PROJECTS` use the same glob rules. A complete `**/` segment matches zero or more directories: `~/work/**/private` matches both `~/work/private` and `~/work/team/private`. Add a trailing `/**` to match their descendants too.
+Environment patterns and `CLAUDE_MEM_EXCLUDED_PROJECTS` use the same glob rules. A complete `**/` segment matches zero or more directories: `~/work/**/private` matches both `~/work/private` and `~/work/team/private`. Add a trailing `/**` to match their descendants too. Windows paths match regardless of case, so `C:\work\private` also covers `c:\Work\Private`.
 
 ## Files and Directories
 

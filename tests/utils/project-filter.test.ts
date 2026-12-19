@@ -14,6 +14,24 @@ describe('Project Filter', () => {
       });
     });
 
+    describe('with Windows path casing', () => {
+      it('excludes the same folder when the host reports another casing', () => {
+        expect(isProjectExcluded('c:\\work\\secret', 'C:\\work\\secret')).toBe(true);
+        expect(isProjectExcluded('C:/Work/Secret', 'c:/work/secret')).toBe(true);
+        expect(isProjectExcluded('c:\\work\\secret\\api', 'C:\\work\\secret\\**')).toBe(true);
+        expect(isProjectExcluded('c:\\work\\secret', 'C:\\work\\secret\\**')).toBe(true);
+        expect(isProjectExcluded('C:\\work\\Secret', 'secret')).toBe(true);
+        expect(matchesAnyGlob('c:\\work\\secret', ['C:\\work\\*'])).toBe(true);
+        expect(isProjectExcluded('c:\\work\\secrets', 'C:\\work\\secret')).toBe(false);
+      });
+
+      it('keeps POSIX paths and project names case-sensitive', () => {
+        expect(isProjectExcluded('/work/Secret', '/work/secret')).toBe(false);
+        expect(isProjectExcluded('/work/Secret', 'secret')).toBe(false);
+        expect(isProjectExcluded('Secret', 'secret')).toBe(false);
+      });
+    });
+
     describe('with exact path matching', () => {
       it('matches exact paths', () => {
         expect(isProjectExcluded('/tmp/secret', '/tmp/secret')).toBe(true);
