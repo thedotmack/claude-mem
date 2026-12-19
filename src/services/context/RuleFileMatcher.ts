@@ -41,7 +41,7 @@ const quotedPath = /[`"'“‘]([^`"'“”‘’\n]+)[`"'”’]/u;
 const pathChar = /[^\s`"'“”‘’<>()[\]{},;，。；、：！？]/u;
 const routeName = /[\p{L}\p{M}\p{N}_.-]+/u.source;
 const group = String.raw`\(${routeName}\)(?=[/\\])`;
-const param = String.raw`\[(?:\[${routeName}\]|${routeName})\](?=[/\\.])`;
+const param = String.raw`\[(?:\[${routeName}\]|${routeName})\](?=[/\\]|\.[\p{L}\p{N}_])`;
 const promptTokens = new RegExp(`${quotedPath.source}|(?:${pathChar.source}|${group}|${param})+`, 'gu');
 
 // Tool paths take precedence over stale examples in the prompt. In their

@@ -262,6 +262,11 @@ describe('checkout and file selection', () => {
     expect(ids('edit ../src/ui/[id]/page.tsx')).toEqual([]);
   });
 
+  it('treats a period after a bracketed filename as punctuation', () => {
+    const readme = makeRule({ ...ui, when: 'files: README.md' });
+    expect(selectMatchingRules([readme], 'edit [README.md].', options)).toEqual([readme]);
+  });
+
   it('finds every file, not only the first ones', () => {
     const files = Array.from({ length: 40 }, (_, index) => `src/other${index}.ts`);
     expect(ids('', [...files, 'docs/last.md'])).toEqual(['docs']);
