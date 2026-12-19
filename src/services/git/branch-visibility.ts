@@ -19,7 +19,8 @@
  * froze /api/health for the whole timeout (#4741).
  */
 import { spawn } from 'child_process';
-import { mkdtemp, rm } from 'fs/promises';
+import { createHash } from 'crypto';
+import { lstat, mkdir, readdir, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import path from 'path';
 import type { Database } from 'bun:sqlite';
@@ -53,6 +54,15 @@ const CACHE_LIMIT = 32;
 const landedVerdicts = new Map<string, boolean>();
 /** Memory bound: the verdicts of as many HEADs as `cache` holds. */
 const LANDED_VERDICT_LIMIT = CACHE_LIMIT * MAX_LANDED_CHECKS;
+
+const SCRATCH_PREFIX = 'claude-mem-merge-tree-';
+/** A check ends within a few GIT_TIMEOUT_MS; a folder this old belongs to one that was cut off. */
+const SCRATCH_MAX_AGE_MS = 60 * 60_000;
+/** Windows refuses to delete a file that an antivirus scan or a git just killed still holds open, usually for well under a second. */
+const SCRATCH_REMOVE_ATTEMPTS = 3;
+const SCRATCH_REMOVE_RETRY_MS = 200;
+/** A live check is two git calls and the delete, so a folder untouched for this long was cut off. */
+const SCRATCH_BUSY_MS = 3 * GIT_TIMEOUT_MS;
 
 /** `code` is git's exit code, null when it could not run, was killed or overflowed. */
 interface GitResult { ok: boolean; stdout: string; code: number | null }
@@ -113,7 +123,9 @@ function liveOtherBranchTips(forEachRef: string, currentRef: string, headSha: st
  * squash-merged branch still net to the landed work, so that branch counts as
  * landed and the experiment's memories show. A conflict, an unrelated
  * history, a git without `merge-tree --write-tree` (before 2.38), an error or a
- * timeout counts as not landed, so the branch stays hidden.
+ * timeout counts as not landed, so the branch stays hidden. A timeout is
+ * remembered like any answer: asking again would repeat the slow merge, and the
+ * objects it writes, on every read (#7531).
  *
  * This runs on every read, so it must leave the repository alone. `merge-tree`
  * stores the files and trees it builds (18 MB for 16 old branches, measured,
@@ -138,7 +150,73 @@ async function landedTips(repoRoot: string, headSha: string, tips: string[]): Pr
   return landed;
 }
 
-/** A verdict for each tip git could judge; a tip it could not (an error, a timeout) is left out and asked again. */
+/**
+ * The throwaway object directory for one question. Another thread on the same
+ * question is waited for. Null when a check was cut off and left its folder (a
+ * worker thread or a process that ended mid-merge runs no `finally`). Naming
+ * the folder after the question keeps a cut-off check from being repeated, with
+ * a new folder, on every read: that once left 4,417 folders and 96 GB in 22
+ * hours (#7531). The sweep deletes the folder, and the question is asked again.
+ */
+async function claimScratch(repoRoot: string, headSha: string, tips: string[]): Promise<string | null> {
+  const question = createHash('sha256').update([repoRoot, headSha, ...[...tips].sort()].join('\0')).digest('hex').slice(0, 32);
+  const scratch = path.join(tmpdir(), `${SCRATCH_PREFIX}${question}`);
+  const giveUpAt = Date.now() + SCRATCH_BUSY_MS;
+  for (;;) {
+    try {
+      await mkdir(scratch, { mode: 0o700 });
+      return scratch;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+    const info = await lstat(scratch).catch(() => null);
+    if (Date.now() > giveUpAt || (info && Date.now() - info.mtimeMs > SCRATCH_BUSY_MS)) return null;
+    await new Promise(resolve => setTimeout(resolve, SCRATCH_REMOVE_RETRY_MS));
+  }
+}
+
+/** Never rejects: a folder that cannot be deleted now must not cost the answers; the sweep retries it. */
+async function removeScratch(scratch: string): Promise<boolean> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await rm(scratch, { recursive: true, force: true });
+      return true;
+    } catch (error) {
+      if (attempt >= SCRATCH_REMOVE_ATTEMPTS) {
+        logger.warn('GIT', 'Could not delete a temporary merge folder; the next cleanup retries it', {
+          scratch, error: error instanceof Error ? error.message : String(error),
+        });
+        return false;
+      }
+      await new Promise(resolve => setTimeout(resolve, SCRATCH_REMOVE_RETRY_MS));
+    }
+  }
+}
+
+let sweeping = false;
+
+/**
+ * Delete the merge folders that cut-off checks left in the temp directory,
+ * including the ones from 17.14.0 to 17.15.0 (#7531). One at a time: a folder
+ * holds thousands of files, and a backlog of them can take hours, so a sweep
+ * already running is left to finish. Never rejects. Returns how many were deleted.
+ */
+export async function sweepStaleMergeTreeScratch(now = Date.now()): Promise<number> {
+  if (sweeping) return 0;
+  sweeping = true;
+  let removed = 0;
+  const entries = await readdir(tmpdir(), { withFileTypes: true }).catch(() => []);
+  for (const entry of entries) {
+    if (!entry.name.startsWith(SCRATCH_PREFIX) || !entry.isDirectory()) continue;
+    const scratch = path.join(tmpdir(), entry.name);
+    const info = await lstat(scratch).catch(() => null);
+    if (info && now - info.mtimeMs > SCRATCH_MAX_AGE_MS && await removeScratch(scratch)) removed++;
+  }
+  sweeping = false;
+  return removed;
+}
+
+/** A verdict for each tip git could judge; a tip it could not (an error, or another check holds the question) is left out. */
 async function checkLanded(repoRoot: string, headSha: string, tips: string[]): Promise<Map<string, boolean>> {
   const verdicts = new Map<string, boolean>();
   const [headTree, objects, drivers] = await Promise.all([
@@ -150,7 +228,8 @@ async function checkLanded(repoRoot: string, headSha: string, tips: string[]): P
   // `config` exits 1 when no driver is set.
   if (!headTree.ok || !tree || !objects.ok || (drivers.code !== 0 && drivers.code !== 1)) return verdicts;
   const noDrivers = drivers.stdout.split('\n').filter(name => name.length > 0).flatMap(name => ['-c', `${name}=false`]);
-  const scratchObjects = await mkdtemp(path.join(tmpdir(), 'claude-mem-merge-tree-'));
+  const scratchObjects = await claimScratch(repoRoot, headSha, tips);
+  if (!scratchObjects) return verdicts;
   try {
     const env = {
       GIT_OBJECT_DIRECTORY: scratchObjects,
@@ -160,17 +239,17 @@ async function checkLanded(repoRoot: string, headSha: string, tips: string[]): P
     };
     await Promise.all(tips.map(async tip => {
       const merge = await runGit(repoRoot, [...noDrivers, 'merge-tree', '--write-tree', '--no-messages', headSha, tip], undefined, env);
-      // Exit 1 is a conflict; anything else but 0 is an error.
-      if (merge.code === 1 || (merge.ok && merge.stdout.split('\n', 1)[0] !== tree)) {
+      // Exit 1 is a conflict, null a timeout; anything else but 0 is an error.
+      if (merge.code === 1 || merge.code === null || (merge.ok && merge.stdout.split('\n', 1)[0] !== tree)) {
         verdicts.set(tip, false);
       } else if (merge.ok) {
         // `diff --quiet` exits 1 when the branch changed something since its fork point.
         const changed = await runGit(repoRoot, ['diff', '--quiet', '--no-ext-diff', '--no-textconv', `${headSha}...${tip}`], undefined, env);
-        if (changed.code === 0 || changed.code === 1) verdicts.set(tip, changed.code === 1);
+        if (changed.code === 0 || changed.code === 1 || changed.code === null) verdicts.set(tip, changed.code === 1);
       }
     }));
   } finally {
-    await rm(scratchObjects, { recursive: true, force: true });
+    await removeScratch(scratchObjects);
   }
   return verdicts;
 }
