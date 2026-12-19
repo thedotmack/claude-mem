@@ -281,7 +281,7 @@ export const settingsJa: Record<string, string> & MeaningSearchTranslations = {
   "Age limit in days for search by meaning and the keyword results that supplement it. Keyword-only fallback has no default age limit. Leave blank for the default window or enter 0 to remove the age limit.": "意味検索と、それを補うキーワード検索結果を何日分まで含めるかを指定します。フォールバックでキーワード検索だけを行う場合、既定の日数制限はありません。空欄は既定の日数、0 は日数制限なしです。",
   "Maximum search distance": "検索距離の上限",
   "Filter matches by meaning by cosine distance, from 0 to 2. Leave blank to disable the cutoff.": "意味で一致した結果をコサイン距離（0～2）で絞り込みます。空欄にすると距離で絞り込みません。",
-  "Find memories by what they mean as well as by their words. The search model runs on this computer. Turn this off to search by keyword only.": "言葉だけでなく意味でも記憶を探します。検索モデルはこのコンピューターで動作します。オフにするとキーワードだけで検索します。",
+  "Find memories by meaning. The model runs locally unless you opt in to sending memories and queries to an embedding provider. Turn this off for keyword search only.": "意味で記憶を検索します。記憶と検索語を埋め込みサービスに送る設定を有効にしない限り、モデルはこの端末で動作します。オフにするとキーワードだけで検索します。",
   "Redact sensitive text": "機密情報を伏せる",
   "Redact secrets in new eligible content.": "新しく取り込む対象の内容から、認証情報などの機密情報を伏せます。",
   "Redact common secret patterns": "一般的な認証情報の形式も伏せる",

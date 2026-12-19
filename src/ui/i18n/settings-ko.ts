@@ -283,7 +283,7 @@ export const settingsKo: Record<string, string> & MeaningSearchTranslations = {
   "Age limit in days for search by meaning and the keyword results that supplement it. Keyword-only fallback has no default age limit. Leave blank for the default window or enter 0 to remove the age limit.": "의미 검색과 이를 보완하는 키워드 검색 결과의 기간을 일 단위로 제한합니다. 키워드 검색만 사용하는 대체 방식에는 기본 기간 제한이 없습니다. 비워 두면 기본 기간을 사용하고, 0을 입력하면 기간 제한을 해제합니다.",
   "Maximum search distance": "최대 검색 거리",
   "Filter matches by meaning by cosine distance, from 0 to 2. Leave blank to disable the cutoff.": "의미 일치 결과를 코사인 거리(0~2)로 거릅니다. 비워 두면 거리 제한을 적용하지 않습니다.",
-  "Find memories by what they mean as well as by their words. The search model runs on this computer. Turn this off to search by keyword only.": "단어뿐 아니라 의미로도 메모리를 찾습니다. 검색 모델은 이 컴퓨터에서 실행됩니다. 끄면 키워드로만 검색합니다.",
+  "Find memories by meaning. The model runs locally unless you opt in to sending memories and queries to an embedding provider. Turn this off for keyword search only.": "의미로 메모리를 찾습니다. 메모리와 검색어를 임베딩 제공업체에 보내도록 직접 설정하지 않는 한 모델은 이 컴퓨터에서 실행됩니다. 끄면 키워드로만 검색합니다.",
   "Redact sensitive text": "민감한 텍스트 가리기",
   "Redact secrets in new eligible content.": "조건에 맞는 새 콘텐츠에서 비밀 정보를 가립니다.",
   "Redact common secret patterns": "일반적인 비밀 패턴 가리기",

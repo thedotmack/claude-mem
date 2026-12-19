@@ -4,6 +4,7 @@ import { eventLoopSlices } from '../vector/event-loop-slices.js';
 import { quantizeInt8 } from '../vector/quantize.js';
 import {
   SEARCH_DOCUMENT_FIELDS,
+  REMOTE_INDEX_PREFIX,
   observationSearchText,
   promptSearchText,
   summarySearchText,
@@ -372,8 +373,9 @@ export function loadVectorMatrix(db: Database, model: string, page?: SearchIndex
 /** By page, because one statement over 200,000 vectors held the event loop for 4.7 s. */
 export function deleteVectorsForOtherModels(db: Database, model: string, page: Pick<SearchIndexPage, 'kind' | 'page'>): number {
   let deleted = 0;
-  const where = 'WHERE doc_kind = ? AND doc_id >= ? AND doc_id < ? AND model <> ?';
-  const bounds = [page.kind, page.page * PAGE_SIZE, (page.page + 1) * PAGE_SIZE, model] as const;
+  const where = `WHERE doc_kind = ? AND doc_id >= ? AND doc_id < ? AND model <> ?
+    AND model NOT GLOB ?`;
+  const bounds = [page.kind, page.page * PAGE_SIZE, (page.page + 1) * PAGE_SIZE, model, `${REMOTE_INDEX_PREFIX}*`] as const;
   for (const table of ['search_vector_failures', 'search_vectors']) {
     // Look first: a delete takes the write lock even when it finds nothing.
     if (db.query(`SELECT 1 FROM ${table} ${where} LIMIT 1`).get(...bounds)) {
