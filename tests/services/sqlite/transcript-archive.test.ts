@@ -81,6 +81,17 @@ describe('local transcript archive', () => {
     expect(searchArchivedEvents(store.db, { projects, query: '"canary" OR (', dateStart: at, dateEnd: at })).toHaveLength(1);
   });
 
+  it('starts and ends a search excerpt between characters, not inside an emoji', () => {
+    // The excerpt opens 180 UTF-16 units before the match and runs for 640. Its start lands inside a rocket here.
+    write('🚀'.repeat(100) + ' canary failed');
+    expect(search()[0].excerpt).toBe('🚀'.repeat(89) + ' canary failed');
+    // Here its end does.
+    write('x'.repeat(200) + ' canary ' + '🚀'.repeat(400));
+    expect(search()[0].excerpt).toBe('x'.repeat(179) + ' canary ' + '🚀'.repeat(226));
+    write('x'.repeat(200) + ' canary ' + 'y'.repeat(800));
+    expect(search()[0].excerpt).toBe('x'.repeat(179) + ' canary ' + 'y'.repeat(453));
+  });
+
   it('replaces partial capture once, keeps IDs on retries and invalidates notes on corrections', () => {
     appendArchivedEvents(store.db, turn, 'prompt', [{ role: 'user', text: 'ship it' }]);
     expect(read().partial).toBe(true);
