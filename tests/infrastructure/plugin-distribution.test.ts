@@ -501,6 +501,8 @@ describe('Plugin Distribution - package.json Files Field', () => {
     expect(filePaths.has('plugin/sqlite/observations/files.js')).toBe(true);
     expect(filePaths.has('.claude-plugin/marketplace.json')).toBe(true);
     expect(filePaths.has('.claude-plugin/plugin.json')).toBe(true);
+    expect(filePaths.has('integrations/goose-plugin/scripts/hook-bridge.py')).toBe(true);
+    expect(filePaths.has('integrations/goose-plugin/hooks/hooks.json')).toBe(true);
   }, 30_000);
 });
 

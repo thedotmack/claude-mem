@@ -2,7 +2,13 @@
 
 This bundle adds Claude-Mem capture and search to [goose](https://github.com/aaif-goose/goose). Hooks send Goose events to the local Claude-Mem worker. The MCP server searches that same worker. The plugin does not keep a separate database.
 
-`npx claude-mem install --ide goose` already registers memory search. Use this plugin when you also want Goose sessions recorded.
+`npx claude-mem install --ide goose` registers memory search only. Record sessions only when you opt in:
+
+```bash
+npx claude-mem install --ide goose --capture
+```
+
+That copies this folder to `~/.agents/plugins/claude-mem`. Restart goose afterward.
 
 ## What it does
 
@@ -13,27 +19,18 @@ This bundle adds Claude-Mem capture and search to [goose](https://github.com/aai
 
 Run `npx claude-mem install` first. Search and capture both need the worker. The bridge removes `<private>` text before it sends anything. When a whole prompt is private, it sends an empty marker instead, so the worker leaves out that turn's tool results too.
 
-## Local install
+Capture needs `python3`. Goose runs hook commands with `sh`.
 
-`npx claude-mem install` does not copy this folder into the current directory. Clone the repository, then copy the plugin from that checkout:
+## Copy from a checkout
 
-```bash
-npx claude-mem install
-git clone https://github.com/thedotmack/claude-mem.git
-cd claude-mem
-
-mkdir -p ~/.agents/plugins
-cp -R integrations/goose-plugin ~/.agents/plugins/claude-mem
-```
-
-Or, from that same checkout, inside a git repo:
+From a repository checkout, inside a git repo:
 
 ```bash
 mkdir -p .agents/plugins
 cp -R integrations/goose-plugin .agents/plugins/claude-mem
 ```
 
-Restart goose after copying the plugin. If goose's own config already launches the `claude-mem` MCP server from `npx claude-mem install --ide goose`, leave that entry in place or remove it so the session does not start two copies.
+If goose's own config already launches the `claude-mem` MCP server from `npx claude-mem install --ide goose`, the capture install removes that entry so the session does not start two copies.
 
 ### Optional digest
 

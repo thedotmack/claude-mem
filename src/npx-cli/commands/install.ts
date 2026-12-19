@@ -374,7 +374,7 @@ export async function resolveClaudeAutoMemoryChoice(
   return choice;
 }
 
-export function makeIDETask(ideId: string, summary: InstallSummary, dshProfile?: string): TaskDescriptor | null {
+export function makeIDETask(ideId: string, summary: InstallSummary, dshProfile?: string, gooseCapture = false): TaskDescriptor | null {
   const recordFailure = (label: string, output: string) => {
     // Route every per-IDE failure through the central decision point. A single
     // IDE failure is FAIL_LOUD_PER_IDE (partial install); the summary headline
@@ -803,9 +803,43 @@ export function makeIDETask(ideId: string, summary: InstallSummary, dshProfile?:
       };
     }
 
+    case 'goose': {
+      return {
+        title: gooseCapture ? 'Goose: installing session capture' : 'Goose: installing MCP integration',
+        task: async (message) => {
+          if (gooseCapture) {
+            message('Copying the Goose capture plugin…');
+            const { installGooseCapturePlugin } = await import('../../services/integrations/GoosePluginInstaller.js');
+            const { uninstallGooseMcpIntegration } = await import('../../services/integrations/McpIntegrations.js');
+            const { result, output } = await bufferConsole(async () => installGooseCapturePlugin());
+            if (result !== 0) {
+              recordFailure('Goose: session capture installation failed', output);
+              return `Goose: session capture installation failed ${styleText('red', 'FAIL')}`;
+            }
+            // The plugin starts the MCP server. Drop a search-only config entry
+            // so the session does not launch two copies.
+            uninstallGooseMcpIntegration();
+            return `Goose: session capture installed ${styleText('green', 'OK')}`;
+          }
+          message('Loading MCP installer…');
+          const { gooseCapturePluginInstalled } = await import('../../services/integrations/GoosePluginInstaller.js');
+          if (gooseCapturePluginInstalled()) {
+            return `Goose: capture plugin already records sessions ${styleText('green', 'OK')}`;
+          }
+          const { installGooseMcpIntegration } = await import('../../services/integrations/McpIntegrations.js');
+          message('Configuring Goose MCP…');
+          const { result, output } = await bufferConsole(async () => installGooseMcpIntegration());
+          if (result !== 0) {
+            recordFailure('Goose: MCP integration failed', output);
+            return `Goose: MCP integration failed ${styleText('red', 'FAIL')}`;
+          }
+          return `Goose: MCP integration installed ${styleText('green', 'OK')}`;
+        },
+      };
+    }
+
     case 'copilot-cli':
     case 'copilot-vscode':
-    case 'goose':
     case 'junie':
     case 'roo-code':
     case 'warp':
@@ -840,10 +874,10 @@ export function makeIDETask(ideId: string, summary: InstallSummary, dshProfile?:
   }
 }
 
-async function setupIDEs(selectedIDEs: string[], summary: InstallSummary, dshProfile?: string): Promise<string[]> {
+async function setupIDEs(selectedIDEs: string[], summary: InstallSummary, dshProfile?: string, gooseCapture = false): Promise<string[]> {
   const tasks: TaskDescriptor[] = [];
   for (const ideId of selectedIDEs) {
-    const taskDescriptor = makeIDETask(ideId, summary, dshProfile);
+    const taskDescriptor = makeIDETask(ideId, summary, dshProfile, gooseCapture);
     if (taskDescriptor) tasks.push(taskDescriptor);
   }
 
@@ -1091,6 +1125,16 @@ export function copyPluginToMarketplace(): void {
         cpSync(shared, wrapper);
       }
     }
+  }
+
+  // The Goose capture plugin is not a Claude marketplace plugin. Keep a copy
+  // next to the installed package so a later `claude-mem` run can install it
+  // without the original npx cache.
+  const goosePluginSource = join(packageRoot, 'integrations', 'goose-plugin');
+  if (existsSync(goosePluginSource)) {
+    const goosePluginDest = join(marketplaceDir, 'integrations', 'goose-plugin');
+    if (existsSync(goosePluginDest)) rmSync(goosePluginDest, { recursive: true, force: true });
+    cpSync(goosePluginSource, goosePluginDest, { recursive: true, force: true });
   }
 
   replaceOwnedFiles(marketplaceDir, attribution);
@@ -2912,6 +2956,8 @@ export interface InstallOptions {
   update?: boolean;
   ide?: string;
   dshProfile?: string;
+  /** `--capture` with `--ide goose`: copy the Open Plugin that records Goose sessions. */
+  gooseCapture?: boolean;
   /**
    * `openai-compatible` is never a flag value: it is only ever kept from
    * settings.json by an update or non-interactive run (`providerSource: 'persisted'`).
@@ -3641,6 +3687,28 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     selectedIDEs = ['claude-code'];
   }
 
+  let gooseCapture = options.gooseCapture === true;
+  if (selectedIDEs.includes('goose') && !browserSetup) {
+    const { gooseCapturePluginInstalled } = await import('../../services/integrations/GoosePluginInstaller.js');
+    // An update refreshes a plugin the person already opted into. It does not
+    // turn capture on for a search-only Goose install.
+    if (!gooseCapture && options.update && gooseCapturePluginInstalled()) gooseCapture = true;
+    if (!gooseCapture && !options.update && process.stdin.isTTY) {
+      const record = await p.confirm({
+        message: 'Record Goose sessions in Claude-Mem? Search stays available either way.',
+        initialValue: false,
+      });
+      if (p.isCancel(record)) {
+        p.cancel('Installation cancelled.');
+        process.exit(0);
+      }
+      gooseCapture = record;
+    }
+  } else if (options.gooseCapture && !selectedIDEs.includes('goose')) {
+    log.error('--capture records Goose sessions. Select Goose, or pass --ide goose.');
+    process.exit(1);
+  }
+
   const selectedRuntime = browserSetup ? 'worker' : await promptRuntime(options, selectedIDEs);
   if (browserSetup && !mergeSettings({ CLAUDE_MEM_RUNTIME: 'worker' })) throw new Error('Could not configure the worker runtime.');
 
@@ -3793,7 +3861,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     options.model = browserModelChoice(resumedState.install.selection, resumedState.install.catalog, options.model);
   }
 
-  const failedIDEs = browserSetup ? [] : await setupIDEs(selectedIDEs, summary, options.dshProfile);
+  const failedIDEs = browserSetup ? [] : await setupIDEs(selectedIDEs, summary, options.dshProfile, gooseCapture);
 
   // Optionally disable Claude Code's built-in auto-memory (CLAUDE_CODE_DISABLE_AUTO_MEMORY=1)
   // when the user explicitly opts in, either through the interactive prompt or
@@ -3905,7 +3973,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
               registerPlugin(version);
               if (selection.agents.includes('claude-code')) enablePluginInClaudeSettings();
               const attempt = createInstallSummary();
-              await setupIDEs(selection.agents, attempt, selection.dshProfile ?? options.dshProfile);
+              await setupIDEs(selection.agents, attempt, selection.dshProfile ?? options.dshProfile, gooseCapture);
               if (attempt.failedIDEs.length) {
                 throw new Error(`Could not finish setup for ${attempt.failedIDEs.join(', ')}. ${attempt.warnings.map(w => w.message).join(' ')}`);
               }
