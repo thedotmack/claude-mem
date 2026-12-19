@@ -246,6 +246,12 @@ export function loadProjectEnvironments(): ProjectEnvironment[] {
  * a directory on this machine, not a repository identity. Exported for tests.
  */
 export function parseOriginUrlToSlug(url: string): string | null {
+  return remoteProjectKeys(url)?.primary ?? null;
+}
+
+type RemoteProjectKeys = { primary: string; legacy?: string | null };
+
+function remoteProjectKeys(url: string): RemoteProjectKeys | null {
   const trimmed = (url ?? '').trim();
   if (!trimmed) return null;
   const isLocal = /^file:/i.test(trimmed)
@@ -259,9 +265,21 @@ export function parseOriginUrlToSlug(url: string): string | null {
   // Trailing slashes first, then `.git`, so `repo.git/` loses both.
   const cleaned = trimmed.replace(/\/+$/, '').replace(/\.git$/i, '');
   const urlFormMatch = cleaned.match(/^[a-z][a-z0-9+.-]*:\/\/[^/]+\/(.+)$/i);
-  const scpFormMatch = urlFormMatch ? null : cleaned.match(/^(?:[^/@\s]+@)?[^:/\s]+:(?!\/\/)(.+)$/);
-  const pathPart = urlFormMatch?.[1] ?? scpFormMatch?.[1];
+  const scpFormMatch = urlFormMatch ? null : cleaned.match(/^(?:[^/@\s]+@)?(?:(\[[^\]/\s]+\])|[^:/\s[\]]+):(?!\/\/)(.+)$/);
+  const pathPart = urlFormMatch?.[1] ?? scpFormMatch?.[2];
   if (!pathPart) return null;
+  const primary = slugFromPath(pathPart);
+  if (!primary) return null;
+
+  // Older versions split scp remotes at the first colon inside the IPv6 host.
+  // Keep that key for reads only, using the same path rules as the primary.
+  const host = scpFormMatch?.[1];
+  if (!host?.includes(':')) return { primary };
+  const legacy = slugFromPath(host.slice(host.indexOf(':') + 1) + ':' + pathPart);
+  return { primary, legacy };
+}
+
+function slugFromPath(pathPart: string): string | null {
 
   // Azure DevOps puts `_git` between the project and the repository
   // (`dev.azure.com/<org>/<project>/_git/<repo>`); it is not part of the name.
@@ -271,10 +289,10 @@ export function parseOriginUrlToSlug(url: string): string | null {
   return null;
 }
 
-function deriveSlugFromRemote(repoRoot: string): string | null {
+function deriveRemoteProject(repoRoot: string): RemoteProjectKeys | null {
   try {
     const url = projectGit(repoRoot, ['remote', 'get-url', 'origin'])?.trim() ?? '';
-    return parseOriginUrlToSlug(url);
+    return remoteProjectKeys(url);
   } catch (error: unknown) {
     const err = error instanceof Error ? error : new Error(String(error));
     logger.debug('PROJECT_NAME', 'No usable origin remote, keeping the path-based name', { repoRoot }, err);
@@ -286,16 +304,15 @@ function deriveSlugFromRemote(repoRoot: string): string | null {
  * One `git remote get-url` per repository per process: this runs on the hook
  * and ingest hot path, and a repository's origin rarely changes.
  */
-const remoteSlugByRepoRoot = new Map<string, string | null>();
+const remoteKeysByRepoRoot = new Map<string, RemoteProjectKeys | null>();
 
-/** The origin slug for `repoRoot` when git-remote naming is on and one can be derived, else null. */
-function gitRemoteProjectSlug(repoRoot: string): string | null {
+function gitRemoteProject(repoRoot: string): RemoteProjectKeys | null {
   if (!useGitRemoteProjectNames()) return null;
-  if (!remoteSlugByRepoRoot.has(repoRoot)) {
-    const slug = deriveSlugFromRemote(repoRoot);
-    if (!gitTimeouts.has(repoRoot)) remoteSlugByRepoRoot.set(repoRoot, slug);
+  if (!remoteKeysByRepoRoot.has(repoRoot)) {
+    const keys = deriveRemoteProject(repoRoot);
+    if (!gitTimeouts.has(repoRoot)) remoteKeysByRepoRoot.set(repoRoot, keys);
   }
-  return remoteSlugByRepoRoot.get(repoRoot) ?? null;
+  return remoteKeysByRepoRoot.get(repoRoot) ?? null;
 }
 
 export function getProjectName(
@@ -321,9 +338,9 @@ export function getProjectName(
   // #3194 — outside one, the nearest claude-mem marker root does; otherwise the
   // cwd basename.
   const repoRoot = findGitRepoRoot(expanded);
-  const slug = repoRoot ? gitRemoteProjectSlug(repoRoot) : null;
-  if (slug) {
-    return slug;
+  const remote = repoRoot ? gitRemoteProject(repoRoot) : null;
+  if (remote) {
+    return remote.primary;
   }
   const nameSource = repoRoot ?? findMarkerProjectRoot(expanded) ?? expanded;
   return projectNameFromSource(cwd, nameSource);
@@ -421,8 +438,11 @@ export function getProjectContextWithRoot(
   // so switching modes never hides memory stored before the switch. Only when a
   // slug was actually derived: without one, path mode applies unchanged,
   // worktree compositing included.
-  const slug = repoRoot ? gitRemoteProjectSlug(repoRoot) : null;
-  const derivedContext = slug ? withPrimaryKey(pathContext, slug, 'git-remote') : pathContext;
+  const remote = repoRoot ? gitRemoteProject(repoRoot) : null;
+  const derivedContext = remote
+    ? withPrimaryKey(pathContext, remote.primary, 'git-remote',
+      remote.legacy ? [...pathContext.allProjects, remote.legacy] : undefined)
+    : pathContext;
 
   // #2737 — a configured environment wins over every derived name, and the
   // derived keys stay readable by default. An explicit inherit list replaces
