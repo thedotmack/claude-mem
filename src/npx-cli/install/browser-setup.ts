@@ -379,9 +379,11 @@ export async function runBrowserSetup(deps: BrowserSetupDeps): Promise<BrowserSe
     try { checkoutPaid = await deps.checkout!.run(showCode); }
     catch (error: unknown) { failure = error instanceof Error ? error.message : String(error); }
     settled = true;
-    if (checkoutPaid) await deps.checkout!.onPaid?.();
+    if (checkoutPaid && deps.checkout!.onPaid) {
+      await deps.checkout!.onPaid();
+      await waitFor(() => true); // It may have restarted the worker, which can still be coming back.
+    }
     const watcherOutcome = await watchForRepeats;
-    if (checkoutPaid) await waitFor(() => true); // onPaid may have restarted the worker, which can still be coming back.
     if (checkoutPaid) await report(stage, null, 'paid');
     else await report(stage, failure ?? 'Checkout did not finish. Continue to open it again.', 'failed', null, deps.checkout!.failureReason?.() ?? 'unknown');
     if (!watcherOutcome.ok) throw watcherOutcome.error;
