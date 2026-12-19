@@ -84,23 +84,28 @@ function hostFrame(pid, desktop) {
 
 // All calculations here use top-left global coordinates, including on
 // displays left of or above the primary display.
-function placement(screen, target, compact) {
+function placement(screen, target, compact, current = null) {
   const bounds = target ? target.bounds : screen;
   const row = target && target.row;
   const left = Math.max(screen.x,bounds.x);
   const right = Math.min(screen.x+screen.width,bounds.x+bounds.width);
   const top = Math.max(screen.y,bounds.y);
   const bottom = Math.min(screen.y+screen.height,bounds.y+bounds.height);
-  const width = Math.floor(Math.min(738, right-left-40, row ? row.width : Infinity));
+  // Keep the original control layout while the panel is open. A narrower
+  // host may move underneath it, but the controls must stay on screen.
+  const width = current ? current.width : Math.floor(Math.min(738, right-left-40, row ? row.width : Infinity));
   const height = compact ? (width>=680 ? 52 : 92) : (width>=680 ? 96 : 122);
-  if (width < 320 || bottom-top < height+24) return null;
+  if (width < 320 || width > screen.width || right <= left || bottom-top < height+24) return null;
   const anchor = row || bounds;
-  const x = Math.round(Math.max(left,Math.min(right-width,anchor.x+(anchor.width-width)/2)));
+  const center = anchor.x + anchor.width/2;
+  const minX = width > right-left ? screen.x : left;
+  const maxX = width > right-left ? screen.x+screen.width-width : right-width;
+  const x = Math.round(Math.max(minX, Math.min(maxX, center-width/2)));
   const y = Math.floor(row ? row.y-height-12 : bottom-height-84);
   if (y < top || y+height > bottom) return null;
   return {x,y,width,height};
 }
-function panelFrame(host, compact, dry, tracking = false) {
+function panelFrame(host, compact, dry, current = null) {
   let target = null;
   const desktop = host === 'com.anthropic.claudefordesktop' || host === 'com.openai.codex';
   if (!dry) {
@@ -108,7 +113,7 @@ function panelFrame(host, compact, dry, tracking = false) {
     catch (_) { /* Accessibility unavailable: keep the original screen fallback. */ }
   }
   // Ignore transient missing geometry while the sidebar is animating.
-  if (tracking && (!target || (desktop && !target.row))) return null;
+  if (current && (!target || (desktop && !target.row))) return null;
   const screens = $.NSScreen.screens;
   const primaryHeight = screens.objectAtIndex(0).frame.size.height;
   let screen = $.NSScreen.mainScreen.visibleFrame;
@@ -121,7 +126,7 @@ function panelFrame(host, compact, dry, tracking = false) {
     }
   }
   const frame = placement({x:screen.origin.x, y:primaryHeight-screen.origin.y-screen.size.height,
-    width:screen.size.width, height:screen.size.height},target,compact);
+    width:screen.size.width, height:screen.size.height},target,compact,current);
   if (frame) {
     frame.y = primaryHeight-frame.y-frame.height;
     frame.track = !!target;
@@ -344,8 +349,8 @@ function run(args) {
     // Only while visible. Keep the same control sizes and input focus when
     // a sidebar toggles. Never shift a button beneath an active click.
     if (frame.track && Date.now() >= checkLayout && Number($.NSEvent.pressedMouseButtons) === 0) {
-      const next = panelFrame(host, compact, false, true);
-      if (next && next.width === width && (next.x !== frame.x || next.y !== frame.y)) {
+      const next = panelFrame(host, compact, false, frame);
+      if (next && (next.x !== frame.x || next.y !== frame.y)) {
         panel.setFrameOrigin($.NSMakePoint(next.x,next.y));
         frame.x = next.x;
         frame.y = next.y;

@@ -75,13 +75,33 @@ for (const host of ['com.apple.Terminal','com.googlecode.iterm2','com.mitchellh.
       panelFrame;
     `, { ObjC:{import(){},bindFunction(){}}, $:api, testWindow:window, attrs });
     for (const compact of [false,true]) {
-      const card = getFrame(host,compact,false,compact);
+      const card = getFrame(host,compact,false);
       expect(card.x+card.width/2).toBe(window.x+window.width/2);
       expect(display.size.height-card.y).toBe(window.y+window.height-84);
       expect(card.height).toBe(compact ? 52 : 96);
       window.x += 125;
       window.y += 80;
+      window.width = 700;
+      const moved = getFrame(host,compact,false,card);
+      expect(moved.width).toBe(card.width);
+      expect(moved.x+moved.width/2).toBe(window.x+window.width/2);
+      expect(display.size.height-moved.y).toBe(window.y+window.height-84);
+      window.width = 900;
     }
-    expect(attrs).toEqual(['AXFocusedWindow','AXFocusedWindow']);
+    expect(attrs).toEqual(Array(4).fill('AXFocusedWindow'));
   });
 }
+
+test('a visible popup follows a narrower or wider composer and stays on screen', () => {
+  for (const compact of [true, false]) {
+    const row = {x:624, y:1033, width:768, height:44};
+    const card = placement(screen, {bounds, row}, compact);
+    for (const width of [580, 850]) {
+      const moved = placement(screen, {bounds, row:{...row, width}}, compact, card);
+      expect(moved.width).toBe(card.width);
+      expect(moved.x + moved.width/2).toBe(row.x + width/2);
+      expect(moved.y + moved.height).toBe(row.y - 12);
+    }
+    expect(placement(screen, {bounds:{...bounds,width:700}}, compact, card).x).toBe(0);
+  }
+});
