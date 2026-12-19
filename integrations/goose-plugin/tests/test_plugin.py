@@ -130,7 +130,8 @@ class TestGooseOpenPluginManifests(unittest.TestCase):
     def test_readme_install_paths_match_this_folder(self) -> None:
         readme = (PLUGIN_ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn("integrations/goose-plugin", readme)
-        self.assertIn("git clone https://github.com/thedotmack/claude-mem.git", readme)
+        self.assertIn("npx claude-mem install --ide goose --capture", readme)
+        self.assertNotIn("git clone https://github.com/thedotmack/claude-mem.git", readme)
         self.assertNotIn("play1/goose/plugin", readme)
 
     def test_mcp_registry_server_json(self) -> None:

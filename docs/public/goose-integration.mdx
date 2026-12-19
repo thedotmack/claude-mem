@@ -1,24 +1,29 @@
 ---
 title: Goose
-description: Search Claude-Mem from Goose, and optionally record Goose sessions with the Open Plugin
+description: Search Claude-Mem from Goose, and optionally record Goose sessions
 icon: terminal
 ---
 
 Goose can search memory you already saved after `npx claude-mem install --ide goose`. That command does not record Goose sessions.
 
-To record Goose sessions, install Claude-Mem first, then copy the Open Plugin from a checkout of the Claude-Mem repository. `npx claude-mem install` does not create `integrations/goose-plugin` in the current directory, and the npm package does not include that folder. Run the copy from the checkout root.
+To record Goose sessions, opt in. The default interactive setup asks on the install page when Goose is selected, and the box starts unchecked. A scripted install uses the flag:
 
 ```bash
-npx claude-mem install
-git clone https://github.com/thedotmack/claude-mem.git
-cd claude-mem
+npx claude-mem install --ide goose --capture
+```
+
+That command copies the Open Plugin from the Claude-Mem package into `~/.agents/plugins/claude-mem`. If `GOOSE_PATH_ROOT` is an absolute path, the plugin goes under that directory instead. Restart Goose. The plugin hooks send session events to the local worker, including a tool call that failed. The MCP server in the plugin searches that same worker. The plugin does not write a second database.
+
+Capture needs `python3`. Goose runs the hooks with `sh`, so a Windows shell also needs `sh` on `PATH`. If either command is missing, the capture install stops and search-only setup is unchanged.
+
+A repository checkout can still copy the same folder by hand:
+
+```bash
 mkdir -p ~/.agents/plugins
 cp -R integrations/goose-plugin ~/.agents/plugins/claude-mem
 ```
 
-Restart Goose. The plugin hooks send session events to the local worker, including a tool call that failed. The MCP server in the plugin searches that same worker. The plugin does not write a second database.
-
-If Goose already starts the `claude-mem` MCP server from the installer, keep one copy of that server.
+If Goose already starts the `claude-mem` MCP server from a search-only install, the capture install removes that config entry. The plugin starts the one server the session needs.
 
 ## Check it
 
@@ -30,4 +35,4 @@ Text marked with `<private>` is left out of automatic capture. When a whole prom
 
 ## Remove it
 
-Delete `~/.agents/plugins/claude-mem` or the project copy under `.agents/plugins/claude-mem`. Removing the plugin does not delete saved memories.
+`npx claude-mem uninstall` removes the capture plugin when that folder is the Claude-Mem plugin. You can also delete `~/.agents/plugins/claude-mem`. Removing the plugin does not delete saved memories.

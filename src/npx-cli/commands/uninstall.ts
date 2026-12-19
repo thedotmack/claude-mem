@@ -595,6 +595,10 @@ export async function runUninstallCommand(): Promise<void> {
       const { uninstallGooseMcpIntegration } = await import('../../services/integrations/McpIntegrations.js');
       return uninstallGooseMcpIntegration();
     }},
+    { label: 'Goose capture plugin', fn: async () => {
+      const { uninstallGooseCapturePlugin } = await import('../../services/integrations/GoosePluginInstaller.js');
+      return uninstallGooseCapturePlugin();
+    }},
     { label: 'Copilot CLI MCP server', fn: async () => {
       const { uninstallCopilotCliMcpIntegration } = await import('../../services/integrations/McpIntegrations.js');
       return uninstallCopilotCliMcpIntegration();

@@ -57,7 +57,10 @@ export function InstallScreen({ install, onInstall, onContinue }: {
 function InstallOptions({ install, onInstall }: { install: SetupInstallState; onInstall: (selection: SetupInstallSelection) => Promise<void> }) {
   const { t } = useI18n()
   const { catalog } = install
-  const [selection, setSelection] = useState<SetupInstallSelection>(install.selection ?? catalog.defaults)
+  const [selection, setSelection] = useState<SetupInstallSelection>(() => {
+    const initial = install.selection ?? catalog.defaults
+    return { ...initial, gooseCapture: catalog.gooseCaptureInstalled === true || initial.gooseCapture === true }
+  })
   const [query, setQuery] = useState('')
   const [showAllAgents, setShowAllAgents] = useState(false)
   const [reinstallConfirmed, setReinstallConfirmed] = useState(!catalog.reinstall)
@@ -65,7 +68,11 @@ function InstallOptions({ install, onInstall }: { install: SetupInstallState; on
   const [error, setError] = useState<SetupFailure | null>(null)
   const [profileCut, setProfileCut] = useState(false)
   const change = (patch: Partial<SetupInstallSelection>) => setSelection(current => ({ ...current, ...patch }))
-  const toggleAgent = (id: string, checked: boolean) => change({ agents: checked ? [...selection.agents, id] : selection.agents.filter(agent => agent !== id) })
+  const toggleAgent = (id: string, checked: boolean) => change({
+    agents: checked ? [...selection.agents, id] : selection.agents.filter(agent => agent !== id),
+    // Leaving Goose selected keeps an earlier capture choice. Selecting it again starts from the catalog default.
+    ...(id === 'goose' ? { gooseCapture: checked && (catalog.gooseCaptureInstalled === true || catalog.defaults.gooseCapture === true) } : {}),
+  })
   const toggleSkill = (id: string, checked: boolean) => change({ skills: checked ? [...selection.skills, id] : selection.skills.filter(skill => skill !== id) })
   const knownAgents = catalog.agents.filter(agent => agent.detected || (install.selection ?? catalog.defaults).agents.includes(agent.id))
   const showingAll = showAllAgents || knownAgents.length === 0 || knownAgents.length === catalog.agents.length
@@ -90,7 +97,11 @@ function InstallOptions({ install, onInstall }: { install: SetupInstallState; on
     setSending(true)
     setError(null)
     try {
-      await onInstall({ ...selection, installClaudeCode: claudeMissing && selection.installClaudeCode })
+      await onInstall({
+        ...selection,
+        installClaudeCode: claudeMissing && selection.installClaudeCode,
+        gooseCapture: selection.agents.includes('goose') && (catalog.gooseCaptureInstalled === true || selection.gooseCapture === true),
+      })
     } catch (failure) { setError(toSetupFailure(failure)); setSending(false) }
   }
   return (
@@ -116,6 +127,7 @@ function InstallOptions({ install, onInstall }: { install: SetupInstallState; on
           {agents.length === 0 && <p className="install-help">{t('No matching agents or integrations.')}</p>}
           {noAgents && <p id="install-agents-needed" className="tool-error">{t('Select at least one agent to continue.')}</p>}
           {claudeMissing && <label className="install-option install-host"><input type="checkbox" checked={selection.installClaudeCode} onChange={event => change({ installClaudeCode: event.target.checked })} /><span><strong>{t('Install Claude Code too')}</strong><small>{t('Claude Code wasn’t detected on this computer. You can also install it later.')}</small></span></label>}
+          {selection.agents.includes('goose') && <label className="install-option install-host"><input type="checkbox" checked={catalog.gooseCaptureInstalled === true || selection.gooseCapture === true} disabled={catalog.gooseCaptureInstalled === true} onChange={event => change({ gooseCapture: event.target.checked })} /><span><strong>{t('Record Goose sessions')}</strong><small>{catalog.gooseCaptureInstalled ? t('Capture is already installed. Uninstall removes it. Search stays available.') : t('Off unless you choose it. Search stays available either way. Capture needs python3.')}</small></span></label>}
           {selection.agents.includes('dsh') && <>
             <label className="install-model install-host"><span>{t('DeepSeek Harness profile')}</span><input type="text" value={selection.dshProfile ?? 'web'} aria-describedby={profileCut ? 'install-profile-cut' : undefined}
               onChange={event => { const capped = capText(event.target.value, SETUP_DSH_PROFILE_MAX_CHARACTERS); setProfileCut(capped.cut); change({ dshProfile: capped.text }) }} placeholder="web" required /><small>{t('The profile where claude-mem should be available.')}</small></label>

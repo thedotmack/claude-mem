@@ -350,8 +350,8 @@ Installation complete!
 
 MCP config:  ${configPath}
 
-Note: This is an MCP-only integration providing search tools and context.
-Transcript capture is not available for Goose.
+Note: This command registers memory search only. Goose sessions are not recorded.
+To record sessions, run: npx claude-mem install --ide goose --capture
 
 Next steps:
   1. Start claude-mem worker: npx claude-mem start
