@@ -1,7 +1,14 @@
-import { describe, it, expect } from 'bun:test';
+import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
+import { readFileSync } from 'fs';
 import { logger } from '../../src/utils/logger.js';
+import { paths } from '../../src/shared/paths.js';
 
 const formatTool = (toolName: string, toolInput?: any): string => logger.formatTool(toolName, toolInput);
+
+function readTodayLog(): string {
+  const date = new Date().toISOString().split('T')[0];
+  return readFileSync(`${paths.logsDir()}/claude-mem-${date}.log`, 'utf8');
+}
 
 describe('logger.formatTool()', () => {
   it.each<[string, string, unknown, string]>([
@@ -63,6 +70,53 @@ describe('logger.formatTool()', () => {
     ['should handle JSON string that parses to a primitive', 'Task', '"a plain string"', 'Task'],
   ])('%s', (_name, tool, input, expected) => {
     expect(formatTool(tool, input)).toBe(expected);
+  });
+});
+
+// dataIn / dataOut must redact secrets before they hit the log file.
+function ensureLogFile(): string {
+  const date = new Date().toISOString().split('T')[0];
+  const logPath = `${paths.logsDir()}/claude-mem-${date}.log`;
+  logger.info('HOOK', 'test init');
+  return logPath;
+}
+
+function readLog(logPath: string): string {
+  return readFileSync(logPath, 'utf8');
+}
+
+describe('logger.dataIn / dataOut redact secrets', () => {
+  const secret = 'sk-1234567890abcdef1234567890abcdef';
+  let logPath: string;
+  const savedRedactEnabled = process.env.CLAUDE_MEM_REDACT_ENABLED;
+
+  beforeEach(() => {
+    process.env.CLAUDE_MEM_REDACT_ENABLED = 'true';
+    logPath = ensureLogFile();
+  });
+
+  afterEach(() => {
+    if (savedRedactEnabled === undefined) {
+      delete process.env.CLAUDE_MEM_REDACT_ENABLED;
+    } else {
+      process.env.CLAUDE_MEM_REDACT_ENABLED = savedRedactEnabled;
+    }
+  });
+
+  it('redacts an OpenAI key passed as dataIn data', () => {
+    const before = readLog(logPath);
+    logger.dataIn('SDK', 'Request sent', {}, `{ "Authorization": "Bearer ${secret}" }`);
+    const after = readLog(logPath);
+    const added = after.slice(before.length);
+    expect(added).not.toContain(secret);
+  });
+
+  it('redacts an OpenAI key passed as dataOut data', () => {
+    const before = readLog(logPath);
+    logger.dataOut('SDK', 'Response received', {}, `{ "content": "${secret}" }`);
+    const after = readLog(logPath);
+    const added = after.slice(before.length);
+    expect(added).not.toContain(secret);
   });
 });
 
