@@ -473,6 +473,74 @@ describe('install in GUI mode (interactive TTY, no --provider)', () => {
     expect(unexpected).toEqual([]);
   });
 
+  it('At Home keeps an existing API-key configuration and its credentials when moving off CMEM', async () => {
+    const envPath = process.env.CLAUDE_MEM_ENV_FILE!;
+    const envBefore = 'ANTHROPIC_API_KEY=sk-ant-existing\nANTHROPIC_BASE_URL=https://api.anthropic.test\nANTHROPIC_AUTH_TOKEN=existing-token\n';
+    writeFileSync(settingsPath, JSON.stringify({
+      ...baseSettings,
+      CLAUDE_MEM_PROVIDER: 'claude',
+      CLAUDE_MEM_CLAUDE_AUTH_METHOD: 'api-key',
+      CLAUDE_MEM_QUOTA_FALLBACK_AUTH_METHOD: 'subscription',
+      CLAUDE_MEM_CLOUD_SYNC_TOKEN: 'old-sync-token',
+      CLAUDE_MEM_CLOUD_SYNC_USER_ID: 'old-user',
+      CLAUDE_MEM_PRO_MEMORY_KEY: 'old-pro-key',
+    }));
+    writeFileSync(envPath, envBefore, { mode: 0o600 });
+    try {
+      const install = runInstallCommand({});
+      await waitForStage('waiting-for-choice');
+      await browserPost('/api/setup/choice', { branch: 'home', memoryBilling: 'existing' });
+      await waitForStage('home-ready');
+      await browserPost('/api/setup/complete', {});
+      await install;
+
+      // The existing local Claude billing choice survives, while CMEM Pro and cloud sync are cleared.
+      expect(readSettings()).toMatchObject({
+        CLAUDE_MEM_PROVIDER: 'claude',
+        CLAUDE_MEM_CLAUDE_AUTH_METHOD: 'api-key',
+        CLAUDE_MEM_QUOTA_FALLBACK_AUTH_METHOD: 'subscription',
+        CLAUDE_MEM_CLOUD_SYNC_TOKEN: '',
+        CLAUDE_MEM_CLOUD_SYNC_USER_ID: '',
+        CLAUDE_MEM_PRO_MEMORY_KEY: '',
+      });
+      expect(readFileSync(envPath, 'utf8')).toBe(envBefore);
+    } finally { rmSync(envPath, { force: true }); }
+  });
+
+  it('At Home keeps user-configured Anthropic credentials when moving off CMEM Pro', async () => {
+    const envPath = process.env.CLAUDE_MEM_ENV_FILE!;
+    const envBefore = 'ANTHROPIC_API_KEY=sk-ant-existing\n';
+    writeFileSync(settingsPath, JSON.stringify({
+      ...baseSettings,
+      CLAUDE_MEM_PROVIDER: 'openrouter',
+      CLAUDE_MEM_OPENROUTER_API_KEY: 'cm_pro_key',
+      CLAUDE_MEM_OPENROUTER_BASE_URL: 'https://cmem.ai/api/inference/v1',
+      CLAUDE_MEM_OPENROUTER_MODEL: 'cmem-observer',
+      CLAUDE_MEM_PRO_MEMORY_KEY: 'cm_pro_staged',
+      CLAUDE_MEM_CLOUD_SYNC_TOKEN: 'old-sync-token',
+    }));
+    writeFileSync(envPath, envBefore, { mode: 0o600 });
+    try {
+      const install = runInstallCommand({});
+      await waitForStage('waiting-for-choice');
+      await browserPost('/api/setup/choice', { branch: 'home', memoryBilling: 'existing' });
+      await waitForStage('home-ready');
+      await browserPost('/api/setup/complete', {});
+      await install;
+
+      expect(readFileSync(envPath, 'utf8')).toBe(envBefore);
+      expect(readSettings()).toMatchObject({
+        CLAUDE_MEM_PROVIDER: 'claude',
+        CLAUDE_MEM_CLAUDE_AUTH_METHOD: 'api-key',
+        CLAUDE_MEM_CLOUD_SYNC_TOKEN: '',
+        CLAUDE_MEM_PRO_MEMORY_KEY: '',
+        CLAUDE_MEM_OPENROUTER_API_KEY: '',
+        CLAUDE_MEM_OPENROUTER_BASE_URL: '',
+        CLAUDE_MEM_OPENROUTER_MODEL: '',
+      });
+    } finally { rmSync(envPath, { force: true }); }
+  });
+
   it('clears an interrupted GUI hand-off before the worker starts', async () => {
     writeFileSync(statePath, JSON.stringify({ status: 'pending', choice: { branch: 'go', memoryBilling: 'hosted', chosenAt: 'earlier' },
       installer: { stage: 'go-awaiting-checkout', error: null, updatedAt: 'earlier' },
