@@ -16,8 +16,18 @@ import { CONTEXT_TAG_CLOSE, CONTEXT_TAG_OPEN, findContextBlockRange } from './co
 const SETTINGS_PATH = paths.settings();
 
 const CLAUDE_MD_FILENAME = 'CLAUDE.md';
-
 const CLAUDE_LOCAL_MD_FILENAME = 'CLAUDE.local.md';
+
+/** Escape HTML special chars so an observation title cannot execute as HTML
+ * when the CLAUDE.md timeline is rendered in a markdown viewer. */
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 
 export function getTargetFilename(settings?: ReturnType<typeof SettingsDefaultsManager.loadFromFile>): string {
   const s = settings ?? SettingsDefaultsManager.loadFromFile(SETTINGS_PATH);
@@ -206,7 +216,7 @@ export function formatTimelineForClaudeMd(timelineText: string): string {
     for (const obs of dayObs) {
       const timeDisplay = obs.time === lastTime ? '"' : obs.time;
       lastTime = obs.time;
-      lines.push(`| ${obs.id} | ${timeDisplay} | ${obs.typeEmoji} | ${obs.title} | ${obs.tokens} |`);
+      lines.push(`| ${obs.id} | ${timeDisplay} | ${obs.typeEmoji} | ${escapeHtml(obs.title)} | ${obs.tokens} |`);
     }
 
     lines.push('');
