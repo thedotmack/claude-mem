@@ -80,6 +80,31 @@ describe('temporary merge folders', () => {
     expect(readdirSync(temp).sort()).toEqual([`${PREFIX}${'b'.repeat(32)}`, 'someone-elses-folder']);
   });
 
+  // Needs a real git that is really slow: on Windows a fake one would not sit
+  // behind Git for Windows' launcher, which is what the timeout failed to stop.
+  it('are gone after a merge that outlasts the timeout', async () => {
+    const files = 60_000; // 2 branches of conflicts this size pass 5 s on the CI runner and on a fast Mac
+    const commitOf = (ref: string, mark: number, word: string, from = ''): string => {
+      const parts = [`commit refs/heads/${ref}\nmark :${mark}\ncommitter t <t@example.com> ${1700000000 + mark} +0000\ndata ${word.length}\n${word}\n${from}`];
+      for (let i = 0; i < files; i++) {
+        const text = `head ${i}\n${word} ${i}\ntail\n`;
+        parts.push(`M 100644 inline d${i % 500}/f${i}.txt\ndata ${text.length}\n${text}\n`);
+      }
+      return parts.join('');
+    };
+    dir = path.join(root, 'large');
+    mkdirSync(dir);
+    git('init', '-q', '-b', 'main');
+    execFileSync('git', ['fast-import', '--quiet'], {
+      cwd: dir,
+      input: commitOf('main', 1, 'base') + commitOf('one', 2, 'one', 'from :1\n') + commitOf('two', 3, 'two', 'from :1\n') + commitOf('main', 4, 'main', 'from :1\n'),
+    });
+    const startedAt = Date.now();
+    expect((await resolveBranchScope(dir))?.hiddenCommitShas).toHaveLength(2);
+    expect(Date.now() - startedAt).toBeGreaterThan(5_000); // the merges did time out
+    expect(folders()).toEqual([]);
+  }, 60_000);
+
   describe.skipIf(process.platform === 'win32')('when the check is cut off', () => {
     it('are not made again on every later read', async () => {
       wrapGit('exec sleep 30');

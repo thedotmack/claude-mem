@@ -26,6 +26,7 @@ import path from 'path';
 import type { Database } from 'bun:sqlite';
 import { readBranchHead, type BranchHead } from '../../utils/git-head.js';
 import { logger } from '../../utils/logger.js';
+import { killProcessTree } from '../../shared/kill-process-tree.js';
 import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
 
 export interface BranchScope {
@@ -81,21 +82,34 @@ function runGit(cwd: string, args: string[], stdin?: string, env?: Record<string
       stdio: ['pipe', 'pipe', 'ignore'],
       ...(env ? { env: { ...sanitizeEnv(process.env), ...env } } : {}),
     });
-    const timer = setTimeout(() => {
+    // Git for Windows puts a launcher on PATH. Killing only that leaves the real
+    // git writing, and its files cannot be deleted (#7531). The PID is safe to
+    // use without an identity check: this process still holds the child's handle.
+    // taskkill makes git exit with 1, which is an answer here (a conflict, a
+    // landed branch, no merge driver), so a stopped git always reports null.
+    let stopped = false;
+    const stop = async () => {
+      if (stopped) return;
+      stopped = true;
+      if (process.platform === 'win32' && child.pid) {
+        await killProcessTree(child.pid, { expectedStartToken: null }).catch(error => {
+          logger.warn('GIT', 'Could not stop a git process that ran too long', {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+      }
       child.kill('SIGKILL');
       settle({ ok: false, stdout: '', code: null });
-    }, GIT_TIMEOUT_MS);
+    };
+    const timer = setTimeout(() => void stop(), GIT_TIMEOUT_MS);
     let stdout = '';
     child.stdout?.setEncoding('utf8');
     child.stdout?.on('data', (chunk: string) => {
       stdout += chunk;
-      if (stdout.length > MAX_GIT_OUTPUT_BYTES) {
-        child.kill('SIGKILL');
-        settle({ ok: false, stdout: '', code: null });
-      }
+      if (stdout.length > MAX_GIT_OUTPUT_BYTES) void stop();
     });
     child.on('error', () => settle({ ok: false, stdout: '', code: null }));
-    child.on('close', code => settle({ ok: code === 0, stdout, code }));
+    child.on('close', code => settle(stopped ? { ok: false, stdout: '', code: null } : { ok: code === 0, stdout, code }));
     child.stdin?.on('error', () => {});
     child.stdin?.end(stdin ?? '');
   }).catch(() => ({ ok: false, stdout: '', code: null }));
