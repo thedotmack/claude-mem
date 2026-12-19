@@ -38,10 +38,14 @@ let styles = '';
 const source = (at: string) => ({kind:'claude-mem-recorded-agent-activity',mode:'read-only-sqlite',connected:true,
   pollIntervalMs:1000,lastCheckedAt:at,activityCheckedAt:at,lastUpdatedAt:null,error:null,stale:false});
 // `message` stands for the worker's own sentence (src/shared/viewer-sync-status.ts) when a test needs a real one.
-const sync = (state: string, remaining = '9007199254740993', message?: string) => ({ configured:true,state,mode:'polling',observedAt:Date.now(),checkedAt:Date.now(),
-  message:message ?? (state === 'offline' ? 'Incoming cloud download failed.' : state === 'catching-up' ? 'Applying incoming cloud changes.' : 'Shared records are current.'),
-  download:{lastSuccessAt:Date.now()},upload:{pending:3},projection:{remaining:state === 'catching-up' ? remaining : '0'},
-  completeness:{pushQuarantine:0,pullQuarantine:0,excludedNative:0,scope:'eligible'} });
+// presentSync treats a check or download later than observedAt as unconfirmed, so these three share one instant.
+const sync = (state: string, remaining = '9007199254740993', message?: string) => {
+  const at = Date.now();
+  return { configured:true,state,mode:'polling',observedAt:at,checkedAt:at,
+    message:message ?? (state === 'offline' ? 'Incoming cloud download failed.' : state === 'catching-up' ? 'Applying incoming cloud changes.' : 'Shared records are current.'),
+    download:{lastSuccessAt:at},upload:{pending:3},projection:{remaining:state === 'catching-up' ? remaining : '0'},
+    completeness:{pushQuarantine:0,pullQuarantine:0,excludedNative:0,scope:'eligible'} };
+};
 const emit = (event: string, value: unknown) => controller?.enqueue(new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(value)}\n\n`));
 
 beforeAll(async () => {

@@ -27,7 +27,7 @@ failOnCiWithoutChrome('CI requires Chrome for the viewer sync-status regression.
     async function until(predicate) {
       const deadline = Date.now() + 6000;
       while (!predicate()) {
-        if (Date.now() > deadline) throw new Error('Sync view did not settle');
+        if (Date.now() > deadline) throw new Error('Sync view did not settle: ' + (document.querySelector('[data-sync-state]')?.outerHTML ?? document.body.textContent));
         await new Promise(resolve => setTimeout(resolve, 10));
       }
     }
@@ -52,12 +52,16 @@ failOnCiWithoutChrome('CI requires Chrome for the viewer sync-status regression.
   let controller: ReadableStreamDefaultController<Uint8Array> | null = null;
   let statusGets = 0;
   const leases: Array<{visible:boolean;sequence:number}> = [];
-  const sync = (state: 'current' | 'offline') => ({
-    configured: true, state, mode: 'polling', observedAt: Date.now(), checkedAt: Date.now(),
-    message: state === 'offline' ? 'Incoming cloud download failed.' : 'Shared records are current.',
-    download: {lastSuccessAt:Date.now()}, projection:{remaining:'0'},
-    completeness:{pushQuarantine:0,pullQuarantine:0,excludedNative:0,scope:'eligible'},
-  });
+  // presentSync treats a check or download later than observedAt as unconfirmed, so these three share one instant.
+  const sync = (state: 'current' | 'offline') => {
+    const at = Date.now();
+    return {
+      configured: true, state, mode: 'polling', observedAt: at, checkedAt: at,
+      message: state === 'offline' ? 'Incoming cloud download failed.' : 'Shared records are current.',
+      download: {lastSuccessAt: at}, projection:{remaining:'0'},
+      completeness:{pushQuarantine:0,pullQuarantine:0,excludedNative:0,scope:'eligible'},
+    };
+  };
   const emit = (value: unknown) => controller?.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(value)}\n\n`));
   const server = Bun.serve({hostname:'127.0.0.1',port:0,async fetch(request) {
     const path = new URL(request.url).pathname;
