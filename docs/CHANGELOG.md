@@ -4,6 +4,70 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+## Cloud Sync starts the moment you connect, plus better search and about 40 fixes
+
+- **Cloud Sync starts as soon as your computer is connected** (#7514 by @thedotmack). Setup said "connected", but the worker only picked up the connection once every remaining setup screen was finished. If you closed the page or the terminal first, nothing synced until the worker next restarted. Now it starts within seconds.
+  - **Already connected and seeing nothing sync?** Updating restarts the worker, which picks up your saved connection. You can also run `npx claude-mem restart`.
+
+## New
+
+- **Record Goose sessions** (#7457, #7461 and #7462 by @ajsai47). A Goose plugin saves your sessions, including tool calls that fail, and searches your memories. See the [Goose guide](https://docs.claude-mem.ai/goose-integration).
+- **Connect more agents to your memories with CC Switch** (#7456 and #7461 by @ajsai47). One-click links add memory search to MCP-capable agents. They add search only; they don't record sessions. See the [CC Switch guide](https://docs.claude-mem.ai/cc-switch-integration).
+- **The startup timeline and memory instructions are in Chinese for Chinese modes** (#7473 by @Boulea7).
+- **Use your own embedding service for search by meaning** (#7500 by @DEAN-Cherry). It is off unless you set it up in a private file, works with OpenAI-compatible services, and can cost money there: it sends your saved memories and prompts from every project to the service you choose.
+- **New examples:** Paperclip (#7483), TealTiger (#7495), Omnigent (#7496) and Amazon Bedrock AgentCore (#7517), and a recall check for Copilot in VS Code (#7482), all by @priy-anshugupta.
+
+## Search
+
+- **Searching a date uses your local calendar day** (#7481 by @xinxuxin, fixes #7480). In Los Angeles, a search for December 18 used to return the evening of December 17.
+- **Transcript results show the part that matched** (#7515 by @JennyMa11), and the text is no longer cut in the middle of a character (#7458 by @HEOJUNFO).
+- **File and folder searches find more of what's there:** paths that mix slashes and backslashes (#7472 by @kremnyi), repeated slashes (#7478 by @JennyMa11) and Windows paths recorded with different casing (#7513 by @JennyMa11).
+- **Deep search finds punctuation and emoji** such as `->` or `&&` (#7509 by @rtmalikian, fixes #7508).
+- **Transcript search keeps vowel marks** in languages that use them (#7503 by @kremnyi), and **the viewer's filters match accented text** however it was typed (#7504 by @kremnyi).
+- **Text after a NUL character can be found** (#7475 by @kremnyi).
+
+## The newest item really is the newest
+
+Some older records store time in seconds and newer ones in milliseconds, which could put old items first. This is fixed in:
+- the startup context's recent sessions (#7479 by @JennyMa11)
+- My Work's latest activity (#7489 by @JennyMa11)
+- the session list's titles (#7487 by @kremnyi)
+- file history (#7484 by @Wrestle7)
+- Drex exports (#7486 by @kremnyi)
+
+## Privacy
+
+- **Secrets are removed from two more log entries:** tool inputs in the observer audit (#7467) and the observer reply preview (#7464), both by @DeryFerd.
+
+## Windows
+
+- **Claude-mem no longer mistakes unrelated processes for its own when it stops one** (#7497 by @thedotmack). Windows reuses process numbers, so it could try to stop a system process.
+- **iMessage setup can run npm and npx** (#7488 by @yehonatanshalit).
+
+## Fixes
+
+- **OpenCode: My Work refreshes no longer pay for a title request** (#7460 by @nanami7777777).
+- **The previous Claude reply still shows after you save a manual note** (#7510 by @JennyMa11).
+- **Project rules match more file paths in your prompts:** paths followed by a line and column (#7474 by @kremnyi), paths between contractions like `don't` (#7505 by @kremnyi) and paths with `[id]` or `(group)` folders (#7498 by @JennyMa11).
+- **My Work finds the project when a folder path has `&` or parentheses** (#7506 by @kremnyi).
+- **Git remotes with an IPv6 address get the right project name** (#7507 by @kremnyi).
+- **A memory that contains context tags no longer ends the saved block early** (#7463 by @DeryFerd), and **folder timelines keep titles that look like token counts** (#7476 by @kremnyi).
+- **The timeline's days are in order** (#7469 by @Boulea7).
+- **Prompt histories that start with a byte-order mark import** (#7490 by @kremnyi), and **compressed transcripts with skippable frames are read** (#7454 by @rtmalikian).
+- **Retry dates without a time zone are read as UTC** (#7493 by @kremnyi).
+- **Shortened text keeps whole characters and emoji** in code outlines (#7502), GBrain exports (#7477) and Hindsight exports (#7492) by @kremnyi, iMessage tapbacks (#7511 by @kstanghere) and integration errors (#7485 by @z1-0).
+- **Notion exports count each concept once, whatever its casing** (#7494 by @kremnyi).
+- **A malformed attachment ID is refused before any cloud request** (#7447 by @DeryFerd).
+- **The UberLLM preset has its new name, MartLLM** (#7455 by @al-global-tech).
+
+## Tests
+
+- #7449, #7450 and #7451 by @DeryFerd; #7499 by @JennyMa11; #7491 and #7501 by @thedotmack.
+
+Thanks to everyone who contributed: @ajsai47, @al-global-tech, @Boulea7, @DEAN-Cherry, @DeryFerd, @HEOJUNFO, @JennyMa11, @kremnyi, @kstanghere, @nanami7777777, @priy-anshugupta, @rtmalikian, @Wrestle7, @xinxuxin, @yehonatanshalit and @z1-0.
+
 ## [17.14.1] - 2026-12-18
 
 ## The new conversation archive works on databases from early claude-mem versions
