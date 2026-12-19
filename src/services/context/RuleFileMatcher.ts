@@ -63,7 +63,7 @@ export function ruleFiles(prompt: string, options: RuleFileContext): string[] {
     for (const match of prompt.matchAll(tokens)) {
       if (match[1]) { add(match[1]); continue; }
       let end = match[0].length;
-      while (end > 0 && '.!'.includes(match[0][end - 1])) end--;
+      while (end > 0 && '.!:'.includes(match[0][end - 1])) end--;
       const word = match[0].slice(match[0].startsWith('@') ? 1 : 0, end);
       if (!/[.\/\\]/.test(word)) continue;
       add(word);
