@@ -1,0 +1,41 @@
+---
+title: TealTiger
+description: Check project notes for personal information before displaying a handoff or saving an update.
+---
+
+Use the [TealTiger example](https://github.com/thedotmack/claude-mem/tree/main/examples/tealtiger) to review a rollout note in a private terminal. It runs the [Python SDK's PII guardrail](https://github.com/agentguard-ai/tealtiger-python-prod/blob/main/src/tealtiger/guardrails/pii_detection.py) locally in block mode. Only an explicit allow decision permits a note to pass.
+
+The default command reads one observation. With `--save`, the example checks the update you enter before making a worker request. It then checks the recalled narrative before printing it or saving your update. A blocked read leaves the original observation intact. Pattern matching can miss personal information. Review the text yourself and never use real secrets to test it.
+
+## Set up
+
+Use a local Claude-Mem worker you control. From the repository root, in a fresh Python 3.12 virtual environment, run:
+
+```bash
+python -m pip install tealtiger==1.7.0 httpx==0.29.0
+python -m unittest discover -s examples/tealtiger
+```
+
+Set `CLAUDE_MEM_WORKER_PORT` in the current shell to your worker's actual port. If the worker requires a token, supply `CLAUDE_MEM_LOCAL_API_TOKEN` privately through the environment. No TealTiger service account or model key is needed.
+
+## Check a handoff
+
+In a disposable, non-excluded project named `canary-demo`, use Claude-Mem's `save_memory` to store `Use the blue canary on port 9142.` once. Replace `1` below with the returned observation ID.
+
+```bash
+python examples/tealtiger/memory_workflow.py canary-demo 1
+python examples/tealtiger/memory_workflow.py canary-demo 1 --save
+```
+
+For the second command, type `Canary checks passed.` and press Enter. Compare the returned observation with the original sentence. Use the returned `saved_id` in the first command to read your update. Repeating the same update for the same project and source ID reuses the save receipt.
+
+Test rejection with `alex@example.org` as the update. Expect a nonzero exit and no saved ID. To test a blocked read, save a separate synthetic note containing that address through Claude-Mem and select its ID. The command should withhold the narrative.
+
+## Scope and troubleshooting
+
+- The example accepts simple project names and narratives up to 4,096 characters. The selected observation travels from the loopback worker to the Python process. No model sees it. The worker's configured storage, redaction, sync and exports still apply.
+- Updates use the worker's manual session for that project and the `tealtiger` platform. There is no conversation capture, startup injection or background hook.
+- Check the exact project and ID on an empty response. Respect excluded projects. For HTTP 401 check the token. Requests use five-second network timeouts and a 15-second workflow deadline. There are no automatic retries. After an uncertain save, check the project before retrying the same input.
+- To disconnect, stop running the script and clear any overrides you set. No settings, hooks or saved notes are removed.
+
+Verified on Windows 11 with Python 3.12.16, TealTiger 1.7.0 and Claude-Mem 17.14.1. The test worker returned the canary sentence and reused observation 3 on a repeat save. An incorrect project and both email checks stopped the workflow. Other platforms and token-protected workers were not tested.
