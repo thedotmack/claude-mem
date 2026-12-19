@@ -9,6 +9,7 @@ import { getSupervisor } from '../../supervisor/index.js';
 import type { MeaningSearchState } from '../../ui/meaning-search-state.js';
 import { logger } from '../../utils/logger.js';
 import { defaultEmbeddingThreads } from './LocalEmbedder.js';
+import type { RemoteEmbedder } from './RemoteEmbedder.js';
 import type { EmbeddingHostDocumentOutcome, EmbeddingHostInput, EmbeddingHostReply, EmbeddingHostRequest } from './embedding-host.js';
 import { LOAD_RETRY_MS, type EmbeddingModelName } from './models.js';
 import { ensureVectorRuntime, isStandaloneVectorRuntime } from './runtime.js';
@@ -133,6 +134,7 @@ export class EmbeddingService {
 
   constructor(private readonly options: {
     model: EmbeddingModelName;
+    remote?: RemoteEmbedder;
     idleMs?: number;
     requestTimeoutMs?: number;
     niceness?: number;
@@ -166,7 +168,7 @@ export class EmbeddingService {
   }
 
   private expireFailure(): EmbeddingHostError | undefined {
-    if (!this.disposed && this.failure && Date.now() - this.failure.at >= LOAD_RETRY_MS) {
+    if (!this.options.remote && !this.disposed && this.failure && Date.now() - this.failure.at >= LOAD_RETRY_MS) {
       this.failure = undefined;
       this.setState('standby');
     }
@@ -257,6 +259,23 @@ export class EmbeddingService {
     this.activeRequests[slot]++;
     clearTimeout(this.idleTimer);
     try {
+      const remote = this.options.remote;
+      if (remote) {
+        try {
+          const query = input.type === 'embedQuery';
+          const groups = await remote.embed(query ? [input.text] : input.texts, query, this.options.requestTimeoutMs);
+          if (this.disposed || this.failure) throw new Error('Remote embedding stopped');
+          this.setState('ready');
+          return { type: 'result', id: ++this.nextId, vectors: query ? groups[0] : groups };
+        } catch {
+          // A slow query falls back to keywords for this search only. It must
+          // not cancel a paid indexing request that is already in flight.
+          if (input.type === 'embedQuery') throw new EmbeddingHostError('Remote embedding failed');
+          // Never propagate provider text, retry paid work or quarantine a document.
+          remote.dispose();
+          throw this.fail(new Error('Remote embedding failed; check provider and restart worker'));
+        }
+      }
       const host = await this.getHost();
       if (this.host !== host) throw this.failure?.error ?? new Error('Embedding service was disposed');
       const request: EmbeddingHostRequest = { ...input, id: ++this.nextId };
@@ -466,6 +485,7 @@ export class EmbeddingService {
 
   async dispose(): Promise<void> {
     this.disposed = true;
+    this.options.remote?.dispose();
     const error = new Error('Embedding service was disposed');
     this.cancelStart?.(error);
     this.rejectPending(error);

@@ -283,7 +283,7 @@ export const settingsZh: Record<string, string> & MeaningSearchTranslations = {
   "Age limit in days for search by meaning and the keyword results that supplement it. Keyword-only fallback has no default age limit. Leave blank for the default window or enter 0 to remove the age limit.": "按天限制语义搜索及其补充的关键词搜索结果的时间范围。回退到仅关键词搜索时，默认没有时间限制。留空使用默认天数，输入 0 则取消时间限制。",
   "Maximum search distance": "最大搜索距离",
   "Filter matches by meaning by cosine distance, from 0 to 2. Leave blank to disable the cutoff.": "按余弦距离（0 到 2）筛选含义匹配项。留空可关闭此筛选。",
-  "Find memories by what they mean as well as by their words. The search model runs on this computer. Turn this off to search by keyword only.": "除字词外，还可按含义查找记忆。搜索模型在本机运行。关闭后仅按关键词搜索。",
+  "Find memories by meaning. The model runs locally unless you opt in to sending memories and queries to an embedding provider. Turn this off for keyword search only.": "按含义查找记忆。模型默认在本机运行，只有你主动选择后，才会将记忆和查询发送给向量嵌入服务。关闭后仅按关键词搜索。",
   "Redact sensitive text": "遮盖敏感文本",
   "Redact secrets in new eligible content.": "遮盖新内容中符合条件的密钥等机密信息。",
   "Redact common secret patterns": "遮盖常见密钥格式",

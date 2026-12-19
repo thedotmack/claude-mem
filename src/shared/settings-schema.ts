@@ -178,7 +178,7 @@ export const SETTINGS_SCHEMA = {
   CLAUDE_MEM_QUOTA_FALLBACK_AUTH_METHOD: field('record-and-summarize', 'Claude Credential Fallback',
     'For a Claude observer: the other credential to run on while the primary one is held for quota, tried before the Quota Fallback provider. Subscription: a spent ANTHROPIC_API_KEY (e.g. credit balance too low) hands over to your Claude Code login, still protected by the quota guard. API key: a login that is spent or paused by the quota guard hands over to ANTHROPIC_FALLBACK_API_KEY in ~/.claude-mem/.env, billed per request. Either returns to the primary once it recovers; neither applies under ANTHROPIC_BASE_URL.', { kind: 'select', options: options({"": "Off", "subscription": "Subscription (Claude Code login)", "api-key": "API key (ANTHROPIC_FALLBACK_API_KEY)"}) }),
   CLAUDE_MEM_SEARCH_BY_MEANING: field('search', 'Search by meaning',
-    'Find memories by what they mean as well as by their words. The search model runs on this computer. Turn this off to search by keyword only.', boolean, restart),
+    'Find memories by meaning. The model runs locally unless you opt in to sending memories and queries to an embedding provider. Turn this off for keyword search only.', boolean, restart),
   CLAUDE_MEM_SEARCH_RECENCY_DAYS: field('search', "Search recency in days",
     "Age limit in days for search by meaning and the keyword results that supplement it. Keyword-only fallback has no default age limit. Leave blank for the default window or enter 0 to remove the age limit.", { kind: 'count', min: 0, allowEmpty: true }, restart),
   CLAUDE_MEM_SEARCH_MAX_DISTANCE: field('search', "Maximum search distance",

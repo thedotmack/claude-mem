@@ -281,7 +281,7 @@ export const settingsPtBr: Record<string, string> & MeaningSearchTranslations = 
   "Age limit in days for search by meaning and the keyword results that supplement it. Keyword-only fallback has no default age limit. Leave blank for the default window or enter 0 to remove the age limit.": "Limite de idade em dias para a busca semântica e os resultados por palavras-chave que a complementam. A busca alternativa só por palavras-chave não tem limite de idade por padrão. Deixe em branco para usar o período padrão ou informe 0 para remover o limite.",
   "Maximum search distance": "Distância máxima de busca",
   "Filter matches by meaning by cosine distance, from 0 to 2. Leave blank to disable the cutoff.": "Filtra correspondências por significado pela distância de cosseno, de 0 a 2. Deixe em branco para desativar o filtro.",
-  "Find memories by what they mean as well as by their words. The search model runs on this computer. Turn this off to search by keyword only.": "Encontra memórias pelo significado, além das palavras. O modelo de busca roda neste computador. Desative para buscar apenas por palavras-chave.",
+  "Find memories by meaning. The model runs locally unless you opt in to sending memories and queries to an embedding provider. Turn this off for keyword search only.": "Encontre memórias pelo significado. O modelo roda localmente, a menos que você opte por enviar memórias e consultas a um provedor de embeddings. Desative para buscar apenas por palavras-chave.",
   "Redact sensitive text": "Ocultar texto confidencial",
   "Redact secrets in new eligible content.": "Oculta segredos em novos conteúdos elegíveis.",
   "Redact common secret patterns": "Ocultar padrões comuns de credenciais",
