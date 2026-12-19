@@ -38,6 +38,7 @@ export interface BranchScope {
 }
 
 const GIT_TIMEOUT_MS = 5_000;
+let gitTimeoutMs = GIT_TIMEOUT_MS;
 /**
  * At most this many other branches (most recently committed first) are checked
  * for having landed in HEAD. Cost cap: each check is a git process, and 16 of
@@ -66,7 +67,13 @@ const SCRATCH_REMOVE_RETRY_MS = 200;
 const SCRATCH_BUSY_MS = 3 * GIT_TIMEOUT_MS;
 
 /** `code` is git's exit code, null when it could not run, was killed or overflowed. */
-interface GitResult { ok: boolean; stdout: string; code: number | null }
+interface GitResult {
+  ok: boolean;
+  stdout: string;
+  code: number | null;
+  /** We ended it: it ran too long or printed too much, and would again. */
+  stopped?: boolean;
+}
 
 function runGit(cwd: string, args: string[], stdin?: string, env?: Record<string, string>): Promise<GitResult> {
   return new Promise<GitResult>(resolve => {
@@ -91,6 +98,7 @@ function runGit(cwd: string, args: string[], stdin?: string, env?: Record<string
     const stop = async () => {
       if (stopped) return;
       stopped = true;
+      logger.info('GIT', 'Stopping a git command that ran too long or printed too much', { command: args.find(arg => /^[a-z][a-z-]+$/.test(arg)) });
       if (process.platform === 'win32' && child.pid) {
         await killProcessTree(child.pid, { expectedStartToken: null }).catch(error => {
           logger.warn('GIT', 'Could not stop a git process that ran too long', {
@@ -99,9 +107,9 @@ function runGit(cwd: string, args: string[], stdin?: string, env?: Record<string
         });
       }
       child.kill('SIGKILL');
-      settle({ ok: false, stdout: '', code: null });
+      settle({ ok: false, stdout: '', code: null, stopped });
     };
-    const timer = setTimeout(() => void stop(), GIT_TIMEOUT_MS);
+    const timer = setTimeout(() => void stop(), gitTimeoutMs);
     let stdout = '';
     child.stdout?.setEncoding('utf8');
     child.stdout?.on('data', (chunk: string) => {
@@ -109,7 +117,7 @@ function runGit(cwd: string, args: string[], stdin?: string, env?: Record<string
       if (stdout.length > MAX_GIT_OUTPUT_BYTES) void stop();
     });
     child.on('error', () => settle({ ok: false, stdout: '', code: null }));
-    child.on('close', code => settle(stopped ? { ok: false, stdout: '', code: null } : { ok: code === 0, stdout, code }));
+    child.on('close', code => settle(stopped ? { ok: false, stdout: '', code: null, stopped } : { ok: code === 0, stdout, code }));
     child.stdin?.on('error', () => {});
     child.stdin?.end(stdin ?? '');
   }).catch(() => ({ ok: false, stdout: '', code: null }));
@@ -253,13 +261,13 @@ async function checkLanded(repoRoot: string, headSha: string, tips: string[]): P
     };
     await Promise.all(tips.map(async tip => {
       const merge = await runGit(repoRoot, [...noDrivers, 'merge-tree', '--write-tree', '--no-messages', headSha, tip], undefined, env);
-      // Exit 1 is a conflict, null a timeout; anything else but 0 is an error.
-      if (merge.code === 1 || merge.code === null || (merge.ok && merge.stdout.split('\n', 1)[0] !== tree)) {
+      // Exit 1 is a conflict; anything else but 0 is an error.
+      if (merge.code === 1 || merge.stopped || (merge.ok && merge.stdout.split('\n', 1)[0] !== tree)) {
         verdicts.set(tip, false);
       } else if (merge.ok) {
         // `diff --quiet` exits 1 when the branch changed something since its fork point.
         const changed = await runGit(repoRoot, ['diff', '--quiet', '--no-ext-diff', '--no-textconv', `${headSha}...${tip}`], undefined, env);
-        if (changed.code === 0 || changed.code === 1 || changed.code === null) verdicts.set(tip, changed.code === 1);
+        if (changed.code === 0 || changed.code === 1 || changed.stopped) verdicts.set(tip, changed.code === 1);
       }
     }));
   } finally {
@@ -434,6 +442,11 @@ export function cutBranchScopeToStamped(scope: BranchScope | null | undefined, s
   const known = stamped();
   const relevant = scope.hiddenCommitShas.filter(sha => known.has(sha));
   return relevant.length > 0 ? { ...scope, hiddenCommitShas: relevant } : null;
+}
+
+/** Test seam: a limit that a real merge outlasts on any machine. No argument restores the real one. */
+export function setGitTimeoutForTests(timeoutMs = GIT_TIMEOUT_MS): void {
+  gitTimeoutMs = timeoutMs;
 }
 
 /** Test seam: forget cached git results. */

@@ -1,11 +1,12 @@
 // The landed check's temporary object folders (#7531): 17.14.0 to 17.15.0 left
 // a new one behind on every read whenever the check was cut off.
-import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
+import { describe, it, expect, beforeEach, afterEach, spyOn, mock } from 'bun:test';
 import { execFileSync, spawn } from 'child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
-import { resolveBranchScope, resetBranchScopeCacheForTests, sweepStaleMergeTreeScratch } from '../../src/services/git/branch-visibility.js';
+import { resolveBranchScope, resetBranchScopeCacheForTests, setGitTimeoutForTests, sweepStaleMergeTreeScratch } from '../../src/services/git/branch-visibility.js';
+import { logger } from '../../src/utils/logger.js';
 
 const PREFIX = 'claude-mem-merge-tree-';
 const MODULE = path.join(import.meta.dir, '../../src/services/git/branch-visibility.ts');
@@ -50,6 +51,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setGitTimeoutForTests();
+  mock.restore();
   for (const [key, value] of Object.entries(saved)) {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
@@ -80,14 +83,14 @@ describe('temporary merge folders', () => {
     expect(readdirSync(temp).sort()).toEqual([`${PREFIX}${'b'.repeat(32)}`, 'someone-elses-folder']);
   });
 
-  // Needs a real git that is really slow: on Windows a fake one would not sit
-  // behind Git for Windows' launcher, which is what the timeout failed to stop.
+  // Needs a real git: on Windows a fake one would not sit behind Git for
+  // Windows' launcher, which is what the timeout failed to stop.
   it('are gone after a merge that outlasts the timeout', async () => {
-    const files = 60_000; // 2 branches of conflicts this size pass 5 s on the CI runner and on a fast Mac
-    const commitOf = (ref: string, mark: number, word: string, from = ''): string => {
-      const parts = [`commit refs/heads/${ref}\nmark :${mark}\ncommitter t <t@example.com> ${1700000000 + mark} +0000\ndata ${word.length}\n${word}\n${from}`];
+    const files = 60_000; // conflicts this many take over 4 s on the fastest CI runner, so 1 s always cuts them off
+    const commitOf = (ref: string, mark: number, from = ''): string => {
+      const parts = [`commit refs/heads/${ref}\nmark :${mark}\ncommitter t <t@example.com> ${1700000000 + mark} +0000\ndata ${ref.length}\n${ref}\n${from}`];
       for (let i = 0; i < files; i++) {
-        const text = `head ${i}\n${word} ${i}\ntail\n`;
+        const text = `head ${i}\n${ref} ${mark} ${i}\ntail\n`;
         parts.push(`M 100644 inline d${i % 500}/f${i}.txt\ndata ${text.length}\n${text}\n`);
       }
       return parts.join('');
@@ -97,11 +100,13 @@ describe('temporary merge folders', () => {
     git('init', '-q', '-b', 'main');
     execFileSync('git', ['fast-import', '--quiet'], {
       cwd: dir,
-      input: commitOf('main', 1, 'base') + commitOf('one', 2, 'one', 'from :1\n') + commitOf('two', 3, 'two', 'from :1\n') + commitOf('main', 4, 'main', 'from :1\n'),
+      input: commitOf('main', 1) + commitOf('large', 2, 'from :1\n') + commitOf('main', 3, 'from :1\n'),
     });
-    const startedAt = Date.now();
-    expect((await resolveBranchScope(dir))?.hiddenCommitShas).toHaveLength(2);
-    expect(Date.now() - startedAt).toBeGreaterThan(5_000); // the merges did time out
+    const info = spyOn(logger, 'info');
+
+    setGitTimeoutForTests(1_000);
+    expect((await resolveBranchScope(dir))?.hiddenCommitShas).toEqual([git('rev-parse', 'large')]);
+    expect(info.mock.calls.filter(([, message]) => message.startsWith('Stopping a git command')).map(call => call[2])).toEqual([{ command: 'merge-tree' }]);
     expect(folders()).toEqual([]);
   }, 60_000);
 
