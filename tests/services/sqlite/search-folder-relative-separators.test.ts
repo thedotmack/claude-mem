@@ -63,14 +63,15 @@ for (const query of ['src/feature', './src/feature', '.\\src\\feature', '/repo/s
     const read = seed('./src/feature/main.ts', 'dot-read');
     const edited = seed('.\\src\\feature\\edit.ts', 'dot-edited', true);
     const plain = seed('src/feature/plain.ts', 'plain');
+    const mixed = seed('src\\feature/mixed.ts', 'mixed', true);
     seed('./src/feature/nested/deep.ts', 'nested');
     seed('./src/feature-old/other.ts', 'sibling');
     seed('./src/feature/other-project.ts', 'foreign', false, 'other');
     const orchestrator = new SearchOrchestrator(new SessionSearch(store.db), store, null);
     const result = await orchestrator.findByFile(query, { project: 'project', isFolder: true });
     expect(result.observations.map(row => row.id).sort((a, b) => a - b))
-      .toEqual([read.observation, edited.observation, plain.observation]);
+      .toEqual([read.observation, edited.observation, plain.observation, mixed.observation]);
     expect(result.sessions.map(row => row.id).sort((a, b) => a - b))
-      .toEqual([read.summary, edited.summary, plain.summary]);
+      .toEqual([read.summary, edited.summary, plain.summary, mixed.summary]);
   });
 }
