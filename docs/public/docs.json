@@ -156,6 +156,7 @@
           "ag2-integration",
           "agno-integration",
           "autogen-integration",
+          "bedrock-agentcore",
           "claude-agent-sdk",
           "crewai-integration",
           "dify-integration",
