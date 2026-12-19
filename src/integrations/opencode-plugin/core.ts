@@ -22,6 +22,7 @@ import { formatHostForUrl, normalizeWorkerBaseUrl } from "../../shared/worker-ur
 import { localApiTokenHeadersFor } from "../../shared/local-api-token.js";
 import { isWorkStateEnabled } from "../../shared/work-state-setting.js";
 import { stripMemoryTags } from "../../utils/tag-stripping.js";
+import { retainTextHeadTail } from "../../shared/text-truncation.js";
 import { deliverLiveObserverHandoff } from "../../shared/live-observer-handoff.js";
 import {
   SEMANTIC_CONTEXT_MAX_LIMIT,
@@ -340,7 +341,7 @@ function truncate(text: string): string {
   // then keeps the (now unbalanced) remainder verbatim.
   const stripped = stripMemoryTags(text);
   return stripped.length > MAX_TOOL_RESPONSE_LENGTH
-    ? stripped.slice(0, MAX_TOOL_RESPONSE_LENGTH)
+    ? retainTextHeadTail(stripped, MAX_TOOL_RESPONSE_LENGTH, 0).head
     : stripped;
 }
 

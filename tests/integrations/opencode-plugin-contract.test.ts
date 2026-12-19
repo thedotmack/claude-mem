@@ -159,6 +159,41 @@ describe("OpenCode plugin event contract", () => {
     }
   });
 
+  it("keeps whole characters when it cuts a tool_response at the 1,000-char cap", async () => {
+    // An emoji is two UTF-16 units. Cutting between them left a lone surrogate
+    // in the text sent to the observer.
+    const originalFetch = globalThis.fetch;
+    const bodies: Array<Record<string, unknown>> = [];
+    globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+      return new Response(JSON.stringify({ status: "queued" }), { status: 200 });
+    }) as typeof fetch;
+
+    try {
+      const { createCore } = await import("../../src/integrations/opencode-plugin/core.ts");
+      const core = createCore({ directory: "/tmp/x" });
+      await core.captureTool({
+        tool: "read",
+        sessionID: "ses_emoji_cap",
+        args: { path: "/a" },
+        output: `${"a".repeat(999)}\u{1F600} and the rest of the output`,
+      });
+      await core.captureTool({
+        tool: "read",
+        sessionID: "ses_emoji_cap_failed",
+        args: { path: "/a" },
+        output: `${"a".repeat(999)}\u{1F600} and the rest of the output`,
+        failed: true,
+      });
+
+      const [ok, failed] = bodies.filter((body) => "tool_response" in body);
+      expect(ok?.tool_response).toBe("a".repeat(999));
+      expect(failed?.tool_response).toEqual({ is_error: true, error: "a".repeat(999) });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it("scopes injected context to OpenCode's own memory by default", async () => {
     // The worker filters observations by the platform that recorded them, so
     // the source parameter decides what a session can see. OpenCode must ask
