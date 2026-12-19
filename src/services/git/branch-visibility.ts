@@ -19,7 +19,7 @@
  * froze /api/health for the whole timeout (#4741).
  */
 import { spawn } from 'child_process';
-import { mkdtemp, rm } from 'fs/promises';
+import { mkdtemp, readdir, rm, stat } from 'fs/promises';
 import { tmpdir } from 'os';
 import path from 'path';
 import type { Database } from 'bun:sqlite';
@@ -138,8 +138,31 @@ async function landedTips(repoRoot: string, headSha: string, tips: string[]): Pr
   return landed;
 }
 
+const MERGE_TREE_SCRATCH_PREFIX = 'claude-mem-merge-tree-';
+const liveMergeTreeScratch = new Set<string>();
+let lastScratchSweepMs = 0;
+
+/** Remove orphaned merge-tree scratch directories older than maxAgeMs. */
+export async function sweepStaleMergeTreeScratch(maxAgeMs = 10 * 60_000): Promise<void> {
+  const now = Date.now();
+  if (now - lastScratchSweepMs < 60_000) return;
+  lastScratchSweepMs = now;
+  const root = tmpdir();
+  const entries = await readdir(root).catch(() => [] as string[]);
+  for (const name of entries) {
+    if (!name.startsWith(MERGE_TREE_SCRATCH_PREFIX)) continue;
+    const dir = path.join(root, name);
+    if (liveMergeTreeScratch.has(dir)) continue;
+    const info = await stat(dir).catch(() => null);
+    if (info && now - info.mtimeMs > maxAgeMs) {
+      await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
+    }
+  }
+}
+
 /** A verdict for each tip git could judge; a tip it could not (an error, a timeout) is left out and asked again. */
 async function checkLanded(repoRoot: string, headSha: string, tips: string[]): Promise<Map<string, boolean>> {
+  void sweepStaleMergeTreeScratch();
   const verdicts = new Map<string, boolean>();
   const [headTree, objects, drivers] = await Promise.all([
     runGit(repoRoot, ['rev-parse', '--verify', '--quiet', `${headSha}^{tree}`]),
@@ -150,7 +173,8 @@ async function checkLanded(repoRoot: string, headSha: string, tips: string[]): P
   // `config` exits 1 when no driver is set.
   if (!headTree.ok || !tree || !objects.ok || (drivers.code !== 0 && drivers.code !== 1)) return verdicts;
   const noDrivers = drivers.stdout.split('\n').filter(name => name.length > 0).flatMap(name => ['-c', `${name}=false`]);
-  const scratchObjects = await mkdtemp(path.join(tmpdir(), 'claude-mem-merge-tree-'));
+  const scratchObjects = await mkdtemp(path.join(tmpdir(), MERGE_TREE_SCRATCH_PREFIX));
+  liveMergeTreeScratch.add(scratchObjects);
   try {
     const env = {
       GIT_OBJECT_DIRECTORY: scratchObjects,
@@ -170,7 +194,8 @@ async function checkLanded(repoRoot: string, headSha: string, tips: string[]): P
       }
     }));
   } finally {
-    await rm(scratchObjects, { recursive: true, force: true });
+    liveMergeTreeScratch.delete(scratchObjects);
+    await rm(scratchObjects, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
   }
   return verdicts;
 }
