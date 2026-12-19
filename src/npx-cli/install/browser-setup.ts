@@ -33,9 +33,9 @@ export interface BrowserCheckout {
   /** Why the latest run ended unpaid, for setup telemetry. */
   failureReason?: () => SetupCheckoutFailure | null;
   /**
-   * Runs once the settings are saved, before the page hears the checkout is paid. The worker reads Cloud Sync's
-   * settings only when it starts, so install.ts restarts it here: a person who closes the page or terminal on a later
-   * setup screen still syncs. The page cannot start a history import, which a restart would kill, until this is done.
+   * Runs once the page has been told the checkout is paid. The worker reads Cloud Sync's settings only when it starts,
+   * so install.ts restarts it here: a person who closes the page or terminal on a later setup screen still syncs.
+   * The page hears first, so closing the terminal during the restart cannot leave it waiting for a saved connection.
    */
   onPaid?: () => Promise<void>;
 }
@@ -380,13 +380,10 @@ export async function runBrowserSetup(deps: BrowserSetupDeps): Promise<BrowserSe
     catch (error: unknown) { failure = error instanceof Error ? error.message : String(error); }
     settled = true;
     const watcherOutcome = await watchForRepeats;
-    if (checkoutPaid && deps.checkout!.onPaid) {
-      await deps.checkout!.onPaid();
-      await waitFor(() => true); // A restarted worker may still be coming back.
-    }
     if (checkoutPaid) await report(stage, null, 'paid');
     else await report(stage, failure ?? 'Checkout did not finish. Continue to open it again.', 'failed', null, deps.checkout!.failureReason?.() ?? 'unknown');
     if (!watcherOutcome.ok) throw watcherOutcome.error;
+    if (checkoutPaid) await deps.checkout!.onPaid?.();
   }
 }
 

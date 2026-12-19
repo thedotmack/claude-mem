@@ -3949,8 +3949,8 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
             // connection, the end of the install has nothing left to restart it for.
             onPaid: async () => {
               if (isInstallWorkerManagedExternally()) return;
-              // maxWaitMs 0: the page waits on this, so a worker busy with extraction or an import keeps going and
-              // the end of the install restarts it instead.
+              // maxWaitMs 0: restart now or not at all. Waiting could restart the worker after a history import the
+              // person just started, and lose its result; the end of the install restarts a busy worker instead.
               if (await restartWorkerToPickUpCloudSync({ log, maxWaitMs: 0 })) settingsBeforeBrowserSetup = readSettingsSnapshot();
             },
           },
