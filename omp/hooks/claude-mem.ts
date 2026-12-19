@@ -253,7 +253,7 @@ function resolveRuntime(): RuntimeTarget {
 }
 
 /** Port of the worker's glob (src/utils/project-filter.ts globToRegex). Keep the two in step. */
-function globToRegex(pattern: string): RegExp {
+function globToRegex(pattern: string, ignoreCase: boolean): RegExp {
   let expanded = pattern.replace(/\\/g, "/");
   if (expanded === "~") expanded = homedir();
   else if (expanded.startsWith("~/")) expanded = join(homedir(), expanded.slice(2));
@@ -265,26 +265,28 @@ function globToRegex(pattern: string): RegExp {
     .replace(/\?/g, "[^/]")
     .replace(/<<<GLOBSTAR>>>/g, ".*")
     .replace(/<<<GLOBSTAR_DIR>>>\//g, "(?:.*/)?");
-  return new RegExp(`^${regex}$`, "s");
+  return new RegExp(`^${regex}$`, ignoreCase ? "is" : "s");
 }
 
 /**
  * CLAUDE_MEM_EXCLUDED_PROJECTS, matched as the worker matches it
  * (src/utils/project-filter.ts isProjectExcluded): comma-separated globs
  * (`*`, `**`, `?`, leading `~`) against the full path and its last folder
- * name; `dir/**` also covers `dir` itself.
+ * name; `dir/**` also covers `dir` itself, and Windows drive paths ignore case.
  */
 function isProjectExcluded(cwd: string, patterns: string): boolean {
   if (!cwd || !patterns.trim()) return false;
   const path = cwd.replace(/\\/g, "/");
   const name = projectLabelFromCwd(path);
+  const ignoreCase = /^[A-Za-z]:(?:\/|$)/.test(path);
   for (const raw of patterns.split(",")) {
     const pattern = raw.trim();
     if (!pattern) continue;
     try {
-      if (globToRegex(pattern).test(path) || globToRegex(pattern).test(name)) return true;
+      const regex = globToRegex(pattern, ignoreCase);
+      if (regex.test(path) || regex.test(name)) return true;
       if (pattern.replace(/\\/g, "/").endsWith("/**")
-        && globToRegex(pattern.slice(0, -3)).test(path.replace(/\/+$/, ""))) return true;
+        && globToRegex(pattern.slice(0, -3), ignoreCase).test(path.replace(/\/+$/, ""))) return true;
     } catch {
       continue; // an invalid pattern excludes nothing, as in the worker
     }

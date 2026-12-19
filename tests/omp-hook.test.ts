@@ -1232,7 +1232,7 @@ describe('OMP Claude Mem hook', () => {
       });
     }
 
-    for (const [label, configure] of [
+    for (const [label, configure, cwd = '/work/private/secret-app'] of [
       ['a CLAUDE_MEM_EXCLUDED_PROJECTS glob in settings.json', () => writeServerSettings({ CLAUDE_MEM_EXCLUDED_PROJECTS: '/work/private/**' })],
       ['a folder-name pattern in the environment', () => {
         writeServerSettings({ CLAUDE_MEM_EXCLUDED_PROJECTS: 'nothing-matches' });
@@ -1242,13 +1242,13 @@ describe('OMP Claude Mem hook', () => {
         writeServerSettings();
         process.env.CLAUDE_MEM_INTERNAL = '1';
       }],
-    ] as const) {
+      ['a Windows path in another casing', () => writeServerSettings({ CLAUDE_MEM_EXCLUDED_PROJECTS: 'C:\\work\\private\\**' }), 'c:\\Work\\private\\app'],
+    ] as ReadonlyArray<readonly [string, () => void, string?]>) {
       it(`sends nothing to the server for an excluded checkout (${label})`, async () => {
         configure();
         const requests: CapturedRequest[] = [];
         installServerCapture(requests);
         const handlers = registerHook();
-        const cwd = '/work/private/secret-app';
 
         await handlers.session_start?.();
         // A tool result before any prompt never waits on an init.
