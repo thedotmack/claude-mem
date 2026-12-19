@@ -1,6 +1,7 @@
 
 import { Database } from 'bun:sqlite';
 import { projectReadKeys, projectScopeSql } from '../project-read-keys.js';
+import { asMs } from '../../telemetry/common.js';
 import type { ObservationRecord } from '../../../types/database.js';
 import { DEFAULT_PLATFORM_SOURCE, normalizePlatformSource } from '../../../shared/platform-source.js';
 import { logger } from '../../../utils/logger.js';
@@ -74,7 +75,7 @@ export function getObservationsByFilePath(
     WHERE f.path IN (${pathPlaceholders})
     ${projectClause}
     ${platformClause}
-    ORDER BY o.created_at_epoch DESC, o.id DESC
+    ORDER BY ${asMs('o.created_at_epoch')} DESC, o.id DESC
     LIMIT ?
   `);
 
