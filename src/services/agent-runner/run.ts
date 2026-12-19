@@ -479,7 +479,8 @@ export function opencodeCliMajorVersion(versionOutput: string): 1 | 2 {
  */
 function opencodeRunArgs(majorVersion: 1 | 2, configHome: string, model: string | undefined): string[] {
   const isolation = majorVersion === 1 ? ['--pure', '--format', 'json', '--dir', configHome] : ['--standalone', '--format', 'json'];
-  return ['run', ...isolation, '--agent', OPENCODE_REFRESH_AGENT, ...(model ? ['--model', model] : [])];
+  // An untitled session costs one more model request, only to name it. The answer is all a step keeps.
+  return ['run', ...isolation, '--title', 'Claude-Mem', '--agent', OPENCODE_REFRESH_AGENT, ...(model ? ['--model', model] : [])];
 }
 
 /**

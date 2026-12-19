@@ -456,7 +456,8 @@ describe('agent runner', () => {
       expect(runCall.command).toBe('/bin/opencode');
       const runEnv = runCall.options.env as Record<string, string>;
       const isolated = runEnv.XDG_CONFIG_HOME;
-      expect(runCall.args).toEqual(['run', ...isolation(isolated), '--agent', 'claude-mem-refresh', '--model', 'provider/model']);
+      // The fixed title keeps OpenCode from paying for a second request that only names the session (#7459).
+      expect(runCall.args).toEqual(['run', ...isolation(isolated), '--title', 'Claude-Mem', '--agent', 'claude-mem-refresh', '--model', 'provider/model']);
       expect(runCall.child.stdinText).toBe('inline prompt for opencode');
       expect(runEnv.PWD).toBe(isolated);
       expect(runEnv.OPENCODE_CONFIG).toBe(join(isolated, 'opencode', 'opencode.json'));
