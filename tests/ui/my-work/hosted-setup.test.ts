@@ -94,6 +94,20 @@ describe('browser installation', () => {
     expect(html).not.toContain('Install Claude Code too');
   });
 
+  it('offers Goose session capture only after Goose is selected, and leaves it off', () => {
+    const app = fixture();
+    const withoutGoose = app.renderInstall(installState());
+    expect(withoutGoose).not.toContain('Record Goose sessions');
+    const state = installState();
+    state.catalog.agents.push({ id: 'goose', label: 'Goose', hint: 'MCP search', detected: true });
+    state.catalog.defaults.agents = ['goose'];
+    const html = app.renderInstall(state);
+    expect(html).toContain('Record Goose sessions');
+    expect(html).toContain('Off unless you choose it');
+    expect(html).toMatch(/<input[^>]*type="checkbox"[^>]*>[\s\S]*Record Goose sessions/);
+    expect(html).not.toMatch(/<input[^>]*checked=""[^>]*>[\s\S]{0,80}Record Goose sessions/);
+  });
+
   it('keeps configured integration ids and marks every installed agent connected', () => {
     const app = fixture();
     const state = installState('ready');

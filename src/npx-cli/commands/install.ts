@@ -187,6 +187,7 @@ import { detectInstalledIDEs } from './ide-detection.js';
 import { initialIDESelection } from './ide-detection.js';
 import { browserOpenCommand } from '../utils/browser-url.js';
 import { canonicalIntegrationId } from '../../shared/integration-id.js';
+import { gooseCapturePluginInstalled, includeInstalledGooseCapture } from '../../services/integrations/GoosePluginInstaller.js';
 import { checkWindowsGitBash } from '../utils/windows-git-bash-preflight.js';
 import { claudeCodeVersionTooOldWarning, detectClaudeCodeVersion } from '../install/claude-code-version.js';
 import { ensureLauncherOnPath, ensureLocalBinOnShellPath } from '../../launcher/install-launcher.js';
@@ -1048,7 +1049,9 @@ export function browserInstallCatalog(options: InstallOptions, reinstall: boolea
       telemetryEnabled: consent.enabled,
       claudeModel,
       ...(options.dshProfile ? { dshProfile: options.dshProfile } : {}),
+      gooseCapture: options.gooseCapture === true || gooseCapturePluginInstalled(),
     },
+    gooseCaptureInstalled: gooseCapturePluginInstalled(),
     telemetryLocked: !!process.env.CI || consent.source === 'DO_NOT_TRACK' || consent.source === 'env',
     skillsLocked: process.env.CLAUDE_MEM_SKILLS_DISABLED !== undefined,
     // Older setup pages also honor this flag. The terminal owns the signup.
@@ -3680,6 +3683,8 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
       selectedIDEs = ['claude-code'];
       if (existsSync(getInstalledPluginPath())) selectedIDEs.push('opencode');
     }
+    // A direct capture install is not in the saved browser selection.
+    selectedIDEs = includeInstalledGooseCapture(selectedIDEs, gooseCapturePluginInstalled());
     options.dshProfile ??= savedSetup.install?.selection?.dshProfile;
   } else if (process.stdin.isTTY) {
     selectedIDEs = await promptForIDESelection();
@@ -3973,7 +3978,10 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
               registerPlugin(version);
               if (selection.agents.includes('claude-code')) enablePluginInClaudeSettings();
               const attempt = createInstallSummary();
-              await setupIDEs(selection.agents, attempt, selection.dshProfile ?? options.dshProfile, gooseCapture);
+              // Browser setup asks on the page. An existing capture plugin is refreshed, not turned off here.
+              const capture = selection.agents.includes('goose')
+                && (selection.gooseCapture === true || gooseCapturePluginInstalled());
+              await setupIDEs(selection.agents, attempt, selection.dshProfile ?? options.dshProfile, capture);
               if (attempt.failedIDEs.length) {
                 throw new Error(`Could not finish setup for ${attempt.failedIDEs.join(', ')}. ${attempt.warnings.map(w => w.message).join(' ')}`);
               }

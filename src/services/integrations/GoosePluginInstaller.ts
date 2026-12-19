@@ -61,6 +61,16 @@ export function gooseCapturePluginInstalled(
   return isOwnedGoosePlugin(directory);
 }
 
+/**
+ * An update refreshes agents saved by browser setup. A direct `--ide goose`
+ * install does not save that list, so an existing capture plugin would otherwise
+ * stay on the old hooks. Search-only Goose installs are left alone.
+ */
+export function includeInstalledGooseCapture(selected: string[], captureInstalled: boolean): string[] {
+  if (!captureInstalled || selected.includes('goose')) return selected;
+  return [...selected, 'goose'];
+}
+
 function commandWorks(command: string, args: string[]): boolean {
   const result = spawnSync(command, args, { stdio: 'ignore' });
   return result.status === 0;

@@ -2,7 +2,7 @@
 
 This bundle adds Claude-Mem capture and search to [goose](https://github.com/aaif-goose/goose). Hooks send Goose events to the local Claude-Mem worker. The MCP server searches that same worker. The plugin does not keep a separate database.
 
-`npx claude-mem install --ide goose` registers memory search only. Record sessions only when you opt in:
+`npx claude-mem install --ide goose` registers memory search only. The default setup page offers session capture when Goose is selected, and that choice starts off. A scripted install opts in with:
 
 ```bash
 npx claude-mem install --ide goose --capture

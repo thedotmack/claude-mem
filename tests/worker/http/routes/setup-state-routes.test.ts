@@ -222,6 +222,18 @@ describe('setup state endpoints', () => {
     expect((await state()).install.selection.dshProfile).toHaveLength(SETUP_DSH_PROFILE_MAX_CHARACTERS);
   });
 
+  it('keeps Goose capture off unless the setup page sends an explicit choice', async () => {
+    await start();
+    const gooseCatalog = { ...catalog, agents: [...catalog.agents, { id: 'goose', label: 'Goose', hint: 'MCP search', detected: true }], gooseCaptureInstalled: false };
+    await post('/api/setup/install/installer', { status: 'waiting', catalog: gooseCatalog });
+    expect((await post('/api/setup/install', { ...catalog.defaults, gooseCapture: 'yes' })).status).toBe(400);
+    expect((await post('/api/setup/install', { ...catalog.defaults, agents: ['goose'], gooseCapture: false })).status).toBe(200);
+    expect((await state()).install.selection.gooseCapture).toBe(false);
+    await post('/api/setup/install/installer', { status: 'failed', error: 'retry' });
+    expect((await post('/api/setup/install', { ...catalog.defaults, agents: ['goose'], gooseCapture: true })).status).toBe(200);
+    expect((await state()).install.selection.gooseCapture).toBe(true);
+  });
+
   it('takes a signup note up to the one limit the setup page uses too', async () => {
     await start();
     await post('/api/setup/install/installer', { status: 'waiting', catalog });

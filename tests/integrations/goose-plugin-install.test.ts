@@ -5,6 +5,7 @@ import path from 'path';
 import {
   findGoosePluginSource,
   gooseUserPluginDirectory,
+  includeInstalledGooseCapture,
   installGooseCapturePlugin,
   isOwnedGoosePlugin,
   uninstallGooseCapturePlugin,
@@ -48,6 +49,12 @@ describe('Goose capture plugin install', () => {
     writeFileSync(path.join(foreign, 'notes.txt'), 'keep me');
     expect(installGooseCapturePlugin(foreign)).toBe(1);
     expect(readFileSync(path.join(foreign, 'notes.txt'), 'utf-8')).toBe('keep me');
+  });
+
+  it('adds Goose to an update when capture is already installed', () => {
+    expect(includeInstalledGooseCapture(['claude-code'], true)).toEqual(['claude-code', 'goose']);
+    expect(includeInstalledGooseCapture(['goose'], true)).toEqual(['goose']);
+    expect(includeInstalledGooseCapture(['claude-code'], false)).toEqual(['claude-code']);
   });
 
   it('removes only a plugin this installer owns', () => {

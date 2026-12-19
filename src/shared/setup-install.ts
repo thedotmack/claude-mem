@@ -21,6 +21,11 @@ export interface SetupInstallSelection {
   claudeModel?: string;
   /** At most SETUP_DSH_PROFILE_MAX_CHARACTERS after trimming. */
   dshProfile?: string;
+  /**
+   * Record Goose sessions. Absent or false keeps Goose on memory search only.
+   * The setup page offers this only when Goose is selected, and the default is off.
+   */
+  gooseCapture?: boolean;
 }
 
 /**
@@ -50,6 +55,8 @@ export interface SetupInstallCatalog {
   emailEnabled?: boolean;
   /** Older catalogs indicated that a signup was saved. Fresh catalogs disable email and omit this flag. */
   signupSaved?: boolean;
+  /** The Goose capture plugin is already installed. Setup refreshes it and does not offer turning capture off. */
+  gooseCaptureInstalled?: boolean;
 }
 
 /**
