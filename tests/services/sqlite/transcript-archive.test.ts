@@ -81,6 +81,35 @@ describe('local transcript archive', () => {
     expect(searchArchivedEvents(store.db, { projects, query: '"canary" OR (', dateStart: at, dateEnd: at })).toHaveLength(1);
   });
 
+  it('shows the indexed word in a long event even when a substring appears first', () => {
+    write('deployment ' + 'x'.repeat(800) + ' deploy failed');
+    const [hit] = searchArchivedEvents(store.db, { projects, query: 'deploy' });
+    expect(hit.excerpt).toBe('x'.repeat(179) + ' deploy failed');
+  });
+
+  it('uses the original match position when folding accents or case changes the text', () => {
+    write('x'.repeat(800) + ' Café reopened');
+    const [hit] = searchArchivedEvents(store.db, { projects, query: 'cafe' });
+    expect(hit.excerpt).toBe('x'.repeat(179) + ' Café reopened');
+
+    // Lowercasing dotted I expands it to two code points.
+    write('İ'.repeat(800) + ' canary failed');
+    expect(search()[0].excerpt).toBe('İ'.repeat(179) + ' canary failed');
+  });
+
+  it('keeps offsets across NULs in tool output and uses the start for a tool-only hit', () => {
+    const text = 'first\0' + 'x'.repeat(800) + ' canary failed';
+    saveArchivedTurn(store.db, { ...turn, events: [{ role: 'tool_result', toolName: 'Read', text }] });
+    store.db.run('PRAGMA query_only=ON');
+    try {
+      expect(search()[0].excerpt).toBe('x'.repeat(179) + ' canary failed');
+      const [hit] = searchArchivedEvents(store.db, { projects, query: 'Read' });
+      expect(hit.excerpt).toBe(text.slice(0, 640));
+    } finally {
+      store.db.run('PRAGMA query_only=OFF');
+    }
+  });
+
   it('starts and ends a search excerpt between characters, not inside an emoji', () => {
     // The excerpt opens 180 UTF-16 units before the match and runs for 640. Its start lands inside a rocket here.
     write('🚀'.repeat(100) + ' canary failed');

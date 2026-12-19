@@ -1,6 +1,6 @@
-import type { Database } from 'bun:sqlite';
+import { Database } from 'bun:sqlite';
 import { gzipSync, gunzipSync } from 'node:zlib';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { transcriptEventSchema, type TranscriptEvent } from '../../shared/archived-turn.js';
 import { stripMemoryTags } from '../../utils/tag-stripping.js';
 import { retainTextHeadTail } from '../../shared/text-truncation.js';
@@ -39,6 +39,8 @@ interface Page {
   metaObservations: MetaObservation[];
 }
 
+const ARCHIVE_TOKENIZER = 'unicode61 remove_diacritics 2';
+
 /** Whether this database holds the archive. The table name alone is not proof: old
  * releases created an unrelated transcript_events table, keyed by a text session_id. */
 export function hasTranscriptArchive(db: Database): boolean {
@@ -63,7 +65,7 @@ function ensureArchive(db: Database): void {
       UNIQUE(session_db_id,prompt_number,sequence)
     );
     CREATE VIRTUAL TABLE transcript_event_fts USING fts5(
-      body, content='', contentless_delete=1, tokenize='unicode61 remove_diacritics 2'
+      body, content='', contentless_delete=1, tokenize='${ARCHIVE_TOKENIZER}'
     );
     CREATE TRIGGER forget_event_terms AFTER DELETE ON transcript_events BEGIN
       DELETE FROM transcript_event_fts WHERE rowid=OLD.id;
@@ -231,6 +233,17 @@ export function readArchiveSeries(db: Database, input: { projects: string[]; cur
 
 const FILLER = new Set('the what when where which who why how did does can could have has had was were are would should about with that this from and for our you they'.split(' '));
 
+function firstMatchOffset(db: Database, text: string, match: string): number {
+  // highlight() can truncate at a NUL in tool output. Substitute an equally wide
+  // separator only in this copy, so the offset still addresses the original text.
+  const { lastInsertRowid } = db.query('INSERT INTO blocks(body) VALUES(?)').run(text.replaceAll('\0', ' '));
+  const marker = randomUUID();
+  const hit = db.query(`SELECT highlight(blocks, 0, ?, '') AS marked FROM blocks
+    WHERE rowid=? AND blocks MATCH ?`).get(marker, lastInsertRowid, match) as { marked: string } | null;
+  // A tool name or linked note can match without the event text matching.
+  return hit ? hit.marked.indexOf(marker) : 0;
+}
+
 /** Search a question without evaluating user-supplied FTS syntax. Inflate
  * only the highest ranked blocks. No observation ID is needed. */
 export function searchArchivedEvents(db: Database, options: Search): ArchiveHit[] {
@@ -252,11 +265,20 @@ export function searchArchivedEvents(db: Database, options: Search): ArchiveHit[
       WHERE transcript_event_fts MATCH ? AND ${where.sql} ORDER BY rank LIMIT ?`)
       .all(match, ...args, limit) as Row[];
     const hits = new Map<number, ArchiveHit>();
+    let excerpts: Database | undefined;
     function include(row: Row, metaObservation?: MetaObservation) {
       const {text, ...address} = unpack(row);
-      const lower = text.toLowerCase();
-      const indices = words.map(w => lower.indexOf(w)).filter(i=>i>=0);
-      const start = Math.max(0, (indices.length ? Math.min(...indices) : 0) - 180);
+      const lead = 180;
+      let start = 0;
+      if (text.length > lead) {
+        // The contentless archive cannot highlight hits. Reuse its tokenizer on just
+        // the selected blocks, in memory, without writing to the reader connection.
+        if (!excerpts) {
+          excerpts = new Database(':memory:');
+          excerpts.exec(`CREATE VIRTUAL TABLE blocks USING fts5(body, tokenize='${ARCHIVE_TOKENIZER}')`);
+        }
+        start = Math.max(0, firstMatchOffset(excerpts, text, match) - lead);
+      }
       // Neither end of the window may fall inside a surrogate pair.
       const { tail } = retainTextHeadTail(text, 0, text.length - start);
       hits.set(row.id, {
@@ -265,12 +287,16 @@ export function searchArchivedEvents(db: Database, options: Search): ArchiveHit[
         ...(metaObservation && {metaObservation}),
       });
     }
-    for (const row of rows) include(row);
-    for (const note of searchMetaObservations(db, {...options, match, limit:2})) {
-      const row = db.prepare(`SELECT ${COLUMNS} FROM ${FROM} WHERE e.id=? AND ${where.sql}`)
-        .get(note.sourceEventIds[0], ...args) as Row|null;
-      if (row && (hits.size < limit || hits.has(row.id))) include(row, note);
+    try {
+      for (const row of rows) include(row);
+      for (const note of searchMetaObservations(db, {...options, match, limit:2})) {
+        const row = db.prepare(`SELECT ${COLUMNS} FROM ${FROM} WHERE e.id=? AND ${where.sql}`)
+          .get(note.sourceEventIds[0], ...args) as Row|null;
+        if (row && (hits.size < limit || hits.has(row.id))) include(row, note);
+      }
+      return Array.from(hits.values());
+    } finally {
+      excerpts?.close();
     }
-    return Array.from(hits.values());
   })();
 }
