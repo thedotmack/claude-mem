@@ -19,7 +19,7 @@
  * froze /api/health for the whole timeout (#4741).
  */
 import { spawn } from 'child_process';
-import { mkdtemp, rm } from 'fs/promises';
+import { mkdtemp, readdir, rm, stat } from 'fs/promises';
 import { tmpdir } from 'os';
 import path from 'path';
 import type { Database } from 'bun:sqlite';
@@ -53,6 +53,81 @@ const CACHE_LIMIT = 32;
 const landedVerdicts = new Map<string, boolean>();
 /** Memory bound: the verdicts of as many HEADs as `cache` holds. */
 const LANDED_VERDICT_LIMIT = CACHE_LIMIT * MAX_LANDED_CHECKS;
+/**
+ * A tip git could not judge (error, timeout) hides for now and is asked again
+ * only after this back-off (#7531): a conflicting merge on a large repository
+ * can outlast GIT_TIMEOUT_MS, and re-asking on every read rewrote thousands of
+ * objects each time.
+ */
+const LANDED_RETRY_BACKOFF_MS = 60_000;
+/** Keys whose check failed and may not be retried before this time. */
+const landedRetryAfter = new Map<string, number>();
+
+/** Every merge-tree scratch directory starts with this prefix in the temp directory. */
+const SCRATCH_PREFIX = 'claude-mem-merge-tree-';
+/** A scratch directory this old belongs to a dead or terminated reader (#7531); reclaim it. */
+const SCRATCH_STALE_MS = 10 * 60_000;
+/** Minimum time between the background sweeps of leftover scratch directories. */
+const SCRATCH_SWEEP_INTERVAL_MS = 60_000;
+/** Retry transient EBUSY/EPERM removals (Windows antivirus, indexer, search). */
+const SCRATCH_RM_OPTIONS = { recursive: true, force: true, maxRetries: 5, retryDelay: 200 };
+/** Scratch directories of checks still running in this process; the sweep never touches them. */
+const liveScratch = new Set<string>();
+
+export interface SweepStaleMergeTreeScratchOptions {
+  baseDir?: string;
+  now?: number;
+  maxAgeMs?: number;
+  /** Directories to leave alone even when stale; defaults to the ones in use here. */
+  live?: ReadonlySet<string>;
+}
+
+/**
+ * Remove scratch directories a terminated reader thread or a killed hook
+ * process left behind (#7531): their `finally` cleanup never runs, and each
+ * directory can hold thousands of merge objects. A directory is removed when
+ * it is old enough that no live check could still own it. Never rejects; a
+ * directory that cannot be removed is left for the next sweep.
+ */
+export async function sweepStaleMergeTreeScratch(options: SweepStaleMergeTreeScratchOptions = {}): Promise<string[]> {
+  const { baseDir = tmpdir(), now = Date.now(), maxAgeMs = SCRATCH_STALE_MS, live = liveScratch } = options;
+  let names: string[];
+  try {
+    names = await readdir(baseDir);
+  } catch {
+    return [];
+  }
+  const removed: string[] = [];
+  for (const name of names) {
+    if (!name.startsWith(SCRATCH_PREFIX)) continue;
+    const dir = path.join(baseDir, name);
+    if (live.has(dir)) continue;
+    const info = await stat(dir).catch(() => null);
+    if (!info?.isDirectory() || now - info.mtimeMs < maxAgeMs) continue;
+    try {
+      await rm(dir, SCRATCH_RM_OPTIONS);
+      removed.push(dir);
+    } catch (error) {
+      logger.warn('GIT', 'Could not remove a stale merge-tree scratch directory', { dir, error: String(error) });
+    }
+  }
+  return removed;
+}
+
+let sweptScratchOnce = false;
+let lastScratchSweepAt = 0;
+
+/** Sweep leftovers once per module instance, then at most once a minute. */
+function sweepScratchSoon(): void {
+  const now = Date.now();
+  if (sweptScratchOnce && now - lastScratchSweepAt < SCRATCH_SWEEP_INTERVAL_MS) return;
+  sweptScratchOnce = true;
+  lastScratchSweepAt = now;
+  // Not awaited: reclaiming leftovers must not delay the read that triggered it.
+  void sweepStaleMergeTreeScratch({ now }).then(removed => {
+    if (removed.length > 0) logger.debug('GIT', 'Removed stale merge-tree scratch directories', { count: removed.length });
+  });
+}
 
 /** `code` is git's exit code, null when it could not run, was killed or overflowed. */
 interface GitResult { ok: boolean; stdout: string; code: number | null }
@@ -118,16 +193,26 @@ function liveOtherBranchTips(forEachRef: string, currentRef: string, headSha: st
  * This runs on every read, so it must leave the repository alone. `merge-tree`
  * stores the files and trees it builds (18 MB for 16 old branches, measured,
  * and again for every new HEAD), so they go to a throwaway object directory.
+ * A reader thread killed past its timeout never runs the cleanup, so whatever
+ * survives it is reclaimed by sweeping stale scratch directories (#7531).
  * It also runs the user's own merge drivers; those are replaced by `false`,
  * which is a conflict. Nothing is fetched into a partial clone.
  */
 async function landedTips(repoRoot: string, headSha: string, tips: string[]): Promise<string[]> {
   const checked = tips.slice(0, MAX_LANDED_CHECKS);
   const verdictKey = (tip: string) => `${repoRoot}\0${headSha}\0${tip}`;
-  const unknown = checked.filter(tip => !landedVerdicts.has(verdictKey(tip)));
+  const now = Date.now();
+  const unknown = checked.filter(tip => {
+    const key = verdictKey(tip);
+    return !landedVerdicts.has(key) && (landedRetryAfter.get(key) ?? 0) <= now;
+  });
   if (unknown.length > 0) {
     for (const [tip, landed] of await checkLanded(repoRoot, headSha, unknown)) {
       landedVerdicts.set(verdictKey(tip), landed);
+    }
+    for (const tip of unknown) {
+      const key = verdictKey(tip);
+      if (!landedVerdicts.has(key)) landedRetryAfter.set(key, Date.now() + LANDED_RETRY_BACKOFF_MS);
     }
   }
   const landed = checked.filter(tip => landedVerdicts.get(verdictKey(tip)));
@@ -135,10 +220,17 @@ async function landedTips(repoRoot: string, headSha: string, tips: string[]): Pr
     if (landedVerdicts.size <= LANDED_VERDICT_LIMIT) break;
     landedVerdicts.delete(key);
   }
+  for (const [key, at] of landedRetryAfter) {
+    if (at <= now) landedRetryAfter.delete(key);
+  }
+  for (const key of landedRetryAfter.keys()) {
+    if (landedRetryAfter.size <= LANDED_VERDICT_LIMIT) break;
+    landedRetryAfter.delete(key);
+  }
   return landed;
 }
 
-/** A verdict for each tip git could judge; a tip it could not (an error, a timeout) is left out and asked again. */
+/** A verdict for each tip git could judge; a tip it could not (an error, a timeout) is asked again after a back-off. */
 async function checkLanded(repoRoot: string, headSha: string, tips: string[]): Promise<Map<string, boolean>> {
   const verdicts = new Map<string, boolean>();
   const [headTree, objects, drivers] = await Promise.all([
@@ -150,7 +242,9 @@ async function checkLanded(repoRoot: string, headSha: string, tips: string[]): P
   // `config` exits 1 when no driver is set.
   if (!headTree.ok || !tree || !objects.ok || (drivers.code !== 0 && drivers.code !== 1)) return verdicts;
   const noDrivers = drivers.stdout.split('\n').filter(name => name.length > 0).flatMap(name => ['-c', `${name}=false`]);
-  const scratchObjects = await mkdtemp(path.join(tmpdir(), 'claude-mem-merge-tree-'));
+  sweepScratchSoon();
+  const scratchObjects = await mkdtemp(path.join(tmpdir(), SCRATCH_PREFIX));
+  liveScratch.add(scratchObjects);
   try {
     const env = {
       GIT_OBJECT_DIRECTORY: scratchObjects,
@@ -170,7 +264,13 @@ async function checkLanded(repoRoot: string, headSha: string, tips: string[]): P
       }
     }));
   } finally {
-    await rm(scratchObjects, { recursive: true, force: true });
+    try {
+      await rm(scratchObjects, SCRATCH_RM_OPTIONS);
+    } catch (error) {
+      logger.warn('GIT', 'merge-tree scratch directory cleanup failed', { scratchObjects, error: String(error) });
+    } finally {
+      liveScratch.delete(scratchObjects);
+    }
   }
   return verdicts;
 }
@@ -338,8 +438,11 @@ export function cutBranchScopeToStamped(scope: BranchScope | null | undefined, s
   return relevant.length > 0 ? { ...scope, hiddenCommitShas: relevant } : null;
 }
 
-/** Test seam: forget cached git results. */
+/** Test seam: forget cached git results and reset the scratch sweep gating. */
 export function resetBranchScopeCacheForTests(): void {
   cache.clear();
   landedVerdicts.clear();
+  landedRetryAfter.clear();
+  sweptScratchOnce = false;
+  lastScratchSweepAt = 0;
 }
