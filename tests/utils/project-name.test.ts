@@ -537,6 +537,8 @@ describe('parseOriginUrlToSlug — CLAUDE_MEM_PROJECT_NAME_SOURCE=git-remote', (
     expect(parseOriginUrlToSlug('git@frango:money-marathon/prolific.git')).toBe('money-marathon/prolific');
     expect(parseOriginUrlToSlug('https://code.example.com:8443/acme/widgets.git')).toBe('acme/widgets');
     expect(parseOriginUrlToSlug('code.example.com:acme/widgets')).toBe('acme/widgets');
+    expect(parseOriginUrlToSlug('git@[2001:db8::1]:acme/widgets.git')).toBe('acme/widgets');
+    expect(parseOriginUrlToSlug('[::1]:widgets.git')).toBe('widgets');
   });
 
   // Gate P2-16: Azure DevOps puts `_git` between the project and the
@@ -563,6 +565,7 @@ describe('parseOriginUrlToSlug — CLAUDE_MEM_PROJECT_NAME_SOURCE=git-remote', (
     expect(parseOriginUrlToSlug('https://github.com')).toBeNull();
     expect(parseOriginUrlToSlug('https://github.com/')).toBeNull();
     expect(parseOriginUrlToSlug('git@github.com:')).toBeNull();
+    expect(parseOriginUrlToSlug('git@[::1]:')).toBeNull();
     expect(parseOriginUrlToSlug('')).toBeNull();
     expect(parseOriginUrlToSlug('   ')).toBeNull();
   });

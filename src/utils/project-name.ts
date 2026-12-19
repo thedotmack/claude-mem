@@ -259,7 +259,7 @@ export function parseOriginUrlToSlug(url: string): string | null {
   // Trailing slashes first, then `.git`, so `repo.git/` loses both.
   const cleaned = trimmed.replace(/\/+$/, '').replace(/\.git$/i, '');
   const urlFormMatch = cleaned.match(/^[a-z][a-z0-9+.-]*:\/\/[^/]+\/(.+)$/i);
-  const scpFormMatch = urlFormMatch ? null : cleaned.match(/^(?:[^/@\s]+@)?[^:/\s]+:(?!\/\/)(.+)$/);
+  const scpFormMatch = urlFormMatch ? null : cleaned.match(/^(?:[^/@\s]+@)?(?:\[[^\]/\s]+\]|[^:/\s[\]]+):(?!\/\/)(.+)$/);
   const pathPart = urlFormMatch?.[1] ?? scpFormMatch?.[1];
   if (!pathPart) return null;
 
