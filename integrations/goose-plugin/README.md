@@ -7,7 +7,7 @@ This bundle adds Claude-Mem capture and search to [goose](https://github.com/aai
 ## What it does
 
 1. **`.mcp.json`** registers the Claude-Mem MCP server through goose Open Plugins.
-2. **`hooks/hooks.json` + `scripts/hook-bridge.py`** forward `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop`, and `SessionEnd` to the worker.
+2. **`hooks/hooks.json` + `scripts/hook-bridge.py`** forward `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure`, `Stop`, and `SessionEnd` to the worker. Goose reports a failed tool call only on `PostToolUseFailure`.
 3. **Optional digest.** When `GOOSE_MOIM_MESSAGE_FILE` is set, the bridge writes the worker's project context to that file.
 4. **`server.json`** is the MCP Registry manifest.
 

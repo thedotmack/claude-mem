@@ -16,7 +16,7 @@ mkdir -p ~/.agents/plugins
 cp -R integrations/goose-plugin ~/.agents/plugins/claude-mem
 ```
 
-Restart Goose. The plugin hooks send session events to the local worker. The MCP server in the plugin searches that same worker. The plugin does not write a second database.
+Restart Goose. The plugin hooks send session events to the local worker, including a tool call that failed. The MCP server in the plugin searches that same worker. The plugin does not write a second database.
 
 If Goose already starts the `claude-mem` MCP server from the installer, keep one copy of that server.
 

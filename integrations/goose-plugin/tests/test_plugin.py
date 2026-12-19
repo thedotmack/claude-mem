@@ -115,9 +115,11 @@ class TestGooseOpenPluginManifests(unittest.TestCase):
         doc = json.loads((PLUGIN_ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))
         hooks_map = doc["hooks"]
         self.assertTrue(set(hooks_map.keys()).issubset(GOOSE_HOOK_EVENTS))
-        for expected in ("SessionStart", "UserPromptSubmit", "PostToolUse", "Stop"):
+        for expected in ("SessionStart", "UserPromptSubmit", "PostToolUse", "PostToolUseFailure", "Stop"):
             self.assertIn(expected, hooks_map)
-        # goose fires these for a call it has already reported as PostToolUse.
+        # goose fires PostToolUse only after a tool succeeds. A failed call is
+        # PostToolUseFailure, and AfterFileEdit / AfterShellExecution repeat a
+        # call that already succeeded.
         for repeated in ("AfterFileEdit", "AfterShellExecution"):
             self.assertNotIn(repeated, hooks_map)
         for rules in hooks_map.values():
@@ -223,6 +225,29 @@ class TestHookBridgeWorkerForwarding(unittest.TestCase):
         posted = [item for item in RecordingHandler.requests if item["path"] == "/api/sessions/observations"]
         self.assertEqual(len(posted), 1)
         self.assertEqual(posted[0]["body"]["tool_use_id"], "call-1")
+
+    def test_failed_shell_call_is_recorded_once_with_its_error(self) -> None:
+        self._run_hook(
+            "PostToolUseFailure",
+            {
+                "event": "PostToolUseFailure",
+                "session_id": "goose-session-fail",
+                "working_dir": "/work/repo-alpha",
+                "tool_name": "shell",
+                "tool_input": {"command": "false"},
+                "tool_call_id": "call-fail",
+                "tool_output": {"isError": True, "content": [{"type": "text", "text": "exit status 1"}]},
+                "error": "exit status 1 <private>failure-secret</private>",
+            },
+        )
+        posted = [item for item in RecordingHandler.requests if item["path"] == "/api/sessions/observations"]
+        self.assertEqual(len(posted), 1)
+        body = posted[0]["body"]
+        self.assertEqual(body["tool_name"], "Bash")
+        self.assertEqual(body["native_tool_name"], "shell")
+        self.assertEqual(body["tool_use_id"], "call-fail")
+        self.assertEqual(body["tool_response"], "exit status 1")
+        self.assertNotIn("failure-secret", json.dumps(body))
 
     def test_other_tools_keep_their_goose_name(self) -> None:
         self._run_hook(
