@@ -181,7 +181,7 @@ describe('CloudSyncRoutes — GET /api/sync/bar', () => {
     return { res, jsonSpy, statusSpy };
   }
 
-  it('answers nothing for an install without Cloud Sync', async () => {
+  it('answers no local state for an install without a running Cloud Sync', async () => {
     expect((await bar(() => null)).jsonSpy).toHaveBeenCalledWith({ local: null, account: null });
   });
 

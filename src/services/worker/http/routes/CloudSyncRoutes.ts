@@ -118,7 +118,8 @@ export class CloudSyncRoutes extends BaseRouteHandler {
       return;
     }
     if (!this.dbManager.getCloudSync()) {
-      res.json({ local: null, account: null } satisfies SyncBarState);
+      // Settings may name an account the worker has not started syncing yet: still say what cmem.ai said.
+      res.json({ local: null, account: this.accountReader()?.current() ?? null } satisfies SyncBarState);
       return;
     }
     const snapshot = this.viewerSync?.getSnapshot();

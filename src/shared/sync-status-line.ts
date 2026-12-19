@@ -121,8 +121,8 @@ const PLAN_HEADS: Record<CloudSyncAccountPlan, string> = {
 };
 
 /**
- * The line, or null when there is nothing to say (a plan this install does not
- * sync with, such as a TeamBrain seat on its own hub, and no account answer).
+ * The line, or null when there is nothing to say: a plan without sync on this
+ * install, or sync set up with neither a local state nor an account answer yet.
  * `plan` is CLAUDE_MEM_PRO_PLAN; `syncConfigured` is whether this install has a
  * sync token, user and hub.
  */
@@ -135,6 +135,9 @@ export function syncStatusLine(plan: string, syncConfigured: boolean, bar: SyncB
     if (trimmedPlan !== '' && trimmedPlan !== 'none') return null;
     return `☁ Cloud Sync: off · Connect your agents for sync, free for ${PRO_TRIAL_MAX_DAYS} days: ${proTrialUrl('status-bar')}`;
   }
+  // Sync set up but neither this computer's state nor an account answer (a self-hosted
+  // hub, or a worker that has not started syncing): nothing true to say yet.
+  if (!local && !account) return null;
   if (account?.plan === 'stopped') {
     return account.actionUrl ? `${PLAN_HEADS.stopped} · Start it again: ${account.actionUrl}` : PLAN_HEADS.stopped;
   }

@@ -90,3 +90,10 @@ describe('time words', () => {
     expect(syncedAgo(now - 3 * 86_400_000, now)).toBe('3 days ago');
   });
 });
+
+describe('syncStatusLine with nothing known yet', () => {
+  it('says nothing for configured sync with no local state and no account answer', () => {
+    expect(syncStatusLine('cloud_sync', true, { local: null, account: null })).toBeNull();
+    expect(syncStatusLine('cloud_sync', true, null)).toBeNull();
+  });
+});

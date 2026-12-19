@@ -80,8 +80,9 @@ export class CloudSyncAccountStatusReader {
         signal: AbortSignal.timeout(ACCOUNT_STATUS_TIMEOUT_MS),
       });
       if (response.status === 401) {
-        // The token is no longer one cmem.ai knows: an old answer would mislead.
+        // The token is no longer one cmem.ai knows: an old answer would mislead, here or after a restart.
         this.saved = null;
+        try { rmSync(this.options.filePath, { force: true }); } catch { /* Read again on the next refresh. */ }
         return;
       }
       if (!response.ok) {

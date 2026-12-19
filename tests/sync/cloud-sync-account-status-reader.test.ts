@@ -68,6 +68,7 @@ describe('CloudSyncAccountStatusReader', () => {
     expect(reader.current()?.plan).toBe('trial');
     await reader.refresh();
     expect(reader.current()).toBeNull();
+    expect(() => readFileSync(path, 'utf8')).toThrow();
   });
 
   it('ignores an answer it does not understand', async () => {
