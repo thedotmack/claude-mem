@@ -1,6 +1,129 @@
 // macOS JavaScript for Automation, executed as a file with positional arguments.
-// AppKit only. No accessibility, Apple Events, synthetic keys or clipboard access.
+// No Apple Events, synthetic keys or clipboard access.
 ObjC.import('AppKit');
+ObjC.import('ApplicationServices');
+ObjC.bindFunction('AXUIElementCreateApplication', ['id', ['int']]);
+ObjC.bindFunction('AXUIElementSetMessagingTimeout', ['int', ['id','float']]);
+ObjC.bindFunction('AXUIElementCopyElementAtPosition', ['int', ['id','float','float','id*']]);
+ObjC.bindFunction('AXUIElementCopyAttributeValue', ['int', ['id', 'id', 'id*']]);
+ObjC.bindFunction('AXValueGetValue', ['bool', ['id','int','void*']]);
+// Use geometry only, never AXValue, selected text, titles or chat contents.
+// Accessibility is optional. Do not request access or activate the agent.
+function attribute(element, name) {
+  const result = Ref();
+  return $.AXUIElementCopyAttributeValue(element, $(name), result) === 0 ? result[0] : null;
+}
+// CGPoint and CGSize are both pairs of CGFloat on 64-bit macOS. Use
+// a sized buffer because JXA's untyped Ref cannot receive a struct.
+function frameOf(element) {
+  const position = attribute(element,'AXPosition');
+  const size = attribute(element,'AXSize');
+  if (!position || !size) return null;
+  const data = $.NSMutableData.dataWithLength(16);
+  const type = $.NSValue.valueWithPoint($.NSMakePoint(0,0)).objCType;
+  function pair(value, kind) {
+    if (!$.AXValueGetValue(value,kind,data.mutableBytes)) return null;
+    return $.NSValue.valueWithBytesObjCType(data.bytes,type).pointValue;
+  }
+  const origin = pair(position, 1); // kAXValueCGPointType
+  const extent = pair(size, 2); // kAXValueCGSizeType
+  return origin && extent && {x:origin.x, y:origin.y, width:extent.x, height:extent.y};
+}
+// Electron exposes the editable text, then several nested boxes for the
+// buttons and padding. Choose the widest enclosing row, not the text caret.
+function composerRow(bounds, chain) {
+  const editor = chain.findIndex(e => e.role === 'AXTextArea' || e.role === 'AXTextField');
+  if (editor < 0) return null;
+  const field = chain[editor].frame;
+  if (!field || field.width < 160 || field.height < 10 ||
+      field.y + field.height < bounds.y + bounds.height - 180 ||
+      field.y < bounds.y + bounds.height / 2 || field.x < bounds.x ||
+      field.x + field.width > bounds.x + bounds.width) return null;
+  let row = field;
+  for (const {frame} of chain.slice(editor + 1)) {
+    if (!frame) continue;
+    if (frame.y < field.y - 64 || frame.height > field.height + 120) break;
+    if (frame.width > row.width && frame.width <= field.width + 240 &&
+        frame.x <= field.x && frame.x + frame.width >= field.x + field.width &&
+        frame.y <= field.y && frame.y + frame.height >= field.y + field.height) row = frame;
+  }
+  return row;
+}
+function composerFrame(pid) {
+  if (!$.AXIsProcessTrusted()) return null;
+  const app = $.AXUIElementCreateApplication(pid);
+  $.AXUIElementSetMessagingTimeout(app, 0.08);
+  const win = attribute(app,'AXFocusedWindow');
+  const bounds = win && frameOf(win);
+  if (!bounds) return null;
+  const deadline = Date.now() + 200;
+  function ancestors(node) {
+    const chain = [];
+    for (let n=0; node && n<14 && Date.now()<deadline; n++) {
+      const role = ObjC.unwrap(attribute(node,'AXRole'));
+      if (role === 'AXWindow' || role === 'AXWebArea') break;
+      chain.push({role,frame:frameOf(node)});
+      node = attribute(node,'AXParent');
+    }
+    return composerRow(bounds,chain);
+  }
+  let row = ancestors(attribute(app,'AXFocusedUIElement'));
+  // Startup may precede keyboard focus. Hit-test only the lower part of
+  // the foreground agent window. No events are sent to the agent.
+  for (const bottom of [62, 92, 42, 122]) {
+    if (row || Date.now() >= deadline) break;
+    const node = Ref();
+    if ($.AXUIElementCopyElementAtPosition(app, bounds.x + bounds.width/2,
+        bounds.y + bounds.height - bottom, node) === 0) row = ancestors(node[0]);
+  }
+  return {bounds,row};
+}
+
+// All calculations here use top-left global coordinates, including on
+// displays left of or above the primary display.
+function placement(screen, target, compact) {
+  const bounds = target ? target.bounds : screen;
+  const row = target && target.row;
+  const left = Math.max(screen.x,bounds.x);
+  const right = Math.min(screen.x+screen.width,bounds.x+bounds.width);
+  const top = Math.max(screen.y,bounds.y);
+  const bottom = Math.min(screen.y+screen.height,bounds.y+bounds.height);
+  const width = Math.floor(Math.min(738, right-left-40, row ? row.width : Infinity));
+  const height = compact ? (width>=680 ? 52 : 92) : (width>=680 ? 96 : 122);
+  if (width < 320 || bottom-top < height+24) return null;
+  const anchor = row || bounds;
+  const x = Math.round(Math.max(left,Math.min(right-width,anchor.x+(anchor.width-width)/2)));
+  const y = Math.floor(row ? row.y-height-12 : bottom-height-84);
+  if (y < top || y+height > bottom) return null;
+  return {x,y,width,height};
+}
+function panelFrame(host, compact, dry, tracking = false) {
+  let target = null;
+  if (!dry && (host === 'com.anthropic.claudefordesktop' || host === 'com.openai.codex')) {
+    try { target = composerFrame($.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier); }
+    catch (_) { /* Accessibility unavailable: keep the original screen fallback. */ }
+  }
+  // Ignore transient missing geometry while the sidebar is animating.
+  if (tracking && !target?.row) return null;
+  const screens = $.NSScreen.screens;
+  const primaryHeight = screens.objectAtIndex(0).frame.size.height;
+  let screen = $.NSScreen.mainScreen.visibleFrame;
+  if (target) {
+    const anchor = target.row || target.bounds;
+    const center = $.NSMakePoint(anchor.x+anchor.width/2,primaryHeight-anchor.y-anchor.height/2);
+    for (let i=0;i<screens.count;i++) {
+      const display = screens.objectAtIndex(i);
+      if ($.NSPointInRect(center,display.frame)) { screen = display.visibleFrame; break; }
+    }
+  }
+  const frame = placement({x:screen.origin.x, y:primaryHeight-screen.origin.y-screen.size.height,
+    width:screen.size.width, height:screen.size.height},target,compact);
+  if (frame) {
+    frame.y = primaryHeight-frame.y-frame.height;
+    frame.track = !!target;
+  }
+  return frame;
+}
 
 function run(args) {
   const [host, command, headline, summary, compact, dry, markPath] = args;
@@ -13,12 +136,12 @@ function run(args) {
     while (front() !== host && Date.now() < deadline) $.NSThread.sleepForTimeInterval(0.1);
     if (front() !== host) return 'skip';
   }
-  const screen = $.NSScreen.mainScreen.visibleFrame;
-  const width = Math.min(738, screen.size.width - 40);
+  const frame = panelFrame(host, compact, dry);
+  if (!frame) return 'skip';
+  const {width,height} = frame;
   const wide = width >= 680;
   const strip = compact && wide;
-  const height = strip ? 52 : compact ? 92 : wide ? 96 : 122;
-  const rect = $.NSMakeRect(screen.origin.x + (screen.size.width - width) / 2, screen.origin.y + 84, width, height);
+  const rect = $.NSMakeRect(frame.x,frame.y,width,height);
   ObjC.registerSubclass({
     name: 'WrappedPanel', superclass: 'NSPanel',
     methods: {
@@ -211,8 +334,20 @@ function run(args) {
   if (front() !== host) return 'skip';
   panel.orderFrontRegardless;
   const opened = Date.now();
+  let checkLayout = opened + 500;
   // Allow 15 s to read the welcome, 10 s for the shorter reminder and 30 s for keyboard input.
   while (!result && Date.now() - opened < (panel.isKeyWindow ? 30000 : compact ? 10000 : 15000) && front() === host) {
+    // Only while visible. Keep the same control sizes and input focus when
+    // a sidebar toggles. Never shift a button beneath an active click.
+    if (frame.track && Date.now() >= checkLayout && Number($.NSEvent.pressedMouseButtons) === 0) {
+      const next = panelFrame(host, compact, false, true);
+      if (next && next.width === width && (next.x !== frame.x || next.y !== frame.y)) {
+        panel.setFrameOrigin($.NSMakePoint(next.x,next.y));
+        frame.x = next.x;
+        frame.y = next.y;
+      }
+      checkLayout = Date.now() + 500;
+    }
     if (mark && !reduced) animate((Date.now()-opened)/1000);
     // At most 25 idle animation frames per second. Input wakes the loop immediately.
     const e = nextEvent(mark && !reduced ? 0.04 : 0.2);

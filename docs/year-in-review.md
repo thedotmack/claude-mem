@@ -63,6 +63,14 @@ Check Claude Code and Codex in a terminal and in their desktop coding sessions.
    recap or dismissal ends reminders across clients sharing this profile.
    The recap command still works after dismissal.
 
+### Where the popup appears on macOS
+
+In Claude Desktop and Codex Desktop, the popup centers 12 points above
+the message box when macOS exposes its position. It follows the box when
+you toggle the sidebar. This uses existing Accessibility access to check
+control roles and bounds. It never requests permission or reads your draft.
+If the box isn't available, the popup uses the window or screen center.
+
 ### Where keyboard shortcuts work
 
 Claude Code and Codex session hooks can show a message. They don't control
