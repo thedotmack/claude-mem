@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, mkdirSync } from 'fs';
-import { dirname, resolve } from 'path';
+import path, { dirname } from 'path';
 import { replaceTaggedContent } from './claude-md-utils.js';
 import { toBmpSafe } from './bmp-safe.js';
 import { writeTextFileAtomic } from '../shared/atomic-json.js';
@@ -8,8 +8,14 @@ import { logger } from './logger.js';
 export function writeAgentsMd(agentsPath: string, context: string): void {
   if (!agentsPath) return;
 
-  const resolvedPath = resolve(agentsPath);
+  const resolvedPath = path.resolve(agentsPath);
   if (resolvedPath.includes('/.git/') || resolvedPath.includes('\\.git\\') || resolvedPath.endsWith('/.git') || resolvedPath.endsWith('\\.git')) return;
+
+  // Confine writes to the project root so a caller-supplied path cannot escape
+  // it via .. traversal, symlink tricks, or absolute paths outside the root.
+  const projectRoot = path.resolve('.');
+  const relative = path.relative(projectRoot, resolvedPath);
+  if (!relative || relative.startsWith('..' + path.sep) || relative === '..') return;
 
   const dir = dirname(agentsPath);
   if (!existsSync(dir)) {
