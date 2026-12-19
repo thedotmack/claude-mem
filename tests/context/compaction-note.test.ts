@@ -296,6 +296,20 @@ describe('buildCompactionNote', () => {
     expect(kept.length + leftOut).toBe(long.length);
   });
 
+  it('keeps both ends when cutting an emoji joins a CR to the marker newline', () => {
+    const head = 'Start the request.\r';
+    const middle = `😀${'\n'.repeat(97)}`;
+    const tail = '\r\nDo not publish it.';
+    // Keep the omitted-request count visible so the rendered length includes
+    // the space the fitter reserves for it. The marker's LF completes the CR.
+    const expected = build(prompts(`${head}\n[... 99 characters left out here ...]\n${tail}`), 1_000, '', 2);
+    const request = prompts(head + middle + tail);
+
+    expect(build(request, expected.length, '', 2)).toBe(expected);
+    // Keeping the pair also adds a quoted line between the CR and the marker.
+    expect(build(request, expected.length + 5, '', 2)).toContain('> 😀\n> [... 97 characters left out here ...]');
+  });
+
   it('never quotes less of the newest request than of a long first one', () => {
     const note = build(prompts('a'.repeat(4_000), 'b'.repeat(4_000)), 2_000);
     const count = (letter: string) => note.split('\n').filter(line => line.startsWith(`> ${letter}`)).join('').length;
