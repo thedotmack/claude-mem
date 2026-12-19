@@ -3564,17 +3564,15 @@ export class SessionStore {
         s.project,
         COALESCE(s.platform_source, '${DEFAULT_PLATFORM_SOURCE}') as platform_source,
         s.custom_title,
-        -- Newest summary with words: its time is the MAX among them, and id breaks a tie in the
-        -- index's own rowid order. Same result as ORDER BY created_at_epoch DESC, id DESC LIMIT 1,
-        -- without a per-session sort (the plan stays free of temp B-trees, which
-        -- tests/sqlite/session-catalog-recency.test.ts checks).
+        -- Compare in milliseconds because imported summaries can use seconds.
+        -- The index's rowid order breaks ties without a per-session sort.
         (
           SELECT TRIM(ss.request, ${JS_TRIM_WHITESPACE_SQL})
           FROM session_summaries ss
           WHERE ss.memory_session_id = s.memory_session_id
             AND TRIM(ss.request, ${JS_TRIM_WHITESPACE_SQL}) != ''
-            AND ss.created_at_epoch = (
-              SELECT MAX(newest.created_at_epoch)
+            AND ${asMs('ss.created_at_epoch')} = (
+              SELECT MAX(${asMs('newest.created_at_epoch')})
               FROM session_summaries newest
               WHERE newest.memory_session_id = s.memory_session_id
                 AND TRIM(newest.request, ${JS_TRIM_WHITESPACE_SQL}) != ''
