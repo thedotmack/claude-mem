@@ -6,8 +6,8 @@ import { runInNewContext } from 'node:vm';
 // Exercise the actual JXA geometry functions on every platform. Don't start
 // AppKit or request any permissions from a developer or a CI runner.
 const source = readFileSync(join(import.meta.dir, '../../plugin/skills/2026/scripts/desktop-panel.js'), 'utf8');
-const { placement, composerRow, composerFrame } = runInNewContext(
-  source + '\n;({placement,composerRow,composerFrame})',
+const { placement, composerRow, hostFrame } = runInNewContext(
+  source + '\n;({placement,composerRow,hostFrame})',
   { ObjC: { import() {}, bindFunction() {} }, $: { AXIsProcessTrusted: () => false } },
 );
 
@@ -47,10 +47,41 @@ test('supports windowed composers on displays above and left of the main monitor
 test('ignores other controls, avoids clipping and falls back without Accessibility', () => {
   expect(composerRow(bounds, [{ role:'AXButton', frame:bounds }])).toBeNull();
   expect(composerRow(bounds, [{ role:'AXTextField', frame:{x:100,y:50,width:320,height:44} }])).toBeNull();
-  expect(composerFrame(1)).toBeNull();
+  expect(hostFrame(1, true)).toBeNull();
   expect(placement(screen, null, false)).toEqual({x:495, y:892, width:738, height:96});
   const narrow = {x:100,y:150,width:300,height:600};
   expect(placement(screen, {bounds:narrow}, false)).toBeNull();
   const window = {x:300,y:90,width:900,height:710};
   expect(placement(screen, {bounds:window}, true)).toEqual({x:381,y:664,width:738,height:52});
 });
+
+for (const host of ['com.apple.Terminal','com.googlecode.iterm2','com.mitchellh.ghostty','com.github.wez.wezterm']) {
+  test(`anchors to the moving ${host} window without reading the terminal pane`, () => {
+    const window = {x:120, y:90, width:900, height:632};
+    const display = {origin:{x:0,y:0},size:{width:1728,height:1117}};
+    const api = {
+      NSWorkspace: {sharedWorkspace:{frontmostApplication:{processIdentifier:42}}},
+      NSScreen: {screens:{count:1,objectAtIndex:()=>({frame:display,visibleFrame:display})},
+        mainScreen:{visibleFrame:display}},
+      NSMakePoint: (x:number,y:number)=>({x,y}), NSPointInRect:()=>true,
+      AXIsProcessTrusted:()=>true, AXUIElementCreateApplication:()=>({}), AXUIElementSetMessagingTimeout:()=>{},
+    };
+    const attrs:string[] = [];
+    // Inject native geometry at the AX boundary, keeping the production
+    // host selection, bounds and screen coordinate conversions intact.
+    const getFrame = runInNewContext(source + `
+      attribute = (_,key) => { attrs.push(key); return {}; };
+      frameOf = () => testWindow;
+      panelFrame;
+    `, { ObjC:{import(){},bindFunction(){}}, $:api, testWindow:window, attrs });
+    for (const compact of [false,true]) {
+      const card = getFrame(host,compact,false,compact);
+      expect(card.x+card.width/2).toBe(window.x+window.width/2);
+      expect(display.size.height-card.y).toBe(window.y+window.height-84);
+      expect(card.height).toBe(compact ? 52 : 96);
+      window.x += 125;
+      window.y += 80;
+    }
+    expect(attrs).toEqual(['AXFocusedWindow','AXFocusedWindow']);
+  });
+}

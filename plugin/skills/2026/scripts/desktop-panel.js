@@ -49,13 +49,16 @@ function composerRow(bounds, chain) {
   }
   return row;
 }
-function composerFrame(pid) {
+function hostFrame(pid, desktop) {
   if (!$.AXIsProcessTrusted()) return null;
   const app = $.AXUIElementCreateApplication(pid);
   $.AXUIElementSetMessagingTimeout(app, 0.08);
   const win = attribute(app,'AXFocusedWindow');
   const bounds = win && frameOf(win);
   if (!bounds) return null;
+  // A terminal owns the entire character grid. Only use its window bounds,
+  // never inspect the terminal pane, scrollback or cursor.
+  if (!desktop) return {bounds, row:null};
   const deadline = Date.now() + 200;
   function ancestors(node) {
     const chain = [];
@@ -99,12 +102,13 @@ function placement(screen, target, compact) {
 }
 function panelFrame(host, compact, dry, tracking = false) {
   let target = null;
-  if (!dry && (host === 'com.anthropic.claudefordesktop' || host === 'com.openai.codex')) {
-    try { target = composerFrame($.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier); }
+  const desktop = host === 'com.anthropic.claudefordesktop' || host === 'com.openai.codex';
+  if (!dry) {
+    try { target = hostFrame($.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier, desktop); }
     catch (_) { /* Accessibility unavailable: keep the original screen fallback. */ }
   }
   // Ignore transient missing geometry while the sidebar is animating.
-  if (tracking && !target?.row) return null;
+  if (tracking && (!target || (desktop && !target.row))) return null;
   const screens = $.NSScreen.screens;
   const primaryHeight = screens.objectAtIndex(0).frame.size.height;
   let screen = $.NSScreen.mainScreen.visibleFrame;

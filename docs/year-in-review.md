@@ -69,7 +69,9 @@ In Claude Desktop and Codex Desktop, the popup centers 12 points above
 the message box when macOS exposes its position. It follows the box when
 you toggle the sidebar. This uses existing Accessibility access to check
 control roles and bounds. It never requests permission or reads your draft.
-If the box isn't available, the popup uses the window or screen center.
+In supported terminals it centers horizontally near the bottom of the
+active window, without reading terminal contents. When geometry is unavailable,
+the popup falls back to the window or screen center.
 
 ### Where keyboard shortcuts work
 
