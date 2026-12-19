@@ -16,6 +16,8 @@ import { logger } from '../utils/logger.js';
 import { captureCliEvent } from '../services/telemetry/cli-telemetry.js';
 import { mcpToolFeature } from '../services/telemetry/usage.js';
 import { spoolWorkStateMcpInstruction, spoolWorkStateMcpResult } from '../cli/work-state-telemetry.js';
+import { MAX_WORK_STATE_FIELDS_JSON_CHARS } from '../shared/work-state-fields.js';
+import { ModeManager } from '../services/domain/ModeManager.js';
 import { mcpServerInstructions } from '../shared/memory-instructions.js';
 import { claudeCodeAlreadyLoadsInstructions } from '../shared/claude-code-rules-import.js';
 
@@ -616,14 +618,14 @@ async function workStateWriteGrouped(args: any): Promise<McpTextResult> {
 const WORK_STATE_WRITE_FORMS: Record<BatchEnabled, McpToolDefinition> = (() => {
   const base = {
     name: 'work_state_write',
-    description: 'Your canonical to-do list and working state for this project, kept across sessions: whatever is still open is shown at the start of every session. Each call appends one entry to a list. To-do item: fields {"task": "<name>", "status": "todo" | "doing" | "done" | "dropped", ...details}. State on the list itself: any other fields (the latest value of each key wins; null clears a key; "status": "done" closes the list). Returns what is still open in the list. Params: list (required), fields (required).',
+    description: `Your canonical to-do list and working state for this project, kept across sessions: whatever is still open is shown at the start of every session. Each call appends one entry to a list. To-do item: fields {"task": "<name>", "status": "todo" | "doing" | "done" | "dropped", ...details}. State on the list itself: any other fields (the latest value of each key wins; null clears a key; "status": "done" closes the list). Returns what is still open in the list. The serialized fields object must be at most ${MAX_WORK_STATE_FIELDS_JSON_CHARS} characters as JSON; longer payloads are rejected. Params: list (required), fields (required).`,
     inputSchema: {
       type: 'object',
       properties: {
         list: { type: 'string', description: 'The to-do list or tracked thing this entry belongs to, e.g. "release" or "auth-refactor"' },
         fields: {
           type: 'object',
-          description: 'Keys to set. Include "task" to update a to-do item. Values are strings, numbers, booleans, or null to clear a key.',
+          description: `Keys to set. Include "task" to update a to-do item. Values are strings, numbers, booleans, or null to clear a key. Serialized JSON must be at most ${MAX_WORK_STATE_FIELDS_JSON_CHARS} characters.`,
           additionalProperties: { type: ['string', 'number', 'boolean', 'null'] },
         },
       },
@@ -654,7 +656,7 @@ const WORK_STATE_WRITE_FORMS: Record<BatchEnabled, McpToolDefinition> = (() => {
             maxItems: 25,
             items: {
               type: 'object',
-              description: 'One entry: an object of scalar keys, e.g. {"task":"a","status":"todo"}.',
+              description: `One entry: an object of scalar keys, e.g. {"task":"a","status":"todo"}. Serialized JSON must be at most ${MAX_WORK_STATE_FIELDS_JSON_CHARS} characters.`,
               additionalProperties: { type: ['string', 'number', 'boolean', 'null'] },
             },
             description: 'Append up to 25 entries in one call, in order. Validation is complete before the first write; a later worker failure leaves earlier entries saved.',
@@ -1470,6 +1472,7 @@ function createMcpServer(getCwd?: CwdResolver): Server {
     isWorkStateBatchEnabled(loadFromFileOnce().CLAUDE_MEM_WORK_STATE_BATCH_ENABLED) ? 'true' : 'false'
   ];
   const toolInstructions = mcpServerInstructions({
+    language: ModeManager.getInstance().languageForMode(loadFromFileOnce().CLAUDE_MEM_MODE),
     runtime: selectRuntime(),
     workStateEnabled: workStateRuleIncluded,
     memoryInstructionsEnabled: loadFromFileOnce().CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED !== 'false',

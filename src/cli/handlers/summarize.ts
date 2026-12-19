@@ -46,7 +46,7 @@ function attachLocalTurn(input: NormalizedHookInput, payload: SpooledSummarizePa
     || !isTranscriptArchiveEnabled(settings)) return;
   try {
     if (settings.CLAUDE_MEM_WORKER_URL?.trim()
-      || usesRemoteHookSpool(getWorkerHost(), settings.CLAUDE_MEM_HOOK_SPOOL_TRANSPORT, settings.CLAUDE_MEM_WORKER_URL)
+      || usesRemoteHookSpool(getWorkerHost(), settings.CLAUDE_MEM_HOOK_SPOOL_TRANSPORT, settings.CLAUDE_MEM_WORKER_URL, settings.CLAUDE_MEM_WORKER_INGEST_TOKEN)
       || !isLoopbackHostname(new URL(getWorkerBaseUrl()).hostname)) return;
     const transcriptTurn = readTurnTranscript(transcriptPath, {
       sessionId: contentSessionId, platformSource, turnId: input.turnId, lastAssistantMessage, settings,

@@ -51,6 +51,32 @@ describe('Rules + Tools file', () => {
     }
   });
 
+  it('uses the project language for the pointer and legend, and the global language for the shared file', () => {
+    const modes = ModeManager.getInstance();
+    const global = modes.loadMode('code');
+    try {
+      expect(modes.languageForMode('code--chill--zh')).toBe('zh');
+      expect(modes.languageForMode('missing-mode')).toBeUndefined();
+      expect(modes.getActiveMode()).toBe(global);
+      const chinese = modes.resolveMode('code--zh');
+      modes.useModeSnapshot(chinese, global);
+      const header = renderHeader({}, false);
+      expect(header[0]).toBe(`查看 Claude-Mem 规则与工具： ${rulesAndToolsDisplayPath()}`);
+      expect(header[1]).toContain('(code--zh)。图例：🎯session');
+      expect(readFileSync(rulesAndToolsFilePath(), 'utf-8')).toStartWith('# Claude-Mem Rules + Tools\n');
+
+      modes.useModeSnapshot(global, chinese);
+      expect(renderHeader({ fetchByIdSupported: false }, false)[0]).toBe(rulesAndToolsPointerLine());
+      const file = readFileSync(rulesAndToolsFilePath(), 'utf-8');
+      expect(file).toStartWith('# Claude-Mem 规则与工具\n');
+      expect(file).toContain('查看详情：使用 observation_search');
+      expect(file).toContain('Server 运行时：');
+      expect(file).not.toContain('Worker 运行时：');
+    } finally {
+      modes.loadMode('code');
+    }
+  });
+
   it('describes the global mode with the GStack types, whichever render wrote it', () => {
     const modes = ModeManager.getInstance();
     modes.loadMode('code');

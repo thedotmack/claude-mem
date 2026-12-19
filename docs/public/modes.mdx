@@ -160,6 +160,8 @@ Inherits all behavior from Code Mode but instructs Claude to generate **all** me
 
 To use Chill in another language, chain both IDs: `code--chill--ko` records only what Chill keeps and writes it in Korean. See [Mode Inheritance](#mode-inheritance).
 
+With `code--zh` or `code--chill--zh`, your agent also sees Chinese dates and labels in the startup timeline. The timeline follows the project’s mode. The shared `RULES-AND-TOOLS.md` file and MCP instructions follow the global mode, so switching projects leaves the file in the same language. Missing translations use English.
+
 ### Email Investigation Mode
 A specialized mode for analyzing email dumps (e.g., FOIA releases, corporate archives). Focuses on identifying entities, relationships, timeline events, and key topics.
 

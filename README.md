@@ -59,7 +59,7 @@
     <img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="License">
   </a>
   <a href="package.json">
-    <img src="https://img.shields.io/badge/version-17.13.0-green.svg" alt="Version">
+    <img src="https://img.shields.io/badge/version-17.14.1-green.svg" alt="Version">
   </a>
   <a href="package.json">
     <img src="https://img.shields.io/badge/node-%5E20.19%20%7C%7C%20%3E%3D22.12-brightgreen.svg" alt="Node">
@@ -160,6 +160,10 @@ Or install from the plugin marketplace inside Claude Code:
 Restart Claude Code. Context from previous sessions will automatically appear in new sessions.
 
 > **Note:** Claude-Mem is also published on npm, but `npm install -g claude-mem` installs the **SDK/library only** — it does not register the plugin hooks or set up the worker service. Always install via `npx claude-mem install` or the `/plugin` commands above.
+
+### CC Switch
+
+If you use [CC Switch](https://github.com/farion1231/cc-switch), run `npx claude-mem install` first, then add memory search from the [CC Switch guide](https://docs.claude-mem.ai/cc-switch-integration). The import adds the search server only. It does not record sessions.
 
 ### Other agents
 

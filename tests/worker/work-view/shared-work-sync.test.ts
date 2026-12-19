@@ -339,9 +339,11 @@ test('a separate SQLite commit wakes cloud listeners and materializes a pending 
   expect(f.store.db.query("SELECT pending_json FROM my_work_file_state WHERE name = 'story.json'").get()).toMatchObject({ pending_json: expect.any(String) });
   sync.wakeExternalWriter(true, true);
   expect(notifications).toBeGreaterThan(before);
+  // The file lands first and the pending mark is cleared after it, on another thread: wait for both.
+  const pendingMark = () => f.store.db.query<{ pending_json: string | null }, []>("SELECT pending_json FROM my_work_file_state WHERE name = 'story.json'").get();
   await waitForCommit(() => {
-    try { return JSON.parse(readFileSync(join(f.ledger, 'story.json'), 'utf8')).narrative === story.narrative; }
+    try { return JSON.parse(readFileSync(join(f.ledger, 'story.json'), 'utf8')).narrative === story.narrative && pendingMark()?.pending_json === null; }
     catch { return false; }
   });
-  expect(f.store.db.query("SELECT pending_json FROM my_work_file_state WHERE name = 'story.json'").get()).toEqual({ pending_json: null });
+  expect(pendingMark()).toEqual({ pending_json: null });
 }, 15_000);

@@ -80,21 +80,22 @@ const DATE_OPTIONS: Intl.DateTimeFormatOptions = {
  * empty timeline does no locale work, and never share them across requests:
  * a later render must observe the current system time zone.
  */
-export function createTimelineDateFormatters() {
+export function createTimelineDateFormatters(locale = 'en-US') {
   const cached = (options: Intl.DateTimeFormatOptions, fallback: (date: Date) => string) => {
     let formatter: Intl.DateTimeFormat | undefined;
     return (dateInput: string | number): string => {
       const date = new Date(dateInput);
       return guardInvalid(date, d => safeFormat(
-        () => (formatter ??= new Intl.DateTimeFormat('en-US', options)).format(d),
+        () => (formatter ??= new Intl.DateTimeFormat(locale, options)).format(d),
         () => fallback(d),
       ));
     };
   };
+  const hour12 = locale === 'en-US';
   return {
     formatDate: cached(DATE_OPTIONS, isoDay),
-    formatTime: cached(TIME_OPTIONS, isoClock),
-    formatDateTime: cached(DATE_TIME_OPTIONS, d => `${isoDay(d)} ${isoClock(d)}`),
+    formatTime: cached({ ...TIME_OPTIONS, hour12 }, isoClock),
+    formatDateTime: cached({ ...DATE_TIME_OPTIONS, hour12 }, d => `${isoDay(d)} ${isoClock(d)}`),
   };
 }
 
@@ -217,6 +218,7 @@ export function estimateTokens(text: string | null): number {
 }
 
 export interface GroupByDateOptions {
+  formatDate?: (value: string | number) => string;
   /**
    * Order of the day groups:
    * - 'asc' (default): oldest day first.
@@ -229,11 +231,11 @@ export interface GroupByDateOptions {
 
 export function groupByDate<T>(
   items: T[],
-  getDate: (item: T) => string,
+  getDate: (item: T) => string | number,
   options: GroupByDateOptions = {}
 ): Map<string, T[]> {
   const { order = 'asc' } = options;
-  const { formatDate } = createTimelineDateFormatters();
+  const formatDate = options.formatDate ?? createTimelineDateFormatters().formatDate;
   const itemsByDay = new Map<string, T[]>();
   for (const item of items) {
     const itemDate = getDate(item);
@@ -248,9 +250,10 @@ export function groupByDate<T>(
     return itemsByDay;
   }
 
-  const sortedEntries = Array.from(itemsByDay.entries()).sort((a, b) => {
-    const aDate = new Date(a[0]).getTime();
-    const bDate = new Date(b[0]).getTime();
+  // Day headings are display text and need not be parseable dates.
+  const sortedEntries = Array.from(itemsByDay.entries()).sort(([, a], [, b]) => {
+    const aDate = new Date(getDate(a[0])).getTime();
+    const bDate = new Date(getDate(b[0])).getTime();
     return order === 'desc' ? bDate - aDate : aDate - bDate;
   });
 

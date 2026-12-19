@@ -183,6 +183,24 @@ describe('groupByDate', () => {
     expect(dayItems[1].id).toBe(2);
   });
 
+  it('orders days by the source timestamps even when the headings are localized', () => {
+    const original = Intl.DateTimeFormat;
+    Intl.DateTimeFormat = new Proxy(original, {
+      construct: (target, [, options]) => new target('zh-CN', options),
+    });
+    try {
+      const dates = [3, 1, 2, 1].map(day => new Date(2026, 0, day, 12).toISOString());
+      const groups = (order: 'asc' | 'desc' | 'first-seen') =>
+        [...groupByDate(dates, date => date, { order }).values()];
+      const [third, first, second] = dates;
+      expect(groups('asc')).toEqual([[first, first], [second], [third]]);
+      expect(groups('desc')).toEqual([[third], [second], [first, first]]);
+      expect(groups('first-seen')).toEqual([[third], [first, first], [second]]);
+    } finally {
+      Intl.DateTimeFormat = original;
+    }
+  });
+
   it('should sort dates chronologically', () => {
     const items: TestItem[] = [
       { id: 1, date: new Date(2025, 0, 6, 10).toISOString() },

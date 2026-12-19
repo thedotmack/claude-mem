@@ -11,6 +11,7 @@ import { runShutdownCascade } from './shutdown.js';
 import { startHealthChecker, stopHealthChecker } from './health-checker.js';
 import { sweepOrphanedChromaTrees } from './orphan-chroma-sweep.js';
 import { paths } from '../shared/paths.js';
+import { runThenExitWorkerProcess } from '../services/server/exitWorkerProcess.js';
 
 // Moved beside worker PID verification so npx-cli callers can read the PID file
 // without importing the supervisor; re-exported so existing imports keep working.
@@ -86,30 +87,30 @@ class Supervisor {
 
       logger.info('SYSTEM', `Received ${signal}, shutting down...`);
 
-      try {
-        if (this.shutdownHandler) {
-          await this.shutdownHandler();
-        } else {
-          await this.stop();
-        }
-      } catch (error: unknown) {
-        if (error instanceof Error) {
-          logger.error('SYSTEM', 'Error during shutdown', {}, error);
-        } else {
-          logger.error('SYSTEM', 'Error during shutdown (non-Error)', { error: String(error) });
-        }
+      await runThenExitWorkerProcess(async () => {
         try {
-          await this.stop();
-        } catch (stopError: unknown) {
-          if (stopError instanceof Error) {
-            logger.debug('SYSTEM', 'Supervisor shutdown fallback failed', {}, stopError);
+          if (this.shutdownHandler) {
+            await this.shutdownHandler();
           } else {
-            logger.debug('SYSTEM', 'Supervisor shutdown fallback failed', { error: String(stopError) });
+            await this.stop();
+          }
+        } catch (error: unknown) {
+          if (error instanceof Error) {
+            logger.error('SYSTEM', 'Error during shutdown', {}, error);
+          } else {
+            logger.error('SYSTEM', 'Error during shutdown (non-Error)', { error: String(error) });
+          }
+          try {
+            await this.stop();
+          } catch (stopError: unknown) {
+            if (stopError instanceof Error) {
+              logger.debug('SYSTEM', 'Supervisor shutdown fallback failed', {}, stopError);
+            } else {
+              logger.debug('SYSTEM', 'Supervisor shutdown fallback failed', { error: String(stopError) });
+            }
           }
         }
-      }
-
-      process.exit(0);
+      });
     };
 
     process.on('SIGTERM', () => void handleSignal('SIGTERM'));

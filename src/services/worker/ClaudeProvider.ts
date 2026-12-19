@@ -2,6 +2,7 @@
 import { DatabaseManager } from './DatabaseManager.js';
 import { SessionManager } from './SessionManager.js';
 import { logger } from '../../utils/logger.js';
+import { redactedLogPreview } from '../../utils/redaction.js';
 import { buildInitPrompt, buildObservationPrompt, buildSummaryPrompt, buildContinuationPrompt, buildObserverSystemPrompt } from '../../sdk/prompts.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH, OBSERVER_WORKING_DIRECTORY_ERROR_PREFIX, paths } from '../../shared/paths.js';
@@ -911,13 +912,10 @@ export class ClaudeProvider {
           const originalTimestamp = session.earliestPendingTimestamp;
 
           if (responseSize > 0) {
-            const truncatedResponse = responseSize > 100
-              ? textContent.substring(0, 100) + '...'
-              : textContent;
             logger.dataOut('SDK', `Response received (${responseSize} chars)`, {
               sessionId: session.sessionDbId,
               promptNumber: activeResponseContext.current?.promptNumber ?? session.lastPromptNumber
-            }, truncatedResponse);
+            }, redactedLogPreview(textContent, 100));
           }
 
           // Only the CLI's own auth-failure status line; an observation may quote the phrase (#4253).

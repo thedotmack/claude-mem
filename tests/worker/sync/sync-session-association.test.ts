@@ -140,6 +140,22 @@ describe('late remote session associations after a deletion cutoff', () => {
     } finally { await setImmediate(); f.close(); }
   });
 
+  it('folds a content-keyed stub on a database that still has an old release\'s transcript_events table', async () => {
+    const f = resumedAfterDeletion();
+    try {
+      f.target.db.exec('CREATE TABLE transcript_events (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, event_index INTEGER NOT NULL, raw_json TEXT NOT NULL)');
+      const at = Date.now() + 60_000;
+      f.publishOperation(buildContentOperation({
+        kind: 'prompt', originDeviceId: REMOTE, originLocalId: '900', entityRev: '1',
+        payload: { project: PROJECT, content_session_id: CONTENT, memory_session_id: null, platform_source: 'codex',
+          prompt_number: '1', prompt_text: 'Resume the project', created_at: new Date(at).toISOString(), created_at_epoch: String(at) },
+      }));
+      f.publish('observation', f.observation);
+      expect(f.publish('prompt', f.prompt)).toMatchObject({ applied: 1, quarantined: 0 });
+      expect(f.target.db.query('SELECT COUNT(*) AS count FROM sdk_sessions').get()).toEqual({ count: 1 });
+    } finally { await setImmediate(); f.close(); }
+  });
+
   it('folds a post-deletion content-keyed stub into the memory session without the deleted content id', async () => {
     const f = resumedAfterDeletion();
     try {

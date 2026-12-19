@@ -4,6 +4,71 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [17.14.1] - 2026-12-18
+
+## The new conversation archive works on databases from early claude-mem versions
+
+17.14.0 had a bug for people whose database dates back to an early claude-mem version. Such a database still has an unused table with the same name as the new archive.
+
+- **The conversation archive now works on those databases** (#7443 by @thedotmack). In 17.14.0 nothing was archived there, and the log repeated `Optional transcript archive write skipped`. Saved memories, summaries and search were not affected.
+- **Cloud Sync can merge two records of the same session on those databases** (#7443). In 17.14.0 that merge failed with `no such column: session_db_id`.
+- The old table is kept, renamed to `legacy_transcript_events`. New installs never had it.
+
+If you skipped 17.14.0: it fixes memory for OpenRouter users on the default model. This release includes that too. See the [17.14.0 notes](https://github.com/thedotmack/claude-mem/releases/tag/v17.14.0).
+
+## [17.14.0] - 2026-12-18
+
+## Memory works again for OpenRouter users on the default model, plus a local conversation archive and 23 more fixes
+
+- **Memory works again for OpenRouter users on the default model** (#7441, reported by @NotAFlightRisk in #7440). OpenRouter stopped serving `meta/muse-ember-1.1:free`, the default since 17.4.1, so from about December 16 requests on it failed and nothing was saved. The default is now `nvidia/nemotron-3.5-super-vl:free`, which is also free.
+  - **What to do:** update. A saved copy of the old default is switched the first time claude-mem loads your settings. Can't update yet? Set `CLAUDE_MEM_OPENROUTER_MODEL` to `nvidia/nemotron-3.5-super-vl:free`.
+  - A custom endpoint, a fallback list or any other model you chose is left alone.
+
+## New
+
+- **Claude-mem keeps a local archive of your conversations, on by default** (#7392 by @thedotmack). Each turn's messages, tool inputs and tool results are saved compressed on your computer, so a later question can use details the first summary left out. Archiving makes no model calls and syncs nothing. Turn it off with **Archive transcript events** in Settings, or set `CLAUDE_MEM_TRANSCRIPT_ARCHIVE_ENABLED` to `false`. It also stays off when **Keep conversation transcripts** is off.
+- **Conversation signals can be filled in for older conversations** (#7393 and #7395 by @thedotmack). After a session ends, a local pass goes through your earlier conversations without calling a model. Running it through your provider is a separate command with a spending cap and a preview.
+- **`npx claude-mem doctor` shows the package cache, and `prune --npx` clears old copies** (#7351 by @maxmad64bis). Preview with `--dry-run`.
+- **Type `$2026` in Codex for your Year in Review** (#7362 by @ajsai47). The recap and its help now explain how to share it if you want to (#7364 by @thedotmack).
+- **A Cheaper Inference preset for the OpenAI-compatible observer** (#7394 by @fab-keak).
+- **Self-hosted server: audit rows record the request ID** (#7426 by @DeryFerd).
+
+## Windows
+
+- **Setup recovers from a broken Bun or uv** (#7379 by @thedotmack). A broken copy earlier on PATH no longer hides a working one, and install no longer needs uv.
+- **Setup works when Bun came from npm** (#7372 by @thedotmack, refs #3604).
+- **A stopped or restarted worker really ends** (#7408 by @GitBakko, fixes #7404). It could stay alive, using a whole core.
+
+## Fixes
+
+- **Slow context reads no longer pile up and use more and more CPU** (#7403 by @thedotmack and #7407 by @LuckVd, reported by @GitBakko in #7399).
+- **Follow-up requests reach the live summary** (#7383 by @xinxuxin, fixes #7382). A second question sent while the observer was still working was summarized without its text.
+- **Condensed fields keep only the requested text** (#7375 by @xixi-box, fixes #7373 reported by @omriariav), not the model's commentary.
+- **The observer can skip a summary when there is nothing to say** (#7405 by @rezian33, fixes #7400 reported by @aryatafvizi).
+- **The observer is told the right name for the working directory** (#7402 by @shu-chen-dot-ca, fixes #7401 reported by @aryatafvizi).
+- **Fewer false "overconfident" flags** (#7415 by @LuckVd, fixes #7412 reported by @MarcoMue).
+- **Skipped events are counted** (#7366 by @shuhuNB515), so you can see when capture missed something.
+- **A failing endpoint stays paused between requests** (#7388 by @VIOLETee0), so fallback models on it aren't tried again right away.
+- **Remote workers get the memory server's queued events right away** (#7439 by @AL-knows).
+- **A worker address on your own machine uses local delivery** (#7434 by @maxmad64bis, fixes #7432).
+- **Branch view shows kept branches whose changes already landed** (#7410 by @xinxuxin, fixes #7409).
+- **Timeline and search put older records in the right order** (#7370 by @ZedingZhang, fixes #7369; #7385 by @HEOJUNFO).
+- **Transcript search finds Chinese, Japanese and Korean words** (#7396 by @HEOJUNFO and #7406 by @liuyinchu).
+- **One bad preference no longer fails a My Work refresh** (#7371 by @purwaren).
+- **Pi: secrets are removed from tool results before they are saved** (#7389 by @DeryFerd).
+- **OMP: saved memory goes before your latest message** (#7386 by @xixi-box, fixes #7384 reported by @baishaking), so the model doesn't take old next steps for the current task.
+- **OpenCode 2.6: no more empty replies in summaries** (#7414 by @nanami7777777, fixes #7413 reported by @maxmad64bis).
+- **DSH:** every field is shown (#7416 by @rezian33), the timeline's declared fields match what it returns (#7398 by @rezian33), and repeated ids are sent once (#7390 by @DeryFerd).
+- **An unsupported Node version gets a clear message** (#7350 by @maxmad64bis) instead of a crash.
+- **Setup warns when the image library can't load** (#7376 by @liuyinchu).
+
+## Docs and tests
+
+- The work-state tool states its 2,000-character limit (#7433 by @maxmad64bis, fixes #7418). The import page describes the duplicate rules the code uses (#7363 and #7367 by @thedotmack).
+- Tests: #7377 and #7378 by @Lupin133; #7420, #7421, #7423, #7428 and #7430 by @DeryFerd; #7411 and #7417 by @thedotmack.
+
+Thanks to everyone who contributed: @AL-knows, @ajsai47, @aryatafvizi, @baishaking, @DeryFerd, @fab-keak, @GitBakko, @HEOJUNFO, @liuyinchu, @LuckVd, @Lupin133, @MarcoMue, @maxmad64bis, @nanami7777777, @NotAFlightRisk, @omriariav, @purwaren, @rezian33, @shu-chen-dot-ca, @shuhuNB515, @VIOLETee0, @xinxuxin, @xixi-box and @ZedingZhang.
+
 ## [17.13.0] - 2026-12-16
 
 ## Choose which connected apps go into TeamBrain folders, plus 5 fixes

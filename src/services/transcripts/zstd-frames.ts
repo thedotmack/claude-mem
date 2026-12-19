@@ -31,6 +31,14 @@ export function isZstdSupported(): boolean {
 
 const ZSTD_MAGIC = 0xfd2fb528;
 
+// Skippable frames (RFC 8878 section 3.1.2): any magic in this range, a
+// 4-byte little-endian frame size, then that many bytes of user data. They
+// carry no compressed content, so a decoder skips them and moves on to the
+// next frame; writers use them for checkpoints and metadata between the
+// frames that hold data.
+const SKIPPABLE_MAGIC_MIN = 0x184d2a50;
+const SKIPPABLE_MAGIC_MAX = 0x184d2a5f;
+
 export interface ZstdFrameRange {
   start: number;
   end: number;
@@ -95,7 +103,9 @@ function readContentSize(field: Buffer, bytes: number): number {
  * specification: magic(4) + frame-header-descriptor(1) + optional header
  * fields (window descriptor / frame content size / dictionary id) + one or
  * more blocks (3-byte header + payload, last block flagged) + optional 4-byte
- * checksum. EOF inside any structure is reported as a torn frame instead of an
+ * checksum. Skippable frames (magic 0x184D2A50-0x184D2A5F, a 4-byte size and
+ * that many payload bytes) hold no compressed content and are stepped over,
+ * as a decoder skips them. EOF inside any structure is reported as a torn frame instead of an
  * error, so an interrupted durable write can be retried once the file grows.
  *
  * The scan stops once the frames found span `maxBytes` (it always returns at
@@ -170,7 +180,19 @@ function* scanFrames(
     const frameStart = offset;
     const magic = yield* bytesAt(offset, 4);
     if (!magic) return { frames, tornStart: frameStart };
-    if (magic.readUInt32LE(0) !== ZSTD_MAGIC) {
+    const magicValue = magic.readUInt32LE(0);
+    if (magicValue >= SKIPPABLE_MAGIC_MIN && magicValue <= SKIPPABLE_MAGIC_MAX) {
+      // A skippable frame holds no compressed content: step over its
+      // declared payload and keep scanning. EOF inside the size field or
+      // the payload is a torn frame, like EOF inside any other structure.
+      const sizeField = yield* bytesAt(offset + 4, 4);
+      if (!sizeField) return { frames, tornStart: frameStart };
+      const skippableEnd = offset + 8 + sizeField.readUInt32LE(0);
+      if (skippableEnd > end) return { frames, tornStart: frameStart };
+      offset = skippableEnd;
+      continue;
+    }
+    if (magicValue !== ZSTD_MAGIC) {
       throw new Error(`invalid Zstandard frame magic at byte ${offset}`);
     }
     offset += 4;

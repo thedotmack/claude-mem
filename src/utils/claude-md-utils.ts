@@ -11,7 +11,7 @@ import { paths } from '../shared/paths.js';
 import { matchesAnyGlob } from './project-filter.js';
 import { toBmpSafe } from './bmp-safe.js';
 import { parseContextCountValue } from '../shared/context-count.js';
-import { CONTEXT_TAG_CLOSE, CONTEXT_TAG_OPEN, findContextBlockRange } from './context-injection.js';
+import { findContextBlockRange, wrapInContextBlock } from './context-injection.js';
 
 const SETTINGS_PATH = paths.settings();
 
@@ -64,7 +64,7 @@ function isValidPathForClaudeMd(filePath: string, projectRoot?: string): boolean
 }
 
 export function replaceTaggedContent(existingContent: string, newContent: string): string {
-  const wrappedContent = `${CONTEXT_TAG_OPEN}\n${newContent}\n${CONTEXT_TAG_CLOSE}`;
+  const wrappedContent = wrapInContextBlock(newContent);
 
   if (!existingContent) {
     return wrappedContent;
@@ -139,6 +139,7 @@ export function formatTimelineForClaudeMd(timelineText: string): string {
   const observations: ParsedObservation[] = [];
   let lastTimeStr = '';
   let currentDate: Date | null = null;
+  let hasWorkColumn: boolean | undefined;
 
   for (const line of apiLines) {
     const dateMatch = line.match(/^###\s+(.+)$/);
@@ -151,9 +152,18 @@ export function formatTimelineForClaudeMd(timelineText: string): string {
       continue;
     }
 
-    // The title cell is written verbatim and may itself contain `|`, so it runs
-    // up to the Read cell (`~N`, or `-` for sessions) instead of the next pipe.
-    const match = line.match(/^\|\s*(#[S]?\d+)\s*\|\s*([^|]+)\s*\|\s*([^|]+)\s*\|\s*(.+?)\s*\|\s*(~\d+|-)\s*\|/);
+    if (line.startsWith('| ID |')) {
+      hasWorkColumn = line.trimEnd().endsWith('| Work |');
+      continue;
+    }
+
+    // Titles can contain pipes and token counts. Use the header to find Read,
+    // falling back to the Work cell's shape for rows without a header.
+    const hasWork = hasWorkColumn ?? (line.startsWith('| #S')
+      ? line.trimEnd().endsWith('| - | - |')
+      : /\|\s*~\d+\s*\|\s*(?:-|[^|]* \d+)\s*\|\s*$/.test(line));
+    const row = hasWork ? line.replace(/\|[^|]*\|\s*$/, '|') : line;
+    const match = row.match(/^\|\s*(#S?\d+)\s*\|\s*([^|]+)\s*\|\s*([^|]+)\s*\|(.+)\|\s*(~\d+|-)\s*\|\s*$/);
     if (match) {
       const [, id, timeStr, typeEmoji, title, tokens] = match;
 

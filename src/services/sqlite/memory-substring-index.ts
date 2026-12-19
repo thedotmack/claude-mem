@@ -73,7 +73,13 @@ type IndexedTable = keyof typeof INDEXES;
 type IndexSchema = (typeof INDEXES)[IndexedTable];
 
 function body(columns: typeof observationSubstringColumns, alias: string): string {
-  return columns(alias, true).map(column => `coalesce(${column}, '')`).join(" || ' ' || ");
+  const text = columns(alias, true).map(column => `coalesce(${column}, '')`).join(" || ' ' || ");
+  // Older FTS5 trigram tokenizers stop at NUL, hiding even the following fields.
+  // SQLite replace() cannot match a raw NUL. Protect literal backslashes before
+  // replacing escaped NULs in the index copy. Searches recheck the original row.
+  return String.raw`(SELECT CASE WHEN instr(value, char(0)) THEN
+    json_extract(replace(replace(json_quote(value), '\\', '\u005c'), '\u0000', ' '), '$')
+    ELSE value END FROM (SELECT ${text} AS value))`;
 }
 
 function readIndexCursor(db: Database, { index, cursor, bodyVersion, triggers }: IndexSchema) {

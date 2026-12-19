@@ -9,6 +9,10 @@ import { DeepSearchClient } from '../../src/services/deep-search/DeepSearchClien
 import { getDeepSearchProgram } from '../../src/services/deep-search/child-program.js';
 import { readSnapshotProbe, waitForReadSnapshot } from '../helpers/deep-search-snapshot.js';
 
+// About 10 s of scanning on a fast Mac, so a slow query outlives every deadline here. Writing the rows is what costs
+// time on Windows CI: 32,000 took 30-65 s of the 60 s test limit (2026-12-18).
+const SLOW_ROWS = 16_000;
+
 const clients: DeepSearchClient[] = [];
 const stores: SessionStore[] = [];
 const dirs: string[] = [];
@@ -34,8 +38,9 @@ function fixture() {
 describe('real deep search process', () => {
   it('cleans up the production child after host death during an observed raw SQL read', async () => {
     const f = fixture(); f.write('a');
+    // Terms are tested longest first, so the one that never matches must be one character or the scan ends at once.
     const body = '一 ' + Array.from({ length: 400 }, (_, i) => `x${i}`).join(' ');
-    f.store.db.transaction(() => { for (let i = 0; i < 32000; i++) f.write(`slow-${i}`, 'slow', body); })();
+    f.store.db.transaction(() => { for (let i = 0; i < SLOW_ROWS; i++) f.write(`slow-${i}`, 'slow', body); })();
     configureToolUseIndex(f.store.db, true);
     const pinned = readSnapshotProbe(f.store.db);
     const host = spawn(process.execPath, ['-e', `
@@ -44,7 +49,7 @@ describe('real deep search process', () => {
       const client = new DeepSearchClient(${JSON.stringify(f.dbPath)}, {deadlineMs:10000, spawn: (...args) => {
         const child=spawn(...args); console.log(JSON.stringify({pid:child.pid})); return child;
       }});
-      try { await client.search(${JSON.stringify(body + ' absent')}, {project:'slow'}); }
+      try { await client.search(${JSON.stringify(body + ' 二')}, {project:'slow'}); }
       finally { await client.close(); }
     `], { cwd: process.cwd(), stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, BUN_BE_BUN: '1' } });
     const hostExited = new Promise<void>(resolveExit => host.once('close', () => resolveExit()));
@@ -117,7 +122,7 @@ describe('real deep search process', () => {
     // Terms are tested longest first, so the one that never matches is one character.
     const terms = Array.from({ length: 400 }, (_, i) => `x${i}`);
     const body = '一 ' + terms.join(' ');
-    f.store.db.transaction(() => { for (let i = 0; i < 32000; i++) f.write(`slow-${i}`, 'slow', body); })();
+    f.store.db.transaction(() => { for (let i = 0; i < SLOW_ROWS; i++) f.write(`slow-${i}`, 'slow', body); })();
     const program = await getDeepSearchProgram(); // startup is tested separately
     const children: ReturnType<typeof spawn>[] = [];
     const launch = ((...args: Parameters<typeof spawn>) => { const p = spawn(...args); children.push(p); return p; }) as typeof spawn;

@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
 import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
+import { replaceTaggedContent } from '../src/utils/claude-md-utils.js';
 import {
   injectContextIntoMarkdownFile,
   findContextBlockRange,
@@ -299,6 +300,49 @@ describe('Context Injection', () => {
       expect(readFileSync(filePath, 'utf-8')).toBe(
         `# Header\n\n${CONTEXT_TAG_OPEN}\ndata\n${CONTEXT_TAG_CLOSE}\n`,
       );
+    });
+  });
+
+  describe('context content breakout resistance', () => {
+    it('escapes a close tag inside context content so it cannot break out of the managed block', () => {
+      const filePath = join(tempDir, 'CLAUDE.md');
+      const breakout = 'footer text that must not be injected';
+      const contextContent = `real observation\n${CONTEXT_TAG_CLOSE}\n${breakout}`;
+
+      injectContextIntoMarkdownFile(filePath, contextContent);
+
+      const content = readFileSync(filePath, 'utf-8');
+      // The whole context content, including the literal close tag text, must stay
+      // inside the managed block; nothing after the injected block may be attacker-controlled.
+      expect(content).toContain(CONTEXT_TAG_OPEN);
+      expect(content).toContain(CONTEXT_TAG_CLOSE);
+      expect(content).toContain(breakout);
+      const block = content.slice(
+        content.indexOf(CONTEXT_TAG_OPEN),
+        content.indexOf(CONTEXT_TAG_CLOSE, content.indexOf(CONTEXT_TAG_OPEN)) + CONTEXT_TAG_CLOSE.length,
+      );
+      expect(block).toContain(breakout);
+      // There must be exactly one managed block, not two.
+      const openCount = (content.match(new RegExp(CONTEXT_TAG_OPEN, 'g')) ?? []).length;
+      const closeCount = (content.match(new RegExp(CONTEXT_TAG_CLOSE, 'g')) ?? []).length;
+      expect(openCount).toBe(1);
+      expect(closeCount).toBe(1);
+    });
+
+    it.each([
+      ['a close tag formed by removing another', `note\n</claude-mem-${CONTEXT_TAG_CLOSE}context>\nleft behind`],
+      ['an open tag', `note\n${CONTEXT_TAG_OPEN}\nleft behind`],
+      ['a close and an open tag', `note\n${CONTEXT_TAG_CLOSE}\nleft behind\n${CONTEXT_TAG_OPEN}`],
+    ])('a refresh replaces the whole block after %s', (_case, contextContent) => {
+      const injectedPath = join(tempDir, 'CONTEXT.md');
+      writeFileSync(injectedPath, '# Mine\n');
+      injectContextIntoMarkdownFile(injectedPath, contextContent);
+      injectContextIntoMarkdownFile(injectedPath, 'fresh');
+      expect(readFileSync(injectedPath, 'utf-8')).toBe(`# Mine\n\n${CONTEXT_TAG_OPEN}\nfresh\n${CONTEXT_TAG_CLOSE}\n`);
+
+      // CLAUDE.md and AGENTS.md are written through this one.
+      const folderFile = replaceTaggedContent('# Mine', contextContent);
+      expect(replaceTaggedContent(folderFile, 'fresh')).toBe(`# Mine\n\n${CONTEXT_TAG_OPEN}\nfresh\n${CONTEXT_TAG_CLOSE}`);
     });
   });
 

@@ -3,6 +3,7 @@ import { gzipSync, gunzipSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
 import { transcriptEventSchema, type TranscriptEvent } from '../../shared/archived-turn.js';
 import { stripMemoryTags } from '../../utils/tag-stripping.js';
+import { retainTextHeadTail } from '../../shared/text-truncation.js';
 import { chunkTranscriptText } from './transcript-segments.js';
 import { projectScopeSql } from './project-read-keys.js';
 import {
@@ -38,15 +39,21 @@ interface Page {
   metaObservations: MetaObservation[];
 }
 
-function installed(db: Database): boolean {
-  return !!db.query("SELECT 1 FROM sqlite_master WHERE name='transcript_events' AND type='table'").get();
+/** Whether this database holds the archive. The table name alone is not proof: old
+ * releases created an unrelated transcript_events table, keyed by a text session_id. */
+export function hasTranscriptArchive(db: Database): boolean {
+  return !!db.query("SELECT 1 FROM pragma_table_info('transcript_events') WHERE name='session_db_id'").get();
 }
 
 // Lazy and additive. A gzip member per bounded event fragment makes both a
 // seek and a privacy deletion local. FTS holds postings, no second raw body.
 // Keep the rowid stable across an identical Stop, never reuse a deleted ID.
 function ensureArchive(db: Database): void {
-  if (installed(db)) return;
+  if (hasTranscriptArchive(db)) return;
+  // Still there without session_db_id means it is the old release's table. Keep its rows under another name.
+  if (db.query("SELECT 1 FROM sqlite_master WHERE name='transcript_events' AND type='table'").get()) {
+    db.exec('ALTER TABLE transcript_events RENAME TO legacy_transcript_events');
+  }
   db.exec(`
     CREATE TABLE transcript_events (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -172,7 +179,7 @@ function scope(options: Scope) {
 
 export function readArchivedTurn(db: Database, input: Scope & Turn & { cursor?: number }): Page {
   const none: Page = { events: [], nextCursor: null, partial: true, sourceObservationIds: [], metaObservations: [] };
-  if (!input.projects.length || !installed(db)) return none;
+  if (!input.projects.length || !hasTranscriptArchive(db)) return none;
   const where = scope(input);
   const limit = Math.min(64, Math.max(1, Math.floor(input.limit ?? 16)));
   const { sessionDbId, promptNumber } = input;
@@ -199,7 +206,7 @@ export function readArchiveSeries(db: Database, input: { projects: string[]; cur
   const cursor = input.cursor ?? 0;
   const limit = input.limit ?? 16;
   if (!input.projects.length || !Number.isSafeInteger(cursor) || cursor < 0 ||
-      !Number.isSafeInteger(limit) || limit < 1 || !installed(db)) {
+      !Number.isSafeInteger(limit) || limit < 1 || !hasTranscriptArchive(db)) {
     return { events: [] as ArchiveEvent[], turns: [], nextCursor: null };
   }
   const where = scope(input);
@@ -227,7 +234,7 @@ const FILLER = new Set('the what when where which who why how did does can could
 /** Search a question without evaluating user-supplied FTS syntax. Inflate
  * only the highest ranked blocks. No observation ID is needed. */
 export function searchArchivedEvents(db: Database, options: Search): ArchiveHit[] {
-  if (!options.projects.length || !installed(db)) return [];
+  if (!options.projects.length || !hasTranscriptArchive(db)) return [];
   const words = [...new Set(options.query.slice(0,2048).toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])]
     .filter(w => w.length > 1 && !FILLER.has(w)).slice(0,24);
   if (!words.length) return [];
@@ -250,8 +257,10 @@ export function searchArchivedEvents(db: Database, options: Search): ArchiveHit[
       const lower = text.toLowerCase();
       const indices = words.map(w => lower.indexOf(w)).filter(i=>i>=0);
       const start = Math.max(0, (indices.length ? Math.min(...indices) : 0) - 180);
+      // Neither end of the window may fall inside a surrogate pair.
+      const { tail } = retainTextHeadTail(text, 0, text.length - start);
       hits.set(row.id, {
-        ...address, excerpt: text.slice(start, start+640), partial: !!row.partial,
+        ...address, excerpt: retainTextHeadTail(tail, 640, 0).head, partial: !!row.partial,
         sourceObservationIds: listSourceObservationIds(db, row.session_db_id, row.prompt_number),
         ...(metaObservation && {metaObservation}),
       });

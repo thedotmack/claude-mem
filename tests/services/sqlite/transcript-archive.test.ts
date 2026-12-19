@@ -30,6 +30,29 @@ describe('local transcript archive', () => {
     expect(store.db.query("SELECT 1 FROM sqlite_master WHERE name='transcript_events'").get()).toBeNull();
   });
 
+  it('keeps the unrelated table an old release left under the same name, and archives beside it', () => {
+    // Releases before the current migration runner created this empty-by-default table.
+    store.db.exec(`
+      CREATE TABLE transcript_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, project TEXT, event_index INTEGER NOT NULL,
+        event_type TEXT, raw_json TEXT NOT NULL, captured_at TEXT NOT NULL, captured_at_epoch INTEGER NOT NULL,
+        FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE CASCADE, UNIQUE(session_id, event_index)
+      );
+      CREATE INDEX idx_transcript_events_session ON transcript_events(session_id, event_index);
+      PRAGMA foreign_keys = OFF;
+      INSERT INTO transcript_events (session_id, event_index, raw_json, captured_at, captured_at_epoch)
+        VALUES ('old', 1, '{"kept":true}', '2025-09-01', 1);
+      PRAGMA foreign_keys = ON;
+    `);
+    expect(search()).toEqual([]);
+    expect(read().events).toEqual([]);
+    write();
+    write();
+    expect(search()).toHaveLength(1);
+    expect(read().events.map(event => event.text)).toEqual(['canary failed']);
+    expect(store.db.query('SELECT raw_json FROM legacy_transcript_events').all()).toEqual([{ raw_json: '{"kept":true}' }]);
+  });
+
   it('round-trips long Unicode output in independently seekable gzip fragments', () => {
     const text = 'x'.repeat(7999) + '🤔 canary ' + 'deploy output\n'.repeat(18_000) + 'done';
     write(text);
@@ -56,6 +79,17 @@ describe('local transcript archive', () => {
     expect(searchArchivedEvents(store.db, { projects, query, dateStart: at + 1 })).toEqual([]);
     expect(searchArchivedEvents(store.db, { projects, query, dateEnd: at - 1 })).toEqual([]);
     expect(searchArchivedEvents(store.db, { projects, query: '"canary" OR (', dateStart: at, dateEnd: at })).toHaveLength(1);
+  });
+
+  it('starts and ends a search excerpt between characters, not inside an emoji', () => {
+    // The excerpt opens 180 UTF-16 units before the match and runs for 640. Its start lands inside a rocket here.
+    write('🚀'.repeat(100) + ' canary failed');
+    expect(search()[0].excerpt).toBe('🚀'.repeat(89) + ' canary failed');
+    // Here its end does.
+    write('x'.repeat(200) + ' canary ' + '🚀'.repeat(400));
+    expect(search()[0].excerpt).toBe('x'.repeat(179) + ' canary ' + '🚀'.repeat(226));
+    write('x'.repeat(200) + ' canary ' + 'y'.repeat(800));
+    expect(search()[0].excerpt).toBe('x'.repeat(179) + ' canary ' + 'y'.repeat(453));
   });
 
   it('replaces partial capture once, keeps IDs on retries and invalidates notes on corrections', () => {

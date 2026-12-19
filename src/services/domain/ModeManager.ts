@@ -164,6 +164,17 @@ export class ModeManager {
     return mode;
   }
 
+  /** The standalone MCP server needs the global language without activating a mode. */
+  languageForMode(modeId: string): string | undefined {
+    if (!isValidModeId(modeId)) return undefined;
+    try {
+      return this.buildMode(modeId).language;
+    } catch {
+      // Missing or malformed mode files must not prevent the server from starting.
+      return undefined;
+    }
+  }
+
   loadMode(modeId: string): ModeConfig {
     let mode: ModeConfig;
     this.resolvedModes.clear();

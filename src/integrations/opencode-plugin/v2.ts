@@ -609,7 +609,7 @@ export async function setupV2(
   }
   const ctx: CoreContext = {
     directory,
-    client: context.client,
+    ...(context.client ? { client: context.client } : {}),
   };
 
   console.log(`[claude-mem] OpenCode plugin loading (directory: ${ctx.directory})`);

@@ -62,6 +62,7 @@ import { runWorkerDependencyPreflight } from './worker/dependency-preflight.js';
 import { provisionTreeSitterCliForPluginRoot } from './worker/tree-sitter-cli-provisioning.js';
 import { IdleExitMonitor, idleExitWindowMs, parseIdleExitMs } from './worker/idle-exit-monitor.js';
 import { isWorkerAutostartDisabled } from '../shared/worker-autostart.js';
+import { runThenExitWorkerProcess } from './server/exitWorkerProcess.js';
 import {
   AUTO_UPDATE_FIRST_TICK_DELAY_MS,
   AUTO_UPDATE_TICK_INTERVAL_MS,
@@ -625,10 +626,7 @@ export class WorkerService implements WorkerRef {
         // The sequence never exits the process for non-restart reasons —
         // the route path exits via flushResponseThen and the signal path via
         // the supervisor's signal handler — so the idle path owns its exit.
-        void this.shutdown('idle').then(
-          () => process.exit(0),
-          () => process.exit(0),
-        );
+        void runThenExitWorkerProcess(() => this.shutdown('idle'));
       },
     });
     this.idleExitMonitor.start();
@@ -1935,12 +1933,17 @@ export class WorkerService implements WorkerRef {
     this.sessionManager.removeSessionImmediate(sessionDbId);
   }
 
+  /** True once a shutdown sequence has started; its caller owns the process exit. */
+  get shutdownInProgress(): boolean {
+    return this.isShuttingDown;
+  }
+
   async shutdown(reason: WorkerShutdownReason = 'stop'): Promise<void> {
     // Full sequence (re-entrancy guard, graceful-shutdown deadline, restart
     // successor handoff) lives in worker-shutdown.ts so tests can exercise it
     // without importing this module's bootstrap. When reason === 'restart'
     // this runs inside flushResponseThen's flushed action, so the successor
-    // spawn completes before that helper's process.exit(0).
+    // spawn completes before that helper's exitWorkerProcess(0).
     const gracefulDeadlineMs = getPlatformTimeout(WORKER_GRACEFUL_SHUTDOWN_DEADLINE_BASE_MS);
     await runShutdownSequence({
       reason,

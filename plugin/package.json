@@ -1,6 +1,6 @@
 {
   "name": "claude-mem-plugin",
-  "version": "17.13.0",
+  "version": "17.14.1",
   "private": true,
   "description": "Runtime dependencies for claude-mem bundled hooks",
   "type": "module",
@@ -80,7 +80,7 @@
     "better-sqlite3": true
   },
   "engines": {
-    "node": ">=20.12.0",
+    "node": "^20.19.0 || >=22.12.0",
     "bun": ">=1.2.16"
   }
 }
