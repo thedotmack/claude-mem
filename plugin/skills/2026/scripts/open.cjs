@@ -53,23 +53,43 @@ function launch(uri) {
   if (process.env.CMEM_REVIEW_NO_OPEN === '1' || process.env.SSH_CONNECTION || process.env.SSH_TTY || process.env.CI)
     return false;
   let cmd;
-  if (process.platform === 'darwin') cmd = ['/usr/bin/open', fileURLToPath(uri)];
-  else if (windows)
-    cmd = [installed([join(process.env.SystemRoot || 'C:\\Windows', 'explorer.exe')]), fileURLToPath(uri)];
-  else if (process.env.WAYLAND_DISPLAY || process.env.DISPLAY) cmd = [installed(viaPath('xdg-open')), uri];
+  if (process.platform === 'darwin') cmd = ['/usr/bin/open', uri.startsWith('file:') ? fileURLToPath(uri) : uri];
+  else if (windows) {
+    const system = process.env.SystemRoot || 'C:\\Windows';
+    // Match browserOpenCommand. Explorer opens the local HTML, while
+    // FileProtocolHandler hands a validated thread URL to the default browser.
+    if (uri.startsWith('file:')) cmd = [installed([join(system, 'explorer.exe')]), fileURLToPath(uri)];
+    else if (require('./announcement.cjs').destination(uri))
+      cmd = [installed([join(system, 'System32', 'rundll32.exe')]), 'url.dll,FileProtocolHandler', uri];
+  } else if (process.env.WAYLAND_DISPLAY || process.env.DISPLAY) cmd = [installed(viaPath('xdg-open')), uri];
   if (!cmd || !cmd[0]) return false;
   // Openers hand off and exit at once. If one hangs, give up after 5.5 s: the file link is printed either way.
   const res = spawnSync(cmd[0], cmd.slice(1), { stdio: 'ignore', timeout: 5500, windowsHide: true });
   return res.status === 0;
 }
-function main() {
+async function main() {
+  let option = process.argv.length === 3 ? process.argv[2] : '';
+  if (option === '--menu') {
+    const { campaign } = require('./announcement.cjs');
+    const post = campaign();
+    if (!post || process.env.CMEM_REVIEW_NO_OPEN === '1')
+      throw Error('The thread is unavailable. Run npx claude-mem@latest 2026 for your recap.');
+    const action = await require('./menu.cjs').menu();
+    if (action === 'cancel') return;
+    if (action === 'thread') {
+      if (campaign() !== post) throw Error('The thread is no longer available.');
+      if (!launch(post)) console.log('Open the thread on X: ' + post);
+      return;
+    }
+    option = action === 'dismiss' ? '--dismiss' : '';
+  }
   const bun = findBun();
   if (!bun)
     throw Error(
       'Claude-Mem needs Bun to read this device’s history. Repair the Claude-Mem installation and retry /2026.',
     );
   const args = ['--no-env-file', join(__dirname, 'review.mjs')];
-  if (process.argv.length === 3 && process.argv[2] === '--with-titles') args.push('--with-titles');
+  if (['--with-titles', '--dismiss'].includes(option)) args.push(option);
   const sub = spawnSync(bun, args, {
     cwd: __dirname,
     encoding: 'utf8',
@@ -84,19 +104,23 @@ function main() {
   } catch {
     throw Error('The local review could not finish. Check that Claude-Mem and Bun are up to date, then retry /2026.');
   }
+  if (!sub.status && outcome.dismissed) {
+    console.log('Wrapped announcements dismissed for this profile.');
+    return;
+  }
   if (sub.status || !outcome.uri) throw Error(outcome.error || 'Unable to create your local review.');
   const uri = outcome.uri;
   const open = launch(uri);
   const msg = outcome.empty
-    ? 'No qualifying prompt links were found for 2026. See the review for the breakdown.'
+    ? 'No memories are available for your 2026 recap in this profile.'
     : open
       ? 'Your 2026 recap is opening. Pick a card to share at the end.'
       : 'Your 2026 recap is ready. Pick a card to share at the end.';
-  console.log(msg + '\n[Claude-Mem 2026: Year in Review](<' + uri + '>)');
+  const post = require('./announcement.cjs').destination(outcome.post);
+  console.log(msg + '\n[Claude-Mem 2026: Year in Review](<' + uri + '>)' +
+    (post ? '\nEnjoyed Claude-Mem? [Support on X](' + post + ') · Reposting is optional.' : ''));
 }
-try {
-  main();
-} catch (e) {
+main().catch(e => {
   console.error(e.message);
   process.exitCode = 1;
-}
+});
