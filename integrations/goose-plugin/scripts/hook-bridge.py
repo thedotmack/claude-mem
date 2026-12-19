@@ -353,8 +353,14 @@ def forward_hook(event: str, ctx: dict[str, Any]) -> bool:
     if event in {"PostToolUse", "PostToolUseFailure"}:
         tool_input = ctx.get("tool_input")
         response = ctx.get("tool_output")
-        if event == "PostToolUseFailure" and not response:
-            response = ctx.get("error")
+        # Goose puts the failure text in `error`. `tool_output` is the raw
+        # result when the call returned one, and older Goose releases omit it.
+        if event == "PostToolUseFailure":
+            error = ctx.get("error")
+            if isinstance(error, str) and error.strip():
+                response = strip_private_spans(error).strip()
+            elif not response:
+                response = ""
         native_name = tool_name_of(ctx, event)
         body = {
             "contentSessionId": session_id,
