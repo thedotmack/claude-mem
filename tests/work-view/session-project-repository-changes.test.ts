@@ -80,6 +80,13 @@ describe('project repository discovery across reads', () => {
     expect(folderNeedsProject(repo, 'new-checkout')).toBe(false);
   });
 
+  it('keeps shell punctuation in file_path and cwd', () => {
+    const repo = directory('R&D/build (local)/product');
+    init(repo);
+    expect(projectFromToolPaths([input(repo)])).toBe('product');
+    expect(projectFromToolPaths([JSON.stringify({ cwd: repo })])).toBe('product');
+  });
+
   it('derives a newly initialized repository from the same captured paths on a later read', () => {
     const repo = directory('release');
     const calls = [input(repo), input(repo)];
