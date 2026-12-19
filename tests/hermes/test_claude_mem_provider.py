@@ -860,5 +860,21 @@ class ServerModeTest(unittest.TestCase):
         self.assertNotIn("hunter2", json.dumps([r["body"] for r in fake.requests]))
 
 
+class ManifestTests(unittest.TestCase):
+    def test_catalog_validation_can_see_the_registered_hook(self):
+        # Hermes catalog validation reads provides_hooks. The older hooks key is
+        # not enough: a pin that only lists hooks fails admission.
+        manifest = os.path.join(REPO, "hermes", "claude-mem", "plugin.yaml")
+        with open(manifest, encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertIn("provides_hooks:\n  - post_tool_call", text)
+        readme = os.path.join(REPO, "hermes", "claude-mem", "README.md")
+        with open(readme, encoding="utf-8") as handle:
+            disclosure = handle.read()
+        self.assertIn("settings.json", disclosure)
+        self.assertIn("git rev-parse", disclosure)
+        self.assertIn("not set `memory.provider`", disclosure)
+
+
 if __name__ == "__main__":
     unittest.main()

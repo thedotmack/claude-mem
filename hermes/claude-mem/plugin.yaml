@@ -4,5 +4,8 @@ description: "claude-mem memory: Hermes shares one memory per project with your 
 author: Michael Ashley
 kind: exclusive
 requires_hermes: ">=0.21"
+# Catalog validation reads provides_hooks. hooks stays for older Hermes loaders.
+provides_hooks:
+  - post_tool_call
 hooks:
   - post_tool_call
