@@ -58,6 +58,45 @@ describe('readTranscriptSegment', () => {
     expect(segment.omitted_chunks).toBe(2);
   });
 
+  it('matches across storage cuts without treating word fragments as whole words', () => {
+    const text = 'lock'.padStart(TRANSCRIPT_CHUNK_CHARS) + 'file, failed';
+    saveTranscriptText(store.db, { sessionDbId, promptNumber: 1, role: 'assistant', text });
+
+    const result = readTranscriptSegment(store.db, observation(1), 'LOCKFILE');
+    expect(result.chunks.map(chunk => chunk.text).join('')).toBe(text);
+    expect(result.omitted_chunks).toBe(0);
+    expect(readTranscriptSegment(store.db, observation(1), 'lock file').chunks).toEqual([]);
+    expect(readTranscriptSegment(store.db, observation(1), 'failed').chunks.map(chunk => chunk.chunk_index)).toEqual([1]);
+  });
+
+  it('keeps both pieces of a split query term in the original spelling', () => {
+    for (const [left, right, query] of [['为什么部', '署失败', '部署'], ['ヒ', '\u3099ルド', 'ビルド']]) {
+      const text = left.padStart(TRANSCRIPT_CHUNK_CHARS) + right;
+      saveTranscriptText(store.db, { sessionDbId, promptNumber: 1, role: 'user', text });
+      const result = readTranscriptSegment(store.db, observation(1), query);
+      expect(result.chunks.map(chunk => chunk.text).join('')).toBe(text);
+    }
+  });
+
+  it('never joins speakers or jumps over a missing chunk', () => {
+    saveTranscriptText(store.db, { sessionDbId, promptNumber: 1, role: 'user', text: 'lock' });
+    const text = 'file'.padEnd(TRANSCRIPT_CHUNK_CHARS - 4) + 'lock' + ' '.repeat(TRANSCRIPT_CHUNK_CHARS) + 'file';
+    saveTranscriptText(store.db, { sessionDbId, promptNumber: 1, role: 'assistant', text });
+    store.db.run('DELETE FROM transcript_segments WHERE chunk_index = 1');
+
+    expect(readTranscriptSegment(store.db, observation(1), 'lockfile').chunks).toEqual([]);
+  });
+
+  it('does not spend the final slot on half a match', () => {
+    const head = 'lockfile lockfile '.padEnd(TRANSCRIPT_CHUNK_CHARS).repeat(SCOPED_SEGMENT_CHUNKS - 1);
+    const text = head + 'lock'.padStart(TRANSCRIPT_CHUNK_CHARS) + 'file';
+    saveTranscriptText(store.db, { sessionDbId, promptNumber: 1, role: 'assistant', text });
+
+    const result = readTranscriptSegment(store.db, observation(1), 'lockfile');
+    expect(result.chunks.map(chunk => chunk.text).join('')).toBe(head);
+    expect(result.omitted_chunks).toBe(2);
+  });
+
   it('keeps the chunks that mention a query word written without spaces around it', () => {
     saveTranscriptText(store.db, { sessionDbId, promptNumber: 1, role: 'user', text: '为什么部署失败了？' });
     saveTranscriptText(store.db, { sessionDbId, promptNumber: 1, role: 'assistant', text: 'ロックファイルが古いためビルドが失敗しました。' });
