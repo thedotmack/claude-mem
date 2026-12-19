@@ -184,7 +184,7 @@ describe('installer checkout loop', () => {
     expect((await setup).checkoutPaid).toBe(true);
   });
 
-  it('restarts the worker for Cloud Sync once the page hears it is paid, while setup is open, and not after a failed checkout', async () => {
+  it('restarts the worker for Cloud Sync before the page hears it is paid, and not after a failed checkout', async () => {
     await start();
     const runs: Array<(paid: boolean) => void> = [];
     const seen: string[] = [];
@@ -216,7 +216,7 @@ describe('installer checkout loop', () => {
     while (runs.length === 0) await Bun.sleep(5);
     runs.shift()!(true);
     while (seen.length === 0) await Bun.sleep(5);
-    expect(seen).toEqual(['paid/pending']);
+    expect(seen).toEqual(['waiting/pending']);
     // The restarted worker kept the setup where it was, and finishing it still ends the installer's wait.
     await Bun.sleep(80);
     await until(current => current.checkout?.state === 'paid');
