@@ -118,6 +118,8 @@
           "platform-integration",
           "contextforge",
           "openclaw-integration",
+          "cc-switch-integration",
+          "goose-integration",
           "hermes-integration",
           "hermes-desktop-integration",
           "kimi-integration",

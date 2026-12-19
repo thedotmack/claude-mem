@@ -161,14 +161,9 @@ Restart Claude Code. Context from previous sessions will automatically appear in
 
 > **Note:** Claude-Mem is also published on npm, but `npm install -g claude-mem` installs the **SDK/library only** — it does not register the plugin hooks or set up the worker service. Always install via `npx claude-mem install` or the `/plugin` commands above.
 
-### One-click install via CC Switch (17 coding agents)
+### CC Switch
 
-Already use [CC Switch](https://github.com/farion1231/cc-switch) to manage multiple coding agents? Install Claude-Mem (`claude-mem@17.14.1`) across all 17 MCP-capable tools in one click — no manual JSON editing:
-
-- **[Install in CC Switch (macOS / Linux — All 17 Tools)](ccswitch://v1/import?resource=mcp&apps=claude,codex,gemini,grokbuild,opencode,agy,copilot,dsh,kimi,workbuddy,codebuddy,mcode,hermes,pi,omp,zcode,qoder&config=eyJtY3BTZXJ2ZXJzIjp7ImNsYXVkZS1tZW0iOnsidHlwZSI6InN0ZGlvIiwiY29tbWFuZCI6Im5weCIsImFyZ3MiOlsiLXkiLCJjbGF1ZGUtbWVtQDE3LjE0LjEiLCJtY3AiXX19fQ&enabled=true)**
-- **[Install in CC Switch (Windows — All 17 Tools)](ccswitch://v1/import?resource=mcp&apps=claude,codex,gemini,grokbuild,opencode,agy,copilot,dsh,kimi,workbuddy,codebuddy,mcode,hermes,pi,omp,zcode,qoder&config=eyJtY3BTZXJ2ZXJzIjp7ImNsYXVkZS1tZW0iOnsidHlwZSI6InN0ZGlvIiwiY29tbWFuZCI6ImNtZCIsImFyZ3MiOlsiL2MiLCJucHgiLCIteSIsImNsYXVkZS1tZW1AMTcuMTQuMSIsIm1jcCJdfX19&enabled=true)**
-
-> **What happens when you click:** Your browser hands the `ccswitch://v1/import` deep link to your local CC Switch app, which opens its native confirmation dialog before adding `npx -y claude-mem@17.14.1 mcp` (or `cmd /c npx -y claude-mem@17.14.1 mcp` on Windows) to your selected tools. This configures the memory MCP server; run `npx claude-mem install` once for full session capture in Claude Code and other hook-capable agents.
+If you use [CC Switch](https://github.com/farion1231/cc-switch), run `npx claude-mem install` first, then add memory search from the [CC Switch guide](https://docs.claude-mem.ai/cc-switch-integration). The import adds the search server only. It does not record sessions.
 
 ### Other agents
 

@@ -161,6 +161,9 @@ jobs:
       - name: Test (Hermes provider, Python)
         run: python3 -B -m unittest discover -s tests/hermes -v
 
+      - name: Test (Goose plugin, Python)
+        run: python3 -B -m unittest discover -s integrations/goose-plugin/tests -v
+
   sync-hub:
     name: sync-hub worker (DO anti-pattern grep · vitest · WS suite)
     runs-on: ubuntu-latest

@@ -4,7 +4,7 @@
   "id": "claude-mem",
   "name": "Claude-Mem",
   "version": "1.0.0",
-  "description": "Persistent cross-worktree memory MCP server (claude-mem@17.14.1) for Orca agents. Stores observations locally in SQLite; opt-in per workspace.",
+  "description": "Claude-Mem memory search MCP server for Orca agents. Run npx claude-mem install first so the local worker is available. This plugin adds search only; it does not record Orca sessions.",
   "author": {
     "name": "thedotmack",
     "url": "https://github.com/thedotmack/claude-mem"
@@ -20,7 +20,7 @@
       {
         "name": "claude-mem",
         "command": "npx",
-        "args": ["-y", "claude-mem@17.14.1", "mcp"],
+        "args": ["-y", "claude-mem", "mcp"],
         "env": {
           "CLAUDE_MEM_SCOPE_MODE": "workspace"
         }

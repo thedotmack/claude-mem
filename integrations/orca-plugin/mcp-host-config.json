@@ -2,7 +2,7 @@
   "$comment": "Companion Orca host MCP server settings for the claude-mem plugin entry (applied via Settings -> MCP Servers or Orca host MCP config). Orca keeps sharedProcess and workspace scoping on the host entry rather than inside orca-plugin.json's strict contributes.mcpServers schema (see src/main/mcp-servers/mcp-host-list-launch.ts and src/shared/mcp-servers/mcp-servers.ts).",
   "serverName": "claude-mem",
   "command": "npx",
-  "args": ["-y", "claude-mem@17.14.1", "mcp"],
+  "args": ["-y", "claude-mem", "mcp"],
   "sharedProcess": true,
   "workspaces": {
     "later": false,
