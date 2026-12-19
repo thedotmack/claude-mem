@@ -7,6 +7,7 @@ import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js
 import { DATA_DIR, USER_SETTINGS_PATH, ensureDir } from '../../shared/paths.js';
 import { commandInvocation, lookupWindowsCommand, spawnHidden, type CommandInvocation } from '../../shared/spawn.js';
 import { shouldEmitProjectRow } from '../../shared/should-track-project.js';
+import { retainTextHeadTail } from '../../shared/text-truncation.js';
 import { logger } from '../../utils/logger.js';
 
 /**
@@ -165,7 +166,7 @@ export function gbrainRequestId(key: string): string {
 }
 
 function oneLine(value: string, max = 400): string {
-  return value.replace(/[\r\n]+/g, ' ').trim().slice(0, max);
+  return retainTextHeadTail(value.replace(/[\r\n]+/g, ' ').trim(), max, 0).head;
 }
 
 function yamlQuoted(value: string): string {
@@ -277,8 +278,8 @@ export function buildGbrainObservationWrite(
     const fullLength = markdown.length;
     const suffix = `\n\n${link}\n`;
     markdown = suffix.length >= maxChars
-      ? link.slice(0, maxChars)
-      : `${markdown.slice(0, maxChars - suffix.length)}${suffix}`;
+      ? retainTextHeadTail(link, maxChars, 0).head
+      : retainTextHeadTail(markdown, maxChars - suffix.length, 0).head + suffix;
     logger.warn('GBRAIN', 'Observation page exceeds the export cap, truncating it', {
       observationId: record.observationId,
       characters: fullLength,
