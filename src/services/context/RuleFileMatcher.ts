@@ -37,7 +37,8 @@ export interface RuleFileContext {
 
 // Keep (chat)/, [id].tsx and [[...slug]]/ inside a bare path. The separator
 // or extension distinguishes them from punctuation around links and prose.
-const quotedPath = /[`"'“‘]([^`"'“”‘’\n]+)[`"'”’]/u;
+// An apostrophe in a contraction must not open a quoted path.
+const quotedPath = /(?:[`"“‘]|(?<!\p{Script=Latin})')([^`"'“”‘’\n]+)[`"'”’]/u;
 const pathChar = /[^\s`"'“”‘’<>()[\]{},;，。；、：！？]/u;
 const routeName = /[\p{L}\p{M}\p{N}_.-]+/u.source;
 const group = String.raw`\(${routeName}\)(?=[/\\])`;
