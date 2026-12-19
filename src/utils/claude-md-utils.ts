@@ -151,9 +151,9 @@ export function formatTimelineForClaudeMd(timelineText: string): string {
       continue;
     }
 
-    // The title cell is written verbatim and may itself contain `|`, so it runs
-    // up to the Read cell (`~N`, or `-` for sessions) instead of the next pipe.
-    const match = line.match(/^\|\s*(#[S]?\d+)\s*\|\s*([^|]+)\s*\|\s*([^|]+)\s*\|\s*(.+?)\s*\|\s*(~\d+|-)\s*\|/);
+    // A title can contain even "| - |" or "| ~25 |". Only the optional Work
+    // column (a dash or an icon and count) can follow the real Read column.
+    const match = line.match(/^\|\s*(#[S]?\d+)\s*\|\s*([^|]+)\s*\|\s*([^|]+)\s*\|\s*(.+?)\s*\|\s*(~\d+|-)\s*\|(?:(?:\s*-|[^|]* \d+)\s*\|)?\s*$/);
     if (match) {
       const [, id, timeStr, typeEmoji, title, tokens] = match;
 
