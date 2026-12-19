@@ -36,7 +36,10 @@ export async function recall([company, issueId, project, observationId], env = p
   }
 
   const board = port(env.PAPERCLIP_PORT ?? '3100');
-  const worker = port(env.CLAUDE_MEM_WORKER_PORT ?? '37777');
+  // The worker's default port is per user: 37700 + uid % 100. Windows has no uid,
+  // and the worker derives its port from the data folder, so it must be given.
+  if (!env.CLAUDE_MEM_WORKER_PORT && !process.getuid) throw new Error('Set CLAUDE_MEM_WORKER_PORT to the worker port');
+  const worker = port(env.CLAUDE_MEM_WORKER_PORT || String(37700 + process.getuid() % 100));
   const issue = await read('Paperclip', 'http://127.0.0.1:' + board + '/api/issues/' + issueId);
   if (issue?.id !== issueId || issue.companyId !== company || typeof issue.identifier !== 'string' || !issue.identifier) {
     throw new Error('Paperclip issue or company mismatch');

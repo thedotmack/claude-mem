@@ -1,5 +1,6 @@
-import { expect, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
 import { recall } from '../../examples/paperclip/recall.mjs';
+import { getDefaultWorkerPort } from '../../src/shared/install-port.ts';
 
 const companyId = '11111111-1111-4111-8111-111111111111';
 const id = '22222222-2222-4222-8222-222222222222';
@@ -74,4 +75,22 @@ test('reports service status without echoing a response body or following redire
       server.stop(true);
     }
   }
+});
+
+test("uses the worker's own default port, and asks for it where there is no uid", async () => {
+  const urls = [];
+  const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async url => {
+    urls.push(String(url));
+    return Response.json(urls.length === 1 ? issue : [note]);
+  });
+  const getuid = process.getuid;
+  try {
+    if (getuid) await recall(args, {});
+    process.getuid = undefined; // Windows
+    await expect(recall(args, {})).rejects.toThrow('Set CLAUDE_MEM_WORKER_PORT');
+  } finally {
+    process.getuid = getuid;
+    fetchSpy.mockRestore();
+  }
+  if (getuid) expect(urls[1]).toBe('http://127.0.0.1:' + getDefaultWorkerPort() + '/api/observations/batch');
 });

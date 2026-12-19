@@ -11,7 +11,8 @@ This is a read-only terminal workflow. It sends only the issue UUID to Paperclip
 
 - Run as a human board operator on your own machine with a loopback-only Paperclip instance in [local_trusted mode](https://docs.paperclip.ing/reference/api/authentication/). Use a company and issue you can access. This example does not support authenticated deployments, cloud accounts or agent credentials.
 - Use your own running local Claude-Mem worker and Node.js 24. No model, CMEM Pro subscription or additional npm dependencies are required.
-- Run from a checkout of Claude-Mem. No installer or configuration changes are needed. The default ports are 3100 for Paperclip and 37777 for Claude-Mem. If needed, set `PAPERCLIP_PORT` and `CLAUDE_MEM_WORKER_PORT` for this process. Check both services before running. Do not point either port at an untrusted process.
+- The worker must not have a [local API token](/configuration#local-api-token) set. This example does not send one, so the worker would refuse it with HTTP 401.
+- Run from a checkout of Claude-Mem. No installer or configuration changes are needed. The default ports are 3100 for Paperclip and `37700 + (uid % 100)` for Claude-Mem. If yours differ, set `PAPERCLIP_PORT` and `CLAUDE_MEM_WORKER_PORT` for this process. On Windows, always set `CLAUDE_MEM_WORKER_PORT`, because the worker's port depends on its data folder. You can find it in the address of the Claude-Mem viewer. Check both services before running. Do not point either port at an untrusted process.
 
 ## Verify a handoff
 
@@ -40,6 +41,7 @@ Changing the project or the company UUID produced an error without revealing the
 ## Troubleshooting and disconnect
 
 - **Request failed**. Confirm the ports, service health and local board access. Each request times out after five seconds. The example never follows redirects or retries.
+- **Claude-Mem request failed HTTP 401**. The worker has a local API token set, which this example does not support.
 - **Issue or company mismatch**. Check the company UUID and task UUID against the intended board. The worker is never queried on a mismatch.
 - **No matching handoff**. Check the exact title, project and observation ID. The example expects one saved note with a nonempty narrative.
 
