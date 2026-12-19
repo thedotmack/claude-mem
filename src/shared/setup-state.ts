@@ -4,11 +4,11 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, wr
 import { dirname, join } from 'node:path';
 import { isCmemGatewayUrl } from './cmem-gateway.js';
 import { resolveDataDir } from './paths.js';
-import { randomUUID } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import type { SetupInstallState } from './setup-install.js';
 import {
-  isSetupId, type SetupBranch, type SetupCheckoutFailure, type SetupCheckoutState, type SetupCloudSyncOffer, type SetupInstallerStage, type SetupMemoryBilling,
-  type SetupStatus, type SetupTelemetryContext,
+  isSetupId, isSetupTrialScreen, type SetupBranch, type SetupCheckoutFailure, type SetupCheckoutState, type SetupCloudSyncOffer, type SetupInstallerStage, type SetupMemoryBilling,
+  type SetupStatus, type SetupTelemetryContext, type SetupTrialScreen,
 } from './setup-funnel.js';
 
 // The states themselves are defined in setup-funnel.ts, which the setup page can also load.
@@ -63,6 +63,8 @@ export interface SetupStateView extends Omit<SetupStateFile, 'checkout'> {
    * hosted offer leaves these people out. Older workers do not send it.
    */
   hostedObserver?: boolean;
+  /** Which monthly trial screen this installation shows (SetupTrialScreen); absent before setup assigned one. */
+  trialScreen?: SetupTrialScreen;
   /** This machine's own observation history (Finish Setup's import offer); null when the worker cannot read it. */
   history?: { projects: number; sessions: number; observations: number } | null;
   /**
@@ -90,8 +92,31 @@ export function setupSessionPath(statePath: string = setupStatePath()): string {
   return join(dirname(statePath), 'setup-session.json');
 }
 
+/** The trial screen assignment (SetupTrialScreen). It outlives the installer and its setup state, so reruns keep it. */
+export function setupTrialScreenPath(statePath: string = setupStatePath()): string {
+  return join(dirname(statePath), 'setup-trial-screen.json');
+}
+
+/** This installation's trial screen, or null before its first setup assigned one (the page then shows `current`). */
+export function readSetupTrialScreen(statePath: string = setupStatePath()): SetupTrialScreen | null {
+  try {
+    const value = JSON.parse(readFileSync(setupTrialScreenPath(statePath), 'utf8'));
+    return isSetupTrialScreen(value?.trial_screen) ? value.trial_screen : null;
+  } catch { return null; }
+}
+
+/** Assigns once, before the page can show the trial screen: a coin flip the first time, the saved choice after that. */
+export function assignSetupTrialScreen(statePath: string = setupStatePath()): SetupTrialScreen {
+  const saved = readSetupTrialScreen(statePath);
+  if (saved) return saved;
+  const trialScreen: SetupTrialScreen = randomInt(2) === 0 ? 'current' : 'connect_first';
+  writeJsonAtomically(setupTrialScreenPath(statePath), { trial_screen: trialScreen, assigned_at: new Date().toISOString() });
+  return trialScreen;
+}
+
 export function startSetupSession(statePath: string = setupStatePath(), alreadyPro = false): void {
-  writeJsonAtomically(setupSessionPath(statePath), { pid: process.pid, setup_flow_id: randomUUID(), already_pro: alreadyPro });
+  const trialScreen = assignSetupTrialScreen(statePath);
+  writeJsonAtomically(setupSessionPath(statePath), { pid: process.pid, setup_flow_id: randomUUID(), already_pro: alreadyPro, trial_screen: trialScreen });
 }
 
 /** One non-secret episode id per live installer, never the worker's persistent identity. */
@@ -100,7 +125,7 @@ export function readSetupTelemetryContext(statePath: string = setupStatePath()):
     const value = JSON.parse(readFileSync(setupSessionPath(statePath), 'utf8'));
     if (!isSetupId(value.setup_flow_id) || typeof value.already_pro !== 'boolean' || !Number.isInteger(value.pid) || value.pid <= 0) return null;
     process.kill(value.pid, 0);
-    return { setup_flow_id: value.setup_flow_id, already_pro: value.already_pro };
+    return { setup_flow_id: value.setup_flow_id, already_pro: value.already_pro, ...(isSetupTrialScreen(value.trial_screen) ? { trial_screen: value.trial_screen } : {}) };
   } catch { return null; }
 }
 

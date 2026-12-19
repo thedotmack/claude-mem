@@ -423,5 +423,7 @@ export const setupJa: Record<string, string> = {
   'No focus areas match your search.': '一致する注力分野がありません。',
   'Start your free trial': '無料体験を始める',
   'Start Cloud Sync in the new tab. Connect this computer after your trial is active.': '新しいタブで Cloud Sync を始めてください。無料体験が有効になってから、この端末を接続してください。',
+  "1. Start your trial in the new tab. 2. Come back here and press Connect your device.": "1. 新しいタブで無料体験を始めます。2. ここに戻って「端末を接続」を押します。",
+  "Trial tab didn’t open?": "無料体験のタブが開きませんでしたか？",
   'Start your trial without connecting this computer': 'この端末を接続せずに無料体験を始める',
 };

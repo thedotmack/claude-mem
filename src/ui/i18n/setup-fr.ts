@@ -35,6 +35,8 @@ export const setupFr: Record<string, string> = {
   "Confirm your plan in the new tab and connect this device. Setup continues here.": "Confirmez votre formule dans le nouvel onglet et connectez cet appareil. La configuration continuera ici.",
   "Start your free trial": "Commencez votre essai gratuit",
   "Start Cloud Sync in the new tab. Connect this computer after your trial is active.": "Démarrez Cloud Sync dans le nouvel onglet. Connectez cet ordinateur une fois votre essai activé.",
+  "1. Start your trial in the new tab. 2. Come back here and press Connect your device.": "1. Démarrez votre essai dans le nouvel onglet. 2. Revenez ici et appuyez sur Connectez votre appareil.",
+  "Trial tab didn’t open?": "L’onglet de l’essai ne s’est pas ouvert ?",
   "Start your trial without connecting this computer": "Commencez votre essai sans connecter cet ordinateur",
   "Cloud Sync setup didn’t finish.": "La configuration de Cloud Sync n’a pas abouti.",
   "Reopen Cloud Sync setup to try again.": "Rouvrez la configuration de Cloud Sync pour réessayer.",

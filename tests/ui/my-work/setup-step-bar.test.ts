@@ -34,7 +34,7 @@ const compiled = buildSync({
       const noop = () => {};
       const scan = (phase) => ({ agents: [], percent: 40, phase, done: phase === 'done', error: phase === 'failed' ? 'Failed to fetch' : null, improveProduct: true, uploadedAgents: null });
       export const renderScan = (phase, { retrying = false, back = null } = {}) => renderToStaticMarkup(<ScanScreen scan={scan(phase)} back={back} onImproveProductChange={noop} onConfirmUpload={noop} preferenceError={null} onRetry={noop} retrying={retrying} retryError={null} onSkip={noop} onContinue={noop} />);
-      export const renderCheckout = (checkout, asked, offer = {}) => renderToStaticMarkup(<CheckoutScreen checkout={checkout} asked={asked} installerStopped={false} back={{ onBack: noop, waitsFor: null }} onOpen={noop} onContinue={noop} {...offer} />);
+      export const renderCheckout = (checkout, asked, offer = {}) => renderToStaticMarkup(<CheckoutScreen checkout={checkout} asked={asked} installerStopped={false} connectFirst back={{ onBack: noop, waitsFor: null }} onOpen={noop} onContinue={noop} {...offer} />);
       export const renderExistingCloudPlan = () => renderToStaticMarkup(<ChoiceScreen branch="go" alreadyPro onChoose={noop} />);
       export const renderReveal = (reveal) => renderToStaticMarkup(<RevealScreen agents={[]} reveal={reveal} extraction={{ state: 'ok', step: null }} uploadedAgents={['codex']} recentPrompts={[]} onContinue={noop} />);
       const install = { status: 'ready', error: null, selection: { agents: ['cursor'], skills: [], installClaudeCode: false, disableAutoMemory: false, telemetryEnabled: true },
@@ -219,7 +219,9 @@ describe('setup checkout', () => {
     const setupFlowId = '11111111-1111-4111-8111-111111111111';
     for (const [checkout, installerStopped] of [[null, false], [{ state: 'failed', error: 'Device service unavailable' }, true]] as const) {
       const html = app.renderCheckout(checkout, false, { installerStopped, setupFlowId });
-      expect(html).toMatch(/<a class="primary" href="https:\/\/cmem\.ai\/cloud-sync\/start[^"]*"[^>]*>Start your free trial/);
+      // A fallback text link under the steps, not the screen's main button (5.1: half never pressed Connect).
+      expect(html).toMatch(/Trial tab didn’t open\? <a class="text-action" href="https:\/\/cmem\.ai\/cloud-sync\/start[^"]*"[^>]*>Start your free trial<\/a>/);
+      expect(html).not.toMatch(/<a class="primary"[^>]*cloud-sync\/start/);
       expect(html).toContain('https://cmem.ai/cloud-sync/start?offer=cloud_sync_monthly&amp;flow=account_first&amp;trial_entry=installer_terminal&amp;setup_flow_id=' + setupFlowId);
     }
     expect(app.renderCheckout({ state: 'paid', error: null }, false)).not.toContain('flow=account_first');
@@ -257,6 +259,38 @@ describe('setup checkout', () => {
     const fresh = app.renderCheckout(null, false);
     expect(fresh).not.toContain('Waiting for this device to connect…');
     expect(buttons(fresh)).toContain('Connect your device');
+    // Before the first press, Connect your device is the one navy button and the line names the order.
+    expect(navyButtons(fresh)).toHaveLength(1);
+    expect(fresh).toMatch(/<button[^>]*class="[^"]*\bprimary\b[^"]*"[^>]*>Connect your device/);
+    expect(fresh).toContain('1. Start your trial in the new tab. 2. Come back here and press Connect your device.');
+    // After the press the button reopens setup, so the line no longer tells the person to press Connect.
+    // While a pairing waits, Reopen is outlined: pressing it replaces the waiting code. After a failure it is the way on.
+    const waiting = app.renderCheckout({ state: 'waiting', error: null }, false);
+    expect(navyButtons(waiting)).toEqual([]);
+    expect(navyButtons(app.renderCheckout({ state: 'failed', error: 'Device unavailable' }, false))).toHaveLength(1);
+    expect(waiting).not.toContain('press Connect your device');
+    expect(waiting).toContain('Connect this computer after your trial is active.');
+    // A stopped installer hides Connect your device, so the line before the first press does not name it.
+    const stopped = app.renderCheckout(null, false, { installerStopped: true });
+    expect(stopped).not.toMatch(/>Connect your device/);
+    expect(stopped).not.toContain('press Connect your device');
+    expect(stopped).toContain('Connect this computer after your trial is active.');
+    // Paid moves on: no trial link left to press.
+    expect(app.renderCheckout({ state: 'paid', error: null }, false)).not.toContain('Trial tab didn’t open?');
+  });
+
+  it('keeps the current trial screen for installations assigned to it, and when no assignment was served', () => {
+    // 7.1: the `current` half is the comparison, so it must stay exactly the screen before the change.
+    for (const html of [app.renderCheckout(null, false, { connectFirst: false }), app.renderCheckout(null, false, { connectFirst: undefined })]) {
+      expect(html).toMatch(/<a class="primary" href="https:\/\/cmem\.ai\/cloud-sync\/start[^"]*"[^>]*>Start your free trial/);
+      expect(html).toMatch(/<button[^>]*class="[^"]*\bsecondary\b[^"]*"[^>]*>Connect your device/);
+      expect(html).not.toContain('Trial tab didn’t open?');
+      expect(html).not.toContain('1. Start your trial in the new tab.');
+      expect(html).toContain('Start Cloud Sync in the new tab. Connect this computer after your trial is active.');
+    }
+    const waiting = app.renderCheckout({ state: 'waiting', error: null }, false, { connectFirst: false });
+    expect(waiting).toMatch(/<a class="primary"[^>]*>Start your free trial/);
+    expect(waiting).toMatch(/>Reopen Cloud Sync setup/);
   });
 
   it('shows the device code cmem.ai asks for beside the wait, with a way to copy it, only while checkout waits', () => {

@@ -35,6 +35,8 @@ export const setupRu: Record<string, string> = {
   "Confirm your plan in the new tab and connect this device. Setup continues here.": "Подтвердите тариф в новой вкладке и подключите это устройство. Настройка продолжится здесь.",
   "Start your free trial": "Начните бесплатный пробный период",
   "Start Cloud Sync in the new tab. Connect this computer after your trial is active.": "Запустите Cloud Sync в новой вкладке. Подключите этот компьютер после активации пробного периода.",
+  "1. Start your trial in the new tab. 2. Come back here and press Connect your device.": "1. Начните пробный период в новой вкладке. 2. Вернитесь сюда и нажмите «Подключите устройство».",
+  "Trial tab didn’t open?": "Вкладка пробного периода не открылась?",
   "Start your trial without connecting this computer": "Начните пробный период без подключения этого компьютера",
   "Cloud Sync setup didn’t finish.": "Настройка Cloud Sync не завершилась.",
   "Reopen Cloud Sync setup to try again.": "Откройте настройку Cloud Sync заново, чтобы повторить.",

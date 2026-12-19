@@ -35,6 +35,8 @@ export const setupZh: Record<string, string> = {
   "Confirm your plan in the new tab and connect this device. Setup continues here.": "在新标签页中确认方案并连接此设备，然后在这里继续设置。",
   "Start your free trial": "开始免费试用",
   "Start Cloud Sync in the new tab. Connect this computer after your trial is active.": "在新标签页中开始使用 Cloud Sync。试用激活后再连接此电脑。",
+  "1. Start your trial in the new tab. 2. Come back here and press Connect your device.": "1. 在新标签页中开始试用。2. 回到这里并点击“连接您的设备”。",
+  "Trial tab didn’t open?": "试用标签页没有打开？",
   "Start your trial without connecting this computer": "无需连接此电脑即可开始试用",
   "Cloud Sync setup didn’t finish.": "Cloud Sync 设置尚未完成。",
   "Reopen Cloud Sync setup to try again.": "重新打开 Cloud Sync 设置以重试。",

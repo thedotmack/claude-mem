@@ -35,6 +35,8 @@ export const setupKo: Record<string, string> = {
   "Confirm your plan in the new tab and connect this device. Setup continues here.": "새 탭에서 요금제를 확인하고 이 기기를 연결하세요. 설정은 여기서 계속됩니다.",
   "Start your free trial": "무료 체험 시작",
   "Start Cloud Sync in the new tab. Connect this computer after your trial is active.": "새 탭에서 Cloud Sync를 시작하세요. 체험이 활성화된 후 이 컴퓨터를 연결하세요.",
+  "1. Start your trial in the new tab. 2. Come back here and press Connect your device.": "1. 새 탭에서 체험을 시작하세요. 2. 여기로 돌아와 기기 연결을 누르세요.",
+  "Trial tab didn’t open?": "체험 탭이 열리지 않았나요?",
   "Start your trial without connecting this computer": "이 컴퓨터를 연결하지 않고 체험 시작",
   "Cloud Sync setup didn’t finish.": "Cloud Sync 설정이 완료되지 않았습니다.",
   "Reopen Cloud Sync setup to try again.": "Cloud Sync 설정을 다시 열어 재시도하세요.",
