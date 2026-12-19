@@ -166,6 +166,7 @@
           "llamaindex-integration",
           "microsoft-agent-framework",
           "n8n",
+          "omnigent-integration",
           "openai-agents-integration",
           "paperclip",
           "pipecat",
