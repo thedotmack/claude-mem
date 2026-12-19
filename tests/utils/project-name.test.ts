@@ -581,6 +581,7 @@ describe('#2827 — git-remote project names', () => {
   let noRemoteWorktree: string;
   let sameNameRepo: string;
   let sameNameCodexWorktree: string;
+  let ipv6Repo: string;
 
   beforeAll(async () => {
     const { mkdtempSync, mkdirSync, writeFileSync, realpathSync } = await import('fs');
@@ -606,6 +607,9 @@ describe('#2827 — git-remote project names', () => {
 
     initRepo(repo);
     run(repo, 'remote', 'add', 'origin', 'git@github.com:acme/widgets.git');
+    ipv6Repo = join(tmp, 'widgets-ipv6');
+    initRepo(ipv6Repo);
+    run(ipv6Repo, 'remote', 'add', 'origin', 'git@[2001:db8::1]:acme/widgets.git');
     run(repo, 'worktree', 'add', '-q', '-b', 'feature', worktree);
 
     initRepo(noRemoteRepo);
@@ -635,6 +639,13 @@ describe('#2827 — git-remote project names', () => {
     expect(ctx.primary).toBe('acme/widgets');
     // Memory stored under the folder name before the switch stays reachable.
     expect(ctx.allProjects).toEqual(['widgets-checkout', 'acme/widgets']);
+  });
+
+  it('keeps memory written under the old IPv6 project key readable', () => {
+    expect(getProjectName(ipv6Repo)).toBe('acme/widgets');
+    const ctx = getProjectContext(ipv6Repo);
+    expect(ctx.primary).toBe('acme/widgets');
+    expect(ctx.allProjects).toEqual(['widgets-ipv6', 'db8::1]:acme/widgets', 'acme/widgets']);
   });
 
   it('folds a worktree into the repository slug, keeping its old composite keys readable', () => {
