@@ -339,6 +339,21 @@ class ProviderTest(unittest.TestCase):
         self.assertEqual(self.fake.requests, [])
         provider.shutdown()
 
+    def test_exclusion_patterns_match_like_the_worker(self):
+        # The same rules as src/utils/project-filter.ts isProjectExcluded.
+        for cwd, pattern, excluded in (
+            ("c:\\work\\secret", "C:\\work\\secret", True),
+            ("C:\\work\\Secret", "secret", True),
+            ("c:\\work\\secrets", "C:\\work\\secret", False),
+            ("/work/Secret", "/work/secret", False),
+            ("/work/secret", "/work/secret/**", True),
+            ("/work/private", "/work/**/private", True),
+            ("/work/team/private", "/work/**/private", True),
+            ("/work/notprivate", "/work/**/private", False),
+        ):
+            with self.subTest(cwd=cwd, pattern=pattern):
+                self.assertEqual(client_module.is_project_excluded(cwd, pattern), excluded)
+
     def test_overlapping_sections_are_removed_together(self):
         self.provider.on_turn_start(1, "run it")
         self.provider.record_tool_call("terminal", {}, "<system-reminder><private>a</system-reminder>SECRET</private>ok",
