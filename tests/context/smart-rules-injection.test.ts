@@ -251,6 +251,17 @@ describe('checkout and file selection', () => {
     expect(selectMatchingRules([ui], 'edit ui/a.tsx', { ...options, cwd: '/repo/src' })).toHaveLength(1);
   });
 
+  it('keeps route groups and dynamic segments in bare prompt paths', () => {
+    expect(ids('edit src/ui/(chat)/layout.tsx')).toEqual(['ui']);
+    expect(ids('edit src/ui/chat/[id]/page.tsx')).toEqual(['ui']);
+    expect(ids('edit src/ui/(chat)/[[...slug]]/page.tsx:12:8')).toEqual(['ui']);
+    expect(ids('edit src/ui/(设置)/[用户]/page.tsx')).toEqual(['ui']);
+    expect(ids('edit src/ui/[id].tsx')).toEqual(['ui']);
+    expect(ids('see [the page](src/ui/(chat)/chat/[id]/page.tsx)')).toEqual(['ui']);
+    expect(ids('see [src/ui/card.tsx] and (docs/guide.md)').sort()).toEqual(['docs', 'ui']);
+    expect(ids('edit ../src/ui/[id]/page.tsx')).toEqual([]);
+  });
+
   it('finds every file, not only the first ones', () => {
     const files = Array.from({ length: 40 }, (_, index) => `src/other${index}.ts`);
     expect(ids('', [...files, 'docs/last.md'])).toEqual(['docs']);
