@@ -371,6 +371,12 @@ interface ProcessTableRow {
   pid: number;
   ppid: number;
   startToken: string | null;
+  /**
+   * Creation time in UTC, as 100 ns ticks, to order a process against its parent. Read on Windows only, where a
+   * parent link can be stale (see isStaleParentLink); null elsewhere. The start token cannot stand in for it: it is
+   * local time, which runs backwards when daylight saving time ends.
+   */
+  createdAtUtcTicks: bigint | null;
   /** The process group it is in: on macOS and Linux. Windows has no process groups, so there it is null. */
   processGroupId: number | null;
   /**
@@ -443,6 +449,7 @@ function readProcessTableLinux(): ProcessTableRow[] {
       pid: Number.parseInt(entry, 10),
       ppid,
       startToken: starttime && /^\d+$/.test(starttime) ? starttime : null,
+      createdAtUtcTicks: null,
       processGroupId: Number.isFinite(processGroupId) ? processGroupId : null,
       // proc(5): Z zombie, X dead; x is X on kernels 2.6.33 to 3.13.
       hasExited: /^[ZXx]$/.test(fields[0] ?? ''),
@@ -493,6 +500,7 @@ export function parsePosixProcessTable(stdout: string): ProcessTableRow[] {
       pid: Number.parseInt(match[1]!, 10),
       ppid: Number.parseInt(match[2]!, 10),
       startToken: startToken.length > 0 ? withUtcStartTokenPrefix(startToken) : null,
+      createdAtUtcTicks: null,
       processGroupId: Number.parseInt(match[3]!, 10),
       hasExited: match[4]!.startsWith('Z'),
     });
@@ -517,7 +525,7 @@ async function readProcessTableWindows(): Promise<ProcessTableRow[]> {
         '-NoProfile',
         '-NonInteractive',
         '-Command',
-        "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,@{Name='StartToken';Expression={$_.CreationDate.ToString('yyyyMMddHHmmss.ffffff')}} | ConvertTo-Csv -NoTypeInformation",
+        "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,@{Name='StartToken';Expression={$_.CreationDate.ToString('yyyyMMddHHmmss.ffffff')}},@{Name='CreatedAtUtcTicks';Expression={$_.CreationDate.ToFileTimeUtc()}} | ConvertTo-Csv -NoTypeInformation",
       ],
       { timeout: 30_000, windowsHide: true, maxBuffer: 32 * 1024 * 1024 }
     );
@@ -528,21 +536,37 @@ async function readProcessTableWindows(): Promise<ProcessTableRow[]> {
     });
     return [];
   }
+  return parseWindowsProcessTable(stdout);
+}
 
+/** Rows from the CSV that readProcessTableWindows() asks for. Pure and exported for tests. */
+export function parseWindowsProcessTable(stdout: string): ProcessTableRow[] {
   const rows: ProcessTableRow[] = [];
   for (const line of stdout.split(/\r?\n/).slice(1)) {
-    const match = line.match(/^"(\d+)","(\d+)","(.*)"$/);
+    const match = line.match(/^"(\d+)","(\d+)","([^"]*)","(\d*)"$/);
     if (!match) continue;
     const startToken = match[3]!.trim();
     rows.push({
       pid: Number.parseInt(match[1]!, 10),
       ppid: Number.parseInt(match[2]!, 10),
       startToken: startToken.length > 0 ? startToken : null,
+      createdAtUtcTicks: match[4] ? BigInt(match[4]) : null,
       processGroupId: null,
       hasExited: false,
     });
   }
   return rows;
+}
+
+/**
+ * Whether `child` only looks like a child of `parent`. Windows never clears a process's ParentProcessId when the
+ * parent exits, and it reuses PIDs. So when a new process gets a dead parent's PID, the dead parent's children seem to
+ * be its own. They are older than it, which a real child never is. Their start tokens are genuine, so the identity
+ * checks before each kill do not catch this. A creation time that could not be read proves nothing, and the link stands.
+ */
+function isStaleParentLink(parent: ProcessTableRow | undefined, child: ProcessTableRow): boolean {
+  if (parent?.createdAtUtcTicks == null || child.createdAtUtcTicks === null) return false;
+  return child.createdAtUtcTicks < parent.createdAtUtcTicks;
 }
 
 /**
@@ -558,8 +582,12 @@ async function readProcessTableWindows(): Promise<ProcessTableRow[]> {
  * silently degrades tree-kill to a single-PID kill.
  */
 export async function collectDescendantIdentities(rootPid: number): Promise<DescendantIdentity[]> {
-  const rows = await readProcessTable();
+  return findDescendants(await readProcessTable(), rootPid);
+}
 
+/** The walk behind collectDescendantIdentities(). Pure and exported for tests. */
+export function findDescendants(rows: ProcessTableRow[], rootPid: number): DescendantIdentity[] {
+  const rowByPid = new Map(rows.map(row => [row.pid, row]));
   const childrenByParent = new Map<number, ProcessTableRow[]>();
   for (const row of rows) {
     const siblings = childrenByParent.get(row.ppid);
@@ -572,7 +600,7 @@ export async function collectDescendantIdentities(rootPid: number): Promise<Desc
 
   const walk = (pid: number): void => {
     for (const child of childrenByParent.get(pid) ?? []) {
-      if (seen.has(child.pid)) continue;
+      if (seen.has(child.pid) || isStaleParentLink(rowByPid.get(pid), child)) continue;
       seen.add(child.pid);
       walk(child.pid);
       // Push after recursion so leaves come first.
