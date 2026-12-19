@@ -140,6 +140,15 @@ describe('temporary merge folders', () => {
       expect(folders()).toEqual([]);
     }, 30_000);
 
+    it('a read that arrives during a long check shares it', async () => {
+      wrapGit('sleep 1');
+      const now = Date.now();
+      // The second read is past the 2 s result cache while the first still runs.
+      const reads = await Promise.all([now, now + 60_000].map(at => resolveBranchScope(dir, { now: at })));
+      expect(reads.map(scope => scope?.hiddenCommitShas)).toEqual([[feature], [feature]]);
+      expect(merges()).toBe(1);
+    }, 30_000);
+
     it('a merge that timed out is not run again', async () => {
       wrapGit('exec sleep 30');
       const now = Date.now();

@@ -326,22 +326,27 @@ async function computeHiddenCommits(repoRoot: string, branch: string, headSha: s
   return { hidden: reachableFromLive(listed.stdout, live, landed).sort(), outsideHistory: true };
 }
 
-interface CacheEntry { at: number; value: Promise<HiddenCommits | null> }
+/** `running` until the git pass ends: reads that arrive meanwhile share it, however long it takes. */
+interface CacheEntry { at: number; running: boolean; value: Promise<HiddenCommits | null> }
 const cache = new Map<string, CacheEntry>();
 
 function cachedHiddenCommits(repoRoot: string, branch: string, headSha: string, now: number): Promise<HiddenCommits | null> {
   const key = `${repoRoot}\0${branch}\0${headSha}`;
   const hit = cache.get(key);
-  if (hit && now - hit.at < RESULT_TTL_MS) return hit.value;
-  const value = computeHiddenCommits(repoRoot, branch, headSha).catch(() => null);
+  if (hit && (hit.running || now - hit.at < RESULT_TTL_MS)) return hit.value;
+  const entry: CacheEntry = {
+    at: now,
+    running: true,
+    value: computeHiddenCommits(repoRoot, branch, headSha).catch(() => null).finally(() => { entry.running = false; }),
+  };
   cache.delete(key);
-  cache.set(key, { at: now, value });
+  cache.set(key, entry);
   while (cache.size > CACHE_LIMIT) {
     const oldest = cache.keys().next().value;
     if (oldest === undefined) break;
     cache.delete(oldest);
   }
-  return value;
+  return entry.value;
 }
 
 /** Distinct commits stamped on any observation or summary; the hidden list is cut to these. */
