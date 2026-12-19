@@ -4,7 +4,6 @@ import { dirname, join } from 'path';
 import { ensurePrivateDir, paths } from '../shared/paths.js';
 import { emitDiagnostic } from '../shared/hook-io.js';
 import { readJsonFileWithBom } from '../shared/atomic-json.js';
-import { redactForLog, redactJsonStrings } from './redaction.js';
 import { settingsTarget } from '../shared/settings-document.js';
 
 export enum LogLevel {
@@ -517,16 +516,11 @@ class Logger {
   }
 
   dataIn(component: Component, message: string, context?: LogContext, data?: any): void {
-    // Capture paths log model-controlled tool input/output (commands, URLs, file
-    // paths, provider responses). Redact secrets before they hit the log file so a
-    // key or credential never lands in plaintext on disk.
-    const safeData = data === undefined ? undefined : redactJsonStrings(data);
-    this.info(component, `→ ${message}`, context, safeData);
+    this.info(component, `→ ${message}`, context, data);
   }
 
   dataOut(component: Component, message: string, context?: LogContext, data?: any): void {
-    const safeData = data === undefined ? undefined : redactJsonStrings(data);
-    this.info(component, `← ${message}`, context, safeData);
+    this.info(component, `← ${message}`, context, data);
   }
 
   success(component: Component, message: string, context?: LogContext, data?: any): void {
