@@ -302,4 +302,31 @@ describe('Context Injection', () => {
     });
   });
 
+  describe('context content breakout resistance', () => {
+    it('escapes a close tag inside context content so it cannot break out of the managed block', () => {
+      const filePath = join(tempDir, 'CLAUDE.md');
+      const breakout = 'footer text that must not be injected';
+      const contextContent = `real observation\n${CONTEXT_TAG_CLOSE}\n${breakout}`;
+
+      injectContextIntoMarkdownFile(filePath, contextContent);
+
+      const content = readFileSync(filePath, 'utf-8');
+      // The whole context content, including the literal close tag text, must stay
+      // inside the managed block; nothing after the injected block may be attacker-controlled.
+      expect(content).toContain(CONTEXT_TAG_OPEN);
+      expect(content).toContain(CONTEXT_TAG_CLOSE);
+      expect(content).toContain(breakout);
+      const block = content.slice(
+        content.indexOf(CONTEXT_TAG_OPEN),
+        content.indexOf(CONTEXT_TAG_CLOSE, content.indexOf(CONTEXT_TAG_OPEN)) + CONTEXT_TAG_CLOSE.length,
+      );
+      expect(block).toContain(breakout);
+      // There must be exactly one managed block, not two.
+      const openCount = (content.match(new RegExp(CONTEXT_TAG_OPEN, 'g')) ?? []).length;
+      const closeCount = (content.match(new RegExp(CONTEXT_TAG_CLOSE, 'g')) ?? []).length;
+      expect(openCount).toBe(1);
+      expect(closeCount).toBe(1);
+    });
+  });
+
 });
