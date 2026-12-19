@@ -7,6 +7,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { WorkViewRoutes } from '../../src/services/worker/http/routes/WorkViewRoutes.js';
 import { runBrowserSetup } from '../../src/npx-cli/install/browser-setup.js';
+import { endSetupSession, startSetupSession } from '../../src/shared/setup-state.js';
 
 const FIXTURE_HOME = join(import.meta.dir, '..', 'fixtures', 'prompt-import', 'home');
 const scratchRoot = join(import.meta.dir, '..', '..', '.scratch', 'test-runs');
@@ -22,10 +23,13 @@ afterEach(async () => {
   routes.close();
   await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   rmSync(statePath, { force: true });
+  endSetupSession(statePath);
 });
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 async function start() {
+  // install.ts starts this session before runBrowserSetup; the checkout route reads it to know an installer is alive.
+  startSetupSession(statePath);
   routes = new WorkViewRoutes({
     databasePath: join(FIXTURE_HOME, 'no-work-state.db'), reviewPath: ':memory:', pollIntervalMs: 20,
     humanCopy: null, ledgerDir: null, setupScan: null, setupStatePath: statePath, settingsPath: join(dir, 'settings.json'),

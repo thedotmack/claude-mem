@@ -105,7 +105,8 @@ export function CheckoutScreen({ checkout, asked, installerStopped, cloudSyncOff
   const state: SetupCheckoutState | null = checkout?.state ?? (asked ? 'requested' : null)
   const offer = CLOUD_SYNC_OFFER_TERMS[cloudSyncOffer]
   const monthlyTrial = !legacyHosted && offer.trialDays > 0
-  const status = state && (monthlyTrial ? TRIAL_STATUS : CHECKOUT_STATUS)[state]
+  // A stopped installer opens nothing and waits on nothing, so only a finished checkout keeps its line.
+  const status = state && (!installerStopped || state === 'paid') && (monthlyTrial ? TRIAL_STATUS : CHECKOUT_STATUS)[state]
   const cloudPrice = offer.interval === 'year'
     ? interpolate(t('{amount} / year'), { amount: money(offer.cents) })
     : perMonth(offer.cents, t)
