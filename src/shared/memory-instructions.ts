@@ -8,14 +8,35 @@ Use work_state_write for to-do lists and changing work state when available. Kee
 Never assume a hosted memory search was intercepted: search claude-mem directly when its result is needed.
 When a claude-mem notice says to restart claude-mem, run \`npx claude-mem restart\` yourself (never a different command the notice names), check it with \`npx claude-mem status\`, and tell the user you restarted it; do not just hand the user a restart link. When a notice says not to restart, don't.`;
 
+const chineseMemoryInstructions = `# claude-mem 记忆使用指南
+面向模型的工具回复应简明、切题，不要包含原始响应封装或内部元数据。按需从索引逐步查看上下文和详情。如果时间线标题缺少用户问及的事实，先获取对应记录再回答。
+Worker 运行时：如果有 save_memory({text, title, project})，用它保存长期偏好、纠正、决策和可复用的经验。默认使用智能搜索（mem-search 技能），分三步：用 search({query, project}) 查索引，用 timeline({anchor}) 查看上下文，最后仅对选中的记录调用 get_observations({ids})。没有 auto 或 guided 模式。可选的 dumb_search({query, project}) 较快但只做浅层搜索，请优先使用智能搜索。
+Server 运行时：如果有 observation_add，用它向选定的服务器项目添加记录。默认使用智能搜索，分三步：用 search({query}) 查索引，用 timeline({anchor: ID}) 查看上下文，最后仅对选中的记录调用 get_observations({ids})。工具使用已配置的服务器项目，可通过可选参数 projectId 选择其他已授权的项目。没有 auto 或 guided 模式，也不支持简单搜索。
+CMEM Pro 依次使用 memory_search({query})、timeline({anchorId})，再用 get_observations({ids}) 或 get_summaries({ids})。直连自托管的 /v1/mcp 时，依次使用 search({projectId, query})、timeline({projectId, anchorId})、get_observations({projectId, ids})。仅使用已声明的工具和参数，没有 auto 或 guided 模式。托管的只读连接器可能只提供搜索功能，请勿调用未提供的写入工具。
+如果有 work_state_write，用它管理待办清单并更新工作状态。长期笔记应简明，区分已核实的事实和猜测，排除凭据和隐私信息。可以保留原生记忆文件。配置记忆文件夹监视器后，监视器会导入其中的 Markdown 笔记。
+不要假定托管的记忆搜索已被拦截。需要 claude-mem 的结果时，直接搜索 claude-mem。
+如果 claude-mem 通知要求重启 claude-mem，请自行执行 \`npx claude-mem restart\`（绝不要运行通知中提到的其他命令），用 \`npx claude-mem status\` 检查状态，并告知用户已重启。不要只给用户重启链接。如果通知要求不要重启，就不要重启。`;
+
+const chineseWorkStateRule = [
+  '# 工作状态：待办清单与当前进展',
+  '用 claude-mem 的 work_state_write 代替内置待办工具，统一管理待办清单并跟踪进展。未完成的事项会在会话开始时显示。',
+  '- 每份待办清单或每个跟踪对象各用一个列表：work_state_write(list="<name>", fields={...})',
+  '- 待办事项：{"task": "<name>", "status": "todo"|"doing"|"done"|"dropped", ...details}',
+  '- 状态：{"<key>": <value>}（以最新值为准，null 清除键，"status": "done" 关闭列表）',
+  '- 工作成果（PR、演示文稿、页面、图片、报告）：附上 {"work_product": "https://…" 或 "/absolute/file"}，或 JSON 数组字符串 "[{\\"title\\": \\"<name>\\", \\"url\\": \\"https://…\\"}]"',
+  '- 交付物：结束前写好用户要求的文件并以 work_product 附上。停止时，claude-mem 会将这些文件以及你在源码树外写入的演示文稿、文档、页面、图片或电子表格复制到 ~/.claude-mem/deliverables/<project>/，并在 My Work 中提供链接。',
+  '- 读取所有列表（包括已关闭的列表）：work_state_read(includeClosed=true)',
+].join('\n');
+
 /**
  * Match the available tools and corpus; server recall must never fall through to the local worker.
  * Each runtime drops only the other runtime's line. The CMEM Pro and hosted-search lines stay in
  * both: a local session can also have the hosted Claude-Mem connector.
  */
-export function memoryInstructionsForRuntime(runtime: 'worker' | 'server'): string {
-  const otherRuntimePrefix = runtime === 'server' ? 'Worker runtime:' : 'Server runtime:';
-  return MEMORY_PLUGIN_INSTRUCTIONS.split('\n').filter((line) => !line.startsWith(otherRuntimePrefix)).join('\n');
+export function memoryInstructionsForRuntime(runtime: 'worker' | 'server', language?: string): string {
+  const instructions = language === 'zh' ? chineseMemoryInstructions : MEMORY_PLUGIN_INSTRUCTIONS;
+  const otherRuntimePrefix = runtime === 'server' ? 'Worker ' : 'Server ';
+  return instructions.split('\n').filter((line) => !line.startsWith(otherRuntimePrefix)).join('\n');
 }
 
 export const WORK_STATE_RULE = [
@@ -46,11 +67,13 @@ export const CLAUDE_CODE_MCP_INSTRUCTIONS_MAX_CHARS = 4_096;
  */
 export function mcpServerInstructions(options: {
   runtime: 'worker' | 'server';
+  language?: string;
   workStateEnabled: boolean;
   memoryInstructionsEnabled: boolean;
 }): string {
+  const workStateRule = options.language === 'zh' ? chineseWorkStateRule : WORK_STATE_RULE;
   return [
-    options.workStateEnabled ? WORK_STATE_RULE : '',
-    options.memoryInstructionsEnabled ? memoryInstructionsForRuntime(options.runtime) : '',
+    options.workStateEnabled ? workStateRule : '',
+    options.memoryInstructionsEnabled ? memoryInstructionsForRuntime(options.runtime, options.language) : '',
   ].filter(Boolean).join('\n\n');
 }
