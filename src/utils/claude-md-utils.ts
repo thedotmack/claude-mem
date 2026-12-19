@@ -11,7 +11,7 @@ import { paths } from '../shared/paths.js';
 import { matchesAnyGlob } from './project-filter.js';
 import { toBmpSafe } from './bmp-safe.js';
 import { parseContextCountValue } from '../shared/context-count.js';
-import { CONTEXT_TAG_CLOSE, CONTEXT_TAG_OPEN, findContextBlockRange } from './context-injection.js';
+import { findContextBlockRange, wrapInContextBlock } from './context-injection.js';
 
 const SETTINGS_PATH = paths.settings();
 
@@ -64,7 +64,7 @@ function isValidPathForClaudeMd(filePath: string, projectRoot?: string): boolean
 }
 
 export function replaceTaggedContent(existingContent: string, newContent: string): string {
-  const wrappedContent = `${CONTEXT_TAG_OPEN}\n${newContent}\n${CONTEXT_TAG_CLOSE}`;
+  const wrappedContent = wrapInContextBlock(newContent);
 
   if (!existingContent) {
     return wrappedContent;
