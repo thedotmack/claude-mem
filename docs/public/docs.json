@@ -167,6 +167,7 @@
           "microsoft-agent-framework",
           "n8n",
           "openai-agents-integration",
+          "paperclip",
           "pipecat",
           "pydantic-ai-integration",
           "smolagents-integration",
