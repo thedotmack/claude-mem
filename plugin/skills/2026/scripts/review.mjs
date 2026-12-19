@@ -1,3 +1,5 @@
+import profile from './profile.cjs';
+import announcement from './announcement.cjs';
 import { aggregate } from './summarize.mjs';
 import { JOURNEYS, CLOUD_VIEWS, cloudView, hasOwnReceipt } from './cloud.mjs';
 import { Database } from 'bun:sqlite';
@@ -7,32 +9,8 @@ import { homedir, tmpdir } from 'node:os';
 import { join, dirname, resolve, isAbsolute, parse } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 const asset = (file) => join(dirname(fileURLToPath(import.meta.url)), '..', 'assets', file);
-const isRecord = (v) => v && typeof v === 'object' && !Array.isArray(v);
+export const { ReviewError, dataDir } = profile;
 const YEAR = 2026;
-export class ReviewError extends Error {}
-// Mirror Claude-Mem's resolveDataDir and settingsTarget. Refuse invalid configuration
-// rather than accidentally building a different profile's recap.
-export function dataDir(home = homedir(), env = process.env) {
-  const base = join(home, '.claude-mem');
-  let explicit = env.CLAUDE_MEM_DATA_DIR;
-  if (!explicit) {
-    try {
-      const cfg = JSON.parse(fs.readFileSync(join(base, 'settings.json'), 'utf8').replace(/^\uFEFF/, ''));
-      if (!isRecord(cfg)) throw Error();
-      const nested = isRecord(cfg.env) && Object.keys(cfg.env).some((k) => k.startsWith('CLAUDE_MEM_'));
-      explicit = (nested ? cfg.env : cfg).CLAUDE_MEM_DATA_DIR;
-    } catch (e) {
-      if (e.code !== 'ENOENT') throw new ReviewError('Check your Claude-Mem settings file, then run /2026 again.');
-    }
-  }
-  if (!explicit) return base;
-  if (typeof explicit !== 'string') throw new ReviewError('Check the Claude-Mem data folder setting.');
-  if (explicit === '~') return home;
-  if (explicit.startsWith('~/') || (process.platform === 'win32' && explicit.startsWith('~\\')))
-    return join(home, explicit.slice(2));
-  if (!isAbsolute(explicit)) throw new ReviewError('Set an absolute Claude-Mem data folder, then run /2026 again.');
-  return resolve(explicit);
-}
 const toTitle = (text) => {
   if (typeof text !== 'string') return null;
   const v = text
@@ -173,7 +151,7 @@ export function readYear(databasePath, endExclusive = Date.now(), { titles = fal
     );
     const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     let next = CLOUD_VIEWS.includes(cloud) ? cloud : 'none';
-    if (!result.views.all.total) next = 'none';
+    if (!result.views.standard.total) next = 'none';
     if (next === 'synced') next = 'check'; // No caller may assert a receipt.
     if (next !== 'none' && hasOwnReceipt(db)) {
       // An old receipt with missing settings means reconnect, even on a fresh local setup.
@@ -209,7 +187,7 @@ function binary(file) {
 function source(file) {
   return fs.readFileSync(asset(file), 'utf8');
 }
-export function render(year, { sample = false } = {}) {
+export function render(year, { sample = false, post = '' } = {}) {
   const html = source('review.html'),
     styles = source('theme.css') + '\n' + source('cloud.css'),
     code =
@@ -220,7 +198,7 @@ export function render(year, { sample = false } = {}) {
   const sources = {
     // The HTML parser normalizes CRLF. Hash the normalized bundled script only.
     HASH: createHash('sha256').update(code).digest('base64'),
-    MODEL: Buffer.from(JSON.stringify({ ...year, sample })).toString('base64'),
+    MODEL: Buffer.from(JSON.stringify({ ...year, sample, post: sample ? '' : announcement.destination(post), postExpiry: announcement.end })).toString('base64'),
     FACE: binary('geist.woff2'),
     MONO: binary('geist-mono.woff2'),
     WORD: binary('wordmark.svg'),
@@ -266,11 +244,28 @@ export function savePrivate(html, root = join(homedir(), '.claude-mem')) {
 if (import.meta.main) {
   try {
     const root = dataDir();
+    if (process.argv[2] === '--dismiss') {
+      if (announcement.stop(root) === undefined) throw new ReviewError('Cannot save dismissal. Check local folder permissions.');
+      process.stdout.write(JSON.stringify({ dismissed: true }));
+      process.exit(0);
+    }
     const titles = process.argv.length === 3 && process.argv[2] === '--with-titles';
     const now = Date.now();
     const data = readYear(join(root, 'claude-mem.db'), now, { titles, cloud: cloudView(root, now) });
-    const filename = savePrivate(render(data), root);
-    process.stdout.write(JSON.stringify({ uri: pathToFileURL(filename).href, empty: data.views.all.total === 0 }));
+    const completed = data.views.standard.total > 0 && process.env.CMEM_REVIEW_NO_OPEN !== '1';
+    const url = completed ? announcement.campaign() : '';
+    let post = '';
+    if (url) {
+      try {
+        if (announcement.ledger(root, db => !db.query("SELECT 1 FROM events WHERE kind='stop'").get())) post = url;
+      } catch {} // A campaign failure must never prevent a private recap.
+    }
+    const filename = savePrivate(render(data, { post }), root);
+    // Only a successful save counts. Completion is independent of the launch URL or opt-out.
+    if (completed) {
+      try { if (!announcement.stop(root)) post = ''; } catch { post = ''; }
+    }
+    process.stdout.write(JSON.stringify({ uri: pathToFileURL(filename).href, post, empty: data.views.standard.total === 0 }));
   } catch (e) {
     process.stdout.write(
       JSON.stringify({

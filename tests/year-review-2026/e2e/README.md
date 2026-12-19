@@ -28,8 +28,8 @@ Use an existing Playwright installation with its matching Chromium. Set `PW` to 
 node tests/year-review-2026/e2e/cards.cjs "$run/reports"
 ```
 
-Headless Chromium opens only the synthetic local HTML and blocks network requests. It plays the film to the end and checks reduced motion, replay, desktop and narrow layouts. A single click must send only the front card PNG to the test share sheet. The test compares it byte for byte with the displayed card and the download, checks cancellation, denial, copying and saving, then changes the filters and verifies that the PNG changes too.
+Headless Chromium opens only the synthetic local HTML and blocks network requests. It plays the film to the end and checks reduced motion, reload, desktop and narrow layouts. Share My Card opens the picker. Sharing must send only the selected PNG to the test share sheet. The test compares it byte for byte with the displayed card and the download, checks cancellation, denial, copying and saving, then verifies that reloading preserves the same PNG.
 
-The optional private titles must stay inside the details panel. The film labels and all six PNGs must match across Free, trial, registered and connected profiles with the same records. Only the Cloud Sync action changes. Find the images in `reports/screens` and their export hashes in `reports/card-hashes.json`.
+Saved titles and counting controls must stay out of the interface, including the empty state. The film labels and all six PNGs must match across Free, trial, registered and connected profiles with the same records. Only the Cloud Sync action changes. Find the images in `reports/screens` and their export hashes in `reports/card-hashes.json`.
 
 No live model, install hooks, Cloud Sync account, browser handoff, OS share sheet or payment service participates in these checks.

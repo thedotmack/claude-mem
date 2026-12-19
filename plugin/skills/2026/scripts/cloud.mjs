@@ -9,7 +9,7 @@ import { join } from 'node:path';
 // Missing, conflicting or stale connection evidence never grants a trial.
 export const JOURNEYS = Object.freeze({
   none: null,
-  offer: ['cloud', 'Take them everywhere.', 'Start my free 30-day trial',
+  offer: ['cloud', 'Bring your memory <span>everywhere.</span>', 'Start my free 30-day trial',
     'No credit card required. No automatic charges.',
     '$12/month if you opt in. Already on a trial? Sign in to connect.'],
   options: ['cloud', 'Take your memories with you.', 'Check Cloud Sync access',

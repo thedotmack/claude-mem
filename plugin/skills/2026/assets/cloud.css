@@ -24,7 +24,8 @@
 .carry .primary {
   background: var(--peach);
 }
-.trial-offer h2 {
+.carry.trial-offer h2 {
+  text-wrap: balance;
   font-size: clamp(23px, 2.4vw, 36px);
   line-height: 1.12;
 }
@@ -73,11 +74,6 @@
   color: var(--ice);
   font-size: clamp(14px, 1.1vw, 16px);
   line-height: 1.4;
-}
-#tool-mix .pair {
-  align-items: baseline;
-  gap: 0.6em;
-  flex-wrap: wrap;
 }
 .terms {
   display: block;
