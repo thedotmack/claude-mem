@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { recordObserverToolAttempt, getObserverAuditLogPath } from '../../src/utils/observer-audit.js';
+import { _resetRedactionConfigCache } from '../../src/utils/redaction.js';
 
 describe('observer audit redacts secrets', () => {
   const secret = 'sk-abcdefghijklmnopqrstuvwxyz';
@@ -11,6 +12,7 @@ describe('observer audit redacts secrets', () => {
 
   beforeEach(() => {
     process.env.CLAUDE_MEM_REDACT_ENABLED = 'true';
+    _resetRedactionConfigCache();
     tempDir = mkdtempSync(join(tmpdir(), 'observer-audit-test-'));
   });
 
@@ -21,6 +23,7 @@ describe('observer audit redacts secrets', () => {
     } else {
       process.env.CLAUDE_MEM_REDACT_ENABLED = savedRedactEnabled;
     }
+    _resetRedactionConfigCache();
   });
 
   it('redacts an OpenAI key in tool_input written to observer-audit.log', () => {

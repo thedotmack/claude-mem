@@ -11,7 +11,8 @@
  * application logger. The logger writes through its own code path; if it ever
  * routed through the audit recorder we would risk infinite recursion. Mirrors
  * the best-effort appendFileSync pattern in src/utils/logger.ts (try/catch,
- * never throw, fall back to stderr).
+ * never throw, fall back to stderr). The redaction it imports may warn through
+ * the logger, but nothing there records an audit entry, so it cannot recurse.
  */
 
 import { appendFileSync, statSync, renameSync, existsSync } from 'fs';
