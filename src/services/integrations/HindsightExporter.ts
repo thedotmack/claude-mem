@@ -5,6 +5,7 @@ import { ParsedObservation } from '../../sdk/parser.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { DATA_DIR, USER_SETTINGS_PATH, ensureDir } from '../../shared/paths.js';
 import { shouldEmitProjectRow } from '../../shared/should-track-project.js';
+import { retainTextHeadTail } from '../../shared/text-truncation.js';
 import { parseRetryAfterMs } from '../worker/retry.js';
 import { logger } from '../../utils/logger.js';
 
@@ -148,14 +149,15 @@ export function buildHindsightContent(observation: ParsedObservation, observatio
   const concepts = observation.concepts.map(concept => concept.trim()).filter(Boolean);
   if (concepts.length > 0) lines.push(`Concepts: ${concepts.join(', ')}`);
 
-  let content = lines.join('\n');
+  const content = lines.join('\n');
   if (content.length > maxChars) {
+    const { head } = retainTextHeadTail(content, maxChars, 0);
     logger.warn('HINDSIGHT', 'Observation content exceeds the export cap, truncating it', {
       observationId,
       characters: content.length,
-      keptCharacters: maxChars,
+      keptCharacters: head.length,
     });
-    content = content.slice(0, maxChars);
+    return head;
   }
   return content;
 }
@@ -167,7 +169,7 @@ export function buildHindsightItem(record: HindsightObservationRecord, sourceId:
     content: buildHindsightContent(observation, observationId, maxContentChars),
     document_id: hindsightDocumentId(sourceId, observationId),
     timestamp: new Date(record.createdAtEpoch).toISOString(),
-    context: `claude-mem observation in ${project}`.slice(0, HINDSIGHT_MAX_CONTEXT_CHARS),
+    context: retainTextHeadTail(`claude-mem observation in ${project}`, HINDSIGHT_MAX_CONTEXT_CHARS, 0).head,
     // Visibility-scoping tags (Hindsight convention `key:value`): an
     // Epimetheus recall without tag filters sees everything in the bank;
     // with filters, these keep Claude Code memories separable by origin
