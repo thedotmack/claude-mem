@@ -56,6 +56,8 @@ export class VectorIndexer {
   private countPages: SearchIndexPages<{ indexed: number; quarantined: number; total: number }> = new Map();
   private completed: ReturnType<typeof searchIndexRevisions> | undefined;
   private otherModelsDeleted = false;
+  /** The one batch whose write failed. The next try writes it instead of embedding, and maybe paying for, it again. */
+  private unsaved: { batch: SearchDocument[]; outcomes: EmbeddingHostDocumentOutcome[] } | undefined;
   private readonly batchSize: number;
   private readonly debounceMs: number;
   private readonly pauseRatio: number;
@@ -192,7 +194,29 @@ export class VectorIndexer {
     this.countPages = refreshSearchIndexPages(this.db, this.countPages, pageRevision, page => countIndexed(this.db, this.model, page));
   }
 
+  private saveUnsaved(): void {
+    if (!this.unsaved) return;
+    const { batch, outcomes } = this.unsaved;
+    this.db.transaction(() => {
+      batch.forEach((doc, i) => {
+        // The text may have changed or been deleted during the async embed.
+        // Check under the same write lock as the insert, including across DB connections.
+        if (readSearchDocument(this.db, doc.kind, doc.id)?.textHash !== doc.textHash) return;
+        const outcome = outcomes[i]!;
+        const reason = failureReason(outcome);
+        if (reason) {
+          quarantineSearchDocument(this.db, doc.kind, doc.id, this.model, doc.textHash, reason);
+          logger.warn('SEARCH', 'Quarantined document after embedding failure', { kind: doc.kind, id: doc.id, reason });
+        } else {
+          writeDocumentVectors(this.db, doc.kind, doc.id, this.model, doc.textHash, (outcome as { vectors: Float32Array[] }).vectors);
+        }
+      });
+    }).immediate();
+    this.unsaved = undefined;
+  }
+
   private async backfill(): Promise<void> {
+    this.saveUnsaved();
     while (!this.stopped) {
       await this.warm();
       if (this.stopped) return;
@@ -210,21 +234,8 @@ export class VectorIndexer {
       }
       const embedElapsedMs = Date.now() - embedStartedAt;
       if (this.stopped) return;
-      this.db.transaction(() => {
-        batch.forEach((doc, i) => {
-          // The text may have changed or been deleted during the async embed.
-          // Check under the same write lock as the insert, including across DB connections.
-          if (readSearchDocument(this.db, doc.kind, doc.id)?.textHash !== doc.textHash) return;
-          const outcome = outcomes[i]!;
-          const reason = failureReason(outcome);
-          if (reason) {
-            quarantineSearchDocument(this.db, doc.kind, doc.id, this.model, doc.textHash, reason);
-            logger.warn('SEARCH', 'Quarantined document after embedding failure', { kind: doc.kind, id: doc.id, reason });
-          } else {
-            writeDocumentVectors(this.db, doc.kind, doc.id, this.model, doc.textHash, (outcome as { vectors: Float32Array[] }).vectors);
-          }
-        });
-      }).immediate();
+      this.unsaved = { batch, outcomes };
+      this.saveUnsaved();
       const pauseMs = this.pauseRatio > 0
         ? Math.min(MAX_BACKFILL_PAUSE_MS, Math.round(embedElapsedMs * this.pauseRatio))
         : 0;

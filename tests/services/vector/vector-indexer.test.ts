@@ -300,7 +300,8 @@ it('resumes on the next demand after a competing SQLite writer releases its lock
     expect(attempts).toBe(1);
     await waitFor(() => indexer!.progress().indexed === 1 && !indexer!.progress().running);
     expect(indexer.unavailableReason()).toBeUndefined();
-    expect(attempts).toBe(2);
+    // The retry writes the vectors it already has instead of embedding the text again.
+    expect(attempts).toBe(1);
   } finally {
     if (locked) other.run('ROLLBACK');
     other.close();
@@ -500,7 +501,8 @@ it('recovers from non-busy storage failures after retryMs or on explicit start()
 
   try {
     // 1. Explicit start() clears a non-busy failure immediately even with a long retryMs.
-    indexer = new VectorIndexer(store.db, fakeEmbeddings(), model, { debounceMs: 1, retryMs: 60_000 });
+    const embeddings = fakeEmbeddings();
+    indexer = new VectorIndexer(store.db, embeddings, model, { debounceMs: 1, retryMs: 60_000 });
     indexer.start();
     await waitFor(() => Boolean(indexer!.unavailableReason()));
     expect(indexer.unavailableReason()).toContain('SQLITE_FULL');
@@ -515,6 +517,8 @@ it('recovers from non-busy storage failures after retryMs or on explicit start()
     indexer.start();
     await waitFor(() => indexer!.progress().indexed === 1 && !indexer!.progress().running);
     expect(indexer.unavailableReason()).toBeUndefined();
+    // The retry wrote the vectors it already had. A remote provider is paid for each request.
+    expect(embeddings.seen).toEqual(['Recoverable\nBody']);
 
     // 2. A subsequent non-busy failure also expires automatically once retryMs elapses.
     await indexer.stop();
