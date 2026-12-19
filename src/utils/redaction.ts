@@ -622,6 +622,12 @@ export function redactForLog(text: string): string {
   return redactSensitive(text, getRedactionConfig()).redacted;
 }
 
+/** The start of `text` for a log line. Redacted before the cut, so a secret that crosses it is still recognized. */
+export function redactedLogPreview(text: string, maxCharacters: number): string {
+  const safeText = redactForLog(text);
+  return safeText.length > maxCharacters ? `${safeText.substring(0, maxCharacters)}...` : safeText;
+}
+
 // A structured payload holds the key and the value apart
 // (`{client_secret: "…"}`), so the text patterns, which anchor on `key=`,
 // never see them together; this pairs them again for the generic group.
