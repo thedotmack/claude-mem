@@ -7,11 +7,11 @@ This bundle adds Claude-Mem capture and search to [goose](https://github.com/aai
 ## What it does
 
 1. **`.mcp.json`** registers the Claude-Mem MCP server through goose Open Plugins.
-2. **`hooks/hooks.json` + `scripts/hook-bridge.py`** forward `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `AfterFileEdit`, `AfterShellExecution`, `Stop`, and `SessionEnd` to the worker.
+2. **`hooks/hooks.json` + `scripts/hook-bridge.py`** forward `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop`, and `SessionEnd` to the worker.
 3. **Optional digest.** When `GOOSE_MOIM_MESSAGE_FILE` is set, the bridge writes the worker's project context to that file.
 4. **`server.json`** is the MCP Registry manifest.
 
-Run `npx claude-mem install` first. Search and capture both need the worker. The bridge forwards the submitted prompt, including `<private>` tags, so the worker can leave a fully private turn out of storage. Tool text and the optional digest still drop those spans before they are written locally.
+Run `npx claude-mem install` first. Search and capture both need the worker. The bridge removes `<private>` text before it sends anything. When a whole prompt is private, it sends an empty marker instead, so the worker leaves out that turn's tool results too.
 
 ## Local install
 

@@ -114,8 +114,11 @@ class TestGooseOpenPluginManifests(unittest.TestCase):
         doc = json.loads((PLUGIN_ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))
         hooks_map = doc["hooks"]
         self.assertTrue(set(hooks_map.keys()).issubset(GOOSE_HOOK_EVENTS))
-        for expected in ("SessionStart", "UserPromptSubmit", "PostToolUse", "AfterFileEdit", "AfterShellExecution", "Stop"):
+        for expected in ("SessionStart", "UserPromptSubmit", "PostToolUse", "Stop"):
             self.assertIn(expected, hooks_map)
+        # goose fires these for a call it has already reported as PostToolUse.
+        for repeated in ("AfterFileEdit", "AfterShellExecution"):
+            self.assertNotIn(repeated, hooks_map)
         for rules in hooks_map.values():
             for rule in rules:
                 for action in rule.get("hooks", []):
@@ -165,10 +168,10 @@ class TestHookBridgeWorkerForwarding(unittest.TestCase):
             env.update(extra_env)
         return subprocess.run(cmd, input=json.dumps(payload), text=True, capture_output=True, env=env, check=False)
 
-    def test_private_prompt_is_forwarded_with_its_tags(self) -> None:
+    def test_private_prompt_text_never_leaves_the_bridge(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
-            message = "Keep this. <private>do-not-store-this-secret</private> And this."
+            message = "Keep this. <private>secret-one</private><PRIVATE>secret-two</PRIVATE> And this."
             result = self._run_hook(
                 "UserPromptSubmit",
                 {
@@ -185,25 +188,61 @@ class TestHookBridgeWorkerForwarding(unittest.TestCase):
             body = posted[0]["body"]
             self.assertEqual(body["contentSessionId"], "goose-session-1")
             self.assertEqual(body["platformSource"], "goose")
-            self.assertEqual(body["prompt"], message)
+            self.assertEqual(body["prompt"], "Keep this.  And this.")
             self.assertFalse((home / "goose-plugin.db").exists())
             self.assertEqual(list(home.glob("*.db")), [])
 
-    def test_entirely_private_prompt_is_forwarded_so_the_worker_can_anchor_the_turn(self) -> None:
-        message = "<private>do-not-store-this-secret</private>"
-        result = self._run_hook(
+    def test_entirely_private_prompt_sends_an_empty_private_marker(self) -> None:
+        for message in ("<private>do-not-store</private>", "<Private>do-not-store</Private>", "<private>do-not-store"):
+            with self.subTest(message=message):
+                RecordingHandler.requests = []
+                result = self._run_hook(
+                    "UserPromptSubmit",
+                    {
+                        "event": "UserPromptSubmit",
+                        "session_id": "goose-session-private",
+                        "working_dir": "/work/repo-alpha",
+                        "message": message,
+                    },
+                )
+                self.assertEqual(result.returncode, 0)
+                posted = [item for item in RecordingHandler.requests if item["path"] == "/api/sessions/init"]
+                self.assertEqual(len(posted), 1)
+                self.assertEqual(posted[0]["body"]["prompt"], "<private></private>")
+
+    def test_one_tool_call_is_sent_once_with_its_call_id(self) -> None:
+        call = {
+            "session_id": "goose-session-once",
+            "working_dir": "/work/repo-alpha",
+            "tool_name": "developer__shell",
+            "tool_input": {"command": "pytest"},
+        }
+        self._run_hook("PostToolUse", {**call, "event": "PostToolUse", "tool_call_id": "call-1", "tool_output": "ok"})
+        self._run_hook("AfterShellExecution", {**call, "event": "AfterShellExecution", "matcher_context": "pytest"})
+        posted = [item for item in RecordingHandler.requests if item["path"] == "/api/sessions/observations"]
+        self.assertEqual(len(posted), 1)
+        self.assertEqual(posted[0]["body"]["tool_use_id"], "call-1")
+
+    def test_worker_requests_ignore_the_environment_proxy(self) -> None:
+        proxy = "http://127.0.0.1:1"
+        self._run_hook(
             "UserPromptSubmit",
             {
                 "event": "UserPromptSubmit",
-                "session_id": "goose-session-private",
+                "session_id": "goose-session-proxy",
                 "working_dir": "/work/repo-alpha",
-                "message": message,
+                "message": "goes straight to the worker",
             },
+            extra_env={"HTTP_PROXY": proxy, "http_proxy": proxy, "NO_PROXY": "", "no_proxy": ""},
         )
-        self.assertEqual(result.returncode, 0)
-        posted = [item for item in RecordingHandler.requests if item["path"] == "/api/sessions/init"]
-        self.assertEqual(len(posted), 1)
-        self.assertEqual(posted[0]["body"]["prompt"], message)
+        self.assertEqual([item["path"] for item in RecordingHandler.requests], ["/api/sessions/init"])
+
+    def test_digest_survives_an_event_without_a_folder(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tom_path = Path(tmp) / "tom.md"
+            tom_path.write_text("# Claude-Mem Project Digest\nUse PostgreSQL.\n", encoding="utf-8")
+            self._run_hook("SessionEnd", {"event": "SessionEnd", "session_id": "goose-session-end"}, tom_path)
+            self.assertIn("Use PostgreSQL.", tom_path.read_text(encoding="utf-8"))
 
     def test_session_start_checks_health_and_does_not_record_a_prompt(self) -> None:
         result = self._run_hook(

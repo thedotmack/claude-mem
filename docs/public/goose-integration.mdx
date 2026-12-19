@@ -26,7 +26,7 @@ If Goose already starts the `claude-mem` MCP server from the installer, keep one
 2. End the session.
 3. Start a new session and search for a fact from the first one.
 
-Text marked with `<private>` is left out of automatic capture. A prompt that is entirely private is still sent to the worker, so later tool results from that turn are not stored. If the worker is stopped, Goose keeps running and the session is not recorded.
+Text marked with `<private>` is left out of automatic capture. When a whole prompt is private, the tool results from that turn are left out too. If the worker is stopped, Goose keeps running and the session is not recorded.
 
 ## Remove it
 

@@ -34,14 +34,18 @@ DEFAULT_TOM_MAX_BYTES = 8_192
 WORKER_PORT_BASE = 37700
 LOCAL_API_TOKEN_HEADER = "X-Claude-Mem-Token"
 LEGACY_WINDOWS_WORKER_PORT = 37777
+# An empty private span: the worker marks the turn private and has no text to store.
+PRIVATE_TURN_MARKER = "<private></private>"
+# Like the other Claude-Mem clients, never route worker requests through
+# HTTP_PROXY: they carry prompts and the local API token.
+WORKER_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def strip_private_spans(text: str) -> str:
     """Drop `<private>...</private>` spans before any local use of hook text.
 
-    The worker applies the same rule when it stores an observation. This copy
-    keeps a private prompt out of the optional digest file even when the worker
-    is unreachable.
+    The worker strips lowercase tags only and keeps an unclosed one. This copy
+    also drops `<Private>` spans and everything after an unclosed tag.
     """
     if not text:
         return ""
@@ -250,7 +254,7 @@ def post_worker(path: str, body: dict[str, Any]) -> dict[str, Any] | None:
         method="POST",
     )
     try:
-        with urllib.request.urlopen(request, timeout=WORKER_TIMEOUT_SECONDS) as response:
+        with WORKER_OPENER.open(request, timeout=WORKER_TIMEOUT_SECONDS) as response:
             raw = response.read().decode("utf-8", errors="replace")
     except (urllib.error.URLError, TimeoutError, OSError, ValueError):
         return None
@@ -272,7 +276,7 @@ def get_worker_text(path: str, query: dict[str, str] | None = None) -> str | Non
         headers.update(worker_auth_headers())
     request = urllib.request.Request(url, headers=headers, method="GET")
     try:
-        with urllib.request.urlopen(request, timeout=WORKER_TIMEOUT_SECONDS) as response:
+        with WORKER_OPENER.open(request, timeout=WORKER_TIMEOUT_SECONDS) as response:
             return response.read().decode("utf-8", errors="replace")
     except (urllib.error.URLError, TimeoutError, OSError, ValueError):
         return None
@@ -330,43 +334,39 @@ def forward_hook(event: str, ctx: dict[str, Any]) -> bool:
         prompt = ctx.get("message")
         if not isinstance(prompt, str) or not prompt.strip():
             return True
-        # Send the original text, including <private> tags. The worker strips
-        # those tags and, when nothing remains, marks the turn private so later
-        # tool results from that turn are not stored. Stripping here and
-        # omitting the prompt would make the worker store "[media prompt]".
+        # Private text never leaves this process. When nothing else was typed,
+        # send an empty private span so the worker marks the turn private and
+        # stores none of its tool results. Omitting the prompt would make it
+        # store "[media prompt]" instead.
         return post_worker(
             "/api/sessions/init",
             {
                 "contentSessionId": session_id,
                 "platformSource": PLATFORM_SOURCE,
                 "cwd": cwd,
-                "prompt": prompt,
+                "prompt": strip_private_spans(prompt).strip() or PRIVATE_TURN_MARKER,
             },
         ) is not None
 
-    if event in {"PostToolUse", "PostToolUseFailure", "AfterFileEdit", "AfterShellExecution"}:
-        raw_input = ctx.get("tool_input")
-        tool_input: Any = raw_input if raw_input is not None else {}
-        if event == "AfterFileEdit" and not tool_input:
-            path = ctx.get("matcher_context")
-            tool_input = {"path": path} if isinstance(path, str) else {}
-        if event == "AfterShellExecution" and not tool_input:
-            command = ctx.get("matcher_context")
-            tool_input = {"command": command} if isinstance(command, str) else {}
+    # Goose also fires AfterFileEdit and AfterShellExecution for a call it has
+    # already reported here. Sending those too would pay to observe it twice.
+    if event in {"PostToolUse", "PostToolUseFailure"}:
+        tool_input = ctx.get("tool_input")
         response = ctx.get("tool_output")
         if event == "PostToolUseFailure" and not response:
-            response = ctx.get("error") or ctx.get("tool_error")
-        return post_worker(
-            "/api/sessions/observations",
-            {
-                "contentSessionId": session_id,
-                "tool_name": tool_name_of(ctx, event),
-                "tool_input": strip_private_value(tool_input),
-                "tool_response": strip_private_value(response if response is not None else ""),
-                "cwd": cwd,
-                "platformSource": PLATFORM_SOURCE,
-            },
-        ) is not None
+            response = ctx.get("error")
+        body = {
+            "contentSessionId": session_id,
+            "tool_name": tool_name_of(ctx, event),
+            "tool_input": strip_private_value(tool_input if tool_input is not None else {}),
+            "tool_response": strip_private_value(response if response is not None else ""),
+            "cwd": cwd,
+            "platformSource": PLATFORM_SOURCE,
+        }
+        tool_call_id = ctx.get("tool_call_id")
+        if isinstance(tool_call_id, str) and tool_call_id:
+            body["tool_use_id"] = tool_call_id
+        return post_worker("/api/sessions/observations", body) is not None
 
     if event == "Stop":
         last_message = ctx.get("last_assistant_message")
@@ -457,8 +457,11 @@ def handle_hook(
     forwarded = forward_hook(event, ctx)
 
     tom_updated = False
-    if tom_path is not None and event in {"SessionStart", "UserPromptSubmit", "Stop", "SessionEnd"}:
-        digest = render_tom_digest(working_dir_of(ctx), tom_max_bytes)
+    # Goose's CLI sends no folder with SessionStart and SessionEnd. Without one
+    # there is no project to read, which is no reason to delete the digest.
+    cwd = working_dir_of(ctx)
+    if tom_path is not None and cwd and event in {"SessionStart", "UserPromptSubmit", "Stop", "SessionEnd"}:
+        digest = render_tom_digest(cwd, tom_max_bytes)
         if digest:
             tom_updated = write_tom_digest_if_changed(tom_path, digest)
         elif tom_path.is_file():

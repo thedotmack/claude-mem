@@ -33,28 +33,6 @@
         ]
       }
     ],
-    "AfterFileEdit": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 \"${PLUGIN_ROOT}/scripts/hook-bridge.py\" --event AfterFileEdit",
-            "timeout": 10
-          }
-        ]
-      }
-    ],
-    "AfterShellExecution": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 \"${PLUGIN_ROOT}/scripts/hook-bridge.py\" --event AfterShellExecution",
-            "timeout": 10
-          }
-        ]
-      }
-    ],
     "Stop": [
       {
         "hooks": [
