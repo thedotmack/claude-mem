@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+## Wrapped follows the message box on macOS
+
+- The 2026 welcome and compaction reminders now sit 12 points above the message box in Claude Desktop and Codex Desktop when macOS exposes its position. They follow the box as you open or close the sidebar. In supported terminals they follow the active window. This uses existing Accessibility access without asking for new permissions or reading your text. When the position is unavailable, the reminder uses the window or screen center. (#7525)
+- Transcript search now finds terms that span two storage chunks. (#7521)
+- Search now counts matching terms in titles without spaces before limiting results. (#7520)
+
 ## [17.15.0] - 2026-12-19
 
 ## Cloud Sync starts the moment you connect, plus better search and about 40 fixes
