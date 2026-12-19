@@ -1,3 +1,4 @@
+import { DATE_ONLY_PATTERN, localDateBound } from '../../../shared/local-date-bound.js';
 import { MEMORY_SEARCH_MATCHES, MEMORY_SEARCH_TOOL_ERROR_PARAM, type MemorySearchMatch } from '../../memory-search-contract';
 import { isMeaningSearchCoverage } from '../../meaning-search-state';
 import { MAX_LISTING_OFFSET } from '../../listing-offset-limit';
@@ -31,9 +32,9 @@ export const MEMORY_SEARCH_PAGE_SIZE = 20;
 export const LAST_MEMORY_SEARCH_DATE = '9999-12-31';
 
 export function memorySearchDateBound(value: string, end: boolean): string | undefined {
-  if (!/^\d{4}-\d{2}-\d{2}$/u.test(value) || value.startsWith('0000')) return;
-  const date = new Date(`${value}T${end ? '23:59:59.999' : '00:00:00.000'}`);
-  if (!Number.isFinite(date.getTime()) || date.getDate() !== Number(value.slice(-2))) return;
+  if (!DATE_ONLY_PATTERN.test(value) || value.startsWith('0000')) return;
+  const date = localDateBound(value, end ? 'end' : 'start');
+  if (!Number.isFinite(date.getTime())) return;
   return date.toISOString();
 }
 

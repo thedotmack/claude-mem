@@ -107,9 +107,11 @@ Search your memory and get a compact index with IDs.
 - `type` - Record category: `observations`, `sessions` or `prompts` (default: all). Any other value is treated as an observation type, like `obs_type`
 - `obs_type` - Filter observations by type (bugfix, feature, decision, discovery, refactor, change); comma-separated for several
 - `project` - Filter by project name
-- `dateStart` - Filter by start date (YYYY-MM-DD)
-- `dateEnd` - Filter by end date (YYYY-MM-DD)
+- `dateStart` - Include results from the start of this day (YYYY-MM-DD)
+- `dateEnd` - Include results through the end of this day (YYYY-MM-DD)
 - `orderBy` - Sort order (date_desc, date_asc, relevance)
+
+On a direct loopback connection, dates use the worker's local calendar, matching the viewer in the same time zone. Remote and forwarded requests use UTC days. For exact instants, pass ISO timestamps with an offset or `Z`, or epoch milliseconds.
 
 **Returns:** Compact index table with IDs, titles, dates, types
 

@@ -38,6 +38,13 @@ function buildMockPool(rowsFor: (sql: string, params: unknown[]) => unknown[]): 
   };
 }
 
+// Restore in place. Replacing process.env with a plain copy stops Bun from
+// applying `process.env.TZ` in every later test file of the same run.
+function restoreEnv(saved: NodeJS.ProcessEnv): void {
+  for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
+  Object.assign(process.env, saved);
+}
+
 describe('Phase 12 — server jobs CLI', () => {
   const originalEnv = { ...process.env };
   let logSpies: ReturnType<typeof spyOn>[] = [];
@@ -70,7 +77,7 @@ describe('Phase 12 — server jobs CLI', () => {
     consoleLogSpy.mockRestore();
     consoleErrSpy.mockRestore();
     exitSpy.mockRestore();
-    process.env = { ...originalEnv };
+    restoreEnv(originalEnv);
     mock.restore();
   });
 
@@ -366,7 +373,7 @@ describe('server jobs CLI — state changed after the status check', () => {
   afterEach(async () => {
     __clearServerJobsTestSeams();
     spies.forEach(spy => spy.mockRestore());
-    process.env = { ...originalEnv };
+    restoreEnv(originalEnv);
     try { await pool.query(`DROP SCHEMA IF EXISTS ${quoteIdentifier(schema)} CASCADE`); }
     finally { await pool.end(); }
   });

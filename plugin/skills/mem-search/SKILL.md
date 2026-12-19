@@ -61,10 +61,12 @@ search(query="authentication", limit=20, project="my-project")
 - `includeTranscripts` (boolean, optional, local worker only) - Include archived events after weak matches, or set false to skip the archive even on a miss
 - `type` (string, optional) - "observations", "sessions", or "prompts"
 - `obs_type` (string, optional) - Comma-separated: bugfix, feature, decision, discovery, change
-- `dateStart` (string, optional) - YYYY-MM-DD or epoch ms
-- `dateEnd` (string, optional) - YYYY-MM-DD or epoch ms
+- `dateStart` (string, optional) - YYYY-MM-DD, ISO timestamp or epoch ms
+- `dateEnd` (string, optional) - YYYY-MM-DD, ISO timestamp or epoch ms
 - `offset` (number, optional) - Skip N results
 - `orderBy` (string, optional) - "date_desc" (default), "date_asc", "relevance"
+
+A date-only range includes the entire start and end days. Direct loopback requests use the worker's local calendar. Remote and forwarded requests use UTC days. To specify exact instants, include an offset or `Z` in each timestamp.
 
 ### Step 2: Timeline - Get Context Around Interesting Results
 
