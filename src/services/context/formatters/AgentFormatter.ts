@@ -4,6 +4,7 @@ import type {
   Observation,
   PriorMessages,
 } from '../types.js';
+import { activeContextStrings } from '../context-modes.js';
 import { ModeManager } from '../../domain/ModeManager.js';
 import { formatObservationTokenDisplay } from '../TokenCalculator.js';
 import { compactTime } from '../../../shared/timeline-formatting.js';
@@ -21,7 +22,7 @@ export function renderAgentTableRow(
   timeDisplay: string,
   config: ContextConfig
 ): string {
-  const title = obs.title || 'Untitled';
+  const title = obs.title || activeContextStrings().untitled;
   const icon = ModeManager.getInstance().getTypeIcon(obs.type);
   const time = timeDisplay ? compactTime(timeDisplay) : '"';
   const refId = formatContextReferenceId(obs.id, config);
@@ -36,7 +37,7 @@ export function renderAgentFullObservation(
   config: ContextConfig
 ): string[] {
   const output: string[] = [];
-  const title = obs.title || 'Untitled';
+  const title = obs.title || activeContextStrings().untitled;
   const icon = ModeManager.getInstance().getTypeIcon(obs.type);
   const time = timeDisplay ? compactTime(timeDisplay) : '"';
   const { readTokens, discoveryDisplay } = formatObservationTokenDisplay(obs, config);
@@ -68,7 +69,7 @@ export function renderAgentSummaryItem(
   config: Pick<ContextConfig, 'fetchByIdSupported'> = {}
 ): string[] {
   return [
-    `S${formatContextReferenceId(summary.id, config)} ${summary.request || 'Session started'} (${formattedTime})`,
+    `S${formatContextReferenceId(summary.id, config)} ${summary.request || activeContextStrings().session} (${formattedTime})`,
   ];
 }
 
@@ -81,10 +82,11 @@ export function renderAgentSummaryField(label: string, value: string | null): st
 export function renderAgentPreviouslySection(priorMessages: PriorMessages): string[] {
   if (!priorMessages.assistantMessage) return [];
 
+  const strings = activeContextStrings();
   return [
-    `**Previously**`,
+    `**${strings.previously}**`,
     '',
-    `A: ${priorMessages.assistantMessage}`,
+    `${strings.assistant} ${priorMessages.assistantMessage}`,
     ''
   ];
 }
@@ -94,6 +96,6 @@ export function renderAgentEmptyState(header: string[], leadSections: string[] =
   return [
     ...header,
     ...leadSections.filter(Boolean).flatMap(section => [section, '']),
-    'No previous sessions found.',
+    activeContextStrings().empty,
   ].join('\n');
 }

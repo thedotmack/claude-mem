@@ -17,6 +17,7 @@ import { captureCliEvent } from '../services/telemetry/cli-telemetry.js';
 import { mcpToolFeature } from '../services/telemetry/usage.js';
 import { spoolWorkStateMcpInstruction, spoolWorkStateMcpResult } from '../cli/work-state-telemetry.js';
 import { MAX_WORK_STATE_FIELDS_JSON_CHARS } from '../shared/work-state-fields.js';
+import { ModeManager } from '../services/domain/ModeManager.js';
 import { mcpServerInstructions } from '../shared/memory-instructions.js';
 import { claudeCodeAlreadyLoadsInstructions } from '../shared/claude-code-rules-import.js';
 
@@ -1471,6 +1472,7 @@ function createMcpServer(getCwd?: CwdResolver): Server {
     isWorkStateBatchEnabled(loadFromFileOnce().CLAUDE_MEM_WORK_STATE_BATCH_ENABLED) ? 'true' : 'false'
   ];
   const toolInstructions = mcpServerInstructions({
+    language: ModeManager.getInstance().languageForMode(loadFromFileOnce().CLAUDE_MEM_MODE),
     runtime: selectRuntime(),
     workStateEnabled: workStateRuleIncluded,
     memoryInstructionsEnabled: loadFromFileOnce().CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED !== 'false',

@@ -522,7 +522,8 @@ export function parseTimelineRows(text) {
       rows.push({ id, raw: collapse(line) });
       continue;
     }
-    if (/^No previous sessions found/i.test(line)) {
+    // The empty-state line in each language of src/shared/context-language.ts.
+    if (/^(No previous sessions found|未找到以往的会话)/i.test(line)) {
       rows.push({ id: null, raw: collapse(line) });
     }
   }
