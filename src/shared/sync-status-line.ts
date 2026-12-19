@@ -109,7 +109,8 @@ const LOCAL_STATE_WORDS: Record<ViewerSyncStatus['state'], string | null> = {
   'catching-up': 'catching up',
   offline: "can't reach the cloud right now",
   paused: 'paused',
-  partial: 'some records need attention',
+  // `partial` also means only older history is outside the chosen sync scope while recent work is current.
+  partial: null,
 };
 
 /** How the line opens for each account plan (the trial's days are added to its words). */
@@ -128,7 +129,11 @@ const PLAN_HEADS: Record<CloudSyncAccountPlan, string> = {
  */
 export function syncStatusLine(plan: string, syncConfigured: boolean, bar: SyncBarState | null, now = Date.now()): string | null {
   const local = bar?.local?.configured ? bar.local : null;
-  const account = bar?.account ?? null;
+  const saved = bar?.account ?? null;
+  // A cached trial answer can outlive the trial: past its end it says nothing about a trial or a card.
+  const account = saved?.plan === 'trial' && saved.trial && Date.parse(saved.trial.endsAt) <= now
+    ? { ...saved, plan: 'paid' as const, trial: null, actionUrl: null }
+    : saved;
   const trimmedPlan = plan.trim();
   if (!syncConfigured) {
     // A free install: the standing invitation, where the old trial pitch was.

@@ -97,3 +97,16 @@ describe('syncStatusLine with nothing known yet', () => {
     expect(syncStatusLine('cloud_sync', true, null)).toBeNull();
   });
 });
+
+describe('syncStatusLine with an outdated or partial picture', () => {
+  const at = Date.parse('2026-12-19T12:00:00Z');
+  it('a cached trial past its end offers no card and no countdown', () => {
+    const ended: CloudSyncAccountStatus = { version: 1, plan: 'trial', trial: { endsAt: '2026-12-18T00:00:00Z', cardSaved: false, addCardUrl: 'https://cmem.ai/x' }, memories: 5, devices: 2, lastSyncAt: null, actionUrl: 'https://cmem.ai/x' };
+    const line = syncStatusLine('cloud_sync', true, { local: null, account: ended }, at)!;
+    expect(line).toBe('☁ Cloud Sync: on · 5 memories · 2 computers');
+  });
+  it('older history outside the sync scope is no warning', () => {
+    const line = syncStatusLine('cloud_sync', true, { local: { configured: true, state: 'partial', pending: 0, lastSyncAt: at - 60_000 }, account: null }, at);
+    expect(line).toBe('☁ Cloud Sync: on · synced 1 min ago');
+  });
+});
