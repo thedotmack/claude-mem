@@ -188,6 +188,21 @@ function run(args) {
     if (value === '/2026' || value === command) return 'open';
     return '';
   }
+  // JXA rounds the 64-bit NSEventMaskAny to a value with no mouse or key bits.
+  // This exact integer includes every event type used by the panel.
+  const eventMask = 0xffffffff;
+  function nextEvent(seconds) {
+    return app.nextEventMatchingMaskUntilDateInModeDequeue(
+      eventMask, $.NSDate.dateWithTimeIntervalSinceNow(seconds), $.NSDefaultRunLoopMode, true);
+  }
+  if (dry === 'events') {
+    // Exercise AppKit's private queue without sending input to any other app.
+    const probe = $.NSEvent.otherEventWithTypeLocationModifierFlagsTimestampWindowNumberContextSubtypeData1Data2(
+      $.NSEventTypeApplicationDefined, point(0, 0), 0, 0, 0, null, 0, 0, 0);
+    app.postEventAtStart(probe, true);
+    const e = nextEvent(0.05);
+    return e && !e.isNil() && Number(e.type) === Number($.NSEventTypeApplicationDefined) ? 'received' : 'missed';
+  }
   if (dry === 'focus') return JSON.stringify([panel.canBecomeKeyWindow, field.needsPanelToBecomeKey,
     panel.becomesKeyOnlyIfNeeded, panel.isKeyWindow, field.acceptsFirstResponder]);
   if (dry === 'keys') return JSON.stringify([shortcut(36, ''), shortcut(36, '/2026'),
@@ -200,8 +215,7 @@ function run(args) {
   while (!result && Date.now() - opened < (panel.isKeyWindow ? 30000 : compact ? 10000 : 15000) && front() === host) {
     if (mark && !reduced) animate((Date.now()-opened)/1000);
     // At most 25 idle animation frames per second. Input wakes the loop immediately.
-    const e = app.nextEventMatchingMaskUntilDateInModeDequeue(
-      $.NSEventMaskAny, $.NSDate.dateWithTimeIntervalSinceNow(mark && !reduced ? 0.04 : 0.2), $.NSDefaultRunLoopMode, true);
+    const e = nextEvent(mark && !reduced ? 0.04 : 0.2);
     if (!e || e.isNil()) continue;
     if (Number(e.type) === Number($.NSEventTypeKeyDown) && panel.isKeyWindow &&
         Number(e.windowNumber) === Number(panel.windowNumber) && !field.currentEditor.isNil() &&

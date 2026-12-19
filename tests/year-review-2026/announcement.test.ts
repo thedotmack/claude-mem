@@ -162,7 +162,7 @@ test('renderer adds the CTA to one nonempty recap only and dismissal leaves revi
 
 for (const mode of ['', 'compact']) {
   test.skipIf(process.platform !== 'darwin' || !!process.env.CI)(`AppKit ${mode || 'startup'} supports focus on click, all three shortcuts and click actions`, () => {
-    for (const [tag, action] of [['1', 'open'], ['2', 'dismiss'], ['3', 'thread'],
+    for (const [tag, action] of [['1', 'open'], ['2', 'dismiss'], ['3', 'thread'], ['events', 'received'],
       ['keys', '["thread","open","dismiss","","open"]'], ['focus', '[true,true,true,false,true]']]) {
       const child = spawnSync('/usr/bin/osascript', ['-l', 'JavaScript', join(base, 'scripts/desktop-panel.js'),
         'test', '$claude-mem:2026', 'Test', 'Test', mode, tag, join(base, 'assets/winter-mark.json')], { encoding: 'utf8', timeout: 5000 });
@@ -192,12 +192,13 @@ test.skipIf(process.platform !== 'win32')('Windows builds both WPF layouts and r
     ['compact', 52, 'Codex', 'thread'], ['compact', 52, 'WindowsTerminal', 'open'], ['compact', 52, 'Claude', 'dismiss'],
   ] as const) {
     const child = spawnSync(ps, ['-NoProfile', '-NonInteractive', '-STA', '-File', join(import.meta.dir, 'wpf-live.ps1'),
-      '-Client', client, '-Layout', layout, '-Action', action], { encoding: 'utf8', timeout: 15000 });
+      '-Client', client, '-Layout', layout, '-Action', action], { encoding: 'utf8', timeout: 60000 });
+    if (child.status !== 0) throw Error(`${client} ${layout} ${action}: ${child.error || child.status}\n${child.stdout}\n${child.stderr}`);
     expect(child.stderr.trim()).toBe('');
     expect(child.status).toBe(0);
-    expect(child.stdout.trim()).toBe(`ready ${height} ${action}`);
+    expect(child.stdout.trim().split(/\r?\n/).pop()).toBe(`ready ${height} ${action}`);
   }
-}, 95000);
+}, 150000);
 
 test('recognizes both desktop clients and local terminals without guessing unknown hosts', () => {
   const mac = (codex: boolean, env: Record<string, string>) => campaign.panelHost(codex, env, 'darwin');

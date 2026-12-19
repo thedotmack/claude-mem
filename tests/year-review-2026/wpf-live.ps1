@@ -2,13 +2,20 @@
 # Use a fresh PowerShell process for each case. No browser or global input.
 param([string]$Client, [string]$Layout, [string]$Action)
 $ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName PresentationCore
+# Hosted runners can lack a hardware compositor. Keep the real window and
+# routed events but use WPF's software renderer in this test process.
+[Windows.Media.RenderOptions]::ProcessRenderMode = [Windows.Interop.RenderMode]::SoftwareOnly
 $panel = Join-Path $PSScriptRoot '..\..\plugin\skills\2026\scripts\windows-panel.ps1'
+[Console]::WriteLine("Loading $Client $Layout $Action")
 $ready = . $panel -Client $Client -Layout $Layout -CheckLayout -Headline 'Wrapped' -Summary '12 memories'
 $window.Width = 738
 $window.Height = $ui.Card.Height
 try {
+    [Console]::WriteLine('Showing window')
     $window.Show()
     $window.UpdateLayout()
+    [Console]::WriteLine('Testing controls')
     foreach ($control in $ui.Thread, $ui.Recap, $ui.Dismiss, $ui.Keys) {
         if (!$control.IsVisible -or $control.ActualWidth -le 0 -or $control.ActualHeight -le 0) {
             throw "Missing visible control $($control.Name) in $Layout"
