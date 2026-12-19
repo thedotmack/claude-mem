@@ -1,0 +1,31 @@
+import { captureCliEvent } from '../services/telemetry/cli-telemetry.js';
+import { wrappedTelemetryPermitted } from './wrapped-panel.js';
+
+// Only the launcher owns this pipe. The offline renderer and HTML never send
+// telemetry. No input from the pipe or argv is copied to PostHog verbatim.
+export async function reportWrappedCommand(trigger: string) {
+  if (!['skill', 'cli', 'popup', 'menu'].includes(trigger) ||
+      process.stdin.isTTY || !wrappedTelemetryPermitted()) return;
+  const capture = (event: string) => captureCliEvent(event, { trigger }, { bypassVolume: true });
+  const started = capture('wrapped_2026_started');
+  // The renderer has a 30s deadline. A vanished launcher can leave a start
+  // without a result. Never infer a failure or success from a closed pipe.
+  const deadline = setTimeout(() => process.stdin.destroy(), 35000);
+  try {
+    let result = '';
+    for await (const chunk of process.stdin) {
+      result += chunk;
+      if (result.length > 9) return;
+    }
+    if (!wrappedTelemetryPermitted()) return;
+    switch (result) {
+      case 'generated': await capture('wrapped_2026_generated'); break;
+      case 'empty': await capture('wrapped_2026_empty'); break;
+      case 'failed': await capture('wrapped_2026_failed'); break;
+    }
+  } catch { /* reporting is best effort */ }
+  finally {
+    clearTimeout(deadline);
+    await started;
+  }
+}
