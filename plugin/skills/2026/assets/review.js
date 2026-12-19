@@ -98,7 +98,7 @@
     deck.append(...film.cards);
     const summary = [plural(v.total, 'memory', 'memories'), plural(v.active, 'active day'), plural(v.sessions, 'session')].join(' · ');
     const trial = !dismissed && !data.sample && data.cloud === 'offer';
-    const cloud = dismissed ? '' : cloudJourney(data.cloud, data.sample, v.tools);
+    const cloud = dismissed ? '' : cloudJourney(data.cloud, data.sample, v.tools, data.fromPanel);
     story.innerHTML = `<div class="label mono">${data.sample ? 'SAMPLE · ' : ''}Year in Review /2026</div>
     <h1>I remember.</h1>
     <p class="score">${score()}</p>

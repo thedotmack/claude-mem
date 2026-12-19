@@ -132,7 +132,7 @@ function panelHost(codex, env, platform = process.platform) {
     default: return '';
   }
 }
-async function offer(root, compact, codex) {
+async function offer(root, compact, codex, runner) {
   if (!campaign() || !fs.existsSync(join(root, 'claude-mem.db'))) return '';
   if (!ledger(root, db => due(db, compact, Date.now()))) return '';
   const stats = await statsFor(root, Date.now());
@@ -146,7 +146,9 @@ async function offer(root, compact, codex) {
     // The hook returns the menu even if the panel loses focus or fails to start.
     // Keep its claim so a background session cannot repeat the invitation.
     try {
-      const panel = spawn(process.execPath, ['--no-env-file', join(__dirname, 'announcement-panel.mjs'),
+      // Keep the direct helper for partial upgrades with an older hook bundle.
+      const entry = runner && fs.existsSync(runner) ? [runner, '--wrapped-panel'] : [join(__dirname, 'announcement-panel.mjs')];
+      const panel = spawn(process.execPath, ['--no-env-file', ...entry,
         host, command, headline.replace(/^🎁 /, ''), summary.replace(/ of building$/, ''), compact ? 'compact' : ''], {
         cwd: __dirname, env: { ...process.env, CLAUDE_MEM_DATA_DIR: root }, detached: true, windowsHide: true, stdio: 'ignore',
       });

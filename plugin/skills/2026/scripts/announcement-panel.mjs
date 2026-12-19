@@ -6,41 +6,47 @@ import announcement from './announcement.cjs';
 
 // Detached from the hook. The panel can request just three fixed actions.
 // No argument becomes a command, path, or URL.
-const post = announcement.campaign();
-const windows = process.platform === 'win32';
-if ((process.platform === 'darwin' || windows) && post) {
-  const [host, command, headline, summary, compact] = process.argv.slice(2);
+export function showPanel(argv, onResult = () => false) {
+  const post = announcement.campaign();
+  const windows = process.platform === 'win32';
+  if (!post || (process.platform !== 'darwin' && !windows)) return;
+  const [host, command, headline, summary, compact] = argv;
   const root = dataDir();
   const active = () => profile.preferences().panel && announcement.ledger(root, db =>
     !db.query("SELECT 1 FROM events WHERE kind='stop'").get());
-  if (active()) {
-    // The helper never reads host keys. Windows uses its own system PowerShell
-    // with normal script policy, without a project PATH or profile.
-    const system = join(process.env.SystemRoot || 'C:\\Windows', 'System32');
-    const executable = windows ? join(system, 'WindowsPowerShell', 'v1.0', 'powershell.exe') : '/usr/bin/osascript';
-    const args = windows
-      ? ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-File', join(import.meta.dir, 'windows-panel.ps1'),
-        '-Client', host, '-Headline', headline, '-Summary', summary, '-Layout', compact ? 'compact' : 'startup']
-      : ['-l', 'JavaScript', join(import.meta.dir, 'desktop-panel.js'), host, command, headline, summary, compact, '',
-        join(import.meta.dir, '..', 'assets', 'winter-mark.json')];
-    const response = spawnSync(executable, args, {
-      cwd: import.meta.dir, encoding: 'utf8', timeout: 40000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
+  if (!active()) return;
+
+  // The helper never reads host keys. Windows uses its own system PowerShell
+  // with normal script policy, without a project PATH or profile.
+  const system = join(process.env.SystemRoot || 'C:\\Windows', 'System32');
+  const executable = windows ? join(system, 'WindowsPowerShell', 'v1.0', 'powershell.exe') : '/usr/bin/osascript';
+  const args = windows
+    ? ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-File', join(import.meta.dir, 'windows-panel.ps1'),
+      '-Client', host, '-Headline', headline, '-Summary', summary, '-Layout', compact ? 'compact' : 'startup']
+    : ['-l', 'JavaScript', join(import.meta.dir, 'desktop-panel.js'), host, command, headline, summary, compact, '',
+      join(import.meta.dir, '..', 'assets', 'winter-mark.json')];
+  const response = spawnSync(executable, args, {
+    cwd: import.meta.dir, encoding: 'utf8', timeout: 40000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  if (response.status !== 0 || !active() || announcement.campaign() !== post) return;
+  const choice = response.stdout.trim();
+  // A failed telemetry handoff cannot block any of the three actions.
+  let attributed = false;
+  try { attributed = onResult(choice); } catch { /* local actions still work */ }
+  if (choice === 'thread' && process.env.CMEM_REVIEW_NO_OPEN !== '1') {
+    // Match the CLI opener budget so a stuck browser handoff cannot hold the helper.
+    spawnSync(windows ? join(system, 'rundll32.exe') : '/usr/bin/open',
+      windows ? ['url.dll,FileProtocolHandler', post] : [post],
+      { cwd: import.meta.dir, stdio: 'ignore', windowsHide: true, timeout: 5500 });
+  }
+  if (choice === 'dismiss') announcement.stop(root);
+  if (choice === 'open') {
+    // Cover the 30 s renderer and 5.5 s browser handoff plus process startup.
+    spawnSync(process.execPath, ['--no-env-file', join(import.meta.dir, 'open.cjs'),
+      ...(attributed ? ['--from-panel'] : [])], {
+      cwd: import.meta.dir, windowsHide: true, stdio: 'ignore', timeout: 40000, env: { ...process.env, BUN: process.execPath },
     });
-    if (response.status === 0 && active() && announcement.campaign() === post) {
-      const choice = response.stdout.trim();
-      if (choice === 'thread' && process.env.CMEM_REVIEW_NO_OPEN !== '1') {
-        // Match the CLI opener budget so a stuck browser handoff cannot hold the helper.
-        spawnSync(windows ? join(system, 'rundll32.exe') : '/usr/bin/open',
-          windows ? ['url.dll,FileProtocolHandler', post] : [post],
-          { cwd: import.meta.dir, stdio: 'ignore', windowsHide: true, timeout: 5500 });
-      }
-      if (choice === 'dismiss') announcement.stop(root);
-      if (choice === 'open') {
-        // Cover the 30 s renderer and 5.5 s browser handoff plus process startup.
-        spawnSync(process.execPath, ['--no-env-file', join(import.meta.dir, 'open.cjs')], {
-          cwd: import.meta.dir, windowsHide: true, stdio: 'ignore', timeout: 40000, env: { ...process.env, BUN: process.execPath },
-        });
-      }
-    }
   }
 }
+
+if (import.meta.main) showPanel(process.argv.slice(2));

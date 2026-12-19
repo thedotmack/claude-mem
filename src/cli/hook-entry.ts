@@ -13,9 +13,12 @@
 import { isHookStdoutClosed } from '../shared/hook-io.js';
 import { runHookSubcommand } from './run-hook-subcommand.js';
 import { logger } from '../utils/logger.js';
+import { runWrappedPanel } from './wrapped-panel.js';
 
-// argv: [runtime, script, 'hook', platform, event]
-runHookSubcommand(process.argv[3], process.argv[4]).catch((error) => {
+const task = process.argv[2] === '--wrapped-panel'
+  ? runWrappedPanel(process.argv.slice(3))
+  : runHookSubcommand(process.argv[3], process.argv[4]);
+task.catch((error) => {
   if (isHookStdoutClosed(error)) {
     logger.debug('SYSTEM', 'Hook output not delivered: session already closed (EPIPE)');
     process.exit(0);

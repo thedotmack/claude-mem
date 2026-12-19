@@ -342,10 +342,13 @@ function run(args) {
   if (dry) return result || 'ready';
   if (front() !== host) return 'skip';
   panel.orderFrontRegardless;
+  // NSWindowOcclusionStateVisible means some part is actually on screen.
+  let shown = false;
   const opened = Date.now();
   let checkLayout = opened + 500;
   // Allow 15 s to read the welcome, 10 s for the shorter reminder and 30 s for keyboard input.
   while (!result && Date.now() - opened < (panel.isKeyWindow ? 30000 : compact ? 10000 : 15000) && front() === host) {
+    if (!shown && panel.isVisible && (Number(panel.occlusionState) & Number($.NSWindowOcclusionStateVisible))) shown = true;
     // Only while visible. Keep the same control sizes and input focus when
     // a sidebar toggles. Never shift a button beneath an active click.
     if (frame.track && Date.now() >= checkLayout && Number($.NSEvent.pressedMouseButtons) === 0) {
@@ -379,5 +382,5 @@ function run(args) {
     }
   }
   panel.orderOut(null);
-  return result;
+  return result || (shown ? 'shown' : 'skip');
 }

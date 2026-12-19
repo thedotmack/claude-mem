@@ -25,7 +25,8 @@ export async function appendWrappedAnnouncement(
     // The hook-service and worker bundles live in plugin/scripts. Resolve
     // only their sibling skill, never an input path or the user's workspace.
     const { offer } = require(join(scripts, 'announcement.cjs'));
-    const text = await offer(resolveDataDir(), compact || input.sessionSource === 'compact', codex);
+    const text = await offer(resolveDataDir(), compact || input.sessionSource === 'compact', codex,
+      join(__dirname, 'hook-service.cjs'));
     if (text) result.systemMessage = [result.systemMessage, text].filter(Boolean).join('\n\n');
   } catch {
     // Missing skill, locked profile or older installation: preserve the hook.
