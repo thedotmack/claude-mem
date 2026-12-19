@@ -121,6 +121,20 @@ describe('the compaction note in the context block', () => {
     expect(block).not.toContain('Work state, still open:');
   });
 
+  it('keeps the correction when quoting many short lines costs more than the note can hold', async () => {
+    ask(`Check these rows:\n${'12\n'.repeat(1_250)}${LATEST_CORRECTION}`);
+    remember(40);
+    const { get } = injectRoute(store);
+
+    const ordinary = await get({});
+    const block = await get(compacted('thread-1'));
+
+    expect(block.length).toBeLessThanOrEqual(ordinary.length);
+    expect(block).toContain('> Check these rows:');
+    expect(block).toContain('characters left out here');
+    expect(block).toContain(`> ${LATEST_CORRECTION}`);
+  });
+
   it.each([
     ['a full block', 400, 60],
     ['a block under the delivery limit', 25, 2],

@@ -69,10 +69,11 @@ function fitPrompt(label: string, prompt: ThreadPrompt, room: number): string {
   const marker = cutMarker(prompt.text.length);
   let keptCharacters = prompt.text.length;
   let rendered = whole;
-  // A kept line break costs its quote prefix too, so measure the result
-  // instead of predicting it. Every pass gives up at least the overshoot.
+  // Lower the budget only by what cannot fit. One UTF-16 unit can cost
+  // three rendered characters (newline and quote prefix), or up to five
+  // when a surrogate pair separates a trailing CR from the marker's LF.
   while (rendered.length > room) {
-    keptCharacters -= rendered.length - room;
+    keptCharacters -= Math.ceil((rendered.length - room) / 5);
     if (keptCharacters < marker.length) return '';
     const half = Math.floor(keptCharacters / 2);
     const { head, tail } = retainTextHeadTail(prompt.text, keptCharacters - half, half);
