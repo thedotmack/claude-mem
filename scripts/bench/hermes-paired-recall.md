@@ -48,4 +48,4 @@ HERMES_BIN=/path/to/hermes HERMES_MODEL=gpt-4.1-mini \
   --out /tmp/hermes-paired-recall.json
 ```
 
-The treatment home must already have `memory.provider: claude-mem`, and `--data-dir` must be the worker's data directory. Both homes and that data directory must be unused by an earlier trial: the runner stops if a task token is already present. A nonzero Hermes exit, or an empty answer, stops the run before a score is written. Keep the API key in the environment or in that data directory's `settings.json`. Do not commit it.
+The treatment home must already have `memory.provider: claude-mem`, and `--data-dir` must be the worker's data directory. Both homes and that data directory must be unused by an earlier trial: the runner stops if a task token is already present, including in a saved prompt. After each treatment plant, the runner waits until that token appears in an observation or a session summary. A saved prompt does not count as storage. A nonzero Hermes exit, or an empty answer, stops the run before a score is written. Keep the API key in the environment or in that data directory's `settings.json`. Do not commit it.

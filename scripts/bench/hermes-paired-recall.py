@@ -117,16 +117,18 @@ def ask(hermes: str, home: Path, cwd: Path, prompt: str, model: str, extra_env: 
     return reply
 
 
-def stored_text(db_path: Path) -> str:
+MEMORY_QUERIES = [
+    "select coalesce(title,'') || ' ' || coalesce(subtitle,'') || ' ' || coalesce(facts,'') || ' ' || coalesce(narrative,'') from observations",
+    "select coalesce(request,'') || ' ' || coalesce(learned,'') || ' ' || coalesce(completed,'') || ' ' || coalesce(notes,'') from session_summaries",
+]
+PROMPT_QUERY = "select coalesce(prompt_text,'') from user_prompts"
+
+
+def query_text(db_path: Path, queries: list[str]) -> str:
     if not db_path.exists():
         return ""
     db = sqlite3.connect(db_path)
     parts: list[str] = []
-    queries = [
-        "select coalesce(title,'') || ' ' || coalesce(subtitle,'') || ' ' || coalesce(facts,'') || ' ' || coalesce(narrative,'') from observations",
-        "select coalesce(request,'') || ' ' || coalesce(learned,'') || ' ' || coalesce(completed,'') || ' ' || coalesce(notes,'') from session_summaries",
-        "select coalesce(prompt_text,'') from user_prompts",
-    ]
     for sql in queries:
         try:
             parts.extend(row[0] for row in db.execute(sql))
@@ -135,13 +137,23 @@ def stored_text(db_path: Path) -> str:
     return "\n".join(parts)
 
 
+def memory_text(db_path: Path) -> str:
+    """Observer output only. A saved prompt is not a stored memory."""
+    return query_text(db_path, MEMORY_QUERIES)
+
+
+def prior_database_text(db_path: Path) -> str:
+    """Prompts and observer output. Used only to reject reused trial state."""
+    return query_text(db_path, [*MEMORY_QUERIES, PROMPT_QUERY])
+
+
 def wait_for_token(db_path: Path, token: str, timeout: float = 90) -> bool:
     deadline = time.time() + timeout
     while time.time() < deadline:
-        if token in stored_text(db_path):
+        if token in memory_text(db_path):
             return True
         time.sleep(2)
-    return token in stored_text(db_path)
+    return token in memory_text(db_path)
 
 
 def memory_files(home: Path) -> dict[str, str]:
@@ -170,7 +182,7 @@ def prior_token_hits(homes: list[Path], data_dir: Path) -> list[str]:
             for token in tokens:
                 if token in text:
                     hits.append(f"{path}: {token}")
-    blob = stored_text(data_dir / "claude-mem.db")
+    blob = prior_database_text(data_dir / "claude-mem.db")
     for token in tokens:
         if token in blob:
             hits.append(f"{data_dir / 'claude-mem.db'}: {token}")
