@@ -139,6 +139,7 @@ export function formatTimelineForClaudeMd(timelineText: string): string {
   const observations: ParsedObservation[] = [];
   let lastTimeStr = '';
   let currentDate: Date | null = null;
+  let hasWorkColumn: boolean | undefined;
 
   for (const line of apiLines) {
     const dateMatch = line.match(/^###\s+(.+)$/);
@@ -151,9 +152,18 @@ export function formatTimelineForClaudeMd(timelineText: string): string {
       continue;
     }
 
-    // A title can contain even "| - |" or "| ~25 |". Only the optional Work
-    // column (a dash or an icon and count) can follow the real Read column.
-    const match = line.match(/^\|\s*(#[S]?\d+)\s*\|\s*([^|]+)\s*\|\s*([^|]+)\s*\|\s*(.+?)\s*\|\s*(~\d+|-)\s*\|(?:(?:\s*-|[^|]* \d+)\s*\|)?\s*$/);
+    if (line.startsWith('| ID |')) {
+      hasWorkColumn = line.trimEnd().endsWith('| Work |');
+      continue;
+    }
+
+    // Titles can contain pipes and token counts. Use the header to find Read,
+    // falling back to the Work cell's shape for rows without a header.
+    const hasWork = hasWorkColumn ?? (line.startsWith('| #S')
+      ? line.trimEnd().endsWith('| - | - |')
+      : /\|\s*~\d+\s*\|\s*(?:-|[^|]* \d+)\s*\|\s*$/.test(line));
+    const row = hasWork ? line.replace(/\|[^|]*\|\s*$/, '|') : line;
+    const match = row.match(/^\|\s*(#S?\d+)\s*\|\s*([^|]+)\s*\|\s*([^|]+)\s*\|(.+)\|\s*(~\d+|-)\s*\|\s*$/);
     if (match) {
       const [, id, timeStr, typeEmoji, title, tokens] = match;
 
