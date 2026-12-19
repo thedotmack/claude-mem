@@ -71,6 +71,16 @@ describe('readTranscriptSegment', () => {
     expect(readTranscriptSegment(store.db, observation(1), '回滚').chunks).toEqual([]);
   });
 
+  it('keeps vowel marks in scoped transcript queries', () => {
+    saveTranscriptText(store.db, { sessionDbId, promptNumber: 1, role: 'user', text: 'नई नीति क्या है?' });
+    saveTranscriptText(store.db, { sessionDbId, promptNumber: 1, role: 'assistant', text: 'मेरा नाती आया।' });
+
+    const segment = readTranscriptSegment(store.db, observation(1), 'नीति');
+
+    expect(segment.mode).toBe('scoped');
+    expect(segment.chunks.map(chunk => chunk.role)).toEqual(['user']);
+  });
+
   it('matches composed kana against decomposed evidence without changing the returned text', () => {
     const source = 'ビルドが失敗しました。'.normalize('NFD');
     saveTranscriptText(store.db, { sessionDbId, promptNumber: 1, role: 'user', text: '何が起きましたか？' });

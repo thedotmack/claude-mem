@@ -40,7 +40,7 @@ function searchText(text: string): string {
 
 /** Word tokens from normalized text; one-letter tokens say nothing about a match. */
 function terms(text: string): string[] {
-  return (text.match(/[\p{L}\p{N}_]+/gu) ?? []).filter(term => term.length > 1);
+  return (text.match(/[\p{L}\p{N}_][\p{L}\p{N}\p{M}_]*/gu) ?? []).filter(term => term.length > 1);
 }
 
 /**
