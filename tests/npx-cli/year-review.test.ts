@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { runYearReview } from '../../src/npx-cli/commands/year-review.js';
+import { runYearReview, yearReviewScriptArgs } from '../../src/npx-cli/commands/year-review.js';
 
 describe('npx claude-mem 2026', () => {
   test('prints usage for --help without running the renderer', () => {
@@ -18,10 +18,18 @@ describe('npx claude-mem 2026', () => {
     expect(lines.join('\n')).not.toMatch(/private recap/i);
   });
 
-  test('refuses any argument other than --no-open and --with-titles', () => {
+  test('repeated --with-titles still forwards exactly one renderer flag', () => {
+    expect(yearReviewScriptArgs(['--with-titles', '--with-titles'])).toEqual(['--with-titles']);
+    expect(yearReviewScriptArgs(['--with-titles', '--no-open', '--with-titles'])).toEqual(['--with-titles']);
+    expect(yearReviewScriptArgs(['--no-open'])).toEqual([]);
+  });
+
+  test('rejects unknown arguments and mixed menu actions', () => {
     const original = console.error;
     console.error = () => {};
     try {
+      expect(runYearReview(['--menu', '--dismiss'])).toBe(2);
+      expect(runYearReview(['--menu', '--no-open'])).toBe(2);
       expect(runYearReview(['--upload'])).toBe(2);
       expect(runYearReview(['--no-open', '--with-titles', 'extra'])).toBe(2);
     } finally {
