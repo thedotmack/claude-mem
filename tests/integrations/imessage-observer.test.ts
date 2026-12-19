@@ -100,6 +100,15 @@ describe('ChatWindowBatcher', () => {
     ]);
   });
 
+  it('keeps whole characters when a tapback quote is shortened', () => {
+    const batcher = new ChatWindowBatcher();
+    // 76 letters, then an emoji whose two UTF-16 halves straddle the 77-unit cut.
+    batcher.add(message('a', t0, `${'a'.repeat(76)}😀 and the rest of a long message`));
+    batcher.add({ type: 'reaction', chatGuid: 'any;+;g', messageGuid: 'a', sender: '+15551230002', isFromMe: false, reaction: 'like', occurredAt: new Date(t0 + 1000) });
+    const [window] = windows(batcher.tick(t0 + 20 * MIN));
+    expect(window!.entries[1]!.text).toBe(`liked "${'a'.repeat(76)}..."`);
+  });
+
   it('starts the window clock again when an unsend empties the window', () => {
     const batcher = new ChatWindowBatcher({ quietMs: 10 * MIN, maxEntries: 50, maxWindowMs: 30 * MIN, conversationGapMs: 4 * 60 * MIN });
     batcher.add(message('a', t0));
