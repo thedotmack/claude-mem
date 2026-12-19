@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test';
+import { describe, expect, it, setSystemTime } from 'bun:test';
 import { classifyOpenAICompatError } from '../../src/services/worker/OpenAICompatProvider.js';
 import { classifyOpenRouterError } from '../../src/services/worker/OpenRouterProvider.js';
 import { parseRetryAfterMs, withRetry } from '../../src/services/worker/retry.js';
@@ -18,6 +18,19 @@ describe('finite Retry-After hints', () => {
   }
 
   for (const [name, parse] of [['worker', parseRetryAfterMs], ['server', parseServerRetryAfterMs]] as const) {
+    it(`${name} reads an asctime Retry-After as UTC outside the UTC time zone`, () => {
+      const previous = process.env.TZ;
+      try {
+        process.env.TZ = 'America/New_York';
+        setSystemTime(new Date('1994-11-06T08:49:30Z'));
+        expect(parse('Sun Nov  6 08:49:37 1994')).toBe(7_000);
+      } finally {
+        setSystemTime();
+        if (previous === undefined) delete process.env.TZ;
+        else process.env.TZ = previous;
+      }
+    });
+
     it(`${name} ignores malformed values instead of retrying at once`, () => {
       // Each of these used to parse: " " as 0 s, "0x10" as 16 s, "1e3" as 1000 s,
       // and "-1" / "-5" through Date.parse as a past date, so a 0 ms retry.
