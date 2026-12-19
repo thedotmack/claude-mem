@@ -3,6 +3,7 @@ import { gzipSync, gunzipSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
 import { transcriptEventSchema, type TranscriptEvent } from '../../shared/archived-turn.js';
 import { stripMemoryTags } from '../../utils/tag-stripping.js';
+import { retainTextHeadTail } from '../../shared/text-truncation.js';
 import { chunkTranscriptText } from './transcript-segments.js';
 import { projectScopeSql } from './project-read-keys.js';
 import {
@@ -256,8 +257,10 @@ export function searchArchivedEvents(db: Database, options: Search): ArchiveHit[
       const lower = text.toLowerCase();
       const indices = words.map(w => lower.indexOf(w)).filter(i=>i>=0);
       const start = Math.max(0, (indices.length ? Math.min(...indices) : 0) - 180);
+      // Neither end of the window may fall inside a surrogate pair.
+      const { tail } = retainTextHeadTail(text, 0, text.length - start);
       hits.set(row.id, {
-        ...address, excerpt: text.slice(start, start+640), partial: !!row.partial,
+        ...address, excerpt: retainTextHeadTail(tail, 640, 0).head, partial: !!row.partial,
         sourceObservationIds: listSourceObservationIds(db, row.session_db_id, row.prompt_number),
         ...(metaObservation && {metaObservation}),
       });

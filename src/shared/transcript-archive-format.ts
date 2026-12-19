@@ -1,9 +1,11 @@
+import { retainTextHeadTail } from './text-truncation.js';
+
 /** Keep evidence separate from ranked memory and never expose full archive records in a search. */
 const row = (value: unknown): Record<string, unknown> =>
   value !== null && typeof value === 'object' ? value as Record<string, unknown> : {};
 const quote = (value: unknown, max = 240): string => {
   const text = typeof value === 'string' ? value.replace(/\s+/g, ' ') : '';
-  return JSON.stringify(text.length > max ? text.slice(0, max) + '…' : text);
+  return JSON.stringify(text.length > max ? retainTextHeadTail(text, max, 0).head + '…' : text);
 };
 const id = (value: unknown): string => Number.isSafeInteger(value) ? String(value) : '?';
 const ids = (value: unknown, prefix = ''): string => Array.isArray(value) && value.length
