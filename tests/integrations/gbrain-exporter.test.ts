@@ -179,14 +179,24 @@ describe('gbrain page mapping', () => {
     expect(bare.markdown).toContain('title: "Observation #7"');
   });
 
+  it('keeps the title valid when a character crosses the field limit', () => {
+    const title = 'x'.repeat(399) + '𠮷';
+    const page = buildGbrainObservationWrite(record({ observation: { ...observation, title } }), 'source-a', 'claude-mem');
+    expect(page.markdown.isWellFormed()).toBe(true);
+  });
+
   it('truncates a very long page and keeps the project link', () => {
     const warnSpy = spyOn(logger, 'warn').mockImplementation(() => {});
     try {
-      const huge = buildGbrainObservationWrite(record({
-        observation: { ...observation, narrative: 'x'.repeat(GBRAIN_MAX_CONTENT_CHARS + 50) },
-      }), 'source-a', 'claude-mem', 500);
-      expect(huge.markdown.length).toBeLessThanOrEqual(500);
-      expect(huge.markdown).toContain(`[[claude-mem/projects/${gbrainProjectSegment('claude-mem')}]]`);
+      const input = record({
+        observation: { ...observation, narrative: '𠮷'.repeat(GBRAIN_MAX_CONTENT_CHARS) },
+      });
+      for (const limit of [500, 501]) {
+        const { markdown } = buildGbrainObservationWrite(input, 'source-a', 'claude-mem', limit);
+        expect(markdown.length).toBeLessThanOrEqual(limit);
+        expect(markdown.isWellFormed()).toBe(true);
+        expect(markdown).toContain(`[[claude-mem/projects/${gbrainProjectSegment('claude-mem')}]]`);
+      }
       expect(warnSpy).toHaveBeenCalled();
     } finally {
       warnSpy.mockRestore();
