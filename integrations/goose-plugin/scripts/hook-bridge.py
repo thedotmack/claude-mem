@@ -21,6 +21,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -36,6 +37,8 @@ LOCAL_API_TOKEN_HEADER = "X-Claude-Mem-Token"
 LEGACY_WINDOWS_WORKER_PORT = 37777
 # An empty private span: the worker marks the turn private and has no text to store.
 PRIVATE_TURN_MARKER = "<private></private>"
+# The tools goose itself treats as a shell (categorize_tool in its tool_hooks.rs).
+GOOSE_SHELL_TOOLS = {"shell", "bash", "exec", "run"}
 # Like the other Claude-Mem clients, never route worker requests through
 # HTTP_PROXY: they carry prompts and the local API token.
 WORKER_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -303,15 +306,12 @@ def tool_name_of(ctx: dict[str, Any], fallback: str) -> str:
     return fallback
 
 
-def as_text(value: Any) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, str):
-        return value
-    try:
-        return json.dumps(value, ensure_ascii=False)
-    except (TypeError, ValueError):
-        return str(value)
+def shared_tool_name(tool_name: str, tool_input: Any) -> str:
+    """The worker's name for a goose shell call, so CLAUDE_MEM_SKIP_BASH_PATTERNS applies to it."""
+    is_shell = tool_name.rsplit("__", 1)[-1] in GOOSE_SHELL_TOOLS
+    if is_shell and isinstance(tool_input, dict) and isinstance(tool_input.get("command"), str):
+        return "Bash"
+    return tool_name
 
 
 def forward_hook(event: str, ctx: dict[str, Any]) -> bool:
@@ -355,9 +355,11 @@ def forward_hook(event: str, ctx: dict[str, Any]) -> bool:
         response = ctx.get("tool_output")
         if event == "PostToolUseFailure" and not response:
             response = ctx.get("error")
+        native_name = tool_name_of(ctx, event)
         body = {
             "contentSessionId": session_id,
-            "tool_name": tool_name_of(ctx, event),
+            "tool_name": shared_tool_name(native_name, tool_input),
+            "native_tool_name": native_name,
             "tool_input": strip_private_value(tool_input if tool_input is not None else {}),
             "tool_response": strip_private_value(response if response is not None else ""),
             "cwd": cwd,
@@ -374,6 +376,9 @@ def forward_hook(event: str, ctx: dict[str, Any]) -> bool:
             "contentSessionId": session_id,
             "platformSource": PLATFORM_SOURCE,
             "cwd": cwd,
+            # Without a time the worker files the reply under the last public
+            # prompt, so the reply to a private prompt would be saved.
+            "enqueuedAtEpochMs": int(time.time() * 1000),
         }
         if isinstance(last_message, str) and last_message.strip():
             cleaned_message = strip_private_spans(last_message).strip()

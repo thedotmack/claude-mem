@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -223,6 +224,35 @@ class TestHookBridgeWorkerForwarding(unittest.TestCase):
         self.assertEqual(len(posted), 1)
         self.assertEqual(posted[0]["body"]["tool_use_id"], "call-1")
 
+    def test_other_tools_keep_their_goose_name(self) -> None:
+        self._run_hook(
+            "PostToolUse",
+            {
+                "event": "PostToolUse",
+                "session_id": "goose-session-edit",
+                "working_dir": "/work/repo-alpha",
+                "tool_name": "developer__edit",
+                "tool_input": {"path": "a.txt"},
+                "tool_output": "ok",
+            },
+        )
+        self.assertEqual(RecordingHandler.requests[0]["body"]["tool_name"], "developer__edit")
+
+    def test_stop_sends_its_time_so_a_private_turn_reply_is_dropped(self) -> None:
+        before = int(time.time() * 1000)
+        self._run_hook(
+            "Stop",
+            {
+                "event": "Stop",
+                "session_id": "goose-session-stop",
+                "working_dir": "/work/repo-alpha",
+                "last_assistant_message": "Done.",
+            },
+        )
+        body = RecordingHandler.requests[0]["body"]
+        self.assertEqual(body["last_assistant_message"], "Done.")
+        self.assertGreaterEqual(body["enqueuedAtEpochMs"], before)
+
     def test_worker_requests_ignore_the_environment_proxy(self) -> None:
         proxy = "http://127.0.0.1:1"
         self._run_hook(
@@ -272,7 +302,9 @@ class TestHookBridgeWorkerForwarding(unittest.TestCase):
         self.assertEqual(len(posted), 1)
         body = posted[0]["body"]
         self.assertEqual(body["contentSessionId"], "goose-session-2")
-        self.assertEqual(body["tool_name"], "developer__shell")
+        # The worker's shell exclusions match "Bash"; the goose name is kept beside it.
+        self.assertEqual(body["tool_name"], "Bash")
+        self.assertEqual(body["native_tool_name"], "developer__shell")
         self.assertEqual(body["tool_response"], "2 passed")
         self.assertNotIn("session_id", body)
 
