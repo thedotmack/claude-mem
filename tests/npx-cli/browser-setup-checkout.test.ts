@@ -188,6 +188,8 @@ describe('installer checkout loop', () => {
     await start();
     const runs: Array<(paid: boolean) => void> = [];
     const seen: string[] = [];
+    let restarted!: () => void;
+    const workerBack = new Promise<void>(resolve => { restarted = resolve; });
     const setup = runBrowserSetup({
       workerBaseUrl: origin, openBrowser: () => {}, log: { info: () => {}, warn: () => {} }, pollIntervalMs: 5,
       applyChoice: async () => 'go-awaiting-checkout',
@@ -201,7 +203,7 @@ describe('installer checkout loop', () => {
           const port = (server.address() as { port: number }).port;
           routes.close();
           await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
-          setTimeout(() => { void start(port); }, 30);
+          setTimeout(() => { void start(port).then(restarted); }, 30);
         },
       },
     });
@@ -215,10 +217,9 @@ describe('installer checkout loop', () => {
     await page('/api/setup/checkout');
     while (runs.length === 0) await Bun.sleep(5);
     runs.shift()!(true);
-    while (seen.length === 0) await Bun.sleep(5);
+    await workerBack;
     expect(seen).toEqual(['waiting/pending']);
     // The restarted worker kept the setup where it was, and finishing it still ends the installer's wait.
-    await Bun.sleep(80);
     await until(current => current.checkout?.state === 'paid');
     expect((await page('/api/setup/complete')).status).toBe(200);
     expect((await setup).checkoutPaid).toBe(true);
