@@ -364,6 +364,35 @@ describe('the API corpus agent answers on the selected provider', () => {
     });
   });
 
+  for (const { question, matches } of [{ question: 'provider', matches: 2 }, { question: 'quokka', matches: 0 }]) {
+    it(`keeps the newest evidence across seconds and milliseconds with ${matches} matches`, async () => {
+      await withSettings(OPENROUTER_SETTINGS, async (settingsPath) => {
+        const fetchMock = fakeFetch([chatAnswer('See #42.')]);
+        restoreFetch = fetchMock.restore;
+        const agent = new ApiCorpusAgent(createStore().store, 'openrouter', settingsPath);
+        // Each note fits on its own, but only one can reach the provider.
+        const narrative = 'details '.repeat(3200);
+        const older = '2026-04-14T00:00:00.000Z';
+        const newer = '2026-04-15T00:00:00.000Z';
+        const corpus = createCorpus({
+          observations: [
+            createObservation(41, 'Provider before migration', { narrative, created_at: older, created_at_epoch: Date.parse(older) }),
+            createObservation(42, 'Provider after migration', { narrative, created_at: newer, created_at_epoch: Date.parse(newer) / 1000 }),
+          ],
+        });
+        await agent.prime(corpus);
+
+        const result = await agent.query(corpus, question);
+
+        expect(result.observations_matching).toBe(matches);
+        expect(result.observations_sent).toBe(1);
+        const prompt = String(fetchMock.calls[0].body.messages[1].content);
+        expect(prompt).toContain('(#42)');
+        expect(prompt).not.toContain('(#41)');
+      });
+    });
+  }
+
   it('says so when only part of the matching observations fit the budget', async () => {
     await withSettings(OPENROUTER_SETTINGS, async (settingsPath) => {
       const fetchMock = fakeFetch([chatAnswer('Partial answer.')]);
