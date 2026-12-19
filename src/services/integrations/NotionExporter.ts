@@ -188,7 +188,14 @@ export function buildNotionProperties(record: NotionObservationRecord, titleProp
   const { observation, observationId } = record;
   const title = observation.title?.trim() || observation.subtitle?.trim() || `Observation #${observationId}`;
   const p = NOTION_PROPERTIES;
-  const concepts = [...new Set(observation.concepts.map(optionName).filter(Boolean))];
+  // Notion compares option names without regard to case. Keep the first spelling.
+  const byName = new Map<string, string>();
+  for (const concept of observation.concepts) {
+    const name = optionName(concept);
+    const key = name.toLowerCase();
+    if (name && !byName.has(key)) byName.set(key, name);
+  }
+  const concepts = [...byName.values()];
   if (concepts.length > MAX_ARRAY_ENTRIES) {
     logger.warn('NOTION', 'Observation has more concepts than Notion allows, exporting the first 100', {
       observationId,
