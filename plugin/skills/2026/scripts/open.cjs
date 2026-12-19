@@ -89,7 +89,7 @@ async function main() {
       'Claude-Mem needs Bun to read this device’s history. Repair the Claude-Mem installation and retry /2026.',
     );
   const args = ['--no-env-file', join(__dirname, 'review.mjs')];
-  if (['--with-titles', '--dismiss'].includes(option)) args.push(option);
+  if (['--with-titles', '--dismiss', '--from-panel'].includes(option)) args.push(option);
   const sub = spawnSync(bun, args, {
     cwd: __dirname,
     encoding: 'utf8',

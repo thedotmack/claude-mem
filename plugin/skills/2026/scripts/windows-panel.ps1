@@ -138,7 +138,14 @@ $timer.Add_Tick({
 $loop = [Windows.Threading.DispatcherFrame]::new()
 $window.Add_Closed({ $timer.Stop(); $loop.Continue = $false })
 if ([WrappedWindow]::GetForegroundWindow() -ne $ownerWindow) { return 'skip' }
+$display = @{ Shown = $false }
+$window.Add_ContentRendered({
+    $front = [WrappedWindow]::GetForegroundWindow()
+    if ($window.IsVisible -and ($front -eq $ownerWindow -or $front -eq $handle)) { $display.Shown = $true }
+})
 $window.Show()
 $timer.Start()
 [Windows.Threading.Dispatcher]::PushFrame($loop)
 if ($window.Tag) { Write-Output $window.Tag }
+elseif ($display.Shown) { Write-Output 'shown' }
+else { Write-Output 'skip' }

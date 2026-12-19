@@ -121,6 +121,7 @@ const EVENT_NAMES = [
   'work_state_usage_rollup',
   'search_performed',
   'skill_invoked',
+  'wrapped_2026_popup_shown',
   'hook_failed',
   'work_view_opened',
   'work_view_switched',
