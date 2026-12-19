@@ -32,6 +32,11 @@ export interface BrowserCheckout {
   reopen: (showCode: ShowDeviceCode) => void | Promise<void>;
   /** Why the latest run ended unpaid, for setup telemetry. */
   failureReason?: () => SetupCheckoutFailure | null;
+  /**
+   * Runs once the page has been told the checkout is paid. The worker reads Cloud Sync's settings only when it starts,
+   * so install.ts restarts it here: a person who closes the page or terminal on a later setup screen still syncs.
+   */
+  onPaid?: () => Promise<void>;
 }
 
 /** What the checkout needs of a pairing (install.ts InstallerOAuthPairing). `expiresAt` is epoch ms. */
@@ -377,6 +382,7 @@ export async function runBrowserSetup(deps: BrowserSetupDeps): Promise<BrowserSe
     if (checkoutPaid) await report(stage, null, 'paid');
     else await report(stage, failure ?? 'Checkout did not finish. Continue to open it again.', 'failed', null, deps.checkout!.failureReason?.() ?? 'unknown');
     if (!watcherOutcome.ok) throw watcherOutcome.error;
+    if (checkoutPaid) await deps.checkout!.onPaid?.();
   }
 }
 
