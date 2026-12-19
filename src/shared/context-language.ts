@@ -29,7 +29,7 @@ const chinese: Partial<typeof english> = {
   pointer: '查看 Claude-Mem 规则与工具：',
   title: '# Claude-Mem 规则与工具',
   timeline: '## 如何阅读启动时的时间线',
-  description: 'SessionStart 消息展示本项目最近的 claude-mem 记录，按天分组，从早到晚排列，最新的记录在最后。',
+  description: 'SessionStart 消息展示本项目最近的 claude-mem 记录，按天分组，从旧到新排列，最新的记录在最后。',
   format: '格式：ID 时间 类型 标题（时间栏中的 `"` 表示与上一行相同）',
   legend: '图例：',
   mode: '模式：',

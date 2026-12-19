@@ -26,6 +26,7 @@ import {
   refreshAgent,
   stripUnsafeChars,
 } from '../scripts/grok-bot-session-inject.mjs';
+import { contextStrings } from '../src/shared/context-language.js';
 
 /**
  * The whole point of this shim is that the sand host parses what it writes.
@@ -268,6 +269,13 @@ describe('row grammar and slide-off window', () => {
   it('keeps summary IDs too', () => {
     const rows = parseTimelineRows('S10489 Session started (Sep 10, 2026)\n17001 1:18p ○ hello');
     expect(rows.map(row => row.id)).toEqual(['S10489', '17001']);
+  });
+
+  it('keeps the empty-state row in every startup language', () => {
+    for (const language of ['en', 'zh']) {
+      const { empty, pointer } = contextStrings(language);
+      expect(parseTimelineRows(`${pointer} ~/rules.md\n\n${empty}`)).toEqual([{ id: null, raw: empty }]);
+    }
   });
 
   it('ignores legend, day headers, and the CCS bucket title', () => {
