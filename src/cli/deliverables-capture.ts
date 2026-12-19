@@ -267,7 +267,9 @@ export function captureDeliverables(input: NormalizedHookInput, options: Capture
   if (!isDeliverablesCaptureEnabled(process.env.CLAUDE_MEM_DELIVERABLES_ENABLED ?? settings.CLAUDE_MEM_DELIVERABLES_ENABLED)) return null;
   // Server runtime has no local worker to record the copies; the bucket is a worker-runtime feature.
   if (resolveRuntimeContext().runtime === 'server') return null;
-  const remote = usesRemoteHookSpool(getWorkerHost(), 'auto', settings.CLAUDE_MEM_WORKER_URL);
+  // `filesystem` says how entries travel, not that a worker on another host can open this machine's copies.
+  const transport = settings.CLAUDE_MEM_HOOK_SPOOL_TRANSPORT?.trim().toLowerCase() === 'http' ? 'http' : 'auto';
+  const remote = usesRemoteHookSpool(getWorkerHost(), transport, settings.CLAUDE_MEM_WORKER_URL, settings.CLAUDE_MEM_WORKER_INGEST_TOKEN);
   if (remote && isProjectExcluded(cwd, settings.CLAUDE_MEM_EXCLUDED_PROJECTS)) return null;
 
   // The prompt that started the session's current turn decides its privacy, for a subagent's files too: they belong to

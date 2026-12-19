@@ -77,8 +77,18 @@ export const claudeCodeAdapter: PlatformAdapter = {
     }
     const source = r.source;
     const toolName = firstFilledString(r.tool_name, r.toolName);
+    // Claude Code names its session in `session_id`; Grok Build sends the
+    // camelCase `sessionId` on the same adapter. With none of them there is no
+    // session to record: the worker's ingest schema declares `contentSessionId`
+    // as `z.string().min(1)`, so the event would be refused with a 400. It
+    // becomes a logged skip here instead, the same way the other adapters
+    // already reject a missing session id.
+    const sessionId = firstFilledString(r.session_id, r.id, r.sessionId);
+    if (!sessionId) {
+      throw new AdapterRejectedInput('missing_session_id');
+    }
     return {
-      sessionId: r.session_id ?? r.id ?? r.sessionId,
+      sessionId,
       cwd,
       sessionSource: source === 'startup' || source === 'resume' || source === 'clear' || source === 'compact'
         ? source

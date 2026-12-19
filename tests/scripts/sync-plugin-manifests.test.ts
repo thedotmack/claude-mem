@@ -19,6 +19,7 @@ const rootVersionManifests = [
   'plugin/.qoder-plugin/plugin.json',
   'plugin/.devin-plugin/plugin.json',
   'claude-mem-cursor/.cursor-plugin/plugin.json',
+  'claude-mem-cloud/.cursor-plugin/plugin.json',
   'claude-mem-grok-bot/.cursor-plugin/plugin.json',
 ];
 

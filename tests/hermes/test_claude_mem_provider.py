@@ -136,6 +136,9 @@ class ProviderTest(unittest.TestCase):
         self.drain()
         self.assertEqual(self.fake.paths(), ["/api/sessions/init", "/api/sessions/observations", "/api/sessions/summarize"])
         init, observation, summary = (r["body"] for r in self.fake.requests)
+        timestamp = init.pop("telemetryPromptEpochMs")
+        self.assertIsInstance(timestamp, int)
+        self.assertGreater(timestamp, 0)
         self.assertEqual(init, {"contentSessionId": "sess-1", "prompt": "Fix the failing login test",
                                 "platformSource": "hermes", "cwd": self.cwd})
         self.assertEqual(observation["tool_name"], "terminal")

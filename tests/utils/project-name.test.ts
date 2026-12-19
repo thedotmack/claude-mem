@@ -59,6 +59,11 @@ describe('getProjectName', () => {
     expect(getProjectName(input)).toBe(expected);
   });
 
+  it.if(process.platform === 'win32')('names a Windows drive root written with either separator', () => {
+    expect(getProjectName('C:\\')).toBe('drive-C');
+    expect(getProjectName('C:/')).toBe('drive-C');
+  });
+
   describe('edge cases', () => {
     it('keeps the hook cwd when CLAUDE_PROJECT_DIR is unavailable', () => {
       expect(resolveHookProjectPath(SDK_TEMP_DIR_NAME)).toBe(SDK_TEMP_DIR_NAME);

@@ -10,7 +10,7 @@ import { getValueByPath, resolveFieldSpec, resolveFields, matchesRule, recordTim
 import { expandHomePath, shouldSuppressNativeCodexAgentsContext } from './config.js';
 import type { TranscriptSchema, WatchTarget, SchemaEvent } from './types.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
-import { projectsQueryString } from '../../shared/project-list.js';
+import { projectsQueryString, projectsQueryValues } from '../../shared/project-list.js';
 import { spoolHookEvent } from '../../cli/spool-hook-event.js';
 import { ingestObservation, ingestSummarize } from '../worker/http/shared.js';
 import { canonicalCaptureToolName } from '../../shared/capture-tool-names.js';
@@ -750,7 +750,11 @@ export class TranscriptEventProcessor {
     const context = getProjectContext(cwd);
     const projectsQuery = projectsQueryString(context.allProjects);
 
-    const contextUrl = `/api/context/inject?${projectsQuery}&platformSource=${encodeURIComponent(session.platformSource)}`;
+    // Several keys could be a whole timeline, so say they are one checkout's: its saved project rules need that.
+    const checkoutParam = context.allProjects.length > 1
+      ? projectsQueryValues(context.allProjects).map(value => `&checkoutProject=${encodeURIComponent(value)}`).join('')
+      : '';
+    const contextUrl = `/api/context/inject?${projectsQuery}&platformSource=${encodeURIComponent(session.platformSource)}${checkoutParam}`;
     const agentsPath = expandHomePath(watch.context.path ?? `${cwd}/AGENTS.md`);
 
     const resolvedAgentsPath = path.resolve(agentsPath);

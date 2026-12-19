@@ -131,7 +131,8 @@ export interface AgentRunResult {
 }
 
 export interface AgentRunnerDependencies {
-  detect: () => Promise<UsableAgent[]>;
+  /** The local agents named in `ids`, or every local agent when `ids` is absent. */
+  detect: (ids?: UsableAgentId[]) => Promise<UsableAgent[]>;
   query: typeof query;
   /** Environment for the agent process: the worker's isolated credentials, never tracked by claude-mem's own hooks.
    * Built fresh for every step: a run can outlive the OAuth access token it started with (Oct 22: the Mac slept
@@ -151,7 +152,7 @@ async function defaultEnv(agent: TaskAgentId): Promise<NodeJS.ProcessEnv> {
 }
 
 const defaultDependencies: AgentRunnerDependencies = {
-  detect: () => detectUsableAgents(),
+  detect: ids => detectUsableAgents({}, ids),
   query,
   buildEnv: defaultEnv,
   platform: () => process.platform,
@@ -283,7 +284,9 @@ interface CodexListedModel { slug?: string; visibility?: string; priority?: numb
  */
 export function codexModelForLogin(step: StepModel | undefined, env: NodeJS.ProcessEnv): StepModel | undefined {
   if (!step?.model) return step;
-  const home = env.CODEX_HOME || (env.HOME ? join(env.HOME, '.codex') : null);
+  // Windows has no HOME by default; Codex itself resolves ~/.codex from the user profile there.
+  const userHome = env.HOME || env.USERPROFILE;
+  const home = env.CODEX_HOME || (userHome ? join(userHome, '.codex') : null);
   if (!home) return step;
   let listed: CodexListedModel[];
   try { listed = JSON.parse(readFileSync(join(home, 'models_cache.json'), 'utf8')).models; }
@@ -620,10 +623,11 @@ export async function runAgentTask(task: AgentTask, overrides: Partial<AgentRunn
     return { state: 'waiting-for-agent', agent: null, result: null, error: WAITING_FOR_AGENT_REASON.noAgentAllowed, attempts: [] };
   }
   // The API agent is not a local CLI. Detecting one probes this machine's Claude Code, Codex and
-  // Gemini installs, which an API-only task has no use for.
+  // Gemini installs, which an API-only task has no use for. A task limited to some local agents
+  // detects only those: another agent's check (Gemini's starts its CLI) cannot hold up this run.
   const wantsApi = task.allowedAgents?.includes('api') ?? false;
-  const localAllowed = task.allowedAgents ? task.allowedAgents.filter(agent => agent !== 'api') : undefined;
-  const detected = localAllowed?.length === 0 ? [] : (await dependencies.detect())
+  const localAllowed = task.allowedAgents ? task.allowedAgents.filter((agent): agent is UsableAgentId => agent !== 'api') : undefined;
+  const detected = localAllowed?.length === 0 ? [] : (await dependencies.detect(localAllowed))
     .filter(agent => agent.authenticated && agent.path)
     .filter(agent => !localAllowed || localAllowed.includes(agent.id));
   // The API provider is usable only when it is configured. When it is not, the agent is left out

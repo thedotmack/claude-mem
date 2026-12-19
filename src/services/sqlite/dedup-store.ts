@@ -13,8 +13,10 @@ import { createHash } from 'crypto';
 import type { Database } from 'bun:sqlite';
 import { exactTitleMatch, normalizeTitle, tokenizeWs } from '../dedup/normalize.js';
 import { streamRows } from './stream-rows.js';
+import { asMs, MILLIS_EPOCH_FLOOR } from '../telemetry/common.js';
+import { epochMs } from '../../shared/epoch-ms.js';
 import { buildIdfFn, idf } from '../dedup/idf.js';
-import { classifyPair, type ClassifyThresholds } from '../dedup/nearDuplicate.js';
+import type { ClassifyThresholds, PairClassification } from '../dedup/nearDuplicate.js';
 import { logger } from '../../utils/logger.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
 import { isSubagentEvent } from '../../shared/subagent-predicate.js';
@@ -74,7 +76,11 @@ export function findTier0Canonical(
   if (normKey === null) return null;
   const statement = db.prepare(
     'SELECT id, title, occurrence_count, created_at_epoch FROM observations ' +
-    'WHERE project = ? AND title_norm_key = ? ORDER BY created_at_epoch ASC, id ASC'
+    'WHERE project = ? AND title_norm_key = ? ' +
+    // A legacy seconds row is about a thousand times smaller than any millisecond row, so a raw
+    // ASC would file a 2025 row as older than a 2023 one and hand every later duplicate to it.
+    // The index narrows to this project and title key first, so ordering the instant costs nothing.
+    `ORDER BY ${asMs('created_at_epoch')} ASC, id ASC`
   );
   try {
     for (const value of streamRows(statement, project, normKey)) {
@@ -111,6 +117,88 @@ export function bumpTokenDf(db: Database, project: string, title: string | null 
  */
 function vetoThetaFor(idfVetoDf: number, docCount: number): number {
   return idf(idfVetoDf + 1, docCount);
+}
+
+interface PreparedTitle {
+  readonly raw: string;
+  readonly norm: string;
+  readonly tokens: string[];
+  readonly weights: Float64Array;
+  readonly tokenMap: Map<string, number>;
+  readonly normSq: number;
+  readonly vetoTokens: string[];
+}
+
+function prepareTitle(
+  raw: string,
+  idfFn: (t: string) => number,
+  vetoThetaIdf: number,
+  uniqueTokens: Iterable<string>,
+): PreparedTitle {
+  const norm = normalizeTitle(raw);
+  const tokenMap = new Map<string, number>();
+  const tokens: string[] = [];
+  for (const token of uniqueTokens) {
+    if (tokenMap.has(token)) continue;
+    const weight = idfFn(token);
+    tokenMap.set(token, weight);
+    tokens.push(token);
+  }
+  const weights = new Float64Array(tokens.length);
+  let normSq = 0;
+  const vetoTokens: string[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    const weight = tokenMap.get(token)!;
+    weights[i] = weight;
+    normSq += weight * weight;
+    if (weight > vetoThetaIdf) vetoTokens.push(token);
+  }
+  return { raw, norm, tokens, weights, tokenMap, normSq, vetoTokens };
+}
+
+function classifyPreparedPair(
+  a: PreparedTitle,
+  b: PreparedTitle,
+  thresholds: ClassifyThresholds,
+): PairClassification {
+  if (a.norm !== '' && a.norm === b.norm && exactTitleMatch(a.raw, b.raw)) {
+    return { tier: 'exact', method: 'exact', score: 1 };
+  }
+  const minShared = thresholds.minSharedTokens ?? 2;
+  const aTokens = a.tokens;
+  const bMap = b.tokenMap;
+  if (aTokens.length < minShared || bMap.size < minShared) {
+    return { tier: 'none', method: 'none', score: 0 };
+  }
+  // A discriminating symmetric-difference token always forces 'none' regardless of cosine.
+  const aVeto = a.vetoTokens;
+  for (let i = 0; i < aVeto.length; i++) {
+    if (!bMap.has(aVeto[i])) return { tier: 'none', method: 'none', score: 0 };
+  }
+  const aMap = a.tokenMap;
+  const bVeto = b.vetoTokens;
+  for (let i = 0; i < bVeto.length; i++) {
+    if (!aMap.has(bVeto[i])) return { tier: 'none', method: 'none', score: 0 };
+  }
+  const aWeights = a.weights;
+  let shared = 0;
+  let dot = 0;
+  for (let i = 0; i < aTokens.length; i++) {
+    const wb = bMap.get(aTokens[i]);
+    if (wb !== undefined) {
+      shared++;
+      dot += aWeights[i] * wb;
+    }
+  }
+  if (shared < minShared) {
+    return { tier: 'none', method: 'none', score: 0 };
+  }
+  const score = (a.normSq === 0 || b.normSq === 0) ? 0 : dot / Math.sqrt(a.normSq * b.normSq);
+  if (score >= thresholds.cosineThreshold) {
+    return { tier: 'candidate', method: 'idf_cosine', score };
+  }
+  return { tier: 'none', method: 'none', score: 0 };
 }
 
 /** Project document count (0 if the project has no dedup_meta row yet). */
@@ -229,14 +317,14 @@ export function sweepProjectCandidates(db: Database, project: string, cfg: Dedup
   const df = new Map<string, number>();
   for (const set of tokensPerRow) for (const t of set) df.set(t, (df.get(t) ?? 0) + 1);
   const maxPostingDf = Math.max(2, Math.ceil(Math.sqrt(rows.length)) * 4); // bound postings (skip ultra-common tokens)
-  const postings = new Map<string, number[]>();
+  const postings = new Map<string, { ids: number[]; cursor: number }>();
   tokensPerRow.forEach((set, i) => {
     for (const t of set) {
       const d = df.get(t)!;
       if (d < 2 || d > maxPostingDf) continue;
-      let list = postings.get(t);
-      if (!list) { list = []; postings.set(t, list); }
-      list.push(i);
+      let entry = postings.get(t);
+      if (!entry) { entry = { ids: [], cursor: 0 }; postings.set(t, entry); }
+      entry.ids.push(i);
     }
   });
   const ins = candidateInsert(db);
@@ -245,26 +333,41 @@ export function sweepProjectCandidates(db: Database, project: string, cfg: Dedup
   let count = 0;
   // Bound the working pair counts to one title, rather than retaining every
   // pair in the corpus until classification begins. Posting lists remain
-  // sorted by row index, so only later rows can produce a new pair.
-  const shared = new Map<number, number>();
+  // sorted by row index, so a per-posting cursor skips earlier rows in O(1)
+  // amortized time as `i` advances monotonically.
+  const sharedCounts = new Uint32Array(rows.length);
+  const touched: number[] = [];
+  const prepared = new Array<PreparedTitle | undefined>(rows.length);
   for (let i = 0; i < rows.length; i++) {
-    shared.clear();
     for (const token of tokensPerRow[i]) {
-      const ids = postings.get(token);
-      if (!ids) continue;
-      for (const j of ids) {
-        if (j > i) shared.set(j, (shared.get(j) ?? 0) + 1);
+      const entry = postings.get(token);
+      if (!entry) continue;
+      const { ids } = entry;
+      while (entry.cursor < ids.length && ids[entry.cursor] <= i) entry.cursor++;
+      for (let k = entry.cursor; k < ids.length; k++) {
+        const j = ids[k];
+        const prev = sharedCounts[j];
+        if (prev === 0) touched.push(j);
+        sharedCounts[j] = prev + 1;
       }
     }
-    for (const [j, sh] of shared) {
+    if (touched.length === 0) continue;
+    let prepI: PreparedTitle | undefined;
+    for (let t = 0; t < touched.length; t++) {
+      const j = touched[t];
+      const sh = sharedCounts[j];
+      sharedCounts[j] = 0;
       if (sh < cfg.minSharedTokens) continue;
-      const c = classifyPair(rows[i].title, rows[j].title, idfFn, thresholds);
+      prepI ??= (prepared[i] ??= prepareTitle(rows[i].title, idfFn, thresholds.vetoThetaIdf, tokensPerRow[i]));
+      const prepJ = (prepared[j] ??= prepareTitle(rows[j].title, idfFn, thresholds.vetoThetaIdf, tokensPerRow[j]));
+      const c = classifyPreparedPair(prepI, prepJ, thresholds);
       if (c.tier === 'candidate') {
         // Count only rows actually persisted — INSERT OR IGNORE returns changes=0 on a
         // UNIQUE conflict (already-flagged pair), so re-runs report 0, not a phantom count.
         count += ins.run(rows[j].id, rows[i].id, project, c.method, c.score, 'pending', nowIso, nowEpoch).changes;
       }
     }
+    touched.length = 0;
   }
   return count;
 }
@@ -281,8 +384,9 @@ export function runDedupScan(db: Database, cfg: DedupRuntimeConfig): { project: 
 
 /**
  * Tier-1 (review-only) near-duplicate scan for a freshly-inserted observation.
- * Compares its title against up to `maxScan` recent same-project titles and
- * persists any 'candidate' verdicts into observation_dedup_candidates
+ * Compares its title against up to `maxScan` recent same-project titles — read
+ * as one bounded window per epoch unit — and persists any 'candidate' verdicts
+ * into observation_dedup_candidates
  * (INSERT OR IGNORE — UNIQUE(observation_id,duplicate_of_id) dedups). NEVER
  * merges. The full-corpus sweep is the offline dedup-scan command. Returns the
  * number of candidates persisted.
@@ -295,13 +399,28 @@ export function recordTier1Candidates(
   cfg: DedupRuntimeConfig
 ): number {
   if (!title) return 0;
-  const rows = db.prepare(
-    'SELECT id, title FROM observations WHERE project = ? AND id != ? AND title IS NOT NULL ' +
+  // One raw DESC window pushes the newest legacy rows past the limit — a seconds value is about a
+  // thousand times smaller than every millisecond one — so read each unit through its own index
+  // seek and keep the newest `maxScan` of the union.
+  const window = (range: '<' | '>=') => db.prepare(
+    'SELECT id, title, created_at_epoch FROM observations ' +
+    'WHERE project = ? AND id != ? AND title IS NOT NULL ' +
+    `AND created_at_epoch ${range} ${MILLIS_EPOCH_FLOOR} ` +
     'ORDER BY created_at_epoch DESC, id DESC LIMIT ?'
-  ).all(project, newObsId, cfg.maxScan) as { id: number; title: string }[];
+  ).all(project, newObsId, cfg.maxScan) as { id: number; title: string; created_at_epoch: number }[];
+  const recent = window('>=');
+  const legacy = window('<');
+  const rows = [...recent, ...legacy]
+    .sort((a, b) => epochMs(b.created_at_epoch) - epochMs(a.created_at_epoch) || b.id - a.id)
+    .slice(0, cfg.maxScan);
   if (rows.length === 0) return 0;
-  const tokens = new Set(tokenizeWs(title));
-  for (const row of rows) for (const token of tokenizeWs(row.title)) tokens.add(token);
+  const newTokens = tokenizeWs(title);
+  const tokens = new Set(newTokens);
+  const rowTokens = rows.map(row => {
+    const rt = tokenizeWs(row.title);
+    for (const token of rt) tokens.add(token);
+    return rt;
+  });
   const { idfFn, docCount } = buildProjectIdf(db, project, tokens);
   const thresholds: ClassifyThresholds = {
     cosineThreshold: cfg.cosineThreshold,
@@ -314,13 +433,17 @@ export function recordTier1Candidates(
   const ins = candidateInsert(db);
   const nowIso = new Date().toISOString();
   const nowEpoch = Date.now();
+  const prepNew = prepareTitle(title, idfFn, thresholds.vetoThetaIdf, newTokens);
   let count = 0;
-  for (const r of rows) {
-    const c = classifyPair(title, r.title, idfFn, thresholds);
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    const prepRow = prepareTitle(r.title, idfFn, thresholds.vetoThetaIdf, rowTokens[i]);
+    const c = classifyPreparedPair(prepNew, prepRow, thresholds);
     if (c.tier === 'candidate') {
       // Count only newly-persisted rows (INSERT OR IGNORE → changes=0 on a UNIQUE conflict).
       count += ins.run(newObsId, r.id, project, c.method, c.score, 'pending', nowIso, nowEpoch).changes;
     }
   }
+
   return count;
 }

@@ -41,7 +41,6 @@ describe('session-init reopens a continued session (#4080)', () => {
     const dbManager = {
       getSessionStore: () => store,
       getCloudSync: () => undefined,
-      getChromaSync: () => undefined,
     };
     const sessionManager = { getSession: () => undefined };
     return new SessionRoutes(

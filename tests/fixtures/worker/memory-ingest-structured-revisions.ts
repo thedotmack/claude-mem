@@ -16,7 +16,7 @@ const store = new SessionStore(join(dataDir, 'memory.db'));
 let calls = 0;
 const originalStore = store.storeObservation.bind(store);
 store.storeObservation = (...args: Parameters<typeof originalStore>) => { calls++; return originalStore(...args); };
-const manager = { getSessionStore: () => store, getChromaSync: () => null, getCloudSync: () => null };
+const manager = { getSessionStore: () => store, getCloudSync: () => null };
 const app = express();
 app.use(express.json());
 new MemoryIngestRoutes(manager as any).setupRoutes(app);

@@ -25,7 +25,7 @@ let reads: ReturnType<typeof spyOn>;
 let errors: ReturnType<typeof spyOn>;
 
 beforeEach(async () => {
-  const settings = { ...SettingsDefaultsManager.getAllDefaults(), CLAUDE_MEM_CHROMA_ENABLED: 'false' };
+  const settings = { ...SettingsDefaultsManager.getAllDefaults(), CLAUDE_MEM_SEARCH_BY_MEANING: 'false' };
   spyOn(SettingsDefaultsManager, 'loadFromFile').mockReturnValue(settings);
   spyOn(logger, 'info').mockImplementation(() => {});
   spyOn(logger, 'warn').mockImplementation(() => {});

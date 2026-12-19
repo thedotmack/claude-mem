@@ -27,12 +27,25 @@ export const CONTEXT_READ_REQUEST_TIMEOUT_MS = 120_000;
  */
 export const CONTEXT_READ_TERMINATE_TIMEOUT_MS = 2_000;
 
+/**
+ * Timed-out reads of one method that may still be running before that method is
+ * refused (#7399). terminate() does not stop a SQLite statement: the thread
+ * holds a core until the statement ends. One stuck read gets another try on a
+ * new reader, so a single hang never turns a method off. When that one gets
+ * stuck too, the method itself is slow, and another thread would only slow it
+ * further. Other methods keep their reader, so slow searches never cost a
+ * session its context.
+ */
+const MAX_STUCK_READS_PER_METHOD = 2;
+
 export type ContextReadMethod = keyof ContextReadMethods;
 
 /**
  * The reader retired after a read ran past the deadline. Every read pending on
  * that reader gets this error, and it names the read that timed out: the
  * oldest one, which the reader was running because it answers in order.
+ * The message carries that read's method and its queued/running split (#7399),
+ * so the log line alone tells a slow statement from time spent in the queue.
  */
 export class ContextReadTimeoutError extends Error {
   constructor(
@@ -42,9 +55,29 @@ export class ContextReadTimeoutError extends Error {
     readonly queuedMs: number,
     readonly runningMs: number,
   ) {
-    super(`Context reader timed out after ${timeoutMs}ms`);
+    super(`Context reader timed out after ${timeoutMs}ms (method=${method}, queued=${queuedMs}ms, running=${runningMs}ms)`);
     this.name = 'ContextReadTimeoutError';
   }
+}
+
+/** Refused at once: earlier reads of this method timed out and are still running. */
+export class ContextReadPausedError extends Error {
+  constructor(readonly method: ContextReadMethod) {
+    super(`Context ${method} reads are paused: ${MAX_STUCK_READS_PER_METHOD} timed-out ones are still running. They resume when one finishes, or after "npx claude-mem restart"`);
+    this.name = 'ContextReadPausedError';
+  }
+}
+
+/**
+ * Log fields for a read that ran past the deadline or was refused behind ones
+ * that did, else null. Both are expected on a slow store, so callers log them as
+ * a warning and leave error tracking to real failures.
+ */
+export function slowContextReadFields(error: unknown): Record<string, unknown> | null {
+  if (error instanceof ContextReadTimeoutError) {
+    return { method: error.method, queuedMs: error.queuedMs, runningMs: error.runningMs };
+  }
+  return error instanceof ContextReadPausedError ? { method: error.method, paused: true } : null;
 }
 
 type PendingRead = {
@@ -75,6 +108,8 @@ function unrefTimer(timer: ReturnType<typeof setTimeout>): void {
 export class ContextReadWorkerClient {
   private worker: ContextReadWorkerHandle | null = null;
   private readonly pending = new Map<number, PendingRead>();
+  /** Timed-out readers whose terminate() has not settled, so their thread still runs, and the read each is stuck in. */
+  private readonly stuckReaders = new Map<ContextReadWorkerHandle, ContextReadMethod>();
   private nextId = 0;
   private closed = false;
   private timeoutListener: ((error: ContextReadTimeoutError) => void) | null = null;
@@ -176,6 +211,8 @@ export class ContextReadWorkerClient {
     input: ContextReadMethods[Method]['input'],
   ): Promise<ContextReadMethods[Method]['result']> {
     if (this.pending.size >= MAX_PENDING_READS) return Promise.reject(new Error('Context reader queue is full'));
+    const stuckReads = [...this.stuckReaders.values()].filter(stuck => stuck === method).length;
+    if (stuckReads >= MAX_STUCK_READS_PER_METHOD) return Promise.reject(new ContextReadPausedError(method));
     const worker = this.getWorker();
     const id = ++this.nextId;
     const queuedAt = Date.now();
@@ -212,9 +249,10 @@ export class ContextReadWorkerClient {
     this.detachWorker(worker, error);
   }
 
-  private retireWorker(worker: ContextReadWorkerHandle, error: Error): boolean {
+  private retireWorker(worker: ContextReadWorkerHandle, error: ContextReadTimeoutError): boolean {
     if (!this.detachWorker(worker, error)) return false;
     worker.unref();
+    this.stuckReaders.set(worker, error.method);
     void this.boundedTerminate(worker);
     return true;
   }
@@ -248,6 +286,7 @@ export class ContextReadWorkerClient {
     } catch {
       terminated = Promise.resolve();
     }
+    void terminated.then(() => this.stuckReaders.delete(worker));
     return Promise.race([terminated, timeout]).finally(() => {
       if (timer !== undefined) clearTimeout(timer);
     });

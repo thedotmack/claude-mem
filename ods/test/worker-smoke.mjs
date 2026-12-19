@@ -34,7 +34,7 @@ await new Promise(resolve => reservation.close(resolve));
 const env = { ...process.env,
   CLAUDE_MEM_DATA_DIR: path.join(temp, 'memory'), CLAUDE_CONFIG_DIR: path.join(temp, 'claude'),
   CLAUDE_MEM_WORKER_HOST: '127.0.0.1', CLAUDE_MEM_WORKER_PORT: String(workerPort),
-  CLAUDE_MEM_CHROMA_ENABLED: 'false', CLAUDE_MEM_TELEMETRY: 'false', DO_NOT_TRACK: '1',
+  CLAUDE_MEM_SEARCH_BY_MEANING: 'false', CLAUDE_MEM_TELEMETRY: 'false', DO_NOT_TRACK: '1',
   CLAUDE_MEM_WELCOME_HINT_ENABLED: 'false', CLAUDE_MEM_WORK_STATE_ENABLED: 'false',
   CLAUDE_MEM_PROVIDER: 'openai-compatible', CLAUDE_MEM_OPENAI_COMPAT_PRESET: 'custom',
   CLAUDE_MEM_OPENAI_COMPAT_BASE_URL: `http://127.0.0.1:${observerPort}/v1`,

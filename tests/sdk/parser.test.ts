@@ -108,8 +108,18 @@ describe('parseAgentXml — observations', () => {
     expect(result[0].title).toBe('Example observation');
   });
 
-  it('leaves bracketed and partially wrapped titles untouched (#3907)', () => {
-    for (const title of ['[Example observation]', '**title**: Example', '[**title**: ]', '[**subtitle**: x]']) {
+  it('unwraps a partial emitted-field label echo in title (#3907 follow-up)', () => {
+    const xml = `<observation>
+      <type>discovery</type>
+      <title>**title**: Partially wrapped</title>
+      <narrative>Some narrative.</narrative>
+    </observation>`;
+
+    expect(expectObservation(xml)[0].title).toBe('Partially wrapped');
+  });
+
+  it('leaves a field label quoted mid-title and a label-only title untouched (#3907)', () => {
+    for (const title of ['Notes on **title**: usage', '**title**:', '**Title**: Case Variant']) {
       const xml = `<observation>
         <type>discovery</type>
         <title>${title}</title>
@@ -118,6 +128,48 @@ describe('parseAgentXml — observations', () => {
 
       expect(expectObservation(xml)[0].title).toBe(title);
     }
+  });
+
+  it('leaves bracketed titles untouched; partial echo of the emitting field unwrapped (#3907 amended by #3947 precedent)', () => {
+    for (const title of ['[Example observation]', '[**title**: ]', '[**subtitle**: x]']) {
+      const xml = `<observation>
+        <type>discovery</type>
+        <title>${title}</title>
+        <narrative>Some narrative.</narrative>
+      </observation>`;
+
+      expect(expectObservation(xml)[0].title).toBe(title);
+    }
+  });
+
+  it('unwraps complete label wrappers on non-title scalar fields (#3947 generalized)', () => {
+    const xml = `<observation><type>discovery</type><title>T</title><subtitle>[**subtitle**: S]</subtitle><narrative>[**narrative**: N]</narrative></observation>`;
+    const [obs] = expectObservation(xml);
+    expect(obs.subtitle).toBe('S');
+    expect(obs.narrative).toBe('N');
+  });
+
+  it('leaves partial label echo on non-title fields stored as-is (rendering heals display)', () => {
+    const xml = `<observation><type>discovery</type><title>T</title><subtitle>**subtitle**: S</subtitle><narrative>N.</narrative></observation>`;
+    expect(expectObservation(xml)[0].subtitle).toBe('**subtitle**: S');
+  });
+
+  it('unwraps complete label wrappers inside array elements', () => {
+    const xml = `<observation><type>discovery</type><title>T</title><narrative>N.</narrative><facts><fact>[**fact**: F1]</fact></facts><concepts><concept>[**concept**: pattern]</concept></concepts><files_read><file>[**file**: src/a.ts]</file></files_read></observation>`;
+    const [obs] = expectObservation(xml);
+    expect(obs.facts).toContain('F1');
+    expect(obs.concepts).toContain('pattern');
+    expect(obs.concepts.join(' ')).not.toContain('**concept**');
+    expect(obs.files_read.join(' ')).toContain('src/a.ts');
+    expect(obs.files_read.join(' ')).not.toContain('**file**');
+  });
+
+  it('two XMLs differing only by the title wrapper form parse to the same title (hash inputs converge)', () => {
+    const bare = `<observation><type>discovery</type><title>Example</title><narrative>N.</narrative></observation>`;
+    const wrapped = `<observation><type>discovery</type><title>[**title**: Example]</title><narrative>N.</narrative></observation>`;
+    const partial = `<observation><type>discovery</type><title>**title**: Example</title><narrative>N.</narrative></observation>`;
+    expect(expectObservation(wrapped)[0].title).toBe(expectObservation(bare)[0].title);
+    expect(expectObservation(partial)[0].title).toBe(expectObservation(bare)[0].title);
   });
 
   it('returns a populated observation when only narrative is present (no title)', () => {
@@ -560,6 +612,73 @@ describe('parseAgentXml — observation type against the mode enum', () => {
 
     expect(result).toHaveLength(1);
     expect(result[0].type).toBe('refactor');
+  });
+});
+
+// #3606: observers put concept keywords (`gotcha`, `pattern`) in <type>.
+// Context injection only loads declared types, so those notes were saved but
+// never injected, and the type-equals-concept filter stripped the keyword too.
+describe('parseAgentXml — concept keyword emitted as the type (#3606)', () => {
+  function useMode(types: string[], concepts: string[]) {
+    const modeManager = ModeManager.getInstance() as unknown as { activeMode: unknown };
+    modeManager.activeMode = {
+      observation_types: types.map(id => ({ id })),
+      observation_concepts: concepts.map(id => ({ id })),
+    };
+  }
+
+  it('files a concept-keyword type as discovery and keeps the keyword as a concept', () => {
+    useMode(['bugfix', 'discovery'], ['gotcha', 'pattern']);
+    const result = expectObservation(`<observation>
+      <type>gotcha</type>
+      <title>Inline comments need a space before #</title>
+      <concepts><concept>problem-solution</concept></concepts>
+    </observation>`);
+
+    expect(result).toHaveLength(1);
+    expect(result[0].type).toBe('discovery');
+    expect(result[0].concepts).toEqual(['problem-solution', 'gotcha']);
+  });
+
+  it('keeps the keyword once when it is also listed as a concept', () => {
+    useMode(['bugfix', 'discovery'], ['gotcha', 'pattern']);
+    const result = expectObservation(`<observation>
+      <type>pattern</type>
+      <title>Reusable retry wrapper</title>
+      <concepts><concept>pattern</concept></concepts>
+    </observation>`);
+
+    expect(result[0].type).toBe('discovery');
+    expect(result[0].concepts).toEqual(['pattern']);
+  });
+
+  it('leaves a non-concept unknown type as emitted', () => {
+    useMode(['bugfix', 'discovery'], ['gotcha']);
+    const result = expectObservation(`<observation>
+      <type>fix</type>
+      <title>Not a concept keyword</title>
+    </observation>`);
+
+    expect(result[0].type).toBe('fix');
+    expect(result[0].concepts).toEqual([]);
+  });
+
+  it('leaves the type as emitted when the mode has no discovery type', () => {
+    useMode(['shipped', 'blocked'], ['gotcha']);
+    const result = expectObservation(`<observation>
+      <type>gotcha</type>
+      <title>Mode without discovery</title>
+    </observation>`);
+
+    expect(result[0].type).toBe('gotcha');
+  });
+
+  it('does not let the keyword alone rescue an empty observation', () => {
+    useMode(['bugfix', 'discovery'], ['gotcha']);
+    const result = parseAgentXml('<observation><type>gotcha</type></observation>');
+    const before = parseAgentXml('<observation><type>discovery</type></observation>');
+
+    expect(result).toEqual(before);
   });
 });
 

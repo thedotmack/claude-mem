@@ -37,6 +37,27 @@ The active mode is shown in the startup context injected into each new session, 
 Mode: Code Development (code)
 ```
 
+## Per-Project Modes
+
+One project can use its own mode while every other project keeps `CLAUDE_MEM_MODE`. Put a `.claude-mem.json` file in the project's root folder (the folder holding `.git`):
+
+```json
+{
+  "mode": "code--gstack"
+}
+```
+
+- Claude-Mem reads the file on every prompt, so a change applies from the next prompt, also in a session that is already running.
+- The nearest `.claude-mem.json` between the working folder and the checkout root counts. A file in your home folder is ignored, so it can never change every project at once.
+- A missing or empty file, broken JSON, no `mode` field, or a mode that does not exist all mean the project uses the global mode. Observations never stop because of this file.
+- Two projects open at the same time each record in their own mode, with their own observation types and prompts.
+- Session-start memory for the project uses its mode too, so its own kinds of notes come back.
+- Run `/set-mode` to write the file for you. `/mode-creator` can make a new mode for this project only. `GET /api/modes` on the worker lists every mode you can pick.
+
+### GStack sessions
+
+A session that runs [GStack](https://github.com/garrytan/gstack) skills switches to `code--gstack` by itself the first time it sees one of GStack's own commands (`gstack-update-check` or `gstack-config`). The switch happens before that command is recorded, and nothing already recorded changes. A project that picked a mode in `.claude-mem.json` keeps it: the file always wins.
+
 ## Creating a Custom Mode
 
 Run `/mode-creator` to design a domain-specific note system through an interactive interview. It helps choose observation types and concept tags, writes and validates the mode, installs it under `~/.claude-mem/modes/`, activates it, optionally configures Telegram alerts, restarts the worker, and verifies the active mode in startup context.
@@ -92,6 +113,16 @@ Behavioral variants that change how the code mode operates:
 |---------|---------|-------------|
 | **Chill** | `code--chill` | Produces fewer observations. Only records things "painful to rediscover" - shipped features, architectural decisions, and non-obvious gotchas. Skips routine work and obvious changes. |
 
+### GStack Modes
+
+Record the strategic layer of a GStack workflow (office hours, plan, build, review, QA, ship, retro): what was decided, what demand evidence surfaced, and what shipped.
+
+| Mode | Mode ID | Description |
+|------|---------|-------------|
+| **Code + GStack** | `code--gstack` | Code work plus six strategic types: `scope-decision`, `demand-signal`, `design-choice`, `quality-gate`, `eureka`, `shipped`. Sessions that run GStack switch to it by themselves. |
+| **GStack Strategic** | `gstack` | Only the strategic layer, no code-level detail. |
+| **GStack Strategic (Chill)** | `gstack--chill` | Only pivotal moments: "If it wouldn't make Garry sit up in his chair, skip it." |
+
 ### Multilingual Code Modes
 Inherits all behavior from Code Mode but instructs Claude to generate **all** memory artifacts (titles, narratives, facts, summaries) in the target language.
 
@@ -141,6 +172,34 @@ A specialized mode for analyzing email dumps (e.g., FOIA releases, corporate arc
 - `evidence`: Supporting documentation or proof
 - `anomaly`: Suspicious pattern or irregularity
 - `conclusion`: Investigative finding or determination
+
+### Group Chat Mode
+Used automatically for sessions from the [iMessage group chat observer](https://github.com/thedotmack/claude-mem/blob/main/docs/imessage-group-observer.md), whatever `CLAUDE_MEM_MODE` is set to; coding sessions keep the configured mode. A mode picked in `.claude-mem.json` still wins. It records what a group decided, promised and asked for, with who said it, and never records members' private details.
+
+**ID:** `group-chat`
+
+**Observation Types:**
+- `decision`: Something the group agreed on or chose
+- `commitment`: Someone promised to do something
+- `request`: Someone asked the group or a person for something
+- `plan`: Something the group intends to do that has no single owner yet
+- `idea`: A proposal nobody has agreed to yet
+- `update`: News reported to the group: something shipped, broke or moved
+- `shared`: A link, document or file someone shared
+
+### GBrain Mode
+Used automatically for pages sent by [`claude-mem gbrain import`](/gbrain-import), whatever `CLAUDE_MEM_MODE` is set to; coding sessions keep the configured mode. The import also names this mode for its sessions. It records the durable knowledge on each GBrain page, cites the page slug in its facts, skips empty and stub pages, and never records third parties' private details.
+
+**ID:** `gbrain`
+
+**Observation Types:**
+- `person`: Who someone is, their role and how they connect to the owner
+- `company`: What a company or organization does and who runs it
+- `project`: What a project or product is for, who is on it and where it stands
+- `meeting`: A meeting, call or event, with when, who and the outcome
+- `decision`: Something that was settled, with who and when
+- `idea`: A proposal, plan or open question not yet settled
+- `fact`: Any other durable fact worth finding later
 
 ## Mode Inheritance
 

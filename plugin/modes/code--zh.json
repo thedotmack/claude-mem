@@ -14,7 +14,7 @@
     "xml_summary_investigated_placeholder": "[到目前为止探索了什么？检查了什么？]",
     "xml_summary_learned_placeholder": "[你了解到了什么工作原理？]",
     "xml_summary_completed_placeholder": "[到目前为止完成了什么工作？发布或更改了什么？]",
-    "xml_summary_next_steps_placeholder": "[在此会话中，你正在积极处理或计划接下来处理什么？]",
+    "xml_summary_next_steps_placeholder": "[已记录的事项中还有哪些尚未完成？如果没有，请留空。]",
     "xml_summary_notes_placeholder": "[关于当前进度的其他见解或观察]",
 
     "continuation_instruction": "IMPORTANT: Continue generating observations from tool use messages using the XML structure above.\n\nLANGUAGE REQUIREMENTS: Please write the observation data in 中文",

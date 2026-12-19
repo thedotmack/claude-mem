@@ -80,23 +80,69 @@ export function tomlTableKey(line: string): string | null {
   return parsed && !parsed.rest ? JSON.stringify(parsed.keys) : null;
 }
 
-/** Locate a key by its absolute path, including assignments in parent tables. */
-export function findTomlAssignmentInTable(lines: string[], header: string, key: string): { index: number; keyEnd: number; value: string } | null {
-  const tableKey = tomlTableKey(header);
-  if (tableKey === null) return null;
-  const wantedPath = JSON.stringify([...JSON.parse(tableKey), key]);
+/** Structural lines as absolute paths, including implicit tables in dotted assignments. */
+function* tomlEntries(lines: string[]) {
   let tablePath: string[] | null = [];
   for (const [index, line] of lines.entries()) {
     if (/^\s*\[/.test(line)) {
       const currentTable = tomlTableKey(line);
       tablePath = currentTable === null ? null : JSON.parse(currentTable);
+      if (tablePath) yield { path: tablePath, assignment: null };
       continue;
     }
     if (tablePath === null) continue;
     const parsed = tomlKeyPath(line);
-    // Dotted assignments may start at the root or within a parent table.
-    if (!parsed?.rest.startsWith('=') || JSON.stringify([...tablePath, ...parsed.keys]) !== wantedPath) continue;
-    return { index, keyEnd: line.length - parsed.rest.length, value: parsed.rest.slice(1).trim() };
+    if (!parsed?.rest.startsWith('=')) continue;
+    const assignment = { index, keyEnd: line.length - parsed.rest.length, value: parsed.rest.slice(1).trim() };
+    yield { path: [...tablePath, ...parsed.keys], assignment };
+  }
+}
+
+/** Read-only paths may extend into inline tables. Keep inline fields out of
+ * the installer's line-based assignment offsets. Only split top-level commas:
+ * quoted strings, arrays and nested tables can contain their own commas. */
+function* inlineFields(value: string) {
+  if (!value.startsWith('{') || !value.endsWith('}')) return;
+  let start = 1;
+  let depth = 0;
+  let quote: '"' | "'" | null = null;
+  for (let index = start; index < value.length; index++) {
+    const char = value[index];
+    if (quote !== null) {
+      if (quote === '"' && char === '\\') index++;
+      else if (char === quote) quote = null;
+    } else if (char === '"' || char === "'") quote = char;
+    else if (char === '{' || char === '[') depth++;
+    else if (depth && (char === '}' || char === ']')) depth--;
+    else if (!depth && (char === ',' || char === '}')) {
+      const field = tomlKeyPath(value.slice(start, index));
+      if (field?.rest.startsWith('=')) yield { keys: field.keys, value: field.rest.slice(1).trim() };
+      start = index + 1;
+    }
+  }
+}
+
+export function* tomlConfigPaths(content: string, maxDepth: number) {
+  for (const { path, assignment } of tomlEntries(tomlStructuralLines(content.split('\n')))) {
+    const pending = [{ path, value: assignment?.value }];
+    while (pending.length) {
+      const entry = pending.pop()!;
+      yield entry;
+      if (!entry.value || entry.path.length >= maxDepth) continue;
+      for (const field of inlineFields(entry.value)) {
+        pending.push({ path: [...entry.path, ...field.keys], value: field.value });
+      }
+    }
+  }
+}
+
+/** Locate a key by its absolute path, including assignments in parent tables. */
+export function findTomlAssignmentInTable(lines: string[], header: string, key: string): { index: number; keyEnd: number; value: string } | null {
+  const tableKey = tomlTableKey(header);
+  if (tableKey === null) return null;
+  const wantedPath = JSON.stringify([...JSON.parse(tableKey), key]);
+  for (const { path, assignment } of tomlEntries(lines)) {
+    if (assignment && JSON.stringify(path) === wantedPath) return assignment;
   }
   return null;
 }

@@ -21,7 +21,7 @@ import { interpolate, t, useI18n } from '@/lib/i18n'
 import { cn } from '@/lib/utils'
 import {
   CONTINUATION_STATE_WORDS, CONVERSATION_CALL_FAILURE_WORDS, buttonLabelsKeepingTheirWidth, continuationEventConcernsConversation, continuationView,
-  conversationAppActions, conversationControlNames, conversationIdChip, conversationKey, conversationNaming, conversationReadFailureView,
+  ConversationSendRefusedError, conversationAppActions, conversationControlNames, conversationIdChip, conversationKey, conversationNaming, conversationReadFailureView,
   focusAfterSendOrStop, folderPathsCutAtFolders, isContinuableConversation, replyCardState, resumeCommandCopyFailureWords,
   sentenceAroundFolder, type ButtonLabelInPlace, type ConversationAppActionsView, type ConversationCall, type ConversationExchangeView,
   type ConversationNaming, type ConversationReadFailureView, type ContinuationWords, type ExchangeAStopWasSentFor,
@@ -30,7 +30,7 @@ import { conversationToolWords } from '@/live/to-work-model'
 import type { ConversationContinuationRead, ConversationContinuationSource } from '@/live/work-data-source'
 import { Req } from '@/spec/req'
 import { useStore } from '@/store'
-import type { ContinuablePlatform } from '../../../../shared/conversation-continuation.ts'
+import type { ContinuablePlatform, ConversationSend } from '../../../../shared/conversation-continuation.ts'
 
 const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error)
 
@@ -521,7 +521,30 @@ function ConversationComposer({ source, conversation, naming }: {
   const [sending, setSending] = useState(false)
   const [typedMessage, setTypedMessage] = useState('')
   /** Why the last Send or Stop did not happen: which call, and the worker's or the browser's words for Details (M1). */
-  const [actionFailure, setActionFailure] = useState<{ call: ConversationCall; cause: string } | null>(null)
+  const [actionFailure, setActionFailure] = useState<{ call: ConversationCall; cause: string; click?: ConversationSend; refused?: boolean; refusedMessage?: string } | null>(null)
+  // Keep every Send's click until its answer, or a read, settles it: an edited message sent after it must not make the
+  // first words, restored later, a new turn. One per message. A guarded read (including one triggered by SSE)
+  // can confirm delivery before the POST answers. A late failure must not resurrect a delivered draft.
+  // The route trims the message. Editing then undoing, or adding a space, must not mint another id.
+  const [pendingSends, setPendingSends] = useState<{ click: ConversationSend; message: string }[]>([])
+  const activePost = useRef<ConversationSend | undefined>(undefined)
+  useEffect(() => {
+    if (!read || pendingSends.length === 0) return
+    const settled = pendingSends.filter(({ click }) => click.scope === read.sendScope && read.exchanges.some((exchange) => exchange.sendId === click.id))
+    // A replacement worker cannot confirm an old turn, but nothing waits for the old POST's answer any more.
+    const noLongerAwaited = (click?: ConversationSend) => click !== undefined &&
+      (click.scope !== read.sendScope || settled.some((send) => send.click === click))
+    if (noLongerAwaited(activePost.current)) {
+      activePost.current = undefined
+      setSending(false)
+    }
+    // A receipt for an older click leaves a refused edit in place, unless the original draft was restored.
+    const confirmedDraft = settled.some((send) => send.message === typedMessage.trim())
+    setActionFailure((failure) => failure?.call === 'send' && (failure.refused ? confirmedDraft : noLongerAwaited(failure.click)) ? null : failure)
+    if (settled.length === 0) return
+    setPendingSends((sends) => sends.filter((send) => !settled.includes(send)))
+    setTypedMessage((draft) => settled.some((send) => send.message === draft.trim()) ? '' : draft)
+  }, [read, pendingSends, typedMessage])
   /** Where focus goes after Send or Stop (focusAfterSendOrStop): the message box, or this whole box when there is none. */
   const messageBox = useRef<HTMLTextAreaElement>(null)
   const conversationBox = useRef<HTMLDivElement>(null)
@@ -542,6 +565,12 @@ function ConversationComposer({ source, conversation, naming }: {
     read.target, source.openConversationInApp !== undefined)
   const turnIsRunning = state === 'turn-running'
   const cannotSend = !view.sendIsEnabled || sending
+  const retry = pendingSends.find((send) => send.message === typedMessage.trim())?.click
+  const workerChanged = retry !== undefined && retry.scope !== read.sendScope
+  const unconfirmedSend = pendingSends.length > 0 && actionFailure?.call === 'send' && (!actionFailure.refused || retry !== undefined)
+  // A refusal is about the words it refused. Over any others, such as an earlier Send's that a read has since confirmed,
+  // "Your reply was not sent." would be untrue.
+  const refusalIsForOtherWords = actionFailure?.refusedMessage !== undefined && actionFailure.refusedMessage !== typedMessage.trim()
   const sendIsSolid = view.sendIsEnabled || sending
   // What Send waits for (G16), or what it is doing: only while the box is empty, sending, or a turn runs.
   const stateLine = state === 'idle' ? (typedMessage.trim() === '' ? CONTINUATION_STATE_WORDS.idle : null)
@@ -565,22 +594,33 @@ function ConversationComposer({ source, conversation, naming }: {
   }
 
   /** `pressedButton` is Send when it was pressed. Cmd/Ctrl+Enter sends from the box, which keeps focus. */
-  const send = async (pressedButton?: HTMLButtonElement) => {
-    if (!view.sendIsEnabled || sending) return
+  const send = async (pressedButton?: HTMLButtonElement, asNewTurn = false) => {
+    // A shortcut is an ordinary Send. Only the separate button can cross a worker boundary.
+    if (cannotSend || workerChanged !== asNewTurn || (asNewTurn && !read.sendScope)) return
     if (pressedButton) keepFocusInConversation(pressedButton)
+    const click = retry && !asNewTurn ? retry : read.sendScope ? { scope: read.sendScope, id: crypto.randomUUID() } : undefined
+    const message = typedMessage.trim()
+    if (click) setPendingSends((sends) => [...sends.filter((send) => send.message !== message), { click, message }])
+    activePost.current = click
     setSending(true)
     setActionFailure(null)
     try {
-      await source.continueConversation(continuable.platform, continuable.conversationSessionId, typedMessage)
+      await source.continueConversation(continuable.platform, continuable.conversationSessionId, typedMessage, click)
+      if (activePost.current !== click) return
+      setPendingSends((sends) => sends.filter((send) => send.click !== click))
       setTypedMessage('')
-      // The list shown is always the worker's: read it now rather than wait for the notice.
-      readAgain()
     } catch (error) {
-      // What was typed stays in the box, so it can be sent again.
-      setActionFailure({ call: 'send', cause: messageOf(error) })
-    } finally {
-      setSending(false)
+      if (activePost.current !== click) return
+      // A refused retry does not settle the earlier attempt. A refused edit must also leave the
+      // original click available if the owner restores those words.
+      const refused = error instanceof ConversationSendRefusedError && (!retry || asNewTurn)
+      if (refused) setPendingSends((sends) => sends.flatMap((send) => send.click !== click ? [send] : retry ? [{ click: retry, message }] : []))
+      setActionFailure({ call: 'send', cause: messageOf(error), click, refused, refusedMessage: refused ? message : undefined })
     }
+    activePost.current = undefined
+    setSending(false)
+    // A missing response does not mean a missing turn. Only read here, never send on reconnect.
+    readAgain()
   }
 
   const stopTurn = async (exchange: ConversationExchangeView, pressedButton: HTMLButtonElement) => {
@@ -590,7 +630,7 @@ function ConversationComposer({ source, conversation, naming }: {
     if (failure) setActionFailure({ call: 'stop', cause: failure })
   }
 
-  const sendButton = (
+  const sendButton = workerChanged ? null : (
     <Button variant={sendIsSolid ? 'default' : 'outline'} size="sm" aria-label={inPageLanguage(names.sendButton)} aria-keyshortcuts="Meta+Enter Control+Enter"
       aria-disabled={cannotSend || undefined} onClick={(event) => void send(event.currentTarget)}>
       <LabelsInOnePlace labels={buttonLabelsKeepingTheirWidth(t('Send'), t('Sending…'), sending)} />
@@ -642,9 +682,18 @@ function ConversationComposer({ source, conversation, naming }: {
             ? <ConversationWaysIn source={source} platform={continuable.platform} conversationSessionId={continuable.conversationSessionId} appActions={appActions} trailing={sendButton} />
             : <div className="flex justify-end">{sendButton}</div>}
           {stateLine && <p id={stateLineId} role="status" className="text-sm text-muted-foreground">{t(stateLine)}</p>}
+          {(workerChanged || unconfirmedSend) && (
+            <div className="space-y-2">
+              <p role="alert" className="text-sm">{t('Your reply may already have been sent. Check the conversation before sending it again.')}</p>
+              {unconfirmedSend && <FailureDetails cause={actionFailure.cause} />}
+              {workerChanged && read.sendScope && <Button size="sm" aria-disabled={cannotSend || undefined} onClick={(event) => void send(event.currentTarget, true)}>
+                {t('Send as a new turn')}
+              </Button>}
+            </div>
+          )}
         </>
       )}
-      {actionFailure && <CallFailure call={actionFailure.call} cause={actionFailure.cause} />}
+      {actionFailure && !unconfirmedSend && !refusalIsForOtherWords && <CallFailure call={actionFailure.call} cause={actionFailure.cause} />}
       {readFailureView && <ReadFailure view={readFailureView} onTryAgain={tryReadingAgain} />}
     </div>
   )
@@ -684,7 +733,7 @@ export function ConversationContinue({ platform, conversationSessionId, toolName
   }
   return (
     <Req ids={['R2.8']}>
-      <ConversationComposer source={source} conversation={{ platform, conversationSessionId, tool: toolName }} naming={naming} />
+      <ConversationComposer key={conversationKey({ platform, conversationSessionId })} source={source} conversation={{ platform, conversationSessionId, tool: toolName }} naming={naming} />
     </Req>
   )
 }

@@ -45,6 +45,40 @@ const corruptZstdFrame = (): Buffer => {
   return b;
 };
 
+/**
+ * A frame whose header declares a 1 GiB content size over a single 8-byte raw
+ * block. A decoder is asked to prepare 1 GiB for it; the scan accepts it.
+ */
+const bombZstdFrame = (declaredBytes: number): Buffer => {
+  const b = Buffer.alloc(24);
+  b.writeUInt32LE(0xfd2fb528, 0); // magic
+  b.writeUInt8(0xa4, 4); // single-segment + 4-byte frame content size + checksum
+  b.writeUInt32LE(declaredBytes, 5);
+  b.writeUIntLE(0x41, 9, 3); // block header: last(1) + raw(0) + size 8
+  b.fill(0x61, 12, 20); // 8 payload bytes
+  b.fill(0x00, 20, 24); // checksum the decoder never reaches
+  return b;
+};
+
+/**
+ * A frame of RLE blocks that really decodes to `decodedBytes` and declares no
+ * size, so only the decoder can find out that it is over the cap.
+ */
+const undeclaredBombZstdFrame = (decodedBytes: number): Buffer => {
+  const blockBytes = 128 * 1024; // the largest block zstd allows
+  const blocks = Math.ceil(decodedBytes / blockBytes);
+  const b = Buffer.alloc(6 + blocks * 4);
+  b.writeUInt32LE(0xfd2fb528, 0); // magic
+  b.writeUInt8(0x00, 4); // descriptor: no content size, no checksum
+  b.writeUInt8(0x58, 5); // window descriptor: 2 MiB
+  for (let block = 0; block < blocks; block++) {
+    const last = block === blocks - 1 ? 1 : 0;
+    b.writeUIntLE(last | (1 << 1) | (blockBytes << 3), 6 + block * 4, 3); // RLE block header
+    b.writeUInt8(0x61, 9 + block * 4); // the repeated byte
+  }
+  return b;
+};
+
 const userMessageEvent = (seq: number, text: string): string =>
   JSON.stringify({ type: 'user/message', seq, time: Date.now(), cwd: '/tmp/project', data: { content: [{ type: 'text', text }] } });
 
@@ -112,6 +146,43 @@ describe('TranscriptWatcher zstd (DSH session logs)', () => {
     const prompts = sessionInitCalls.map(call => call.prompt);
     expect(prompts).toContain('first prompt');
     expect(prompts).toContain('second prompt');
+  });
+
+  it.each([
+    ['declares more output than the cap', bombZstdFrame(1024 * 1024 * 1024)],
+    ['decodes past the cap without declaring a size', undeclaredBombZstdFrame(1024 * 1024 * 1024)],
+  ])('skips a frame that %s and reads the frame after it', async (_case, oversizedFrame) => {
+    const sessionId = 'b1f0e2b7-6a4e-4d54-9f2c-1f6a4c1d9f11';
+    const sessionDir = join(tmpRoot, `session-${sessionId}`);
+    mkdirSync(sessionDir, { recursive: true });
+    const filePath = join(sessionDir, 'session.jsonl.zstd');
+    const statePath = join(tmpRoot, 'state.json');
+
+    const watch: WatchTarget = {
+      name: 'dsh',
+      path: join(tmpRoot, '**', '*.jsonl.zstd'),
+      schema: dshSchema,
+    };
+    const watcher = new TranscriptWatcher({ version: 1, watches: [watch] }, statePath);
+
+    // A frame that asks for 1 GiB of output, then a complete readable frame.
+    // Before the cap, the first frame threw, the cursor parked on it, and the
+    // frame behind it was never read — the pipeline stalled on a file it could
+    // never decode.
+    writeFileSync(filePath, Buffer.concat([
+      oversizedFrame,
+      zstdFrame([
+        JSON.stringify({ type: 'session', id: `session-${sessionId}`, cwd: '/tmp/project', createdAt: Date.now() }),
+        userMessageEvent(0, 'after the bomb'),
+      ]),
+    ]));
+
+    await (watcher as any).addTailer(filePath, watch, dshSchema);
+    await (watcher as any).tailers.get(filePath).readTask;
+    watcher.stop();
+
+    expect(sessionInitCalls.map(call => call.prompt)).toContain('after the bomb');
+    expect(sessionInitCalls.map(call => call.prompt)).not.toContain('aaaaaaaa');
   });
 
   it('only replays frames appended after the stored offset (no duplicates)', async () => {

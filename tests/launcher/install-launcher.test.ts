@@ -12,17 +12,22 @@ import {
   launcherSignatureFixHint,
   ensureLocalBinOnShellPath,
   findExecutableOnPath,
+  inspectExistingLauncherBinary,
+  isLauncherExecutionBlock,
   launcherFileEmbedsBundle,
   probeLauncherVersion,
   removeInstalledLauncher,
   renameLauncherWithRetry,
   resolveLauncherBinaryPath,
   shellPathSetupMarkerComment,
+  windowsSelfHealEditsUserPath,
   type LauncherPlacementFileOperations,
   type LauncherCodesignRunner,
   type LauncherCompileRunner,
   type LauncherHostEnvironment,
   type LauncherInstallLogger,
+  type LauncherVersionProbe,
+  type LauncherVersionProbeRunner,
   type PowerShellRunner,
   WINDOWS_USER_PATH_APPEND_SCRIPT,
   resolveCompileBunPath,
@@ -436,15 +441,15 @@ describe.skipIf(!isPosixHost)('ensureLauncherOnPath', () => {
     expect(spawnSync(binaryPath, ['--version'], { encoding: 'utf-8' }).stdout.trim()).toBe(String(LAUNCHER_PROTOCOL));
   });
 
-  // #4934/#4940: the Bun discovery fixes live in the compiled launcher, so a
-  // protocol-1 binary already on PATH must be recompiled, by the installer and
-  // by the SessionStart self-heal alike, for existing installs to get them.
-  it('recompiles a protocol-1 launcher from before the Bun discovery fixes, in both contexts (#4934)', () => {
-    expect(LAUNCHER_PROTOCOL).toBeGreaterThanOrEqual(2);
+  // Protocol 1 predates the Bun discovery fixes (#4934). Protocol 7 still
+  // suppresses other hosts' hooks when Claude Code disables the plugin.
+  it.each([1, 7])('replaces a protocol-%i launcher during both install and SessionStart self-heal', protocol => {
+    expect(LAUNCHER_PROTOCOL).toBeGreaterThan(protocol);
     for (const invocationContext of ['npx-installer', 'session-start-self-heal'] as const) {
       const scratchHome = makeScratchHome();
       const host = posixHost(scratchHome, { PATH: `${path.join(scratchHome, '.local', 'bin')}:/usr/bin` });
-      writeFakeLauncher(resolveLauncherBinaryPath(host), '1');
+      const binaryPath = resolveLauncherBinaryPath(host);
+      writeFakeLauncher(binaryPath, String(protocol));
       const compile = fakeCompile();
 
       const ensureResult = ensureLauncherOnPath({
@@ -453,6 +458,7 @@ describe.skipIf(!isPosixHost)('ensureLauncherOnPath', () => {
 
       expect(compile.calls).toHaveLength(1);
       expect(ensureResult.status).toBe('installed');
+      expect(probeLauncherVersion(binaryPath).protocol).toBe(LAUNCHER_PROTOCOL);
     }
   });
 
@@ -508,6 +514,32 @@ describe.skipIf(!isPosixHost)('ensureLauncherOnPath', () => {
     }));
     expect(message).toContain(`compiled launcher printed protocol null, expected ${LAUNCHER_PROTOCOL}`);
     expect(message).not.toContain('signing');
+    expect(readdirSync(path.join(scratchHome, '.local', 'bin'))).toEqual([]);
+  });
+
+  // #7060: Smart App Control refuses to start the freshly compiled, unsigned
+  // launcher (here: a file the OS cannot execute at all). That is a policy
+  // block, not a broken build, so the caller must be able to switch the hooks
+  // to the signed Node launcher instead of failing placement forever.
+  it.skipIf(!isPosixHost)('reports a launcher the OS refuses to execute instead of throwing', () => {
+    const scratchHome = makeScratchHome();
+    const host = posixHost(scratchHome);
+    const compileUnstartableLauncher: LauncherCompileRunner = (_bunPath, compileArguments) => {
+      const outfilePath = compileArguments[compileArguments.indexOf('--outfile') + 1];
+      // The shebang runtime does not exist, so spawnSync fails to start the
+      // file exactly as Windows App Control refuses the unsigned .exe.
+      writeFileSync(outfilePath, '#!/definitely/not/a/runtime\necho ' + LAUNCHER_PROTOCOL + '\n');
+      return { status: 0, stderr: '' };
+    };
+
+    const ensureResult = ensureLauncherOnPath({
+      pluginRoot, resolveBunPath: () => '/fake/bun', logger: recordingLogger(), host,
+      runCompile: compileUnstartableLauncher, runCodesign: codesignNoop, invocationContext: 'npx-installer',
+    });
+
+    expect(ensureResult.status).toBe('launcher-execution-blocked');
+    expect(ensureResult.binaryPath).toBe(resolveLauncherBinaryPath(host));
+    expect(existsSync(ensureResult.binaryPath)).toBe(false);
     expect(readdirSync(path.join(scratchHome, '.local', 'bin'))).toEqual([]);
   });
 
@@ -817,6 +849,30 @@ describe.skipIf(!isPosixHost)('probeLauncherVersion says why no protocol came ba
   });
 });
 
+describe('isLauncherExecutionBlock (#7060)', () => {
+  const probe = (failure: string, failedToStart = false) => ({ protocol: null, failure, failedToStart, signal: null });
+
+  it('treats an access-denied or Code Integrity NTSTATUS exit on Windows as an App Control block', () => {
+    expect(isLauncherExecutionBlock('win32', probe('exited 3221225506 (0xC0000022)'))).toBe(true);
+    expect(isLauncherExecutionBlock('win32', probe('exited 3221226536 (0xC0000428): image hash invalid'))).toBe(true);
+    expect(isLauncherExecutionBlock('win32', probe('could not start: spawn UNKNOWN', true))).toBe(true);
+  });
+
+  it('also treats an expired or revoked image certificate, and a signed decimal status, as a block', () => {
+    expect(isLauncherExecutionBlock('win32', probe('exited 3221227013 (0xC0000605)'))).toBe(true);
+    expect(isLauncherExecutionBlock('win32', probe('exited 3221227014 (0xC0000606)'))).toBe(true);
+    expect(isLauncherExecutionBlock('win32', probe('exited -1073740760 (0xC0000428)'))).toBe(true);
+  });
+
+  it('keeps other failures as launcher failures, so a one-off crash never pins the machine to Node', () => {
+    expect(isLauncherExecutionBlock('win32', probe('exited 1: blocked by nothing'))).toBe(false);
+    expect(isLauncherExecutionBlock('win32', probe('exited 4551'))).toBe(false);
+    expect(isLauncherExecutionBlock('win32', probe('exited 3221225794 (0xC0000142)'))).toBe(false);
+    expect(isLauncherExecutionBlock('linux', probe('exited 3221225506 (0xC0000022)'))).toBe(false);
+    expect(isLauncherExecutionBlock('win32', { protocol: 7, failure: null, failedToStart: false, signal: null })).toBe(false);
+  });
+});
+
 describe('Windows user Path append (pure)', () => {
   const launcherDirectory = 'C:\\Users\\alex\\AppData\\Local\\claude-mem\\bin';
 
@@ -911,6 +967,31 @@ describe('ensureDirectoryOnWindowsUserPath', () => {
   });
 });
 
+describe('windowsSelfHealEditsUserPath (#6499)', () => {
+  const claimMustNotRun = (): boolean => {
+    throw new Error('claim must not run while this session can resolve claude-mem');
+  };
+
+  it('runs no PowerShell while this session can resolve claude-mem anywhere (#5835)', () => {
+    for (const found of [
+      'C:\\Users\\alex\\AppData\\Local\\claude-mem\\bin\\claude-mem.exe',
+      'C:\\Users\\alex\\AppData\\Roaming\\npm\\claude-mem.cmd',
+    ]) {
+      expect(windowsSelfHealEditsUserPath({ claudeMemFoundOnPath: found, claimSelfHealAttempt: claimMustNotRun })).toBe(false);
+    }
+  });
+
+  it('repairs the user Path once when claude-mem is nowhere on the session PATH (#6499)', () => {
+    let claims = 0;
+    expect(windowsSelfHealEditsUserPath({ claudeMemFoundOnPath: null, claimSelfHealAttempt: () => { claims += 1; return true; } })).toBe(true);
+    expect(claims).toBe(1);
+  });
+
+  it('spends no second PowerShell once this version folder already claimed its repair (#6499)', () => {
+    expect(windowsSelfHealEditsUserPath({ claudeMemFoundOnPath: null, claimSelfHealAttempt: () => false })).toBe(false);
+  });
+});
+
 describe('WINDOWS_USER_PATH_APPEND_SCRIPT #5044 guards', () => {
   // Regression: https://github.com/thedotmack/claude-mem/issues/5044 — one run
   // of this script left HKCU\Environment\Path as an empty string and the
@@ -998,7 +1079,7 @@ describe.skipIf(!isPosixHost)('removeInstalledLauncher (uninstall)', () => {
     writeFakeLauncher(resolveLauncherBinaryPath(host), String(LAUNCHER_PROTOCOL));
     ensureLocalBinOnShellPath({ purposeLabel: 'claude-mem', logger: recordingLogger(), host: posixHost(scratchHome, { SHELL: '/usr/local/bin/fish' }) });
     const configFish = path.join(scratchHome, '.config', 'fish', 'config.fish');
-    const fishLine = `set -gx PATH ${path.join(scratchHome, '.local', 'bin')} $PATH`;
+    const fishLine = `set -gx PATH '${path.posix.join(scratchHome, '.local', 'bin')}' $PATH`;
     expect(readFileSync(configFish, 'utf-8')).toContain(fishLine);
 
     const removal = removeInstalledLauncher(host);
@@ -1348,7 +1429,7 @@ describe.skipIf(!isPosixHost)('plugin/scripts/ensure-launcher.cjs under plain no
     expect(existsSync(path.join(fixtureRoot, 'node_modules', 'left-pad', 'package.json'))).toBe(true);
   });
 
-  it('attempts the dependency self-heal once per version folder, so a failing install never blocks every session', () => {
+  it('skips repeat dependency installs during the cooldown after a failed attempt', () => {
     const scratchHome = makeScratchHome();
     const binDirectory = path.join(scratchHome, '.local', 'bin');
     writeFakeLauncher(path.join(binDirectory, 'claude-mem'), String(LAUNCHER_PROTOCOL));
@@ -1364,8 +1445,9 @@ describe.skipIf(!isPosixHost)('plugin/scripts/ensure-launcher.cjs under plain no
     const secondRun = runEnsureLauncherScript(scratchHome, hookEnvironment);
     expect(firstRun.status).toBe(0);
     expect(secondRun.status).toBe(0);
-    expectOneSystemMessage(firstRun.stdout, 'plugin dependencies are missing (left-pad)');
-    expectOneSystemMessage(secondRun.stdout, 'plugin dependencies are missing (left-pad)');
+    const retryHint = 'Automatic repair can retry on SessionStart after five minutes. ' + REINSTALL_FIX;
+    expectOneSystemMessage(firstRun.stdout, 'plugin dependencies are missing (left-pad)', retryHint);
+    expectOneSystemMessage(secondRun.stdout, 'plugin dependencies are missing (left-pad)', retryHint);
     expect(readFileSync(installCounterPath, 'utf-8').trim().split('\n')).toEqual(['attempt']);
   });
 
@@ -1832,6 +1914,87 @@ describe('launcher placement under a Windows file lock (#5248)', () => {
 
 // #5247 (suggestion 2): a rebuild the OS killed must name the Bun upgrade, not
 // another install, which cannot help while Bun is below 1.4.1.
+// #7060 / #5451: a launcher placed while Smart App Control was off is refused
+// on every hook exec once the policy enforces. It used to be classed as a
+// foreign program, so the Node fallback never ran and every hook stayed blocked.
+describe('a placed launcher that Windows App Control refuses (#7060)', () => {
+  const blockedProbe: LauncherVersionProbe = {
+    protocol: null, failure: 'exited 3221226536 (0xC0000428)', failedToStart: false, signal: null,
+  };
+  const probeBlocked: LauncherVersionProbeRunner = () => blockedProbe;
+
+  function writeLauncherBytes(binaryPath: string, { withBundleMarkers = true } = {}): void {
+    mkdirSync(path.dirname(binaryPath), { recursive: true });
+    const markerLines = withBundleMarkers
+      ? ['usage: claude-mem hook <platform> <event>', 'continuing without memory']
+      : ['some other program'];
+    writeFileSync(binaryPath, ['MZ', ...markerLines, ''].join('\n'));
+  }
+
+  it('classes a refused file that embeds the launcher bundle as our blocked launcher on Windows', () => {
+    const binaryPath = path.join(makeScratchHome(), 'claude-mem.exe');
+    writeLauncherBytes(binaryPath);
+    expect(inspectExistingLauncherBinary(binaryPath, 'win32', probeBlocked)).toEqual({
+      kind: 'blocked-launcher', failure: 'exited 3221226536 (0xC0000428)',
+    });
+  });
+
+  it('keeps a refused file without the launcher bundle foreign', () => {
+    const binaryPath = path.join(makeScratchHome(), 'claude-mem.exe');
+    writeLauncherBytes(binaryPath, { withBundleMarkers: false });
+    expect(inspectExistingLauncherBinary(binaryPath, 'win32', probeBlocked)).toMatchObject({ kind: 'foreign' });
+  });
+
+  it('keeps the same exit foreign off Windows', () => {
+    const binaryPath = path.join(makeScratchHome(), 'claude-mem');
+    writeLauncherBytes(binaryPath);
+    for (const platform of ['linux', 'darwin'] as const) {
+      expect(inspectExistingLauncherBinary(binaryPath, platform, probeBlocked)).toMatchObject({ kind: 'foreign' });
+    }
+  });
+
+  describe.skipIf(process.platform !== 'win32')('ensureLauncherOnPath on a Windows host', () => {
+    function windowsScratchHost(): LauncherHostEnvironment {
+      const scratchHome = makeScratchHome();
+      return {
+        homeDirectory: scratchHome,
+        platform: 'win32',
+        environmentVariables: { LOCALAPPDATA: scratchHome, PATH: process.env.PATH ?? '' },
+      };
+    }
+
+    it('removes the blocked launcher and reports launcher-execution-blocked, so session start switches the hooks to Node', () => {
+      const host = windowsScratchHost();
+      const binaryPath = resolveLauncherBinaryPath(host);
+      writeLauncherBytes(binaryPath);
+      const logger = recordingLogger();
+
+      const ensureResult = ensureLauncherOnPath({
+        pluginRoot, resolveBunPath: () => 'C:\\fake\\bun.exe', logger, host, runCompile: compileMustNotRun,
+        runCodesign: codesignMustNotRun, probeLauncher: probeBlocked, invocationContext: 'session-start-self-heal',
+      });
+
+      expect(ensureResult).toEqual({ status: 'launcher-execution-blocked', binaryPath, pathSetupOutcome: null });
+      expect(existsSync(binaryPath)).toBe(false);
+      expect(logger.lines.some((line) => line.startsWith('warn:') && line.includes('App Control'))).toBe(true);
+    });
+
+    it('leaves a refused file without the launcher bundle in place as foreign', () => {
+      const host = windowsScratchHost();
+      const binaryPath = resolveLauncherBinaryPath(host);
+      writeLauncherBytes(binaryPath, { withBundleMarkers: false });
+
+      const ensureResult = ensureLauncherOnPath({
+        pluginRoot, resolveBunPath: () => 'C:\\fake\\bun.exe', logger: recordingLogger(), host, runCompile: compileMustNotRun,
+        runCodesign: codesignMustNotRun, probeLauncher: probeBlocked, invocationContext: 'npx-installer',
+      });
+
+      expect(ensureResult).toEqual({ status: 'foreign-binary-kept', binaryPath, pathSetupOutcome: null });
+      expect(existsSync(binaryPath)).toBe(true);
+    });
+  });
+});
+
 describe('launcherSignatureFixHint', () => {
   const killed = { protocol: null, failure: 'killed by SIGKILL', failedToStart: false, signal: 'SIGKILL' } as const;
   const exited = { protocol: null, failure: 'exited 5', failedToStart: false, signal: null } as const;

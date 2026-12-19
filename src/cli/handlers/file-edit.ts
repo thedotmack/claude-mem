@@ -10,8 +10,10 @@ import { isServerClientError, type ServerRecordEventRequest } from '../../servic
 import { loadFromFileOnce } from '../../shared/hook-settings.js';
 import { isToolSkipped } from '../../shared/is-tool-skipped.js';
 import { isObserverCaptureEnabled } from '../../shared/observer-capture.js';
+import { observerConfigDirForHook } from '../../shared/observer-account.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
+import { gitHeadFields } from '../../utils/git-head.js';
 
 /** The tool name a file edit is captured under, in both runtimes. */
 const FILE_EDIT_TOOL_NAME = 'write_file';
@@ -23,10 +25,12 @@ export const fileEditHandler: EventHandler = {
 
     // Read fresh, not loadFromFileOnce: the long-lived transcript watcher calls
     // this handler too, and its cached settings would miss a change to the toggle.
-    if (!isObserverCaptureEnabled(SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH))) {
+    const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
+    if (!isObserverCaptureEnabled(settings)) {
       logger.debug('HOOK', 'Observer capture disabled, skipping file edit', { filePath });
       return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
     }
+    const observerClaudeConfigDir = observerConfigDirForHook(settings);
 
     if (!filePath) {
       throw new Error('fileEditHandler requires filePath');
@@ -98,8 +102,13 @@ export const fileEditHandler: EventHandler = {
       toolInput,
       toolResponse,
       cwd,
+      ...(observerClaudeConfigDir !== undefined ? { observerClaudeConfigDir } : {}),
       // A live hook's edit happens now; the transcript watcher passes its line's time.
       eventOccurredAtEpochMs: input.eventOccurredAtEpochMs === undefined ? Date.now() : input.eventOccurredAtEpochMs,
+      // Branch-scoped memory: stamp the checkout this edit happened in. Only a
+      // live hook knows that; the transcript watcher can replay an earlier edit
+      // after the checkout moved, so its edits stay unstamped (visible everywhere).
+      ...(input.eventOccurredAtEpochMs === undefined ? gitHeadFields(cwd) : {}),
     });
 
     logger.debug('HOOK', 'File edit observation spooled', { filePath });

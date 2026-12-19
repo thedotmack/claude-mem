@@ -15,6 +15,7 @@ import { canonicalCaptureToolName } from "../../shared/capture-tool-names.js";
 import { SettingsDefaultsManager } from "../../shared/SettingsDefaultsManager.js";
 import { formatWorkerMcpResponse } from '../../servers/mcp-text-format.js';
 import { parseSearchResponse } from "./contract.js";
+import { MEMORY_SEARCH_CALLER_TIMEOUT_MS } from "../../ui/memory-search-contract.js";
 import { normalizePlatformSource } from "../../shared/platform-source.js";
 import { isConnectionRefusedError } from "../../shared/connection-errors.js";
 import { formatHostForUrl, normalizeWorkerBaseUrl } from "../../shared/worker-url.js";
@@ -151,6 +152,8 @@ const JSON_HEADERS: Record<string, string> = { "Content-Type": "application/json
 // Every worker request is bounded, so a hung worker can neither hold a hook
 // open nor pile up pending requests inside OpenCode's process (plan-23 step 2).
 const WORKER_REQUEST_TIMEOUT_MS = 5_000;
+// An explicit observation search waits as long as the MCP search tool does.
+const WORKER_SEARCH_TIMEOUT_MS = MEMORY_SEARCH_CALLER_TIMEOUT_MS;
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -161,6 +164,7 @@ async function postToWorker(fetchImpl: typeof fetch, path: string, payload: stri
   try {
     const response = await fetchImpl(`${WORKER_BASE_URL}${path}`, {
       method: "POST",
+      keepalive: false, // Bun before 1.4 can resend a POST when a reused socket closes before the reply.
       headers: JSON_HEADERS,
       body: payload,
       signal: AbortSignal.timeout(WORKER_REQUEST_TIMEOUT_MS),
@@ -185,7 +189,8 @@ async function workerPost(path: string, body: Record<string, unknown>): Promise<
   if (path === '/api/sessions/observations' || path === '/api/sessions/summarize') {
     try {
       await deliverLiveObserverHandoff(timeoutMs => fetchImpl(`${WORKER_BASE_URL}${path}`, {
-        method: 'POST', headers: JSON_HEADERS, body: payload,
+        // Bun before 1.4 can resend a POST when a reused socket closes before the reply.
+        method: 'POST', keepalive: false, headers: JSON_HEADERS, body: payload,
         signal: AbortSignal.timeout(timeoutMs),
       }));
     } catch (error) {
@@ -199,11 +204,11 @@ async function workerPost(path: string, body: Record<string, unknown>): Promise<
   await postToWorker(fetchImpl, path, payload);
 }
 
-async function workerGetText(path: string): Promise<string | null> {
+async function workerGetText(path: string, timeoutMs = WORKER_REQUEST_TIMEOUT_MS): Promise<string | null> {
   try {
     const response = await fetch(`${WORKER_BASE_URL}${path}`, {
       headers: JSON_HEADERS,
-      signal: AbortSignal.timeout(WORKER_REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (!response.ok) {
       console.warn(`[claude-mem] Worker GET ${path} returned ${response.status}`);
@@ -458,10 +463,14 @@ export function createCore(ctx: CoreContext): ClaudeMemCore {
     options: { lastAssistantMessage?: string } = {},
   ): Promise<void> {
     const contentSessionId = resolveContentSessionId(sessionID);
+    const provided = options.lastAssistantMessage?.trim()
+      ? options.lastAssistantMessage
+      : "";
+    const lastAssistantMessage =
+      provided || await latestAssistantText(ctx.client, sessionID, ctx.directory);
     await workerPost("/api/sessions/summarize", {
       contentSessionId,
-      last_assistant_message:
-        options.lastAssistantMessage ?? await latestAssistantText(ctx.client, sessionID, ctx.directory),
+      ...(lastAssistantMessage ? { last_assistant_message: lastAssistantMessage } : {}),
       // The worker skips an excluded checkout; the plugin cannot check it.
       cwd: ctx.directory,
       platform_source: PLATFORM_SOURCE,
@@ -603,9 +612,10 @@ export function createCore(ctx: CoreContext): ClaudeMemCore {
       if (!query) return "Please provide a search query.";
       const text = await workerGetText(
         `/api/search/observations?query=${encodeURIComponent(query)}&limit=10`,
+        WORKER_SEARCH_TIMEOUT_MS,
       );
       if (!text) {
-        return "claude-mem worker is not running. Start it with: npx claude-mem start";
+        return "Memory search did not complete. Check the worker with: npx claude-mem status";
       }
       return parseSearchResponse(text, query);
     },

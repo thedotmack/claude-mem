@@ -79,6 +79,7 @@ describe('installer checkout loop', () => {
       checkout: {
         run: () => { events.push('run'); return new Promise<boolean>(resolve => runs.push(resolve)); },
         reopen: () => { events.push('reopen'); },
+        failureReason: () => 'timed_out',
       },
     });
     await until(current => current.installer?.stage === 'waiting-for-choice');
@@ -91,13 +92,15 @@ describe('installer checkout loop', () => {
     await until(() => events.includes('reopen'));
     await until(current => current.checkout?.state === 'waiting' && current.checkout.requests === 2);
     runs.shift()!(false);
-    expect((await until(current => current.checkout?.state === 'failed')).checkout.error).toMatch(/Continue to open it again/);
+    const failed = (await until(current => current.checkout?.state === 'failed')).checkout;
+    expect(failed.error).toMatch(/Continue to open it again/);
+    expect(failed.failure).toBe('timed_out');
     expect((await page('/api/setup/complete')).status).toBe(409);
 
     await page('/api/setup/checkout');
     await until(() => runs.length === 1);
     runs.shift()!(true);
-    await until(current => current.checkout?.state === 'paid');
+    expect((await until(current => current.checkout?.state === 'paid')).checkout.failure).toBeUndefined();
     expect((await page('/api/setup/complete')).status).toBe(200);
     const outcome = await setup;
     expect(outcome).toMatchObject({ stage: 'go-awaiting-checkout', checkoutPaid: true });

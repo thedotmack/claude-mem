@@ -193,6 +193,13 @@ export interface HardenedSdkOptionsInput {
   resume?: string;
   /** SDK SpawnFactory — typed via the SDK's own Options field. */
   spawnClaudeCodeProcess?: Options['spawnClaudeCodeProcess'];
+  /**
+   * System framing for the observer generation. KnowledgeAgent and one-turn
+   * helpers leave this unset; the observer passes its fixed instructions so a
+   * summary request is not read as an instruction from the observed session
+   * (#7041).
+   */
+  systemPrompt?: Options['systemPrompt'];
 }
 
 function normalizeModelForThinking(model: string): string {
@@ -264,6 +271,7 @@ export function buildHardenedSdkOptions(input: HardenedSdkOptionsInput): Options
     ...(input.abortController ? { abortController: input.abortController } : {}),
     ...(input.resume ? { resume: input.resume } : {}),
     ...(input.spawnClaudeCodeProcess ? { spawnClaudeCodeProcess: input.spawnClaudeCodeProcess } : {}),
+    ...(input.systemPrompt ? { systemPrompt: input.systemPrompt } : {}),
     ...(thinking ? { thinking } : {}),
     ...(pinHaikuThinking
       ? { settings: JSON.stringify({

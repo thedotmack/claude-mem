@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve, win32 } from 'node:path';
-import { getDefaultWorkerPort } from '../../src/shared/install-port.js';
+import { getDefaultWorkerPort, getInstallPortOffset } from '../../src/shared/install-port.js';
 
 const HOOK = join(import.meta.dir, '../../cowork/scripts/cmem-hook.mjs');
 
@@ -37,6 +37,20 @@ function loadViewerPort(): () => number {
   return build(...Object.values(imports)) as () => number;
 }
 
+/**
+ * A temp data folder whose Windows hash does not put the default back on 37700. The offset is
+ * sha256(path) % 100, so a folder straight from mkdtemp lands on 0 — and so on the legacy port —
+ * about once in a hundred runs; this branch needs one that does not.
+ */
+function dataDirAwayFromLegacyPort(): string {
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const home = mkdtempSync(join(tmpdir(), 'cowork-port-'));
+    if (getInstallPortOffset(home, { platform: 'win32', uid: null }) !== 0) return home;
+    rmSync(home, { recursive: true, force: true });
+  }
+  throw new Error('no temp data folder moved the Windows default off 37700');
+}
+
 describe('cowork shim viewerPort parity with the worker default', () => {
   const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
   const realGetuid = Object.getOwnPropertyDescriptor(process, 'getuid');
@@ -56,7 +70,7 @@ describe('cowork shim viewerPort parity with the worker default', () => {
   });
 
   it('matches the worker on the Windows no-user-id branch instead of 37700 (#6477)', () => {
-    const home = mkdtempSync(join(tmpdir(), 'cowork-port-'));
+    const home = dataDirAwayFromLegacyPort();
     try {
       process.env.CLAUDE_MEM_DATA_DIR = home;
       process.env.HOME = home;

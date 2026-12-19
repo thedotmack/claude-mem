@@ -24,7 +24,7 @@ const excluded = scenario.startsWith('excluded');
 process.env.CLAUDE_MEM_EXCLUDED_PROJECTS = excluded ? checkout : '';
 
 const store = new SessionStore(join(dataDir, 'memory.sqlite'));
-const dbManager = { getSessionStore: () => store, getChromaSync: () => null, getCloudSync: () => null };
+const dbManager = { getSessionStore: () => store, getCloudSync: () => null };
 const app = express();
 app.use(express.json());
 let posted: Record<string, unknown> | undefined;

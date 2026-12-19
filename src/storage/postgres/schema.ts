@@ -492,6 +492,42 @@ CREATE INDEX IF NOT EXISTS idx_observation_jobs_team_project ON observation_gene
 CREATE INDEX IF NOT EXISTS idx_observation_jobs_event ON observation_generation_jobs(agent_event_id);
 CREATE INDEX IF NOT EXISTS idx_observation_jobs_source ON observation_generation_jobs(source_type, source_id);
 CREATE INDEX IF NOT EXISTS idx_observation_jobs_processing_locked_at ON observation_generation_jobs(locked_at) WHERE status = 'processing';
+
+-- PostgreSQL delivers NOTIFY only on commit, including changes made by
+-- generation processes outside the HTTP server. Send only scope invalidations.
+CREATE OR REPLACE FUNCTION cmem_notify_processing_status() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  was_active boolean := false;
+  is_active boolean := false;
+BEGIN
+  IF TG_OP <> 'INSERT' THEN
+    was_active := OLD.status IN ('queued', 'processing');
+  END IF;
+  IF TG_OP <> 'DELETE' THEN
+    is_active := NEW.status IN ('queued', 'processing');
+  END IF;
+  IF TG_OP = 'UPDATE' THEN
+    IF was_active = is_active AND OLD.team_id = NEW.team_id AND OLD.project_id = NEW.project_id THEN
+      RETURN NULL;
+    END IF;
+  END IF;
+  IF was_active THEN
+    PERFORM pg_notify('cmem_server_processing_status',
+      json_build_object('schema', TG_TABLE_SCHEMA, 'teamId', OLD.team_id, 'projectId', OLD.project_id)::text);
+  END IF;
+  IF is_active THEN
+    PERFORM pg_notify('cmem_server_processing_status',
+      json_build_object('schema', TG_TABLE_SCHEMA, 'teamId', NEW.team_id, 'projectId', NEW.project_id)::text);
+  END IF;
+  RETURN NULL;
+END;
+$$;
+DROP TRIGGER IF EXISTS cmem_processing_status_changed ON observation_generation_jobs;
+CREATE TRIGGER cmem_processing_status_changed
+AFTER INSERT OR UPDATE OR DELETE ON observation_generation_jobs
+FOR EACH ROW EXECUTE FUNCTION cmem_notify_processing_status();
+
 CREATE INDEX IF NOT EXISTS idx_observation_job_events_job_created ON observation_generation_job_events(generation_job_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_audit_log_scope_created ON audit_log(project_id, team_id, created_at);
 

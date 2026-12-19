@@ -30,7 +30,32 @@ try {
   const saved = (root: string) => join(root, '.claude-mem-disabled-skills', 'make-plan', 'SKILL.md');
   const marketplace = join(paths.marketplaceDirectory(), 'plugin');
   const scenario = process.argv[2] ?? 'boundaries';
-  if (scenario !== 'boundaries') {
+  if (scenario === 'openclaw') {
+    // npm pack retains the dedicated wrapper but drops symlinks to shared skills.
+    const source = join(pkg, 'openclaw');
+    mkdirSync(join(source, 'skills', '2026'), { recursive: true });
+    mkdirSync(join(source, 'dist'));
+    writeFileSync(join(source, 'dist/index.js'), 'export default {}');
+    writeFileSync(join(source, 'openclaw.plugin.json'), JSON.stringify({ skills: ['skills/2026', 'skills/do', 'skills/make-plan'] }));
+    writeFileSync(join(source, 'skills', '2026', 'SKILL.md'), 'OpenClaw recap');
+    for (const name of ['do', '2026']) {
+      mkdirSync(join(plugin, 'skills', name), { recursive: true });
+      writeFileSync(join(plugin, 'skills', name, 'SKILL.md'), '# ' + name);
+    }
+    process.env.OPENCLAW_STATE_DIR = join(scratch, 'state');
+    process.env.OPENCLAW_CONFIG_PATH = join(scratch, 'state', 'openclaw.json');
+    copyPluginToMarketplace();
+    assert(!existsSync(join(source, 'skills', 'do')), 'the npm package stays intact');
+    const { installOpenClawPlugin } = await import('../../src/services/integrations/OpenClawInstaller.js');
+    assert.equal(installOpenClawPlugin(), 0);
+    rmSync(pkg, { recursive: true });
+    rmSync(join(scratch, 'config'), { recursive: true });
+    const skills = join(scratch, 'state', 'extensions', 'claude-mem', 'skills');
+    for (const name of ['do', 'make-plan', '2026']) {
+      assert.equal(readFileSync(join(skills, name, 'SKILL.md'), 'utf8'), name === '2026' ? 'OpenClaw recap' : '# ' + name);
+    }
+    console.log('OpenClaw npm skills passed');
+  } else if (scenario !== 'boundaries') {
     // Install must finish even when the saved selection cannot be applied in full.
     const warnings: string[] = [];
     spyOn(console, 'warn').mockImplementation((message: string) => { warnings.push(String(message)); });

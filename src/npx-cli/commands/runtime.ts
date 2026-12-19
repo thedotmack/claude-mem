@@ -1,4 +1,4 @@
-import { spawnHidden } from '../../shared/spawn.js';
+import { commandInvocation, spawnHidden } from '../../shared/spawn.js';
 import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
 import { existsSync } from 'fs';
 import { join } from 'path';
@@ -66,10 +66,17 @@ function packagePluginScriptPath(scriptName: string): string {
  * first decode (#5601).
  */
 function spawnPlugin(bunPath: string, args: string[], cwd: string, startFailureLabel = 'Bun'): void {
-  const child = spawnHidden(bunPath, [BUN_NO_AUTO_INSTALL_FLAG, ...args], {
+  const env = sanitizeEnv(process.env);
+  // Only the ingest client needs Claude Code's directory override to locate the caller's notes.
+  if (args[1] === 'memory' && process.env.CLAUDE_CODE_PROJECT_DIR_NAME) {
+    env.CLAUDE_CODE_PROJECT_DIR_NAME = process.env.CLAUDE_CODE_PROJECT_DIR_NAME;
+  }
+  const invocation = commandInvocation(bunPath, [BUN_NO_AUTO_INSTALL_FLAG, ...args]);
+  const child = spawnHidden(invocation.command, invocation.args, {
     stdio: 'inherit',
+    windowsVerbatimArguments: invocation.windowsVerbatimArguments,
     cwd,
-    env: sanitizeEnv(process.env),
+    env,
   });
 
   child.on('error', (error) => {
@@ -85,6 +92,11 @@ function spawnPlugin(bunPath: string, args: string[], cwd: string, startFailureL
 /** Use this CLI's matching worker bundle so a PR can be tested alongside an older installation. */
 export function runHistoricalChatImportCommand(args: string[]): void {
   spawnPlugin(resolveBunOrExit(), [packagePluginScriptPath('worker-service.cjs'), 'import-chats', ...args], process.cwd());
+}
+
+/** Use this CLI's matching worker bundle for explicit local work-state recovery. */
+export function runWorkStateRecoverCommand(args: string[]): void {
+  spawnPlugin(resolveBunOrExit(), [packagePluginScriptPath('worker-service.cjs'), 'work-state-recover', ...args], process.cwd());
 }
 
 function spawnBunWorkerCommand(command: string, extraArgs: string[] = []): void {
@@ -245,8 +257,10 @@ export function runHookCommand(extraArgs: string[] = []): void {
   }
 
   const bunPath = resolveBunOrExit();
-  const child = spawnHidden(bunPath, [workerScript, 'hook', ...extraArgs], {
+  const invocation = commandInvocation(bunPath, [workerScript, 'hook', ...extraArgs]);
+  const child = spawnHidden(invocation.command, invocation.args, {
     stdio: 'inherit',
+    windowsVerbatimArguments: invocation.windowsVerbatimArguments,
     cwd: process.cwd(),
     env: sanitizeEnv(process.env),
   });
@@ -343,4 +357,12 @@ export function runMemoryIngestCommand(extraArgs: string[] = []): void {
 
 export function runObserverGapsCommand(extraArgs: string[] = []): void {
   spawnBunWorkerCommand('observer', ['gaps', ...extraArgs]);
+}
+
+export function runObserverSubcommand(subcommand: 'gaps' | 'recover' | 'dream' | 'backfill-titans', extraArgs: string[] = []): void {
+  if (subcommand === 'dream' || subcommand === 'backfill-titans') {
+    // Like import chats, use the matching CLI bundle and preserve the checkout's exclusion scope.
+    return spawnPlugin(resolveBunOrExit(), [packagePluginScriptPath('worker-service.cjs'), 'observer', subcommand, ...extraArgs], process.cwd());
+  }
+  spawnBunWorkerCommand('observer', [subcommand, ...extraArgs]);
 }

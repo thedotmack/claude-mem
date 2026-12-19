@@ -6,9 +6,10 @@ import { HOOK_EXIT_CODES } from '../../shared/hook-constants.js';
 import { isWorkerUnavailableError } from '../../shared/worker-utils.js';
 import { logger } from '../../utils/logger.js';
 import { contextHandler } from './context.js';
-import { sessionInitHandler } from './session-init.js';
+import { savedRulesForFiles, sessionInitHandler } from './session-init.js';
 import { hasInjected, markInjected } from '../../shared/kimi-context-gate.js';
-import { takeTimelinePending } from '../../shared/codex-compaction-gate.js';
+import { CODEX_POST_TOOL_USE_BUDGET_MS, withinHookDeadline } from '../hook-deadline.js';
+import { pendingTimeline } from '../../shared/codex-compaction-gate.js';
 import { loadFromFileOnce } from '../../shared/hook-settings.js';
 import { isObserverCaptureEnabled } from '../../shared/observer-capture.js';
 import { observationHandler } from './observation.js';
@@ -20,6 +21,7 @@ import { fileEditHandler } from './file-edit.js';
 import { fileContextHandler } from './file-context.js';
 import { postCompactHandler } from './post-compact.js';
 import { subagentContextHandler } from './subagent-context.js';
+import { toolResultPreviewHandler } from './tool-result-preview.js';
 
 export type EventType =
   | 'context'
@@ -33,13 +35,16 @@ export type EventType =
   | 'file-edit'
   | 'file-context'
   | 'post-compact'
-  | 'subagent-context';
+  | 'subagent-context'
+  | 'tool-result-preview';
 
 export const sessionInitContextHandler: EventHandler = {
   async execute(input) {
     let sessionInitResult: HookResult | undefined;
     try {
-      sessionInitResult = await sessionInitHandler.execute(input);
+      // Kimi's first prompt, and the first after a compaction, starts from an empty context.
+      const contextRestarted = input.platform === 'kimi' && Boolean(input.sessionId) && !hasInjected(input.sessionId);
+      sessionInitResult = await sessionInitHandler.execute(contextRestarted ? { ...input, contextRestarted } : input);
     } catch (error: unknown) {
       if (isWorkerUnavailableError(error)) {
         throw error;
@@ -111,19 +116,31 @@ export const sessionInitContextHandler: EventHandler = {
 // memory stays on, and hookCommand leaves this case to this handler.
 export const observationWithPendingTimelineHandler: EventHandler = {
   async execute(input) {
-    const observationResult: HookResult = isObserverCaptureEnabled(loadFromFileOnce())
-      ? await observationHandler.execute(input)
-      : { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
-    if (input.platform !== 'codex' || !takeTimelinePending(input.sessionId, input.agentId)) {
-      return observationResult;
-    }
+    if (input.reviewOnly) return { continue: true, suppressOutput: true };
+    const hookDeadlineAt = input.platform === 'codex'
+      ? input.hookDeadlineAt ?? Date.now() + CODEX_POST_TOOL_USE_BUDGET_MS : undefined;
+    const observation = isObserverCaptureEnabled(loadFromFileOnce())
+      ? await withinHookDeadline(hookDeadlineAt, () => observationHandler.execute(
+        hookDeadlineAt === undefined ? input : { ...input, hookDeadlineAt },
+      )) : undefined;
+    const observationResult: HookResult = observation ?? { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
+    if (hookDeadlineAt === undefined || input.toolTargetIsRemote) return observationResult;
+    const claimTimeline = pendingTimeline(input.sessionId, input.agentId);
+    if (!claimTimeline) return observationResult;
 
-    const contextResult = await contextHandler.execute(input);
+    let contextResult: HookResult | undefined;
+    try {
+      contextResult = await withinHookDeadline(hookDeadlineAt, () =>
+        contextHandler.execute({ ...input, sessionSource: 'compact', hookDeadlineAt }));
+    } catch (error) {
+      logger.debug('HOOK', 'Could not restore the Codex timeline', { error: String(error) });
+    }
+    if (!contextResult || Date.now() >= hookDeadlineAt) return observationResult;
     // The once-per-session worker-outage notice, if the context hook consumed
     // it. It is passed on even without a timeline, or nobody would see it.
     const outageNotice = contextResult.systemMessage ? { systemMessage: contextResult.systemMessage } : {};
     const timeline = contextResult.hookSpecificOutput?.additionalContext;
-    if (!timeline) {
+    if (!timeline?.trim() || contextResult.timelineUnavailable || !claimTimeline(input.onTimelineClaim)) {
       return { ...observationResult, ...outageNotice };
     }
     logger.debug('HOOK', 'Re-injecting the memory timeline after a Codex compaction', {
@@ -141,17 +158,28 @@ export const observationWithPendingTimelineHandler: EventHandler = {
 // Antigravity CLI has no prompt-submit hook, so its PreInvocation, which fires
 // before every model call, is wired to session-init. Only the first call of a
 // user turn records the prompt; a follow-up call after a tool step gets
-// file-context for the files that step read instead, and nothing else.
+// memory search and file-context for the reads in that step.
 export async function runAntigravityPreInvocation(input: NormalizedHookInput): Promise<HookResult> {
   const resolved = resolveAntigravityPreInvocation(input);
   if (resolved.submittedPrompt !== null) {
     return sessionInitHandler.execute(resolved);
   }
   const filePaths = (resolved.toolInput as { filePaths?: string[] } | undefined)?.filePaths ?? [];
-  if (filePaths.length === 0) {
+  if (!resolved.toolOperations?.length) {
     return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
   }
-  return fileContextHandler.execute(resolved);
+  const history = await fileContextHandler.execute(resolved);
+  const historyText = history.hookSpecificOutput?.additionalContext;
+  const rules = await savedRulesForFiles(resolved, filePaths, historyText ? historyText.length + '\n\n'.length : 0);
+  if (!rules) return history;
+  return {
+    ...history,
+    hookSpecificOutput: {
+      hookEventName: 'PreToolUse',
+      ...history.hookSpecificOutput,
+      additionalContext: [rules, historyText].filter(Boolean).join('\n\n'),
+    },
+  };
 }
 
 export const sessionInitWithAntigravityTurnsHandler: EventHandler = {
@@ -175,7 +203,8 @@ const handlers: Record<EventType, EventHandler> = {
   'file-edit': fileEditHandler,
   'file-context': fileContextHandler,
   'post-compact': postCompactHandler,
-  'subagent-context': subagentContextHandler
+  'subagent-context': subagentContextHandler,
+  'tool-result-preview': toolResultPreviewHandler
 };
 
 export function getEventHandler(eventType: string): EventHandler {
@@ -202,3 +231,4 @@ export { fileEditHandler } from './file-edit.js';
 export { fileContextHandler } from './file-context.js';
 export { postCompactHandler } from './post-compact.js';
 export { subagentContextHandler } from './subagent-context.js';
+export { toolResultPreviewHandler } from './tool-result-preview.js';

@@ -7,7 +7,7 @@ import type { ConnectionStatus } from './connection-status.ts'
 import type { ReviewResult, SaveReceipt } from './review-response.ts'
 import type { WorkViewRefreshState } from './work-view-api-types.ts'
 import type {
-  ContinuablePlatform, ConversationContinuation, ConversationContinuationNotice, ConversationContinuationTarget, ConversationOpenedInApp,
+  ContinuablePlatform, ConversationContinuation, ConversationContinuationNotice, ConversationContinuationTarget, ConversationOpenedInApp, ConversationSend,
 } from '../../../../shared/conversation-continuation.ts'
 
 export type SourceKind = 'sample' | 'local' | 'cloud'
@@ -91,7 +91,12 @@ export type MappedWorkModel = Omit<WorkModel, 'connection'>
  * continued from here and where its turn would run, and the exchanges sent to it from My Work since the worker
  * started, oldest first.
  */
-export interface ConversationContinuationRead { target: ConversationContinuationTarget; exchanges: ConversationContinuation[] }
+export interface ConversationContinuationRead {
+  target: ConversationContinuationTarget
+  exchanges: ConversationContinuation[]
+  /** Absent on older workers and on conversations that cannot take a turn. */
+  sendScope?: string
+}
 
 /**
  * What a row showing a continued conversation hears: a notice that an exchange started or ended (ids and state only),
@@ -136,7 +141,7 @@ export interface WorkDataSource {
    * Sends the owner's message to the conversation as one turn, and answers with its running exchange without waiting
    * for the reply. A refusal (such as a turn from here still running) rejects with the worker's own sentence.
    */
-  continueConversation?(platform: ContinuablePlatform, conversationSessionId: string, ownerMessage: string): Promise<ConversationContinuation>
+  continueConversation?(platform: ContinuablePlatform, conversationSessionId: string, ownerMessage: string, send?: ConversationSend): Promise<ConversationContinuation>
   /** Asks the running turn to end, and answers with its exchange, which stays running until the CLI has exited. */
   stopConversationContinuation?(platform: ContinuablePlatform, conversationSessionId: string): Promise<ConversationContinuation>
   /**

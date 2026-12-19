@@ -260,6 +260,7 @@ const PLACE_OF_SECTION: Record<Section, MyWorkPlaceId | null> = {
   workspace: null,
   machine: null,
   find: null,
+  teambrain: null,
 }
 
 /**

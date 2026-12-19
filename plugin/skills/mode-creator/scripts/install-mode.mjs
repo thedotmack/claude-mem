@@ -6,7 +6,9 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -189,7 +191,7 @@ function timestamp() {
 }
 
 const args = parseArgs(process.argv.slice(2));
-if (!args.mode) fail('usage: install-mode.mjs --mode <draft.json> [--mode-id <id>] [--telegram-types <csv>] [--telegram-concepts <csv>] [--dry-run]');
+if (!args.mode) fail('usage: install-mode.mjs --mode <draft.json> [--mode-id <id>] [--project <dir>] [--telegram-types <csv>] [--telegram-concepts <csv>] [--dry-run]');
 
 const sourcePath = path.resolve(args.mode);
 if (!existsSync(sourcePath)) fail(`draft mode file not found: ${sourcePath}`);
@@ -203,6 +205,26 @@ const userModesDir = path.join(dataDir, 'modes');
 const settingsPath = path.join(dataDir, 'settings.json');
 const destinationPath = path.join(userModesDir, `${modeId}.json`);
 const draft = readJson(sourcePath, 'draft mode');
+
+// --project <dir>: use the mode in that project only, through its
+// .claude-mem.json, and leave the global CLAUDE_MEM_MODE alone.
+let projectFile = null;
+let projectSettings = null;
+if (args.project) {
+  const projectDir = path.resolve(expandHome(args.project));
+  if (!existsSync(projectDir) || !statSync(projectDir).isDirectory()) fail(`project folder not found: ${projectDir}`);
+  // A .claude-mem.json in the home folder would never be read (the mode lookup stops there).
+  const samePath = (a, b) => process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+  const realHome = realpathSync(homedir());
+  if (samePath(realpathSync(projectDir), realHome)) fail('pick a project folder, not the home folder');
+  projectFile = path.join(projectDir, '.claude-mem.json');
+  projectSettings = {};
+  if (existsSync(projectFile) && readFileSync(projectFile, 'utf8').trim()) {
+    const parsed = readJson(projectFile, 'project .claude-mem.json');
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) fail(`${projectFile} must hold a JSON object`);
+    projectSettings = parsed;
+  }
+}
 
 if (existsSync(path.join(bundledModesDir, `${modeId}.json`))) {
   fail(`mode ID collides with bundled mode: ${modeId}; choose a unique custom ID instead of shadowing bundled configuration`);
@@ -233,7 +255,7 @@ for (const type of telegramTypes) if (!typeIds.has(type)) fail(`Telegram trigger
 for (const concept of telegramConcepts) if (!conceptIds.has(concept)) fail(`Telegram trigger concept is not in this mode: ${concept}`);
 
 if (args['dry-run']) {
-  console.log(JSON.stringify({ ok: true, dryRun: true, modeId, sourcePath, destinationPath, telegramTypes, telegramConcepts }, null, 2));
+  console.log(JSON.stringify({ ok: true, dryRun: true, modeId, sourcePath, destinationPath, projectFile, telegramTypes, telegramConcepts }, null, 2));
   process.exit(0);
 }
 
@@ -256,7 +278,7 @@ if (existsSync(settingsPath)) {
   copyFileSync(settingsPath, settingsBackup);
   chmodSync(settingsBackup, 0o600);
 }
-if (!args['no-activate']) settings.CLAUDE_MEM_MODE = modeId;
+if (!args['no-activate'] && !projectFile) settings.CLAUDE_MEM_MODE = modeId;
 if (telegramTypes.length > 0 || telegramConcepts.length > 0) {
   settings.CLAUDE_MEM_TELEGRAM_ENABLED = 'true';
   settings.CLAUDE_MEM_TELEGRAM_TRIGGER_TYPES = mergeCsv(settings.CLAUDE_MEM_TELEGRAM_TRIGGER_TYPES, telegramTypes);
@@ -264,13 +286,26 @@ if (telegramTypes.length > 0 || telegramConcepts.length > 0) {
 }
 atomicWriteJson(settingsPath, settings);
 
+let projectBackup = null;
+if (projectFile && !args['no-activate']) {
+  if (existsSync(projectFile)) {
+    // Kept beside the settings backups, not in the project, where it could be committed.
+    mkdirSync(path.join(dataDir, 'backups'), { recursive: true });
+    projectBackup = path.join(dataDir, 'backups', `claude-mem.json.${path.basename(path.dirname(projectFile))}.backup-${backupStamp}`);
+    copyFileSync(projectFile, projectBackup);
+  }
+  atomicWriteJson(projectFile, { ...projectSettings, mode: modeId }, 0o644);
+}
+
 console.log(JSON.stringify({
   ok: true,
   modeId,
   modeName: merged.name,
   installedAt: destinationPath,
   activated: !args['no-activate'],
+  scope: projectFile ? 'project' : 'global',
+  ...(projectFile ? { projectFile } : {}),
   telegramTypes,
   telegramConcepts,
-  backups: { mode: modeBackup, settings: settingsBackup },
+  backups: { mode: modeBackup, settings: settingsBackup, ...(projectFile ? { project: projectBackup } : {}) },
 }, null, 2));

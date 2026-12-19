@@ -200,7 +200,13 @@ describe('setup state endpoints', () => {
     await post('/api/setup/installer', { stage: 'go-awaiting-checkout', checkout: 'failed', error: 'Checkout did not finish.' });
     expect(onDisk().deviceCode).toBeUndefined();
     expect((await read()).status).toBe(404);
+    // The closed reason goes only with a failed checkout, and the next report drops it.
+    expect((await waiting({ checkoutFailure: 'timed_out' })).status).toBe(400);
+    expect((await post('/api/setup/installer', { stage: 'go-awaiting-checkout', checkout: 'failed', checkoutFailure: 'cmem.ai is down' })).status).toBe(400);
+    await post('/api/setup/installer', { stage: 'go-awaiting-checkout', checkout: 'failed', checkoutFailure: 'timed_out' });
+    expect((await state()).checkout.failure).toBe('timed_out');
     await waiting({ deviceCode });
+    expect((await state()).checkout.failure).toBeUndefined();
     await post('/api/setup/installer', { stage: 'go-awaiting-checkout', checkout: 'paid' });
     expect(onDisk()).toMatchObject({ state: 'paid' });
     expect(onDisk().deviceCode).toBeUndefined();

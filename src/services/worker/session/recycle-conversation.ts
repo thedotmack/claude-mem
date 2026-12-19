@@ -15,13 +15,32 @@
  */
 
 import { randomUUID } from 'crypto';
-import type { ActiveSession } from '../../worker-types.js';
+import type { ActiveSession, PendingMessage } from '../../worker-types.js';
+import type { ModeConfig } from '../../domain/types.js';
+import type { ContextConfig } from '../../context/types.js';
+import { buildUserRequest } from '../../../sdk/prompts.js';
 import type { SessionManager } from '../SessionManager.js';
 import type { WorkerRef } from '../agents/types.js';
 import { generateContext } from '../../context-generator.js';
+import { loadContextConfig } from '../../context/ContextConfigLoader.js';
+import { ModeManager } from '../../domain/ModeManager.js';
+import { resolveSessionMode } from './session-mode.js';
 import { logger } from '../../../utils/logger.js';
 import { SettingsDefaultsManager } from '../../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../../../shared/paths.js';
+
+/**
+ * The briefing reads what this session recorded: in its own mode (the
+ * project's, GStack's after a switch, or its platform's, like iMessage's
+ * group-chat) and in the global mode it used before. When the session runs in
+ * the global mode, the default global briefing.
+ */
+export function sessionContextMode(session: ActiveSession): { mode?: ModeConfig; config?: ContextConfig } {
+  const global = ModeManager.getInstance().getActiveMode();
+  const mode = resolveSessionMode(session);
+  if (mode === global) return {};
+  return { mode, config: loadContextConfig(mode, [global]) };
+}
 
 /**
  * The session-start context for a generation that begins partway through a
@@ -56,7 +75,7 @@ export async function loadSessionStartContext(
       // XML, so the batch is confirmed and dropped while the banner keeps
       // itself up (#4221).
       includeHealthWarning: false,
-    }, false, { execution: 'worker' });
+    }, false, { execution: 'worker', ...sessionContextMode(session) });
     logger.info('SESSION', 'Briefed the observer generation with session-start context', {
       sessionId: session.sessionDbId,
       project: session.project,
@@ -94,6 +113,7 @@ export function openObserverGeneration(session: ActiveSession, initPrompt: strin
   // A new conversation gets a new id, the trace id every request of this
   // generation carries.
   session.observerGenerationId = randomUUID();
+  session.observerPromptNumber = session.lastPromptNumber;
   // The last generation's measured context says nothing about this one (#2957).
   session.lastContextTokens = undefined;
   if (discardedMessages > 0) {
@@ -102,6 +122,16 @@ export function openObserverGeneration(session: ActiveSession, initPrompt: strin
       discardedMessages,
     });
   }
+}
+
+/** A generation can span several user turns. Only the opening request is in its framing prompt. */
+export function appendObserverTurn(session: ActiveSession, message: PendingMessage, content: string): string {
+  if (message.userRequest && message.prompt_number !== session.observerPromptNumber) {
+    content = `${buildUserRequest(message.userRequest)}\n\n${content}`;
+    session.observerPromptNumber = message.prompt_number;
+  }
+  session.conversationHistory.push({ role: 'user', content });
+  return content;
 }
 
 /**
@@ -155,7 +185,11 @@ export async function recycleObserverConversation(
   session.consecutiveContextOverflows = attempts;
 
   // The observations are fine; the conversation carrying them is what filled up.
-  await sessionManager.resetProcessingToPending(session.sessionDbId);
+  if (session.transientMessageSource) {
+    session.transientMessageSource.resetProcessingToPending();
+  } else {
+    await sessionManager.resetProcessingToPending(session.sessionDbId);
+  }
 
   if (attempts > MAX_CONSECUTIVE_RECYCLES) {
     // Drop the conversation here too. Leaving it in place meant the next start

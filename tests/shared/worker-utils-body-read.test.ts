@@ -11,6 +11,21 @@ afterEach(() => {
 });
 
 describe('executeWithWorkerFallback body read (#3161)', () => {
+  it('preserves client errors for callers that inspect them and rejects them for context renders', async () => {
+    global.fetch = (async (input: string | URL | Request) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url.endsWith('/api/ready')) return new Response('event: phase\ndata: {"phase":"ready"}\n\n', {
+        headers: { 'content-type': 'text/event-stream' },
+      });
+      return new Response('Forbidden', { status: 403 });
+    }) as typeof fetch;
+    const options = { workerStartupTimeoutMs: 1_000, timeoutMs: 1_000 };
+    expect(await executeWithWorkerFallback('/api/example', 'GET', undefined, options)).toBe('Forbidden');
+    const result = await executeWithWorkerFallback('/api/context/inject', 'GET', undefined, { ...options, requireOk: true });
+    expect(isWorkerFallback(result)).toBe(true);
+    expect(result).toMatchObject({ reason: 'worker_api_403' });
+  });
+
   it('returns the worker fallback, not a thrown error, when the worker dies mid-body', async () => {
     global.fetch = (async (input: string | URL | Request) => {
       const url = input instanceof Request ? input.url : String(input);

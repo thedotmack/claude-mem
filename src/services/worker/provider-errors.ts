@@ -30,6 +30,9 @@ export const DEADLINE_EXCEEDED_CODE = 'deadline_exceeded';
  */
 export const CODEX_COOLDOWN_REFUSAL_CODE = 'codex_cooldown_active';
 
+/** Local login missing. Keep the Codex setup recheck, but never replay its inputs. */
+export const CODEX_LOGIN_REQUIRED_CODE = 'codex_login_required';
+
 /**
  * `code` on an auth_invalid read from an app-server exit's stderr rather than a
  * provider reply. observer-health compares the literal to soften its warning.

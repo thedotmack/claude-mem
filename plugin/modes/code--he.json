@@ -14,7 +14,7 @@
     "xml_summary_investigated_placeholder": "[מה נחקר עד כה? מה נבדק?]",
     "xml_summary_learned_placeholder": "[מה למדת על איך דברים עובדים?]",
     "xml_summary_completed_placeholder": "[איזו עבודה הושלמה עד כה? מה נשלח או שונה?]",
-    "xml_summary_next_steps_placeholder": "[על מה אתה עובד באופן פעיל או מתכנן לעבוד הלאה בסשן הזה?]",
+    "xml_summary_next_steps_placeholder": "[אילו פעולות שתועדו עדיין פתוחות? השאר ריק אם אין כאלה.]",
     "xml_summary_notes_placeholder": "[תובנות או הערות נוספות על ההתקדמות הנוכחית]",
 
     "continuation_instruction": "IMPORTANT: Continue generating observations from tool use messages using the XML structure above.\n\nLANGUAGE REQUIREMENTS: Please write the observation data in עברית",

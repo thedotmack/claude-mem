@@ -11,7 +11,7 @@ const fixture = String.raw`
   import { FormattingService } from './src/services/worker/FormattingService.ts';
   import { TimelineService } from './src/services/worker/TimelineService.ts';
   import { SearchRoutes } from './src/services/worker/http/routes/SearchRoutes.ts';
-  import { ChromaSync } from './src/services/sync/ChromaSync.ts';
+  import { fixedVectorSearch, rankedHits } from './tests/helpers/vector-search.ts';
   const store = new SessionStore(':memory:');
   const sid = store.createSDKSession('content', 'filter-project', 'ask');
   store.ensureMemorySessionIdRegistered(sid, 'memory');
@@ -22,11 +22,8 @@ const fixture = String.raw`
   },1,0,epoch).id;
   // Only vector ranking is controlled. Request normalization, hydration and
   // empty-category handling use the real manager and persisted SQLite row.
-  const chroma = Object.create(ChromaSync.prototype);
-  chroma.queryChroma = async () => ({ids:[id],distances:[0.1],metadatas:[{
-    doc_type:'observation',sqlite_id:id,project:'filter-project',created_at_epoch:epoch
-  }]});
-  const manager = new SearchManager(new SessionSearch(store.db),store,chroma,new FormattingService(),new TimelineService());
+  const vectors = fixedVectorSearch(rankedHits('observation', [id]));
+  const manager = new SearchManager(new SessionSearch(store.db),store,vectors,new FormattingService(),new TimelineService());
   const app = express(); new SearchRoutes(manager).setupRoutes(app);
   const server = app.listen(0,'127.0.0.1');
   if (!server.listening) await new Promise(resolve => server.once('listening',resolve));

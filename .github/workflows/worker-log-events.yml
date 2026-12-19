@@ -1,0 +1,33 @@
+name: Worker log events
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/worker-logs.cjs'
+      - 'scripts/resolve-data-dir.cjs'
+      - 'tests/scripts/worker-log-snapshot.test.mjs'
+      - '.github/workflows/worker-log-events.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/worker-logs.cjs'
+      - 'scripts/resolve-data-dir.cjs'
+      - 'tests/scripts/worker-log-snapshot.test.mjs'
+      - '.github/workflows/worker-log-events.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  native-watch:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-2022]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - run: node --test tests/scripts/worker-log-snapshot.test.mjs

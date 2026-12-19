@@ -2,8 +2,8 @@
  * Embedding models, and what each one fixes about the stores that hold its
  * vectors.
  *
- * all-MiniLM-L6-v2 is the default because it is what Chroma used, so moving
- * off Chroma changes no ranking. It is English-only: its 30k-entry vocabulary
+ * The server defaults to all-MiniLM-L6-v2, the historical Chroma model.
+ * It is English-only: its 30k-entry vocabulary
  * reduces Chinese, Japanese and Korean text to single characters or [UNK],
  * which is where the CJK recall gap measured in #3422 comes from (plan-25,
  * #3982). This table exists so other models, multilingual ones especially,
@@ -12,13 +12,14 @@
  * choice: the server's Postgres column is declared vector(dims), so the
  * schema reads it from here (see applyVectorSchema).
  *
- * CLAUDE_MEM_EMBEDDING_MODEL names the entry in use; the other three entries
- * are the multilingual candidates measured in rich-murphey/claude-mem-search-eval.
+ * CLAUDE_MEM_EMBEDDING_MODEL selects the server entry. The local worker uses
+ * the separate model and weights below.
  */
 export interface EmbeddingModel {
   /** Hugging Face repository transformers.js loads. */
   repo: string;
-  dtype: 'fp32';
+  /** Weight precision for this use of the model. */
+  dtype: 'fp32' | 'q8';
   /** mean: the average over real tokens; cls: the first token's vector. */
   pooling: 'mean' | 'cls';
   /** Vector length; sizes the server's vector(n) column. */
@@ -79,6 +80,55 @@ export const EMBEDDING_MODELS = {
   },
 } satisfies Record<string, EmbeddingModel>;
 
+export type EmbeddingModelName = keyof typeof EMBEDDING_MODELS;
+
+export const WORKER_DEFAULT_EMBEDDING_MODEL: EmbeddingModelName = 'granite-embedding-97m-multilingual-r2';
+export const WORKER_MODEL_DTYPE = 'q8';
+
+/**
+ * Pinned Hugging Face revisions, and the SHA-256 of every file the worker loads
+ * from them. Another revision or tokenizer would give vectors that do not match
+ * the stored ones.
+ */
+export const WORKER_MODEL_FILES: Record<EmbeddingModelName, { revision: string; files: Record<string, string> }> = {
+  'all-MiniLM-L6-v2': {
+    revision: '751bff37182d3f1213fa05d7196b954e230abad9',
+    files: {
+      'config.json': '7135149f7cffa1a573466c6e4d8423ed73b62fd2332c575bf738a0d033f70df7',
+      'tokenizer.json': 'da0e79933b9ed51798a3ae27893d3c5fa4a201126cef75586296df9b4d2c62a0',
+      'tokenizer_config.json': '9261e7d79b44c8195c1cada2b453e55b00aeb81e907a6664974b4d7776172ab3',
+      'onnx/model_quantized.onnx': 'afdb6f1a0e45b715d0bb9b11772f032c399babd23bfc31fed1c170afc848bdb1',
+    },
+  },
+  'paraphrase-multilingual-MiniLM-L12-v2': {
+    revision: '2c4055b12046f11709e9df2c122e59ffbdc2f900',
+    files: {
+      'config.json': '05b570bff786faa5c4604152aa16f19f77ed6dfc31e47dd0f3dd987078693ac7',
+      'tokenizer.json': 'b60b6b43406a48bf3638526314f3d232d97058bc93472ff2de930d43686fa441',
+      'tokenizer_config.json': '3f5961b9ac86288cccdb97f32fb848d6187c78e1603958c53f3ea1f296b7d8a2',
+      'onnx/model_quantized.onnx': '66fc00f5f29afcaff34092e1bdd20008ca3918265a82fb9695a551e510cc4ebc',
+    },
+  },
+  'multilingual-e5-small': {
+    revision: '761b726dd34fb83930e26aab4e9ac3899aa1fa78',
+    files: {
+      'config.json': 'cb99455288675345e1a4f411438d5d0adbba5fbd3a67ea4fb03c015433b996c1',
+      'tokenizer.json': '0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39',
+      'tokenizer_config.json': 'a1d6bc8734a6f635dc158508bef000f8e2e5a759c7d92f984b2c86e5ff53425b',
+      'onnx/model_quantized.onnx': 'f80102d3f2a1229f387d3c81909990d8945513e347b0eab049f7de3c6f98c193',
+    },
+  },
+  'granite-embedding-97m-multilingual-r2': {
+    revision: '536a9f241cb3f02a9c5995a1e708c784bd274859',
+    files: {
+      'config.json': 'ae74d55a56f779774cb9a8e63d3c2da9ae1af83c00229ffdff43d0b38407a0ee',
+      'tokenizer.json': '51947676cae1f991fa51c6b9a24e14ee5460e5f0b9f692f13bb3159829d1592a',
+      'tokenizer_config.json': '6ed69389e30a8ecabfce2f9ebcdf0c908b34056f24d994340f2f216521c057d5',
+      'onnx/model_quantized.onnx': '704c1ebca5fbb7cd83ced41827658ac4c9990c64f7f2874d22b78044e5022e22',
+    },
+  },
+};
+
 export const DEFAULT_EMBEDDING_MODEL: EmbeddingModel = EMBEDDING_MODELS['all-MiniLM-L6-v2'];
 
 /** The model a CLAUDE_MEM_EMBEDDING_MODEL value names; an unknown name is an error. */
@@ -92,3 +142,5 @@ export function resolveEmbeddingModel(name: string): EmbeddingModel {
   }
   return model;
 }
+/** A failed model load can be attempted again on demand after this interval. */
+export const LOAD_RETRY_MS = 5 * 60_000;

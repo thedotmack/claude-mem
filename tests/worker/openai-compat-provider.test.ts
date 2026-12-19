@@ -150,6 +150,9 @@ describe('resolveOpenAICompatConfig', () => {
     ['synap', 'https://synap402.com/v1', 'qwen3-coder-30b'],
     ['nodecode', 'https://api.nodecode.ai/v1', 'nodecode-cyber-v1'],
     ['ruapi', 'https://www.ruapi.ai/v1', 'deepseek-flash'],
+    ['inference', 'https://api.inference.net/v1', 'deepseek-v4.1-flash-1017'],
+    ['cheaper-inference', 'https://api.cheaperinference.com/v1', 'gpt-5.4-mini'],
+    ['atlara', 'https://api.atlara.ai/v1', 'DeepSeek-V4.1-Flash'],
   ])('resolves %s with its hosted endpoint and default model', (id, baseUrl, defaultModel) => {
     process.env.CLAUDE_MEM_OPENAI_COMPAT_PRESET = id;
     process.env.CLAUDE_MEM_OPENAI_COMPAT_API_KEY = 'fixture-preset-key';
@@ -3344,5 +3347,37 @@ describe('openai-compatible pre-work failover pool (C2+C3)', () => {
     const pMapped = new FailoverHarnessProvider(async () => { throw new ClassifiedProviderError('429', { kind: 'rate_limit' }); });
     await expect(pMapped.runQuery(pMapped.getSessionConfig(mappedSession))).rejects.toMatchObject({ code: SESSION_ENDPOINT_REFUSED_CODE });
     expect(pMapped.calls).toHaveLength(1);
+  });
+
+  it('routes subsequent requests directly to secondary after endpoint_pool refusal (401/quota/refused_before_work) without retrying fallback models on the failed primary pool', async () => {
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL = 'https://primary.example/v1';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_API_KEY = 'sk-primary';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL = 'beam';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS = 'iceman,deepseek';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_BASE_URL = 'https://secondary.example/v1';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODEL = 'go-model';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEY = 'sk-secondary';
+
+    const provider = new FailoverHarnessProvider(async (u) => {
+      if (u.includes('primary.example')) throw new ClassifiedProviderError('401', { kind: 'auth_invalid' });
+      return { content: '<observations/>' };
+    });
+
+    const first = await provider.runQuery(provider.getConfig());
+    expect(first.servedModel).toBe('go-model');
+    expect(provider.calls).toHaveLength(2);
+
+    const nextConfig = provider.getConfig();
+    expect(nextConfig.apiUrl).toBe('https://secondary.example/v1/chat/completions');
+    expect(nextConfig.model).toBe('go-model');
+
+    const second = await provider.runQuery(nextConfig);
+    expect(second.content).toBe('<observations/>');
+    expect(provider.calls).toHaveLength(3);
+    expect(provider.calls[2]).toEqual({
+      url: 'https://secondary.example/v1/chat/completions',
+      model: 'go-model',
+      key: 'sk-secondary',
+    });
   });
 });

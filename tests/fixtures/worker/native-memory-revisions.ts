@@ -16,17 +16,14 @@ const memoryDir = join(claudeProjectsDir(), '-revision-project', 'memory');
 mkdirSync(memoryDir, { recursive: true });
 writeFileSync(join(memoryDir, '../session.jsonl'), JSON.stringify({ type: 'user', cwd }) + '\n');
 
-const store = new SessionStore(':memory:');
+const scheduledObservationIds: number[] = [];
+const store = new SessionStore(':memory:', {
+  onSearchDocumentSaved: (kind, id) => { if (kind === 'observation') scheduledObservationIds.push(id); },
+});
 const search = new SessionSearch(store.db);
-const indexed: Array<{ id: number; title: string | null; narrative: string | null }> = [];
 const dbManager = {
   getSessionStore: () => store,
   getCloudSync: () => null,
-  getChromaSync: () => ({
-    syncObservation: async (id: number, _session: string, _project: string, observation: { title: string | null; narrative: string | null }) => {
-      indexed.push({ id, title: observation.title, narrative: observation.narrative });
-    },
-  }),
 } as unknown as DatabaseManager;
 const app = express();
 app.use(express.json());
@@ -83,13 +80,10 @@ try {
   assert.ok(search.searchObservations('readonlyendpoint', { project }).some(row => row.id === replicaId));
 
   // A replay must neither insert rows nor overwrite/index an earlier revision.
-  const indexedBeforeReplay = indexed.length;
   const replay = await ingest();
   assert.equal(replay.stored, 0);
   assert.equal(replay.deduped, 2);
-  assert.equal(indexed.length, indexedBeforeReplay);
-  assert.deepEqual(indexed.map(row => row.id), [originalId, revisedId, replicaId]);
-  for (const row of indexed) assert.equal(row.narrative, store.getObservationsByIds([row.id])[0].narrative);
+  assert.deepEqual(scheduledObservationIds, [originalId, revisedId, replicaId]);
 
   // A dedup scan must not make the next source revision lossy again.
   store.runDedupScan();

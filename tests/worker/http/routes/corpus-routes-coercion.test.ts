@@ -77,7 +77,7 @@ describe('CorpusRoutes Type Coercion', () => {
     mockBuild = mock((name: string, description: string, filter: any) => Promise.resolve(createCorpus(name, filter)));
 
     const routes = new CorpusRoutes(
-      { list: mock(() => []), read: mock(() => null), delete: mock(() => false) } as any,
+      { exists: () => false, list: mock(() => []), read: mock(() => null), delete: mock(() => false) } as any,
       { build: mockBuild } as any,
       {} as any
     );

@@ -2,9 +2,11 @@ import { ArrowRightIcon, SearchIcon } from 'lucide-react'
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { interpolate, useI18n } from '@/lib/i18n'
 import { uiMessage, renderUiMessage, type UiMessage } from '../../../../ui-message'
-import { toSetupFailure, type MemoryResult, type SetupFailure } from '../setup-data'
+import { toSetupFailure, type MemoryResult, type SetupFailure, type SetupSource } from '../setup-data'
+import type { MemoryBranch } from '../setup-flow'
 import { keptNoteText } from '../setup-search'
 import { capText, prefersReducedMotion } from '../format'
+import { HandoffNote, type useHandoffDraft } from './handoff-note'
 import { CutNotice, SetupActions, SetupButton, SetupError, type SetupBack } from './shared'
 
 const formatDay = (day: string, locale: string) => new Date(`${day}T12:00:00Z`).toLocaleDateString(locale, { month: 'short', day: 'numeric', year: 'numeric' })
@@ -66,13 +68,17 @@ function ResultCard({ record, note, onDiscard, onKeep, onEdit, onSave }: { recor
  * Step 8, "What's next?" (PROTO #route-workspace, D7). Suggestion chips come from the person's own goals and open asks.
  * Results stack as cards: Discard hides one, Keep as note makes an editable copy; the source memory never changes.
  */
-export function WorkspaceScreen({ suggestions, back, search, keepNote, forgetNote, onContinue }: {
+export function WorkspaceScreen({ suggestions, branch, handoff, saveHandoff, back, search, keepNote, forgetNote, onContinue }: {
+  branch?: MemoryBranch
+  handoff?: ReturnType<typeof useHandoffDraft>
+  saveHandoff?: SetupSource['saveHandoff']
   suggestions: string[]; back?: SetupBack | null; search: (query: string) => Promise<MemoryResult[]>; keepNote: (record: MemoryResult, text: string) => Promise<number>
   forgetNote: (id: number) => Promise<void>; onContinue: () => void
 }) {
   const { t } = useI18n()
   const inputRef = useRef<HTMLInputElement>(null)
   const formRef = useRef<HTMLFormElement>(null)
+  const [savingHandoff, setSavingHandoff] = useState(false)
   const [query, setQuery] = useState('')
   const [queryCut, setQueryCut] = useState(false)
   const [results, setResults] = useState<MemoryResult[]>([])
@@ -130,7 +136,7 @@ export function WorkspaceScreen({ suggestions, back, search, keepNote, forgetNot
     <section aria-labelledby="workspace-title" className={searched ? 'has-results' : undefined}>
       <div className="page-heading">
         <h1 id="workspace-title" tabIndex={-1}>{t('Hi, I remember stuff so you don’t have to.')}</h1>
-        <p className="lead">{t('Everything you’ve done in Claude-Mem is right here at your fingertips.')}</p>
+        <p className="lead">{t('Focus areas group your requests by goal. Save a decision here so your next agent can pick up the work.')}</p>
       </div>
       <form ref={formRef} className="workspace-search" onSubmit={submit}>
         <label className="workspace-label" htmlFor="workspace-query">{t('Search your memory across projects')}</label>
@@ -167,8 +173,9 @@ export function WorkspaceScreen({ suggestions, back, search, keepNote, forgetNot
           </div>
         </section>
       )}
-      <SetupActions back={back} className="workspace-finish">
-        <SetupButton onClick={onContinue}>{t('Open My Work')} <ArrowRightIcon aria-hidden="true" /></SetupButton>
+      {branch && handoff && saveHandoff && <HandoffNote handoff={handoff} branch={branch} save={saveHandoff} saving={savingHandoff} setSaving={setSavingHandoff} />}
+      <SetupActions back={savingHandoff ? null : back} className="workspace-finish">
+        <SetupButton aria-disabled={savingHandoff || undefined} onClick={onContinue}>{t('Open My Work')} <ArrowRightIcon aria-hidden="true" /></SetupButton>
       </SetupActions>
     </section>
   )

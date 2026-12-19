@@ -3,33 +3,21 @@
 // (`alpha/main`), not under the worktree folder alone (`main`). Adoption must
 // agree on the repository's key, and rows stored under the old folder-only key
 // must move to the new key, without pulling in another repository's `main`.
-import { afterAll, afterEach, describe, expect, it, mock } from 'bun:test';
+import { afterAll, afterEach, describe, expect, it } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
-import * as realChromaMcpManager from '../../../src/services/sync/ChromaMcpManager.js';
 
-const realChromaMcpManagerSnapshot = { ...realChromaMcpManager };
 
-mock.module('../../../src/services/sync/ChromaMcpManager.js', () => ({
-  ChromaMcpManager: {
-    getInstance: () => ({
-      callTool: async () => ({})
-    })
-  }
-}));
 
 import { adoptMergedWorktrees } from '../../../src/services/infrastructure/WorktreeAdoption.js';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
-import { ChromaSyncState } from '../../../src/services/sync/ChromaSyncState.js';
 
 let tempRoot: string | undefined;
 
 afterEach(() => {
   // The verified digest is keyed by project name; do not let it reach another test.
-  ChromaSyncState.resetCacheForTests();
-  rmSync(path.join(process.env.CLAUDE_MEM_DATA_DIR!, 'chroma-sync-state.json'), { recursive: true, force: true });
   if (tempRoot) {
     try { rmSync(tempRoot, { recursive: true, force: true }); } catch {}
   }
@@ -37,7 +25,6 @@ afterEach(() => {
 });
 
 afterAll(() => {
-  mock.module('../../../src/services/sync/ChromaMcpManager.js', () => realChromaMcpManagerSnapshot);
 });
 
 function git(cwd: string, ...args: string[]): void {

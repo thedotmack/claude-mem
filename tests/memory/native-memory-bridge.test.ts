@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'bun:test';
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync, renameSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync, renameSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { Database } from 'bun:sqlite';
@@ -9,6 +9,8 @@ import { boundMemoryQuery, memorySearchLookup, memorySearchQuery } from '../../s
 import { saveMemory } from '../../src/services/memory/save-memory.js';
 import type { SaveMemoryInput } from '../../src/services/memory/save-memory.js';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
+import { isExplicitMemoryWrite, isRecursiveMemoryTool } from '../../src/shared/memory-retrieval-tools.js';
+import { readSearchDocument, writeDocumentVectors } from '../../src/services/sqlite/search-vectors.js';
 
 const directories: string[] = [];
 afterEach(() => { for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true }); });
@@ -17,6 +19,21 @@ const hook = (toolName: string, toolInput: unknown) => ({ sessionId: 'session', 
 
 describe('native memory lookup recognition', () => {
   const native = path.join(homedir(), '.claude/projects/project/memory/feedback_testing.md');
+  it.each(['basicmemory', 'docmemory', 'claude-memory', 'mcp-searchable'])(
+    'keeps third-party %s tools available to the bridge and observer', server => {
+      const prefix = `mcp__${server}__`;
+      expect(isRecursiveMemoryTool(prefix + 'memory_search')).toBe(false);
+      expect(isExplicitMemoryWrite(prefix + 'save_memory')).toBe(false);
+      expect(memorySearchQuery(hook(prefix + 'memory_search', { query: 'deploy' }))).toBe('deploy');
+    });
+  it.each(['cmem', 'mcp-search', 'mcp_search', 'claude-mem-ro', 'CLAUDE_MEM_remote', 'plugin_claude-mem_mcp-search'])(
+    'skips the same %s MCP server in the observer and native bridge', server => {
+      const prefix = `mcp__${server}__`;
+      expect(isRecursiveMemoryTool(prefix + 'memory_search')).toBe(true);
+      expect(isExplicitMemoryWrite(prefix + 'save_memory')).toBe(true);
+      expect(memorySearchQuery(hook(prefix + 'memory_search', { query: 'deploy' }))).toBeNull();
+      expect(memorySearchQuery(hook(prefix + 'read_file', { path: native }))).toBeNull();
+    });
   it('recognizes memory Read and scoped Grep but skips unrelated code', () => {
     expect(memorySearchQuery(hook('Read', { file_path: native }))).toBe('feedback testing');
     expect(memorySearchQuery(hook('Grep', { path: path.dirname(native), pattern: 'timeout' }))).toBe('timeout');
@@ -55,12 +72,51 @@ describe('native memory lookup recognition', () => {
 });
 
 describe('memory folder watcher', () => {
+  it('reaches stable notes beyond the first 500 Markdown entries and notices later edits', () => {
+    const root = temp();
+    for (let i = 0; i < 501; i++) writeFileSync(path.join(root, `note-${i}.md`), '');
+    // Use the filesystem's enumeration order. Updating the file leaves the directory entries intact.
+    const entries = readdirSync(root, { withFileTypes: true });
+    const last = path.join(root, entries[500].name);
+    writeFileSync(last, 'First revision');
+    const saved: string[] = [];
+    const watcher = new MemoryFileWatcher([{ path: root, project: 'notes' }], note => saved.push(note.text), 10);
+    try {
+      for (let tick = 0; tick < 6; tick++) watcher.scan(tick * 20);
+      expect(saved).toEqual(['First revision']);
+      writeFileSync(last, 'Second revision');
+      for (let tick = 6; tick < 12; tick++) watcher.scan(tick * 20);
+      expect(saved).toEqual(['First revision', 'Second revision']);
+    } finally { watcher.stop(); }
+  });
+
+  it('bounds each poll and keeps a smaller root responsive while the larger root advances', () => {
+    const large = temp(), small = temp();
+    for (let i = 0; i < 501; i++) writeFileSync(path.join(large, `${i}.md`), String(i));
+    writeFileSync(path.join(small, 'small.md'), 'small');
+    const saved: string[] = [];
+    const watcher = new MemoryFileWatcher(
+      [{ path: large, project: 'large' }, { path: small, project: 'small' }],
+      note => saved.push(note.text), 10,
+    );
+    try {
+      for (let tick = 0; tick < 8; tick++) {
+        const before = saved.length;
+        watcher.scan(tick * 20);
+        expect(saved.slice(before).filter(text => text !== 'small').length).toBeLessThanOrEqual(500);
+        if (tick === 1) expect(saved).toContain('small');
+      }
+      expect(saved.length).toBe(502);
+      expect(new Set(saved).size).toBe(502);
+    } finally { watcher.stop(); }
+  });
+
   it('preserves edited note narratives with real title dedup enabled, then deduplicates a restarted watcher', () => {
     const root = temp();
     const previousDedup = process.env.CLAUDE_MEM_DEDUP_ENABLED;
     process.env.CLAUDE_MEM_DEDUP_ENABLED = 'true';
     const store = new SessionStore(':memory:');
-    const manager = { getConnection: () => store.db, getSessionStore: () => store, getCloudSync: () => null, getChromaSync: () => null };
+    const manager = { getConnection: () => store.db, getSessionStore: () => store, getCloudSync: () => null };
     const create = () => new MemoryFileWatcher([{ path: root, project: 'snapshot-project' }], note => saveMemory(manager as any, 'fallback', note), 10);
     try {
       const watcher = create();
@@ -166,7 +222,7 @@ describe('memory folder watcher', () => {
         const result = db.query('INSERT INTO observations (title, project, metadata) VALUES (?, ?, ?)').run(observation.title, project, observation.metadata);
         return { id: Number(result.lastInsertRowid), createdAtEpoch: 0 };
       } }),
-      getCloudSync: () => null, getChromaSync: () => null,
+      getCloudSync: () => null, 
     };
     const run = (project: string) => {
       const watcher = new MemoryFileWatcher([{ path: root, project }], note => saveMemory(manager as any, 'fallback', note), 10);
@@ -177,16 +233,27 @@ describe('memory folder watcher', () => {
     db.close();
   });
 
-  it('keeps an existing deduplicated observation vector unchanged while nudging cloud sync', () => {
-    let indexed = 0, nudged = 0;
+  it('keeps an existing observation vector unchanged on an exact repeat while nudging cloud sync', () => {
+    const store = new SessionStore(':memory:');
+    let nudged = 0;
     const manager = {
-      getSessionStore: () => ({ getOrCreateManualSession: () => 'manual', storeObservation: () => ({id: 7, createdAtEpoch: 0, mergedIntoExisting: true}) }),
-      getCloudSync: () => ({notify: () => { nudged++; }}),
-      getChromaSync: () => ({ syncObservation: () => { indexed++; return Promise.resolve(); } }),
+      getSessionStore: () => store,
+      getCloudSync: () => ({ notify: () => { nudged++; } }),
     };
-    expect(saveMemory(manager as any, 'p', { text: 'proposed duplicate' }).message).toContain('matches existing');
-    expect(indexed).toBe(0);
-    expect(nudged).toBe(1);
+    try {
+      const input = { text: 'Use a 15 second timeout.' };
+      const saved = saveMemory(manager as any, 'p', input);
+      const document = readSearchDocument(store.db, 'observation', saved.id)!;
+      writeDocumentVectors(store.db, 'observation', saved.id, 'test-model', document.textHash, [Float32Array.of(1, 0)]);
+      const readVectors = () => store.db.query('SELECT * FROM search_vectors').all();
+      const before = readVectors();
+      expect(before).toHaveLength(1);
+      expect(saveMemory(manager as any, 'p', input).id).toBe(saved.id);
+      expect(readVectors()).toEqual(before);
+      expect(nudged).toBe(2);
+    } finally {
+      store.close();
+    }
   });
 
   it('waits for an uncommitted file fingerprint before deduplicating across processes', async () => {
@@ -208,12 +275,18 @@ const manager = {getConnection:()=>({
     return deferred;
   },
   query:sql=>({get:(...args)=>{const row=db.query(sql).get(...args);console.log('ready');return row;}}),
-}),getSessionStore:()=>({getOrCreateManualSession:()=> 'manual',storeObservation:(_s,p,o)=>{const r=db.query('INSERT INTO observations (title, project, metadata) VALUES (?,?,?)').run(o.title,p,o.metadata);return {id:Number(r.lastInsertRowid),createdAtEpoch:0};}}),getCloudSync:()=>null,getChromaSync:()=>null};
+}),getSessionStore:()=>({getOrCreateManualSession:()=> 'manual',storeObservation:(_s,p,o)=>{const r=db.query('INSERT INTO observations (title, project, metadata) VALUES (?,?,?)').run(o.title,p,o.metadata);return {id:Number(r.lastInsertRowid),createdAtEpoch:0};}}),getCloudSync:()=>null};
 const result=saveMemory(manager,'p',{text:'note',metadata:{sourceFingerprint:'shared-race-fingerprint'}}); console.log(JSON.stringify(result)); db.close();`);
     db.exec('BEGIN IMMEDIATE');
     const existing = db.query('INSERT INTO observations (title, project, metadata) VALUES (?, ?, ?)')
       .run('existing note', 'p', JSON.stringify({sourceFingerprint:'shared-race-fingerprint'}));
-    const child = Bun.spawn([process.execPath, worker], { stdout: 'pipe', stderr: 'pipe' });
+    // saveMemory reads the redaction settings; give the child its own data dir
+    // with a settings file, so it never creates one in the real home (and
+    // never prints that it did) on a fresh machine such as CI.
+    writeFileSync(path.join(root, 'settings.json'), '{}');
+    const child = Bun.spawn([process.execPath, worker], {
+      stdout: 'pipe', stderr: 'pipe', env: { ...process.env, CLAUDE_MEM_DATA_DIR: root },
+    });
     let committed = false;
     try {
       const reader = child.stdout.getReader();

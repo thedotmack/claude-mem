@@ -3,6 +3,7 @@
 // A status the worker declares a type for is taken from that declaration, never retyped here.
 import type { FocusAreaStatus, SubFocusDecidedBy } from '../../../../services/work-view/my-focus.mjs'
 import type { SavedRule } from '../../../../services/work-view/my-rules.mjs'
+import type { RulesLearning } from '../data-rules.ts'
 import type { ProgressState } from '../../../../services/work-view/progress-states.mjs'
 
 /** One image ref, as src/shared/media-contract.ts MediaAttachmentRef defines it. Restated because My Work's tsconfig
@@ -270,12 +271,14 @@ export interface WorkViewRule {
   /** ISO time of the latest quote or save; null when not recorded. */
   latestAt: string | null
   /** `at` is ISO or null. */
-  quotes: { at: string | null; quote: string; kind: string }[]
+  quotes: SavedRule['quotes']
   /** Absent on older workers. Local evidence can still include omitted saved quotes. */
   quotesOmitted?: SavedRule['quotesOmitted']
   replacedBy: string | null
   replacedAt: string | null
   savedAt: string | null
+  mergeVersion?: string
+  similarTo?: SavedRule['similarTo']
 }
 
 /** One live sub focus of an area: a named group of related requests inside it (my-focus.mjs). */
@@ -315,7 +318,11 @@ export interface WorkViewFocusArea {
 export interface WorkViewRuleScope { id: string; tier: 'everywhere' | 'project' | 'situation'; name: string }
 
 /** What the last request-progress story found; null when it has not run. */
-export interface WorkViewRulesLearning { preferencesFound: number; newSuggestions: number; reviewsRead: number; writtenAt: string | null }
+export interface WorkViewRulesLearning {
+  preferencesFound: number; newSuggestions: number; reviewsRead: number; writtenAt: string | null
+  /** Suggestions held back because they read like a rejected rule. Older workers leave it out. */
+  closeToRejected?: RulesLearning['closeToRejected']
+}
 
 /** ~/.claude-mem/MY-RULES.md, and whether ~/.claude/CLAUDE.md imports it. */
 export interface WorkViewRulesFile { path: string; instructionsPath?: string; approvedCount: number; loadedInClaudeCode: boolean }

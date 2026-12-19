@@ -41,6 +41,7 @@ import { isClaudeMemTool, WORK_STATE_WRITE_TOOL } from "../../shared/work-state-
 import { CompactionSaveRequests } from "./compaction-save.js";
 import { CONTEXT_TAG_CLOSE, CONTEXT_TAG_OPEN } from "../../utils/context-injection.js";
 import {
+  codePointHead,
   guidanceForPaths,
   hintForPath,
   MAX_ENRICHMENT_CHARS,
@@ -92,9 +93,21 @@ export interface V2PromptEvent {
   prompt: { text?: string };
 }
 
+export interface V2MessagePart {
+  type: string;
+  text?: string;
+}
+
+export interface V2ContextMessage {
+  id?: string;
+  role?: string;
+  content?: string | V2MessagePart[];
+}
+
 export interface V2ContextEvent {
   sessionID: string;
   system: Array<{ type: string; text?: string }>;
+  messages?: V2ContextMessage[];
 }
 
 export interface V2CompactionEvent {
@@ -189,6 +202,7 @@ export interface OpenCodePluginContextV2 extends CoreContext {
      */
     get?: (input: { sessionID: string }) => Promise<{
       model?: { providerID?: string; id?: string };
+      parentID?: string | null;
     } | undefined>;
   };
   event?: {
@@ -204,6 +218,47 @@ function errorMessage(error: unknown): string {
   // A V2 Tool.Error that crossed a serialization boundary is a plain object.
   const message = (error as { message?: unknown } | null)?.message;
   return typeof message === "string" ? message : String(error);
+}
+
+function formatContextBlock(content: string): string {
+  return `${CONTEXT_TAG_OPEN}\n${content}\n${CONTEXT_TAG_CLOSE}`;
+}
+
+function messageKey(message: V2ContextMessage, index: number): string {
+  return typeof message.id === "string" && message.id.length > 0 ? message.id : String(index);
+}
+
+/**
+ * Appends a text part to a message without mutating its original content array
+ * or breaking its prototype chain. Skips injection when an identical text part
+ * is already present so repeated hook invocations never stack blocks.
+ */
+function appendTextToMessage(message: V2ContextMessage, text: string): V2ContextMessage {
+  if (Array.isArray(message.content)) {
+    const alreadyPresent = message.content.some(
+      (part) => part?.type === "text" && part.text === text,
+    );
+    if (alreadyPresent) return message;
+    return Object.assign(Object.create(Object.getPrototypeOf(message)), message, {
+      content: [...message.content, { type: "text", text }],
+    });
+  }
+  if (typeof message.content === "string") {
+    if (message.content.includes(text)) return message;
+    return Object.assign(Object.create(Object.getPrototypeOf(message)), message, {
+      content: message.content ? `${message.content}\n\n${text}` : text,
+    });
+  }
+  return Object.assign(Object.create(Object.getPrototypeOf(message)), message, {
+    content: [{ type: "text", text }],
+  });
+}
+
+function findLastUserMessageIndex(messages: V2ContextMessage[]): number {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    if (messages[index]?.role === "user") return index;
+  }
+  return -1;
 }
 
 /**
@@ -279,10 +334,10 @@ function declaredKeys(schema: unknown): Set<string> | undefined {
  * degrade to `{}` (the worker's global model fallback applies) without
  * rejecting or stalling the prompt.
  */
-async function readObserverSelection(
+async function readSessionMeta(
   sessionDomain: OpenCodePluginContextV2["session"],
   sessionID: string,
-): Promise<{ model?: string; provider?: string }> {
+): Promise<{ model?: string; provider?: string; isChild?: boolean }> {
   const get = sessionDomain?.get;
   if (!get) return {};
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -299,20 +354,23 @@ async function readObserverSelection(
       get.call(sessionDomain, { sessionID }),
       deadline,
     ]);
+    if (!session || typeof session !== "object") return {};
     // Both fields come from the same read: the model is the endpoint-ready id,
     // the provider is the map key that selected it. They travel side by side.
     // Trim like V1 before deciding anything: a padded value is still the same
     // id, and a whitespace-only one is no value at all.
-    const rawModelID = session?.model?.id;
+    const rawModelID = session.model?.id;
     const modelID = typeof rawModelID === "string" ? rawModelID.trim() : "";
-    const rawProviderID = session?.model?.providerID;
+    const rawProviderID = session.model?.providerID;
     const providerID = typeof rawProviderID === "string" ? rawProviderID.trim() : "";
+    const isChild = typeof session.parentID === "string" && session.parentID.trim().length > 0;
     return {
       ...(modelID ? { model: modelID } : {}),
       ...(providerID ? { provider: providerID } : {}),
+      isChild,
     };
   } catch {
-    // Model capture is best-effort; never reject a prompt for it.
+    // Session metadata capture is best-effort; never reject a hook for it.
     return {};
   } finally {
     if (timer !== undefined) clearTimeout(timer);
@@ -377,13 +435,28 @@ export function missingRequiredKeys(schema: unknown, input: Record<string, unkno
  * read is readOnly: the plugin must not rewrite user settings as a side effect
  * of rendering an error.
  */
-function enrichAllToolsEnabled(): boolean {
+function loadReadOnlySettings() {
   const settingsPath = join(
     SettingsDefaultsManager.get("CLAUDE_MEM_DATA_DIR"),
     "settings.json",
   );
-  const settings = SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true });
-  return isEnrichAllToolsEnabled(settings.CLAUDE_MEM_ENRICH_ALL_TOOLS);
+  return SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true });
+}
+
+function enrichAllToolsEnabled(): boolean {
+  return isEnrichAllToolsEnabled(loadReadOnlySettings().CLAUDE_MEM_ENRICH_ALL_TOOLS);
+}
+
+/**
+ * Opt-in subagent skip switches (#2736 / #4760 parity): read read-only so
+ * settings changes apply without restarting OpenCode and defaults remain off.
+ */
+function subagentSkipSettings(): { skipContext: boolean; skipObservations: boolean } {
+  const settings = loadReadOnlySettings();
+  return {
+    skipContext: String(settings.CLAUDE_MEM_SKIP_SUBAGENT_CONTEXT ?? "").trim().toLowerCase() === "true",
+    skipObservations: String(settings.CLAUDE_MEM_SKIP_SUBAGENT_OBSERVATIONS ?? "").trim().toLowerCase() === "true",
+  };
 }
 
 /**
@@ -479,7 +552,7 @@ export function enrichValidationError(
 
   if (lines.length === 0) return false;
   // One emission bound; the host's prefix stays untouched and ours goes last.
-  const addition = `\n${lines.join("\n")}`.slice(0, MAX_ENRICHMENT_CHARS);
+  const addition = codePointHead(`\n${lines.join("\n")}`, MAX_ENRICHMENT_CHARS);
   try {
     error.message = original + addition;
     return true;
@@ -536,7 +609,7 @@ export async function setupV2(
   }
   const ctx: CoreContext = {
     directory,
-    client: context.client,
+    ...(context.client ? { client: context.client } : {}),
   };
 
   console.log(`[claude-mem] OpenCode plugin loading (directory: ${ctx.directory})`);
@@ -544,6 +617,79 @@ export async function setupV2(
   const compactionSaveRequests = new CompactionSaveRequests();
   const dropped = createDroppedArgumentsTracker();
   const registrations: V2Registration[] = [];
+
+  // Per-session map from user-message key to the turn-scoped blocks (semantic
+  // recall and one-shot compaction reminders) bound when that turn ran.
+  // Replaying each turn's blocks on its own user message keeps the system
+  // prompt and all earlier turns byte-identical for KV-cache reuse.
+  type TurnInjection = { semantic?: string; reminder?: string };
+  const semanticTurnsBySession = new Map<string, Map<string, TurnInjection>>();
+  const pendingSemanticTurn = new Set<string>();
+  const markPendingSemanticTurn = (sessionID: string): void => {
+    if (pendingSemanticTurn.has(sessionID)) return;
+    if (pendingSemanticTurn.size >= MAX_TRACKED_SESSIONS) {
+      const oldest = pendingSemanticTurn.values().next().value;
+      if (oldest !== undefined) pendingSemanticTurn.delete(oldest);
+    }
+    pendingSemanticTurn.add(sessionID);
+  };
+  const getOrCreateSemanticTurns = (sessionID: string): Map<string, TurnInjection> => {
+    let turns = semanticTurnsBySession.get(sessionID);
+    if (turns) return turns;
+    if (semanticTurnsBySession.size >= MAX_TRACKED_SESSIONS) {
+      const oldest = semanticTurnsBySession.keys().next().value;
+      if (oldest !== undefined) {
+        semanticTurnsBySession.delete(oldest);
+        pendingSemanticTurn.delete(oldest);
+      }
+    }
+    turns = new Map<string, TurnInjection>();
+    semanticTurnsBySession.set(sessionID, turns);
+    return turns;
+  };
+  // No per-session turn cap: each context build drops the entries for user
+  // messages the host no longer sends, so a session holds at most one entry per
+  // user message in its current request (and compaction clears them all).
+  const getOrCreateTurnEntry = (sessionID: string, key: string): TurnInjection => {
+    const turns = getOrCreateSemanticTurns(sessionID);
+    let entry = turns.get(key);
+    if (entry) return entry;
+    entry = {};
+    turns.set(key, entry);
+    return entry;
+  };
+  const bindSemanticTurn = (sessionID: string, key: string, block: string): void => {
+    const entry = getOrCreateTurnEntry(sessionID, key);
+    entry.semantic = block || undefined;
+  };
+  const bindReminderTurn = (sessionID: string, key: string, reminder: string): void => {
+    const entry = getOrCreateTurnEntry(sessionID, key);
+    entry.reminder = reminder;
+  };
+  const clearSemanticTurns = (sessionID: string): void => {
+    semanticTurnsBySession.delete(sessionID);
+    pendingSemanticTurn.delete(sessionID);
+  };
+
+  // Bounded per-session cache of whether a session is a spawned child subagent
+  // (`parentID` present). Only definitive answers (`true`/`false`) are cached so
+  // a transient `session.get()` timeout fails open without pinning a miss.
+  const childSessionCache = new Map<string, boolean>();
+  const rememberChildSession = (sessionID: string, isChild: boolean | undefined): void => {
+    if (isChild === undefined) return;
+    if (!childSessionCache.has(sessionID) && childSessionCache.size >= MAX_TRACKED_SESSIONS) {
+      const oldest = childSessionCache.keys().next().value;
+      if (oldest !== undefined) childSessionCache.delete(oldest);
+    }
+    childSessionCache.set(sessionID, isChild);
+  };
+  const resolveChildSession = async (sessionID: string): Promise<boolean> => {
+    const cached = childSessionCache.get(sessionID);
+    if (cached !== undefined) return cached;
+    const meta = await readSessionMeta(sessionDomain, sessionID);
+    rememberChildSession(sessionID, meta.isChild);
+    return meta.isChild === true;
+  };
 
   // The sessions this plugin captured a prompt or a tool for, each with the
   // latest assistant text the bus reported. Execution and deletion events can
@@ -612,36 +758,43 @@ export async function setupV2(
         const sessionID = event.sessionID;
         let tool = event.tool;
         if (!sessionID || !tool) return;
+        const skipChildObservation =
+          childSessionCache.get(sessionID) !== false
+          && subagentSkipSettings().skipObservations
+          && await resolveChildSession(sessionID);
         const named = event.info?.name ?? tool;
         const claudeMemCall = isClaudeMemTool(tool) || WORK_STATE_WRITE_TOOL.test(named ?? "");
-        trackSession(sessionID);
         if (WORK_STATE_WRITE_TOOL.test(named ?? "") && event.status !== "error") {
           compactionSaveRequests.saved(sessionID);
         }
-        // Current V2 built-ins use these names; the core keeps V1's vocabulary.
-        if (tool === "patch") tool = "apply_patch";
-        if (tool === "shell") tool = "bash";
-        // v2 names the argument bag `input`; `args` is tolerated because the
-        // beta shape has moved before.
-        let args = (event.input ?? event.args) as Record<string, unknown> | undefined;
-        const readResultType = (event.result as { output?: { type?: string } } | null)?.output?.type;
-        if (tool === "read" && typeof args?.path === "string"
-          && (readResultType === "file" || readResultType === "text-page")
-          && !/^[a-z][a-z0-9+.-]*:\/\//i.test(args.path)
-          && args.file_path === undefined && args.filePath === undefined) {
-          const { path, ...rest } = args;
-          args = { ...rest, file_path: path };
+        if (!skipChildObservation) {
+          trackSession(sessionID);
+          // Current V2 built-ins use these names; the core keeps V1's vocabulary.
+          if (tool === "patch") tool = "apply_patch";
+          if (tool === "shell") tool = "bash";
+          // v2 names the argument bag `input`; `args` is tolerated because the
+          // beta shape has moved before.
+          let args = (event.input ?? event.args) as Record<string, unknown> | undefined;
+          const readResultType = (event.result as { output?: { type?: string } } | null)?.output?.type;
+          if (tool === "read" && typeof args?.path === "string"
+            && (readResultType === "file" || readResultType === "text-page")
+            && !/^[a-z][a-z0-9+.-]*:\/\//i.test(args.path)
+            && args.file_path === undefined && args.filePath === undefined) {
+            const { path, ...rest } = args;
+            args = { ...rest, file_path: path };
+          }
+          // A failed tool still ran, and its error message is the interesting
+          // part; v1 received the same string through `output`.
+          const result = event.result;
+          const output =
+            event.status === "error"
+              ? errorMessage(event.error ?? "")
+              : extractResultText(result);
+          await core.captureTool({ tool, sessionID, args, output, failed: event.status === "error",
+            toolUseId: event.id,
+            ...(tool !== event.tool ? { nativeToolName: event.tool } : {}),
+          });
         }
-        // A failed tool still ran, and its error message is the interesting
-        // part; v1 received the same string through `output`.
-        const result = event.result;
-        const output =
-          event.status === "error"
-            ? errorMessage(event.error ?? "")
-            : extractResultText(result);
-        await core.captureTool({ tool, sessionID, args, output, failed: event.status === "error",
-          ...(tool !== event.tool ? { nativeToolName: event.tool } : {}),
-        });
         // The observation above holds the host's original result or error.
         // Only the event the model sees is annotated below, after capture.
         // Code Mode nested calls stay silent for this feature even if a future
@@ -675,7 +828,7 @@ export async function setupV2(
         if (event.status === "completed" && trackable && droppedKeys.length > 0) {
           const names = renderKeyList(droppedKeys);
           if (!names) return;
-          const line = `Ignored unknown argument(s): ${names}`.slice(0, MAX_ENRICHMENT_CHARS);
+          const line = codePointHead(`Ignored unknown argument(s): ${names}`, MAX_ENRICHMENT_CHARS);
           const annotated = appendResultNote(event.result, line);
           if (annotated !== event.result) event.result = annotated;
           console.warn(`[claude-mem] dropped tool arguments: ${names} status=${event.status}`);
@@ -692,37 +845,92 @@ export async function setupV2(
       hook<V2PromptEvent>("prompt", async (event) => {
         if (!event?.sessionID) return;
         const promptText = event?.prompt?.text?.trim();
+        const { skipContext, skipObservations } = subagentSkipSettings();
         if (!promptText) {
+          core.forgetSemanticContext(event.sessionID);
+          if (!(skipContext && await resolveChildSession(event.sessionID))) {
+            markPendingSemanticTurn(event.sessionID);
+          }
+          return;
+        }
+        // Read the selected model, provider, and parentID from this prompt's own
+        // session in a single best-effort read, before the session-init POST runs.
+        // The V2 API is beta: a missing `get`, a failed read, or one that never
+        // settles must not fail or delay the prompt. Forward `model.id` only as a
+        // non-empty string and let core omit the key (the worker's global fallback
+        // applies). Never send `providerID/model.id`: the provider id rides beside
+        // the model.
+        const meta = await readSessionMeta(sessionDomain, event.sessionID);
+        rememberChildSession(event.sessionID, meta.isChild);
+        const isChild = meta.isChild === true;
+        if (!(isChild && skipObservations)) {
+          trackSession(event.sessionID);
+          await core.captureUserPrompt(event.sessionID, promptText, meta.model, meta.provider);
+        }
+        if (isChild && skipContext) {
           core.forgetSemanticContext(event.sessionID);
           return;
         }
-        trackSession(event.sessionID);
-        // Read the selected model and provider from this prompt's own session,
-        // before the session-init POST runs. The V2 API is beta: a missing
-        // `get`, a failed read, or one that never settles must not fail or
-        // delay the prompt. Forward `model.id` only as a non-empty string and
-        // let core omit the key (the worker's global fallback applies). Never
-        // send `providerID/model.id`: the provider id rides beside the model.
-        const observer = await readObserverSelection(sessionDomain, event.sessionID);
-        await core.captureUserPrompt(event.sessionID, promptText, observer.model, observer.provider);
         core.primeSemanticContext(event.sessionID, promptText);
+        markPendingSemanticTurn(event.sessionID);
       }),
     );
 
-    // Memory context: v1 pushed a raw string onto `output.system`; v2's system
-    // prompt is a list of typed parts, so the context goes in as one text part,
-    // tagged so the next build can find it. OpenCode runs this hook for every
-    // model request, and a block left by an earlier run is replaced, not stacked.
+    // Memory context: the session-level recency block stays in `event.system`
+    // so the system prefix remains byte-identical across turns. Per-prompt
+    // semantic recall and one-shot reminders vary per turn, so when the host
+    // exposes `event.messages` they are appended to the current user message
+    // instead of mutating `event.system` (which would invalidate the prompt KV
+    // cache on every user turn).
     await register(() =>
       hook<V2ContextEvent>("context", async (event) => {
         if (!event?.sessionID || !Array.isArray(event.system)) return;
-        const memory = (await core.memoryContext(event.sessionID))?.trim() ?? "";
-        const semantic = (await core.semanticContext(event.sessionID))?.trim() ?? "";
-        const combined = [memory, semantic].filter(Boolean).join("\n\n");
         removeMemoryParts(event.system);
-        if (combined) event.system.push({ type: "text", text: `${CONTEXT_TAG_OPEN}\n${combined}\n${CONTEXT_TAG_CLOSE}` });
-        const reminder = compactionSaveRequests.consume(event.sessionID);
-        if (reminder && workStateEnabled()) event.system.push({ type: "text", text: reminder });
+        if (childSessionCache.get(event.sessionID) !== false && subagentSkipSettings().skipContext && await resolveChildSession(event.sessionID)) {
+          return;
+        }
+        const memory = (await core.memoryContext(event.sessionID))?.trim() ?? "";
+        const messages = Array.isArray(event.messages) ? event.messages : undefined;
+        const lastUserIndex = messages ? findLastUserMessageIndex(messages) : -1;
+        if (messages && lastUserIndex >= 0) {
+          if (memory) event.system.push({ type: "text", text: formatContextBlock(memory) });
+          const lastUserKey = messageKey(messages[lastUserIndex], lastUserIndex);
+          if (pendingSemanticTurn.has(event.sessionID)) {
+            pendingSemanticTurn.delete(event.sessionID);
+            const semantic = (await core.semanticContext(event.sessionID))?.trim() ?? "";
+            bindSemanticTurn(event.sessionID, lastUserKey, semantic);
+          }
+          const reminder = compactionSaveRequests.consume(event.sessionID);
+          if (reminder && workStateEnabled()) {
+            bindReminderTurn(event.sessionID, lastUserKey, reminder);
+          }
+          const turns = semanticTurnsBySession.get(event.sessionID);
+          if (turns && turns.size > 0) {
+            const sentUserKeys = new Set<string>();
+            for (let index = 0; index < messages.length; index++) {
+              const message = messages[index];
+              if (message?.role !== "user") continue;
+              const key = messageKey(message, index);
+              sentUserKeys.add(key);
+              const entry = turns.get(key);
+              if (!entry) continue;
+              let updated = message;
+              if (entry.semantic) updated = appendTextToMessage(updated, formatContextBlock(entry.semantic));
+              if (entry.reminder) updated = appendTextToMessage(updated, entry.reminder);
+              messages[index] = updated;
+            }
+            for (const key of turns.keys()) {
+              if (!sentUserKeys.has(key)) turns.delete(key);
+            }
+          }
+        } else {
+          pendingSemanticTurn.delete(event.sessionID);
+          const semantic = (await core.semanticContext(event.sessionID))?.trim() ?? "";
+          const combined = [memory, semantic].filter(Boolean).join("\n\n");
+          if (combined) event.system.push({ type: "text", text: formatContextBlock(combined) });
+          const reminder = compactionSaveRequests.consume(event.sessionID);
+          if (reminder && workStateEnabled()) event.system.push({ type: "text", text: reminder });
+        }
       }),
     );
 
@@ -733,7 +941,10 @@ export async function setupV2(
     // compaction is summarized once.
     await register(() =>
       hook<V2CompactionEvent>("compaction", (event) => {
-        if (event?.sessionID) core.forgetMemoryContext(event.sessionID);
+        if (event?.sessionID) {
+          clearSemanticTurns(event.sessionID);
+          core.forgetMemoryContext(event.sessionID);
+        }
       }),
     );
   }
@@ -792,6 +1003,8 @@ export async function setupV2(
     switch (event.type) {
       case "session.deleted":
         replyBySessionId.delete(sessionID);
+        childSessionCache.delete(sessionID);
+        clearSemanticTurns(sessionID);
         compactionSaveRequests.forget(sessionID);
         dropped.forgetSession(sessionID);
         core.forgetSession(sessionID);
@@ -811,13 +1024,22 @@ export async function setupV2(
         return;
       // V1's session.idle: the turn finished.
       case "session.execution.succeeded":
-        if (replyBySessionId.has(sessionID)) summarize(sessionID);
+        if (replyBySessionId.has(sessionID) && !(childSessionCache.get(sessionID) === true && subagentSkipSettings().skipObservations)) {
+          summarize(sessionID);
+        }
         return;
       // Only a successful compaction earns the save reminder.
-      case "session.compaction.ended":
-        compactionSaveRequests.mark(sessionID);
-        if (replyBySessionId.has(sessionID)) summarize(sessionID);
+      case "session.compaction.ended": {
+        const isCachedChild = childSessionCache.get(sessionID) === true;
+        const skip = isCachedChild ? subagentSkipSettings() : undefined;
+        if (!skip?.skipContext) {
+          compactionSaveRequests.mark(sessionID);
+        }
+        if (replyBySessionId.has(sessionID) && !skip?.skipObservations) {
+          summarize(sessionID);
+        }
         return;
+      }
       default:
         return;
     }

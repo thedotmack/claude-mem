@@ -160,6 +160,8 @@ beforeEach(() => {
   server.state.poll = null;
   server.state.status = null;
   server.state.health = null;
+  server.state.sharing = { body: SHARING };
+  server.state.sharingSave = null;
   server.state.syncConfiguredAfterRestart = true;
   server.state.syncStatus = null;
   server.state.readyBody = seatReadyBody(server.origin);
@@ -178,6 +180,7 @@ async function runCli(
   args: string[],
   initialSettings?: Record<string, string> | string,
   extraEnv: Record<string, string> = {},
+  dataFiles: Record<string, string> = {},
 ): Promise<{ exitCode: number; output: string }> {
   dataDir = mkdtempSync(join(tmpdir(), 'claude-mem-teambrain-cli-'));
   homeDir = mkdtempSync(join(tmpdir(), 'claude-mem-teambrain-home-'));
@@ -185,6 +188,7 @@ async function runCli(
   if (initialSettings !== undefined) {
     writeFileSync(settingsPath(), typeof initialSettings === 'string' ? initialSettings : JSON.stringify(initialSettings, null, 2));
   }
+  for (const [name, text] of Object.entries(dataFiles)) writeFileSync(join(dataDir, name), text);
   const env: Record<string, string | undefined> = {
     ...process.env,
     HOME: homeDir,
@@ -235,10 +239,20 @@ const JOINED = {
   CLAUDE_MEM_CLOUD_SYNC_HUB_URL: MOCK_HUB_URL,
 };
 
+const SHARING = {
+  configured: true, chosen: true, team: MOCK_TEAM, projects: ['proj-a'], folders: [{ key: 'proj-a', label: 'proj-a' }],
+  apps: [
+    { key: 'linear', label: 'Linear', projects: ['proj-a'], accounts: [], local: false, choice: 'included' },
+    { key: 'slack', label: 'Slack', projects: ['proj-a', 'proj-b'], accounts: [], local: false, choice: 'left_out' },
+    { key: 'notion', label: 'Notion', projects: ['proj-b'], accounts: [], local: false, choice: null },
+  ],
+};
+const saved = () => server.requestsTo('/api/teambrain/sharing').filter(request => request.method === 'POST').map(request => request.body);
+
 describe('npx claude-mem teambrain join', () => {
   for (const status of [403, 500]) {
     it(`activates the saved sync connection even when optional sharing returns HTTP ${status}`, async () => {
-      server.state.membership = { status, body: { error: 'sharing_refused', message: 'Sharing could not be enabled.' } };
+      server.state.sharingSave = { status, body: { error: 'Sharing could not be enabled.' } };
       const { exitCode, output } = await runCli(['teambrain', 'join', MOCK_INVITE_TOKEN, '--share-all'], OWN_OBSERVER);
 
       expect(exitCode, output).toBe(1);
@@ -254,7 +268,7 @@ describe('npx claude-mem teambrain join', () => {
   }
 
   it('does not restart an unchanged sync connection when optional sharing fails', async () => {
-    server.state.membership = { status: 500, body: { error: 'sharing_failed' } };
+    server.state.sharingSave = { status: 500, body: { error: 'sharing_failed' } };
     const { exitCode } = await runCli(['teambrain', 'join', MOCK_INVITE_TOKEN, '--share-all'], JOINED);
     expect(exitCode).toBe(1);
     expect(readSettingsFile().CLAUDE_MEM_TEAMBRAIN_TEAM_ID).toBe(MOCK_TEAM.id);
@@ -282,16 +296,68 @@ describe('npx claude-mem teambrain join', () => {
     });
     expect(output).toContain('Sign in, then approve this device on the page to join the team:');
 
-    const [membership] = server.requestsTo('/api/teambrain/cli/membership');
-    expect(membership.body).toEqual({ team_id: MOCK_TEAM.id, broadcasting: true, projects: ['proj-a', 'proj-b'] });
-    expect(membership.authorization).toBe(`Bearer ${MOCK_SEAT_SETUP_TOKEN}`);
-    expect(membership.userId).toBe(MOCK_SEAT_USER_ID);
+    expect(saved()).toEqual([{ teamId: MOCK_TEAM.id, projects: ['proj-a', 'proj-b'], apps: {} }]);
 
     expect(server.requestsTo('/api/admin/restart')).toHaveLength(1);
     expect(output).toContain('Joined Acme Eng');
     expect(output).toContain('Sharing proj-a, proj-b with Acme Eng');
     expect(output).toContain('Cloud sync is on');
     expect(output).not.toContain(MOCK_SEAT_SETUP_TOKEN);
+  }, 30_000);
+
+  it('shares nothing when the worker cannot keep apps out, on joining or on a first share', async () => {
+    server.state.sharing = null;
+    const joined = await runCli(['teambrain', 'join', MOCK_INVITE_TOKEN, '--share-all'], OWN_OBSERVER);
+    expect(joined.exitCode).toBe(1);
+    expect(joined.output).toContain('Nothing is shared.');
+    const first = await runCli(['teambrain', 'share', '--share-all'], readSettingsFile());
+    expect(first.exitCode).toBe(1);
+    expect(server.requestsTo('/api/teambrain/cli/membership')).toHaveLength(0);
+  }, 30_000);
+
+  it.skipIf(process.platform === 'win32')('opens the sharing page in a terminal, or asks there when a local API token would keep the page from loading', async () => {
+    const bin = mkdtempSync(join(tmpdir(), 'claude-mem-teambrain-bin-'));
+    const opened = join(bin, 'opened');
+    for (const name of ['open', 'xdg-open']) writeFileSync(join(bin, name), `#!/bin/sh\necho "$@" >> '${opened}'\n`, { mode: 0o755 });
+    const joinInTerminal = async (settings: Record<string, string>, until: string) => {
+      rmSync(opened, { force: true });
+      dataDir = mkdtempSync(join(tmpdir(), 'claude-mem-teambrain-cli-'));
+      homeDir = mkdtempSync(join(tmpdir(), 'claude-mem-teambrain-home-'));
+      tempDirs.push(dataDir, homeDir);
+      writeFileSync(settingsPath(), JSON.stringify(settings));
+      const env: Record<string, string | undefined> = { ...process.env, HOME: homeDir, CLAUDE_MEM_DATA_DIR: dataDir, CMEM_PRO_ORIGIN: server.origin,
+        CLAUDE_MEM_WORKER_PORT: String(server.port), CLAUDE_MEM_WORKER_HOST: '127.0.0.1', CLAUDE_MEM_TELEMETRY: '0', DO_NOT_TRACK: '1',
+        DISPLAY: ':0', TERM: 'xterm', PATH: `${bin}:${process.env.PATH}` };
+      for (const key of ['CI', 'SSH_CONNECTION', 'SSH_TTY', 'CLAUDE_MEM_TEAMBRAIN_URL', 'CLAUDE_MEM_TEAMBRAIN_TEAM_ID', 'CLAUDE_MEM_CLOUD_SYNC_TOKEN', 'CLAUDE_MEM_CLOUD_SYNC_USER_ID']) delete env[key];
+      let screen = '';
+      const child = Bun.spawn([process.execPath, cliEntry, 'teambrain', 'join', MOCK_INVITE_TOKEN], { cwd: repoRoot, env,
+        terminal: { cols: 200, rows: 50, data: (_terminal, bytes) => { screen += new TextDecoder().decode(bytes); } } });
+      let signingIn = false;
+      for (let n = 0; n < 200 && !screen.includes(until); n++) {
+        if (!signingIn && screen.includes('Hit return')) { signingIn = true; child.terminal!.write('\r'); }
+        await Bun.sleep(50);
+      }
+      await Bun.sleep(200);
+      child.kill();
+      await child.exited;
+      return { screen: screen.replace(ANSI_ESCAPE, ''), opened: existsSync(opened) ? readFileSync(opened, 'utf-8') : '' };
+    };
+    try {
+      expect((await joinInTerminal(OWN_OBSERVER, 'Nothing is shared until you save')).opened).toContain('view=teambrain');
+      const withToken = await joinInTerminal({ ...OWN_OBSERVER, CLAUDE_MEM_LOCAL_API_TOKEN: 'local-secret' }, 'Share which projects');
+      expect(withToken.opened).not.toContain('view=teambrain');
+      expect(withToken.screen).toContain('Share which projects');
+      expect(withToken.screen).not.toContain('local-secret');
+    } finally { rmSync(bin, { recursive: true, force: true }); }
+  }, 60_000);
+
+  it('starts a new member with no connected app included, whatever was used in the shared projects', async () => {
+    server.state.sharing = { body: { configured: true, chosen: false, team: MOCK_TEAM, projects: [], folders: [],
+      apps: [{ key: 'slack', label: 'Slack', projects: ['proj-a'], accounts: [], local: false, choice: null }] } };
+    const { exitCode, output } = await runCli(['teambrain', 'join', MOCK_INVITE_TOKEN, '--share', 'proj-a'], OWN_OBSERVER);
+    expect(exitCode, output).toBe(0);
+    const [save] = server.requestsTo('/api/teambrain/sharing').filter(request => request.method === 'POST');
+    expect(save.body).toEqual({ teamId: MOCK_TEAM.id, projects: ['proj-a'], apps: {} });
   }, 30_000);
 
   it('never changes the observer or provider for a Pro account either, and shares nothing without a flag', async () => {
@@ -483,10 +549,44 @@ describe('npx claude-mem teambrain status, share, leave, start', () => {
     expect(server.requests).toHaveLength(0);
   }, 30_000);
 
-  it('share --share-all sends projects: null for the install team', async () => {
+  it('share --share-all still works without the worker for someone who already shares', async () => {
+    server.state.sharing = null;
+    server.state.teams = [{ ...MOCK_TEAM, broadcasting: true, projects: ['proj-a'] }];
     const { exitCode, output } = await runCli(['teambrain', 'share', '--share-all'], joinedSettings());
     expect(exitCode, output).toBe(0);
     expect(server.requestsTo('/api/teambrain/cli/membership')[0].body).toEqual({ team_id: MOCK_TEAM.id, broadcasting: true, projects: null });
+  }, 30_000);
+
+  it('share --apps includes the named apps and leaves out the others used in those projects, through the worker', async () => {
+    server.state.sharing = { body: SHARING };
+    const { exitCode, output } = await runCli(['teambrain', 'share', '--share', 'proj-a', '--apps', 'LINEAR'], joinedSettings());
+    expect(exitCode, output).toBe(0);
+    expect(saved()).toEqual([{ teamId: MOCK_TEAM.id, projects: ['proj-a'], apps: { linear: true, slack: false } }]);
+    expect(server.requestsTo('/api/teambrain/cli/membership')).toHaveLength(0);
+    expect(output).toContain(`http://localhost:${server.port}/?view=teambrain`);
+  }, 30_000);
+
+  it('share without --apps leaves the app choices of someone who already shares as they are', async () => {
+    server.state.teams = [{ ...MOCK_TEAM, broadcasting: true, projects: ['proj-a'] }];
+    await runCli(['teambrain', 'share', '--share-all'], joinedSettings());
+    expect(saved()).toEqual([{ teamId: MOCK_TEAM.id, projects: null }]);
+  }, 30_000);
+
+  it('share --apps shares nothing when the app is unknown or the worker cannot keep apps out', async () => {
+    server.state.sharing = { body: SHARING };
+    const unknown = await runCli(['teambrain', 'share', '--share', 'proj-a', '--apps', 'jira'], joinedSettings());
+    expect(unknown.exitCode).toBe(1);
+    expect(unknown.output).toContain('No connected app is named jira. Connected apps: Linear, Slack, Notion');
+    server.state.sharing = null;
+    expect((await runCli(['teambrain', 'share', '--share', 'proj-a', '--apps', 'none'], joinedSettings())).exitCode).toBe(1);
+    expect(saved()).toEqual([]);
+    expect(server.requestsTo('/api/teambrain/cli/membership')).toHaveLength(0);
+  }, 30_000);
+
+  it('status names the connected apps that are included and left out', async () => {
+    server.state.sharing = { body: SHARING };
+    const { output } = await runCli(['teambrain', 'status'], joinedSettings());
+    expect(output).toContain('Connected apps included: Linear. Left out: Slack.');
   }, 30_000);
 
   it('share without a terminal needs a flag', async () => {
@@ -497,7 +597,7 @@ describe('npx claude-mem teambrain status, share, leave, start', () => {
   }, 30_000);
 
   it('leave posts the team and switches TeamBrain off when no team is left', async () => {
-    const { exitCode, output } = await runCli(['teambrain', 'leave'], joinedSettings());
+    const { exitCode, output } = await runCli(['teambrain', 'leave'], joinedSettings(), {}, { 'teambrain-apps.json': '{}' });
     expect(exitCode, output).toBe(0);
     expect(server.requestsTo('/api/teambrain/cli/leave')[0].body).toEqual({ team_id: MOCK_TEAM.id });
     const settings = readSettingsFile();
@@ -505,6 +605,7 @@ describe('npx claude-mem teambrain status, share, leave, start', () => {
     expect(settings.CLAUDE_MEM_TEAMBRAIN_TEAM_ID).toBe('');
     expect(settings.CLAUDE_MEM_CLOUD_SYNC_TOKEN).toBe(MOCK_SEAT_SETUP_TOKEN);
     expect(output).toContain('Left Acme Eng');
+    expect(existsSync(join(dataDir, 'teambrain-apps.json'))).toBe(false);
   }, 30_000);
 
   it('leave turns sync off too for a seat-only account in no team now, and restarts the worker without it', async () => {

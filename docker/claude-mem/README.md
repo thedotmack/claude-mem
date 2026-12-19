@@ -9,7 +9,7 @@ afterwards.
 
 | File | Purpose |
 |------|---------|
-| `Dockerfile` | Image definition (node:20-trixie + Bun + uv + Claude Code CLI + local `plugin/`) |
+| `Dockerfile` | Image definition (node:20-trixie + Bun + Claude Code CLI + local `plugin/`) |
 | `build.sh` | Runs `npm run build` then `docker build`. Tag defaults to `claude-mem:basic`. |
 | `entrypoint.sh` | Runs inside the container. Copies mounted OAuth credentials, then starts the server, worker, or shell (`CLAUDE_MEM_CONTAINER_MODE`). |
 | `run.sh` | Host-side launcher. Extracts creds (Keychain → file → env), mounts a persistent data dir, starts the container in shell mode and drops you into an interactive shell. |
@@ -47,7 +47,6 @@ running claude-mem, not editing code.
 On top of that:
 
 - **Bun** (`/usr/local/bun`) — claude-mem's worker service runtime
-- **uv** (`/usr/local/bin/uv`) — provides Python for Chroma per `CLAUDE.md`
 - **`plugin/`** copied to `/opt/claude-mem` — the locally-built plugin tree
 - **`/home/node/.claude`** and **`/home/node/.claude-mem`** — pre-created mount points
 
@@ -73,7 +72,6 @@ docker build \
 | Arg | Default | Notes |
 |-----|---------|-------|
 | `BUN_VERSION` | `1.3.12` | Installed via the official `bun.sh/install` script, tag `bun-v${BUN_VERSION}`. |
-| `UV_VERSION` | `0.11.7` | Installed via the versioned `astral.sh/uv/${UV_VERSION}/install.sh`. |
 | `CLAUDE_CODE_VERSION` | `latest` | npm tag or exact version. Pin in CI, let it float locally. |
 
 ## Authentication
@@ -139,6 +137,6 @@ docker/claude-mem/run.sh claude --plugin-dir /opt/claude-mem --print "what did w
 ## Cleanup
 
 ```bash
-rm -rf .docker-claude-mem-data   # wipes the persistent DB + Chroma store
+rm -rf .docker-claude-mem-data   # wipes the persistent database
 docker rmi claude-mem:basic       # removes the image
 ```

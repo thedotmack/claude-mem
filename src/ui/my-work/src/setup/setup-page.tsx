@@ -10,6 +10,7 @@ import type { SampleFailure, SampleScanStop } from './setup-sample'
 import { CheckoutScreen } from './screens/checkout-screen'
 import { ChoiceScreen } from './screens/choice-screen'
 import { FinishSetupScreen } from './screens/finish-setup-screen'
+import { useHandoffDraft } from './screens/handoff-note'
 import { ImportScreen } from './screens/import-screen'
 import { InstallScreen } from './screens/install-screen'
 import { LaunchScreen } from './screens/launch-screen'
@@ -20,7 +21,7 @@ import { SetupStepBar } from './screens/step-bar'
 import { prefersReducedMotion } from './format'
 import { WorkspaceScreen } from './screens/workspace-screen'
 import { connectSetupTelemetry, createSetupTracker, sendSetupEvent } from './setup-telemetry'
-import { DEFAULT_CLOUD_SYNC_OFFER, historyImportRunning, setupCloudSyncOffer, type SetupError as SetupErrorCode } from '../../../../shared/setup-funnel.ts'
+import { DEFAULT_CLOUD_SYNC_OFFER, historyImportRunning, independentCloudSyncTrialUrl, setupCloudSyncOffer, type SetupError as SetupErrorCode } from '../../../../shared/setup-funnel.ts'
 import './setup.css'
 
 const PARAMS = new URLSearchParams(window.location.search)
@@ -68,6 +69,7 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
   const [data, setData] = useState<SetupData>(EMPTY_SETUP_DATA)
   useEffect(() => source?.subscribe(setData), [source])
 
+  const handoff = useHandoffDraft()
   const [flow, setFlow] = useState<SetupFlowState>(() => initialFlowState(false))
   const choiceEdited = useRef(false)
   const choicePending = useRef(false)
@@ -205,7 +207,7 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
   const flowNow: SetupFlowState = { ...flow, installationComplete, installConfirmed }
   const step = guardStep(requested, flowNow)
   useEffect(() => { if (data.scan.phase === 'failed') telemetry.error('scan_failed') }, [data.scan.phase, telemetry])
-  useEffect(() => { if (data.checkout?.state === 'failed') telemetry.error('checkout_failed') }, [data.checkout?.state, telemetry])
+  useEffect(() => { if (data.checkout?.state === 'failed') telemetry.error('checkout_failed', data.checkout.failure) }, [data.checkout?.state, data.checkout?.failure, telemetry])
   useEffect(() => { if (data.installer?.stage === 'failed') telemetry.error('installer_failed') }, [data.installer?.stage, telemetry])
   useEffect(() => { if (data.historyImport?.error) telemetry.error('import_failed') }, [data.historyImport?.error, telemetry])
   useEffect(() => {
@@ -267,10 +269,19 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
     const selected = { ...flow, branch, cloudSyncOffer, memoryBilling: 'existing' as const, choiceContinued: true, checkoutReviewed: false }
     const offer = setupCloudSyncOffer(selected)
     const next = nextAfterChoice(selected)
-    const open = next === 'checkout'
+    // Open the account-level trial from the user's click, before any local
+    // handoff or device request. The checkout screen always has a real link
+    // if a browser blocks this tab. Never launch a live URL in sample mode.
+    const accountFirst = source.kind === 'local' && next === 'checkout' && offer === 'cloud_sync_monthly' && !flow.alreadyPro
+    const open = next === 'checkout' && !accountFirst
     telemetry.action('choose_memory', { branch, branch_confirmed: false }, offer)
     try {
-      const success = await handOff(() => source.choose({ branch, memoryBilling: 'existing', ...(offer ? { cloudSyncOffer: offer } : {}), ...(open ? { shareWorkView: true } : {}) }, open), 'choice_failed', 'Couldn’t save your storage choice.', () => submitChoice(branch, cloudSyncOffer))
+      if (accountFirst) {
+        // Some embedded browsers throw instead of returning null. In either
+        // case, the local choice still succeeds and shows the direct link.
+        try { window.open(independentCloudSyncTrialUrl(setupFlowId), '_blank', 'noopener,noreferrer') } catch { /* use the link on checkout */ }
+      }
+      const success = await handOff(() => source.choose({ branch, memoryBilling: 'existing', ...(offer ? { cloudSyncOffer: offer } : {}), ...(next === 'checkout' ? { shareWorkView: true } : {}) }, open), 'choice_failed', 'Couldn’t save your storage choice.', () => submitChoice(branch, cloudSyncOffer))
       if (!success) return
       const committed = { branch, branch_confirmed: true }
       setBranchConfirmed(true)
@@ -328,7 +339,7 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
     await handOff(async () => {
       await source.resume()
       const offer = setupCloudSyncOffer(flow)
-      await source.choose({ branch: flow.branch, memoryBilling: flow.memoryBilling, ...(offer ? { cloudSyncOffer: offer } : {}), ...(data.choice?.shareWorkView ? { shareWorkView: true } : {}) }, !!offer && !flow.alreadyPro)
+      await source.choose({ branch: flow.branch, memoryBilling: flow.memoryBilling, ...(offer ? { cloudSyncOffer: offer } : {}), ...(data.choice?.shareWorkView ? { shareWorkView: true } : {}) }, !!offer && !flow.alreadyPro && (offer !== 'cloud_sync_monthly' || source.kind !== 'local'))
     }, 'choice_failed', 'Couldn’t restart setup.')
     setRetryingSetup(false)
   }
@@ -374,7 +385,7 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
     ),
     import: () => <ImportScreen progress={data.historyImport} back={back} stopping={stoppingImport} onStop={() => void stopImport()} />,
     launch: () => <LaunchScreen tools={pickedTools} back={back} onDone={() => setRequested('workspace')} />,
-    workspace: () => <WorkspaceScreen suggestions={data.suggestions} back={back} search={(query) => source!.search(query)} keepNote={(record, text) => source!.keepNote(record, text)} forgetNote={(id) => source!.forgetNote(id)} onContinue={() => void finishAll()} />,
+    workspace: () => <WorkspaceScreen suggestions={data.suggestions} handoff={handoff} branch={flow.branch} saveHandoff={source!.saveHandoff} back={back} search={(query) => source!.search(query)} keepNote={(record, text) => source!.keepNote(record, text)} forgetNote={(id) => source!.forgetNote(id)} onContinue={() => void finishAll()} />,
   }
 
   const connectionFailure = connectionFailureAbove(data, step)

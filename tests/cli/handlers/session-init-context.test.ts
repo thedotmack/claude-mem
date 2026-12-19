@@ -41,6 +41,25 @@ describe('sessionInitContextHandler composite', () => {
     }
   });
 
+  it('tells the first Kimi prompt, and the first after a compaction, that the context starts empty', async () => {
+    const handler = getEventHandler('session-init-context');
+    const input: NormalizedHookInput = { sessionId: 't-restart', cwd: process.cwd(), platform: 'kimi' };
+    const sessionInitSpy = spyOn(sessionInitHandler, 'execute').mockResolvedValue({ continue: true });
+    const contextSpy = spyOn(contextHandler, 'execute').mockResolvedValue({
+      continue: true, hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: 'timeline' },
+    });
+    try {
+      await handler.execute(input);
+      await handler.execute(input);
+      expect(sessionInitSpy.mock.calls.map(([sent]) => sent.contextRestarted)).toEqual([true, undefined]);
+      // Only once per restart: the session-start request must not clear what the prompt just delivered.
+      expect(contextSpy.mock.calls).toEqual([[input]]);
+    } finally {
+      sessionInitSpy.mockRestore();
+      contextSpy.mockRestore();
+    }
+  });
+
   it('prepends session-init semantic additionalContext to context output', async () => {
     const handler = getEventHandler('session-init-context');
     const input: NormalizedHookInput = {

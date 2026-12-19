@@ -219,7 +219,7 @@ describe('setup checkout', () => {
     const setupFlowId = '11111111-1111-4111-8111-111111111111';
     for (const [checkout, installerStopped] of [[null, false], [{ state: 'failed', error: 'Device service unavailable' }, true]] as const) {
       const html = app.renderCheckout(checkout, false, { installerStopped, setupFlowId });
-      expect(html).toContain('Start your trial without connecting this computer');
+      expect(html).toMatch(/<a class="primary" href="https:\/\/cmem\.ai\/cloud-sync\/start[^"]*"[^>]*>Start your free trial/);
       expect(html).toContain('https://cmem.ai/cloud-sync/start?offer=cloud_sync_monthly&amp;flow=account_first&amp;trial_entry=installer_terminal&amp;setup_flow_id=' + setupFlowId);
     }
     expect(app.renderCheckout({ state: 'paid', error: null }, false)).not.toContain('flow=account_first');
@@ -256,7 +256,7 @@ describe('setup checkout', () => {
     expect(buttons(app.renderCheckout({ state: 'waiting', error: null }, false))).toContain('Reopen Cloud Sync setup');
     const fresh = app.renderCheckout(null, false);
     expect(fresh).not.toContain('Waiting for this device to connect…');
-    expect(buttons(fresh)).toContain('Open Cloud Sync setup');
+    expect(buttons(fresh)).toContain('Connect your device');
   });
 
   it('shows the device code cmem.ai asks for beside the wait, with a way to copy it, only while checkout waits', () => {

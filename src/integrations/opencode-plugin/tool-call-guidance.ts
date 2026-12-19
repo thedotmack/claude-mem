@@ -7,9 +7,19 @@
  * names through `renderKeyList` and bound the final emission with
  * `MAX_ENRICHMENT_CHARS`; nothing in this module stores or retries a call.
  */
+import { retainTextHeadTail } from "../../shared/text-truncation.js";
 
 export const MAX_DESCRIPTION_CHARS = 120;
 export const MAX_ENRICHMENT_CHARS = 400;
+
+/**
+ * The head of `text` in at most `max` UTF-16 units, never splitting a surrogate
+ * pair. A split pair leaves a lone surrogate in the tool error the model reads,
+ * which a host writes out as U+FFFD or refuses to send.
+ */
+export function codePointHead(text: string, max: number): string {
+  return retainTextHeadTail(text, max, 0).head;
+}
 
 export interface GuidanceEntry {
   key: string;
@@ -47,13 +57,13 @@ function literalValues(value: unknown): Array<string | number | boolean> {
 function oneLineDescription(node: SchemaNode): string | undefined {
   if (typeof node.description !== "string") return undefined;
   const flattened = node.description.replace(/[\r\n\t`]+/g, " ").replace(/\s{2,}/g, " ").trim();
-  return flattened ? flattened.slice(0, MAX_DESCRIPTION_CHARS) : undefined;
+  return flattened ? codePointHead(flattened, MAX_DESCRIPTION_CHARS) : undefined;
 }
 
 function literalExample(node: SchemaNode): string | number | boolean | undefined {
   if (!Array.isArray(node.examples)) return undefined;
   for (const example of node.examples) {
-    if (typeof example === "string" && example) return example.slice(0, MAX_DESCRIPTION_CHARS);
+    if (typeof example === "string" && example) return codePointHead(example, MAX_DESCRIPTION_CHARS);
     if (typeof example === "number" && Number.isFinite(example)) return example;
     if (typeof example === "boolean") return example;
   }

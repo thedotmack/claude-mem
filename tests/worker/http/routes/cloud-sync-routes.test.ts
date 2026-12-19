@@ -1,6 +1,6 @@
 
 import { describe, it, expect, mock, beforeEach, afterEach, spyOn } from 'bun:test';
-import type { Request, Response } from 'express';
+import type { Request, Response, RequestHandler } from 'express';
 import { logger } from '../../../../src/utils/logger.js';
 import { CloudSyncRoutes } from '../../../../src/services/worker/http/routes/CloudSyncRoutes.js';
 import type { CloudSyncStatus } from '../../../../src/services/sync/CloudSync.js';
@@ -44,6 +44,60 @@ async function invoke(
     await new Promise(resolve => setTimeout(resolve, 1));
   }
 }
+
+describe('CloudSyncRoutes — POST /api/sync/setup/verify', () => {
+  const owner = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const body = { expectedAccount: owner };
+  const probe = mock(async () => ({
+    configured: true, deviceId: 'private', hub: { reachable: true, error: 'private' },
+  }));
+  const connection = { workspaceSyncAccount: () => owner, statusWithHubProbe: probe };
+  afterEach(() => probe.mockClear());
+
+  async function verify(getCloudSync: () => unknown, payload: object = body, headers: Record<string, string> = {}) {
+    const path = '/api/sync/setup/verify';
+    const handlers: RequestHandler[] = [];
+    new CloudSyncRoutes({ getCloudSync } as any).setupRoutes({
+      get() {},
+      post(route: string, ...chain: RequestHandler[]) { if (route === path) handlers.push(...chain); },
+    } as any);
+    expect(handlers.length).toBeGreaterThan(0);
+    const { req, res, jsonSpy, statusSpy } = createMockReqRes();
+    const header = (name: string) => name === 'host' ? '127.0.0.1:37777' : headers[name];
+    Object.assign(req, { path, ip: '127.0.0.1', body: payload, headers, header, get: header, is: () => 'application/json' });
+    const next = () => handlers.shift()!(req as Request, res as Response, next);
+    await invoke(next, req, res, jsonSpy);
+    return { res, jsonSpy, statusSpy };
+  }
+
+  it('returns only the authenticated connection result without the device or account', async () => {
+    const matched = await verify(() => connection);
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(matched.res.setHeader).toHaveBeenCalledWith('Cache-Control', 'no-store');
+    expect(matched.jsonSpy).toHaveBeenCalledWith({ configured: true, hub: { reachable: true } });
+    probe.mockResolvedValueOnce({ configured: true, deviceId: 'private', hub: { reachable: false, error: 'private' } });
+    expect((await verify(() => connection)).jsonSpy).toHaveBeenCalledWith({ configured: true, hub: { reachable: false } });
+    expect((await verify(() => null)).jsonSpy).toHaveBeenCalledWith({ configured: false });
+  });
+
+  it('guards browser origin, forwarded address, request shape and owner before probing', async () => {
+    for (const headers of [{ origin: 'https://untrusted.example' }, { 'x-forwarded-for': '192.0.2.1' }]) {
+      expect((await verify(() => connection, body, headers)).statusSpy).toHaveBeenCalledWith(403);
+    }
+    for (const invalid of [{}, { expectedAccount: 'invalid' }, { ...body, workspace: '/tmp' }]) {
+      expect((await verify(() => connection, invalid)).statusSpy).toHaveBeenCalledWith(400);
+    }
+    const wrong = await verify(() => connection, { expectedAccount: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' });
+    expect(wrong.statusSpy).toHaveBeenCalledWith(409);
+    expect(JSON.stringify(wrong.jsonSpy.mock.calls)).not.toContain(owner);
+    expect(probe).not.toHaveBeenCalled();
+  });
+
+  it('does not approve a connection that changed during verification', async () => {
+    const pending = [connection, null];
+    expect((await verify(() => pending.shift())).statusSpy).toHaveBeenCalledWith(409);
+  });
+});
 
 describe('CloudSyncRoutes — GET /api/sync/status', () => {
   beforeEach(() => {

@@ -9,10 +9,13 @@ import {
   UserPromptSearchResult
 } from '../types.js';
 import { SessionSearch } from '../../../sqlite/SessionSearch.js';
+import { slowContextReadFields, type ContextReadWorkerClient } from '../../../context/ContextReadWorkerClient.js';
 import { logger } from '../../../../utils/logger.js';
 
+export type KeywordSearchReader = Pick<ContextReadWorkerClient, 'searchObservations' | 'searchSessions' | 'searchUserPrompts'>;
+
 export class SQLiteSearchStrategy {
-  constructor(private sessionSearch: SessionSearch) {}
+  constructor(private sessionSearch: SessionSearch, private keywordReader: KeywordSearchReader | null = null) {}
 
   async search(options: StrategySearchOptions): Promise<StrategySearchResult> {
     const {
@@ -29,18 +32,15 @@ export class SQLiteSearchStrategy {
       projects,
       platformSource,
       dateRange,
-      orderBy = 'date_desc'
+      orderBy = 'date_desc',
+      branchScope,
     } = options;
 
     const searchObservations = isCategoryRequested(searchType, 'observations');
     const searchSessions = !hasToolError && isCategoryRequested(searchType, 'sessions');
     const searchPrompts = !hasToolError && isCategoryRequested(searchType, 'prompts');
 
-    let observations: ObservationSearchResult[] = [];
-    let sessions: SessionSummarySearchResult[] = [];
-    let prompts: UserPromptSearchResult[] = [];
-
-    const baseOptions = { limit, offset, orderBy, project, projects, platformSource, dateRange, ...(viewerSearch && { viewerSearch }) };
+    const baseOptions = { limit, offset, orderBy, project, projects, platformSource, dateRange, files, ...(viewerSearch && { viewerSearch }), ...(branchScope && { branchScope }) };
 
     logger.debug('SEARCH', 'SQLiteSearchStrategy: SQLite query', {
       searchType,
@@ -50,42 +50,51 @@ export class SQLiteSearchStrategy {
     });
 
     const obsOptions = searchObservations ? {
-      ...baseOptions, type: obsType, concepts, files, ...(hasToolError === true ? { hasToolError: true } : {}),
+      ...baseOptions, type: obsType, concepts, ...(hasToolError === true ? { hasToolError: true } : {}),
     } : null;
 
     try {
-      return this.executeSqliteSearch(query, obsOptions, searchSessions, searchPrompts, baseOptions);
+      return await this.executeSqliteSearch(query, obsOptions, searchSessions, searchPrompts, baseOptions);
     } catch (error) {
       const errorObj = error instanceof Error ? error : new Error(String(error));
-      logger.error('WORKER', 'SQLiteSearchStrategy: Search failed', {}, errorObj);
+      const slowRead = slowContextReadFields(errorObj);
+      if (slowRead) logger.warn('WORKER', 'SQLiteSearchStrategy: Search failed', slowRead, errorObj);
+      else logger.error('WORKER', 'SQLiteSearchStrategy: Search failed', {}, errorObj);
       throw errorObj;
     }
   }
 
-  private executeSqliteSearch(
+  private async executeSqliteSearch(
     query: string | undefined,
     obsOptions: Record<string, any> | null,
     searchSessions: boolean,
     searchPrompts: boolean,
     baseOptions: Record<string, any>
-  ): StrategySearchResult {
+  ): Promise<StrategySearchResult> {
     let observations: ObservationSearchResult[] = [];
     let sessions: SessionSummarySearchResult[] = [];
     let prompts: UserPromptSearchResult[] = [];
 
+    // Fusion and empty-category supplementation run beside a healthy search by
+    // meaning. Keep their potentially expensive keyword scans on the same
+    // reader used by SearchManager's keyword-only path.
+    const reader = this.keywordReader;
     if (obsOptions) {
-      observations = this.sessionSearch.searchObservations(query, obsOptions);
+      observations = reader ? await reader.searchObservations(query, obsOptions)
+        : this.sessionSearch.searchObservations(query, obsOptions);
     }
     if (searchSessions) {
-      sessions = this.sessionSearch.searchSessions(query, baseOptions);
+      sessions = reader ? await reader.searchSessions(query, baseOptions)
+        : this.sessionSearch.searchSessions(query, baseOptions);
     }
     if (searchPrompts) {
-      prompts = this.sessionSearch.searchUserPrompts(query, baseOptions);
+      prompts = reader ? await reader.searchUserPrompts(query, baseOptions)
+        : this.sessionSearch.searchUserPrompts(query, baseOptions);
     }
 
     return {
       results: { observations, sessions, prompts },
-      usedChroma: false,
+      usedVector: false,
       strategy: 'sqlite'
     };
   }

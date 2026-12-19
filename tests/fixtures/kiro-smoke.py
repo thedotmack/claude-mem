@@ -24,7 +24,7 @@ url = f'http://127.0.0.1:{port}'
 env = {'PATH': os.environ['PATH'], 'BUN': bun, 'HOME': str(root / 'home'), 'CLAUDE_MEM_DATA_DIR': str(root / 'worker'),
        'CLAUDE_MEM_WORKER_PORT': str(port)}
 (root / 'worker/settings.json').write_text(json.dumps({'CLAUDE_MEM_WORKER_PORT': str(port),
-    'CLAUDE_MEM_OBSERVER_ENABLED': 'false', 'CLAUDE_MEM_CHROMA_ENABLED': 'false',
+    'CLAUDE_MEM_OBSERVER_ENABLED': 'false', 'CLAUDE_MEM_SEARCH_BY_MEANING': 'false',
     'CLAUDE_MEM_AUTO_UPDATE': 'false', 'CLAUDE_MEM_WORK_VIEW_AGENT': 'off'}))
 
 blocks = re.findall(r'```json\n(.*?)```', (repo / 'docs/public/kiro.mdx').read_text(), re.S)

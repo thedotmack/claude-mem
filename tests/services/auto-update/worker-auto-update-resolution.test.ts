@@ -59,7 +59,7 @@ function resolvesTo(version: string | null): void {
 
 beforeEach(async () => {
   statePathBefore = existsSync(statePath) ? readFileSync(statePath, 'utf-8') : null;
-  const settings = { ...SettingsDefaultsManager.getAllDefaults(), CLAUDE_MEM_CHROMA_ENABLED: 'false' };
+  const settings = { ...SettingsDefaultsManager.getAllDefaults(), CLAUDE_MEM_SEARCH_BY_MEANING: 'false' };
   spyOn(SettingsDefaultsManager, 'loadFromFile').mockReturnValue(settings);
   spyOn(logger, 'info').mockImplementation(() => {});
   spyOn(logger, 'warn').mockImplementation(() => {});

@@ -4,6 +4,7 @@
  * Every parser stops before echoed argument payloads (`Arguments provided:` /
  * `Received arguments:`) and selects at most one host format per message.
  */
+import { retainTextHeadTail } from '../shared/text-truncation.js';
 
 export interface ValidationIssue {
   path: string;
@@ -172,7 +173,9 @@ export function stripValidationArgumentsBlock(message: string): string {
 }
 
 export function buildQualifiedToolError(rawText: string, maxChars = MAX_TOOL_ERROR_CHARS): QualifiedToolError {
-  const error = stripValidationArgumentsBlock(rawText).slice(0, maxChars);
+  // Whole code points only: the cut is stored as the observation's tool response,
+  // and a lone surrogate has no UTF-8 form, so it lands as U+FFFD.
+  const error = retainTextHeadTail(stripValidationArgumentsBlock(rawText), maxChars, 0).head;
   const issues = boundValidationIssues(parseValidationIssues(error));
   return issues.length > 0
     ? { is_error: true, error, validationIssues: issues }

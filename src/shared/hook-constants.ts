@@ -12,7 +12,7 @@ export const HOOK_TIMEOUTS = {
   SESSION_INIT_REQUEST: 10000, // POSIX default for the whole session-init round-trip (plan-17 step 3): the cap minus the hook's own overhead; never Windows-scaled up
   SESSION_INIT_REQUEST_MAX: SESSION_INIT_HOOK_CAP_MS - 1000, // Upper bound for CLAUDE_MEM_SESSION_INIT_TIMEOUT_MS: process-exit margin below the cap
   HOOK_READINESS_WAIT: 10000, // Per-hook wait for an already-starting worker to finish DB/search init
-  POST_SPAWN_WAIT: 15000,     // Wait for daemon to start after spawn (starts in <1s on Linux, 6-8s on macOS with Chroma)
+  POST_SPAWN_WAIT: 15000,     // Wait for daemon to start after spawn
   READINESS_WAIT: 30000,      // Wait for DB + search init after spawn (typically <5s)
   PORT_IN_USE_WAIT: 3000,     // Wait when port occupied but health failing
   POWERSHELL_COMMAND: 10000,     // PowerShell process enumeration (10s - typically completes in <1s)
@@ -46,7 +46,7 @@ export const HOOK_EXIT_CODES = {
 } as const;
 
 /** High-frequency tool hooks that fire on nearly every Claude Code action. */
-export const TOOL_HOOK_EVENTS = ['observation', 'file-context'] as const;
+export const TOOL_HOOK_EVENTS = ['observation', 'file-context', 'tool-result-preview'] as const;
 export type ToolHookEvent = (typeof TOOL_HOOK_EVENTS)[number];
 
 function isEnvFlagOn(value: string | undefined): boolean {
@@ -64,7 +64,7 @@ function isEnvFlagOn(value: string | undefined): boolean {
  * active here, and Stop is covered by its own switch
  * (isSummarizeDisabledByEnv below), not by these flags.
  *
- * - CLAUDE_MEM_DISABLE_TOOL_HOOKS=1 — both tool hooks
+ * - CLAUDE_MEM_DISABLE_TOOL_HOOKS=1 — every tool hook, the opt-in tool-result-preview included
  * - CLAUDE_MEM_DISABLE_OBSERVATION=1 — PostToolUse observation only
  * - CLAUDE_MEM_DISABLE_FILE_CONTEXT=1 — PreToolUse file-context only
  */

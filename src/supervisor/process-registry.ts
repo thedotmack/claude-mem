@@ -301,7 +301,7 @@ export class ProcessRegistry {
    * Keep a still-running process that is about to lose its registry id.
    *
    * Ids are caller-supplied and some are fixed for the life of the product —
-   * chroma always registers under `chroma-mcp` — so a new generation's
+   * a fixed process key can be reused — so a new generation's
    * `register()` replaced the previous generation's record while that
    * process was still running. Nothing signals a pid that is not in the map:
    * `runShutdownCascade` walks `getAll()` and `pruneDeadEntries` only visits

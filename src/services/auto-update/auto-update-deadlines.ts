@@ -30,15 +30,14 @@ import { WORKER_EXIT_WAIT_MS } from '../install/shutdown-helper.js';
  *     dependencies before any installer code runs, so no installer timer
  *     covers it. It is the same kind of work as the dependency installs
  *     below, so it gets the same budget.
- *  2. the Bun installer and 3. the uv installer, each run only when that tool
- *     is missing (setup-runtime.ts ensureBun / ensureUv).
- *  4. `bun install` in cache/<version> (setup-runtime.ts installPluginDependencies).
- *  5. `npm install` in the marketplace copy and 6. its one --legacy-peer-deps
+ *  2. the Bun installer, run only when Bun is missing (setup-runtime.ts ensureBun).
+ *  3. `bun install` in cache/<version> (setup-runtime.ts installPluginDependencies).
+ *  4. `npm install` in the marketplace copy and 5. its one --legacy-peer-deps
  *     retry after an ERESOLVE (install.ts runNpmInstallInMarketplace; its
  *     budget, npm-install-helper.ts resolveInstallTimeoutMs, reads the same
  *     variable with the same default).
  */
-const INSTALL_TIMEOUT_BUDGETED_STEPS = 6;
+const INSTALL_TIMEOUT_BUDGETED_STEPS = 5;
 
 // The update path's fixed budgets, copied from install.ts: that module is the
 // whole installer, too large to bundle into the worker. Nothing checks the

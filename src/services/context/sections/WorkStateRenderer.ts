@@ -20,6 +20,9 @@ export const WORK_STATE_SECTION_CHARACTER_LIMIT = 3_000;
 /** Heads the open lists in the SessionStart context; how to use work state is in the MCP server's instructions. */
 export const WORK_STATE_SECTION_HEADING = 'Work state, still open:';
 
+/** Heads them in a compaction note. The rows name no thread and nobody checked them, so it says both. */
+export const COMPACTION_NOTE_WORK_STATE_HEADING = 'Work state last recorded for this project, by any thread, not verified:';
+
 export interface FoldedWorkStateList {
   /** Latest value of every key written without a `task`. */
   state: WorkStateFields;
@@ -145,10 +148,11 @@ export function buildWorkStateContextSection(
   entries: WorkStateEntry[],
   nowEpoch: WorkStateClock,
   characterLimit: number = WORK_STATE_SECTION_CHARACTER_LIMIT,
+  heading: string = WORK_STATE_SECTION_HEADING,
 ): string {
   const openLines = renderWorkStateLines(entries.filter(entry => isSessionStartWorkStateList(entry.list_name)), nowEpoch);
   if (openLines.length === 0) return '';
-  return fitWorkStateLines(WORK_STATE_SECTION_HEADING, openLines, characterLimit);
+  return fitWorkStateLines(heading, openLines, characterLimit);
 }
 
 /** `heading`, then as many of `lines` as fit in `characterLimit`, then how many were left out. */

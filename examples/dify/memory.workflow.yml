@@ -1,0 +1,447 @@
+app:
+  name: Claude-Mem project handoff
+  mode: workflow
+  icon: 📝
+  icon_background: '#FFEAD5'
+  description: Recall a project observation and explicitly save a handoff to Claude-Mem.
+  use_icon_as_answer_icon: false
+kind: app
+version: 0.3.1
+dependencies: []
+workflow:
+  conversation_variables: []
+  environment_variables:
+  - id: 91093160-691a-4647-b43b-719831a96b16
+    name: CLAUDE_MEM_BASE_URL
+    value: https://claude-mem.example.com
+    value_type: string
+  - id: 91093160-691a-4647-b43b-719831a96b17
+    name: CLAUDE_MEM_PROJECT_ID
+    value: ''
+    value_type: string
+  - id: 91093160-691a-4647-b43b-719831a96b18
+    name: CLAUDE_MEM_API_KEY
+    value: ''
+    value_type: secret
+  features:
+    file_upload:
+      enabled: false
+    opening_statement: ''
+    retriever_resource:
+      enabled: false
+    sensitive_word_avoidance:
+      enabled: false
+    speech_to_text:
+      enabled: false
+    suggested_questions: []
+    suggested_questions_after_answer:
+      enabled: false
+    text_to_speech:
+      enabled: false
+  graph:
+    edges:
+    - id: start-to-prepare
+      type: custom
+      source: start
+      target: prepare
+      sourceHandle: source
+      targetHandle: target
+      zIndex: 0
+      data:
+        sourceType: start
+        targetType: code
+        isInIteration: false
+        isInLoop: false
+    - id: prepare-to-search
+      type: custom
+      source: prepare
+      target: search
+      sourceHandle: source
+      targetHandle: target
+      zIndex: 0
+      data:
+        sourceType: code
+        targetType: http-request
+        isInIteration: false
+        isInLoop: false
+    - id: search-to-recall
+      type: custom
+      source: search
+      target: recall
+      sourceHandle: source
+      targetHandle: target
+      zIndex: 0
+      data:
+        sourceType: http-request
+        targetType: code
+        isInIteration: false
+        isInLoop: false
+    - id: recall-to-save
+      type: custom
+      source: recall
+      target: save
+      sourceHandle: source
+      targetHandle: target
+      zIndex: 0
+      data:
+        sourceType: code
+        targetType: http-request
+        isInIteration: false
+        isInLoop: false
+    - id: save-to-receipt
+      type: custom
+      source: save
+      target: receipt
+      sourceHandle: source
+      targetHandle: target
+      zIndex: 0
+      data:
+        sourceType: http-request
+        targetType: code
+        isInIteration: false
+        isInLoop: false
+    - id: receipt-to-end
+      type: custom
+      source: receipt
+      target: end
+      sourceHandle: source
+      targetHandle: target
+      zIndex: 0
+      data:
+        sourceType: code
+        targetType: end
+        isInIteration: false
+        isInLoop: false
+    nodes:
+    - id: start
+      type: custom
+      data:
+        type: start
+        title: Handoff details
+        desc: ''
+        selected: false
+        variables:
+        - variable: query
+          label: Search query
+          type: text-input
+          required: true
+          max_length: 256
+          options: []
+        - variable: observation_id
+          label: Observation ID to recall
+          type: text-input
+          required: true
+          max_length: 256
+          options: []
+        - variable: note
+          label: Handoff note to save
+          type: paragraph
+          required: true
+          max_length: 2000
+          options: []
+        - variable: request_id
+          label: Unique request ID (reuse when retrying)
+          type: text-input
+          required: true
+          max_length: 160
+          options: []
+      position:
+        x: 0
+        y: 160
+      positionAbsolute:
+        x: 0
+        y: 160
+      sourcePosition: right
+      targetPosition: left
+      height: 90
+      width: 244
+      selected: false
+    - id: prepare
+      type: custom
+      data:
+        type: code
+        title: Prepare requests
+        desc: ''
+        selected: false
+        code_language: python3
+        code: |
+          import json
+
+          def main(project_id: str, query: str, observation_id: str, note: str, request_id: str) -> dict:
+              project_id, query, observation_id, note, request_id = (
+                  value.strip() for value in (project_id, query, observation_id, note, request_id)
+              )
+              if not all((project_id, query, observation_id, note, request_id)):
+                  raise ValueError("Set a project ID and supply a query, observation ID, note and request ID.")
+              if len(request_id) > 160:
+                  raise ValueError("Use a request ID of at most 160 characters.")
+              return {
+                  "search_body": json.dumps({"projectId": project_id, "query": query, "limit": 5}),
+                  "save_body": json.dumps({
+                      "projectId": project_id,
+                      "content": note,
+                      "generationKey": f"dify:{request_id}",
+                  }),
+              }
+        variables:
+        - variable: project_id
+          value_selector:
+          - env
+          - CLAUDE_MEM_PROJECT_ID
+        - variable: query
+          value_selector:
+          - start
+          - query
+        - variable: observation_id
+          value_selector:
+          - start
+          - observation_id
+        - variable: note
+          value_selector:
+          - start
+          - note
+        - variable: request_id
+          value_selector:
+          - start
+          - request_id
+        outputs:
+          search_body:
+            type: string
+            children: null
+          save_body:
+            type: string
+            children: null
+      position:
+        x: 310
+        y: 160
+      positionAbsolute:
+        x: 310
+        y: 160
+      sourcePosition: right
+      targetPosition: left
+      height: 90
+      width: 244
+      selected: false
+    - id: search
+      type: custom
+      data:
+        type: http-request
+        title: Search project memory
+        desc: ''
+        selected: false
+        method: post
+        url: '{{#env.CLAUDE_MEM_BASE_URL#}}/v1/search'
+        authorization:
+          type: api-key
+          config:
+            type: bearer
+            api_key: '{{#env.CLAUDE_MEM_API_KEY#}}'
+        headers: Content-Type:application/json
+        params: ''
+        body:
+          type: json
+          data:
+          - id: body
+            key: ''
+            type: text
+            value: '{{#prepare.search_body#}}'
+        ssl_verify: true
+        timeout:
+          connect: 5
+          read: 10
+          write: 5
+        retry_config:
+          retry_enabled: false
+          max_retries: 1
+          retry_interval: 1000
+      position:
+        x: 620
+        y: 160
+      positionAbsolute:
+        x: 620
+        y: 160
+      sourcePosition: right
+      targetPosition: left
+      height: 90
+      width: 244
+      selected: false
+    - id: recall
+      type: custom
+      data:
+        type: code
+        title: Confirm the recalled observation
+        desc: ''
+        selected: false
+        code_language: python3
+        code: |
+          import json
+
+          def main(status: int, body: str, project_id: str, observation_id: str) -> dict:
+              if status != 200:
+                  raise ValueError(f"Claude-Mem search failed (HTTP {status}).")
+              rows = json.loads(body).get("observations")
+              if rows is None:
+                  raise ValueError("This URL is not a Claude-Mem Server (no observations in the search response). Point CLAUDE_MEM_BASE_URL at the server, not the local worker.")
+              for row in rows:
+                  if row["projectId"] == project_id.strip() and row["id"] == observation_id.strip():
+                      return {"observation": row["content"]}
+              raise ValueError("The requested observation was not returned for this project. Nothing was saved.")
+        variables:
+        - variable: status
+          value_selector:
+          - search
+          - status_code
+        - variable: body
+          value_selector:
+          - search
+          - body
+        - variable: project_id
+          value_selector:
+          - env
+          - CLAUDE_MEM_PROJECT_ID
+        - variable: observation_id
+          value_selector:
+          - start
+          - observation_id
+        outputs:
+          observation:
+            type: string
+            children: null
+      position:
+        x: 930
+        y: 160
+      positionAbsolute:
+        x: 930
+        y: 160
+      sourcePosition: right
+      targetPosition: left
+      height: 90
+      width: 244
+      selected: false
+    - id: save
+      type: custom
+      data:
+        type: http-request
+        title: Save the handoff
+        desc: ''
+        selected: false
+        method: post
+        url: '{{#env.CLAUDE_MEM_BASE_URL#}}/v1/memories'
+        authorization:
+          type: api-key
+          config:
+            type: bearer
+            api_key: '{{#env.CLAUDE_MEM_API_KEY#}}'
+        headers: Content-Type:application/json
+        params: ''
+        body:
+          type: json
+          data:
+          - id: body
+            key: ''
+            type: text
+            value: '{{#prepare.save_body#}}'
+        ssl_verify: true
+        timeout:
+          connect: 5
+          read: 10
+          write: 5
+        retry_config:
+          retry_enabled: false
+          max_retries: 1
+          retry_interval: 1000
+      position:
+        x: 1240
+        y: 160
+      positionAbsolute:
+        x: 1240
+        y: 160
+      sourcePosition: right
+      targetPosition: left
+      height: 90
+      width: 244
+      selected: false
+    - id: receipt
+      type: custom
+      data:
+        type: code
+        title: Verify the save receipt
+        desc: ''
+        selected: false
+        code_language: python3
+        code: |
+          import json
+
+          def main(status: int, body: str, project_id: str) -> dict:
+              if status not in (200, 201):
+                  raise ValueError(f"Claude-Mem save failed (HTTP {status}).")
+              memory = json.loads(body)["memory"]
+              if memory["projectId"] != project_id.strip() or not memory["id"]:
+                  raise ValueError("Claude-Mem did not confirm a save for this project.")
+              return {"saved_id": memory["id"], "reused_save": status == 200}
+        variables:
+        - variable: status
+          value_selector:
+          - save
+          - status_code
+        - variable: body
+          value_selector:
+          - save
+          - body
+        - variable: project_id
+          value_selector:
+          - env
+          - CLAUDE_MEM_PROJECT_ID
+        outputs:
+          saved_id:
+            type: string
+            children: null
+          reused_save:
+            type: boolean
+            children: null
+      position:
+        x: 1550
+        y: 160
+      positionAbsolute:
+        x: 1550
+        y: 160
+      sourcePosition: right
+      targetPosition: left
+      height: 90
+      width: 244
+      selected: false
+    - id: end
+      type: custom
+      data:
+        type: end
+        title: Handoff result
+        desc: ''
+        selected: false
+        outputs:
+        - variable: observation
+          value_selector:
+          - recall
+          - observation
+        - variable: saved_id
+          value_selector:
+          - receipt
+          - saved_id
+        - variable: reused_save
+          value_selector:
+          - receipt
+          - reused_save
+      position:
+        x: 1860
+        y: 160
+      positionAbsolute:
+        x: 1860
+        y: 160
+      sourcePosition: right
+      targetPosition: left
+      height: 90
+      width: 244
+      selected: false
+    viewport:
+      x: 0
+      y: 0
+      zoom: 0.7

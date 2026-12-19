@@ -2,6 +2,12 @@
 
 Memory provider selection and account sign-in follow the existing installer flow.
 
+## OpenCode CLI release check
+
+Run the **OpenCode live harness smoke** workflow on a branch to check the pinned v1 and v2 clients. For a local check after `npm run build`, run `python3 scripts/smoke-opencode-live.py /absolute/path/to/opencode` once for each supported major version. Use the binaries you want to verify, since the check uses the host's reported version to select the plugin and provider configuration.
+
+The check uses a temporary OpenCode profile, a local worker, two temporary Git repositories, and a scripted model on loopback. It verifies prompt and file-read capture, a fresh session's automatic project context, isolation from an unrelated checkout, and native explicit retrieval. It needs Bun, Python, and Git. OpenCode may download its public provider dependencies on a cold run. Configurations and model credentials from the user's installed profile are not used.
+
 ## Pi
 
 ```sh

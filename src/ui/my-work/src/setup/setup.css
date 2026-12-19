@@ -522,6 +522,15 @@
 .workspace-card .card-actions .text-action { color: var(--violet); text-decoration-color: currentColor; }
 .workspace-card .card-actions .secondary { min-height: 44px; padding: 6px 20px; border-radius: 12px; font-size: 16px; }
 .workspace-card textarea { display: block; width: 100%; min-height: 72px; margin-top: 14px; padding: 14px 16px; border: 1px solid var(--edge); border-radius: 10px; background: #fff; font-size: 17px; line-height: 1.5; resize: vertical; }
+.workspace-handoff { margin-top: 20px; padding: 10px 20px; text-align: left; }
+.workspace-handoff summary { cursor: pointer; padding-block: 10px; min-height: 44px; font-size: 18px; font-weight: 650; }
+.workspace-handoff form { display: grid; gap: 12px; padding-block: 6px; }
+.workspace-handoff label { display: grid; gap: 4px; font-size: 16px; font-weight: 550; }
+.workspace-handoff input, .workspace-handoff textarea { width: 100%; min-width: 0; min-height: 44px; padding: 10px 12px; border: 1px solid var(--edge); border-radius: 10px; font-weight: 400; resize: vertical; }
+.workspace-handoff form .secondary { justify-self: start; }
+.handoff-agents { display: flex; flex-wrap: wrap; column-gap: 18px; }
+.handoff-agents a { display: inline-flex; align-items: center; min-height: 44px; text-decoration: underline; }
+.workspace-handoff .connection-copy code { white-space: normal; overflow-wrap: anywhere; font-family: inherit; }
 .workspace-card .setup-error, .step-workspace .setup-error { margin-top: 14px; }
 
 /* Tablet. */

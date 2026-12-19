@@ -14,7 +14,7 @@
     "xml_summary_investigated_placeholder": "[Şu ana kadar ne araştırıldı? Ne incelendi?]",
     "xml_summary_learned_placeholder": "[İncelenen sistemin işleyişi hakkında neler öğrenildi?]",
     "xml_summary_completed_placeholder": "[Şu ana kadar hangi işler tamamlandı? Neler teslim edildi veya değiştirildi?]",
-    "xml_summary_next_steps_placeholder": "[Bu oturumda şu anda hangi iş üzerinde çalışılıyor veya sırada hangi iş var?]",
+    "xml_summary_next_steps_placeholder": "[Kaydedilen işlerden hangileri hâlâ bekliyor? Bekleyen yoksa boş bırakın.]",
     "xml_summary_notes_placeholder": "[Şu ana kadarki ilerlemeye ilişkin ek bilgiler veya gözlemler]",
 
     "continuation_instruction": "IMPORTANT: Continue generating observations from tool use messages using the XML structure above.\n\nLANGUAGE REQUIREMENTS: Please write the observation data in Türkçe",

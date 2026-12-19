@@ -294,6 +294,10 @@ describe('agent runner', () => {
       const light = LIGHT_MODELS.codex;
       expect(codexModelForLogin(light, { CODEX_HOME: home })).toEqual({ model: 'gpt-5.6-luna', reasoningEffort: 'low' });
       expect(codexModelForLogin(light, { HOME: join(home, 'nowhere') })).toEqual(light);
+      // Windows: no HOME, Codex's home is under the user profile.
+      mkdirSync(join(home, 'profile', '.codex'), { recursive: true });
+      writeFileSync(join(home, 'profile', '.codex', 'models_cache.json'), readFileSync(join(home, 'models_cache.json')));
+      expect(codexModelForLogin(light, { USERPROFILE: join(home, 'profile') })).toEqual({ model: 'gpt-5.6-luna', reasoningEffort: 'low' });
       expect(codexModelForLogin(light, {})).toEqual(light);
       expect(codexModelForLogin({}, { CODEX_HOME: home })).toEqual({});
       expect(codexModelForLogin({ model: 'gpt-7-nova' }, { CODEX_HOME: home })).toEqual({});
@@ -786,6 +790,22 @@ describe('agent runner', () => {
     });
     expect(result).toEqual({ state: 'waiting-for-agent', agent: null, result: null, error: 'No agent is allowed to run this task.', attempts: [] });
     expect(detectCalls).toBe(0);
+  });
+
+  it('allowedAgents detects only the allowed agents, so a Gemini check that never ends cannot hold up a Claude Code run (#7111)', async () => {
+    const requested: Array<string[] | undefined> = [];
+    const query = (() => (async function* () { yield { type: 'result', subtype: 'success', is_error: false, result: 'ok' }; })()) as never;
+    const result = await runTask({ ...task('/data'), allowedAgents: ['claude-code'], preferredAgent: 'claude-code', stayOnFirstUsableAgent: true }, {
+      detect: ids => {
+        requested.push(ids);
+        // gemini-cli waiting on its re-auth `[Y/n]` prompt: its check never finishes.
+        if (!ids || ids.includes('gemini')) return new Promise(() => {});
+        return Promise.resolve(agents('claude-code').filter(agent => ids.includes(agent.id)));
+      },
+      query, spawn: fakeSpawn([], () => {}), buildEnv: env,
+    });
+    expect(result).toMatchObject({ state: 'ok', agent: 'claude-code', result: 'inline done: ok' });
+    expect(requested).toEqual([['claude-code']]);
   });
 
   it('stayOnFirstUsableAgent: a Claude Code session limit is not handed to Codex (#5189)', async () => {

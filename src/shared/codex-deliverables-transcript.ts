@@ -1,4 +1,4 @@
-import { CODEX_IMPORTED_TURN_PREFIX, CODEX_INJECTED_PREFIXES } from './codex-rollout.js';
+import { codexRolloutItems } from './codex-rollout.js';
 import type { TranscriptFileActivity, TranscriptFileWrite } from './deliverables-transcript.js';
 import { stripMemoryTags } from '../utils/tag-stripping.js';
 
@@ -107,12 +107,10 @@ export function extractCodexFileActivity(
   const patchCalls = new Set<string>();
   let promptSeen = false;
   let privateTurn = false;
-  let imported = false;
   let turnId: string | undefined;
-  let forkThread: string | undefined;
 
   const nextTurn = () => {
-    if (!currentTurnOnly && promptSeen && !privateTurn && !imported) {
+    if (!expectedTurnId && !currentTurnOnly && promptSeen && !privateTurn) {
       for (const [path, write] of writes) previous.set(path, write);
     }
     writes.clear();
@@ -121,58 +119,29 @@ export function extractCodexFileActivity(
     privateTurn = false;
   };
   const add = (paths: string[], name: string, callId: string | null, at: number) => {
-    if (!promptSeen || privateTurn || imported) return;
+    if (!promptSeen || privateTurn) return;
     for (const path of paths) writes.set(path, { path, toolName: name, toolUseId: callId, occurredAtEpoch: at });
   };
 
-  for (const line of lines) {
-    let record;
-    try { record = JSON.parse(line); } catch { continue; }
-    const item = record?.payload;
-    if (!item || typeof item !== 'object') continue;
-    if (record.type === 'session_meta' && item.forked_from_id && typeof item.id === 'string') forkThread = item.id;
-    if (forkThread) {
-      if (record.type === 'event_msg' && item.type === 'thread_settings_applied' && item.thread_id === forkThread) forkThread = undefined;
-      continue;
-    }
-    if ((record.type === 'event_msg' && item.type === 'task_started') || record.type === 'turn_context') {
-      if (typeof item.turn_id === 'string' && item.turn_id !== turnId) {
-        nextTurn();
-        turnId = item.turn_id;
-        imported = item.turn_id.startsWith(CODEX_IMPORTED_TURN_PREFIX);
-      }
-      continue;
-    }
-    if (typeof item.turn_id === 'string' && item.turn_id.startsWith(CODEX_IMPORTED_TURN_PREFIX)) {
-      imported = true;
+  for (const entry of codexRolloutItems(lines)) {
+    if (entry.boundary) {
       nextTurn();
+      turnId = undefined;
+      continue;
     }
-    if (imported || (expectedTurnId !== undefined && turnId !== expectedTurnId)) continue;
+    const { record, item, prompt, answer } = entry;
+    turnId = entry.turnId;
+    if (expectedTurnId && turnId && turnId !== expectedTurnId) continue;
     const epoch = typeof record.timestamp === 'string' ? Date.parse(record.timestamp) : NaN;
     const at = Number.isFinite(epoch) ? epoch : 0;
-    if (record.type === 'event_msg' && item.type === 'task_complete' && typeof item.last_agent_message === 'string') {
-      add(finalAnswerPaths(item.last_agent_message), 'final_answer', null, at);
-      continue;
+    if (prompt !== undefined) {
+      promptSeen = true;
+      privateTurn = privatePrompt(prompt);
+    }
+    if (answer && (entry.event === 'task_complete' || item.phase === 'final_answer')) {
+      add(finalAnswerPaths(answer), 'final_answer', null, at);
     }
     if (record.type !== 'response_item') continue;
-    if (item.type === 'message' && Array.isArray(item.content)) {
-      if (item.role === 'user') {
-        const inputs = item.content.flatMap((part: { type?: string; text?: string } | null) =>
-          part?.type === 'input_text' && typeof part.text === 'string' && !CODEX_INJECTED_PREFIXES.some(prefix => part.text!.trimStart().startsWith(prefix))
-            ? [part.text] : []);
-        const text = inputs.join('\n').trim();
-        if (text || item.content.some((part: { type?: string } | null) => part?.type === 'input_image')) {
-          nextTurn();
-          promptSeen = true;
-          privateTurn = privatePrompt(text);
-        }
-      } else if (item.role === 'assistant' && item.phase === 'final_answer') {
-        for (const part of item.content) if (part?.type === 'output_text' && typeof part.text === 'string') {
-          add(finalAnswerPaths(part.text), 'final_answer', null, at);
-        }
-      }
-      continue;
-    }
     if (typeof item.call_id !== 'string') continue;
     if (item.type === 'custom_tool_call' || item.type === 'function_call') {
       patchCalls.delete(item.call_id);
@@ -181,6 +150,8 @@ export function extractCodexFileActivity(
       add(patchOutputPaths(item.output), 'apply_patch', item.call_id, at);
     }
   }
+  // An initially unnamed prompt can be paired by a subsequent turn_context.
+  if (expectedTurnId && turnId !== expectedTurnId) nextTurn();
   if (expectedTurnId && turnId === expectedTurnId && hookAnswer) {
     // Prefer the native event timestamp when both the persisted answer and the Stop named the same file.
     add(finalAnswerPaths(hookAnswer.text).filter(path => !writes.has(path)), 'final_answer', null, hookAnswer.at);

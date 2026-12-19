@@ -225,6 +225,8 @@ ${FUNCTION_INITIALIZERS_QUERY}
 
   python: `
 (decorated_definition definition: (_) @decorated_inner) @decorated_outer
+(decorated_definition (decorator (identifier) @python_property_factory) definition: (function_definition) @python_accessor_definition)
+(decorated_definition (decorator (attribute attribute: (identifier) @python_property_accessor)) definition: (function_definition) @python_accessor_definition)
 (function_definition name: (identifier) @name type_parameters: (_)? @sig_end parameters: (_) @sig_end return_type: (_)? @sig_end body: (block) @body) @func
 (class_definition name: (identifier) @name type_parameters: (_)? @sig_end superclasses: (_)? @sig_end body: (block) @body) @cls
 (block . (expression_statement [(string) @python_docstring (concatenated_string (string) @python_docstring)])) @python_docstring_body
@@ -630,18 +632,22 @@ function runQuery(queryFile: string, sourceFile: string, grammarPath: string, la
   return result.get(sourceFile) || [];
 }
 
-function execQuery(execArgs: string[], sourceFileCount: number): string | null {
+function execQuery(execArgs: string[], sourceFiles: string[]): string | null {
   // Native capture output can exceed execFileSync's fixed pipe buffer for a
   // language batch. Spool stdout to an owned file so valid matches survive.
   const outputDir = mkdtempSync(join(tmpdir(), "smart-read-query-output-"));
   const outputPath = join(outputDir, "captures.txt");
   let outputFd: number | undefined;
   try {
+    // A byte-bounded source batch can still contain thousands of tiny files.
+    // Keep their owned snapshot paths out of argv (notably limited on Windows).
+    const pathsFile = join(outputDir, "paths.txt");
+    writeFileSync(pathsFile, sourceFiles.join("\n") + "\n");
     outputFd = openSync(outputPath, "w");
-    execFileSync(resolveTreeSitterBinPath(), execArgs, { encoding: "utf-8", timeout: 30000, stdio: ["pipe", outputFd, "pipe"] });
+    execFileSync(resolveTreeSitterBinPath(), [...execArgs, "--paths", pathsFile], { encoding: "utf-8", timeout: 30000, stdio: ["pipe", outputFd, "pipe"] });
     return readFileSync(outputPath, "utf-8");
   } catch (error) {
-    logger.debug('WORKER', `tree-sitter query failed for ${sourceFileCount} file(s)`, undefined, error instanceof Error ? error : undefined);
+    logger.debug('WORKER', `tree-sitter query failed for ${sourceFiles.length} file(s)`, undefined, error instanceof Error ? error : undefined);
     return null;
   } finally {
     if (outputFd !== undefined) closeSync(outputFd);
@@ -655,7 +661,7 @@ function runBatchQuery(queryFile: string, sourceFiles: string[], grammarPath: st
   const libPath = ensureGrammarLib(language, grammarPath);
   if (libPath) {
     const langName = GRAMMAR_LANG_NAME[language] ?? language;
-    const output = execQuery(["query", "-l", libPath, "--lang-name", langName, queryFile, ...sourceFiles], sourceFiles.length);
+    const output = execQuery(["query", "-l", libPath, "--lang-name", langName, queryFile], sourceFiles);
     if (output !== null) return parseMultiFileQueryOutput(output);
 
     // The artifact exists but will not bind — a grammar whose language function
@@ -664,7 +670,7 @@ function runBatchQuery(queryFile: string, sourceFiles: string[], grammarPath: st
     grammarLibOptOut.add(language);
   }
 
-  const output = execQuery(["query", "-p", grammarPath, queryFile, ...sourceFiles], sourceFiles.length);
+  const output = execQuery(["query", "-p", grammarPath, queryFile], sourceFiles);
   return output === null ? new Map() : parseMultiFileQueryOutput(output);
 }
 
@@ -776,9 +782,13 @@ function extractSignatureFromLines(lines: string[], startRow: number, endRow: nu
 // private field or a shebang.
 const HASH_COMMENT_LANGUAGES = new Set(["python", "ruby", "bash", "php", "toml", "yaml"]);
 
-// Languages whose decorators sit above the captured declaration. Java, Kotlin,
-// Swift and Scala annotations belong to the declaration itself; a Ruby `@` line
-// assigns an instance or class variable and a CSS one is an at-rule.
+function isHashComment(trimmed: string, row: number, language: string): boolean {
+  return HASH_COMMENT_LANGUAGES.has(language) && trimmed.startsWith("#") && !(row === 0 && trimmed.startsWith("#!"));
+}
+
+// Languages whose decorators sit above the captured declaration. Java, Swift
+// and Scala annotations belong to the declaration itself; a Ruby `@` line is
+// an instance or class variable expression and a CSS one is an at-rule.
 const DECORATOR_LANGUAGES = new Set(["python", "javascript", "typescript", "tsx"]);
 
 function findCommentAbove(lines: string[], startRow: number, language: string): string | undefined {
@@ -808,7 +818,7 @@ function findCommentAbove(lines: string[], startRow: number, language: string): 
     }
     if (trimmed.startsWith("/**") || trimmed.startsWith("*") || trimmed.startsWith("*/") ||
         trimmed.startsWith("//") || trimmed.startsWith("///") || trimmed.startsWith("//!") ||
-        (HASH_COMMENT_LANGUAGES.has(language) && trimmed.startsWith("#") && !(i === 0 && trimmed.startsWith("#!"))) ||
+        isHashComment(trimmed, i, language) ||
         (DECORATOR_LANGUAGES.has(language) && trimmed.startsWith("@"))) {
       commentLines.unshift(lines[i]);
       foundComment = true;
@@ -838,14 +848,14 @@ function pythonDocstringText(lines: string[], captures: RawCapture[]): string | 
 
 function isExported(
   name: string, range: RawCapture,
-  exportRanges: RawCapture[],
+  hasContainingExport: (range: RawCapture) => boolean,
   lines: string[], language: string
 ): boolean {
   switch (language) {
     case "javascript":
     case "typescript":
     case "tsx":
-      return exportRanges.some(exportRange => rangeContains(exportRange, range));
+      return hasContainingExport(range);
     case "python":
       return !name.startsWith("_");
     case "go":
@@ -886,6 +896,86 @@ function rangeContains(outer: RawCapture, inner: RawCapture): boolean {
 }
 
 type SymbolContainer = { sym: CodeSymbol; range: RawCapture };
+
+type IndexedExportRange = { range: RawCapture; order: number };
+
+/** Index export ranges by ascending start with a segment tree of latest end,
+ * avoiding O(symbols * exports) rescans while preserving original capture order
+ * when nested export statements enclose the same declaration. */
+function indexExportRanges(exportRanges: RawCapture[]): {
+  hasContaining: (range: RawCapture) => boolean;
+  containing: (range: RawCapture) => RawCapture[];
+} {
+  if (exportRanges.length === 0) {
+    return { hasContaining: () => false, containing: () => [] };
+  }
+  const sorted: IndexedExportRange[] = exportRanges
+    .map((range, order) => ({ range, order }))
+    .sort((a, b) => a.range.startRow - b.range.startRow
+      || a.range.startCol - b.range.startCol
+      || a.order - b.order);
+
+  let size = 1;
+  while (size < sorted.length) size *= 2;
+  const latestEnd = new Array<RawCapture | undefined>(size * 2);
+  const endsBefore = (left: RawCapture, right: RawCapture) => left.endRow < right.endRow
+    || (left.endRow === right.endRow && left.endCol < right.endCol);
+  for (let index = 0; index < sorted.length; index++) latestEnd[size + index] = sorted[index].range;
+  for (let index = size - 1; index > 0; index--) {
+    const left = latestEnd[index * 2];
+    const right = latestEnd[index * 2 + 1];
+    latestEnd[index] = !left ? right : !right || endsBefore(right, left) ? left : right;
+  }
+
+  // First entry whose start is strictly after `range`'s start.
+  const upperBound = (range: RawCapture): number => {
+    let low = 0;
+    let high = sorted.length;
+    while (low < high) {
+      const middle = low + ((high - low) >> 1);
+      const start = sorted[middle].range;
+      if (start.startRow < range.startRow
+        || (start.startRow === range.startRow && start.startCol <= range.startCol)) low = middle + 1;
+      else high = middle;
+    }
+    return low;
+  };
+
+  const hasContaining = (range: RawCapture): boolean => {
+    const limit = upperBound(range);
+    if (limit === 0) return false;
+    const visit = (node: number, begin: number, end: number): boolean => {
+      const latest = latestEnd[node];
+      if (begin >= limit || !latest || endsBefore(latest, range)) return false;
+      if (end - begin === 1) return true;
+      const middle = begin + ((end - begin) >> 1);
+      return visit(node * 2, begin, middle) || visit(node * 2 + 1, middle, end);
+    };
+    return visit(1, 0, size);
+  };
+
+  const containing = (range: RawCapture): RawCapture[] => {
+    const limit = upperBound(range);
+    if (limit === 0) return [];
+    const found: IndexedExportRange[] = [];
+    const visit = (node: number, begin: number, end: number): void => {
+      const latest = latestEnd[node];
+      if (begin >= limit || !latest || endsBefore(latest, range)) return;
+      if (end - begin === 1) {
+        found.push(sorted[begin]);
+        return;
+      }
+      const middle = begin + ((end - begin) >> 1);
+      visit(node * 2, begin, middle);
+      visit(node * 2 + 1, middle, end);
+    };
+    visit(1, 0, size);
+    if (found.length > 1) found.sort((a, b) => a.order - b.order);
+    return found.map(entry => entry.range);
+  };
+
+  return { hasContaining, containing };
+}
 
 /** Search containers in their existing priority order without rescanning every
  * sibling for each symbol. Starts are descending; each tree node records the
@@ -941,11 +1031,13 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
   const decoratedRanges = new Map<string, RawCapture>();
   const unfoldWrappers = new Map<string, RawCapture>();
   const pythonDocstrings = new Map<string, RawCapture[]>();
+  const pythonAccessors = new Map<string, string>();
   const signatureTerminators = new Map<string, RawCapture>();
   const swiftParameters = new Map<string, string[]>();
   const swiftHeaders = new Map<string, { generics?: string; constraints?: string }>();
   const haskellSignatures = new Set<CodeSymbol>();
   const callableNames = new Map<CodeSymbol, string>();
+  const cppDefinitionNames = new Map<CodeSymbol, string>();
   const haskellDefaults: RawCapture[] = [];
   const ranges = new Map<CodeSymbol, RawCapture>();
   const implementedTraits = new Map<CodeSymbol, string>();
@@ -956,6 +1048,15 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
   const initializerWrappers = new Map<string, RawCapture>();
 
   for (const match of matches) {
+    const pythonDefinition = match.captures.find(c => c.tag === "python_accessor_definition");
+    if (pythonDefinition) {
+      const factory = match.captures.find(c => c.tag === "python_property_factory");
+      const accessor = match.captures.find(c => c.tag === "python_property_accessor");
+      const decorator = accessor ? captureText(lines, accessor) : factory && captureText(lines, factory);
+      const keyword = factory ? (decorator === "property" ? "get" : undefined)
+        : decorator === "getter" ? "get" : decorator === "setter" ? "set" : decorator === "deleter" ? "delete" : undefined;
+      if (keyword) pythonAccessors.set(`${pythonDefinition.startRow}:${pythonDefinition.startCol}`, keyword);
+    }
     const initializerFunction = match.captures.find(c => c.tag === "initializer_function");
     const initializerBody = match.captures.find(c => c.tag === "initializer_body");
     if (initializerFunction && initializerBody) initializerBodies.set(captureKey(initializerFunction), initializerBody);
@@ -1063,6 +1164,7 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
     }
     if (!farthestScope || !rangeContains(farthestScope, name)) declarationNames.add(name);
   }
+  const exportIndex = indexExportRanges(exportRanges);
   const namedDeclarators = new Map<RawCapture, RawCapture>();
   for (const match of matches) {
     const declarator = match.captures.find(c => c.tag === "c_named_function");
@@ -1103,8 +1205,9 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
       ? kindCapture.endRow - 1
       : kindCapture.endRow;
     const accessor = match.captures.find(c => c.tag === "accessor");
-    const accessorKeyword = accessor && captureText(lines, accessor);
-    const kind = accessorKeyword === "get" ? "getter" : accessorKeyword === "set" ? "setter" : KIND_MAP[kindCapture.tag];
+    const accessorKeyword = accessor ? captureText(lines, accessor) : pythonAccessors.get(`${startRow}:${kindCapture.startCol}`);
+    const kind = accessorKeyword === "get" ? "getter" : accessorKeyword === "set" ? "setter"
+      : accessorKeyword === "delete" ? "method" : KIND_MAP[kindCapture.tag];
     // The CLI prints `text` only for one-row captures and cuts it at the first
     // backtick, so names come from the source range. A zero-width MISSING node
     // from error recovery leaves nothing to read and stays `anonymous`.
@@ -1178,8 +1281,7 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
       // class must not prefix its methods.
       let exportPrefix = "";
       if (kind !== "method") {
-        for (const capture of exportRanges) {
-          if (!rangeContains(capture, kindCapture)) continue;
+        for (const capture of exportIndex.containing(kindCapture)) {
           const prefix = captureLines(lines, { ...capture, endRow: startRow, endCol: kindCapture.startCol })
             .join("\n").replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, " ")
             .replace(/\s+/g, " ").trim();
@@ -1240,7 +1342,7 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
       jsdoc: [docstring, comment].filter(Boolean).join("\n") || undefined,
       lineStart: decoratedRanges.get(`${startRow}:${kindCapture.startCol}`)?.startRow ?? startRow,
       lineEnd: endRow,
-      exported: isExported(nameCapture?.text || name, kindCapture, exportRanges, lines, language),
+      exported: isExported(nameCapture?.text || name, kindCapture, exportIndex.hasContaining, lines, language),
     };
 
     if (CONTAINER_KINDS.has(kind) || LANGUAGE_CONTAINER_KINDS[language]?.has(kind)) {
@@ -1250,6 +1352,10 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
 
     if (kindCapture.tag === "haskell_signature") haskellSignatures.add(sym);
     if (kindCapture.tag === "c_declaration" && namedDeclarator) callableNames.set(sym, captureText(lines, namedDeclarator));
+    if (language === "cpp" && kindCapture.tag === "func" && nameCapture) {
+      const declarator = namedDeclarators.get(nameCapture);
+      if (declarator) cppDefinitionNames.set(sym, captureText(lines, declarator));
+    }
     const parameters = match.captures.find(c => c.tag === "overload_parameters");
     if (parameters) callableNames.set(sym, name + captureText(lines, parameters).replace(/\s+/g, " "));
     const trait = match.captures.find(c => c.tag === "implemented_trait");
@@ -1471,19 +1577,32 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
   }
 
   const roots = symbols.filter(s => !nested.has(s));
-  if (callableNames.size) {
+  if (callableNames.size || cppDefinitionNames.size) {
     // Keep the existing bare name when it is unambiguous. Declarations and
     // Java methods sharing a sibling name gain their native parameter spelling:
     // overloads remain addressable, and a prototype cannot shadow the old
     // bare-name lookup of a function body in the same source file.
     const disambiguate = (siblings: CodeSymbol[]) => {
       const counts = new Map<string, number>();
-      for (const symbol of siblings) counts.set(symbol.name, (counts.get(symbol.name) ?? 0) + 1);
+      const definitionCounts = new Map<string, number>();
+      const declarationNames = new Set<string>();
       for (const symbol of siblings) {
-        const callableName = callableNames.get(symbol);
+        counts.set(symbol.name, (counts.get(symbol.name) ?? 0) + 1);
+        if (cppDefinitionNames.has(symbol)) definitionCounts.set(symbol.name, (definitionCounts.get(symbol.name) ?? 0) + 1);
+        else if (callableNames.has(symbol)) declarationNames.add(callableNames.get(symbol)!);
+      }
+      for (const symbol of siblings) {
+        // A lone definition keeps its bare name even when a prototype precedes
+        // it. Multiple C++ bodies need their full native declarators (including
+        // const/ref qualifiers); keep existing prototype identities if one has
+        // exactly the same spelling as a definition.
+        const overloadedDefinition = (definitionCounts.get(symbol.name) ?? 0) > 1
+          ? cppDefinitionNames.get(symbol) : undefined;
+        const callableName = overloadedDefinition ?? callableNames.get(symbol);
         if (callableName && counts.get(symbol.name)! > 1) {
-          if (language === "java") symbol.shortName = symbol.name;
-          symbol.name = callableName;
+          if (language === "java" || overloadedDefinition) symbol.shortName = symbol.name;
+          symbol.name = overloadedDefinition && declarationNames.has(callableName)
+            ? `definition ${callableName}` : callableName;
         }
         if (symbol.children) disambiguate(symbol.children);
       }
@@ -1684,16 +1803,37 @@ function formatMarkdownFoldedView(file: FoldedFile): string {
 
   parts.push(`📄 ${file.filePath} (${file.language}, ${file.totalLines} lines)`);
 
+  let isSortedByLineStart = true;
+  for (let index = 1; index < file.symbols.length; index++) {
+    if (file.symbols[index].lineStart < file.symbols[index - 1].lineStart) {
+      isSortedByLineStart = false;
+      break;
+    }
+  }
+
+  // Track the latest heading from strictly earlier lines in O(S) when symbols
+  // are in lineStart order; fall back to linear scan for unsorted inputs.
+  let currentLineStart = -Infinity;
+  let prevLineHeadingLevel = 0;
+  let latestHeadingLevel = 0;
+
   for (const sym of file.symbols) {
+    if (isSortedByLineStart && sym.lineStart > currentLineStart) {
+      prevLineHeadingLevel = latestHeadingLevel;
+      currentLineStart = sym.lineStart;
+    }
     if (sym.kind === "section") {
       const hashMatch = sym.signature.match(/^(#{1,6})\s/);
       const level = hashMatch ? hashMatch[1].length : 1;
+      latestHeadingLevel = level;
       const indent = "  ".repeat(level);
       const lineRange = `L${sym.lineStart + 1}`;
       const content = `${indent}${sym.signature}`;
       parts.push(`${content.padEnd(COL_WIDTH)}${lineRange}`);
     } else if (sym.kind === "code") {
-      const containingLevel = findContainingHeadingLevel(file.symbols, sym.lineStart);
+      const containingLevel = isSortedByLineStart
+        ? prevLineHeadingLevel
+        : findContainingHeadingLevel(file.symbols, sym.lineStart);
       const indent = "  ".repeat(containingLevel + 1);
       const lineRange = sym.lineStart === sym.lineEnd
         ? `L${sym.lineStart + 1}`
@@ -1707,7 +1847,9 @@ function formatMarkdownFoldedView(file: FoldedFile): string {
       const content = `  ${sym.signature}`;
       parts.push(`${content.padEnd(COL_WIDTH)}${lineRange}`);
     } else if (sym.kind === "reference") {
-      const containingLevel = findContainingHeadingLevel(file.symbols, sym.lineStart);
+      const containingLevel = isSortedByLineStart
+        ? prevLineHeadingLevel
+        : findContainingHeadingLevel(file.symbols, sym.lineStart);
       const indent = "  ".repeat(containingLevel + 1);
       const lineRange = `L${sym.lineStart + 1}`;
       const content = `${indent}↗ ${sym.name}`;
@@ -1928,12 +2070,28 @@ export function unfoldSymbol(content: string, filePath: string, symbolName: stri
     // another declaration does not precede it on the same line.
     if (!Buffer.from(lines[start]).subarray(0, startCol).toString().trim()) {
       startCol = 0;
+      // As in findCommentAbove, every line inside a /* ... */ block is comment
+      // text, whatever it starts with. A block opened after code on the same
+      // line ends the scan below that line, so the code stays out.
+      let inBlockComment = false;
       if (includeComments) for (let i = start - 1; i >= 0; i--) {
         const trimmed = lines[i].trim();
+        if (inBlockComment) {
+          if (!trimmed.startsWith("/*") && !trimmed.startsWith("*") && trimmed.includes("/*")) break;
+          start = i;
+          if (trimmed.startsWith("/*")) inBlockComment = false;
+          continue;
+        }
+        // The Kotlin grammar can leave annotations outside the declaration.
         if (trimmed === "" || trimmed.startsWith("*") || trimmed.startsWith("/**") ||
             trimmed.startsWith("///") || trimmed.startsWith("//") ||
-            (file.language !== "rust" && trimmed.startsWith("#")) || trimmed.startsWith("@") || trimmed === "*/") start = i;
-        else break;
+            isHashComment(trimmed, i, file.language) ||
+            ((DECORATOR_LANGUAGES.has(file.language) || file.language === "kotlin") && trimmed.startsWith("@")) ||
+            trimmed === "*/") {
+          start = i;
+          if (trimmed.endsWith("*/") && !trimmed.startsWith("/*") &&
+              !trimmed.startsWith("//") && !trimmed.startsWith("#")) inBlockComment = true;
+        } else break;
       }
     }
     const captured = captureLines(lines, { ...range, startRow: start, startCol });

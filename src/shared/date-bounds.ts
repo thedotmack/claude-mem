@@ -15,8 +15,7 @@ const MS_PER_DAY = 24 * 60 * 60 * 1000;
  * millisecond of the named day.
  *
  * A value that is not a date throws a 400 `AppError`. It used to come back as
- * NaN, which matched nothing in SQLite (NaN binds as NULL) but nothing was
- * filtered in the Chroma path (`!NaN` skips the comparison).
+ * NaN, which binds as NULL in SQLite and silently matched nothing.
  */
 export function resolveDateBound(value: string | number, boundary: 'start' | 'end'): number {
   if (typeof value === 'number') return requireValidEpoch(value, value, boundary);
@@ -51,8 +50,7 @@ function isCalendarDatePrefix(value: string): boolean {
 }
 
 // Rejects NaN and also anything a Date cannot hold (Infinity, beyond +/-8.64e15
-// ms): a digit string of 309 nines reads as Infinity, and Chroma skipped the
-// comparison for it, so the bound filtered nothing.
+// ms): a digit string of 309 nines reads as Infinity.
 function requireValidEpoch(epoch: number, original: string | number, boundary: 'start' | 'end'): number {
   if (Number.isNaN(new Date(epoch).getTime())) {
     throw new AppError(

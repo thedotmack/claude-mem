@@ -171,12 +171,9 @@ describe('Qoder hook launcher execution', () => {
   });
 });
 
-describe('worker-service disabled-plugin gate', () => {
-  // bun-runner is only the first gate: worker-service checks the Claude Code
-  // toggle again for hook, start, restart and --daemon. A bare `hook` with no
-  // platform gets past that gate only to stop at the usage error, so the exit
-  // code shows which side of the gate the process ended on without a worker.
-  function runBareHookCommand(extraEnv: Record<string, string>) {
+describe('hook disabled-plugin gate', () => {
+  // A hook without an event reaches the usage error only when its host is enabled.
+  function runBareHookCommand(extraEnv: Record<string, string>, platform = 'claude-code', entry = 'services/worker-service.ts') {
     const root = mkdtempSync(path.join(tmpdir(), 'claude-mem-qoder-gate-'));
     temporaryRoots.push(root);
     const claudeConfig = path.join(root, 'claude-config');
@@ -192,7 +189,7 @@ describe('worker-service disabled-plugin gate', () => {
       ...extraEnv,
     };
     if (!('CLAUDE_MEM_QODER_HOOK' in extraEnv)) delete env.CLAUDE_MEM_QODER_HOOK;
-    return spawnSync(process.execPath, [path.join(projectRoot, 'src/services/worker-service.ts'), 'hook'], {
+    return spawnSync(process.execPath, [path.join(projectRoot, 'src', entry), 'hook', platform], {
       encoding: 'utf-8',
       env,
       timeout: 30_000,
@@ -206,12 +203,15 @@ describe('worker-service disabled-plugin gate', () => {
     expect(result.stderr).toContain('Usage: claude-mem hook');
   });
 
-  it('still stops other hooks at the gate when the Claude Code plugin is disabled', () => {
-    const result = runBareHookCommand({});
-
-    expect(result.status).toBe(0);
-    expect(result.stderr).not.toContain('Usage: claude-mem hook');
-  });
+  for (const entry of ['services/worker-service.ts', 'cli/hook-entry.ts']) {
+    it.each(['claude-code', 'claude', 'codex', 'antigravity-cli', 'cursor', 'gemini'])(
+      `${entry} applies the Claude Code toggle to the right host (%s)`, platform => {
+        const result = runBareHookCommand({}, platform, entry);
+        const disabled = platform === 'claude-code' || platform === 'claude';
+        expect(result.status).toBe(disabled ? 0 : 1);
+        expect(result.stderr.includes('Usage: claude-mem hook')).toBe(!disabled);
+      });
+  }
 
   it('keeps the Qoder marker in the environment a spawned worker daemon gets', () => {
     expect(sanitizeEnv({ CLAUDE_MEM_QODER_HOOK: '1' }).CLAUDE_MEM_QODER_HOOK).toBe('1');

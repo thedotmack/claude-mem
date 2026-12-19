@@ -21,9 +21,9 @@ const fixture = String.raw`
   source.createSDKSession('unselected-source', 'private-other-project', 'not matched');
   const app = express(); app.use(express.json());
   app.get('/api/search', (_req, res) => res.json({observations:[],sessions:[],prompts:source.getUserPromptsByIds(promptIds)}));
-  new DataRoutes({}, {getSessionStore:()=>source,getChromaSync:()=>null}, {}, {}, {}, Date.now()).setupRoutes(app);
+  new DataRoutes({}, {getSessionStore:()=>source}, {}, {}, {}, Date.now()).setupRoutes(app);
   const destinationApp = express(); destinationApp.use(express.json());
-  new DataRoutes({}, {getSessionStore:()=>destination,getChromaSync:()=>null}, {}, {}, {}, Date.now()).setupRoutes(destinationApp);
+  new DataRoutes({}, {getSessionStore:()=>destination}, {}, {}, {}, Date.now()).setupRoutes(destinationApp);
   const destinationListener = destinationApp.listen(0, '127.0.0.1');
   await new Promise(resolve => destinationListener.once('listening',resolve));
   const listener = app.listen(0, '127.0.0.1');
@@ -96,7 +96,7 @@ it('exports 1001 prompts through the real batch route with bounded combined bind
     };
     const app = express(); app.use(express.json({limit:'5mb'}));
     app.get('/api/search', (_req, res) => res.json({observations:[],sessions:[],prompts:source.getUserPromptsByIds(promptIds)}));
-    new DataRoutes({}, {getSessionStore:()=>source,getChromaSync:()=>null}, {}, {}, {}, Date.now()).setupRoutes(app);
+    new DataRoutes({}, {getSessionStore:()=>source}, {}, {}, {}, Date.now()).setupRoutes(app);
     const listener = app.listen(0, '127.0.0.1');
     await new Promise(resolve => listener.once('listening', resolve));
     writeFileSync(join(process.env.CLAUDE_MEM_DATA_DIR, 'settings.json'), JSON.stringify({CLAUDE_MEM_WORKER_PORT:String(listener.address().port)}));

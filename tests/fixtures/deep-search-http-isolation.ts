@@ -69,7 +69,8 @@ try {
   await sample(); // warm normal context without deep search
   const baseline = await sample();
   let finished = false;
-  const pending = get('一 ' + terms + ' absent').then(result => { finished = true; return result; });
+  // Terms are tested longest first: a one-character miss comes last, so every row costs a full pass.
+  const pending = get('一 ' + terms + ' 二').then(result => { finished = true; return result; });
   await waitForReadSnapshot(snapshotPinned, () => finished, 4000);
   // Probe writes can briefly be SQLITE_BUSY while the same raw SELECT remains
   // active. Retry asynchronously at every boundary, not only at scan startup.

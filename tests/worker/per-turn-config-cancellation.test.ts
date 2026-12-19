@@ -168,10 +168,6 @@ describe('per-turn config stays cancellable (Greptile P1, task 10)', () => {
         ensureMemorySessionIdRegistered: mock(() => {}),
         updateMemorySessionId: mock(() => {}),
       }),
-      getChromaSync: () => ({
-        syncObservation: mock(() => Promise.resolve()),
-        syncSummary: mock(() => Promise.resolve()),
-      }),
       getCloudSync: () => null,
     } as unknown as DatabaseManager;
   });

@@ -14,7 +14,7 @@
     "xml_summary_investigated_placeholder": "[Що досліджено на даний момент? Що переглянуто?]",
     "xml_summary_learned_placeholder": "[Що ви дізналися про те, як працюють речі?]",
     "xml_summary_completed_placeholder": "[Яка робота завершена на даний момент? Що було відправлено або змінено?]",
-    "xml_summary_next_steps_placeholder": "[Над чим ви активно працюєте або плануєте працювати далі в цій сесії?]",
+    "xml_summary_next_steps_placeholder": "[Які зафіксовані дії ще не виконано? Залиште порожнім, якщо таких немає.]",
     "xml_summary_notes_placeholder": "[Додаткові висновки або спостереження щодо поточного прогресу]",
 
     "continuation_instruction": "IMPORTANT: Continue generating observations from tool use messages using the XML structure above.\n\nLANGUAGE REQUIREMENTS: Please write the observation data in українська",

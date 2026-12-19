@@ -37,7 +37,7 @@ for (const query of ['C:/repo/src/feature', 'C:\\repo\\src\\feature', 'src/featu
     const result = await orchestrator.findByFile(query, { project: 'project', isFolder: true });
     expect(result.observations.map(row => row.id).sort((a, b) => a - b)).toEqual([read.observation, edited.observation]);
     expect(result.sessions.map(row => row.id).sort((a, b) => a - b)).toEqual([read.summary, edited.summary]);
-    expect(result.usedChroma).toBe(false);
+    expect(result.usedVector).toBe(false);
   });
 }
 

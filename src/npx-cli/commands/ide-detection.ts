@@ -10,7 +10,7 @@ import { getOpenCodeConfigDirectory } from '../../services/integrations/OpenCode
 import { hermesHome } from '../../services/integrations/HermesInstaller.js';
 import { devinConfigPath } from '../../services/integrations/DevinHooksInstaller.js';
 import { hasAgentsAndTranscripts, wellKnownGrokBotAgentDataDirs } from '../../services/integrations/GrokBotInstaller.js';
-import { getGooseConfigPath, getZedSettingsPath } from '../../services/integrations/McpIntegrations.js';
+import { getAmpSettingsPath, getGooseConfigPath, getZedSettingsPath } from '../../services/integrations/McpIntegrations.js';
 import { lookupWindowsCommandCandidates } from '../../shared/spawn.js';
 
 export interface IDEInfo {
@@ -171,8 +171,15 @@ export function detectInstalledIDEs(): IDEInfo[] {
     {
       id: 'antigravity',
       label: 'Antigravity',
-      detected: existsSync(join(home, '.gemini', 'antigravity')) || isCommandInPath('agy'),
+      detected: ['antigravity', 'antigravity-cli', 'antigravity-ide'].some(dir => existsSync(join(home, '.gemini', dir)))
+        || isCommandInPath('agy'),
       hint: 'hooks + MCP integration',
+    },
+    {
+      id: 'junie',
+      label: 'JetBrains Junie',
+      detected: isCommandInPath('junie') || existsSync(join(home, '.junie', 'mcp', 'mcp.json')),
+      hint: 'MCP-based integration',
     },
     {
       id: 'omp',
@@ -222,6 +229,13 @@ export function detectInstalledIDEs(): IDEInfo[] {
       label: 'Zed',
       detected:
         existsSync(dirname(getZedSettingsPath())) || isCommandInPath('zed'),
+      hint: 'MCP-based integration',
+    },
+    {
+      id: 'amp',
+      label: 'Amp',
+      detected:
+        existsSync(dirname(getAmpSettingsPath())) || isCommandInPath('amp'),
       hint: 'MCP-based integration',
     },
   ];

@@ -6,6 +6,7 @@ import { assertCanonicalDecimal, buildContentOperation, canonicalJson, compareCa
   type CanonicalWireOp, type ContentKind } from './CanonicalContent.js';
 
 import { initializeConflictEvidenceSchema, isKnownConflictRevision, listConflictEvidence, readLocalConflictEvidence, SyncRecoveryError, type LocalConflictEvidence } from './SyncConflictEvidence.js';
+import { readSyncJson } from './http-body.js';
 import { initializeRepairReservations, reserveRepair, reservedRepair } from './SyncRepairReservation.js';
 export { SyncRecoveryError } from './SyncConflictEvidence.js';
 export interface ConflictRecoveryConfig {
@@ -87,7 +88,7 @@ export class SyncConflictRecovery {
     } catch { throw new SyncRecoveryError('repair_transport_unavailable', 503); }
     if (!response.ok) throw new SyncRecoveryError(response.status === 404 ? 'repair_capability_unavailable'
       : response.status === 401 || response.status === 403 ? 'repair_authority_denied' : 'repair_precondition_or_transport_failed', response.status);
-    try { return await response.json(); } catch { throw new SyncRecoveryError('invalid_repair_response', 502); }
+    try { return await readSyncJson(response); } catch { throw new SyncRecoveryError('invalid_repair_response', 502); }
   }
 
   private async hub(entityId: string): Promise<HubEvidence> {

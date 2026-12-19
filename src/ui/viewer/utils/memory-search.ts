@@ -1,5 +1,5 @@
 import { MEMORY_SEARCH_MATCHES, MEMORY_SEARCH_TOOL_ERROR_PARAM, type MemorySearchMatch } from '../../memory-search-contract';
-import { isMeaningSearchState } from '../../meaning-search-state';
+import { isMeaningSearchCoverage } from '../../meaning-search-state';
 import { MAX_LISTING_OFFSET } from '../../listing-offset-limit';
 import type { FeedItem, Observation, Summary, UserPrompt } from '../types';
 import type { Category } from './category';
@@ -88,7 +88,7 @@ export async function fetchMemorySearchPage(url: string, offset: number, limit: 
     rows,
     nextOffset: hasMore && !offsetCapReached ? nextOffset : null,
     offsetCapReached,
-    meaningSearch: isMeaningSearchState(meaningSearch) ? meaningSearch : undefined,
+    meaningSearch: isMeaningSearchCoverage(meaningSearch) ? meaningSearch : undefined,
   };
 }
 

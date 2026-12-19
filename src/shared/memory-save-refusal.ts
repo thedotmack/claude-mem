@@ -9,6 +9,7 @@
  * `Record<MemorySaveRefusalReason, string>`.
  *
  * - project_excluded: the request's cwd, or an explicit absolute project / metadata.project, matches CLAUDE_MEM_EXCLUDED_PROJECTS.
+ *   Setup handoffs also check the project name they would save.
  */
 export const MEMORY_SAVE_REFUSAL_REASONS = ['project_excluded'] as const;
 export type MemorySaveRefusalReason = typeof MEMORY_SAVE_REFUSAL_REASONS[number];

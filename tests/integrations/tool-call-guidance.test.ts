@@ -3,6 +3,7 @@ import { missingRequiredKeys } from "../../src/integrations/opencode-plugin/v2";
 import {
   MAX_DESCRIPTION_CHARS,
   MAX_ENRICHMENT_CHARS,
+  codePointHead,
   guidanceForPaths,
   hintForPath,
   normalizeSchema,
@@ -218,5 +219,42 @@ describe("renderKeyList", () => {
     expect(renderKeyList(toolKeyNames(values))).toBe(renderKeyList(values));
     expect(renderKeyList(["do-not-log", "fields", "items", "list", "status"])).toBe("do-not-log, fields, items");
     expect(renderKeyList(["a", 42 as unknown as string])).toBe("a");
+  });
+});
+
+// A schema's description and example are cut to MAX_DESCRIPTION_CHARS and the composed
+// guidance to MAX_ENRICHMENT_CHARS. Both cuts used to land wherever the character count
+// ran out, so a description with an emoji at the boundary kept a lone high surrogate —
+// and that line is appended to the tool error the model reads, where a host writes the
+// lone surrogate out as U+FFFD. The cut now stops at a code point boundary.
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+describe("code point cuts", () => {
+  it("leaves no lone surrogate where a description or example is cut", () => {
+    // One leading ASCII unit puts the cut inside a pair; an even count of emoji alone
+    // would end the cut exactly between two of them and pass on the old code too.
+    const padded = `a${"😀".repeat(200)}`;
+    const schema = {
+      type: "object",
+      properties: {
+        note: { type: "string", description: padded },
+        example: { type: "string", examples: [padded] },
+      },
+    };
+
+    const note = guidanceForPaths(schema, ["note"])[0];
+    expect(note.description).toBeDefined();
+    expect(note.description!.length).toBeLessThanOrEqual(MAX_DESCRIPTION_CHARS);
+    expect(LONE_SURROGATE.test(note.description!)).toBe(false);
+
+    const example = guidanceForPaths(schema, ["example"])[0];
+    expect(LONE_SURROGATE.test(String(example.example))).toBe(false);
+
+    expect(LONE_SURROGATE.test(hintForPath(schema, "note") ?? "")).toBe(false);
+  });
+
+  it("keeps a plain description cut exactly as before", () => {
+    expect(codePointHead("x".repeat(500), MAX_DESCRIPTION_CHARS)).toBe("x".repeat(MAX_DESCRIPTION_CHARS));
+    expect(codePointHead("abc", 120)).toBe("abc");
   });
 });

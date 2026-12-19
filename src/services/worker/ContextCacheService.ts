@@ -35,6 +35,7 @@ import {
   contextCacheDir,
   readContextCache,
   contextCacheVariantId,
+  isValidCachedBranchHead,
   listContextCacheFiles,
   refreshContextProjectCatalog,
   removeContextCache,
@@ -44,7 +45,7 @@ import {
 import { writeJsonFileAtomic } from '../../shared/atomic-json.js';
 import { onContextInvalidation, type ContextInvalidation } from '../../shared/context-invalidation.js';
 import { isSessionStartWorkStateList } from '../context/sections/WorkStateRenderer.js';
-import { ContextReadTimeoutError } from '../context/ContextReadWorkerClient.js';
+import { ContextReadPausedError, ContextReadTimeoutError } from '../context/ContextReadWorkerClient.js';
 import { logger } from '../../utils/logger.js';
 
 export const CONTEXT_CACHE_RENDER_DEBOUNCE_MS = 2_000;
@@ -402,6 +403,8 @@ export class ContextCacheService {
           const { method, queuedMs, runningMs } = failure;
           logger.warn('CONTEXT_CACHE', 'Context re-render failed: a context read ran past the deadline; removing the cached block',
             { variantId, keys: variant.keys, method, queuedMs, runningMs }, failure);
+        } else if (failure instanceof ContextReadPausedError) {
+          logger.warn('CONTEXT_CACHE', 'Context re-render failed: this context read is paused; removing the cached block', { variantId, keys: variant.keys }, failure);
         } else {
           logger.error('CONTEXT_CACHE', 'Context re-render failed; removing the cached block', { variantId, keys: variant.keys }, failure);
         }
@@ -519,7 +522,9 @@ export class ContextCacheService {
         variants: variants.filter(entry =>
           entry && Array.isArray(entry.keys?.projects) && typeof entry.keys.platformSource === 'string'
           && typeof entry.keys.colors === 'boolean' && typeof entry.learnedAtEpochMs === 'number'
-          && (entry.keys.cwd === undefined || typeof entry.keys.cwd === 'string')),
+          && (entry.keys.cwd === undefined || typeof entry.keys.cwd === 'string')
+          && isValidCachedBranchHead(entry.keys.branchHead)
+          && (entry.keys.mode === undefined || typeof entry.keys.mode === 'string')),
       };
     } catch (error) {
       // Variants are re-learned from the next live requests; orphaned files are removed in start().

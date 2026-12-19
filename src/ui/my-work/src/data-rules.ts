@@ -34,7 +34,13 @@ export const SAMPLE_RULE_SCOPES: RuleScope[] = [
  * 16.0.0 wrote "Time not recorded" there, which recordedTime in live/to-work-model.ts reads as null, G19).
  */
 /** `atIso`: `at`'s instant, the same instant as an ISO time, which My Rules words in the reader's language (lib/display-time.ts); absent in the sample's rules, which carry their words only. */
-export interface RuleQuote { at: string | null; atIso?: string; quote: string; kind: 'directive' | 'correction' | 'praise' | 'frustration'; where: 'prompt' | 'CLAUDE.md' }
+export interface RuleQuote extends Pick<WorkViewRule['quotes'][number], 'project' | 'folder' | 'conversationId' | 'promptId'> {
+  at: string | null
+  atIso?: string
+  quote: string
+  kind: 'directive' | 'correction' | 'praise' | 'frustration'
+  where: 'prompt' | 'CLAUDE.md'
+}
 /**
  * What a record mapped from the worker's rules is, as a value the screen words in the reader's language (Phase 0: no
  * English mapper text shown as data): a prompt you typed (its words in full in `said`), the build story
@@ -70,6 +76,8 @@ export interface OwnerRule {
   status: RuleStatus
   /** The rule now in force in its place, and when it was replaced (null when not recorded, as RuleQuote's `at`). */
   replacedBy?: { ruleId: string; at: string | null; atIso?: string }
+  mergeVersion?: string
+  similarTo?: WorkViewRule['similarTo']
   records: RuleRecord[]
 }
 
@@ -169,7 +177,11 @@ export const SAMPLE_OWNER_RULES: OwnerRule[] = [
 ]
 
 /** What the last learning run (request-progress) read and found. */
-export interface RulesLearning { preferencesFound: number; newSuggestions: number; reviewsRead: number }
+export interface RulesLearning {
+  preferencesFound: number; newSuggestions: number; reviewsRead: number
+  /** Suggestions held back because they read like a rule the owner rejected, each with that rule's words. */
+  closeToRejected?: { ruleId: string; when: string; then: string; rejectedRuleId: string; rejectedThen: string }[]
+}
 export const SAMPLE_RULES_LEARNING: RulesLearning = { preferencesFound: 14, newSuggestions: 3, reviewsRead: 23 }
 
 /** The file agents load: approved rules only. `loadedInClaudeCode`: the user-level CLAUDE.md (`instructionsPath`) imports it. */
@@ -178,8 +190,11 @@ export interface RulesFile { path: string; instructionsPath?: string; approvedCo
 /** One saved change to My Rules (POST /api/work-view/rules). */
 export interface RuleDraft { scopeTier: RuleTier; scopeName: string; when: string; then: string }
 export interface RuleChange {
-  action: 'approve' | 'edit' | 'turn-off' | 'turn-on' | 'dismiss' | 'add' | 'replace' | 'restore-suggestion'
+  action: 'approve' | 'edit' | 'turn-off' | 'turn-on' | 'dismiss' | 'add' | 'replace' | 'restore-suggestion' | 'merge'
   ruleId?: string
+  sourceRuleIds?: string[]
+  sourceVersions?: string[]
+  intoRuleId?: string
   rule?: RuleDraft
   /** Version shown when an editor opened. Checked by the UI transport before posting the draft. */
   expectedRuleVersion?: string | null

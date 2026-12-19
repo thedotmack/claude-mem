@@ -32,6 +32,10 @@
  * ("No input provided via stdin") before any model request, so the probe uses no generation.
  * Verified against gemini 0.49.0's bundle and on the owner's Mac (about 6 s). One probe per
  * worker lifetime and login: cached until `oauth_creds.json`'s refresh token or the auth type changes.
+ * The probe sets NO_BROWSER=true: with an expired Google sign-in, gemini-cli 0.60.0 otherwise asks
+ * "Do you want to continue? [Y/n]" and waits for a stdin line that never comes (#7111). With it set,
+ * the CLI exits with "Error authenticating: … Manual authorization is required …" instead, and the
+ * check never starts a browser login.
  */
 
 import { spawn, type SpawnOptions } from 'child_process';
@@ -537,21 +541,16 @@ function geminiLoginFingerprint(dependencies: AgentDetectionDependencies, creden
   return createHash('sha256').update(material).digest('hex');
 }
 
-/** Starts Gemini headless with no prompt: it signs in, then exits before any model request (see the header). */
-async function probeGeminiAccount(dependencies: AgentDetectionDependencies, path: string, selectedType: string): Promise<UsableAgent> {
-  // CLAUDE_MEM_INTERNAL=1 keeps claude-mem's own Gemini hooks from recording the probe.
-  const result = await runCommand(dependencies.spawn, path, GEMINI_ACCOUNT_PROBE_ARGS, {
-    cwd: dependencies.homeDirectory(), env: { ...dependencies.environment, CLAUDE_MEM_INTERNAL: '1',
-      // The probe runs in a different cwd; retain the profile selected here.
-      ...(dependencies.environment.GEMINI_CLI_HOME ? { GEMINI_CLI_HOME: resolve(dependencies.environment.GEMINI_CLI_HOME) } : {}),
-    }, input: '',
-  });
+/** Reads how an account probe ended (see the header for its exits). */
+function geminiAccountProbeResult(path: string, selectedType: string, result: CommandResult): UsableAgent {
   const authenticationError = /Error authenticating:\s*(.+)/.exec(result.stderr)?.[1]?.trim();
   if (authenticationError) {
     const googleMessage = authenticationError.replace(/^[A-Za-z]*Error:\s*/, '');
     const reason = /IneligibleTierError/.test(authenticationError)
       ? `Gemini is installed, but this Google account can't use it: ${googleMessage}`
-      : `Gemini is installed, but its Google sign-in failed: ${googleMessage}`;
+      : /Manual authorization is required/.test(authenticationError)
+        ? 'Gemini is installed, but its Google sign-in has expired; run `gemini` in a terminal to sign in again'
+        : `Gemini is installed, but its Google sign-in failed: ${googleMessage}`;
     return { id: 'gemini', path, authenticated: false, reason };
   }
   // 42 = signed in, then stopped for lack of a prompt; 0 = a startup hook supplied one and Gemini answered it.
@@ -559,6 +558,26 @@ async function probeGeminiAccount(dependencies: AgentDetectionDependencies, path
     return { id: 'gemini', path, authenticated: true, reason: `auth type ${selectedType}: Gemini signed in to this Google account` };
   }
   return { id: 'gemini', path, authenticated: false, reason: commandFailureReason('gemini (account check)', result) };
+}
+
+/** Starts Gemini headless with no prompt: it signs in, then exits before any model request (see the header). */
+async function probeGeminiAccount(dependencies: AgentDetectionDependencies, path: string, selectedType: string): Promise<UsableAgent> {
+  logger.info('WORKER', 'Gemini account check started', { authType: selectedType });
+  // CLAUDE_MEM_INTERNAL=1 keeps claude-mem's own Gemini hooks from recording the probe.
+  const result = await runCommand(dependencies.spawn, path, GEMINI_ACCOUNT_PROBE_ARGS, {
+    cwd: dependencies.homeDirectory(), env: { ...dependencies.environment, CLAUDE_MEM_INTERNAL: '1',
+      // gemini-cli 0.60.0's OAuth consent prompt ("[Y/n]") waits for a stdin line that never comes, so an
+      // expired sign-in hung this check forever (#7111). With NO_BROWSER set in a non-interactive session it
+      // throws "Manual authorization is required…" instead, prints `Error authenticating:` and exits; the
+      // check also never starts a browser login.
+      NO_BROWSER: 'true',
+      // The probe runs in a different cwd; retain the profile selected here.
+      ...(dependencies.environment.GEMINI_CLI_HOME ? { GEMINI_CLI_HOME: resolve(dependencies.environment.GEMINI_CLI_HOME) } : {}),
+    }, input: '',
+  });
+  const agent = geminiAccountProbeResult(path, selectedType, result);
+  logger.info('WORKER', `Gemini account check ${agent.authenticated ? 'succeeded' : 'failed'}`, { authType: selectedType, reason: agent.reason });
+  return agent;
 }
 
 async function detectOpenCode(dependencies: AgentDetectionDependencies): Promise<UsableAgent> {
@@ -608,20 +627,24 @@ async function runCheck(
   }
 }
 
+/** The checks' priority order (the first authenticated agent wins downstream). */
+const ALL_AGENT_IDS: readonly UsableAgentId[] = ['claude-code', 'codex', 'gemini', 'opencode'];
+
 /**
  * Report Claude Code, Codex, Gemini and OpenCode in priority order, each with
  * whether it is installed (`path`) and logged in (`authenticated`). Never throws.
+ *
+ * `only` names the agents a caller may actually use: only those checks run, so a refresh pinned to one
+ * agent does not start another CLI it will never use (#7111: the Gemini account probe hung the whole
+ * refresh). Absent names every agent; an empty list checks nothing and reports none.
  */
 export async function detectUsableAgents(
   overrides: Partial<AgentDetectionDependencies> = {},
+  only?: readonly UsableAgentId[],
 ): Promise<UsableAgent[]> {
   const dependencies = { ...defaultDependencies, ...overrides };
-  return Promise.all([
-    runCheck('claude-code', detectClaudeCode, dependencies),
-    runCheck('codex', detectCodex, dependencies),
-    runCheck('gemini', detectGemini, dependencies),
-    runCheck('opencode', detectOpenCode, dependencies),
-  ]);
+  const ids = only ? ALL_AGENT_IDS.filter(id => only.includes(id)) : ALL_AGENT_IDS;
+  return Promise.all(ids.map(id => runCheck(id, AGENT_CHECKS[id], dependencies)));
 }
 
 /** Each agent's own check, by id: what detectUsableAgent runs. */

@@ -28,8 +28,35 @@ export class CloudSyncRoutes extends BaseRouteHandler {
 
   setupRoutes(app: express.Application): void {
     app.get('/api/sync/status', this.handleGetStatus.bind(this));
+    app.post('/api/sync/setup/verify', workViewLoopbackOnly, requireWorkViewOrigin, this.verifyConnection);
     app.post('/api/sync/setup/import-prompts', workViewLoopbackOnly, requireWorkViewOrigin, this.importPrompts);
   }
+
+  private verifyConnection = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
+    res.setHeader('Cache-Control', 'no-store');
+    const input = z.object({ expectedAccount: z.string().uuid() }).strict().safeParse(req.body);
+    if (!input.success) {
+      this.badRequest(res, 'The approved Cloud Sync account ID is required.');
+      return;
+    }
+    const sync = this.dbManager.getCloudSync();
+    if (!sync) {
+      res.json({ configured: false });
+      return;
+    }
+    if (sync.workspaceSyncAccount() !== input.data.expectedAccount) {
+      res.status(409).json({ error: 'The active connection does not match this account.' });
+      return;
+    }
+    // Probe precisely the owner-checked instance. A restart during this check
+    // must not be mistaken for an invitation to pair again.
+    const status = await sync.statusWithHubProbe();
+    if (!status.configured || this.dbManager.getCloudSync() !== sync) {
+      res.status(409).json({ error: 'The active connection changed. Check your account and retry.' });
+      return;
+    }
+    res.json({ configured: true, hub: { reachable: status.hub?.reachable === true } });
+  });
 
   private importPrompts = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
     const input = z.object({ workspace: z.string().min(1).max(4096), expectedAccount: z.string().uuid() }).strict().safeParse(req.body);

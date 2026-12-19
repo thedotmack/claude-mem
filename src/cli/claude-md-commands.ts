@@ -279,17 +279,11 @@ function findObservationsByFolders(
 // The heading uses the same predicate that selected the row, so an observation
 // that also touched a same-named folder elsewhere is filed under this folder's file.
 function extractRelevantFile(obs: ObservationRow, isFolderChild: (file: string) => boolean): string {
-  for (const [column, filesJson] of [['files_modified', obs.files_modified], ['files_read', obs.files_read]] as const) {
-    if (!filesJson) continue;
-    try {
-      const files = JSON.parse(filesJson);
-      if (Array.isArray(files)) {
-        const file = files.find((entry): entry is string => typeof entry === 'string' && isFolderChild(entry));
-        if (file) return path.posix.basename(normalizePath(file));
-      }
-    } catch (error) {
-      logger.warn('CLAUDE_MD', `Failed to parse ${column} JSON`, { error: error instanceof Error ? error.message : String(error) });
-    }
+  // Same parser that selected the row (findObservationsByFolders), so a
+  // plain-string stored path headings under its file name, not 'General'.
+  for (const filesJson of [obs.files_modified, obs.files_read]) {
+    const file = parseJsonArray(filesJson).find(entry => isFolderChild(entry));
+    if (file) return path.posix.basename(normalizePath(file));
   }
 
   return 'General';

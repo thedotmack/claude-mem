@@ -306,7 +306,7 @@ describe('ContextCacheService invalidation', () => {
     let deleteHandler: ((req: any, res: any) => void) | undefined;
     const routes = new DataRoutes(
       {} as any,
-      { getSessionStore: () => store, getCloudSync: () => null, getChromaSync: () => null } as any,
+      { getSessionStore: () => store, getCloudSync: () => null } as any,
       {} as any,
       { broadcast: () => {} } as any,
       {} as any,
@@ -334,7 +334,7 @@ describe('ContextCacheService invalidation', () => {
     let deleteHandler: ((req: any, res: any) => void) | undefined;
     const routes = new DataRoutes(
       {} as any,
-      { getSessionStore: () => store, getCloudSync: () => null, getChromaSync: () => null } as any,
+      { getSessionStore: () => store, getCloudSync: () => null } as any,
       {} as any,
       { broadcast: () => {} } as any,
       {} as any,
@@ -708,13 +708,13 @@ describe('context hook reads the precomputed block', () => {
     showLastMessage = true;
     writeContextCache(agentKeys, 'A block without the prior reply', Date.now());
     const result = await runHook();
-    expect(workerCalls).toEqual(['/api/context/inject?projects=cache-hook-parent%2Ccache-hook-repo&platformSource=claude&cwd=%2Ftmp%2Fcache-hook-repo&sessionId=cache-session']);
+    expect(workerCalls).toEqual(['/api/context/inject?projects=cache-hook-parent%2Ccache-hook-repo&platformSource=claude&cwd=%2Ftmp%2Fcache-hook-repo&projectMode=&sessionId=cache-session']);
     expect(result.hookSpecificOutput?.additionalContext).toBe('LIVE CONTEXT');
   });
 
   it('takes the live path on a miss, including the observed checkout cwd', async () => {
     const result = await runHook();
-    expect(workerCalls).toEqual(['/api/context/inject?projects=cache-hook-parent%2Ccache-hook-repo&platformSource=claude&cwd=%2Ftmp%2Fcache-hook-repo']);
+    expect(workerCalls).toEqual(['/api/context/inject?projects=cache-hook-parent%2Ccache-hook-repo&platformSource=claude&cwd=%2Ftmp%2Fcache-hook-repo&projectMode=']);
     // Instructions on, and still nothing after the timeline: the MCP server sends them.
     expect(result.hookSpecificOutput?.additionalContext).toBe('LIVE CONTEXT');
   });
@@ -763,7 +763,7 @@ describe('context hook reads the precomputed block', () => {
     const result = await runHook('/tmp/cache-hook-repo/packages/app');
     // The model's block does not depend on the directory. The colored one shows
     // file headings relative to it, so that one is fetched for the new directory.
-    expect(workerCalls).toEqual(['/api/context/inject?projects=cache-hook-parent%2Ccache-hook-repo&platformSource=claude&cwd=%2Ftmp%2Fcache-hook-repo%2Fpackages%2Fapp&colors=true']);
+    expect(workerCalls).toEqual(['/api/context/inject?projects=cache-hook-parent%2Ccache-hook-repo&platformSource=claude&cwd=%2Ftmp%2Fcache-hook-repo%2Fpackages%2Fapp&projectMode=&colors=true']);
     expect(result.hookSpecificOutput?.additionalContext).toContain('- release: updated about 2 hours ago');
     expect(result.systemMessage).toMatch(/LIVE COLORED\n\nView Observations Live @ [^\n]+$/);
   });
@@ -772,7 +772,7 @@ describe('context hook reads the precomputed block', () => {
     showTerminalOutput = true;
     writeContextCache(agentKeys, cachedBody, Date.now());
     const result = await runHook();
-    expect(workerCalls).toEqual(['/api/context/inject?projects=cache-hook-parent%2Ccache-hook-repo&platformSource=claude&cwd=%2Ftmp%2Fcache-hook-repo&colors=true']);
+    expect(workerCalls).toEqual(['/api/context/inject?projects=cache-hook-parent%2Ccache-hook-repo&platformSource=claude&cwd=%2Ftmp%2Fcache-hook-repo&projectMode=&colors=true']);
     expect(result.systemMessage).toMatch(/LIVE COLORED\n\nView Observations Live @ [^\n]+$/);
   });
 });
@@ -897,7 +897,7 @@ describe('precomputed context end to end', () => {
         CLAUDE_MEM_CONTEXT_SHOW_TERMINAL_OUTPUT: 'true',
         CLAUDE_MEM_WORKER_PORT: '1',
         CLAUDE_MEM_PROVIDER: 'codex',
-        CLAUDE_MEM_CHROMA_ENABLED: 'false',
+        CLAUDE_MEM_SEARCH_BY_MEANING: 'false',
         CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED: 'true',
         CLAUDE_MEM_CONTEXT_OBSERVATIONS: '80',
       }));

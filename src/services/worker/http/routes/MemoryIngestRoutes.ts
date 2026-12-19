@@ -11,7 +11,6 @@ import {
 } from '../../../memory/ingest.js';
 import { computeObservationContentHash, computeLegacyObservationContentHash, computeObservationDetailsHash, type ObservationDetails } from '../../../sqlite/observations/store.js';
 import { logger } from '../../../../utils/logger.js';
-import { logChromaWriteFailure } from '../../search/errors.js';
 import { isForeignLoopbackBrowserWrite } from './SettingsRoutes.js';
 
 /**
@@ -34,7 +33,6 @@ export class MemoryIngestRoutes extends BaseRouteHandler {
   /** Build the store deps: a mechanical store-direct per observation with dedup. */
   private buildDeps(): MemoryIngestDeps {
     const sessionStore = this.dbManager.getSessionStore();
-    const chromaSync = this.dbManager.getChromaSync();
 
     return {
       storeMemoryObservation: async (obs: MemoryObservationToStore) => {
@@ -84,23 +82,13 @@ export class MemoryIngestRoutes extends BaseRouteHandler {
           { skipTitleDedup: true }
         );
 
-        // A Tier-0 merge re-confirmed an existing row whose vector already
-        // matches its stored text; re-syncing would overwrite it (as /api/memory/save).
-        if (chromaSync && !result.mergedIntoExisting) {
-          chromaSync
-            .syncObservation(result.id, memorySessionId, obs.project, observation, 0, result.createdAtEpoch)
-            .catch((err: unknown) => {
-              logChromaWriteFailure('CHROMA', 'memory-ingest Chroma sync failed', { id: result.id }, err);
-            });
-        }
-
         return { id: result.id, deduped: result.mergedIntoExisting };
       },
     };
   }
 
   private async handleIngest(req: Request, res: Response): Promise<void> {
-    // A full-tree ingest stores observations and nudges Chroma, so other
+    // A full-tree ingest stores observations, so other
     // localhost pages may not trigger it — same policy as /api/memory/save.
     // Origin-less clients (the npx CLI, curl) keep the loopback-trust model.
     if (isForeignLoopbackBrowserWrite(req)) {

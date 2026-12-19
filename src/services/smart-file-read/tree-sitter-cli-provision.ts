@@ -147,10 +147,52 @@ export interface GlibcCompatibleFallback {
   download: (url: string, timeoutMs: number) => Promise<Buffer>;
 }
 
-async function downloadArchive(url: string, timeoutMs: number): Promise<Buffer> {
+/**
+ * The pinned assets are a few megabytes; a mirror or a proxy that answers with
+ * more is not the asset, and buffering it would defeat the digest check that
+ * runs on the whole buffer afterwards.
+ */
+export const MAX_TREE_SITTER_DOWNLOAD_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Read a downloaded body of at most `maxBytes`, then cancel the rest. A body
+ * past the cap is an error, never a truncated buffer: the digest below is
+ * checked on the whole buffer, so it can only protect what fits.
+ *
+ * Kept in this module (like its siblings) so it stays free of imports beyond
+ * node builtins: the npx installer and the worker share this file.
+ */
+async function readCappedBodyBytes(response: Response, maxBytes: number): Promise<Buffer> {
+  if (!response.body) return Buffer.alloc(0);
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let bytesRead = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytesRead += value.byteLength;
+      if (bytesRead > maxBytes) {
+        throw new Error(`the download exceeds the ${maxBytes} byte cap`);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    try {
+      await reader.cancel();
+    } catch {
+      // The body already finished or already failed; the error above wins.
+    }
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, bytesRead);
+}
+
+/** Exported for its size-cap test: both the fallback and the release-asset path default to it. */
+export async function downloadArchive(url: string, timeoutMs: number): Promise<Buffer> {
   const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), redirect: "follow" });
   if (!response.ok) throw new Error(`GET ${url} answered HTTP ${response.status}`);
-  return Buffer.from(await response.arrayBuffer());
+  return readCappedBodyBytes(response, MAX_TREE_SITTER_DOWNLOAD_BYTES);
 }
 
 /** Fetches the gzipped release executable; tests replace it. */

@@ -22,8 +22,8 @@ beforeEach(() => {
 
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-function run(args: string[]) {
-  return spawnSync(process.execPath, [join(repo, 'src/npx-cli/index.ts'), 'hermes', ...args], {
+function run(args: string[], executable = process.execPath, entry = join(repo, 'src/npx-cli/index.ts')) {
+  return spawnSync(executable, [entry, 'hermes', ...args], {
     cwd: repo,
     env: {
       ...process.env,
@@ -39,6 +39,14 @@ function run(args: string[]) {
 }
 
 describe('Hermes dedicated command', () => {
+  const builtCli = join(repo, 'dist/npx-cli/index.js');
+  it.skipIf(!existsSync(builtCli))('reads a profile through the packaged Node CLI', () => {
+    const result = run(['status'], 'node', builtCli);
+    expect(result.stderr).toBe('');
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('Selected memory provider: honcho');
+  });
+
   it.each([
     ['install'],
     ['install', '--mcp-only'],
@@ -47,6 +55,7 @@ describe('Hermes dedicated command', () => {
     ['install', '--mcp-only', '--project-cwd'],
     ['install', '--mcp-only', '--unknown'],
     ['uninstall', '--mcp-only'],
+    ['status', '--mcp-only'],
     ['install', 'unexpected'],
     ['unsupported'],
   ])('rejects invalid arguments before touching the selected profile: %j', (...args) => {
@@ -73,10 +82,38 @@ describe('Hermes dedicated command', () => {
     expect(config.memory.provider).toBe('honcho');
     expect(config.mcp_servers['claude-mem'].cwd).toBe(project);
     expect(existsSync(join(home, 'plugins/claude-mem/__init__.py'))).toBe(false);
+    const status = run(['status']);
+    expect(status.status).toBe(0);
+    expect(status.stdout).toContain(`Hermes profile home: ${home}`);
+    expect(status.stdout).toContain('Selected memory provider: honcho');
+    expect(status.stdout).toContain('Claude-Mem MCP entry: configured');
+    expect(status.stdout).toContain('native Claude-Mem provider is inactive');
+    expect(readFileSync(join(home, 'config.yaml'), 'utf8')).toBe(first);
     expect(run(args).status).toBe(0);
     expect(readFileSync(join(home, 'config.yaml'), 'utf8')).toBe(first);
     expect(run(['uninstall']).status).toBe(0);
     expect(readFileSync(join(home, 'config.yaml'), 'utf8')).toBe(originalConfig);
     expect(readFileSync(join(home, 'MEMORY.md'), 'utf8')).toBe('Keep native memories.');
+  });
+
+  it('flags an incomplete native provider without changing the profile', () => {
+    const config = 'memory:\n  provider: claude-mem\n';
+    writeFileSync(join(home, 'config.yaml'), config);
+    const status = run(['status']);
+    expect(status.status).toBe(1);
+    expect(status.stdout).toContain('Selected memory provider: claude-mem');
+    expect(status.stderr).toContain('the provider files are incomplete');
+    expect(readFileSync(join(home, 'config.yaml'), 'utf8')).toBe(config);
+    expect(readdirSync(home).sort()).toEqual(['MEMORY.md', 'config.yaml']);
+  });
+
+  it('reads inline Hermes configuration and distinguishes a disabled MCP connection', () => {
+    const config = 'memory: { provider: honcho }\nmcp_servers: { claude-mem: { enabled: false } }\n';
+    writeFileSync(join(home, 'config.yaml'), config);
+    const status = run(['status']);
+    expect(status.status).toBe(0);
+    expect(status.stdout).toContain('Selected memory provider: honcho');
+    expect(status.stdout).toContain('Claude-Mem MCP entry: disabled');
+    expect(readFileSync(join(home, 'config.yaml'), 'utf8')).toBe(config);
   });
 });

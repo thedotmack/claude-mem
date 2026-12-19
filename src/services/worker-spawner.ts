@@ -24,7 +24,7 @@ import {
 import { UNBINDABLE_PORT_REMEDIATION } from '../shared/connection-errors.js';
 import { acquireSpawnLock, releaseSpawnLock } from '../shared/worker-spawn-gate.js';
 import { isPidAlive } from '../supervisor/process-registry.js';
-import { reclaimGhostListeningPort } from '../shared/port-reclaim.js';
+import { reclaimUnresponsiveWorkerPort } from '../shared/port-reclaim.js';
 import { isWorkerAutostartDisabled } from '../shared/worker-autostart.js';
 import { InvalidWorkerUrlError, normalizeWorkerBaseUrl } from '../shared/worker-url.js';
 
@@ -289,22 +289,15 @@ export async function ensureWorkerStarted(
       logger.info('SYSTEM', 'Worker is now healthy');
       return ready ? 'ready' : 'warming';
     }
-    // The port is bound but nothing answers health. Two cases the reclaim
-    // handles: (1) a wedged worker WE own that stopped answering /health but
-    // still holds the port (#4127), and (2) a dead worker whose chroma sidecar
-    // chain holds the inherited listening socket — a ghost listener under a
-    // dead PID (plan-15 #3603). Without a reclaim the launcher returns 'dead'
-    // forever and the port stays blocked until a human intervenes. A live
-    // FOREIGN owner (a process our PID file does not claim) keeps the old
-    // 'dead' behavior.
-    const reclaim = await reclaimGhostListeningPort(port);
+    // Reclaim a wedged worker that still owns the port (#4127).
+    const reclaim = await reclaimUnresponsiveWorkerPort(port);
     if (reclaim.reclaimed) {
-      logger.info('SYSTEM', 'Reclaimed the worker port (wedged or dead-owner ghost listener) — proceeding to spawn', {
+      logger.info('SYSTEM', 'Reclaimed the worker port — proceeding to spawn', {
         port,
         killedPids: reclaim.killedPids,
       });
       // The cooldown marker may have been written by the very spawn attempts
-      // this ghost blocked; the reason for those failures is now gone, so a
+      // the wedged worker blocked; the reason for those failures is now gone, so a
       // time-based cooldown would only delay the recovery that just became
       // possible (the plan-15 "cooldowns keyed to evidence, not time" rule).
       clearWorkerSpawnAttempted();

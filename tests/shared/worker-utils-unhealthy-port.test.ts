@@ -30,7 +30,7 @@ const reclaimCalls: number[] = [];
 const reclaimDeadlines: Array<number | null | undefined> = [];
 let reclaimResult: { reclaimed: boolean; reason?: string; killedPids: number[] } = {
   reclaimed: false,
-  reason: 'not-supported',
+  reason: 'no-owned-worker',
   killedPids: [],
 };
 
@@ -67,7 +67,7 @@ mock.module('../../src/services/infrastructure/ProcessManager.js', () => ({
 // to netstat/lsof, so it is stubbed and asserted here.
 mock.module('../../src/shared/port-reclaim.js', () => ({
   ...realPortReclaimSnapshot,
-  reclaimGhostListeningPort: (port: number, deps?: { deadlineAt?: number | null }) => {
+  reclaimUnresponsiveWorkerPort: (port: number, deps?: { deadlineAt?: number | null }) => {
     reclaimCalls.push(port);
     reclaimDeadlines.push(deps?.deadlineAt);
     return Promise.resolve(reclaimResult);
@@ -106,7 +106,7 @@ describe('ensureWorkerRunning — unhealthy port guard', () => {
     spawnLockResult = true;
     spawnResult = 4343;
     reclaimCalls.length = 0;
-    reclaimResult = { reclaimed: false, reason: 'not-supported', killedPids: [] };
+    reclaimResult = { reclaimed: false, reason: 'no-owned-worker', killedPids: [] };
     global.fetch = mock(() => Promise.resolve({ ok: false, status: 503, text: () => Promise.resolve('') } as unknown as Response));
   });
 
@@ -265,7 +265,7 @@ describe('ensureWorkerRunning — unhealthy port guard', () => {
 
   it('occupied port the reclaim cannot free: no spawn, one reclaim, and the orphaned port is diagnosed', async () => {
     occupancy = 'occupied';
-    reclaimResult = { reclaimed: false, reason: 'owner-alive', killedPids: [] };
+    reclaimResult = { reclaimed: false, reason: 'no-owned-worker', killedPids: [] };
     ownedPidInfo = null;
     const workerUtils = await importWorkerUtilsFresh();
     const warnSpy = spyOn(logger, 'warn');
@@ -274,7 +274,7 @@ describe('ensureWorkerRunning — unhealthy port guard', () => {
       expect(reclaimCalls).toHaveLength(1);
       expect(spawnCalls).toHaveLength(0);
       const gateWarning = warnSpy.mock.calls.find(([, message]) => String(message).includes('skipping lazy-spawn'));
-      expect(gateWarning?.[2]).toMatchObject({ reclaimReason: 'owner-alive', fix: expect.any(String) });
+      expect(gateWarning?.[2]).toMatchObject({ reclaimReason: 'no-owned-worker', fix: expect.any(String) });
     } finally {
       warnSpy.mockRestore();
     }

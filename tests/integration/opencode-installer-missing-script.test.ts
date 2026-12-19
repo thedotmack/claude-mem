@@ -23,6 +23,7 @@ mock.module('../../src/services/integrations/install-paths.js', () => ({
 describe('OpenCode installer missing-MCP-script warning', () => {
   let tempDir: string;
   let previousConfigDir: string | undefined;
+  let previousExplicitConfig: string | undefined;
   let warnSpy: ReturnType<typeof spyOn>;
   let consoleWarnSpy: ReturnType<typeof spyOn>;
 
@@ -30,7 +31,9 @@ describe('OpenCode installer missing-MCP-script warning', () => {
     tempDir = join(tmpdir(), `opencode-installer-missing-script-${Date.now()}-${Math.random().toString(36).slice(2)}`);
     mkdirSync(tempDir, { recursive: true });
     previousConfigDir = process.env.OPENCODE_CONFIG_DIR;
+    previousExplicitConfig = process.env.OPENCODE_CONFIG;
     process.env.OPENCODE_CONFIG_DIR = tempDir;
+    delete process.env.OPENCODE_CONFIG;
     warnSpy = spyOn(logger, 'warn').mockImplementation(() => {});
     consoleWarnSpy = spyOn(console, 'warn').mockImplementation(() => {});
   });
@@ -42,6 +45,11 @@ describe('OpenCode installer missing-MCP-script warning', () => {
       delete process.env.OPENCODE_CONFIG_DIR;
     } else {
       process.env.OPENCODE_CONFIG_DIR = previousConfigDir;
+    }
+    if (previousExplicitConfig === undefined) {
+      delete process.env.OPENCODE_CONFIG;
+    } else {
+      process.env.OPENCODE_CONFIG = previousExplicitConfig;
     }
     rmSync(tempDir, { recursive: true, force: true });
   });

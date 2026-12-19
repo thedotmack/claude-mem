@@ -8,12 +8,11 @@
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'fs';
 import { isAbsolute, join, posix as posixPath, win32 as windowsPath } from 'path';
 import { homedir } from 'os';
-import { readTomlBooleanInTable } from '../../shared/codex-toml.js';
-import { CODEX_PLUGIN_CONFIG_TABLE } from '../../shared/plugin-state.js';
+import { tomlConfigPaths } from '../../shared/codex-toml.js';
 import { registerCodexUserHooks } from '../../services/integrations/codex-user-hooks.js';
 import { styleText } from 'node:util';
-import { IS_WINDOWS, installedPluginsPath, marketplaceDirectory, readPluginVersion } from '../utils/paths.js';
-import { getWorkerBaseUrl, resolvePluginRoot, withWorkerAuth, type PluginRootResolution } from '../../shared/worker-utils.js';
+import { IS_WINDOWS, installedPluginsPath, marketplaceDirectory, pluginCacheRootDirectory, readPluginVersion } from '../utils/paths.js';
+import { getWorkerBaseUrl, resolvePluginRoot, withWorkerAuth, compareVersionsDescending, type PluginRootResolution } from '../../shared/worker-utils.js';
 import {
   AUTO_UPDATE_OFF_DECISIONS,
   AUTO_UPDATE_SUPERVISOR_NEVER_STARTED_STAGE,
@@ -42,10 +41,17 @@ import {
   type AutoUpdateStateFileRead,
 } from '../../services/auto-update/auto-update-state.js';
 import { productionAutoUpdateSwitchReaders } from '../../services/auto-update/auto-update-switch-readers.js';
+import { clampRetryAt } from '../../services/auto-update/auto-update-retry.js';
 import { InvalidWorkerUrlError } from '../../shared/worker-url.js';
 import { InvalidWorkerPortError } from '../../shared/install-port.js';
 import { DEPENDENCY_STATUS_LABELS, dependencyStatusLabels } from '../../shared/dependency-health.js';
-import { getBunVersion, getUvVersion, isInstallCurrent } from '../install/setup-runtime.js';
+import { inspectLegacyChroma } from './chroma-cleanup.js';
+import { readableBytes } from '../utils/format-bytes.js';
+import { isVersionDirectoryName, readCacheVersionDirectories } from '../utils/prune-cache.js';
+import { DEFAULT_SIZE_BUDGET_MS, measureDirectoryBytes } from '../utils/directory-size.js';
+import { DEFAULT_NPX_KEEP_VERSIONS, readNpxCacheEntries, resolveNpmCacheRoot } from '../utils/npx-cache.js';
+import { isMeaningSearchState, meaningSearchNotice, type MeaningSearchStatus } from '../../ui/meaning-search-state.js';
+import { getBunVersion, isInstallCurrent } from '../install/setup-runtime.js';
 import { findCodexExecutablePath, isCodexOnPath } from '../install/tool-path.js';
 import { getCredential } from '../../shared/EnvManager.js';
 import { isLocalEndpointUrl } from '../../shared/local-endpoint-url.js';
@@ -68,7 +74,6 @@ import { treeSitterCliBinaryPath } from '../../services/smart-file-read/tree-sit
 import { checkTreeSitterCliLoadable, resolveTreeSitterBinPathFor, TREE_SITTER_CLI_PATH_WORKAROUND } from '../../services/smart-file-read/tree-sitter-bin-path.js';
 import { DB_FILENAME, resolveDataDir } from '../../shared/paths.js';
 import { paths } from '../../shared/paths.js';
-import { findOrphanedChromaRoots, readProcessTablePosix } from '../../supervisor/orphan-chroma-sweep.js';
 import { isPidAlive } from '../../supervisor/process-registry.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { CANONICAL_CLOUD_SYNC_HUB_URL, SettingsDefaultsManager, type SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
@@ -93,9 +98,12 @@ import {
 } from '../../launcher/install-launcher.js';
 import {
   bunVersionHonoursMacosSignatureFix,
+  bunVersionKeepsWorkerMemorySteadyOnWindows,
   MINIMUM_BUN_VERSION_FOR_SIGNED_LAUNCHER_ON_DARWIN,
+  MINIMUM_BUN_VERSION_FOR_STEADY_WORKER_MEMORY_ON_WINDOWS,
 } from '../../launcher/bun-be-bun-support.js';
 import { LAUNCHER_PROTOCOL } from '../../launcher/launcher-protocol.js';
+import { readLauncherMode } from '../../shared/hooks-launcher-selection.js';
 
 type CheckStatus = 'ok' | 'warn' | 'fail';
 
@@ -114,36 +122,12 @@ export interface CheckResult {
   required: boolean;
 }
 
-/** The worker's `health.chroma` block from /api/admin/doctor. */
-interface ChromaCrashState {
-  count: number;
-  lastExit: {
-    timestamp: string;
-    code: number | null;
-    signal: string | null;
-  } | null;
-  chromaMcpVersion: string;
-  dependencyOverrides: string[];
-  /** uvx prewarm circuit breaker (#4108); absent from older workers. */
-  prewarm?: {
-    consecutiveFailures: number;
-    state: 'ok' | 'paused' | 'stopped';
-  };
-  /** A collection dropped as corrupt and rebuilt from SQLite (#3202); absent from older workers. */
-  collectionDrop?: {
-    collection: string;
-    droppedAt: string;
-    documentCount: number | null;
-    error: string;
-  } | null;
-}
-
-function probeVersion(bin: 'bun' | 'uv'): string | null {
+function probeBunVersion(): string | null {
   try {
-    return bin === 'bun' ? getBunVersion() : getUvVersion();
+    return getBunVersion();
   } catch (error) {
     const err = error instanceof Error ? error : new Error(String(error));
-    console.warn(`[doctor] Failed to probe \`${bin} --version\`:`, err);
+    console.warn(`[doctor] Failed to probe \`bun --version\`:`, err);
     return null;
   }
 }
@@ -159,6 +143,14 @@ export function bunRuntimeCheck(bunVersion: string | null, platform: NodeJS.Plat
       name,
       status: 'warn',
       detail: `v${version}. Rebuilding the launcher for macOS 27 requires Bun ${MINIMUM_BUN_VERSION_FOR_SIGNED_LAUNCHER_ON_DARWIN} or newer. Run \`bun upgrade\`.`,
+      required: true,
+    };
+  }
+  if (platform === 'win32' && !bunVersionKeepsWorkerMemorySteadyOnWindows(version)) {
+    return {
+      name,
+      status: 'warn',
+      detail: `v${version}. On Windows the worker's memory can keep growing on Bun older than ${MINIMUM_BUN_VERSION_FOR_STEADY_WORKER_MEMORY_ON_WINDOWS} (#7121). Run \`bun upgrade\`, then \`npx claude-mem restart\`.`,
       required: true,
     };
   }
@@ -179,47 +171,12 @@ async function probeWorkerHealth(workerUrl: string): Promise<{
   return { status: 'warn', detail: `reachable but unhealthy (HTTP ${res.status}) at ${workerUrl}`, workerUrl };
 }
 
-function isChromaCrashState(value: unknown): value is ChromaCrashState {
-  if (!value || typeof value !== 'object') return false;
-  const state = value as Partial<ChromaCrashState>;
-  return typeof state.count === 'number' && Number.isInteger(state.count) && state.count >= 0 && Array.isArray(state.dependencyOverrides)
-    && typeof state.chromaMcpVersion === 'string'
-    && (state.lastExit === null || (typeof state.lastExit === 'object' && state.lastExit !== null
-      && typeof state.lastExit.timestamp === 'string'
-      && (typeof state.lastExit.code === 'number' || state.lastExit.code === null)
-      && (typeof state.lastExit.signal === 'string' || state.lastExit.signal === null)))
-    && (state.prewarm === undefined || (typeof state.prewarm === 'object' && state.prewarm !== null
-      && typeof state.prewarm.consecutiveFailures === 'number'
-      && ['ok', 'paused', 'stopped'].includes(state.prewarm.state)))
-    && (state.collectionDrop === undefined || state.collectionDrop === null
-      || (typeof state.collectionDrop === 'object'
-        && typeof state.collectionDrop.collection === 'string'
-        && typeof state.collectionDrop.droppedAt === 'string'
-        && (typeof state.collectionDrop.documentCount === 'number' || state.collectionDrop.documentCount === null)));
-}
-
-/**
- * The direct child is uvx, not python, so a crash in chroma-mcp (e.g. a
- * SIGSEGV in the engine) usually reaches the worker as uvx's exit code; a
- * signal only shows when uvx itself was killed.
- */
-function describeChromaExit(lastExit: NonNullable<ChromaCrashState['lastExit']>): string {
-  return lastExit.signal ? `signal ${lastExit.signal}` : `exit code ${lastExit.code ?? 'unknown'}`;
-}
-
 /** The `health` block of the worker's loopback-only /api/admin/doctor. */
 export interface WorkerDoctorHealth {
-  chroma?: unknown;
+  meaningSearch?: Partial<MeaningSearchStatus>;
   dependencies?: WorkerDependencyHealthPayload;
 }
 
-/**
- * One read of /api/admin/doctor. `npx doctor` reads two blocks from it (Chroma
- * and dependency health), so it fetches once here and hands the same payload to
- * both helpers below, instead of paying the 3 s timeout twice when the worker
- * answers /api/health but stalls on /api/admin/doctor. (A stopped worker never
- * gets here: probeWorkerHealth fails first and the doctor skips both blocks.)
- */
 export async function fetchWorkerDoctorHealth(workerUrl: string): Promise<WorkerDoctorHealth | null> {
   try {
     const response = await fetch(`${workerUrl}/api/admin/doctor`, withWorkerAuth({
@@ -234,58 +191,6 @@ export async function fetchWorkerDoctorHealth(workerUrl: string): Promise<Worker
     // Diagnostics are optional and must not change worker health status.
     return null;
   }
-}
-
-/**
- * Warn rows from the `health.chroma` block. These are optional: a missing or
- * malformed payload yields no rows and never changes the worker's own status.
- */
-export function chromaChecksFromDoctorHealth(health: WorkerDoctorHealth | null): CheckResult[] {
-  try {
-    const chroma = health?.chroma;
-    return isChromaCrashState(chroma) ? chromaDiagnosticChecks(chroma) : [];
-  } catch {
-    // Diagnostics are optional and must not change worker health status.
-    return [];
-  }
-}
-
-/** Chroma warn rows, reading /api/admin/doctor in one request when called alone. */
-export async function probeChromaDiagnostics(workerUrl: string): Promise<CheckResult[]> {
-  return chromaChecksFromDoctorHealth(await fetchWorkerDoctorHealth(workerUrl));
-}
-
-/** Warn rows for the worker's Chroma child exits and prewarm breaker, if any. */
-function chromaDiagnosticChecks(chroma: ChromaCrashState): CheckResult[] {
-  const checks: CheckResult[] = [];
-  if (chroma.count > 0 && chroma.lastExit) {
-    checks.push({
-      name: 'Chroma child exits',
-      status: 'warn',
-      detail: `${chroma.count} unexpected exit(s) since the worker started, last by ${describeChromaExit(chroma.lastExit)} at ${chroma.lastExit.timestamp}; chroma-mcp ${chroma.chromaMcpVersion}; overrides: ${chroma.dependencyOverrides.join(', ')}`,
-      required: false,
-    });
-  }
-  if (chroma.prewarm && chroma.prewarm.state !== 'ok') {
-    checks.push({
-      name: 'Chroma prewarm',
-      status: 'warn',
-      detail: chroma.prewarm.state === 'stopped'
-        ? `stopped after ${chroma.prewarm.consecutiveFailures} consecutive uvx failures — fix uv or free disk space, then run \`npx claude-mem restart\``
-        : `paused after ${chroma.prewarm.consecutiveFailures} consecutive uvx failures; retrying with a growing cooldown`,
-      required: false,
-    });
-  }
-  if (chroma.collectionDrop) {
-    const drop = chroma.collectionDrop;
-    checks.push({
-      name: 'Chroma collection',
-      status: 'warn',
-      detail: `${drop.collection} had a corrupt HNSW segment and was dropped at ${drop.droppedAt} (${drop.documentCount ?? 'unknown'} documents); it is being rebuilt from SQLite, so semantic search results are incomplete until that finishes`,
-      required: false,
-    });
-  }
-  return checks;
 }
 
 export interface WorkerDependencyStatusPayload {
@@ -319,8 +224,7 @@ export function dependencyChecksFromDoctorHealth(
     }
     return workerDependencyChecks(deps.statuses, codexDetected, codexOnPath, codexPath);
   } catch {
-    // Diagnostics are optional and must not change worker health status. A
-    // malformed dependencies block must not hide the Chroma rows either.
+    // Diagnostics are optional and must not change worker health status.
     return [];
   }
 }
@@ -346,10 +250,10 @@ export async function workerDoctorHealthChecks(
   codexDetected: boolean = false,
   codexOnPath: boolean = false,
   codexPath?: string | null,
-): Promise<{ chroma: CheckResult[]; dependencies: CheckResult[] }> {
+): Promise<{ search: CheckResult[]; dependencies: CheckResult[] }> {
   const health = await fetchWorkerDoctorHealth(workerUrl);
   return {
-    chroma: chromaChecksFromDoctorHealth(health),
+    search: meaningSearchChecks(health?.meaningSearch),
     dependencies: dependencyChecksFromDoctorHealth(health, codexDetected, codexOnPath, codexPath),
   };
 }
@@ -378,44 +282,6 @@ export function workerDependencyChecks(
       required: false,
     };
   });
-}
-
-async function probeChromaCensus(): Promise<CheckResult> {
-  const name = 'Chroma processes';
-  if (IS_WINDOWS) {
-    return { name, status: 'ok', detail: 'not checked on Windows', required: false };
-  }
-  let registered = 0;
-  try {
-    const registryPath = paths.supervisorRegistry();
-    if (existsSync(registryPath)) {
-      const raw = JSON.parse(readFileSync(registryPath, 'utf-8')) as { processes?: Record<string, { type?: string }> };
-      registered = Object.values(raw.processes ?? {}).filter((p) => p.type === 'chroma').length;
-    }
-  } catch {
-    // unreadable registry: report from the process table alone
-  }
-  try {
-    const rows = await readProcessTablePosix();
-    const { roots, orphans } = findOrphanedChromaRoots(rows, { isAlive: isPidAlive, selfPid: process.pid });
-    const detail = `${roots.length} live chroma-mcp tree(s), ${registered} registered, ${orphans.length} orphaned`;
-    if (orphans.length > 0) {
-      return {
-        name,
-        status: 'warn',
-        detail: `${detail} — orphans are reaped at the next worker start (claude-mem worker restart)`,
-        required: false,
-      };
-    }
-    return { name, status: 'ok', detail, required: false };
-  } catch (error) {
-    return {
-      name,
-      status: 'warn',
-      detail: `could not read the process table: ${error instanceof Error ? error.message : String(error)}`,
-      required: false,
-    };
-  }
 }
 
 const MISSING_DEPENDENCIES_SHOWN = 5;
@@ -612,9 +478,25 @@ export function hookLauncherCheck(
   runningCliPath: string | undefined = process.argv[1],
   verifySignature: LauncherCodesignRunner = verifyLauncherSignature,
   bunVersion: string | null = null,
+  launcherMode: () => 'node' | 'compiled' = readLauncherMode,
 ): CheckResult {
   const name = 'Hook launcher';
   const reinstallHint = 'run `npx claude-mem install`';
+  let activeLauncherMode: 'node' | 'compiled' = 'compiled';
+  try {
+    activeLauncherMode = launcherMode();
+  } catch {
+    // An unreadable launcher setting does not answer this row; keep checking
+    // the launcher itself.
+  }
+  if (activeLauncherMode === 'node') {
+    return {
+      name,
+      status: 'ok',
+      detail: 'hooks run through the Node launcher (CLAUDE_MEM_LAUNCHER=node or a Windows App Control fallback); the compiled launcher is not used',
+      required: true,
+    };
+  }
   const searchPath = pathWithoutRunningCli(host.environmentVariables.PATH ?? '', host.platform, runningCliPath);
   const launcherOnPath = findExecutableOnPath('claude-mem', searchPath, host.platform);
   if (!launcherOnPath) {
@@ -691,47 +573,50 @@ export function hookLauncherCheck(
   return { name, status: 'ok', detail, required: true };
 }
 
-/** Where the "Auto-update" row reads from: autoUpdateDoctorSources in production, fixtures in tests. */
-/**
- * Codex runs claude-mem's hooks from the user's own hooks.json. A Codex home
- * that has the plugin switched on but lacks those hooks captures nothing, and
- * nothing else reports it. Null when this home does not use the Codex plugin.
- */
+/** A manual MCP server or marketplace plugin works without the global
+ * lifecycle hooks. Check either installation, respecting explicit opt-outs. */
+function usesCodexMemory(config: string): boolean {
+  const installs = new Map<string, boolean>();
+  for (const { path, value } of tomlConfigPaths(config, 3)) {
+    const [section, name, key] = path;
+    if (!name || !(section === 'mcp_servers' && name === 'claude-mem'
+      || section === 'plugins' && name.startsWith('claude-mem@'))) continue;
+    if (!installs.has(name)) installs.set(name, true);
+    if (path.length === 3 && key === 'enabled' && value !== undefined) installs.set(name, value !== 'false');
+  }
+  return [...installs.values()].some(Boolean);
+}
+
 export function codexHooksCheck(options: {
   codexHome: string;
-  hookDefinitionsPath: string;
+  hookDefinitionsPath?: string;
   launcherPath: string;
   platform?: NodeJS.Platform;
 }): CheckResult | null {
   const name = 'Codex hooks';
   const configPath = join(options.codexHome, 'config.toml');
-  let pluginEnabled: boolean | undefined;
   try {
-    pluginEnabled = readTomlBooleanInTable(readFileSync(configPath, 'utf-8'), CODEX_PLUGIN_CONFIG_TABLE, 'enabled');
+    if (!usesCodexMemory(readFileSync(configPath, 'utf-8'))) return null;
   } catch {
     return null;
   }
-  if (pluginEnabled !== true) return null;
+  const warn = (detail: string): CheckResult => ({
+    name, status: 'warn', required: false,
+    detail: `${detail} — run \`npx claude-mem install --ide codex-cli\``,
+  });
+  if (!options.hookDefinitionsPath || !existsSync(options.hookDefinitionsPath)) {
+    return warn('Missing global Codex lifecycle hook definitions. MCP alone does not capture chats');
+  }
   try {
-    const hooks = registerCodexUserHooks({ ...options, dryRun: true });
+    const hooks = registerCodexUserHooks({ ...options, hookDefinitionsPath: options.hookDefinitionsPath, dryRun: true });
     if (hooks.changed) {
-      return {
-        name,
-        status: 'warn',
-        detail: `claude-mem's hooks are missing or out of date in ${hooks.hooksPath}, so Codex chats are not being captured — run \`npx claude-mem install\``,
-        required: false,
-      };
+      return warn(`Global Codex lifecycle hooks are missing or out of date in ${hooks.hooksPath}. Codex chats are not being captured`);
     }
     // The registered hooks match, so they name exactly this launcher. Codex has
     // no SessionStart self-heal (ensure-launcher.cjs is Claude Code's), so a
     // missing launcher fails every Codex hook until it is reinstalled.
     if (!existsSync(options.launcherPath)) {
-      return {
-        name,
-        status: 'warn',
-        detail: `the hooks in ${hooks.hooksPath} run ${options.launcherPath}, which is missing, so Codex chats are not being captured — run \`npx claude-mem install\``,
-        required: false,
-      };
+      return warn(`The hooks in ${hooks.hooksPath} run ${options.launcherPath}, which is missing. Codex chats are not being captured`);
     }
     return {
       name,
@@ -740,10 +625,11 @@ export function codexHooksCheck(options: {
       required: false,
     };
   } catch (error: unknown) {
-    return { name, status: 'warn', detail: error instanceof Error ? error.message : String(error), required: false };
+    return warn(error instanceof Error ? error.message : String(error));
   }
 }
 
+/** Where the auto-update row reads from in production and in tests. */
 export interface AutoUpdateDoctorSources {
   now: number;
   /**
@@ -836,9 +722,16 @@ export function autoUpdateCheck(sources: AutoUpdateDoctorSources): CheckResult {
     if (shape.kind === 'registration-unreadable') unreadable.push(`Cannot check the install for an interrupted update: ${shape.problem}`);
     return shape;
   });
+  // A future retry is a scheduled action, not an unexplained failure: the
+  // warning says when it runs, and a due retry (or an updater that is off)
+  // shows no stale time.
+  const rawRetryAt = state?.networkRetryAt ?? null;
+  const retryAt = rawRetryAt === null ? null : clampRetryAt(rawRetryAt, sources.now);
+  const retryIsAhead = retryAt !== null && retryAt > sources.now;
+  const retrySuffix = retryIsAhead ? ` Retrying at ${time(retryAt)}.` : '';
   const warnings: string[] = [];
   if (broken !== null) warnings.push(`claude-mem may not work: ${describeAutoUpdateBrokenInstall(broken)}`);
-  if (status.updaterOn && state?.lastCheckError) warnings.push(`The last update check failed: ${state.lastCheckError.message}`);
+  if (status.updaterOn && state?.lastCheckError) warnings.push(`The last update check failed: ${state.lastCheckError.message}${retrySuffix}`);
 
   const lines = [...warnings, status.line, ...unreadable, `Installed: ${sources.installedVersion ?? 'none found'}`];
   if (stateFile !== null && !stateFile.exists) {
@@ -846,6 +739,9 @@ export function autoUpdateCheck(sources: AutoUpdateDoctorSources): CheckResult {
   } else if (state !== null) {
     lines.push(`Promoted: ${state.lastSeenPromotedVersion ?? 'not seen yet'}`);
     lines.push(`Last check: ${state.lastNetworkCheckAt === null ? 'never' : time(state.lastNetworkCheckAt)}`);
+    if (status.updaterOn && retryAt !== null && retryAt > sources.now) {
+      lines.push(`Next retry: ${time(retryAt)}`);
+    }
     lines.push(state.lastAttemptOutcome === null ? 'Last update: none yet' : `Last update: ${describeLastAttempt(state.lastAttemptOutcome, time)}`);
     if (state.inFlightAttempt !== null) lines.push(describeAttemptInFlight(state.inFlightAttempt, sources));
   }
@@ -999,6 +895,8 @@ export interface OpenAICompatCheckStatus {
   model?: string;
   /** Active named profile from CLAUDE_MEM_OPENAI_COMPAT_PROFILES, when one resolved. */
   profileName?: string;
+  /** Aggregated parser or selector warning when the primary profile did not resolve cleanly. */
+  profileWarning?: string;
 }
 
 export interface DoctorOpenRouterCheckState {
@@ -1244,17 +1142,18 @@ export function observerProviderCheck(options: ObserverProviderCheckOptions): Ch
 
   if (provider === 'openai-compatible') {
     const compat = options.openaiCompat;
+    const profileWarning = compat?.profileWarning ? `\n${compat.profileWarning}` : '';
     if (!compat || !compat.hasEndpoint) {
       return {
         name,
         status: 'warn',
-        detail: 'openai-compatible configured, but no endpoint URL or preset is set (set CLAUDE_MEM_OPENAI_COMPAT_BASE_URL or CLAUDE_MEM_OPENAI_COMPAT_PRESET in settings.json)',
+        detail: `openai-compatible configured, but no endpoint URL or preset is set (set CLAUDE_MEM_OPENAI_COMPAT_BASE_URL or CLAUDE_MEM_OPENAI_COMPAT_PRESET in settings.json)${profileWarning}`,
         required: false,
       };
     }
-    const missingKeyDetail = compat.keyWithheld
+    const missingKeyDetail = (compat.keyWithheld
       ? 'openai-compatible configured, but the configured cm_pro_ key was withheld by the cmem.ai key lock (a cm_pro_ key cannot be sent to a third-party openai-compatible endpoint; set CLAUDE_MEM_OPENAI_COMPAT_API_KEY in settings.json or OPENAI_COMPAT_API_KEY in .env)'
-      : 'openai-compatible configured, but required API key is missing (set CLAUDE_MEM_OPENAI_COMPAT_API_KEY in settings.json or OPENAI_COMPAT_API_KEY in .env)';
+      : 'openai-compatible configured, but required API key is missing (set CLAUDE_MEM_OPENAI_COMPAT_API_KEY in settings.json or OPENAI_COMPAT_API_KEY in .env)') + profileWarning;
     if (!compat.hasModel) {
       // `none` removes only implicit defaults. A usable host id is still sent
       // by the worker, but not without the endpoint's credentials.
@@ -1265,16 +1164,16 @@ export function observerProviderCheck(options: ObserverProviderCheckOptions): Ch
         return {
           name,
           status: 'ok',
-          detail: `openai-compatible (${compat.hostServedModel} via ${compat.endpointUrl || 'configured endpoint'}, from the host model)`,
+          detail: `openai-compatible (${compat.hostServedModel} via ${compat.endpointUrl || 'configured endpoint'}, from the host model)${profileWarning}`,
           required: false,
         };
       }
       return {
         name,
         status: 'warn',
-        detail: compat.defaultDisabled
+        detail: (compat.defaultDisabled
           ? 'openai-compatible configured, but CLAUDE_MEM_OPENAI_COMPAT_DEFAULT_MODEL=none disables the implicit default; the provider stays selected and stops without sending (set CLAUDE_MEM_OPENAI_COMPAT_MODEL in settings.json to capture with this endpoint)'
-          : 'openai-compatible configured, but no model is configured (set CLAUDE_MEM_OPENAI_COMPAT_MODEL in settings.json)',
+          : 'openai-compatible configured, but no model is configured (set CLAUDE_MEM_OPENAI_COMPAT_MODEL in settings.json)') + profileWarning,
         required: false,
       };
     }
@@ -1284,9 +1183,9 @@ export function observerProviderCheck(options: ObserverProviderCheckOptions): Ch
     return {
       name,
       status: 'ok',
-      detail: compat.profileName
+      detail: (compat.profileName
         ? `openai-compatible (profile: ${compat.profileName}, ${compat.model} via ${compat.endpointUrl || 'configured endpoint'})`
-        : `openai-compatible (${compat.model} via ${compat.endpointUrl || 'configured endpoint'})`,
+        : `openai-compatible (${compat.model} via ${compat.endpointUrl || 'configured endpoint'})`) + profileWarning,
       required: false,
     };
   }
@@ -1317,13 +1216,6 @@ export function observerProviderCheck(options: ObserverProviderCheckOptions): Ch
 // migration) and still flags checkpoints that have stopped completing.
 export const DATABASE_WAL_STEADY_STATE_BYTES = 4 * 1024 * 1024;
 const DATABASE_WAL_WARN_BYTES = 64 * DATABASE_WAL_STEADY_STATE_BYTES;
-
-function readableBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GiB`;
-}
 
 /**
  * The database file and its WAL sidecars. Reads metadata only: the worker may
@@ -1433,26 +1325,115 @@ export function settingsFileCheck(settingsPath: string, settings: CloudSyncSetti
   return { name, status: sync.refused ? 'warn' : 'ok', detail: `valid JSON · ${sync.text}`, required: false };
 }
 
+export async function legacyChromaCheck(dataDir: string): Promise<CheckResult | null> {
+  const name = 'Legacy Chroma index';
+  try {
+    const index = await inspectLegacyChroma(dataDir);
+    if (!index) return null;
+    return {
+      name, status: 'warn', required: false,
+      detail: `${index.size} at ${index.directory}. To remove it, run \`npx claude-mem cleanup --chroma\``,
+    };
+  } catch (error) {
+    return { name, status: 'warn', required: false, detail: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+function meaningSearchChecks(status: Partial<MeaningSearchStatus> | undefined): CheckResult[] {
+  if (!isMeaningSearchState(status?.state) || typeof status.indexed !== 'number' || typeof status.total !== 'number') return [];
+  const { state, indexed, total, reason } = status;
+  const notice = meaningSearchNotice({ state, indexed, total });
+  return [{
+    name: 'Search by meaning',
+    status: state === 'unavailable' ? 'warn' : 'ok',
+    // The failure, or how many records could not be indexed.
+    detail: typeof reason === 'string' && reason ? `${notice} ${reason}` : notice,
+    required: false,
+  }];
+}
+
+export function packagesCheck(options: { npmCacheRoot?: string; pluginCacheRoot?: string; measure?: (root: string) => number | null } = {}): CheckResult {
+  try {
+    const npmCacheRoot = options.npmCacheRoot ?? resolveNpmCacheRoot();
+    const npxRoot = join(npmCacheRoot, '_npx');
+    const entries = readNpxCacheEntries(npxRoot);
+    const pluginRoot = options.pluginCacheRoot ?? pluginCacheRootDirectory();
+    const pluginVersions = readCacheVersionDirectories(pluginRoot)
+      .filter(isVersionDirectoryName)
+      .sort(compareVersionsDescending);
+
+    const deadline = Date.now() + DEFAULT_SIZE_BUDGET_MS;
+    const measureOne = (root: string): number | null => {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return null;
+      try {
+        return options.measure
+          ? options.measure(root)
+          : measureDirectoryBytes(root, { timeoutMs: Math.max(1, remaining) });
+      } catch {
+        return null;
+      }
+    };
+
+    let npxSize: number | null = null;
+    if (entries.length > 0) {
+      let total = 0;
+      npxSize = 0;
+      for (const entry of entries) {
+        const measured = measureOne(entry.path);
+        if (measured === null) {
+          npxSize = null;
+          break;
+        }
+        total += measured;
+      }
+      if (npxSize !== null) npxSize = total;
+    }
+    const pluginSize = pluginVersions.length === 0 ? null : measureOne(pluginRoot);
+
+    const lines: string[] = [];
+    if (entries.length === 0) {
+      lines.push(`npx cache: no claude-mem entries (${npxRoot})`);
+    } else {
+      const counts = new Map<string, number>();
+      for (const entry of entries) counts.set(entry.version, (counts.get(entry.version) ?? 0) + 1);
+      const versionSummary = [...counts.keys()]
+        .sort(compareVersionsDescending)
+        .map(version => (counts.get(version)! > 1 ? `${version} ×${counts.get(version)}` : version))
+        .join(', ');
+      const sizeLabel = npxSize === null ? 'size unavailable' : readableBytes(npxSize);
+      lines.push(`npx cache: ${entries.length} claude-mem ${entries.length === 1 ? 'entry' : 'entries'} (${versionSummary}, ${sizeLabel})`);
+    }
+    if (pluginVersions.length === 0) {
+      lines.push('plugin cache: no versions');
+    } else {
+      const sizeLabel = pluginSize === null ? 'size unavailable' : readableBytes(pluginSize);
+      const noun = pluginVersions.length === 1 ? 'version' : 'versions';
+      lines.push(`plugin cache: ${pluginVersions.length} ${noun} (${pluginVersions.join(', ')}, ${sizeLabel})`);
+    }
+    if (new Set(entries.map(entry => entry.version)).size > DEFAULT_NPX_KEEP_VERSIONS) {
+      lines.push('multiple claude-mem versions in the npx cache: run `npx claude-mem prune --npx --dry-run` to preview cleanup.');
+    }
+    return { name: 'Packages', status: 'ok', detail: lines.join('\n'), required: false };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { name: 'Packages', status: 'ok', detail: `unavailable (${message})`, required: false };
+  }
+}
+
 export async function runDoctorCommand(): Promise<void> {
   const checks: CheckResult[] = [];
   const dataDir = resolveDataDir();
 
   // 1. Bun (required — hooks run on Bun).
-  const bunVersion = probeVersion('bun');
+  const bunVersion = probeBunVersion();
   checks.push(bunRuntimeCheck(bunVersion));
-
-  // 2. uv (warn-only — only needed for vector search).
-  const uvVersion = probeVersion('uv');
-  checks.push({
-    name: 'uv (vector search)',
-    status: uvVersion ? 'ok' : 'warn',
-    detail: uvVersion ? uvVersion : 'not found — vector/semantic search disabled until installed',
-    required: false,
-  });
 
   // 3. The local database and its WAL sidecars. Informational: the worker owns
   // the file, and a large WAL is a checkpoint that has not run, not corruption.
   checks.push(databaseFileCheck(join(dataDir, DB_FILENAME)));
+  const legacyIndex = await legacyChromaCheck(dataDir);
+  if (legacyIndex) checks.push(legacyIndex);
 
   // 3. Plugin installed: the root the worker spawns from (the shared
   // resolveWorkerScript() oracle — cache, marketplace, or dev checkout), with
@@ -1472,14 +1453,12 @@ export async function runDoctorCommand(): Promise<void> {
   checks.push(hookLauncherCheck(currentLauncherHostEnvironment(), process.argv[1], verifyLauncherSignature, bunVersion));
 
   // 3c-2. Codex runs the same launcher from the user's own hooks.json.
-  if (pluginRoot) {
-    const codexHooks = codexHooksCheck({
-      codexHome: process.env.CODEX_HOME || join(homedir(), '.codex'),
-      hookDefinitionsPath: join(pluginRoot.root, 'hooks', 'codex-hooks.json'),
-      launcherPath: resolveLauncherBinaryPath(currentLauncherHostEnvironment()),
-    });
-    if (codexHooks) checks.push(codexHooks);
-  }
+  const codexHooks = codexHooksCheck({
+    codexHome: process.env.CODEX_HOME || join(homedir(), '.codex'),
+    hookDefinitionsPath: pluginRoot ? join(pluginRoot.root, 'hooks', 'codex-hooks.json') : undefined,
+    launcherPath: resolveLauncherBinaryPath(currentLauncherHostEnvironment()),
+  });
+  if (codexHooks) checks.push(codexHooks);
 
   // Settings are read once for the remaining rows; readOnly keeps doctor from
   // seeding or migrating the file.
@@ -1505,6 +1484,7 @@ export async function runDoctorCommand(): Promise<void> {
   // 3d. claude-mem's own updater: on or off, what it last did, and the fix
   // when an automatic update may have left the install not working.
   checks.push(autoUpdateCheck(autoUpdateDoctorSources(pluginRoot)));
+  checks.push(packagesCheck());
 
   // 3e. The host's OpenCode model, as the observer would resolve it. Read-only
   // and warn-only: the shared helper supplies both the line and the word's
@@ -1580,7 +1560,7 @@ export async function runDoctorCommand(): Promise<void> {
 
   let workerStatus: CheckStatus = 'fail';
   let workerDetail = '';
-  let chromaChecks: CheckResult[] = [];
+  let searchChecks: CheckResult[] = [];
   let dependencyChecks: CheckResult[] = [];
   try {
     const workerUrl = getWorkerBaseUrl({ readOnly: true });
@@ -1591,7 +1571,7 @@ export async function runDoctorCommand(): Promise<void> {
     // One read of /api/admin/doctor feeds both blocks, so a worker that answers
     // /api/health but stalls on /api/admin/doctor costs one 3 s timeout, not two.
     const doctorChecks = await workerDoctorHealthChecks(worker.workerUrl, codexAvailable, codexOnPath, codexPath);
-    chromaChecks = doctorChecks.chroma;
+    searchChecks = doctorChecks.search;
     dependencyChecks = doctorChecks.dependencies;
   } catch (error: unknown) {
     if (error instanceof InvalidWorkerUrlError || error instanceof InvalidWorkerPortError) workerDetail = error.message;
@@ -1603,7 +1583,7 @@ export async function runDoctorCommand(): Promise<void> {
     detail: workerDetail,
     required: false, // worker can be intentionally stopped; don't hard-fail
   });
-  checks.push(...chromaChecks);
+  checks.push(...searchChecks);
   checks.push(...dependencyChecks);
 
   // 5b. Observer provider and CLI reachability (#5359).
@@ -1651,6 +1631,7 @@ export async function runDoctorCommand(): Promise<void> {
       ...(compatEffective.fromProfile && compatEffective.profileName
         ? { profileName: compatEffective.profileName }
         : {}),
+      ...(compatEffective.warning ? { profileWarning: compatEffective.warning } : {}),
     },
   }));
 
@@ -1738,11 +1719,6 @@ export async function runDoctorCommand(): Promise<void> {
 
   const icon = (s: CheckStatus): string =>
     s === 'ok' ? styleText('green', '✓') : s === 'warn' ? styleText('yellow', '!') : styleText('red', '✗');
-
-  // Chroma process census (#3905): live chroma-mcp trees against supervisor registry rows.
-  // Anything other than one tree per row is the orphan leak. Read-only: the registry file is
-  // parsed directly rather than through ProcessRegistry, whose initialize() prunes and persists.
-  checks.push(await probeChromaCensus());
 
   console.log(styleText('bold', '\nclaude-mem doctor\n'));
   // A detail of several lines (the Auto-update row) continues under its first line.

@@ -538,9 +538,9 @@ describe('OMP Claude Mem hook', () => {
     expect(requests[0]?.url.searchParams.get('platformSource')).toBe('omp');
     for (const response of [result, again]) {
       expect(response.messages).toHaveLength(original.length + 1);
-      expect(response.messages[0]).toBe(original[0]);
-      expect(response.messages[1]).toBe(original[1]);
-      expect(response.messages.at(-1)).toEqual({
+      expect(response.messages[1]).toBe(original[0]);
+      expect(response.messages[2]).toBe(original[1]);
+      expect(response.messages[0]).toEqual({
         role: 'custom',
         customType: 'claude-mem:context',
         content: expect.stringContaining('# memory'),
@@ -548,11 +548,65 @@ describe('OMP Claude Mem hook', () => {
         attribution: 'agent',
         timestamp: expect.any(Number),
       });
+      expect((response.messages[0] as { content: string }).content).toContain('not the current task');
     }
     // The callback only returns a request-local view; cached recall must not
     // accumulate in the event OMP owns or replace any existing conversation.
     expect(event.messages).toBe(original);
     expect(original).toHaveLength(2);
+    await handlers.session_shutdown?.();
+  });
+
+  it('inserts memory before the latest user message so the request ends on the user prompt', async () => {
+    globalThis.fetch = (async () => new Response('# memory', { status: 200 })) as typeof fetch;
+    const handlers = registerHook();
+
+    await handlers.session_start?.();
+    const original = Object.freeze([
+      Object.freeze({ role: 'user', content: 'first request' }),
+      Object.freeze({ role: 'assistant', content: 'earlier answer' }),
+      Object.freeze({ role: 'user', content: 'latest request' }),
+    ]);
+    const event = { messages: original };
+    const result = await handlers.context?.(event, { cwd: '/tmp/omp-context-order' }) as {
+      messages: Array<{ role: string; customType?: string; content: string }>;
+    };
+
+    expect(result.messages.map(message => message.role)).toEqual(['user', 'assistant', 'custom', 'user']);
+    expect(result.messages[0]).toBe(original[0]);
+    expect(result.messages[1]).toBe(original[1]);
+    expect(result.messages[2]).toMatchObject({
+      role: 'custom',
+      customType: 'claude-mem:context',
+      content: expect.stringContaining('# memory'),
+      display: false,
+      attribution: 'agent',
+      timestamp: expect.any(Number),
+    });
+    expect(result.messages[3]).toBe(original[2]);
+    expect(event.messages).toBe(original);
+    await handlers.session_shutdown?.();
+  });
+
+  it('inserts memory first when the conversation has no user message', async () => {
+    globalThis.fetch = (async () => new Response('# memory', { status: 200 })) as typeof fetch;
+    const handlers = registerHook();
+
+    await handlers.session_start?.();
+    const original = Object.freeze([
+      Object.freeze({ role: 'assistant', content: 'earlier answer' }),
+    ]);
+    const result = await handlers.context?.({ messages: original }, { cwd: '/tmp/omp-context-no-user' }) as {
+      messages: Array<{ role: string; customType?: string }>;
+    };
+
+    expect(result.messages.map(message => message.role)).toEqual(['custom', 'assistant']);
+    expect(result.messages[0]).toMatchObject({
+      role: 'custom',
+      customType: 'claude-mem:context',
+      content: expect.stringContaining('# memory'),
+    });
+    expect(result.messages[1]).toBe(original[0]);
     await handlers.session_shutdown?.();
   });
 
@@ -615,22 +669,24 @@ describe('OMP Claude Mem hook', () => {
       try {
         await handlers.session_start?.();
         const before = await handlers.context?.({ messages: original }, { cwd }) as {
-          messages: Array<{ content: string }>;
+          messages: Array<{ content: string; customType?: string }>;
         };
         writeFileSync(settingsPath, JSON.stringify({
           CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES: !initialAllSources,
         }));
         const after = await handlers.context?.({ messages: original }, { cwd }) as typeof before;
+        const contextMessage = (result: typeof before) =>
+          result.messages.find(message => message.customType === 'claude-mem:context');
 
-        expect(before.messages.at(-1)?.content).toContain(initialAllSources ? 'OTHERHOST-RECALL' : 'OWNHOST-RECALL');
-        expect(after.messages.at(-1)?.content).toContain(initialAllSources ? 'OWNHOST-RECALL' : 'OTHERHOST-RECALL');
-        expect(after.messages.at(-1)?.content).not.toContain(initialAllSources ? 'OTHERHOST-RECALL' : 'OWNHOST-RECALL');
+        expect(contextMessage(before)?.content).toContain(initialAllSources ? 'OTHERHOST-RECALL' : 'OWNHOST-RECALL');
+        expect(contextMessage(after)?.content).toContain(initialAllSources ? 'OWNHOST-RECALL' : 'OTHERHOST-RECALL');
+        expect(contextMessage(after)?.content).not.toContain(initialAllSources ? 'OTHERHOST-RECALL' : 'OWNHOST-RECALL');
         expect(requests.map(url => url.searchParams.get('platformSource'))).toEqual(
           initialAllSources ? [null, 'omp'] : ['omp', null],
         );
         expect(requests.every(url => url.searchParams.get('cwd') === cwd)).toBe(true);
-        expect(before.messages[0]).toBe(original[0]);
-        expect(after.messages[0]).toBe(original[0]);
+        expect(before.messages[1]).toBe(original[0]);
+        expect(after.messages[1]).toBe(original[0]);
         expect(original).toHaveLength(1);
       } finally {
         nowSpy.mockRestore();
@@ -925,7 +981,8 @@ describe('OMP Claude Mem hook', () => {
         platformSource: 'omp',
         folderProjects: ['acme'],
       });
-      expect(ctxResult.messages.at(-1)?.content).toContain('# shared server memory');
+      expect(ctxResult.messages.find(message => message.customType === 'claude-mem:context')?.content)
+        .toContain('# shared server memory');
 
       // Session start request
       const contentSessionId = String(requests[1]?.body.contentSessionId);
@@ -1333,5 +1390,90 @@ describe('OMP Claude Mem hook', () => {
       ]);
       expect(JSON.stringify(requests.map(r => r.body))).not.toContain('secret ask');
     });
+  });
+
+  it('session_clear invalidates cached context without rotating contentSessionId', async () => {
+    let contextFetches = 0;
+    const requests: CapturedRequest[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/context/inject') {
+        contextFetches += 1;
+        return new Response(`# memory v${contextFetches}`, { status: 200 });
+      }
+      requests.push({
+        url,
+        path: url.pathname,
+        method: init?.method ?? 'GET',
+        headers: new Headers(init?.headers),
+        body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>,
+      });
+      return new Response('{}', { status: 200 });
+    }) as typeof fetch;
+
+    const handlers = registerHook();
+    const cwd = '/work/acme';
+
+    await handlers.session_start?.();
+    await handlers.before_agent_start?.({ prompt: 'first ask' }, { cwd });
+    await handlers.context?.({ messages: [] }, { cwd });
+    await handlers.context?.({ messages: [] }, { cwd });
+    expect(contextFetches).toBe(1);
+
+    await handlers.session_clear?.();
+
+    const refreshed = await handlers.context?.({ messages: [] }, { cwd }) as {
+      messages: Array<{ content: string }>;
+    };
+    expect(contextFetches).toBe(2);
+    expect(refreshed.messages[0].content).toContain('# memory v2');
+
+    await handlers.before_agent_start?.({ prompt: 'after clear' }, { cwd });
+    await drainMicrotasks();
+
+    const initIds = requests
+      .filter(r => r.path === '/api/sessions/init')
+      .map(r => r.body.contentSessionId);
+    expect(initIds).toHaveLength(2);
+    expect(initIds[0]).toBe(initIds[1]);
+    expect(requests.some(r => r.path === '/api/sessions/summarize')).toBe(false);
+  });
+
+  it('keeps the last reply for the summary when /clear is followed by shutdown', async () => {
+    const requests: CapturedRequest[] = [];
+    installFetchCapture(requests);
+    const handlers = registerHook();
+
+    await handlers.session_start?.();
+    await handlers.before_agent_start?.({ prompt: 'first ask' }, { cwd: '/work/acme' });
+    await handlers.agent_end?.({ messages: [{ role: 'assistant', content: 'final answer' }] });
+    await handlers.session_clear?.();
+    await handlers.session_shutdown?.();
+    await drainMicrotasks();
+
+    const summaries = requests.filter(r => r.path === '/api/sessions/summarize');
+    expect(summaries).toHaveLength(1);
+    expect(summaries[0].body.last_assistant_message).toBe('final answer');
+  });
+
+  it('skips claude-mem MCP recall tools in tool_result to avoid recursive capture', async () => {
+    const requests: CapturedRequest[] = [];
+    installFetchCapture(requests);
+    const handlers = registerHook();
+    const cwd = '/work/acme';
+
+    await handlers.session_start?.();
+    await handlers.before_agent_start?.({ prompt: 'search prior work' }, { cwd });
+    await handlers.tool_result?.({ toolName: 'mcp__claude-mem_search', content: 'hits' }, { cwd });
+    await handlers.tool_result?.({ toolName: 'mcp__claude_mem_get_observations', content: 'obs' }, { cwd });
+    await handlers.tool_result?.({ toolName: 'mcp__mcp-search_timeline', content: 'tl' }, { cwd });
+    await handlers.tool_result?.({ toolName: 'mcp__plugin_claude-mem_mcp-search__search', content: 'hits' }, { cwd });
+    await handlers.tool_result?.({ toolName: 'read', input: { path: 'a.ts' }, content: 'ok' }, { cwd });
+    await drainMicrotasks();
+
+    const obsTools = requests
+      .filter(r => r.path === '/api/sessions/observations')
+      .map(r => r.body.tool_name);
+    expect(obsTools).toEqual(['Read']);
   });
 });

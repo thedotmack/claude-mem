@@ -266,7 +266,7 @@ describe('POST /api/corpus* origin guard', () => {
   it('allows Origin-less and same-port build requests and runs the builder', async () => {
     const build = mock(async () => ({ observations: [], name: 'acme', stats: { observation_count: 0 } }));
     const routes = new CorpusRoutes(
-      { list: mock(() => []), read: mock(() => null), write: mock(() => {}) } as any,
+      { exists: () => false, list: mock(() => []), read: mock(() => null), write: mock(() => {}) } as any,
       { build } as any,
       {} as any,
     );
@@ -486,7 +486,7 @@ describe('POST /api/import origin guard', () => {
     const getSessionStore = mock(() => store);
     const routes = new DataRoutes(
       null as any,
-      { getSessionStore, getChromaSync: mock(() => null) } as any,
+      { getSessionStore } as any,
       null as any,
       null as any,
       null as any,
@@ -617,7 +617,6 @@ function stubIngestDbManager() {
     dbManager: {
       getSessionStore,
       getCloudSync: () => null,
-      getChromaSync: () => null,
     } as any,
     getSessionStore,
   };
@@ -690,7 +689,6 @@ function stubSaveDbManager() {
     dbManager: {
       getSessionStore,
       getCloudSync: () => null,
-      getChromaSync: () => null,
     } as any,
     getSessionStore,
   };

@@ -3,7 +3,9 @@ import type { PendingMessageWithId } from '../worker-types.js';
 /** Storage has one attribution context per response, so changes are batch barriers. */
 export function sameObservationContext(first: PendingMessageWithId, next: PendingMessageWithId): boolean {
   return next.type === 'observation' && first.prompt_number === next.prompt_number
-    && first.agentId === next.agentId && first.agentType === next.agentType && first.cwd === next.cwd;
+    && first.agentId === next.agentId && first.agentType === next.agentType && first.cwd === next.cwd
+    // Branch-scoped memory stamps one checkout commit per stored batch.
+    && first.commitSha === next.commitSha && (first.branch ?? null) === (next.branch ?? null);
 }
 
 /**

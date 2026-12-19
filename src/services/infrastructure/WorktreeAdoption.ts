@@ -2,12 +2,9 @@
 import path from 'path';
 import { existsSync, realpathSync } from 'fs';
 import { spawn } from 'child_process';
-import { createHash } from 'crypto';
 import { logger } from '../../utils/logger.js';
 import { getPathModeProjectContext, getProjectContext } from '../../utils/project-name.js';
 import { bareRepositoryProjectName } from '../../utils/worktree.js';
-import { ChromaSync, MergedIntoProjectTarget } from '../sync/ChromaSync.js';
-import { ChromaSyncState } from '../sync/ChromaSyncState.js';
 import { emitRemapProject, hasSyncLane } from '../sync/remap-outbox.js';
 import { paths } from '../../shared/paths.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
@@ -33,8 +30,6 @@ export interface AdoptionResult {
   rekeyedSessions: number;
   rekeyedObservations: number;
   rekeyedSummaries: number;
-  chromaUpdates: number;
-  chromaFailed: number;
   dryRun: boolean;
   errors: Array<{ worktree: string; error: string }>;
 }
@@ -80,7 +75,7 @@ function gitTimeoutError(): Error {
  * call on a slow or sleeping volume froze the worker's event loop for the
  * whole timeout. Adoption shares that loop with `/api/health`: the health
  * endpoint went silent for up to 15 s per git call, hooks reclaimed the worker
- * as wedged, and every restart re-ran adoption and the Chroma backfill
+ * as wedged, and every restart re-ran adoption
  * (#4741). Async (spawn, not spawnSync), like runNpmStrict in
  * npx-cli/install/npm-install-helper.ts, keeping the timeout, the error
  * classification and windowsHide semantics of the spawnSync it replaces.
@@ -325,30 +320,18 @@ function listOrphanProjectKeys(
   db: import('bun:sqlite').Database,
   parentProject: string,
   liveWorktreeProjects: Set<string>,
-  /** False narrows to keys still awaiting adoption, for reporting. */
-  includeAlreadyAdopted: boolean,
   writerEvidence: WriterEvidence
 ): string[] {
   const prefix = `${parentProject}/`;
   // '0' is the byte after '/', so [prefix, upperBound) is exactly the children.
   const upperBound = `${parentProject}0`;
-  // Mirrors selectObsForPatch: already-adopted rows stay eligible so a Chroma
-  // patch that failed after the SQL commit can retry. The update itself is a
-  // no-op for them, so re-runs neither double-count nor bump sync revs.
-  const adoptedClause = includeAlreadyAdopted
-    ? 'AND (merged_into_project IS NULL OR merged_into_project = ?)'
-    : 'AND merged_into_project IS NULL';
-  const params = includeAlreadyAdopted
-    ? [prefix, upperBound, parentProject, prefix, upperBound, parentProject]
-    : [prefix, upperBound, prefix, upperBound];
-
   const rows = db.prepare(
     `SELECT DISTINCT project FROM observations
-      WHERE project >= ? AND project < ? ${adoptedClause}
+      WHERE project >= ? AND project < ? AND merged_into_project IS NULL
      UNION
      SELECT DISTINCT project FROM session_summaries
-      WHERE project >= ? AND project < ? ${adoptedClause}`
-  ).all(...params) as Array<{ project: string }>;
+      WHERE project >= ? AND project < ? AND merged_into_project IS NULL`
+  ).all(prefix, upperBound, prefix, upperBound) as Array<{ project: string }>;
 
   return rows
     .map(r => r.project)
@@ -508,26 +491,6 @@ export async function hasProvenAncestry(mainRepo: string, worktreeHead: string, 
   return false;
 }
 
-interface AdoptedRows {
-  observations: number[];
-  summaries: number[];
-  /** Names this exact set of rows; any row added or removed changes it. */
-  digest: string;
-}
-
-/** Every row adopted into the parent project so far, whatever adopted it. */
-function readAdoptedRows(db: import('bun:sqlite').Database, parentProject: string): AdoptedRows {
-  const adoptedIds = (table: 'observations' | 'session_summaries'): number[] =>
-    (db.prepare(`SELECT id FROM ${table} WHERE merged_into_project = ? ORDER BY id`)
-      .all(parentProject) as Array<{ id: number }>).map(row => row.id);
-  const observations = adoptedIds('observations');
-  const summaries = adoptedIds('session_summaries');
-  const digest = createHash('sha256')
-    .update(`observations:${observations.join(',')};session_summaries:${summaries.join(',')}`)
-    .digest('hex');
-  return { observations, summaries, digest };
-}
-
 export async function adoptMergedWorktrees(opts: {
   repoPath?: string;
   dataDirectory?: string;
@@ -565,8 +528,6 @@ export async function adoptMergedWorktrees(opts: {
     rekeyedSessions: 0,
     rekeyedObservations: 0,
     rekeyedSummaries: 0,
-    chromaUpdates: 0,
-    chromaFailed: 0,
     dryRun,
     errors: []
   };
@@ -607,9 +568,6 @@ export async function adoptMergedWorktrees(opts: {
     .map(t => t.branch)
     .filter((b): b is string => b !== null);
 
-  const adoptedChromaTargets: MergedIntoProjectTarget[] = [];
-  let adoptedBefore: string | null = null;
-  let adoptedAfter: AdoptedRows | null = null;
 
   let db: import('bun:sqlite').Database | null = null;
   try {
@@ -634,16 +592,6 @@ export async function adoptMergedWorktrees(opts: {
     }
     const writerEvidence = readWriterEvidence(db, obsColumns, sumColumns);
 
-    adoptedBefore = readAdoptedRows(db, parentProject).digest;
-
-    // Only the rows this run adopts. Rows adopted earlier are covered by the
-    // digest check after the transaction, not by reading them at every start.
-    const selectObsForPatch = db.prepare(
-      'SELECT id FROM observations WHERE project = ? AND merged_into_project IS NULL'
-    );
-    const selectSumForPatch = db.prepare(
-      'SELECT id FROM session_summaries WHERE project = ? AND merged_into_project IS NULL'
-    );
     const updateObs = db.prepare(
       'UPDATE observations SET merged_into_project = ? WHERE project = ? AND merged_into_project IS NULL'
     );
@@ -660,9 +608,6 @@ export async function adoptMergedWorktrees(opts: {
     const syncLane = hasSyncLane(db);
 
     const adoptWorktreeInTransaction = (worktreeProject: string) => {
-      const rows = selectObsForPatch.all(worktreeProject) as Array<{ id: number }>;
-      const summaryRows = selectSumForPatch.all(worktreeProject) as Array<{ id: number }>;
-
       let obsChanges: number;
       let sumChanges: number;
       if (syncLane) {
@@ -676,12 +621,6 @@ export async function adoptMergedWorktrees(opts: {
       } else {
         obsChanges = updateObs.run(parentProject, worktreeProject).changes;
         sumChanges = updateSum.run(parentProject, worktreeProject).changes;
-      }
-      for (const r of rows) {
-        adoptedChromaTargets.push({ docType: 'observation', sqliteId: r.id });
-      }
-      for (const r of summaryRows) {
-        adoptedChromaTargets.push({ docType: 'session_summary', sqliteId: r.id });
       }
       result.adoptedObservations += obsChanges;
       result.adoptedSummaries += sumChanges;
@@ -713,7 +652,7 @@ export async function adoptMergedWorktrees(opts: {
           ]),
           ...submoduleCheckouts.flatMap(checkout => getPathModeProjectContext(checkout).allProjects),
         ]);
-        orphanProjects = listOrphanProjectKeys(db, parentProject, liveWorktreeProjects, false, writerEvidence);
+        orphanProjects = listOrphanProjectKeys(db, parentProject, liveWorktreeProjects, writerEvidence);
         result.orphanedWorktrees = orphanProjects;
       }
     }
@@ -770,67 +709,14 @@ export async function adoptMergedWorktrees(opts: {
         throw err;
       }
     }
-    if (!dryRun) adoptedAfter = readAdoptedRows(db, parentProject);
   } finally {
     db?.close();
-  }
-
-  const verifiedDigest = ChromaSyncState.getMergedPatchVerified(parentProject);
-  if (
-    adoptedAfter &&
-    // Equal digests: every adopted row is one a full Chroma read already covered.
-    adoptedAfter.digest !== verifiedDigest &&
-    SettingsDefaultsManager.loadFromFile(path.join(dataDirectory, 'settings.json')).CLAUDE_MEM_CHROMA_ENABLED !== 'false'
-  ) {
-    // The rows adopted before this run are the verified set: only this run's
-    // rows are new to Chroma. Otherwise some adopted row was never covered (a
-    // failed or interrupted patch, a `--branch` run, another process, a remap
-    // from sync), so read them all.
-    const readsEveryAdoptedRow = verifiedDigest !== adoptedBefore;
-    const chromaTargets: MergedIntoProjectTarget[] = readsEveryAdoptedRow
-      ? [
-          ...adoptedAfter.observations.map(sqliteId => ({ docType: 'observation' as const, sqliteId })),
-          ...adoptedAfter.summaries.map(sqliteId => ({ docType: 'session_summary' as const, sqliteId })),
-        ]
-      : adoptedChromaTargets;
-    let patched = true;
-    if (chromaTargets.length > 0) {
-      const chromaSync = new ChromaSync('claude-mem');
-      try {
-        await chromaSync.updateMergedIntoProject(chromaTargets, parentProject);
-        result.chromaUpdates = chromaTargets.length;
-      } catch (err) {
-        patched = false;
-        if (err instanceof Error) {
-          logger.error(
-            'SYSTEM',
-            'Worktree adoption Chroma patch failed (SQL already committed)',
-            { parentProject, sqliteIdCount: chromaTargets.length },
-            err
-          );
-        } else {
-          logger.error(
-            'SYSTEM',
-            'Worktree adoption Chroma patch failed (SQL already committed)',
-            { parentProject, sqliteIdCount: chromaTargets.length, error: String(err) }
-          );
-        }
-        result.chromaFailed = chromaTargets.length;
-      }
-    }
-    // A run that adopts rows records nothing: backfill may still be writing
-    // their documents, so the next start reads once and records then.
-    const adoptedNothing = adoptedAfter.digest === adoptedBefore;
-    if (patched && readsEveryAdoptedRow && adoptedNothing) {
-      ChromaSyncState.markMergedPatchVerified(parentProject, adoptedAfter.digest);
-    }
   }
 
   if (
     result.adoptedObservations > 0 ||
     result.adoptedSummaries > 0 ||
     result.rekeyedSessions > 0 ||
-    result.chromaUpdates > 0 ||
     result.errors.length > 0
   ) {
     logger.info('SYSTEM', 'Worktree adoption applied', {
@@ -844,8 +730,6 @@ export async function adoptMergedWorktrees(opts: {
       rekeyedSessions: result.rekeyedSessions,
       rekeyedObservations: result.rekeyedObservations,
       rekeyedSummaries: result.rekeyedSummaries,
-      chromaUpdates: result.chromaUpdates,
-      chromaFailed: result.chromaFailed,
       errors: result.errors.length
     });
   }

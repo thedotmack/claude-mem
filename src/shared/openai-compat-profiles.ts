@@ -84,7 +84,7 @@ function formatProfileNames(names: ReadonlySet<string>): string {
   return remaining > 0 ? `${shown.join(', ')}, and ${remaining} more` : shown.join(', ');
 }
 
-function safeNameForLog(rawName: string): string {
+export function safeProfileNameForLog(rawName: string): string {
   if (rawName === '') return '(blank profile name)';
   const redacted = redactUserinfo(rawName);
   const bounded = redacted.length > MAX_PROFILE_NAME_LENGTH
@@ -157,7 +157,7 @@ export function parseOpenAICompatProfiles(raw: unknown): ParsedOpenAICompatProfi
   const keptWithIgnoredFields = new Set<string>();
   const overCapEntries = new Set<string>();
   const report = (profileName: string, kind: 'ignored' | 'fields' | 'over-cap'): void => {
-    const label = safeNameForLog(profileName);
+    const label = safeProfileNameForLog(profileName);
     if (kind === 'ignored') {
       keptWithIgnoredFields.delete(label);
       ignoredEntries.add(label);
@@ -204,31 +204,43 @@ export function parseOpenAICompatProfiles(raw: unknown): ParsedOpenAICompatProfi
     } = { name };
 
     let presetBaseUrl = '';
+    let explicitBaseUrl = '';
+    if (Object.hasOwn(entry, 'baseUrl')) {
+      if (typeof entry.baseUrl !== 'string') {
+        report(name, 'ignored');
+        continue;
+      }
+      explicitBaseUrl = entry.baseUrl.trim();
+      if (explicitBaseUrl !== '' && !isValidHttpUrlWithoutUserinfo(explicitBaseUrl)) {
+        report(name, 'ignored');
+        continue;
+      }
+    }
+
     if (Object.hasOwn(entry, 'preset')) {
       if (typeof entry.preset !== 'string') {
         report(name, 'ignored');
         continue;
       }
       const presetId = entry.preset.trim().toLowerCase();
-      if (!presetId || !KNOWN_PRESET_IDS.has(presetId)) {
-        report(name, 'ignored');
-        continue;
+      if (presetId !== '') {
+        if (!KNOWN_PRESET_IDS.has(presetId)) {
+          // An empty optional field means "not set". An unknown preset with a
+          // usable baseUrl drops only the preset; the entry keeps its endpoint.
+          if (explicitBaseUrl === '') {
+            report(name, 'ignored');
+            continue;
+          }
+          report(name, 'fields');
+        } else {
+          profile.preset = presetId;
+          presetBaseUrl = resolveOpenAICompatPreset(presetId).baseUrl;
+        }
       }
-      profile.preset = presetId;
-      presetBaseUrl = resolveOpenAICompatPreset(presetId).baseUrl;
     }
 
-    if (Object.hasOwn(entry, 'baseUrl')) {
-      if (typeof entry.baseUrl !== 'string') {
-        report(name, 'ignored');
-        continue;
-      }
-      const baseUrl = entry.baseUrl.trim();
-      if (!isValidHttpUrlWithoutUserinfo(baseUrl)) {
-        report(name, 'ignored');
-        continue;
-      }
-      profile.baseUrl = baseUrl;
+    if (explicitBaseUrl !== '') {
+      profile.baseUrl = explicitBaseUrl;
     }
 
     if (!profile.baseUrl && !presetBaseUrl) {
@@ -242,11 +254,13 @@ export function parseOpenAICompatProfiles(raw: unknown): ParsedOpenAICompatProfi
         continue;
       }
       const model = entry.model.trim();
-      if (model === '' || KEY_WITH_SPACE_OR_CONTROL.test(model) || model.length > MAX_MODEL_ID_LENGTH) {
-        report(name, 'ignored');
-        continue;
+      if (model !== '') {
+        if (KEY_WITH_SPACE_OR_CONTROL.test(model) || model.length > MAX_MODEL_ID_LENGTH) {
+          report(name, 'ignored');
+          continue;
+        }
+        profile.model = model;
       }
-      profile.model = model;
     }
 
     if (Object.hasOwn(entry, 'keyIndexes')) {
@@ -265,16 +279,18 @@ export function parseOpenAICompatProfiles(raw: unknown): ParsedOpenAICompatProfi
 
     if (Object.hasOwn(entry, 'extraBody')) {
       const rawExtra = entry.extraBody;
-      if (typeof rawExtra !== 'object' || rawExtra === null || Array.isArray(rawExtra)) {
-        report(name, 'ignored');
-        continue;
-      }
-      const parsedExtra = parseChatCompletionsExtraBody(rawExtra, `${PROFILES_SETTING}.${name}.extraBody`);
-      if (parsedExtra.warning) {
-        report(name, 'fields');
-      }
-      if (parsedExtra.extraBody) {
-        profile.extraBody = parsedExtra.extraBody;
+      if (rawExtra !== null && rawExtra !== undefined) {
+        if (typeof rawExtra !== 'object' || Array.isArray(rawExtra)) {
+          report(name, 'ignored');
+          continue;
+        }
+        const parsedExtra = parseChatCompletionsExtraBody(rawExtra, `${PROFILES_SETTING}.${name}.extraBody`);
+        if (parsedExtra.warning) {
+          report(name, 'fields');
+        }
+        if (parsedExtra.extraBody) {
+          profile.extraBody = parsedExtra.extraBody;
+        }
       }
     }
 
@@ -355,7 +371,7 @@ export function resolveOpenAICompatEffectiveEndpoint(
   const parsed = parseOpenAICompatProfiles(settings.CLAUDE_MEM_OPENAI_COMPAT_PROFILES);
   const profile = parsed.profiles.get(primaryProfileName);
   if (!profile) {
-    const unknownWarning = `CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE names unknown profile "${safeNameForLog(primaryProfileName)}"; falling back to flat openai-compatible settings`;
+    const unknownWarning = `CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE names unknown profile "${safeProfileNameForLog(primaryProfileName)}"; falling back to flat openai-compatible settings`;
     return {
       ...flatResult,
       unknownProfileName: primaryProfileName,

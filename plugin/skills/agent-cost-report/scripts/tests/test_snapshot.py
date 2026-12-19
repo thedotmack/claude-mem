@@ -1,9 +1,11 @@
+import json
 import os
 import shutil
 import sqlite3
 import tempfile
 import unittest
 from contextlib import closing
+from pathlib import Path
 from unittest.mock import patch
 
 import _paths  # noqa: F401
@@ -15,9 +17,26 @@ class DbPath(unittest.TestCase):
         self.assertEqual(snapshot.db_path({"CLAUDE_MEM_DATA_DIR": "/data/mem"}), os.path.join("/data/mem", "claude-mem.db"))
 
     def test_default_is_home_claude_mem(self):
-        expected = os.path.join(os.path.expanduser("~"), ".claude-mem", "claude-mem.db")
-        self.assertEqual(snapshot.db_path({}), expected)
-        self.assertEqual(snapshot.db_path({"CLAUDE_MEM_DATA_DIR": ""}), expected)
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, HOME=home, USERPROFILE=home):
+            expected = os.path.join(home, ".claude-mem", "claude-mem.db")
+            self.assertEqual(snapshot.db_path({}), expected)
+            self.assertEqual(snapshot.db_path({"CLAUDE_MEM_DATA_DIR": ""}), expected)
+
+    def test_env_override_wins_over_home_settings(self):
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, HOME=home, USERPROFILE=home):
+            base = Path(home, ".claude-mem")
+            base.mkdir()
+            (base / "settings.json").write_text('{"CLAUDE_MEM_DATA_DIR": "~/redirected"}', encoding="utf-8")
+            expected = os.path.join(home, "from env", "claude-mem.db")
+            self.assertEqual(snapshot.db_path({"CLAUDE_MEM_DATA_DIR": "~/from env"}), expected)
+
+    def test_nested_claude_mem_settings_ignore_stale_root_redirect(self):
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, HOME=home, USERPROFILE=home):
+            base = Path(home, ".claude-mem")
+            base.mkdir()
+            settings = {"CLAUDE_MEM_DATA_DIR": "~/stale", "env": {"CLAUDE_MEM_WORKER_PORT": 37777}}
+            (base / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+            self.assertEqual(snapshot.db_path({}), str(base / "claude-mem.db"))
 
 
 class Backup(unittest.TestCase):
@@ -59,6 +78,23 @@ class Backup(unittest.TestCase):
         with patch.dict(os.environ, CLAUDE_MEM_DATA_DIR=os.path.dirname(self.live)):
             snap = snapshot.snapshot(os.path.join(self.tmp, "out2"))
         self.assertTrue(os.path.exists(snap))
+
+    def test_backup_uses_db_named_in_home_settings_instead_of_stale_db(self):
+        base = Path(self.tmp, ".claude-mem")
+        base.mkdir()
+        with closing(sqlite3.connect(str(base / "claude-mem.db"))) as stale:
+            stale.execute("CREATE TABLE sdk_sessions (content_session_id TEXT)")
+            stale.execute("INSERT INTO sdk_sessions VALUES ('stale')")
+            stale.commit()
+        redirect = "~\\live" if os.name == "nt" else "~/live"
+        for settings in ({"CLAUDE_MEM_DATA_DIR": redirect, "env": {"HOST_ONLY": "1"}},
+                         {"CLAUDE_MEM_DATA_DIR": "~/stale-copy", "env": {"CLAUDE_MEM_DATA_DIR": redirect}}):
+            with self.subTest(settings=settings), patch.dict(os.environ, HOME=self.tmp, USERPROFILE=self.tmp, CLAUDE_MEM_DATA_DIR=""):
+                (base / "settings.json").write_text(json.dumps(settings), encoding="utf-8-sig")
+                snap = snapshot.snapshot(os.path.join(self.tmp, "out-redirected"))
+                with closing(snapshot.open_snapshot(snap)) as db:
+                    rows = db.execute("SELECT content_session_id FROM sdk_sessions ORDER BY 1").fetchall()
+                self.assertEqual([row[0] for row in rows], ["s1", "s2", "s3"])
 
     def test_missing_db_is_a_clear_error(self):
         with self.assertRaises(FileNotFoundError):

@@ -51,6 +51,8 @@ const fullState: AutoUpdateState = {
   },
   versionsThatFailedToApply: ['15.11.0'],
   lastCheckError: { at: NOW, message: 'HTTP 503' },
+  networkRetryAt: NOW - 30_000,
+  networkRetryCount: 2,
   claudeCodeBackgroundUpdateTurnedOffAt: NOW - 7_200_000,
   promotedFileAndNpmMetadataReadAt: NOW - 3_600_000,
   claudeCodeBackgroundUpdateLeftOnReason: 'npx is not on the worker\'s PATH, so claude-mem\'s updater could not run its installer',
@@ -147,6 +149,8 @@ describe('auto-update state file', () => {
       lastSeenPromotedVersion: '15.12.0',
       busyDeferralObservedBusyMs: -5,
       inFlightAttempt: { targetVersion: '15.12.0', previousVersion: '15.11.0', startedAt: NOW, supervisorPid: -1 },
+      networkRetryAt: 'soon',
+      networkRetryCount: 4,
       versionsThatFailedToApply: ['15.11.0', 42, '15.12.1'],
       claudeCodeBackgroundUpdateTurnedOffAt: 'yesterday',
       promotedFileAndNpmMetadataReadAt: -1,
@@ -168,7 +172,7 @@ describe('auto-update state file', () => {
     expect(readFileSync(statePath, 'utf-8')).toBe(withWrongFields);
     expect(loggedErrors).toHaveBeenCalledTimes(1);
     expect(loggedErrors.mock.calls[0][2]).toMatchObject({
-      invalidFields: 'lastNetworkCheckAt, busyDeferralObservedBusyMs, inFlightAttempt, claudeCodeBackgroundUpdateTurnedOffAt, promotedFileAndNpmMetadataReadAt, claudeCodeBackgroundUpdateLeftOnReason, versionsThatFailedToApply',
+      invalidFields: 'lastNetworkCheckAt, busyDeferralObservedBusyMs, inFlightAttempt, networkRetryAt, networkRetryCount, claudeCodeBackgroundUpdateTurnedOffAt, promotedFileAndNpmMetadataReadAt, claudeCodeBackgroundUpdateLeftOnReason, versionsThatFailedToApply',
     });
   });
 
@@ -176,6 +180,43 @@ describe('auto-update state file', () => {
     writeFileSync(statePath, JSON.stringify({ lastNetworkCheckAt: NOW }));
     expect(readAutoUpdateState(statePath)).toEqual({ ...defaultAutoUpdateState(), lastNetworkCheckAt: NOW });
     expect(loggedErrors).not.toHaveBeenCalled();
+  });
+
+  it('reads back the transient retry streak', () => {
+    writeAutoUpdateState(fullState, statePath);
+    expect(readAutoUpdateState(statePath)).toEqual(fullState);
+  });
+
+  it('reads a retry time of the wrong type or a count outside the policy as its default and names it', () => {
+    writeFileSync(statePath, JSON.stringify({ networkRetryAt: 'soon', networkRetryCount: 4 }));
+    const state = readAutoUpdateState(statePath);
+    expect(state.networkRetryAt).toBeNull();
+    expect(state.networkRetryCount).toBe(0);
+    expect(loggedErrors.mock.calls[0][2]).toMatchObject({ invalidFields: 'networkRetryAt, networkRetryCount' });
+  });
+
+  it('resets a count that has no retry time, so a later failure starts a new streak', () => {
+    writeFileSync(statePath, JSON.stringify({ networkRetryCount: 2 }));
+    const state = readAutoUpdateState(statePath);
+    expect(state.networkRetryAt).toBeNull();
+    expect(state.networkRetryCount).toBe(0);
+    expect(loggedErrors.mock.calls[0][2]).toMatchObject({ invalidFields: 'networkRetryCount' });
+  });
+
+  it('reads back a streak whose three retries are already scheduled', () => {
+    writeFileSync(statePath, JSON.stringify({ lastNetworkCheckAt: NOW, networkRetryAt: NOW + 900_000, networkRetryCount: 3 }));
+    const state = readAutoUpdateState(statePath);
+    expect(state.networkRetryAt).toBe(NOW + 900_000);
+    expect(state.networkRetryCount).toBe(3);
+    expect(loggedErrors).not.toHaveBeenCalled();
+  });
+
+  it('resets a retry time that has no network check behind it, so gate 4 cannot ignore it', () => {
+    writeFileSync(statePath, JSON.stringify({ networkRetryAt: NOW + 60_000, networkRetryCount: 1 }));
+    const state = readAutoUpdateState(statePath);
+    expect(state.networkRetryAt).toBeNull();
+    expect(state.networkRetryCount).toBe(0);
+    expect(loggedErrors.mock.calls[0][2]).toMatchObject({ invalidFields: 'networkRetryAt, networkRetryCount' });
   });
 
   it('throws on a read error other than a missing file, instead of guessing', () => {

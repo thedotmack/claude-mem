@@ -76,6 +76,7 @@ beforeAll(async () => {
     spyOn(logger, 'debug').mockImplementation(() => {}),
     spyOn(logger, 'warn').mockImplementation((...args: unknown[]) => { warnings.push(JSON.stringify(args)); }),
     spyOn(process, 'exit').mockImplementation(() => undefined as never),
+    spyOn(process, 'kill').mockImplementation(() => true),
   ];
 
   ({ server: guarded, port: guardedPort } = await start(baseOptions({ localApiToken: { getToken: () => TOKEN, openStaticPaths: STATIC_PATHS } })));

@@ -476,6 +476,7 @@ describe('CorpusRoutes absolute request deadline', () => {
     let finishLateBuild!: () => void;
     const events: string[] = [];
     const corpusStore = {
+      exists: () => events.includes('write'),
       read: mock(() => createCorpus('epsilon')),
       write: mock(() => { events.push('write'); }),
       list: mock(() => [{ name: 'epsilon' }]),

@@ -5,8 +5,8 @@ export const API_ENDPOINTS = {
   SETTINGS: '/api/settings',
   OBSERVER_USAGE: '/api/observer/usage',
   SETTINGS_METADATA: '/api/settings/metadata',
-  CHROMA_STATUS: '/api/chroma/status',
   SESSIONS: '/api/sessions',
   BACKUP_STATUS: '/api/backup/status',
+  SEARCH_STATUS: '/api/search/status',
   STREAM: '/stream',
 } as const;

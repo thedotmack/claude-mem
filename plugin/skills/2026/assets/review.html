@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'none'; img-src data: blob:; font-src data:; style-src 'unsafe-inline'; script-src 'sha256-@@HASH@@'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta name="referrer" content="no-referrer"><meta name="theme-color" content="#07080f">
+<title>Claude-Mem 2026: Year in Review</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,@@MARK@@">
+<style>@@CSS@@</style></head>
+<body>
+<section id="player" hidden aria-label="Your 2026 film">
+  <div id="screen"><canvas id="film" role="img"></canvas></div>
+  <div class="controls">
+    <button id="pause" type="button">Pause</button>
+    <progress id="progress" max="18" value="0" aria-label="Playback progress"></progress>
+    <button id="skip" type="button">Skip to cards <span aria-hidden="true">→</span></button>
+  </div>
+</section>
+<div id="stage" hidden>
+<div class="watermark" aria-hidden="true"></div>
+<header>
+  <div class="brand"><img id="mark" alt="" src="data:image/svg+xml;base64,@@MARK@@"><img alt="claude-mem" id="word" src="data:image/svg+xml;base64,@@WORD@@"></div>
+  <button id="info" type="button" aria-haspopup="dialog">What counted</button>
+</header>
+<main id="scene" tabindex="-1" aria-label="Your 2026 story">
+  <div id="deck" aria-hidden="true"></div>
+  <div id="story"></div>
+</main>
+</div>
+<p id="startup" role="status">Preparing your 2026 recap…</p>
+<dialog id="details" aria-labelledby="detailTitle"><button id="close" aria-label="Close details">×</button><h2 id="detailTitle" tabindex="-1"></h2><div id="notes"></div></dialog>
+<noscript><style>#startup{display:none}</style>This story needs JavaScript. Open this file in a browser with JavaScript enabled.</noscript>
+<div aria-live="polite" class="sr" id="live"></div>
+<script id="data" type="application/octet-stream">@@MODEL@@</script>
+<script>@@JS@@</script>
+<!-- Bundled typefaces
+@@LICENSE@@ -->
+</body></html>

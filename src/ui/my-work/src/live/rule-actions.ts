@@ -11,7 +11,7 @@ export interface SavedRuleDecision { decision: RuleDecision; version: string }
 /** Ignore display clocks, but invalidate local receipts when saved rule content changes. */
 export function ruleVersion(rule: OwnerRule | undefined): string | null {
   if (!rule) return null
-  const { latestAt: _latest, latestDaysAgo: _age, quotes, records, replacedBy, ...record } = rule
+  const { latestAt: _latest, latestDaysAgo: _age, similarTo: _similar, quotes, records, replacedBy, ...record } = rule
   return JSON.stringify({
     ...record,
     quotes: quotes.map(({ at: _at, ...quote }) => quote),

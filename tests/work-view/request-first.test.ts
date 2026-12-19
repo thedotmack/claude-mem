@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
 import { buildAgentView, readAgentRecords } from '../../src/services/work-view/agent-view.mjs';
 import { reduceWorkState } from '../../src/services/work-view/data-source.mjs';
 import { buildRefreshTask } from '../../src/services/work-view/refresh-task.js';
@@ -11,6 +12,8 @@ import { applyGroupDecisions, groupIdFor, groupingInput, linkBackwards, readCand
 import { buildHumanRequests } from '../../src/services/work-view/request-projection.mjs';
 import { NO_PROJECT, folderNeedsProject, pathsIn, projectFromToolPaths, withDerivedProjects, projectRoot, upgradedGroupRoot } from '../../src/services/work-view/session-project.mjs';
 import { everyRequestInOther, focusWriter } from '../helpers/fake-focus-writer.js';
+import { scratchDir } from '../helpers/scratch-dir.js';
+import { removeTempDir } from '../helpers/temp-dir.js';
 
 const DAY = 86400000, NOW = 100 * DAY;
 const key = (session: string) => JSON.stringify(['conversation', 'claude', session]);
@@ -33,6 +36,71 @@ const addSession = (db: Database, id: number, content: string, project: string, 
   db.prepare('INSERT INTO sdk_sessions (id, platform_source, content_session_id, memory_session_id, project, user_prompt, started_at_epoch, cwd) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(id, 'claude', content, `m${id}`, project, ask, at, cwd);
   db.prepare('INSERT INTO user_prompts (session_db_id, prompt_number, prompt_text, created_at_epoch) VALUES (?, ?, ?, ?)').run(id, 1, ask, at);
 };
+
+describe('request-progress CLI data directory', () => {
+  it.each(['default home', 'flat settings redirect', 'wrapped settings redirect', 'absolute env override', 'tilde env override', 'explicit database override'] as const)(
+    'reads and groups the selected installation’s prompts with %s', async mode => {
+      const home = scratchDir('request-progress-data-dir');
+      try {
+        const base = join(home, '.claude-mem');
+        const redirected = join(home, 'Saved Memory');
+        const exported = join(home, 'Env Memory');
+        for (const dir of [base, redirected, exported]) mkdirSync(dir);
+
+        const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_MEM_WORK_VIEW_SHARED_STATE: 'false' };
+        delete env.CLAUDE_MEM_DATA_DIR;
+        delete env.CLAUDE_MEM_DB;
+        const homePath = (folder: string) => process.platform === 'win32' ? `~\\${folder}` : `~/${folder}`;
+        const selected = mode === 'default home' || mode === 'explicit database override' ? base
+          : mode.endsWith('env override') ? exported : redirected;
+        if (mode === 'wrapped settings redirect') {
+          writeFileSync(join(base, 'settings.json'), '\uFEFF' + JSON.stringify({
+            CLAUDE_MEM_DATA_DIR: exported, env: { CLAUDE_MEM_DATA_DIR: homePath('Saved Memory') },
+          }));
+        } else if (selected !== base) {
+          writeFileSync(join(base, 'settings.json'), JSON.stringify({ CLAUDE_MEM_DATA_DIR: redirected }));
+        }
+        if (mode === 'absolute env override') env.CLAUDE_MEM_DATA_DIR = exported;
+        if (mode === 'tilde env override') env.CLAUDE_MEM_DATA_DIR = homePath('Env Memory');
+        if (mode === 'explicit database override') env.CLAUDE_MEM_DB = join(redirected, 'claude-mem.db');
+
+        for (const [dir, id] of [[base, 'home'], [redirected, 'saved'], [exported, 'env']]) {
+          const store = new SessionStore(join(dir, 'claude-mem.db'));
+          try {
+            const ask = `Fix the ${id} deployment script`;
+            const sessionId = store.createSDKSession(id, 'release-scripts', ask);
+            store.saveUserPrompt(id, 1, ask, sessionId);
+          } finally { store.close(); }
+        }
+        const databaseDir = env.CLAUDE_MEM_DB ? redirected : selected;
+        const id = databaseDir === redirected ? 'saved' : databaseDir === exported ? 'env' : 'home';
+        const title = 'Repair the deployment script';
+        const decisions = join(home, 'decisions.json');
+        writeFileSync(decisions, JSON.stringify({ groups: [{ title, conversations: [key(id)] }] }));
+        const cli = fileURLToPath(new URL('../../src/services/work-view/request-groups-cli.mjs', import.meta.url));
+        const run = (...args: string[]) => {
+          const result = Bun.spawnSync([process.execPath, cli, ...args], { env, cwd: home });
+          expect(result.exitCode, result.stderr.toString()).toBe(0);
+          return JSON.parse(result.stdout.toString());
+        };
+
+        run('apply', decisions);
+        const { candidates } = run('candidates', '--brief');
+        const ledger = (dir: string) => join(dir, 'work-view', 'request-groups.json');
+        expect({
+          candidates: candidates.map(({ conversationKey, firstAsk, currentGroup }: Record<string, unknown>) => ({
+            conversationKey, firstAsk, currentGroup,
+          })),
+          ledgers: [base, redirected, exported].filter(dir => existsSync(ledger(dir))),
+        }).toEqual({
+          candidates: [{ conversationKey: key(id), firstAsk: `Fix the ${id} deployment script`, currentGroup: groupIdFor(key(id)) }],
+          ledgers: [selected],
+        });
+        expect(readLedger(join(selected, 'work-view')).groups.groups[groupIdFor(key(id))].title).toBe(title);
+      } finally { await removeTempDir(home); }
+    },
+  );
+});
 
 describe('a human request is the top level', () => {
   it('cards come from prompts: a group with no work and an ungrouped ask each show, with their asks', () => {

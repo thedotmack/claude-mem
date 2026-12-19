@@ -249,13 +249,14 @@ describe('search FTS query semantics', () => {
   });
 
   it('matches by substring on each distinct term, up to a statement-size cap', () => {
-    // A repeated term adds nothing to an AND.
+    // A repeated term adds nothing to an AND. The longest term is tested first (#7399).
     expect(buildSubstringClause('plugin plugin version plugin', ['o.title']).params)
-      .toEqual(['%plugin%', '%version%']);
+      .toEqual(['%version%', '%plugin%']);
     // Past the cap, the leading terms are kept.
     const termCount = SessionSearch.MAX_SUBSTRING_TERMS + 500;
     const capped = buildSubstringClause(Array.from({ length: termCount }, (_, index) => `w${index}`).join(' '), ['o.title']);
     expect(capped.params).toHaveLength(SessionSearch.MAX_SUBSTRING_TERMS);
-    expect(capped.params[0]).toBe('%w0%');
+    expect(capped.params).toContain('%w0%');
+    expect(capped.params).not.toContain(`%w${SessionSearch.MAX_SUBSTRING_TERMS}%`);
   });
 });
