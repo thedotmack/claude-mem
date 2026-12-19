@@ -1234,22 +1234,20 @@ export class SessionSearch {
     // A dot names the relative root, not a character required in its filenames.
     // Let the direct-child predicate select root files (including Makefile and
     // LICENSE) before pagination, just as it does for other folder candidates.
-    if (isFolder && normalizePath(filePath) === '.') return ['%'];
+    const normalized = normalizePath(filePath);
+    if (isFolder && normalized === '.') return ['%'];
 
     const escape = (value: string) => value.replace(/[\\%_]/g, '\\$&');
-    const variants = [filePath, normalizePath(filePath), normalizePath(filePath).replaceAll('/', '\\')];
+    const variants = [filePath.replaceAll('\\', '/'), normalized];
     const patterns = [...new Set(variants)].map(value => `%${escape(value)}%`);
     if (!isFolder || !/^([A-Za-z]:)?[\\/]/.test(filePath)) {
       return patterns;
     }
-    const segments = normalizePath(filePath).split('/').filter(segment => segment.length > 0);
+    const segments = normalized.split('/').filter(segment => segment.length > 0);
     const firstRelativeSegment = /^[A-Za-z]:$/.test(segments[0] ?? '') ? 1 : 0;
     for (let start = firstRelativeSegment; start < segments.length; start += 1) {
-      const trailing = segments.slice(start);
-      for (const separator of ['/', '\\']) {
-        const prefix = trailing.join(separator) + separator;
-        patterns.push(`${escape(prefix)}%`, `${escape('.' + separator + prefix)}%`);
-      }
+      const prefix = escape(segments.slice(start).join('/') + '/');
+      patterns.push(`${prefix}%`, `./${prefix}%`);
     }
     return patterns;
   }
@@ -1261,7 +1259,8 @@ export class SessionSearch {
 
   /** Any of `columns` (JSON arrays) holds a value matching any pattern; bind every pattern once per column. */
   private static jsonArrayLikeClause(columns: string[], patternCount: number): string {
-    const anyPattern = Array.from({ length: patternCount }, () => "type = 'text' AND value LIKE ? ESCAPE '\\'").join(' OR ');
+    // A stored path can mix separators, e.g. C:\repo\src/main.ts.
+    const anyPattern = Array.from({ length: patternCount }, () => "type = 'text' AND replace(value, '\\', '/') LIKE ? ESCAPE '\\'").join(' OR ');
     return `(${columns.map(column => `EXISTS (SELECT 1 FROM json_each(${SessionSearch.fileArrayJson(column)}) WHERE ${anyPattern})`).join(' OR ')})`;
   }
 
