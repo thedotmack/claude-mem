@@ -172,6 +172,7 @@
           "pydantic-ai-integration",
           "smolagents-integration",
           "strands-agents-integration",
+          "tealtiger-integration",
           "vercel-ai-sdk",
           "vercel-chat"
         ]
