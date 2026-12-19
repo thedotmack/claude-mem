@@ -198,31 +198,35 @@ export function searchToolUses(db: Database, query: string, options: SearchOptio
       params.push(resolveDateBound(options.dateRange[bound], bound));
     }
   }
-  const cjk = UNSEGMENTED_SCRIPT.test(query);
-  const match = cjk
+  // FTS cannot tokenize a query with no letter or digit (e.g. "->", "&&"):
+  // buildFTSMatchQuery would return it as a quoted phrase that tokenizes to
+  // an empty phrase matching no row. Search those literally, like
+  // unsegmented scripts, instead of silently returning zero results.
+  const literal = UNSEGMENTED_SCRIPT.test(query) || !/[\p{L}\p{N}]/u.test(query);
+  const match = literal
     ? buildSubstringClause(query, ['t.tool_input', 't.tool_response'])
     : { clause: 'tool_uses_fts MATCH ?', params: [buildFTSMatchQuery(query)] };
   // LIMIT+1 is a bounded probe, not an exact corpus count or a second paging cursor.
   const limit = Math.min(10, Math.max(1, Math.floor(Number(options.limit) || 5)));
   const order = options.orderBy === 'date_asc' ? 't.created_at_epoch ASC, t.id ASC'
-    : options.orderBy === 'date_desc' || cjk ? 't.created_at_epoch DESC, t.id DESC'
+    : options.orderBy === 'date_desc' || literal ? 't.created_at_epoch DESC, t.id DESC'
     : 'tool_uses_fts.rank, t.created_at_epoch DESC, t.id DESC';
   // Random delimiters cannot be confused with ordinary stored text. Bind them
   // so the prepared query remains reusable. Only bounded snippets leave the reader.
   const nonce = randomUUID();
   const markers: [string, string] = [`\u0001${nonce}\u0002`, `\u0003${nonce}\u0004`];
-  const excerpt = cjk ? "COALESCE(t.tool_input, '') AS input_excerpt, COALESCE(t.tool_response, '') AS response_excerpt"
+  const excerpt = literal ? "COALESCE(t.tool_input, '') AS input_excerpt, COALESCE(t.tool_response, '') AS response_excerpt"
     : "snippet(tool_uses_fts, 0, ?, ?, ' … ', 24) AS input_excerpt, snippet(tool_uses_fts, 1, ?, ?, ' … ', 24) AS response_excerpt";
   const rows = db.query(`SELECT t.id, t.tool_use_id, t.tool_name, t.project,
     t.content_session_id, t.platform_source, t.created_at_epoch, ${excerpt}
-    FROM tool_uses t ${cjk ? '' : 'JOIN tool_uses_fts ON tool_uses_fts.rowid = t.id'}
+    FROM tool_uses t ${literal ? '' : 'JOIN tool_uses_fts ON tool_uses_fts.rowid = t.id'}
     WHERE ${[...conditions, match.clause].join(' AND ')} ORDER BY ${order} LIMIT ?
-  `).all(...(cjk ? [] : [...markers, ...markers]), ...params, ...match.params, limit + 1) as Array<
+  `).all(...(literal ? [] : [...markers, ...markers]), ...params, ...match.params, limit + 1) as Array<
     Omit<ToolUseHit, 'snippet'> & { input_excerpt: string | null; response_excerpt: string | null }
   >;
   const terms = substringTerms(query);
   const toolUses = rows.slice(0, limit).map(({input_excerpt, response_excerpt, ...row}) => ({ ...row,
-    snippet: matchingSnippet([input_excerpt ?? '', response_excerpt ?? ''], terms, cjk ? undefined : markers),
+    snippet: matchingSnippet([input_excerpt ?? '', response_excerpt ?? ''], terms, literal ? undefined : markers),
   }));
   return { deep: { status: 'ok', complete: true, count: toolUses.length, hasMore: rows.length > limit }, toolUses };
 }
