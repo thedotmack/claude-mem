@@ -1,0 +1,30 @@
+{
+  "manifestVersion": 2,
+  "execution": "declarative",
+  "id": "claude-mem",
+  "name": "Claude-Mem",
+  "version": "1.0.0",
+  "description": "Persistent cross-worktree memory MCP server (claude-mem@17.14.1) for Orca agents. Stores observations locally in SQLite; opt-in per workspace.",
+  "author": {
+    "name": "thedotmack",
+    "url": "https://github.com/thedotmack/claude-mem"
+  },
+  "repository": "https://github.com/thedotmack/claude-mem",
+  "homepage": "https://github.com/thedotmack/claude-mem",
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.276"
+  },
+  "contributes": {
+    "mcpServers": [
+      {
+        "name": "claude-mem",
+        "command": "npx",
+        "args": ["-y", "claude-mem@17.14.1", "mcp"],
+        "env": {
+          "CLAUDE_MEM_SCOPE_MODE": "workspace"
+        }
+      }
+    ]
+  }
+}
