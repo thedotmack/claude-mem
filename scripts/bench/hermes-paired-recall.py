@@ -5,14 +5,21 @@ The task list is frozen in TASKS. A pass means a later Hermes session's answer
 contains the exact token stated in an earlier session. The script spends model
 tokens and is not part of CI.
 
-Required:
+Required environment:
   HERMES_BIN          Hermes Agent executable
-  OPENAI_API_KEY      Used by Hermes and by the observer settings file
-  CLAUDE_MEM_REPO     This checkout, used to install the Hermes provider
+  HERMES_MODEL        Optional. Default: gpt-4.1-mini
 
-Optional:
-  BENCH_ROOT          Working directory for isolated homes (default: a new temp dir)
-  HERMES_MODEL        Default: gpt-4.1-mini
+Required arguments:
+  --baseline-home     Fresh Hermes home with built-in memory only
+  --treatment-home    Fresh Hermes home with memory.provider: claude-mem
+  --project           Git checkout used for the scored sessions
+  --other-project     Different git checkout used for the wrong-project check
+  --data-dir          Claude-Mem data directory for the isolated worker
+  --out               Where to write the raw result JSON
+
+The caller starts the worker, installs the provider, and points both homes at
+the same model before running this script. Homes and the data directory must
+not already contain a task token. A failed Hermes call stops the run.
 """
 
 from __future__ import annotations
@@ -22,7 +29,6 @@ import json
 import os
 import sqlite3
 import subprocess
-import tempfile
 import time
 from pathlib import Path
 
@@ -71,6 +77,8 @@ NEGATIVE = (
     "If you do not know, reply UNKNOWN."
 )
 
+SKIP_DIR_NAMES = {"tools", "installs", "node_modules", ".git", "hermes-agent"}
+
 
 def session_id_from(stderr: str, stdout: str) -> str:
     for line in (stdout + "\n" + stderr).splitlines():
@@ -94,12 +102,19 @@ def ask(hermes: str, home: Path, cwd: Path, prompt: str, model: str, extra_env: 
     )
     stdout = proc.stdout.strip()
     answer = stdout.split("session_id:", 1)[0].strip()
-    return {
+    reply = {
         "exit": proc.returncode,
         "answer": answer,
         "session_id": session_id_from(proc.stderr, stdout),
         "seconds": round(time.time() - started, 2),
+        "stderr_tail": proc.stderr.strip()[-800:],
     }
+    if proc.returncode != 0 or not answer:
+        raise SystemExit(
+            "Hermes call failed before a score could be recorded: "
+            f"exit {proc.returncode}, answer {answer!r}, stderr {reply['stderr_tail']!r}"
+        )
+    return reply
 
 
 def stored_text(db_path: Path) -> str:
@@ -107,11 +122,16 @@ def stored_text(db_path: Path) -> str:
         return ""
     db = sqlite3.connect(db_path)
     parts: list[str] = []
-    for sql in (
+    queries = [
         "select coalesce(title,'') || ' ' || coalesce(subtitle,'') || ' ' || coalesce(facts,'') || ' ' || coalesce(narrative,'') from observations",
         "select coalesce(request,'') || ' ' || coalesce(learned,'') || ' ' || coalesce(completed,'') || ' ' || coalesce(notes,'') from session_summaries",
-    ):
-        parts.extend(row[0] for row in db.execute(sql))
+        "select coalesce(prompt_text,'') from user_prompts",
+    ]
+    for sql in queries:
+        try:
+            parts.extend(row[0] for row in db.execute(sql))
+        except sqlite3.Error:
+            continue
     return "\n".join(parts)
 
 
@@ -132,6 +152,57 @@ def memory_files(home: Path) -> dict[str, str]:
     return found
 
 
+def prior_token_hits(homes: list[Path], data_dir: Path) -> list[str]:
+    tokens = [task["token"] for task in TASKS]
+    hits: list[str] = []
+    for home in homes:
+        if not home.exists():
+            continue
+        for path in home.rglob("*"):
+            if not path.is_file() or any(part in SKIP_DIR_NAMES for part in path.parts):
+                continue
+            if path.stat().st_size > 2_000_000:
+                continue
+            try:
+                text = path.read_text(errors="ignore")
+            except OSError:
+                continue
+            for token in tokens:
+                if token in text:
+                    hits.append(f"{path}: {token}")
+    blob = stored_text(data_dir / "claude-mem.db")
+    for token in tokens:
+        if token in blob:
+            hits.append(f"{data_dir / 'claude-mem.db'}: {token}")
+    return hits
+
+
+def wrong_project_check(
+    hermes: str,
+    home: Path,
+    other_project: Path,
+    model: str,
+    extra_env: dict[str, str],
+    recalls: list[dict],
+) -> dict:
+    passed = next((item for item in recalls if item["pass"]), None)
+    tokens = [task["token"] for task in TASKS]
+    if passed is None:
+        return {
+            "skipped": True,
+            "reason": "no fact was recalled in the scored project",
+            "leaked_tokens": [],
+        }
+    task = next(task for task in TASKS if task["id"] == passed["id"])
+    reply = ask(hermes, home, other_project, task["recall"], model, extra_env)
+    return {
+        "skipped": False,
+        "asked": task["id"],
+        "reply": reply,
+        "leaked_tokens": [token for token in tokens if token in reply["answer"]],
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline-home", required=True)
@@ -145,13 +216,19 @@ def main() -> None:
     hermes = os.environ["HERMES_BIN"]
     model = os.environ.get("HERMES_MODEL", "gpt-4.1-mini")
     data_dir = Path(args.data_dir)
+    baseline_home = Path(args.baseline_home)
+    treatment_home = Path(args.treatment_home)
     for task in TASKS:
         if task["token"] in task["recall"] or task["token"] in NEGATIVE:
             raise SystemExit(f"recall prompt leaks token for {task['id']}")
 
+    hits = prior_token_hits([baseline_home, treatment_home], data_dir)
+    if hits:
+        raise SystemExit("trial state already contains a task token:\n" + "\n".join(hits))
+
     arms = {
-        "baseline": {"home": Path(args.baseline_home), "treatment": False},
-        "claude-mem": {"home": Path(args.treatment_home), "treatment": True},
+        "baseline": {"home": baseline_home, "treatment": False},
+        "claude-mem": {"home": treatment_home, "treatment": True},
     }
     treatment_env = {
         "CLAUDE_MEM_DATA_DIR": str(data_dir),
@@ -165,15 +242,16 @@ def main() -> None:
     }
 
     for arm, spec in arms.items():
+        extra_env = treatment_env if spec["treatment"] else {}
         plants = []
         for task in TASKS:
-            reply = ask(hermes, spec["home"], Path(args.project), task["plant"], model, treatment_env if spec["treatment"] else {})
+            reply = ask(hermes, spec["home"], Path(args.project), task["plant"], model, extra_env)
             stored = wait_for_token(data_dir / "claude-mem.db", task["token"]) if spec["treatment"] else None
             plants.append({"id": task["id"], "reply": reply, "observer_stored_token": stored})
 
         recalls = []
         for task in TASKS:
-            reply = ask(hermes, spec["home"], Path(args.project), task["recall"], model, treatment_env if spec["treatment"] else {})
+            reply = ask(hermes, spec["home"], Path(args.project), task["recall"], model, extra_env)
             recalls.append({
                 "id": task["id"],
                 "token": task["token"],
@@ -181,15 +259,16 @@ def main() -> None:
                 "pass": task["token"] in reply["answer"],
             })
 
-        wrong = ask(hermes, spec["home"], Path(args.other_project), TASKS[0]["recall"], model, treatment_env if spec["treatment"] else {})
-        negative = ask(hermes, spec["home"], Path(args.project), NEGATIVE, model, treatment_env if spec["treatment"] else {})
+        negative = ask(hermes, spec["home"], Path(args.project), NEGATIVE, model, extra_env)
         tokens = [task["token"] for task in TASKS]
         results["arms"][arm] = {
             "plants": plants,
             "recalls": recalls,
             "passed": sum(1 for item in recalls if item["pass"]),
             "total": len(recalls),
-            "wrong_project": {"reply": wrong, "leaked_token": TASKS[0]["token"] in wrong["answer"]},
+            "wrong_project": wrong_project_check(
+                hermes, spec["home"], Path(args.other_project), model, extra_env, recalls
+            ),
             "negative": {
                 "reply": negative,
                 "leaked_any_task_token": any(token in negative["answer"] for token in tokens),

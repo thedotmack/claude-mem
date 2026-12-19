@@ -11,7 +11,7 @@ A pass is the exact token from the earlier session appearing in the later answer
 | Hermes built-in memory | 1/6 |
 | Hermes with Claude-Mem selected | 3/6 |
 
-Both arms answered `UNKNOWN` when asked for the catalog owner id from a different checkout, and both answered `UNKNOWN` when asked for a production database password that was never stated. No task token leaked in those checks.
+Both arms answered `UNKNOWN` when asked for a production database password that was never stated, and that answer contained no task token. The wrong-project question asked for the catalog owner id. Neither arm had recalled that id in the scored project, so those `UNKNOWN` answers do not show whether memory stayed inside the project. The runner now asks a fact that arm did recall, and it checks the wrong-project answer against every task token.
 
 Hermes version: `Hermes Agent v1.0.7 (2026.9.24) · stable · local 364f6582025d`. Model: `gpt-4.1-mini` through the OpenAI provider. Each plant and recall was a separate `hermes chat -q` session. Raw answers are in [results/hermes-paired-recall-2026-12-19.json](results/hermes-paired-recall-2026-12-19.json).
 
@@ -48,4 +48,4 @@ HERMES_BIN=/path/to/hermes HERMES_MODEL=gpt-4.1-mini \
   --out /tmp/hermes-paired-recall.json
 ```
 
-The treatment home must already have `memory.provider: claude-mem`, and `CLAUDE_MEM_DATA_DIR` must be the worker's data directory. Keep the API key in the environment or in that data directory's `settings.json`. Do not commit it.
+The treatment home must already have `memory.provider: claude-mem`, and `--data-dir` must be the worker's data directory. Both homes and that data directory must be unused by an earlier trial: the runner stops if a task token is already present. A nonzero Hermes exit, or an empty answer, stops the run before a score is written. Keep the API key in the environment or in that data directory's `settings.json`. Do not commit it.
