@@ -78,7 +78,7 @@ import {
   type CanonicalMutation,
 } from '../sync/CanonicalContent.js';
 import { CONCEPT_ARRAY_JSON_SQL } from './concept-array-sql.js';
-import { asMs } from '../telemetry/common.js';
+import { asMs, MILLIS_EPOCH_FLOOR } from '../telemetry/common.js';
 import { epochMs } from '../../shared/epoch-ms.js';
 import { createSearchVectorsSchema } from './search-vectors.js';
 import { createTranscriptSegmentsSchema } from './transcript-segments.js';
@@ -3674,26 +3674,38 @@ export class SessionStore {
     }
     params.push(limit);
 
+    // Within each unit the raw recency index is already in time order.
+    // Only the newest limit rows from each range can make the final page.
+    const pageSize = `?${params.length}`;
     const stmt = this.db.prepare(`
-      SELECT * FROM (
-        SELECT
-          s.memory_session_id,
-          s.status,
-          s.started_at,
-          s.started_at_epoch,
-          s.user_prompt,
-          EXISTS (SELECT 1 FROM session_summaries sum
-            WHERE sum.memory_session_id = s.memory_session_id) as has_summary
+      WITH scoped AS NOT MATERIALIZED (
+        SELECT s.id, s.started_at_epoch
         FROM sdk_sessions s
         WHERE ${scope.sql} AND s.memory_session_id IS NOT NULL
         ${platformClause}
-        ORDER BY s.started_at_epoch DESC
-        LIMIT ?
       )
-      ORDER BY started_at_epoch ASC
+      SELECT
+        s.memory_session_id,
+        s.status,
+        s.started_at,
+        s.started_at_epoch,
+        s.user_prompt,
+        EXISTS (SELECT 1 FROM session_summaries sum
+          WHERE sum.memory_session_id = s.memory_session_id) as has_summary
+      FROM sdk_sessions s
+      WHERE s.id IN (
+        SELECT id FROM (SELECT id FROM scoped WHERE started_at_epoch >= ${MILLIS_EPOCH_FLOOR}
+          ORDER BY started_at_epoch DESC, id DESC LIMIT ${pageSize})
+        UNION ALL
+        SELECT id FROM (SELECT id FROM scoped WHERE started_at_epoch < ${MILLIS_EPOCH_FLOOR}
+          ORDER BY started_at_epoch DESC, id DESC LIMIT ${pageSize})
+      )
+      ORDER BY ${asMs('s.started_at_epoch')} DESC, s.id DESC
+      LIMIT ${pageSize}
     `);
 
-    return stmt.all(...params) as RecentSessionStatusRow[];
+    // Recent context renders the selected sessions oldest first.
+    return (stmt.all(...params) as RecentSessionStatusRow[]).reverse();
   }
 
   getObservationsForSession(memorySessionId: string, platformSource?: string): SessionObservationRow[] {
@@ -3716,7 +3728,7 @@ export class SessionStore {
       FROM observations
       WHERE memory_session_id = ?
       ${platformClause}
-      ORDER BY created_at_epoch ASC
+      ORDER BY ${asMs('created_at_epoch')} ASC, id ASC
     `);
 
     return stmt.all(...params) as SessionObservationRow[];
@@ -3934,7 +3946,7 @@ export class SessionStore {
       FROM session_summaries
       WHERE memory_session_id = ?
       ${platformClause}
-      ORDER BY created_at_epoch DESC, id DESC
+      ORDER BY ${asMs('created_at_epoch')} DESC, id DESC
       LIMIT 1
     `);
 
