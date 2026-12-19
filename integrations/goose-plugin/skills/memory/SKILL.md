@@ -16,5 +16,5 @@ Claude-Mem records this goose session in the local worker when the plugin hooks 
 ## Rules
 
 - Do not copy secrets, tokens, or credentials into a saved memory.
-- Text the user marked with `<private>` is not stored by automatic capture.
+- Text the user marked with `<private>` is not stored by automatic capture. A prompt that is only private still keeps that turn's tool results out of memory.
 - If search fails, say that the worker is unavailable. Do not invent a saved memory.

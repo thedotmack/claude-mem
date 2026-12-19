@@ -15,6 +15,7 @@ Exit contract with Goose (`crates/goose/src/hooks/mod.rs`):
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -31,6 +32,8 @@ WORKER_TIMEOUT_SECONDS = 1.5
 GOOSE_TOM_MAX_BYTES = 65_536
 DEFAULT_TOM_MAX_BYTES = 8_192
 WORKER_PORT_BASE = 37700
+LOCAL_API_TOKEN_HEADER = "X-Claude-Mem-Token"
+LEGACY_WINDOWS_WORKER_PORT = 37777
 
 
 def strip_private_spans(text: str) -> str:
@@ -72,15 +75,20 @@ def strip_private_value(value: Any) -> Any:
     return value
 
 
-def data_dir() -> Path:
+def expand_data_dir(directory: str) -> Path:
+    return Path(os.path.expanduser(directory.strip()))
+
+
+def install_dir() -> Path:
+    """Directory the worker binds from. Port and host stay here even when settings redirect the ledger."""
     raw = os.environ.get("CLAUDE_MEM_DATA_DIR", "").strip()
-    return Path(os.path.expanduser(raw)) if raw else Path.home() / ".claude-mem"
+    return expand_data_dir(raw) if raw else Path.home() / ".claude-mem"
 
 
-def read_settings() -> dict[str, Any]:
-    path = data_dir() / "settings.json"
+def read_settings_file(directory: Path) -> dict[str, Any]:
+    path = directory / "settings.json"
     try:
-        document = json.loads(path.read_text(encoding="utf-8"))
+        document = json.loads(path.read_text(encoding="utf-8").lstrip("\ufeff"))
     except (OSError, json.JSONDecodeError):
         return {}
     if not isinstance(document, dict):
@@ -89,6 +97,20 @@ def read_settings() -> dict[str, Any]:
     if isinstance(nested, dict) and any(str(key).startswith("CLAUDE_MEM_") for key in nested):
         return nested
     return document
+
+
+def data_dir() -> Path:
+    """Ledger and token directory, including a data dir named in ~/.claude-mem/settings.json."""
+    if os.environ.get("CLAUDE_MEM_DATA_DIR", "").strip():
+        return install_dir()
+    redirected = read_settings_file(install_dir()).get("CLAUDE_MEM_DATA_DIR")
+    if isinstance(redirected, str) and redirected.strip():
+        return expand_data_dir(redirected)
+    return install_dir()
+
+
+def read_settings() -> dict[str, Any]:
+    return read_settings_file(install_dir())
 
 
 def parse_port(raw: Any) -> int | None:
@@ -101,37 +123,130 @@ def parse_port(raw: Any) -> int | None:
     return None
 
 
-def default_worker_port() -> int:
+def default_worker_port(directory: Path) -> int:
     getuid = getattr(os, "getuid", None)
     if callable(getuid):
         return WORKER_PORT_BASE + (int(getuid()) % 100)
-    return 37777
+    settings_port = parse_port(read_settings_file(directory).get("CLAUDE_MEM_WORKER_PORT"))
+    if os.name == "nt" and settings_port == LEGACY_WINDOWS_WORKER_PORT:
+        return LEGACY_WINDOWS_WORKER_PORT
+    folder = os.path.abspath(str(directory))
+    if os.name == "nt":
+        folder = folder.lower()
+    digest = hashlib.sha256(folder.encode("utf-8")).digest()
+    return WORKER_PORT_BASE + int.from_bytes(digest[:4], "big") % 100
+
+
+def format_host_for_url(host: str) -> str:
+    if host.startswith("[") and host.endswith("]"):
+        return host
+    return f"[{host}]" if ":" in host else host
+
+
+def configured_worker_host() -> str:
+    host = os.environ.get("CLAUDE_MEM_WORKER_HOST", "").strip()
+    if not host:
+        raw = read_settings().get("CLAUDE_MEM_WORKER_HOST")
+        host = raw.strip() if isinstance(raw, str) else ""
+    if not host or host in {"0.0.0.0", "::"}:
+        return "127.0.0.1"
+    return host
+
+
+def configured_worker_port() -> int:
+    port = parse_port(os.environ.get("CLAUDE_MEM_WORKER_PORT"))
+    if port is None:
+        port = parse_port(read_settings().get("CLAUDE_MEM_WORKER_PORT"))
+    if port is None:
+        port_file = install_dir() / ".worker.port"
+        try:
+            port = parse_port(port_file.read_text(encoding="utf-8"))
+        except OSError:
+            port = None
+    if port is None:
+        port = default_worker_port(install_dir())
+    return port
+
+
+def local_worker_origin() -> str:
+    """This machine's worker origin. An explicit worker URL is a separate destination."""
+    return f"http://{format_host_for_url(configured_worker_host())}:{configured_worker_port()}"
 
 
 def worker_base_url() -> str:
     explicit = os.environ.get("CLAUDE_MEM_WORKER_URL", "").strip()
     if explicit:
         return explicit.rstrip("/")
-    port = parse_port(os.environ.get("CLAUDE_MEM_WORKER_PORT"))
+    return local_worker_origin()
+
+
+def request_origin(url: str) -> str | None:
+    parsed = urllib.parse.urlsplit(url)
+    if not parsed.scheme or not parsed.hostname:
+        return None
+    port = parsed.port
     if port is None:
-        port = parse_port(read_settings().get("CLAUDE_MEM_WORKER_PORT"))
-    if port is None:
-        port_file = data_dir() / ".worker.port"
-        try:
-            port = parse_port(port_file.read_text(encoding="utf-8"))
-        except OSError:
-            port = None
-    if port is None:
-        port = default_worker_port()
-    return f"http://127.0.0.1:{port}"
+        port = 443 if parsed.scheme == "https" else 80
+    return f"{parsed.scheme}://{format_host_for_url(parsed.hostname)}:{port}"
+
+
+def is_loopback_hostname(hostname: str) -> bool:
+    host = hostname.lower().strip("[]")
+    return (
+        host == "localhost"
+        or host.endswith(".localhost")
+        or host == "::1"
+        or re.fullmatch(r"127(?:\.\d{1,3}){1,3}", host) is not None
+    )
+
+
+def settings_text(settings: dict[str, Any], key: str) -> str:
+    value = settings.get(key)
+    return value.strip() if isinstance(value, str) else ""
+
+
+def worker_auth_headers() -> dict[str, str]:
+    """Token headers for the worker this request is about to call.
+
+    The token and the remote-host opt-in come from settings.json only. The
+    environment cannot turn the check on, and it cannot name a host that
+    should receive the token. On loopback the token goes only to this
+    machine's configured worker origin, because another local port may be
+    an SSH forward.
+    """
+    token_settings = read_settings_file(data_dir())
+    token = settings_text(token_settings, "CLAUDE_MEM_LOCAL_API_TOKEN")
+    if not token:
+        return {}
+    target_url = worker_base_url()
+    origin = request_origin(target_url)
+    if origin is None:
+        return {}
+    parsed = urllib.parse.urlsplit(target_url)
+    hostname = parsed.hostname or ""
+    if is_loopback_hostname(hostname):
+        return {LOCAL_API_TOKEN_HEADER: token} if origin == local_worker_origin() else {}
+    if parsed.scheme not in {"http", "https"}:
+        return {}
+    remote = settings_text(token_settings, "CLAUDE_MEM_LOCAL_API_TOKEN_REMOTE_HOST")
+    configured = configured_worker_host()
+    if not remote or remote != configured:
+        return {}
+    if hostname.lower().strip("[]") != remote.lower().strip("[]"):
+        return {}
+    if parsed.scheme == "http" and origin != local_worker_origin():
+        return {}
+    return {LOCAL_API_TOKEN_HEADER: token}
 
 
 def post_worker(path: str, body: dict[str, Any]) -> dict[str, Any] | None:
     payload = json.dumps(body).encode("utf-8")
+    headers = {"Content-Type": "application/json"}
+    headers.update(worker_auth_headers())
     request = urllib.request.Request(
         f"{worker_base_url()}{path}",
         data=payload,
-        headers={"Content-Type": "application/json"},
+        headers=headers,
         method="POST",
     )
     try:
@@ -148,14 +263,23 @@ def post_worker(path: str, body: dict[str, Any]) -> dict[str, Any] | None:
     return parsed if isinstance(parsed, dict) else {}
 
 
-def get_worker_text(path: str, query: dict[str, str]) -> str | None:
-    url = f"{worker_base_url()}{path}?{urllib.parse.urlencode(query)}"
-    request = urllib.request.Request(url, method="GET")
+def get_worker_text(path: str, query: dict[str, str] | None = None) -> str | None:
+    url = f"{worker_base_url()}{path}"
+    if query:
+        url = f"{url}?{urllib.parse.urlencode(query)}"
+    headers = {}
+    if path != "/api/health":
+        headers.update(worker_auth_headers())
+    request = urllib.request.Request(url, headers=headers, method="GET")
     try:
         with urllib.request.urlopen(request, timeout=WORKER_TIMEOUT_SECONDS) as response:
             return response.read().decode("utf-8", errors="replace")
     except (urllib.error.URLError, TimeoutError, OSError, ValueError):
         return None
+
+
+def worker_reachable() -> bool:
+    return get_worker_text("/api/health") is not None
 
 
 def session_id_of(ctx: dict[str, Any]) -> str:
@@ -196,18 +320,29 @@ def forward_hook(event: str, ctx: dict[str, Any]) -> bool:
     if tool_name.startswith("claude-mem:") or tool_name.startswith("claude-mem__"):
         return True
 
-    if event in {"SessionStart", "UserPromptSubmit"}:
-        prompt = ctx.get("message") if event == "UserPromptSubmit" else ""
-        body: dict[str, Any] = {
-            "contentSessionId": session_id,
-            "platformSource": PLATFORM_SOURCE,
-            "cwd": cwd,
-        }
-        if isinstance(prompt, str) and prompt.strip():
-            cleaned_prompt = strip_private_spans(prompt).strip()
-            if cleaned_prompt:
-                body["prompt"] = cleaned_prompt
-        return post_worker("/api/sessions/init", body) is not None
+    if event == "SessionStart":
+        # Session init records a user prompt. A missing prompt becomes
+        # "[media prompt]" and is stored as a turn, so startup only checks
+        # that the worker is up. The later user prompt creates the session.
+        return worker_reachable()
+
+    if event == "UserPromptSubmit":
+        prompt = ctx.get("message")
+        if not isinstance(prompt, str) or not prompt.strip():
+            return True
+        # Send the original text, including <private> tags. The worker strips
+        # those tags and, when nothing remains, marks the turn private so later
+        # tool results from that turn are not stored. Stripping here and
+        # omitting the prompt would make the worker store "[media prompt]".
+        return post_worker(
+            "/api/sessions/init",
+            {
+                "contentSessionId": session_id,
+                "platformSource": PLATFORM_SOURCE,
+                "cwd": cwd,
+                "prompt": prompt,
+            },
+        ) is not None
 
     if event in {"PostToolUse", "PostToolUseFailure", "AfterFileEdit", "AfterShellExecution"}:
         raw_input = ctx.get("tool_input")

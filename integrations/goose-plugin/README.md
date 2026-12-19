@@ -11,18 +11,22 @@ This bundle adds Claude-Mem capture and search to [goose](https://github.com/aai
 3. **Optional digest.** When `GOOSE_MOIM_MESSAGE_FILE` is set, the bridge writes the worker's project context to that file.
 4. **`server.json`** is the MCP Registry manifest.
 
-Run `npx claude-mem install` first. Search and capture both need the worker. The bridge removes text inside `<private>` tags before it sends an event, and the worker drops any that remain.
+Run `npx claude-mem install` first. Search and capture both need the worker. The bridge forwards the submitted prompt, including `<private>` tags, so the worker can leave a fully private turn out of storage. Tool text and the optional digest still drop those spans before they are written locally.
 
 ## Local install
 
+`npx claude-mem install` does not copy this folder into the current directory. Clone the repository, then copy the plugin from that checkout:
+
 ```bash
 npx claude-mem install
+git clone https://github.com/thedotmack/claude-mem.git
+cd claude-mem
 
 mkdir -p ~/.agents/plugins
 cp -R integrations/goose-plugin ~/.agents/plugins/claude-mem
 ```
 
-Or, inside a git repo:
+Or, from that same checkout, inside a git repo:
 
 ```bash
 mkdir -p .agents/plugins

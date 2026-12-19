@@ -49,7 +49,12 @@ class RecordingHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         body = self._read_json()
-        self.requests.append({"method": "POST", "path": self.path, "body": body})
+        self.requests.append({
+            "method": "POST",
+            "path": self.path,
+            "body": body,
+            "token": self.headers.get("X-Claude-Mem-Token"),
+        })
         payload = b'{"status":"ok"}'
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -58,10 +63,20 @@ class RecordingHandler(BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
     def do_GET(self) -> None:  # noqa: N802
-        self.requests.append({"method": "GET", "path": self.path, "body": {}})
-        payload = self.context_body.encode("utf-8")
+        self.requests.append({
+            "method": "GET",
+            "path": self.path,
+            "body": {},
+            "token": self.headers.get("X-Claude-Mem-Token"),
+        })
+        if self.path.startswith("/api/health"):
+            payload = b'{"status":"ok"}'
+            content_type = "application/json"
+        else:
+            payload = self.context_body.encode("utf-8")
+            content_type = "text/plain; charset=utf-8"
         self.send_response(200)
-        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
@@ -109,6 +124,7 @@ class TestGooseOpenPluginManifests(unittest.TestCase):
     def test_readme_install_paths_match_this_folder(self) -> None:
         readme = (PLUGIN_ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn("integrations/goose-plugin", readme)
+        self.assertIn("git clone https://github.com/thedotmack/claude-mem.git", readme)
         self.assertNotIn("play1/goose/plugin", readme)
 
     def test_mcp_registry_server_json(self) -> None:
@@ -129,7 +145,14 @@ class TestHookBridgeWorkerForwarding(unittest.TestCase):
         self.server.shutdown()
         self.server.server_close()
 
-    def _run_hook(self, event: str, payload: dict, tom_path: Path | None = None, worker_url: str | None = None):
+    def _run_hook(
+        self,
+        event: str,
+        payload: dict,
+        tom_path: Path | None = None,
+        worker_url: str | None = None,
+        extra_env: dict | None = None,
+    ):
         cmd = [sys.executable, str(BRIDGE_SCRIPT), "--event", event]
         if tom_path is not None:
             cmd.extend(["--tom-file", str(tom_path)])
@@ -137,18 +160,22 @@ class TestHookBridgeWorkerForwarding(unittest.TestCase):
         env["CLAUDE_MEM_WORKER_URL"] = worker_url or self.worker_url
         env.pop("GOOSE_MOIM_MESSAGE_FILE", None)
         env.pop("CLAUDE_MEM_TOM_FILE", None)
+        env.pop("CLAUDE_MEM_LOCAL_API_TOKEN", None)
+        if extra_env:
+            env.update(extra_env)
         return subprocess.run(cmd, input=json.dumps(payload), text=True, capture_output=True, env=env, check=False)
 
-    def test_private_prompt_is_removed_before_the_worker_request(self) -> None:
+    def test_private_prompt_is_forwarded_with_its_tags(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
+            message = "Keep this. <private>do-not-store-this-secret</private> And this."
             result = self._run_hook(
                 "UserPromptSubmit",
                 {
                     "event": "UserPromptSubmit",
                     "session_id": "goose-session-1",
                     "working_dir": "/work/repo-alpha",
-                    "message": "Keep this. <private>do-not-store-this-secret</private> And this.",
+                    "message": message,
                 },
             )
             self.assertEqual(result.returncode, 0)
@@ -158,12 +185,36 @@ class TestHookBridgeWorkerForwarding(unittest.TestCase):
             body = posted[0]["body"]
             self.assertEqual(body["contentSessionId"], "goose-session-1")
             self.assertEqual(body["platformSource"], "goose")
-            self.assertIn("Keep this.", body["prompt"])
-            self.assertIn("And this.", body["prompt"])
-            self.assertNotIn("do-not-store-this-secret", body["prompt"])
-            self.assertNotIn("<private>", body["prompt"])
+            self.assertEqual(body["prompt"], message)
             self.assertFalse((home / "goose-plugin.db").exists())
             self.assertEqual(list(home.glob("*.db")), [])
+
+    def test_entirely_private_prompt_is_forwarded_so_the_worker_can_anchor_the_turn(self) -> None:
+        message = "<private>do-not-store-this-secret</private>"
+        result = self._run_hook(
+            "UserPromptSubmit",
+            {
+                "event": "UserPromptSubmit",
+                "session_id": "goose-session-private",
+                "working_dir": "/work/repo-alpha",
+                "message": message,
+            },
+        )
+        self.assertEqual(result.returncode, 0)
+        posted = [item for item in RecordingHandler.requests if item["path"] == "/api/sessions/init"]
+        self.assertEqual(len(posted), 1)
+        self.assertEqual(posted[0]["body"]["prompt"], message)
+
+    def test_session_start_checks_health_and_does_not_record_a_prompt(self) -> None:
+        result = self._run_hook(
+            "SessionStart",
+            {"event": "SessionStart", "session_id": "goose-session-start", "working_dir": "/work/repo-alpha"},
+        )
+        self.assertEqual(result.returncode, 0)
+        banner = json.loads(result.stdout.strip())["banner"]
+        self.assertIn("recording this Goose session", banner)
+        self.assertFalse(any(item["path"] == "/api/sessions/init" for item in RecordingHandler.requests))
+        self.assertTrue(any(item["path"] == "/api/health" for item in RecordingHandler.requests))
 
     def test_tool_event_uses_content_session_id_and_tool_name(self) -> None:
         result = self._run_hook(
@@ -239,6 +290,75 @@ class TestHookBridgeWorkerForwarding(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0)
         self.assertEqual(RecordingHandler.requests, [])
+
+    def test_local_api_token_is_sent_only_to_this_worker(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            (data_dir / "settings.json").write_text(
+                json.dumps({"CLAUDE_MEM_LOCAL_API_TOKEN": "saved-token"}),
+                encoding="utf-8",
+            )
+            port = str(self.server.server_address[1])
+            matching = {
+                "CLAUDE_MEM_DATA_DIR": str(data_dir),
+                "CLAUDE_MEM_WORKER_HOST": "127.0.0.1",
+                "CLAUDE_MEM_WORKER_PORT": port,
+                "CLAUDE_MEM_LOCAL_API_TOKEN": "env-token-must-be-ignored",
+            }
+            result = self._run_hook(
+                "UserPromptSubmit",
+                {
+                    "event": "UserPromptSubmit",
+                    "session_id": "goose-session-token",
+                    "working_dir": "/work/repo-alpha",
+                    "message": "remember the token path",
+                },
+                extra_env=matching,
+            )
+            self.assertEqual(result.returncode, 0)
+            posted = [item for item in RecordingHandler.requests if item["path"] == "/api/sessions/init"]
+            self.assertEqual(len(posted), 1)
+            self.assertEqual(posted[0]["token"], "saved-token")
+
+            RecordingHandler.requests = []
+            other_port = str(int(port) + 1 if int(port) < 65535 else int(port) - 1)
+            mismatched = dict(matching)
+            mismatched["CLAUDE_MEM_WORKER_PORT"] = other_port
+            result = self._run_hook(
+                "PostToolUse",
+                {
+                    "event": "PostToolUse",
+                    "session_id": "goose-session-token",
+                    "working_dir": "/work/repo-alpha",
+                    "tool_name": "developer__shell",
+                    "tool_input": {"command": "true"},
+                    "tool_output": "ok",
+                },
+                extra_env=mismatched,
+            )
+            self.assertEqual(result.returncode, 0)
+            posted = [item for item in RecordingHandler.requests if item["path"] == "/api/sessions/observations"]
+            self.assertEqual(len(posted), 1)
+            self.assertIsNone(posted[0]["token"])
+
+            RecordingHandler.requests = []
+            result = self._run_hook(
+                "SessionStart",
+                {
+                    "event": "SessionStart",
+                    "session_id": "goose-session-token",
+                    "working_dir": "/work/repo-alpha",
+                },
+                tom_path=data_dir / "tom.md",
+                extra_env=matching,
+            )
+            self.assertEqual(result.returncode, 0)
+            health = [item for item in RecordingHandler.requests if item["path"] == "/api/health"]
+            digest = [item for item in RecordingHandler.requests if item["path"].startswith("/api/context/inject")]
+            self.assertEqual(len(health), 1)
+            self.assertIsNone(health[0]["token"])
+            self.assertEqual(len(digest), 1)
+            self.assertEqual(digest[0]["token"], "saved-token")
 
 
 if __name__ == "__main__":
