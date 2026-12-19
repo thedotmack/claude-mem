@@ -4,17 +4,6 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [Unreleased]
-
-## A Cloud Sync status line at the top of every session
-
-- **Every session now opens with one Cloud Sync line** where the free-trial pitch used to be.
-  - No Cloud Sync: `☁ Cloud Sync: off · Connect your agents for sync, free for 30 days` with the link.
-  - Syncing: how many memories are in the cloud, how many computers sync them and when this computer last synced. It also says when this computer is catching up or can't reach the cloud, and how many records wait to upload.
-  - In a Cloud Sync trial: the days left, and an add-a-card link ($0 today) until a card is saved.
-  - Cloud Sync stopped: a link to start it again.
-- The worker reads the account part from cmem.ai with your existing sync token at most every 15 minutes, and SessionStart reads it from the worker without waiting on the network. Self-hosted TeamBrain hubs are not asked.
-
 ## [17.14.1] - 2026-12-18
 
 ## The new conversation archive works on databases from early claude-mem versions

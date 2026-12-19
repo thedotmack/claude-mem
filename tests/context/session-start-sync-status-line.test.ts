@@ -24,7 +24,7 @@ describe('SessionStart Cloud Sync status line', () => {
     let seen: { path: string; timeoutMs?: number } | null = null;
     const line = await readSyncStatusLine(synced, true, (async (path: string, options: { timeoutMs?: number }) => {
       seen = { path, timeoutMs: options.timeoutMs };
-      return Response.json({ local: { configured: true, state: 'current', pending: 0, lastSyncAt: null }, account: { version: 1, plan: 'paid', trial: null, memories: 3, devices: 2, lastSyncAt: null, actionUrl: null } });
+      return Response.json({ local: { configured: true, state: 'current', pending: 0, stuck: 0, lastSyncAt: null }, account: { version: 1, plan: 'paid', trial: null, memories: 3, devices: 2, lastSyncAt: null, actionUrl: null } });
     }) as never);
     expect(seen!).toEqual({ path: '/api/sync/bar', timeoutMs: 1_000 });
     expect(line).toBe('☁ Cloud Sync: on · 3 memories · 2 computers');

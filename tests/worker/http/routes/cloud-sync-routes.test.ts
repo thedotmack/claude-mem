@@ -189,11 +189,11 @@ describe('CloudSyncRoutes — GET /api/sync/bar', () => {
     const probe = mock(async () => ({}));
     const viewerSync = {
       statusWithProbe: probe,
-      getSnapshot: () => ({ configured: true, state: 'catching-up', upload: { pending: 3, lastSuccessAt: 100, error: null }, download: { lastSuccessAt: 250 } }),
+      getSnapshot: () => ({ configured: true, state: 'catching-up', upload: { pending: 3, lastSuccessAt: 100, error: null }, download: { lastSuccessAt: 250 }, completeness: { pushQuarantine: 1, pullQuarantine: 2 } }),
     };
     const { jsonSpy } = await bar(() => ({}), {}, viewerSync);
     expect(probe).not.toHaveBeenCalled();
-    expect(jsonSpy).toHaveBeenCalledWith({ local: { configured: true, state: 'catching-up', pending: 3, lastSyncAt: 250 }, account: null });
+    expect(jsonSpy).toHaveBeenCalledWith({ local: { configured: true, state: 'catching-up', pending: 3, stuck: 3, lastSyncAt: 250 }, account: null });
   });
 
   it('refuses browser pages, which could read a signed add-a-card link', async () => {

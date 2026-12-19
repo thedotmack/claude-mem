@@ -39,7 +39,8 @@ export interface CloudSyncAccountStatus {
 
 /** What the worker's GET /api/sync/bar answers. */
 export interface SyncBarState {
-  local: { configured: boolean; state: ViewerSyncStatus['state']; pending: number; lastSyncAt: number | null } | null;
+  /** `stuck` counts records held back in either direction (push and pull quarantine). */
+  local: { configured: boolean; state: ViewerSyncStatus['state']; pending: number; stuck: number; lastSyncAt: number | null } | null;
   account: CloudSyncAccountStatus | null;
 }
 
@@ -109,7 +110,8 @@ const LOCAL_STATE_WORDS: Record<ViewerSyncStatus['state'], string | null> = {
   'catching-up': 'catching up',
   offline: "can't reach the cloud right now",
   paused: 'paused',
-  // `partial` also means only older history is outside the chosen sync scope while recent work is current.
+  // `partial` also means only older history is outside the chosen sync scope while recent work is current;
+  // records held back are worded from the `stuck` count instead.
   partial: null,
 };
 
@@ -130,10 +132,9 @@ const PLAN_HEADS: Record<CloudSyncAccountPlan, string> = {
 export function syncStatusLine(plan: string, syncConfigured: boolean, bar: SyncBarState | null, now = Date.now()): string | null {
   const local = bar?.local?.configured ? bar.local : null;
   const saved = bar?.account ?? null;
-  // A cached trial answer can outlive the trial: past its end it says nothing about a trial or a card.
-  const account = saved?.plan === 'trial' && saved.trial && Date.parse(saved.trial.endsAt) <= now
-    ? { ...saved, plan: 'paid' as const, trial: null, actionUrl: null }
-    : saved;
+  // A cached trial answer can outlive the trial. Past its end the plan is unknown (paid or stopped)
+  // until cmem.ai answers again, so the line goes without the account.
+  const account = saved?.plan === 'trial' && saved.trial && Date.parse(saved.trial.endsAt) <= now ? null : saved;
   const trimmedPlan = plan.trim();
   if (!syncConfigured) {
     // A free install: the standing invitation, where the old trial pitch was.
@@ -152,11 +153,13 @@ export function syncStatusLine(plan: string, syncConfigured: boolean, bar: SyncB
     : PLAN_HEADS[account?.plan ?? 'paid']);
   const stateWord = local ? LOCAL_STATE_WORDS[local.state] : null;
   if (stateWord) parts.push(stateWord);
+  const stuck = local && Number.isSafeInteger(local.stuck) && local.stuck > 0 ? local.stuck : 0;
+  if (stuck > 0) parts.push(`${plural(stuck, 'record')} ${stuck === 1 ? 'needs' : 'need'} attention`);
   if (local && local.pending > 0) parts.push(`${plural(local.pending, 'record')} waiting to upload`);
   if (account?.memories != null) parts.push(plural(account.memories, 'memory', 'memories'));
   if (account?.devices != null && account.devices > 0) parts.push(plural(account.devices, 'computer'));
   const lastSync = local?.lastSyncAt ?? (account?.lastSyncAt ? Date.parse(account.lastSyncAt) : null);
-  if (lastSync !== null && !stateWord) parts.push(`synced ${syncedAgo(lastSync, now)}`);
+  if (lastSync !== null && !stateWord && stuck === 0) parts.push(`synced ${syncedAgo(lastSync, now)}`);
   if (account?.plan === 'trial' && account.trial) {
     if (!account.trial.cardSaved && account.trial.addCardUrl) parts.push(`Add a card, $0 today: ${account.trial.addCardUrl}`);
     else if (account.trial.cardSaved) parts.push('card saved');

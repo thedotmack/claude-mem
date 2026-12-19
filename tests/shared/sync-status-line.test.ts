@@ -13,7 +13,7 @@ function account(overrides: Partial<CloudSyncAccountStatus> = {}): CloudSyncAcco
   };
 }
 function bar(acc: CloudSyncAccountStatus | null, local: Partial<NonNullable<SyncBarState['local']>> = {}): SyncBarState {
-  return { local: { configured: true, state: 'current', pending: 0, lastSyncAt: now - 2 * 60_000, ...local }, account: acc };
+  return { local: { configured: true, state: 'current', pending: 0, stuck: 0, lastSyncAt: now - 2 * 60_000, ...local }, account: acc };
 }
 
 describe('syncStatusLine', () => {
@@ -100,13 +100,22 @@ describe('syncStatusLine with nothing known yet', () => {
 
 describe('syncStatusLine with an outdated or partial picture', () => {
   const at = Date.parse('2026-12-19T12:00:00Z');
-  it('a cached trial past its end offers no card and no countdown', () => {
-    const ended: CloudSyncAccountStatus = { version: 1, plan: 'trial', trial: { endsAt: '2026-12-18T00:00:00Z', cardSaved: false, addCardUrl: 'https://cmem.ai/x' }, memories: 5, devices: 2, lastSyncAt: null, actionUrl: 'https://cmem.ai/x' };
-    const line = syncStatusLine('cloud_sync', true, { local: null, account: ended }, at)!;
-    expect(line).toBe('☁ Cloud Sync: on · 5 memories · 2 computers');
+  const ended: CloudSyncAccountStatus = { version: 1, plan: 'trial', trial: { endsAt: '2026-12-18T00:00:00Z', cardSaved: false, addCardUrl: 'https://cmem.ai/x' }, memories: 5, devices: 2, lastSyncAt: null, actionUrl: 'https://cmem.ai/x' };
+  it('a cached trial past its end claims no plan with nothing else known', () => {
+    expect(syncStatusLine('cloud_sync', true, { local: null, account: ended }, at)).toBeNull();
+  });
+  it('a cached trial past its end leaves only this computer\'s own state', () => {
+    const line = syncStatusLine('cloud_sync', true, { local: { configured: true, state: 'paused', pending: 0, stuck: 0, lastSyncAt: at - 60_000 }, account: ended }, at);
+    expect(line).toBe('☁ Cloud Sync: on · paused');
   });
   it('older history outside the sync scope is no warning', () => {
-    const line = syncStatusLine('cloud_sync', true, { local: { configured: true, state: 'partial', pending: 0, lastSyncAt: at - 60_000 }, account: null }, at);
+    const line = syncStatusLine('cloud_sync', true, { local: { configured: true, state: 'partial', pending: 0, stuck: 0, lastSyncAt: at - 60_000 }, account: null }, at);
     expect(line).toBe('☁ Cloud Sync: on · synced 1 min ago');
+  });
+  it('records held back keep a warning', () => {
+    const one = syncStatusLine('cloud_sync', true, { local: { configured: true, state: 'partial', pending: 0, stuck: 1, lastSyncAt: at - 60_000 }, account: null }, at);
+    expect(one).toBe('☁ Cloud Sync: on · 1 record needs attention');
+    const many = syncStatusLine('cloud_sync', true, { local: { configured: true, state: 'partial', pending: 0, stuck: 4, lastSyncAt: at - 60_000 }, account: null }, at);
+    expect(many).toBe('☁ Cloud Sync: on · 4 records need attention');
   });
 });

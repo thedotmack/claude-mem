@@ -127,6 +127,7 @@ export class CloudSyncRoutes extends BaseRouteHandler {
     const body: SyncBarState = {
       local: snapshot ? {
         configured: snapshot.configured, state: snapshot.state, pending: snapshot.upload.pending,
+        stuck: (snapshot.completeness?.pushQuarantine ?? 0) + (snapshot.completeness?.pullQuarantine ?? 0),
         lastSyncAt: times.length ? Math.max(...times) : null,
       } : null,
       account: this.accountReader()?.current() ?? null,
