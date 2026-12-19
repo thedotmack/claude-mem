@@ -81,6 +81,7 @@ import { postCorpusRequestOverSse } from './corpus-worker-stream.js';
 import { withWorkerRestartOnRefusedConnection } from './worker-restart.js';
 import { ProgressiveSearchError, progressiveSearchToolError } from '../shared/progressive-search.js';
 import { formatMcpPayload, formatWorkerMcpResponse, formatWorkStateMcpResponse, mcpTextResult, workerFailureText, serverFailureText, type McpTextPurpose, type McpTextResult } from './mcp-text-format.js';
+import { cookieJarTools } from './cookie-jar.js';
 import { getRequestCwd, runWithCwd } from './request-context.js';
 import { readBranchHead } from '../utils/git-head.js';
 import { parseHttpArgs, startMcpHttpServer, type CwdResolver, type McpHttpOptions } from './mcp-http.js';
@@ -571,7 +572,7 @@ interface McpToolDefinition {
   description: string;
   inputSchema: any;
   annotations?: any;
-  handler: (args: any) => any;
+  handler: (args: any, signal?: AbortSignal) => any;
 }
 
 /**
@@ -1492,6 +1493,11 @@ function createMcpServer(getCwd?: CwdResolver): Server {
   );
   server.oninitialized = () => spoolWorkStateMcpInstruction(workStateRuleIncluded);
 
+  // A private capability belongs to this stdio connection. HTTP clients
+  // and server runtime cannot advertise or dispatch local provider CLIs.
+  const localTools: McpToolDefinition[] = getCwd ? tools : [
+    ...tools, ...cookieJarTools(() => server.getClientVersion()?.name ?? '', () => selectRuntime() === 'worker'),
+  ];
   const stdioCwd = getCwd ? null : createStdioCwdResolver({ peer: server, pluginRoot: MCP_PLUGIN_ROOT });
   if (stdioCwd) server.setNotificationHandler(RootsListChangedNotificationSchema, async () => stdioCwd.markRootsStale());
 
@@ -1499,7 +1505,7 @@ function createMcpServer(getCwd?: CwdResolver): Server {
     const runtime = selectRuntime();
     const advertisedTools = withoutUnjoinedTeamBrainTools(
       withoutDisabledWorkStateTools(
-        withRuntimeRecallSchemas(getAdvertisedMcpToolsForRuntime(tools, runtime), runtime),
+        withRuntimeRecallSchemas(getAdvertisedMcpToolsForRuntime(runtime === 'worker' ? localTools : tools, runtime), runtime),
         workStateEnabled(),
       ),
       teamBrainJoined(),
@@ -1529,7 +1535,7 @@ function createMcpServer(getCwd?: CwdResolver): Server {
     };
     const tool = toolName === 'work_state_write'
       ? workStateWriteForm
-      : tools.find(t => t.name === toolName);
+      : (selectRuntime() === 'worker' ? localTools : tools).find(t => t.name === toolName);
 
     if (!tool) {
       recordTool('error');
@@ -1560,7 +1566,7 @@ function createMcpServer(getCwd?: CwdResolver): Server {
     try {
       const args = request.params.arguments || {};
       const cwd = getCwd ? getCwd(extra) : await stdioCwd!.resolve();
-      const result = await runWithCwd(cwd, () => tool.handler(args));
+      const result = await runWithCwd(cwd, () => tool.handler(args, extra.signal));
       spoolWorkStateMcpResult(tool.name, result);
       recordTool(result?.isError ? 'error' : 'ok');
       return result;

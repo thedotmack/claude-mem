@@ -211,6 +211,14 @@ describe('MCP tool inputSchema declarations', () => {
     await withServer('worker', async client => {
       const listed = new Map((await client.listTools()).tools.map(tool => [tool.name, tool as ListedTool]));
       const keys = (name: string) => Object.keys(listed.get(name)?.inputSchema.properties ?? {});
+      expect(tools.has('cookie_jar_request')).toBe(false);
+      expect(tools.has('cookie_jar_read')).toBe(false);
+      expect(tools.has('cookie_jar_preview')).toBe(false);
+      expect(keys('cookie_jar_preview')).toEqual(['team', 'project', 'purpose', 'minutes']);
+      expect(keys('cookie_jar_request')).toEqual(['repo', 'runId', 'purpose', 'minutes']);
+      expect(keys('cookie_jar_read')).toEqual(['id', 'waitSeconds']);
+      const refused = await client.callTool({ name: 'cookie_jar_read', arguments: { id: 'unknown' } });
+      expect(refused.isError).toBe(true);
       expect(keys('get_transcript_segment')).toEqual(expect.arrayContaining(['observation_id', 'project', 'question', 'sessionDbId', 'promptNumber', 'cursor']));
       expect(keys('save_meta_observation')).toContain('sourceEventIds');
       expect(keys('reobserve_transcript')).toEqual(['project', 'question', 'sessionDbId', 'from', 'to', 'cursor', 'apply']);
