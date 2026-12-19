@@ -16,7 +16,10 @@ import {
   getViewerBaseUrl,
   consumeWorkerOutageNotice,
   recordWorkerUnreachable,
+  workerHttpRequest,
 } from '../../shared/worker-utils.js';
+import { isCloudSyncConfigured } from '../../shared/cloud-sync-hub-url.js';
+import { syncStatusLine, type SyncBarState } from '../../shared/sync-status-line.js';
 import { getProjectContext } from '../../utils/project-name.js';
 import { HOOK_EXIT_CODES, HOOK_TIMEOUTS } from '../../shared/hook-constants.js';
 import { logger } from '../../utils/logger.js';
@@ -106,9 +109,39 @@ export function sessionStartBannerHeader(
   trialDaysLine: string | null,
   teamBrainDiscoveryLine: string | null,
   plan = '',
+  syncLine: string | null = null,
 ): string {
-  return [proTrialLine('session-start', plan), trialDaysLine, teamBrainDiscoveryLine]
+  // The Cloud Sync status line, when there is one, stands where the trial pitch was:
+  // for a free install it is that invitation, for a synced one where sync stands.
+  return [syncLine ?? proTrialLine('session-start', plan), trialDaysLine, teamBrainDiscoveryLine]
     .filter(Boolean).join('\n');
+}
+
+/** How long SessionStart waits for the worker's status bar answer, which it serves from memory. */
+const SYNC_BAR_TIMEOUT_MS = 1_000;
+
+/**
+ * The Cloud Sync line for the banner. A free install needs no worker; a synced one
+ * asks the worker (memory only, never the network) and does without the line when
+ * the worker does not answer in time. Never throws, never counts toward a worker outage.
+ */
+export async function readSyncStatusLine(
+  settings: Parameters<typeof isCloudSyncConfigured>[0] & { CLAUDE_MEM_PRO_PLAN?: string },
+  useWorker: boolean,
+  request: typeof workerHttpRequest = workerHttpRequest,
+): Promise<string | null> {
+  const plan = settings.CLAUDE_MEM_PRO_PLAN ?? '';
+  const configured = isCloudSyncConfigured(settings);
+  if (!configured) return syncStatusLine(plan, false, null);
+  if (!useWorker) return null;
+  try {
+    const response = await request('/api/sync/bar', { method: 'GET', timeoutMs: SYNC_BAR_TIMEOUT_MS });
+    if (!response.ok) return null;
+    return syncStatusLine(plan, true, await response.json() as SyncBarState);
+  } catch (error) {
+    logger.debug('HOOK', 'Cloud Sync status line unavailable', { error: error instanceof Error ? error.message : String(error) });
+    return null;
+  }
 }
 
 const ANSI_ESCAPE = /\x1b\[[0-9;]*m/g;
@@ -909,6 +942,7 @@ export const contextHandler: EventHandler = {
       ? TEAMBRAIN_DISCOVERY_LINE
       : null;
     if (teamBrainDiscoveryLine) markTeamBrainDiscoveryNoticeShown();
+    const syncLine = showsBanner ? await readSyncStatusLine(settings, !serverRuntime) : null;
     const notice = userNotice([timelineSkipNotice, workerOutageNotice].filter(Boolean).join('\n\n') || null);
     // Claude Code's session-start card named a file: once the banner is in it
     // the card draws it, and the hook message is the closing line alone.
@@ -931,13 +965,13 @@ export const contextHandler: EventHandler = {
       && writeSessionStartCardSlot(
         sessionStartCardFile,
         input.sessionId,
-        sessionStartCardText(displayContent, sessionStartBannerHeader(trialDaysLine, null, settings.CLAUDE_MEM_PRO_PLAN)),
+        sessionStartCardText(displayContent, sessionStartBannerHeader(trialDaysLine, null, settings.CLAUDE_MEM_PRO_PLAN, syncLine)),
       );
     const systemMessage = cardDrawsBanner
       ? composeSessionStartCardSystemMessage(displayContent, viewerUrl, notice, teamBrainDiscoveryLine, coloredPreview)
       : composeSessionStartSystemMessage(
         showsBanner ? displayContent : null,
-        sessionStartBannerHeader(trialDaysLine, teamBrainDiscoveryLine, settings.CLAUDE_MEM_PRO_PLAN),
+        sessionStartBannerHeader(trialDaysLine, teamBrainDiscoveryLine, settings.CLAUDE_MEM_PRO_PLAN, syncLine),
         viewerUrl,
         notice,
         coloredPreview,
