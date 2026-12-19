@@ -1,10 +1,11 @@
 #!/usr/bin/env sh
 # Launches the Claude-Mem MCP stdio server for goose Open Plugins.
+# Search talks to the same local worker the hooks write to.
 # Resolution order:
 #   1. Explicit CLAUDE_MEM_MCP_ENTRY environment variable
 #   2. Local claude-mem plugin installation (mcp-server.cjs)
 #   3. Globally installed claude-mem CLI
-#   4. npx fallback
+#   4. npx fallback, unpinned so a later release can replace this server
 
 set -eu
 
@@ -24,4 +25,4 @@ if command -v claude-mem >/dev/null 2>&1; then
   exec claude-mem mcp "$@"
 fi
 
-exec npx -y claude-mem@latest mcp "$@"
+exec npx -y claude-mem mcp "$@"

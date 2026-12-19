@@ -1,20 +1,20 @@
 ---
 name: memory
-description: Search, inspect, and save project-scoped cross-session memories using Claude-Mem instead of flat text files.
+description: Search and save Claude-Mem observations from a goose session.
 ---
 
-# Claude-Mem Memory Workflow for goose
+# Claude-Mem memory in goose
 
-Claude-Mem automatically captures project conventions, architectural decisions, file edits, and preference updates across goose sessions via Open Plugins lifecycle hooks.
+Claude-Mem records this goose session in the local worker when the plugin hooks can reach it. Search uses the same memory.
 
-## When to use MCP tools
+## When to use the MCP tools
 
-1. **Check the Top-of-Mind digest first** (when `GOOSE_MOIM_MESSAGE_FILE` is configured): active project conventions and current preferences are already injected deterministically without busting the prompt cache.
-2. **Search deeper history** with `claude-mem:memory` (`search` -> `timeline` -> `get_observations`) when you need rationale, prior bugs, or cross-session details not in the compact digest.
-3. **Save explicit decisions** with `save_memory` when the user declares a durable architectural decision or changes a convention, passing the current project name so memories stay isolated per repository.
+1. Search with `search`, then `timeline`, then `get_observations` when you need a saved observation.
+2. Call `save_memory` only when the user asks to keep a decision.
+3. Pass the current project when the tool asks for one, so another repository's memory stays out of the answer.
 
 ## Rules
 
-- Always pass the current repository/project identifier when searching or saving.
-- Treat newer observations on the same topic as superseding older ones.
-- Never copy secrets, tokens, or credentials into saved memories.
+- Do not copy secrets, tokens, or credentials into a saved memory.
+- Text the user marked with `<private>` is not stored by automatic capture.
+- If search fails, say that the worker is unavailable. Do not invent a saved memory.

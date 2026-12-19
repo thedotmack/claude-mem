@@ -26,14 +26,7 @@
       "environmentVariables": [
         {
           "name": "CLAUDE_MEM_WORKER_URL",
-          "description": "Local Claude-Mem worker HTTP endpoint (defaults to http://127.0.0.1:37777).",
-          "isRequired": false,
-          "isSecret": false,
-          "default": "http://127.0.0.1:37777"
-        },
-        {
-          "name": "CLAUDE_MEM_DB_PATH",
-          "description": "Optional override path for the local SQLite memory store.",
+          "description": "Local Claude-Mem worker HTTP endpoint. When unset, the client uses the worker port from settings or the per-user default.",
           "isRequired": false,
           "isSecret": false
         }
