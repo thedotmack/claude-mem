@@ -337,6 +337,21 @@ export const OPENAI_COMPAT_PRESETS: readonly OpenAICompatPreset[] = [
     hint: 'Answers the case #2622 raised, without borrowing the OpenRouter settings keys.',
   },
   {
+    id: 'qwencloud',
+    label: 'QwenCloud (qwencloud.com)',
+    // Singapore, the region QwenCloud's own examples use. A key works only in
+    // the region it was created in; the docs list the other base URLs.
+    baseUrl: 'https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1',
+    // A cheap, fast model for the same reason as NVIDIA's default: extraction
+    // is high volume. Ids are passed verbatim.
+    defaultModel: 'qwen3.8-flash',
+    requiresApiKey: true,
+    hint: 'Key from home.qwencloud.com/api-keys, created in the Singapore region (set the base URL for another region); model ids such as qwen3.8-flash or qwen3.7-plus.',
+    // Thinking is on by default for qwen3.8-flash, and `reasoning_effort:
+    // "none"` is the documented value that turns it off.
+    reasoningOff: 'effort-none',
+  },
+  {
     id: 'opencode-go',
     label: 'OpenCode Go (opencode.ai)',
     baseUrl: 'https://opencode.ai/inference/go/openai/v1',

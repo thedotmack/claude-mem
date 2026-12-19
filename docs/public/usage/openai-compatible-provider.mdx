@@ -145,6 +145,7 @@ endpoint or model you pinned yourself.
 | `atlara` | `https://api.atlara.ai/v1` | yes |
 | `cheaper-inference` | `https://api.cheaperinference.com/v1` | yes |
 | `deepseek` | `https://api.deepseek.com/v1` | yes |
+| `qwencloud` | `https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1` | yes |
 | `opencode-go` | `https://opencode.ai/inference/go/openai/v1` | yes |
 | `opencode-zen` | `https://opencode.ai/inference/openai/v1` | yes |
 | `groq` | `https://api.groq.com/openai/v1` | yes |
@@ -1052,6 +1053,43 @@ When switching from another preset, clear any previous explicit base URL
 and model override. To choose a different model, use the same key to query
 `GET https://api.cheaperinference.com/v1/models` and set
 `CLAUDE_MEM_OPENAI_COMPAT_MODEL` to an ID that supports `/v1/chat/completions`.
+
+## QwenCloud
+
+[QwenCloud](https://www.qwencloud.com) is the hosted API for the Qwen models.
+The preset uses the Singapore endpoint and `qwen3.8-flash`. Create a key on the
+[API keys page](https://home.qwencloud.com/api-keys). Model ids are passed
+verbatim; see the
+[model list](https://docs.qwencloud.com/developer-guides/getting-started/text-generation-models).
+
+```json
+{
+  "CLAUDE_MEM_PROVIDER": "openai-compatible",
+  "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "qwencloud",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your QwenCloud key>"
+}
+```
+
+A key works only in the region it was created in. For a key from another
+region, set `CLAUDE_MEM_OPENAI_COMPAT_BASE_URL` and replace `ap-southeast-1`
+with that [region id](https://docs.qwencloud.com/developer-guides/getting-started/regions),
+for example `https://eu-central-1.maas.qwencloudapi.com/compatible-mode/v1`.
+
+`qwen3.8-flash` thinks before it answers unless told not to, so the preset
+sends `reasoning_effort: "none"`. Models that always think, such as `glm-5.3`,
+do not accept that value: set `CLAUDE_MEM_OPENAI_COMPAT_REASONING` to `on` for
+them.
+
+QwenCloud is Alibaba's Qwen service. Its
+[customer agreement](https://www.qwencloud.com/legal/agreement) is with an
+Alibaba company chosen by your billing country, Alibaba Cloud (Singapore)
+Private Limited by default, and is governed by the laws of Singapore. QwenCloud
+stores request data in the region of the endpoint, and the workspace's
+deployment scope decides where the model runs: in Singapore, `International`
+stays outside the Chinese mainland and `Global` may use any region, including
+the Chinese mainland. Read the
+[privacy policy](https://www.qwencloud.com/legal/privacy) before sending
+sensitive projects.
 
 ## Troubleshooting
 
