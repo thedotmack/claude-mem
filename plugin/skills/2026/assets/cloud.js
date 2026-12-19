@@ -5,8 +5,10 @@ function cloudJourney(view, sample, tools) {
   const line = Object.hasOwn(JOURNEYS, view) ? JOURNEYS[view] : null;
   if (!line) return '';
   const [icon, heading, cta, note, details] = line;
+  // Match the free recap's 30-day, no-card offer. Leave account and status links neutral.
   const plan =
-    'https://cmem.ai/cloud-sync/start?offer=cloud_sync_monthly&trial_entry=skills&utm_source=claude_mem_skill&utm_campaign=year_in_review_2026';
+    'https://cmem.ai/cloud-sync/start?offer=cloud_sync_monthly&trial_entry=skills&utm_source=claude_mem_skill&utm_campaign=year_in_review_2026' +
+    (view === 'offer' ? '&trial_card=0' : '');
   const svg = (path) =>
     `<svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="${path}"/></svg>`;
   const icons = {

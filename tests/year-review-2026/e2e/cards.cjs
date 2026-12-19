@@ -347,7 +347,8 @@ async function run(dir) {
       const link = page.locator('[data-action=cloud][data-cloud=handoff]');
       assert.equal(
         await link.getAttribute('href'),
-        'https://cmem.ai/cloud-sync/start?offer=cloud_sync_monthly&trial_entry=skills&utm_source=claude_mem_skill&utm_campaign=year_in_review_2026',
+        'https://cmem.ai/cloud-sync/start?offer=cloud_sync_monthly&trial_entry=skills&utm_source=claude_mem_skill&utm_campaign=year_in_review_2026' +
+          (name === 'free' || name === 'titles' ? '&trial_card=0' : ''),
       );
       assert.equal(await link.getAttribute('referrerpolicy'), 'no-referrer');
       assert.equal(await link.getAttribute('rel'), 'noopener noreferrer');
