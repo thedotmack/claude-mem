@@ -1492,7 +1492,7 @@ function createMcpServer(getCwd?: CwdResolver): Server {
   server.oninitialized = () => spoolWorkStateMcpInstruction(workStateRuleIncluded);
 
   // A private capability belongs to this stdio connection. HTTP clients
-  // and server runtime cannot advertise or dispatch the local GitHub CLI.
+  // and server runtime cannot advertise or dispatch local provider CLIs.
   const localTools: McpToolDefinition[] = getCwd ? tools : [
     ...tools, ...cookieJarTools(() => server.getClientVersion()?.name ?? '', () => selectRuntime() === 'worker'),
   ];

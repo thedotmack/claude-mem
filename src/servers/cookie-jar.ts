@@ -1,5 +1,5 @@
-// A grant covers the status of one GitHub Actions run. Neither a link nor a
-// request id is a capability. The nonce never leaves this stdio server except
+// A grant covers one GitHub run or one Vercel project preview lookup. No
+// link or request id is a capability. The nonce never leaves this stdio server except
 // on authenticated requests to the CMEM service that owns the decision.
 import { randomBytes, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
@@ -12,24 +12,35 @@ import { CANONICAL_CLOUD_SYNC_HUB_URL, SettingsDefaultsManager } from '../shared
 import { isCloudSyncConfigured, normalizeCloudSyncHubUrl } from '../shared/cloud-sync-hub-url.js';
 import { USER_SETTINGS_PATH } from '../shared/paths.js';
 import { mcpTextResult } from './mcp-text-format.js';
+import { findPreview, vercelSlug, vercelUser } from './cookie-jar-vercel.js';
 
 const ORIGIN = 'https://cmem.ai';
+const minutes = z.literal([15, 60, 240]);
+const purpose = z.string().trim().min(1).max(180).regex(/^[^\p{Cc}\p{Cf}\u2028\u2029]+$/u);
 const REQUEST = z.strictObject({
   repo: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/(?!\.{1,2}$)[a-zA-Z0-9_.-]{1,100}$/),
   runId: z.string().regex(/^[1-9][0-9]{0,17}$/),
-  purpose: z.string().trim().min(1).max(180).regex(/^[^\p{Cc}\p{Cf}\u2028\u2029]+$/u),
-  minutes: z.literal([15, 60, 240]),
+  purpose, minutes,
+});
+const slug = z.string().regex(vercelSlug);
+const PREVIEW = z.strictObject({ team: slug, project: slug, purpose, minutes });
+const previewResult = z.strictObject({
+  url: z.string().regex(/^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.vercel\.app$/).nullable(),
 });
 const READ = z.strictObject({ id: z.uuidv4(), waitSeconds: z.int().min(0).max(86_400).optional() });
 const login = z.string().regex(/^[a-zA-Z0-9-]{1,39}$/);
-const terms = REQUEST.extend({ githubUser: login, agent: z.string().regex(/^[ -~]{1,64}$/) });
+const agentName = z.string().regex(/^[ -~]{1,64}$/);
+const terms = z.union([
+  REQUEST.extend({ githubUser: login, agent: agentName }),
+  PREVIEW.extend({ provider: z.literal('vercel'), vercelUser: slug, agent: agentName }),
+]);
 
 // CMEM Cloud is the sole writer: pending → approved → revoked
 //                                    ↘ denied     ↘ expired (or pending → expired)
 const states = ['pending', 'approved', 'denied', 'revoked', 'expired'] as const;
 const words: Record<typeof states[number], string> = {
   pending: 'Waiting for your phone approval. Return to this same request on this connection.',
-  approved: 'Approved for this GitHub Actions run only.',
+  approved: 'The owner approved this read-only request.',
   denied: 'The owner declined this request.',
   revoked: 'The owner revoked access.',
   expired: 'The approval window has ended.',
@@ -37,15 +48,21 @@ const words: Record<typeof states[number], string> = {
 const decision = z.strictObject({
   id: z.uuidv4(), terms, state: z.enum(states), createdAt: z.int().nonnegative(),
   expiresAt: z.int().positive(), reads: z.int().nonnegative(), lastReadAt: z.int().nonnegative().nullable(),
+  grantedMinutes: minutes.optional(), result: previewResult.optional(),
 });
 type Decision = z.infer<typeof decision>;
-type Local = { id: string; nonce: string; owner: string; terms: Decision['terms']; retainUntil: number; approvedUntil?: number };
+type Local = {
+  id: string; nonce: string; owner: string; terms: Decision['terms']; retainUntil: number;
+  approvedUntil?: number; publishing?: Promise<Decision>;
+};
 type Dependencies = {
   credentials: () => { token: string; userId: string } | null;
   worker: () => boolean;
   agent: () => string;
   fetch: (url: string, options: RequestInit) => Promise<Response>;
   github: (path: string, signal?: AbortSignal) => Promise<unknown>;
+  vercelUser: typeof vercelUser;
+  findPreview: typeof findPreview;
 };
 
 // Only these messages may cross the MCP boundary. In particular never surface
@@ -89,6 +106,10 @@ export function createCookieJar(deps: Dependencies) {
     try { return z.object({ login }).parse(await deps.github('user', signal)).login; }
     catch { throw new Refusal('Check that GitHub CLI is installed and signed in to github.com.'); }
   }
+  async function vercelAccount(signal?: AbortSignal) {
+    try { return slug.parse(await deps.vercelUser(signal)); }
+    catch { throw new Refusal('Check that Vercel CLI is installed and signed in on this computer.'); }
+  }
   async function cloud(item: Local, route: 'agent' | 'events', signal: AbortSignal, body?: string) {
     const auth = account(item.owner);
     signal.throwIfAborted();
@@ -107,19 +128,22 @@ export function createCookieJar(deps: Dependencies) {
     return response;
   }
 
-  async function post(item: Local, op: 'request' | 'status' | 'use' | 'receipt', signal?: AbortSignal) {
+  async function post(item: Local, op: 'request' | 'status' | 'use' | 'receipt', signal?: AbortSignal,
+      result?: z.infer<typeof previewResult>) {
     const timeout = AbortSignal.timeout(8_000);
     const response = await cloud(item, 'agent', signal ? AbortSignal.any([signal, timeout]) : timeout,
-      JSON.stringify({ op, id: item.id, nonce: item.nonce, terms: op === 'request' ? item.terms : undefined }));
+      JSON.stringify({ op, id: item.id, nonce: item.nonce, result, terms: op === 'request' ? item.terms : undefined }));
     const d = decision.parse(JSON.parse(await readCappedBodyText(response, 8_192)));
     account(item.owner);
     if (d.id !== item.id || !isDeepStrictEqual(d.terms, item.terms)) throw new Refusal('The request terms changed.');
+    if (d.result && !('provider' in item.terms)) throw new Refusal('Unexpected result for this service.');
     if ((d.state === 'approved' || d.state === 'pending') && d.expiresAt <= Date.now()) d.state = 'expired';
     if (d.state === 'approved') {
       // A second read cannot extend an existing grant. Before the first
       // approval allow a small amount of local clock skew.
-      const until = item.approvedUntil ?? Date.now() + item.terms.minutes * 60_000 + 30_000;
-      if (d.expiresAt > until) throw new Refusal('The approved duration exceeds the requested window.');
+      const granted = d.grantedMinutes ?? item.terms.minutes;
+      const until = Math.min(item.approvedUntil ?? Infinity, Date.now() + granted * 60_000 + 30_000);
+      if (granted > item.terms.minutes || d.expiresAt > until) throw new Refusal('The approved duration exceeds the requested window.');
       item.approvedUntil = d.expiresAt;
       item.retainUntil = d.expiresAt;
     } else if (d.state === 'pending') {
@@ -134,24 +158,53 @@ export function createCookieJar(deps: Dependencies) {
   async function request(args: unknown, signal?: AbortSignal) {
     const input = REQUEST.safeParse(args);
     if (!input.success) throw new Refusal('Specify owner/repo, a numeric runId string, a short purpose and 15, 60 or 240 minutes.');
+    return open(async agent => ({ ...input.data, githubUser: await who(signal), agent }), signal);
+  }
+
+  async function preview(args: unknown, signal?: AbortSignal) {
+    const input = PREVIEW.safeParse(args);
+    if (!input.success) throw new Refusal('Specify a Vercel team, project, short purpose and 15, 60 or 240 minutes.');
+    return open(async agent => ({
+      ...input.data, provider: 'vercel', vercelUser: await vercelAccount(signal), agent,
+    }), signal);
+  }
+
+  async function open(identify: (agent: string) => Promise<Decision['terms']>, signal?: AbortSignal) {
     const { userId } = account();
-    for (const [id, item] of active) if (item.retainUntil < Date.now()) active.delete(id);
-    if (active.size + opening >= 64) throw new Refusal('Too many open requests on this connection.');
     const agent = deps.agent().replace(/[^ -~]/g, '?').slice(0, 64).trim() || 'MCP client';
+    if (opening >= 64) throw new Refusal('Too many simultaneous requests on this connection.');
     opening++;
-    let githubUser: string;
-    try { githubUser = await who(signal); }
+    let scope: Decision['terms'];
+    try { scope = await identify(agent); }
     finally { opening--; }
-    const item = { id: randomUUID(), nonce: randomBytes(32).toString('base64url'), owner: userId,
-      terms: { ...input.data, githubUser, agent }, retainUntil: Date.now() + 86_400_000 };
+    account(userId);
+    signal?.throwIfAborted();
+    for (const [id, bound] of active) {
+      if (bound.retainUntil <= Date.now()) active.delete(id);
+      else if (bound.owner === userId && isDeepStrictEqual(bound.terms, scope)) {
+        // Coalesce parallel opens, then check the authoritative decision again.
+        // A rejection or revocation must never cause an automatic new request.
+        if (bound.publishing) await bound.publishing;
+        return summary(await post(bound, 'status', signal));
+      }
+    }
+    if (active.size >= 64) throw new Refusal('Too many open requests on this connection.');
+    const item: Local = { id: randomUUID(), nonce: randomBytes(32).toString('base64url'), owner: userId,
+      terms: scope, retainUntil: Date.now() + 86_400_000 };
     active.set(item.id, item);
+    item.publishing = publish(item, signal);
+    try { return summary(await item.publishing); }
+    finally { delete item.publishing; }
+  }
+
+  async function publish(item: Local, signal?: AbortSignal) {
     try {
-      try { return summary(await post(item, 'request', signal)); }
+      try { return await post(item, 'request', signal); }
       catch (err) {
         // A lost response may follow a durable write. The idempotent publish
         // must use exactly the same terms and connection nonce on retry.
         if (err instanceof Refusal || signal?.aborted) throw err;
-        return summary(await post(item, 'request', signal));
+        return await post(item, 'request', signal);
       }
     } catch (err) {
       if (err instanceof Refusal || signal?.aborted) {
@@ -201,14 +254,28 @@ export function createCookieJar(deps: Dependencies) {
     const seconds = input.data.waitSeconds ?? 0;
     if (d.state === 'pending' && seconds) d = await wait(item, d, seconds, signal);
     if (d.state !== 'approved') return summary(d);
-    const { githubUser, repo, runId } = item.terms;
+    const scope = item.terms;
     const sameUser = async () => {
-      if (await who(signal) !== githubUser) throw new Refusal('The active GitHub account changed. Open a new request.');
+      if ('provider' in scope) {
+        if (await vercelAccount(signal) !== scope.vercelUser) throw new Refusal('The active Vercel account changed. Open a new request.');
+      } else if (await who(signal) !== scope.githubUser) throw new Refusal('The active GitHub account changed. Open a new request.');
     };
     await sameUser();
     d = await post(item, 'use', signal);
     if (d.state !== 'approved') return summary(d);
     signal?.throwIfAborted();
+    if ('provider' in scope) {
+      const preview = previewResult.parse(await deps.findPreview(scope.team, scope.project, signal)
+        .catch(() => { throw new Refusal('Vercel could not list previews. Check the selected team, project and account.'); }));
+      await sameUser();
+      const receipt = await post(item, 'receipt', signal, preview);
+      if (receipt.state !== 'approved') return summary(receipt);
+      if (receipt.reads <= d.reads || !receipt.lastReadAt || receipt.result?.url !== preview.url) {
+        throw new Refusal('CMEM Cloud did not confirm the preview result.');
+      }
+      return { ...summary(receipt), preview };
+    }
+    const { repo, runId } = scope;
     const data = await deps.github('repos/' + repo + '/actions/runs/' + runId, signal)
       .catch(() => { throw new Refusal('GitHub could not read this run. Check its ID and the approved account’s Actions access.'); });
     await sameUser();
@@ -224,11 +291,11 @@ export function createCookieJar(deps: Dependencies) {
     if (receipt.reads <= d.reads || !receipt.lastReadAt) throw new Refusal('CMEM Cloud did not confirm the read.');
     return { ...summary(receipt), run: { status: run.status, conclusion: run.conclusion } };
   }
-  return { request, read };
+  return { request, preview, read };
 }
 
 export function cookieJarTools(agent: Dependencies['agent'], worker: Dependencies['worker']) {
-  const jar = createCookieJar({ agent, worker, credentials: cloudAccount, fetch: globalThis.fetch, github });
+  const jar = createCookieJar({ agent, worker, credentials: cloudAccount, fetch: globalThis.fetch, github, vercelUser, findPreview });
   function handler(action: typeof jar.read | typeof jar.request) {
     return async (args: unknown, signal?: AbortSignal) => {
       try { return mcpTextResult(JSON.stringify(await action(args, signal))); }
@@ -240,7 +307,9 @@ export function cookieJarTools(agent: Dependencies['agent'], worker: Dependencie
   return [
     { name: 'cookie_jar_request', description: 'Ask the owner on cmem.ai to approve repeated status reads of one GitHub Actions run. Share the returned phone link, then use cookie_jar_read on this same connection. Keep the purpose free of secrets.',
       inputSchema: z.toJSONSchema(REQUEST), handler: handler(jar.request) },
-    { name: 'cookie_jar_read', description: 'Read the exact approved run or return its decision. Optionally wait for push for up to 86400 seconds if the host keeps calls open. A pending decision can be resumed with this ID on this same connection.',
+    { name: 'cookie_jar_preview', description: 'Find the newest ready Vercel preview for a team and project through a phone-approved read. Share the returned cmem.ai link if pending, then call cookie_jar_read with the returned ID and waitSeconds on this connection. Identical requests reuse the existing pass. Keep the purpose free of secrets.',
+      inputSchema: z.toJSONSchema(PREVIEW), handler: handler(jar.preview) },
+    { name: 'cookie_jar_read', description: 'Read the approved GitHub run status or Vercel preview URL (null if none is ready), or return the decision. Optionally wait for push for up to 86400 seconds if the host keeps calls open. A pending decision can be resumed with this ID on this same connection.',
       inputSchema: z.toJSONSchema(READ), handler: handler(jar.read) },
   ];
 }

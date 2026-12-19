@@ -2,6 +2,7 @@ import { describe, expect, it } from 'bun:test';
 import { createCookieJar, cookieJarTools } from '../../src/servers/cookie-jar.js';
 
 const input = { repo: 'garden/app', runId: '123', purpose: 'Check preview build', minutes: 60 };
+const lookup = { team: 'garden', project: 'app', purpose: 'Find a ready preview', minutes: 60 };
 const runPath = 'repos/garden/app/actions/runs/123';
 function fixture() {
   const ops: string[] = [], paths: string[] = [];
@@ -10,6 +11,14 @@ function fixture() {
   const f = {
     ops, paths, owner: 'first', login: 'dev', worker: true, state: 'pending', streams: 0,
     expiresAt: createdAt + 3_600_000, tamper: false, stopAt: '', newLoginAfterRead: false, wrongRun: false,
+    url: 'https://app-1842-garden.vercel.app' as string | null, grantedMinutes: undefined as number | undefined,
+    wrongReceipt: false,
+    async vercelUser() { paths.push('vercelUser'); return f.login; },
+    async findPreview(team: string, project: string) {
+      paths.push(team + '/' + project);
+      if (f.newLoginAfterRead) f.login = 'different';
+      return { url: f.url };
+    },
     onStream: () => new Response('event: ready\ndata: {}\n\n', { headers: { 'Content-Type': 'text/event-stream' } }),
     async github(path: string) {
       paths.push(path);
@@ -35,19 +44,25 @@ function fixture() {
       ops.push(body.op);
       if (body.op === 'request') {
         saved = body;
-        expect(saved.terms).toEqual({ ...input, githubUser: 'dev', agent: 'MCP example' });
+        if (!saved.terms.provider) expect(saved.terms).toEqual({ ...input, githubUser: 'dev', agent: 'MCP example' });
         expect(saved.nonce).toMatch(/^[\w-]{43}$/);
-      } else expect(body).toEqual({ id: saved.id, op: body.op, nonce: saved.nonce });
+      } else expect(body).toEqual({
+        id: saved.id, op: body.op, nonce: saved.nonce,
+        ...(saved.terms.provider && body.op === 'receipt' && { result: { url: f.url } }),
+      });
       if (body.op === f.stopAt) f.state = 'revoked';
       if (body.op === 'receipt' && f.state === 'approved') ++reads;
       return Response.json({
         id: saved.id, terms: f.tamper ? { ...saved.terms, runId: '3344' } : saved.terms,
+        grantedMinutes: f.grantedMinutes,
+        result: f.wrongReceipt ? { url: 'https://other.vercel.app' } : body.result,
         state: f.state, createdAt, expiresAt: f.expiresAt, reads, lastReadAt: reads ? Date.now() : null,
       });
     },
   };
   const jar = createCookieJar({
     agent: () => 'MCP example', worker: () => f.worker, credentials: () => ({ userId: f.owner, token: 'fixture-only' }),
+    vercelUser: () => f.vercelUser(), findPreview: (team, project) => f.findPreview(team, project),
     github: path => f.github(path), fetch: (url, init) => f.fetch(url, init),
   });
   return Object.assign(f, jar, { saved: () => saved });
@@ -67,6 +82,16 @@ describe('agent-scoped GitHub Actions status', () => {
     expect(f.saved()).toEqual(first);
     expect(f.ops).toEqual(['request','request']);
     expect((await f.read({id})).state).toBe('pending');
+  });
+
+  it('reuses an identical pending or approved GitHub request after checking the decision', async () => {
+    const f = fixture();
+    const { id } = await f.request(input);
+    expect(await f.request(input)).toMatchObject({ id, state: 'pending' });
+    f.state = 'approved';
+    expect(await f.request(input)).toMatchObject({ id, state: 'approved' });
+    expect(f.ops).toEqual(['request', 'status', 'status']);
+    expect(f.paths).not.toContain(runPath);
   });
 
   it('does not read until authenticated use, and returns only a receipted result', async () => {
@@ -201,5 +226,102 @@ describe('agent-scoped GitHub Actions status', () => {
     const result = await request.handler(input);
     expect(result.isError).toBe(true);
     expect(JSON.stringify(result)).not.toContain('private data');
+  });
+});
+
+describe('agent-scoped Vercel preview', () => {
+  it('coalesces identical requests and returns only the ready URL confirmed by the receipt', async () => {
+    const f = fixture();
+    const [a, b] = await Promise.all([f.preview(lookup), f.preview(lookup)]);
+    expect(a).toEqual(b);
+    expect(f.saved().terms).toEqual({ ...lookup, provider: 'vercel', vercelUser: 'dev', agent: 'MCP example' });
+    expect(f.ops).toEqual(['request', 'status']);
+    const { id } = a;
+    expect(await f.read({ id })).toMatchObject({ state: 'pending' });
+    expect(f.paths).not.toContain('garden/app');
+    f.grantedMinutes = 15;
+    f.expiresAt = Date.now() + 900_000;
+    f.onStream = () => {
+      f.state = 'approved';
+      return new Response('event: ready\ndata: {}\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+    };
+    const read = await f.read({ id, waitSeconds: 3 });
+    expect(read).toMatchObject({ id, state: 'approved', preview: { url: f.url } });
+    expect(f.paths.slice(-3)).toEqual(['vercelUser', 'garden/app', 'vercelUser']);
+    expect(f.ops.slice(-2)).toEqual(['use', 'receipt']);
+    expect(await f.preview(lookup)).toMatchObject({ id, state: 'approved' });
+    f.url = null;
+    expect(await f.read({ id })).toMatchObject({ id, preview: { url: null } });
+    f.state = 'revoked';
+    expect(await f.preview(lookup)).toMatchObject({ id, state: 'revoked' });
+    expect(f.ops.filter(x => x === 'request')).toHaveLength(1);
+  });
+
+  it('requires a new decision for a changed project, purpose, duration or user', async () => {
+    const f = fixture();
+    const { id } = await f.preview(lookup);
+    for (const change of [{ project: 'other' }, { team: 'other' }, { purpose: 'Another task' }, { minutes: 15 }]) {
+      expect((await f.preview({ ...lookup, ...change })).id).not.toBe(id);
+    }
+    f.login = 'second';
+    expect((await f.preview(lookup)).id).not.toBe(id);
+    expect(f.ops).toHaveLength(6);
+  });
+
+  it('rejects invalid targets before checking the Vercel account', async () => {
+    const f = fixture();
+    for (const change of [{team:'-bad'}, {project:'../x'}, {project:'--token'}, {project:'A'}, {team:'a'.repeat(64)},
+      {minutes:30}, {purpose:''}, {extra:1}]) await expect(f.preview({ ...lookup, ...change })).rejects.toThrow();
+    expect(f.paths).toEqual([]);
+    expect(f.ops).toEqual([]);
+  });
+
+  it('rejects changes to owner duration and account before looking up a preview', async () => {
+    const f = fixture();
+    const { id } = await f.preview(lookup);
+    f.state = 'approved';
+    f.grantedMinutes = 240;
+    await expect(f.read({ id })).rejects.toThrow('duration');
+    f.grantedMinutes = 15;
+    await expect(f.read({ id })).rejects.toThrow('duration');
+    f.expiresAt = Date.now() + 60_000;
+    f.login = 'second';
+    await expect(f.read({ id })).rejects.toThrow('account changed');
+    expect(f.paths).not.toContain('garden/app');
+  });
+
+  it('rejects a changed account after lookup, prior to a receipt', async () => {
+    const f = fixture();
+    const { id } = await f.preview(lookup);
+    f.state = 'approved';
+    f.newLoginAfterRead = true;
+    await expect(f.read({ id })).rejects.toThrow('account changed');
+    expect(f.ops).not.toContain('receipt');
+  });
+
+  it('rejects unexpected URL shapes and inconsistent receipts', async () => {
+    const f = fixture();
+    const { id } = await f.preview(lookup);
+    f.state = 'approved';
+    for (const url of ['http://x.vercel.app', 'https://x.y.vercel.app', 'https://x.vercel.app?test',
+      'https://x.vercel.app/', 'https://x.vercel.app.example', 'https://example.com@x.vercel.app']) {
+      f.url = url;
+      await expect(f.read({ id })).rejects.toThrow();
+    }
+    expect(f.ops).not.toContain('receipt');
+    f.url = 'https://app-1842.vercel.app';
+    f.wrongReceipt = true;
+    await expect(f.read({ id })).rejects.toThrow('confirm');
+  });
+
+  it.each(['use', 'receipt'])('suppresses preview upon revocation at %s', async op => {
+    const f = fixture();
+    const { id } = await f.preview(lookup);
+    f.state = 'approved';
+    f.stopAt = op;
+    const read = await f.read({ id });
+    expect(read.state).toBe('revoked');
+    expect(read).not.toHaveProperty('preview');
+    expect(f.paths.includes('garden/app')).toBe(op === 'receipt');
   });
 });

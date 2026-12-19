@@ -213,6 +213,8 @@ describe('MCP tool inputSchema declarations', () => {
       const keys = (name: string) => Object.keys(listed.get(name)?.inputSchema.properties ?? {});
       expect(tools.has('cookie_jar_request')).toBe(false);
       expect(tools.has('cookie_jar_read')).toBe(false);
+      expect(tools.has('cookie_jar_preview')).toBe(false);
+      expect(keys('cookie_jar_preview')).toEqual(['team', 'project', 'purpose', 'minutes']);
       expect(keys('cookie_jar_request')).toEqual(['repo', 'runId', 'purpose', 'minutes']);
       expect(keys('cookie_jar_read')).toEqual(['id', 'waitSeconds']);
       const refused = await client.callTool({ name: 'cookie_jar_read', arguments: { id: 'unknown' } });
