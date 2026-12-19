@@ -1,0 +1,148 @@
+{
+  "id": "openclaw-claude-mem",
+  "name": "Claude-Mem Memory",
+  "description": "Local SQLite FTS5 memory provider compatible with Claude-Mem, featuring provenance quarantine, Git projectKey isolation, preference superseding, and bounded 2s session_end drain.",
+  "categories": [
+    "memory"
+  ],
+  "kind": "memory",
+  "activation": {
+    "onStartup": false
+  },
+  "contracts": {
+    "tools": [
+      "memory_search",
+      "memory_get",
+      "memory_store",
+      "memory_forget"
+    ]
+  },
+  "toolMetadata": {
+    "memory_get": {
+      "replaySafe": true
+    },
+    "memory_search": {
+      "loading": "always"
+    },
+    "memory_store": {
+      "sideEffecting": true
+    },
+    "memory_forget": {
+      "sideEffecting": true
+    }
+  },
+  "uiHints": {
+    "dbPath": {
+      "label": "SQLite Database Path",
+      "placeholder": "~/.openclaw/memory/claude-mem.sqlite",
+      "help": "Path to the local Claude-Mem-compatible SQLite database file."
+    },
+    "autoCapture": {
+      "label": "Auto-Capture",
+      "help": "Automatically capture durable owner/agent decisions and preferences during session_end."
+    },
+    "autoRecall": {
+      "label": "Auto-Recall",
+      "help": "Automatically inject relevant project-scoped memories on before_prompt_build."
+    },
+    "strictProjectIsolation": {
+      "label": "Strict Project Isolation",
+      "help": "When activeProjectKeys are provided, restrict results to matching repositories plus global preferences."
+    },
+    "quarantineUntrusted": {
+      "label": "Quarantine Untrusted Input",
+      "help": "Automatically quarantine untrusted or network-tainted observations and prompt-injection payloads."
+    },
+    "sessionEndDrainBudgetMs": {
+      "label": "Session-End Drain Budget (ms)",
+      "placeholder": "2000",
+      "advanced": true,
+      "help": "Maximum milliseconds allowed for session_end transcript extraction and SQLite flush (capped at 2000ms)."
+    },
+    "recallMaxChars": {
+      "label": "Recall Max Chars",
+      "placeholder": "1200",
+      "advanced": true,
+      "help": "Maximum characters returned per recalled memory excerpt."
+    },
+    "captureMaxChars": {
+      "label": "Capture Max Chars",
+      "placeholder": "4000",
+      "advanced": true,
+      "help": "Maximum characters accepted by memory_store."
+    }
+  },
+  "configGroups": [
+    {
+      "id": "storage",
+      "title": "Storage",
+      "order": 10,
+      "properties": [
+        "dbPath"
+      ]
+    },
+    {
+      "id": "memory-policy",
+      "title": "Memory policy & security",
+      "order": 20,
+      "properties": [
+        "strictProjectIsolation",
+        "quarantineUntrusted",
+        "sessionEndDrainBudgetMs"
+      ]
+    },
+    {
+      "id": "memory-lifecycle",
+      "title": "Auto-capture & recall",
+      "order": 30,
+      "properties": [
+        "autoCapture",
+        "autoRecall",
+        "captureMaxChars",
+        "recallMaxChars"
+      ]
+    }
+  ],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "dbPath": {
+        "type": "string",
+        "minLength": 1
+      },
+      "autoCapture": {
+        "type": "boolean"
+      },
+      "autoRecall": {
+        "type": "boolean"
+      },
+      "strictProjectIsolation": {
+        "type": "boolean"
+      },
+      "quarantineUntrusted": {
+        "type": "boolean"
+      },
+      "sessionEndDrainBudgetMs": {
+        "type": "integer",
+        "minimum": 100,
+        "maximum": 2000
+      },
+      "captureMaxChars": {
+        "type": "integer",
+        "minimum": 100,
+        "maximum": 65536
+      },
+      "recallMaxChars": {
+        "type": "integer",
+        "minimum": 100,
+        "maximum": 16384
+      }
+    }
+  },
+  "recommendedPrompts": [
+    "Check whether Claude-Mem memory is ready and report observation counts and quarantined items.",
+    "Find the latest architectural decisions for this repository without changing them.",
+    "Remember our updated preference or project decision with provenance."
+  ]
+}
