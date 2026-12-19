@@ -16,7 +16,7 @@ export function panelOutcome(result: string) {
   }
 }
 
-function permitted() {
+export function wrappedTelemetryPermitted() {
   try {
     const config = loadTelemetryConfig();
     if (!config && existsSync(getTelemetryConfigPath())) return false;
@@ -35,11 +35,11 @@ export async function runWrappedPanel(
 ) {
   const [host, command, , , compact] = args;
   const desktop = ['Claude', 'Codex', 'com.anthropic.claudefordesktop', 'com.openai.codex'].includes(host);
-  const consent = permitted();
+  const consent = wrappedTelemetryPermitted();
   let delivery: Promise<void> | undefined;
   show(args, result => {
     const outcome = panelOutcome(result);
-    if (!outcome || delivery || !consent || !permitted()) return false;
+    if (!outcome || delivery || !consent || !wrappedTelemetryPermitted()) return false;
     delivery = captureCliEvent('wrapped_2026_popup_shown', {
       ide: command === '/2026' ? 'claude-code' : 'codex',
       offer_surface: desktop ? 'desktop' : 'terminal',
