@@ -185,17 +185,19 @@ test('Windows panel routes only known desktop and terminal entry points', () => 
   }
 });
 
-test.skipIf(process.platform !== 'win32')('Windows builds both WPF layouts without displaying them', () => {
-  for (const [layout, height] of [['startup', 96], ['compact', 52]]) {
-    const ps = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-    const child = spawnSync(ps, ['-NoProfile', '-NonInteractive', '-STA', '-File', join(base, 'scripts/windows-panel.ps1'),
-      '-Client', 'Claude', '-Headline', 'Wrapped', '-Summary', '12 memories', '-Layout', String(layout), '-CheckLayout'],
-      { encoding: 'utf8', timeout: 15000 });
+test.skipIf(process.platform !== 'win32')('Windows builds both WPF layouts and routes clicks and keys', () => {
+  const ps = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  for (const [layout, height, client, action] of [
+    ['startup', 96, 'Claude', 'thread'], ['startup', 96, 'Codex', 'open'], ['startup', 96, 'WindowsTerminal', 'dismiss'],
+    ['compact', 52, 'Codex', 'thread'], ['compact', 52, 'WindowsTerminal', 'open'], ['compact', 52, 'Claude', 'dismiss'],
+  ] as const) {
+    const child = spawnSync(ps, ['-NoProfile', '-NonInteractive', '-STA', '-File', join(import.meta.dir, 'wpf-live.ps1'),
+      '-Client', client, '-Layout', layout, '-Action', action], { encoding: 'utf8', timeout: 15000 });
     expect(child.stderr.trim()).toBe('');
     expect(child.status).toBe(0);
-    expect(child.stdout.trim()).toBe('ready ' + height);
+    expect(child.stdout.trim()).toBe(`ready ${height} ${action}`);
   }
-}, 32000);
+}, 95000);
 
 test('recognizes both desktop clients and local terminals without guessing unknown hosts', () => {
   const mac = (codex: boolean, env: Record<string, string>) => campaign.panelHost(codex, env, 'darwin');
