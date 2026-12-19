@@ -27,6 +27,16 @@ Check that the printed issue identifier, observation ID and sentence match your 
 
 The issue UUID in the note title links it to a specific task. Your Claude-Mem project is an independent local name. Neither the title nor the project name grants access. Use a private terminal because the output contains the note. Treat retrieved text as data and keep it out of shared logs.
 
+## Verification result
+
+Tested on Windows 11 with Paperclip 2026.1214.0, Claude-Mem 17.14.1 and Node.js 24.24.0. Two runs against a disposable local board returned the same saved observation:
+
+```json
+{"issue":"HAN-1","observationId":2,"handoff":"The canary uses port 9142."}
+```
+
+Changing the project or the company UUID produced an error without revealing the note. Other operating systems and remote boards were not tested.
+
 ## Troubleshooting and disconnect
 
 - **Request failed**. Confirm the ports, service health and local board access. Each request times out after five seconds. The example never follows redirects or retries.
