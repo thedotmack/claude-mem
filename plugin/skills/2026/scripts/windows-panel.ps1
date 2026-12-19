@@ -100,16 +100,20 @@ $ui.Keys.Add_LostKeyboardFocus({
     $ui.Recap.Content = 'View recap'; $ui.Recap.FontSize = 14
     $ui.Dismiss.Content = [char]0xd7; $ui.Dismiss.FontSize = 18
 })
-$ui.Keys.Add_PreviewKeyDown({
-    param($sender,$eventArgs)
-    if ([Windows.Input.Keyboard]::Modifiers -ne 'None') { return }
-    if ($eventArgs.Key -eq 'Escape') { $window.Tag = 'dismiss' }
-    elseif ($eventArgs.Key -eq 'Return') {
-        $eventArgs.Handled = $true
-        if (!$sender.Text) { $window.Tag = 'thread' }
-        elseif ($sender.Text -ceq '/2026' -or ($Client -ne 'Claude' -and $sender.Text -ceq '$claude-mem:2026')) { $window.Tag = 'open' }
+# Handle the preview before the text editor can consume Return. Only the
+# shortcut field owns these keys, never a button or the host's composer.
+$window.Add_PreviewKeyDown({
+    param($sender, $keyArgs)
+    if ($keyArgs.OriginalSource -ne $ui.Keys) { return }
+    if ($keyArgs.KeyboardDevice.Modifiers -ne [Windows.Input.ModifierKeys]::None) { return }
+    if ($keyArgs.Key -eq [Windows.Input.Key]::Escape) { $window.Tag = 'dismiss' }
+    elseif ($keyArgs.Key -eq [Windows.Input.Key]::Return) {
+        $keyArgs.Handled = $true
+        $typed = $ui.Keys.Text
+        if (!$typed) { $window.Tag = 'thread' }
+        elseif ($typed -ceq '/2026' -or ($Client -ne 'Claude' -and $typed -ceq '$claude-mem:2026')) { $window.Tag = 'open' }
     }
-    if ($window.Tag) { $eventArgs.Handled = $true; $window.Close() }
+    if ($window.Tag) { $keyArgs.Handled = $true; $window.Close() }
 })
 if ($CheckLayout) {
     $window.Content.Measure([Windows.Size]::new(738,$ui.Card.Height))

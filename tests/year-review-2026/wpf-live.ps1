@@ -29,8 +29,11 @@ try {
         $key = if ($Action -eq 'dismiss') { [Windows.Input.Key]::Escape } else { [Windows.Input.Key]::Return }
         if ($Action -eq 'open') { $ui.Keys.Text = '/2026' }
         $keyEvent = [Windows.Input.KeyEventArgs]::new([Windows.Input.Keyboard]::PrimaryDevice, $source, 0, $key)
-        $keyEvent.RoutedEvent = [Windows.Input.Keyboard]::PreviewKeyDownEvent
+        $keyEvent.RoutedEvent = [Windows.UIElement]::PreviewKeyDownEvent
+        $keyEvent.Source = $ui.Keys
+        [Console]::WriteLine("Dispatch $($keyEvent.Key) modifiers=$($keyEvent.KeyboardDevice.Modifiers) source=$($keyEvent.OriginalSource.Name)")
         $ui.Keys.RaiseEvent($keyEvent)
+        [Console]::WriteLine("Handled=$($keyEvent.Handled) result=$($window.Tag) visible=$($window.IsVisible)")
     }
     if ($window.IsVisible -or $window.Tag -ne $Action) { throw "Failed $Layout action $Action" }
     Write-Output "$ready $($window.Tag)"
