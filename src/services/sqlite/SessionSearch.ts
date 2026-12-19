@@ -1237,17 +1237,23 @@ export class SessionSearch {
     const normalized = normalizePath(filePath);
     if (isFolder && normalized === '.') return ['%'];
 
-    const escape = (value: string) => value.replace(/[\\%_]/g, '\\$&');
+    const pathPattern = (value: string) => {
+      const literal = value.replace(/[\\%_]/g, '\\$&');
+      // isDirectChild collapses repeated separators. Let folder candidates
+      // through even if the stored path has more than one slash here. The
+      // full direct-child check still runs before ranking or pagination.
+      return isFolder ? literal.replaceAll('/', '/%') : literal;
+    };
     const variants = [filePath.replaceAll('\\', '/'), normalized];
-    const patterns = [...new Set(variants)].map(value => `%${escape(value)}%`);
+    const patterns = [...new Set(variants)].map(value => `%${pathPattern(value)}%`);
     if (!isFolder || !/^([A-Za-z]:)?[\\/]/.test(filePath)) {
       return patterns;
     }
     const segments = normalized.split('/').filter(segment => segment.length > 0);
     const firstRelativeSegment = /^[A-Za-z]:$/.test(segments[0] ?? '') ? 1 : 0;
     for (let start = firstRelativeSegment; start < segments.length; start += 1) {
-      const prefix = escape(segments.slice(start).join('/') + '/');
-      patterns.push(`${prefix}%`, `./${prefix}%`);
+      const prefix = pathPattern(segments.slice(start).join('/'));
+      patterns.push(`${prefix}/%`, `./%${prefix}/%`);
     }
     return patterns;
   }
