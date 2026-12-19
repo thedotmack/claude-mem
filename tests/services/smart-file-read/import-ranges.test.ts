@@ -36,6 +36,12 @@ describe('smart outline import ranges', () => {
     expect(imports[0]).toContain(' … ');
     expect(imports[0]).toEndWith('exportedName39, } from "@example/library";');
   }, 120000);
+  test('keeps whole characters at both ends of a shortened import', () => {
+    const head = 'import "'.padEnd(139, 'a');
+    const tail = 'module";'.padStart(54, 'b');
+    const source = head + '🪐/middle/🪐' + tail;
+    expect(parseFile(source, 'imports.js').imports).toEqual([head + ' … ' + tail]);
+  }, 120000);
   test('collapses a Go import ( … ) group to one outline line', () => {
     const parsed = parseFile('package main\nimport (\n\t"fmt"\n\t"os"\n)\nfunc main() {}\n', 'main.go');
     expect(parsed.imports).toEqual(['import ( "fmt" "os" )']);

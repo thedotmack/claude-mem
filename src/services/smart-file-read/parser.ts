@@ -760,7 +760,12 @@ const LANGUAGE_CONTAINER_KINDS: Partial<Record<string, ReadonlySet<CodeSymbol["k
   haskell: new Set(["function"]),
 };
 
-function extractSignatureFromLines(lines: string[], startRow: number, endRow: number, maxLen: number = 200, startCol: number = 0): string {
+// Outline limits count UTF-16 code units. Leave a split character out of the preview.
+function outlinePrefix(text: string, length: number): string {
+  return text.slice(0, length).replace(/[\uD800-\uDBFF]$/, "");
+}
+
+function extractSignatureFromLines(lines: string[], startRow: number, endRow: number, startCol: number): string {
   const firstLine = Buffer.from(lines[startRow] || "").subarray(startCol).toString();
   let sig = firstLine;
 
@@ -772,9 +777,7 @@ function extractSignatureFromLines(lines: string[], startRow: number, endRow: nu
     }
   }
 
-  sig = sig.replace(/\s*[{:]\s*$/, "").trim();
-  if (sig.length > maxLen) sig = sig.slice(0, maxLen - 3) + "...";
-  return sig;
+  return sig.replace(/\s*[{:]\s*$/, "").trim();
 }
 
 // `#` opens a line comment only in these languages. Elsewhere a `#` line is
@@ -1120,7 +1123,7 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
         // rows. Keep both ends, because an import's module source comes last.
         const importText = captureText(lines, cap);
         imports.push(importText.length > 200
-          ? `${importText.slice(0, 140)} … ${importText.slice(-55)}`
+          ? `${outlinePrefix(importText, 140)} … ${importText.slice(-55).replace(/^[\uDC00-\uDFFF]/, "")}`
           : importText);
       }
     }
@@ -1240,8 +1243,7 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
       || kindCapture.tag === "c_declaration") {
       // These declarations end at their semicolon; there is no function body
       // from which the generic signature extractor could infer a boundary.
-      const declaration = captureText(lines, decoratedRanges.get(`${startRow}:${kindCapture.startCol}`) ?? kindCapture);
-      signature = declaration.length > 200 ? declaration.slice(0, 197) + "..." : declaration;
+      signature = captureText(lines, decoratedRanges.get(`${startRow}:${kindCapture.startCol}`) ?? kindCapture);
     } else if (language === "markdown" && kind === "section") {
       // Setext heading paragraphs include a trailing newline (and can span
       // lines), so the CLI prints only their range, without a `text` value.
@@ -1273,7 +1275,6 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
           || (c.endRow === last.endRow && c.endCol > last.endCol) ? c : last, undefined)
         ?? nameCapture ?? kindCapture;
       signature = captureText(lines, { ...kindCapture, endRow: end.endRow, endCol: end.endCol });
-      if (signature.length > 200) signature = signature.slice(0, 197) + "...";
     } else {
       // Export wrappers start before their direct declaration. Preserve only
       // the export keywords that end that prefix: decorators belong to the
@@ -1297,8 +1298,7 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
       if (kindCapture.tag === "ts_signature") {
         // A declared function has no body. Braces in its parameter or return
         // types belong to the signature, which can span multiple lines.
-        const declaration = exportPrefix + captureText(lines, kindCapture);
-        signature = declaration.length > 200 ? declaration.slice(0, 197) + "..." : declaration;
+        signature = exportPrefix + captureText(lines, kindCapture);
       } else if (match.captures.some(c => c.tag === "native_signature")) {
         // Parameter patterns, defaults, annotations and return types can all
         // contain braces. Only the parsed body marks the end of the header.
@@ -1315,11 +1315,12 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
         // Each comma-separated function variable starts at its own declarator,
         // while retaining the shared const/let/var keyword and export prefix.
         signature = exportPrefix + (prefix ? captureText(lines, prefix) + " " : "") + header;
-        if (signature.length > 200) signature = signature.slice(0, 197) + "...";
       } else {
-        signature = exportPrefix + extractSignatureFromLines(lines, startRow, endRow,
-          200 - exportPrefix.length, kindCapture.startCol);
+        signature = exportPrefix + extractSignatureFromLines(lines, startRow, endRow, kindCapture.startCol);
       }
+    }
+    if (language !== "markdown" && signature.length > 200) {
+      signature = outlinePrefix(signature, 197) + "...";
     }
 
     const commentStartRow = kindCapture.tag === "c_declaration"
