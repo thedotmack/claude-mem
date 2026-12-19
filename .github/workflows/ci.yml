@@ -254,14 +254,14 @@ jobs:
         working-directory: services/sync-api
         run: bun install --frozen-lockfile
 
-      # Select only suites that read the Postgres test URL. The other server
-      # and storage suites already run in the root lanes.
+      # Select only suites that read the Postgres test URL. The other suites
+      # already run in the root lanes.
       - name: Server and storage tests (Postgres)
         env:
           CLAUDE_MEM_DATA_DIR: ${{ runner.temp }}/claude-mem-generation-data
           CLAUDE_MEM_TEST_POSTGRES_URL: ${{ env.DATABASE_URL }}
         run: |
-          mapfile -t postgres_tests < <(git grep -l -F 'process.env.CLAUDE_MEM_TEST_POSTGRES_URL' -- tests/server tests/storage tests/cli/server-jobs.test.ts tests/compat)
+          mapfile -t postgres_tests < <(git grep -l -F 'process.env.CLAUDE_MEM_TEST_POSTGRES_URL' -- tests/server tests/storage tests/cli/server-jobs.test.ts tests/compat tests/context)
           test "${#postgres_tests[@]}" -gt 0
           bun test "${postgres_tests[@]/#/./}"
 
