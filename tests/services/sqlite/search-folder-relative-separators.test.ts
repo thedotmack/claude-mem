@@ -75,3 +75,31 @@ for (const query of ['src/feature', './src/feature', '.\\src\\feature', '/repo/s
       .toEqual([read.summary, edited.summary, plain.summary, mixed.summary]);
   });
 }
+
+test('repeated separators reach the direct-child check before folder pagination', async () => {
+  store = new SessionStore(':memory:');
+  const read = seed('.//src///feature/read.ts', 'read');
+  const edited = seed('C:\\repo\\src\\/feature\\edit.ts', 'edited', true);
+  seed('src//feature/nested/deep.ts', 'nested');
+  seed('lib//feature/sibling.ts', 'sibling');
+  seed('src//feature/foreign.ts', 'foreign', false, 'other');
+  const search = new SessionSearch(store.db);
+  const orchestrator = new SearchOrchestrator(search, store, null);
+  const options = { project: 'project', isFolder: true };
+  for (const folder of ['src/feature', 'C:\\repo\\src\\feature']) {
+    const page = await orchestrator.findByFile(folder, { ...options, limit: 1, offset: 1 });
+    expect(page.observations.map(row => row.id)).toEqual([read.observation]);
+    expect(page.sessions.map(row => row.id)).toEqual([read.summary]);
+    expect(search.findFileObservationIds(folder, options)).toEqual(new Set([read.observation, edited.observation]));
+  }
+});
+
+test('a relative folder still requires every segment of the requested path', async () => {
+  store = new SessionStore(':memory:');
+  const child = seed('src/feature/read.ts', 'child');
+  seed('feature/other.ts', 'shorter');
+  const search = new SessionSearch(store.db);
+  const result = search.findByFile('src/feature', { project: 'project', isFolder: true });
+  expect(result.observations.map(row => row.id)).toEqual([child.observation]);
+  expect(result.sessions.map(row => row.id)).toEqual([child.summary]);
+});
