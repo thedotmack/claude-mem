@@ -6,13 +6,15 @@ import {
   isCategoryRequested,
   ObservationSearchResult,
   SessionSummarySearchResult,
-  UserPromptSearchResult
+  UserPromptSearchResult,
+  SearchCategory
 } from '../types.js';
 import { SessionSearch } from '../../../sqlite/SessionSearch.js';
 import { slowContextReadFields, type ContextReadWorkerClient } from '../../../context/ContextReadWorkerClient.js';
 import { logger } from '../../../../utils/logger.js';
 
-export type KeywordSearchReader = Pick<ContextReadWorkerClient, 'searchObservations' | 'searchSessions' | 'searchUserPrompts'>;
+export type KeywordSearchReader = Pick<ContextReadWorkerClient, 'searchObservations' | 'searchSessions' | 'searchUserPrompts'>
+  & Partial<Pick<ContextReadWorkerClient, 'searchObservationsWithMatch' | 'searchSessionsWithMatch'>>;
 
 export class SQLiteSearchStrategy {
   constructor(private sessionSearch: SessionSearch, private keywordReader: KeywordSearchReader | null = null) {}
@@ -79,23 +81,38 @@ export class SQLiteSearchStrategy {
     // meaning. Keep their potentially expensive keyword scans on the same
     // reader used by SearchManager's keyword-only path.
     const reader = this.keywordReader;
+    const keywordWidened: Partial<Record<SearchCategory, boolean>> = {};
+    const mayWiden = typeof query === 'string'
+      && (query.match(/\S+/g) ?? []).filter(token => /[\p{L}\p{N}]/u.test(token)).length >= 3;
+    const read = async <T>(
+      category: SearchCategory,
+      options: Record<string, any>,
+      withMatch: 'searchObservationsWithMatch' | 'searchSessionsWithMatch' | undefined,
+      rows: 'searchObservations' | 'searchSessions' | 'searchUserPrompts',
+    ): Promise<T[]> => {
+      const source: any = reader ?? this.sessionSearch;
+      if (mayWiden && withMatch && typeof source[withMatch] === 'function') {
+        const result = await source[withMatch](query, options);
+        if (result.widened) keywordWidened[category] = true;
+        return result.rows;
+      }
+      return await source[rows](query, options);
+    };
     if (obsOptions) {
-      observations = reader ? await reader.searchObservations(query, obsOptions)
-        : this.sessionSearch.searchObservations(query, obsOptions);
+      observations = await read('observations', obsOptions, 'searchObservationsWithMatch', 'searchObservations');
     }
     if (searchSessions) {
-      sessions = reader ? await reader.searchSessions(query, baseOptions)
-        : this.sessionSearch.searchSessions(query, baseOptions);
+      sessions = await read('sessions', baseOptions, 'searchSessionsWithMatch', 'searchSessions');
     }
     if (searchPrompts) {
-      prompts = reader ? await reader.searchUserPrompts(query, baseOptions)
-        : this.sessionSearch.searchUserPrompts(query, baseOptions);
+      prompts = await read('prompts', baseOptions, undefined, 'searchUserPrompts');
     }
 
     return {
       results: { observations, sessions, prompts },
       usedVector: false,
-      strategy: 'sqlite'
+      strategy: 'sqlite',
+      ...(Object.keys(keywordWidened).length > 0 && { keywordWidened }),
     };
   }
 
