@@ -11,7 +11,7 @@ import { logger } from '../../utils/logger.js';
 import { defaultEmbeddingThreads } from './LocalEmbedder.js';
 import type { RemoteEmbedder } from './RemoteEmbedder.js';
 import type { EmbeddingHostDocumentOutcome, EmbeddingHostInput, EmbeddingHostReply, EmbeddingHostRequest } from './embedding-host.js';
-import { LOAD_RETRY_MS, type EmbeddingModelName } from './models.js';
+import { LOAD_RETRY_MS, type EmbeddingModelName, type WorkerModelDtype } from './models.js';
 import { ensureVectorRuntime, isStandaloneVectorRuntime } from './runtime.js';
 
 type HostProcess = Pick<Bun.Subprocess, 'pid' | 'send' | 'kill' | 'exited'>;
@@ -128,12 +128,15 @@ export class EmbeddingService {
   private hostEntry: string | undefined;
   private failure: { error: EmbeddingHostError; at: number } | undefined;
   private modelLoaded = false;
+  private probeNoticeLogged = false;
   private lastDownloadAnnounced: string | undefined;
   private lastRestartAt = -Infinity;
   private disposed = false;
 
   constructor(private readonly options: {
     model: EmbeddingModelName;
+    /** Weight precision for the host to load; must be a dtype pinned for the model. */
+    dtype?: WorkerModelDtype;
     remote?: RemoteEmbedder;
     idleMs?: number;
     requestTimeoutMs?: number;
@@ -337,6 +340,7 @@ export class EmbeddingService {
         this.runtimeDir,
         join(resolveDataDir(), 'models'),
         String(threads),
+        this.options.dtype ?? '',
       ], {
         niceness: this.options.niceness ?? DEFAULT_EMBEDDING_PROCESS_NICE,
         env: spawnEnv,
@@ -376,6 +380,15 @@ export class EmbeddingService {
       if (reply.file !== this.lastDownloadAnnounced) {
         this.lastDownloadAnnounced = reply.file;
         logger.info('SEARCH', 'Downloading search model file', { file: reply.file });
+      }
+      return;
+    }
+    // The host answers 'notice' once per process, outside any request, when a
+    // probe found something the user should know about.
+    if (reply.type === 'notice') {
+      if (!this.probeNoticeLogged) {
+        this.probeNoticeLogged = true;
+        logger.warn('SEARCH', reply.message);
       }
       return;
     }

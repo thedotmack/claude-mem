@@ -313,3 +313,29 @@ it('wraps the embedding host with nice on non-Windows and defaults threads to ha
   expect(resolveEmbeddingMaxThreads('3', 8)).toBe(3);
   expect(resolveEmbeddingMaxThreads('99', 8)).toBe(8);
 });
+
+it('logs a host notice once and keeps serving', async () => {
+  const NOTICE_HOST = `
+    process.on('message', ({ id, text }) => {
+      process.send({ type: 'notice', message: 'probe: vectors look collapsed' });
+      process.send({ type: 'result', id, vectors: [Float32Array.of(Number(text))] });
+    });
+  `;
+  const warnings = spyOn(logger, 'warn');
+  try {
+    const embeddings = service = new EmbeddingService({
+      model: 'multilingual-e5-small',
+      spawnHost: ipc => {
+        const child = Bun.spawn([process.execPath, '-e', NOTICE_HOST], { ipc, stdio: ['ignore', 'ignore', 'inherit'] });
+        hosts.push(child);
+        return child;
+      },
+    });
+    expect(await embeddings.embedQuery('4')).toEqual(Float32Array.of(4));
+    expect(await embeddings.embedQuery('5')).toEqual(Float32Array.of(5));
+    expect(warnings.mock.calls.filter(([scope, message]) => scope === 'SEARCH' && String(message).includes('collapsed'))).toHaveLength(1);
+    expect(embeddings.state()).toBe('ready');
+  } finally {
+    warnings.mockRestore();
+  }
+});

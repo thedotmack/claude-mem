@@ -28,7 +28,7 @@ import {
   resolveEmbeddingMaxThreads,
   resolveEmbeddingNiceness,
 } from './EmbeddingService.js';
-import { LOAD_RETRY_MS, WORKER_DEFAULT_EMBEDDING_MODEL, type EmbeddingModelName } from './models.js';
+import { LOAD_RETRY_MS, WORKER_DEFAULT_EMBEDDING_MODEL, resolveWorkerModelDtype, workerIndexNamespace, type EmbeddingModelName } from './models.js';
 
 // The pause is the batch time times the ratio, and only a slow machine reaches
 // this cap: a batch of 32 took 0.7 s (1.2 s at most) on an Apple laptop. It stays
@@ -319,6 +319,8 @@ export interface MeaningSearchIndexSettings {
   CLAUDE_MEM_EMBEDDING_PROCESS_NICE?: string;
   CLAUDE_MEM_EMBEDDING_BACKFILL_PAUSE_RATIO?: string;
   CLAUDE_MEM_EMBEDDING_MAX_THREADS?: string;
+  /** Weight precision for the local worker; '' = the model default. */
+  CLAUDE_MEM_EMBEDDING_DTYPE?: string;
 }
 
 export function createMeaningSearchIndex(
@@ -330,6 +332,7 @@ export function createMeaningSearchIndex(
 ): MeaningSearchIndex | null {
   if (setting === 'false') return null;
   const model = WORKER_DEFAULT_EMBEDDING_MODEL;
+  const dtype = resolveWorkerModelDtype(model, pacingSettings?.CLAUDE_MEM_EMBEDDING_DTYPE);
   const niceness = resolveEmbeddingNiceness(pacingSettings?.CLAUDE_MEM_EMBEDDING_PROCESS_NICE);
   const threads = resolveEmbeddingMaxThreads(pacingSettings?.CLAUDE_MEM_EMBEDDING_MAX_THREADS);
   const pauseRatio = resolveEmbeddingBackfillPauseRatio(pacingSettings?.CLAUDE_MEM_EMBEDDING_BACKFILL_PAUSE_RATIO);
@@ -342,8 +345,8 @@ export function createMeaningSearchIndex(
   }
   const embeddings = createEmbeddings
     ? createEmbeddings(model)
-    : new EmbeddingService({ model, niceness, threads, remote });
-  const namespace = remote?.namespace ?? model;
+    : new EmbeddingService({ model, dtype, niceness, threads, remote });
+  const namespace = remote?.namespace ?? workerIndexNamespace(model, dtype);
   const indexer = new VectorIndexer(db, embeddings, namespace, { pauseRatio, batchSize: remote ? REMOTE_DOCUMENT_BATCH : undefined });
   return { model: namespace, embeddings, indexer };
 }

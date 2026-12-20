@@ -3,7 +3,13 @@ import { LocalEmbedder } from '../../../src/services/vector/LocalEmbedder.js';
 import {
   DEFAULT_EMBEDDING_MODEL,
   EMBEDDING_MODELS,
+  WORKER_DEFAULT_EMBEDDING_MODEL,
+  WORKER_MODEL_FILES,
+  defaultWorkerModelDtype,
+  resolveWorkerModelDtype,
   resolveEmbeddingModel,
+  workerIndexNamespace,
+  workerModelVariant,
 } from '../../../src/services/vector/models.js';
 import { SettingsDefaultsManager } from '../../../src/shared/SettingsDefaultsManager.js';
 
@@ -47,5 +53,44 @@ describe('embedding models', () => {
     const minilm = new Recording(DEFAULT_EMBEDDING_MODEL);
     await minilm.embed(['what changed'], 'query');
     expect(minilm.seen).toEqual(['what changed']);
+  });
+
+  it('pins every worker variant file set and defaults to the first variant', () => {
+    for (const [name, pin] of Object.entries(WORKER_MODEL_FILES)) {
+      expect(pin.variants.length).toBeGreaterThan(0);
+      for (const variant of pin.variants) {
+        expect(Object.keys(variant.files)).toContain('config.json');
+        expect(Object.keys(variant.files)).toContain('tokenizer.json');
+        expect(Object.keys(variant.files)).toContain('tokenizer_config.json');
+        expect(Object.keys(variant.files).some(file => file.startsWith('onnx/'))).toBe(true);
+        expect(() => workerModelVariant(name as keyof typeof WORKER_MODEL_FILES, variant.dtype)).not.toThrow();
+      }
+      expect(defaultWorkerModelDtype(name as keyof typeof WORKER_MODEL_FILES)).toBe(pin.variants[0].dtype);
+    }
+    expect(defaultWorkerModelDtype(WORKER_DEFAULT_EMBEDDING_MODEL)).toBe('q8');
+  });
+
+  it('ships an fp32 granite variant with its own onnx file', () => {
+    const variants = WORKER_MODEL_FILES['granite-embedding-97m-multilingual-r2'].variants;
+    expect(variants.map(variant => variant.dtype)).toEqual(['q8', 'fp32']);
+    expect(Object.keys(variants[0].files)).toContain('onnx/model_quantized.onnx');
+    expect(Object.keys(variants[1].files)).toContain('onnx/model.onnx');
+    expect(() => workerModelVariant('granite-embedding-97m-multilingual-r2', 'fp32')).not.toThrow();
+  });
+
+  it('resolves the dtype override to a pinned dtype and rejects the rest', () => {
+    expect(resolveWorkerModelDtype('granite-embedding-97m-multilingual-r2', undefined)).toBe('q8');
+    expect(resolveWorkerModelDtype('granite-embedding-97m-multilingual-r2', '')).toBe('q8');
+    expect(resolveWorkerModelDtype('granite-embedding-97m-multilingual-r2', ' FP32 ')).toBe('fp32');
+    expect(() => resolveWorkerModelDtype('all-MiniLM-L6-v2', 'fp32')).toThrow(
+      'CLAUDE_MEM_EMBEDDING_DTYPE="fp32" is not available for all-MiniLM-L6-v2; use one of q8',
+    );
+  });
+
+  it('keeps the q8 index under the bare model name and namespaces other dtypes', () => {
+    expect(workerIndexNamespace('granite-embedding-97m-multilingual-r2', 'q8'))
+      .toBe('granite-embedding-97m-multilingual-r2');
+    expect(workerIndexNamespace('granite-embedding-97m-multilingual-r2', 'fp32'))
+      .toBe('granite-embedding-97m-multilingual-r2/fp32');
   });
 });

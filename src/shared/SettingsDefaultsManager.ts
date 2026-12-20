@@ -432,6 +432,7 @@ export interface SettingsDefaults {
   CLAUDE_MEM_EMBEDDING_PROCESS_NICE: string;     // niceness for local embedding host (non-Windows, needs `nice`); 0 = off, 0-19
   CLAUDE_MEM_EMBEDDING_BACKFILL_PAUSE_RATIO: string; // local backfill sleeps embed-time x ratio after each batch; 0 = off, 0-10
   CLAUDE_MEM_EMBEDDING_MAX_THREADS: string;      // local embedding host intra-op thread cap; '' = half cores, 0 = uncapped
+  CLAUDE_MEM_EMBEDDING_DTYPE: string;            // local embedding host weight precision; '' = the model default; see WORKER_MODEL_FILES for the values a model ships
   CLAUDE_MEM_EMBEDDING_MODEL: string;            // in-process embedding model for server search by meaning
   CLAUDE_MEM_SEARCH_RECENCY_DAYS: string;        // Implicit 90-day recency window on date-less semantic searches (#4770); 0 = no window
   CLAUDE_MEM_SEARCH_MAX_DISTANCE: string;
@@ -838,6 +839,7 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_EMBEDDING_PROCESS_NICE: '10',           // Local embedding host starts under `nice -n N` where `nice` exists (non-Windows). 0 = off, max 19.
     CLAUDE_MEM_EMBEDDING_BACKFILL_PAUSE_RATIO: '1',    // Local backfill sleeps (batch embed time x ratio) after each batch: 1 = ~50% duty, 0 = off, max 10.
     CLAUDE_MEM_EMBEDDING_MAX_THREADS: '',              // Local embedding host intra-op thread cap: '' = half the CPU cores, 0 = uncapped.
+    CLAUDE_MEM_EMBEDDING_DTYPE: '',                    // Local embedding host weight precision: '' = the model default (q8). 'fp32' trades a larger download for full precision and rebuilds the index under its own namespace (#7537).
     CLAUDE_MEM_EMBEDDING_MODEL: 'all-MiniLM-L6-v2',
     CLAUDE_MEM_SEARCH_RECENCY_DAYS: '90',      // Per-prompt injection, date-ordered search and the timeline only rank matches from the last N days (#4770); relevance-ordered search reads any age. 0 = no window (every match eligible); an explicit dateStart/dateEnd always wins. Restart the worker after changing it
     CLAUDE_MEM_SEARCH_MAX_DISTANCE: '',       // Empty disables the semantic cutoff; keyword matches are unaffected. Restart after changing it.
