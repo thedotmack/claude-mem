@@ -19,7 +19,7 @@ import { loadFromFileOnce as defaultLoadFromFileOnce } from '../../shared/hook-s
 import { normalizePlatformSource } from '../../shared/platform-source.js';
 import { teamAppNotice } from '../../shared/team-app-notice.js';
 import { observerConfigDirForHook } from '../../shared/observer-account.js';
-import { SEMANTIC_CONTEXT_MIN_QUERY_CHARS } from '../../shared/semantic-context.js';
+import { referencesPastConversation, SEMANTIC_CONTEXT_MIN_QUERY_CHARS } from '../../shared/semantic-context.js';
 import { ruleFiles } from '../../services/context/RuleFileMatcher.js';
 import { parseRulesInjectMode } from '../../shared/rules-inject-mode.js';
 import { hostLoadsSavedRules, isQwenCodeHookEvent } from '../claude-code-host.js';
@@ -289,9 +289,12 @@ const sessionInit = {
     const settings = dependencies.loadFromFileOnce();
     const observerClaudeConfigDir = observerConfigDirForHook(settings);
     const privateAntigravityTurn = platformSource === 'antigravity-cli' && PRIVATE_TAG.test(prompt);
-    const semanticQuery = !privateAntigravityTurn && String(settings.CLAUDE_MEM_SEMANTIC_INJECT).toLowerCase() === 'true'
+    const mode = String(settings.CLAUDE_MEM_SEMANTIC_INJECT).toLowerCase();
+    const autoRecall = mode === 'auto' && !requireRecordedPrompt && input.platform !== 'windsurf';
+    const semanticQuery = !privateAntigravityTurn && (mode === 'true' || autoRecall)
       ? stripMemoryTags(prompt) : '';
-    const semanticInject = semanticQuery.length >= SEMANTIC_CONTEXT_MIN_QUERY_CHARS && semanticQuery !== '[media prompt]';
+    const semanticInject = semanticQuery.length >= SEMANTIC_CONTEXT_MIN_QUERY_CHARS
+      && semanticQuery !== '[media prompt]' && (!autoRecall || referencesPastConversation(semanticQuery));
     // Sharing affects reads only. Session ownership and hook timeouts stay host-specific.
     const semanticSource = settings.CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES === 'true' ? undefined : platformSource;
 
