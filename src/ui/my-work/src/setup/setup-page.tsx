@@ -275,7 +275,12 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
     const open = next === 'checkout'
     telemetry.action('choose_memory', { branch, branch_confirmed: false }, offer)
     try {
-      const success = await handOff(() => source.choose({ branch, memoryBilling: 'existing', ...(offer ? { cloudSyncOffer: offer } : {}), ...(next === 'checkout' ? { shareWorkView: true } : {}) }, open), 'choice_failed', 'Couldn’t save your storage choice.', () => submitChoice(branch, cloudSyncOffer))
+      const success = await handOff(async () => {
+        // Only a running installer opens the trial, and its terminal may have closed. This starts one again, and does
+        // nothing while one runs. A failed start is saved as "Setup stopped.", where the direct trial link is offered.
+        if (open) await source.resume().catch(() => {})
+        await source.choose({ branch, memoryBilling: 'existing', ...(offer ? { cloudSyncOffer: offer } : {}), ...(next === 'checkout' ? { shareWorkView: true } : {}) }, open)
+      }, 'choice_failed', 'Couldn’t save your storage choice.', () => submitChoice(branch, cloudSyncOffer))
       if (!success) return
       const committed = { branch, branch_confirmed: true }
       setBranchConfirmed(true)
@@ -329,6 +334,8 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
   const retrySetup = async () => {
     if (!source || retryingSetup) return
     setRetryingSetup(true)
+    // The restarted installer starts a fresh hand-off with no checkout, so an earlier press must not read as opening.
+    setCheckoutAsked(false)
     // No "Try again" of its own: the "Retry setup" button right above it sends the same requests.
     await handOff(async () => {
       await source.resume()

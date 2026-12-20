@@ -265,6 +265,23 @@ describe('setup checkout', () => {
     expect(fresh).not.toContain('flow=account_first');
   });
 
+  it('shows no opening or waiting line once the installer stopped, leaving the page\'s Retry setup as the way on', () => {
+    for (const [checkout, asked] of [[null, true], [{ state: 'requested', error: null }, true], [{ state: 'waiting', error: null }, false]] as const) {
+      for (const offer of [{}, { cloudSyncOffer: 'cloud_sync_annual' }]) {
+        const stopped = app.renderCheckout(checkout, asked, { installerStopped: true, ...offer });
+        for (const words of ['Opening Cloud Sync…', 'Waiting for this device to connect…', 'Opening secure checkout…', 'Waiting for checkout to finish…']) {
+          expect(stopped).not.toContain(words);
+        }
+        expect(stopped).not.toContain('data-slot="spinner"');
+        for (const press of ['Reopen Cloud Sync setup', 'Open checkout', 'Open checkout again']) expect(buttons(stopped)).not.toContain(press);
+      }
+    }
+    // A paid checkout still reads as finished, with its Continue.
+    const paid = app.renderCheckout({ state: 'paid', error: null }, true, { installerStopped: true });
+    expect(paid).toContain('Cloud Sync connected.');
+    expect(buttons(paid)).toContain('Continue');
+  });
+
   it('shows the device code cmem.ai asks for beside the wait, with a way to copy it, only while checkout waits', () => {
     const waiting = app.renderCheckout({ state: 'waiting', error: null, userCode: 'K7QM-4XPT' }, true);
     expect(waiting).toContain('Waiting for this device to connect…');

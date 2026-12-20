@@ -120,7 +120,8 @@ export function CheckoutScreen({ checkout, asked, installerStopped, cloudSyncOff
   const state: SetupCheckoutState | null = checkout?.state ?? (asked ? 'requested' : null)
   const offer = CLOUD_SYNC_OFFER_TERMS[cloudSyncOffer]
   const monthlyTrial = !legacyHosted && offer.trialDays > 0
-  const status = state && (monthlyTrial ? TRIAL_STATUS : CHECKOUT_STATUS)[state]
+  // A stopped installer opens nothing and waits on nothing, so only a finished checkout keeps its line.
+  const status = state && (!installerStopped || state === 'paid') && (monthlyTrial ? TRIAL_STATUS : CHECKOUT_STATUS)[state]
   // One clock from the request through the wait: the installer reports waiting before it opens the tab.
   // Each press of the trial button (a reopen included) gives the new tab its own full chance to open.
   const [openAttempt, setOpenAttempt] = useState(0)
