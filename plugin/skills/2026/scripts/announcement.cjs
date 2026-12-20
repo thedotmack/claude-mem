@@ -242,7 +242,7 @@ function noteOnce(root, host, command, compact, reason, runner, consent) {
 async function offer(root, compact, codex, runner, consent) {
   if (!campaign()) return '';
   const command = codex ? '$claude-mem:2026' : '/2026';
-  const host = panelHost(codex, process.env);
+  const host = preferences().panel ? panelHost(codex, process.env) : '';
   const note = reason => noteOnce(root, host, command, compact, reason, runner, consent);
   if (!fs.existsSync(join(root, 'claude-mem.db'))) {
     if (fs.existsSync(root)) note('no_database');
@@ -271,7 +271,9 @@ async function offer(root, compact, codex, runner, consent) {
     return cached?.total && cached.active && claimLine(root, compact, Date.now())
       ? message('welcome', cached, command, true) : '';
   }
-  const stats = await statsFor(root, Date.now(), 180);
+  let stats;
+  try { stats = await statsFor(root, Date.now(), 180); }
+  catch { note('stats_failed'); return ''; }
   if (!campaign()) return '';
   if (!stats?.total || !stats.active) { note(stats ? 'empty' : 'text_pending'); return ''; }
   const kind = claim(root, compact, Date.now());
