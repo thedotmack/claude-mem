@@ -33,8 +33,8 @@ for (const [interactive, consent] of [[false, true], [true, false], [true, true]
         confirm: async () => { prompts++; return consent; },
         warn: message => { throw Error(message); }, info: () => {},
       }, { CLAUDE_MEM_REPO_LAB: lab, CMEM_GITHUB_CLIENT_ID: 'fixture', CMEM_GITHUB_APP_SLUG: 'fixture' });
-      for (let i = 0; i < 100 && !existsSync(lab + '.install'); i++) await Bun.sleep(10);
-      expect(existsSync(lab + '.install')).toBe(true);
+      expect(existsSync(lab + '.deepwiki')).toBe(interactive);
+      if (interactive) expect(readFileSync(lab + '.deepwiki', 'utf8').trim()).toBe('deepwiki setup');
       expect(prompts).toBe(Number(interactive));
       expect(existsSync(lab + '.github')).toBe(interactive && consent);
       if (interactive && consent) expect(readFileSync(lab + '.github', 'utf8').trim()).toBe('github connect');

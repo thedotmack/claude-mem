@@ -17,6 +17,11 @@ def settings():
     client = os.getenv("CMEM_GITHUB_CLIENT_ID", "")
     slug = os.getenv("CMEM_GITHUB_APP_SLUG", "")
     owner = os.getenv("CMEM_GITHUB_APP_OWNER", "")
+    if not client and not slug and sys.stdin.isatty():
+        registration = input("Trusted GitHub App owner/slug (blank cancels): ").strip()
+        if not re.fullmatch(r"[a-zA-Z0-9-]{1,100}/[a-zA-Z0-9-]{1,100}", registration):
+            raise Problem("Expected the owner and slug of a trusted GitHub App.")
+        owner, slug = registration.split("/")
     if not client and owner and re.fullmatch("[a-zA-Z0-9-]{1,100}", slug):
         import urllib.error
 
@@ -138,7 +143,7 @@ def choose(catalog, local, deny):
     )
 
 
-def operate(action, home, api, state, local, deny, args, write):
+def operate(action, home, api, state, local, deny, args, write, active=lambda: True):
     user = api.get("/user")
     if state["uid"] != user["id"]:
         raise Revoked("GitHub identity changed.")
@@ -204,6 +209,8 @@ def operate(action, home, api, state, local, deny, args, write):
         for k in sorted(
             allowed, key=lambda k: allowed[k].get("pushed_at") or "", reverse=True
         ):
+            if not active():
+                return False
             try:
                 print(k, sync_one(home, api, allowed[k]), flush=True)
             except Revoked:
@@ -219,7 +226,7 @@ def operate(action, home, api, state, local, deny, args, write):
     return True
 
 
-def run(action, args, local, deny):
+def run(action, args, local, deny, active=lambda: True):
     home = HOME / "github"
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (home / "lock").open("w") as lock:
@@ -298,6 +305,7 @@ def run(action, args, local, deny):
                 deny,
                 args,
                 lambda: save(path, state),
+                active,
             )
         except Revoked:
             disconnect(home, vault)

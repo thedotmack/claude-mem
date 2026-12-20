@@ -20,11 +20,44 @@ export RI="$PWD/lab/repo/run"
 
 Run project commands inside the desired checkout. The first positional directory on install scopes discovery. With no directories, install scans eligible working trees under the current user's home. The current checkout gets priority within scope. The lab reads comma-separated CLAUDE_MEM_EXCLUDED_PROJECTS patterns and skips common dependency, build, system, hidden and sensitive paths. Its glob handling approximates CMEM. Review scope before using on a shared machine. The lab uses file eligibility heuristics and cannot guarantee that all sensitive names are filtered. It does not index every mounted volume, non-Git directory or hidden workspace.
 
-For a local build of the installer, set CLAUDE_MEM_REPO_LAB to the absolute path of the trusted run script before a fresh install. After worker startup the installer launches discovery as a detached job. This environment flag is specific to this branch. Set CLAUDE_MEM_REPO_SIGNALS=1 to include local workflow analysis. No live install, persistent service or shell profile change is necessary to test the CLI.
+## Learn my workspace
+
+This pilot requires the trusted checkout and Python environment above. From the source tree, run the local CLI with Bun. From a local build, substitute `node dist/npx-cli/index.js`. The released npm package does not include this experiment.
+
+```sh
+export CLAUDE_MEM_REPO_LAB="$PWD/lab/repo/run"
+bun src/npx-cli/index.ts deepwiki setup
+bun src/npx-cli/index.ts deepwiki status
+bun src/npx-cli/index.ts deepwiki refresh
+bun src/npx-cli/index.ts deepwiki disable
+```
+
+The local installer offers setup after a fresh, interactive install when the worker is available and the absolute runner path is configured. A blank folder skips setup. Noninteractive installs and updates never initiate discovery. Setup asks for a folder, permission to include locations in prompts, local memory ranking, optional parent-folder routing, optional refresh of an existing GitHub selection and background maintenance. Each enrollment replaces the previous folder list and settings. Keep the runner in a trusted location. Enabled hooks execute it under your account.
+
+For explicit scope, run `"$RI" deepwiki enable "$HOME/Projects/example" --recall --memory`. Without a folder, enable selects the current directory. Without `--recall`, the workspace is index-only. Maintenance starts a detached process, watches edits and reconciles discovery about every 30 minutes. It can restart on a subsequent eligible hook. There is no login service. Use `--no-watch` for one scan, and refresh manually. Status includes the last scan, error count, process lock and database sizes. Disable removes enrollment and stops maintenance after its current operation. It retains existing indexes. Use forget in each checkout and GitHub disconnect to remove their respective data.
+
+### Prompt context
+
+The locally built session-init hook augments supported local interactive prompts after ordinary memory and rules. It requires the default pilot data directory. A custom CMEM_REPO_HOME isolates CLI experiments from the live hook. The handler leaves private, excluded, transcript-only and skipped turns alone. Retrieval has at most one second and returns up to five relative file locations with optional line numbers in 800 characters. No source bodies are included. Paths may be sensitive and any included context can reach the model provider. Use **Settings → Privacy → Pause DeepWiki recall** to suspend injection while leaving indexing on.
+
+- `--memory` allows prior observations to influence ranking. The latest edit observation in this session can contribute up to two paths. Lookup falls back to the index if local memory is unavailable.
+- By default the nearest Git checkout determines scope. `--follow` with `--memory` allows a session started directly in an enrolled non-Git parent directory to follow its last edited descendant checkout. This can choose the wrong project after a topic switch. Only enable it in a trusted workspace.
+- To look across projects explicitly, pass `--share /absolute/path/to/a --share /absolute/path/to/b` with both checkouts in the selected folders. From a, ask `@repo:b findRecord`. Both endpoints must be shared. Missing, ambiguous and excluded targets yield no context. Remote-only GitHub snapshots stay out of automatic prompts.
+- `--github` refreshes an existing reviewed selection during reconciliation. Use `deepwiki github connect` through the local Node CLI for first-time authorization. Future repositories require another selection.
+
+### Measuring recall and cost
+
+Run `.venv/bin/python lab/repo/session_bench.py` with the same workload coordinator as the other benchmarks. It uses recorded user prompts and later modified files as labels, checks earlier session observations, and reconstructs tracked files on the current Git history before each request. The replay simulates memory ranking and opted-in parent routing. Git timestamps approximate the then-current checkout. Paths created later cannot be found in these snapshots. Search results are a proxy for recall and do not measure task completion.
+
+The replay counts added location tokens with o200k_base. Where local top-level Claude transcripts match by session ID, it also counts provider usage and Grep/Glob result text from the prompt until the next recorded prompt or 30 minutes, whichever comes first. A search result being present does not mean it could be removed.
+
+For a prospective test, enroll a stable folder with `--recall --trial` and use `"$RI" deepwiki report` before disabling. Each eligible session is assigned to normal behavior or additional locations by a salted hash. The local ledger retains hashed IDs and first eligibility times. The report joins top-level Claude transcripts locally and counts deduplicated assistant message usage after enrollment. It separates normal input, output, cache creation and cache reads. Counts can include unfinished work and omit tools running in subagents. Compare similar workloads over enough sessions, keep settings fixed, and record success separately. A hook timeout can prevent an assigned session from receiving context. No paid agent runs start automatically.
+
+## Standalone tools
 
 - `install --signals` also links observation IDs from the existing local SQLite store and aggregates top-level Claude Code tool calls from session JSONL. It never queues prompts for inference. Re-run to refresh these links and aggregates. Use `profile`, `profile --all`, `skills`, or `skills NAME` to inspect them. Skill declarations and invocations are separate. Session totals cover matched sessions with tools. Review-like shell commands show attempted actions, without exit status or proof of approval.
 - `search "question" --memory-project CMEM` combines local SessionSearch results with lexical matches and direct dependency neighbors. Only memory links to the selected checkout can affect ranking. Without the flag the search uses the repository index and lists any linked observation IDs. No automatic remote disclosure is enabled.
-- `hook` accepts Claude Code UserPromptSubmit JSON on stdin. It returns up to five local candidates for the request's cwd. Registering this hook would send derived context to the configured agent and potentially its provider. It is deliberately disconnected from live clients. Test locally with `echo '{"prompt":"generateServerSessionStartContext"}' | "$RI" hook`.
+- `hook` accepts Claude Code UserPromptSubmit JSON on stdin. It returns up to five local candidates for the request's cwd. Registering this hook would send derived context to the configured agent and potentially its provider. This standalone diagnostic is separate from the bounded DeepWiki hook. Test locally with `echo '{"prompt":"generateServerSessionStartContext"}' | "$RI" hook`.
 - `watch` monitors the current checkout until interrupted. `watch --all` covers currently indexed checkouts. The watcher debounces filesystem events and reconciles at startup and every 30 minutes. It checks file metadata and reparses changed, uncached blobs. It rebuilds dependencies for affected checkouts. New clones require rediscovery. Run `scan` to reconcile one checkout. No watcher is left running after the tests.
 - `forget` removes the current checkout and unreferenced derived records. Stop the watcher first and exclude the project before rediscovery to keep it out. Set CMEM_REPO_HOME to isolate a new database. The default location is ~/.claude-mem-lab/ri/map.sqlite. The database includes private paths, symbols, possible literal destinations, file activity and action counts. Keep it local.
 
@@ -51,7 +84,7 @@ Run `.venv/bin/python lab/repo/read_cost.py` to count raw JS, TS and Python sour
 
 ## GitHub onboarding pilot
 
-The optional connector uses a dedicated GitHub App. CMEM account sign-in, including Google sign-in, is independent. This pilot does not use personal access tokens, gh credentials or the CMEM cloud login. Use a trusted app registered for device flow with expiring user access tokens, only read access to Contents and the default read access to Metadata. Configure its public identifiers in the installer environment. Never supply a private key or client secret.
+The optional connector uses a dedicated GitHub App. CMEM account sign-in, including Google sign-in, is independent. This pilot does not use personal access tokens, gh credentials or the CMEM cloud login. Use a trusted app registered for device flow with expiring user access tokens, only read access to Contents and the default read access to Metadata. For an existing trusted public registration, run the local CLI with `deepwiki github connect` and enter its owner/slug when prompted. The pilot checks the app owner and read-only permissions. For installer integration, configure its public identifiers in the installer environment. Never supply a private key or client secret.
 
 ```sh
 export CLAUDE_MEM_REPO_LAB="$PWD/lab/repo/run"
@@ -60,7 +93,7 @@ export CMEM_GITHUB_APP_SLUG='<app URL slug>'
 "$CLAUDE_MEM_REPO_LAB" github connect
 ```
 
-Run the direct command to test without reinstalling. The branch's built installer also offers this step on an interactive fresh install when the worker is reachable and all three variables are set. Skipping leaves local discovery running. Without an app registration the installer does not offer GitHub. No public registration is bundled.
+Run the direct command to test without reinstalling. The branch's built installer also offers this step on an interactive fresh install when the worker is reachable and all three variables are set. Skipping GitHub does not change workspace enrollment. Without an app registration the installer does not offer GitHub. No public registration is bundled.
 
 1. Follow the app installation link for each personal or organization account. If approval is required, request it from the organization owner and retry when granted. Authorize the CLI using the GitHub device code in your own browser.
 2. Review the signed-in identity, accessible repositories and estimated sizes. Select numeric IDs or type `all` to pin the current list. Verify the download count before confirming. GitHub repository sizes are approximate, not a guarantee of required disk space. A first local scan still in progress can miss duplicates. Re-run sync after discovery.
@@ -80,7 +113,7 @@ Run the direct command to test without reinstalling. The branch's built installe
 
 Revocation takes effect on the next online check. A missing or suspended installation drops the corresponding selection. If authorization cannot be verified, commands withhold results. Network errors leave existing snapshots on disk for retry. Full disconnection removes only the pilot's remote cache and local grant. Stop a running sync before disconnecting. Data already printed to a terminal cannot be retracted.
 
-**Limits.** GitHub.com only. The pilot downloads the entire default-branch archive when the SHA changes. It skips unchanged SHAs and retains no remote commit history beyond the current revision and timestamp. Maximum expanded archive size is 512 MiB. Large repositories may need a future file-delta implementation. Local exclusions apply to remote names as owner/repo or basename patterns. Machine-specific absolute path rules do not identify a remote name, so review the repository selection. No background daemon is installed.
+**Limits.** GitHub.com only. The pilot downloads the entire default-branch archive when the SHA changes. It skips unchanged SHAs and retains no remote commit history beyond the current revision and timestamp. Maximum expanded archive size is 512 MiB. Large repositories may need a future file-delta implementation. Local exclusions apply to remote names as owner/repo or basename patterns. Machine-specific absolute path rules do not identify a remote name, so review the repository selection. The GitHub CLI installs no background daemon.
 
 Run `.venv/bin/python -m unittest discover -s lab/repo` for offline tests. Run `.venv/bin/python lab/repo/public_smoke.py` for an optional network test of five known symbols in psf/requests with a temporary, unauthenticated cache. No private GitHub account is required for either check.
 

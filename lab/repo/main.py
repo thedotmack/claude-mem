@@ -80,7 +80,7 @@ def install(c, dirs, signals):
             attach(c, memory(), roots(c))
 
 
-def watch(c, selected):
+def watch(c, selected, active=lambda: True, renew=False):
     from watchdog.events import FileSystemEventHandler
     from watchdog.observers import Observer
 
@@ -119,8 +119,8 @@ def watch(c, selected):
     observer.start()
     try:
         deadline = time.monotonic() + 1800
-        pending = set(selected)
-        while True:
+        pending = set() if renew else set(selected)
+        while active():
             if not pending:
                 try:
                     pending.add(events.get(timeout=2))
@@ -131,6 +131,8 @@ def watch(c, selected):
             while not events.empty():
                 pending.add(events.get())
             if time.monotonic() > deadline:
+                if renew:
+                    return
                 pending.update(selected)
                 deadline = time.monotonic() + 1800
             if pending:
@@ -155,7 +157,7 @@ def prior_paths(c, root, q, project):
         # Pass queries on stdin rather than exposing prompts in process listings.
         hits = json.loads(
             subprocess.check_output(
-                ["bun", str(script)],
+                ["bun", "--no-env-file", str(script)],
                 input=json.dumps(payload).encode(),
                 timeout=2,
                 stderr=subprocess.DEVNULL,
@@ -176,6 +178,10 @@ def prior_paths(c, root, q, project):
 
 
 def main():
+    if sys.argv[1:2] == ["deepwiki"]:
+        from workspace import cli
+
+        return cli(sys.argv[2:])
     if sys.argv[1:2] == ["github"]:
         from gh_cli import cli
 

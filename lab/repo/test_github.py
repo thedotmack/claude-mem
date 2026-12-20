@@ -192,6 +192,12 @@ class Pilot(unittest.TestCase):
             ),
         ):
             self.assertEqual(settings(), ("test-id", "example-reader"))
+            with (
+                patch.dict("os.environ", {}, clear=True),
+                patch("sys.stdin.isatty", return_value=True),
+                patch("builtins.input", return_value="example/example-reader"),
+            ):
+                self.assertEqual(settings(), ("test-id", "example-reader"))
             app["owner"]["login"] = "different"
             with self.assertRaises(Problem):
                 settings()

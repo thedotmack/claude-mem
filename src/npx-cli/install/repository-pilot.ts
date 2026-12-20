@@ -1,7 +1,17 @@
 import { spawnSync } from 'node:child_process';
-import { accessSync, constants, statSync } from 'node:fs';
-import { isAbsolute } from 'node:path';
-import { spawnHidden } from '../../shared/spawn.js';
+import { existsSync, accessSync, constants, statSync } from 'node:fs';
+import { join, isAbsolute } from 'node:path';
+import { workspaceRunner } from '../../shared/repository-recall.js';
+
+import { npmPackageRootDirectory } from '../utils/paths.js';
+
+function bundledLab(): string | undefined {
+  try {
+    const root = npmPackageRootDirectory();
+    const script = join(root, 'lab', 'repo', 'run');
+    if (existsSync(script) && existsSync(join(root, '.venv', 'bin', 'python'))) return script;
+  } catch { /* Source tree or package without the optional pilot. */ }
+}
 
 interface PilotOptions {
   update?: boolean;
@@ -22,17 +32,34 @@ export async function startRepositoryPilot(options: PilotOptions, env: NodeJS.Pr
       return;
     }
     accessSync(lab, constants.X_OK);
-    const child = spawnHidden(lab, ['install'], { detached: true, stdio: 'ignore' });
-    child.once('error', () => options.warn('Could not start local repository discovery.'));
-    child.unref();
-    options.info('Starting local repository discovery. Use the repository lab CLI to inspect coverage.');
+    if (!options.interactive) {
+      options.info('Run claude-mem deepwiki setup to choose folders for repository discovery.');
+      return;
+    }
+    const setup = spawnSync(lab, ['deepwiki', 'setup'], { stdio: 'inherit' });
+    if (setup.status !== 0) {
+      options.warn('Workspace setup incomplete. You can retry with claude-mem deepwiki setup.');
+      return;
+    }
   } catch {
     options.warn('Could not start local repository discovery.');
     return;
   }
-  if (options.interactive && env.CMEM_GITHUB_CLIENT_ID && env.CMEM_GITHUB_APP_SLUG &&
+  if (options.interactive && (env.CMEM_GITHUB_CLIENT_ID || env.CMEM_GITHUB_APP_OWNER) && env.CMEM_GITHUB_APP_SLUG &&
       await options.confirm() === true) {
     const result = spawnSync(lab, ['github', 'connect'], { stdio: 'inherit' });
     if (result.status !== 0) options.warn('GitHub setup incomplete. Local discovery continues.');
   }
+}
+
+export function runDeepWiki(args: string[]): number {
+  const lab = process.env.CLAUDE_MEM_REPO_LAB || workspaceRunner() || bundledLab();
+  if (!lab || !isAbsolute(lab) || process.platform === 'win32') {
+    console.error('The POSIX pilot needs CLAUDE_MEM_REPO_LAB set to the absolute lab/repo/run path. See lab/repo/README.md.');
+    return 1;
+  }
+  const command = args[0] === 'github' ? args : ['deepwiki', ...(args.length ? args : ['status'])];
+  const result = spawnSync(lab, command, { stdio: 'inherit' });
+  if (result.error) console.error('Cannot launch the repository pilot. Check the configured path and Python environment.');
+  return result.status ?? 1;
 }
