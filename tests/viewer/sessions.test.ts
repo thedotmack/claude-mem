@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'bun:test';
 import {
+  bySessionStartDesc,
   deleteSession,
   describeSessionDeleteFailure,
   emptyCatalogJournal,
@@ -179,6 +180,17 @@ describe('catalog pages merge with live changes made while they loaded', () => {
     ...overrides,
   });
   const ids = (entries: SessionCatalogEntry[]) => entries.map(e => e.content_session_id);
+
+  it('orders mixed-unit session starts by instant and preserves catalog order for ties', () => {
+    const noon = Date.UTC(2026, 6, 3, 12);
+    const rows = [
+      entry('legacy', { started_at_epoch: noon / 1000 }),
+      entry('same-instant', { started_at_epoch: noon }),
+      entry('older', { started_at_epoch: noon - 1 }),
+      entry('newer', { started_at_epoch: noon + 1 }),
+    ];
+    expect(ids(rows.sort(bySessionStartDesc))).toEqual(['newer', 'legacy', 'same-instant', 'older']);
+  });
 
   it('a refresh keeps a session first seen live mid-request, preferring the page row when it has one', () => {
     const journal = emptyCatalogJournal();
