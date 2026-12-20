@@ -1566,7 +1566,9 @@ export class WorkerService implements WorkerRef {
         searchRecencyWindowMs,
         contextReader,
         this.deepSearchClient,
-        parsedMaxDistance ?? Infinity
+        parsedMaxDistance ?? Infinity,
+        // Hybrid fusion off (#7538): relevance order ranks by meaning alone.
+        settings.CLAUDE_MEM_SEARCH_HYBRID_FUSION !== 'false'
       );
       // Precomputed SessionStart context (liveness plan, Phase 6): the route
       // records each live render, the service re-renders on writes.

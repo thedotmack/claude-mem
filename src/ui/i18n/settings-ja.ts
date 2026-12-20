@@ -2,6 +2,7 @@ import { MEANING_SEARCH_STATE_WORDS, type MeaningSearchTranslations } from '../m
 
 export const settingsJa: Record<string, string> & MeaningSearchTranslations = {
   'Search by meaning': '意味で探す',
+  'Hybrid fusion': 'ハイブリッド融合',
   '{indexed} of {total} records indexed': '{total} 件中 {indexed} 件を索引に登録済み',
   'Search status could not be loaded': '検索の状態を読み込めませんでした',
   [MEANING_SEARCH_STATE_WORDS.off]: '「意味で探す」はオフになっています',
@@ -282,6 +283,7 @@ export const settingsJa: Record<string, string> & MeaningSearchTranslations = {
   "Maximum search distance": "検索距離の上限",
   "Filter matches by meaning by cosine distance, from 0 to 2. Leave blank to disable the cutoff.": "意味で一致した結果をコサイン距離（0～2）で絞り込みます。空欄にすると距離で絞り込みません。",
   "Find memories by meaning. The model runs locally unless you opt in to sending memories and queries to an embedding provider. Turn this off for keyword search only.": "意味で記憶を検索します。記憶と検索語を埋め込みサービスに送る設定を有効にしない限り、モデルはこの端末で動作します。オフにするとキーワードだけで検索します。",
+  "Combine keyword matches with search by meaning in relevance order. Turn this off to rank relevance-ordered search by meaning alone, so weak keyword matches cannot outrank the top semantic hits. Keyword-only search, empty categories and a meaning search that matched nothing still answer from keywords.": "関連度順の検索で、キーワード一致を意味検索と組み合わせます。オフにすると関連度順の検索は意味だけで順位を付けるため、弱いキーワード一致が上位の意味検索結果を押し下げることはありません。キーワード専用検索、空のカテゴリ、意味検索が何も見つけられなかった場合には、引き続きキーワードで答えます。",
   "Redact sensitive text": "機密情報を伏せる",
   "Redact secrets in new eligible content.": "新しく取り込む対象の内容から、認証情報などの機密情報を伏せます。",
   "Redact common secret patterns": "一般的な認証情報の形式も伏せる",

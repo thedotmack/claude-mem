@@ -101,7 +101,12 @@ export class SearchOrchestrator {
      */
     private defaultRecencyWindowMs: number = SEARCH_CONSTANTS.RECENCY_WINDOW_MS,
     private maxDistance: number = Infinity,
-    keywordReader: KeywordSearchReader | null = null
+    keywordReader: KeywordSearchReader | null = null,
+    /**
+     * CLAUDE_MEM_SEARCH_HYBRID_FUSION. Off, relevance order ranks by meaning
+     * alone (`keywordRowsWithoutAVote`).
+     */
+    private hybridFusion: boolean = true
   ) {
     this.sqliteStrategy = new SQLiteSearchStrategy(sessionSearch, keywordReader);
 
@@ -306,6 +311,7 @@ export class SearchOrchestrator {
       ...options, dateRange, orderBy: 'relevance', offset: 0,
       limit: Math.max(limit, SEARCH_CONSTANTS.KEYWORD_LEG_CANDIDATES),
     });
+    if (!this.hybridFusion) keyword.results = this.keywordRowsWithoutAVote(vectorResult, keyword.results);
 
     const semantic = vectorResult.results;
     const fuse = <T extends { id: number; created_at_epoch: number }>(
@@ -324,7 +330,9 @@ export class SearchOrchestrator {
         ? this.vectorSearch?.indexedIds(SEARCH_CATEGORY_KIND[category], voters.map(row => row.id)) : undefined;
       const waiting = indexed ? voters.filter(row => !indexed.has(row.id)) : [];
       const fused = fuseByReciprocalRank([semanticRows, indexed ? voters.filter(row => indexed.has(row.id)) : voters]);
-      const ranked = waiting[0] && waiting[0] === voters[0] ? takeTurns(waiting, fused) : takeTurns(fused, waiting);
+      const bestKeywordMatchWaits = waiting.length > 0 && waiting[0] === voters[0];
+      // With fusion off, no keyword match goes ahead of the best match by meaning.
+      const ranked = this.hybridFusion && bestKeywordMatchWaits ? takeTurns(waiting, fused) : takeTurns(fused, waiting);
       const seen = new Set<number>();
       // Read at least `end` keyword rows above. Until that leg is exhausted,
       // its union with the ranked prefix already fills the page, so semantic
@@ -350,6 +358,29 @@ export class SearchOrchestrator {
       usedVector: true,
       strategy: !keywordRows ? 'vector' : !semanticRows ? 'sqlite' : 'hybrid',
       ...(vectorResult.semanticIncomplete && { semanticIncomplete: true }),
+    };
+  }
+
+  /**
+   * Hybrid fusion off (#7538): the keyword rows that still count, those search
+   * by meaning could not rank. A category it found nothing in keeps them all;
+   * in any other, only records a still-building index does not hold yet.
+   */
+  private keywordRowsWithoutAVote(vectorResult: StrategySearchResult, keyword: SearchResults): SearchResults {
+    const keep = <T extends { id: number }>(category: SearchCategory, rows: T[]): T[] => {
+      const foundByMeaning = vectorResult.results[category].length > 0
+        || (vectorResult.semanticContinuation?.[category].length ?? 0) > 0;
+      if (!foundByMeaning) return rows;
+      if (!vectorResult.semanticIncomplete) return [];
+      // Only the rows every page reads: one that a later page adds would move the results of earlier pages.
+      const onEveryPage = rows.slice(0, SEARCH_CONSTANTS.KEYWORD_LEG_CANDIDATES);
+      const indexed = this.vectorSearch?.indexedIds(SEARCH_CATEGORY_KIND[category], onEveryPage.map(row => row.id));
+      return indexed ? onEveryPage.filter(row => !indexed.has(row.id)) : [];
+    };
+    return {
+      observations: keep('observations', keyword.observations),
+      sessions: keep('sessions', keyword.sessions),
+      prompts: keep('prompts', keyword.prompts),
     };
   }
 

@@ -86,7 +86,12 @@ export class SearchManager {
     private searchRecencyWindowMs: number = SEARCH_CONSTANTS.RECENCY_WINDOW_MS,
     private contextReader: ContextReadWorkerClient | null = null,
     private deepReader: DeepSearchExecutor | null = null,
-    maxDistance: number = Infinity
+    maxDistance: number = Infinity,
+    /**
+     * Hybrid fusion, on by default (CLAUDE_MEM_SEARCH_HYBRID_FUSION). Off,
+     * relevance-ordered search ranks each category by meaning alone (#7538).
+     */
+    hybridFusion: boolean = true
   ) {
     this.orchestrator = new SearchOrchestrator(
       sessionSearch,
@@ -94,7 +99,8 @@ export class SearchManager {
       vectorSearch,
       searchRecencyWindowMs,
       maxDistance,
-      contextReader
+      contextReader,
+      hybridFusion
     );
   }
 
