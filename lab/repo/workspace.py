@@ -38,6 +38,8 @@ def permitted(root, cfg, patterns):
 
 def context(c, cfg, request):
     q = request.get("prompt", "")
+    if cfg.get("ranking") == "jit":
+        return ""
     if not cfg.get("recall") or not usable(q) or not request.get("cwd"):
         return ""
     cwd = Path(request["cwd"]).resolve()
@@ -230,7 +232,7 @@ def cycle(c, cfg):
         except sqlite3.Error:
             errors += 1
     if settings() == cfg:
-        if cfg.get("ranking") in ("automatic", "selective"):
+        if cfg.get("ranking") in ("automatic", "selective", "jit"):
             from session_evidence import codex_files, reconcile
 
             linked = (
@@ -386,6 +388,7 @@ def cli(args):
             "lessons",
             "automatic",
             "selective",
+            "jit",
         ],
         help="Experimental local path ranking. Portfolio and personal use only shared checkouts.",
     )
@@ -625,8 +628,10 @@ def cli(args):
         share=sorted({str(Path(d).expanduser().resolve()) for d in a.share}),
         generation=time.time_ns(),
     )
-    if a.codex_checks and a.ranking not in ("automatic", "selective"):
-        p.error("--codex-checks requires --ranking automatic or selective")
+    if a.ranking == "jit" and a.trial:
+        p.error("The prompt-time trial cannot measure tool-time reminders")
+    if a.codex_checks and a.ranking not in ("automatic", "selective", "jit"):
+        p.error("--codex-checks requires --ranking automatic, selective or jit")
     if (a.git_subjects or a.lesson_titles) and a.ranking not in (
         "decisions",
         "lessons",

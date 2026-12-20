@@ -14,6 +14,7 @@ TOKENS = (
 )
 
 
+JIT_ARMS = ("memory", "jit")
 SELECTIVE_ARMS = ("memory", "selective")
 AUTO_ARMS = ("memory", "automatic")
 LESSON_ARMS = ("memory", "portfolio", "decisions", "lessons")
@@ -81,11 +82,13 @@ def summarize(records, arms=ARMS):
     return results
 
 
-def selective_summary(records):
+def selective_summary(records, *, jit=False):
     """Separate tasks with an intervention from pairs with identical prompts."""
+    arms = JIT_ARMS if jit else SELECTIVE_ARMS
     records = list(records)
-    overall = summarize(records, SELECTIVE_ARMS)
+    overall = summarize(records, arms)
     groups = {}
+    eligible = {}
     opportunities = {}
     for r in records:
         seen, repeated, missed, new = (
@@ -99,11 +102,21 @@ def selective_summary(records):
         shown = int(r["shown"])
         if shown not in (0, 1) or (shown and r["method"] == "memory"):
             raise ValueError("Invalid reminder receipt")
-        if r["method"] == "selective":
+        if jit:
+            candidate = int(r["eligible_hint"])
+            if (
+                candidate not in (0, 1)
+                or shown > candidate
+                or (candidate and r["method"] == "memory")
+            ):
+                raise ValueError("Inconsistent just-in-time eligibility")
+            if r["method"] == "jit":
+                eligible[r["task"]] = candidate
+        if r["method"] == arms[1]:
             groups[r["task"]] = shown
 
     def measures(subset, stats):
-        for arm in SELECTIVE_ARMS:
+        for arm in arms:
             rows = [r for r in subset if r["method"] == arm]
             for field in ("opportunities", "repeated", "missed_again", "new_errors"):
                 stats[arm][field] = sum(int(r[field]) for r in rows)
@@ -114,10 +127,13 @@ def selective_summary(records):
         return stats
 
     result = {"all": measures(records, overall)}
-    for name, shown in (("reminder", 1), ("identical", 0)):
-        subset = [r for r in records if groups[r["task"]] == shown]
+    splits = [("reminder", groups, 1), ("identical", groups, 0)]
+    if jit:
+        splits.extend([("eligible", eligible, 1), ("ineligible", eligible, 0)])
+    for name, split, shown in splits:
+        subset = [r for r in records if split[r["task"]] == shown]
         if subset:
-            result[name] = measures(subset, summarize(subset, SELECTIVE_ARMS))
+            result[name] = measures(subset, summarize(subset, arms))
     return result
 
 
@@ -127,13 +143,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("ledger")
     flags = parser.add_mutually_exclusive_group()
-    for mode in ("selective", "automatic", "lessons"):
+    for mode in ("jit", "selective", "automatic", "lessons"):
         flags.add_argument("--" + mode, action="store_true")
     args = parser.parse_args()
     with open(args.ledger, newline="") as stream:
         reader = csv.DictReader(stream)
-        if args.selective:
-            report = selective_summary(reader)
+        if args.selective or args.jit:
+            report = selective_summary(reader, jit=args.jit)
         else:
             arms = (
                 AUTO_ARMS if args.automatic else LESSON_ARMS if args.lessons else ARMS

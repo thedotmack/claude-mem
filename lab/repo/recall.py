@@ -5,6 +5,16 @@ from indexer import safe
 from postings import terms, lookup
 
 
+def current_file(root, path, stamp):
+    try:
+        if not safe(Path(root), Path(path)):
+            return False
+        st = (Path(root) / path).stat()
+        return stamp.removesuffix(":v2") == f"{st.st_mtime_ns}:{st.st_size}:{st.st_ino}"
+    except OSError:
+        return False
+
+
 class Index:
     def __init__(self, c, root, prefix="", query=None):
         self.root = root
@@ -42,16 +52,7 @@ class Index:
                 self.deps[b].add(a)
 
     def valid(self, path):
-        try:
-            if not safe(Path(self.root), Path(path)):
-                return False
-            st = (Path(self.root) / path).stat()
-            return (
-                self.stamps[path].removesuffix(":v2")
-                == f"{st.st_mtime_ns}:{st.st_size}:{st.st_ino}"
-            )
-        except OSError:
-            return False
+        return path in self.stamps and current_file(self.root, path, self.stamps[path])
 
     def rank(self, q, prior=(), expand=True):
         scores = Counter()

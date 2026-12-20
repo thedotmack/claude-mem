@@ -259,3 +259,23 @@ Choose `--ranking selective` in place of `--ranking automatic` to send at most o
 The label must overlap a search term in the request. It needs at least ten distinct prior sessions, three failed sessions across at least three task IDs and a failure rate of 15% or higher. A native transcript without a separate task ID uses its hashed session ID as a proxy. The current session and any supplied current task ID are excluded. Duplicate observations within a session contribute one vote. If multiple checks qualify, the most frequent failure by rate wins, then the one with the most failed sessions. Without a qualifying check, no reminder is sent.
 
 These are experimental thresholds. In small projects, selective mode may rarely add context. See [the matched comparison](SELECTIVE.md) for how the experiment separates changed prompts from identical ones.
+
+### Just-in-time reminders for Claude Code
+
+The opt-in `jit` mode starts a turn without adding a check to the prompt. A successful direct read or file-specific search can trigger a reminder. A failed edit, write or recognized validation command can also trigger one when it names an existing indexed file. Directory searches, commands without file arguments, unrelated files and unrecognized commands stay silent.
+
+From the trusted pilot checkout, generate per-launch settings. This example replaces the previous workspace enrollment. Include every folder and option you want to retain.
+
+```sh
+export RI="$PWD/lab/repo/run"
+JIT_SETTINGS=$("$PWD/.venv/bin/python" -I "$PWD/lab/repo/jit.py" settings)
+"$RI" deepwiki enable "$HOME/Projects/app" --recall --ranking jit
+"$RI" deepwiki status
+(cd "$HOME/Projects/app" && claude --settings "$JIT_SETTINGS")
+```
+
+Wait for the scan to finish before expecting a match. Launching without those settings removes the per-launch hooks. Run `"$RI" deepwiki disable` to stop the workspace. The generated commands point to the pilot checkout and virtual environment. Keep them trusted. The pilot does not modify global Claude settings.
+
+The [Claude Code hooks](https://code.claude.com/docs/en/hooks) use `UserPromptSubmit` to arm a turn and `PostToolUse` or `PostToolUseFailure` to deliver context. The same evidence and relevance thresholds as selective mode apply to the file the tool actually touched. Prior graded checks and extracted validation events are eligible. Passing `--codex-checks` also includes supported Codex logs as evidence. Delivery is specific to Claude Code.
+
+At most one reminder is claimed per turn, even when tools finish concurrently. The next prompt replaces the pending turn. The temporary SQLite ledger stores a hashed session ID, a scope hash, salted term hashes, and an expiry. Entries expire after 30 minutes and are cleaned on later prompts. These hashes are not encryption. Private prompts, excluded paths, stale files, disabled recall and subagent tool events are suppressed. The hook does not use command output to choose or compose a reminder. The [evaluation protocol](JIT.md) explains which paths were exercised in the private trial.

@@ -118,14 +118,21 @@ def graded_attempt(stream, task, session, grade):
 
 def selective_prompt(attempts, query, task=None, session=None):
     """Offer one relevant check only when failure recurs across prior tasks."""
-    import json
-
     from context import usable
     from postings import terms
 
     if not usable(query):
         return ""
     words = set(terms(query))
+    return select_check(attempts, words.intersection, task, session)
+
+
+def select_check(attempts, matches, task=None, session=None):
+    """Use the same eligibility policy for upfront and deferred recall."""
+    import json
+
+    from postings import terms
+
     votes = defaultdict(dict)
     failed_tasks = defaultdict(set)
     for key, sid, checks in attempts:
@@ -134,7 +141,7 @@ def selective_prompt(attempts, query, task=None, session=None):
         for label, ok in checks.items():
             if type(ok) is not bool or not eligible(label) or len(label) > 90:
                 continue
-            if not words.intersection(terms(label)):
+            if not matches(terms(label)):
                 continue
             votes[label][sid] = votes[label].get(sid, True) and ok
             if not ok:

@@ -89,3 +89,21 @@ class Selective(unittest.TestCase):
         ]:
             with self.assertRaises(ValueError):
                 selective_summary([self.rows[0] | change, *self.rows[1:]])
+
+    def test_tool_delivery_is_not_eligibility(self):
+        from four_way import selective_summary
+
+        rows = [
+            dict(
+                r,
+                method="memory" if r["method"] == "memory" else "jit",
+                eligible_hint=int(r["method"] == "selective"),
+            )
+            for r in self.rows
+        ]
+        result = selective_summary(rows, jit=True)
+        self.assertEqual(result["eligible"]["jit"]["sessions"], 2)
+        self.assertEqual(result["reminder"]["jit"]["sessions"], 1)
+        self.assertEqual(result["identical"]["jit"]["sessions"], 1)
+        with self.assertRaises(ValueError):
+            selective_summary([*rows[:-1], rows[-1] | {"eligible_hint": 0}], jit=True)
