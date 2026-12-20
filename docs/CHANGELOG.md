@@ -4,6 +4,42 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+## Fixes temp folders that could fill a Windows drive
+
+- **Claude-mem no longer fills the Windows temp folder** (#7533 by @thedotmack, reported by @DamienLaw in #7531). Since 17.14.0, in a large Git repository with unmerged branches, reads could leave `claude-mem-merge-tree-*` folders behind. One computer collected 96 GB in 22 hours. A Git check that ran over its 5-second limit was never fully stopped, so its folder couldn't be deleted, and the next read started another one.
+  - **The leftover folders are deleted for you.** The worker starts removing them 5 minutes after the update. A large backlog can take hours.
+  - A slow check is now stopped completely and not repeated on every read. This also ends the extra disk and processor use.
+
+## New
+
+- **QwenCloud preset for the OpenAI-compatible provider** (#7526 by @kwy404). Pick `qwencloud` and add your key; the address and model are filled in.
+
+## Search and context
+
+- **Titles in Chinese, Japanese and other languages without spaces rank properly** in quick search (#7520 by @JennyMa11).
+- **Transcript search finds words that were split in storage** (#7521 by @Boulea7).
+- **The note shown after compaction keeps long requests with many lines** (#7524 by @Boulea7). This note is off unless you turned it on.
+
+## Excluded projects
+
+- **Windows project paths match whatever their upper and lower case** (#7527 by @kwy404), and **Hermes and OMP follow the same rules as everything else in hosted mode** (#7530 by @thedotmack).
+
+## Your 2026 year in review
+
+- **On macOS, the reminder sits above the message box** (#7525 by @ajsai47).
+- **The free trial link opens on the 30-day trial with no card** (#7528 by @ajsai47), as the recap says.
+- **Anonymous telemetry now counts the reminder, the button that closed it** (#7532 by @ajsai47), **and whether a recap was made** (#7536 by @ajsai47). It never includes your stats, titles or paths, and it follows your [telemetry setting](https://docs.claude-mem.ai/telemetry).
+
+## Integrations
+
+- **OpenCode: shortened tool output keeps whole characters and emoji** (#7523 by @kwy404).
+- **Hermes: the plugin declares every hook it uses**, so it passes the catalog's check (#7529 by @ajsai47).
+- **Hermes recall trial results are published** (#7522 by @ajsai47).
+
+Thanks to everyone who contributed: @ajsai47, @Boulea7, @DamienLaw, @JennyMa11 and @kwy404.
+
 ## [17.15.0] - 2026-12-19
 
 ## Cloud Sync starts the moment you connect, plus better search and about 40 fixes
