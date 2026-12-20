@@ -1,0 +1,11 @@
+# Four-way private repository evaluation
+
+The experiment compares 25 tasks across five private projects. Each task gets four fresh sessions, yielding 100 sessions and 25 paired comparisons per contrast. All four configurations use the same filtered memory context from the installed Claude-Mem generator. Each project supplies a subset of observation titles. This is a controlled baseline with limited memory coverage.
+
+The tasks are simulated migrations in filtered snapshots. Each task starts with six unresolved caller references in six files, a change request derived from a commit subject, and an ordered history of commit IDs, subjects and touched files. The agent must isolate the two affected callers, propose both replacement identifiers, identify the corresponding declaration files and recover the preceding change to each caller. The scorer compares the proposed substitutions to the original files and checks each history and declaration answer against withheld data. Strict completion requires every check to pass. This measures read-only repair proposals. No code runs in the source checkouts.
+
+The static condition adds local locations. The portfolio condition uses a private offline collection of previously reviewed local and GitHub indexes, excluding the task checkout and its repository name. The personal condition adds per-session path activity recorded before the pilot. Only local candidate locations and symbols are added to model context. Hints were frozen before execution. There is no updating from other trial runs. The portfolio condition changed 15 of 25 static prompts. Personal ranking changed 11 of 25 portfolio prompts. Some changes only reordered candidates.
+
+The unit of resampling is the matched task. The four-way summary reports the difference in strict completion rates, gains and losses, and percentage reduction in total provider tokens. Positive savings mean fewer tokens. Intervals use 5,000 paired bootstrap samples. Several tasks share each project, so results are exploratory and may not generalize across projects. A higher score on these tasks cannot establish better personal insight, autonomous software delivery, or long-term learning.
+
+The private runner, prompts, source snapshots, answers, model receipts and session identifiers stay local. The public scorer accepts only graded measurements and opaque identifiers.

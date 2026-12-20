@@ -83,6 +83,26 @@ def context(c, cfg, request):
                 return ""
     idx = Index(c, target, query=q)
     prior = []
+    ranking = cfg.get("ranking")
+    if ranking and target == root and not ref:
+        from transfer import local_graph, linked_activity, render
+
+        rows = candidates(idx, q, [])
+        graph = behavior = None
+        if ranking in ("portfolio", "personal") and root in peers:
+            allowed = {
+                peer
+                for peer in peers
+                if peer != root and peer in indexed and permitted(peer, cfg, patterns)
+            }
+            graph = local_graph(c, allowed, idx, rows)
+            if ranking == "personal" and cfg.get("memory"):
+                try:
+                    with closing(memory()) as m:
+                        behavior = linked_activity(c, m, root, rows)
+                except sqlite3.Error:
+                    pass
+        return render(idx, label, q, rows, graph, behavior)
     if target == root and cfg.get("memory") and request.get("project"):
         prior = prior_paths(c, target, q, request["project"])
     matches = candidates(
@@ -222,6 +242,7 @@ def cli(args):
             "report",
             "explore",
             "document",
+            "related",
             "decision",
             "why",
             "enable",
@@ -273,9 +294,14 @@ def cli(args):
         action="store_true",
         help="Learn from local top-level Claude transcripts in selected checkout folders",
     )
+    p.add_argument(
+        "--ranking",
+        choices=["static", "portfolio", "personal"],
+        help="Experimental local path ranking. Portfolio and personal use only shared checkouts.",
+    )
     a = p.parse_intermixed_args(args)
     cfg = settings()
-    if a.action in ("explore", "document", "decision", "why"):
+    if a.action in ("explore", "document", "decision", "why", "related"):
         from knowledge import document, note, timeline
         from signals import locate
         from explorer import snapshot
@@ -292,6 +318,13 @@ def cli(args):
             root = locate(os.getcwd(), selected)
             if not root or denied(os.getcwd(), patterns):
                 p.error("Run inside an enrolled checkout")
+            if a.action == "related":
+                from transfer import related
+
+                shared = selected.intersection(cfg.get("share", []))
+                if root not in shared:
+                    p.error("Enroll this checkout with --share first")
+                return print(json.dumps(related(c, root, shared), indent=2))
             if a.action == "document":
                 return print(json.dumps(document(c, root), indent=2))
             if len(a.folders) != 1:
@@ -425,6 +458,7 @@ def cli(args):
     cfg = dict(
         runner=str(RUN),
         learn=a.learn,
+        ranking=a.ranking,
         citations=a.citations,
         trial=(cfg.get("trial") or os.urandom(16).hex()) if a.trial else None,
         folders=folders,
@@ -436,6 +470,12 @@ def cli(args):
         share=sorted({str(Path(d).expanduser().resolve()) for d in a.share}),
         generation=time.time_ns(),
     )
+    if a.ranking and (not a.recall or a.learn or a.follow):
+        p.error("--ranking requires --recall and replaces --learn and --follow")
+    if a.ranking in ("portfolio", "personal") and len(cfg["share"]) < 2:
+        p.error("Choose at least two distinct local checkouts with --share")
+    if a.ranking == "personal" and not a.memory:
+        p.error("Personal ranking requires --memory")
     if a.citations and not a.learn:
         p.error("--citations requires --learn")
     if a.trial and not a.recall:

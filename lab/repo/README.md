@@ -161,3 +161,29 @@ The database updates the architecture document inside the scan transaction when 
 ## Independent-session experiment
 
 [Study setup, measurement and removal](STUDY.md) covers the separate opt-in 33/33/34 Claude Code trial. This is distinct from the older two-arm `--trial` and from the 100 generated code-navigation sessions.
+
+### Optional portfolio ranking
+
+Use this on a pilot workspace. Enabling a workspace replaces its previous enrollment and options. Include every folder and checkout you intend to keep sharing. Confirm the indexing status before testing recall.
+
+```sh
+export RI="$PWD/lab/repo/run"
+"$RI" deepwiki enable "$HOME/Projects" --recall --memory --ranking personal \
+  --share "$HOME/Projects/app" --share "$HOME/Projects/library"
+"$RI" deepwiki status
+(cd "$HOME/Projects/app" && "$RI" deepwiki related)
+```
+
+* `--ranking static` shows up to three validated local locations and matching declarations in an 800-character budget.
+* `--ranking portfolio` reorders up to five local candidates using shared fingerprints and filename words across explicitly shared local checkouts. A matching word is weak evidence. A shared fingerprint can represent upstream or generated code. Neither implies ownership.
+* `--ranking personal` also needs `--memory`. It weights previously edited paths three times as strongly as other observed paths. Each path counts once per memory session, using up to the last 100 linked observations per candidate. Ranking saturates at 15 points and preserves literal symbol matches. File activity alone does not establish preferences or successful outcomes.
+
+Automatic ranking emits only current-checkout paths and symbols. Named `@repo:` queries still use the existing explicit sharing policy. Unshared roots get static ranking. GitHub snapshot data is excluded from live prompts. The local `related` command compares shared indexed snapshots, including shared skill folder names and examples of matching files. Check current revisions before porting a fix. Refresh after enrollment changes. Use `deepwiki disable` to stop the pilot.
+
+These ranking modes replace the separate `--learn` and `--follow` policies. Leaving out `--ranking` preserves the previous defaults.
+
+### Matched four-way evaluation
+
+Compare ordinary memory context with the same memory plus each of the three ranking modes. Freeze the memory, activity and candidate data before running. Randomize the run order, use new model sessions and identical read-only working copies for each task, and grade against withheld answers. See [the evaluation protocol](FOUR_WAY.md).
+
+Run `.venv/bin/python lab/repo/four_way.py sessions.csv` on the locally graded session ledger. Required fields are `task,method,session,complete,tools,input_tokens,output_tokens,cache_creation_input_tokens,cache_read_input_tokens`. Each task needs one unique session per method (`memory`, `static`, `portfolio`, `personal`). Use 0 or 1 for completion. Token totals include failed tasks and cache reads. The separate count excluding cache reads still includes cache writes. Costs vary by model and cache policy.
