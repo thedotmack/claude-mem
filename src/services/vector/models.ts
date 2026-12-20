@@ -86,6 +86,24 @@ export const WORKER_DEFAULT_EMBEDDING_MODEL: EmbeddingModelName = 'granite-embed
 export const WORKER_MODEL_DTYPE = 'q8';
 
 /**
+ * On an x86 CPU without VNNI, ONNX Runtime's default 8-bit multiply overflows:
+ * every text gets nearly the same vector (cosine 0.998 and up, against 0.6 to
+ * 0.8), so search by meaning often misses the right one (#7537). This option
+ * picks a multiply that cannot overflow. With VNNI the vectors are the same
+ * either way and embedding takes about half as long again; Node and Bun cannot
+ * tell the two apart on Windows or macOS, so every x86 CPU gets it.
+ */
+export const X64_QUANTIZED_SESSION_OPTIONS = { extra: { session: { x64quantprecision: '1' } } };
+
+/**
+ * The name the worker's local vectors are stored under. x86 has its own, so the
+ * vectors an overflow spoiled are embedded again and then deleted.
+ */
+export function localIndexName(model: EmbeddingModelName, arch: string = process.arch): string {
+  return arch === 'x64' ? `${model}:x64-precise` : model;
+}
+
+/**
  * Pinned Hugging Face revisions, and the SHA-256 of every file the worker loads
  * from them. Another revision or tokenizer would give vectors that do not match
  * the stored ones.
