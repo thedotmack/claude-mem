@@ -45,11 +45,61 @@ async function compileSetupPage() {
     import SetupPage from './src/ui/my-work/src/setup/setup-page';
     import { LaunchScreen } from './src/ui/my-work/src/setup/screens/launch-screen';
     import { InstallScreen } from './src/ui/my-work/src/setup/screens/install-screen';
+    import { flushSync } from './src/ui/my-work/node_modules/react-dom';
+    import { setLocale } from './src/ui/my-work/src/lib/i18n';
+    import { RevealScreen } from './src/ui/my-work/src/setup/screens/reveal-screen';
+    import { ScanScreen } from './src/ui/my-work/src/setup/screens/scan-screen';
+    import { ImportScreen } from './src/ui/my-work/src/setup/screens/import-screen';
+    import { FinishSetupScreen } from './src/ui/my-work/src/setup/screens/finish-setup-screen';
+    import { CutNotice } from './src/ui/my-work/src/setup/screens/shared';
     window.React = React;
     // Record the actual click's outbound navigation without ever reaching
     // production or creating a subscription in a browser fixture.
     window.trialTabs = [];
     window.open = (url, target, features) => { window.trialTabs.push({url, target, features}); return null; };
+    // The server snapshot of useI18n is English. Mount each screen in the browser to exercise the selected locale.
+    window.readSetupCounts = (locale) => {
+      setLocale(locale);
+      const host = document.createElement('div');
+      const root = createRoot(host);
+      const noop = () => {};
+      const text = [];
+      function read(screen, selector) {
+        flushSync(() => root.render(screen));
+        text.push(host.textContent);
+        return host.querySelector(selector).textContent;
+      }
+      const agent = (id, label, prompts) => ({ id, label, prompts, detected: true, canRunSetup: null, cannotRunReason: null, uploadBytes: 0 });
+      const single = [agent('claude-code', 'Claude Code', 1234)];
+      const two = [agent('claude-code', 'Claude Code', 700), agent('codex', 'Codex', 534)];
+      const three = [agent('claude-code', 'Claude Code', 500), agent('codex', 'Codex', 400), agent('gemini-cli', 'Gemini CLI', 334)];
+      const reveal = (agents, state = 'ok') => <RevealScreen agents={agents} extraction={{ state, step: null }}
+        reveal={{ goals: [], work: [], rules: [], focusAreas: [], requests: [] }} uploadedAgents={null} recentPrompts={[]} onContinue={noop} />;
+      const scan = phase => <ScanScreen scan={{ phase, agents: single, percent: 40, done: false, error: null, improveProduct: true, uploadedAgents: null }}
+        onImproveProductChange={noop} onConfirmUpload={noop} preferenceError={null} onRetry={noop} retrying={false} retryError={null} onSkip={noop} onContinue={noop} />;
+      // Sent includes skipped memories. A progress label using the imported count would show the wrong number.
+      const progress = { state: 'running', percent: 49, imported: 1000, skipped: 234, error: null, sent: 1234, total: 2500 };
+      const done = { state: 'done', percent: 100, imported: 1234, error: null, sent: 1234, total: 1234 };
+      const finish = result => <FinishSetupScreen branch="go" tools={[]} selected={[]} onSelect={noop}
+        history={{ projects: 3, sessions: 24, observations: 1234 }} importStatus={result.state === 'done' ? 'complete' : 'available'}
+        importResult={result} stoppingImport={false} onImport={noop} onStopImport={noop} onContinue={noop} />;
+      try {
+        return {
+          two: read(reveal(two), '.lead'), three: read(reveal(three), '.lead'),
+          prompts: read(reveal(single, 'waiting-for-agent'), '.reveal-card .meta'),
+          scan: read(scan('reading'), '.scan-agents .count'),
+          consent: read(scan('awaiting-consent'), '.scan-consent-agents span'),
+          progress: read(<ImportScreen progress={progress} back={{ onBack: noop, waitsFor: 'import' }} stopping={false} onStop={noop} />, '.import-count'),
+          stopped: read(finish({ ...progress, state: 'stopped', unconfirmed: 1000 }), '.history-panel'),
+          receipt: read(finish({ ...done, skipped: 1050, sent: 2284, total: 2284 }), '.history-done'),
+          complete: read(finish(done), '.history-done'),
+          cut: read(<CutNotice id="cut-test" max={1500} />, '#cut-test'),
+          text: text.join(' '),
+        };
+      } finally {
+        root.unmount();
+      }
+    };
     // The install screen alone with DeepSeek Harness picked, which the sample's catalog has not: the profile field.
     window.mountInstall = () => {
       const host = document.createElement('div');
@@ -291,6 +341,58 @@ function fakeWorker(initialRun: object, setupChanges: object = {}, scanChanges: 
     choices: () => requests.filter((entry) => entry.method === 'POST' && entry.path === '/api/setup/choice').map((entry) => entry.body),
   };
 }
+
+(chromeExecutablePath ? it : it.skip)('localizes setup counts and agent lists in the selected language', async () => {
+  await withSetupPage('', { width: 390, height: 844, phone: true }, async ({ browser }) => {
+    const read = (locale: string) => browser.evaluate('window.readSetupCounts(' + JSON.stringify(locale) + ')');
+    const pt = await read('pt-BR');
+    expect(pt.two).toBe('1.234 mensagens de Claude Code e Codex');
+    expect(pt.three).toBe('1.234 mensagens de Claude Code, Codex e Gemini CLI');
+    expect(pt.prompts).toBe('1.234 mensagens');
+    expect(pt.scan).toBe('1.234 mensagens');
+    expect(pt.consent).toBe('Claude Code (1.234 mensagens)');
+    expect(pt.progress).toBe('1.234 de 2.500');
+    expect(pt.stopped).toContain('3 projetos · 24 sessões · 1.234 memórias');
+    expect(pt.stopped).toContain('1.234 de 2.500 memórias foram enviadas antes da interrupção.');
+    expect(pt.stopped).toContain('mais 1.000 memórias estavam sendo enviadas');
+    expect(pt.receipt).toContain('Esta importação adicionou 1.234 de 2.284 memórias à sua conta CMEM · Já disponíveis para busca.');
+    expect(pt.receipt).toContain('As outras 1.050 já estavam na conta ou cmem.ai não conseguiu lê-las.');
+    expect(pt.complete).toBe('1.234 memórias importadas para sua conta CMEM · Já disponíveis para busca.');
+    expect(pt.cut).toBe('Apenas os primeiros 1.500 caracteres são mantidos.');
+
+    const ru = await read('ru');
+    expect(ru.two).toBe('1\u00a0234 сообщений от Claude Code и Codex');
+    expect(ru.three).toBe('1\u00a0234 сообщений от Claude Code, Codex и Gemini CLI');
+    expect(ru.prompts).toBe('Сообщений: 1\u00a0234');
+    expect(ru.scan).toBe('Сообщений: 1\u00a0234');
+    expect(ru.progress).toBe('1\u00a0234 из 2\u00a0500');
+    expect(ru.stopped).toContain('Проектов: 3 · Сессий: 24 · Записей памяти: 1\u00a0234');
+    expect(ru.stopped).toContain('До остановки было отправлено 1\u00a0234 из 2\u00a0500 записей.');
+    expect(ru.cut).toBe('Сохраняются только первые 1\u00a0500 символов.');
+
+    // Turkish currently falls back to the English setup message, with Turkish counts and conjunctions.
+    const tr = await read('tr');
+    expect(tr.two).toBe('1.234 messages from Claude Code ve Codex');
+    expect(tr.three).toBe('1.234 messages from Claude Code, Codex ve Gemini CLI');
+    for (const result of [pt, ru, tr]) {
+      expect(result.text).not.toContain('Claude Code and Codex');
+      expect(result.text).not.toMatch(/1,234|1,500/);
+    }
+
+    const en = await read('en');
+    expect(en.two).toBe('1,234 messages from Claude Code and Codex');
+    expect(en.three).toBe('1,234 messages from Claude Code, Codex and Gemini CLI');
+    expect(en.prompts).toBe('1,234 messages');
+    expect(en.scan).toBe('1,234 messages');
+    expect(en.progress).toBe('1,234 of 2,500');
+    expect(en.stopped).toContain('3 projects · 24 sessions · 1,234 memories');
+    expect(en.stopped).toContain('1,234 of 2,500 memories were sent before you stopped.');
+    expect(en.cut).toBe('Only the first 1,500 characters are kept.');
+    expect((await read('fr')).two).toBe('1\u202f234 messages de Claude Code et Codex');
+    expect((await read('ja')).three).toBe('Claude Code、Codex、Gemini CLIからのメッセージ1,234件');
+    expect((await read('zh-CN')).three).toBe('来自 Claude Code、Codex 和 Gemini CLI 的 1,234 条消息');
+  });
+}, 30_000);
 
 (chromeExecutablePath ? it : it.skip)('one monthly trial click has the installer open the trial with this computer attached and uses the original scan after activation', async () => {
   const worker = fakeWorker(uploadRun({ state: 'idle' }), { alreadyPro: false });

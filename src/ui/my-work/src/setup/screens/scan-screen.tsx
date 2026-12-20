@@ -6,6 +6,7 @@ import { interpolate, useI18n } from '@/lib/i18n'
 import { uploadTooLarge, type SetupFailure, type SetupScanPhase, type SetupScanView } from '../setup-data'
 import { organizingStatus, scanAgentStatus } from '../setup-scan-status'
 import type { WorkerExtraction } from '../setup-reveal'
+import { formatCount } from '../format'
 import { PageHeading, SETUP_WAITING_LINE_ID, SetupActions, SetupButton, SetupError, ToolMark, type SetupBack } from './shared'
 
 /** PROTO savings.js status phrases, one per scan phase. A stopped scan says what happened in its own alert instead. */
@@ -47,7 +48,7 @@ export function ScanScreen({ scan, organizingStep, back, onImproveProductChange,
   continueError?: SetupFailure | null
   continuing?: boolean
 }) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const detected = scan.agents.filter((agent) => agent.detected)
   const [unticked, setUnticked] = useState<string[]>([])
   const [includeRecentWork, setIncludeRecentWork] = useState(true)
@@ -58,7 +59,7 @@ export function ScanScreen({ scan, organizingStep, back, onImproveProductChange,
   const asking = scan.phase === 'awaiting-consent'
   const tooLarge = asking && uploadTooLarge(selected)
   const stopped = scan.phase === 'failed'
-  const count = (prompts: number) => interpolate(t('{count} messages'), { count: prompts.toLocaleString('en-US') })
+  const count = (prompts: number) => interpolate(t('{count} messages'), { count: formatCount(prompts, locale) })
   // At 98% the line follows the refresh as each part lands instead of holding one sentence (#6615).
   const status = scan.phase === 'organizing' ? organizingStatus(organizingStep ?? null) : STATUS[scan.phase]
   // While the scan runs, Back waits (the page moves on by itself); the 98% Continue below is the one way forward.
