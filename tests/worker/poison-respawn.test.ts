@@ -1,5 +1,6 @@
 import { describe, it, expect, mock, beforeEach, afterEach, spyOn } from 'bun:test';
 import { logger } from '../../src/utils/logger.js';
+import { ModeManager } from '../../src/services/domain/ModeManager.js';
 import { SessionManager } from '../../src/services/worker/SessionManager.js';
 import { processAgentResponse } from '../../src/services/worker/agents/ResponseProcessor.js';
 import { handleGeneratorExit } from '../../src/services/worker/session/GeneratorExitHandler.js';
@@ -62,6 +63,7 @@ let spies: ReturnType<typeof spyOn>[] = [];
 
 describe('observer invalid-output handling (Phase 3 recovery)', () => {
   beforeEach(() => {
+    ModeManager.getInstance().loadMode('code');
     spies = [
       spyOn(logger, 'info').mockImplementation(() => {}),
       spyOn(logger, 'debug').mockImplementation(() => {}),
@@ -419,6 +421,7 @@ describe('observer invalid-output handling (Phase 3 recovery)', () => {
 
 describe('a batch asked for again resumes at once, in a fresh generation (#3624)', () => {
   beforeEach(() => {
+    ModeManager.getInstance().loadMode('code');
     spies = [
       spyOn(logger, 'info').mockImplementation(() => {}),
       spyOn(logger, 'debug').mockImplementation(() => {}),

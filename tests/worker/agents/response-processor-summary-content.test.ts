@@ -4,6 +4,7 @@ import { SessionManager } from '../../../src/services/worker/SessionManager.js';
 import { processAgentResponse, snapshotResponseContext } from '../../../src/services/worker/agents/ResponseProcessor.js';
 import { SettingsDefaultsManager } from '../../../src/shared/SettingsDefaultsManager.js';
 import { parseAgentXml } from '../../../src/sdk/parser.js';
+import { ModeManager } from '../../../src/services/domain/ModeManager.js';
 import { logger } from '../../../src/utils/logger.js';
 import type { DatabaseManager } from '../../../src/services/worker/DatabaseManager.js';
 import type { WorkerRef } from '../../../src/services/worker/agents/types.js';
@@ -21,6 +22,7 @@ const interaction = mock(() => {});
 const status = mock(() => {});
 
 beforeEach(() => {
+  ModeManager.getInstance().loadMode('code');
   settingsSpy = spyOn(SettingsDefaultsManager, 'loadFromFile').mockImplementation(() => ({
     ...SettingsDefaultsManager.getAllDefaults(),
     CLAUDE_MEM_FOLDER_CLAUDEMD_ENABLED: 'false',
