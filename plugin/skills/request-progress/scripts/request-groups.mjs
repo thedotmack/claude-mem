@@ -1498,6 +1498,8 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_SEARCH_MAX_DISTANCE: "",
         // Empty disables the semantic cutoff; keyword matches are unaffected. Restart after changing it.
         CLAUDE_MEM_SEARCH_BY_MEANING: "true",
+        CLAUDE_MEM_SEARCH_HYBRID_FUSION: "true",
+        // false = relevance order ignores keyword votes (#7538); keyword-only search and empty-category refill still apply. Restart after changing it.
         // Worker-native cloud sync: credentials come from cmem.ai → Connect.
         CLAUDE_MEM_CLOUD_SYNC_TOKEN: "",
         CLAUDE_MEM_CLOUD_SYNC_USER_ID: "",
@@ -5855,7 +5857,7 @@ __export(request_judge_exports, {
 import { readFileSync as readFileSync9 } from "node:fs";
 import { join as join10 } from "node:path";
 function packageVersion() {
-  if (true) return "17.15.2";
+  if (true) return "17.16.0";
   try {
     return JSON.parse(readFileSync9(new URL("../../../package.json", import.meta.url), "utf8")).version || "0.0.0-dev";
   } catch {
