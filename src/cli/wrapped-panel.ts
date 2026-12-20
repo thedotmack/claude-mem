@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { captureCliEvent } from '../services/telemetry/cli-telemetry.js';
-import { getTelemetryConfigPath, loadTelemetryConfig, resolveTelemetryConsent } from '../services/telemetry/consent.js';
+import { getOrCreateAnonymousDistinctId, getTelemetryConfigPath, loadTelemetryConfig, resolveTelemetryConsent } from '../services/telemetry/consent.js';
 
 // The detached panel returns one native result, including when it times out.
 // This keeps each action paired with exactly one impression. The enclosing
@@ -18,10 +18,14 @@ export function panelOutcome(result: string) {
 
 export function wrappedTelemetryPermitted() {
   try {
-    const config = loadTelemetryConfig();
-    if (!config && existsSync(getTelemetryConfigPath())) return false;
-    return !process.env.CI && process.env.CMEM_REVIEW_NO_OPEN !== '1' &&
-      resolveTelemetryConsent(process.env, config);
+    if (process.env.CI || process.env.CMEM_REVIEW_NO_OPEN === '1') return false;
+    let config = loadTelemetryConfig();
+    // A concurrent first launch can finish writing between the two reads.
+    if (!config && existsSync(getTelemetryConfigPath())) {
+      config = loadTelemetryConfig();
+      if (!config) return false;
+    }
+    return resolveTelemetryConsent(process.env, config);
   } catch { return false; }
 }
 
@@ -39,6 +43,18 @@ export async function reportDelivery(args: string[], reason: unknown) {
   const [host, command, , , compact] = args;
   if (!wrappedTelemetryPermitted() || typeof reason !== 'string' ||
       !checkResults.has(reason) || !['/2026', '$claude-mem:2026'].includes(command)) return;
+  // Concurrent first checks can race to create the anonymous ID. Retry
+  // only local initialization in this detached reporter, never the POST.
+  // Never break another writer's lock or bypass a changed opt-out.
+  if (process.env.CLAUDE_MEM_TELEMETRY_DEBUG !== '1' && !loadTelemetryConfig()?.anonymousId) {
+    for (const delay of [0, 15, 45, 90]) {
+      if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+      if (!wrappedTelemetryPermitted()) return;
+      try { getOrCreateAnonymousDistinctId(); break; }
+      catch { if (delay === 90) return; }
+    }
+  }
+  if (!wrappedTelemetryPermitted()) return;
   await captureCliEvent('wrapped_2026_delivery', {
     ...panelProperties(host, command, compact), outcome: reason,
   }, { bypassVolume: true });
