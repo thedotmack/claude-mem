@@ -422,5 +422,6 @@ export const setupJa: Record<string, string> = {
   'No focus areas match your search.': '一致する注力分野がありません。',
   'Start your free trial': '無料体験を始める',
   'Start your free trial in the new tab. This computer connects right after: type the code below when cmem.ai asks.': '新しいタブで無料体験を始めてください。この端末はその直後に接続されます。cmem.ai に聞かれたら、下のコードを入力してください。',
+  'No new tab? Start your free trial here': '新しいタブが開きませんか？ ここから無料体験を始める',
   'Start your trial without connecting this computer': 'この端末を接続せずに無料体験を始める',
 };

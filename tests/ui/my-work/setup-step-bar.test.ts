@@ -218,9 +218,13 @@ describe('setup checkout', () => {
   it('keeps an independent monthly trial available only when this computer cannot come along', () => {
     const setupFlowId = '11111111-1111-4111-8111-111111111111';
     // While the installer can attach this computer, the trial starts through its device link, never the bare page.
-    for (const checkout of [null, { state: 'requested', error: null }, { state: 'waiting', error: null }] as const) {
+    for (const checkout of [null, { state: 'requested', error: null }] as const) {
       expect(app.renderCheckout(checkout, false, { setupFlowId })).not.toContain('flow=account_first');
     }
+    // Once the installer has opened the tab, the bare page is only a quiet fallback for a tab that never appeared.
+    const waiting = app.renderCheckout({ state: 'waiting', error: null }, false, { setupFlowId })
+    expect(waiting).not.toMatch(/<a class="primary"[^>]*flow=account_first/)
+    expect(waiting).toMatch(/<a class="secondary" href="https:\/\/cmem\.ai\/cloud-sync\/start[^"]*flow=account_first[^"]*"[^>]*>No new tab\? Start your free trial here/)
     for (const [checkout, installerStopped] of [[null, true], [{ state: 'failed', error: 'Device service unavailable' }, false], [{ state: 'failed', error: 'Device service unavailable' }, true]] as const) {
       const html = app.renderCheckout(checkout, false, { installerStopped, setupFlowId });
       expect(html).toMatch(/<a class="primary" href="https:\/\/cmem\.ai\/cloud-sync\/start[^"]*"[^>]*>Start your free trial/);

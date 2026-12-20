@@ -34,6 +34,7 @@ export const setupFr: Record<string, string> = {
   "Confirm your plan in the new tab and connect this device. Setup continues here.": "Confirmez votre formule dans le nouvel onglet et connectez cet appareil. La configuration continuera ici.",
   "Start your free trial": "Commencez votre essai gratuit",
   "Start your free trial in the new tab. This computer connects right after: type the code below when cmem.ai asks.": "Démarrez votre essai gratuit dans le nouvel onglet. Cet ordinateur se connecte juste après : saisissez le code ci-dessous quand cmem.ai le demande.",
+  "No new tab? Start your free trial here": "Pas de nouvel onglet ? Démarrez votre essai gratuit ici",
   "Start your trial without connecting this computer": "Commencez votre essai sans connecter cet ordinateur",
   "Cloud Sync setup didn’t finish.": "La configuration de Cloud Sync n’a pas abouti.",
   "Reopen Cloud Sync setup to try again.": "Rouvrez la configuration de Cloud Sync pour réessayer.",
