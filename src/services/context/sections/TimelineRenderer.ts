@@ -38,6 +38,7 @@ function renderDayTimelineAgent(
 
   for (const item of dayItems) {
     if (item.type === 'summary') {
+      lastTime = '';
       const summary = item.data as SummaryTimelineItem;
       const formattedTime = formatDateTime(summary.displayTime);
       output.push(...Agent.renderAgentSummaryItem(summary, formattedTime, config));
