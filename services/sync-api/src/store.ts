@@ -744,6 +744,16 @@ export class HubStore {
 		});
 	}
 
+	async removeDevice(userId: string, deviceId: string): Promise<"connected" | "missing" | "removed"> {
+		return this.withUserLock(userId, async (tx) => {
+			if (this.sockets.connectedDeviceIds(userId).has(deviceId)) return "connected";
+			const result = await tx`
+				DELETE FROM sync_devices WHERE user_id = ${userId} AND device_id = ${deviceId}
+			`;
+			return result.count > 0 ? "removed" : "missing";
+		});
+	}
+
 	async renameDevice(userId: string, deviceId: string, name: string): Promise<boolean> {
 		const normalizedId = deviceId.trim();
 		const normalizedName = normalizeDeviceName(name);

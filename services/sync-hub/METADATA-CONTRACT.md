@@ -4,7 +4,7 @@ SyncHub owns device identity, last-seen state, sync cursors, and the
 authoritative Turbopuffer projection checkpoint. Pro reads this payload-free
 control-plane state instead of querying content tables or `pro_sync_state`.
 
-Both routes require:
+All routes require:
 
 ```http
 Authorization: Bearer <CMEM_INTERNAL_PROJECTOR_SECRET>
@@ -105,3 +105,23 @@ and must contain 1–128 characters. A registered device returns:
 ```
 
 An unknown device returns `404`; rename never creates a phantom device.
+
+## Remove an offline device
+
+`POST /internal/v1/sync/device-remove`
+
+```json
+{
+  "protocol_version": 1,
+  "user_id": "canonical-user-id",
+  "device_id": "a-stable-device-id"
+}
+```
+
+The account server must derive the user ID from the signed-in session. Offer
+removal only for a disconnected device. The service rechecks the socket state
+at removal time. Refresh the list on `409` (connected) or `404` (unknown).
+
+A successful request returns `200` with the normalized request fields. Only the
+registration, including its name and replay cursor, is removed. Synced content
+and credentials are unchanged. The device can register again when it syncs.

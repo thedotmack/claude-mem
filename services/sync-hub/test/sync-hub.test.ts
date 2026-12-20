@@ -1139,6 +1139,23 @@ describe("internal payload-free Hub metadata", () => {
 		}
 	});
 
+	it("removes only the requested offline registration and allows it to return", async () => {
+		const user = "user-remove";
+		const stub = hub(user);
+		ok(await stub.pushOps("old", [await observationOp("1", "1", "old")]));
+		changes(await stub.getChanges("keep", "0"));
+		const remove = (userId: string) => SELF.fetch(`${base}/internal/v1/sync/device-remove`, {
+			method: "POST", headers: internalHeaders,
+			body: JSON.stringify({ protocol_version: 1, user_id: userId, device_id: "old" }),
+		});
+		expect((await remove("another-user")).status).toBe(404);
+		expect((await remove(user)).status).toBe(200);
+		expect((await remove(user)).status).toBe(404);
+		expect((await stub.getMetadata(user)).devices.map(d => d.device_id)).toEqual(["keep"]);
+		expect(changes(await stub.getChanges("old", "0")).ops).toHaveLength(1);
+		expect((await stub.getMetadata(user)).devices).toHaveLength(2);
+	});
+
 	it("renames only registered devices and preserves dashboard names over client headers", async () => {
 		const userId = "99999999-9999-4999-8999-999999999999";
 		const stub = hub(userId);

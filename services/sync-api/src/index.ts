@@ -345,6 +345,32 @@ async function handleHubReset(request: Request, app: { env: SyncApiEnv; store: H
 	}
 }
 
+async function handleDeviceRemove(request: Request, app: { env: SyncApiEnv; store: HubStore }): Promise<Response> {
+	if (!hasInternalCredential(request, app.env)) return errorResponse(401, "invalid internal credential");
+	const body = await readInternalBody(request);
+	if (
+		body === null
+		|| !exactKeys(body, ["device_id", "protocol_version", "user_id"])
+		|| body.protocol_version !== 1
+		|| typeof body.user_id !== "string"
+		|| typeof body.device_id !== "string"
+	) {
+		return errorResponse(400, "expected exactly {protocol_version:1,user_id,device_id}");
+	}
+	const userId = body.user_id.trim();
+	const deviceId = body.device_id.trim();
+	if (userId.length === 0) return errorResponse(400, "user_id must be non-empty");
+	if (deviceId.length === 0 || deviceId.length > 128) return errorResponse(400, "device_id must be 1-128 characters");
+	try {
+		const result = await app.store.removeDevice(userId, deviceId);
+		if (result === "connected") return errorResponse(409, "device is connected");
+		if (result === "missing") return errorResponse(404, "device not found");
+		return json(200, { protocol_version: 1, user_id: userId, device_id: deviceId });
+	} catch (error) {
+		return mapHubError(error);
+	}
+}
+
 async function handleDeviceRename(request: Request, app: { env: SyncApiEnv; store: HubStore }): Promise<Response> {
 	if (!hasInternalCredential(request, app.env)) return errorResponse(401, "invalid internal credential");
 	const body = await readInternalBody(request);
@@ -487,6 +513,10 @@ export async function startSyncApi(
 			if (pathname === "/internal/v1/sync/metadata") {
 				if (request.method !== "POST") return errorResponse(405, "use POST");
 				return handleMetadataRead(request, ctx);
+			}
+			if (pathname === "/internal/v1/sync/device-remove") {
+				if (request.method !== "POST") return errorResponse(405, "use POST");
+				return handleDeviceRemove(request, ctx);
 			}
 			if (pathname === "/internal/v1/sync/device-name") {
 				if (request.method !== "POST") return errorResponse(405, "use POST");

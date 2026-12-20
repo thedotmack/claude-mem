@@ -80,6 +80,18 @@ async function waitFor(condition: () => boolean, what: string): Promise<void> {
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 100));
 
+it("refuses removal while a device has a live socket", async () => {
+	const user = "user-remove-live";
+	const { ws } = await connect(user, "dev-a");
+	try {
+		const stub = env.SYNC_HUB.getByName(user);
+		expect(await stub.removeDevice("dev-a")).toBe("connected");
+		expect((await stub.getMetadata(user)).devices).toHaveLength(1);
+	} finally {
+		ws.close();
+	}
+});
+
 describe("upgrade and auth", () => {
 	it("upgrades an authenticated request and auto-responds to ping", async () => {
 		const { ws, messages } = await connect("user-ws-upgrade", "dev-a");

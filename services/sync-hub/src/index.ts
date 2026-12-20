@@ -24,6 +24,7 @@
  *                            every other route; the socket itself carries
  *                            nothing durable — it is a downstream hint lane.
  *   POST /internal/v1/sync/metadata    — payload-free Hub state for Pro.
+ *   POST /internal/v1/sync/device-remove — forget an offline device.
  *   POST /internal/v1/sync/device-name — rename an existing Hub device.
  *   POST /internal/v1/sync/reset       — wipe one user's Hub to pristine
  *                                        state (pre-launch hygiene; DEPLOY.md
@@ -827,6 +828,32 @@ async function handleHubReset(request: Request, env: Env): Promise<Response> {
 	}
 }
 
+async function handleDeviceRemove(request: Request, env: Env): Promise<Response> {
+	if (!(await hasInternalCredential(request, env))) return errorResponse(401, "invalid internal credential");
+	const body = await readInternalBody(request);
+	if (
+		body === null
+		|| !exactKeys(body, ["device_id", "protocol_version", "user_id"])
+		|| body.protocol_version !== 1
+		|| typeof body.user_id !== "string"
+		|| typeof body.device_id !== "string"
+	) {
+		return errorResponse(400, "expected exactly {protocol_version:1,user_id,device_id}");
+	}
+	const userId = body.user_id.trim();
+	const deviceId = body.device_id.trim();
+	if (userId.length === 0) return errorResponse(400, "user_id must be non-empty");
+	if (deviceId.length === 0 || deviceId.length > 128) return errorResponse(400, "device_id must be 1-128 characters");
+	try {
+		const result = await env.SYNC_HUB.getByName(userId).removeDevice(deviceId);
+		if (result === "connected") return errorResponse(409, "device is connected");
+		if (result === "missing") return errorResponse(404, "device not found");
+		return json(200, { protocol_version: 1, user_id: userId, device_id: deviceId });
+	} catch (error) {
+		return mapHubError(error);
+	}
+}
+
 async function handleDeviceRename(request: Request, env: Env): Promise<Response> {
 	if (!(await hasInternalCredential(request, env))) return errorResponse(401, "invalid internal credential");
 	const body = await readInternalBody(request);
@@ -1337,6 +1364,10 @@ export default {
 		if (pathname === "/internal/v1/sync/metadata") {
 			if (request.method !== "POST") return errorResponse(405, "use POST");
 			return handleMetadataRead(request, env);
+		}
+		if (pathname === "/internal/v1/sync/device-remove") {
+			if (request.method !== "POST") return errorResponse(405, "use POST");
+			return handleDeviceRemove(request, env);
 		}
 		if (pathname === "/internal/v1/sync/device-name") {
 			if (request.method !== "POST") return errorResponse(405, "use POST");

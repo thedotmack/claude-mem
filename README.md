@@ -265,6 +265,7 @@ Read the [My Work guide](https://docs.claude-mem.ai/usage/my-work) for every scr
 - **[Usage Guide](https://docs.claude-mem.ai/usage/getting-started)** - How Claude-Mem works automatically
 - **[Search Tools](https://docs.claude-mem.ai/usage/search-tools)** - Query your project history with natural language
 - **[Cloud Sync](https://docs.claude-mem.ai/cloud-sync)** - Back up your memory to cmem.ai — no daemon, the worker syncs on write
+  - [Removing an offline device](services/sync-hub/METADATA-CONTRACT.md#remove-an-offline-device) clears its registration and keeps synced memories. The device can reappear if it syncs again.
   - Already on CMEM Pro (paid, trial or complimentary) or a TeamBrain seat, but this computer has no Pro settings yet? Choose Cloud Sync in setup: it connects through your plan and keeps your current memory provider.
 
 ### Best Practices

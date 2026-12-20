@@ -630,10 +630,7 @@ export class SyncHub extends DurableObject<Env> {
 		};
 	}
 
-	getMetadata(userId: string): HubMetadata {
-		if (typeof userId !== "string" || userId.length === 0) throw invalid("user_id must be non-empty");
-		const head = this.headSeq();
-		const projected = this.projectedSeq();
+	private connectedDeviceIds(): Set<string> {
 		const connected = new Set<string>();
 		const now = Date.now();
 		for (const socket of this.ctx.getWebSockets()) {
@@ -644,6 +641,21 @@ export class SyncHub extends DurableObject<Env> {
 			if (typeof deadline !== "number" || deadline <= now) continue;
 			connected.add(attachment.device_id);
 		}
+		return connected;
+	}
+
+	removeDevice(deviceId: string): "connected" | "missing" | "removed" {
+		// Keep the live socket check and deletion in the same synchronous turn.
+		if (this.connectedDeviceIds().has(deviceId)) return "connected";
+		const result = this.ctx.storage.sql.exec("DELETE FROM devices WHERE device_id = ?", deviceId);
+		return result.rowsWritten > 0 ? "removed" : "missing";
+	}
+
+	getMetadata(userId: string): HubMetadata {
+		if (typeof userId !== "string" || userId.length === 0) throw invalid("user_id must be non-empty");
+		const head = this.headSeq();
+		const projected = this.projectedSeq();
+		const connected = this.connectedDeviceIds();
 		const devices = this.ctx.storage.sql.exec<{
 			device_id: string;
 			name: string | null;

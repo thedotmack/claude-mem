@@ -52,6 +52,7 @@ describe("internal routes reject a near-miss secret", () => {
 	const routes = [
 		"/internal/v1/projection/drain",
 		"/internal/v1/sync/metadata",
+		"/internal/v1/sync/device-remove",
 		"/internal/v1/sync/device-name",
 		"/internal/v1/sync/reset",
 	];
