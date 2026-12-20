@@ -89,7 +89,10 @@ def context(c, cfg, request):
 
         rows = candidates(idx, q, [])
         graph = behavior = None
-        if ranking in ("portfolio", "personal") and root in peers:
+        if (
+            ranking in ("portfolio", "personal", "decisions", "lessons")
+            and root in peers
+        ):
             allowed = {
                 peer
                 for peer in peers
@@ -102,7 +105,25 @@ def context(c, cfg, request):
                         behavior = linked_activity(c, m, root, rows)
                 except sqlite3.Error:
                     pass
-        return render(idx, label, q, rows, graph, behavior)
+        original = render(idx, label, q, rows, graph, behavior)
+        if ranking not in ("decisions", "lessons"):
+            return original
+        from lessons import recall
+
+        paths = list(json.loads(original.splitlines()[1])[label]) if original else []
+        options = dict(
+            outcomes=ranking == "lessons",
+            history=cfg.get("git_subjects", False),
+            session=request.get("sessionId"),
+            task=request.get("taskId"),
+        )
+        try:
+            if cfg.get("lesson_titles") and cfg.get("memory"):
+                with closing(memory()) as m:
+                    return recall(idx, original, q, paths, **options, m=m)
+            return recall(idx, original, q, paths, **options)
+        except sqlite3.Error:
+            return original
     if target == root and cfg.get("memory") and request.get("project"):
         prior = prior_paths(c, target, q, request["project"])
     matches = candidates(
@@ -152,6 +173,18 @@ def launch():
     )
 
 
+def refresh_checkout(c, root, cfg):
+    from lessons import sync_history
+
+    result = scan(c, root, fingerprints=cfg.get("ranking") in ("decisions", "lessons"))
+    if cfg.get("git_subjects"):
+        sync_history(c, str(root))
+    else:
+        with c:
+            c.execute("delete from lesson_history where root=?", (str(root),))
+    return result
+
+
 def cycle(c, cfg):
     patterns = exclusions()
     count = errors = files = 0
@@ -161,7 +194,7 @@ def cycle(c, cfg):
         if settings() != cfg:
             return
         try:
-            n, _ = scan(c, p)
+            n, _ = refresh_checkout(c, p, cfg)
             files += n
             count += 1
             selected.add(str(p))
@@ -228,7 +261,27 @@ def maintain():
                 continue
             if not cfg["watch"]:
                 return
-            watch(c, selected, active=lambda: settings() == cfg, renew=True)
+
+            def update(root):
+                try:
+                    if settings() == cfg and permitted(root, cfg, exclusions()):
+                        refresh_checkout(c, root, cfg)
+                except (
+                    OSError,
+                    ValueError,
+                    subprocess.SubprocessError,
+                    sqlite3.Error,
+                    RuntimeError,
+                ):
+                    save(STATE, dict(state="refresh failed", checked=int(time.time())))
+
+            watch(
+                c,
+                selected,
+                active=lambda: settings() == cfg,
+                renew=True,
+                refresh_root=update,
+            )
 
 
 def cli(args):
@@ -244,6 +297,9 @@ def cli(args):
             "document",
             "related",
             "decision",
+            "checks",
+            "lesson",
+            "lessons",
             "why",
             "enable",
             "status",
@@ -296,12 +352,37 @@ def cli(args):
     )
     p.add_argument(
         "--ranking",
-        choices=["static", "portfolio", "personal"],
+        choices=["static", "portfolio", "personal", "decisions", "lessons"],
         help="Experimental local path ranking. Portfolio and personal use only shared checkouts.",
+    )
+    p.add_argument("--kind", choices=["decision", "success", "failure"])
+    p.add_argument(
+        "--prompt-safe",
+        action="store_true",
+        help="Allow the new lesson text to enter model prompts",
+    )
+    p.add_argument(
+        "--git-subjects",
+        action="store_true",
+        help="Cache and share filtered local Git subjects in model prompts",
+    )
+    p.add_argument(
+        "--lesson-titles",
+        action="store_true",
+        help="Allow matched memory titles in model prompts",
     )
     a = p.parse_intermixed_args(args)
     cfg = settings()
-    if a.action in ("explore", "document", "decision", "why", "related"):
+    if a.action in (
+        "explore",
+        "document",
+        "decision",
+        "why",
+        "related",
+        "checks",
+        "lesson",
+        "lessons",
+    ):
         from knowledge import document, note, timeline
         from signals import locate
         from explorer import snapshot
@@ -330,6 +411,33 @@ def cli(args):
             if len(a.folders) != 1:
                 p.error("Supply a single indexed path")
             path = os.path.relpath(Path(a.folders[0]).resolve(), root)
+            if a.action == "checks":
+                from lessons import save_checks
+
+                if not a.prompt_safe:
+                    p.error(
+                        "Check labels can enter model prompts. Pass --prompt-safe to approve them"
+                    )
+                try:
+                    save_checks(c, root, path, json.load(sys.stdin))
+                    return print("Recorded graded checks")
+                except ValueError as e:
+                    p.error(str(e))
+            if a.action in ("lesson", "lessons"):
+                from lessons import entries, record
+
+                if a.action == "lessons":
+                    return print(json.dumps(list(entries(c, root, path)), indent=2))
+                if not a.kind:
+                    p.error("Choose --kind decision, success or failure")
+                try:
+                    entry = json.loads(sys.stdin.read(4096))
+                    return print(
+                        "Recorded lesson",
+                        record(c, root, path, a.kind, entry, a.prompt_safe),
+                    )
+                except ValueError as e:
+                    p.error(str(e))
             if a.action == "why":
                 return print(
                     json.dumps(
@@ -459,6 +567,8 @@ def cli(args):
         runner=str(RUN),
         learn=a.learn,
         ranking=a.ranking,
+        git_subjects=a.git_subjects,
+        lesson_titles=a.lesson_titles,
         citations=a.citations,
         trial=(cfg.get("trial") or os.urandom(16).hex()) if a.trial else None,
         folders=folders,
@@ -470,6 +580,13 @@ def cli(args):
         share=sorted({str(Path(d).expanduser().resolve()) for d in a.share}),
         generation=time.time_ns(),
     )
+    if (a.git_subjects or a.lesson_titles) and a.ranking not in (
+        "decisions",
+        "lessons",
+    ):
+        p.error("Sharing historical text requires --ranking decisions or lessons")
+    if a.lesson_titles and not a.memory:
+        p.error("--lesson-titles requires --memory")
     if a.ranking and (not a.recall or a.learn or a.follow):
         p.error("--ranking requires --recall and replaces --learn and --follow")
     if a.ranking in ("portfolio", "personal") and len(cfg["share"]) < 2:

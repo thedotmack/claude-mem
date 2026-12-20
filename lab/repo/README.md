@@ -187,3 +187,44 @@ These ranking modes replace the separate `--learn` and `--follow` policies. Leav
 Compare ordinary memory context with the same memory plus each of the three ranking modes. Freeze the memory, activity and candidate data before running. Randomize the run order, use new model sessions and identical read-only working copies for each task, and grade against withheld answers. See [the evaluation protocol](FOUR_WAY.md).
 
 Run `.venv/bin/python lab/repo/four_way.py sessions.csv` on the locally graded session ledger. Required fields are `task,method,session,complete,tools,input_tokens,output_tokens,cache_creation_input_tokens,cache_read_input_tokens`. Each task needs one unique session per method (`memory`, `static`, `portfolio`, `personal`). Use 0 or 1 for completion. Token totals include failed tasks and cache reads. The separate count excluding cache reads still includes cache writes. Costs vary by model and cache policy.
+
+### Decisions and implementation outcomes
+
+Choose `--ranking decisions` to add design evidence or `--ranking lessons` to also retrieve successes, failures and graded checks. Both modes preserve local path hints and the 800-character cap. Sharing a pair of checkouts with `--share` also enables portfolio ranking. The historical text is always scoped to the current checkout.
+
+Enabling a workspace replaces its enrollment. Include every folder and option you want to retain. From the pilot checkout, set the absolute path to the runner and enroll a local repository.
+
+```sh
+export RI="$PWD/lab/repo/run"
+"$RI" deepwiki enable "$HOME/Projects/app" --recall --ranking lessons
+"$RI" deepwiki status
+```
+
+After the scan, work inside the enrolled checkout. These examples assume a current indexed file called `src/queue.ts`. A lesson has three short fields. Record the approach, why it worked or failed, and the check that supports that conclusion. Each field needs at least eight characters. The combined text including separators must fit 220 characters.
+
+```sh
+cd "$HOME/Projects/app"
+echo '{"approach":"Persist pending jobs before dispatch","reason":"An interrupted worker must recover the queue","evidence":"Queue recovery design review"}' |
+  "$RI" deepwiki lesson src/queue.ts --kind decision --prompt-safe
+echo '{"approach":"Retry immediately on a full queue","reason":"Retries blocked all waiting consumers","evidence":"Reproduced in the queue saturation test"}' |
+  "$RI" deepwiki lesson src/queue.ts --kind failure --prompt-safe
+echo '{"approach":"Bound retries and delay the next dispatch","reason":"Consumers can drain the queue","evidence":"Queue saturation test passed ten times"}' |
+  "$RI" deepwiki lesson src/queue.ts --kind success --prompt-safe
+"$RI" deepwiki lessons src/queue.ts
+```
+
+Omit `--prompt-safe` for local-only notes. Existing `deepwiki decision` text is never automatically shared. Explicit lesson records include the file fingerprint and revision. Replaced decisions and earlier reports about the same approach stay inspectable. Removed or changed file versions are suppressed from automatic recall until a current lesson is recorded or the original content returns. A short note summarizes the evidence supplied by its author. The pilot does not execute the described tests.
+
+A local grader may submit true/false results for one primary file per session. Use opaque IDs and short labels safe to send to a model. Re-submitting the same session replaces its checks. The hook summarizes up to three check labels for retrieved paths, counting each session once and excluding matching `sessionId` and, if supplied, `taskId`. These are historical statistics tied to a path across revisions.
+
+```sh
+echo '{"task":"case-12","session":"run-173","checks":{"Queue recovery after restart":true,"No lost jobs under load":false}}' |
+  "$RI" deepwiki checks src/queue.ts --prompt-safe
+```
+
+Two additional sources require explicit enrollment options. Review the workspace before enabling them. Matching text can reach your model provider. The heuristic filters cannot guarantee redaction.
+
+* `--git-subjects` caches eligible subjects from the most recent 100 first-parent commits touching indexed files. The cache refreshes when the indexed HEAD changes.
+* `--memory --lesson-titles` reads titles of observations linked to the retrieved files. Raw prompts and tool output are excluded.
+
+Automatic text matches are labeled as historical claims. A fix subject can describe intent without showing that the fix passed. Prefer verified evidence when recording a lesson. Disable recall or re-enroll without these options to stop sharing. Use `forget` to remove the checkout's lesson records and cached evidence from the pilot database. See [the matched rerun protocol](LESSONS.md).

@@ -38,6 +38,9 @@ def forget(c, r):
             "memories",
             "experience",
             "decisions",
+            "lessons",
+            "lesson_history",
+            "lesson_checks",
             "architecture",
         ):
             c.execute(f"delete from {table} where root=?", (r,))
@@ -89,7 +92,7 @@ def install(c, dirs, signals):
             attach(c, memory(), roots(c))
 
 
-def watch(c, selected, active=lambda: True, renew=False):
+def watch(c, selected, active=lambda: True, renew=False, refresh_root=None):
     from watchdog.events import FileSystemEventHandler
     from watchdog.observers import Observer
 
@@ -147,7 +150,10 @@ def watch(c, selected, active=lambda: True, renew=False):
             if pending:
                 r = pending.pop()
                 if not denied(r, exclusions()):
-                    batch(c, [r])
+                    if refresh_root:
+                        refresh_root(r)
+                    else:
+                        batch(c, [r])
     finally:
         observer.stop()
         observer.join()

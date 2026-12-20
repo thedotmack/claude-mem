@@ -15,8 +15,11 @@ TOKENS = (
 )
 
 
-def summarize(records):
-    groups = {arm: {} for arm in ARMS}
+LESSON_ARMS = ("memory", "portfolio", "decisions", "lessons")
+
+
+def summarize(records, arms=ARMS):
+    groups = {arm: {} for arm in arms}
     sessions = set()
     for row in records:
         task, arm, session = row["task"], row["method"], row["session"]
@@ -46,8 +49,8 @@ def summarize(records):
             if sum(success)
             else None,
         }
-    for i, arm in enumerate(ARMS[1:], 1):
-        for base in dict.fromkeys(("memory", ARMS[i - 1])):
+    for i, arm in enumerate(arms[1:], 1):
+        for base in dict.fromkeys(("memory", arms[i - 1])):
             delta = [groups[arm][t][0] - groups[base][t][0] for t in tasks]
 
             def savings(sample, current=arm, reference=base):
@@ -73,4 +76,12 @@ def summarize(records):
 
 if __name__ == "__main__":
     with open(sys.argv[1], newline="") as stream:
-        print(json.dumps(summarize(csv.DictReader(stream)), indent=2))
+        print(
+            json.dumps(
+                summarize(
+                    csv.DictReader(stream),
+                    LESSON_ARMS if "--lessons" in sys.argv[2:] else ARMS,
+                ),
+                indent=2,
+            )
+        )

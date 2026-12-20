@@ -12,6 +12,13 @@ def schema(c):
       primary key(root,event,path,topic)) without rowid;
     create index if not exists experience_topics on experience(root,topic);
     create table if not exists architecture(root text primary key,document text);
+    create table if not exists lessons(
+      id integer primary key,root text,path text,digest text,revision text,kind text,
+      approach text,reason text,evidence text,share integer);
+    create index if not exists lesson_path on lessons(root,path,id);
+    create table if not exists lesson_checks(
+      root text,session text,path text,task text,checks text,primary key(root,session)) without rowid;
+    create table if not exists lesson_history(root text primary key,head text,records text);
     create table if not exists decisions(
       id integer primary key,root text,path text,digest text,revision text,
       created integer,reason text,previous integer);
