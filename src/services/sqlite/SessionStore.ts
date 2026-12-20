@@ -3545,7 +3545,8 @@ export class SessionStore {
   }
 
   /**
-   * Session catalog for the viewer's Sessions view: newest first, one row per
+   * Session catalog for the viewer's Sessions view: newest first across legacy
+   * seconds and current milliseconds epochs, one row per
    * (platform_source, content_session_id), with the session's combined
    * observation + summary + prompt count, its newest summary's request as
    * `summary_title` and its opening prompt as `first_prompt`. Paged by `limit`/`offset` and filterable by project and
@@ -3558,7 +3559,7 @@ export class SessionStore {
   ): { sessions: SessionCatalogRow[]; hasMore: boolean } {
     const limit = Math.min(Math.max(Math.trunc(options.limit ?? SESSION_CATALOG_DEFAULT_LIMIT), 1), SESSION_CATALOG_MAX_LIMIT);
     const offset = Math.max(Math.trunc(options.offset ?? 0), 0);
-    const query = `
+    const selectColumns = `
       SELECT
         s.content_session_id,
         s.project,
@@ -3591,6 +3592,8 @@ export class SessionStore {
           + (SELECT COUNT(*) FROM session_summaries ss WHERE ss.memory_session_id = s.memory_session_id)
           + (SELECT COUNT(*) FROM user_prompts up WHERE up.session_db_id = s.id)
         ) as item_count
+    `;
+    const sessionFilter = `
       FROM sdk_sessions s
       WHERE s.project IS NOT NULL AND s.project != ''
         AND s.project != ?
@@ -3609,9 +3612,28 @@ export class SessionStore {
       // omits the spelling scan so a single project still reads in index order.
       const projectKeys = project ? projectReadKeys(this.db, [project], { includeStoredSpellings: false }) : [];
       const scope = project ? projectScopeSql('s', projectKeys.length ? projectKeys : [project], { includeMerged: false }) : null;
-      const rows = this.db.prepare(`${query}${platformClause}${scope ? ` AND ${scope.sql}` : ''}
-        ORDER BY s.started_at_epoch DESC, s.id DESC LIMIT ? OFFSET ?
-      `).all(...params, ...(scope?.params ?? []), limit + 1, offset) as SessionCatalogRow[];
+      const filter = `${sessionFilter}${platformClause}${scope ? ` AND ${scope.sql}` : ''}`;
+      const filterParams = [...params, ...(scope?.params ?? [])];
+      // A legacy store wrote started_at_epoch in seconds. Raw ordering puts every
+      // such session behind each millisecond session, whichever instant it
+      // names, so read the candidate rows from each epoch unit through the
+      // started_at_epoch index and merge them by normalized time. Reading
+      // offset + limit + 1 per unit is enough to cover this page and its hasMore probe.
+      const candidateLimit = offset + limit + 1;
+      const statement = this.db.prepare(`
+        ${selectColumns}, s.id AS session_row_id
+        ${filter}
+          AND s.started_at_epoch >= ? AND s.started_at_epoch < ?
+        ORDER BY s.started_at_epoch DESC, s.id DESC LIMIT ?
+      `);
+      type IndexedCatalogRow = SessionCatalogRow & { session_row_id: number };
+      const readUnit = (low: number, high: number): IndexedCatalogRow[] =>
+        statement.all(...filterParams, low, high, candidateLimit) as IndexedCatalogRow[];
+      const rows = [...readUnit(MILLIS_EPOCH_FLOOR, Number.MAX_SAFE_INTEGER),
+        ...readUnit(Number.MIN_SAFE_INTEGER, MILLIS_EPOCH_FLOOR)]
+        .sort((a, b) => epochMs(b.started_at_epoch) - epochMs(a.started_at_epoch) || b.session_row_id - a.session_row_id)
+        .slice(offset, offset + limit + 1)
+        .map(({ session_row_id: _, ...row }) => row) as SessionCatalogRow[];
       if (project && projectKeys.length > 1) {
         const requested = foldSqliteProjectKey(project);
         for (const row of rows) {
