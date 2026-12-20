@@ -1,0 +1,62 @@
+{
+"shared/codex-toml": [
+["stripTomlComment","In Codex TOML configuration, which helper removes a trailing comment but preserves quoted hashes?"],
+["tomlStructuralLines","In Codex TOML configuration, which helper walks lines while tracking multiline strings?"],
+["tomlKeyPath","Which function splits a dotted Codex TOML key into its component path?"],
+["findTomlAssignmentInTable","For Codex TOML settings, which function locates a key assignment inside a table?"],
+["readTomlBooleanInTable","For Codex TOML settings, which helper reads a boolean value within a table?"]],
+"shared/atomic-json":[
+["stripUtf8Bom","In the shared JSON file utilities, which helper removes the UTF-8 byte order mark from text?"],
+["stripJsonComments","In the shared JSON file utilities, which helper strips comments before parsing?"],
+["resolveSymlinkWriteTarget","Which shared JSON write utility follows a symbolic link to determine the destination?"],
+["renameWithWindowsRetry","In shared JSON writes, which routine retries the final rename on Windows?"],
+["writeJsonFileAtomic","Which shared utility writes a JSON file atomically?"]],
+"shared/timeline-formatting":[
+["parseJsonArray","In the timeline formatting utilities, which function decodes a stored observation list column?"],
+["createTimelineDateFormatters","In the timeline formatting utilities, which factory builds date formatters?"],
+["formatHeaderDateTime","Which timeline formatting helper prints a date and time for the header?"],
+["compactTime","Which timeline formatting helper renders a compact clock time?"],
+["groupByDate","Which generic timeline formatting helper groups records by calendar date and supports sort direction?"]],
+"shared/codex-deliverables-transcript":[
+["linkDestination","In the Codex deliverable extractor, which helper parses a single inline Markdown destination with balanced parentheses?"],
+["stripFencedCodeBlocks","In the Codex deliverable extractor, which helper removes fenced code blocks from Markdown?"],
+["finalAnswerPaths","Which Codex deliverable extractor helper collects paths from final answer links?"],
+["patchOutputPaths","Which Codex deliverable extractor helper derives output paths from patch text?"],
+["extractCodexFileActivity","Which exported Codex deliverable extractor aggregates transcript file activity?"]],
+"shared/claude-code-plugin-paths":[
+["claudeConfigDirectory","In Claude Code plugin paths, which function resolves the Claude config directory?"],
+["marketplaceDirectory","Which Claude Code plugin paths helper computes the marketplace directory?"],
+["installedPluginsPath","Which Claude Code plugin paths helper locates the installed plugins registry file?"],
+["isUserScopeRegistration","Which Claude Code plugin paths helper tests if a registration belongs to user scope?"],
+["readUserScopeClaudeMemInstallPaths","Which Claude Code plugin paths helper reads all user scope Claude-Mem install locations?"]],
+"utils/tag-stripping":[
+["stripSystemReminderBlocks","In the tag stripping utilities, which helper removes system reminder blocks?"],
+["stripBalancedMemoryTags","Which tag stripping helper handles balanced memory tags?"],
+["stripMemoryTagsFromJsonStrings","Which tag stripping helper recursively cleans strings inside JSON data?"],
+["isInternalProtocolPayload","Which tag stripping helper recognizes internal protocol payloads?"],
+["isCodexInternalPrompt","Which tag stripping helper recognizes internal Codex prompts?"]],
+"utils/project-name":[
+["parseOriginUrlToSlug","In project name resolution, which helper converts a Git origin URL into a repository slug?"],
+["findMarkerProjectRoot","In project name resolution, which helper searches for a marker file to choose a project root?"],
+["loadProjectEnvironments","Which project name resolution helper loads the project environments mapping?"],
+["buildWorktreeProjectKey","Which project name resolution helper builds a separate key for a Git worktree?"],
+["getProjectContext","Which project name resolution function returns both the primary project and additional keys?"]],
+"shared/settings-document":[
+["withoutStaleRootCopies","In the settings document implementation, which function removes stale copies of fields from the root?"],
+["unusedQuarantinePath","In the settings document implementation, which function finds an unused quarantine path?"],
+["loadDocument","In the settings document module, which helper loads the on-disk document?"],
+["restoreQuarantined","In the settings document module, which helper restores a quarantined file?"],
+["updateSettingsDocument","Which shared settings document function applies an update to the stored configuration?"]],
+"shared/worker-utils":[
+["isWorkerFetchVerboseEnabled","In worker fetch utilities, which function checks whether verbose logging is enabled?"],
+["fetchWithTimeout","Which worker fetch utility applies a bounded timeout to a normal request?"],
+["createIdleWatchdog","In worker fetch utilities, which helper creates the idle watchdog?"],
+["fetchStreamWithIdleTimeout","Which worker fetch utility wraps a stream with an idle timeout?"],
+["getWorkerPort","Which shared worker utility resolves the worker port from settings?"]],
+"services/context/sections/TimelineRenderer":[
+["getDetailField","In the context timeline renderer, which helper chooses the detail field for an observation?"],
+["renderDayTimelineAgent","In the context timeline renderer, which function renders one day's entries for the agent?"],
+["renderAgentTimeline","Which context timeline renderer function assembles the whole agent-facing timeline?"],
+["buildHumanTimelineEntries","Which context timeline renderer function builds structured human-facing entries?"],
+["renderHumanTimelineEntries","In the context timeline renderer, which function converts human-facing entries to strings?"]]
+}

@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Claude-Mem · Knowledge</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f7f7f3;color:#222a28;font:15px/1.5 system-ui,sans-serif;display:grid;grid-template-columns:245px 1fr}
+aside{background:#192e2e;color:white;padding:26px 16px;height:100vh;position:sticky;top:0;overflow:auto}
+main{padding:30px clamp(18px,4vw,66px);min-width:0;max-width:1500px}
+header,nav,.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap;justify-content:space-between}
+header,.small{color:#66736e;font-size:12px}aside .small{color:#a1c4be;margin:25px 8px 10px}aside strong{font-size:19px;letter-spacing:-.5px}
+b.mark{background:#e2ae76;color:#192e2e;padding:4px 9px;border-radius:8px;margin-right:8px}
+input,button{font:inherit;color:inherit;border:none;outline-offset:3px}button{cursor:pointer;background:transparent;text-align:left;padding:6px 0;overflow-wrap:anywhere}button:hover{color:#b75b28;text-decoration:underline}
+input{background:white;color:#233837;padding:11px 12px;width:100%;border:1px solid #dce1da;border-radius:8px}
+aside input{background:#263e3d;color:white;border-color:#395453;margin:8px 0 15px}aside input::placeholder{color:#c0d4cd}
+aside button{padding:10px;border-radius:7px;width:100%;font-size:14px;color:#c9dfd9}aside button:hover,aside .on{color:white;background:#365b55;text-decoration:none}
+h1{font-size:clamp(30px,4vw,46px);letter-spacing:-1.5px;margin:20px 0 0;overflow-wrap:anywhere}h2{font-size:17px;margin:0 0 14px}p{max-width:84ch}
+code,.mono{font:13px/1.6 ui-monospace,monospace;overflow-wrap:anywhere}
+section{background:white;border:1px solid #e3e6e1;padding:20px;border-radius:12px;min-width:0}
+.grid,.stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:16px 0}
+.stats{grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:24px}
+.stats strong{font-size:27px;letter-spacing:-.7px;display:block;font-weight:600}
+nav{justify-content:flex-start;border-bottom:1px solid #d6ded6;gap:20px;margin:16px 0 22px}
+nav button{padding:13px 0;color:#586864;font-weight:500;border-bottom:3px solid transparent}
+nav .on{border-color:#177264;color:#15594f}
+.row{border-bottom:1px solid #edf0ed;padding:7px 0;flex-wrap:nowrap;overflow-wrap:anywhere}
+.row:last-child{border:0}.row span{flex-shrink:0;font-variant-numeric:tabular-nums}
+.tag{display:inline-block;background:#e2f2ea;color:#236758;padding:4px 9px;border-radius:8px;font-size:12px}
+.bar{height:5px;border-radius:4px;background:#4a9484;margin-bottom:7px}
+.graph{display:grid;grid-template-columns:1fr 32px 1fr 32px 1fr;align-items:center;margin-top:20px;text-align:center;color:#337a6e}
+.graph section{text-align:left}.node{background:#1d4441;color:white;overflow-wrap:anywhere}
+.files{max-height:285px;overflow:auto}.files button{display:block;width:100%}
+details{margin:12px 0}summary{cursor:pointer}small{color:#66736e}
+@media(max-width:800px){body{display:block}aside{height:auto;position:static;padding:15px}aside .small{margin-top:10px}#projects{max-height:130px;overflow:auto}main{padding:16px}.stats{grid-template-columns:1fr 1fr}.grid,.graph{display:block}section{margin-bottom:10px}nav{gap:10px}.graph>span{display:block;transform:rotate(90deg)}}
+</style>
+<aside><strong><b class="mark">M</b>Claude-Mem</strong><div class="small" id="scope"></div>
+<input type="search" aria-label="Filter projects" id="filter" placeholder="Find a project">
+<div id="projects"></div></aside>
+<main><header><b>WORKSPACE &nbsp; / &nbsp; KNOWLEDGE</b><span id="stamp"></span></header>
+<div id="heading"></div><nav id="nav"></nav><div id="content"></div></main>
+<script id="data" type="application/json">/*DATA*/</script>
+<script>
+const db=JSON.parse(document.getElementById('data').textContent), all=db.projects;
+const $=id=>document.getElementById(id), fmt=n=>Number(n).toLocaleString(), date=n=>n?new Date(1000*n).toLocaleString():'No recorded date';
+let current=Math.max(0,all.findIndex(x=>x.name===location.hash.slice(1))),tab='Overview',focus='';
+function el(parent,tag,text='',cls=''){
+ const x=document.createElement(tag);x.textContent=text;x.className=cls;parent.append(x);return x;
+}
+function btn(parent,text,fn,cls=''){const b=el(parent,'button',text,cls);b.onclick=fn;return b}
+function panel(parent,name){const x=el(parent,'section');el(x,'h2',name);return x}
+function line(p,text,value,action){
+ const r=el(p,'div','','row');if(action)btn(r,text,action,'mono');else el(r,'div',text,'mono');
+ if(value!==undefined)el(r,'span',value,'small');return r
+}
+function list(p,title,values,click){
+ const s=panel(p,title);if(!values.length)el(s,'small','No evidence in this snapshot.');
+ for(const [name,n] of values)line(s,name,fmt(n),click?()=>openFile(name):null);
+ return s;
+}
+function switchTo(i){current=i;focus='';tab='Overview';render()}
+function openFile(path){focus=path;tab='Dependencies';render()}
+function sidebar(){
+ $('projects').replaceChildren();
+ all.forEach((d,i)=>{if(d.root.toLowerCase().includes($('filter').value.toLowerCase())){
+ const b=btn($('projects'),d.name,()=>switchTo(i),i===current?'on':'');b.title=d.root;
+ }});
+}
+function overview(p,d){
+ if(d.brief.length){const notes=panel(p,'What to check first');for(const sentence of d.brief)el(notes,'p',sentence)}
+
+ const g=el(p,'div','','grid'), hubs=list(g,'Most imported files',d.hubs.slice(0,7),true);
+ el(hubs,'small','Select a file to see what imports it.');
+ const langs=panel(g,'Files by language or extension');
+ for(const [name,n] of d.languages.slice(0,7)){
+ line(langs,name,fmt(n));el(langs,'div','','bar').style.width=(100*n/d.languages[0][1])+'%'}
+ list(g,'Folder layout',d.layout.slice(0,10));
+ const entry=panel(g,'Possible entry points');d.entries.slice(0,10).forEach(x=>line(entry,x,undefined,()=>openFile(x)));
+ if(!d.entries.length)el(entry,'small','No conventional entry filenames detected.');
+ const w=panel(p,'Possible write destinations');
+ el(w,'small','Literal arguments found in code. Actual runtime destinations may differ.');
+ d.writes.forEach(([path,n,fn,dest])=>line(w,path+' · '+n+'   '+fn+' → '+dest,undefined,()=>openFile(path)));
+}
+function graph(p,d){
+ const lookup=panel(p,'Explore direct dependencies');
+ const input=el(lookup,'input');input.type='search';input.placeholder='Search all indexed file paths';input.setAttribute('aria-label',input.placeholder);
+ const found=el(lookup,'div','','files');
+ input.oninput=()=>{found.replaceChildren();if(input.value)d.paths.filter(x=>x.toLowerCase().includes(input.value.toLowerCase())).slice(0,60).forEach(x=>btn(found,x,()=>openFile(x),'mono'))};
+ const file=focus||d.hubs[0]?.[0]||d.paths[0];if(!file)return;
+ const id=d.paths.indexOf(file),from=[],to=[];
+ for(const [a,b] of d.links){if(a===id)to.push(b);if(b===id)from.push(a)}
+ const g=el(p,'div','','graph');
+ function nodes(label,ids){const s=panel(g,label+' · '+ids.length),f=el(s,'div','','files');for(const i of ids)btn(f,d.paths[i],()=>openFile(d.paths[i]),'mono');if(!ids.length)el(f,'small','No resolved edges')}
+ nodes('Imported by',from);el(g,'span','→');const center=panel(g,'Selected file');center.className='node';el(center,'div',file,'mono');
+ el(g,'span','→');nodes('Imports',to);
+ el(p,'p','Choose a neighbor to follow its dependencies. Only resolved static imports appear here.','small');
+}
+function related(p,d){
+ const g=el(p,'div','','grid');list(g,'Import names',d.imports);
+ const s=panel(g,'Other projects with shared imports');
+ el(s,'small','Shared names can include standard libraries and aliases. They do not prove a dependency.');
+ for(const [i,overlap] of d.related){const box=el(s,'details');el(box,'summary',all[i].name+' · '+overlap.length+' shared');el(box,'p',overlap.join(', '),'mono');btn(box,'Open project →',()=>switchTo(i))}
+}
+function activity(p,d){
+ const g=el(p,'div','','grid');
+ const s=panel(g,'Repository activity');el(s,'small','Up to 500 non-merge commits by all contributors.');
+ for(const [week,b] of Object.entries(d.history).sort().reverse()){
+ const detail=el(s,'details');el(detail,'summary',week+' · '+b['#commits']+' commits');
+ Object.entries(b).filter(([k])=>k!=='#commits').forEach(([k,v])=>line(detail,k,v))}
+ list(g,'Learned file associations',d.evidence,true);
+ const profile=d.profile;
+ list(g,'Observed tool calls',profile.tools);list(g,'Skill invocations',profile.skills);
+ const skills=panel(p,'Declared skills');for(const x of d.skills)line(skills,x,undefined,()=>openFile(x));
+ el(skills,'small',profile.sessions+' matched sessions · '+profile.mean+' mean tool calls. Declarations and invocations are counted separately.');
+}
+function decisions(p,d){
+ const box=panel(p,'Decision history');
+ el(box,'p','Record a rationale from the checkout with deepwiki decision FILE. Later entries for the same file supersede older ones. Status is as of the last scan.','small');
+ for(const item of d.decisions){
+ const s=el(box,'section');el(s,'span',item.status,'tag');el(s,'p',item.reason);
+ btn(s,item.path,()=>openFile(item.path),'mono');el(s,'div','#'+item.id+' · '+date(item.created)+' · '+item.revision,'small')}
+ if(!d.decisions.length)el(box,'p','No recorded decisions.');
+}
+function developer(p){
+ if(db.developer.sessions<5)el(p,'p','Limited evidence. Fewer than five sessions matched these checkouts. Treat these counts as examples of recent activity.');
+ const x=db.developer,g=el(p,'div','','grid');
+ const s=panel(g,'Workspace activity');line(s,'Matched sessions',x.sessions);line(s,'Mean tool calls',x.mean);line(s,'Median tool calls',x.median);line(s,'Checkouts',x.checkouts);
+ list(g,'Tools',x.tools);list(g,'Skills used',x.skills);list(g,'Observed action sequences',x.transitions);
+ el(p,'p','Based on local session aggregates from the optional signals scan. A recorded command is not proof it succeeded.','small');
+}
+function render(){
+ sidebar();const d=all[current],h=$('heading'),p=$('content');h.replaceChildren();p.replaceChildren();$('nav').replaceChildren();
+ el(h,'h1',d.name);el(h,'div',d.root,'mono small');
+ if(d.purpose)el(h,'p',d.purpose+'  ·  package.json');
+ el(h,'p',(d.head?d.head+' · Last commit '+date(d.latest):'No recorded commit')+' · Checked '+date(d.checked),'small');
+ const g=el(h,'div','','stats');
+ for(const [n,label] of [[d.files,'Indexed files'],[d.symbols,'Symbols'],[d.edges,'Import links'],[d.memories,'Linked memories']]){
+ const s=el(g,'section');el(s,'strong',fmt(n));el(s,'span',label,'small')}
+ const pages={Overview:overview,Dependencies:graph,Connections:related,Activity:activity,Decisions:decisions,'Developer profile':developer};
+ for(const name of Object.keys(pages))btn($('nav'),name,()=>{tab=name;render()},name===tab?'on':'');
+ pages[tab](p,d);
+}
+$('scope').textContent=all.length+(all.length===1?' LOCAL PROJECT':' LOCAL PROJECTS');$('filter').oninput=sidebar;
+$('stamp').textContent='Offline snapshot · '+date(db.created);render();
+</script>
+</html>

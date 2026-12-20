@@ -30,7 +30,16 @@ def denied(root, patterns):
 
 def forget(c, r):
     with c:
-        for table in ("projects", "edges", "files", "events", "memories"):
+        for table in (
+            "projects",
+            "edges",
+            "files",
+            "events",
+            "memories",
+            "experience",
+            "decisions",
+            "architecture",
+        ):
             c.execute(f"delete from {table} where root=?", (r,))
         c.execute("delete from names where path not in (select path from files)")
         c.execute("delete from pathterms where ident not in (select rowid from names)")

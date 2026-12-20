@@ -130,3 +130,30 @@ Connect the read-only app first. From the checkout root run `.venv/bin/python la
 Run `.venv/bin/python lab/repo/portfolio.py apply` to select all reviewed remote entries, then `run` to refresh or `retry` for missing snapshots. Only apply expands selection. A newly visible repository requires a new plan and review. Changing the pilot selection does not change GitHub permissions. Use `lab/repo/run github disconnect` to clear the remote cache, inventory and grant. Account-level access can be removed separately on GitHub.
 
 Run `.venv/bin/python lab/repo/portfolio_bench.py` for aggregate coverage, index consistency and a comparison with smart_search. This comparison fetches small, selected private snapshots again at the indexed SHA. It writes supported source files into a private temporary directory for the duration of the comparison and removes them on normal exit. It uses up to three unique top-level function or class names per project, sampled from source with a fixed seed. Output token counts exclude requests and tool overhead. The comparison measures known-name lookup in a specified project. Use the separate historical replay to study prompt-based memory recall.
+
+## Persistent project knowledge
+
+After the installation steps above, choose an explicit workspace. Use a disposable pilot directory to try the CLI in isolation. The live prompt hook reads only the default pilot directory.
+
+```sh
+export RI="$PWD/lab/repo/run"
+export CMEM_REPO_HOME="$(mktemp -d)"
+"$RI" deepwiki enable "$PWD" --learn --recall --no-watch
+"$RI" deepwiki status
+# After the first scan reports ready
+"$RI" deepwiki document
+"$RI" deepwiki explore
+```
+
+Open the printed HTML path locally. This is a private offline snapshot with searchable paths, direct imports in both directions, package descriptions, possible entry points and literal write destinations. Connections show common import names. Matching names can come from standard libraries or aliases and do not prove the projects depend on one another. The developer profile uses existing local aggregates collected by the separate `install --signals` command. Commit counts cover all contributors. Review activity is a heuristic. No model interprets the source during indexing.
+
+The database updates the architecture document inside the scan transaction when the tree or revision changes. Run `deepwiki explore` again to regenerate the export. The generated file can contain private paths, decisions and activity. Disabling the workspace or forgetting a project does not delete earlier exports. Delete them separately.
+
+### Learning and decisions
+
+- `--learn` enables a compact ranking mode for the current checkout. It returns at most three locations with matching declarations. With `--recall` these can reach your model provider. A small vocabulary hash is guessable, so keep the local database private.
+- Add `--memory` to connect recorded prompts with modified files from previous Claude-Mem observations. Add `--citations` separately to scan the selected checkout's top-level Claude Code transcript folder for successful reads cited by path in the same turn. The reader ignores sidechains, private tags, failed reads and uncited suggestions. Nonstandard transcript directory names and non-text prompts can be missed. Associations are refreshed during reconciliation. They store topic hashes, event identifiers, relative paths and content digests. Changes to the file invalidate the previous match.
+- To record an architectural decision, run `"$RI" deepwiki decision src/example.ts` inside the selected checkout and enter the rationale on stdin. An explicit note is stored verbatim on this device. It can influence ranking but its prose stays out of prompt context. Use `"$RI" deepwiki why src/example.ts` to inspect the timeline. A later note for that file supersedes the previous one. The status reflects the most recent scan, with changed and removed files flagged. The pilot does not infer intent or trace file renames.
+- Use `deepwiki refresh` to reconcile, `deepwiki disable` to stop and `forget` from the checkout to remove its indexed knowledge. The ephemeral CLI setup above never enrolls an installed client.
+
+[100-session benchmark, limitations and reproduction](LONGITUDINAL.md)

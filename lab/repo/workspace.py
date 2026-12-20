@@ -88,6 +88,25 @@ def context(c, cfg, request):
     matches = candidates(
         idx, q, prior, recent if previous == target and target == root else []
     )
+    if cfg.get("learn") and target == root:
+        from knowledge import suggest, enrich, hints
+
+        return hints(
+            label,
+            enrich(
+                c,
+                idx,
+                q,
+                matches,
+                suggest(
+                    c,
+                    root,
+                    q,
+                    include_memory=cfg.get("memory", False),
+                    include_citations=cfg.get("citations", False),
+                ),
+            ),
+        )
     return payload([(label, matches)])
 
 
@@ -139,8 +158,16 @@ def cycle(c, cfg):
         try:
             with closing(memory()) as m:
                 attach(c, m, selected)
+                if cfg.get("learn"):
+                    from knowledge import absorb
+
+                    absorb(c, m, selected)
         except sqlite3.Error:
             errors += 1
+    if cfg.get("citations") and settings() == cfg:
+        from citations import reconcile
+
+        reconcile(c, selected, Path.home() / ".claude/projects")
     if cfg.get("github") and settings() == cfg:
         from gh_cli import run
 
@@ -193,6 +220,10 @@ def cli(args):
         choices=[
             "setup",
             "report",
+            "explore",
+            "document",
+            "decision",
+            "why",
             "enable",
             "status",
             "disable",
@@ -232,8 +263,55 @@ def cli(args):
         action="store_true",
         help="Randomly withhold context in half of enrolled sessions to measure provider tokens",
     )
+    p.add_argument(
+        "--learn",
+        action="store_true",
+        help="Use checkout-specific evidence from prior work to rank paths and show matching declarations",
+    )
+    p.add_argument(
+        "--citations",
+        action="store_true",
+        help="Learn from local top-level Claude transcripts in selected checkout folders",
+    )
     a = p.parse_intermixed_args(args)
     cfg = settings()
+    if a.action in ("explore", "document", "decision", "why"):
+        from knowledge import document, note, timeline
+        from signals import locate
+        from explorer import snapshot
+
+        if not cfg:
+            p.error("Enroll folders first")
+        patterns = exclusions()
+        with closing(db()) as c:
+            selected = {r for r in roots(c) if permitted(r, cfg, patterns)}
+            if a.action == "explore":
+                if not selected:
+                    p.error("Wait for indexing to complete")
+                return print(snapshot(c, selected))
+            root = locate(os.getcwd(), selected)
+            if not root or denied(os.getcwd(), patterns):
+                p.error("Run inside an enrolled checkout")
+            if a.action == "document":
+                return print(json.dumps(document(c, root), indent=2))
+            if len(a.folders) != 1:
+                p.error("Supply a single indexed path")
+            path = os.path.relpath(Path(a.folders[0]).resolve(), root)
+            if a.action == "why":
+                return print(
+                    json.dumps(
+                        [r for r in timeline(c, root) if r["path"] == path], indent=2
+                    )
+                )
+            try:
+                reason = (
+                    input("Decision and rationale (stored locally): ")
+                    if sys.stdin.isatty()
+                    else sys.stdin.read(2001)
+                )
+                return print("Recorded decision", note(c, root, path, reason.strip()))
+            except ValueError as e:
+                p.error(str(e))
     if a.action == "report":
         from trial import report
 
@@ -312,6 +390,20 @@ def cli(args):
             a.recall
             and input("Use Claude-Mem history to rank locations? [y/N] ").lower() == "y"
         )
+        a.learn = (
+            a.recall
+            and input(
+                "Learn file associations and include matching symbol names in context? [y/N] "
+            ).lower()
+            == "y"
+        )
+        a.citations = (
+            a.learn
+            and input(
+                "Learn from local Claude transcripts where a file was read and cited? [y/N] "
+            ).lower()
+            == "y"
+        )
         a.follow = (
             a.memory
             and input(
@@ -332,6 +424,8 @@ def cli(args):
         p.error("Choose an existing, non-excluded workspace folder")
     cfg = dict(
         runner=str(RUN),
+        learn=a.learn,
+        citations=a.citations,
         trial=(cfg.get("trial") or os.urandom(16).hex()) if a.trial else None,
         folders=folders,
         recall=a.recall,
@@ -342,6 +436,8 @@ def cli(args):
         share=sorted({str(Path(d).expanduser().resolve()) for d in a.share}),
         generation=time.time_ns(),
     )
+    if a.citations and not a.learn:
+        p.error("--citations requires --learn")
     if a.trial and not a.recall:
         p.error("--trial requires --recall")
     if a.follow and not a.memory:

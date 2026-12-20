@@ -40,6 +40,9 @@ def db(directory=None):
     create table if not exists events(root,session,tools,skills,actions,paths,primary key(root,session)) without rowid;
     create table if not exists memories(root,path,obs,primary key(root,path,obs)) without rowid;
     """)
+    from knowledge import schema
+
+    schema(c)
     return c
 
 
@@ -310,13 +313,27 @@ def scan(c, root):
         for path in old.keys() - paths:
             c.execute("delete from files where root=? and path=?", (key, path))
             c.execute("delete from memories where root=? and path=?", (key, path))
-        if paths != old.keys() or changed or count or not prev or prev[0] != head:
+        refresh = paths != old.keys() or changed or count or not prev or prev[0] != head
+        if refresh:
             c.execute("delete from edges where root=?", (key,))
             rebuild_edges(c, key, paths)
         c.execute(
             "insert or replace into projects values(?,?,?,?,?,?)",
             (key, family, head, int(latest), hist, int(time.time())),
         )
+        if (
+            refresh
+            or not c.execute(
+                "select 1 from architecture where root=?", (key,)
+            ).fetchone()
+        ):
+            from knowledge import summarize
+
+            summarize(c, key)
+            c.execute(
+                "delete from experience where root=? and source not in ('memory','citation') and not exists (select 1 from files f where f.root=experience.root and f.path=experience.path and f.digest=experience.digest)",
+                (key,),
+            )
     return len(paths), count
 
 
