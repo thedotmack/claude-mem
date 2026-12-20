@@ -83,20 +83,27 @@ function stripFencedCodeBlocks(text: string): string {
   return visible.join('\n');
 }
 
-/** Pair each backtick run with the next run of its width on the same line, without rescanning unmatched spans. */
+/** Find the nearest same-line closer for each possible opener in one backward pass. */
 function inlineCodeEnds(text: string): Map<number, number> {
   const ends = new Map<number, number>();
   if (!text.includes('`')) return ends;
-  const previous = new Map<number, number>();
-  for (const run of text.matchAll(/`+|\n/g)) {
-    if (run[0] === '\n') {
-      previous.clear();
-      continue;
-    }
-    const width = run[0].length;
-    const start = previous.get(width);
-    if (start !== undefined) ends.set(start, run.index + width);
-    previous.set(width, run.index);
+  const nextEndByWidth = new Map<number, number>();
+  for (let index = text.length - 1; index >= 0; index--) {
+    if (text[index] === '\n') nextEndByWidth.clear();
+    if (text[index] !== '`') continue;
+
+    const end = index + 1;
+    while (index > 0 && text[index - 1] === '`') index--;
+    const start = index;
+    const width = end - start;
+
+    // In prose an odd number of backslashes escapes only the first tick.
+    // Inside code the backslashes are literal, so the full run can close a span.
+    while (index > 0 && text[index - 1] === '\\') index--;
+    const openerWidth = width - ((start - index) % 2);
+    const closer = nextEndByWidth.get(openerWidth);
+    if (closer !== undefined) ends.set(start, closer);
+    nextEndByWidth.set(width, end);
   }
   return ends;
 }

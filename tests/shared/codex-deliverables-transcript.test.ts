@@ -154,6 +154,13 @@ describe('Codex native Stop deliverables', () => {
     ['inline triple backticks', '```[example](/tmp/example.pdf)```\n[report](/tmp/report.pdf)'],
     ['mixed backtick runs', 'See ``a ` [example](/tmp/example.pdf)`` and [`report`](/tmp/report.pdf)'],
     ['unmatched backtick', 'A literal ` before [report](/tmp/report.pdf)'],
+    ['an escaped backtick before inline code', '\\` [report](/tmp/report.pdf) `[example](/tmp/example.pdf)`'],
+    ['three backslashes before a backtick', '\\'.repeat(3) + '`[report](/tmp/report.pdf)`'],
+    ['two backslashes before a backtick', '\\\\`[example](/tmp/example.pdf)` [report](/tmp/report.pdf)'],
+    ['a backslash before a closing backtick', '`[example](/tmp/example.pdf)\\` [report](/tmp/report.pdf)'],
+    ['a backslash before a closing pair', '``a ` [example](/tmp/example.pdf)\\`` [report](/tmp/report.pdf)'],
+    ['an escaped first tick in a pair', '\\``[report](/tmp/report.pdf)``'],
+    ['two opening ticks after an escaped tick', '\\```[example](/tmp/example.pdf)`` [report](/tmp/report.pdf)'],
   ])('keeps only the offered report with %s', (_variant, text) => {
     expect(scan([turn('my-turn'), user('Build the report'), answer(text)]).writes.map(write => write.path))
       .toEqual(['/tmp/report.pdf']);
