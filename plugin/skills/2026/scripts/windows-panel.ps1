@@ -3,6 +3,8 @@ param(
     [ValidateSet('Claude','Codex','WindowsTerminal','wezterm-gui')][string]$Client,
     [string]$Headline, [string]$Summary,
     [ValidateSet('startup','compact')][string]$Layout,
+    [int]$ParentId,
+    [switch]$FocusRecap,
     [switch]$CheckLayout
 )
 $ErrorActionPreference = 'Stop'
@@ -84,10 +86,16 @@ if ($compact) {
         }
     }
 }
+$recapTitle = if ($FocusRecap) { 'Reveal my 2026' } else { 'View recap' }
+$recapSize = if ($FocusRecap) { 13 } else { 14 }
+$ui.Recap.Content = $recapTitle
+$ui.Recap.FontSize = $recapSize
+if ($FocusRecap) { $ui.Thread.Visibility = 'Collapsed' }
 $ui.Thread.Add_Click({ $window.Tag = 'thread'; $window.Close() })
 $ui.Recap.Add_Click({ $window.Tag = 'open'; $window.Close() })
 $ui.Dismiss.Add_Click({ $window.Tag = 'dismiss'; $window.Close() })
 $ui.Keys.Add_GotKeyboardFocus({
+    $ui.Thread.Visibility = 'Visible'
     $ui.Count.Visibility = 'Hidden'
     $ui.Thread.Content = 'Open X  ' + [char]0x21b5
     $ui.Recap.Content = 'Recap /2026 ' + [char]0x21b5
@@ -97,7 +105,7 @@ $ui.Keys.Add_GotKeyboardFocus({
 $ui.Keys.Add_LostKeyboardFocus({
     $ui.Keys.Clear(); $ui.Count.Visibility = 'Visible'
     $ui.Thread.Content = 'Our year on X  ' + [char]0x2197
-    $ui.Recap.Content = 'View recap'; $ui.Recap.FontSize = 14
+    $ui.Recap.Content = $recapTitle; $ui.Recap.FontSize = $recapSize
     $ui.Dismiss.Content = [char]0xd7; $ui.Dismiss.FontSize = 18
 })
 # Handle the preview before the text editor can consume Return. Only the
@@ -115,6 +123,11 @@ $window.Add_PreviewKeyDown({
     }
     if ($window.Tag) { $keyArgs.Handled = $true; $window.Close() }
 })
+function Update-WrappedWindow([bool]$exists, [bool]$foreground) {
+    if (!$exists) { $window.Close(); return }
+    if (!$foreground -and $window.IsVisible) { $window.Hide() }
+    elseif ($foreground -and !$window.IsVisible) { $window.Show() }
+}
 if ($CheckLayout) {
     $window.Content.Measure([Windows.Size]::new(738,$ui.Card.Height))
     return "ready $($ui.Card.Height)"
@@ -127,13 +140,16 @@ $window.Width = [Math]::Min(738.0,$bounds.Width*$scale-40)
 $window.Height = $ui.Card.Height*$window.Width/738
 $window.Left = ($bounds.Left+$bounds.Width/2)*$scale-$window.Width/2
 $window.Top = $bounds.Bottom*$scale-$window.Height-84
-$clock = [Diagnostics.Stopwatch]::StartNew()
+$parentProcess = if ($ParentId) { [Diagnostics.Process]::GetProcessById($ParentId) }
 $timer = [Windows.Threading.DispatcherTimer]::new()
 $timer.Interval = [TimeSpan]::FromMilliseconds(125)
 $timer.Add_Tick({
+    [uint32]$currentOwner = 0
+    [void][WrappedWindow]::GetWindowThreadProcessId($ownerWindow, [ref]$currentOwner)
     $front = [WrappedWindow]::GetForegroundWindow()
-    $limit = if ($ui.Keys.IsKeyboardFocusWithin) { 30 } elseif ($compact) { 10 } else { 15 }
-    if (($front -ne $ownerWindow -and $front -ne $handle) -or $clock.Elapsed.TotalSeconds -ge $limit) { $window.Close() }
+    $exists = $currentOwner -eq $ownerId -and (!$parentProcess -or !$parentProcess.HasExited)
+    $foreground = $front -eq $ownerWindow -or ($window.IsVisible -and $front -eq $handle)
+    Update-WrappedWindow ($exists -and ($display.Shown -or $foreground)) $foreground
 })
 $loop = [Windows.Threading.DispatcherFrame]::new()
 $window.Add_Closed({ $timer.Stop(); $loop.Continue = $false })
@@ -141,7 +157,11 @@ if ([WrappedWindow]::GetForegroundWindow() -ne $ownerWindow) { return 'not_foreg
 $display = @{ Shown = $false }
 $window.Add_ContentRendered({
     $front = [WrappedWindow]::GetForegroundWindow()
-    if ($window.IsVisible -and ($front -eq $ownerWindow -or $front -eq $handle)) { $display.Shown = $true }
+    if (!$display.Shown -and $window.IsVisible -and ($front -eq $ownerWindow -or $front -eq $handle)) {
+        $display.Shown = $true
+        [Console]::WriteLine('visible')
+        [Console]::Out.Flush()
+    }
 })
 $window.Show()
 $timer.Start()

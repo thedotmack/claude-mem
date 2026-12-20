@@ -66,6 +66,7 @@ export const ALLOWED_PROPERTY_KEYS: Set<string> = new Set([
   'trial_variant',
   'offer_surface',
   'delivery_version',
+  'wrapped_layout',
   'funnel_source',
   // context_injected depth/economics — integers, booleans, and our own enums.
   'observation_count',

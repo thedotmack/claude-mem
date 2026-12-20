@@ -3,7 +3,7 @@
 // files, a remote flag service or an arbitrary link from the environment.
 const fs = require('node:fs');
 const { join } = require('node:path');
-const { randomUUID } = require('node:crypto');
+const { randomInt, randomUUID } = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { preferences } = require('./profile.cjs');
 const day = 86400000;
@@ -38,6 +38,19 @@ function ledger(root, action) {
     return db.transaction(() => action(db)).immediate();
   } finally { db.close(); }
 }
+// Assign one anonymous local bucket per profile. Sharing the database across
+// agents and the transaction with concurrent launches keeps the choice stable.
+function layoutFor(root, draw = () => randomInt(2)) {
+  return ledger(root, db => {
+    db.exec('CREATE TABLE IF NOT EXISTS invitation_layout(id INTEGER PRIMARY KEY CHECK(id=1), single INTEGER NOT NULL CHECK(single IN (0,1)))');
+    const existing = db.query('SELECT single FROM invitation_layout WHERE id=1').get();
+    if (existing) return existing.single ? 'single' : 'dual';
+    const single = draw();
+    db.run('INSERT INTO invitation_layout VALUES (1,?)', single);
+    return single ? 'single' : 'dual';
+  });
+}
+
 function stop(root, now = Date.now()) {
   return ledger(root, db => db.run("INSERT OR IGNORE INTO events VALUES ('stop', ?)", now).changes === 1);
 }
@@ -57,7 +70,7 @@ function due(db, compact, now) {
   return next(db.query('SELECT kind, at FROM events ORDER BY at').all(), compact, now);
 }
 // A lease serializes competing Claude and Codex windows. It never counts as
-// a display. At most 12 s for stats + 40 s for the helper, with a crash margin.
+// a display. The helper renews while the owning window exists. Stale leases recover after a crash.
 function pending(db, now) {
   db.exec('CREATE TABLE IF NOT EXISTS pending(id INTEGER PRIMARY KEY, token TEXT, stamp INTEGER)');
   return db.query('SELECT token FROM pending WHERE id=1 AND stamp BETWEEN ? AND ?').get(now - 75000, now)?.token;
@@ -80,6 +93,14 @@ function owns(db, attempt, now) {
 function holds(db, attempt) {
   return db.query('SELECT token FROM pending WHERE id=1').get()?.token === attempt.token &&
     !db.query("SELECT 1 FROM events WHERE kind='stop'").get();
+}
+function maintain(root, attempt) {
+  return ledger(root, db => {
+    if (!holds(db, attempt)) return false;
+    const now = Date.now();
+    db.run('UPDATE pending SET stamp=? WHERE id=1 AND ABS(stamp-?)>=15000', now, now);
+    return true;
+  });
 }
 function release(root, attempt) {
   ledger(root, db => db.run('DELETE FROM pending WHERE id=1 AND token=?', attempt.token));
@@ -220,7 +241,7 @@ async function deliver(root, compact, present, read = statsFor) {
     const line = compact && (attempt.kind === 'discovery' || attempt.kind === 'final')
       ? headline : summary.replace(/ of building$/, '');
     return await present(headline.replace(/^🎁 /, ''), line,
-      choice => confirm(root, attempt, choice, Date.now()));
+      choice => confirm(root, attempt, choice, Date.now()), () => maintain(root, attempt));
   } finally {
     release(root, attempt);
   }
@@ -288,4 +309,4 @@ async function offer(root, compact, codex, runner, consent) {
   note(kind ? 'text_only' : 'suppressed');
   return kind ? message(kind, stats, command) : '';
 }
-module.exports = { panelHost, destination, campaign, stop, next, claim, message, offer, deliver, ledger, end };
+module.exports = { layoutFor, panelHost, destination, campaign, stop, next, claim, message, offer, deliver, ledger, end };

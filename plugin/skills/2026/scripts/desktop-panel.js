@@ -1,6 +1,8 @@
 // macOS JavaScript for Automation, executed as a file with positional arguments.
 // No Apple Events, synthetic keys or clipboard access.
 ObjC.import('AppKit');
+ObjC.import('CoreGraphics');
+ObjC.bindFunction('getppid', ['int', []]);
 ObjC.import('ApplicationServices');
 ObjC.bindFunction('AXUIElementCreateApplication', ['id', ['int']]);
 ObjC.bindFunction('AXUIElementSetMessagingTimeout', ['int', ['id','float']]);
@@ -134,8 +136,26 @@ function panelFrame(host, compact, dry, current = null) {
   return frame;
 }
 
+// Window numbers are local to this helper. No titles or content are read.
+// Keep the first normal on-screen window of the foreground process as owner.
+function ownerState(pid, number, active) {
+  const list = ObjC.castRefToObject($.CGWindowListCopyWindowInfo(16, 0));
+  if (!list) return null;
+  let top = 0, exists = false;
+  for (let i = 0; i < Number(list.count); i++) {
+    const row = list.objectAtIndex(i);
+    const get = key => Number(ObjC.unwrap(row.objectForKey(key)));
+    if (get('kCGWindowOwnerPID') !== pid || get('kCGWindowLayer') !== 0) continue;
+    const id = get('kCGWindowNumber');
+    if (id === number) exists = true;
+    if (!top && get('kCGWindowIsOnscreen') && get('kCGWindowAlpha') > 0) top = id;
+  }
+  if (!number) return top;
+  return !exists ? 'gone' : active && top === number ? 'front' : 'away';
+}
 function run(args) {
   const [host, command, headline, summary, compact, dry, markPath] = args;
+  const single = args[7] === 'single';
   const app = $.NSApplication.sharedApplication;
   app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
   const front = () => ObjC.unwrap($.NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier);
@@ -145,6 +165,10 @@ function run(args) {
     while (front() !== host && Date.now() < deadline) $.NSThread.sleepForTimeInterval(0.1);
     if (front() !== host) return 'not_foreground';
   }
+  const parent = Number(args[8] || 0);
+  const pid = Number($.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier);
+  const owner = dry ? 0 : ownerState(pid, 0, true);
+  if (!dry && !owner) return 'no_window';
   const frame = panelFrame(host, compact, dry);
   if (!frame) return 'no_window';
   const {width,height} = frame;
@@ -303,12 +327,18 @@ function run(args) {
   }
   const mono = $.NSFont.monospacedSystemFontOfSizeWeight(14,$.NSFontWeightBold);
   const orange = rgb(0xffa35c);
-  const recap = button('View recap',cta,mono,ink,1,'Open your private 2026 recap (/2026 then Enter)');
+  const title = single ? 'Reveal my 2026' : 'View recap';
+  const face = single ? font(13,true) : mono;
+  const recap = button(title,cta,face,ink,1,'Open your private 2026 recap (/2026 then Enter)');
   const close = button('×',box(width-34,strip ? 12 : height-34,28,28),font(18,false),white,2,'Hide Wrapped for good on this profile (Esc)');
   const thread = button('Our year on X  ↗',support,font(13,true),orange,3,'Open our year in review on X (Enter)');
+  thread.hidden = single;
   // Display key equivalents only when the panel is ready to receive them.
   function showKeys(active) {
-    recap.attributedTitle = styled(active ? 'Recap  /2026 ↵' : 'View recap',active ? font(13,true) : mono,ink);
+    // Reveal the Enter destination before accepting shortcut input. Keep
+    // that control present if clicking it moves focus away from the field.
+    if (active) thread.hidden = false;
+    recap.attributedTitle = styled(active ? 'Recap  /2026 ↵' : title,active ? font(13,true) : face,ink);
     close.attributedTitle = styled(active ? 'Esc' : '×',font(active ? 11 : 18,false),white);
     thread.attributedTitle = styled(active ? 'Open X  ↵' : 'Our year on X  ↗',font(13,true),orange);
   }
@@ -327,6 +357,11 @@ function run(args) {
     return app.nextEventMatchingMaskUntilDateInModeDequeue(
       eventMask, $.NSDate.dateWithTimeIntervalSinceNow(seconds), $.NSDefaultRunLoopMode, true);
   }
+  if (dry === 'layout') {
+    const initial = thread.hidden;
+    showKeys(true);
+    return JSON.stringify([title, initial, thread.hidden, shortcut(36, ''), shortcut(36, '/2026'), shortcut(53, '')]);
+  }
   if (dry === 'events') {
     // Exercise AppKit's private queue without sending input to any other app.
     const probe = $.NSEvent.otherEventWithTypeLocationModifierFlagsTimestampWindowNumberContextSubtypeData1Data2(
@@ -340,15 +375,44 @@ function run(args) {
   if (dry === 'keys') return JSON.stringify([shortcut(36, ''), shortcut(36, '/2026'),
     shortcut(53, ''), shortcut(36, '/202'), shortcut(76, command)]);
   if (dry) return result || 'ready';
-  if (front() !== host) return 'not_foreground';
+  if (front() !== host || ownerState(pid, owner, true) !== 'front') return 'not_foreground';
   panel.orderFrontRegardless;
   // NSWindowOcclusionStateVisible means some part is actually on screen.
   let shown = false;
   const opened = Date.now();
   let checkLayout = opened + 500;
-  // Allow 15 s to read the welcome, 10 s for the shorter reminder and 30 s for keyboard input.
-  while (!result && Date.now() - opened < (panel.isKeyWindow ? 30000 : compact ? 10000 : 15000) && front() === host) {
-    if (!shown && panel.isVisible && (Number(panel.occlusionState) & Number($.NSWindowOcclusionStateVisible))) shown = true;
+  let checkOwner = 0, hidden = false;
+  while (!result) {
+    const now = Date.now();
+    if (now >= checkOwner) {
+      if (parent && Number($.getppid()) !== parent) break;
+      const active = front() === host && Number($.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier) === pid;
+      const state = ownerState(pid, owner, active);
+      if (state === 'gone') break;
+      if (state !== 'front') {
+        if (!shown) break;
+        if (!hidden) {
+          panel.orderOut(null);
+          hidden = true;
+          focused = false;
+          field.stringValue = '';
+          showKeys(false);
+        }
+      } else if (hidden) {
+        panel.orderFrontRegardless;
+        hidden = false;
+        checkLayout = 0;
+      }
+      checkOwner = now + (hidden ? 350 : 125);
+    }
+    if (hidden) {
+      $.NSThread.sleepForTimeInterval(0.15);
+      continue;
+    }
+    if (!shown && panel.isVisible && (Number(panel.occlusionState) & Number($.NSWindowOcclusionStateVisible))) {
+      shown = true;
+      $.NSFileHandle.fileHandleWithStandardOutput.writeData($('visible\n').dataUsingEncoding($.NSUTF8StringEncoding));
+    }
     // Only while visible. Keep the same control sizes and input focus when
     // a sidebar toggles. Never shift a button beneath an active click.
     if (frame.track && Date.now() >= checkLayout && Number($.NSEvent.pressedMouseButtons) === 0) {
@@ -358,11 +422,11 @@ function run(args) {
         frame.x = next.x;
         frame.y = next.y;
       }
-      checkLayout = Date.now() + 500;
+      checkLayout = Date.now() + (now-opened < 15000 ? 500 : 1500);
     }
     if (mark && !reduced) animate((Date.now()-opened)/1000);
     // At most 25 idle animation frames per second. Input wakes the loop immediately.
-    const e = nextEvent(mark && !reduced ? 0.04 : 0.2);
+    const e = nextEvent(mark && !reduced && now-opened < 15000 ? 0.04 : 0.125);
     if (!e || e.isNil()) continue;
     if (Number(e.type) === Number($.NSEventTypeKeyDown) && panel.isKeyWindow &&
         Number(e.windowNumber) === Number(panel.windowNumber) && !field.currentEditor.isNil() &&

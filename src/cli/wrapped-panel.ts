@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { captureCliEvent } from '../services/telemetry/cli-telemetry.js';
 import { getOrCreateAnonymousDistinctId, getTelemetryConfigPath, loadTelemetryConfig, resolveTelemetryConsent } from '../services/telemetry/consent.js';
 
-// The detached panel returns one native result, including when it times out.
+// The detached panel returns one native result, when acted on or the owner closes.
 // This keeps each action paired with exactly one impression. The enclosing
 // hook's offer, ledger claim and terminal text are never evidence of display.
 export function panelOutcome(result: string) {
@@ -29,7 +29,7 @@ export function wrappedTelemetryPermitted() {
   } catch { return false; }
 }
 
-type NativePanel = (args: string[], onResult: (result: string) => boolean) => void | string | Promise<string>;
+type NativePanel = (args: string[], onResult: (result: string, layout?: string) => boolean) => void | string | Promise<string>;
 
 // Keep reason values closed. No native output, command lines, profile
 // paths, per-session IDs or counts cross this boundary.
@@ -79,17 +79,29 @@ export async function runWrappedPanel(
   const [host, command, , , compact] = args;
   const consent = wrappedTelemetryPermitted();
   let delivery: Promise<void> | undefined;
+  let impression: Promise<void> | undefined;
   let reason: unknown;
   try {
-    reason = await show(args, result => {
+    reason = await show(args, (result, layout) => {
+      // Record reach immediately for long-lived invitations. Keep this
+      // diagnostic separate from the one final popup outcome.
+      if (result === 'visible' && !impression && !delivery && consent && wrappedTelemetryPermitted()) {
+        impression = captureCliEvent('wrapped_2026_delivery', {
+          ...panelProperties(host, command, compact), outcome: 'visible',
+          ...(layout === 'single' || layout === 'dual' ? { wrapped_layout: layout } : {}),
+        }, { bypassVolume: true }).catch(() => {});
+        return false;
+      }
       const outcome = panelOutcome(result);
       if (!outcome || delivery || !consent || !wrappedTelemetryPermitted()) return false;
       delivery = captureCliEvent('wrapped_2026_popup_shown', {
         ...panelProperties(host, command, compact), outcome,
+        ...(layout === 'single' || layout === 'dual' ? { wrapped_layout: layout } : {}),
       }, { bypassVolume: true });
       return true;
     });
   } catch { reason = 'unavailable'; }
+  if (impression) await impression;
   if (delivery) await delivery;
   else if (consent && args[5] === 'prepare') await reportDelivery(args, reason);
 }

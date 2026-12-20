@@ -105,3 +105,23 @@ test('a visible popup follows a narrower or wider composer and stays on screen',
     expect(placement(screen, {bounds:{...bounds,width:700}}, compact, card).x).toBe(0);
   }
 });
+
+test('return only to the same window, even with two windows of one app', () => {
+  const rows = [12, 34].map(id=>({objectForKey:(key:string) => ({
+    kCGWindowOwnerPID: 42, kCGWindowLayer: 0, kCGWindowNumber: id, kCGWindowIsOnscreen: 1, kCGWindowAlpha: 1,
+  } as Record<string,number>)[key]}));
+  const state = runInNewContext(source + '\n;ownerState', {
+    ObjC: { import() {}, bindFunction() {}, castRefToObject:(x:any)=>x, unwrap:(x:any)=>x },
+    $: { CGWindowListCopyWindowInfo:()=>({count:rows.length,objectAtIndex:(i:number)=>rows[i]}) },
+  });
+  const id = state(42,0,true);
+  expect(id).toBe(12);
+  expect(state(42,id,true)).toBe('front');
+  expect(state(42,id,false)).toBe('away');
+  rows.reverse();
+  expect(state(42,id,true)).toBe('away');
+  rows.reverse();
+  expect(state(42,id,true)).toBe('front');
+  rows.shift();
+  expect(state(42,id,true)).toBe('gone');
+});
