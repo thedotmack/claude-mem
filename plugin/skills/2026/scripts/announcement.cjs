@@ -3,6 +3,7 @@
 // files, a remote flag service or an arbitrary link from the environment.
 const fs = require('node:fs');
 const { join } = require('node:path');
+const { randomUUID } = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { preferences } = require('./profile.cjs');
 const day = 86400000;
@@ -44,7 +45,7 @@ function stop(root, now = Date.now()) {
 // reminders. A dismissal or successful recap permanently closes this campaign.
 function next(events, compact, now) {
   if (now >= end || events.length >= 4 || events.some(e => e.kind === 'stop')) return '';
-  if (!events.length) return compact ? '' : 'welcome';
+  if (!events.length) return 'welcome'; // A compact can recover a missed first startup.
   if (now - events.at(-1).at < day) return '';
   const age = now - events[0].at;
   const seen = kind => events.some(e => e.kind === kind);
@@ -55,9 +56,62 @@ function next(events, compact, now) {
 function due(db, compact, now) {
   return next(db.query('SELECT kind, at FROM events ORDER BY at').all(), compact, now);
 }
+// A lease serializes competing Claude and Codex windows. It never counts as
+// a display. At most 12 s for stats + 40 s for the helper, with a crash margin.
+function pending(db, now) {
+  db.exec('CREATE TABLE IF NOT EXISTS pending(id INTEGER PRIMARY KEY, token TEXT, stamp INTEGER)');
+  return db.query('SELECT token FROM pending WHERE id=1 AND stamp BETWEEN ? AND ?').get(now - 75000, now)?.token;
+}
+function reserve(root, compact, now) {
+  return ledger(root, db => {
+    const kind = due(db, compact, now);
+    if (!kind) return { reason: 'suppressed' };
+    if (pending(db, now)) return { reason: 'in_flight' };
+    const token = randomUUID();
+    db.run('INSERT OR REPLACE INTO pending VALUES (1,?,?)', token, now);
+    return { kind, token, compact };
+  });
+}
+function owns(db, attempt, now) {
+  return pending(db, now) === attempt.token && due(db, attempt.compact, now) === attempt.kind;
+}
+// Once on screen, only replacement or an explicit stop revokes this lease.
+// Crossing a reminder boundary must never swallow a click.
+function holds(db, attempt) {
+  return db.query('SELECT token FROM pending WHERE id=1').get()?.token === attempt.token &&
+    !db.query("SELECT 1 FROM events WHERE kind='stop'").get();
+}
+function release(root, attempt) {
+  ledger(root, db => db.run('DELETE FROM pending WHERE id=1 AND token=?', attempt.token));
+}
+function confirm(root, attempt, choice, now) {
+  return ledger(root, db => {
+    // Dismissal always wins, even after sleep or a concurrent recap.
+    if (!['dismiss','shown','thread','open'].includes(choice)) return false;
+    if (choice === 'dismiss') {
+      db.run("INSERT OR IGNORE INTO events VALUES ('stop', ?)", now);
+      return true;
+    }
+    if (!holds(db, attempt)) return false;
+    db.run('INSERT INTO events VALUES (?, ?)', attempt.kind, now);
+    return true;
+  });
+}
+// The hook line beside a native panel follows the reminder schedule on its own.
+// A panel that never becomes visible must not repeat the line every session.
+function claimLine(root, compact, now) {
+  return ledger(root, db => {
+    db.exec('CREATE TABLE IF NOT EXISTS lines(kind TEXT PRIMARY KEY, at INTEGER NOT NULL)');
+    const kind = next(db.query('SELECT kind, at FROM lines ORDER BY at').all(), compact, now);
+    if (kind) db.run('INSERT INTO lines VALUES (?, ?)', kind, now);
+    return kind;
+  });
+}
+// A text-only host counts its own message, never a native impression.
 function claim(root, compact, now) {
   return ledger(root, db => {
     const kind = due(db, compact, now);
+    if (pending(db, now)) return '';
     if (kind) db.run('INSERT INTO events VALUES (?, ?)', kind, now);
     return kind;
   });
@@ -80,29 +134,39 @@ function message(kind, stats, command, panel = false) {
   return ['✳ ' + headline.replace(/^🎁 /, ''), summary, 'View recap → ' + command + ' · ' + options].join('\n');
 }
 
-// Never hold a session up for a large database. Let the renderer warm a
-// private aggregate-only cache if this hook runs out of time.
-async function statsFor(root, now) {
+function cachedStats(root, now) {
   const { dev, ino } = fs.statSync(join(root, 'claude-mem.db'));
   const key = dev + ':' + ino;
-  const cached = () => ledger(root, db => {
+  return ledger(root, db => {
     db.exec('CREATE TABLE IF NOT EXISTS stats(id INTEGER PRIMARY KEY, stamp INTEGER, profile TEXT, total INTEGER, active INTEGER, style INTEGER)');
     return db.query('SELECT total, active, style FROM stats WHERE id=1 AND profile=? AND stamp BETWEEN ? AND ?')
       .get(key, now - day, now);
   });
+}
+// The native path runs entirely outside the hook. Only a text-only host
+// needs an immediate answer; its slow scan still warms the next call.
+async function statsFor(root, now, waitMs) {
+  const cached = () => cachedStats(root, now);
   const hit = cached();
   if (hit) return hit;
   // A one-minute lease prevents a startup burst spawning duplicate scans but recovers after a crash.
   const start = ledger(root, db => db.run("INSERT INTO stats(id,stamp) VALUES (2,?) ON CONFLICT(id) DO UPDATE SET stamp=excluded.stamp WHERE stamp < ?",
     now, now - 60000).changes);
-  if (!start) return;
+  if (!start) {
+    // A preceding hook may still be warming this profile.
+    for (let elapsed = 0; elapsed < waitMs; elapsed += 100) {
+      await new Promise(resolve => setTimeout(resolve, 100));
+      const warmed = cached();
+      if (warmed) return warmed;
+    }
+    return;
+  }
   const child = spawn(process.execPath, ['--no-env-file', join(__dirname, 'announcement-stats.mjs'), String(now)], {
     cwd: __dirname, stdio: 'ignore', detached: true, windowsHide: true,
     env: { ...process.env, CLAUDE_MEM_DATA_DIR: root },
   });
   await new Promise(resolve => {
-    // Give small profiles 180 ms on first use. Larger scans finish off the hook's critical path.
-    const timer = setTimeout(done, 180);
+    const timer = setTimeout(done, waitMs);
     function done() { clearTimeout(timer); child.unref(); resolve(); }
     child.once('error', done);
     child.once('exit', done);
@@ -132,31 +196,49 @@ function panelHost(codex, env, platform = process.platform) {
     default: return '';
   }
 }
+// The detached helper owns the reservation through the native result.
+async function deliver(root, compact, present, read = statsFor) {
+  if (!campaign() || !preferences().panel) return 'suppressed';
+  const attempt = reserve(root, compact, Date.now());
+  if (!attempt) return 'unavailable';
+  if (!attempt.token) return attempt.reason;
+  try {
+    const stats = await read(root, Date.now(), 12000);
+    if (!stats) return 'stats_pending';
+    if (!stats.total || !stats.active) return 'empty';
+    if (!campaign() || !preferences().panel || !ledger(root, db => owns(db, attempt, Date.now())))
+      return 'suppressed';
+    const { headline, summary } = copy(attempt.kind, stats);
+    return await present(headline.replace(/^🎁 /, ''), summary.replace(/ of building$/, ''),
+      choice => confirm(root, attempt, choice, Date.now()));
+  } finally {
+    release(root, attempt);
+  }
+}
+
 async function offer(root, compact, codex, runner) {
   if (!campaign() || !fs.existsSync(join(root, 'claude-mem.db'))) return '';
   if (!ledger(root, db => due(db, compact, Date.now()))) return '';
-  const stats = await statsFor(root, Date.now());
-  if (!stats || !stats.total || !stats.active) return '';
-  const kind = claim(root, compact, Date.now());
-  if (!kind) return '';
   const command = codex ? '$claude-mem:2026' : '/2026';
   const host = panelHost(codex, process.env);
   if (['darwin', 'win32'].includes(process.platform) && host && preferences().panel) {
-    const { headline, summary } = copy(kind, stats);
-    // The hook returns the menu even if the panel loses focus or fails to start.
-    // Keep its claim so a background session cannot repeat the invitation.
-    try {
-      // Keep the direct helper for partial upgrades with an older hook bundle.
-      const entry = runner && fs.existsSync(runner) ? [runner, '--wrapped-panel'] : [join(__dirname, 'announcement-panel.mjs')];
-      const panel = spawn(process.execPath, ['--no-env-file', ...entry,
-        host, command, headline.replace(/^🎁 /, ''), summary.replace(/ of building$/, ''), compact ? 'compact' : ''], {
-        cwd: __dirname, env: { ...process.env, CLAUDE_MEM_DATA_DIR: root }, detached: true, windowsHide: true, stdio: 'ignore',
-      });
-      panel.on('error', () => {});
-      panel.unref();
-    } catch { /* The hook message is still available. */ }
-    return message(kind, stats, command, true);
+    // The detached helper computes counts locally without blocking startup.
+    // The helper checks focus after computing stats and before painting.
+    const entry = runner && fs.existsSync(runner) ? [runner, '--wrapped-panel'] : [join(__dirname, 'announcement-panel.mjs')];
+    const panel = spawn(process.execPath, ['--no-env-file', ...entry,
+      host, command, '', '', compact ? 'compact' : '', 'prepare'], {
+      cwd: __dirname, env: { ...process.env, CLAUDE_MEM_DATA_DIR: root }, detached: true, windowsHide: true, stdio: 'ignore',
+    });
+    panel.on('error', () => {});
+    panel.unref();
+    // Only include the menu when we already know there is a recap.
+    const cached = cachedStats(root, Date.now());
+    return cached?.total && cached.active && claimLine(root, compact, Date.now())
+      ? message('welcome', cached, command, true) : '';
   }
-  return message(kind, stats, command);
+  const stats = await statsFor(root, Date.now(), 180);
+  if (!stats?.total || !stats.active || !campaign()) return '';
+  const kind = claim(root, compact, Date.now());
+  return kind ? message(kind, stats, command) : '';
 }
-module.exports = { panelHost, destination, campaign, stop, next, claim, message, offer, ledger, end };
+module.exports = { panelHost, destination, campaign, stop, next, claim, message, offer, deliver, ledger, end };
