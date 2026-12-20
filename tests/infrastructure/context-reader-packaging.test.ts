@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'bun:test';
 import { build } from 'esbuild';
-import { copyFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { assertContextReadResponsive } from '../helpers/context-read-http-probe.js';
+import { removeTempDir } from '../helpers/temp-dir.js';
 
 const banner = [
   'var __CM_FILENAME__ = typeof __filename !== "undefined" ? __filename : require("node:path").resolve(process.argv[1] || "");',
@@ -31,7 +32,7 @@ describe('context reader packaging', () => {
       expect(existsSync(join(directory, 'node_modules'))).toBe(false);
       await assertContextReadResponsive({ entry, cwd: directory });
     } finally {
-      rmSync(directory, { recursive: true, force: true });
+      await removeTempDir(directory);
     }
   }, 60_000);
 
@@ -52,7 +53,7 @@ describe('context reader packaging', () => {
       expect(existsSync(join(directory, 'node_modules'))).toBe(false);
       await assertContextReadResponsive({ entry, cwd: directory, executable: true });
     } finally {
-      rmSync(directory, { recursive: true, force: true });
+      await removeTempDir(directory);
     }
   }, 60_000);
 });
