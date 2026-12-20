@@ -15,6 +15,11 @@ try {
     [Console]::WriteLine('Showing window')
     $window.Show()
     $window.UpdateLayout()
+    Update-WrappedWindow $true $false
+    if ($window.IsVisible) { throw 'Background panel visible' }
+    Update-WrappedWindow $true $true
+    $window.UpdateLayout()
+    if (!$window.IsVisible) { throw 'Panel did not return to owner' }
     [Console]::WriteLine('Testing controls')
     if ($FocusRecap) {
         if ($ui.Thread.IsVisible -or $ui.Recap.Content -ne 'Reveal my 2026') { throw 'Incorrect primary action' }

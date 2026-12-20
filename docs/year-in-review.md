@@ -64,7 +64,9 @@ Check Claude Code and Codex in a terminal and in their desktop coding sessions.
    to open the first post on X. Type `/2026` and press Enter for the recap.
    Press Esc to permanently dismiss this campaign for the local profile.
    Try the recap button and **×** (permanent dismissal) in each layout. Try **Our year on X** in the dual layout. Check that typing in the host composer
-   still works normally. A panel timeout leaves later reminders eligible.
+   still works normally. A visible panel has no countdown. Switching apps or windows hides it.
+   Returning to the original window restores the same invitation. Closing that
+   window retires the panel. The ordinary reminder limits still apply.
 4. Verify the thread opens only on request and never likes or reposts anything.
    **Our year on X** opens the community story. The end screen invites a
    voluntary repost next to **Share My Card** while the campaign is live.
@@ -109,6 +111,12 @@ Count distinct anonymous telemetry IDs for reach. Filter the same event by
 `outcome = view_recap` or `outcome = support_x` for button or shortcut use.
 The other outcomes are `dismissed` and `closed`. Opening X does not confirm a
 repost. Reopening the saved HTML makes no network requests.
+
+For persistent panels, `wrapped_2026_delivery` with `outcome=visible` also
+reports the first visible frame, once per panel. Returning to the window
+does not add displays. For immediate reach, deduplicate these IDs with
+`wrapped_2026_popup_shown` IDs. Do not add the two event counts. Only the
+latter supplies final outcomes after an action or window closure.
 
 For builds with `delivery_version=v2`, take the union of this event and
 `wrapped_2026_delivery` to count distinct installations reporting an invitation

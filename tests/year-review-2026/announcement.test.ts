@@ -441,3 +441,26 @@ test.skipIf(process.platform !== 'darwin')('real detached helper retries an unse
   expect(run('shown', true)).toBe('visible');
   expect(run('shown', true)).toBe('suppressed');
 });
+
+test('an open panel retains its slot across app switches and reminder boundaries', async () => {
+  const root = nativeProfile();
+  expect(campaign.claim(root, false, now - 2 * day + 1000)).toBe('welcome');
+  const outcome = await campaign.deliver(root, true, (_h:string, _s:string, confirm: (s:string)=>boolean, renew:()=>boolean) => {
+    setSystemTime(now + 90000);
+    expect(renew()).toBe(true);
+    expect(campaign.claim(root, false, now + 91000)).toBe('');
+    return confirm('open');
+  }, counts);
+  expect(outcome).toBe(true);
+  expect(campaign.claim(root, true, now + 93000)).toBe('');
+});
+
+test('a completed recap in another client retires the open invitation', async () => {
+  const root = nativeProfile();
+  await campaign.deliver(root, false, (_h:string, _s:string, confirm:(s:string)=>boolean, renew:()=>boolean) => {
+    campaign.stop(root);
+    expect(renew()).toBe(false);
+    expect(confirm('thread')).toBe(false);
+  }, counts);
+  expect(campaign.claim(root, true, now + 7 * day)).toBe('');
+});

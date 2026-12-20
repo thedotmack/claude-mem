@@ -70,7 +70,7 @@ function due(db, compact, now) {
   return next(db.query('SELECT kind, at FROM events ORDER BY at').all(), compact, now);
 }
 // A lease serializes competing Claude and Codex windows. It never counts as
-// a display. At most 12 s for stats + 40 s for the helper, with a crash margin.
+// a display. The helper renews while the owning window exists. Stale leases recover after a crash.
 function pending(db, now) {
   db.exec('CREATE TABLE IF NOT EXISTS pending(id INTEGER PRIMARY KEY, token TEXT, stamp INTEGER)');
   return db.query('SELECT token FROM pending WHERE id=1 AND stamp BETWEEN ? AND ?').get(now - 75000, now)?.token;
@@ -88,6 +88,20 @@ function reserve(root, compact, now) {
 function owns(db, attempt, now) {
   return pending(db, now) === attempt.token && due(db, attempt.compact, now) === attempt.kind;
 }
+// Once on screen, only replacement or an explicit stop revokes this lease.
+// Crossing a reminder boundary must never swallow a click.
+function holds(db, attempt) {
+  return db.query('SELECT token FROM pending WHERE id=1').get()?.token === attempt.token &&
+    !db.query("SELECT 1 FROM events WHERE kind='stop'").get();
+}
+function maintain(root, attempt) {
+  return ledger(root, db => {
+    if (!holds(db, attempt)) return false;
+    const now = Date.now();
+    db.run('UPDATE pending SET stamp=? WHERE id=1 AND ABS(stamp-?)>=15000', now, now);
+    return true;
+  });
+}
 function release(root, attempt) {
   ledger(root, db => db.run('DELETE FROM pending WHERE id=1 AND token=?', attempt.token));
 }
@@ -99,7 +113,7 @@ function confirm(root, attempt, choice, now) {
       db.run("INSERT OR IGNORE INTO events VALUES ('stop', ?)", now);
       return true;
     }
-    if (!owns(db, attempt, now)) return false;
+    if (!holds(db, attempt)) return false;
     db.run('INSERT INTO events VALUES (?, ?)', attempt.kind, now);
     return true;
   });
@@ -217,7 +231,7 @@ async function deliver(root, compact, present, read = statsFor) {
     const line = compact && (attempt.kind === 'discovery' || attempt.kind === 'final')
       ? headline : summary.replace(/ of building$/, '');
     return await present(headline.replace(/^🎁 /, ''), line,
-      choice => confirm(root, attempt, choice, Date.now()));
+      choice => confirm(root, attempt, choice, Date.now()), () => maintain(root, attempt));
   } finally {
     release(root, attempt);
   }
@@ -247,7 +261,7 @@ function noteOnce(root, host, command, compact, reason, runner, consent) {
 async function offer(root, compact, codex, runner, consent) {
   if (!campaign()) return '';
   const command = codex ? '$claude-mem:2026' : '/2026';
-  const host = panelHost(codex, process.env);
+  const host = preferences().panel ? panelHost(codex, process.env) : '';
   const note = reason => noteOnce(root, host, command, compact, reason, runner, consent);
   if (!fs.existsSync(join(root, 'claude-mem.db'))) {
     if (fs.existsSync(root)) note('no_database');
@@ -275,7 +289,9 @@ async function offer(root, compact, codex, runner, consent) {
     const cached = cachedStats(root, Date.now());
     return cached?.total && cached.active ? message('welcome', cached, command, true) : '';
   }
-  const stats = await statsFor(root, Date.now(), 180);
+  let stats;
+  try { stats = await statsFor(root, Date.now(), 180); }
+  catch { note('stats_failed'); return ''; }
   if (!campaign()) return '';
   if (!stats?.total || !stats.active) { note(stats ? 'empty' : 'text_pending'); return ''; }
   const kind = claim(root, compact, Date.now());

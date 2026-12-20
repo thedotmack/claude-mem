@@ -3,6 +3,7 @@ param(
     [ValidateSet('Claude','Codex','WindowsTerminal','wezterm-gui')][string]$Client,
     [string]$Headline, [string]$Summary,
     [ValidateSet('startup','compact')][string]$Layout,
+    [int]$ParentId,
     [switch]$FocusRecap,
     [switch]$CheckLayout
 )
@@ -122,6 +123,11 @@ $window.Add_PreviewKeyDown({
     }
     if ($window.Tag) { $keyArgs.Handled = $true; $window.Close() }
 })
+function Update-WrappedWindow([bool]$exists, [bool]$foreground) {
+    if (!$exists) { $window.Close(); return }
+    if (!$foreground -and $window.IsVisible) { $window.Hide() }
+    elseif ($foreground -and !$window.IsVisible) { $window.Show() }
+}
 if ($CheckLayout) {
     $window.Content.Measure([Windows.Size]::new(738,$ui.Card.Height))
     return "ready $($ui.Card.Height)"
@@ -134,13 +140,16 @@ $window.Width = [Math]::Min(738.0,$bounds.Width*$scale-40)
 $window.Height = $ui.Card.Height*$window.Width/738
 $window.Left = ($bounds.Left+$bounds.Width/2)*$scale-$window.Width/2
 $window.Top = $bounds.Bottom*$scale-$window.Height-84
-$clock = [Diagnostics.Stopwatch]::StartNew()
+$parentProcess = if ($ParentId) { [Diagnostics.Process]::GetProcessById($ParentId) }
 $timer = [Windows.Threading.DispatcherTimer]::new()
 $timer.Interval = [TimeSpan]::FromMilliseconds(125)
 $timer.Add_Tick({
+    [uint32]$currentOwner = 0
+    [void][WrappedWindow]::GetWindowThreadProcessId($ownerWindow, [ref]$currentOwner)
     $front = [WrappedWindow]::GetForegroundWindow()
-    $limit = if ($ui.Keys.IsKeyboardFocusWithin) { 30 } elseif ($compact) { 10 } else { 15 }
-    if (($front -ne $ownerWindow -and $front -ne $handle) -or $clock.Elapsed.TotalSeconds -ge $limit) { $window.Close() }
+    $exists = $currentOwner -eq $ownerId -and (!$parentProcess -or !$parentProcess.HasExited)
+    $foreground = $front -eq $ownerWindow -or ($window.IsVisible -and $front -eq $handle)
+    Update-WrappedWindow ($exists -and ($display.Shown -or $foreground)) $foreground
 })
 $loop = [Windows.Threading.DispatcherFrame]::new()
 $window.Add_Closed({ $timer.Stop(); $loop.Continue = $false })
@@ -148,7 +157,11 @@ if ([WrappedWindow]::GetForegroundWindow() -ne $ownerWindow) { return 'not_foreg
 $display = @{ Shown = $false }
 $window.Add_ContentRendered({
     $front = [WrappedWindow]::GetForegroundWindow()
-    if ($window.IsVisible -and ($front -eq $ownerWindow -or $front -eq $handle)) { $display.Shown = $true }
+    if (!$display.Shown -and $window.IsVisible -and ($front -eq $ownerWindow -or $front -eq $handle)) {
+        $display.Shown = $true
+        [Console]::WriteLine('visible')
+        [Console]::Out.Flush()
+    }
 })
 $window.Show()
 $timer.Start()

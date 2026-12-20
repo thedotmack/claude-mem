@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { dataDir } from './review.mjs';
 import profile from './profile.cjs';
@@ -12,11 +12,43 @@ export function showPanel(argv, onResult = () => false) {
     if (choice === 'dismiss') announcement.stop(dataDir());
     return true;
   });
-  return announcement.deliver(dataDir(), argv[4] === 'compact', (heading, summary, confirm) =>
-    present([argv[0], argv[1], heading, summary, argv[4]], onResult, confirm, true));
+  return announcement.deliver(dataDir(), argv[4] === 'compact', (heading, summary, confirm, renew) =>
+    present([argv[0], argv[1], heading, summary, argv[4]], onResult, confirm, renew));
 }
 
-function present(argv, onResult, confirm, measured = false) {
+// Only startup has a watchdog. Once visible, the same native window can
+// hide and return for the owner's lifetime, including across long sleeps.
+function waitForPanel(executable, args, alive, displayed) {
+  return new Promise(resolve => {
+    const child = spawn(executable, args, {
+      cwd: import.meta.dir, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    let text = '', visible = false;
+    const watchdog = setTimeout(() => { if (!visible) child.kill(); }, 20000);
+    const timer = setInterval(() => {
+      try { if (!alive()) child.kill(); }
+      catch { /* Transient ledger contention is retried on the next tick. */ }
+    }, 2000);
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', chunk => {
+      text += chunk;
+      if (!visible && /^visible\r?\n/.test(text)) {
+        visible = true;
+        clearTimeout(watchdog);
+        try { displayed(); } catch { /* Analytics are optional. */ }
+      }
+      if (text.length > 256) child.kill();
+    });
+    function finish(code) {
+      clearInterval(timer);
+      clearTimeout(watchdog);
+      resolve(code === 0 ? text.replace(/^visible\r?\n/, '').trim() : '');
+    }
+    child.on('error', () => finish(-1));
+    child.once('close', finish);
+  });
+}
+async function present(argv, onResult, confirm, renew) {
   const post = announcement.campaign();
   const windows = process.platform === 'win32';
   if (!post || (process.platform !== 'darwin' && !windows)) return 'suppressed';
@@ -27,22 +59,20 @@ function present(argv, onResult, confirm, measured = false) {
   if (!active()) return 'suppressed';
 
   // Old launchers keep their layout and remain outside the comparison.
-  const layout = measured ? announcement.layoutFor(root) : undefined;
+  const layout = renew ? announcement.layoutFor(root) : undefined;
   // The helper never reads host keys. Windows uses its own system PowerShell
   // with normal script policy, without a project PATH or profile.
   const system = join(process.env.SystemRoot || 'C:\\Windows', 'System32');
   const executable = windows ? join(system, 'WindowsPowerShell', 'v1.0', 'powershell.exe') : '/usr/bin/osascript';
   const args = windows
     ? ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-File', join(import.meta.dir, 'windows-panel.ps1'),
-      '-Client', host, '-Headline', headline, '-Summary', summary, '-Layout', compact ? 'compact' : 'startup', ...(layout === 'single' ? ['-FocusRecap'] : [])]
+      '-ParentId', String(process.pid), '-Client', host, '-Headline', headline, '-Summary', summary, '-Layout', compact ? 'compact' : 'startup', ...(layout === 'single' ? ['-FocusRecap'] : [])]
     : ['-l', 'JavaScript', join(import.meta.dir, 'desktop-panel.js'), host, command, headline, summary, compact, '',
-      join(import.meta.dir, '..', 'assets', 'winter-mark.json'), layout || 'dual'];
-  const response = spawnSync(executable, args, {
-    cwd: import.meta.dir, encoding: 'utf8', timeout: 40000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
-  });
-  if (response.status !== 0) return 'helper_failed';
+      join(import.meta.dir, '..', 'assets', 'winter-mark.json'), layout || 'dual', String(process.pid)];
+  const alive = () => announcement.campaign() === post && profile.preferences().panel &&
+    (renew ? renew() : active());
+  const choice = await waitForPanel(executable, args, alive, () => onResult('visible', layout));
   if (!active() || announcement.campaign() !== post) return 'suppressed';
-  const choice = response.stdout.trim();
   if (choice === 'not_foreground' || choice === 'no_window') return choice;
   if (choice === 'skip') return 'not_visible';
   if (!['open', 'dismiss', 'thread', 'shown'].includes(choice)) return 'helper_failed';
