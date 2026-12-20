@@ -1,6 +1,6 @@
 import { cpus } from 'node:os';
 import type { Embedder } from './types.js';
-import { DEFAULT_EMBEDDING_MODEL, LOAD_RETRY_MS, type EmbeddingModel } from './models.js';
+import { DEFAULT_EMBEDDING_MODEL, LOAD_RETRY_MS, X64_QUANTIZED_SESSION_OPTIONS, type EmbeddingModel } from './models.js';
 export { LOAD_RETRY_MS } from './models.js';
 
 export function defaultEmbeddingThreads(coreCount: number = cpus().length): number {
@@ -83,12 +83,16 @@ export class LocalEmbedder implements Embedder {
       this.loading = (async () => {
         const { AutoModel, AutoTokenizer } = await (this.options.loadTransformers?.() ?? import('@huggingface/transformers'));
         const revision = this.options.revision ? { revision: this.options.revision } : {};
+        const sessionOptions = {
+          ...(this.threads ? { intraOpNumThreads: this.threads } : {}),
+          ...(this.model.dtype === 'q8' && process.arch === 'x64' ? X64_QUANTIZED_SESSION_OPTIONS : {}),
+        };
         this.extractor = {
           tokenizer: await AutoTokenizer.from_pretrained(this.model.repo, revision),
           model: await AutoModel.from_pretrained(this.model.repo, {
             dtype: this.model.dtype,
             ...revision,
-            ...(this.threads ? { session_options: { intraOpNumThreads: this.threads } } : {}),
+            ...(Object.keys(sessionOptions).length > 0 ? { session_options: sessionOptions } : {}),
           }),
         };
         return this.extractor;

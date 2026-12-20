@@ -28,7 +28,7 @@ import {
   resolveEmbeddingMaxThreads,
   resolveEmbeddingNiceness,
 } from './EmbeddingService.js';
-import { LOAD_RETRY_MS, WORKER_DEFAULT_EMBEDDING_MODEL, type EmbeddingModelName } from './models.js';
+import { LOAD_RETRY_MS, WORKER_DEFAULT_EMBEDDING_MODEL, localIndexName, type EmbeddingModelName } from './models.js';
 
 // The pause is the batch time times the ratio, and only a slow machine reaches
 // this cap: a batch of 32 took 0.7 s (1.2 s at most) on an Apple laptop. It stays
@@ -343,7 +343,7 @@ export function createMeaningSearchIndex(
   const embeddings = createEmbeddings
     ? createEmbeddings(model)
     : new EmbeddingService({ model, niceness, threads, remote });
-  const namespace = remote?.namespace ?? model;
+  const namespace = remote?.namespace ?? localIndexName(model);
   const indexer = new VectorIndexer(db, embeddings, namespace, { pauseRatio, batchSize: remote ? REMOTE_DOCUMENT_BATCH : undefined });
   return { model: namespace, embeddings, indexer };
 }

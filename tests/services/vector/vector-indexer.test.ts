@@ -450,6 +450,32 @@ it('re-embeds under a new model and removes the old rows after backfill', async 
   expect(loadVectorMatrix(store.db, model).ids).toHaveLength(0);
 });
 
+it('embeds the records again on x86, where an overflow could have spoiled the vectors, and nowhere else', async () => {
+  seedObservation('Title', 'Body');
+  indexer = new VectorIndexer(store.db, fakeEmbeddings(), nextModel); // the name every machine used up to 17.15.1
+  indexer.start();
+  await waitFor(() => indexer!.progress().indexed === 1 && !indexer!.progress().running);
+  await indexer.stop();
+
+  const realArch = process.arch;
+  try {
+    for (const [arch, embedded] of [['arm64', []], ['x64', ['Title\nBody']]] as const) {
+      Object.defineProperty(process, 'arch', { value: arch });
+      const embeddings = fakeEmbeddings();
+      const search = createMeaningSearchIndex(store.db, 'true', () => embeddings as unknown as EmbeddingService)!;
+      indexer = search.indexer;
+      indexer.start();
+      await waitFor(() => indexer!.progress().indexed === 1 && !indexer!.progress().running);
+      await indexer.stop();
+      expect(embeddings.seen).toEqual([...embedded]);
+      expect(loadVectorMatrix(store.db, search.model).ids).toHaveLength(1);
+      expect(loadVectorMatrix(store.db, nextModel).ids).toHaveLength(arch === 'x64' ? 0 : 1);
+    }
+  } finally {
+    Object.defineProperty(process, 'arch', { value: realArch });
+  }
+});
+
 it('does not write stale or orphaned chunks when a document changes during embedding', async () => {
   const id = seedObservation('Title', 'Body');
   const removed = seedObservation('Delete me', 'Body');
