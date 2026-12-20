@@ -36,12 +36,13 @@ describe('POST /api/transcript/segment (Layer 3)', () => {
   let store: SessionStore;
   let handler: (req: Request, res: Response) => void;
   let observationId: number;
+  let sessionDbId: number;
   let spies: ReturnType<typeof spyOn>[] = [];
 
   beforeEach(() => {
     spies = (['info', 'debug', 'warn', 'error', 'failure'] as const).map(level => spyOn(logger, level).mockImplementation(() => {}));
     store = new SessionStore(':memory:');
-    const sessionDbId = store.createSDKSession('route-session', 'route-project', 'first prompt');
+    sessionDbId = store.createSDKSession('route-session', 'route-project', 'first prompt');
     store.updateMemorySessionId(sessionDbId, 'mem-route');
     store.saveUserPrompt('route-session', 1, 'why is the build slow', sessionDbId);
     const stored = store.storeObservations('mem-route', 'route-project', [{
@@ -69,6 +70,19 @@ describe('POST /api/transcript/segment (Layer 3)', () => {
     const body = (json.mock.calls[0] as unknown[])[0] as { available: boolean; chunks: Array<{ role: string; text: string }> };
     expect(body.available).toBe(true);
     expect(body.chunks.map(chunk => chunk.text)).toEqual(['why is the build slow', 'the cache was cold']);
+  });
+
+  it('scopes a single Han character without broadening ordinary one-letter queries', () => {
+    saveTranscriptText(store.db, { sessionDbId, promptNumber: 1, role: 'user', text: '怎么解锁？' });
+    const querySegment = (query: string) => {
+      const { req, res, json } = reqRes({ observation_id: observationId, query });
+      handler(req, res);
+      return (json.mock.calls[0] as unknown[])[0];
+    };
+
+    expect(querySegment('锁')).toMatchObject({ mode: 'scoped', chunks: [{ role: 'user', text: '怎么解锁？' }], omitted_chunks: 1 });
+    expect(querySegment('锚')).toMatchObject({ mode: 'scoped', chunks: [], omitted_chunks: 2 });
+    expect(querySegment('x')).toMatchObject({ mode: 'full', omitted_chunks: 0 });
   });
 
   it('answers 404 for an observation outside the requested project', () => {
