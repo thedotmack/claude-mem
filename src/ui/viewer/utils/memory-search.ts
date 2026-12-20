@@ -1,4 +1,5 @@
 import { DATE_ONLY_PATTERN, localDateBound } from '../../../shared/local-date-bound.js';
+import { viewerRecordIdText } from '../../../shared/viewer-record-id.js';
 import { MEMORY_SEARCH_MATCHES, MEMORY_SEARCH_TOOL_ERROR_PARAM, type MemorySearchMatch } from '../../memory-search-contract';
 import { isMeaningSearchCoverage } from '../../meaning-search-state';
 import { MAX_LISTING_OFFSET } from '../../listing-offset-limit';
@@ -94,6 +95,8 @@ export async function fetchMemorySearchPage(url: string, offset: number, limit: 
 }
 
 function matchPattern(query: string): RegExp | undefined {
+  const id = viewerRecordIdText(query);
+  if (id !== undefined) return new RegExp(`#${id}(?![0-9])`, 'gu');
   const terms = [...new Set(query.trim().split(/\s+/u).filter(Boolean))].sort((a, b) => b.length - a.length);
   const escaped = terms.map(term => term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
   return escaped.length ? new RegExp(escaped.join('|'), 'giu') : undefined;
@@ -130,5 +133,11 @@ export function searchExcerpt(item: FeedItem, query: string): string {
   const matchAt = matched ? Array.from(text.slice(0, matched.start)).length : 0;
   const start = Math.min(Math.max(0, matchAt - 55), Math.max(0, chars.length - excerptLength));
   const end = start + excerptLength;
-  return `${start ? '…' : ''}${chars.slice(start, end).join('').trim()}${end < chars.length ? '…' : ''}`;
+  let excerpt = chars.slice(start, end).join('');
+  // Highlight runs on the clipped text. Don't turn a longer id into the requested one at the cut.
+  const id = viewerRecordIdText(query);
+  if (id && excerpt.endsWith(`#${id}`) && /[0-9]/.test(chars[end] ?? '')) {
+    excerpt = excerpt.slice(0, -id.length - 1);
+  }
+  return `${start ? '…' : ''}${excerpt.trim()}${end < chars.length ? '…' : ''}`;
 }

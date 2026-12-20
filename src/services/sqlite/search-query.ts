@@ -1,9 +1,7 @@
 import { substringTerms } from '../../shared/search-terms.js';
+import { viewerRecordIdText } from '../../shared/viewer-record-id.js';
 export { MAX_SUBSTRING_TERMS, substringTerms, UNSEGMENTED_SCRIPT } from '../../shared/search-terms.js';
-
-export function viewerRecordIdText(query: unknown): string | undefined {
-  return typeof query === 'string' ? /^#(\d+)$/u.exec(query.trim())?.[1] : undefined;
-}
+export { viewerRecordIdText };
 
 export function buildSubstringClause(query: string, columns: string[], viewerSearch = false): { clause: string; params: string[] } {
   const id = viewerSearch ? viewerRecordIdText(query) : undefined;
