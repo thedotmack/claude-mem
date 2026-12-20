@@ -1182,7 +1182,7 @@ function readClaudeCodeRegistration(installedPluginsPath: string): ClaudeCodePlu
  *    promoted version, shown published by the workflow
  *    (promotedFileAndNpmMetadataReadAt: set at gate 7, or by the one read
  *    gate 6 makes for it while this waits, waitingForUpdaterProof); and
- *  - npx is on the worker's PATH, looked up the way the supervisor's installer
+ *  - npx is on the worker's PATH or in a usual Node.js folder, looked up the way the supervisor's installer
  *    run finds it (deps.findNpxOnWorkerPath).
  *
  * Then only `thedotmack.autoUpdate` changes, from true to false, in a document
