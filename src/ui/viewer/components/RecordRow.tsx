@@ -53,6 +53,11 @@ export function summaryText(summary: Summary, t: Translate): string {
     .filter(Boolean).join('\n\n');
 }
 
+// Older observations store their body in text. Both fields can contribute to a search hit.
+function observationBody({ narrative, text }: Observation): string {
+  return [narrative, text !== narrative && text].filter(Boolean).join('\n\n');
+}
+
 /**
  * The plain text of an observation for Copy text: every section its opened row shows (G4), as a summary's Copy text
  * has every section. Title, one-line summary, narrative, then its facts, concepts and files, with the row's own
@@ -66,7 +71,7 @@ export function observationText(observation: Observation, t: Translate): string 
   return [
     observation.title,
     observation.subtitle,
-    observation.narrative,
+    observationBody(observation),
     facts.length ? `${t('Facts')}\n${facts.map(fact => `- ${fact}`).join('\n')}` : null,
     concepts.length ? concepts.join(', ') : null,
     filesRead.length ? `${t('read:')} ${filesRead.join(', ')}` : null,
@@ -118,6 +123,7 @@ function Section({ title, legend, children }: { title: string; legend?: string; 
 
 function ObservationDetails({ observation }: { observation: Observation }) {
   const { t } = useI18n();
+  const body = observationBody(observation);
   const facts = parseStoredStringList(observation.facts);
   const concepts = parseStoredStringList(observation.concepts);
   const filesRead = parseStoredStringList(observation.files_read).map(stripProjectRoot);
@@ -130,9 +136,9 @@ function ObservationDetails({ observation }: { observation: Observation }) {
           <ul className="mem-record-facts">{facts.map((fact, index) => <li key={index}>{fact}</li>)}</ul>
         </Section>
       )}
-      {observation.narrative && (
+      {body && (
         <Section title={t('Narrative')}>
-          <p className="mem-record-text">{observation.narrative}</p>
+          <p className="mem-record-text">{body}</p>
         </Section>
       )}
       {concepts.length > 0 && (
