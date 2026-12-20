@@ -176,7 +176,8 @@
           "strands-agents-integration",
           "tealtiger-integration",
           "vercel-ai-sdk",
-          "vercel-chat"
+          "vercel-chat",
+          "zapier-integration"
         ]
       },
       {
