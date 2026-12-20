@@ -53,3 +53,16 @@ test('rejects an overlong semantic list instead of letting extra candidates vote
     { ...query, target: '0', semantic: many.map(doc => doc.key) },
   ] })).rejects.toThrow();
 });
+
+test('keeps identical notes from different sessions independently rankable', async () => {
+  const older = docs[0];
+  const newer = { ...older, key: 'copy', createdAt: older.createdAt + 1 };
+  const report = await replayFusion({ docs: [older, newer], queries: [
+    { ...query, text: 'unrelated', target: 'copy', semantic: ['copy', 'queue'] },
+    { ...query, key: 'other', text: 'unrelated', target: 'queue', semantic: ['copy', 'queue'] },
+    { ...query, key: 'keyword', text: 'timer', target: 'copy', semantic: [] },
+  ] });
+  expect(report.cases.slice(0, 2).map(row => row.ranks.current)).toEqual([1, 2]);
+  expect(report.cases.slice(0, 2).map(row => row.first.current)).toEqual(['copy', 'copy']);
+  expect(report.cases[2].ranks.keyword).not.toBeNull();
+});

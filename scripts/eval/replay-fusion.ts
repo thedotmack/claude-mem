@@ -57,7 +57,7 @@ export async function replayFusion(input: unknown) {
   const project = 'fusion-replay';
   const { store, search, idByKey, docById } = openEvalContext({
     docs: docs.map(doc => ({ ...doc, project })), queries: [],
-  }, '');
+  }, '', ':memory:', { sessionPerDocument: true });
   try {
     if (docById.size !== docs.length) throw new Error('Two document keys resolved to one stored observation');
     const orchestrator = new SearchOrchestrator(search, store, null);
