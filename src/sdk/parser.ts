@@ -80,6 +80,7 @@ function elementPattern(name: string): string {
 export const OBSERVATION_OPEN_TAG = new RegExp(`<observation${XML_TAG_SPACE}>`, 'i');
 export const OBSERVATION_BLOCK = new RegExp(elementPattern('observation'), 'i');
 export const SUMMARY_BLOCK = new RegExp(elementPattern('summary'), 'i');
+const ROOT_OPEN_TAG = new RegExp(`<(observation|summary)${XML_TAG_SPACE}>`, 'i');
 
 /**
  * docs/media-contract-v1.md "Observation XML attachment refs": lowercase tags,
@@ -214,7 +215,7 @@ export function parseAgentXml(
   raw = stripCodeFences(raw);
 
   const markup = maskXmlLiteralMarkup(raw);
-  const firstRoot = /<(observation|summary)\b/i.exec(markup);
+  const firstRoot = ROOT_OPEN_TAG.exec(markup);
   const skipMatch = SKIP_SUMMARY_TAG.exec(markup);
   if (skipMatch && (!firstRoot || skipMatch.index < firstRoot.index)) {
     const originalSkip = SKIP_SUMMARY_TAG.exec(raw.slice(skipMatch.index, skipMatch.index + skipMatch[0].length))!;
