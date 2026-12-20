@@ -84,15 +84,15 @@ function useRenderAfter(at: string | null | undefined) {
 /** How long after the trial request (opening, then waiting) the page also offers the direct trial link. */
 export const SLOW_OPEN_MS = 15_000
 
-/** True once `pending` has held for SLOW_OPEN_MS without a change; false again as soon as it stops. */
-function useSlowRequest(pending: boolean): boolean {
+/** True once `pending` has held for SLOW_OPEN_MS since it began or since the latest `attempt`; false again as soon as it stops. */
+function useSlowRequest(pending: boolean, attempt: number): boolean {
   const [slow, setSlow] = useState(false)
   useEffect(() => {
     setSlow(false)
     if (!pending) return
     const timer = setTimeout(() => setSlow(true), SLOW_OPEN_MS)
     return () => clearTimeout(timer)
-  }, [pending])
+  }, [pending, attempt])
   return slow
 }
 
@@ -122,7 +122,10 @@ export function CheckoutScreen({ checkout, asked, installerStopped, cloudSyncOff
   const monthlyTrial = !legacyHosted && offer.trialDays > 0
   const status = state && (monthlyTrial ? TRIAL_STATUS : CHECKOUT_STATUS)[state]
   // One clock from the request through the wait: the installer reports waiting before it opens the tab.
-  const slowOpen = useSlowRequest(state === 'requested' || state === 'waiting')
+  // Each press of the trial button (a reopen included) gives the new tab its own full chance to open.
+  const [openAttempt, setOpenAttempt] = useState(0)
+  const slowOpen = useSlowRequest(state === 'requested' || state === 'waiting', openAttempt)
+  const openTrial = () => { setOpenAttempt((n) => n + 1); onOpen() }
   const cloudPrice = offer.interval === 'year'
     ? interpolate(t('{amount} / year'), { amount: money(offer.cents) })
     : perMonth(offer.cents, t)
@@ -189,7 +192,7 @@ export function CheckoutScreen({ checkout, asked, installerStopped, cloudSyncOff
           : monthlyTrial ? <>
             {/* The device link goes with the trial, so starting the trial connects this computer too. Only when the
                 installer can't make that link (failed, or no installer left) does the page offer the bare trial page. */}
-            {!installerStopped && state !== 'failed' && <SetupButton onClick={onOpen} disabled={state === 'requested'}>{state === 'requested' ? t('Opening Cloud Sync…') : state ? t('Reopen Cloud Sync setup') : t('Start your free trial')} <ArrowRightIcon aria-hidden="true" /></SetupButton>}
+            {!installerStopped && state !== 'failed' && <SetupButton onClick={openTrial} disabled={state === 'requested'}>{state === 'requested' ? t('Opening Cloud Sync…') : state ? t('Reopen Cloud Sync setup') : t('Start your free trial')} <ArrowRightIcon aria-hidden="true" /></SetupButton>}
             {(installerStopped || state === 'failed') ? <>
               {!installerStopped && <SetupButton look="outline" onClick={onOpen}>{t('Reopen Cloud Sync setup')}</SetupButton>}
               <a className="primary" href={independentCloudSyncTrialUrl(setupFlowId)} target="_blank" rel="noopener noreferrer">{t('Start your free trial')} <ArrowRightIcon aria-hidden="true" /></a>
