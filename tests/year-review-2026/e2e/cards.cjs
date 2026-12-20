@@ -332,9 +332,14 @@ async function run(dir) {
     assert.equal(await page.locator('.recap-actions .secondary').count(), 2);
     await layout(page);
     await page.screenshot({ path: join(screens, 'popup-offer.png'), fullPage: true });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await layout(page);
+    assert.equal(await thread.isVisible(), true);
+    await page.setViewportSize({ width: 1440, height: 900 });
     const measured = await context.newPage();
     await measured.evaluate(() => {
       window.actions = [];
+      Object.defineProperty(document, 'hidden', { configurable: true, value: true });
       window.fetch = async url => { window.actions.push(url.split('/').pop()); };
     });
     const live = popup.replace('</head>', '<meta name="local-actions" content="http://127.0.0.1:1/local" data-until="' + (Date.now() + 60000) + '"></head>');
@@ -342,6 +347,13 @@ async function run(dir) {
     // Install after setContent replaces the document. Never navigate to checkout in this test.
     await measured.evaluate(() => {
       document.addEventListener('click', event => { if (event.target.closest('a')) event.preventDefault(); }, true);
+    });
+    await measured.waitForFunction(() => window.actions.includes('cards_seen'));
+    await measured.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await measured.evaluate(() => window.actions.includes('trial_offer_seen')), false);
+    await measured.evaluate(() => {
+      delete document.hidden;
+      document.dispatchEvent(new Event('visibilitychange'));
     });
     await measured.waitForFunction(() => window.actions.includes('trial_offer_seen'));
     await measured.locator('[data-cloud=handoff]').click();

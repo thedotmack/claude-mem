@@ -156,12 +156,21 @@
     // A generated file or a skipped film does not prove the CTA entered the viewport.
     const cta = stage.querySelector('[data-cloud="handoff"]');
     if (local && cta && !data.sample && 'IntersectionObserver' in window) {
-      const observer = new IntersectionObserver(([entry]) => {
+      const recheck = () => {
+        if (!document.hidden) {
+          observer.unobserve(cta);
+          observer.observe(cta);
+        }
+      };
+      const observer = new IntersectionObserver(entries => {
+        const entry = entries[entries.length - 1];
         if (entry.intersectionRatio < 0.5 || document.hidden || !cta.isConnected) return;
         countAction('cloud_cta_seen');
         if (data.cloud === 'offer') countAction('trial_offer_seen');
         observer.disconnect();
+        document.removeEventListener('visibilitychange', recheck);
       }, { threshold: 0.5 });
+      document.addEventListener('visibilitychange', recheck);
       observer.observe(cta);
     }
     if (focus) el('scene').focus({ preventScroll: true });

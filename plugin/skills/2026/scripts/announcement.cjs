@@ -75,6 +75,12 @@ function reserve(root, compact, now) {
 function owns(db, attempt, now) {
   return pending(db, now) === attempt.token && due(db, attempt.compact, now) === attempt.kind;
 }
+// Once on screen, only replacement or an explicit stop revokes this lease.
+// Crossing a reminder boundary must never swallow a click.
+function holds(db, attempt) {
+  return db.query('SELECT token FROM pending WHERE id=1').get()?.token === attempt.token &&
+    !db.query("SELECT 1 FROM events WHERE kind='stop'").get();
+}
 function release(root, attempt) {
   ledger(root, db => db.run('DELETE FROM pending WHERE id=1 AND token=?', attempt.token));
 }
@@ -86,9 +92,19 @@ function confirm(root, attempt, choice, now) {
       db.run("INSERT OR IGNORE INTO events VALUES ('stop', ?)", now);
       return true;
     }
-    if (!owns(db, attempt, now)) return false;
+    if (!holds(db, attempt)) return false;
     db.run('INSERT INTO events VALUES (?, ?)', attempt.kind, now);
     return true;
+  });
+}
+// The hook line beside a native panel follows the reminder schedule on its own.
+// A panel that never becomes visible must not repeat the line every session.
+function claimLine(root, compact, now) {
+  return ledger(root, db => {
+    db.exec('CREATE TABLE IF NOT EXISTS lines(kind TEXT PRIMARY KEY, at INTEGER NOT NULL)');
+    const kind = next(db.query('SELECT kind, at FROM lines ORDER BY at').all(), compact, now);
+    if (kind) db.run('INSERT INTO lines VALUES (?, ?)', kind, now);
+    return kind;
   });
 }
 // A text-only host counts its own message, never a native impression.
@@ -234,7 +250,7 @@ function noteOnce(root, host, command, compact, reason, runner, consent) {
 async function offer(root, compact, codex, runner, consent) {
   if (!campaign()) return '';
   const command = codex ? '$claude-mem:2026' : '/2026';
-  const host = panelHost(codex, process.env);
+  const host = preferences().panel ? panelHost(codex, process.env) : '';
   const note = reason => noteOnce(root, host, command, compact, reason, runner, consent);
   if (!fs.existsSync(join(root, 'claude-mem.db'))) {
     if (fs.existsSync(root)) note('no_database');
@@ -260,9 +276,12 @@ async function offer(root, compact, codex, runner, consent) {
     panel.unref();
     // Only include the menu when we already know there is a recap.
     const cached = cachedStats(root, Date.now());
-    return cached?.total && cached.active ? message('welcome', cached, command, true) : '';
+    return cached?.total && cached.active && claimLine(root, compact, Date.now())
+      ? message('welcome', cached, command, true) : '';
   }
-  const stats = await statsFor(root, Date.now(), 180);
+  let stats;
+  try { stats = await statsFor(root, Date.now(), 180); }
+  catch { note('stats_failed'); return ''; }
   if (!campaign()) return '';
   if (!stats?.total || !stats.active) { note(stats ? 'empty' : 'text_pending'); return ''; }
   const kind = claim(root, compact, Date.now());

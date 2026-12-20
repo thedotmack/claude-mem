@@ -192,4 +192,82 @@ describe('CLAUDE.md direct-child pagination', () => {
     expect(context).toContain('**b.ts**');
     expect(context).not.toContain('**a.ts**');
   }, 30_000);
+  it('includes mixed-separator Windows paths through findObservationsByFolders prefiltering', () => {
+    const project = generateIn({ files: ['src/auth/login.ts', 'auth/login.ts'],
+      seed: ({ project }) => `
+      const files = [
+        ['Windows mixed-separator absolute edit', ${JSON.stringify('C:\\repo\\src\\auth/login.ts')}],
+        ['Mixed-separator relative edit', ${JSON.stringify('src/auth\\login.ts')}],
+        ['Windows case and mixed-separator edit', ${JSON.stringify('c:/Repo/SRC\\Auth/session.ts')}],
+        ['Top-level auth backslash edit', ${JSON.stringify('auth\\login.ts')}],
+        ['Nested package mixed-separator edit', ${JSON.stringify(join(project, 'packages', 'widget', 'src', 'auth') + '\\button.ts')}],
+        ['Deeper mixed-separator edit', ${JSON.stringify('C:\\repo\\src\\auth\\nested/deep.ts')}],
+      ];
+      files.forEach(([title, file], i) => {
+        const memory = 'memory-' + i;
+        const id = store.createSDKSession('content-' + i, project, 'prompt');
+        store.ensureMemorySessionIdRegistered(id, memory);
+        store.storeObservation(memory, project, {
+          type: 'discovery', title,
+          subtitle: null, narrative: 'native fixture', facts: [], concepts: [],
+          files_read: [], files_modified: [file]
+        }, 1, 0, 100 + i);
+      });
+      `,
+    });
+    const srcAuth = readFileSync(join(project, 'src', 'auth', 'CLAUDE.md'), 'utf8');
+    expect(srcAuth).toContain('Windows mixed-separator absolute edit');
+    expect(srcAuth).toContain('Mixed-separator relative edit');
+    expect(srcAuth).toContain('Windows case and mixed-separator edit');
+    expect(srcAuth).toContain('**login.ts**');
+    expect(srcAuth).toContain('**session.ts**');
+    expect(srcAuth).not.toContain('Top-level auth backslash edit');
+    expect(srcAuth).not.toContain('Nested package mixed-separator edit');
+    expect(srcAuth).not.toContain('Deeper mixed-separator edit');
+    const auth = readFileSync(join(project, 'auth', 'CLAUDE.md'), 'utf8');
+    expect(auth).toContain('Top-level auth backslash edit');
+    expect(auth).not.toContain('Windows mixed-separator absolute edit');
+    expect(auth).not.toContain('Windows case and mixed-separator edit');
+    expect(auth).not.toContain('Mixed-separator relative edit');
+    expect(auth).not.toContain('Nested package mixed-separator edit');
+    expect(auth).not.toContain('Deeper mixed-separator edit');
+  }, 30_000);
+
+  it('keeps an older file in its own folder when the more specific page is full', () => {
+    // The fixture checkout is named project. Its name must not become part
+    // of the relative folder when matching the local auth/top.ts path.
+    const project = generateIn({
+      files: ['auth/top.ts', 'project/auth/other.ts', 'src/auth/latest.ts'],
+      settings: { CLAUDE_MEM_CONTEXT_OBSERVATIONS: '1' },
+      seed: ({ project }) => `
+      const rows = [
+        ['Both folders', [${JSON.stringify('C:\\repo\\src\\auth/nested.ts')}, ${JSON.stringify(join(project, 'auth', 'top.ts'))}]],
+        ['Older nested edit', [${JSON.stringify('C:\\repo\\src\\auth/older.ts')}]],
+        ['Newest nested edit', ['/old-clone/src/auth/latest.ts']],
+      ];
+      rows.forEach(([title, files], i) => {
+        const memory = 'memory-' + i;
+        const id = store.createSDKSession('content-' + i, project, 'prompt');
+        store.ensureMemorySessionIdRegistered(id, memory);
+        store.storeObservation(memory, project, {
+          type: 'discovery', title,
+          subtitle: null, narrative: 'native fixture', facts: [], concepts: [],
+          files_read: files, files_modified: []
+        }, 1, 0, 100 + i);
+      });
+      `,
+    });
+    const srcAuth = readFileSync(join(project, 'src', 'auth', 'CLAUDE.md'), 'utf8');
+    expect(srcAuth).toContain('Newest nested edit');
+    expect(srcAuth).toContain('**latest.ts**');
+    expect(srcAuth).not.toContain('Older nested edit');
+    expect(srcAuth).not.toContain('Both folders');
+    const auth = readFileSync(join(project, 'auth', 'CLAUDE.md'), 'utf8');
+    expect(auth).toContain('Both folders');
+    expect(auth).toContain('**top.ts**');
+    expect(auth).not.toContain('**nested.ts**');
+    expect(auth).not.toContain('Older nested edit');
+    expect(auth).not.toContain('Newest nested edit');
+    expect(existsSync(join(project, 'project', 'auth', 'CLAUDE.md'))).toBe(false);
+  }, 30_000);
 });
