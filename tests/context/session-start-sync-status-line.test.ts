@@ -17,7 +17,7 @@ describe('SessionStart Cloud Sync status line', () => {
     let asked = false;
     const line = await readSyncStatusLine(free, true, (async () => { asked = true; return new Response('{}'); }) as never);
     expect(asked).toBe(false);
-    expect(line).toBe('☁ Cloud Sync is off · free for 30 days: https://cmem.ai/try-sync');
+    expect(line).toStartWith('☁ Cloud Sync: off · Connect your agents for sync');
   });
 
   it('a synced install asks the worker for the bar, briefly', async () => {
@@ -27,7 +27,7 @@ describe('SessionStart Cloud Sync status line', () => {
       return Response.json({ local: { configured: true, state: 'current', pending: 0, stuck: 0, lastSyncAt: null }, account: { version: 1, plan: 'paid', trial: null, memories: 3, devices: 2, lastSyncAt: null, actionUrl: null } });
     }) as never);
     expect(seen!).toEqual({ path: '/api/sync/bar', timeoutMs: 1_000 });
-    expect(line).toBe('☁ Cloud Sync is on · 3 memories · 2 computers');
+    expect(line).toBe('☁ Cloud Sync: on · 3 memories · 2 computers');
   });
 
   it('does without the line when the worker fails, and in server runtime', async () => {

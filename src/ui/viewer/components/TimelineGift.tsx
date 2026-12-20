@@ -32,7 +32,7 @@ export function TimelineGift({ onDismiss }: { onDismiss: () => void }) {
   return (
     <aside className="mem-panel mem-gift" aria-labelledby="timeline-gift-title">
       <div className="mem-gift-body">
-        <h2 className="mem-gift-title" id="timeline-gift-title">{t('A gift for Claude-Mem users')}</h2>
+        <h2 className="mem-gift-title" id="timeline-gift-title"><span aria-hidden="true">🎁 </span>{t('A gift for Claude-Mem users')}</h2>
         <p className="mem-gift-text">{t('Check Claude’s latest fix from your phone. Get 30 free days of Cloud Sync and the remote Work Viewer. No credit card required.')}</p>
         <a className="mem-textbtn" href="https://cmem.ai/gift" target="_blank" rel="noopener noreferrer">
           cmem.ai/gift<ArrowRightIcon size={18} />
