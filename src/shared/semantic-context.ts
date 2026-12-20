@@ -85,3 +85,20 @@ export function renderSemanticContext(items: SemanticContextItem[]): string {
   }
   return lines.join('\n');
 }
+
+// Match references to shared history, not standalone time words or verbs
+// like "continue". The caller supplies only public, human-submitted text.
+const conversationCues = [
+  /\b(?:we|you and i) (?:previously |already |last )?(?:discussed|agreed|decided|chose|picked|selected|talked about|settled on|left off|planned|said)\b/i,
+  /\b(?:what|which|where|how|why) did (?:we|you|i) (?:decide|agree|choose|pick|select|discuss|say|leave|plan|do|handle|implement|set up)\b/i,
+  /\b(?:last|previous|earlier|prior) (?:chat|conversation|discussion|session|thread)\b/i,
+  /\b(?:you|i) (?:mentioned|said|suggested|asked) (?:before|earlier|yesterday|last time)\b/i,
+  /\bremember (?:when|how|what|why|where) (?:we|i|you)\b/i,
+  /\b(?:same as last time|pick up from last time|as discussed (?:earlier|before|yesterday))\b/i,
+  // Unfinished work with an implied selection, e.g. "finish moving the files I want".
+  /\b(?:finish|resume|continue|complete)\b[^.!?\n]{1,100}\b(?:i|we) (?:want(?:ed)?|requested|listed|asked for|had chosen)\b/i,
+];
+
+export function referencesPastConversation(prompt: string): boolean {
+  return conversationCues.some(cue => cue.test(prompt));
+}
