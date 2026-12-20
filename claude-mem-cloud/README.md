@@ -11,3 +11,5 @@ This plugin connects to the hosted MCP server at `https://cmem.ai/api/mcp`. Curs
 To capture new local Cursor sessions, see the [Cursor integration guide](../docs/public/cursor/index.mdx).
 
 [Publisher logo](https://cmem.ai/claude-mem-connector-512.png) · [Privacy](https://cmem.ai/privacy) · [Terms](https://cmem.ai/terms)
+
+If Cursor appears more than once, check the connection date and last use before revoking access. “Not used recently” describes activity. An idle connection can still have access.
