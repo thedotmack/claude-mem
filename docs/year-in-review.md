@@ -63,6 +63,24 @@ Check Claude Code and Codex in a terminal and in their desktop coding sessions.
    recap or dismissal ends reminders across clients sharing this profile.
    The recap command still works after dismissal.
 
+### Measuring recap runs
+
+When anonymous telemetry is enabled, the launcher reports one
+`wrapped_2026_started` per render attempt after it finds Bun. A saved recap
+reports `wrapped_2026_generated`, a saved empty-history page reports
+`wrapped_2026_empty`, and a render error or timeout reports `wrapped_2026_failed`.
+A saved file does not prove anyone opened or watched it. Delivery is best effort,
+so some starts can lack a result. Missing Bun and failures before the launcher
+starts are outside these counts.
+
+Filter `trigger` to `skill` for direct agent launches, `cli` for the terminal
+command, `menu` for its interactive menu or `popup` for the native button
+and shortcut. Each retry is a new attempt. Count distinct anonymous IDs for
+reporting installations. Exclude popup clicks and host skill loads from run
+totals to avoid double counting. Help, dismissal, opening X, CI, `--no-open`
+and reopening the saved HTML do not report runs. Set `DO_NOT_TRACK=1` to
+opt out. No report contents, arguments, paths or error text are sent.
+
 ### Measuring the 2026 invitation
 
 With [anonymous telemetry](https://docs.claude-mem.ai/telemetry) enabled, the native

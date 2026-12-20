@@ -26,6 +26,7 @@ import { DATA_DIR, DB_PATH, USER_SETTINGS_PATH, ensurePrivateDir, paths } from '
 import { HookSpool, migrateLegacySessionEndReplay } from '../shared/hook-spool.js';
 import { HookSpoolDrainer, hookSpoolConsumedMarkers } from './worker/hook-spool-drain.js';
 import { pruneOldLogs } from './worker/log-retention.js';
+import { sweepStaleMergeTreeScratch } from './git/branch-visibility.js';
 import { initializeDatabaseWithBusyRetry } from './worker/db-init-retry.js';
 import {
   PLUGIN_CACHE_PRUNE_FIRST_DELAY_MS,
@@ -729,12 +730,17 @@ export class WorkerService implements WorkerRef {
    * worker that stays up never goes through that copy. Sweep once boot has
    * settled, then hourly. The folder this process is running from is kept,
    * and so is any folder an open Claude Code session is still loaded from
-   * (#5970).
+   * (#5970). The same sweep deletes merge folders left in the temp directory
+   * (#7531).
    */
   private startPluginCachePrune(): void {
     if (this.pluginCachePruneTimer != null || this.isShuttingDown) return;
     const sweep = (): void => {
-      if (this.pluginCachePruneInFlight || this.isShuttingDown) return;
+      if (this.isShuttingDown) return;
+      void sweepStaleMergeTreeScratch().then(count => {
+        if (count > 0) logger.info('SYSTEM', 'Deleted leftover temporary merge folders', { count });
+      });
+      if (this.pluginCachePruneInFlight) return;
       this.pluginCachePruneInFlight = true;
       void pruneSupersededPluginCache({
         runningScriptPath: __dirname,

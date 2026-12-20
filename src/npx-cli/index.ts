@@ -214,7 +214,7 @@ const HELP_AWARE_COMMANDS = new Set([
 
 async function main(): Promise<void> {
   // A private review runs entirely from this package, even before the worker
-  // is started. Keep it out of installation, account and CLI telemetry paths.
+  // is started. The shared launcher counts recap attempts. Skip cli_command.
   if (command === '2026') {
     const { runYearReview } = await import('./commands/year-review.js');
     process.exitCode = runYearReview(args.slice(1));

@@ -31,7 +31,10 @@ export function runYearReview(args: string[]): number {
   }
   const script = join(npmPackagePluginDirectory(), 'skills', '2026', 'scripts', 'open.cjs');
   const result = spawnSync(process.execPath, [script, ...yearReviewScriptArgs(args)], {
-    env: sanitizeEnv(args.includes('--no-open') ? { ...process.env, CMEM_REVIEW_NO_OPEN: '1' } : process.env),
+    env: sanitizeEnv({
+      ...process.env, CMEM_REVIEW_SOURCE: 'cli',
+      ...(args.includes('--no-open') ? { CMEM_REVIEW_NO_OPEN: '1' } : {}),
+    }),
     stdio: [menu ? 'inherit' : 'ignore', 'inherit', 'inherit'],
     windowsHide: true,
   });
