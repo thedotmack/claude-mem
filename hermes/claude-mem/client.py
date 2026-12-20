@@ -160,29 +160,37 @@ def setting(settings: Dict[str, Any], key: str, default: str = "",
     return default
 
 
-def _glob_regex(pattern: str) -> "re.Pattern[str]":
+def _glob_regex(pattern: str, ignore_case: bool) -> "re.Pattern[str]":
     expanded = os.path.expanduser(pattern.replace("\\", "/")).replace("\\", "/")
     regex = re.sub(r"[.+^${}()|\[\]\\]", lambda m: "\\" + m.group(0), expanded)
+    # A complete `**/` segment also matches no directory.
+    regex = re.sub(r"(^|/)\*\*(?=/)", "\\1\1", regex)
     regex = regex.replace("**", "\0").replace("*", "[^/]*").replace("?", "[^/]").replace("\0", ".*")
-    return re.compile("^" + regex + "$")
+    regex = regex.replace("\1/", "(?:.*/)?")
+    return re.compile(regex, re.DOTALL | (re.IGNORECASE if ignore_case else 0))
 
 
 def is_project_excluded(cwd: str, patterns: str) -> bool:
     """CLAUDE_MEM_EXCLUDED_PROJECTS, matched as the worker matches it: comma-separated
-    globs (*, **, ?, leading ~) against the full path and its last folder name."""
+    globs (*, **, ?, leading ~) against the full path and its last folder name.
+    `dir/**` also covers `dir` itself, and Windows drive paths ignore case."""
     if not cwd or not patterns or not patterns.strip():
         return False
     path = cwd.replace("\\", "/")
     name = path.rstrip("/").rsplit("/", 1)[-1]
+    ignore_case = re.match(r"[A-Za-z]:(?:/|$)", path) is not None
     for pattern in (p.strip() for p in patterns.split(",")):
         if not pattern:
             continue
         try:
-            regex = _glob_regex(pattern)
+            regex = _glob_regex(pattern, ignore_case)
+            if regex.fullmatch(path) or regex.fullmatch(name):
+                return True
+            if (pattern.replace("\\", "/").endswith("/**")
+                    and _glob_regex(pattern[:-3], ignore_case).fullmatch(path.rstrip("/"))):
+                return True
         except re.error:
             continue
-        if regex.match(path) or regex.match(name):
-            return True
     return False
 
 

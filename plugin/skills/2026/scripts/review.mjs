@@ -187,7 +187,7 @@ function binary(file) {
 function source(file) {
   return fs.readFileSync(asset(file), 'utf8');
 }
-export function render(year, { sample = false, post = '' } = {}) {
+export function render(year, { sample = false, post = '', fromPanel = false } = {}) {
   const html = source('review.html'),
     styles = source('theme.css') + '\n' + source('cloud.css'),
     code =
@@ -198,7 +198,7 @@ export function render(year, { sample = false, post = '' } = {}) {
   const sources = {
     // The HTML parser normalizes CRLF. Hash the normalized bundled script only.
     HASH: createHash('sha256').update(code).digest('base64'),
-    MODEL: Buffer.from(JSON.stringify({ ...year, sample, post: sample ? '' : announcement.destination(post), postExpiry: announcement.end })).toString('base64'),
+    MODEL: Buffer.from(JSON.stringify({ ...year, sample, ...(fromPanel ? { fromPanel: true } : {}), post: sample ? '' : announcement.destination(post), postExpiry: announcement.end })).toString('base64'),
     FACE: binary('geist.woff2'),
     MONO: binary('geist-mono.woff2'),
     WORD: binary('wordmark.svg'),
@@ -260,7 +260,7 @@ if (import.meta.main) {
         if (announcement.ledger(root, db => !db.query("SELECT 1 FROM events WHERE kind='stop'").get())) post = url;
       } catch {} // A campaign failure must never prevent a private recap.
     }
-    const filename = savePrivate(render(data, { post }), root);
+    const filename = savePrivate(render(data, { post, fromPanel: Boolean(post) && process.argv[2] === '--from-panel' }), root);
     // Only a successful save counts. Completion is independent of the launch URL or opt-out.
     if (completed) {
       try { if (!announcement.stop(root)) post = ''; } catch { post = ''; }

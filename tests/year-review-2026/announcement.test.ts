@@ -1,5 +1,5 @@
 import { afterEach, expect, test, setSystemTime } from 'bun:test';
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -152,10 +152,20 @@ test('renderer adds the CTA to one nonempty recap only and dismissal leaves revi
     expect(child.status).toBe(0);
     return JSON.parse(child.stdout);
   };
-  const first = run();
+  function model(uri: string) {
+    const html = readFileSync(new URL(uri), 'utf8');
+    const encoded = html.match(/<script id="data" type="application\/octet-stream">([^<]+)</)?.[1];
+    if (!encoded) throw new Error('Missing review model');
+    return JSON.parse(Buffer.from(encoded, 'base64').toString());
+  }
+  const first = run('--from-panel');
+  expect(model(first.uri).fromPanel).toBe(true);
   expect(first.empty).toBe(false);
   expect(first.post).toBe(post);
-  expect(run().post).toBe('');
+  const direct = run();
+  expect(direct.post).toBe('');
+  expect(model(direct.uri).fromPanel).toBeUndefined();
+  expect(model(run('--from-panel').uri).fromPanel).toBeUndefined();
   expect(run('--dismiss').dismissed).toBe(true);
   expect(run().empty).toBe(false);
 });

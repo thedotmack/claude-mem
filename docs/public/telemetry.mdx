@@ -185,6 +185,11 @@ One value is derived server-side rather than sent by the client: PostHog resolve
 | `work_state_usage_rollup` | A 5-minute rollup of captured work-state activity and instruction handoffs; also flushed at worker shutdown | `platform`, `agent_role`, `instruction_state`, the counters described below, `window_start_ts` |
 | `context_read_timed_out` | A local context read ran past the 120-second reader deadline, so that read and every read queued behind it failed. Reads for SessionStart context, background cache refreshes, and memory search share this reader. The worker opens a new reader for the next read. Sent once per timeout. Never project names, paths, or the text read | `read_method`, `queue_wait_ms`, `duration_ms` (how long that read ran) |
 | `search_performed` | A memory search runs (never the query text) | `endpoint`, `outcome`, `duration_ms`, `result_count`, `search_strategy`, `vector_available`, `fallback_reason` |
+| `wrapped_2026_popup_shown` | Once when a displayed native Wrapped popup closes. Includes button clicks and equivalent shortcuts. Background skips, hook text and the manual menu are excluded. | `ide` (claude-code or codex), `offer_surface` (desktop or terminal), `trigger` (startup or compact), `outcome` (closed, dismissed, view_recap or support_x) |
+| `wrapped_2026_started` | The launcher starts a local render attempt after finding Bun. | `trigger` (skill, cli, popup or menu) |
+| `wrapped_2026_generated` | A nonempty private report was saved. This does not confirm a browser view. | `trigger` |
+| `wrapped_2026_empty` | The renderer saved the empty-history page. | `trigger` |
+| `wrapped_2026_failed` | The render attempt failed or timed out. No error message is sent. | `trigger` |
 | `skill_invoked` | A bundled skill is invoked — the host Skill tool loads its instructions, or the user types a first-party `/skill` at session-init. **Not** work completion; no `duration_ms` / outcome. Worker path only. Unknown `/foo` emits nothing. | `skill_id` (closed enum + `other`), `skill_source` (`first_party` / `third_party`), `skill_trigger` (`tool` / `prompt`), `ide` |
 | `work_view_opened` | The local My Work viewer (`http://localhost:37777`) is opened in a browser. The page reports it over `POST /api/work-view/usage` (loopback and same-origin only) and the worker sends it; the page loads no PostHog SDK | `view` (setup / work / rules / suggested / past-focus) |
 | `work_view_switched` | The viewer switches between its pages — My Work, My Rules, Suggested, Past focus, or setup finishing into My Work | `view`, `previous_view` |
@@ -377,6 +382,11 @@ message is sent.
 | Pick chats, set a focus, save contact names, connect a line | none | `messages_settings` |
 
 ### Skills
+
+Wrapped reports attempts separately from host skill loads. Its launcher skips help,
+dismissal, thread actions, CI and `--no-open`. It never sends renderer output,
+memory counts, titles, file names or command arguments. Delivery is best effort.
+The saved HTML does not make requests when you open it.
 
 Every bundled skill already emits `skill_invoked` when the host loads it or
 the user types it. That did not change. The skills are `agent-cost-report`,

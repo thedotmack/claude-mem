@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-const { spawnSync } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const { join, delimiter, dirname, isAbsolute, parse, relative, sep } = require('node:path');
 const { homedir } = require('node:os');
 const { fileURLToPath } = require('node:url');
@@ -67,9 +67,29 @@ function launch(uri) {
   const res = spawnSync(cmd[0], cmd.slice(1), { stdio: 'ignore', timeout: 5500, windowsHide: true });
   return res.status === 0;
 }
+// One reporter for all launchers. Its private pipe only carries a fixed
+// outcome. Do not wait for the network, give it the renderer's stdout or
+// let a missing bundle, closed pipe or telemetry error break a local recap.
+function startReport(bun, source) {
+  if (process.env.CI || process.env.CMEM_REVIEW_NO_OPEN === '1') return;
+  try {
+    const hook = join(__dirname, '..', '..', '..', 'scripts', 'hook-service.cjs');
+    const child = spawn(bun, ['--no-env-file', hook, '--wrapped-command', source], {
+      cwd: __dirname, stdio: ['pipe', 'ignore', 'ignore'], detached: true, windowsHide: true,
+    });
+    child.on('error', () => {});
+    child.stdin.on('error', () => {});
+    child.unref();
+    return result => {
+      try { child.stdin.end(result); } catch {} // Already closed or unavailable.
+    };
+  } catch {}
+}
+
 async function main() {
   let option = process.argv.length === 3 ? process.argv[2] : '';
-  if (option === '--menu') {
+  const menu = option === '--menu';
+  if (menu) {
     const { campaign } = require('./announcement.cjs');
     const post = campaign();
     if (!post || process.env.CMEM_REVIEW_NO_OPEN === '1')
@@ -88,8 +108,27 @@ async function main() {
     throw Error(
       'Claude-Mem needs Bun to read this device’s history. Repair the Claude-Mem installation and retry /2026.',
     );
+  const source = menu ? 'menu' : option === '--from-panel' ? 'popup' :
+    process.env.CMEM_REVIEW_SOURCE === 'cli' ? 'cli' : 'skill';
+  const report = option === '--dismiss' ? undefined : startReport(bun, source);
+  let outcome;
+  try {
+    outcome = render(bun, option);
+  } catch (error) {
+    report?.('failed');
+    throw error;
+  }
+  if (outcome.dismissed) {
+    console.log('Wrapped announcements dismissed for this profile.');
+    return;
+  }
+  report?.(outcome.empty ? 'empty' : 'generated');
+  show(outcome);
+}
+
+function render(bun, option) {
   const args = ['--no-env-file', join(__dirname, 'review.mjs')];
-  if (['--with-titles', '--dismiss'].includes(option)) args.push(option);
+  if (['--with-titles', '--dismiss', '--from-panel'].includes(option)) args.push(option);
   const sub = spawnSync(bun, args, {
     cwd: __dirname,
     encoding: 'utf8',
@@ -104,11 +143,12 @@ async function main() {
   } catch {
     throw Error('The local review could not finish. Check that Claude-Mem and Bun are up to date, then retry /2026.');
   }
-  if (!sub.status && outcome.dismissed) {
-    console.log('Wrapped announcements dismissed for this profile.');
-    return;
-  }
-  if (sub.status || !outcome.uri) throw Error(outcome.error || 'Unable to create your local review.');
+  if (sub.status || (!outcome.uri && !(option === '--dismiss' && outcome.dismissed)))
+    throw Error(outcome.error || 'Unable to create your local review.');
+  return outcome;
+}
+
+function show(outcome) {
   const uri = outcome.uri;
   const open = launch(uri);
   const msg = outcome.empty

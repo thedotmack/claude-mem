@@ -19,12 +19,14 @@
  * froze /api/health for the whole timeout (#4741).
  */
 import { spawn } from 'child_process';
-import { mkdtemp, readdir, rm, stat } from 'fs/promises';
+import { createHash } from 'crypto';
+import { lstat, mkdir, readdir, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import path from 'path';
 import type { Database } from 'bun:sqlite';
 import { readBranchHead, type BranchHead } from '../../utils/git-head.js';
 import { logger } from '../../utils/logger.js';
+import { killProcessTree } from '../../shared/kill-process-tree.js';
 import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
 
 export interface BranchScope {
@@ -36,6 +38,7 @@ export interface BranchScope {
 }
 
 const GIT_TIMEOUT_MS = 5_000;
+let gitTimeoutMs = GIT_TIMEOUT_MS;
 /**
  * At most this many other branches (most recently committed first) are checked
  * for having landed in HEAD. Cost cap: each check is a git process, and 16 of
@@ -54,83 +57,32 @@ const landedVerdicts = new Map<string, boolean>();
 /** Memory bound: the verdicts of as many HEADs as `cache` holds. */
 const LANDED_VERDICT_LIMIT = CACHE_LIMIT * MAX_LANDED_CHECKS;
 /**
- * A tip git could not judge (error, timeout) hides for now and is asked again
- * only after this back-off (#7531): a conflicting merge on a large repository
- * can outlast GIT_TIMEOUT_MS, and re-asking on every read rewrote thousands of
- * objects each time.
+ * A tip git could not judge (an error, such as a damaged object or a full disk)
+ * is asked again only after this long. Asking on every read ran the failing
+ * merge, and rewrote its objects, each time (#7531). A minute, because the
+ * cause can be temporary and the branch stays hidden meanwhile.
  */
 const LANDED_RETRY_BACKOFF_MS = 60_000;
-/** Keys whose check failed and may not be retried before this time. */
+/** Keys whose check failed, and when each may be asked again. */
 const landedRetryAfter = new Map<string, number>();
 
-/** Every merge-tree scratch directory starts with this prefix in the temp directory. */
 const SCRATCH_PREFIX = 'claude-mem-merge-tree-';
-/** A scratch directory this old belongs to a dead or terminated reader (#7531); reclaim it. */
-const SCRATCH_STALE_MS = 10 * 60_000;
-/** Minimum time between the background sweeps of leftover scratch directories. */
-const SCRATCH_SWEEP_INTERVAL_MS = 60_000;
-/** Retry transient EBUSY/EPERM removals (Windows antivirus, indexer, search). */
-const SCRATCH_RM_OPTIONS = { recursive: true, force: true, maxRetries: 5, retryDelay: 200 };
-/** Scratch directories of checks still running in this process; the sweep never touches them. */
-const liveScratch = new Set<string>();
-
-export interface SweepStaleMergeTreeScratchOptions {
-  baseDir?: string;
-  now?: number;
-  maxAgeMs?: number;
-  /** Directories to leave alone even when stale; defaults to the ones in use here. */
-  live?: ReadonlySet<string>;
-}
-
-/**
- * Remove scratch directories a terminated reader thread or a killed hook
- * process left behind (#7531): their `finally` cleanup never runs, and each
- * directory can hold thousands of merge objects. A directory is removed when
- * it is old enough that no live check could still own it. Never rejects; a
- * directory that cannot be removed is left for the next sweep.
- */
-export async function sweepStaleMergeTreeScratch(options: SweepStaleMergeTreeScratchOptions = {}): Promise<string[]> {
-  const { baseDir = tmpdir(), now = Date.now(), maxAgeMs = SCRATCH_STALE_MS, live = liveScratch } = options;
-  let names: string[];
-  try {
-    names = await readdir(baseDir);
-  } catch {
-    return [];
-  }
-  const removed: string[] = [];
-  for (const name of names) {
-    if (!name.startsWith(SCRATCH_PREFIX)) continue;
-    const dir = path.join(baseDir, name);
-    if (live.has(dir)) continue;
-    const info = await stat(dir).catch(() => null);
-    if (!info?.isDirectory() || now - info.mtimeMs < maxAgeMs) continue;
-    try {
-      await rm(dir, SCRATCH_RM_OPTIONS);
-      removed.push(dir);
-    } catch (error) {
-      logger.warn('GIT', 'Could not remove a stale merge-tree scratch directory', { dir, error: String(error) });
-    }
-  }
-  return removed;
-}
-
-let sweptScratchOnce = false;
-let lastScratchSweepAt = 0;
-
-/** Sweep leftovers once per module instance, then at most once a minute. */
-function sweepScratchSoon(): void {
-  const now = Date.now();
-  if (sweptScratchOnce && now - lastScratchSweepAt < SCRATCH_SWEEP_INTERVAL_MS) return;
-  sweptScratchOnce = true;
-  lastScratchSweepAt = now;
-  // Not awaited: reclaiming leftovers must not delay the read that triggered it.
-  void sweepStaleMergeTreeScratch({ now }).then(removed => {
-    if (removed.length > 0) logger.debug('GIT', 'Removed stale merge-tree scratch directories', { count: removed.length });
-  });
-}
+/** A check ends within a few GIT_TIMEOUT_MS; a folder this old belongs to one that was cut off. */
+const SCRATCH_MAX_AGE_MS = 60 * 60_000;
+/** Windows refuses to delete a file that an antivirus scan or a git just killed still holds open, usually for well under a second. */
+const SCRATCH_REMOVE_ATTEMPTS = 3;
+const SCRATCH_REMOVE_RETRY_MS = 200;
+/** A live check is two git calls and the delete, so a folder untouched for this long was cut off. */
+const SCRATCH_BUSY_MS = 3 * GIT_TIMEOUT_MS;
 
 /** `code` is git's exit code, null when it could not run, was killed or overflowed. */
-interface GitResult { ok: boolean; stdout: string; code: number | null }
+interface GitResult {
+  ok: boolean;
+  stdout: string;
+  code: number | null;
+  /** We ended it: it ran too long or printed too much, and would again. */
+  stopped?: boolean;
+}
 
 function runGit(cwd: string, args: string[], stdin?: string, env?: Record<string, string>): Promise<GitResult> {
   return new Promise<GitResult>(resolve => {
@@ -146,21 +98,35 @@ function runGit(cwd: string, args: string[], stdin?: string, env?: Record<string
       stdio: ['pipe', 'pipe', 'ignore'],
       ...(env ? { env: { ...sanitizeEnv(process.env), ...env } } : {}),
     });
-    const timer = setTimeout(() => {
+    // Git for Windows puts a launcher on PATH. Killing only that leaves the real
+    // git writing, and its files cannot be deleted (#7531). The PID is safe to
+    // use without an identity check: this process still holds the child's handle.
+    // taskkill makes git exit with 1, which is an answer here (a conflict, a
+    // landed branch, no merge driver), so a stopped git always reports null.
+    let stopped = false;
+    const stop = async () => {
+      if (stopped) return;
+      stopped = true;
+      logger.info('GIT', 'Stopping a git command that ran too long or printed too much', { command: args.find(arg => /^[a-z][a-z-]+$/.test(arg)) });
+      if (process.platform === 'win32' && child.pid) {
+        await killProcessTree(child.pid, { expectedStartToken: null }).catch(error => {
+          logger.warn('GIT', 'Could not stop a git process that ran too long', {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+      }
       child.kill('SIGKILL');
-      settle({ ok: false, stdout: '', code: null });
-    }, GIT_TIMEOUT_MS);
+      settle({ ok: false, stdout: '', code: null, stopped });
+    };
+    const timer = setTimeout(() => void stop(), gitTimeoutMs);
     let stdout = '';
     child.stdout?.setEncoding('utf8');
     child.stdout?.on('data', (chunk: string) => {
       stdout += chunk;
-      if (stdout.length > MAX_GIT_OUTPUT_BYTES) {
-        child.kill('SIGKILL');
-        settle({ ok: false, stdout: '', code: null });
-      }
+      if (stdout.length > MAX_GIT_OUTPUT_BYTES) void stop();
     });
     child.on('error', () => settle({ ok: false, stdout: '', code: null }));
-    child.on('close', code => settle({ ok: code === 0, stdout, code }));
+    child.on('close', code => settle(stopped ? { ok: false, stdout: '', code: null, stopped } : { ok: code === 0, stdout, code }));
     child.stdin?.on('error', () => {});
     child.stdin?.end(stdin ?? '');
   }).catch(() => ({ ok: false, stdout: '', code: null }));
@@ -188,13 +154,13 @@ function liveOtherBranchTips(forEachRef: string, currentRef: string, headSha: st
  * squash-merged branch still net to the landed work, so that branch counts as
  * landed and the experiment's memories show. A conflict, an unrelated
  * history, a git without `merge-tree --write-tree` (before 2.38), an error or a
- * timeout counts as not landed, so the branch stays hidden.
+ * timeout counts as not landed, so the branch stays hidden. A timeout is
+ * remembered like any answer: asking again would repeat the slow merge, and the
+ * objects it writes, on every read (#7531).
  *
  * This runs on every read, so it must leave the repository alone. `merge-tree`
  * stores the files and trees it builds (18 MB for 16 old branches, measured,
  * and again for every new HEAD), so they go to a throwaway object directory.
- * A reader thread killed past its timeout never runs the cleanup, so whatever
- * survives it is reclaimed by sweeping stale scratch directories (#7531).
  * It also runs the user's own merge drivers; those are replaced by `false`,
  * which is a conflict. Nothing is fetched into a partial clone.
  */
@@ -202,17 +168,13 @@ async function landedTips(repoRoot: string, headSha: string, tips: string[]): Pr
   const checked = tips.slice(0, MAX_LANDED_CHECKS);
   const verdictKey = (tip: string) => `${repoRoot}\0${headSha}\0${tip}`;
   const now = Date.now();
-  const unknown = checked.filter(tip => {
-    const key = verdictKey(tip);
-    return !landedVerdicts.has(key) && (landedRetryAfter.get(key) ?? 0) <= now;
-  });
+  const unknown = checked.filter(tip => !landedVerdicts.has(verdictKey(tip)) && (landedRetryAfter.get(verdictKey(tip)) ?? 0) <= now);
   if (unknown.length > 0) {
     for (const [tip, landed] of await checkLanded(repoRoot, headSha, unknown)) {
       landedVerdicts.set(verdictKey(tip), landed);
     }
     for (const tip of unknown) {
-      const key = verdictKey(tip);
-      if (!landedVerdicts.has(key)) landedRetryAfter.set(key, Date.now() + LANDED_RETRY_BACKOFF_MS);
+      if (!landedVerdicts.has(verdictKey(tip))) landedRetryAfter.set(verdictKey(tip), Date.now() + LANDED_RETRY_BACKOFF_MS);
     }
   }
   const landed = checked.filter(tip => landedVerdicts.get(verdictKey(tip)));
@@ -220,17 +182,79 @@ async function landedTips(repoRoot: string, headSha: string, tips: string[]): Pr
     if (landedVerdicts.size <= LANDED_VERDICT_LIMIT) break;
     landedVerdicts.delete(key);
   }
-  for (const [key, at] of landedRetryAfter) {
-    if (at <= now) landedRetryAfter.delete(key);
-  }
-  for (const key of landedRetryAfter.keys()) {
-    if (landedRetryAfter.size <= LANDED_VERDICT_LIMIT) break;
-    landedRetryAfter.delete(key);
+  for (const [key, retryAt] of landedRetryAfter) {
+    if (retryAt <= now || landedRetryAfter.size > LANDED_VERDICT_LIMIT) landedRetryAfter.delete(key);
   }
   return landed;
 }
 
-/** A verdict for each tip git could judge; a tip it could not (an error, a timeout) is asked again after a back-off. */
+/**
+ * The throwaway object directory for one question. Another thread on the same
+ * question is waited for. Null when a check was cut off and left its folder (a
+ * worker thread or a process that ended mid-merge runs no `finally`). Naming
+ * the folder after the question keeps a cut-off check from being repeated, with
+ * a new folder, on every read: that once left 4,417 folders and 96 GB in 22
+ * hours (#7531). The sweep deletes the folder, and the question is asked again.
+ */
+async function claimScratch(repoRoot: string, headSha: string, tips: string[]): Promise<string | null> {
+  const question = createHash('sha256').update([repoRoot, headSha, ...[...tips].sort()].join('\0')).digest('hex').slice(0, 32);
+  const scratch = path.join(tmpdir(), `${SCRATCH_PREFIX}${question}`);
+  const giveUpAt = Date.now() + SCRATCH_BUSY_MS;
+  for (;;) {
+    try {
+      await mkdir(scratch, { mode: 0o700 });
+      return scratch;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+    const info = await lstat(scratch).catch(() => null);
+    if (Date.now() > giveUpAt || (info && Date.now() - info.mtimeMs > SCRATCH_BUSY_MS)) return null;
+    await new Promise(resolve => setTimeout(resolve, SCRATCH_REMOVE_RETRY_MS));
+  }
+}
+
+/** Never rejects: a folder that cannot be deleted now must not cost the answers; the sweep retries it. */
+async function removeScratch(scratch: string): Promise<boolean> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await rm(scratch, { recursive: true, force: true });
+      return true;
+    } catch (error) {
+      if (attempt >= SCRATCH_REMOVE_ATTEMPTS) {
+        logger.warn('GIT', 'Could not delete a temporary merge folder; the next cleanup retries it', {
+          scratch, error: error instanceof Error ? error.message : String(error),
+        });
+        return false;
+      }
+      await new Promise(resolve => setTimeout(resolve, SCRATCH_REMOVE_RETRY_MS));
+    }
+  }
+}
+
+let sweeping = false;
+
+/**
+ * Delete the merge folders that cut-off checks left in the temp directory,
+ * including the ones from 17.14.0 to 17.15.0 (#7531). One at a time: a folder
+ * holds thousands of files, and a backlog of them can take hours, so a sweep
+ * already running is left to finish. Never rejects. Returns how many were deleted.
+ */
+export async function sweepStaleMergeTreeScratch(now = Date.now()): Promise<number> {
+  if (sweeping) return 0;
+  sweeping = true;
+  let removed = 0;
+  const entries = await readdir(tmpdir(), { withFileTypes: true }).catch(() => []);
+  for (const entry of entries) {
+    if (!entry.name.startsWith(SCRATCH_PREFIX) || !entry.isDirectory()) continue;
+    const scratch = path.join(tmpdir(), entry.name);
+    const info = await lstat(scratch).catch(() => null);
+    if (info && now - info.mtimeMs > SCRATCH_MAX_AGE_MS && await removeScratch(scratch)) removed++;
+  }
+  sweeping = false;
+  return removed;
+}
+
+/** A verdict for each tip git could judge; a tip it could not (an error, or another check holds the question) is left out, and asked again after a back-off. */
 async function checkLanded(repoRoot: string, headSha: string, tips: string[]): Promise<Map<string, boolean>> {
   const verdicts = new Map<string, boolean>();
   const [headTree, objects, drivers] = await Promise.all([
@@ -242,9 +266,8 @@ async function checkLanded(repoRoot: string, headSha: string, tips: string[]): P
   // `config` exits 1 when no driver is set.
   if (!headTree.ok || !tree || !objects.ok || (drivers.code !== 0 && drivers.code !== 1)) return verdicts;
   const noDrivers = drivers.stdout.split('\n').filter(name => name.length > 0).flatMap(name => ['-c', `${name}=false`]);
-  sweepScratchSoon();
-  const scratchObjects = await mkdtemp(path.join(tmpdir(), SCRATCH_PREFIX));
-  liveScratch.add(scratchObjects);
+  const scratchObjects = await claimScratch(repoRoot, headSha, tips);
+  if (!scratchObjects) return verdicts;
   try {
     const env = {
       GIT_OBJECT_DIRECTORY: scratchObjects,
@@ -255,22 +278,16 @@ async function checkLanded(repoRoot: string, headSha: string, tips: string[]): P
     await Promise.all(tips.map(async tip => {
       const merge = await runGit(repoRoot, [...noDrivers, 'merge-tree', '--write-tree', '--no-messages', headSha, tip], undefined, env);
       // Exit 1 is a conflict; anything else but 0 is an error.
-      if (merge.code === 1 || (merge.ok && merge.stdout.split('\n', 1)[0] !== tree)) {
+      if (merge.code === 1 || merge.stopped || (merge.ok && merge.stdout.split('\n', 1)[0] !== tree)) {
         verdicts.set(tip, false);
       } else if (merge.ok) {
         // `diff --quiet` exits 1 when the branch changed something since its fork point.
         const changed = await runGit(repoRoot, ['diff', '--quiet', '--no-ext-diff', '--no-textconv', `${headSha}...${tip}`], undefined, env);
-        if (changed.code === 0 || changed.code === 1) verdicts.set(tip, changed.code === 1);
+        if (changed.code === 0 || changed.code === 1 || changed.stopped) verdicts.set(tip, changed.code === 1);
       }
     }));
   } finally {
-    try {
-      await rm(scratchObjects, SCRATCH_RM_OPTIONS);
-    } catch (error) {
-      logger.warn('GIT', 'merge-tree scratch directory cleanup failed', { scratchObjects, error: String(error) });
-    } finally {
-      liveScratch.delete(scratchObjects);
-    }
+    await removeScratch(scratchObjects);
   }
   return verdicts;
 }
@@ -333,22 +350,27 @@ async function computeHiddenCommits(repoRoot: string, branch: string, headSha: s
   return { hidden: reachableFromLive(listed.stdout, live, landed).sort(), outsideHistory: true };
 }
 
-interface CacheEntry { at: number; value: Promise<HiddenCommits | null> }
+/** `running` until the git pass ends: reads that arrive meanwhile share it, however long it takes. */
+interface CacheEntry { at: number; running: boolean; value: Promise<HiddenCommits | null> }
 const cache = new Map<string, CacheEntry>();
 
 function cachedHiddenCommits(repoRoot: string, branch: string, headSha: string, now: number): Promise<HiddenCommits | null> {
   const key = `${repoRoot}\0${branch}\0${headSha}`;
   const hit = cache.get(key);
-  if (hit && now - hit.at < RESULT_TTL_MS) return hit.value;
-  const value = computeHiddenCommits(repoRoot, branch, headSha).catch(() => null);
+  if (hit && (hit.running || now - hit.at < RESULT_TTL_MS)) return hit.value;
+  const entry: CacheEntry = {
+    at: now,
+    running: true,
+    value: computeHiddenCommits(repoRoot, branch, headSha).catch(() => null).finally(() => { entry.running = false; }),
+  };
   cache.delete(key);
-  cache.set(key, { at: now, value });
+  cache.set(key, entry);
   while (cache.size > CACHE_LIMIT) {
     const oldest = cache.keys().next().value;
     if (oldest === undefined) break;
     cache.delete(oldest);
   }
-  return value;
+  return entry.value;
 }
 
 /** Distinct commits stamped on any observation or summary; the hidden list is cut to these. */
@@ -438,11 +460,14 @@ export function cutBranchScopeToStamped(scope: BranchScope | null | undefined, s
   return relevant.length > 0 ? { ...scope, hiddenCommitShas: relevant } : null;
 }
 
-/** Test seam: forget cached git results and reset the scratch sweep gating. */
+/** Test seam: a limit that a real merge outlasts on any machine. No argument restores the real one. */
+export function setGitTimeoutForTests(timeoutMs = GIT_TIMEOUT_MS): void {
+  gitTimeoutMs = timeoutMs;
+}
+
+/** Test seam: forget cached git results. */
 export function resetBranchScopeCacheForTests(): void {
   cache.clear();
   landedVerdicts.clear();
   landedRetryAfter.clear();
-  sweptScratchOnce = false;
-  lastScratchSweepAt = 0;
 }
