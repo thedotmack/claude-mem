@@ -15,12 +15,22 @@ interface ClaudeMemMessage {
   readonly publishedAt: string;
   readonly text: string;
   readonly eligible: (settings: MessageSettings) => boolean;
+  /**
+   * The offer the session's Cloud Sync line already makes. Where that line shows
+   * (the Claude Code banner), the message stays back: one ask per place (owner ask,
+   * Dec 19 2026: visible and useful, but not in the way).
+   */
+  readonly madeBySessionLine?: boolean;
 }
+
+/** Platforms whose SessionStart banner opens with the Cloud Sync line (context.ts readSyncStatusLine). */
+const SESSION_LINE_PLATFORMS: readonly string[] = ['claude-code', 'antigravity-cli'];
 
 // First-party messages travel with the release. Keep ids stable across updates.
 const messages: readonly ClaudeMemMessage[] = [{
   id: 'holiday-cloud-sync-2026',
   publishedAt: '2026-11-25T09:00:00Z',
+  madeBySessionLine: true,
   text: '🎁 Holiday gift for Claude-Mem users: Get 30 days of Cloud Sync and the remote Work Viewer free. No credit card required. https://cmem.ai/holiday-gift',
   eligible: settings => {
     const plan = settings.CLAUDE_MEM_PRO_PLAN?.trim();
@@ -90,6 +100,7 @@ export function nextClaudeMemMessage(
   const next = [...catalog].sort((a, b) => Date.parse(a.publishedAt) - Date.parse(b.publishedAt)).find(message => {
     const published = Date.parse(message.publishedAt);
     return published <= now && message.eligible(settings)
+      && !(message.madeBySessionLine && SESSION_LINE_PLATFORMS.includes(input.platform ?? ''))
       && !existsSync(join(directory(dataDir), message.id + '.dispatched.json')) && installPredates(dataDir, published);
   });
   if (next && input.platform === 'codex' && input.transcriptPath && codexAutomation(input.transcriptPath)) return;

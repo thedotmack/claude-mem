@@ -107,35 +107,40 @@ export function trialDaysLeft(endsAt: string, now: number): string {
   return `${days} days left`;
 }
 
-/** How the line words this computer's sync state; null where "on" says it all. */
-const LOCAL_STATE_WORDS: Record<ViewerSyncStatus['state'], string | null> = {
-  unconfigured: null,
-  unknown: null,
-  current: null,
-  stale: null,
-  'catching-up': 'catching up',
-  offline: "can't reach the cloud right now",
-  paused: 'paused',
-  // `partial` also means only older history is outside the chosen sync scope while recent work is current;
-  // records held back are worded from the `stuck` count instead.
-  partial: null,
-};
+/**
+ * How much a part of the line asks for (owner ask, Dec 19 2026: visible and useful, but emphasis
+ * used sparingly). `quiet` is for what needs nothing from the person and draws dim, `plain` for
+ * the one thing worth doing (a trial's card, a stopped plan), `warn` for what needs them soon.
+ */
+type Tone = 'quiet' | 'plain' | 'warn';
+interface Part { text: string; tone: Tone }
 
-/** How the line opens for each account plan (the trial's days are added to its words). */
-const PLAN_HEADS: Record<CloudSyncAccountPlan, string> = {
-  trial: '☁ Cloud Sync trial',
-  paid: '☁ Cloud Sync: on',
-  included: '☁ Cloud Sync: on',
-  stopped: '☁ Cloud Sync stopped',
-};
+const SGR: Record<Tone, string> = { quiet: '\x1b[2m', plain: '', warn: '\x1b[33m' };
+const RESET = '\x1b[0m';
+
+/** The parts joined by dots; with `color`, each in its tone (dim, plain or yellow) as the banner's ANSI. */
+function render(parts: Part[], color: boolean): string {
+  if (!color) return parts.map(part => part.text).join(' · ');
+  const paint = (text: string, tone: Tone) => (SGR[tone] ? `${SGR[tone]}${text}${RESET}` : text);
+  return parts.map((part, i) => (i === 0 ? '' : paint(' · ', 'quiet')) + paint(part.text, part.tone)).join('');
+}
+
+/** Whole days until a trial ends, rounded up. */
+function trialDaysUntil(endsAt: string, now: number): number {
+  return Math.ceil((Date.parse(endsAt) - now) / DAY_MS);
+}
+
+/** A trial's days turn yellow from this many days out. */
+const TRIAL_ENDING_DAYS = 3;
 
 /**
  * The line, or null when there is nothing to say: a plan without sync on this
  * install, or sync set up with neither a local state nor an account answer yet.
  * `plan` is CLAUDE_MEM_PRO_PLAN; `syncConfigured` is whether this install has a
- * sync token, user and hub.
+ * sync token, user and hub. With `color` the line carries ANSI: dim where nothing
+ * is needed, yellow only for what needs the person soon.
  */
-export function syncStatusLine(plan: string, syncConfigured: boolean, bar: SyncBarState | null, now = Date.now()): string | null {
+export function syncStatusLine(plan: string, syncConfigured: boolean, bar: SyncBarState | null, now = Date.now(), color = false): string | null {
   const local = bar?.local?.configured ? bar.local : null;
   const saved = bar?.account ?? null;
   // A cached trial answer can outlive the trial. Past its end the plan is unknown (paid or stopped)
@@ -143,34 +148,56 @@ export function syncStatusLine(plan: string, syncConfigured: boolean, bar: SyncB
   const account = saved?.plan === 'trial' && saved.trial && Date.parse(saved.trial.endsAt) <= now ? null : saved;
   const trimmedPlan = plan.trim();
   if (!syncConfigured) {
-    // A free install: the standing invitation, where the old trial pitch was.
+    // A free install: the standing invitation, where the old trial pitch was. Quiet, since it asks nothing urgent.
     if (trimmedPlan !== '' && trimmedPlan !== 'none') return null;
-    return `☁ Cloud Sync: off · Connect your agents for sync, free for ${PRO_TRIAL_MAX_DAYS} days: ${TRY_SYNC_URL}`;
+    return render([
+      { text: '☁ Cloud Sync is off', tone: 'quiet' },
+      { text: `free for ${PRO_TRIAL_MAX_DAYS} days: ${TRY_SYNC_URL}`, tone: 'quiet' },
+    ], color);
   }
   // Sync set up but neither this computer's state nor an account answer (a self-hosted
   // hub, or a worker that has not started syncing): nothing true to say yet.
   if (!local && !account) return null;
   if (account?.plan === 'stopped') {
-    return account.actionUrl ? `${PLAN_HEADS.stopped} · Start it again: ${account.actionUrl}` : PLAN_HEADS.stopped;
+    const parts: Part[] = [{ text: '☁ Cloud Sync stopped', tone: 'plain' }];
+    if (account.actionUrl) parts.push({ text: `start again: ${account.actionUrl}`, tone: 'plain' });
+    return render(parts, color);
   }
-  const parts: string[] = [];
-  parts.push(account?.plan === 'trial' && account.trial
-    ? `${PLAN_HEADS.trial}: ${trialDaysLeft(account.trial.endsAt, now)}`
-    : PLAN_HEADS[account?.plan ?? 'paid']);
-  const stateWord = local ? LOCAL_STATE_WORDS[local.state] : null;
-  if (stateWord) parts.push(stateWord);
+
+  const trial = account?.plan === 'trial' ? account.trial : null;
+  const addCardUrl = trial && !trial.cardSaved ? trial.addCardUrl : null;
   const stuck = local && Number.isSafeInteger(local.stuck) && local.stuck > 0 ? local.stuck : 0;
-  if (stuck > 0) parts.push(`${plural(stuck, 'record')} ${stuck === 1 ? 'needs' : 'need'} attention`);
-  if (local && local.pending > 0) parts.push(`${plural(local.pending, 'record')} waiting to upload`);
-  if (account?.memories != null) parts.push(plural(account.memories, 'memory', 'memories'));
-  if (account?.devices != null && account.devices > 0) parts.push(plural(account.devices, 'computer'));
+  const offline = local?.state === 'offline';
   const lastSync = local?.lastSyncAt ?? (account?.lastSyncAt ? Date.parse(account.lastSyncAt) : null);
-  if (lastSync !== null && !stateWord && stuck === 0) parts.push(`synced ${syncedAgo(lastSync, now)}`);
-  if (account?.plan === 'trial' && account.trial) {
-    if (!account.trial.cardSaved && account.trial.addCardUrl) parts.push(`Add a card, $0 today: ${account.trial.addCardUrl}`);
-    else if (account.trial.cardSaved) parts.push('card saved');
+  const parts: Part[] = [];
+
+  if (trial) {
+    const days = trialDaysUntil(trial.endsAt, now);
+    const ending = days <= TRIAL_ENDING_DAYS;
+    parts.push({ text: '☁ Cloud Sync trial', tone: addCardUrl ? 'plain' : 'quiet' });
+    parts.push({ text: trialDaysLeft(trial.endsAt, now), tone: ending && addCardUrl ? 'warn' : addCardUrl ? 'plain' : 'quiet' });
+  } else if (lastSync !== null && !offline && local?.state !== 'catching-up' && local?.state !== 'paused' && stuck === 0) {
+    parts.push({ text: `☁ Synced ${syncedAgo(lastSync, now)}`, tone: 'quiet' });
+  } else {
+    parts.push({ text: '☁ Cloud Sync is on', tone: 'quiet' });
   }
-  const asksForCard = account?.plan === 'trial' && account.trial && !account.trial.cardSaved && account.trial.addCardUrl;
-  if (!asksForCard && account && (account.devices ?? 0) <= 1) parts.push(`Connect your agents: ${CONNECT_AGENTS_URL}`);
-  return parts.join(' · ');
+
+  // What needs the person: only these turn yellow.
+  if (offline) parts.push({ text: "can't reach the cloud right now", tone: 'warn' });
+  if (stuck > 0) parts.push({ text: `${plural(stuck, 'record')} ${stuck === 1 ? 'needs' : 'need'} attention`, tone: 'warn' });
+  // What only describes: quiet.
+  if (local?.state === 'paused') parts.push({ text: 'paused', tone: 'quiet' });
+  if (local?.state === 'catching-up') parts.push({ text: 'catching up', tone: 'quiet' });
+  if (local && local.pending > 0) parts.push({ text: `${plural(local.pending, 'record')} waiting to upload`, tone: 'quiet' });
+
+  if (trial) {
+    // A trial's line stays short: its days and the one thing worth doing.
+    if (addCardUrl) return render([...parts, { text: `add a card: ${addCardUrl}`, tone: 'plain' }], color);
+    if (trial.cardSaved) parts.push({ text: 'card saved', tone: 'quiet' });
+  } else {
+    if (account?.memories != null) parts.push({ text: plural(account.memories, 'memory', 'memories'), tone: 'quiet' });
+    if (account?.devices != null && account.devices > 0) parts.push({ text: plural(account.devices, 'computer'), tone: 'quiet' });
+  }
+  if (account && (account.devices ?? 0) <= 1) parts.push({ text: `connect your agents: ${CONNECT_AGENTS_URL}`, tone: 'quiet' });
+  return render(parts, color);
 }

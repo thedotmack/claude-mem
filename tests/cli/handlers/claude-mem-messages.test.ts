@@ -8,7 +8,8 @@ import {
 } from '../../../src/shared/claude-mem-messages.js';
 
 const id = 'holiday-cloud-sync-2026';
-const startup: NormalizedHookInput = { platform: 'claude-code', sessionSource: 'startup', sessionId: 's1', cwd: '/project' };
+// Codex: Claude Code's banner already makes this offer in its Cloud Sync line, so it gets no message.
+const startup: NormalizedHookInput = { platform: 'codex', sessionSource: 'startup', sessionId: 's1', cwd: '/project' };
 const settings = {
   CLAUDE_MEM_WELCOME_HINT_ENABLED: 'true',
   CLAUDE_MEM_CONTEXT_SHOW_TERMINAL_OUTPUT: 'true',
@@ -43,6 +44,14 @@ describe('Messages from Claude-Mem', () => {
     expect(formatClaudeMemMessage(next)).toContain('Messages from Claude-Mem · 2026-11-25');
     expect(formatClaudeMemMessage(next)).toContain('30 days of Cloud Sync and the remote Work Viewer free. No credit card required. https://cmem.ai/holiday-gift');
     expect(formatClaudeMemMessage(next)).toContain('claude-mem messages acknowledge ' + id);
+  });
+
+  it('leaves the offer to the Cloud Sync line where the banner shows it', () => {
+    existingInstall();
+    for (const platform of ['claude-code', 'antigravity-cli'] as const) {
+      expect(nextClaudeMemMessage({ ...startup, platform }, settings, dataDir, env)).toBeUndefined();
+    }
+    expect(nextClaudeMemMessage(startup, settings, dataDir, env)?.id).toBe(id);
   });
 
   it('leaves pending messages for an ordinary, supported, top-level session', () => {

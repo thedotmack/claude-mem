@@ -129,15 +129,16 @@ export async function readSyncStatusLine(
   settings: Parameters<typeof isCloudSyncConfigured>[0] & { CLAUDE_MEM_PRO_PLAN?: string },
   useWorker: boolean,
   request: typeof workerHttpRequest = workerHttpRequest,
+  color = false,
 ): Promise<string | null> {
   const plan = settings.CLAUDE_MEM_PRO_PLAN ?? '';
   const configured = isCloudSyncConfigured(settings);
-  if (!configured) return syncStatusLine(plan, false, null);
+  if (!configured) return syncStatusLine(plan, false, null, Date.now(), color);
   if (!useWorker) return null;
   try {
     const response = await request('/api/sync/bar', { method: 'GET', timeoutMs: SYNC_BAR_TIMEOUT_MS });
     if (!response.ok) return null;
-    return syncStatusLine(plan, true, await response.json() as SyncBarState);
+    return syncStatusLine(plan, true, await response.json() as SyncBarState, Date.now(), color);
   } catch (error) {
     logger.debug('HOOK', 'Cloud Sync status line unavailable', { error: error instanceof Error ? error.message : String(error) });
     return null;
@@ -942,7 +943,7 @@ export const contextHandler: EventHandler = {
       ? TEAMBRAIN_DISCOVERY_LINE
       : null;
     if (teamBrainDiscoveryLine) markTeamBrainDiscoveryNoticeShown();
-    const syncLine = showsBanner ? await readSyncStatusLine(settings, !serverRuntime) : null;
+    const syncLine = showsBanner ? await readSyncStatusLine(settings, !serverRuntime, undefined, input.platform === 'claude-code') : null;
     const notice = userNotice([timelineSkipNotice, workerOutageNotice].filter(Boolean).join('\n\n') || null);
     // Claude Code's session-start card named a file: once the banner is in it
     // the card draws it, and the hook message is the closing line alone.
