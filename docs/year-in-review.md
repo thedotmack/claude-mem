@@ -18,7 +18,9 @@ The recap plays automatically. With reduced motion enabled, you go straight to t
 
 [Watch @thedotmack’s public film](https://claude-mem.ai/2026/thedotmack) to see how a published recap works. Choose **Share** to copy the film link. Running the local command creates your recap on this computer. It does not reserve a username or upload a page.
 
-In **Share My Card**, each card has a suggested caption. **Copy caption and link** copies the visible text and the public [Wrapped page](https://cmem.ai/2026). Sharing a PNG never attaches a caption or a link to the local report.
+In **Share My Card**, each card has a suggested caption. **Copy caption and link** copies the visible text and the public [Wrapped page](https://cmem.ai/2026). Sharing a PNG never attaches a caption or a link to the local report. **Draft on X** opens the visible caption and public link in a composer. Attach your saved image there if you want it included. Nothing posts automatically.
+
+The private end screen can illustrate a handoff between your top two tools. If you used one tool it shows an example destination. No memories are transferred by watching the recap. A device cannot verify account access on its own. Sign in to check eligibility, connect an existing plan or manage sync. The card-free option is preselected for Wrapped visitors who qualify.
 
 The recap can show which tools you used most. It counts distinct eligible sessions by their recorded source. A session with ten memories still counts once, regardless of duration. Legacy sessions can carry a default label. Unrecognized sources are left out of the tool breakdown, and a tie has no single winner.
 
@@ -120,6 +122,8 @@ can report `wrapped_2026_action` once per action for up to three minutes.
 cards can record `cards_seen` alone. A download or Cloud Sync click only
 records intent. Reopen the saved report to replay it offline after the
 temporary preview file expires.
+
+Deploy the website redirects for `/2026/sync` and `/2026/sync/popup` before releasing this client. The saved HTML uses these plain URLs. With explicit live telemetry, `cloud_cta_seen` and `trial_offer_seen` require at least half the corresponding button to enter the visible viewport. The latter covers only the explicit trial offer. `trial_offer_clicked` is a subset of `cloud_clicked`. `x_draft_clicked` records a request to open the X composer. None of these actions confirms an external conversion.
 
 A recap opened from the panel carries the fixed checkout label
 `trial_entry=wrapped_popup`. Count distinct accounts on the server's

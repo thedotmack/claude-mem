@@ -5,10 +5,8 @@ function cloudJourney(view, sample, tools, fromPanel = false) {
   const line = Object.hasOwn(JOURNEYS, view) ? JOURNEYS[view] : null;
   if (!line) return '';
   const [icon, heading, cta, note, details] = line;
-  // Match the free recap's 30-day, no-card offer. Leave account and status links neutral.
-  const plan =
-    `https://cmem.ai/cloud-sync/start?offer=cloud_sync_monthly&trial_entry=${fromPanel ? 'wrapped_popup' : 'skills'}&utm_source=claude_mem_skill&utm_campaign=year_in_review_2026` +
-    (view === 'offer' ? '&trial_card=0' : '');
+  // cmem.ai maps each plain path to a card-free default. Eligibility is checked after sign-in.
+  const plan = fromPanel ? 'https://cmem.ai/2026/sync/popup' : 'https://cmem.ai/2026/sync';
   const svg = (path) =>
     `<svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="${path}"/></svg>`;
   const icons = {
@@ -18,22 +16,30 @@ function cloudJourney(view, sample, tools, fromPanel = false) {
   };
   const synced = view === 'synced';
   const offer = view === 'offer';
-  const apps = tools.length > 2 ? `your ${tools.length} tools` : tools.map((t) => t.name).join(' and ');
-  let context = '';
-  if (offer) {
-    context = 'Pick up where you left off,<br>whichever AI agent you open next.';
-  } else if (apps && !synced && view !== 'check') {
-    context = view === 'connect'
-      ? `Connect once to sync new memories from ${apps}.`
-      : `Bring what you learned in ${apps} to your next AI agent.`;
-  }
+  const invite = offer || view === 'options';
+  // Tool names come from the private local view, never the share projection.
+  const named = tools.slice(0, 2).map(t => t.name);
+  const escape = text => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+  const start = escape(named[0] || 'Your agent');
+  const next = escape(named[1] || (named[0] === 'Claude Code' ? 'Codex' : 'Claude Code'));
+  const handoff = invite ? `<div class="agent-flow" aria-hidden="true">
+      <span>${start}</span><i></i><b>Claude-Mem</b><i></i><span>${next}</span>
+    </div>` : '';
+  const context = invite
+    ? (named.length
+      ? `Make a decision in ${start}. Pick up in ${next} without explaining it all over again.`
+      : 'Pick up where you left off in your next connected agent.')
+    : view === 'connect' ? (named.length
+      ? `Bring what you learned in ${named.map(escape).join(' and ')} to your next connected agent.`
+      : 'Give your next connected agent the context you already built.') : '';
   const link = sample ? '<span class="terms">Preview only</span>'
     : `<a class="action ${synced ? 'quiet' : 'primary'}" href="${plan.replaceAll('&', '&amp;')}" target="_blank"
         rel="noopener noreferrer" referrerpolicy="no-referrer" data-cloud="handoff" data-action="cloud">${cta} <span aria-hidden="true">↗</span></a>`;
-  return `<section class="carry${offer && !sample ? ' trial-offer' : ''}" aria-labelledby="offer-title">
+  return `<section class="carry${invite && !sample ? ' trial-offer' : ''}" aria-labelledby="offer-title">
     <div class="label mono">${icons[icon]} Cloud Sync</div>
     <h2 id="offer-title">${heading}</h2>
     ${context ? `<p class="sync-context">${context}</p>` : ''}
+    ${handoff}
     <div class="actions">${link}</div>
     ${note ? `<small class="terms">${note}${details ? '<br>' + details : ''}</small>` : ''}
     ${offer || view === 'options'

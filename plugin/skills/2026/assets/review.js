@@ -111,7 +111,7 @@
     film = makeFilm(project(v), el('mark'), el('word'), discovery?.film);
     deck.append(...film.cards);
     const summary = [plural(v.total, 'memory', 'memories'), plural(v.active, 'active day'), plural(v.sessions, 'session')].join(' · ');
-    const trial = !dismissed && !data.sample && data.cloud === 'offer';
+    const trial = !dismissed && !data.sample && ['offer', 'options'].includes(data.cloud);
     const cloud = dismissed ? '' : cloudJourney(data.cloud, data.sample, v.tools, data.fromPanel);
     story.innerHTML = `<div class="label mono">${data.sample ? 'SAMPLE · ' : ''}Year in Review /2026</div>
     <h1>I remember.</h1>
@@ -153,6 +153,26 @@
     player.hidden = true;
     stage.hidden = false;
     if (v.total) countAction('cards_seen');
+    // A generated file or a skipped film does not prove the CTA entered the viewport.
+    const cta = stage.querySelector('[data-cloud="handoff"]');
+    if (local && cta && !data.sample && 'IntersectionObserver' in window) {
+      const recheck = () => {
+        if (!document.hidden) {
+          observer.unobserve(cta);
+          observer.observe(cta);
+        }
+      };
+      const observer = new IntersectionObserver(entries => {
+        const entry = entries[entries.length - 1];
+        if (entry.intersectionRatio < 0.5 || document.hidden || !cta.isConnected) return;
+        countAction('cloud_cta_seen');
+        if (data.cloud === 'offer') countAction('trial_offer_seen');
+        observer.disconnect();
+        document.removeEventListener('visibilitychange', recheck);
+      }, { threshold: 0.5 });
+      document.addEventListener('visibilitychange', recheck);
+      observer.observe(cta);
+    }
     if (focus) el('scene').focus({ preventScroll: true });
     if (v.total) el('live').textContent = cardDescription();
   }
@@ -228,7 +248,10 @@
 
   stage.addEventListener('click', (event) => {
     if (event.target.closest('.support-post')) countAction('support_x');
-    if (event.target.closest('[data-cloud="handoff"]')) countAction('cloud_clicked');
+    if (event.target.closest('[data-cloud="handoff"]')) {
+      countAction('cloud_clicked');
+      if (data.cloud === 'offer') countAction('trial_offer_clicked');
+    }
     if (event.target.closest('[data-cloud="decline"]')) {
       dismissed = true;
       el('story').querySelector('.carry').remove();
@@ -289,7 +312,7 @@
     </div>
     <div id="image-preview"></div>
     <div id="suggested-caption"></div>
-    <p class="fine">Sharing sends only the image you see here. Copy the caption separately if you like.</p>`,
+    <p class="fine">Share sends only the image. Draft on X opens the caption above. Attach the saved PNG before posting.</p>`,
     );
     preview();
   }
@@ -335,12 +358,12 @@
   function captionForCard(view, kind) {
     const line = {
       identity: view.hasStyle
-        ? 'I’m ' + view.hero.label + '. What are you?'
+        ? 'I’m ' + view.hero.label + '. ' + plural(view.total, 'memory', 'memories') + ' in 2026. What did you build?'
         : 'My 2026 in code, remembered. What does your card say?',
       run: view.streak.length > 1
         ? 'My longest Claude-Mem streak was ' + plural(view.streak.length, 'day') + '. What was yours?'
         : 'My busiest day had ' + plural(view.peak.count, 'memory', 'memories') + '. What was yours?',
-      year: 'Claude-Mem saved ' + plural(view.total, 'memory', 'memories') + ' for me in 2026. How about you?',
+      year: plural(view.active, 'active day') + '. ' + plural(view.total, 'memory', 'memories') + '. One year with Claude-Mem. Can you beat that?',
     };
     const caption = document.createElement('p');
     caption.id = 'card-caption';
@@ -364,7 +387,21 @@
         status.textContent = 'Copy the selected caption manually.';
       }
     };
-    el('suggested-caption').replaceChildren(caption, copy, status);
+    const box = el('suggested-caption');
+    box.replaceChildren(caption, copy, status);
+    if (!view.sample) {
+      const draft = document.createElement('button');
+      draft.className = 'quiet';
+      draft.textContent = 'Draft on X ↗';
+      draft.setAttribute('aria-describedby', caption.id);
+      draft.onclick = () => {
+        // Only an explicit click sends the visible public caption to X.
+        window.open('https://x.com/intent/tweet?text=' + encodeURIComponent(caption.textContent),
+          '_blank', 'noopener,noreferrer');
+        countAction('x_draft_clicked');
+      };
+      box.insertBefore(draft, status);
+    }
   }
 
   // Prepare the exact visible PNG before the click. Web Share and clipboard

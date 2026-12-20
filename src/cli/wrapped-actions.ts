@@ -12,6 +12,7 @@ import { wrappedTelemetryPermitted } from './wrapped-panel.js';
 const interactions = new Set([
   'film_finished', 'cards_seen', 'picker_opened', 'download_clicked',
   'share_completed', 'image_copied', 'support_x', 'cloud_clicked',
+  'cloud_cta_seen', 'trial_offer_seen', 'trial_offer_clicked', 'x_draft_clicked',
 ]);
 
 function allowed() {
