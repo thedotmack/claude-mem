@@ -46,7 +46,10 @@ class Index:
             if not safe(Path(self.root), Path(path)):
                 return False
             st = (Path(self.root) / path).stat()
-            return self.stamps[path] == f"{st.st_mtime_ns}:{st.st_size}:{st.st_ino}"
+            return (
+                self.stamps[path].removesuffix(":v2")
+                == f"{st.st_mtime_ns}:{st.st_size}:{st.st_ino}"
+            )
         except OSError:
             return False
 

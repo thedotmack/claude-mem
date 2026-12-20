@@ -1,0 +1,46 @@
+# Independent-session pilot
+
+This opt-in lab compares ordinary Claude-Mem with a current repository map and a map that learns from earlier conversations. It measures one first-prompt intervention per new Claude Code CLI session. It does not run generated tasks, enroll Codex conversations or initiate model calls.
+
+## Enrollment and control
+
+Use a trusted POSIX checkout with the lab dependencies installed in the root .venv, an existing Claude Code setup under ~/.claude, Claude-Mem enabled, and the normal Claude Code transcript location. Use explicit checkout roots. Disable any other automatic DeepWiki context first.
+
+```sh
+.venv/bin/python lab/repo/studyctl.py enable /absolute/path/to/repo /absolute/path/to/another
+study="$HOME/.claude-mem-lab/study100/study"
+"$study" status
+# After at least 24 hours, substitute the ticket number shown on enrollment
+"$study" review 1 confirmed
+"$study" review 2 partial --reopened
+# To stop and remove these three hook entries
+"$study" disable
+```
+
+Enable freezes a private copy of the Python runner and its parser modules and adds SessionStart, UserPromptSubmit and SessionEnd commands to ~/.claude/settings.json. It leaves the existing plugin in place. New CLI launches pick up the hooks. To preserve the experiment, re-enabling the same scope resumes the same runner, plan and ledger. Disable before deleting ~/.claude-mem-lab/study100 to erase local records or start a new study. Disabling mid-session prevents further collection. There is no scheduled background process.
+
+Eligibility requires an interactive CLI startup in an enrolled Git checkout, followed by a first prompt of 12–2,000 characters passing local privacy, topic and English coding-keyword filters. Exclusions, the repository recall pause and another active workspace recall suppress participation. The pilot skips slash commands, headless SDK sessions, tagged private prompts, nested unenrolled checkouts, subagents as independent sessions, resumes and duplicate normalized prompts within a checkout. It relies on the CLI entrypoint environment observed with Claude Code 2.1.353. The filter can miss genuine work and cannot distinguish a paraphrased retry from a new task. A user can work on more than one task in a session. No automated task-equivalence judgment is claimed.
+
+## Allocation and feedback
+
+The plan uses 33 independently shuffled blocks containing one session per arm, then one final learning session. The ledger caps assignments at 100 and never replaces failures. All arms retain their normal plugin memory and tools. At the first prompt all arms scan the same checkout and generate local rankings. Control receives no repository hints. Static and learning can receive up to three file locations and declarations within 800 characters. No further study context is sent in that session.
+
+| Arm | Sessions | Added behavior |
+| --- | ---: | --- |
+| Current | 33 | No pilot hints. Unshown static predictions are measured separately. |
+| Static | 33 | Current file, declaration and dependency ranking |
+| Learning | 34 | Protect the first two available static choices and allocate at most one slot to prior work |
+
+The index refreshes at the eligible prompt and again when closing a session with observed file activity. Eligible files up to 512 KiB get a content digest even without a language parser. Current imports and declarations are rebuilt on edits where parsing is supported. Historical associations are scoped to the checkout and relative path. A changed digest discounts the association to 35% of its previous strength. Missing paths are skipped. Reused paths can mislead the learner, and renames do not transfer associations. Directory and first-two-directory predictions are scored in shadow mode. These prefixes approximate subsystems.
+
+All arms contribute to a shared pool of earlier closed sessions. Only sessions closed before the new session started are eligible. At least two topics must match. Scores are inversely weighted by age, halving at 14 days, and normalized for file count. The strongest recorded action per file has weight 1 for a successful read, 2 for a read cited by path in the final text, 3 for an edit, 4 for an observed file explicitly named by a recognized passing test command, and 6 for an edit in a confirmed unreopened task. Test detection is heuristic. Broad test runs earn no per-file bonus. The session’s first prompt supplies topics for that session, so multi-task sessions may produce noisy links.
+
+## Review and interpretation
+
+Review tickets by number after 24 hours. Use confirmed only with user acceptance or an independent check of the original requirement. Other outcomes are partial, failed, abandoned or unknown. Mark reopened for rework on the same task within the follow-up period. A green test or session exit alone never counts as completion. Follow-up is manual and final. The primary endpoint is confirmed unreopened tasks divided by all assigned sessions. Inspect unverified counts before comparing arms.
+
+Status reports early and late halves, observed tool calls, available model identifiers, file hits, directory hits, returned hints and transcript receipts. File hits compare predictions against successful direct Read, Edit, MultiEdit or Write calls. Commands reading files through a shell are not labeled. Control recall is an unshown static comparison and does not measure ordinary memory recall. Examine unexpected hints as possible contamination. A returned hint without a receipt does not establish delivery.
+
+Compare learning with static to estimate extra value from earlier sessions. Compare static with current to estimate the value of file hints. Mean token reduction uses measured sessions. Tokens per confirmed task include failed sessions and require complete usage and known outcomes in that arm. Provider-message IDs are deduplicated, including available child logs, and the four categories are input, output, cache creation and cache read. Counts reflect volume, not billed dollars. Missing logs, abrupt exits, delayed child work, changed working directories and hook timeouts can leave incomplete observations. Model and task mix may vary. The study is exploratory and shared history can cause spillover across arms. At roughly 33 sessions per arm, small differences are inconclusive.
+
+The index contains private paths and symbol metadata. The ledger stores pseudonymous session, checkout and path keys, hashed topics, file fingerprints, usage, model names and review metadata. The topic hashes can be guessed. Keep local data private. The pilot reads transcripts locally and does not upload them. Returned relative paths and declaration names can reach the model provider through normal prompt processing.

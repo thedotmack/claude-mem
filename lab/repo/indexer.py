@@ -230,7 +230,7 @@ def rebuild_edges(c, key, paths):
     c.executemany("insert into edges values(?,?,?)", edges)
 
 
-def scan(c, root):
+def scan(c, root, *, fingerprints=False):
     root = Path(root).resolve()
     if (
         root == Path.home()
@@ -277,6 +277,8 @@ def scan(c, root):
                 ):
                     continue
                 stamp = f"{st.st_mtime_ns}:{st.st_size}:{st.st_ino}"
+                if fingerprints:
+                    stamp += ":v2"
                 if old.get(path) == stamp:
                     paths.add(path)
                     continue
@@ -302,6 +304,9 @@ def scan(c, root):
                         )
                         add_symbols(c, digest, facts[0])
                         count += 1
+                elif fingerprints and st.st_size <= 512 * 1024:
+                    # Preserve file identity even without a parser. No symbol facts implied.
+                    digest = "content:" + hashlib.sha256(p.read_bytes()).hexdigest()
                 paths.add(path)
                 add_path(c, path)
                 c.execute(

@@ -157,3 +157,7 @@ The database updates the architecture document inside the scan transaction when 
 - Use `deepwiki refresh` to reconcile, `deepwiki disable` to stop and `forget` from the checkout to remove its indexed knowledge. The ephemeral CLI setup above never enrolls an installed client.
 
 [100-session benchmark, limitations and reproduction](LONGITUDINAL.md)
+
+## Independent-session experiment
+
+[Study setup, measurement and removal](STUDY.md) covers the separate opt-in 33/33/34 Claude Code trial. This is distinct from the older two-arm `--trial` and from the 100 generated code-navigation sessions.
