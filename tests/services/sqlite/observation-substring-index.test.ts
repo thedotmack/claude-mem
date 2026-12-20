@@ -10,6 +10,27 @@ import { ensureMemorySubstringIndex } from '../../../src/services/sqlite/memory-
 const OBSERVATION_SUBSTRING_INDEX = 'observation_substring_fts';
 
 for (const indexed of [false, true]) {
+  it(`keeps #id references across NULs before paging with the substring index ${indexed ? 'ready' : 'absent'}`, async () => {
+    const store = new SessionStore(':memory:');
+    try {
+      const session = store.createSDKSession('reference', 'demo', 'prompt');
+      store.ensureMemorySessionIdRegistered(session, 'ref');
+      const ids = ['before\0see #6809', 'see #6809\0after', '#68090\0other', 'plain 6809'].map((narrative, i) =>
+        store.storeObservation('ref', 'demo', {
+          type: 'discovery', title: `Note ${i}`, subtitle: null, narrative,
+          facts: [], concepts: [], files_read: [], files_modified: [],
+        }, i + 1).id);
+      const search = new SessionSearch(store.db);
+      if (indexed) await search.initializeMemorySubstringIndexes();
+      const page = (offset: number) => search.searchObservations('#6809', {
+        viewerSearch: true, orderBy: 'date_asc', offset, limit: 1,
+      }).map(row => row.id);
+      expect([page(0), page(1), page(2)]).toEqual([[ids[0]], [ids[1]], []]);
+    } finally {
+      store.close();
+    }
+  });
+
   it(`matches only the visible strings in stored file lists with the substring index ${indexed ? 'ready' : 'absent'}`, async () => {
     const store = new SessionStore(':memory:');
     try {
