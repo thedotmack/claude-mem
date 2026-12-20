@@ -254,13 +254,14 @@ describe('findNpxForTheInstaller', () => {
 });
 
 describe.skipIf(process.platform === 'win32')('a worker whose PATH has no npx', () => {
-  /** A home folder with nvm's layout, where each version's npx prints its version. */
+  /** A home folder with nvm's layout, where each version's npx is a node script, as npm's is, and its node prints its version. */
   function homeWithNvm(...versions: string[]): string {
     const home = mkdtempSync(path.join(runDirectory, 'home-with-nvm-'));
     for (const version of versions) {
       const bin = path.join(home, '.nvm', 'versions', 'node', version, 'bin');
       mkdirSync(bin, { recursive: true });
-      writeFileSync(path.join(bin, 'npx'), `#!/bin/sh\necho "npx of ${version}"\n`, { mode: 0o755 });
+      writeFileSync(path.join(bin, 'npx'), '#!/usr/bin/env node\n', { mode: 0o755 });
+      writeFileSync(path.join(bin, 'node'), `#!/bin/sh\necho "node of ${version}"\n`, { mode: 0o755 });
     }
     return home;
   }
@@ -283,19 +284,34 @@ describe.skipIf(process.platform === 'win32')('a worker whose PATH has no npx', 
     expect(withNpxOnPath(short, usualNodeFolders(short), 'win32')).toBe(short);
   });
 
+  it('passes over a folder with npx and no node, and an nvm folder it cannot read', () => {
+    const HOME = homeWithNvm('v24.5.0', 'v22.12.0');
+    const versions = path.join(HOME, '.nvm', 'versions', 'node');
+    rmSync(path.join(versions, 'v24.5.0', 'bin', 'node'));
+    const PATH = emptyFolder();
+    expect(withNpxOnPath({ HOME, PATH }).PATH).toBe(`${path.join(versions, 'v22.12.0', 'bin')}:${PATH}`);
+    // A file where nvm's folder should be: reading it fails for every account, root included.
+    rmSync(versions, { recursive: true });
+    writeFileSync(versions, '');
+    expect(usualNodeFolders({ HOME })[0]).toBe(path.join(HOME, '.volta', 'bin'));
+  });
+
   it('still starts the installer, and the worker\'s own check finds the same npx', async () => {
     const HOME = homeWithNvm('v24.5.0');
     const saved = { HOME: process.env.HOME, PATH: process.env.PATH, NVM_DIR: process.env.NVM_DIR };
     const logPath = path.join(runDirectory, 'short-path.log');
+    // The worker's PATH has an older node of its own, without npx.
+    const PATH = emptyFolder();
+    writeFileSync(path.join(PATH, 'node'), '#!/bin/sh\necho "the older node"\n', { mode: 0o755 });
     try {
-      Object.assign(process.env, { HOME, PATH: emptyFolder() });
+      Object.assign(process.env, { HOME, PATH });
       delete process.env.NVM_DIR;
       expect(findNpxForTheInstaller()).toBe(path.join(HOME, '.nvm', 'versions', 'node', 'v24.5.0', 'bin', 'npx'));
       const run = await runAutoUpdateInstaller(commandInvocation('npx', ['--version']), {
         logPath, deadlineMs: NEVER_REACHED_DEADLINE_MS, runFolderName: RUN_FOLDER_NAME,
       });
       expect(run).toEqual({ kind: 'exited', exitCode: 0, signal: null });
-      expect(readFileSync(logPath, 'utf-8')).toContain('npx of v24.5.0');
+      expect(readFileSync(logPath, 'utf-8')).toContain('node of v24.5.0');
     } finally {
       for (const [name, value] of Object.entries(saved)) {
         if (value === undefined) delete process.env[name];

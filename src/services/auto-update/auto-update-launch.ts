@@ -771,21 +771,24 @@ export function findNpxForTheInstaller(
  * Where Node.js and its npx usually are on macOS and Linux: the version
  * managers' folders, then the per-user and the system-wide ones. nvm keeps one
  * folder per version, and the newest comes first, as in the hooks' PATH
- * (hook-shell-template.ts CLAUDE_CODE_HOOK_PATH_PRELUDE).
+ * (hook-shell-template.ts CLAUDE_CODE_HOOK_PATH_PRELUDE). asdf is left out:
+ * its shims run `asdf`, which a PATH without npx rarely has either.
  */
 export function usualNodeFolders(env: NodeJS.ProcessEnv = process.env): string[] {
   const home = env.HOME || homedir();
   const nvmVersions = path.join(env.NVM_DIR || path.join(home, '.nvm'), 'versions', 'node');
-  const newestFirst = existsSync(nvmVersions)
-    ? readdirSync(nvmVersions).sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))
-    : [];
+  let newestFirst: string[] = [];
+  try {
+    newestFirst = readdirSync(nvmVersions).sort((a, b) => b.localeCompare(a, 'en', { numeric: true }));
+  } catch {
+    // No nvm here, or its folder cannot be read: the other folders are still looked in.
+  }
   return [
     ...newestFirst.map((version) => path.join(nvmVersions, version, 'bin')),
     path.join(home, '.volta', 'bin'),
     path.join(home, '.local', 'share', 'fnm', 'aliases', 'default', 'bin'),
     path.join(home, 'Library', 'Application Support', 'fnm', 'aliases', 'default', 'bin'),
     path.join(home, '.local', 'share', 'mise', 'shims'),
-    path.join(home, '.asdf', 'shims'),
     path.join(home, '.local', 'bin'),
     '/opt/homebrew/bin',
     '/usr/local/bin',
@@ -794,7 +797,8 @@ export function usualNodeFolders(env: NodeJS.ProcessEnv = process.env): string[]
 }
 
 /**
- * `env` with a PATH that has npx on it, when one of `folders` has it. A worker
+ * `env` with a PATH that has npx on it, when one of `folders` has both npx and
+ * node (npx is a script that needs node). A worker
  * that an app or a service started gets a short PATH without the folder Node.js
  * is in, and every update then failed as `Executable not found in $PATH:
  * "npx"`. The folder goes first, so npx's `#!/usr/bin/env node` starts the
@@ -803,11 +807,12 @@ export function usualNodeFolders(env: NodeJS.ProcessEnv = process.env): string[]
  */
 export function withNpxOnPath(
   env: NodeJS.ProcessEnv,
-  folders: string[] = usualNodeFolders(env),
+  folders?: string[],
   platform: NodeJS.Platform = process.platform,
 ): NodeJS.ProcessEnv {
   if (platform === 'win32' || Bun.which('npx', { PATH: env.PATH ?? '' }) !== null) return env;
-  const folder = folders.find((candidate) => Bun.which('npx', { PATH: candidate }) !== null);
+  const folder = (folders ?? usualNodeFolders(env))
+    .find((candidate) => ['npx', 'node'].every((command) => Bun.which(command, { PATH: candidate }) !== null));
   return folder === undefined ? env : { ...env, PATH: [folder, env.PATH].filter(Boolean).join(path.delimiter) };
 }
 
