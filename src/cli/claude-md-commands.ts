@@ -181,7 +181,12 @@ export function makeFolderChildMatcher(relativeFolder: string, workingDir: strin
     if (rootForms.has(root)) return true;
     const realFileRoot = realComparablePathOfAncestor(root);
     if (realFileRoot !== null && rootForms.has(realFileRoot)) return true;
-    return !insideThisCheckout(root) && !(realFileRoot !== null && insideThisCheckout(realFileRoot));
+    // A longer suffix must not consume the checkout's own name (e.g. /work/src
+    // with both auth and src/auth). Local evidence needs an exact checkout root.
+    if (rootForms.has(fileDir) || insideThisCheckout(fileDir)) return false;
+    // The same holds when the file's folder reaches this checkout through a symlink.
+    const realFileDir = realComparablePathOfAncestor(fileDir);
+    return realFileDir === null || !(rootForms.has(realFileDir) || insideThisCheckout(realFileDir));
   };
 }
 
@@ -193,17 +198,23 @@ function lastSegmentKey(normalized: string): string {
   return path.posix.basename(normalized).toLowerCase();
 }
 
+interface FolderObservation {
+  row: ObservationRow;
+  file: string;
+}
+
 interface FolderObservations {
   isFolderChild: (file: string) => boolean;
   /**
-   * The folder's segments followed by a separator, once with `/` and once
-   * with a backslash, ASCII-lowercased. A candidate file must contain one of them:
-   * the same check the old per-folder `LIKE '%src/auth/%'` prefilter made, so
-   * relative `auth/login.ts` never reaches `src/auth` through the matcher's
-   * suffix rule.
+   * The folder's normalized segments followed by `/`, ASCII-lowercased. A
+   * candidate file (also separator-normalized and ASCII-lowercased) must
+   * contain this needle: the same check the old per-folder `LIKE '%src/auth/%'`
+   * prefilter made, so relative `auth/login.ts` never reaches `src/auth`
+   * through the matcher's suffix rule, while mixed-separator Windows paths
+   * like `C:\repo\src\auth/login.ts` or `src/auth\login.ts` still match.
    */
-  pathNeedles: [string, string];
-  observations: ObservationRow[];
+  pathNeedle: string;
+  observations: FolderObservation[];
 }
 
 /** SQLite's LIKE folds ASCII letters only; fold the same way. */
@@ -211,12 +222,9 @@ function asciiLowerCase(value: string): string {
   return value.replace(/[A-Z]/g, letter => letter.toLowerCase());
 }
 
-function folderPathNeedles(relativeFolder: string): [string, string] {
+function folderPathNeedle(relativeFolder: string): string {
   const segments = relativeFolder.split(/[\\/]+/).filter(Boolean);
-  return [
-    asciiLowerCase(segments.join('/') + '/'),
-    asciiLowerCase(segments.join('\\') + '\\'),
-  ];
+  return asciiLowerCase(segments.join('/') + '/');
 }
 
 /**
@@ -236,7 +244,7 @@ function findObservationsByFolders(
   for (const relativeFolder of relativeFolders) {
     const entry: FolderObservations = {
       isFolderChild: makeFolderChildMatcher(relativeFolder, workingDir),
-      pathNeedles: folderPathNeedles(relativeFolder),
+      pathNeedle: folderPathNeedle(relativeFolder),
       observations: [],
     };
     folders.push(entry);
@@ -245,6 +253,12 @@ function findObservationsByFolders(
     bucketed.get(key)!.push(entry);
   }
   if (limit <= 0 || folders.length === 0) return folders;
+
+  // In another checkout, both auth and src/auth can match the same absolute
+  // path. Prefer the longest matching folder without changing output order.
+  for (const candidates of bucketed.values()) {
+    candidates.sort((a, b) => b.pathNeedle.length - a.pathNeedle.length);
+  }
 
   // The epoch column holds milliseconds, except for a few legacy rows written
   // in seconds. Reading each unit through its own indexed range and merging
@@ -256,16 +270,19 @@ function findObservationsByFolders(
   let unfilledFolders = folders.length;
   for (const obs of mergeObservationsNewestFirst(db, project)) {
     for (const file of [...parseJsonArray(obs.files_modified), ...parseJsonArray(obs.files_read)]) {
-      const candidates = bucketed.get(lastSegmentKey(path.posix.dirname(normalizePath(file))));
-      if (!candidates) continue;
-      const comparableFile = asciiLowerCase(file);
-      for (const entry of candidates) {
-        // Rows arrive one at a time, so a row already added is the last one.
-        if (entry.observations.at(-1) === obs || entry.observations.length === limit) continue;
-        if (!entry.pathNeedles.some(needle => comparableFile.includes(needle)) || !entry.isFolderChild(file)) continue;
-        entry.observations.push(obs);
-        if (entry.observations.length === limit) unfilledFolders--;
-      }
+      const normalizedFile = normalizePath(file);
+      const candidates = bucketed.get(lastSegmentKey(path.posix.dirname(normalizedFile)));
+      if (!candidates || candidates.every(candidate => candidate.observations.length === limit)) continue;
+      const comparableFile = asciiLowerCase(normalizedFile);
+      // Resolve ownership before pagination. A full page must not redirect
+      // an older file to a shorter suffix. Keep the first matching file for
+      // this folder's heading, even when the row touched several folders.
+      const entry = candidates.find(candidate =>
+        comparableFile.includes(candidate.pathNeedle) && candidate.isFolderChild(file)
+      );
+      if (!entry || entry.observations.length === limit || entry.observations.at(-1)?.row === obs) continue;
+      entry.observations.push({ row: obs, file: path.posix.basename(normalizedFile) });
+      if (entry.observations.length === limit) unfilledFolders--;
     }
     if (unfilledFolders === 0) break;
   }
@@ -315,20 +332,7 @@ function* mergeObservationsNewestFirst(db: Database, project: string): Generator
   }
 }
 
-// The heading uses the same predicate that selected the row, so an observation
-// that also touched a same-named folder elsewhere is filed under this folder's file.
-function extractRelevantFile(obs: ObservationRow, isFolderChild: (file: string) => boolean): string {
-  // Same parser that selected the row (findObservationsByFolders), so a
-  // plain-string stored path headings under its file name, not 'General'.
-  for (const filesJson of [obs.files_modified, obs.files_read]) {
-    const file = parseJsonArray(filesJson).find(entry => isFolderChild(entry));
-    if (file) return path.posix.basename(normalizePath(file));
-  }
-
-  return 'General';
-}
-
-function formatObservationsForClaudeMd(observations: ObservationRow[], isFolderChild: (file: string) => boolean): string {
+function formatObservationsForClaudeMd(observations: FolderObservation[]): string {
   const lines: string[] = [];
   lines.push('# Recent Activity');
   lines.push('');
@@ -341,15 +345,14 @@ function formatObservationsForClaudeMd(observations: ObservationRow[], isFolderC
   }
 
   // Rows arrive newest-first (ORDER BY created_at_epoch DESC); keep days in the same order.
-  const byDate = groupByDate(observations, obs => obs.created_at, { order: 'desc' });
+  const byDate = groupByDate(observations, ({ row }) => row.created_at, { order: 'desc' });
 
   for (const [day, dayObs] of byDate) {
     lines.push(`### ${day}`);
     lines.push('');
 
     const byFile = new Map<string, ObservationRow[]>();
-    for (const obs of dayObs) {
-      const file = extractRelevantFile(obs, isFolderChild);
+    for (const { row: obs, file } of dayObs) {
       if (!byFile.has(file)) byFile.set(file, []);
       byFile.get(file)!.push(obs);
     }
@@ -420,7 +423,15 @@ function regenerateFolder(
 
   const resolvedFolder = path.resolve(absoluteFolder);
   const resolvedWorkingDir = path.resolve(workingDir);
-  if (!resolvedFolder.startsWith(resolvedWorkingDir + path.sep)) {
+  const isWindows = process.platform === 'win32'
+    || /^[A-Za-z]:[\\/]/.test(resolvedFolder)
+    || /^[A-Za-z]:[\\/]/.test(resolvedWorkingDir);
+  const comparableFolder = isWindows ? resolvedFolder.toLowerCase() : resolvedFolder;
+  const comparableWorkingDir = isWindows ? resolvedWorkingDir.toLowerCase() : resolvedWorkingDir;
+  const workingDirPrefix = comparableWorkingDir.endsWith(path.sep)
+    ? comparableWorkingDir
+    : comparableWorkingDir + path.sep;
+  if (comparableFolder === comparableWorkingDir || !comparableFolder.startsWith(workingDirPrefix)) {
     return { success: false, observationCount: 0, error: 'Path escapes project root' };
   }
 
@@ -428,13 +439,13 @@ function regenerateFolder(
     return { success: false, observationCount: 0, error: 'No observations for folder' };
   }
 
-  const { observations, isFolderChild } = folder;
+  const { observations } = folder;
   if (dryRun) {
     return { success: true, observationCount: observations.length };
   }
 
   try {
-    const formatted = formatObservationsForClaudeMd(observations, isFolderChild);
+    const formatted = formatObservationsForClaudeMd(observations);
     writeClaudeMdToFolder(absoluteFolder, formatted);
     return { success: true, observationCount: observations.length };
   } catch (error) {
