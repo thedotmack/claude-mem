@@ -14,6 +14,7 @@ import { execSync } from 'child_process';
 import { SettingsDefaultsManager } from '../shared/SettingsDefaultsManager.js';
 import { formatTime, groupByDate, parseJsonArray } from '../shared/timeline-formatting.js';
 import { epochMs } from '../shared/epoch-ms.js';
+import { MILLIS_EPOCH_FLOOR } from '../services/telemetry/common.js';
 import { isDirectChild, normalizePath } from '../shared/path-utils.js';
 import { logger } from '../utils/logger.js';
 import { getProjectContext } from '../utils/project-name.js';
@@ -182,8 +183,10 @@ export function makeFolderChildMatcher(relativeFolder: string, workingDir: strin
     if (realFileRoot !== null && rootForms.has(realFileRoot)) return true;
     // A longer suffix must not consume the checkout's own name (e.g. /work/src
     // with both auth and src/auth). Local evidence needs an exact checkout root.
-    return !rootForms.has(fileDir) && !insideThisCheckout(fileDir)
-      && !(realFileRoot !== null && insideThisCheckout(realFileRoot));
+    if (rootForms.has(fileDir) || insideThisCheckout(fileDir)) return false;
+    // The same holds when the file's folder reaches this checkout through a symlink.
+    const realFileDir = realComparablePathOfAncestor(fileDir);
+    return realFileDir === null || !(rootForms.has(realFileDir) || insideThisCheckout(realFileDir));
   };
 }
 
@@ -257,38 +260,76 @@ function findObservationsByFolders(
     candidates.sort((a, b) => b.pathNeedle.length - a.pathNeedle.length);
   }
 
-  const statement = db.prepare(`
-    SELECT o.*
-    FROM observations o
-    WHERE o.project COLLATE NOCASE = ?
-    ORDER BY o.created_at_epoch DESC
-  `);
-  // Folders whose page is not full yet. The scan stops when it reaches 0, as
+  // The epoch column holds milliseconds, except for a few legacy rows written
+  // in seconds. Reading each unit through its own indexed range and merging
+  // their heads keeps the newest observations first without sorting the whole
+  // project, and without letting a newer seconds row fall behind every
+  // millisecond row.
+  // Folders whose page is not full yet; the scan stops when it reaches 0, as
   // the old per-folder query stopped at its own limit.
   let unfilledFolders = folders.length;
-  try {
-    for (const obs of streamRows(statement, project) as Iterable<ObservationRow>) {
-      for (const file of [...parseJsonArray(obs.files_modified), ...parseJsonArray(obs.files_read)]) {
-        const normalizedFile = normalizePath(file);
-        const candidates = bucketed.get(lastSegmentKey(path.posix.dirname(normalizedFile)));
-        if (!candidates || candidates.every(candidate => candidate.observations.length === limit)) continue;
-        const comparableFile = asciiLowerCase(normalizedFile);
-        // Resolve ownership before pagination. A full page must not redirect
-        // an older file to a shorter suffix. Keep the first matching file for
-        // this folder's heading, even when the row touched several folders.
-        const entry = candidates.find(candidate =>
-          comparableFile.includes(candidate.pathNeedle) && candidate.isFolderChild(file)
-        );
-        if (!entry || entry.observations.length === limit || entry.observations.at(-1)?.row === obs) continue;
-        entry.observations.push({ row: obs, file: path.posix.basename(normalizedFile) });
-        if (entry.observations.length === limit) unfilledFolders--;
-      }
-      if (unfilledFolders === 0) break;
+  for (const obs of mergeObservationsNewestFirst(db, project)) {
+    for (const file of [...parseJsonArray(obs.files_modified), ...parseJsonArray(obs.files_read)]) {
+      const normalizedFile = normalizePath(file);
+      const candidates = bucketed.get(lastSegmentKey(path.posix.dirname(normalizedFile)));
+      if (!candidates || candidates.every(candidate => candidate.observations.length === limit)) continue;
+      const comparableFile = asciiLowerCase(normalizedFile);
+      // Resolve ownership before pagination. A full page must not redirect
+      // an older file to a shorter suffix. Keep the first matching file for
+      // this folder's heading, even when the row touched several folders.
+      const entry = candidates.find(candidate =>
+        comparableFile.includes(candidate.pathNeedle) && candidate.isFolderChild(file)
+      );
+      if (!entry || entry.observations.length === limit || entry.observations.at(-1)?.row === obs) continue;
+      entry.observations.push({ row: obs, file: path.posix.basename(normalizedFile) });
+      if (entry.observations.length === limit) unfilledFolders--;
     }
-  } finally {
-    statement.finalize();
+    if (unfilledFolders === 0) break;
   }
   return folders;
+}
+
+/**
+ * Stream one project's observations newest first across both epoch units.
+ * Each prepared statement walks one indexed range (`>= MILLIS_EPOCH_FLOOR` or
+ * `< MILLIS_EPOCH_FLOOR`) in `created_at_epoch DESC, id DESC` order; merging
+ * the two heads by normalized time yields the true newest-first order while
+ * still stopping as soon as the folder pages are full. Both statements are
+ * finalized when the generator finishes, including on an early break.
+ */
+function* mergeObservationsNewestFirst(db: Database, project: string): Generator<ObservationRow> {
+  const statements = [`>= ${MILLIS_EPOCH_FLOOR}`, `< ${MILLIS_EPOCH_FLOOR}`].map(range => db.prepare(`
+    SELECT o.*
+    FROM observations o
+    WHERE o.project COLLATE NOCASE = ? AND o.created_at_epoch ${range}
+    ORDER BY o.created_at_epoch DESC, o.id DESC
+  `));
+  try {
+    const streams = statements.map(statement => (streamRows(statement, project) as Iterable<ObservationRow>)[Symbol.iterator]());
+    const heads = streams.map(stream => stream.next());
+    while (true) {
+      let pick = -1;
+      for (let index = 0; index < heads.length; index++) {
+        const candidate = heads[index];
+        if (candidate.done) continue;
+        if (pick === -1) {
+          pick = index;
+          continue;
+        }
+        const current = heads[pick].value as ObservationRow;
+        const next = candidate.value as ObservationRow;
+        if (epochMs(next.created_at_epoch) - epochMs(current.created_at_epoch) > 0
+          || (epochMs(next.created_at_epoch) === epochMs(current.created_at_epoch) && next.id > current.id)) {
+          pick = index;
+        }
+      }
+      if (pick === -1) break;
+      yield heads[pick].value as ObservationRow;
+      heads[pick] = streams[pick].next();
+    }
+  } finally {
+    for (const statement of statements) statement.finalize();
+  }
 }
 
 function formatObservationsForClaudeMd(observations: FolderObservation[]): string {
