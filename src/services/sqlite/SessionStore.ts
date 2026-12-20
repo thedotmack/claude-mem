@@ -5315,7 +5315,7 @@ export class SessionStore {
 
   getSessionSummariesByIds(
     ids: number[],
-    options: SearchProjectScope & { orderBy?: 'date_desc' | 'date_asc' | 'relevance'; limit?: number; platformSource?: string } = {}
+    options: SearchProjectScope & { orderBy?: 'date_desc' | 'date_asc' | 'relevance'; limit?: number; platformSource?: string; branchScope?: BranchScope | null } = {}
   ): SessionSummarySearchResult[] {
     if (ids.length === 0) return [];
 
@@ -5332,6 +5332,14 @@ export class SessionStore {
     if (scope) {
       additionalConditions.push(scope.sql);
       params.push(...scope.params);
+    }
+
+    // A later stop can move the same summary id to a different commit
+    // between vector candidate selection and this read.
+    const branchFilter = branchScopeSql('ss.commit_sha', options.branchScope);
+    if (branchFilter) {
+      additionalConditions.push(branchFilter.sql);
+      params.push(...branchFilter.params);
     }
 
     if (platformSource) {
