@@ -37,6 +37,8 @@ node examples/vapi/workflow.mjs
 
 The listener accepts [tool-calls messages](https://docs.vapi.ai/server-url/events) with a `toolCallList`. It reads once per batch and returns a result or error per call ID. Replays only repeat reads. It ignores transcript fields and stores no transcripts or call IDs. Review provider recording and retention settings separately. There is no automatic capture, session mapping or write access.
 
-A local HTTP call returned the sample phrase under the supplied call ID. Hosted calls and proxy configuration still need verification. Check the credential for HTTP 401, payload format for 400 and exact note selection for an unavailable result.
+**Verification limit.** A local HTTP request to the listener returned the sample phrase under the supplied call ID. No hosted Vapi call completed, so the HTTPS proxy and end-to-end voice response remain unverified.
+
+Check the credential for HTTP 401, payload format for 400 and exact note selection for an unavailable result.
 
 Detach the tool, remove the proxy route, revoke the credential, stop the listener and clear `VAPI_SECRET` and the variables above. Existing memory remains intact.

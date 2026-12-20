@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { webhook } from './workflow.mjs';
 
 const note = { id: 7, project: 'demo', narrative: 'Node.js release schedule' };
 const env = {
@@ -8,23 +10,21 @@ const env = {
   VAPI_SECRET: 'x'.repeat(32),
 };
 
-function mockWorker(t, rows = [note], other) {
+function mockWorker(t, rows = [note], project = note.project) {
   return t.mock.method(globalThis, 'fetch', async (url, options) => {
     assert.equal(options.redirect, 'error');
     assert.ok(options.signal);
     const body = JSON.parse(options.body);
-    if (url !== 'http://127.0.0.1:37777/api/observations/batch') return other(url, body, options.headers);
+    assert.equal(url, 'http://127.0.0.1:37777/api/observations/batch');
     assert.equal(options.headers['X-Claude-Mem-Token'], 'local-only');
-    assert.deepEqual(body, { ids: [7], project: 'demo', projects: ['demo'] });
+    assert.deepEqual(body, { ids: [7], project, projects: [project] });
     return Response.json(rows);
   });
 }
-import { webhook } from './workflow.mjs';
-import { once } from 'node:events';
 
 const request = globalThis.fetch;
-async function connect(t) {
-  const server = webhook(env).listen(0, '127.0.0.1');
+async function connect(t, overrides = {}) {
+  const server = webhook({ ...env, ...overrides }).listen(0, '127.0.0.1');
   t.after(() => server.close());
   await once(server, 'listening');
   return (calls, token = env.VAPI_SECRET) => request('http://127.0.0.1:' + server.address().port + '/recall', {
@@ -34,6 +34,28 @@ async function connect(t) {
 }
 
 const call = { id: 'a', function: { name: 'recall_handoff', arguments: {} } };
+
+test('recalls an approved 500-character note from an org/repo project', async t => {
+  const project = 'org/repo';
+  const narrative = 'a'.repeat(500);
+  const send = await connect(t, { CM_PROJECT: project, APPROVED_TEXT: narrative });
+  mockWorker(t, [{ ...note, project, narrative }], project);
+  const response = await send([call]);
+  assert.deepEqual((await response.json()).results, [{ toolCallId: 'a', result: narrative }]);
+});
+
+for (const [kind, narrative] of [
+  ['private-tagged', '<private>hidden</private>'],
+  ['501-character', 'a'.repeat(501)],
+]) {
+  test(`rejects a ${kind} note even when its exact text is approved`, async t => {
+    const send = await connect(t, { APPROVED_TEXT: narrative });
+    const spy = mockWorker(t, [{ ...note, narrative }]);
+    const response = await send([call]);
+    assert.equal(spy.mock.callCount(), 1);
+    assert.deepEqual((await response.json()).results, [{ toolCallId: 'a', error: 'Handoff unavailable' }]);
+  });
+}
 
 test('authentication and duplicate IDs are checked before recall', async t => {
   const send = await connect(t);
