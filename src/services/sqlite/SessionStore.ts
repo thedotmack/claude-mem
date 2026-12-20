@@ -3559,8 +3559,9 @@ export class SessionStore {
   ): { sessions: SessionCatalogRow[]; hasMore: boolean } {
     const limit = Math.min(Math.max(Math.trunc(options.limit ?? SESSION_CATALOG_DEFAULT_LIMIT), 1), SESSION_CATALOG_MAX_LIMIT);
     const offset = Math.max(Math.trunc(options.offset ?? 0), 0);
-    const selectColumns = `
+    const selectRow = `
       SELECT
+        s.id AS session_row_id,
         s.content_session_id,
         s.project,
         COALESCE(s.platform_source, '${DEFAULT_PLATFORM_SOURCE}') as platform_source,
@@ -3614,26 +3615,29 @@ export class SessionStore {
       const scope = project ? projectScopeSql('s', projectKeys.length ? projectKeys : [project], { includeMerged: false }) : null;
       const filter = `${sessionFilter}${platformClause}${scope ? ` AND ${scope.sql}` : ''}`;
       const filterParams = [...params, ...(scope?.params ?? [])];
-      // A legacy store wrote started_at_epoch in seconds. Raw ordering puts every
-      // such session behind each millisecond session, whichever instant it
-      // names, so read the candidate rows from each epoch unit through the
-      // started_at_epoch index and merge them by normalized time. Reading
-      // offset + limit + 1 per unit is enough to cover this page and its hasMore probe.
-      const candidateLimit = offset + limit + 1;
-      const statement = this.db.prepare(`
-        ${selectColumns}, s.id AS session_row_id
+      // Legacy sessions hold started_at_epoch in seconds, so raw order puts them
+      // behind every millisecond session. Page ids through the epoch index one
+      // unit at a time and merge them by normalized time. Reading offset +
+      // limit + 1 ids per unit covers this page and its hasMore probe; the full
+      // row, with its counts and title, is read only for the page itself.
+      const pageIds = this.db.prepare(`
+        SELECT s.id, s.started_at_epoch
         ${filter}
           AND s.started_at_epoch >= ? AND s.started_at_epoch < ?
         ORDER BY s.started_at_epoch DESC, s.id DESC LIMIT ?
       `);
-      type IndexedCatalogRow = SessionCatalogRow & { session_row_id: number };
-      const readUnit = (low: number, high: number): IndexedCatalogRow[] =>
-        statement.all(...filterParams, low, high, candidateLimit) as IndexedCatalogRow[];
-      const rows = [...readUnit(MILLIS_EPOCH_FLOOR, Number.MAX_SAFE_INTEGER),
-        ...readUnit(Number.MIN_SAFE_INTEGER, MILLIS_EPOCH_FLOOR)]
-        .sort((a, b) => epochMs(b.started_at_epoch) - epochMs(a.started_at_epoch) || b.session_row_id - a.session_row_id)
+      const readUnit = (low: number, high: number) =>
+        pageIds.all(...filterParams, low, high, offset + limit + 1) as Array<{ id: number; started_at_epoch: number }>;
+      const ids = [...readUnit(MILLIS_EPOCH_FLOOR, Number.MAX_SAFE_INTEGER), ...readUnit(Number.MIN_SAFE_INTEGER, MILLIS_EPOCH_FLOOR)]
+        .sort((a, b) => epochMs(b.started_at_epoch) - epochMs(a.started_at_epoch) || b.id - a.id)
         .slice(offset, offset + limit + 1)
-        .map(({ session_row_id: _, ...row }) => row) as SessionCatalogRow[];
+        .map(row => row.id);
+      if (ids.length === 0) return [];
+      const rowById = new Map((this.db.prepare(`${selectRow}
+        FROM sdk_sessions s WHERE s.id IN (${ids.map(() => '?').join(',')})
+      `).all(...ids) as Array<SessionCatalogRow & { session_row_id: number }>)
+        .map(({ session_row_id, ...row }) => [session_row_id, row as SessionCatalogRow]));
+      const rows = ids.flatMap(id => rowById.get(id) ?? []);
       if (project && projectKeys.length > 1) {
         const requested = foldSqliteProjectKey(project);
         for (const row of rows) {
@@ -3643,7 +3647,8 @@ export class SessionStore {
       return rows;
     };
     // One row past the page tells whether older sessions follow it.
-    const rows = project ? this.db.transaction(readPage)() : readPage();
+    // The ids and their rows are read on one snapshot.
+    const rows = this.db.transaction(readPage)();
     return {
       sessions: rows.slice(0, limit).map(row => ({ ...row, first_prompt: sessionFirstPrompt(row.first_prompt) })),
       hasMore: rows.length > limit,

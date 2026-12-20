@@ -39,4 +39,26 @@ describe('session catalog order across legacy seconds and milliseconds epochs', 
     expect(second.sessions.map(row => row.content_session_id)).toEqual(['older-ms']);
     expect(second.hasMore).toBe(false);
   });
+
+  it('reads the counts and titles of the requested page only', () => {
+    for (let index = 0; index < 30; index++) session(`s${index}`, 'proj', Date.UTC(2026, 6, 1, 12, index));
+    const prepare = store.db.prepare;
+    const rowsRead: number[] = [];
+    store.db.prepare = ((...args: Parameters<typeof prepare>) => {
+      const statement = prepare.apply(store.db, args);
+      if (!args[0].includes('item_count')) return statement;
+      const all = statement.all.bind(statement);
+      statement.all = ((...bindings: Parameters<typeof all>) => {
+        const rows = all(...bindings);
+        rowsRead.push(rows.length);
+        return rows;
+      }) as typeof statement.all;
+      return statement;
+    }) as typeof prepare;
+    const page = store.getSessionCatalog({ project: 'proj', limit: 5, offset: 20 });
+    store.db.prepare = prepare;
+    expect(page.sessions.map(row => row.content_session_id)).toEqual(['s9', 's8', 's7', 's6', 's5']);
+    // Five rows and the hasMore probe, not the twenty before them.
+    expect(rowsRead).toEqual([6]);
+  });
 });
