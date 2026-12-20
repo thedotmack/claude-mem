@@ -43,3 +43,49 @@ class Matched(unittest.TestCase):
         self.assertEqual(
             summarize(rows), summarize([dict(r, task=str(r["task"])) for r in rows])
         )
+
+
+class Selective(unittest.TestCase):
+    def setUp(self):
+        self.rows = [
+            dict(
+                task=i,
+                session=f"{i}-{arm}",
+                method=arm,
+                tools=2,
+                complete=1,
+                shown=int(i == 1 and arm == "selective"),
+                opportunities=i,
+                repeated=0,
+                missed_again=0,
+                new_errors=0,
+                **dict.fromkeys(TOKENS, 10),
+            )
+            for i in (0, 1)
+            for arm in ("memory", "selective")
+        ]
+
+    def test_identical_control(self):
+        from four_way import selective_summary
+
+        self.rows[1]["input_tokens"] = 30
+        self.rows[2].update(complete=0, repeated=1, missed_again=1)
+        result = selective_summary(reversed(self.rows))
+        self.assertEqual(result["all"]["selective"]["tokens"], 100)
+        self.assertEqual(result["all"]["memory"]["eligible_tasks"], 1)
+        self.assertEqual(result["reminder"]["selective"]["vs_memory"]["gains"], 1)
+        self.assertEqual(result["reminder"]["memory"]["tasks_with_repeats"], 1)
+        self.assertEqual(result["identical"]["memory"]["opportunities"], 0)
+        self.assertEqual(result["identical"]["selective"]["tokens"], 60)
+
+    def test_bad_ledger(self):
+        from four_way import selective_summary
+
+        for change in [
+            {"shown": 1},
+            {"opportunities": 1},
+            {"missed_again": 1},
+            {"repeated": -1},
+        ]:
+            with self.assertRaises(ValueError):
+                selective_summary([self.rows[0] | change, *self.rows[1:]])

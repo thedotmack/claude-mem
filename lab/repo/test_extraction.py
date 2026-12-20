@@ -236,3 +236,53 @@ class Auto(unittest.TestCase):
                 graded_attempt(transcript, "task", "sid", grade)
         with self.assertRaises(ValueError):
             graded_attempt([answer], "task", "other", grade)
+
+    def test_selective_hook(self):
+        for i in range(10):
+            save_checks(
+                self.c,
+                self.root,
+                "jobs.ts",
+                {
+                    "task": str(i),
+                    "session": f"run-{i}",
+                    "checks": {"Store queue failure": i >= 3},
+                },
+            )
+        cfg = self.cfg | {"ranking": "selective"}
+        result = context(self.c, cfg, self.req)
+        self.assertIn("Store queue failure", result)
+        self.assertNotIn("run-", result)
+        self.assertFalse(context(self.c, cfg, self.req | {"sessionId": "run-0"}))
+        self.assertFalse(context(self.c, cfg, self.req | {"taskId": "0"}))
+        self.assertFalse(context(self.c, cfg, self.req | {"prompt": "main.ts"}))
+
+    def test_selective_thresholds(self):
+        from extraction import selective_prompt
+
+        def make(n):
+            return [(str(i), str(i), {"Build validation": i >= 3}) for i in range(n)]
+
+        self.assertFalse(selective_prompt(make(9), "build"))
+        self.assertTrue(selective_prompt(make(20), "build"))
+        self.assertFalse(selective_prompt(make(21), "build"))
+        self.assertFalse(selective_prompt(make(10) * 2, "weather"))
+        self.assertFalse(selective_prompt(make(10) * 2, "<private>build"))
+        self.assertFalse(
+            selective_prompt([("one", s, c) for _, s, c in make(10)], "build")
+        )
+        self.assertFalse(
+            selective_prompt([(k, "duplicate", c) for k, _, c in make(10)], "build")
+        )
+
+    def test_one_selective_check(self):
+        from extraction import selective_prompt
+
+        rows = [
+            (str(i), str(i), {"Build client": i >= 4, "Build server": i >= 3})
+            for i in range(12)
+        ]
+        hint = selective_prompt(rows, "build")
+        self.assertIn("Build client", hint)
+        self.assertNotIn("Build server", hint)
+        self.assertEqual(hint, selective_prompt(reversed(rows), "build"))

@@ -88,12 +88,17 @@ def context(c, cfg, request):
         from transfer import local_graph, linked_activity, render
 
         rows = candidates(idx, q, [])
-        if ranking == "automatic":
+        if ranking in ("automatic", "selective"):
             from session_evidence import matched
 
             paths = [p for p, _ in rows if idx.valid(p)]
             return matched(
-                c, root, paths, request.get("sessionId"), request.get("taskId")
+                c,
+                root,
+                paths,
+                request.get("sessionId"),
+                request.get("taskId"),
+                selective_query=q if ranking == "selective" else None,
             )
         graph = behavior = None
         if (
@@ -225,7 +230,7 @@ def cycle(c, cfg):
         except sqlite3.Error:
             errors += 1
     if settings() == cfg:
-        if cfg.get("ranking") == "automatic":
+        if cfg.get("ranking") in ("automatic", "selective"):
             from session_evidence import codex_files, reconcile
 
             linked = (
@@ -380,6 +385,7 @@ def cli(args):
             "decisions",
             "lessons",
             "automatic",
+            "selective",
         ],
         help="Experimental local path ranking. Portfolio and personal use only shared checkouts.",
     )
@@ -619,8 +625,8 @@ def cli(args):
         share=sorted({str(Path(d).expanduser().resolve()) for d in a.share}),
         generation=time.time_ns(),
     )
-    if a.codex_checks and a.ranking != "automatic":
-        p.error("--codex-checks requires --ranking automatic")
+    if a.codex_checks and a.ranking not in ("automatic", "selective"):
+        p.error("--codex-checks requires --ranking automatic or selective")
     if (a.git_subjects or a.lesson_titles) and a.ranking not in (
         "decisions",
         "lessons",

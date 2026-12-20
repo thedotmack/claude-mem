@@ -1,9 +1,8 @@
-"""Summarize matched, independently graded four-arm runs without source or prompts."""
+"""Summarize matched, independently graded runs without source or prompts."""
 
 import csv
 import json
 import random
-import sys
 from statistics import mean, median
 
 ARMS = ("memory", "static", "portfolio", "personal")
@@ -15,6 +14,7 @@ TOKENS = (
 )
 
 
+SELECTIVE_ARMS = ("memory", "selective")
 AUTO_ARMS = ("memory", "automatic")
 LESSON_ARMS = ("memory", "portfolio", "decisions", "lessons")
 
@@ -24,7 +24,12 @@ def summarize(records, arms=ARMS):
     sessions = set()
     for row in records:
         task, arm, session = row["task"], row["method"], row["session"]
-        if not session or session in sessions or not task or task in groups[arm]:
+        if (
+            not session
+            or session in sessions
+            or task in ("", None)
+            or task in groups[arm]
+        ):
             raise ValueError("Duplicate or missing task or session")
         sessions.add(session)
         usage = [int(row[k]) for k in TOKENS]
@@ -76,18 +81,62 @@ def summarize(records, arms=ARMS):
     return results
 
 
-if __name__ == "__main__":
-    with open(sys.argv[1], newline="") as stream:
-        print(
-            json.dumps(
-                summarize(
-                    csv.DictReader(stream),
-                    AUTO_ARMS
-                    if "--automatic" in sys.argv[2:]
-                    else LESSON_ARMS
-                    if "--lessons" in sys.argv[2:]
-                    else ARMS,
-                ),
-                indent=2,
-            )
+def selective_summary(records):
+    """Separate tasks with an intervention from pairs with identical prompts."""
+    records = list(records)
+    overall = summarize(records, SELECTIVE_ARMS)
+    groups = {}
+    opportunities = {}
+    for r in records:
+        seen, repeated, missed, new = (
+            int(r[k])
+            for k in ("opportunities", "repeated", "missed_again", "new_errors")
         )
+        if not 0 <= repeated <= missed <= seen or new < 0:
+            raise ValueError("Inconsistent mistake counts")
+        if opportunities.setdefault(r["task"], seen) != seen:
+            raise ValueError("Both arms must score the same previous mistakes")
+        shown = int(r["shown"])
+        if shown not in (0, 1) or (shown and r["method"] == "memory"):
+            raise ValueError("Invalid reminder receipt")
+        if r["method"] == "selective":
+            groups[r["task"]] = shown
+
+    def measures(subset, stats):
+        for arm in SELECTIVE_ARMS:
+            rows = [r for r in subset if r["method"] == arm]
+            for field in ("opportunities", "repeated", "missed_again", "new_errors"):
+                stats[arm][field] = sum(int(r[field]) for r in rows)
+            stats[arm]["eligible_tasks"] = sum(
+                int(r["opportunities"]) > 0 for r in rows
+            )
+            stats[arm]["tasks_with_repeats"] = sum(int(r["repeated"]) > 0 for r in rows)
+        return stats
+
+    result = {"all": measures(records, overall)}
+    for name, shown in (("reminder", 1), ("identical", 0)):
+        subset = [r for r in records if groups[r["task"]] == shown]
+        if subset:
+            result[name] = measures(subset, summarize(subset, SELECTIVE_ARMS))
+    return result
+
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("ledger")
+    flags = parser.add_mutually_exclusive_group()
+    for mode in ("selective", "automatic", "lessons"):
+        flags.add_argument("--" + mode, action="store_true")
+    args = parser.parse_args()
+    with open(args.ledger, newline="") as stream:
+        reader = csv.DictReader(stream)
+        if args.selective:
+            report = selective_summary(reader)
+        else:
+            arms = (
+                AUTO_ARMS if args.automatic else LESSON_ARMS if args.lessons else ARMS
+            )
+            report = summarize(reader, arms)
+        print(json.dumps(report, indent=2))

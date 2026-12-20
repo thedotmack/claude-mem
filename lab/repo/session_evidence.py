@@ -311,7 +311,7 @@ def codex_files(selected, home):
     return results
 
 
-def matched(c, root, paths, session, task):
+def matched(c, root, paths, session, task, *, selective_query=None):
     from extraction import prompt, reminders
 
     attempts = []
@@ -329,6 +329,10 @@ def matched(c, root, paths, session, task):
         ):
             if sid != session:
                 attempts.append((key, session_key(sid), json.loads(raw)))
+    if selective_query is not None:
+        from extraction import selective_prompt
+
+        return selective_prompt(attempts, selective_query, task, current)
     return prompt(reminders(attempts, task, current))
 
 

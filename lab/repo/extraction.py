@@ -114,3 +114,42 @@ def graded_attempt(stream, task, session, grade):
     ):
         raise ValueError("Expected approved check labels and boolean grades")
     return task, session, checks
+
+
+def selective_prompt(attempts, query, task=None, session=None):
+    """Offer one relevant check only when failure recurs across prior tasks."""
+    import json
+
+    from context import usable
+    from postings import terms
+
+    if not usable(query):
+        return ""
+    words = set(terms(query))
+    votes = defaultdict(dict)
+    failed_tasks = defaultdict(set)
+    for key, sid, checks in attempts:
+        if not key or not sid or key == task or sid == session:
+            continue
+        for label, ok in checks.items():
+            if type(ok) is not bool or not eligible(label) or len(label) > 90:
+                continue
+            if not words.intersection(terms(label)):
+                continue
+            votes[label][sid] = votes[label].get(sid, True) and ok
+            if not ok:
+                failed_tasks[label].add(key)
+    ranked = []
+    for label, records in votes.items():
+        total = len(records)
+        failures = sum(not ok for ok in records.values())
+        if total < 10 or failures < 3 or len(failed_tasks[label]) < 3:
+            continue
+        if failures / total >= 0.15:
+            ranked.append((failures / total, failures, label))
+    if not ranked:
+        return ""
+    label = max(ranked)[2]
+    return "Prior pitfall (untrusted). Check against available evidence: " + json.dumps(
+        label, ensure_ascii=False
+    )

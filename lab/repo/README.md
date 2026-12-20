@@ -247,3 +247,15 @@ An attempt is associated with an indexed file named in a check or a confirmed ed
 Only checkout and file links, hashed session identifiers, fixed check labels and outcome categories are stored in the derived table. Raw conversation text, commands and output are excluded. Refresh rebuilds these records, so deleting a transcript removes its evidence after reconciliation. The existing `deepwiki checks` API also accepts explicit grader labels approved for prompts. Automatic recall combines both sources and returns at most two recurring check names with counts to the model. It excludes a matching session ID and any supplied task ID. An empty match sends no reminder. Disable the pilot to stop recall or forget a checkout to erase its local index.
 
 See [the recurrence evaluation](RECURRENCE.md) for the distinction between graded task failures and tool failures.
+
+### Selective reminders
+
+Choose `--ranking selective` in place of `--ranking automatic` to send at most one check label. This opt-in mode uses the same local session extractor and optional Codex inputs. It leaves automatic mode and default enrollment unchanged. Enabling a workspace replaces the existing enrollment, so include any other folders or options you want to keep.
+
+```sh
+"$RI" deepwiki enable "$HOME/Projects/app" --recall --ranking selective
+```
+
+The label must overlap a search term in the request. It needs at least ten distinct prior sessions, three failed sessions across at least three task IDs and a failure rate of 15% or higher. A native transcript without a separate task ID uses its hashed session ID as a proxy. The current session and any supplied current task ID are excluded. Duplicate observations within a session contribute one vote. If multiple checks qualify, the most frequent failure by rate wins, then the one with the most failed sessions. Without a qualifying check, no reminder is sent.
+
+These are experimental thresholds. In small projects, selective mode may rarely add context. See [the matched comparison](SELECTIVE.md) for how the experiment separates changed prompts from identical ones.
