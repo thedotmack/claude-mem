@@ -1,4 +1,5 @@
 import { existsSync } from 'fs';
+import { cliFlagValue } from '../../shared/cli-flag-value.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import {
@@ -11,10 +12,38 @@ import {
 } from './config.js';
 import { TranscriptWatcher } from './watcher.js';
 
-function getArgValue(args: string[], name: string): string | null {
-  const index = args.indexOf(name);
-  if (index === -1) return null;
-  return args[index + 1] ?? null;
+const TRANSCRIPT_USAGE = 'Usage: claude-mem transcript <init|watch|validate> [--config <path>]';
+
+type ParsedTranscriptArgs =
+  | { ok: true; configPath: string }
+  | { ok: false; error: string };
+
+function parseTranscriptArgs(args: string[]): ParsedTranscriptArgs {
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (arg === '--config') {
+      const next = args[index + 1];
+      if (!next || next.startsWith('--') || next.trim().length === 0) {
+        return { ok: false, error: '--config requires a value' };
+      }
+      index += 1;
+      continue;
+    }
+    if (arg.startsWith('--config=')) {
+      const value = arg.slice('--config='.length);
+      if (value.trim().length === 0) {
+        return { ok: false, error: '--config requires a value' };
+      }
+      continue;
+    }
+    return { ok: false, error: `Unknown argument: ${arg}` };
+  }
+
+  const configPath = cliFlagValue(args, '--config');
+  if (configPath === null) {
+    return { ok: false, error: '--config requires a value' };
+  }
+  return { ok: true, configPath: configPath ?? DEFAULT_CONFIG_PATH };
 }
 
 /**
@@ -29,15 +58,26 @@ function writeSampleConfigIfMissing(configPath: string): void {
 }
 
 export async function runTranscriptCommand(subcommand: string | undefined, args: string[]): Promise<number> {
+  if (subcommand !== 'init' && subcommand !== 'watch' && subcommand !== 'validate') {
+    console.log(TRANSCRIPT_USAGE);
+    return 1;
+  }
+
+  const parsed = parseTranscriptArgs(args);
+  if (!parsed.ok) {
+    console.error(parsed.error);
+    console.error(TRANSCRIPT_USAGE);
+    return 1;
+  }
+
+  const { configPath } = parsed;
   switch (subcommand) {
     case 'init': {
-      const configPath = getArgValue(args, '--config') ?? DEFAULT_CONFIG_PATH;
       writeSampleConfig(configPath);
       console.log(`Created sample config: ${expandHomePath(configPath)}`);
       return 0;
     }
     case 'watch': {
-      const configPath = getArgValue(args, '--config') ?? DEFAULT_CONFIG_PATH;
       writeSampleConfigIfMissing(configPath);
       // The worker's default-off Codex gate applies here too: native hooks
       // capture top-level Codex sessions, and capturing subagent rollouts (an
@@ -70,14 +110,10 @@ export async function runTranscriptCommand(subcommand: string | undefined, args:
       return await new Promise(() => undefined);
     }
     case 'validate': {
-      const configPath = getArgValue(args, '--config') ?? DEFAULT_CONFIG_PATH;
       writeSampleConfigIfMissing(configPath);
       loadTranscriptWatchConfig(configPath);
       console.log(`Config OK: ${expandHomePath(configPath)}`);
       return 0;
     }
-    default:
-      console.log('Usage: claude-mem transcript <init|watch|validate> [--config <path>]');
-      return 1;
   }
 }

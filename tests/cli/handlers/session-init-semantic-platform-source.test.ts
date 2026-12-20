@@ -13,6 +13,7 @@ describe('sessionInitHandler semantic injection platform source', () => {
   for (const runtime of ['worker', 'server'] as const) {
     for (const sharing of [false, true]) {
       it(`${runtime} searches only public text with cross-platform sharing ${sharing ? 'on' : 'off'}`, async () => {
+        let mode = 'true';
         const starts: string[] = [];
         const searches: Record<string, unknown>[] = [];
         const client = {
@@ -27,7 +28,7 @@ describe('sessionInitHandler semantic injection platform source', () => {
           getSessionInitRequestTimeoutMs: () => SESSION_INIT_TIMEOUT_MS,
           loadFromFileOnce: () => ({
             ...SettingsDefaultsManager.getAllDefaults(),
-            CLAUDE_MEM_SEMANTIC_INJECT: 'true',
+            CLAUDE_MEM_SEMANTIC_INJECT: mode,
             CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES: String(sharing),
           }),
           resolveRuntimeContext: () => runtime === 'server'
@@ -64,6 +65,34 @@ describe('sessionInitHandler semantic injection platform source', () => {
         // An Antigravity turn with any private block stays out of semantic search entirely (#7262).
         await sessionInitHandler.execute({ sessionId: 'agy-private', cwd: '/tmp/semantic-test', platform: 'agy', prompt: visible + hidden });
         expect(searches).toHaveLength(1);
+
+        // The default adds nothing to a prompt; 'auto' is opt-in.
+        mode = SettingsDefaultsManager.getAllDefaults().CLAUDE_MEM_SEMANTIC_INJECT;
+        await submit('Use the schema we agreed on.');
+        expect(searches).toHaveLength(1);
+
+        mode = 'auto';
+        const followUp = 'Finish copying the repositories I want from the archive.';
+        await submit('Finish writing a new parser for the archive.');
+        await submit('Show the archive contents. <private>As we discussed yesterday</private>');
+        await submit('Document how to continue a paused download.');
+        expect(searches).toHaveLength(1);
+        const requests = [
+          followUp,
+          'Use the schema we agreed on.',
+          'What did we decide about caching?',
+          'Pick up where we left off on the importer.',
+          'In our last chat we chose a parser. Which one?',
+          'Remember when we rebuilt the cache?',
+        ];
+        for (const request of requests) {
+          const match = await submit(request + hidden);
+          expect(match.hookSpecificOutput?.additionalContext).toBe('matched');
+          expect(searches.at(-1)?.[runtime === 'server' ? 'query' : 'q']).toBe(request);
+        }
+        mode = 'false';
+        await submit(followUp);
+        expect(searches).toHaveLength(1 + requests.length);
       });
     }
   }

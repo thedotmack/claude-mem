@@ -75,6 +75,10 @@ async function execute(request: ContextReadRequest): Promise<unknown> {
       return keywordSearchReader().searchSessions(request.input.query, request.input.options);
     case 'searchUserPrompts':
       return keywordSearchReader().searchUserPrompts(request.input.query, request.input.options);
+    case 'searchObservationsWithMatch':
+      return keywordSearchReader().searchObservationsWithMatch(request.input.query, request.input.options);
+    case 'searchSessionsWithMatch':
+      return keywordSearchReader().searchSessionsWithMatch(request.input.query, request.input.options);
   }
 }
 

@@ -3,6 +3,7 @@ import { Worker } from 'node:worker_threads';
 import type { ContextReadMethods, ContextReadReply, ContextReadRequest, ContextReadResult, ContextRenderRequest } from './ContextReadProtocol.js';
 import type { WorkStateEntry } from '../sqlite/work-state.js';
 import type { ObservationSearchResult, SearchOptions, SessionSummarySearchResult, UserPromptSearchResult } from '../sqlite/types.js';
+import type { KeywordSearchResult } from '../sqlite/SessionSearch.js';
 import { CONTEXT_PLACEHOLDER_NONCE } from '../../shared/context-cache.js';
 
 const MAX_PENDING_READS = 64;
@@ -157,6 +158,14 @@ export class ContextReadWorkerClient {
 
   async searchUserPrompts(query: string | undefined, options: SearchOptions): Promise<UserPromptSearchResult[]> {
     return this.request('searchUserPrompts', { query, options });
+  }
+
+  async searchObservationsWithMatch(query: string | undefined, options: SearchOptions): Promise<KeywordSearchResult<ObservationSearchResult>> {
+    return this.request('searchObservationsWithMatch', { query, options });
+  }
+
+  async searchSessionsWithMatch(query: string | undefined, options: SearchOptions): Promise<KeywordSearchResult<SessionSummarySearchResult>> {
+    return this.request('searchSessionsWithMatch', { query, options });
   }
 
   /** Called once each time a read runs past the deadline and retires the reader. */
