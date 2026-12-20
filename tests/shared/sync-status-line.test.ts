@@ -4,7 +4,7 @@ import {
 } from '../../src/shared/sync-status-line.js';
 
 const now = Date.parse('2026-12-19T12:00:00Z');
-const addCard = 'https://cmem.ai/cloud-sync/renew?owner=u1&t=v1.abc&renewal_source=status_bar';
+const addCard = 'https://cmem.ai/add-card';
 
 function account(overrides: Partial<CloudSyncAccountStatus> = {}): CloudSyncAccountStatus {
   return {
@@ -19,7 +19,7 @@ function bar(acc: CloudSyncAccountStatus | null, local: Partial<NonNullable<Sync
 describe('syncStatusLine', () => {
   it('invites a free install to connect its agents', () => {
     const line = syncStatusLine('', false, null, now);
-    expect(line).toBe('☁ Cloud Sync: off · Connect your agents for sync, free for 30 days: https://cmem.ai/cloud-sync?from=status-bar');
+    expect(line).toBe('☁ Cloud Sync: off · Connect your agents for sync, free for 30 days: https://cmem.ai/try-sync');
     expect(syncStatusLine('none', false, null, now)).toBe(line);
   });
 
@@ -51,9 +51,9 @@ describe('syncStatusLine', () => {
   });
 
   it('a stopped plan offers the restart link', () => {
-    const stopped = account({ plan: 'stopped', trial: null, actionUrl: 'https://cmem.ai/cloud-sync/start?offer=cloud_sync_monthly&trial_entry=status_bar' });
+    const stopped = account({ plan: 'stopped', trial: null, actionUrl: 'https://cmem.ai/restart-sync' });
     expect(syncStatusLine('cloud_sync', true, bar(stopped), now))
-      .toBe('☁ Cloud Sync stopped · Start it again: https://cmem.ai/cloud-sync/start?offer=cloud_sync_monthly&trial_entry=status_bar');
+      .toBe('☁ Cloud Sync stopped · Start it again: https://cmem.ai/restart-sync');
   });
 
   it('without an account answer it still shows this computer', () => {
@@ -64,6 +64,11 @@ describe('syncStatusLine', () => {
 describe('parseCloudSyncAccountStatus', () => {
   it('keeps only https cmem.ai links', () => {
     const parsed = parseCloudSyncAccountStatus({ ...account(), actionUrl: 'https://evil.example/x', trial: { endsAt: '2026-12-28T12:00:00Z', cardSaved: false, addCardUrl: 'http://cmem.ai/x' } });
+    expect(parsed?.actionUrl).toBeNull();
+    expect(parsed?.trial?.addCardUrl).toBeNull();
+  });
+  it('drops a cmem.ai link that carries tags or codes', () => {
+    const parsed = parseCloudSyncAccountStatus({ ...account(), actionUrl: 'https://cmem.ai/add-card?from=status-bar', trial: { endsAt: '2026-12-28T12:00:00Z', cardSaved: false, addCardUrl: 'https://cmem.ai/add-card#t=abc' } });
     expect(parsed?.actionUrl).toBeNull();
     expect(parsed?.trial?.addCardUrl).toBeNull();
   });

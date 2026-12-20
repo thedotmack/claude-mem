@@ -6,8 +6,7 @@ export type ProPromoSource =
   | 'session-start'
   | 'context-banner'
   | 'welcome-hint'
-  | 'viewer'
-  | 'status-bar';
+  | 'viewer';
 
 /**
  * The standard free trial cmem.ai grants, in days. The server assigns the

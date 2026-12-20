@@ -13,11 +13,17 @@
  * user. Pure and display-only: nothing is enabled or disabled by it.
  */
 
-import { proTrialUrl, PRO_TRIAL_MAX_DAYS } from './pro-promo.js';
+import { PRO_TRIAL_MAX_DAYS } from './pro-promo.js';
 import type { ViewerSyncStatus } from './viewer-sync-status.js';
 
 /** Where a synced account connects its other agents (cmem.ai's "Connect your agents" page). */
 export const CONNECT_AGENTS_URL = 'https://cmem.ai/connect';
+
+/**
+ * A free install's invitation. Links people see carry no tracking tags (owner rule, Dec 19 2026):
+ * tagged links read as ads. cmem.ai redirects this plain path and records the status bar there.
+ */
+export const TRY_SYNC_URL = 'https://cmem.ai/try-sync';
 
 /**
  * The account plans cmem.ai reports (claude-mem-pro src/lib/cloud-sync/status-bar.ts, version 1):
@@ -46,12 +52,12 @@ export interface SyncBarState {
 
 const DAY_MS = 86_400_000;
 
-/** Only an https cmem.ai link from the account answer may reach the banner. */
+/** Only a plain https cmem.ai link (no query string or fragment, so no tags or codes) may reach the banner. */
 function cmemLink(value: unknown): string | null {
   if (typeof value !== 'string' || value.length > 1_000) return null;
   try {
     const url = new URL(value);
-    return url.protocol === 'https:' && url.hostname === 'cmem.ai' && !/\s/.test(value) ? value : null;
+    return url.protocol === 'https:' && url.hostname === 'cmem.ai' && !url.search && !url.hash && !/[\s?#]/.test(value) ? value : null;
   } catch {
     return null;
   }
@@ -139,7 +145,7 @@ export function syncStatusLine(plan: string, syncConfigured: boolean, bar: SyncB
   if (!syncConfigured) {
     // A free install: the standing invitation, where the old trial pitch was.
     if (trimmedPlan !== '' && trimmedPlan !== 'none') return null;
-    return `☁ Cloud Sync: off · Connect your agents for sync, free for ${PRO_TRIAL_MAX_DAYS} days: ${proTrialUrl('status-bar')}`;
+    return `☁ Cloud Sync: off · Connect your agents for sync, free for ${PRO_TRIAL_MAX_DAYS} days: ${TRY_SYNC_URL}`;
   }
   // Sync set up but neither this computer's state nor an account answer (a self-hosted
   // hub, or a worker that has not started syncing): nothing true to say yet.
