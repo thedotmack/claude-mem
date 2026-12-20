@@ -403,8 +403,9 @@ interface KimiAssistantStep {
 }
 
 /** Kimi records each content block separately, but stepUuid identifies one
- * assistant message. Keep collecting across disk chunks until its step.begin.
- * Numeric turn/step counters can repeat after a session resumes.
+ * assistant message. Keep collecting across disk chunks until its step.begin
+ * or an earlier step/message boundary (such as an omitted or truncated
+ * step.begin). Numeric turn/step counters can repeat after a session resumes.
  */
 function* coalesceKimiAssistantSteps(
   content: string,
@@ -419,19 +420,30 @@ function* coalesceKimiAssistantSteps(
   };
 
   for (const line of parseJsonlLinesBackward(content)) {
-    const event = line?.type === 'context.append_loop_event' ? line.event : undefined;
+    const event = line.type === 'context.append_loop_event' ? line.event : undefined;
     const isTextPart = event?.type === 'content.part' && event.part?.type === 'text'
       && typeof event.part.text === 'string';
+    const stepUuid = typeof event?.stepUuid === 'string' && event.stepUuid.trim() ? event.stepUuid : undefined;
     if (state.uuid !== undefined) {
-      if (isTextPart && event.stepUuid === state.uuid) {
+      if (isTextPart && stepUuid === state.uuid) {
         state.parts.push(event.part.text);
-      } else if (event?.type === 'step.begin' && event.uuid === state.uuid) {
-        yield completeStep();
+        continue;
       }
-      continue;
+
+      // Unknown or malformed records can occur between blocks of one step.
+      // Only flush on a known boundary, then reconsider it for an earlier reply.
+      const role = line.type === 'context.append_message' ? line.message?.role : line.type ?? line.role;
+      const isMessage = role === 'user' || role === 'assistant'
+        || line.type === 'USER_INPUT' || line.type === 'PLANNER_RESPONSE';
+      const isBoundary = isMessage || line.type === 'turn.prompt' || line.type === 'turn.ended'
+        || event?.type === 'step.begin' || event?.type === 'step.end'
+        || (stepUuid !== undefined && stepUuid !== state.uuid)
+        || (isTextPart && event.stepUuid == null); // Legacy standalone text.
+      if (!isBoundary) continue;
+      yield completeStep();
     }
-    if (isTextPart && typeof event.stepUuid === 'string') {
-      state.uuid = event.stepUuid;
+    if (isTextPart && stepUuid !== undefined) {
+      state.uuid = stepUuid;
       state.parts.push(event.part.text);
       continue;
     }
