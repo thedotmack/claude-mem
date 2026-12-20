@@ -158,9 +158,8 @@ export class CorpusRoutes extends BaseRouteHandler {
   }
 
   /**
-   * Corpus builds and rebuilds running now. Unlike prime, query and reprime,
-   * they are not handed the abort controller, so they keep running after
-   * their client leaves, when the server no longer counts them as requests.
+   * A cancelled build skips the write, but its search can still be running
+   * after the server stops counting the request.
    * The auto-updater counts them as busy (worker-service.ts runningBackgroundJobNames).
    */
   corpusBuildsRunning(): number {
@@ -243,8 +242,8 @@ export class CorpusRoutes extends BaseRouteHandler {
     activeCorpusOperations.add(key);
     if (kind === 'agent') activeCorpusAgentCalls++;
     // A client disconnect or the request deadline answers the caller at once,
-    // but that is not completion: a build ignores the abort and may still be
-    // writing. Release the corpus only when the work itself settles.
+    // but the underlying search or agent can still be running. Release the
+    // corpus only when the work itself settles.
     let workSettled: Promise<unknown> = Promise.resolve();
     const releaseCorpus = (): void => {
       activeCorpusOperations.delete(key);
@@ -452,7 +451,8 @@ export class CorpusRoutes extends BaseRouteHandler {
       });
       throw error;
     }
-    return this.runLongCorpusWork(req, res, body.name, startedAt, usage, 'build', () => this.countCorpusBuild(() => this.buildCorpus(body, dateStart, dateEnd, usage)));
+    return this.runLongCorpusWork(req, res, body.name, startedAt, usage, 'build', ({ signal }) =>
+      this.countCorpusBuild(() => this.buildCorpus(body, dateStart, dateEnd, usage, signal)));
   });
 
   private async buildCorpus(
@@ -460,9 +460,10 @@ export class CorpusRoutes extends BaseRouteHandler {
     dateStart: string | undefined,
     dateEnd: string | undefined,
     usage: CorpusUsageInput,
+    signal: AbortSignal,
   ): Promise<CorpusOutcome> {
     const { name, description, project, types, concepts, files, query, limit } = body;
-    // The worker holds the per-name operation lock through the builder's write.
+    // The worker holds the per-name operation lock through the final write.
     if (this.corpusStore.exists(name)) {
       return {
         status: 409,
@@ -485,7 +486,11 @@ export class CorpusRoutes extends BaseRouteHandler {
     if (limit !== undefined) filter.limit = limit;
 
     logger.info('SEARCH', 'Building corpus', { name, project, filterKeys: Object.keys(filter) });
-    const corpus = await this.corpusBuilder.build(name, description || '', filter);
+    // A search can finish after a timeout or disconnect. Keep its result
+    // in memory until we know the request can still commit it.
+    const corpus = await this.corpusBuilder.build(name, description || '', filter, { writeFile: false });
+    signal.throwIfAborted();
+    this.corpusStore.write(corpus);
     this.noteCorpusStats(usage, corpus);
 
     const { observations, ...metadata } = corpus;
@@ -557,7 +562,7 @@ export class CorpusRoutes extends BaseRouteHandler {
   private handleRebuildCorpus = this.wrapHandler((req: Request, res: Response) => {
     const startedAt = Date.now();
     const usage: CorpusUsageInput = { action: 'rebuild', status: 200, durationMs: 0, forced: req.body?.force === true };
-    return this.runLongCorpusWork(req, res, this.toStringParam(req.params.name), startedAt, usage, 'build', () => this.countCorpusBuild(async () => {
+    return this.runLongCorpusWork(req, res, this.toStringParam(req.params.name), startedAt, usage, 'build', ({ signal }) => this.countCorpusBuild(async () => {
       const name = this.toStringParam(req.params.name);
       const previousCorpus = this.corpusStore.read(name);
 
@@ -571,6 +576,7 @@ export class CorpusRoutes extends BaseRouteHandler {
       // never touches the stored file unless the caller confirms it with force, so a stale
       // or wrong filter cannot silently destroy user-created state.
       const corpus = await this.corpusBuilder.build(name, previousCorpus.description, previousCorpus.filter, { writeFile: false });
+      signal.throwIfAborted();
       const newCount = corpus.stats.observation_count;
       this.noteCorpusStats(usage, corpus);
       usage.previousObservationCount = previousCount;

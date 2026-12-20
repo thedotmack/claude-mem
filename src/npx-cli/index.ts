@@ -89,7 +89,7 @@ ${styleText('bold', 'Runtime Commands')} (requires Bun, delegates to installed p
   ${styleText('cyan', 'npx claude-mem import --from supermemory --source-account <label> --namespace <id> --project <name>')}   Import Supermemory memories (SUPERMEMORY_API_KEY); add --documents for source text, --platform <host> for a host other than Claude Code, or --dry-run to preview
   ${styleText('cyan', 'npx claude-mem observer backfill-titans [--apply]')}   Preview or fill historical conversation memories across projects. See --help for model and cost controls
   ${styleText('cyan', 'npx claude-mem observer dream --project NAME --question TEXT [--dynamic] [--apply]')}   Preview matching transcript events or re-observe locally with Ollama. See --help for turn ranges and saving
-  ${styleText('cyan', 'npx claude-mem transcript watch')}     Start transcript watcher
+  ${styleText('cyan', 'npx claude-mem transcript watch [--config <path>]')}     Start transcript watcher
   ${styleText('cyan', 'npx claude-mem memory ingest [--source <dir> | --all] [--dry-run] [--require-cwd]')}   Import Claude Code auto-memory notes as observations
   ${styleText('cyan', 'npx claude-mem antigravity-cli install|status|uninstall')}   Manage Antigravity CLI hooks + MCP config
   ${styleText('cyan', 'npx claude-mem kimi install|status|uninstall')}   Manage Kimi Code CLI hooks + MCP config
@@ -562,10 +562,10 @@ async function runCommand(): Promise<void> {
       const subCommand = args[1]?.toLowerCase();
       if (subCommand === 'watch') {
         const { runTranscriptWatchCommand } = await import('./commands/runtime.js');
-        runTranscriptWatchCommand();
+        runTranscriptWatchCommand(args.slice(2));
       } else {
         console.error(styleText('red', `Unknown transcript subcommand: ${subCommand ?? '(none)'}`));
-        console.error(`Usage: npx claude-mem transcript watch`);
+        console.error(`Usage: npx claude-mem transcript watch [--config <path>]`);
         process.exit(1);
       }
       break;

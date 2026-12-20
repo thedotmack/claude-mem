@@ -8,6 +8,7 @@ import { formatDate, groupByDate } from '../shared/timeline-formatting.js';
 import { SettingsDefaultsManager } from '../shared/SettingsDefaultsManager.js';
 import { workerHttpRequest } from '../shared/worker-utils.js';
 import { paths } from '../shared/paths.js';
+import { expandHome } from '../shared/expand-home.js';
 import { matchesAnyGlob } from './project-filter.js';
 import { toBmpSafe } from './bmp-safe.js';
 import { parseContextCountValue } from '../shared/context-count.js';
@@ -19,13 +20,76 @@ const CLAUDE_MD_FILENAME = 'CLAUDE.md';
 
 const CLAUDE_LOCAL_MD_FILENAME = 'CLAUDE.local.md';
 
+const WINDOWS_DRIVE_PATH = /^[A-Za-z]:[\\/]/;
+const WINDOWS_UNC_PATH = /^\\\\[^\\]+[\\/][^\\]+/;
+
+function isWindowsStylePath(filePath: string): boolean {
+  return WINDOWS_DRIVE_PATH.test(filePath) || WINDOWS_UNC_PATH.test(filePath);
+}
+
+function getPathApi(...inputs: Array<string | undefined>): typeof path.posix {
+  if (process.platform === 'win32') return path.win32;
+  for (const input of inputs) {
+    if (input && isWindowsStylePath(input)) {
+      return path.win32;
+    }
+  }
+  return path.posix;
+}
+
+function normalizeForComparison(resolvedPath: string, caseInsensitive: boolean): string {
+  return caseInsensitive ? resolvedPath.toLowerCase() : resolvedPath;
+}
+
+function isSameOrInsidePath(
+  candidateResolved: string,
+  parentResolved: string,
+  pathApi: typeof path.posix,
+  caseInsensitive: boolean
+): boolean {
+  const candidate = normalizeForComparison(candidateResolved, caseInsensitive);
+  const parent = normalizeForComparison(parentResolved, caseInsensitive);
+  if (candidate === parent) return true;
+  const prefix = parent.endsWith(pathApi.sep) ? parent : parent + pathApi.sep;
+  return candidate.startsWith(prefix);
+}
+
+function isRootPath(folderPath: string, pathApi: typeof path.posix): boolean {
+  const resolved = pathApi.resolve(folderPath);
+  return pathApi.dirname(resolved) === resolved;
+}
+
+function isContextFilename(basename: string, caseInsensitive: boolean): boolean {
+  if (caseInsensitive) {
+    const lower = basename.toLowerCase();
+    return lower === CLAUDE_MD_FILENAME.toLowerCase() || lower === CLAUDE_LOCAL_MD_FILENAME.toLowerCase();
+  }
+  return basename === CLAUDE_MD_FILENAME || basename === CLAUDE_LOCAL_MD_FILENAME;
+}
+
+function resolveFilePath(
+  filePath: string,
+  projectRoot: string | undefined,
+  pathApi: typeof path.posix
+): string {
+  if (projectRoot) {
+    return pathApi.resolve(projectRoot, filePath);
+  }
+  return pathApi.isAbsolute(filePath) ? pathApi.resolve(filePath) : filePath;
+}
+
+function getFolderComparisonKey(folderPath: string): string {
+  const pathApi = getPathApi(folderPath);
+  return normalizeForComparison(pathApi.resolve(folderPath), pathApi === path.win32);
+}
+
 export function getTargetFilename(settings?: ReturnType<typeof SettingsDefaultsManager.loadFromFile>): string {
   const s = settings ?? SettingsDefaultsManager.loadFromFile(SETTINGS_PATH);
   return s.CLAUDE_MEM_FOLDER_USE_LOCAL_MD === 'true' ? CLAUDE_LOCAL_MD_FILENAME : CLAUDE_MD_FILENAME;
 }
 
-function hasConsecutiveDuplicateSegments(resolvedPath: string): boolean {
-  const segments = resolvedPath.split(path.sep).filter(s => s && s !== '.' && s !== '..');
+function hasConsecutiveDuplicateSegments(resolvedPath: string, sep: string = path.sep): boolean {
+  const segments = resolvedPath.split(sep).filter(s => s && s !== '.' && s !== '..');
   for (let i = 1; i < segments.length; i++) {
     if (segments[i] === segments[i - 1]) return true;
   }
@@ -44,18 +108,22 @@ function isValidPathForClaudeMd(filePath: string, projectRoot?: string): boolean
   if (filePath.includes('#')) return false;
 
   if (projectRoot) {
+    const pathApi = getPathApi(filePath, projectRoot);
+    const caseInsensitive = pathApi === path.win32;
     // Resolve an absolute path too: on Windows `/repo/src/x.ts` or `C:/repo/src/x.ts`
     // must be compared in the same normalized form as the root, `C:\repo`.
-    const resolved = path.resolve(projectRoot, filePath);
-    const normalizedRoot = path.resolve(projectRoot);
-    if (!resolved.startsWith(normalizedRoot + path.sep) && resolved !== normalizedRoot) {
+    const resolved = pathApi.resolve(projectRoot, filePath);
+    const normalizedRoot = pathApi.resolve(projectRoot);
+    if (!isSameOrInsidePath(resolved, normalizedRoot, pathApi, caseInsensitive)) {
       return false;
     }
 
     // Start at the project folder's own name, so a doubled prefix like
     // frontend/frontend still matches (#814) but a project checked out at
     // ~/code/app/app does not reject every path.
-    if (hasConsecutiveDuplicateSegments(path.relative(path.dirname(normalizedRoot), resolved))) {
+    const from = normalizeForComparison(pathApi.dirname(normalizedRoot), caseInsensitive);
+    const to = normalizeForComparison(resolved, caseInsensitive);
+    if (hasConsecutiveDuplicateSegments(pathApi.relative(from, to), pathApi.sep)) {
       return false;
     }
   }
@@ -82,9 +150,11 @@ export function replaceTaggedContent(existingContent: string, newContent: string
 }
 
 export function writeClaudeMdToFolder(folderPath: string, newContent: string, targetFilename?: string): void {
-  const resolvedPath = path.resolve(folderPath);
+  const pathApi = getPathApi(folderPath);
+  const resolvedPath = pathApi.resolve(folderPath);
+  const comparablePath = normalizeForComparison(resolvedPath, pathApi === path.win32);
 
-  if (resolvedPath.includes('/.git/') || resolvedPath.includes('\\.git\\') || resolvedPath.endsWith('/.git') || resolvedPath.endsWith('\\.git')) return;
+  if (comparablePath.includes('/.git/') || comparablePath.includes('\\.git\\') || comparablePath.endsWith('/.git') || comparablePath.endsWith('\\.git')) return;
 
   const filename = targetFilename ?? getTargetFilename();
   const claudeMdPath = path.join(folderPath, filename);
@@ -234,10 +304,18 @@ const EXCLUDED_UNSAFE_DIRECTORIES = new Set([
 ]);
 
 function isExcludedUnsafeDirectory(folderPath: string, projectRoot?: string): boolean {
+  const pathApi = getPathApi(folderPath, projectRoot);
+  const caseInsensitive = pathApi === path.win32;
   // Only directories inside the project count: a project checked out under
   // ~/build or ~/res is not itself an unsafe directory.
-  const normalized = path.normalize(projectRoot ? path.relative(projectRoot, folderPath) : folderPath);
-  const segments = normalized.split(path.sep);
+  const target = projectRoot
+    ? pathApi.relative(
+        normalizeForComparison(pathApi.resolve(projectRoot), caseInsensitive),
+        normalizeForComparison(pathApi.resolve(projectRoot, folderPath), caseInsensitive)
+      )
+    : normalizeForComparison(folderPath, caseInsensitive);
+  const normalized = pathApi.normalize(target);
+  const segments = normalized.split(pathApi.sep);
   return segments.some(segment => EXCLUDED_UNSAFE_DIRECTORIES.has(segment));
 }
 
@@ -268,11 +346,17 @@ function parseFolderListSetting(
 }
 
 function isExcludedFolder(folderPath: string, excludePaths: string[]): boolean {
-  const normalizedFolder = path.resolve(folderPath);
-  for (const excludePath of excludePaths) {
-    const normalizedExclude = path.resolve(excludePath);
-    if (normalizedFolder === normalizedExclude ||
-        normalizedFolder.startsWith(normalizedExclude + path.sep)) {
+  const folderPathApi = getPathApi(folderPath);
+  const folderIsWin = folderPathApi === path.win32;
+  const normalizedFolder = folderPathApi.resolve(folderPath);
+  for (const rawExcludePath of excludePaths) {
+    const excludePath = rawExcludePath.trim();
+    if (!excludePath) continue;
+    const expandedExclude = expandHome(excludePath, folderIsWin ? 'win32' : process.platform);
+    const excludePathApi = getPathApi(expandedExclude);
+    if (excludePathApi !== folderPathApi) continue;
+    const normalizedExclude = excludePathApi.resolve(expandedExclude);
+    if (isSameOrInsidePath(normalizedFolder, normalizedExclude, folderPathApi, folderIsWin)) {
       return true;
     }
   }
@@ -292,12 +376,13 @@ const MAX_FAILED_FOLDER_CLAUDE_MD_UPDATES_PER_PROJECT = 100;
 const failedFolderClaudeMdUpdates = new Map<string, Set<string>>();
 
 function markFolderClaudeMdUpdateFailed(project: string, folderPath: string): void {
+  const folderKey = getFolderComparisonKey(folderPath);
   let folders = failedFolderClaudeMdUpdates.get(project);
   if (!folders) {
     folders = new Set<string>();
     failedFolderClaudeMdUpdates.set(project, folders);
   }
-  folders.add(folderPath);
+  folders.add(folderKey);
   while (folders.size > MAX_FAILED_FOLDER_CLAUDE_MD_UPDATES_PER_PROJECT) {
     const oldest = folders.values().next().value;
     if (oldest === undefined) break;
@@ -306,9 +391,10 @@ function markFolderClaudeMdUpdateFailed(project: string, folderPath: string): vo
 }
 
 function clearFolderClaudeMdUpdateFailure(project: string, folderPath: string): void {
+  const folderKey = getFolderComparisonKey(folderPath);
   const folders = failedFolderClaudeMdUpdates.get(project);
   if (!folders) return;
-  folders.delete(folderPath);
+  folders.delete(folderKey);
   if (folders.size === 0) failedFolderClaudeMdUpdates.delete(project);
 }
 
@@ -353,20 +439,20 @@ export async function updateFolderClaudeMdFiles(
 
   for (const filePath of filePaths) {
     if (!filePath) continue;
-    const basename = path.basename(filePath);
-    if (basename === CLAUDE_MD_FILENAME || basename === CLAUDE_LOCAL_MD_FILENAME) {
-      let absoluteFilePath = filePath;
-      if (projectRoot && !path.isAbsolute(filePath)) {
-        absoluteFilePath = path.join(projectRoot, filePath);
-      }
-      const folderPath = path.dirname(absoluteFilePath);
-      // Keyed resolved: on Windows one batch can spell the same folder with `\` and `/`.
-      foldersWithActiveClaudeMd.add(path.resolve(folderPath));
+    const pathApi = getPathApi(filePath, projectRoot);
+    const caseInsensitive = pathApi === path.win32;
+    const basename = pathApi.basename(filePath);
+    if (isContextFilename(basename, caseInsensitive)) {
+      const absoluteFilePath = resolveFilePath(filePath, projectRoot, pathApi);
+      const folderPath = pathApi.dirname(absoluteFilePath);
+      // Keyed resolved (and case-folded on Windows): one batch can spell the
+      // same folder with different separators or drive/folder casing.
+      foldersWithActiveClaudeMd.add(normalizeForComparison(pathApi.resolve(folderPath), caseInsensitive));
       logger.debug('FOLDER_INDEX', 'Detected active context file, will skip folder', { folderPath, basename });
     }
   }
 
-  const folderPaths = new Set<string>();
+  const folderPaths = new Map<string, string>();
   for (const filePath of filePaths) {
     if (!filePath || filePath === '') continue;
     if (!isValidPathForClaudeMd(filePath, projectRoot)) {
@@ -376,12 +462,11 @@ export async function updateFolderClaudeMdFiles(
       });
       continue;
     }
-    let absoluteFilePath = filePath;
-    if (projectRoot && !path.isAbsolute(filePath)) {
-      absoluteFilePath = path.join(projectRoot, filePath);
-    }
-    const folderPath = path.dirname(absoluteFilePath);
-    if (folderPath && folderPath !== '.' && folderPath !== '/') {
+    const pathApi = getPathApi(filePath, projectRoot);
+    const caseInsensitive = pathApi === path.win32;
+    const absoluteFilePath = resolveFilePath(filePath, projectRoot, pathApi);
+    const folderPath = pathApi.dirname(absoluteFilePath);
+    if (folderPath && folderPath !== '.' && !isRootPath(folderPath, pathApi)) {
       if (isProjectRoot(folderPath)) {
         logger.debug('FOLDER_INDEX', 'Skipping project root CLAUDE.md', { folderPath });
         continue;
@@ -390,7 +475,8 @@ export async function updateFolderClaudeMdFiles(
         logger.debug('FOLDER_INDEX', 'Skipping unsafe directory for CLAUDE.md', { folderPath });
         continue;
       }
-      if (foldersWithActiveClaudeMd.has(path.resolve(folderPath))) {
+      const folderKey = normalizeForComparison(pathApi.resolve(folderPath), caseInsensitive);
+      if (foldersWithActiveClaudeMd.has(folderKey)) {
         logger.debug('FOLDER_INDEX', 'Skipping folder with active CLAUDE.md to avoid race condition', { folderPath });
         continue;
       }
@@ -398,14 +484,16 @@ export async function updateFolderClaudeMdFiles(
         logger.debug('FOLDER_INDEX', 'Skipping excluded folder', { folderPath });
         continue;
       }
-      folderPaths.add(folderPath);
+      if (!folderPaths.has(folderKey)) {
+        folderPaths.set(folderKey, folderPath);
+      }
     }
   }
 
   if (folderPaths.size === 0) return;
 
   const updateFolder = async (folderPath: string): Promise<void> => {
-    if (failedFolderClaudeMdUpdates.get(project)?.has(folderPath)) {
+    if (failedFolderClaudeMdUpdates.get(project)?.has(getFolderComparisonKey(folderPath))) {
       logger.warn('FOLDER_INDEX', 'Retrying CLAUDE.md update for folder whose previous update failed', { folderPath, project });
     }
 
@@ -482,7 +570,7 @@ export async function updateFolderClaudeMdFiles(
   };
 
   const startedAt = Date.now();
-  await runWithConcurrency([...folderPaths], FOLDER_UPDATE_CONCURRENCY, updateFolder);
+  await runWithConcurrency([...folderPaths.values()], FOLDER_UPDATE_CONCURRENCY, updateFolder);
   logger.debug('FOLDER_INDEX', 'Finished CLAUDE.md updates', {
     project,
     folderCount: folderPaths.size,

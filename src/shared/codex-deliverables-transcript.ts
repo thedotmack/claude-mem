@@ -59,12 +59,67 @@ function linkDestination(text: string, start: number): { value: string; end: num
   return text[index] === ')' ? { value, end: index + 1 } : null;
 }
 
+/** Skip fenced examples at the top level or introduced by a list marker. */
+function stripFencedCodeBlocks(text: string): string {
+  const visible: string[] = [];
+  let fence: { character: string; length: number; indent: string } | null = null;
+  for (const line of text.split(/\r\n?|\n/)) {
+    // A nonblank line outside the list item ends its fence. Check closers relative to the item.
+    if (fence && !line.startsWith(fence.indent) && line.trim()) fence = null;
+    const listPrefix: string = fence?.indent ?? /^ {0,3}(?:[-+*]|\d{1,9}[.)]) {1,4}(?=[`~])/.exec(line)?.[0] ?? '';
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line.slice(listPrefix.length));
+    if (fence) {
+      if (marker && marker[1][0] === fence.character && marker[1].length >= fence.length && /^[ \t]*$/.test(marker[2])) {
+        fence = null;
+      }
+      continue;
+    }
+    if (marker && !(marker[1][0] === '`' && marker[2].includes('`'))) {
+      fence = { character: marker[1][0], length: marker[1].length, indent: ' '.repeat(listPrefix.length) };
+      continue;
+    }
+    visible.push(line);
+  }
+  return visible.join('\n');
+}
+
+/** Find the nearest same-line closer for each possible opener in one backward pass. */
+function inlineCodeEnds(text: string): Map<number, number> {
+  const ends = new Map<number, number>();
+  if (!text.includes('`')) return ends;
+  const nextEndByWidth = new Map<number, number>();
+  for (let index = text.length - 1; index >= 0; index--) {
+    if (text[index] === '\n') nextEndByWidth.clear();
+    if (text[index] !== '`') continue;
+
+    const end = index + 1;
+    while (index > 0 && text[index - 1] === '`') index--;
+    const start = index;
+    const width = end - start;
+
+    // In prose an odd number of backslashes escapes only the first tick.
+    // Inside code the backslashes are literal, so the full run can close a span.
+    while (index > 0 && text[index - 1] === '\\') index--;
+    const openerWidth = width - ((start - index) % 2);
+    const closer = nextEndByWidth.get(openerWidth);
+    if (closer !== undefined) ends.set(start, closer);
+    nextEndByWidth.set(width, end);
+  }
+  return ends;
+}
+
 /** Only links in the final answer count as offered output. The collector separately verifies file type, workspace and disk. */
 function finalAnswerPaths(text: string): string[] {
   const paths: string[] = [];
-  const visible = stripMemoryTags(text).replace(/(^|\n)(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n\2(?:\n|$)|$)/g, '\n');
-  const links = /\[[^\]\n]+\]\(\s*/g;
-  while (links.exec(visible) !== null) {
+  const visible = stripFencedCodeBlocks(stripMemoryTags(text));
+  const codeEnds = inlineCodeEnds(visible);
+  const links = /`+|\[[^\]\n]+\]\(\s*/g;
+  let match;
+  while ((match = links.exec(visible)) !== null) {
+    if (match[0][0] === '`') {
+      links.lastIndex = codeEnds.get(match.index) ?? links.lastIndex;
+      continue;
+    }
     const destination = linkDestination(visible, links.lastIndex);
     if (!destination) continue;
     links.lastIndex = destination.end;

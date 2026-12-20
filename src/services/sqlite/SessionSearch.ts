@@ -146,6 +146,12 @@ const MEMORY_FTS_TOKENIZER = 'unicode61';
 
 type AnyTermFtsTable = 'observations_fts' | 'session_summaries_fts';
 
+/** Keyword rows and whether FTS5 widened them from every word to any word. */
+export interface KeywordSearchResult<T> {
+  rows: T[];
+  widened: boolean;
+}
+
 /** Rows of an FTS table holding a word, and the table's row count, for one any-term query. */
 interface DocFrequency {
   rows: (word: string) => number;
@@ -918,6 +924,10 @@ export class SessionSearch {
   }
 
   searchObservations(query: string | undefined, options: SearchOptions = {}): ObservationSearchResult[] {
+    return this.searchObservationsWithMatch(query, options).rows;
+  }
+
+  searchObservationsWithMatch(query: string | undefined, options: SearchOptions = {}): KeywordSearchResult<ObservationSearchResult> {
     const params: any[] = [];
     const { limit = 50, offset = 0, orderBy = 'relevance', ...filters } = options;
     const { viewerSearch = false } = filters;
@@ -928,7 +938,7 @@ export class SessionSearch {
       if (!filterClause) {
         // No query text and no filters: nothing to match, so return an empty
         // result set rather than treating a benign empty search as an error.
-        return [];
+        return { rows: [], widened: false };
       }
 
       const orderClause = this.buildOrderClause(orderBy, false, undefined, epoch);
@@ -942,12 +952,15 @@ export class SessionSearch {
       `;
 
       params.push(limit, offset);
-      return (this.db.prepare(sql).all(...params) as Array<ObservationSearchResult & { metadata?: unknown }>)
-        .map(row => SessionSearch.projectObservationRow(row));
+      return {
+        rows: (this.db.prepare(sql).all(...params) as Array<ObservationSearchResult & { metadata?: unknown }>)
+          .map(row => SessionSearch.projectObservationRow(row)),
+        widened: false,
+      };
     }
 
     if (SessionSearch.UNSEGMENTED_SCRIPT.test(query) || (viewerSearch && viewerRecordIdText(query) !== undefined)) {
-      return this.searchObservationsBySubstring(query, filters, orderBy, limit, offset);
+      return { rows: this.searchObservationsBySubstring(query, filters, orderBy, limit, offset), widened: false };
     }
 
     if (this._fts5Available || this.canReadFtsIndex('observations_fts')) {
@@ -968,11 +981,16 @@ export class SessionSearch {
 
       if (viewerSearch) {
         const match = indexedMemorySubstringClause(this.db, 'observations', 'o', query, true);
-        const rows = this.searchFtsWithSubstrings<ObservationSearchResult & { metadata?: unknown }>(
+        const substringRows = this.searchFtsWithSubstrings<ObservationSearchResult & { metadata?: unknown }>(
           'observations_fts', 'observations o', 'o', match,
           filterClause, params, orderBy === 'relevance' ? undefined : orderClause, limit, offset,
-        ) ?? this.searchFtsAnyTerm<ObservationSearchResult & { metadata?: unknown }>(sql, query, params, limit, offset, 'observations_fts') ?? [];
-        return rows.map(row => SessionSearch.projectObservationRow(row));
+        );
+        if (substringRows) return { rows: substringRows.map(row => SessionSearch.projectObservationRow(row)), widened: false };
+        const anyTermRows = this.searchFtsAnyTerm<ObservationSearchResult & { metadata?: unknown }>(sql, query, params, limit, offset, 'observations_fts');
+        return {
+          rows: (anyTermRows ?? []).map(row => SessionSearch.projectObservationRow(row)),
+          widened: anyTermRows !== null,
+        };
       }
 
       let rows: Array<ObservationSearchResult & { metadata?: unknown }>;
@@ -984,24 +1002,31 @@ export class SessionSearch {
       }
       // An empty page past the end of real FTS matches stays empty.
       if (rows.length > 0 || (offset > 0 && this.db.prepare(sql).all(...params, 1, 0).length > 0)) {
-        return rows.map(row => SessionSearch.projectObservationRow(row));
+        return { rows: rows.map(row => SessionSearch.projectObservationRow(row)), widened: false };
       }
       // No FTS match at all. unicode61 folds a Latin run glued to ideographs (`payload优先使用LLM`)
       // into one token that no FTS term can reach, so answer by substring, the same way queries in
       // unsegmented scripts are answered. A query FTS already answers is never widened.
       const substringRows = this.searchObservationsBySubstring(query, filters, orderBy, limit, offset);
       if (substringRows.length > 0 || (offset > 0 && this.searchObservationsBySubstring(query, filters, orderBy, 1, 0).length > 0)) {
-        return substringRows;
+        return { rows: substringRows, widened: false };
       }
       // No row holds every term, as a token or as a substring: widen to any term, ranked by bm25.
       const anyTermRows = this.searchFtsAnyTerm<ObservationSearchResult & { metadata?: unknown }>(sql, query, params, limit, offset, 'observations_fts');
-      return anyTermRows ? anyTermRows.map(row => SessionSearch.projectObservationRow(row)) : substringRows;
+      if (anyTermRows) {
+        return { rows: anyTermRows.map(row => SessionSearch.projectObservationRow(row)), widened: true };
+      }
+      return { rows: substringRows, widened: false };
     }
 
-    return this.searchObservationsBySubstring(query, filters, orderBy, limit, offset);
+    return { rows: this.searchObservationsBySubstring(query, filters, orderBy, limit, offset), widened: false };
   }
 
   searchSessions(query: string | undefined, options: SearchOptions = {}): SessionSummarySearchResult[] {
+    return this.searchSessionsWithMatch(query, options).rows;
+  }
+
+  searchSessionsWithMatch(query: string | undefined, options: SearchOptions = {}): KeywordSearchResult<SessionSummarySearchResult> {
     const params: any[] = [];
     const { limit = 50, offset = 0, orderBy = 'relevance', ...filters } = options;
     const { viewerSearch = false } = filters;
@@ -1015,7 +1040,7 @@ export class SessionSearch {
       if (!filterClause) {
         // No query text and no filters: nothing to match, so return an empty
         // result set rather than treating a benign empty search as an error.
-        return [];
+        return { rows: [], widened: false };
       }
 
       const orderClause = orderBy === 'date_asc'
@@ -1031,11 +1056,11 @@ export class SessionSearch {
       `;
 
       params.push(limit, offset);
-      return this.db.prepare(sql).all(...params) as SessionSummarySearchResult[];
+      return { rows: this.db.prepare(sql).all(...params) as SessionSummarySearchResult[], widened: false };
     }
 
     if (SessionSearch.UNSEGMENTED_SCRIPT.test(query) || (viewerSearch && viewerRecordIdText(query) !== undefined)) {
-      return this.searchSessionsBySubstring(query, filters, orderBy, limit, offset);
+      return { rows: this.searchSessionsBySubstring(query, filters, orderBy, limit, offset), widened: false };
     }
 
     if (this._fts5Available || this.canReadFtsIndex('session_summaries_fts')) {
@@ -1064,10 +1089,13 @@ export class SessionSearch {
 
       if (viewerSearch) {
         const match = indexedMemorySubstringClause(this.db, 'session_summaries', 's', query, true);
-        return this.searchFtsWithSubstrings<SessionSummarySearchResult>(
+        const substringRows = this.searchFtsWithSubstrings<SessionSummarySearchResult>(
           'session_summaries_fts', 'session_summaries s', 's', match,
           filterClause, params, orderBy === 'relevance' ? undefined : orderClause, limit, offset,
-        ) ?? this.searchFtsAnyTerm<SessionSummarySearchResult>(sql, query, params, limit, offset, 'session_summaries_fts') ?? [];
+        );
+        if (substringRows) return { rows: substringRows, widened: false };
+        const anyTermRows = this.searchFtsAnyTerm<SessionSummarySearchResult>(sql, query, params, limit, offset, 'session_summaries_fts');
+        return { rows: anyTermRows ?? [], widened: anyTermRows !== null };
       }
 
       let rows: SessionSummarySearchResult[];
@@ -1078,17 +1106,18 @@ export class SessionSearch {
         throw error;
       }
       if (rows.length > 0 || (offset > 0 && this.db.prepare(sql).all(...params, 1, 0).length > 0)) {
-        return rows;
+        return { rows, widened: false };
       }
       // No FTS match at all: answer by substring, then widen to any term (see searchObservations).
       const substringRows = this.searchSessionsBySubstring(query, filters, orderBy, limit, offset);
       if (substringRows.length > 0 || (offset > 0 && this.searchSessionsBySubstring(query, filters, orderBy, 1, 0).length > 0)) {
-        return substringRows;
+        return { rows: substringRows, widened: false };
       }
-      return this.searchFtsAnyTerm<SessionSummarySearchResult>(sql, query, params, limit, offset, 'session_summaries_fts') ?? substringRows;
+      const anyTermRows = this.searchFtsAnyTerm<SessionSummarySearchResult>(sql, query, params, limit, offset, 'session_summaries_fts');
+      return anyTermRows ? { rows: anyTermRows, widened: true } : { rows: substringRows, widened: false };
     }
 
-    return this.searchSessionsBySubstring(query, filters, orderBy, limit, offset);
+    return { rows: this.searchSessionsBySubstring(query, filters, orderBy, limit, offset), widened: false };
   }
 
   /** Run FTS independently, merge the two legs by id, then page their union. */

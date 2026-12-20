@@ -93,7 +93,9 @@ export function readTranscriptSegment(db: Database, observation: SegmentObservat
   const empty = (mode: 'full' | 'scoped'): TranscriptSegment => ({
     observation_id: observation.id, prompt_number: promptNumber, mode, available: false, total_chunks: 0, omitted_chunks: 0, chunks: [],
   });
-  const queryTerms = new Set((searchText(query ?? '').match(WORD) ?? []).filter(term => term.length > 1));
+  // A single Han character can be a searchable term in unspaced text.
+  const queryTerms = new Set((searchText(query ?? '').match(WORD) ?? [])
+    .filter(term => term.length > 1 || /\p{Script=Han}/u.test(term)));
   const mode: 'full' | 'scoped' = queryTerms.size > 0 ? 'scoped' : 'full';
   if (promptNumber === null || promptNumber < 1) return empty(mode);
 
