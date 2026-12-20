@@ -1261,9 +1261,10 @@ export class WorkViewRoutes extends BaseRouteHandler {
     }
     // Only a live installer reads the request. With its terminal closed, a saved request would wait forever, so record
     // the stop instead: the page then shows its "Setup stopped." alert, whose Retry setup starts the installer again.
+    // The checkout it held open ends with it: one left here would keep Retry from asking the new installer for another.
     if (!hasActiveSetupSession(this.setupStatePath)) {
       const error = 'The setup program is no longer running, so it cannot open Cloud Sync. Retry setup in this page, or run npx claude-mem install --setup browser.';
-      this.saveSetupState({ ...state, installer: { stage: 'failed', error, updatedAt: new Date().toISOString() } }, res);
+      this.saveSetupState({ ...state, checkout: null, installer: { stage: 'failed', error, updatedAt: new Date().toISOString() } }, res);
       return;
     }
     const requests = (state.checkout?.requests ?? 0) + 1;

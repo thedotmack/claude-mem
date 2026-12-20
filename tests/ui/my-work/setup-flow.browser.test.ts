@@ -261,12 +261,15 @@ function fakeWorker(initialRun: object, setupChanges: object = {}, scanChanges: 
     if (route === 'POST /api/setup/choice') {
       const { openCheckout, ...choice } = body;
       const stage = choice.branch === 'home' ? 'home-ready' : state().alreadyPro ? 'go-kept-existing-pro' : 'go-awaiting-checkout';
-      reportSetup({ choice, installer: { stage }, checkout: openCheckout ? { state: 'waiting', error: null } : null });
+      // As the worker does: the same choice keeps the checkout it already has, so a stale one would never reopen.
+      const { chosenAt: _chosenAt, ...saved } = (state() as any).choice ?? {};
+      const kept = Bun.deepEquals(saved, choice) ? state().checkout : null;
+      reportSetup({ choice, installer: { stage }, checkout: kept ?? (openCheckout ? { state: 'waiting', error: null } : null) });
       return Response.json(state());
     }
     if (route === 'POST /api/setup/checkout') {
       // As the worker does: with no live installer it records the stop instead of a request nothing would read.
-      if (!installerAlive) reportSetup({ installer: { stage: 'failed', error: 'The setup program is no longer running, so it cannot open Cloud Sync.' } });
+      if (!installerAlive) reportSetup({ checkout: null, installer: { stage: 'failed', error: 'The setup program is no longer running, so it cannot open Cloud Sync.' } });
       else reportSetup({ checkout: { state: 'requested', requests: ((state() as any).checkout?.requests ?? 0) + 1, error: null } });
       return Response.json(state());
     }
