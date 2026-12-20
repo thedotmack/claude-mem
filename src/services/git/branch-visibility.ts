@@ -56,6 +56,15 @@ const CACHE_LIMIT = 32;
 const landedVerdicts = new Map<string, boolean>();
 /** Memory bound: the verdicts of as many HEADs as `cache` holds. */
 const LANDED_VERDICT_LIMIT = CACHE_LIMIT * MAX_LANDED_CHECKS;
+/**
+ * A tip git could not judge (an error, such as a damaged object or a full disk)
+ * is asked again only after this long. Asking on every read ran the failing
+ * merge, and rewrote its objects, each time (#7531). A minute, because the
+ * cause can be temporary and the branch stays hidden meanwhile.
+ */
+const LANDED_RETRY_BACKOFF_MS = 60_000;
+/** Keys whose check failed, and when each may be asked again. */
+const landedRetryAfter = new Map<string, number>();
 
 const SCRATCH_PREFIX = 'claude-mem-merge-tree-';
 /** A check ends within a few GIT_TIMEOUT_MS; a folder this old belongs to one that was cut off. */
@@ -158,16 +167,23 @@ function liveOtherBranchTips(forEachRef: string, currentRef: string, headSha: st
 async function landedTips(repoRoot: string, headSha: string, tips: string[]): Promise<string[]> {
   const checked = tips.slice(0, MAX_LANDED_CHECKS);
   const verdictKey = (tip: string) => `${repoRoot}\0${headSha}\0${tip}`;
-  const unknown = checked.filter(tip => !landedVerdicts.has(verdictKey(tip)));
+  const now = Date.now();
+  const unknown = checked.filter(tip => !landedVerdicts.has(verdictKey(tip)) && (landedRetryAfter.get(verdictKey(tip)) ?? 0) <= now);
   if (unknown.length > 0) {
     for (const [tip, landed] of await checkLanded(repoRoot, headSha, unknown)) {
       landedVerdicts.set(verdictKey(tip), landed);
+    }
+    for (const tip of unknown) {
+      if (!landedVerdicts.has(verdictKey(tip))) landedRetryAfter.set(verdictKey(tip), Date.now() + LANDED_RETRY_BACKOFF_MS);
     }
   }
   const landed = checked.filter(tip => landedVerdicts.get(verdictKey(tip)));
   for (const key of landedVerdicts.keys()) {
     if (landedVerdicts.size <= LANDED_VERDICT_LIMIT) break;
     landedVerdicts.delete(key);
+  }
+  for (const [key, retryAt] of landedRetryAfter) {
+    if (retryAt <= now || landedRetryAfter.size > LANDED_VERDICT_LIMIT) landedRetryAfter.delete(key);
   }
   return landed;
 }
@@ -238,7 +254,7 @@ export async function sweepStaleMergeTreeScratch(now = Date.now()): Promise<numb
   return removed;
 }
 
-/** A verdict for each tip git could judge; a tip it could not (an error, or another check holds the question) is left out. */
+/** A verdict for each tip git could judge; a tip it could not (an error, or another check holds the question) is left out, and asked again after a back-off. */
 async function checkLanded(repoRoot: string, headSha: string, tips: string[]): Promise<Map<string, boolean>> {
   const verdicts = new Map<string, boolean>();
   const [headTree, objects, drivers] = await Promise.all([
@@ -453,4 +469,5 @@ export function setGitTimeoutForTests(timeoutMs = GIT_TIMEOUT_MS): void {
 export function resetBranchScopeCacheForTests(): void {
   cache.clear();
   landedVerdicts.clear();
+  landedRetryAfter.clear();
 }

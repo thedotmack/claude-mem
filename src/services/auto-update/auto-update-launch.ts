@@ -71,6 +71,8 @@ import {
   AUTO_UPDATE_INSTALLER_DEADLINE_MS,
   AUTO_UPDATE_SUPERVISOR_DEADLINE_MS,
   AUTO_UPDATE_WORKER_STARTUP_CEILING_MS,
+  AWAKE_TIME_TICK_MS,
+  autoUpdateInstallerWallClockLimitMs,
   INSTALLER_EXIT_AFTER_KILL_WAIT_MS,
   WORKER_PID_CAPTURE_TIMEOUT_MS,
 } from './auto-update-deadlines.js';
@@ -543,6 +545,7 @@ export function productionAutoUpdateApplyDeps(options: { port: number; logPath: 
       return runAutoUpdateInstaller(invocation.invocation, {
         logPath,
         deadlineMs: AUTO_UPDATE_INSTALLER_DEADLINE_MS,
+        wallClockLimitMs: autoUpdateInstallerWallClockLimitMs(Date.now() - attemptStartedAt),
         runFolderName: autoUpdateInstallerRunFolderName(attemptStartedAt, version),
       });
     },
@@ -1019,7 +1022,10 @@ function invocationRunsClaudeMem(invocation: CommandInvocation): boolean {
 
 export interface AutoUpdateInstallerOptions {
   logPath: string;
+  /** How long the installer may run while the machine is awake (startAwakeTimeDeadline). */
   deadlineMs: number;
+  /** The longest it may run by the wall clock, sleep included (autoUpdateInstallerWallClockLimitMs). Without it, no longer than deadlineMs. */
+  wallClockLimitMs?: number;
   /** The run's own folder in the installer folder (autoUpdateInstallerRunFolderName), made new for it. */
   runFolderName: string;
   /** Kill the installer's tree at the deadline (kill-process-tree.ts killProcessTree). */
@@ -1059,6 +1065,7 @@ export async function runAutoUpdateInstaller(invocation: CommandInvocation, opti
   const spawnImplementation = options.spawnImplementation ?? spawnHidden;
   const killTree = options.killProcessTree ?? ((pid: number) => killProcessTree(pid));
   const exitAfterKillWaitMs = options.exitAfterKillWaitMs ?? INSTALLER_EXIT_AFTER_KILL_WAIT_MS;
+  const wallClockLimitMs = options.wallClockLimitMs ?? options.deadlineMs;
   const deadlineSeconds = Math.round(options.deadlineMs / MILLISECONDS_PER_SECOND);
   mkdirSync(path.dirname(options.logPath), { recursive: true });
   const appendToLog = (line: string): void => {
@@ -1092,13 +1099,13 @@ export async function runAutoUpdateInstaller(invocation: CommandInvocation, opti
 
   return new Promise<AutoUpdateInstallerRun>((resolve) => {
     let settled = false;
-    let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+    let stopDeadline = (): void => {};
     // Resolves first, so nothing after it can leave the run unsettled; the
     // log calls after it never throw.
     const settle = (run: AutoUpdateInstallerRun, logLine: string): void => {
       if (settled) return;
       settled = true;
-      clearTimeout(deadlineTimer);
+      stopDeadline();
       resolve(run);
       closeLog();
       appendToLog(logLine);
@@ -1167,7 +1174,7 @@ export async function runAutoUpdateInstaller(invocation: CommandInvocation, opti
       settle({ kind: 'timed-out', deadlineMs: options.deadlineMs, killError, installerPid, installerStillRunning },
         `installer ran past its ${deadlineSeconds} s deadline; ${killNote}; ${installerStillRunning ? `pid ${installerPid} was still running ${exitAfterKillWaitMs} ms later` : 'it exited'}`);
     };
-    deadlineTimer = setTimeout(() => {
+    stopDeadline = startAwakeTimeDeadline({ deadlineMs: options.deadlineMs, wallClockLimitMs }, () => {
       if (settled) return;
       deadlinePassed = true;
       killAtDeadline().catch((error: unknown) => {
@@ -1178,8 +1185,35 @@ export async function runAutoUpdateInstaller(invocation: CommandInvocation, opti
         settle({ kind: 'timed-out', deadlineMs: options.deadlineMs, killError: errorMessageOf(error), installerPid: child.pid ?? null, installerStillRunning: child.pid !== undefined && !childExited },
           `installer ran past its ${deadlineSeconds} s deadline; its deadline handling failed: ${errorMessageOf(error)}`);
       });
-    }, options.deadlineMs);
+    });
   });
+}
+
+/**
+ * Call `onPassed` once the machine has been awake for `deadlineMs`, or once
+ * `wallClockLimitMs` has passed by the wall clock. Returns how to stop it.
+ *
+ * One long timer would count sleep: macOS's monotonic clock, which Bun's
+ * timers read, keeps running while a Mac sleeps. A Mac that slept during an
+ * update woke past the whole deadline, and its working installer was killed
+ * (14.1% of updates on US Macs between 1 and 7 at night against 5.5% by day,
+ * 14 days to 2026-12-20). So
+ * the time is counted in short ticks, and a sleep adds at most one of them.
+ */
+function startAwakeTimeDeadline(limits: { deadlineMs: number; wallClockLimitMs: number }, onPassed: () => void): () => void {
+  const startedAt = Date.now();
+  let awakeMsLeft = limits.deadlineMs;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const scheduleNextTick = (): void => {
+    const tickMs = Math.min(AWAKE_TIME_TICK_MS, awakeMsLeft);
+    timer = setTimeout(() => {
+      awakeMsLeft -= tickMs;
+      if (awakeMsLeft <= 0 || Date.now() - startedAt >= limits.wallClockLimitMs) onPassed();
+      else scheduleNextTick();
+    }, tickMs);
+  };
+  scheduleNextTick();
+  return () => clearTimeout(timer);
 }
 
 /** Whether `promise` settles within `timeoutMs`; the timer never outlives the answer. */

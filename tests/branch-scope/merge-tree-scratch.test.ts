@@ -165,6 +165,34 @@ describe('temporary merge folders', () => {
       expect(folders()).toEqual([]);
     }, 30_000);
 
+    it('a merge git could not judge is not run on every read, and is asked again at a new HEAD', async () => {
+      wrapGit('exit 128');
+      const now = Date.now();
+      // Past the 2 s result cache, so the second read asks again.
+      for (const at of [now, now + 60_000]) {
+        expect((await resolveBranchScope(dir, { now: at }))?.hiddenCommitShas).toEqual([feature]);
+      }
+      expect(merges()).toBe(1);
+
+      commit('more-main-work');
+      expect((await resolveBranchScope(dir))?.hiddenCommitShas).toEqual([feature]);
+      expect(merges()).toBe(2);
+      expect(folders()).toEqual([]);
+    }, 30_000);
+
+    it('a merge git could not judge is asked again once the back-off has passed', async () => {
+      wrapGit('exit 128');
+      const now = Date.now();
+      await resolveBranchScope(dir, { now });
+      const clock = spyOn(Date, 'now').mockReturnValue(now + 120_000);
+      try {
+        await resolveBranchScope(dir, { now: now + 120_000 });
+      } finally {
+        clock.mockRestore();
+      }
+      expect(merges()).toBe(2);
+    }, 30_000);
+
     it.skipIf(process.getuid?.() === 0)('a folder that cannot be deleted does not cost the answer', async () => {
       git('merge', '-q', '--squash', 'feature');
       git('commit', '-q', '-m', 'Feature (#1)');
