@@ -37,6 +37,8 @@ The command reads the note again. A mismatch stops the request. Only the approve
 
 ## Verify and disconnect
 
-The local smoke test returned the sample phrase from the worker. Tests used simulated search responses, including a provider failure. A live account search still needs verification. Check the exact phrase, key, credits and network if search fails. Requests time out after four seconds without automatic retries. A timeout can still incur a charge.
+**Verification limit.** The local preview returned the sample phrase from the worker. Tests simulated both successful and failed Search API responses. No live Perplexity search was performed because the API request is billable.
+
+Check the exact phrase, key, credits and network if search fails. Requests time out after four seconds without automatic retries. A timeout can still incur a charge.
 
 Unset the variables above and `PERPLEXITY_API_KEY`. Revoke a dedicated test key in the provider dashboard. Local observations remain unchanged.

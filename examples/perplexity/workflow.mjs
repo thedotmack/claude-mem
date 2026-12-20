@@ -22,7 +22,7 @@ function worker(env, path, body) {
 async function recall(env) {
   const project = env.CM_PROJECT;
   const id = Number(env.CM_NOTE_ID);
-  if (!project || !/^[\w.-]+$/.test(project) || !Number.isSafeInteger(id) || id < 1) {
+  if (!project?.trim() || !Number.isSafeInteger(id) || id < 1) {
     throw Error('Select a project and note');
   }
   const rows = await worker(env, '/api/observations/batch', { ids: [id], project, projects: [project] });

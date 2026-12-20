@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { run } from './workflow.mjs';
 
 const note = { id: 7, project: 'demo', narrative: 'Node.js release schedule' };
 const env = {
@@ -8,18 +9,23 @@ const env = {
   PERPLEXITY_API_KEY: 'test-key',
 };
 
-function mockWorker(t, rows = [note], other) {
+function mockWorker(t, rows = [note], other, project = note.project) {
   return t.mock.method(globalThis, 'fetch', async (url, options) => {
     assert.equal(options.redirect, 'error');
     assert.ok(options.signal);
     const body = JSON.parse(options.body);
     if (url !== 'http://127.0.0.1:37777/api/observations/batch') return other(url, body, options.headers);
     assert.equal(options.headers['X-Claude-Mem-Token'], 'local-only');
-    assert.deepEqual(body, { ids: [7], project: 'demo', projects: ['demo'] });
+    assert.deepEqual(body, { ids: [7], project, projects: [project] });
     return Response.json(rows);
   });
 }
-import { run } from './workflow.mjs';
+
+test('preview preserves the full org/repo project name', async t => {
+  const project = 'org/repo';
+  mockWorker(t, [{ ...note, project }], undefined, project);
+  assert.deepEqual(await run({ ...env, CM_PROJECT: project }, 'preview'), { text: note.narrative });
+});
 
 test('preview stays local and changed or private notes cannot leave the worker', async t => {
   const rows = [note];
@@ -29,8 +35,13 @@ test('preview stays local and changed or private notes cannot leave the worker',
     rows[0] = { ...note, ...patch };
     await assert.rejects(run(env, 'search'));
   }
-  await assert.rejects(run({ ...env, APPROVED_TEXT: undefined }, 'search'));
-  assert.equal(spy.mock.callCount(), 6);
+  assert.equal(spy.mock.callCount(), 5);
+});
+
+test('missing approval stops a valid public note before Search', async t => {
+  const spy = mockWorker(t);
+  await assert.rejects(run({ ...env, APPROVED_TEXT: undefined }, 'search'), /Check approval and API key/);
+  assert.equal(spy.mock.callCount(), 1);
 });
 
 test('no automatic retry on provider failure', async t => {
