@@ -114,7 +114,8 @@ function confirm(root, attempt, choice, now) {
       return true;
     }
     if (!holds(db, attempt)) return false;
-    db.run('INSERT INTO events VALUES (?, ?)', attempt.kind, now);
+    // Recorded when the panel appears, then again with its final result.
+    db.run('INSERT OR IGNORE INTO events VALUES (?, ?)', attempt.kind, now);
     return true;
   });
 }
@@ -291,7 +292,9 @@ async function offer(root, compact, codex, runner, consent) {
     const entry = runner && fs.existsSync(runner) ? [runner, '--wrapped-panel'] : [join(__dirname, 'announcement-panel.mjs')];
     const panel = spawn(process.execPath, ['--no-env-file', ...entry,
       host, command, '', '', compact ? 'compact' : '', 'prepare'], {
-      cwd: __dirname, env: { ...process.env, CLAUDE_MEM_DATA_DIR: root }, detached: true, windowsHide: true, stdio: 'ignore',
+      // This can outlive an update, which deletes the plugin folder. Windows
+      // refuses that while the folder is a running process's working directory.
+      cwd: root, env: { ...process.env, CLAUDE_MEM_DATA_DIR: root }, detached: true, windowsHide: true, stdio: 'ignore',
     });
     panel.on('error', () => note('helper_failed'));
     panel.unref();

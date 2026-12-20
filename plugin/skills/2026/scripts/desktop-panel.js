@@ -381,12 +381,15 @@ function run(args) {
   let shown = false;
   const opened = Date.now();
   let checkLayout = opened + 500;
-  let checkOwner = 0, hidden = false;
+  let checkOwner = 0, hidden = false, wasActive = true;
   while (!result) {
     const now = Date.now();
-    if (now >= checkOwner) {
+    // Reading the front app is cheap, so switching apps is noticed at once.
+    // Listing every window takes about 20 ms, and this can run for days.
+    const active = front() === host && Number($.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier) === pid;
+    if (now >= checkOwner || active !== wasActive) {
+      wasActive = active;
       if (parent && Number($.getppid()) !== parent) break;
-      const active = front() === host && Number($.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier) === pid;
       const state = ownerState(pid, owner, active);
       if (state === 'gone') break;
       if (state !== 'front') {
@@ -403,10 +406,11 @@ function run(args) {
         hidden = false;
         checkLayout = 0;
       }
-      checkOwner = now + (hidden ? 350 : 125);
+      checkOwner = now + (active ? 500 : 5000);
     }
     if (hidden) {
-      $.NSThread.sleepForTimeInterval(0.15);
+      // Keep the run loop turning. NSWorkspace updates arrive through it.
+      nextEvent(0.15);
       continue;
     }
     if (!shown && panel.isVisible && (Number(panel.occlusionState) & Number($.NSWindowOcclusionStateVisible))) {

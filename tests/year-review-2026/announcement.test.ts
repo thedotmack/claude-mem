@@ -1,5 +1,5 @@
 import { afterEach, expect, test, setSystemTime } from 'bun:test';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -494,6 +494,58 @@ test.skipIf(process.platform !== 'darwin')('a visible panel retired by another c
   expect(child.status).toBe(0);
   expect(JSON.parse(child.stdout)).toEqual(['visible', ['visible', 'shown']]);
 }, 8000);
+test.skipIf(process.platform !== 'darwin')('a panel cut off by a restart still uses its reminder', () => {
+  const root = nativeProfile();
+  const scripts = join(root, 'skill', 'scripts');
+  cpSync(base, join(root, 'skill'), { recursive: true });
+  fill(root, 12);
+  writeFileSync(join(scripts, 'desktop-panel.js'), `ObjC.import('Foundation');
+    function run() {
+      $.NSFileHandle.fileHandleWithStandardOutput.writeData($('visible\\n').dataUsingEncoding($.NSUTF8StringEncoding));
+      $.NSThread.sleepForTimeInterval(0.4);
+      return 'shown';
+    }`);
+  const child = spawnSync(process.execPath, ['--no-env-file', '-e', `
+    Date.now = () => ${now};
+    const {showPanel} = await import(${JSON.stringify(join(scripts, 'announcement-panel.mjs'))});
+    await showPanel(['com.openai.codex','$claude-mem:2026','','','','prepare'], () => process.exit(7));
+  `], {
+    env: { PATH: process.env.PATH, HOME: root, USERPROFILE: root, CLAUDE_MEM_DATA_DIR: root, CMEM_REVIEW_NO_OPEN: '1' },
+    encoding:'utf8', timeout: 6000,
+  });
+  expect(child.status).toBe(7);
+  // Past the abandoned lease, the welcome the user already saw must not return.
+  expect(campaign.claim(root, false, now + 80000)).toBe('');
+  expect(campaign.claim(root, false, now + 2 * day)).toBe('discovery');
+}, 8000);
+
+test.skipIf(process.platform !== 'darwin')('an open panel never works from the plugin folder an update has to delete', async () => {
+  const root = nativeProfile();
+  const scripts = join(root, 'skill', 'scripts');
+  cpSync(base, join(root, 'skill'), { recursive: true });
+  writeFileSync(join(scripts, 'launch.json'), JSON.stringify({ postUrl: post }));
+  fill(root, 12);
+  writeFileSync(join(scripts, 'desktop-panel.js'), `ObjC.import('Foundation');
+    function run() {
+      $.NSFileManager.defaultManager.currentDirectoryPath
+        .writeToFileAtomicallyEncodingError(${JSON.stringify(join(root, 'native-folder'))}, true, $.NSUTF8StringEncoding, null);
+      return 'skip';
+    }`);
+  const runner = join(root, 'runner.mjs');
+  writeFileSync(runner, `import {writeFileSync} from 'node:fs';
+    const folder = process.cwd();
+    Date.now = () => ${now};
+    const {showPanel} = await import(${JSON.stringify(join(scripts, 'announcement-panel.mjs'))});
+    await showPanel(process.argv.slice(3));
+    writeFileSync(${JSON.stringify(join(root, 'helper-folder'))}, folder);`);
+  process.env.CLAUDE_CODE_ENTRYPOINT = 'claude-desktop';
+  await require(join(scripts, 'announcement.cjs')).offer(root, false, false, runner, () => false);
+  for (let i = 0; i < 100 && !existsSync(join(root, 'helper-folder')); i++) await Bun.sleep(50);
+  const folder = realpathSync(root);
+  expect(realpathSync(readFileSync(join(root, 'helper-folder'), 'utf8'))).toBe(folder);
+  expect(realpathSync(readFileSync(join(root, 'native-folder'), 'utf8'))).toBe(folder);
+}, 8000);
+
 test('an invitation that never becomes visible does not repeat the hook line every session', async () => {
   const root = nativeProfile();
   // A throwaway skill whose panel helper never reports a display.

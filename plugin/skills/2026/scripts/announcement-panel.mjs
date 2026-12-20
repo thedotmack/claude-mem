@@ -21,7 +21,9 @@ export function showPanel(argv, onResult = () => false) {
 function waitForPanel(executable, args, alive, displayed) {
   return new Promise(resolve => {
     const child = spawn(executable, args, {
-      cwd: import.meta.dir, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
+      // Never sit in the plugin folder: Windows cannot delete a working
+      // directory in use, so an open panel would fail every update.
+      cwd: dataDir(), windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
     });
     let text = '', visible = false;
     const watchdog = setTimeout(() => { if (!visible) child.kill(); }, 20000);
@@ -74,6 +76,9 @@ async function present(argv, onResult, confirm, renew) {
   let visible = false;
   const result = await waitForPanel(executable, args, alive, () => {
     visible = true;
+    // The panel can stay open for days. Use up the reminder now, so a restart
+    // that ends the helper early cannot bring the same invitation back.
+    try { confirm('shown'); } catch { /* the final result records it */ }
     onResult('visible', layout);
   });
   // A competing recap, campaign expiry or a replaced reservation can
