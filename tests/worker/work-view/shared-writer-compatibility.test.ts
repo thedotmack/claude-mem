@@ -29,6 +29,7 @@ async function runOwnerGoals(f: ReturnType<typeof fixture>, shared: boolean) {
   writeFileSync(join(f.directory, 'goals.json'), JSON.stringify({ generated_at: '2026-11-01T10:00:00Z', human_summary: 'Keep tests fast.', focus_areas: [], asks: [],
     rules: [{ then: 'Keep tests fast.', when: '', evidence: [{ at: '2026-11-01 10:00', quote: 'Please keep tests fast.' }] }] }));
   let sharedCalls = 0;
+  const childExit = Promise.withResolvers<void>();
   const server = Bun.serve({ port: 0, hostname: '127.0.0.1', async fetch(request) {
     const path = new URL(request.url).pathname;
     if (path === '/api/work-view') return Response.json({ goals: null, focusAreas: [], ...(shared ? { sharedPersistenceVersion: 1 } : {}) });
@@ -41,21 +42,23 @@ async function runOwnerGoals(f: ReturnType<typeof fixture>, shared: boolean) {
       sharedCalls++;
       // The endpoint has committed the accepted update, but its caller never receives an acknowledgement.
       f.adapter.beforeWrite(body.file, body.value);
-      await Bun.sleep(400);
+      await childExit.promise;
       return Response.json({ saved: true });
     }
     return new Response('not found', { status: 404 });
   } });
   disposals.push(() => server.stop(true));
   const python = await resolvePythonCommand();
-  // Keep this real HTTP timeout bounded without changing the production timeout.
-  const driver = `import runpy,sys,urllib.request\noriginal=urllib.request.urlopen\nurllib.request.urlopen=lambda request,timeout=30: original(request,timeout=0.1)\nsys.argv=sys.argv[1:]\nrunpy.run_path(sys.argv[0],run_name='__main__')`;
+  // Only the write that is never acknowledged gets a short timeout. The other requests keep the
+  // production timeout, so a busy machine cannot fail them.
+  const driver = `import runpy,sys,urllib.request\noriginal=urllib.request.urlopen\nurllib.request.urlopen=lambda request,timeout=30: original(request,timeout=1 if request.full_url.endswith('/api/work-view/shared-ledger') else timeout)\nsys.argv=sys.argv[1:]\nrunpy.run_path(sys.argv[0],run_name='__main__')`;
   const child = Bun.spawn([python.command, ...python.args, '-c', driver,
     resolve('plugin/skills/owner-goals/scripts/save_goals.py'), '--goals', join(f.directory, 'goals.json'), '--prompts', join(f.directory, 'prompts.md')], {
     env: { ...process.env, PYTHONUTF8: '1', CLAUDE_MEM_DATA_DIR: f.directory, CLAUDE_MEM_WORKER_HOST: '127.0.0.1', CLAUDE_MEM_WORKER_PORT: String(server.port) },
     stdout: 'pipe', stderr: 'pipe',
   });
   const [stdout, stderr, exitCode] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+  childExit.resolve();
   return { stdout, stderr, exitCode, sharedCalls };
 }
 
