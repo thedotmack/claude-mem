@@ -118,7 +118,7 @@ export function feedEnding({ rowCount, loadedCount = rowCount, isLoading, hasMor
  */
 function searchableText(item: FeedItem): string {
   const parts = item.itemType === 'observation'
-    ? [item.title, item.subtitle, item.narrative, ...parseStoredStringList(item.facts), ...parseStoredStringList(item.concepts),
+    ? [item.title, item.subtitle, item.narrative, item.text, ...parseStoredStringList(item.facts), ...parseStoredStringList(item.concepts),
       ...parseStoredStringList(item.files_read), ...parseStoredStringList(item.files_modified), item.project, item.type]
     : item.itemType === 'summary'
       ? [item.request, item.investigated, item.learned, item.completed, item.next_steps, item.notes, item.project]

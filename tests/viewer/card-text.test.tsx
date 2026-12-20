@@ -2,6 +2,7 @@ import { describe, expect, it } from 'bun:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { RecordRow, observationText, recordTitle } from '../../src/ui/viewer/components/RecordRow';
+import { matchesSearch } from '../../src/ui/viewer/utils/feed-display';
 import { KIND_LOOK } from '../../src/ui/viewer/components/RecordKind';
 import type { FeedItem, Observation, UserPrompt } from '../../src/ui/viewer/types';
 
@@ -40,6 +41,21 @@ describe('Copy text on an observation (G4, PR #6229 review)', () => {
       'Observation title words', 'Subtitle words', 'Narrative words',
       '<Facts>\n- fact alpha\n- fact beta', 'concept-zeta', '<read:> src/read-only-file.ts', '<modified:> src/modified-only-file.ts',
     ].join('\n\n'));
+  });
+
+  it('shows, copies and finds the body of a text-only observation', () => {
+    const item = { ...observation, itemType: 'observation' as const, title: null, subtitle: null, narrative: null,
+      text: 'Orchid & violet', facts: null, concepts: null, files_read: null, files_modified: null };
+    const html = renderToStaticMarkup(<RecordRow item={item} open onToggle={() => {}} />);
+    expect(html).toContain('Orchid &amp; violet');
+    expect(observationText(item, english => english)).toBe('Orchid & violet');
+    expect(matchesSearch(item, 'violet')).toBe(true);
+  });
+
+  it('keeps distinct observation text without repeating the narrative', () => {
+    const copy = (text: string | null) => observationText({ ...observation, text }, english => english);
+    expect(copy('Other words')).toContain('Narrative words\n\nOther words');
+    expect(copy(observation.narrative)).toBe(copy(null));
   });
 
   it('leaves out what the observation does not have', () => {
