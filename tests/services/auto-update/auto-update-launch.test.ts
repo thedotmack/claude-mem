@@ -35,7 +35,7 @@ import {
   type StartedAutoUpdateProcess,
 } from '../../../src/services/auto-update/auto-update-launch.js';
 import { AutoUpdateLaunchError, NPM_PUBLIC_REGISTRY_URL, npmVersionMetadataUrl } from '../../../src/services/auto-update/auto-update-check.js';
-import { AUTO_UPDATE_INSTALLER_DEADLINE_MS, AUTO_UPDATE_SUPERVISOR_DEADLINE_MS, WORKER_PID_CAPTURE_TIMEOUT_MS } from '../../../src/services/auto-update/auto-update-deadlines.js';
+import { AUTO_UPDATE_INSTALLER_DEADLINE_MS, AUTO_UPDATE_SUPERVISOR_DEADLINE_MS, WORKER_PID_CAPTURE_TIMEOUT_MS, autoUpdateInstallerWallClockLimitMs } from '../../../src/services/auto-update/auto-update-deadlines.js';
 import { AUTO_UPDATE_LIVE_SUPERVISOR_CEILING_MS, autoUpdateStatePath, defaultAutoUpdateState, type AutoUpdateState } from '../../../src/services/auto-update/auto-update-state.js';
 import { LATEST_SCHEMA_VERSION } from '../../../src/services/sqlite/connection.js';
 import type { PidInfo } from '../../../src/supervisor/process-registry.js';
@@ -695,6 +695,7 @@ describe('runAutoUpdateInstaller', () => {
     const run = runAutoUpdateInstaller(commandInvocation('npm-like', []), {
       logPath: freshLogPath(),
       deadlineMs: AUTO_UPDATE_INSTALLER_DEADLINE_MS,
+      wallClockLimitMs: autoUpdateInstallerWallClockLimitMs(0),
       runFolderName: RUN_FOLDER_NAME,
       spawnImplementation: (() => child) as never,
       killProcessTree: async (pid) => { killed.push(pid); child.emit('exit', null, 'SIGKILL'); },

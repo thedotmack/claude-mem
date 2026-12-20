@@ -68,10 +68,10 @@ import {
 import { AutoUpdateLaunchError, fetchJsonWithTimeout, INSTALLED_VERSION_PATTERN, NPM_PUBLIC_REGISTRY_URL, readNpmPublication, RELEASE_VERSION_PATTERN } from './auto-update-check.js';
 import {
   AUTO_UPDATE_INSTALLER_DEADLINE_MS,
-  AUTO_UPDATE_INSTALLER_WALL_CLOCK_LIMIT_MS,
   AUTO_UPDATE_SUPERVISOR_DEADLINE_MS,
   AUTO_UPDATE_WORKER_STARTUP_CEILING_MS,
   AWAKE_TIME_TICK_MS,
+  autoUpdateInstallerWallClockLimitMs,
   INSTALLER_EXIT_AFTER_KILL_WAIT_MS,
   WORKER_PID_CAPTURE_TIMEOUT_MS,
 } from './auto-update-deadlines.js';
@@ -544,6 +544,7 @@ export function productionAutoUpdateApplyDeps(options: { port: number; logPath: 
       return runAutoUpdateInstaller(invocation.invocation, {
         logPath,
         deadlineMs: AUTO_UPDATE_INSTALLER_DEADLINE_MS,
+        wallClockLimitMs: autoUpdateInstallerWallClockLimitMs(Date.now() - attemptStartedAt),
         runFolderName: autoUpdateInstallerRunFolderName(attemptStartedAt, version),
       });
     },
@@ -977,7 +978,7 @@ export interface AutoUpdateInstallerOptions {
   logPath: string;
   /** How long the installer may run while the machine is awake (startAwakeTimeDeadline). */
   deadlineMs: number;
-  /** The longest it may run by the wall clock, sleep included (AUTO_UPDATE_INSTALLER_WALL_CLOCK_LIMIT_MS gives the reason). */
+  /** The longest it may run by the wall clock, sleep included (autoUpdateInstallerWallClockLimitMs). Without it, no longer than deadlineMs. */
   wallClockLimitMs?: number;
   /** The run's own folder in the installer folder (autoUpdateInstallerRunFolderName), made new for it. */
   runFolderName: string;
@@ -1018,7 +1019,7 @@ export async function runAutoUpdateInstaller(invocation: CommandInvocation, opti
   const spawnImplementation = options.spawnImplementation ?? spawnHidden;
   const killTree = options.killProcessTree ?? ((pid: number) => killProcessTree(pid));
   const exitAfterKillWaitMs = options.exitAfterKillWaitMs ?? INSTALLER_EXIT_AFTER_KILL_WAIT_MS;
-  const wallClockLimitMs = options.wallClockLimitMs ?? AUTO_UPDATE_INSTALLER_WALL_CLOCK_LIMIT_MS;
+  const wallClockLimitMs = options.wallClockLimitMs ?? options.deadlineMs;
   const deadlineSeconds = Math.round(options.deadlineMs / MILLISECONDS_PER_SECOND);
   mkdirSync(path.dirname(options.logPath), { recursive: true });
   const appendToLog = (line: string): void => {

@@ -219,14 +219,18 @@ export const AUTO_UPDATE_SUPERVISOR_DEADLINE_MS = autoUpdateSupervisorDeadlineMs
 export const AWAKE_TIME_TICK_MS = 5_000;
 
 /**
- * The longest one installer run may take by the wall clock, sleep included.
- * The worker gives up on an attempt after AUTO_UPDATE_LIVE_SUPERVISOR_CEILING_MS
- * even while its supervisor lives, and may then start another installer, so a
- * run that slept ends early enough for the rest of its attempt to fit before
- * that. Never below the deadline itself, for a machine whose
- * CLAUDE_MEM_INSTALL_TIMEOUT_MS makes the attempt longer than the ceiling.
+ * The longest one installer run may take by the wall clock, sleep included,
+ * when its attempt is already `attemptAgeMs` old. The worker gives up on an
+ * attempt after AUTO_UPDATE_LIVE_SUPERVISOR_CEILING_MS even while its
+ * supervisor lives, and may then start another installer. So a run that slept
+ * ends while a whole supervisor run still fits before that, counted from the
+ * attempt's start: the target's installer and the restore share the time.
+ * A run always gets its deadline, so a restore that starts late is not cut
+ * off at once and the install left half-switched.
  */
-export const AUTO_UPDATE_INSTALLER_WALL_CLOCK_LIMIT_MS = Math.max(
-  AUTO_UPDATE_INSTALLER_DEADLINE_MS,
-  AUTO_UPDATE_LIVE_SUPERVISOR_CEILING_MS - AUTO_UPDATE_SUPERVISOR_DEADLINE_MS,
-);
+export function autoUpdateInstallerWallClockLimitMs(attemptAgeMs: number): number {
+  return Math.max(
+    AUTO_UPDATE_INSTALLER_DEADLINE_MS,
+    AUTO_UPDATE_LIVE_SUPERVISOR_CEILING_MS - AUTO_UPDATE_SUPERVISOR_DEADLINE_MS - Math.max(0, attemptAgeMs),
+  );
+}
