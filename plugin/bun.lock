@@ -39,7 +39,7 @@
     },
     "server-runtime": {
       "name": "claude-mem-server-runtime",
-      "version": "17.16.1",
+      "version": "17.17.0",
       "optionalDependencies": {
         "@huggingface/transformers": "^4.2.0",
       },

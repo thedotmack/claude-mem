@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+### Your year in review, at your pace
+
+- **Come back to Wrapped when you are ready.** The native invitation in supported Claude and Codex windows stays open without a countdown. Switch windows to hide it and return to the same window to bring it back. Press Esc or click × to dismiss reminders for this profile. The recap command remains available. If startup could not show a panel, a later startup or compaction can try again. Text-only hosts keep the scheduled message. (#7559, #7561, #7592)
+- **Open your private recap** with `/2026` in Claude Code, `$2026` in Codex with the shortcut installed, or `npx claude-mem@latest 2026` in a terminal. The finale illustrates how your tools could share context. Watching it transfers no memories. Eligible visitors can explore a card-free Cloud Sync trial. **Draft on X** opens a composer with the caption and public link. You choose whether to attach your card and post. (#7591)
+- Fixed repeat invitations after a restart, reduced window polling on macOS and kept open panels from holding the Windows plugin directory during updates. (#7598)
+- **Privacy and measurement.** A local profile gets one of two invitation layouts, with or without a second button for the community post. Anonymous telemetry can report layout, delivery, visibility and outcomes. With telemetry explicitly enabled, the automatically opened local preview can report actions such as seeing an offer or opening a draft for up to three minutes. This excludes memory contents and paths. Saved reports reopen offline. Set `DO_NOT_TRACK=1` to opt out. [How measurement works](https://github.com/thedotmack/claude-mem/blob/v17.17.0/docs/year-in-review.md#measuring-the-2026-invitation) (#7560, #7592)
+
+### Setup, recall and everyday fixes
+
+- Closing the installer terminal during checkout no longer leaves setup waiting indefinitely. Reopen setup and choose **Retry setup** to request a fresh checkout. A paid checkout is preserved. (#7365, #7600)
+- With `CLAUDE_MEM_SEMANTIC_INJECT=auto`, follow-up prompts can recall earlier decisions. Search gives less weight to broad single-word matches, respects branch scope when loading ranked sessions and highlights copied record IDs more reliably. (#7551, #7571, #7580, #7593, #7595)
+- Sessions now sort consistently across timestamps recorded in seconds or milliseconds. My Work handles completed and dropped tasks and localized date ranges more consistently. Folder context better matches Windows paths and attributes activity to the correct folder. (#7583, #7599, #7575, #7576, #7573)
+- Improved transcript parsing, relative CLI paths, configuration handling and timeline ordering. Added examples for Zapier, Vapi and Perplexity Search. (#7565, #7567, #7568, #7569, #7570, #7574, #7556, #7557, #7558)
+
 ## [17.16.1] - 2026-12-20
 
 ## Starting a Cloud Sync trial connects this computer in the same step
