@@ -8,6 +8,7 @@ import {
   parseHooksModuleDisabled,
 } from '../../src/shared/hooks-module-selection.js';
 import { SettingsDefaultsManager } from '../../src/shared/SettingsDefaultsManager.js';
+import { restoreEnv } from '../helpers/restore-env.js';
 
 let scratch: string;
 let root: string;
@@ -40,7 +41,7 @@ beforeEach(() => {
   makePlugin(root);
 });
 afterEach(() => {
-  process.env = original;
+  restoreEnv(original);
   rmSync(scratch, { recursive: true, force: true });
 });
 

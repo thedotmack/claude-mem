@@ -14,6 +14,7 @@ import {
   createPostgresStorageRepositories,
   type PostgresStorageRepositories,
 } from '../../src/storage/postgres/index.js';
+import { restoreEnv } from '../helpers/restore-env.js';
 import { createIsolatedSchema, poolForSchema, quoteIdentifier } from '../sdk/pg-isolation.js';
 
 // Phase 12 — `claude-mem server jobs` operator console. Uses the
@@ -36,13 +37,6 @@ function buildMockPool(rowsFor: (sql: string, params: unknown[]) => unknown[]): 
       },
     },
   };
-}
-
-// Restore in place. Replacing process.env with a plain copy stops Bun from
-// applying `process.env.TZ` in every later test file of the same run.
-function restoreEnv(saved: NodeJS.ProcessEnv): void {
-  for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
-  Object.assign(process.env, saved);
 }
 
 describe('Phase 12 — server jobs CLI', () => {

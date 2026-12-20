@@ -13,6 +13,7 @@ import {
   recordLauncherFallback,
   rewriteHooksForLauncher,
 } from '../../src/shared/hooks-launcher-selection.js';
+import { restoreEnv } from '../helpers/restore-env.js';
 
 let scratch: string;
 let root: string;
@@ -53,7 +54,7 @@ beforeEach(() => {
   makePlugin(root);
 });
 afterEach(() => {
-  process.env = original;
+  restoreEnv(original);
   rmSync(scratch, { recursive: true, force: true });
 });
 
