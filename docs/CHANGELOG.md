@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Setup, recall and everyday fixes
 
+- The viewer now shows, copies and filters text saved in older observations. (#7602)
 - Closing the installer terminal during checkout no longer leaves setup waiting indefinitely. Reopen setup and choose **Retry setup** to request a fresh checkout. A paid checkout is preserved. (#7365, #7600)
 - With `CLAUDE_MEM_SEMANTIC_INJECT=auto`, follow-up prompts can recall earlier decisions. Search gives less weight to broad single-word matches, respects branch scope when loading ranked sessions and highlights copied record IDs more reliably. (#7551, #7571, #7580, #7593, #7595)
 - Sessions now sort consistently across timestamps recorded in seconds or milliseconds. My Work handles completed and dropped tasks and localized date ranges more consistently. Folder context better matches Windows paths and attributes activity to the correct folder. (#7583, #7599, #7575, #7576, #7573)
