@@ -110,6 +110,8 @@ afterAll(() => {
   mock.module('../../../src/shared/transcript-parser.js', () => realTranscriptParserSnapshot);
   mock.module('../../../src/shared/observed-billing.js', () => realObservedBillingSnapshot);
   mock.module('../../../src/shared/worker-utils.js', () => realWorkerUtilsSnapshot);
+  // It cached settings read through the partial stub above.
+  realWorkerUtilsSnapshot.clearPortCache();
 });
 
 async function postedBody(): Promise<any> {
