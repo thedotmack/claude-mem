@@ -209,6 +209,8 @@ afterAll(() => {
   mock.module('../../src/shared/SettingsDefaultsManager.js', () => realSettingsSnapshot);
   mock.module('../../src/shared/hook-settings.js', () => realHookSettingsSnapshot);
   mock.module('../../src/shared/worker-utils.js', () => realWorkerUtilsSnapshot);
+  // It cached settings read through the partial stub above.
+  realWorkerUtilsSnapshot.clearPortCache();
   mock.module('../../src/utils/project-name.js', () => realProjectNameSnapshot);
   mock.module('../../src/utils/project-filter.js', () => realProjectFilterSnapshot);
   mock.module('../../src/services/smart-file-read/tree-sitter-bin-path.js', () => realTreeSitterBinPathSnapshot);
