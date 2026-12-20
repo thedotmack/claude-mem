@@ -41,6 +41,7 @@ function present(argv, onResult, confirm) {
   if (response.status !== 0) return 'helper_failed';
   if (!active() || announcement.campaign() !== post) return 'suppressed';
   const choice = response.stdout.trim();
+  if (choice === 'not_foreground' || choice === 'no_window') return choice;
   if (choice === 'skip') return 'not_visible';
   if (!['open', 'dismiss', 'thread', 'shown'].includes(choice)) return 'helper_failed';
   if (!confirm(choice)) return 'superseded';

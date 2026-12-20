@@ -27,26 +27,53 @@ export function wrappedTelemetryPermitted() {
 
 type NativePanel = (args: string[], onResult: (result: string) => boolean) => void | string | Promise<string>;
 
-// Run only in the detached Bun process. Never import the worker or send
-// the native argument vector (which contains the user's local stats).
+// Keep reason values closed. No native output, command lines, profile
+// paths, per-session IDs or counts cross this boundary.
+const checkResults = new Set([
+  'no_database', 'stopped', 'cooldown', 'not_due', 'text_only', 'text_pending',
+  'in_flight', 'stats_pending', 'stats_failed', 'empty', 'unavailable',
+  'suppressed', 'not_visible', 'no_window', 'not_foreground', 'helper_failed', 'superseded',
+]);
+
+export async function reportDelivery(args: string[], reason: unknown) {
+  const [host, command, , , compact] = args;
+  if (!wrappedTelemetryPermitted() || typeof reason !== 'string' ||
+      !checkResults.has(reason) || !['/2026', '$claude-mem:2026'].includes(command)) return;
+  await captureCliEvent('wrapped_2026_delivery', {
+    ...panelProperties(host, command, compact), outcome: reason,
+  }, { bypassVolume: true });
+}
+
+function panelProperties(host: string, command: string, compact: string) {
+  const desktop = ['Claude', 'Codex', 'com.anthropic.claudefordesktop', 'com.openai.codex'].includes(host);
+  return {
+    delivery_version: 'v2',
+    ide: command === '/2026' ? 'claude-code' : 'codex',
+    offer_surface: !host ? 'text' : desktop ? 'desktop' : 'terminal',
+    trigger: compact === 'compact' ? 'compact' : 'startup',
+  };
+}
+
+// Exactly one terminal result per native check. A visible result uses
+// the original event so existing dashboards do not double count it.
 export async function runWrappedPanel(
   args: string[],
   show: NativePanel = require(join(__dirname, '..', 'skills', '2026', 'scripts', 'announcement-panel.mjs')).showPanel,
 ) {
   const [host, command, , , compact] = args;
-  const desktop = ['Claude', 'Codex', 'com.anthropic.claudefordesktop', 'com.openai.codex'].includes(host);
   const consent = wrappedTelemetryPermitted();
   let delivery: Promise<void> | undefined;
-  await show(args, result => {
-    const outcome = panelOutcome(result);
-    if (!outcome || delivery || !consent || !wrappedTelemetryPermitted()) return false;
-    delivery = captureCliEvent('wrapped_2026_popup_shown', {
-      ide: command === '/2026' ? 'claude-code' : 'codex',
-      offer_surface: desktop ? 'desktop' : 'terminal',
-      trigger: compact === 'compact' ? 'compact' : 'startup',
-      outcome,
-    }, { bypassVolume: true });
-    return true;
-  });
-  await delivery;
+  let reason: unknown;
+  try {
+    reason = await show(args, result => {
+      const outcome = panelOutcome(result);
+      if (!outcome || delivery || !consent || !wrappedTelemetryPermitted()) return false;
+      delivery = captureCliEvent('wrapped_2026_popup_shown', {
+        ...panelProperties(host, command, compact), outcome,
+      }, { bypassVolume: true });
+      return true;
+    });
+  } catch { reason = 'unavailable'; }
+  if (delivery) await delivery;
+  else if (consent && args[5] === 'prepare') await reportDelivery(args, reason);
 }

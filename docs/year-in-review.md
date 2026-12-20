@@ -97,7 +97,24 @@ menu are excluded. No memory totals, titles, typed text or paths are included.
 Count distinct anonymous telemetry IDs for reach. Filter the same event by
 `outcome = view_recap` or `outcome = support_x` for button or shortcut use.
 The other outcomes are `dismissed` and `closed`. Opening X does not confirm a
-repost. Opening the private HTML still makes no network request.
+repost. Reopening the saved HTML makes no network requests.
+
+For builds with `delivery_version=v2`, take the union of this event and
+`wrapped_2026_delivery` to count distinct installations reporting an invitation
+check. The latter records reasons such as cooldown, no foreground window,
+text fallback or empty history. Repeated early skips for the same profile,
+host, command, trigger and reason are limited to one per 24 hours. An install
+can report a skip and later see the invitation. Never sum those groups.
+Checks exclude filtered projects and opt-outs. A check alone does not
+establish eligibility. Installer completions use a different ID from
+worker updates and popups. Keep those counts separate.
+
+When telemetry is explicitly enabled, the automatically opened local preview
+can report `wrapped_2026_action` once per action for up to three minutes.
+`film_finished` means the story reached its end. Skipping straight to the
+cards can record `cards_seen` alone. A download or Cloud Sync click only
+records intent. Reopen the saved report to replay it offline after the
+temporary preview file expires.
 
 A recap opened from the panel carries the fixed checkout label
 `trial_entry=wrapped_popup`. Count distinct accounts on the server's

@@ -1,5 +1,19 @@
 (() => {
   'use strict';
+  // No sink in the saved file. The live receiver accepts only named actions,
+  // never a report, URL, source text, image, selection, or account state.
+  const receiver = document.querySelector('meta[name="local-actions"]');
+  const local = receiver?.content;
+  const expires = Number(receiver?.dataset.until);
+  const reported = new Set();
+  function countAction(name) {
+    if (!local || !(Date.now() < expires) || reported.has(name)) return;
+    reported.add(name);
+    try {
+      fetch(local + '/' + name, {method: 'POST', mode: 'cors', credentials: 'omit',
+        referrerPolicy: 'no-referrer', redirect: 'error', keepalive: true}).catch(() => {});
+    } catch { /* Analytics cannot block a user action. */ }
+  }
   const el = (id) => document.getElementById(id);
   const data = JSON.parse(
     new TextDecoder().decode(Uint8Array.from(atob(el('data').textContent), (c) => c.charCodeAt(0))),
@@ -134,6 +148,7 @@
     const focus = player.contains(document.activeElement);
     player.hidden = true;
     stage.hidden = false;
+    if (v.total) countAction('cards_seen');
     if (focus) el('scene').focus({ preventScroll: true });
     if (v.total) el('live').textContent = cardDescription();
   }
@@ -158,6 +173,7 @@
     if (lastTick !== null) elapsed += (now - lastTick) / 1000;
     lastTick = now;
     if (elapsed >= duration) {
+      countAction('film_finished');
       present();
       return;
     }
@@ -207,6 +223,8 @@
   });
 
   stage.addEventListener('click', (event) => {
+    if (event.target.closest('.support-post')) countAction('support_x');
+    if (event.target.closest('[data-cloud="handoff"]')) countAction('cloud_clicked');
     if (event.target.closest('[data-cloud="decline"]')) {
       dismissed = true;
       el('story').querySelector('.carry').remove();
@@ -215,7 +233,10 @@
       row.querySelector('button').focus({ preventScroll: true });
       return;
     }
-    if (event.target.closest('[data-action=export]')) openExport();
+    if (event.target.closest('[data-action=export]')) {
+      openExport();
+      countAction('picker_opened');
+    }
   });
 
   function show(key, title, html) {
@@ -356,6 +377,7 @@
       note.textContent = 'This browser blocked PNG export. Try opening the file in a current browser.';
       return;
     }
+    link.addEventListener('click', () => countAction('download_clicked'));
     actions.append(link);
     const copy = navigator.clipboard?.write && typeof ClipboardItem !== 'undefined';
     const share = navigator.share && navigator.canShare;
@@ -386,9 +408,10 @@
       button.disabled = true;
       note.textContent = '';
       try {
-        if (native) await navigator.share(payload);
+        if (native) { await navigator.share(payload); countAction('share_completed'); }
         else {
           await navigator.clipboard.write([new ClipboardItem({ 'image/png': file })]);
+          countAction('image_copied');
           note.textContent = 'Card copied. Paste it into a post or chat.';
         }
       } catch (error) {

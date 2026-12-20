@@ -13,12 +13,13 @@
 import { isHookStdoutClosed } from '../shared/hook-io.js';
 import { runHookSubcommand } from './run-hook-subcommand.js';
 import { logger } from '../utils/logger.js';
-import { runWrappedPanel } from './wrapped-panel.js';
+import { reportDelivery, runWrappedPanel } from './wrapped-panel.js';
 import { reportWrappedCommand } from './wrapped-command.js';
 
 function dispatch() {
   switch (process.argv[2]) {
     case '--wrapped-panel': return runWrappedPanel(process.argv.slice(3));
+    case '--wrapped-check': return reportDelivery(process.argv.slice(3), process.argv[8]);
     case '--wrapped-command': return reportWrappedCommand(process.argv[3]);
     default: return runHookSubcommand(process.argv[3], process.argv[4]);
   }

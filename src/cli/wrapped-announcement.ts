@@ -1,3 +1,4 @@
+import { wrappedTelemetryPermitted } from './wrapped-panel.js';
 import { join } from 'node:path';
 import type { HookResult, NormalizedHookInput } from './types.js';
 import { shouldTrackProject } from '../shared/should-track-project.js';
@@ -26,7 +27,7 @@ export async function appendWrappedAnnouncement(
     // only their sibling skill, never an input path or the user's workspace.
     const { offer } = require(join(scripts, 'announcement.cjs'));
     const text = await offer(resolveDataDir(), compact || input.sessionSource === 'compact', codex,
-      join(__dirname, 'hook-service.cjs'));
+      join(__dirname, 'hook-service.cjs'), wrappedTelemetryPermitted);
     if (text) result.systemMessage = [result.systemMessage, text].filter(Boolean).join('\n\n');
   } catch {
     // Missing skill, locked profile or older installation: preserve the hook.

@@ -143,10 +143,10 @@ function run(args) {
   if (!dry) {
     const deadline = Date.now() + 1500;
     while (front() !== host && Date.now() < deadline) $.NSThread.sleepForTimeInterval(0.1);
-    if (front() !== host) return 'skip';
+    if (front() !== host) return 'not_foreground';
   }
   const frame = panelFrame(host, compact, dry);
-  if (!frame) return 'skip';
+  if (!frame) return 'no_window';
   const {width,height} = frame;
   const wide = width >= 680;
   const strip = compact && wide;
@@ -340,7 +340,7 @@ function run(args) {
   if (dry === 'keys') return JSON.stringify([shortcut(36, ''), shortcut(36, '/2026'),
     shortcut(53, ''), shortcut(36, '/202'), shortcut(76, command)]);
   if (dry) return result || 'ready';
-  if (front() !== host) return 'skip';
+  if (front() !== host) return 'not_foreground';
   panel.orderFrontRegardless;
   // NSWindowOcclusionStateVisible means some part is actually on screen.
   let shown = false;
