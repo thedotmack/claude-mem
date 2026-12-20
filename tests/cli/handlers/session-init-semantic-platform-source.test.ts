@@ -66,7 +66,12 @@ describe('sessionInitHandler semantic injection platform source', () => {
         await sessionInitHandler.execute({ sessionId: 'agy-private', cwd: '/tmp/semantic-test', platform: 'agy', prompt: visible + hidden });
         expect(searches).toHaveLength(1);
 
+        // The default adds nothing to a prompt; 'auto' is opt-in.
         mode = SettingsDefaultsManager.getAllDefaults().CLAUDE_MEM_SEMANTIC_INJECT;
+        await submit('Use the schema we agreed on.');
+        expect(searches).toHaveLength(1);
+
+        mode = 'auto';
         const followUp = 'Finish copying the repositories I want from the archive.';
         await submit('Finish writing a new parser for the archive.');
         await submit('Show the archive contents. <private>As we discussed yesterday</private>');

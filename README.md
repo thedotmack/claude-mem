@@ -384,8 +384,6 @@ Claude Code hooks do not need Git Bash. Each hook runs `claude-mem` directly, an
 
 Settings are managed in `~/.claude-mem/settings.json` (auto-created with defaults on first run). Configure AI model, worker port, data directory, log level, and context injection settings.
 
-Claude Code and Codex prompt hooks default to `"CLAUDE_MEM_SEMANTIC_INJECT": "auto"`. English follow-ups like “Use the schema we agreed on” or “Finish moving the files I wanted” search saved observations in the current project before the assistant replies. Matches are context, not permission to act. Set the value to `"true"` to search every eligible prompt or `"false"` to disable prompt searches. Existing settings keep their value.
-
 To include observations from every harness in Claude Code and Codex SessionStart context, set `"CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES": "true"` in that file, or enable **Include all sources at session start** in the viewer settings. The default is `"false"`, which limits startup context to the current harness. The observation count limit still applies across the selected sources.
 
 See the **[Configuration Guide](https://docs.claude-mem.ai/configuration)** for all available settings and examples.
