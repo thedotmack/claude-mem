@@ -81,6 +81,21 @@ function useRenderAfter(at: string | null | undefined) {
   }, [at])
 }
 
+/** How long after the trial request (opening, then waiting) the page also offers the direct trial link. */
+export const SLOW_OPEN_MS = 15_000
+
+/** True once `pending` has held for SLOW_OPEN_MS since it began or since the latest `attempt`; false again as soon as it stops. */
+function useSlowRequest(pending: boolean, attempt: number): boolean {
+  const [slow, setSlow] = useState(false)
+  useEffect(() => {
+    setSlow(false)
+    if (!pending) return
+    const timer = setTimeout(() => setSlow(true), SLOW_OPEN_MS)
+    return () => clearTimeout(timer)
+  }, [pending, attempt])
+  return slow
+}
+
 /**
  * The plan selection requests checkout. Keep the local tab available while the terminal
  * opens sign-in and Stripe. A completed pairing advances to Finish Setup.
@@ -106,6 +121,11 @@ export function CheckoutScreen({ checkout, asked, installerStopped, cloudSyncOff
   const offer = CLOUD_SYNC_OFFER_TERMS[cloudSyncOffer]
   const monthlyTrial = !legacyHosted && offer.trialDays > 0
   const status = state && (monthlyTrial ? TRIAL_STATUS : CHECKOUT_STATUS)[state]
+  // One clock from the request through the wait: the installer reports waiting before it opens the tab.
+  // Each press of the trial button (a reopen included) gives the new tab its own full chance to open.
+  const [openAttempt, setOpenAttempt] = useState(0)
+  const slowOpen = useSlowRequest(state === 'requested' || state === 'waiting', openAttempt)
+  const openTrial = () => { setOpenAttempt((n) => n + 1); onOpen() }
   const cloudPrice = offer.interval === 'year'
     ? interpolate(t('{amount} / year'), { amount: money(offer.cents) })
     : perMonth(offer.cents, t)
@@ -156,7 +176,8 @@ export function CheckoutScreen({ checkout, asked, installerStopped, cloudSyncOff
         <div className="panel checkout-handoff">
           {!monthlyTrial && <SecureCardArt />}
           <h2>{t(monthlyTrial ? 'Start your free trial' : 'Secure checkout with Stripe')}</h2>
-          <p>{t(monthlyTrial ? 'Start Cloud Sync in the new tab. Connect this computer after your trial is active.' : 'Finish checkout in the new tab, then connect this device. Setup continues here.')}</p>
+          {/* With no device link (failed, or no installer left) the alert above the actions says what to do instead. */}
+          {!(monthlyTrial && (installerStopped || state === 'failed')) && <p>{t(monthlyTrial ? 'Start your free trial in the new tab. This computer connects right after: type the code below when cmem.ai asks.' : 'Finish checkout in the new tab, then connect this device. Setup continues here.')}</p>}
           {status && (state === 'paid' ? <p className="checkout-status" role="status">{t(status)}</p>
             : <p className="checkout-status" role="status"><Spinner className="checkout-spinner" />{t(status)}</p>)}
           {/* No installer left means nothing waits on that pairing any more, so its code is not offered. */}
@@ -169,8 +190,17 @@ export function CheckoutScreen({ checkout, asked, installerStopped, cloudSyncOff
         {/* Paid: the way on. Otherwise "Open checkout", unless no installer is left to open it (the page's alert says how to restart). */}
         {state === 'paid' ? <SetupButton onClick={onContinue}>{t('Continue')} <ArrowRightIcon aria-hidden="true" /></SetupButton>
           : monthlyTrial ? <>
-            {!installerStopped && <SetupButton look="outline" onClick={onOpen} disabled={state === 'requested'}>{state === 'requested' ? t('Opening Cloud Sync…') : state ? t('Reopen Cloud Sync setup') : t('Connect your device')}</SetupButton>}
-            <a className="primary" href={independentCloudSyncTrialUrl(setupFlowId)} target="_blank" rel="noopener noreferrer">{t('Start your free trial')} <ArrowRightIcon aria-hidden="true" /></a>
+            {/* The device link goes with the trial, so starting the trial connects this computer too. Only when the
+                installer can't make that link (failed, or no installer left) does the page offer the bare trial page. */}
+            {!installerStopped && state !== 'failed' && <SetupButton onClick={openTrial} disabled={state === 'requested'}>{state === 'requested' ? t('Opening Cloud Sync…') : state ? t('Reopen Cloud Sync setup') : t('Start your free trial')} <ArrowRightIcon aria-hidden="true" /></SetupButton>}
+            {(installerStopped || state === 'failed') ? <>
+              {!installerStopped && <SetupButton look="outline" onClick={onOpen}>{t('Reopen Cloud Sync setup')}</SetupButton>}
+              <a className="primary" href={independentCloudSyncTrialUrl(setupFlowId)} target="_blank" rel="noopener noreferrer">{t('Start your free trial')} <ArrowRightIcon aria-hidden="true" /></a>
+            </> : slowOpen && <>
+              {/* A browser that failed to open without a report, or an installer that left without one: the bare trial
+                  page stays one quiet click away, after the tab had its chance to open. */}
+              <a className="secondary" href={independentCloudSyncTrialUrl(setupFlowId)} target="_blank" rel="noopener noreferrer">{t('No new tab? Start your free trial here')}</a>
+            </>}
           </> : !installerStopped && <SetupButton onClick={onOpen} disabled={state === 'requested'}>{state === 'requested' ? t('Opening checkout…') : state ? t('Open checkout again') : t('Open checkout')} <ArrowRightIcon aria-hidden="true" /></SetupButton>}
       </SetupActions>
     </section>
