@@ -12,13 +12,13 @@ export const JOURNEYS = Object.freeze({
   offer: ['cloud', 'Bring your memory <span>everywhere.</span>', 'Start my free 30-day trial',
     'No credit card required. No automatic charges.',
     '$12/month if you opt in. Already on a trial? Sign in to connect.'],
-  options: ['cloud', 'Take your memories with you.', 'Check Cloud Sync access',
-    'Sign in to connect this computer or see if you can start a free trial.'],
-  connect: ['laptop', 'Pick up where you left off.', 'Connect this computer',
+  options: ['cloud', 'One memory. <span>Across your agents.</span>', 'Explore Cloud Sync',
+    'Sign in to check your free trial eligibility or connect an existing plan.'],
+  connect: ['laptop', 'Pick up where you left off.', 'Connect another agent',
     'Sign in with your existing account, then approve the device code.'],
   check: ['cloud', 'Cloud Sync settings found.', 'Check sync status',
     'Sign in to check whether your account has received a memory.'],
-  synced: ['check', 'This computer has synced a memory.', 'Check sync status', ''],
+  synced: ['check', 'This computer has synced a memory.', 'Manage Cloud Sync', ''],
 });
 export const CLOUD_VIEWS = Object.keys(JOURNEYS);
 
