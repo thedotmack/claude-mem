@@ -4,6 +4,7 @@ import { SessionSearch } from '../../../src/services/sqlite/SessionSearch.js';
 import { SearchManager } from '../../../src/services/worker/SearchManager.js';
 import { SearchOrchestrator } from '../../../src/services/worker/search/SearchOrchestrator.js';
 import { SEARCH_CONSTANTS, type SearchCategory, type StrategySearchResult } from '../../../src/services/worker/search/types.js';
+import type { VectorSearchSource } from '../../../src/services/worker/search/strategies/VectorSearchStrategy.js';
 import { fixedVectorSearch, rankedHits } from '../../helpers/vector-search.js';
 
 // #7538: on a paraphrase query the keyword (FTS5) leg holds rows that share the
@@ -42,8 +43,8 @@ function fixture(semantic: 'ranked' | 'empty' = 'ranked') {
   return {
     ids, target, decoys,
     keywordIds: () => sqlite.searchObservations(QUERY, { project: PROJECT, orderBy: 'relevance', limit: ROWS.length }).map(row => row.id),
-    orchestrator: async (hybridFusion: boolean) => (await new SearchOrchestrator(
-      sqlite, store, vectors, SEARCH_CONSTANTS.RECENCY_WINDOW_MS, Infinity, null, hybridFusion,
+    orchestrator: async (hybridFusion: boolean, source: VectorSearchSource = vectors) => (await new SearchOrchestrator(
+      sqlite, store, source, SEARCH_CONSTANTS.RECENCY_WINDOW_MS, Infinity, null, hybridFusion,
     ).search(args)) as StrategySearchResult,
     manager: async (hybridFusion: boolean) => (await new SearchManager(
       sqlite, store, vectors, {} as any, {} as any, SEARCH_CONSTANTS.RECENCY_WINDOW_MS, null, null, Infinity, hybridFusion,
@@ -79,9 +80,8 @@ describe('hybrid fusion off (CLAUDE_MEM_SEARCH_HYBRID_FUSION=false)', () => {
     const source = fixture();
     const off = await source.manager(false);
     expect(off.observations.map(row => row.id)).toEqual(source.ids);
-    const baseline = fixture();
-    const on = await baseline.manager(true);
-    expect(on.observations[0].id).not.toBe(baseline.target);
+    const on = await source.manager(true);
+    expect(on.observations[0].id).not.toBe(source.target);
   });
 
   it('a meaning search that matched nothing still refills from keywords', async () => {
@@ -92,6 +92,29 @@ describe('hybrid fusion off (CLAUDE_MEM_SEARCH_HYBRID_FUSION=false)', () => {
       expect(result.results.observations.length).toBe(source.decoys.length);
       expect(result.results.observations.every(row => source.ids.includes(row.id))).toBe(true);
     }
+  });
+
+  it('a category search by meaning left empty still answers from keywords', async () => {
+    const source = fixture();
+    store.createSDKSession('prompts', PROJECT, 'prompt fixture');
+    store.saveUserPrompt('prompts', 1, 'Why does print bed adhesion fail?');
+    const result = await source.orchestrator(false);
+    // Only observations have a match by meaning.
+    expect(result.results.observations.map(row => row.id)).toEqual(source.ids);
+    expect(result.results.prompts.map(row => row.prompt_text)).toEqual(['Why does print bed adhesion fail?']);
+  });
+
+  it('a record the index does not hold yet is still found by its keywords while the index is built', async () => {
+    const source = fixture();
+    const [target, decoy, waiting] = source.ids;
+    const building = {
+      ...fixedVectorSearch(rankedHits('observation', [target, decoy])),
+      status: () => ({ state: 'indexing' as const, model: 'fixture', indexed: 2, total: source.ids.length }),
+      indexedIds: (_kind: unknown, ids: number[]) => new Set(ids.filter(id => id !== waiting)),
+    };
+    const result = await source.orchestrator(false, building);
+    // The waiting record takes turns with the matches by meaning, behind the best one.
+    expect(result.results.observations.map(row => row.id)).toEqual([target, waiting, decoy]);
   });
 
   it('keyword-only search ignores the switch', async () => {

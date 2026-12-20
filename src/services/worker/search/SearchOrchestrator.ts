@@ -103,10 +103,8 @@ export class SearchOrchestrator {
     private maxDistance: number = Infinity,
     keywordReader: KeywordSearchReader | null = null,
     /**
-     * Hybrid fusion on by default (CLAUDE_MEM_SEARCH_HYBRID_FUSION). Off,
-     * relevance order ranks each category by meaning alone; the keyword leg
-     * keeps its other roles (keyword-only search, empty-category refill and
-     * the zero-result fallback in `fuseWithKeywordMatches`).
+     * CLAUDE_MEM_SEARCH_HYBRID_FUSION. Off, relevance order ranks by meaning
+     * alone (`keywordRowsWithoutAVote`).
      */
     private hybridFusion: boolean = true
   ) {
@@ -298,15 +296,6 @@ export class SearchOrchestrator {
    * asked for keeps the semantic window. `keepSemanticWindow` is for a request
    * that omitted its limit: a category keeps at least as many rows as search by
    * meaning voted for it, which such a request has always received.
-   *
-   * Hybrid fusion off (CLAUDE_MEM_SEARCH_HYBRID_FUSION=false, #7538): when
-   * search by meaning ranked at least one requested row, the keyword leg does
-   * not vote and each category keeps the semantic order. Under RRF a row both
-   * lists rank just below the winner outranks the winner, so a keyword list
-   * holding only weak lexical overlaps demoted correct first hits on
-   * paraphrase queries that the keyword leg itself did not rank. A meaning
-   * search that matched nothing still falls through to the keyword order
-   * below: that is the zero-result refill, not a vote.
    */
   async fuseWithKeywordMatches(
     options: StrategySearchOptions,
@@ -315,33 +304,6 @@ export class SearchOrchestrator {
       { keywordRecencyWindow?: boolean; keepSemanticWindow?: boolean } = {}
   ): Promise<StrategySearchResult> {
     const limit = Number(options.limit ?? SEARCH_CONSTANTS.DEFAULT_LIMIT);
-    const semantic = vectorResult.results;
-    const semanticFound = SEARCH_CATEGORIES.some(category => isCategoryRequested(options.searchType, category)
-      && (semantic[category].length > 0 || (vectorResult.semanticContinuation?.[category].length ?? 0) > 0));
-    if (!this.hybridFusion && semanticFound) {
-      const fuse = <T extends { id: number; created_at_epoch: number }>(
-        category: SearchCategory, semanticRows: T[], continuation: T[] = []
-      ): T[] => {
-        if (!isCategoryRequested(options.searchType, category)) return semanticRows;
-        const end = keepSemanticWindow ? Math.max(limit, semanticRows.length) : limit;
-        const seen = new Set<number>();
-        return [...semanticRows, ...continuation].filter(row => {
-          if (seen.has(row.id)) return false;
-          seen.add(row.id);
-          return true;
-        }).slice(0, end);
-      };
-      return {
-        results: {
-          observations: fuse('observations', semantic.observations, vectorResult.semanticContinuation?.observations ?? []),
-          sessions: fuse('sessions', semantic.sessions, vectorResult.semanticContinuation?.sessions ?? []),
-          prompts: fuse('prompts', semantic.prompts, vectorResult.semanticContinuation?.prompts ?? []),
-        },
-        usedVector: true,
-        strategy: 'vector',
-        ...(vectorResult.semanticIncomplete && { semanticIncomplete: true }),
-      };
-    }
     const dateRange = keywordRecencyWindow && !options.dateRange
       && !options.ignoreDefaultRecencyWindow && this.defaultRecencyWindowMs > 0
       ? { start: Date.now() - this.defaultRecencyWindowMs } : options.dateRange;
@@ -349,7 +311,9 @@ export class SearchOrchestrator {
       ...options, dateRange, orderBy: 'relevance', offset: 0,
       limit: Math.max(limit, SEARCH_CONSTANTS.KEYWORD_LEG_CANDIDATES),
     });
+    if (!this.hybridFusion) keyword.results = this.keywordRowsWithoutAVote(vectorResult, keyword.results);
 
+    const semantic = vectorResult.results;
     const fuse = <T extends { id: number; created_at_epoch: number }>(
       category: SearchCategory, semanticRows: T[], keywordRows: T[], continuation: T[] = []
     ): T[] => {
@@ -366,7 +330,9 @@ export class SearchOrchestrator {
         ? this.vectorSearch?.indexedIds(SEARCH_CATEGORY_KIND[category], voters.map(row => row.id)) : undefined;
       const waiting = indexed ? voters.filter(row => !indexed.has(row.id)) : [];
       const fused = fuseByReciprocalRank([semanticRows, indexed ? voters.filter(row => indexed.has(row.id)) : voters]);
-      const ranked = waiting[0] && waiting[0] === voters[0] ? takeTurns(waiting, fused) : takeTurns(fused, waiting);
+      const bestKeywordMatchWaits = waiting.length > 0 && waiting[0] === voters[0];
+      // With fusion off, no keyword match goes ahead of the best match by meaning.
+      const ranked = this.hybridFusion && bestKeywordMatchWaits ? takeTurns(waiting, fused) : takeTurns(fused, waiting);
       const seen = new Set<number>();
       // Read at least `end` keyword rows above. Until that leg is exhausted,
       // its union with the ranked prefix already fills the page, so semantic
@@ -385,11 +351,34 @@ export class SearchOrchestrator {
 
     const requested = SEARCH_CATEGORIES.filter(category => isCategoryRequested(options.searchType, category));
     const keywordRows = requested.some(category => keyword.results[category].length > 0);
+    const semanticRows = requested.some(category => semantic[category].length > 0
+      || (vectorResult.semanticContinuation?.[category].length ?? 0) > 0);
     return {
       results,
       usedVector: true,
-      strategy: !keywordRows ? 'vector' : !semanticFound ? 'sqlite' : 'hybrid',
+      strategy: !keywordRows ? 'vector' : !semanticRows ? 'sqlite' : 'hybrid',
       ...(vectorResult.semanticIncomplete && { semanticIncomplete: true }),
+    };
+  }
+
+  /**
+   * Hybrid fusion off (#7538): the keyword rows that still count, those search
+   * by meaning could not rank. A category it found nothing in keeps them all;
+   * in any other, only records a still-building index does not hold yet.
+   */
+  private keywordRowsWithoutAVote(vectorResult: StrategySearchResult, keyword: SearchResults): SearchResults {
+    const keep = <T extends { id: number }>(category: SearchCategory, rows: T[]): T[] => {
+      const foundByMeaning = vectorResult.results[category].length > 0
+        || (vectorResult.semanticContinuation?.[category].length ?? 0) > 0;
+      if (!foundByMeaning) return rows;
+      if (!vectorResult.semanticIncomplete) return [];
+      const indexed = this.vectorSearch?.indexedIds(SEARCH_CATEGORY_KIND[category], rows.map(row => row.id));
+      return indexed ? rows.filter(row => !indexed.has(row.id)) : [];
+    };
+    return {
+      observations: keep('observations', keyword.observations),
+      sessions: keep('sessions', keyword.sessions),
+      prompts: keep('prompts', keyword.prompts),
     };
   }
 

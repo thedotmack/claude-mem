@@ -180,7 +180,7 @@ export const SETTINGS_SCHEMA = {
   CLAUDE_MEM_SEARCH_BY_MEANING: field('search', 'Search by meaning',
     'Find memories by meaning. The model runs locally unless you opt in to sending memories and queries to an embedding provider. Turn this off for keyword search only.', boolean, restart),
   CLAUDE_MEM_SEARCH_HYBRID_FUSION: field('search', 'Hybrid fusion',
-    'Combine keyword matches with search by meaning in relevance order. Turn this off to rank relevance-ordered search by meaning alone, so weak keyword matches cannot outrank the top semantic hits (#7538). Keyword-only search, empty categories and a meaning search that matched nothing still answer from keywords.', boolean, restart),
+    'Combine keyword matches with search by meaning in relevance order. Turn this off to rank relevance-ordered search by meaning alone, so weak keyword matches cannot outrank the top semantic hits. Keyword-only search, empty categories and a meaning search that matched nothing still answer from keywords.', boolean, restart),
   CLAUDE_MEM_SEARCH_RECENCY_DAYS: field('search', "Search recency in days",
     "Age limit in days for search by meaning and the keyword results that supplement it. Keyword-only fallback has no default age limit. Leave blank for the default window or enter 0 to remove the age limit.", { kind: 'count', min: 0, allowEmpty: true }, restart),
   CLAUDE_MEM_SEARCH_MAX_DISTANCE: field('search', "Maximum search distance",

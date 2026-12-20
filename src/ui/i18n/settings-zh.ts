@@ -285,7 +285,7 @@ export const settingsZh: Record<string, string> & MeaningSearchTranslations = {
   "Maximum search distance": "最大搜索距离",
   "Filter matches by meaning by cosine distance, from 0 to 2. Leave blank to disable the cutoff.": "按余弦距离（0 到 2）筛选含义匹配项。留空可关闭此筛选。",
   "Find memories by meaning. The model runs locally unless you opt in to sending memories and queries to an embedding provider. Turn this off for keyword search only.": "按含义查找记忆。模型默认在本机运行，只有你主动选择后，才会将记忆和查询发送给向量嵌入服务。关闭后仅按关键词搜索。",
-  "Combine keyword matches with search by meaning in relevance order. Turn this off to rank relevance-ordered search by meaning alone, so weak keyword matches cannot outrank the top semantic hits (#7538). Keyword-only search, empty categories and a meaning search that matched nothing still answer from keywords.": "在按相关性排序时，将关键词匹配与按含义搜索结合。关闭后，按相关性排序的搜索仅按含义排序，弱关键词匹配便无法压过排名靠前的语义结果（#7538）。纯关键词搜索、空分类以及按含义搜索完全无结果的情况，仍由关键词结果补足。",
+  "Combine keyword matches with search by meaning in relevance order. Turn this off to rank relevance-ordered search by meaning alone, so weak keyword matches cannot outrank the top semantic hits. Keyword-only search, empty categories and a meaning search that matched nothing still answer from keywords.": "在按相关性排序时，将关键词匹配与按含义搜索结合。关闭后，按相关性排序的搜索仅按含义排序，弱关键词匹配便无法压过排名靠前的语义结果。纯关键词搜索、空分类以及按含义搜索完全无结果的情况，仍由关键词结果补足。",
   "Redact sensitive text": "遮盖敏感文本",
   "Redact secrets in new eligible content.": "遮盖新内容中符合条件的密钥等机密信息。",
   "Redact common secret patterns": "遮盖常见密钥格式",
