@@ -84,6 +84,8 @@ export interface StrategySearchResult {
   semanticContinuation?: SearchResults;
   /** The index does not hold every record yet; keyword hits may fill a page's remaining slots. */
   semanticIncomplete?: boolean;
+  /** Categories whose keyword leg FTS5 widened from every query word to any one word. */
+  keywordWidened?: Partial<Record<SearchCategory, boolean>>;
 }
 
 export interface CombinedResult {

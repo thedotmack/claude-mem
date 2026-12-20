@@ -31,6 +31,51 @@ interface NormalizedParams extends StrategySearchOptions {
 // One SQL statement binds one parameter per id, and SQLite caps those.
 const HYDRATION_BATCH_SIZE = 500;
 
+// A widened FTS5 keyword leg (any one query word matched, not every word)
+// still helps literal queries, but must not drown out a match by meaning.
+// Rows matching at least two significant query words keep a weaker vote than
+// an every-word match; a single shared word only extends the page behind the
+// semantic rows, staying below the smallest rank-to-rank semantic gap.
+const WIDENED_MULTI_TERM_WEIGHT = 0.5;
+const WIDENED_SINGLE_TERM_WEIGHT = 0.01;
+
+function lexicalTokens(text: string | null | undefined): Set<string> {
+  const tokens = new Set<string>();
+  if (!text) return tokens;
+  const folded = text.normalize('NFD').replace(/\p{M}+/gu, '').toLowerCase();
+  for (const token of folded.match(/[\p{L}\p{N}]+/gu) ?? []) {
+    if (Array.from(token).length >= 3) tokens.add(token);
+  }
+  return tokens;
+}
+
+function keywordRowText(category: SearchCategory, row: Record<string, unknown>): string | undefined {
+  const fields = category === 'observations'
+    ? ['title', 'subtitle', 'narrative', 'text', 'facts', 'concepts']
+    : category === 'sessions'
+      ? ['request', 'investigated', 'learned', 'completed', 'next_steps', 'notes']
+      : ['prompt_text'];
+  const values = fields.map(field => row[field]).filter((value): value is string => typeof value === 'string');
+  return values.length > 0 ? values.join(' ') : undefined;
+}
+
+function keywordRowWeight(
+  category: SearchCategory,
+  row: Record<string, unknown>,
+  widened: boolean,
+  queryTokens: ReadonlySet<string>,
+): number {
+  if (!widened || queryTokens.size === 0) return 1;
+  const text = keywordRowText(category, row);
+  if (text === undefined) return 1;
+  const rowTokens = lexicalTokens(text);
+  let matched = 0;
+  for (const token of queryTokens) {
+    if (rowTokens.has(token)) matched += 1;
+  }
+  return matched >= 2 ? WIDENED_MULTI_TERM_WEIGHT : WIDENED_SINGLE_TERM_WEIGHT;
+}
+
 function hydrateInBatches<T>(ids: number[], read: (batch: number[]) => T[]): T[] {
   const rows: T[] = [];
   for (let start = 0; start < ids.length; start += HYDRATION_BATCH_SIZE) {
@@ -314,6 +359,7 @@ export class SearchOrchestrator {
     if (!this.hybridFusion) keyword.results = this.keywordRowsWithoutAVote(vectorResult, keyword.results);
 
     const semantic = vectorResult.results;
+    const queryTokens = lexicalTokens(options.query);
     const fuse = <T extends { id: number; created_at_epoch: number }>(
       category: SearchCategory, semanticRows: T[], keywordRows: T[], continuation: T[] = []
     ): T[] => {
@@ -329,7 +375,12 @@ export class SearchOrchestrator {
       const indexed = vectorResult.semanticIncomplete && semanticRows.length > 0
         ? this.vectorSearch?.indexedIds(SEARCH_CATEGORY_KIND[category], voters.map(row => row.id)) : undefined;
       const waiting = indexed ? voters.filter(row => !indexed.has(row.id)) : [];
-      const fused = fuseByReciprocalRank([semanticRows, indexed ? voters.filter(row => indexed.has(row.id)) : voters]);
+      const voting = indexed ? voters.filter(row => indexed.has(row.id)) : voters;
+      const widened = keyword.keywordWidened?.[category] === true;
+      const weights = widened
+        ? voting.map(row => keywordRowWeight(category, row as unknown as Record<string, unknown>, true, queryTokens))
+        : undefined;
+      const fused = fuseByReciprocalRank([semanticRows, voting], undefined, weights ? [undefined, weights] : undefined);
       const bestKeywordMatchWaits = waiting.length > 0 && waiting[0] === voters[0];
       // With fusion off, no keyword match goes ahead of the best match by meaning.
       const ranked = this.hybridFusion && bestKeywordMatchWaits ? takeTurns(waiting, fused) : takeTurns(fused, waiting);
