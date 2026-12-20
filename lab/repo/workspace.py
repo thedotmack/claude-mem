@@ -88,6 +88,13 @@ def context(c, cfg, request):
         from transfer import local_graph, linked_activity, render
 
         rows = candidates(idx, q, [])
+        if ranking == "automatic":
+            from session_evidence import matched
+
+            paths = [p for p, _ in rows if idx.valid(p)]
+            return matched(
+                c, root, paths, request.get("sessionId"), request.get("taskId")
+            )
         graph = behavior = None
         if (
             ranking in ("portfolio", "personal", "decisions", "lessons")
@@ -217,6 +224,19 @@ def cycle(c, cfg):
                     absorb(c, m, selected)
         except sqlite3.Error:
             errors += 1
+    if settings() == cfg:
+        if cfg.get("ranking") == "automatic":
+            from session_evidence import codex_files, reconcile
+
+            linked = (
+                codex_files(selected, Path.home() / ".codex")
+                if cfg.get("codex_checks")
+                else []
+            )
+            reconcile(c, selected, Path.home() / ".claude/projects", linked)
+        else:
+            with c:
+                c.execute("delete from session_checks")
     if cfg.get("citations") and settings() == cfg:
         from citations import reconcile
 
@@ -297,6 +317,7 @@ def cli(args):
             "document",
             "related",
             "decision",
+            "extracted",
             "checks",
             "lesson",
             "lessons",
@@ -352,7 +373,14 @@ def cli(args):
     )
     p.add_argument(
         "--ranking",
-        choices=["static", "portfolio", "personal", "decisions", "lessons"],
+        choices=[
+            "static",
+            "portfolio",
+            "personal",
+            "decisions",
+            "lessons",
+            "automatic",
+        ],
         help="Experimental local path ranking. Portfolio and personal use only shared checkouts.",
     )
     p.add_argument("--kind", choices=["decision", "success", "failure"])
@@ -371,6 +399,11 @@ def cli(args):
         action="store_true",
         help="Allow matched memory titles in model prompts",
     )
+    p.add_argument(
+        "--codex-checks",
+        action="store_true",
+        help="Also extract test outcomes from Codex threads started in enrolled checkouts",
+    )
     a = p.parse_intermixed_args(args)
     cfg = settings()
     if a.action in (
@@ -379,6 +412,7 @@ def cli(args):
         "decision",
         "why",
         "related",
+        "extracted",
         "checks",
         "lesson",
         "lessons",
@@ -399,6 +433,10 @@ def cli(args):
             root = locate(os.getcwd(), selected)
             if not root or denied(os.getcwd(), patterns):
                 p.error("Run inside an enrolled checkout")
+            if a.action == "extracted":
+                from session_evidence import summary
+
+                return print(json.dumps(summary(c, root), indent=2))
             if a.action == "related":
                 from transfer import related
 
@@ -567,6 +605,7 @@ def cli(args):
         runner=str(RUN),
         learn=a.learn,
         ranking=a.ranking,
+        codex_checks=a.codex_checks,
         git_subjects=a.git_subjects,
         lesson_titles=a.lesson_titles,
         citations=a.citations,
@@ -580,6 +619,8 @@ def cli(args):
         share=sorted({str(Path(d).expanduser().resolve()) for d in a.share}),
         generation=time.time_ns(),
     )
+    if a.codex_checks and a.ranking != "automatic":
+        p.error("--codex-checks requires --ranking automatic")
     if (a.git_subjects or a.lesson_titles) and a.ranking not in (
         "decisions",
         "lessons",

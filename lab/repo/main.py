@@ -41,6 +41,7 @@ def forget(c, r):
             "lessons",
             "lesson_history",
             "lesson_checks",
+            "session_checks",
             "architecture",
         ):
             c.execute(f"delete from {table} where root=?", (r,))

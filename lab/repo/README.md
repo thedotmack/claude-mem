@@ -228,3 +228,22 @@ Two additional sources require explicit enrollment options. Review the workspace
 * `--memory --lesson-titles` reads titles of observations linked to the retrieved files. Raw prompts and tool output are excluded.
 
 Automatic text matches are labeled as historical claims. A fix subject can describe intent without showing that the fix passed. Prefer verified evidence when recording a lesson. Disable recall or re-enroll without these options to stop sharing. Use `forget` to remove the checkout's lesson records and cached evidence from the pilot database. See [the matched rerun protocol](LESSONS.md).
+
+### Automatic lessons from repeated validation failures
+
+The experimental `automatic` mode adds a short reminder about checks that failed in at least two distinct sessions linked to currently relevant files. The default mode remains unchanged. Enabling a workspace replaces prior enrollment, so include all folders you want to retain.
+
+```sh
+export RI="$PWD/lab/repo/run"
+"$RI" deepwiki enable "$HOME/Projects/app" --recall --ranking automatic
+"$RI" deepwiki status
+(cd "$HOME/Projects/app" && "$RI" deepwiki extracted)
+```
+
+This mode reads top-level local Claude Code transcripts for enrolled checkouts during refresh, including the periodic maintenance cycle. Add `--codex-checks` to include supported Codex logs for threads started in those checkouts. Run `"$RI" deepwiki refresh` to request an earlier scan. The extractor does not execute commands. It recognizes a limited set of direct test, build, typecheck and lint calls. Compound shell commands, missing completion records, opaque tool wrappers, and unsupported runners can leave gaps.
+
+An attempt is associated with an indexed file named in a check or a confirmed edit in the same turn. A failed command followed by the identical successful command in the same turn counts as a recovery and remains evidence of a prior failure. This is an association. Another edit, environment change or intermittent failure may explain the pass.
+
+Only checkout and file links, hashed session identifiers, fixed check labels and outcome categories are stored in the derived table. Raw conversation text, commands and output are excluded. Refresh rebuilds these records, so deleting a transcript removes its evidence after reconciliation. The existing `deepwiki checks` API also accepts explicit grader labels approved for prompts. Automatic recall combines both sources and returns at most two recurring check names with counts to the model. It excludes a matching session ID and any supplied task ID. An empty match sends no reminder. Disable the pilot to stop recall or forget a checkout to erase its local index.
+
+See [the recurrence evaluation](RECURRENCE.md) for the distinction between graded task failures and tool failures.

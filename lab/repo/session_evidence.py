@@ -1,0 +1,350 @@
+"""Read top-level validation events. Only fixed check labels and outcomes leave the parser."""
+
+import hashlib
+import json
+import os
+import re
+import shlex
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+from scope import eligible
+
+RUNNERS = {
+    "pytest": "Python tests",
+    "unittest": "Python tests",
+    "jest": "Jest tests",
+    "vitest": "Vitest tests",
+    "tsc": "TypeScript compilation",
+    "ruff": "Python lint",
+    "eslint": "JavaScript lint",
+}
+
+
+def command(text):
+    if not isinstance(text, str) or len(text) > 1500 or re.search(r"[;&|<>\n`$]", text):
+        return
+    try:
+        argv = shlex.split(text)
+    except ValueError:
+        return
+    if not argv or any(v.startswith(("/", "../")) or "/../" in v for v in argv[1:]):
+        return
+    exe = Path(argv[0]).name
+    if exe in ("python", "python3") and len(argv) > 2 and argv[1] == "-m":
+        exe = argv[2]
+    elif exe in ("npx", "bunx") and len(argv) > 1:
+        exe = argv[1]
+    elif exe in ("npm", "pnpm", "yarn", "bun", "cargo", "go", "swift"):
+        sub = argv[2:3] if argv[1:2] == ["run"] else argv[1:2]
+        if sub and sub[0] in ("test", "build", "typecheck", "lint"):
+            return f"{exe} {sub[0]} validation", tuple(argv)
+    if exe == "ruff" and argv[1:2] != ["check"]:
+        return
+    if exe in RUNNERS:
+        return RUNNERS[exe], tuple(argv)
+
+
+def relative(root, cwd, value):
+    if not isinstance(value, str) or not value:
+        return
+    path = Path(os.path.normpath(os.path.join(cwd, value)))
+    if path.is_relative_to(root) and eligible(path.relative_to(root)):
+        return str(path.relative_to(root))
+
+
+def records(stream):
+    for raw in stream:
+        if len(raw) > 4_000_000:
+            yield {}
+            continue
+        try:
+            row = json.loads(raw)
+        except (ValueError, UnicodeError):
+            yield {}
+            continue
+        if not isinstance(row, dict):
+            yield {}
+        elif not row.get("isSidechain"):
+            yield row
+
+
+def claude(stream, root):
+    active = False
+    pending = {}
+    for row in records(stream):
+        if row and row.get("type") not in ("user", "assistant"):
+            continue
+        msg = row.get("message")
+        cwd = row.get("cwd")
+        if (
+            not isinstance(cwd, str)
+            or not Path(os.path.normpath(cwd)).is_relative_to(root)
+            or not isinstance(msg, dict)
+        ):
+            pending.clear()
+            active = False
+            yield None
+            continue
+        blocks = msg.get("content")
+        if (
+            row["type"] == "user"
+            and isinstance(blocks, list)
+            and not all(
+                isinstance(b, dict) and b.get("type") == "tool_result" for b in blocks
+            )
+        ):
+            active = False
+            pending.clear()
+            yield None
+            continue
+        if row["type"] == "user" and isinstance(blocks, str):
+            pending.clear()
+            active = not row.get("isMeta") and "<private" not in blocks.lower()
+            yield None
+            continue
+        if not active or not isinstance(blocks, list):
+            continue
+        for b in blocks:
+            if not isinstance(b, dict):
+                continue
+            if row["type"] == "assistant" and b.get("type") == "tool_use":
+                args = b.get("input")
+                key = b.get("id")
+                if not isinstance(args, dict) or not isinstance(key, str):
+                    continue
+                if b.get("name") in ("Edit", "Write", "MultiEdit"):
+                    path = relative(root, cwd, args.get("file_path"))
+                    if path:
+                        pending[key] = ("edit", path)
+                elif b.get("name") == "Bash":
+                    check = command(args.get("command"))
+                    if check:
+                        pending[key] = ("check", (cwd, *check))
+            elif row["type"] == "user" and b.get("type") == "tool_result":
+                key = b.get("tool_use_id")
+                action = pending.pop(key, None) if isinstance(key, str) else None
+                if action:
+                    if b.get("is_error") and re.search(
+                        r"(?i)permission denied|user rejected|not allowed|cancelled|interrupted",
+                        str(b.get("content", ""))[:250],
+                    ):
+                        continue
+                    yield (*action, not b.get("is_error"))
+
+
+def codex(stream, root):
+    """Require an explicit checkout workdir and a terminal exit code."""
+    pending = {}
+    active = False
+    for row in records(stream):
+        event = row.get("payload")
+        if not row:
+            active = False
+            pending.clear()
+            yield None
+        if not isinstance(event, dict):
+            continue
+        if row.get("type") == "event_msg" and event.get("type") == "user_message":
+            active = "<private" not in str(event.get("message", "")).lower()
+            pending.clear()
+            yield None
+        if not active or row.get("type") != "response_item":
+            continue
+        key = event.get("call_id")
+        if not isinstance(key, str):
+            continue
+        if (
+            event.get("type") == "custom_tool_call"
+            and event.get("name") == "apply_patch"
+        ):
+            patch = event.get("input")
+            if isinstance(patch, str):
+                paths = [
+                    relative(root, root, p)
+                    for p in re.findall(
+                        r"(?m)^\*\*\* (?:Update|Add) File: (.+)$", patch
+                    )
+                    if os.path.isabs(p)
+                ]
+                pending[key] = ("patch", paths)
+        if event.get("type") == "custom_tool_call_output" and key in pending:
+            action = pending.pop(key)
+            if (
+                action[0] == "patch"
+                and "Successfully applied patch" in str(event.get("output", ""))[:250]
+            ):
+                for p in action[1]:
+                    if p:
+                        yield "edit", p, True
+        if event.get("type") == "function_call" and event.get("name") == "exec_command":
+            try:
+                args = json.loads(event.get("arguments") or "{}")
+            except (ValueError, TypeError):
+                continue
+            if not isinstance(args, dict):
+                continue
+            cwd = args.get("workdir")
+            if not isinstance(cwd, str) or not Path(
+                os.path.normpath(cwd)
+            ).is_relative_to(root):
+                continue
+            check = command(args.get("cmd"))
+            if check:
+                pending[key] = (cwd, *check)
+        if event.get("type") == "function_call_output" and key in pending:
+            action = pending.pop(key)
+            output = event.get("output")
+            status = (
+                re.search(
+                    r"(?m)^Process exited with code (\d+)\s*$",
+                    output[:400].split("Output:", 1)[0],
+                )
+                if isinstance(output, str)
+                else None
+            )
+            if status and len(action) == 3:
+                yield "check", action, status[1] == "0"
+
+
+def outcomes(events, root, paths):
+    """A failure stays counted if the exact command later passes in the same turn."""
+    edited = set()
+    failed = {}
+    facts = {}
+    for event in events:
+        if event is None:
+            edited.clear()
+            failed.clear()
+            continue
+        kind, value, ok = event
+        if kind == "edit":
+            if ok and value in paths:
+                edited.add(value)
+                for involved in failed.values():
+                    if not involved:
+                        involved.add(value)
+            continue
+        cwd, label, argv = value
+        direct = {relative(root, cwd, x) for x in argv[1:]} & paths
+        relevant = direct or edited
+        if not ok:
+            failed[value] = set(relevant)
+        for path in relevant | failed.get(value, set()):
+            key = path, label
+            prev = facts.get(key, "pass")
+            if not ok:
+                facts[key] = "fail"
+            elif path in failed.get(value, set()):
+                facts[key] = "recovered"
+            else:
+                facts[key] = prev
+        if ok:
+            failed.pop(value, None)
+    return facts
+
+
+def session_key(sid):
+    return hashlib.sha256(sid.encode()).hexdigest()
+
+
+def reconcile(c, selected, base, linked=()):
+    """Replace derived facts for enrolled roots on refresh, including deleted logs."""
+    rows = set()
+    for root in selected:
+        paths = {
+            p for (p,) in c.execute("select path from files where root=?", (root,))
+        }
+        folder = base / re.sub("[^a-zA-Z0-9]", "-", root)
+        sources = (
+            []
+            if folder.is_symlink() or base.is_symlink()
+            else [(p, p.stem, claude) for p in folder.glob("*.jsonl")]
+        )
+        sources.extend((p, sid, codex) for r, p, sid in linked if r == root)
+        for p, sid, parser in sources:
+            if p.is_symlink() or not p.is_file():
+                continue
+            try:
+                with p.open("rb") as stream:
+                    facts = outcomes(parser(stream, root), root, paths)
+            except OSError:
+                continue
+            for (path, label), status in facts.items():
+                rows.add((root, session_key(sid), path, label, status))
+    with c:
+        c.execute("delete from session_checks")
+        c.executemany(
+            "insert or ignore into session_checks values(?,?,?,?,?)", sorted(rows)
+        )
+
+
+def codex_files(selected, home):
+    """Only enroll threads explicitly started in a selected checkout."""
+    state = home / "state_5.sqlite"
+    if not state.is_file() or state.is_symlink():
+        return []
+    results = []
+    try:
+        with closing(
+            sqlite3.connect(
+                state.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.1
+            )
+        ) as db:
+            for root in selected:
+                for sid, raw in db.execute(
+                    "select id,rollout_path from threads where cwd=?", (root,)
+                ):
+                    if not isinstance(raw, str) or not isinstance(sid, str):
+                        continue
+                    path = Path(raw)
+                    if (
+                        path.is_absolute()
+                        and path.resolve() == path
+                        and path.is_relative_to(home / "sessions")
+                        and path.suffix == ".jsonl"
+                    ):
+                        results.append((root, path, sid))
+    except (OSError, sqlite3.Error):
+        return []
+    return results
+
+
+def matched(c, root, paths, session, task):
+    from extraction import prompt, reminders
+
+    attempts = []
+    current = session_key(session) if isinstance(session, str) else None
+    for path in paths:
+        for sid, label, status in c.execute(
+            "select session,label,status from session_checks where root=? and path=?",
+            (root, path),
+        ):
+            if sid != current:
+                attempts.append((sid, sid, {label: status == "pass"}))
+        for key, sid, raw in c.execute(
+            "select task,session,checks from lesson_checks where root=? and path=?",
+            (root, path),
+        ):
+            if sid != session:
+                attempts.append((key, session_key(sid), json.loads(raw)))
+    return prompt(reminders(attempts, task, current))
+
+
+def summary(c, root):
+    return [
+        {
+            "path": path,
+            "check": check,
+            "sessions": n,
+            "failures": failures,
+            "recovered": recovered,
+        }
+        for path, check, n, failures, recovered in c.execute(
+            """
+            select path,label,count(*),sum(status!='pass'),sum(status='recovered')
+            from session_checks where root=? group by path,label order by 4 desc,1,2""",
+            (root,),
+        )
+    ]

@@ -15,6 +15,7 @@ TOKENS = (
 )
 
 
+AUTO_ARMS = ("memory", "automatic")
 LESSON_ARMS = ("memory", "portfolio", "decisions", "lessons")
 
 
@@ -81,7 +82,11 @@ if __name__ == "__main__":
             json.dumps(
                 summarize(
                     csv.DictReader(stream),
-                    LESSON_ARMS if "--lessons" in sys.argv[2:] else ARMS,
+                    AUTO_ARMS
+                    if "--automatic" in sys.argv[2:]
+                    else LESSON_ARMS
+                    if "--lessons" in sys.argv[2:]
+                    else ARMS,
                 ),
                 indent=2,
             )

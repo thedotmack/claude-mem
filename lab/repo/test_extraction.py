@@ -1,0 +1,238 @@
+import json
+import re
+import sqlite3
+import unittest
+
+import test_knowledge
+from extraction import compare_fields, prompt, reminders
+from lessons import save_checks
+from main import forget
+from session_evidence import codex_files, command, reconcile, summary
+from workspace import context
+
+
+class Auto(unittest.TestCase):
+    def setUp(self):
+        test_knowledge.Knowledge.setUp(self)
+        self.logs = self.base / "logs"
+        self.folder = self.logs / re.sub("[^a-zA-Z0-9]", "-", self.root)
+        self.folder.mkdir(parents=True)
+        self.cfg = {"folders": [str(self.base)], "recall": True, "ranking": "automatic"}
+        self.req = {"cwd": self.root, "prompt": "storeJob", "sessionId": "new"}
+
+    def transcript(self, name, steps, query="debug queue", cwd=None):
+        def row(role, blocks):
+            return json.dumps(
+                {"type": role, "cwd": cwd or self.root, "message": {"content": blocks}}
+            )
+
+        data = [row("user", query)]
+        for i, (tool, inp, ok) in enumerate(steps):
+            key = str(i)
+            args = {"command": inp} if tool == "Bash" else {"file_path": inp}
+            data.extend(
+                [
+                    row(
+                        "assistant",
+                        [{"type": "tool_use", "id": key, "name": tool, "input": args}],
+                    ),
+                    row(
+                        "user",
+                        [
+                            {
+                                "type": "tool_result",
+                                "tool_use_id": key,
+                                "is_error": not ok,
+                                "content": "opaque diagnostic",
+                            }
+                        ],
+                    ),
+                ]
+            )
+        f = self.folder / (name + ".jsonl")
+        f.write_text("\n".join(data))
+        return f
+
+    def refresh(self):
+        reconcile(self.c, {self.root}, self.logs)
+        return summary(self.c, self.root)
+
+    def test_recovery_and_repeated_sessions(self):
+        steps = [
+            ("Edit", "jobs.ts", True),
+            ("Bash", "bun test --silent", False),
+            ("Bash", "bun test --silent", True),
+        ]
+        log = self.transcript("a", steps * 2)
+        self.assertEqual(
+            self.refresh(),
+            [
+                {
+                    "path": "jobs.ts",
+                    "check": "bun test validation",
+                    "sessions": 1,
+                    "failures": 1,
+                    "recovered": 1,
+                }
+            ],
+        )
+        self.assertFalse(context(self.c, self.cfg, self.req))
+        self.transcript("b", steps)
+        self.refresh()
+        self.refresh()
+        result = context(self.c, self.cfg, self.req)
+        self.assertIn('["bun test validation",2,2]', result)
+        for word in ("opaque", "silent", "debug queue", "jobs.ts"):
+            self.assertNotIn(word, result)
+        self.assertFalse(context(self.c, self.cfg, self.req | {"sessionId": "a"}))
+        self.assertFalse(
+            context(self.c, self.cfg, self.req | {"prompt": "<private> storeJob"})
+        )
+        self.assertFalse(context(self.c, self.cfg, self.req | {"prompt": "weather"}))
+        log.unlink()
+        self.assertEqual(self.refresh()[0]["sessions"], 1)
+        forget(self.c, self.root)
+        self.assertFalse(summary(self.c, self.root))
+
+    def test_privacy_and_partial_events(self):
+        steps = [("Bash", "bun test jobs.ts", False)]
+        self.transcript("private", steps, query="<private>queue")
+        self.transcript("other", steps, cwd=str(self.base))
+        self.transcript("elsewhere", [("Bash", "bun test ../jobs.ts", False)])
+        self.transcript(
+            "edit", [("Edit", "jobs.ts", False), ("Bash", "bun test", False)]
+        )
+        log = self.transcript("malformed", steps)
+        data = log.read_text().splitlines()
+        log.write_text("\n".join(data[:2] + ["broken"] + data[2:]))
+        (self.folder / "link.jsonl").symlink_to(log)
+        self.assertFalse(self.refresh())
+
+    def test_no_false_recovery(self):
+        self.transcript(
+            "a",
+            [("Bash", "pytest jobs.ts", False), ("Bash", "pytest jobs.ts -q", True)],
+        )
+        self.assertEqual(self.refresh()[0]["recovered"], 0)
+        for raw in (
+            "echo pytest",
+            "npm test | cat",
+            "bun test; exit 0",
+            "swift test && git status",
+            "ruff format",
+            "npm test /tmp/elsewhere",
+        ):
+            self.assertIsNone(command(raw))
+
+    def test_codex(self):
+        home = self.base / "codex"
+        logs = home / "sessions"
+        logs.mkdir(parents=True)
+        path = logs / "thread.jsonl"
+        db = sqlite3.connect(home / "state_5.sqlite")
+        db.execute("create table threads(id,cwd,rollout_path)")
+        db.executemany(
+            "insert into threads values(?,?,?)",
+            [
+                ("a", self.root, str(path)),
+                ("b", self.root, str(self.src)),
+                ("c", str(self.base), str(path)),
+            ],
+        )
+        db.commit()
+        db.close()
+        events = [
+            {
+                "type": "event_msg",
+                "payload": {"type": "user_message", "message": "check queue"},
+            }
+        ]
+        for kid, status in enumerate(["1", "0"]):
+            events.extend(
+                [
+                    {
+                        "type": "response_item",
+                        "payload": {
+                            "type": "function_call",
+                            "call_id": str(kid),
+                            "name": "exec_command",
+                            "arguments": json.dumps(
+                                {"cmd": "bun test jobs.ts", "workdir": self.root}
+                            ),
+                        },
+                    },
+                    {
+                        "type": "response_item",
+                        "payload": {
+                            "type": "function_call_output",
+                            "call_id": str(kid),
+                            "output": f"Process exited with code {status}\nOutput:\nopaque",
+                        },
+                    },
+                ]
+            )
+        path.write_text("\n".join(map(json.dumps, events)))
+        files = codex_files({self.root}, home)
+        self.assertEqual(files, [(self.root, path, "a")])
+        reconcile(self.c, {self.root}, self.logs, files)
+        self.assertEqual(summary(self.c, self.root)[0]["recovered"], 1)
+
+    def test_grade_hook(self):
+        for sid in ("a", "b", "c"):
+            save_checks(
+                self.c,
+                self.root,
+                "jobs.ts",
+                {"task": sid, "session": sid, "checks": {"Caller history": sid == "c"}},
+            )
+        self.assertIn('["Caller history",2,3]', context(self.c, self.cfg, self.req))
+        self.assertFalse(context(self.c, self.cfg, self.req | {"taskId": "a"}))
+
+    def test_recurrence(self):
+        wrong = {"a": {"wrong"}, "b": {"wrong"}}
+        self.assertEqual(
+            compare_fields(
+                wrong,
+                {
+                    "a": ("wrong", "right"),
+                    "b": (None, "right"),
+                    "c": ("wrong", "right"),
+                },
+            ),
+            {"opportunities": 2, "repeated": 1, "missed_again": 2, "new_errors": 1},
+        )
+        with self.assertRaises(ValueError):
+            compare_fields(wrong, {"a": ("same", "wrong")})
+        with self.assertRaises(ValueError):
+            compare_fields({"a": {"changed"}}, {"a": ("anything", "changed")})
+
+    def test_dedup(self):
+        a = ("a", "sid", {"Long label": False})
+        b = ("b", "other", {"Long label": False})
+        self.assertFalse(reminders([a, a]))
+        self.assertFalse(reminders([a, b], task="a"))
+        self.assertFalse(prompt(reminders([a, b], session="sid")))
+        self.assertEqual(reminders([a, b]), [["Long label", 2, 2]])
+
+    def test_graded_answer(self):
+        from extraction import graded_attempt
+
+        def msg(kind, content):
+            return json.dumps(
+                {"type": kind, "sessionId": "sid", "message": {"content": content}}
+            )
+
+        answer = msg("assistant", [{"type": "text", "text": "original text"}])
+        grade = lambda s: {"Has expected text": s == "original text"}
+        self.assertEqual(
+            graded_attempt([msg("user", "question"), answer], "task", "sid", grade),
+            ("task", "sid", {"Has expected text": True}),
+        )
+        for transcript in [
+            [answer, msg("user", "new turn")],
+            [msg("user", "<private>"), answer],
+        ]:
+            with self.assertRaises(ValueError):
+                graded_attempt(transcript, "task", "sid", grade)
+        with self.assertRaises(ValueError):
+            graded_attempt([answer], "task", "other", grade)

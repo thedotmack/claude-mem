@@ -16,6 +16,9 @@ def schema(c):
       id integer primary key,root text,path text,digest text,revision text,kind text,
       approach text,reason text,evidence text,share integer);
     create index if not exists lesson_path on lessons(root,path,id);
+    create table if not exists session_checks(
+      root text,session text,path text,label text,status text,
+      primary key(root,path,session,label)) without rowid;
     create table if not exists lesson_checks(
       root text,session text,path text,task text,checks text,primary key(root,session)) without rowid;
     create table if not exists lesson_history(root text primary key,head text,records text);
