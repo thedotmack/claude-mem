@@ -25,7 +25,7 @@ export async function prepareProduct({ docs, search, store }: EvalContext) {
   try {
     const deadline = started + 15 * 60_000;
     for (;;) {
-      const status = manager.getMeaningSearchStatus();
+      const status = await manager.getMeaningSearchStatus();
       if (status.state === 'unavailable') throw new Error(status.reason ?? 'Indexing failed');
       if (status.indexed === docs.length && !index.indexer.progress().running) break;
       if (performance.now() >= deadline) throw new Error(`Only ${status.indexed}/${docs.length} documents were indexed`);
