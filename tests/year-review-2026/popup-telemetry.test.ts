@@ -81,6 +81,11 @@ test('delivery reports use closed codes, one visible outcome, and the same anony
     const proc = Bun.spawn([process.execPath, '--no-env-file', '-e', `
       import { runWrappedPanel, reportDelivery } from ${JSON.stringify(entry)};
       const args = ['Claude','/2026','PRIVATE','12345 memories','','prepare'];
+      import { mkdirSync, rmdirSync } from 'node:fs';
+      import { join } from 'node:path';
+      const lock = join(process.env.CLAUDE_MEM_DATA_DIR, 'telemetry.json.lock');
+      mkdirSync(lock);
+      setTimeout(() => rmdirSync(lock), 25);
       await reportDelivery(args,'cooldown');
       await reportDelivery(args,'PRIVATE');
       await runWrappedPanel(args,async()=> 'no_window');
