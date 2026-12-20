@@ -48,7 +48,7 @@
                    ToolTip="Click for shortcuts. Enter opens X, /2026 then Enter opens recap, Esc dismisses permanently."/>
         </Grid>
         <Button Name="Thread" Canvas.Left="452" Canvas.Top="26" Width="116" Height="38" Foreground="#ffa35c"
-                Content="Support on X  &#x2197;" FontSize="13" ToolTip="Open the launch thread on X (Enter)"/>
+                Content="Our year on X  &#x2197;" FontSize="13" ToolTip="Open our year in review on X (Enter)"/>
         <Button Name="Recap" Canvas.Left="575" Canvas.Top="26" Width="118" Height="38" Background="{StaticResource Foil}"
                 Content="View recap" FontFamily="Consolas" FontSize="14" Foreground="#0c1021" ToolTip="Open your private 2026 recap (/2026 then Enter)"/>
         <Button Name="Dismiss" Canvas.Left="701" Canvas.Top="3" Width="28" Height="28" Foreground="White"

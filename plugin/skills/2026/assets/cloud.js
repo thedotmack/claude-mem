@@ -1,5 +1,5 @@
 'use strict';
-// The recap never sends data or checks an account. A deliberate click opens
+// The local recap never checks an account. A deliberate click opens
 // one fixed, referrer-free URL. The signed-in page resolves current access.
 function cloudJourney(view, sample, tools, fromPanel = false) {
   const line = Object.hasOwn(JOURNEYS, view) ? JOURNEYS[view] : null;
@@ -25,7 +25,7 @@ function cloudJourney(view, sample, tools, fromPanel = false) {
   } else if (apps && !synced && view !== 'check') {
     context = view === 'connect'
       ? `Connect once to sync new memories from ${apps}.`
-      : `Keep new memories from ${apps} in sync across computers.`;
+      : `Bring what you learned in ${apps} to your next AI agent.`;
   }
   const link = sample ? '<span class="terms">Preview only</span>'
     : `<a class="action ${synced ? 'quiet' : 'primary'}" href="${plan.replaceAll('&', '&amp;')}" target="_blank"

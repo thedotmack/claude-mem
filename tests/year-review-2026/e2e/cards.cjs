@@ -304,12 +304,13 @@ async function run(dir) {
     page.on('pageerror', (err) => issues.push(err.message));
     // Use the packaged free report with the same flag the panel renderer
     // writes. Exercise the shipped JS and the actual link without opening it.
+    const post = 'https://x.com/Claude_Memory/status/123456789';
     const popup = readFileSync(join(dir, 'free.html'), 'utf8').replace(
       /(<script id="data" type="application\/octet-stream">)([^<]+)/,
       (_, tag, encoded) => {
         const model = JSON.parse(Buffer.from(encoded, 'base64').toString());
         assert.equal(model.fromPanel, undefined);
-        return tag + Buffer.from(JSON.stringify({ ...model, fromPanel: true })).toString('base64');
+        return tag + Buffer.from(JSON.stringify({ ...model, fromPanel: true, post, postExpiry: Date.now() + 60000 })).toString('base64');
       },
     );
     await page.setContent(popup);
@@ -317,6 +318,14 @@ async function run(dir) {
       await page.locator('[data-action=cloud][data-cloud=handoff]').getAttribute('href'),
       'https://cmem.ai/cloud-sync/start?offer=cloud_sync_monthly&trial_entry=wrapped_popup&utm_source=claude_mem_skill&utm_campaign=year_in_review_2026&trial_card=0',
     );
+    const thread = page.locator('.support-post');
+    assert.equal(await thread.innerText(), 'Repost on X ↗');
+    assert.equal(await thread.getAttribute('href'), post);
+    assert.equal(await thread.getAttribute('rel'), 'noopener noreferrer');
+    assert.match(await page.locator('.repost-note').innerText(), /open source/);
+    assert.equal(await page.locator('.recap-actions .secondary').count(), 2);
+    await layout(page);
+    await page.screenshot({ path: join(screens, 'popup-offer.png'), fullPage: true });
     console.log('PASS popup recap links to the attributed no-card trial');
     let reference;
     for (const name of ['free', 'titles', 'trial', 'waiting', 'connected', 'replica']) {

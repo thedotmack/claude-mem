@@ -305,12 +305,12 @@ function run(args) {
   const orange = rgb(0xffa35c);
   const recap = button('View recap',cta,mono,ink,1,'Open your private 2026 recap (/2026 then Enter)');
   const close = button('×',box(width-34,strip ? 12 : height-34,28,28),font(18,false),white,2,'Hide Wrapped for good on this profile (Esc)');
-  const thread = button('Support on X  ↗',support,font(13,true),orange,3,'Open the launch thread on X (Enter)');
+  const thread = button('Our year on X  ↗',support,font(13,true),orange,3,'Open our year in review on X (Enter)');
   // Display key equivalents only when the panel is ready to receive them.
   function showKeys(active) {
     recap.attributedTitle = styled(active ? 'Recap  /2026 ↵' : 'View recap',active ? font(13,true) : mono,ink);
     close.attributedTitle = styled(active ? 'Esc' : '×',font(active ? 11 : 18,false),white);
-    thread.attributedTitle = styled(active ? 'Open X  ↵' : 'Support on X  ↗',font(13,true),orange);
+    thread.attributedTitle = styled(active ? 'Open X  ↵' : 'Our year on X  ↗',font(13,true),orange);
   }
   let focused = false;
   function shortcut(code, value) {

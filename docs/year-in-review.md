@@ -61,9 +61,12 @@ Check Claude Code and Codex in a terminal and in their desktop coding sessions.
 3. Click the memory count to show keyboard hints on the buttons. Press Enter with the field empty
    to open the first post on X. Type `/2026` and press Enter for the recap.
    Press Esc to permanently dismiss this campaign for the local profile.
-   You can also click **View recap**, **Support on X** or **×** (permanent dismissal). Check that typing in the host composer
+   You can also click **View recap**, **Our year on X** or **×** (permanent dismissal). Check that typing in the host composer
    still works normally. A panel timeout leaves later reminders eligible.
 4. Verify the thread opens only on request and never likes or reposts anything.
+   **Our year on X** opens the community story. The end screen invites a
+   voluntary repost next to **Share My Card** while the campaign is live.
+   **Repost on X** opens the same post. The user decides what to share on X.
    Opening X leaves the recap available. A successful nonempty interactive
    recap or dismissal ends reminders across clients sharing this profile.
    The recap command still works after dismissal.

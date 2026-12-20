@@ -72,9 +72,22 @@ test.skipIf(process.platform !== 'darwin')('legacy text invitations already issu
   expect(campaign.claim(root, false, now + 7 * day)).toBe('');
 });
 
+test('reminders change with the campaign stage and keep real local counts', () => {
+  const stats = { total: 1, active: 1 };
+  for (const command of ['/2026', '$claude-mem:2026']) {
+    const line = (kind: string) => campaign.message(kind, stats, command);
+    expect(line('welcome')).toContain('Your 2026 CMEM Wrapped is ready.');
+    expect(line('compact')).toContain('Remember day one? · 1 memory');
+    expect(line('discovery')).toContain('You built more than you think.');
+    expect(line('final')).toContain('One last trip down memory lane?');
+    expect(line('final')).toContain('1 memory · 1 day of building');
+    expect(line('final')).toContain(command);
+  }
+});
+
 test('compact fallback fits an 80-column Codex hook line', () => {
   const line = campaign.message('compact', { total: 123456, active: 123 }, '$claude-mem:2026');
-  expect(line).toBe('❄ Wrapped · 123,456 memories · 123 days → $claude-mem:2026');
+  expect(line).toBe('❄ Wrapped · Remember day one? · 123,456 memories → $claude-mem:2026');
   expect(('↳ Hook · ' + line).length).toBeLessThan(80);
 });
 
