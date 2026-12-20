@@ -33,6 +33,14 @@ test('preview stays local and changed or private notes cannot leave the worker',
   assert.equal(spy.mock.callCount(), 6);
 });
 
+test('a project named after its repository is accepted, a blank one is not', async t => {
+  const spy = t.mock.method(globalThis, 'fetch', async (_url, options) =>
+    Response.json([{ ...note, project: JSON.parse(options.body).project }]));
+  assert.deepEqual(await run({ ...env, CM_PROJECT: 'org/repo' }, 'preview'), { text: note.narrative });
+  await assert.rejects(run({ ...env, CM_PROJECT: ' ' }, 'preview'), /Select a project/);
+  assert.equal(spy.mock.callCount(), 1);
+});
+
 test('no automatic retry on provider failure', async t => {
   const spy = mockWorker(t, [note], () => new Response('', { status: 503 }));
   await assert.rejects(run(env, 'send'), /Request failed/);
