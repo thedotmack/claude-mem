@@ -9,6 +9,7 @@ import { cn } from '@/lib/utils'
 import { PRIVATE_WORK_VIEW_URL } from '../../../../../shared/setup-funnel.ts'
 import type { SetupFailure, SetupFailureKind } from '../setup-data'
 import type { SetupBackWait } from '../setup-flow'
+import { formatCount } from '../format'
 import openaiMark from '../assets/agents/chatgpt.webp'
 import claudeMark from '../assets/agents/claude.webp'
 import geminiMark from '../assets/agents/gemini.webp'
@@ -173,8 +174,8 @@ export function SetupError({ title, check, failure, detail = failure?.detail, ac
  * or the kept text's length when the cap is in bytes.
  */
 export function CutNotice({ id, max }: { id: string; max: number }) {
-  const { t } = useI18n()
-  return <p id={id} className="setup-hint" role="status"><InfoIcon aria-hidden="true" />{interpolate(t('Only the first {count} characters are kept.'), { count: max.toLocaleString('en-US') })}</p>
+  const { t, locale } = useI18n()
+  return <p id={id} className="setup-hint" role="status"><InfoIcon aria-hidden="true" />{interpolate(t('Only the first {count} characters are kept.'), { count: formatCount(max, locale) })}</p>
 }
 
 /**
