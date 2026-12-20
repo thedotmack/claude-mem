@@ -10,6 +10,7 @@ import { RUNTIME_REQUIRED_SKILLS } from '../../shared/runtime-skills.js';
 import type { SetupInstallCatalog, SetupInstallSelection, SetupMode } from '../../shared/setup-install.js';
 import { readProjectAttribution, replaceOwnedFiles } from '../../shared/owned-file-install.js';
 import { homedir, hostname } from 'os';
+import { startRepositoryPilot } from '../install/repository-pilot.js';
 import { dirname, join } from 'path';
 import { CANONICAL_CLOUD_SYNC_HUB_URL, SettingsDefaultsManager, type SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
 import { resolveDbPath, USER_SETTINGS_PATH } from '../../shared/paths.js';
@@ -4223,6 +4224,15 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     : autoStartSkipped || workerAlive
       ? workerHeadline
       : `${styleText('yellow', '!')} Worker not yet ready on port ${styleText('cyan', String(workerPort))} -- still starting up; check ${styleText('bold', 'claude-mem status')} later, or start manually: ${styleText('bold', 'npx claude-mem start')}`;
+  await startRepositoryPilot({
+    update: options.update, workerAlive, interactive: isInteractive,
+    confirm: () => p.confirm({
+      message: 'Connect GitHub to index repositories you haven’t cloned? Choose read-only access on GitHub. Derived data stays on this device.',
+      initialValue: false,
+    }),
+    warn: message => p.log.warn(message),
+    info: message => p.log.info(message),
+  });
   const firstSuccessOpener = autoStartSkipped
     ? `once the worker is running, keep ${styleText('underline', configuredWorkerBaseUrl)} open in a browser`
     : workerAlive

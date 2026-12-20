@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+base=$(cd "$(dirname "$0")" && pwd)
+python="$base/../../.venv/bin/python"
+if [ "${1:-}" = install ] && [ -x "$HOME/.local/bin/mac-heavy" ]; then
+  exec "$HOME/.local/bin/mac-heavy" -- "$python" "$base/main.py" "$@"
+fi
+exec "$python" "$base/main.py" "$@"
