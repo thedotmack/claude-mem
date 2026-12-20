@@ -578,6 +578,16 @@ dialog strong {
   }
 }
 
+.repost-note {
+  max-width: 48ch;
+  margin-top: 16px;
+  font-size: 15px;
+  text-wrap: pretty;
+}
+.repost-note + .recap-actions { margin-top: 10px; }
+@media (max-width: 760px) {
+  .repost-note { margin-inline: auto; }
+}
 .recap-actions {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

@@ -96,7 +96,7 @@ $ui.Keys.Add_GotKeyboardFocus({
 })
 $ui.Keys.Add_LostKeyboardFocus({
     $ui.Keys.Clear(); $ui.Count.Visibility = 'Visible'
-    $ui.Thread.Content = 'Support on X  ' + [char]0x2197
+    $ui.Thread.Content = 'Our year on X  ' + [char]0x2197
     $ui.Recap.Content = 'View recap'; $ui.Recap.FontSize = 14
     $ui.Dismiss.Content = [char]0xd7; $ui.Dismiss.FontSize = 18
 })

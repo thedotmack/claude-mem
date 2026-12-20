@@ -118,10 +118,15 @@ function claim(root, compact, now) {
 }
 function copy(kind, stats) {
   const count = stats.total.toLocaleString('en-US');
-  const summary = count + (stats.total === 1 ? ' memory' : ' memories') + ' · ' +
-    stats.active + (stats.active === 1 ? ' day' : ' days') + ' of building';
-  const headline = kind === 'welcome' ? '🎁 Your 2026 CMEM Wrapped is ready.' :
-    kind === 'discovery' ? 'Remember what you built this year?' : 'One last look at your 2026.';
+  const memories = count + (stats.total === 1 ? ' memory' : ' memories');
+  const days = stats.active + (stats.active === 1 ? ' day' : ' days');
+  const headline = {
+    welcome: '🎁 Your 2026 CMEM Wrapped is ready.',
+    compact: 'Remember day one?',
+    discovery: 'You built more than you think.',
+    final: 'One last trip down memory lane?',
+  }[kind];
+  const summary = kind === 'compact' ? headline + ' · ' + memories : memories + ' · ' + days + ' of building';
   return { headline, summary };
 }
 const menuCommand = 'npx claude-mem@latest 2026 --menu';
@@ -130,7 +135,7 @@ function message(kind, stats, command, panel = false) {
   if (panel) return '❄ Wrapped · ' + command + ' · ' + menuCommand;
   const { headline, summary } = copy(kind, stats);
   const options = 'Options → ' + menuCommand;
-  if (kind === 'compact') return '❄ Wrapped · ' + summary.replace(/ of building$/, '') + ' → ' + command;
+  if (kind === 'compact') return '❄ Wrapped · ' + summary + ' → ' + command;
   return ['✳ ' + headline.replace(/^🎁 /, ''), summary, 'View recap → ' + command + ' · ' + options].join('\n');
 }
 
@@ -211,7 +216,10 @@ async function deliver(root, compact, present, read = statsFor) {
     if (!campaign() || !preferences().panel || !ledger(root, db => owns(db, attempt, Date.now())))
       return 'suppressed';
     const { headline, summary } = copy(attempt.kind, stats);
-    return await present(headline.replace(/^🎁 /, ''), summary.replace(/ of building$/, ''),
+    // A compact strip only has one line after the Wrapped label.
+    const line = compact && (attempt.kind === 'discovery' || attempt.kind === 'final')
+      ? headline : summary.replace(/ of building$/, '');
+    return await present(headline.replace(/^🎁 /, ''), line,
       choice => confirm(root, attempt, choice, Date.now()));
   } finally {
     release(root, attempt);

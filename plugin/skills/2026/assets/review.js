@@ -123,9 +123,13 @@
     const row = story.querySelector('.recap-actions');
     row.querySelector('button').setAttribute('aria-haspopup', 'dialog');
     if (!data.sample && data.post && Date.now() < data.postExpiry) {
+      const thanks = document.createElement('p');
+      thanks.className = 'repost-note';
+      thanks.textContent = 'Claude-Mem is open source. If it helped you this year, a repost helps another builder find it. 🧡';
+      row.before(thanks);
       const support = document.createElement('a');
       support.className = 'action support-post ' + (trial ? 'secondary' : 'primary');
-      support.textContent = 'Support on X';
+      support.textContent = 'Repost on X ↗';
       support.href = data.post;
       support.target = '_blank';
       support.rel = 'noopener noreferrer';
