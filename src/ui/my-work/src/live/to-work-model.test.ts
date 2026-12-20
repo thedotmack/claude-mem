@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { assertConsistentRequest, EVIDENCE_KINDS } from '../data.ts'
 import { NEXT_STEP_NOT_RECORDED, NO_WORK_YET, UNNAMED_TOOL, cleanText, conversationToolWords, evidenceShown, nextStepShown, recordedStart, recordedTaskName, recordedWorkstreamTitle, toWorkModel } from './to-work-model.ts'
-import type { WorkViewHumanRequest, WorkViewSnapshot } from './work-view-api-types.ts'
+import type { WorkViewHumanRequest, WorkViewItem, WorkViewSnapshot } from './work-view-api-types.ts'
 import { REQUEST_ASK_CHARS, REQUEST_RECORD_LIMIT } from '../../../../services/work-view/request-limits.mjs'
 import { myworkFr } from '../../../i18n/mywork-fr.ts'
 import { myworkKo } from '../../../i18n/mywork-ko.ts'
@@ -138,6 +138,53 @@ test('a request whose work-state items were all dropped is closed, with no lifec
   assert.equal(readError, undefined)
   assert.equal(request.state, 'idle')
   assert.equal(request.closed, true)
+})
+
+test('closes a request with mixed-case and padded dropped items and stops its running timer', () => {
+  const now = snapshotTime(baseSnapshot)
+  const dropped = baseRequest.items.map((item, index) => ({
+    ...item,
+    kind: 'work-state' as const,
+    status: index % 2 === 0 ? 'Dropped' : ' dropped ',
+    lastUpdateEpoch: now - 60_000,
+  }))
+  const { request: closedRequest, readError } = mapOne({ lifecycle: null, items: dropped, completedAtEpoch: null, updatedAtEpoch: now - 60_000 })
+  assert.equal(readError, undefined)
+  assert.equal(closedRequest.state, 'idle')
+  assert.equal(closedRequest.closed, true)
+  assert.equal(closedRequest.runningLive, undefined)
+})
+
+test('marks mixed-case and padded done and completed workstream tasks as done', () => {
+  const tasks = [
+    ['Trimmed done', ' done ', true],
+    ['Upper done', 'DONE', true],
+    ['Title completed', 'Completed', true],
+    ['Trimmed completed', ' completed ', true],
+    ['Tabs and newline', '\tDone\n', true],
+    ['Still working', 'doing', false],
+    ['Trimmed dropped', ' dropped ', false],
+    ['Non-item complete', 'complete', false],
+  ] as const
+  const items: WorkViewItem[] = tasks.map(([title, status], index) => ({
+    ...baseRequest.items[0], id: String(index), kind: 'work-state', title, status, lastUpdateEpoch: snapshotTime(baseSnapshot) - 60_000,
+  }))
+  items.push({ ...items[0], id: 'session', kind: 'session-request', title: 'Session item', status: 'DONE' })
+  const { request, readError } = mapOne({
+    lifecycle: null, items, workstreams: [{ id: 'ws-normalized', title: 'Normalized statuses', items }],
+  })
+  assert.equal(readError, undefined)
+  assert.deepEqual(request.workstreams, [{ title: null, tasks: tasks.map(([name, , done]) => ({ name, done })) }])
+})
+
+test('leaves workstream tasks open for partial matches and missing statuses', () => {
+  // Raw snapshots can have a missing or null status despite the wire type.
+  const items = ['dropped', 'done now', ' done now ', '', null, undefined].map((status, index) => ({
+    ...baseRequest.items[0], id: String(index), title: `Task ${index}`, status,
+  })) as WorkViewItem[]
+  const { request, readError } = mapOne({ workstreams: [{ id: 'ws-invalid', title: 'Invalid statuses', items }] })
+  assert.equal(readError, undefined)
+  assert.deepEqual(request.workstreams[0].tasks, items.map(({ title }) => ({ name: title, done: false })))
 })
 
 test('a closed request with a start and no completion does not count up as running', () => {
