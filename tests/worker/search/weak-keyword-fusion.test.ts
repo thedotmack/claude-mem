@@ -91,4 +91,31 @@ describe('weak keyword fusion votes', () => {
     const fused = await orchestrator();
     expect(fused.results.observations[0].id).toBe(target);
   });
+
+  it('keeps the keyword order of a category search by meaning found nothing in', async () => {
+    const ids = save([
+      ['Nickel plating', 'Nickel nickel nickel.'],
+      ['Weld tape', 'A long note about a weld and some tape, with many other words that make it a weaker keyword match than the short one.'],
+    ]);
+    const { keywordIds, orchestrator } = searchFor('weld tape nickel alloy', ids, []);
+    expect((await orchestrator()).results.observations.map(row => row.id)).toEqual(keywordIds());
+  });
+
+  it('demotes any-word matches of a query made of short words', async () => {
+    const ids = save([
+      ['Antenna tuning', 'Shortening the radiator moved the standing wave minimum.'],
+      ['Database', 'The db was slow.'],
+    ]);
+    const [target] = ids;
+    const { orchestrator } = searchFor('go io db', ids, ids);
+    expect((await orchestrator()).results.observations[0].id).toBe(target);
+  });
+
+  it('never lets a single shared word reorder rows found by meaning, however deep', async () => {
+    const ids = save(Array.from({ length: 100 }, (_, index): [string, string] =>
+      [`Record ${index}`, index === 99 ? 'Print notes.' : 'Unrelated wiring.']));
+    const { keywordIds, orchestrator } = searchFor('print bed adhesion leveling', ids, ids);
+    expect(keywordIds()).toEqual([ids[99]]);
+    expect((await orchestrator()).results.observations.map(row => row.id)).toEqual(ids);
+  });
 });

@@ -18,7 +18,7 @@ import { projectReadKeysFor, requestedSearchProjects } from './project-where-fil
 import { AppError } from '../../server/ErrorHandler.js';
 import { logger } from '../../../utils/logger.js';
 import { normalizePlatformSource } from '../../../shared/platform-source.js';
-import { fuseByReciprocalRank } from '../../../shared/reciprocal-rank-fusion.js';
+import { fuseByReciprocalRank, RRF_K } from '../../../shared/reciprocal-rank-fusion.js';
 import { epochMs } from '../../../shared/epoch-ms.js';
 import { resolveDateBound } from '../../../shared/date-bounds.js';
 
@@ -31,13 +31,14 @@ interface NormalizedParams extends StrategySearchOptions {
 // One SQL statement binds one parameter per id, and SQLite caps those.
 const HYDRATION_BATCH_SIZE = 500;
 
-// A widened FTS5 keyword leg (any one query word matched, not every word)
-// still helps literal queries, but must not drown out a match by meaning.
-// Rows matching at least two significant query words keep a weaker vote than
-// an every-word match; a single shared word only extends the page behind the
-// semantic rows, staying below the smallest rank-to-rank semantic gap.
-const WIDENED_MULTI_TERM_WEIGHT = 0.5;
-const WIDENED_SINGLE_TERM_WEIGHT = 0.01;
+// When no record holds every query word, FTS5 widens to records holding any
+// one of them. A row with two or more query words still earns a full vote: on
+// LoCoMo and memsearch a smaller one ranked worse. A row with a single word
+// only orders rows search by meaning did not find. Its best vote,
+// weight / (RRF_K + 1), stays below the smallest gap between two neighbours of
+// the voting window, 1 / ((RRF_K + W - 1) * (RRF_K + W)), so it cannot move
+// one semantic row past another on any page.
+const WIDENED_SINGLE_TERM_WEIGHT = (RRF_K + 1) / (RRF_K + SEARCH_CONSTANTS.SEMANTIC_LEG_CANDIDATES) ** 2;
 
 function lexicalTokens(text: string | null | undefined): Set<string> {
   const tokens = new Set<string>();
@@ -62,10 +63,8 @@ function keywordRowText(category: SearchCategory, row: Record<string, unknown>):
 function keywordRowWeight(
   category: SearchCategory,
   row: Record<string, unknown>,
-  widened: boolean,
   queryTokens: ReadonlySet<string>,
 ): number {
-  if (!widened || queryTokens.size === 0) return 1;
   const text = keywordRowText(category, row);
   if (text === undefined) return 1;
   const rowTokens = lexicalTokens(text);
@@ -73,7 +72,7 @@ function keywordRowWeight(
   for (const token of queryTokens) {
     if (rowTokens.has(token)) matched += 1;
   }
-  return matched >= 2 ? WIDENED_MULTI_TERM_WEIGHT : WIDENED_SINGLE_TERM_WEIGHT;
+  return matched >= 2 ? 1 : WIDENED_SINGLE_TERM_WEIGHT;
 }
 
 function hydrateInBatches<T>(ids: number[], read: (batch: number[]) => T[]): T[] {
@@ -376,9 +375,10 @@ export class SearchOrchestrator {
         ? this.vectorSearch?.indexedIds(SEARCH_CATEGORY_KIND[category], voters.map(row => row.id)) : undefined;
       const waiting = indexed ? voters.filter(row => !indexed.has(row.id)) : [];
       const voting = indexed ? voters.filter(row => indexed.has(row.id)) : voters;
-      const widened = keyword.keywordWidened?.[category] === true;
+      // With no row found by meaning there is nothing to protect: keep the keyword order.
+      const widened = keyword.keywordWidened?.[category] === true && semanticRows.length > 0;
       const weights = widened
-        ? voting.map(row => keywordRowWeight(category, row as unknown as Record<string, unknown>, true, queryTokens))
+        ? voting.map(row => keywordRowWeight(category, row as unknown as Record<string, unknown>, queryTokens))
         : undefined;
       const fused = fuseByReciprocalRank([semanticRows, voting], undefined, weights ? [undefined, weights] : undefined);
       const bestKeywordMatchWaits = waiting.length > 0 && waiting[0] === voters[0];
