@@ -98,7 +98,7 @@ describe('project session catalog recency', () => {
           .map(row => row.detail);
         expect(plan.some(detail => detail.includes('USE TEMP B-TREE'))).toBe(false);
         // The started_at_epoch range keeps the same project index and only narrows its scan.
-        expect(plan.some(detail => /SEARCH s USING INDEX.*\(project=\?(?: AND started_at_epoch>\? AND started_at_epoch<\?)?\)/.test(detail))).toBe(true);
+        expect(plan.some(detail => /SEARCH s USING (?:COVERING )?INDEX.*\(project=\?(?: AND started_at_epoch>\? AND started_at_epoch<\?)?\)/.test(detail))).toBe(true);
       } finally {
         store.close();
       }
