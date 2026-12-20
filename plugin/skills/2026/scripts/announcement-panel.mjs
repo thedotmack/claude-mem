@@ -71,12 +71,26 @@ async function present(argv, onResult, confirm, renew) {
       join(import.meta.dir, '..', 'assets', 'winter-mark.json'), layout || 'dual', String(process.pid)];
   const alive = () => announcement.campaign() === post && profile.preferences().panel &&
     (renew ? renew() : active());
-  const choice = await waitForPanel(executable, args, alive, () => onResult('visible', layout));
-  if (!active() || announcement.campaign() !== post) return 'suppressed';
+  let visible = false;
+  const result = await waitForPanel(executable, args, alive, () => {
+    visible = true;
+    onResult('visible', layout);
+  });
+  // A competing recap, campaign expiry or a replaced reservation can
+  // retire the window without native output. Finalize a visible panel
+  // once, without reopening anything or overriding a newer profile stop.
+  const retire = reason => {
+    const prefs = profile.preferences();
+    if (!visible || !prefs.panel || !prefs.announcements) return reason;
+    try { onResult('shown', layout); } catch { /* optional reporting */ }
+    return 'visible';
+  };
+  if (!active() || announcement.campaign() !== post) return retire('suppressed');
+  const choice = result || (visible ? 'shown' : '');
   if (choice === 'not_foreground' || choice === 'no_window') return choice;
   if (choice === 'skip') return 'not_visible';
   if (!['open', 'dismiss', 'thread', 'shown'].includes(choice)) return 'helper_failed';
-  if (!confirm(choice)) return 'superseded';
+  if (!confirm(choice)) return retire('superseded');
   // A failed telemetry handoff cannot block any of the three actions.
   let attributed = false;
   try { attributed = onResult(choice, layout); } catch { /* local actions still work */ }

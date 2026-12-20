@@ -464,3 +464,33 @@ test('a completed recap in another client retires the open invitation', async ()
   }, counts);
   expect(campaign.claim(root, true, now + 7 * day)).toBe('');
 });
+
+test.skipIf(process.platform !== 'darwin')('a visible panel retired by another client has one closed outcome', async () => {
+  const root = nativeProfile();
+  const scripts = join(root, 'skill', 'scripts');
+  cpSync(base, join(root, 'skill'), { recursive: true });
+  fill(root, 12);
+  writeFileSync(join(scripts, 'desktop-panel.js'), `ObjC.import('Foundation');
+    function run() {
+      $.NSFileHandle.fileHandleWithStandardOutput.writeData($('visible\\n').dataUsingEncoding($.NSUTF8StringEncoding));
+      $.NSThread.sleepForTimeInterval(0.4);
+      return 'thread';
+    }`);
+  const child = spawnSync(process.execPath, ['--no-env-file', '-e', `
+    Date.now = () => ${now};
+    const {showPanel} = await import(${JSON.stringify(join(scripts, 'announcement-panel.mjs'))});
+    const campaign = require(${JSON.stringify(join(scripts, 'announcement.cjs'))});
+    const seen = [];
+    const result = await showPanel(['com.openai.codex','$claude-mem:2026','','','','prepare'], choice => {
+      seen.push(choice);
+      if (choice === 'visible') campaign.stop(process.env.CLAUDE_MEM_DATA_DIR);
+      return false;
+    });
+    console.log(JSON.stringify([result,seen]));
+  `], {
+    env: { PATH: process.env.PATH, HOME: root, USERPROFILE: root, CLAUDE_MEM_DATA_DIR: root, CMEM_REVIEW_NO_OPEN: '1' },
+    encoding:'utf8', timeout: 6000,
+  });
+  expect(child.status).toBe(0);
+  expect(JSON.parse(child.stdout)).toEqual(['visible', ['visible', 'shown']]);
+}, 8000);
