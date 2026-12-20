@@ -175,6 +175,7 @@
           "smolagents-integration",
           "strands-agents-integration",
           "tealtiger-integration",
+          "vapi-integration",
           "vercel-ai-sdk",
           "vercel-chat"
         ]
