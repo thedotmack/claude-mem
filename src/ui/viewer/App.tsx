@@ -32,6 +32,7 @@ import { formatCount } from './utils/formatters';
 import { memorySearchUrl, type MemorySearchDates } from './utils/memory-search';
 import { removeLoadedRow } from './utils/feed-deletion';
 import {
+  bySessionStartDesc,
   catalogEntryRef,
   deleteSession,
   removeSessionRows,
@@ -389,7 +390,7 @@ export function App() {
   const visibleSessions = useMemo(() => {
     return catalog.sessions
       .filter(session => !currentFilter || rowInProject(session, currentFilter))
-      .sort((a, b) => b.started_at_epoch - a.started_at_epoch);
+      .sort(bySessionStartDesc);
   }, [catalog.sessions, currentFilter]);
 
   const handleLoadMore = useCallback(async () => {

@@ -1,8 +1,13 @@
+import { epochMs } from '../../epoch-ms';
 import type { SessionCatalogEntry, StreamEvent } from '../types';
 import { interpolate } from '../../i18n';
 import { API_ENDPOINTS } from '../constants/api';
 import { hasEveryWord } from './search';
 import { DELETE_REQUEST_TIMEOUT_MS, describeDeleteStopped, sendDelete } from './feed-deletion';
+
+export function bySessionStartDesc(a: SessionCatalogEntry, b: SessionCatalogEntry): number {
+  return epochMs(b.started_at_epoch) - epochMs(a.started_at_epoch);
+}
 
 /**
  * A session is identified by (platform_source, content_session_id): the same
