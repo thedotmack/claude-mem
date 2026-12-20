@@ -54,6 +54,8 @@ function findGitDir(start: string): { repoRoot: string; gitDir: string } | null 
       if (!match) return null;
       return { repoRoot: dir, gitDir: path.resolve(dir, match[1]) };
     }
+    // A removed nested worktree must not inherit the enclosing checkout's HEAD.
+    if (i === 0 && !statSync(dir, { throwIfNoEntry: false })?.isDirectory()) return null;
     const parent = path.dirname(dir);
     if (parent === dir) return null;
     dir = parent;

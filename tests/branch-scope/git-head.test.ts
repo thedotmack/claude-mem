@@ -6,7 +6,7 @@ import { execFileSync } from 'child_process';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
-import { readGitHead, gitHeadFields, sanitizeGitHeadFields } from '../../src/utils/git-head.js';
+import { readGitHead, readBranchHead, gitHeadFields, sanitizeGitHeadFields } from '../../src/utils/git-head.js';
 
 let root: string;
 function git(cwd: string, ...args: string[]): string {
@@ -71,6 +71,23 @@ describe('readGitHead', () => {
     git(repo, 'worktree', 'add', '-q', '-b', 'wt-branch', wt);
     const sha = commit(wt, 'two');
     expect(readGitHead(wt)).toEqual({ repoRoot: wt, branch: 'wt-branch', commitSha: sha });
+  });
+
+  it('returns no HEAD for a removed worktree inside another checkout', () => {
+    const repo = path.join(root, 'nested-worktree');
+    mkdirSync(repo);
+    git(repo, 'init', '-q', '-b', 'main');
+    const mainSha = commit(repo, 'one');
+    const wt = path.join(repo, '.claude', 'worktrees', 'topic');
+    git(repo, 'worktree', 'add', '-q', '-b', 'topic', wt);
+    const topicSha = commit(wt, 'two');
+    expect(readGitHead(wt)).toEqual({ repoRoot: wt, branch: 'topic', commitSha: topicSha });
+
+    git(repo, 'worktree', 'remove', wt);
+    expect(readGitHead(wt)).toBeNull();
+    expect(readBranchHead(wt)).toBeNull();
+    expect(gitHeadFields(wt)).toEqual({});
+    expect(readGitHead(repo)).toEqual({ repoRoot: repo, branch: 'main', commitSha: mainSha });
   });
 
   it('returns null for an unborn branch, a non-git folder, and empty input', () => {
