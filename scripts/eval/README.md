@@ -2,6 +2,49 @@
 
 `search-fusion-eval.ts` measures the worker's observation search on public datasets. The baseline and reference arms use in-memory SQLite. The product arm uses the worker schema in a temporary SQLite file.
 
+## Replay a fusion regression without a model
+
+A net gain can hide lost matches (#7538). To isolate the effect of keyword votes,
+save one project's observations and the **ordered document keys** from each semantic
+search. Use the candidates before fusion, including any below the displayed page.
+The replay runs in-memory SQLite keyword search and the worker's current relevance
+fusion. It also scores full-weight reciprocal rank fusion against the same two
+lists, without installing or running an encoder.
+
+Save this example as `fixture.json`:
+
+```json
+{
+  "docs": [
+    {"key":"queue","title":"Bounded retries","narrative":"Use a timer","createdAt":1800000000000},
+    {"key":"log","title":"Audit","narrative":"Log a receipt","createdAt":1800000000001}
+  ],
+  "queries": [
+    {"key":"q1","group":"literal","text":"receipt missing entry","target":"log","semantic":["queue","log"]},
+    {"key":"q2","group":"paraphrase","text":"receipt backoff policy","target":"queue","semantic":["queue","log"]}
+  ]
+}
+```
+
+```sh
+CLAUDE_MEM_DATA_DIR=$(mktemp -d) bun scripts/eval/replay-fusion.ts fixture.json > report.json
+```
+
+Each query has one judged target. Use unique keys, a timestamp in milliseconds for
+each document, and at most 100 distinct keys in each semantic list. An empty list
+simulates no semantic hits. Preserve document order for ties. Documents may also
+have a `subtitle` and a `facts` array.
+
+`groups` counts hits at 1 and 3 by query group for each input leg, full-weight fusion
+and current fusion. `gained` and `lost` list the query keys that crossed each cutoff
+relative to full weight. Here the first hit changes from log to queue for both
+queries, losing q1 and gaining q2. The overall hit count stays at one.
+
+`cases` shows whether SQLite widened the match to any word, the target's rank in
+each top-100 list (null if absent), and each policy's winner. Output contains keys
+and group names, so use opaque IDs for sensitive data. This evaluates voting on a
+fixed shortlist. Use the product arm to test embedding and candidate selection.
+
 ## Run the baseline
 
 Run the baseline from the repository root.
@@ -506,7 +549,7 @@ The keyword leg took 0.17 ms (identifiers) and 5.9 ms (LOCOMO) per query at p50.
   - **known item:** a sampled prompt, and one or two of its content words, drawn with probability proportional to tf * idf (Azzopardi et al., 2007). The relevant prompt is the sampled one. 100 prompts per conversation are sampled with a fixed seed.
 - **keyword, date:** newest match first. Relevance order returned this before the change.
 - **keyword, bm25:** `searchUserPrompts` in relevance order.
-- **fused, date / fused, bm25:** `fuseByReciprocalRank` of the vector leg (`LocalEmbedder`) and that keyword leg. The worker ranks prompts this way with Chroma on.
+- **fused, date / fused, bm25:** `fuseByReciprocalRank` of the vector leg (`LocalEmbedder`) and that keyword leg. The evaluator uses the worker's voting windows (100 rows per leg). A keyword hit outside the semantic window receives only its keyword vote. The encoder remains all-MiniLM-L6-v2 for comparison with earlier runs.
 
 ## Run
 
