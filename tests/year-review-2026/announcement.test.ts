@@ -1,5 +1,5 @@
 import { afterEach, expect, test, setSystemTime } from 'bun:test';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -494,3 +494,77 @@ test.skipIf(process.platform !== 'darwin')('a visible panel retired by another c
   expect(child.status).toBe(0);
   expect(JSON.parse(child.stdout)).toEqual(['visible', ['visible', 'shown']]);
 }, 8000);
+test('an invitation that never becomes visible does not repeat the hook line every session', async () => {
+  const root = nativeProfile();
+  // A throwaway skill whose panel helper never reports a display.
+  cpSync(base, join(root, 'skill'), { recursive: true });
+  const scripts = join(root, 'skill', 'scripts');
+  writeFileSync(join(scripts, 'launch.json'), JSON.stringify({ postUrl: post }));
+  writeFileSync(join(scripts, 'announcement-panel.mjs'), '');
+  const { offer, ledger } = require(join(scripts, 'announcement.cjs'));
+  writeFileSync(join(root, 'claude-mem.db'), '');
+  const { dev, ino } = statSync(join(root, 'claude-mem.db'));
+  const platform = process.platform;
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  process.env.TERM_PROGRAM = 'ghostty';
+  delete process.env.TMUX;
+  delete process.env.STY;
+  try {
+    const lines: string[] = [];
+    for (let hour = 0; hour < 12 * 24; hour += 6) {
+      setSystemTime(now + hour * 3600000);
+      ledger(root, (db: any) => {
+        db.exec('CREATE TABLE IF NOT EXISTS stats(id INTEGER PRIMARY KEY, stamp INTEGER, profile TEXT, total INTEGER, active INTEGER, style INTEGER)');
+        db.run('INSERT OR REPLACE INTO stats VALUES (1,?,?,42,3,0)', Date.now(), dev + ':' + ino);
+      });
+      const line = await offer(root, false, false);
+      if (line) lines.push(hour + 'h ' + line);
+    }
+    // Welcome, day two or later, then day six or later. Never once per session.
+    expect(lines.map(line => parseInt(line))).toEqual([0, 48, 144]);
+  } finally {
+    Object.defineProperty(process, 'platform', { value: platform });
+  }
+});
+
+test('a click still counts when a reminder boundary passes while the panel is open', async () => {
+  const root = nativeProfile();
+  expect(campaign.claim(root, false, now - 2 * day + 1000)).toBe('welcome');
+  // Compact is due now. Two seconds later the welcome is two days old.
+  expect(await campaign.deliver(root, true, (_h: string, _s: string, confirm: (choice: string) => boolean) => {
+    setSystemTime(now + 2000);
+    return confirm('open');
+  }, counts)).toBe(true);
+});
+
+test('a text invitation is counted as text in a desktop host, and a failed count is reported', async () => {
+  for (const [broken, reason] of [[false, 'text_only'], [true, 'stats_failed']] as const) {
+    const root = nativeProfile();
+    cpSync(base, join(root, 'skill'), { recursive: true });
+    const scripts = join(root, 'skill', 'scripts');
+    writeFileSync(join(scripts, 'launch.json'), JSON.stringify({ postUrl: post }));
+    const runner = join(root, 'runner.cjs');
+    writeFileSync(runner, '');
+    const { offer, ledger } = require(join(scripts, 'announcement.cjs'));
+    writeFileSync(join(root, 'claude-mem.db'), '');
+    if (broken) writeFileSync(join(scripts, 'announcement-stats.mjs'), 'process.exit(1)');
+    else {
+      const { dev, ino } = statSync(join(root, 'claude-mem.db'));
+      ledger(root, (db: any) => {
+        db.exec('CREATE TABLE stats(id INTEGER PRIMARY KEY, stamp INTEGER, profile TEXT, total INTEGER, active INTEGER, style INTEGER)');
+        db.run('INSERT INTO stats VALUES (1,?,?,42,3,0)', now, dev + ':' + ino);
+      });
+    }
+    process.env.CLAUDE_MEM_WRAPPED_PANEL = 'off';
+    process.env.CLAUDE_CODE_ENTRYPOINT = 'claude-desktop';
+    // The hook waits 180 ms for counts. A slower process start reads as pending, so try again.
+    let buckets: string[] = [];
+    for (let i = 0; i < 20 && !buckets.some(bucket => bucket.endsWith(reason)); i++) {
+      setSystemTime(now + i * 61000);
+      await offer(root, false, false, runner, () => true);
+      buckets = ledger(root, (db: any) => db.query('SELECT bucket FROM diagnostics').all()).map((row: any) => row.bucket);
+    }
+    expect(buckets).toContain('/2026|startup||' + reason);
+    expect(buckets.every(bucket => bucket.startsWith('/2026|startup||'))).toBe(true);
+  }
+});

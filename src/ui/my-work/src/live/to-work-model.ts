@@ -3,7 +3,7 @@
 // nothing is estimated or made up (spec §12). Relative imports with .ts extensions so `node --test` can load it.
 import { assertConsistentRequest, EVIDENCE_KINDS, type WorkProductKind, type Agent, type AgentTool, type CurrentPeriod, type Device, type EvidenceKind, type NextStep, type NextStepMissing, type PastPeriod, type Request, type SkillRun } from '../data.ts'
 import { createFocusAreaResolver, toFocusModel, type MinedGoalItem } from './to-focus-model.ts'
-import { currentOwnerMove, normalizeRequestStatus, presentStatus, reviewIsNewerThanLifecycle, STALE_AFTER_MS, type NormalizedStatus } from './status-normalization.ts'
+import { currentOwnerMove, isCompletedItemStatus, normalizeRequestStatus, presentStatus, reviewIsNewerThanLifecycle, STALE_AFTER_MS, type NormalizedStatus } from './status-normalization.ts'
 import type { MappedWorkModel, RequestReadError } from './work-data-source.ts'
 import type { OwnerRule, RuleQuote, RuleRecord } from '../data-rules.ts'
 import type { AutoRefresh, BuildStory, StoryChapter } from './work-data-source.ts'
@@ -482,7 +482,7 @@ function toRequest(raw: WorkViewHumanRequest, agents: WorkViewAgent[], now: numb
     // A title or name that is not recorded is null, which the request page words (never English text as data).
     workstreams: raw.workstreams.map((stream) => ({
       title: cleanText(copy?.workstreams?.find((entry) => entry.id === stream.id)?.title, 115) || null,
-      tasks: stream.items.filter((item) => item.kind === 'work-state').map((item) => ({ name: cleanText(item.title, 160) || null, done: ['done', 'completed'].includes(item.status) })),
+      tasks: stream.items.filter((item) => item.kind === 'work-state').map((item) => ({ name: cleanText(item.title, 160) || null, done: isCompletedItemStatus(item.status) })),
     })),
     granular: raw.activity.map((activity) => ({
       kind: activity.kind === 'observation' ? 'memory' as const : 'work' as const,

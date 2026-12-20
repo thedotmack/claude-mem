@@ -3545,7 +3545,8 @@ export class SessionStore {
   }
 
   /**
-   * Session catalog for the viewer's Sessions view: newest first, one row per
+   * Session catalog for the viewer's Sessions view: newest first across legacy
+   * seconds and current milliseconds epochs, one row per
    * (platform_source, content_session_id), with the session's combined
    * observation + summary + prompt count, its newest summary's request as
    * `summary_title` and its opening prompt as `first_prompt`. Paged by `limit`/`offset` and filterable by project and
@@ -3558,8 +3559,9 @@ export class SessionStore {
   ): { sessions: SessionCatalogRow[]; hasMore: boolean } {
     const limit = Math.min(Math.max(Math.trunc(options.limit ?? SESSION_CATALOG_DEFAULT_LIMIT), 1), SESSION_CATALOG_MAX_LIMIT);
     const offset = Math.max(Math.trunc(options.offset ?? 0), 0);
-    const query = `
+    const selectRow = `
       SELECT
+        s.id AS session_row_id,
         s.content_session_id,
         s.project,
         COALESCE(s.platform_source, '${DEFAULT_PLATFORM_SOURCE}') as platform_source,
@@ -3591,6 +3593,8 @@ export class SessionStore {
           + (SELECT COUNT(*) FROM session_summaries ss WHERE ss.memory_session_id = s.memory_session_id)
           + (SELECT COUNT(*) FROM user_prompts up WHERE up.session_db_id = s.id)
         ) as item_count
+    `;
+    const sessionFilter = `
       FROM sdk_sessions s
       WHERE s.project IS NOT NULL AND s.project != ''
         AND s.project != ?
@@ -3609,9 +3613,31 @@ export class SessionStore {
       // omits the spelling scan so a single project still reads in index order.
       const projectKeys = project ? projectReadKeys(this.db, [project], { includeStoredSpellings: false }) : [];
       const scope = project ? projectScopeSql('s', projectKeys.length ? projectKeys : [project], { includeMerged: false }) : null;
-      const rows = this.db.prepare(`${query}${platformClause}${scope ? ` AND ${scope.sql}` : ''}
-        ORDER BY s.started_at_epoch DESC, s.id DESC LIMIT ? OFFSET ?
-      `).all(...params, ...(scope?.params ?? []), limit + 1, offset) as SessionCatalogRow[];
+      const filter = `${sessionFilter}${platformClause}${scope ? ` AND ${scope.sql}` : ''}`;
+      const filterParams = [...params, ...(scope?.params ?? [])];
+      // Legacy sessions hold started_at_epoch in seconds, so raw order puts them
+      // behind every millisecond session. Page ids through the epoch index one
+      // unit at a time and merge them by normalized time. Reading offset +
+      // limit + 1 ids per unit covers this page and its hasMore probe; the full
+      // row, with its counts and title, is read only for the page itself.
+      const pageIds = this.db.prepare(`
+        SELECT s.id, s.started_at_epoch
+        ${filter}
+          AND s.started_at_epoch >= ? AND s.started_at_epoch < ?
+        ORDER BY s.started_at_epoch DESC, s.id DESC LIMIT ?
+      `);
+      const readUnit = (low: number, high: number) =>
+        pageIds.all(...filterParams, low, high, offset + limit + 1) as Array<{ id: number; started_at_epoch: number }>;
+      const ids = [...readUnit(MILLIS_EPOCH_FLOOR, Number.MAX_SAFE_INTEGER), ...readUnit(Number.MIN_SAFE_INTEGER, MILLIS_EPOCH_FLOOR)]
+        .sort((a, b) => epochMs(b.started_at_epoch) - epochMs(a.started_at_epoch) || b.id - a.id)
+        .slice(offset, offset + limit + 1)
+        .map(row => row.id);
+      if (ids.length === 0) return [];
+      const rowById = new Map((this.db.prepare(`${selectRow}
+        FROM sdk_sessions s WHERE s.id IN (${ids.map(() => '?').join(',')})
+      `).all(...ids) as Array<SessionCatalogRow & { session_row_id: number }>)
+        .map(({ session_row_id, ...row }) => [session_row_id, row as SessionCatalogRow]));
+      const rows = ids.flatMap(id => rowById.get(id) ?? []);
       if (project && projectKeys.length > 1) {
         const requested = foldSqliteProjectKey(project);
         for (const row of rows) {
@@ -3621,7 +3647,8 @@ export class SessionStore {
       return rows;
     };
     // One row past the page tells whether older sessions follow it.
-    const rows = project ? this.db.transaction(readPage)() : readPage();
+    // The ids and their rows are read on one snapshot.
+    const rows = this.db.transaction(readPage)();
     return {
       sessions: rows.slice(0, limit).map(row => ({ ...row, first_prompt: sessionFirstPrompt(row.first_prompt) })),
       hasMore: rows.length > limit,
@@ -5315,7 +5342,7 @@ export class SessionStore {
 
   getSessionSummariesByIds(
     ids: number[],
-    options: SearchProjectScope & { orderBy?: 'date_desc' | 'date_asc' | 'relevance'; limit?: number; platformSource?: string } = {}
+    options: SearchProjectScope & { orderBy?: 'date_desc' | 'date_asc' | 'relevance'; limit?: number; platformSource?: string; branchScope?: BranchScope | null } = {}
   ): SessionSummarySearchResult[] {
     if (ids.length === 0) return [];
 
@@ -5332,6 +5359,14 @@ export class SessionStore {
     if (scope) {
       additionalConditions.push(scope.sql);
       params.push(...scope.params);
+    }
+
+    // A later stop can move the same summary id to a different commit
+    // between vector candidate selection and this read.
+    const branchFilter = branchScopeSql('ss.commit_sha', options.branchScope);
+    if (branchFilter) {
+      additionalConditions.push(branchFilter.sql);
+      params.push(...branchFilter.params);
     }
 
     if (platformSource) {

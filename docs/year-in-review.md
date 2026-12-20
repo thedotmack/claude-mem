@@ -58,6 +58,8 @@ Check Claude Code and Codex in a terminal and in their desktop coding sessions.
    panels. Native delivery counts only a visible panel or a user action.
    A skipped window releases the reservation. A crashed helper expires after
    75 seconds. A text-only invitation still counts on fallback hosts.
+   The hook line beside a native panel follows the same schedule, even
+   if the panel never becomes visible.
    After the welcome and optional compact reminder, follow-ups
    are eligible on days three and seven. Missed slots are skipped.
 3. Click the memory count to show keyboard hints on the buttons. Press Enter with the field empty

@@ -251,9 +251,17 @@ export function groupByDate<T>(
   }
 
   // Day headings are display text and need not be parseable dates.
+  // Place unparseable dates after valid days so NaN comparisons never break
+  // comparator transitivity and misorder valid day groups.
   const sortedEntries = Array.from(itemsByDay.entries()).sort(([, a], [, b]) => {
     const aDate = new Date(getDate(a[0])).getTime();
     const bDate = new Date(getDate(b[0])).getTime();
+    const aInvalid = Number.isNaN(aDate);
+    const bInvalid = Number.isNaN(bDate);
+    if (aInvalid || bInvalid) {
+      if (aInvalid && bInvalid) return 0;
+      return aInvalid ? 1 : -1;
+    }
     return order === 'desc' ? bDate - aDate : aDate - bDate;
   });
 
