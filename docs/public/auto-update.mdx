@@ -268,7 +268,8 @@ claude-mem's updater.
 
 So claude-mem's worker turns Claude Code's update off for its marketplace,
 once claude-mem's own updater has shown it works on that machine: a check has
-read the promoted file and npm, and `npx` is on the worker's PATH. Until then
+read the promoted file and npm, and `npx` is on the worker's PATH or in a folder
+where Node.js is usually installed. Until then
 Claude Code's update stays on, so the install always has an updater, also on a
 network that blocks `raw.githubusercontent.com` or `registry.npmjs.org`.
 `npx claude-mem doctor` says which.

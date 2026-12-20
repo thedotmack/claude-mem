@@ -35,6 +35,7 @@
  */
 
 import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, rmSync, writeFileSync, writeSync } from 'fs';
+import { homedir } from 'os';
 import path from 'path';
 import type { ChildProcess } from 'child_process';
 import { installedPluginsPath, marketplaceDirectory, pluginCacheDirectory } from '../../npx-cli/utils/paths.js';
@@ -748,7 +749,8 @@ export function claudeMemUpdateInvocation(
  * off Claude Code's background update (auto-update-check.ts
  * settleClaudeCodeBackgroundUpdate). On Windows it is the supervisor's own
  * lookup. Elsewhere the supervisor starts the bare name `npx`, which spawn
- * finds on PATH, so Bun.which looks it up on the same PATH. The supervisor's
+ * finds on the PATH it is given (withNpxOnPath), so Bun.which looks it up on
+ * the same PATH. The supervisor's
  * environment is the worker's process.env through sanitizeEnv, which keeps
  * PATH (env-sanitizer.ts), so that PATH is the one read, passed to Bun.which
  * explicitly: on its own, Bun.which reads the PATH the process started with,
@@ -757,9 +759,53 @@ export function claudeMemUpdateInvocation(
 export function findNpxForTheInstaller(
   platform: NodeJS.Platform = process.platform,
   findWindowsCommand: (command: string) => string | null = lookupWindowsCommand,
-  findOnPath: (command: string) => string | null = (command) => Bun.which(command, { PATH: process.env.PATH }),
+  findOnPath: (command: string) => string | null = (command) => Bun.which(command, { PATH: withNpxOnPath(process.env).PATH }),
 ): string | null {
   return platform === 'win32' ? findWindowsCommand('npx') : findOnPath('npx');
+}
+
+/**
+ * Where Node.js and its npx usually are on macOS and Linux: the version
+ * managers' folders, then the per-user and the system-wide ones. nvm keeps one
+ * folder per version, and the newest comes first, as in the hooks' PATH
+ * (hook-shell-template.ts CLAUDE_CODE_HOOK_PATH_PRELUDE).
+ */
+export function usualNodeFolders(env: NodeJS.ProcessEnv = process.env): string[] {
+  const home = env.HOME || homedir();
+  const nvmVersions = path.join(env.NVM_DIR || path.join(home, '.nvm'), 'versions', 'node');
+  const newestFirst = existsSync(nvmVersions)
+    ? readdirSync(nvmVersions).sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))
+    : [];
+  return [
+    ...newestFirst.map((version) => path.join(nvmVersions, version, 'bin')),
+    path.join(home, '.volta', 'bin'),
+    path.join(home, '.local', 'share', 'fnm', 'aliases', 'default', 'bin'),
+    path.join(home, 'Library', 'Application Support', 'fnm', 'aliases', 'default', 'bin'),
+    path.join(home, '.local', 'share', 'mise', 'shims'),
+    path.join(home, '.asdf', 'shims'),
+    path.join(home, '.local', 'bin'),
+    '/opt/homebrew/bin',
+    '/usr/local/bin',
+    '/home/linuxbrew/.linuxbrew/bin',
+  ];
+}
+
+/**
+ * `env` with a PATH that has npx on it, when one of `folders` has it. A worker
+ * that an app or a service started gets a short PATH without the folder Node.js
+ * is in, and every update then failed as `Executable not found in $PATH:
+ * "npx"`. The folder goes first, so npx's `#!/usr/bin/env node` starts the
+ * node beside it. A PATH that already has npx is left as it is, and so is
+ * every PATH on Windows, where claudeMemUpdateInvocation looks npx up itself.
+ */
+export function withNpxOnPath(
+  env: NodeJS.ProcessEnv,
+  folders: string[] = usualNodeFolders(env),
+  platform: NodeJS.Platform = process.platform,
+): NodeJS.ProcessEnv {
+  if (platform === 'win32' || Bun.which('npx', { PATH: env.PATH ?? '' }) !== null) return env;
+  const folder = folders.find((candidate) => Bun.which('npx', { PATH: candidate }) !== null);
+  return folder === undefined ? env : { ...env, PATH: [folder, env.PATH].filter(Boolean).join(path.delimiter) };
 }
 
 /** The folder in the data dir that holds each installer run's own folder. */
@@ -1063,7 +1109,7 @@ export async function runAutoUpdateInstaller(invocation: CommandInvocation, opti
       child = spawnImplementation(invocation.command, invocation.args, {
         cwd: workingDirectory,
         stdio: ['ignore', logFd, logFd],
-        env: autoUpdateInstallerEnv(process.env),
+        env: withNpxOnPath(autoUpdateInstallerEnv(process.env)),
         windowsVerbatimArguments: invocation.windowsVerbatimArguments,
       });
     } catch (error: unknown) {

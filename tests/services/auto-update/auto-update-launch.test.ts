@@ -30,6 +30,8 @@ import {
   runAutoUpdateApplyCommand,
   runAutoUpdateInstaller,
   startDetachedAutoUpdateProcess,
+  usualNodeFolders,
+  withNpxOnPath,
   type AutoUpdateApplyCommandDeps,
   type AutoUpdateLaunchDeps,
   type StartedAutoUpdateProcess,
@@ -245,10 +247,60 @@ describe('findNpxForTheInstaller', () => {
     try {
       process.env.PATH = binDirectory;
       expect(findNpxForTheInstaller()).toBe(npxShim);
-      process.env.PATH = path.join(binDirectory, 'nothing-here');
-      expect(findNpxForTheInstaller()).toBeNull();
     } finally {
       process.env.PATH = savedPath;
+    }
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('a worker whose PATH has no npx', () => {
+  /** A home folder with nvm's layout, where each version's npx prints its version. */
+  function homeWithNvm(...versions: string[]): string {
+    const home = mkdtempSync(path.join(runDirectory, 'home-with-nvm-'));
+    for (const version of versions) {
+      const bin = path.join(home, '.nvm', 'versions', 'node', version, 'bin');
+      mkdirSync(bin, { recursive: true });
+      writeFileSync(path.join(bin, 'npx'), `#!/bin/sh\necho "npx of ${version}"\n`, { mode: 0o755 });
+    }
+    return home;
+  }
+  const emptyFolder = () => mkdtempSync(path.join(runDirectory, 'no-npx-'));
+
+  it('gets the folder of the newest nvm version first on its PATH, by number and not by letter', () => {
+    const HOME = homeWithNvm('v9.11.2', 'v24.5.0', 'v22.12.0');
+    const PATH = emptyFolder();
+    const newest = path.join(HOME, '.nvm', 'versions', 'node', 'v24.5.0', 'bin');
+    expect(withNpxOnPath({ HOME, PATH })).toEqual({ HOME, PATH: `${newest}:${PATH}` });
+    expect(withNpxOnPath({ HOME })).toEqual({ HOME, PATH: newest });
+  });
+
+  it('keeps a PATH that already has npx, one that no folder can help, and every PATH on Windows', () => {
+    const home = homeWithNvm('v24.5.0', 'v22.12.0');
+    const older = { HOME: home, PATH: path.join(home, '.nvm', 'versions', 'node', 'v22.12.0', 'bin') };
+    expect(withNpxOnPath(older)).toBe(older);
+    const short = { HOME: home, PATH: emptyFolder() };
+    expect(withNpxOnPath(short, [emptyFolder(), path.join(home, 'missing')])).toBe(short);
+    expect(withNpxOnPath(short, usualNodeFolders(short), 'win32')).toBe(short);
+  });
+
+  it('still starts the installer, and the worker\'s own check finds the same npx', async () => {
+    const HOME = homeWithNvm('v24.5.0');
+    const saved = { HOME: process.env.HOME, PATH: process.env.PATH, NVM_DIR: process.env.NVM_DIR };
+    const logPath = path.join(runDirectory, 'short-path.log');
+    try {
+      Object.assign(process.env, { HOME, PATH: emptyFolder() });
+      delete process.env.NVM_DIR;
+      expect(findNpxForTheInstaller()).toBe(path.join(HOME, '.nvm', 'versions', 'node', 'v24.5.0', 'bin', 'npx'));
+      const run = await runAutoUpdateInstaller(commandInvocation('npx', ['--version']), {
+        logPath, deadlineMs: NEVER_REACHED_DEADLINE_MS, runFolderName: RUN_FOLDER_NAME,
+      });
+      expect(run).toEqual({ kind: 'exited', exitCode: 0, signal: null });
+      expect(readFileSync(logPath, 'utf-8')).toContain('npx of v24.5.0');
+    } finally {
+      for (const [name, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
     }
   });
 });
