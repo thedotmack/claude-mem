@@ -372,8 +372,10 @@ export class SearchOrchestrator {
         || (vectorResult.semanticContinuation?.[category].length ?? 0) > 0;
       if (!foundByMeaning) return rows;
       if (!vectorResult.semanticIncomplete) return [];
-      const indexed = this.vectorSearch?.indexedIds(SEARCH_CATEGORY_KIND[category], rows.map(row => row.id));
-      return indexed ? rows.filter(row => !indexed.has(row.id)) : [];
+      // Only the rows every page reads: one that a later page adds would move the results of earlier pages.
+      const onEveryPage = rows.slice(0, SEARCH_CONSTANTS.KEYWORD_LEG_CANDIDATES);
+      const indexed = this.vectorSearch?.indexedIds(SEARCH_CATEGORY_KIND[category], onEveryPage.map(row => row.id));
+      return indexed ? onEveryPage.filter(row => !indexed.has(row.id)) : [];
     };
     return {
       observations: keep('observations', keyword.observations),

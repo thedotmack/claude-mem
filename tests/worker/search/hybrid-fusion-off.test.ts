@@ -43,9 +43,9 @@ function fixture(semantic: 'ranked' | 'empty' = 'ranked') {
   return {
     ids, target, decoys,
     keywordIds: () => sqlite.searchObservations(QUERY, { project: PROJECT, orderBy: 'relevance', limit: ROWS.length }).map(row => row.id),
-    orchestrator: async (hybridFusion: boolean, source: VectorSearchSource = vectors) => (await new SearchOrchestrator(
+    orchestrator: async (hybridFusion: boolean, source: VectorSearchSource = vectors, page: object = {}) => (await new SearchOrchestrator(
       sqlite, store, source, SEARCH_CONSTANTS.RECENCY_WINDOW_MS, Infinity, null, hybridFusion,
-    ).search(args)) as StrategySearchResult,
+    ).search({ ...args, ...page })) as StrategySearchResult,
     manager: async (hybridFusion: boolean) => (await new SearchManager(
       sqlite, store, vectors, {} as any, {} as any, SEARCH_CONSTANTS.RECENCY_WINDOW_MS, null, null, Infinity, hybridFusion,
     ).search(args)) as unknown as Record<SearchCategory, Array<{ id: number }>>,
@@ -115,6 +115,29 @@ describe('hybrid fusion off (CLAUDE_MEM_SEARCH_HYBRID_FUSION=false)', () => {
     const result = await source.orchestrator(false, building);
     // The waiting record takes turns with the matches by meaning, behind the best one.
     expect(result.results.observations.map(row => row.id)).toEqual([target, waiting, decoy]);
+  });
+
+  it('pages neither repeat nor skip a result when a late keyword match is not indexed yet', async () => {
+    const source = fixture();
+    const more = Array.from({ length: 130 }, (_, index) => store.storeObservation('memory', PROJECT, {
+      type: 'discovery', title: `Print bed adhesion ${index}`, subtitle: null, narrative: `Print bed adhesion note ${index}.`,
+      facts: [], concepts: [], files_read: [], files_modified: [],
+    }, index + 10, 0, Date.now() - 50_000 + index, undefined, { skipTitleDedup: true }).id);
+    const keywordOrder = new SessionSearch(store.db)
+      .searchObservations(QUERY, { project: PROJECT, orderBy: 'relevance', limit: 200 }).map(row => row.id);
+    const waiting = keywordOrder[SEARCH_CONSTANTS.KEYWORD_LEG_CANDIDATES];
+    const semanticOrder = [...source.ids, ...more].filter(id => id !== waiting);
+    const building = {
+      ...fixedVectorSearch(rankedHits('observation', semanticOrder, i => i / 1000)),
+      status: () => ({ state: 'indexing' as const, model: 'fixture', indexed: semanticOrder.length, total: semanticOrder.length + 1 }),
+      indexedIds: (_kind: unknown, ids: number[]) => new Set(ids.filter(id => id !== waiting)),
+    };
+    const seen: number[] = [];
+    for (let offset = 0; offset < 120; offset += 20) {
+      const page = await source.orchestrator(false, building, { limit: 20, offset });
+      seen.push(...page.results.observations.map(row => row.id));
+    }
+    expect(seen).toEqual(semanticOrder.slice(0, 120));
   });
 
   it('keyword-only search ignores the switch', async () => {
