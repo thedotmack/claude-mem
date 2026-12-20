@@ -3518,17 +3518,18 @@ function resolvePatternSymlinks(pattern) {
   const resolvedPrefix = realpathOrSelf(prefix);
   return /[*?]/.test(resolvedPrefix) ? pattern : `${resolvedPrefix}${pattern.slice(prefixEnd)}`;
 }
-function globToRegex(pattern) {
+function globToRegex(pattern, ignoreCase) {
   const expanded = expandPattern(pattern);
   let regex = expanded.replace(/[.+^${}()|[\]\\]/g, "\\$&");
   regex = regex.replace(/(^|\/)\*\*(?=\/)/g, "$1<<<GLOBSTAR_DIR>>>").replace(/\*\*/g, "<<<GLOBSTAR>>>").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]").replace(/<<<GLOBSTAR>>>/g, ".*").replace(/<<<GLOBSTAR_DIR>>>\//g, "(?:.*/)?");
-  return new RegExp(`^${regex}$`, "su");
+  return new RegExp(`^${regex}$`, ignoreCase ? "isu" : "su");
 }
 function matchesPattern(pattern, normalizedPath, pathBasename) {
-  const regex = globToRegex(pattern);
+  const ignoreCase = /^[A-Za-z]:(?:\/|$)/.test(normalizedPath);
+  const regex = globToRegex(pattern, ignoreCase);
   if (regex.test(normalizedPath) || regex.test(pathBasename)) return true;
   if (pattern.replace(/\\/g, "/").endsWith("/**")) {
-    return globToRegex(pattern.slice(0, -3)).test(normalizedPath.replace(/\/+$/, ""));
+    return globToRegex(pattern.slice(0, -3), ignoreCase).test(normalizedPath.replace(/\/+$/, ""));
   }
   return false;
 }
@@ -5854,7 +5855,7 @@ __export(request_judge_exports, {
 import { readFileSync as readFileSync9 } from "node:fs";
 import { join as join10 } from "node:path";
 function packageVersion() {
-  if (true) return "17.15.0";
+  if (true) return "17.15.1";
   try {
     return JSON.parse(readFileSync9(new URL("../../../package.json", import.meta.url), "utf8")).version || "0.0.0-dev";
   } catch {
