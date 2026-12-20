@@ -1444,7 +1444,7 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_FOLDER_MD_SKELETON_DENYLIST: "[]",
         // #2400 — JSON array of glob patterns; when a folder matches AND its generated CLAUDE.md would be empty/skeleton, skip injection (avoids polluting non-content dirs with empty skeletons). Default [] preserves existing behavior.
         CLAUDE_MEM_SEMANTIC_INJECT: "false",
-        // Inject relevant past observations on every UserPromptSubmit (experimental, disabled by default)
+        // Inject relevant past observations into prompts: 'true' = every prompt, 'auto' = only prompts that refer to earlier work, 'false' = none
         CLAUDE_MEM_SEMANTIC_INJECT_LIMIT: "5",
         // Top-N most relevant observations to inject per prompt
         CLAUDE_MEM_SEMANTIC_INJECT_MAX_PER_SESSION: "0",
@@ -5857,7 +5857,7 @@ __export(request_judge_exports, {
 import { readFileSync as readFileSync9 } from "node:fs";
 import { join as join10 } from "node:path";
 function packageVersion() {
-  if (true) return "17.16.1";
+  if (true) return "17.17.0";
   try {
     return JSON.parse(readFileSync9(new URL("../../../package.json", import.meta.url), "utf8")).version || "0.0.0-dev";
   } catch {
