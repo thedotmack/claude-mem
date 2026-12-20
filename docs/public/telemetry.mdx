@@ -185,7 +185,9 @@ One value is derived server-side rather than sent by the client: PostHog resolve
 | `work_state_usage_rollup` | A 5-minute rollup of captured work-state activity and instruction handoffs; also flushed at worker shutdown | `platform`, `agent_role`, `instruction_state`, the counters described below, `window_start_ts` |
 | `context_read_timed_out` | A local context read ran past the 120-second reader deadline, so that read and every read queued behind it failed. Reads for SessionStart context, background cache refreshes, and memory search share this reader. The worker opens a new reader for the next read. Sent once per timeout. Never project names, paths, or the text read | `read_method`, `queue_wait_ms`, `duration_ms` (how long that read ran) |
 | `search_performed` | A memory search runs (never the query text) | `endpoint`, `outcome`, `duration_ms`, `result_count`, `search_strategy`, `vector_available`, `fallback_reason` |
-| `wrapped_2026_popup_shown` | Once when a displayed native Wrapped popup closes. Includes button clicks and equivalent shortcuts. Background skips, hook text and the manual menu are excluded. | `ide` (claude-code or codex), `offer_surface` (desktop or terminal), `trigger` (startup or compact), `outcome` (closed, dismissed, view_recap or support_x) |
+| `wrapped_2026_delivery` | A Wrapped invitation check did not produce a confirmed native display. Repeated early skips are throttled by host, trigger, command and reason for 24 hours. | `delivery_version`, `ide`, `offer_surface` (desktop, terminal or text), `trigger`, `outcome` (fixed reason such as cooldown or not_foreground) |
+| `wrapped_2026_action` | Once per action during an explicitly opted-in local preview. | `trigger`, `outcome` (film_finished, cards_seen, picker_opened, download_clicked, share_completed, image_copied, support_x or cloud_clicked) |
+| `wrapped_2026_popup_shown` | Once when a displayed native Wrapped popup closes. Includes button clicks and equivalent shortcuts. Background skips, hook text and the manual menu are excluded. | `delivery_version`, `ide` (claude-code or codex), `offer_surface` (desktop or terminal), `trigger` (startup or compact), `outcome` (closed, dismissed, view_recap or support_x) |
 | `wrapped_2026_started` | The launcher starts a local render attempt after finding Bun. | `trigger` (skill, cli, popup or menu) |
 | `wrapped_2026_generated` | A nonempty private report was saved. This does not confirm a browser view. | `trigger` |
 | `wrapped_2026_empty` | The renderer saved the empty-history page. | `trigger` |
@@ -387,6 +389,15 @@ Wrapped reports attempts separately from host skill loads. Its launcher skips he
 dismissal, thread actions, CI and `--no-open`. It never sends renderer output,
 memory counts, titles, file names or command arguments. Delivery is best effort.
 The saved HTML does not make requests when you open it.
+
+If you explicitly enable telemetry through configuration or the environment,
+the launcher can open a temporary local preview for up to three minutes of
+action reporting. The default setting alone does not activate this feature.
+The browser sends only fixed action names to a local loopback listener.
+It serves no files and removes the temporary copy on normal shutdown.
+The saved report remains available offline. No images, captions, URLs,
+report data or account details are sent. SSH sessions, `--with-titles`,
+`--no-open`, CI and `DO_NOT_TRACK=1` skip live action reporting.
 
 Every bundled skill already emits `skill_invoked` when the host loads it or
 the user types it. That did not change. The skills are `agent-cost-report`,

@@ -2,7 +2,7 @@
 const { spawn, spawnSync } = require('node:child_process');
 const { join, delimiter, dirname, isAbsolute, parse, relative, sep } = require('node:path');
 const { homedir } = require('node:os');
-const { fileURLToPath } = require('node:url');
+const { fileURLToPath, pathToFileURL } = require('node:url');
 const { accessSync, constants, realpathSync, statSync } = require('node:fs');
 
 const windows = process.platform === 'win32';
@@ -70,18 +70,30 @@ function launch(uri) {
 // One reporter for all launchers. Its private pipe only carries a fixed
 // outcome. Do not wait for the network, give it the renderer's stdout or
 // let a missing bundle, closed pipe or telemetry error break a local recap.
-function startReport(bun, source) {
+function startReport(bun, source, interactive) {
   if (process.env.CI || process.env.CMEM_REVIEW_NO_OPEN === '1') return;
   try {
     const hook = join(__dirname, '..', '..', '..', 'scripts', 'hook-service.cjs');
-    const child = spawn(bun, ['--no-env-file', hook, '--wrapped-command', source], {
-      cwd: __dirname, stdio: ['pipe', 'ignore', 'ignore'], detached: true, windowsHide: true,
+    const child = spawn(bun, ['--no-env-file', hook, '--wrapped-command', source, ...(interactive ? ['interactive'] : [])], {
+      cwd: __dirname, stdio: ['pipe', interactive ? 'pipe' : 'ignore', 'ignore'], detached: true, windowsHide: true,
     });
     child.on('error', () => {});
     child.stdin.on('error', () => {});
     child.unref();
+    child.stdout?.on('error', () => {});
     return result => {
-      try { child.stdin.end(result); } catch {} // Already closed or unavailable.
+      try { child.stdin.end(result); } catch { child.stdout?.destroy(); return; }
+      if (!interactive || result !== 'generated') { child.stdout?.destroy(); return; }
+      return new Promise(resolve => {
+        const timer = setTimeout(() => finish(''), 250);
+        function finish(value) {
+          clearTimeout(timer);
+          child.stdout.destroy();
+          resolve(value);
+        }
+        child.stdout.once('data', chunk => finish(chunk.toString().trim()));
+        child.stdout.once('end', () => finish(''));
+      });
     };
   } catch {}
 }
@@ -110,7 +122,9 @@ async function main() {
     );
   const source = menu ? 'menu' : option === '--from-panel' ? 'popup' :
     process.env.CMEM_REVIEW_SOURCE === 'cli' ? 'cli' : 'skill';
-  const report = option === '--dismiss' ? undefined : startReport(bun, source);
+  const report = option === '--dismiss' ? undefined : startReport(bun, source,
+    option !== '--with-titles' && !process.env.SSH_TTY && !process.env.SSH_CONNECTION &&
+    (windows || process.platform === 'darwin' || Boolean(process.env.WAYLAND_DISPLAY || process.env.DISPLAY)));
   let outcome;
   try {
     outcome = render(bun, option);
@@ -122,8 +136,8 @@ async function main() {
     console.log('Wrapped announcements dismissed for this profile.');
     return;
   }
-  report?.(outcome.empty ? 'empty' : 'generated');
-  show(outcome);
+  const endpoint = await report?.(outcome.empty ? 'empty' : 'generated');
+  show(outcome, endpoint);
 }
 
 function render(bun, option) {
@@ -148,9 +162,30 @@ function render(bun, option) {
   return outcome;
 }
 
-function show(outcome) {
+// The saved report is always offline. Only a live, explicitly consented
+// preview gets a temporary owner-only copy with a single loopback destination.
+function livePreview(uri, endpoint) {
+  const match = typeof endpoint === 'string' && /^http:\/\/127\.0\.0\.1:([0-9]{1,5})\/([0-9a-f-]{36})$/.exec(endpoint);
+  if (!match || +match[1] > 65535 || +match[1] < 1) return uri;
+  try {
+    const fs = require('node:fs');
+    const filename = fileURLToPath(uri);
+    const dir = join(require('./profile.cjs').dataDir(), 'year-in-review');
+    if (join(dir, 'Claude-Mem-2026.html') !== filename || !fs.lstatSync(dir).isDirectory() ||
+        !fs.lstatSync(filename).isFile()) return uri;
+    const html = fs.readFileSync(filename, 'utf8');
+    const target = join(dir, '.live-' + match[2] + '.html');
+    const preview = html.replace("connect-src 'none'", 'connect-src ' + new URL(endpoint).origin)
+      .replace('</head>', '<meta name="local-actions" data-until="' + (Date.now() + 179000) + '" content="' + endpoint + '"></head>');
+    fs.writeFileSync(target, preview, { flag: 'wx', mode: 0o600 });
+    return pathToFileURL(target).href;
+  } catch { return uri; }
+}
+
+function show(outcome, endpoint) {
   const uri = outcome.uri;
-  const open = launch(uri);
+  const preview = livePreview(uri, endpoint);
+  const open = launch(preview) || (preview !== uri && launch(uri));
   const msg = outcome.empty
     ? 'No memories are available for your 2026 recap in this profile.'
     : open

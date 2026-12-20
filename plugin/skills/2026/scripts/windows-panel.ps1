@@ -19,7 +19,7 @@ $ownerWindow = [WrappedWindow]::GetForegroundWindow()
 if (!$CheckLayout) {
     [uint32]$ownerId = 0
     [void][WrappedWindow]::GetWindowThreadProcessId($ownerWindow, [ref]$ownerId)
-    if (!$ownerId -or (Get-Process -Id $ownerId).ProcessName -ne $Client) { return 'skip' }
+    if (!$ownerId -or (Get-Process -Id $ownerId).ProcessName -ne $Client) { return 'not_foreground' }
 }
 # Only static packaged markup is loaded. User counts are assigned as plain text.
 $window = [Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'windows-panel.xaml')))
@@ -137,7 +137,7 @@ $timer.Add_Tick({
 })
 $loop = [Windows.Threading.DispatcherFrame]::new()
 $window.Add_Closed({ $timer.Stop(); $loop.Continue = $false })
-if ([WrappedWindow]::GetForegroundWindow() -ne $ownerWindow) { return 'skip' }
+if ([WrappedWindow]::GetForegroundWindow() -ne $ownerWindow) { return 'not_foreground' }
 $display = @{ Shown = $false }
 $window.Add_ContentRendered({
     $front = [WrappedWindow]::GetForegroundWindow()

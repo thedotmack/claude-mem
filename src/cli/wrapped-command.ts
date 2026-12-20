@@ -1,3 +1,4 @@
+import { liveActions } from './wrapped-actions.js';
 import { captureCliEvent } from '../services/telemetry/cli-telemetry.js';
 import { wrappedTelemetryPermitted } from './wrapped-panel.js';
 
@@ -19,7 +20,18 @@ export async function reportWrappedCommand(trigger: string) {
     }
     if (!wrappedTelemetryPermitted()) return;
     switch (result) {
-      case 'generated': await capture('wrapped_2026_generated'); break;
+      case 'generated': {
+        // The launcher can request an ephemeral action sink. Never wait on
+        // external analytics before telling it to open the offline file.
+        const generated = capture('wrapped_2026_generated');
+        if (process.argv[4] === 'interactive') {
+          const relay = await liveActions(trigger).catch(() => undefined);
+          process.stdout.on('error', () => relay?.close());
+          process.stdout.write((relay?.endpoint ?? '') + '\n');
+        }
+        await generated;
+        break;
+      }
       case 'empty': await capture('wrapped_2026_empty'); break;
       case 'failed': await capture('wrapped_2026_failed'); break;
     }

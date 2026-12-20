@@ -165,11 +165,12 @@ async function statsFor(root, now, waitMs) {
     cwd: __dirname, stdio: 'ignore', detached: true, windowsHide: true,
     env: { ...process.env, CLAUDE_MEM_DATA_DIR: root },
   });
-  await new Promise(resolve => {
+  await new Promise((resolve, reject) => {
     const timer = setTimeout(done, waitMs);
     function done() { clearTimeout(timer); child.unref(); resolve(); }
-    child.once('error', done);
-    child.once('exit', done);
+    const failed = () => { clearTimeout(timer); child.unref(); reject(new Error('Stats unavailable')); };
+    child.once('error', failed);
+    child.once('exit', code => code === 0 ? done() : failed());
   });
   return cached();
 }
@@ -203,7 +204,8 @@ async function deliver(root, compact, present, read = statsFor) {
   if (!attempt) return 'unavailable';
   if (!attempt.token) return attempt.reason;
   try {
-    const stats = await read(root, Date.now(), 12000);
+    let stats;
+    try { stats = await read(root, Date.now(), 12000); } catch { return 'stats_failed'; }
     if (!stats) return 'stats_pending';
     if (!stats.total || !stats.active) return 'empty';
     if (!campaign() || !preferences().panel || !ledger(root, db => owns(db, attempt, Date.now())))
@@ -216,11 +218,44 @@ async function deliver(root, compact, present, read = statsFor) {
   }
 }
 
-async function offer(root, compact, codex, runner) {
-  if (!campaign() || !fs.existsSync(join(root, 'claude-mem.db'))) return '';
-  if (!ledger(root, db => due(db, compact, Date.now()))) return '';
+// Avoid a new reporting process on every session during a cooldown. No
+// telemetry state is created for opt-outs, missing profiles or disabled campaigns.
+function noteOnce(root, host, command, compact, reason, runner, consent) {
+  try {
+    if (!runner || !fs.existsSync(runner) || !consent?.()) return;
+    const now = Date.now();
+    if (!ledger(root, db => {
+      db.exec('CREATE TABLE IF NOT EXISTS diagnostics(bucket TEXT PRIMARY KEY, stamp INTEGER)');
+      const key = [command, compact ? 'compact' : 'startup', host, reason].join('|');
+      return db.run('INSERT INTO diagnostics VALUES (?,?) ON CONFLICT(bucket) DO UPDATE SET stamp=excluded.stamp WHERE stamp < ?',
+        key, now, now - day).changes;
+    })) return;
+    const report = spawn(process.execPath, ['--no-env-file', runner, '--wrapped-check',
+      host, command, '', '', compact ? 'compact' : '', reason], {
+      cwd: __dirname, detached: true, windowsHide: true, stdio: 'ignore',
+      env: { ...process.env, CLAUDE_MEM_DATA_DIR: root },
+    });
+    report.on('error', () => {});
+    report.unref();
+  } catch { /* Diagnostics never interfere with delivery. */ }
+}
+async function offer(root, compact, codex, runner, consent) {
+  if (!campaign()) return '';
   const command = codex ? '$claude-mem:2026' : '/2026';
-  const host = panelHost(codex, process.env);
+  const host = preferences().panel ? panelHost(codex, process.env) : '';
+  const note = reason => noteOnce(root, host, command, compact, reason, runner, consent);
+  if (!fs.existsSync(join(root, 'claude-mem.db'))) {
+    if (fs.existsSync(root)) note('no_database');
+    return '';
+  }
+  const gate = ledger(root, db => {
+    const events = db.query('SELECT kind, at FROM events ORDER BY at').all();
+    const now = Date.now();
+    if (next(events, compact, now)) return 'ready';
+    if (events.some(e => e.kind === 'stop')) return 'stopped';
+    return events.length && now - events.at(-1).at < day ? 'cooldown' : 'not_due';
+  });
+  if (gate !== 'ready') { if (gate) note(gate); return ''; }
   if (['darwin', 'win32'].includes(process.platform) && host && preferences().panel) {
     // The detached helper computes counts locally without blocking startup.
     // The helper checks focus after computing stats and before painting.
@@ -229,16 +264,20 @@ async function offer(root, compact, codex, runner) {
       host, command, '', '', compact ? 'compact' : '', 'prepare'], {
       cwd: __dirname, env: { ...process.env, CLAUDE_MEM_DATA_DIR: root }, detached: true, windowsHide: true, stdio: 'ignore',
     });
-    panel.on('error', () => {});
+    panel.on('error', () => note('helper_failed'));
     panel.unref();
     // Only include the menu when we already know there is a recap.
     const cached = cachedStats(root, Date.now());
     return cached?.total && cached.active && claimLine(root, compact, Date.now())
       ? message('welcome', cached, command, true) : '';
   }
-  const stats = await statsFor(root, Date.now(), 180);
-  if (!stats?.total || !stats.active || !campaign()) return '';
+  let stats;
+  try { stats = await statsFor(root, Date.now(), 180); }
+  catch { note('stats_failed'); return ''; }
+  if (!campaign()) return '';
+  if (!stats?.total || !stats.active) { note(stats ? 'empty' : 'text_pending'); return ''; }
   const kind = claim(root, compact, Date.now());
+  note(kind ? 'text_only' : 'suppressed');
   return kind ? message(kind, stats, command) : '';
 }
 module.exports = { panelHost, destination, campaign, stop, next, claim, message, offer, deliver, ledger, end };

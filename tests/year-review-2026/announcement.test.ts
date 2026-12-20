@@ -452,3 +452,35 @@ test('a click still counts when a reminder boundary passes while the panel is op
     return confirm('open');
   }, counts)).toBe(true);
 });
+
+test('a text invitation is counted as text in a desktop host, and a failed count is reported', async () => {
+  for (const [broken, reason] of [[false, 'text_only'], [true, 'stats_failed']] as const) {
+    const root = nativeProfile();
+    cpSync(base, join(root, 'skill'), { recursive: true });
+    const scripts = join(root, 'skill', 'scripts');
+    writeFileSync(join(scripts, 'launch.json'), JSON.stringify({ postUrl: post }));
+    const runner = join(root, 'runner.cjs');
+    writeFileSync(runner, '');
+    const { offer, ledger } = require(join(scripts, 'announcement.cjs'));
+    writeFileSync(join(root, 'claude-mem.db'), '');
+    if (broken) writeFileSync(join(scripts, 'announcement-stats.mjs'), 'process.exit(1)');
+    else {
+      const { dev, ino } = statSync(join(root, 'claude-mem.db'));
+      ledger(root, (db: any) => {
+        db.exec('CREATE TABLE stats(id INTEGER PRIMARY KEY, stamp INTEGER, profile TEXT, total INTEGER, active INTEGER, style INTEGER)');
+        db.run('INSERT INTO stats VALUES (1,?,?,42,3,0)', now, dev + ':' + ino);
+      });
+    }
+    process.env.CLAUDE_MEM_WRAPPED_PANEL = 'off';
+    process.env.CLAUDE_CODE_ENTRYPOINT = 'claude-desktop';
+    // The hook waits 180 ms for counts. A slower process start reads as pending, so try again.
+    let buckets: string[] = [];
+    for (let i = 0; i < 20 && !buckets.some(bucket => bucket.endsWith(reason)); i++) {
+      setSystemTime(now + i * 61000);
+      await offer(root, false, false, runner, () => true);
+      buckets = ledger(root, (db: any) => db.query('SELECT bucket FROM diagnostics').all()).map((row: any) => row.bucket);
+    }
+    expect(buckets).toContain('/2026|startup||' + reason);
+    expect(buckets.every(bucket => bucket.startsWith('/2026|startup||'))).toBe(true);
+  }
+});

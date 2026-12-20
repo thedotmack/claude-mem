@@ -68,3 +68,85 @@ test('one anonymous event per displayed panel with no local stats and a consent-
     rmSync(home, {recursive:true, force:true});
   }
 }, 30000);
+
+test('delivery reports use closed codes, one visible outcome, and the same anonymous id', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'delivery-telemetry-'));
+  const events: any[] = [];
+  const server = Bun.serve({
+    hostname: '127.0.0.1', port: 0,
+    async fetch(req) { events.push(await req.json()); return new Response('ok'); },
+  });
+  try {
+    const entry = join(import.meta.dir, '../../src/cli/wrapped-panel.ts');
+    const proc = Bun.spawn([process.execPath, '--no-env-file', '-e', `
+      import { runWrappedPanel, reportDelivery } from ${JSON.stringify(entry)};
+      const args = ['Claude','/2026','PRIVATE','12345 memories','','prepare'];
+      import { mkdirSync, rmdirSync } from 'node:fs';
+      import { join } from 'node:path';
+      const lock = join(process.env.CLAUDE_MEM_DATA_DIR, 'telemetry.json.lock');
+      mkdirSync(lock);
+      setTimeout(() => rmdirSync(lock), 25);
+      await reportDelivery(args,'cooldown');
+      await reportDelivery(args,'PRIVATE');
+      await runWrappedPanel(args,async()=> 'no_window');
+      await runWrappedPanel(args,async()=> 'PRIVATE');
+      await runWrappedPanel(args,async(_,note)=>{ note('thread'); return 'not_visible'; });
+      process.env.DO_NOT_TRACK='1';
+      await runWrappedPanel(args,async()=> 'not_foreground');
+      await reportDelivery(args,'empty');
+    `], { env: { PATH:process.env.PATH, HOME:home, USERPROFILE:home, CLAUDE_MEM_DATA_DIR:home,
+      CLAUDE_MEM_TELEMETRY_KEY:'fake',CLAUDE_MEM_TELEMETRY_HOST:server.url.origin }});
+    expect(await proc.exited).toBe(0);
+    expect(events.map(e=>[e.event, e.properties.outcome])).toEqual([
+      ['wrapped_2026_delivery','cooldown'], ['wrapped_2026_delivery','no_window'],
+      ['wrapped_2026_popup_shown','support_x'],
+    ]);
+    expect(events.every(e=>e.properties.delivery_version==='v2')).toBe(true);
+    expect(new Set(events.map(e=>e.distinct_id)).size).toBe(1);
+    expect(JSON.stringify(events)).not.toMatch(/PRIVATE|12345 memories/);
+  } finally {
+    server.stop(true);
+    rmSync(home,{recursive:true,force:true});
+  }
+});
+
+test('live actions require explicit telemetry consent and forward only one copy of each action', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'recap-actions-'));
+  const events: any[] = [];
+  const server = Bun.serve({
+    hostname:'127.0.0.1',port:0,
+    async fetch(req) { events.push(await req.json()); return new Response('ok'); },
+  });
+  try {
+    const entry = join(import.meta.dir, '../../src/cli/wrapped-actions.ts');
+    const proc = Bun.spawn([process.execPath, '--no-env-file', '-e', `
+      import { liveActions } from ${JSON.stringify(entry)};
+      import assert from 'node:assert/strict';
+      assert.equal(await liveActions('popup'),undefined);
+      process.env.CLAUDE_MEM_TELEMETRY='1';
+      assert.equal(await liveActions('PRIVATE'),undefined);
+      const relay=await liveActions('popup',3500);
+      try {
+        const post=(key,origin='null',body='')=>fetch(relay.endpoint+'/'+key,{method:'POST',headers:{origin},body});
+        assert.equal((await post('PRIVATE')).status,404);
+        assert.equal((await post('support_x','null','PRIVATE')).status,404);
+        assert.equal((await post('support_x','https://example.org')).status,404);
+        assert.equal((await post('cards_seen')).status,204);
+        assert.equal((await post('cards_seen')).status,204);
+        await Bun.sleep(70);
+        process.env.DO_NOT_TRACK='1';
+        await post('support_x');
+        await Bun.sleep(60);
+      } finally { relay.close() }
+    `],{env:{HOME:home,USERPROFILE:home,PATH:process.env.PATH,CLAUDE_MEM_DATA_DIR:home,
+      CLAUDE_MEM_TELEMETRY_KEY:'fake',CLAUDE_MEM_TELEMETRY_HOST:server.url.origin}});
+    expect(await proc.exited).toBe(0);
+    expect(events).toHaveLength(1);
+    expect(events[0].event).toBe('wrapped_2026_action');
+    expect(events[0].properties).toMatchObject({trigger:'popup',outcome:'cards_seen',$process_person_profile:false});
+    expect(JSON.stringify(events)).not.toMatch(/PRIVATE|127\.0\.0\.1|recap-actions-/);
+  } finally {
+    server.stop(true);
+    rmSync(home,{recursive:true,force:true});
+  }
+});
