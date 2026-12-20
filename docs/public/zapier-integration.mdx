@@ -31,17 +31,17 @@ export APPROVED_TEXT='Node.js release schedule'
 node examples/zapier/workflow.mjs send
 ```
 
-3. Test the trigger and map `handoff` to a row in a disposable sheet. Test that action and verify the row. A successful hook response confirms acceptance only. A published Zap can perform real actions on each delivery. If the request times out, check Zap history before sending again.
+3. Test the trigger and choose **Formatter by Zapier / Text / Uppercase** for the action. Map the `handoff` field to **Input** and test the step. Expect `NODE.JS RELEASE SCHEDULE` in **Data out**. Leave the Zap unpublished. A successful hook response confirms acceptance only. A published Zap can perform real actions on each delivery. If the request times out, check Zap history before sending again.
 4. After reviewing the result, save your own brief conclusion locally. This separate command never calls Zapier.
 
 ```bash
-REVIEW_RESULT='Reviewed schedule' node examples/zapier/workflow.mjs save
+REVIEW_RESULT='Zapier Formatter verified NODE.JS RELEASE SCHEDULE' node examples/zapier/workflow.mjs save
 ```
 
 Identical trimmed reviews for the same project and observation use the same worker fingerprint. Review text and the handoff are independent. No callbacks, automatic capture or session hooks are installed.
 
 ## Verify and disconnect
 
-The local smoke test retrieved the sample note and two identical saves both returned ID 2. The hook response was mocked. A hosted Zap and destination still need verification. For an unconfirmed hook check the URL, trigger status and silent mode. For a failed save inspect local memory before retrying.
+In the hosted Zapier editor (v2026-12-18t16:52-45135e22), an unpublished Zap received the sample note through Catch Hook. Formatter returned the uppercase phrase above. Two explicit local saves returned ID 2 in the disposable project and reading it back confirmed the review text. Your ID will vary. For an unconfirmed hook check the URL, trigger status and silent mode. For a failed save inspect local memory before retrying.
 
-Disable the Zap and remove the trigger. Clear `ZAPIER_HOOK_URL`, `REVIEW_RESULT` and the variables above. Existing observations and downstream rows remain.
+If published, disable the Zap. Remove the trigger when finished. Clear `ZAPIER_HOOK_URL`, `REVIEW_RESULT` and the variables above. Existing observations and downstream data remain.
