@@ -90,7 +90,7 @@ test('delivery reports use closed codes, one visible outcome, and the same anony
       await reportDelivery(args,'PRIVATE');
       await runWrappedPanel(args,async()=> 'no_window');
       await runWrappedPanel(args,async()=> 'PRIVATE');
-      await runWrappedPanel(args,async(_,note)=>{ note('thread'); return 'not_visible'; });
+      await runWrappedPanel(args,async(_,note)=>{ note('thread','single'); return 'not_visible'; });
       process.env.DO_NOT_TRACK='1';
       await runWrappedPanel(args,async()=> 'not_foreground');
       await reportDelivery(args,'empty');
@@ -101,6 +101,8 @@ test('delivery reports use closed codes, one visible outcome, and the same anony
       ['wrapped_2026_delivery','cooldown'], ['wrapped_2026_delivery','no_window'],
       ['wrapped_2026_popup_shown','support_x'],
     ]);
+    expect(events[2].properties.wrapped_layout).toBe('single');
+    expect(events[0].properties.wrapped_layout).toBeUndefined();
     expect(events.every(e=>e.properties.delivery_version==='v2')).toBe(true);
     expect(new Set(events.map(e=>e.distinct_id)).size).toBe(1);
     expect(JSON.stringify(events)).not.toMatch(/PRIVATE|12345 memories/);

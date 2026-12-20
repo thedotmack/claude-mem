@@ -63,7 +63,7 @@ Check Claude Code and Codex in a terminal and in their desktop coding sessions.
 3. Click the memory count to show keyboard hints on the buttons. Press Enter with the field empty
    to open the first post on X. Type `/2026` and press Enter for the recap.
    Press Esc to permanently dismiss this campaign for the local profile.
-   You can also click **View recap**, **Our year on X** or **×** (permanent dismissal). Check that typing in the host composer
+   Try the recap button and **×** (permanent dismissal) in each layout. Try **Our year on X** in the dual layout. Check that typing in the host composer
    still works normally. A panel timeout leaves later reminders eligible.
 4. Verify the thread opens only on request and never likes or reposts anything.
    **Our year on X** opens the community story. The end screen invites a
@@ -90,6 +90,12 @@ reporting installations. Exclude popup clicks and host skill loads from run
 totals to avoid double counting. Help, dismissal, opening X, CI, `--no-open`
 and reopening the saved HTML do not report runs. Set `DO_NOT_TRACK=1` to
 opt out. No report contents, arguments, paths or error text are sent.
+
+### Comparing invitations
+
+Native installations randomly choose one of two layouts with equal probability on first use. Only the choice is saved locally. Claude and Codex share it in the same profile. The single layout shows **Reveal my 2026** and **×**. The dual layout also shows **Our year on X**. Focusing the shortcut field exposes the X destination before Enter acts. Both layouts preserve the keyboard controls, quiet period, maximum invitation count and permanent dismissal.
+
+For each `wrapped_layout` on `wrapped_2026_popup_shown`, count distinct installations with `outcome=view_recap` divided by distinct installations shown that layout. Compare dismissals, passive closures and X opens separately. Exclude events without a layout. Use the same campaign window for each group. Text fallbacks do not enter the comparison. No account or billing identifier is added to client events.
 
 ### Measuring the 2026 invitation
 

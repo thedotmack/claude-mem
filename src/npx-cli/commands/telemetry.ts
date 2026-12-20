@@ -38,6 +38,7 @@ const COLLECTED_FIELDS = [
   'ide              installer IDE choice (claude-code / cursor / ...)',
   'provider         LLM provider choice (claude / gemini / openrouter)',
   'runtime_mode     worker or server',
+  'wrapped_layout   single / dual for a displayed invitation',
   'delivery_version Wrapped delivery measurement revision',
   'offer_surface    desktop / terminal / text',
   'Wrapped          delivery result and, when explicitly enabled, live recap actions for 3 minutes',

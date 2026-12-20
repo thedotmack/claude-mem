@@ -136,6 +136,7 @@ function panelFrame(host, compact, dry, current = null) {
 
 function run(args) {
   const [host, command, headline, summary, compact, dry, markPath] = args;
+  const single = args[7] === 'single';
   const app = $.NSApplication.sharedApplication;
   app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
   const front = () => ObjC.unwrap($.NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier);
@@ -303,12 +304,18 @@ function run(args) {
   }
   const mono = $.NSFont.monospacedSystemFontOfSizeWeight(14,$.NSFontWeightBold);
   const orange = rgb(0xffa35c);
-  const recap = button('View recap',cta,mono,ink,1,'Open your private 2026 recap (/2026 then Enter)');
+  const title = single ? 'Reveal my 2026' : 'View recap';
+  const face = single ? font(13,true) : mono;
+  const recap = button(title,cta,face,ink,1,'Open your private 2026 recap (/2026 then Enter)');
   const close = button('×',box(width-34,strip ? 12 : height-34,28,28),font(18,false),white,2,'Hide Wrapped for good on this profile (Esc)');
   const thread = button('Our year on X  ↗',support,font(13,true),orange,3,'Open our year in review on X (Enter)');
+  thread.hidden = single;
   // Display key equivalents only when the panel is ready to receive them.
   function showKeys(active) {
-    recap.attributedTitle = styled(active ? 'Recap  /2026 ↵' : 'View recap',active ? font(13,true) : mono,ink);
+    // Reveal the Enter destination before accepting shortcut input. Keep
+    // that control present if clicking it moves focus away from the field.
+    if (active) thread.hidden = false;
+    recap.attributedTitle = styled(active ? 'Recap  /2026 ↵' : title,active ? font(13,true) : face,ink);
     close.attributedTitle = styled(active ? 'Esc' : '×',font(active ? 11 : 18,false),white);
     thread.attributedTitle = styled(active ? 'Open X  ↵' : 'Our year on X  ↗',font(13,true),orange);
   }
@@ -326,6 +333,11 @@ function run(args) {
   function nextEvent(seconds) {
     return app.nextEventMatchingMaskUntilDateInModeDequeue(
       eventMask, $.NSDate.dateWithTimeIntervalSinceNow(seconds), $.NSDefaultRunLoopMode, true);
+  }
+  if (dry === 'layout') {
+    const initial = thread.hidden;
+    showKeys(true);
+    return JSON.stringify([title, initial, thread.hidden, shortcut(36, ''), shortcut(36, '/2026'), shortcut(53, '')]);
   }
   if (dry === 'events') {
     // Exercise AppKit's private queue without sending input to any other app.

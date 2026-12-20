@@ -183,7 +183,25 @@ test('renderer adds the CTA to one nonempty recap only and dismissal leaves revi
   expect(run().empty).toBe(false);
 });
 
+test('one layout per profile, independent of agent, visibility and the reminder budget', () => {
+  for (const bucket of [0, 1]) {
+    const root = profile();
+    const layout = bucket ? 'single' : 'dual';
+    expect(campaign.layoutFor(root, () => bucket)).toBe(layout);
+    expect(campaign.layoutFor(root, () => 1 - bucket)).toBe(layout);
+    expect(campaign.claim(root, false, now)).toBe('welcome');
+    expect(campaign.layoutFor(root)).toBe(layout);
+    expect(campaign.claim(root, true, now + 5)).toBe('');
+  }
+});
+
 for (const mode of ['', 'compact']) {
+  test.skipIf(process.platform !== 'darwin' || !!process.env.CI)(`AppKit ${mode || 'startup'} shows the X key hint only after focus in the single layout`, () => {
+    const child = spawnSync('/usr/bin/osascript', ['-l', 'JavaScript', join(base, 'scripts/desktop-panel.js'),
+      'test', '/2026', 'Test', 'Test', mode, 'layout', join(base,'assets/winter-mark.json'), 'single'], { encoding:'utf8',timeout:5000 });
+    expect(child.status).toBe(0);
+    expect(JSON.parse(child.stdout)).toEqual(['Reveal my 2026',true,false,'thread','open','dismiss']);
+  });
   test.skipIf(process.platform !== 'darwin' || !!process.env.CI)(`AppKit ${mode || 'startup'} supports focus on click, all three shortcuts and click actions`, () => {
     for (const [tag, action] of [['1', 'open'], ['2', 'dismiss'], ['3', 'thread'], ['events', 'received'],
       ['keys', '["thread","open","dismiss","","open"]'], ['focus', '[true,true,true,false,true]']]) {
@@ -210,12 +228,13 @@ test('Windows panel routes only known desktop and terminal entry points', () => 
 
 test.skipIf(process.platform !== 'win32')('Windows builds both WPF layouts and routes clicks and keys', () => {
   const ps = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  for (const [layout, height, client, action] of [
+  for (const [layout, height, client, action, single] of [
+    ['startup', 96, 'Codex', 'open', true], ['compact', 52, 'Claude', 'thread', true],
     ['startup', 96, 'Claude', 'thread'], ['startup', 96, 'Codex', 'open'], ['startup', 96, 'WindowsTerminal', 'dismiss'],
     ['compact', 52, 'Codex', 'thread'], ['compact', 52, 'WindowsTerminal', 'open'], ['compact', 52, 'Claude', 'dismiss'],
   ] as const) {
     const child = spawnSync(ps, ['-NoProfile', '-NonInteractive', '-STA', '-File', join(import.meta.dir, 'wpf-live.ps1'),
-      '-Client', client, '-Layout', layout, '-Action', action], { encoding: 'utf8', timeout: 60000 });
+      '-Client', client, '-Layout', layout, '-Action', action, ...(single ? ['-FocusRecap'] : [])], { encoding: 'utf8', timeout: 60000 });
     if (child.status !== 0) throw Error(`${client} ${layout} ${action}: ${child.error || child.status}\n${child.stdout}\n${child.stderr}`);
     expect(child.stderr.trim()).toBe('');
     expect(child.status).toBe(0);

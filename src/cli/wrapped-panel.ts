@@ -29,7 +29,7 @@ export function wrappedTelemetryPermitted() {
   } catch { return false; }
 }
 
-type NativePanel = (args: string[], onResult: (result: string) => boolean) => void | string | Promise<string>;
+type NativePanel = (args: string[], onResult: (result: string, layout?: string) => boolean) => void | string | Promise<string>;
 
 // Keep reason values closed. No native output, command lines, profile
 // paths, per-session IDs or counts cross this boundary.
@@ -81,11 +81,12 @@ export async function runWrappedPanel(
   let delivery: Promise<void> | undefined;
   let reason: unknown;
   try {
-    reason = await show(args, result => {
+    reason = await show(args, (result, layout) => {
       const outcome = panelOutcome(result);
       if (!outcome || delivery || !consent || !wrappedTelemetryPermitted()) return false;
       delivery = captureCliEvent('wrapped_2026_popup_shown', {
         ...panelProperties(host, command, compact), outcome,
+        ...(layout === 'single' || layout === 'dual' ? { wrapped_layout: layout } : {}),
       }, { bypassVolume: true });
       return true;
     });

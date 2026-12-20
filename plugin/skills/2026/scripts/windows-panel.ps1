@@ -3,6 +3,7 @@ param(
     [ValidateSet('Claude','Codex','WindowsTerminal','wezterm-gui')][string]$Client,
     [string]$Headline, [string]$Summary,
     [ValidateSet('startup','compact')][string]$Layout,
+    [switch]$FocusRecap,
     [switch]$CheckLayout
 )
 $ErrorActionPreference = 'Stop'
@@ -84,10 +85,16 @@ if ($compact) {
         }
     }
 }
+$recapTitle = if ($FocusRecap) { 'Reveal my 2026' } else { 'View recap' }
+$recapSize = if ($FocusRecap) { 13 } else { 14 }
+$ui.Recap.Content = $recapTitle
+$ui.Recap.FontSize = $recapSize
+if ($FocusRecap) { $ui.Thread.Visibility = 'Collapsed' }
 $ui.Thread.Add_Click({ $window.Tag = 'thread'; $window.Close() })
 $ui.Recap.Add_Click({ $window.Tag = 'open'; $window.Close() })
 $ui.Dismiss.Add_Click({ $window.Tag = 'dismiss'; $window.Close() })
 $ui.Keys.Add_GotKeyboardFocus({
+    $ui.Thread.Visibility = 'Visible'
     $ui.Count.Visibility = 'Hidden'
     $ui.Thread.Content = 'Open X  ' + [char]0x21b5
     $ui.Recap.Content = 'Recap /2026 ' + [char]0x21b5
@@ -97,7 +104,7 @@ $ui.Keys.Add_GotKeyboardFocus({
 $ui.Keys.Add_LostKeyboardFocus({
     $ui.Keys.Clear(); $ui.Count.Visibility = 'Visible'
     $ui.Thread.Content = 'Our year on X  ' + [char]0x2197
-    $ui.Recap.Content = 'View recap'; $ui.Recap.FontSize = 14
+    $ui.Recap.Content = $recapTitle; $ui.Recap.FontSize = $recapSize
     $ui.Dismiss.Content = [char]0xd7; $ui.Dismiss.FontSize = 18
 })
 # Handle the preview before the text editor can consume Return. Only the

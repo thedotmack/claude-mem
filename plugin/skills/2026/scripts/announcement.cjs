@@ -3,7 +3,7 @@
 // files, a remote flag service or an arbitrary link from the environment.
 const fs = require('node:fs');
 const { join } = require('node:path');
-const { randomUUID } = require('node:crypto');
+const { randomInt, randomUUID } = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { preferences } = require('./profile.cjs');
 const day = 86400000;
@@ -38,6 +38,19 @@ function ledger(root, action) {
     return db.transaction(() => action(db)).immediate();
   } finally { db.close(); }
 }
+// Assign one anonymous local bucket per profile. Sharing the database across
+// agents and the transaction with concurrent launches keeps the choice stable.
+function layoutFor(root, draw = () => randomInt(2)) {
+  return ledger(root, db => {
+    db.exec('CREATE TABLE IF NOT EXISTS invitation_layout(id INTEGER PRIMARY KEY CHECK(id=1), single INTEGER NOT NULL CHECK(single IN (0,1)))');
+    const existing = db.query('SELECT single FROM invitation_layout WHERE id=1').get();
+    if (existing) return existing.single ? 'single' : 'dual';
+    const single = draw();
+    db.run('INSERT INTO invitation_layout VALUES (1,?)', single);
+    return single ? 'single' : 'dual';
+  });
+}
+
 function stop(root, now = Date.now()) {
   return ledger(root, db => db.run("INSERT OR IGNORE INTO events VALUES ('stop', ?)", now).changes === 1);
 }
@@ -269,4 +282,4 @@ async function offer(root, compact, codex, runner, consent) {
   note(kind ? 'text_only' : 'suppressed');
   return kind ? message(kind, stats, command) : '';
 }
-module.exports = { panelHost, destination, campaign, stop, next, claim, message, offer, deliver, ledger, end };
+module.exports = { layoutFor, panelHost, destination, campaign, stop, next, claim, message, offer, deliver, ledger, end };
