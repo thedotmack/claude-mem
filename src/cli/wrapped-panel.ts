@@ -25,7 +25,7 @@ export function wrappedTelemetryPermitted() {
   } catch { return false; }
 }
 
-type NativePanel = (args: string[], onResult: (result: string) => boolean) => void;
+type NativePanel = (args: string[], onResult: (result: string) => boolean) => void | string | Promise<string>;
 
 // Run only in the detached Bun process. Never import the worker or send
 // the native argument vector (which contains the user's local stats).
@@ -37,7 +37,7 @@ export async function runWrappedPanel(
   const desktop = ['Claude', 'Codex', 'com.anthropic.claudefordesktop', 'com.openai.codex'].includes(host);
   const consent = wrappedTelemetryPermitted();
   let delivery: Promise<void> | undefined;
-  show(args, result => {
+  await show(args, result => {
     const outcome = panelOutcome(result);
     if (!outcome || delivery || !consent || !wrappedTelemetryPermitted()) return false;
     delivery = captureCliEvent('wrapped_2026_popup_shown', {

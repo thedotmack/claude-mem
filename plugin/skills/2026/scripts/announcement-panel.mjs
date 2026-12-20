@@ -7,14 +7,24 @@ import announcement from './announcement.cjs';
 // Detached from the hook. The panel can request just three fixed actions.
 // No argument becomes a command, path, or URL.
 export function showPanel(argv, onResult = () => false) {
+  // Older launchers have already reserved their slot and pass the display text.
+  if (argv[5] !== 'prepare') return present(argv, onResult, choice => {
+    if (choice === 'dismiss') announcement.stop(dataDir());
+    return true;
+  });
+  return announcement.deliver(dataDir(), argv[4] === 'compact', (heading, summary, confirm) =>
+    present([argv[0], argv[1], heading, summary, argv[4]], onResult, confirm));
+}
+
+function present(argv, onResult, confirm) {
   const post = announcement.campaign();
   const windows = process.platform === 'win32';
-  if (!post || (process.platform !== 'darwin' && !windows)) return;
+  if (!post || (process.platform !== 'darwin' && !windows)) return 'suppressed';
   const [host, command, headline, summary, compact] = argv;
   const root = dataDir();
   const active = () => profile.preferences().panel && announcement.ledger(root, db =>
     !db.query("SELECT 1 FROM events WHERE kind='stop'").get());
-  if (!active()) return;
+  if (!active()) return 'suppressed';
 
   // The helper never reads host keys. Windows uses its own system PowerShell
   // with normal script policy, without a project PATH or profile.
@@ -28,8 +38,12 @@ export function showPanel(argv, onResult = () => false) {
   const response = spawnSync(executable, args, {
     cwd: import.meta.dir, encoding: 'utf8', timeout: 40000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
   });
-  if (response.status !== 0 || !active() || announcement.campaign() !== post) return;
+  if (response.status !== 0) return 'helper_failed';
+  if (!active() || announcement.campaign() !== post) return 'suppressed';
   const choice = response.stdout.trim();
+  if (choice === 'skip') return 'not_visible';
+  if (!['open', 'dismiss', 'thread', 'shown'].includes(choice)) return 'helper_failed';
+  if (!confirm(choice)) return 'superseded';
   // A failed telemetry handoff cannot block any of the three actions.
   let attributed = false;
   try { attributed = onResult(choice); } catch { /* local actions still work */ }
@@ -39,7 +53,6 @@ export function showPanel(argv, onResult = () => false) {
       windows ? ['url.dll,FileProtocolHandler', post] : [post],
       { cwd: import.meta.dir, stdio: 'ignore', windowsHide: true, timeout: 5500 });
   }
-  if (choice === 'dismiss') announcement.stop(root);
   if (choice === 'open') {
     // Cover the 30 s renderer and 5.5 s browser handoff plus process startup.
     spawnSync(process.execPath, ['--no-env-file', join(import.meta.dir, 'open.cjs'),
@@ -47,6 +60,7 @@ export function showPanel(argv, onResult = () => false) {
       cwd: import.meta.dir, windowsHide: true, stdio: 'ignore', timeout: 40000, env: { ...process.env, BUN: process.execPath },
     });
   }
+  return 'visible';
 }
 
-if (import.meta.main) showPanel(process.argv.slice(2));
+if (import.meta.main) Promise.resolve(showPanel(process.argv.slice(2))).catch(() => {});

@@ -34,7 +34,7 @@ test('only a canonical launch post enables invitations', () => {
 test('one profile shares the cooldown and skips missed slots', () => {
   const root = profile();
   const claim = (d: number, compact = false) => campaign.claim(root, compact, now + d * day);
-  expect(claim(0, true)).toBe('');
+  expect(campaign.claim(profile(), true, now)).toBe('welcome');
   expect(claim(0)).toBe('welcome');
   expect(claim(0.99, true)).toBe('');
   expect(claim(1, true)).toBe('compact');
@@ -48,7 +48,7 @@ test('one profile shares the cooldown and skips missed slots', () => {
   expect(campaign.claim(other, true, now + 8 * day)).toBe('');
   expect(campaign.claim(profile(), false, campaign.end)).toBe('');
 });
-test.skipIf(process.platform !== 'darwin')('a skipped panel cannot repeat a hook message within the shared cooldown', () => {
+test.skipIf(process.platform !== 'darwin')('legacy text invitations already issued retain their shared cooldown', () => {
   const root = profile();
   const scripts = join(root, 'skill', 'scripts');
   cpSync(base, join(root, 'skill'), { recursive: true });
@@ -332,4 +332,80 @@ test('Windows menu hands the HTTPS thread to FileProtocolHandler as one argument
   });
   expect(result.status).toBe(0);
   expect(JSON.parse(result.stdout)).toEqual([exe, 'url.dll,FileProtocolHandler', post]);
+});
+
+function nativeProfile() {
+  const root = profile();
+  setSystemTime(now);
+  process.env.CLAUDE_MEM_DATA_DIR = root;
+  process.env.HOME = process.env.USERPROFILE = root;
+  for (const key of ['CI','SSH_CONNECTION','SSH_TTY','CLAUDE_MEM_ANNOUNCEMENTS','CLAUDE_MEM_WRAPPED_PANEL'])
+    delete process.env[key];
+  return root;
+}
+const counts = async () => ({total: 42, active: 3});
+const visible = (_heading: string, _summary: string, confirm: (choice: string) => boolean) =>
+  confirm('shown') ? 'visible' : 'rejected';
+
+test('a background window, unknown helper result or error cannot spend the welcome', async () => {
+  const root = nativeProfile();
+  expect(await campaign.deliver(root, false, () => 'not_visible', counts)).toBe('not_visible');
+  expect(await campaign.deliver(root, false, (_h: string, _s: string, confirm: (s: string) => boolean) =>
+    confirm('skip'), counts)).toBe(false);
+  expect(await campaign.deliver(root, false, visible, async () => undefined)).toBe('stats_pending');
+  expect(await campaign.deliver(root, false, visible, async () => ({total:0, active:0}))).toBe('empty');
+  expect(await campaign.deliver(root, true, visible, counts)).toBe('visible');
+  expect(await campaign.deliver(root, false, visible, counts)).toBe('suppressed');
+  setSystemTime(now + day);
+  expect(await campaign.deliver(root, true, visible, counts)).toBe('visible');
+});
+
+test('a slow scan finishes outside the hook and two hosts cannot both display', async () => {
+  const root = nativeProfile();
+  const cold = campaign.deliver(root, false, visible, async () => { await Bun.sleep(300); return counts(); });
+  expect(await campaign.deliver(root, true, visible, counts)).toBe('in_flight');
+  expect(await cold).toBe('visible');
+  expect(await campaign.deliver(root, true, visible, counts)).toBe('suppressed');
+});
+
+test('a new lease can recover a crashed helper but an expired owner cannot commit', async () => {
+  const root = nativeProfile();
+  let resume!: () => void;
+  const wait = new Promise<void>(resolve => { resume = resolve; });
+  const old = campaign.deliver(root, false, visible, async () => { await wait; return counts(); });
+  setSystemTime(now + 76000);
+  expect(await campaign.deliver(root, true, visible, counts)).toBe('visible');
+  resume();
+  expect(await old).toBe('suppressed');
+});
+
+test('dismissal, completion and opt-out during a scan win over a pending popup', async () => {
+  for (const action of ['stop','panel','announcements']) {
+    const root = nativeProfile();
+    expect(await campaign.deliver(root, false, visible, async () => {
+      if (action === 'stop') campaign.stop(root);
+      else process.env[action === 'panel' ? 'CLAUDE_MEM_WRAPPED_PANEL' : 'CLAUDE_MEM_ANNOUNCEMENTS'] = 'off';
+      return counts();
+    })).toBe('suppressed');
+  }
+});
+
+test.skipIf(process.platform !== 'darwin')('real detached helper retries an unseen startup at compaction, once', async () => {
+  const root = nativeProfile();
+  const scripts = join(root, 'skill', 'scripts');
+  cpSync(base, join(root, 'skill'), {recursive:true});
+  fill(root, 12);
+  const appkit = join(scripts, 'desktop-panel.js');
+  const run = (choice: string, compact: boolean) => {
+    writeFileSync(appkit, 'function run() { return ' + JSON.stringify(choice) + '; }');
+    const child = spawnSync(process.execPath, ['--no-env-file', '-e',
+      'Date.now=()=>'+now+'; const {showPanel}=await import('+JSON.stringify(join(scripts,'announcement-panel.mjs'))+'); console.log(await showPanel(["com.openai.codex","$claude-mem:2026","","",'+JSON.stringify(compact?'compact':'')+',"prepare"]));'],
+      {env: { PATH:process.env.PATH,HOME:root,USERPROFILE:root,CLAUDE_MEM_DATA_DIR:root }, encoding:'utf8'});
+    expect(child.stderr).toBe('');
+    expect(child.status).toBe(0);
+    return child.stdout.trim();
+  };
+  expect(run('skip', false)).toBe('not_visible');
+  expect(run('shown', true)).toBe('visible');
+  expect(run('shown', true)).toBe('suppressed');
 });
