@@ -326,6 +326,10 @@ async function run(dir) {
     assert.equal(await page.locator('.recap-actions .secondary').count(), 2);
     await layout(page);
     await page.screenshot({ path: join(screens, 'popup-offer.png'), fullPage: true });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await layout(page);
+    assert.equal(await thread.isVisible(), true);
+    await page.setViewportSize({ width: 1440, height: 900 });
     console.log('PASS popup recap links to the attributed no-card trial');
     let reference;
     for (const name of ['free', 'titles', 'trial', 'waiting', 'connected', 'replica']) {
