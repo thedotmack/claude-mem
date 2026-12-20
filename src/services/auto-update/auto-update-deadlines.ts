@@ -7,6 +7,7 @@
  * (AUTO_UPDATE_LIVE_SUPERVISOR_CEILING_MS), so an attempt whose supervisor
  * vanished can never hold updates back forever.
  * AUTO_UPDATE_INSTALLER_DEADLINE_MS is the kill deadline for one installer run,
+ * counted while the machine is awake (auto-update-launch.ts startAwakeTimeDeadline),
  * and AUTO_UPDATE_WORKER_STARTUP_CEILING_MS the longest the supervisor waits
  * for a worker to finish starting (auto-update-launch.ts).
  *
@@ -21,6 +22,7 @@ import { HOOK_TIMEOUTS, readWedgedWorkerUptimeSeconds } from '../../shared/hook-
 import { SPAWN_LOCK_STALE_MS } from '../../shared/worker-spawn-gate.js';
 import { getPlatformTimeout, WORKER_BOOT_BIND_DEADLINE_MS } from '../infrastructure/ProcessManager.js';
 import { WORKER_EXIT_WAIT_MS } from '../install/shutdown-helper.js';
+import { AUTO_UPDATE_LIVE_SUPERVISOR_CEILING_MS } from './auto-update-state-file.js';
 
 /**
  * Steps of `npx --yes --no-workspaces --package=claude-mem@<version>
@@ -145,12 +147,12 @@ export const AUTO_UPDATE_FETCH_TIMEOUT_MS = 10_000;
 /**
  * The longest one `npx --yes --no-workspaces
  * --package=claude-mem@<version> claude-mem update` can run while every
- * step stays inside its own budget: the six INSTALL_TIMEOUT_MS steps, the
+ * step stays inside its own budget: the five INSTALL_TIMEOUT_MS steps, the
  * fixed install.ts steps (both worker stops included), and the wait for the
  * restarted worker to report ready (getPlatformTimeout(HOOK_TIMEOUTS.READINESS_WAIT),
  * worker-spawner.ts). With the 5-minute default:
- * 6 × 5 min + 2 min + 95 s + 2 × 25.5 s + 30 s = 34 min 56 s
- * (35 min 46 s on Windows, where platform timeouts double: a 35.5 s worker stop
+ * 5 × 5 min + 2 min + 95 s + 2 × 25.5 s + 30 s = 29 min 56 s
+ * (30 min 46 s on Windows, where platform timeouts double: a 35.5 s worker stop
  * and a 60 s readiness wait).
  *
  * CLAUDE_MEM_INSTALL_TIMEOUT_MS=0 turns the installer's own timers off. The
@@ -192,8 +194,8 @@ function workerStartBeforeProofBudgetMs(): number {
  * waits for nothing. Every other path runs fewer or shorter steps: one blocked
  * by the database's schema waits for the target's worker twice but runs one
  * installer. With the defaults:
- * 2 × (2 s + 34 min 56 s + 1 s + 2 s + 30 s + 6 min) + 4 × 5 s + 10 s = 83 min 32 s
- * (86 min 12 s on Windows).
+ * 2 × (2 s + 29 min 56 s + 1 s + 2 s + 30 s + 6 min) + 4 × 5 s + 10 s = 73 min 32 s
+ * (76 min 12 s on Windows).
  */
 export function autoUpdateSupervisorDeadlineMs(
   installerDeadlineMs: number = autoUpdateInstallerDeadlineMs(),
@@ -208,3 +210,27 @@ export function autoUpdateSupervisorDeadlineMs(
 
 export const AUTO_UPDATE_INSTALLER_DEADLINE_MS = autoUpdateInstallerDeadlineMs();
 export const AUTO_UPDATE_SUPERVISOR_DEADLINE_MS = autoUpdateSupervisorDeadlineMs();
+
+/**
+ * One tick of the installer deadline, and so the most one sleep can add to it.
+ * A sleeping Mac wakes for a moment many times a night, so it has to be small
+ * next to the 30-minute deadline: 5 s lets even 100 such wakes add under 9 min.
+ */
+export const AWAKE_TIME_TICK_MS = 5_000;
+
+/**
+ * The longest one installer run may take by the wall clock, sleep included,
+ * when its attempt is already `attemptAgeMs` old. The worker gives up on an
+ * attempt after AUTO_UPDATE_LIVE_SUPERVISOR_CEILING_MS even while its
+ * supervisor lives, and may then start another installer. So a run that slept
+ * ends while a whole supervisor run still fits before that, counted from the
+ * attempt's start: the target's installer and the restore share the time.
+ * A run always gets its deadline, so a restore that starts late is not cut
+ * off at once and the install left half-switched.
+ */
+export function autoUpdateInstallerWallClockLimitMs(attemptAgeMs: number): number {
+  return Math.max(
+    AUTO_UPDATE_INSTALLER_DEADLINE_MS,
+    AUTO_UPDATE_LIVE_SUPERVISOR_CEILING_MS - AUTO_UPDATE_SUPERVISOR_DEADLINE_MS - Math.max(0, attemptAgeMs),
+  );
+}
