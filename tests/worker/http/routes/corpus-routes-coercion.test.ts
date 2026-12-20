@@ -77,7 +77,7 @@ describe('CorpusRoutes Type Coercion', () => {
     mockBuild = mock((name: string, description: string, filter: any) => Promise.resolve(createCorpus(name, filter)));
 
     const routes = new CorpusRoutes(
-      { exists: () => false, list: mock(() => []), read: mock(() => null), delete: mock(() => false) } as any,
+      { exists: () => false, write: mock(() => {}), list: mock(() => []), read: mock(() => null), delete: mock(() => false) } as any,
       { build: mockBuild } as any,
       {} as any
     );
@@ -106,7 +106,7 @@ describe('CorpusRoutes Type Coercion', () => {
     handler(req as Request, res as Response);
     await flushPromises();
 
-    expect(mockBuild).toHaveBeenCalledWith(body.name, '', expectedFilter);
+    expect(mockBuild).toHaveBeenCalledWith(body.name, '', expectedFilter, { writeFile: false });
     expect(jsonSpy).toHaveBeenCalled();
   });
 

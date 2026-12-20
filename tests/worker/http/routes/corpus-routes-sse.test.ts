@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 import type { Request, Response } from 'express';
 import { CorpusRoutes } from '../../../../src/services/worker/http/routes/CorpusRoutes.js';
 import { AppError } from '../../../../src/services/server/ErrorHandler.js';
+import { CorpusBuilder } from '../../../../src/services/worker/knowledge/CorpusBuilder.js';
 import { KnowledgeAgent } from '../../../../src/services/worker/knowledge/KnowledgeAgent.js';
 import { _internals as claudeResolver, resetClaudeExecutableCache } from '../../../../src/shared/find-claude-executable.js';
 import { logger } from '../../../../src/utils/logger.js';
@@ -472,6 +473,36 @@ describe('CorpusRoutes absolute request deadline', () => {
     expect(followUpRes.jsonBodies).toEqual([{ answer: 'recovered', session_id: 'sess-old' }]);
   });
 
+  for (const operation of ['build', 'rebuild'] as const) {
+    for (const abandonment of ['deadline', 'disconnect'] as const) {
+      it(`does not commit a late ${operation} after ${abandonment}`, async () => {
+        const name = `late-${operation}-${abandonment}`;
+        const previous = operation === 'rebuild' ? createCorpus(name) : null;
+        const store = { exists: () => previous !== null, read: () => previous, write: mock(() => {}) };
+        const search = Promise.withResolvers<{ results: { observations: never[] } }>();
+        const builder = new CorpusBuilder({} as any, { search: () => search.promise } as any, store as any);
+        const routes = new CorpusRoutes(store as any, builder, {} as any, { requestDeadlineMs: 40 });
+        const handler = captureHandler(routes, operation === 'build' ? '/api/corpus' : '/api/corpus/:name/rebuild');
+        const { req, socket } = createRequest(name, undefined, { name, query: 'example' });
+        const res = new FakeResponse();
+        handler(req, res as unknown as Response);
+        expect(routes.corpusBuildsRunning()).toBe(1);
+        if (abandonment === 'disconnect') {
+          socket.emit('close');
+        } else {
+          await waitFor(() => res.ended);
+          expect(res.statusCode).toBe(504);
+          expect(res.jsonBodies[0]).toMatchObject({ code: 'CORPUS_REQUEST_TIMEOUT' });
+        }
+
+        search.resolve({ results: { observations: [] } });
+        await waitFor(() => routes.corpusBuildsRunning() === 0 && res.ended);
+        expect(store.write).not.toHaveBeenCalled();
+        expect(res.jsonBodies).toHaveLength(abandonment === 'deadline' ? 1 : 0);
+      });
+    }
+  }
+
   it('refuses a delete and a rebuild while a timed-out build is still writing', async () => {
     let finishLateBuild!: () => void;
     const events: string[] = [];
@@ -482,7 +513,7 @@ describe('CorpusRoutes absolute request deadline', () => {
       list: mock(() => [{ name: 'epsilon' }]),
       delete: mock(() => { events.push('delete'); return true; }),
     };
-    // build() is never handed the abort controller; it ignores the deadline and writes late.
+    // Even a non-cooperative builder that ignores writeFile: false must stay locked.
     const build = mock(() => new Promise((resolve) => {
       finishLateBuild = () => {
         corpusStore.write();
