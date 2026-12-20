@@ -47,10 +47,15 @@ Check Claude Code and Codex in a terminal and in their desktop coding sessions.
 
 1. Start a new session. Verify the local memory and active-day counts and try
    `/2026` in Claude or `$claude-mem:2026` in Codex. Use a separate fresh profile
-   to test each first impression. Slow counts can defer the invitation to a later session.
-2. On a profile that hasn't opened the recap, check compaction after 24 hours.
+   to test each first impression. For a native panel, the detached helper waits up to 12 seconds for
+   local counts without blocking startup. Text-only hosts keep a short wait.
+2. If a background startup never showed a panel, try the first invitation
+   again at compaction. After a visible welcome, check compaction after 24 hours.
    All hosts using the same local data directory share four opportunities at most,
-   one per rolling day. A hook message counts even if the floating panel skips a background window.
+   one per rolling day. A temporary reservation prevents concurrent
+   panels. Native delivery counts only a visible panel or a user action.
+   A skipped window releases the reservation. A crashed helper expires after
+   75 seconds. A text-only invitation still counts on fallback hosts.
    After the welcome and optional compact reminder, follow-ups
    are eligible on days three and seven. Missed slots are skipped.
 3. Click the memory count to show keyboard hints on the buttons. Press Enter with the field empty
