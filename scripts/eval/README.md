@@ -506,7 +506,7 @@ The keyword leg took 0.17 ms (identifiers) and 5.9 ms (LOCOMO) per query at p50.
   - **known item:** a sampled prompt, and one or two of its content words, drawn with probability proportional to tf * idf (Azzopardi et al., 2007). The relevant prompt is the sampled one. 100 prompts per conversation are sampled with a fixed seed.
 - **keyword, date:** newest match first. Relevance order returned this before the change.
 - **keyword, bm25:** `searchUserPrompts` in relevance order.
-- **fused, date / fused, bm25:** `fuseByReciprocalRank` of the vector leg (`LocalEmbedder`) and that keyword leg. The worker ranks prompts this way with Chroma on.
+- **fused, date / fused, bm25:** `fuseByReciprocalRank` of the vector leg (`LocalEmbedder`) and that keyword leg. The evaluator uses the worker's voting windows (100 rows per leg). A keyword hit outside the semantic window receives only its keyword vote. The encoder remains all-MiniLM-L6-v2 for comparison with earlier runs.
 
 ## Run
 
