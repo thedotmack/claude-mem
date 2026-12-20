@@ -63,6 +63,7 @@ export interface SpooledObservationPayload {
 }
 
 export interface SpooledSummarizePayload {
+  transcriptTurn?: import('./archived-turn.js').TranscriptTurn;
   contentSessionId: string;
   platformSource: string;
   lastAssistantMessage: string;

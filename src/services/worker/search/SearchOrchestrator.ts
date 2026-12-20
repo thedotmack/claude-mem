@@ -18,7 +18,7 @@ import { projectReadKeysFor, requestedSearchProjects } from './project-where-fil
 import { AppError } from '../../server/ErrorHandler.js';
 import { logger } from '../../../utils/logger.js';
 import { normalizePlatformSource } from '../../../shared/platform-source.js';
-import { fuseByReciprocalRank } from '../../../shared/reciprocal-rank-fusion.js';
+import { fuseByReciprocalRank, RRF_K } from '../../../shared/reciprocal-rank-fusion.js';
 import { epochMs } from '../../../shared/epoch-ms.js';
 import { resolveDateBound } from '../../../shared/date-bounds.js';
 
@@ -30,6 +30,50 @@ interface NormalizedParams extends StrategySearchOptions {
 
 // One SQL statement binds one parameter per id, and SQLite caps those.
 const HYDRATION_BATCH_SIZE = 500;
+
+// When no record holds every query word, FTS5 widens to records holding any
+// one of them. A row with two or more query words still earns a full vote: on
+// LoCoMo and memsearch a smaller one ranked worse. A row with a single word
+// only orders rows search by meaning did not find. Its best vote,
+// weight / (RRF_K + 1), stays below the smallest gap between two neighbours of
+// the voting window, 1 / ((RRF_K + W - 1) * (RRF_K + W)), so it cannot move
+// one semantic row past another on any page.
+const WIDENED_SINGLE_TERM_WEIGHT = (RRF_K + 1) / (RRF_K + SEARCH_CONSTANTS.SEMANTIC_LEG_CANDIDATES) ** 2;
+
+function lexicalTokens(text: string | null | undefined): Set<string> {
+  const tokens = new Set<string>();
+  if (!text) return tokens;
+  const folded = text.normalize('NFD').replace(/\p{M}+/gu, '').toLowerCase();
+  for (const token of folded.match(/[\p{L}\p{N}]+/gu) ?? []) {
+    if (Array.from(token).length >= 3) tokens.add(token);
+  }
+  return tokens;
+}
+
+function keywordRowText(category: SearchCategory, row: Record<string, unknown>): string | undefined {
+  const fields = category === 'observations'
+    ? ['title', 'subtitle', 'narrative', 'text', 'facts', 'concepts']
+    : category === 'sessions'
+      ? ['request', 'investigated', 'learned', 'completed', 'next_steps', 'notes']
+      : ['prompt_text'];
+  const values = fields.map(field => row[field]).filter((value): value is string => typeof value === 'string');
+  return values.length > 0 ? values.join(' ') : undefined;
+}
+
+function keywordRowWeight(
+  category: SearchCategory,
+  row: Record<string, unknown>,
+  queryTokens: ReadonlySet<string>,
+): number {
+  const text = keywordRowText(category, row);
+  if (text === undefined) return 1;
+  const rowTokens = lexicalTokens(text);
+  let matched = 0;
+  for (const token of queryTokens) {
+    if (rowTokens.has(token)) matched += 1;
+  }
+  return matched >= 2 ? 1 : WIDENED_SINGLE_TERM_WEIGHT;
+}
 
 function hydrateInBatches<T>(ids: number[], read: (batch: number[]) => T[]): T[] {
   const rows: T[] = [];
@@ -101,7 +145,12 @@ export class SearchOrchestrator {
      */
     private defaultRecencyWindowMs: number = SEARCH_CONSTANTS.RECENCY_WINDOW_MS,
     private maxDistance: number = Infinity,
-    keywordReader: KeywordSearchReader | null = null
+    keywordReader: KeywordSearchReader | null = null,
+    /**
+     * CLAUDE_MEM_SEARCH_HYBRID_FUSION. Off, relevance order ranks by meaning
+     * alone (`keywordRowsWithoutAVote`).
+     */
+    private hybridFusion: boolean = true
   ) {
     this.sqliteStrategy = new SQLiteSearchStrategy(sessionSearch, keywordReader);
 
@@ -306,8 +355,10 @@ export class SearchOrchestrator {
       ...options, dateRange, orderBy: 'relevance', offset: 0,
       limit: Math.max(limit, SEARCH_CONSTANTS.KEYWORD_LEG_CANDIDATES),
     });
+    if (!this.hybridFusion) keyword.results = this.keywordRowsWithoutAVote(vectorResult, keyword.results);
 
     const semantic = vectorResult.results;
+    const queryTokens = lexicalTokens(options.query);
     const fuse = <T extends { id: number; created_at_epoch: number }>(
       category: SearchCategory, semanticRows: T[], keywordRows: T[], continuation: T[] = []
     ): T[] => {
@@ -323,8 +374,16 @@ export class SearchOrchestrator {
       const indexed = vectorResult.semanticIncomplete && semanticRows.length > 0
         ? this.vectorSearch?.indexedIds(SEARCH_CATEGORY_KIND[category], voters.map(row => row.id)) : undefined;
       const waiting = indexed ? voters.filter(row => !indexed.has(row.id)) : [];
-      const fused = fuseByReciprocalRank([semanticRows, indexed ? voters.filter(row => indexed.has(row.id)) : voters]);
-      const ranked = waiting[0] && waiting[0] === voters[0] ? takeTurns(waiting, fused) : takeTurns(fused, waiting);
+      const voting = indexed ? voters.filter(row => indexed.has(row.id)) : voters;
+      // With no row found by meaning there is nothing to protect: keep the keyword order.
+      const widened = keyword.keywordWidened?.[category] === true && semanticRows.length > 0;
+      const weights = widened
+        ? voting.map(row => keywordRowWeight(category, row as unknown as Record<string, unknown>, queryTokens))
+        : undefined;
+      const fused = fuseByReciprocalRank([semanticRows, voting], undefined, weights ? [undefined, weights] : undefined);
+      const bestKeywordMatchWaits = waiting.length > 0 && waiting[0] === voters[0];
+      // With fusion off, no keyword match goes ahead of the best match by meaning.
+      const ranked = this.hybridFusion && bestKeywordMatchWaits ? takeTurns(waiting, fused) : takeTurns(fused, waiting);
       const seen = new Set<number>();
       // Read at least `end` keyword rows above. Until that leg is exhausted,
       // its union with the ranked prefix already fills the page, so semantic
@@ -350,6 +409,29 @@ export class SearchOrchestrator {
       usedVector: true,
       strategy: !keywordRows ? 'vector' : !semanticRows ? 'sqlite' : 'hybrid',
       ...(vectorResult.semanticIncomplete && { semanticIncomplete: true }),
+    };
+  }
+
+  /**
+   * Hybrid fusion off (#7538): the keyword rows that still count, those search
+   * by meaning could not rank. A category it found nothing in keeps them all;
+   * in any other, only records a still-building index does not hold yet.
+   */
+  private keywordRowsWithoutAVote(vectorResult: StrategySearchResult, keyword: SearchResults): SearchResults {
+    const keep = <T extends { id: number }>(category: SearchCategory, rows: T[]): T[] => {
+      const foundByMeaning = vectorResult.results[category].length > 0
+        || (vectorResult.semanticContinuation?.[category].length ?? 0) > 0;
+      if (!foundByMeaning) return rows;
+      if (!vectorResult.semanticIncomplete) return [];
+      // Only the rows every page reads: one that a later page adds would move the results of earlier pages.
+      const onEveryPage = rows.slice(0, SEARCH_CONSTANTS.KEYWORD_LEG_CANDIDATES);
+      const indexed = this.vectorSearch?.indexedIds(SEARCH_CATEGORY_KIND[category], onEveryPage.map(row => row.id));
+      return indexed ? onEveryPage.filter(row => !indexed.has(row.id)) : [];
+    };
+    return {
+      observations: keep('observations', keyword.observations),
+      sessions: keep('sessions', keyword.sessions),
+      prompts: keep('prompts', keyword.prompts),
     };
   }
 

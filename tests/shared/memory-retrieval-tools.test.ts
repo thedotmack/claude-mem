@@ -15,6 +15,16 @@ describe('claude-mem retrieval and explicit note classifiers', () => {
     for (const name of ['save_memory', 'mcp__mcp_search__save_memory']) expect(isExplicitMemoryWrite(name)).toBe(true);
     expect(isExplicitMemoryWrite('mcp__other__save_memory')).toBe(false);
   });
+  it('does not feed archive reads and explicit interpretations back into the observer', () => {
+    for (const prefix of ['', 'mcp__plugin_claude-mem_mcp-search__']) {
+      expect(isRecursiveMemoryTool(prefix + 'get_transcript_segment')).toBe(true);
+      expect(isRecursiveMemoryTool(prefix + 'save_meta_observation')).toBe(true);
+      expect(isRecursiveMemoryTool(prefix + 'reobserve_transcript')).toBe(true);
+    }
+    expect(isRecursiveMemoryTool('mcp__other__get_transcript_segment')).toBe(false);
+    expect(isRecursiveMemoryTool('mcp__other__save_meta_observation')).toBe(false);
+    expect(isRecursiveMemoryTool('mcp__other__reobserve_transcript')).toBe(false);
+  });
   it('keeps private review cards out of the observer on native and Claude-Mem tool transports', () => {
     for (const name of ['get_review_stack', 'import_review_cards', 'mcp__mcp-search__get_review_stack', 'mcp__cmem__import_review_cards']) {
       expect(isRecursiveMemoryTool(name)).toBe(true);

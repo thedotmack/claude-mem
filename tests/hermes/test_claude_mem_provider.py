@@ -339,6 +339,21 @@ class ProviderTest(unittest.TestCase):
         self.assertEqual(self.fake.requests, [])
         provider.shutdown()
 
+    def test_exclusion_patterns_match_like_the_worker(self):
+        # The same rules as src/utils/project-filter.ts isProjectExcluded.
+        for cwd, pattern, excluded in (
+            ("c:\\work\\secret", "C:\\work\\secret", True),
+            ("C:\\work\\Secret", "secret", True),
+            ("c:\\work\\secrets", "C:\\work\\secret", False),
+            ("/work/Secret", "/work/secret", False),
+            ("/work/secret", "/work/secret/**", True),
+            ("/work/private", "/work/**/private", True),
+            ("/work/team/private", "/work/**/private", True),
+            ("/work/notprivate", "/work/**/private", False),
+        ):
+            with self.subTest(cwd=cwd, pattern=pattern):
+                self.assertEqual(client_module.is_project_excluded(cwd, pattern), excluded)
+
     def test_overlapping_sections_are_removed_together(self):
         self.provider.on_turn_start(1, "run it")
         self.provider.record_tool_call("terminal", {}, "<system-reminder><private>a</system-reminder>SECRET</private>ok",
@@ -858,6 +873,22 @@ class ServerModeTest(unittest.TestCase):
         self.assertEqual(fake.paths(), ["/v1/sessions/start", "/v1/events",
                                         "/v1/sessions/srv-2/end"])
         self.assertNotIn("hunter2", json.dumps([r["body"] for r in fake.requests]))
+
+
+class ManifestTests(unittest.TestCase):
+    def test_catalog_validation_can_see_the_registered_hook(self):
+        # Hermes catalog validation reads provides_hooks. The older hooks key is
+        # not enough: a pin that only lists hooks fails admission.
+        manifest = os.path.join(REPO, "hermes", "claude-mem", "plugin.yaml")
+        with open(manifest, encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertIn("provides_hooks:\n  - post_tool_call", text)
+        readme = os.path.join(REPO, "hermes", "claude-mem", "README.md")
+        with open(readme, encoding="utf-8") as handle:
+            disclosure = handle.read()
+        self.assertIn("settings.json", disclosure)
+        self.assertIn("git rev-parse", disclosure)
+        self.assertIn("not set `memory.provider`", disclosure)
 
 
 if __name__ == "__main__":

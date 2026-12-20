@@ -179,7 +179,7 @@ describe('utc: prefix agreement between the single-PID reader and the ps -eo tab
     const rows = parsePosixProcessTable(stdout);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toEqual({
-      pid: 812, ppid: 1, startToken: withUtcStartTokenPrefix('Sun Oct 12 14:22:01 2026'), processGroupId: 812, hasExited: false,
+      pid: 812, ppid: 1, startToken: withUtcStartTokenPrefix('Sun Oct 12 14:22:01 2026'), createdAtUtcTicks: null, processGroupId: 812, hasExited: false,
     });
   });
 

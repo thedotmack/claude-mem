@@ -5,6 +5,7 @@ import { tmpdir } from 'os';
 import { applyConfiguredToolResultPreviewHookSelection } from '../../src/shared/tool-result-preview-hook-selection.js';
 import { rewriteHooksForLauncher } from '../../src/shared/hooks-launcher-selection.js';
 import { SettingsDefaultsManager } from '../../src/shared/SettingsDefaultsManager.js';
+import { restoreEnv } from '../helpers/restore-env.js';
 
 const shippedHooksPath = join(import.meta.dir, '../../plugin/hooks/hooks.json');
 const shippedHooks = readFileSync(shippedHooksPath, 'utf-8');
@@ -30,7 +31,7 @@ beforeEach(() => {
   writeFileSync(installedHooksPath(), shippedHooks);
 });
 afterEach(() => {
-  process.env = original;
+  restoreEnv(original);
   rmSync(scratch, { recursive: true, force: true });
 });
 

@@ -155,9 +155,9 @@ export function boundValidationIssues(issues: readonly ValidationIssue[]): Valid
   const bounded: ValidationIssue[] = [];
   for (const issue of issues) {
     if (bounded.length >= MAX_VALIDATION_ISSUES) break;
-    const path = issue.path.trim().slice(0, MAX_VALIDATION_PATH_CHARS);
+    const path = retainTextHeadTail(issue.path.trim(), MAX_VALIDATION_PATH_CHARS, 0).head;
     if (!path) continue;
-    const message = issue.message.trim().slice(0, MAX_VALIDATION_MESSAGE_CHARS);
+    const message = retainTextHeadTail(issue.message.trim(), MAX_VALIDATION_MESSAGE_CHARS, 0).head;
     bounded.push({ path, message });
   }
   return bounded;

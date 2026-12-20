@@ -2,6 +2,7 @@ import { MEANING_SEARCH_STATE_WORDS, type MeaningSearchTranslations } from '../m
 
 export const settingsJa: Record<string, string> & MeaningSearchTranslations = {
   'Search by meaning': '意味で探す',
+  'Hybrid fusion': 'ハイブリッド融合',
   '{indexed} of {total} records indexed': '{total} 件中 {indexed} 件を索引に登録済み',
   'Search status could not be loaded': '検索の状態を読み込めませんでした',
   [MEANING_SEARCH_STATE_WORDS.off]: '「意味で探す」はオフになっています',
@@ -281,7 +282,8 @@ export const settingsJa: Record<string, string> & MeaningSearchTranslations = {
   "Age limit in days for search by meaning and the keyword results that supplement it. Keyword-only fallback has no default age limit. Leave blank for the default window or enter 0 to remove the age limit.": "意味検索と、それを補うキーワード検索結果を何日分まで含めるかを指定します。フォールバックでキーワード検索だけを行う場合、既定の日数制限はありません。空欄は既定の日数、0 は日数制限なしです。",
   "Maximum search distance": "検索距離の上限",
   "Filter matches by meaning by cosine distance, from 0 to 2. Leave blank to disable the cutoff.": "意味で一致した結果をコサイン距離（0～2）で絞り込みます。空欄にすると距離で絞り込みません。",
-  "Find memories by what they mean as well as by their words. The search model runs on this computer. Turn this off to search by keyword only.": "言葉だけでなく意味でも記憶を探します。検索モデルはこのコンピューターで動作します。オフにするとキーワードだけで検索します。",
+  "Find memories by meaning. The model runs locally unless you opt in to sending memories and queries to an embedding provider. Turn this off for keyword search only.": "意味で記憶を検索します。記憶と検索語を埋め込みサービスに送る設定を有効にしない限り、モデルはこの端末で動作します。オフにするとキーワードだけで検索します。",
+  "Combine keyword matches with search by meaning in relevance order. Turn this off to rank relevance-ordered search by meaning alone, so weak keyword matches cannot outrank the top semantic hits. Keyword-only search, empty categories and a meaning search that matched nothing still answer from keywords.": "関連度順の検索で、キーワード一致を意味検索と組み合わせます。オフにすると関連度順の検索は意味だけで順位を付けるため、弱いキーワード一致が上位の意味検索結果を押し下げることはありません。キーワード専用検索、空のカテゴリ、意味検索が何も見つけられなかった場合には、引き続きキーワードで答えます。",
   "Redact sensitive text": "機密情報を伏せる",
   "Redact secrets in new eligible content.": "新しく取り込む対象の内容から、認証情報などの機密情報を伏せます。",
   "Redact common secret patterns": "一般的な認証情報の形式も伏せる",
@@ -371,6 +373,8 @@ export const settingsJa: Record<string, string> & MeaningSearchTranslations = {
   "For providers that summarize long tool outputs, turning this off skips the extra call and cuts those outputs, losing some details.": "長いツール出力を要約する AI の提供元では、オフにすると追加の呼び出しを省けますが、出力が切り詰められ、細部が失われます。",
   "Keep conversation transcripts": "会話の記録を保存",
   "Keep the words of each turn on this computer so search can show the conversation behind a memory. Turning this off stops keeping new turns.": "各ターンの発言をこのコンピューターに保存し、検索で記憶の元になった会話を表示できるようにします。オフにすると新しいターンは保存されません。",
+  "Archive transcript events": "会話中のイベントを保存",
+  "Requires Memory capture and Keep conversation transcripts. Save messages, tool inputs and results locally with gzip and a SQLite text index. Archiving does not sync data or call a model. Search can return excerpts to your agent.": "「記録の作成」と「会話の記録を保存」が必要です。メッセージ、ツールへの入力と実行結果を gzip で圧縮してこの端末に保存し、SQLite でテキストを索引化します。保存時にデータの同期やモデルの呼び出しは行いません。検索時に抜粋がエージェントに渡ることがあります。",
   "Conversation signals": "会話のシグナル",
   "After each turn, make one extra observer call to note corrections, commitments, frustration and overconfident claims. Turning this off skips that call.": "各ターンの後に観察 AI を 1 回追加で呼び出し、訂正、約束、不満、根拠のない断定を記録します。オフにするとその呼び出しを省きます。",
   "Tools excluded from recording": "記録から除外するツール",

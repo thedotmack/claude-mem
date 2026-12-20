@@ -138,6 +138,16 @@ test('a locally written summary acknowledged by the hub is sufficient evidence',
   db.close();
   expect(readYear(pathOf(x), now, { cloud: 'check' }).cloud).toBe('synced');
 });
+test('temporary folders alone cannot trigger a trial offer on the empty recap', () => {
+  const x = dir(),
+    db = schema(x);
+  writer(db)({ cwd: '/tmp/only' });
+  db.close();
+  const recap = readYear(pathOf(x), now, { cloud: 'offer' });
+  expect(recap.views.all.total).toBe(1);
+  expect(recap.views.standard.total).toBe(0);
+  expect(recap.cloud).toBe('none');
+});
 test('no qualifying records means no marketing or setup, no asserted receipt without evidence', () => {
   const x = dir(),
     db = schema(x);

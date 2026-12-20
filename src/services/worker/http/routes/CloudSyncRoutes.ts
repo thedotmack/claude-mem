@@ -5,7 +5,11 @@ import { importWorkspacePrompts } from '../../../prompt-import/workspace-sync.js
 import { requireWorkViewOrigin, workViewLoopbackOnly } from './WorkViewRoutes.js';
 import { planAllowsSyncSetup } from '../../../../shared/cloud-sync-plans.js';
 import { SettingsDefaultsManager } from '../../../../shared/SettingsDefaultsManager.js';
-import { USER_SETTINGS_PATH } from '../../../../shared/paths.js';
+import { DATA_DIR, USER_SETTINGS_PATH } from '../../../../shared/paths.js';
+import { join } from 'node:path';
+import { workspaceSyncDestinationAccount } from '../../../sync/CloudSync.js';
+import { CloudSyncAccountStatusReader } from '../../../sync/CloudSyncAccountStatusReader.js';
+import type { SyncBarState } from '../../../../shared/sync-status-line.js';
 import { logger } from '../../../../utils/logger.js';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import type { DatabaseManager } from '../../DatabaseManager.js';
@@ -21,13 +25,19 @@ import type { ViewerSyncService } from '../../../sync/ViewerSyncService.js';
  */
 export class CloudSyncRoutes extends BaseRouteHandler {
   private importing: { workspace: string; account: string; result: ReturnType<typeof importWorkspacePrompts> } | null = null;
+  private account: { key: string; reader: CloudSyncAccountStatusReader } | null = null;
 
-  constructor(private dbManager: DatabaseManager, private viewerSync?: Pick<ViewerSyncService, 'statusWithProbe'>) {
+  constructor(
+    private dbManager: DatabaseManager,
+    private viewerSync?: Pick<ViewerSyncService, 'statusWithProbe' | 'getSnapshot'>,
+    private accountFile = join(DATA_DIR, 'cloud-sync-account.json'),
+  ) {
     super();
   }
 
   setupRoutes(app: express.Application): void {
     app.get('/api/sync/status', this.handleGetStatus.bind(this));
+    app.get('/api/sync/bar', workViewLoopbackOnly, this.handleGetBar);
     app.post('/api/sync/setup/verify', workViewLoopbackOnly, requireWorkViewOrigin, this.verifyConnection);
     app.post('/api/sync/setup/import-prompts', workViewLoopbackOnly, requireWorkViewOrigin, this.importPrompts);
   }
@@ -83,6 +93,46 @@ export class CloudSyncRoutes extends BaseRouteHandler {
     } finally {
       if (this.importing?.result === result) this.importing = null;
     }
+  });
+
+  /** The reader for the configured cmem.ai account, or null for no sync or a self-hosted hub. */
+  private accountReader(): CloudSyncAccountStatusReader | null {
+    const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, true, { readOnly: true });
+    const token = settings.CLAUDE_MEM_CLOUD_SYNC_TOKEN?.trim() ?? '';
+    const userId = settings.CLAUDE_MEM_CLOUD_SYNC_USER_ID?.trim() ?? '';
+    if (!token || !userId || !workspaceSyncDestinationAccount(settings.CLAUDE_MEM_CLOUD_SYNC_HUB_URL ?? '', userId)) return null;
+    const key = `${userId}\n${token}`;
+    if (this.account?.key !== key) this.account = { key, reader: new CloudSyncAccountStatusReader({ token, userId, filePath: this.accountFile }) };
+    return this.account.reader;
+  }
+
+  /**
+   * What the SessionStart status line needs, from memory only: this computer's sync
+   * state and cmem.ai's last account answer. Never waits on the network. No browser
+   * page may read it (the account answer can hold a signed add-a-card link).
+   */
+  private handleGetBar = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (req.get('origin') || req.get('sec-fetch-site')) {
+      res.status(403).json({ error: 'The sync status bar is for claude-mem hooks on this computer.' });
+      return;
+    }
+    if (!this.dbManager.getCloudSync()) {
+      // Settings may name an account the worker has not started syncing yet: still say what cmem.ai said.
+      res.json({ local: null, account: this.accountReader()?.current() ?? null } satisfies SyncBarState);
+      return;
+    }
+    const snapshot = this.viewerSync?.getSnapshot();
+    const times = [snapshot?.upload.lastSuccessAt ?? null, snapshot?.download?.lastSuccessAt ?? null].filter((at): at is number => at !== null);
+    const body: SyncBarState = {
+      local: snapshot ? {
+        configured: snapshot.configured, state: snapshot.state, pending: snapshot.upload.pending,
+        stuck: (snapshot.completeness?.pushQuarantine ?? 0) + (snapshot.completeness?.pullQuarantine ?? 0),
+        lastSyncAt: times.length ? Math.max(...times) : null,
+      } : null,
+      account: this.accountReader()?.current() ?? null,
+    };
+    res.json(body);
   });
 
   private handleGetStatus = this.wrapHandler(async (_req: Request, res: Response): Promise<void> => {

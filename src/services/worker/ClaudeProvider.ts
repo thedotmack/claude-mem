@@ -2,6 +2,7 @@
 import { DatabaseManager } from './DatabaseManager.js';
 import { SessionManager } from './SessionManager.js';
 import { logger } from '../../utils/logger.js';
+import { redactedLogPreview } from '../../utils/redaction.js';
 import { buildInitPrompt, buildObservationPrompt, buildSummaryPrompt, buildContinuationPrompt, buildObserverSystemPrompt } from '../../sdk/prompts.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH, OBSERVER_WORKING_DIRECTORY_ERROR_PREFIX, paths } from '../../shared/paths.js';
@@ -48,7 +49,7 @@ import {
   windowAwareConversationMaxChars,
 } from '../../shared/observer-recycle.js';
 import { resolveContextWindowTokens, observationFieldMaxChars, resolveObserverMaxOutputTokens } from './context-window.js';
-import { recycleObserverConversation, loadSessionStartContext, openObserverGeneration, observesBarePrompts } from './session/recycle-conversation.js';
+import { recycleObserverConversation, loadSessionStartContext, openObserverGeneration, appendObserverTurn, observesBarePrompts } from './session/recycle-conversation.js';
 import { MAX_CONSECUTIVE_SDK_STREAM_EXITS, RESPONSE_STALL_MS, ObserverResponsePacer } from './session/response-pacer.js';
 import { recordObserverFailure } from '../../shared/observer-health.js';
 import type { ClaudeCredential } from '../../shared/quota-cooldown.js';
@@ -911,13 +912,10 @@ export class ClaudeProvider {
           const originalTimestamp = session.earliestPendingTimestamp;
 
           if (responseSize > 0) {
-            const truncatedResponse = responseSize > 100
-              ? textContent.substring(0, 100) + '...'
-              : textContent;
             logger.dataOut('SDK', `Response received (${responseSize} chars)`, {
               sessionId: session.sessionDbId,
               promptNumber: activeResponseContext.current?.promptNumber ?? session.lastPromptNumber
-            }, truncatedResponse);
+            }, redactedLogPreview(textContent, 100));
           }
 
           // Only the CLI's own auth-failure status line; an observation may quote the phrase (#4253).
@@ -1815,7 +1813,7 @@ export class ClaudeProvider {
 
         if (!beginBatchSend()) return;
 
-        session.conversationHistory.push({ role: 'user', content: batchPrompt });
+        const turn = appendObserverTurn(session, message, batchPrompt);
 
         session.lastPromptSentAt = Date.now();
         session.lastGeneratorSource = 'ingest';
@@ -1824,7 +1822,7 @@ export class ClaudeProvider {
           type: 'user',
           message: {
             role: 'user',
-            content: withPendingInitPrompt(batchPrompt)
+            content: withPendingInitPrompt(turn)
           },
           session_id: session.contentSessionId,
           parent_tool_use_id: null,
@@ -1847,7 +1845,7 @@ export class ClaudeProvider {
 
         if (!beginBatchSend()) return;
 
-        session.conversationHistory.push({ role: 'user', content: summaryPrompt });
+        const turn = appendObserverTurn(session, message, summaryPrompt);
 
         session.lastPromptSentAt = Date.now();
         session.lastGeneratorSource = 'summarize';
@@ -1856,7 +1854,7 @@ export class ClaudeProvider {
           type: 'user',
           message: {
             role: 'user',
-            content: withPendingInitPrompt(summaryPrompt)
+            content: withPendingInitPrompt(turn)
           },
           session_id: session.contentSessionId,
           parent_tool_use_id: null,

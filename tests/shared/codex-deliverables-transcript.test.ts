@@ -101,4 +101,105 @@ describe('Codex native Stop deliverables', () => {
       row('event_msg',{type:'task_complete',turn_id:'child-turn',last_agent_message:'[Child report](</tmp/child report.pdf>)'})];
     expect(scan(fork,'child-turn').writes.map(w => w.path)).toEqual(['/tmp/child report.pdf']);
   });
+
+  it('recovers deliverable links after CRLF, whitespace-padded, or longer closing code fences', () => {
+    const crlfRollout = [
+      JSON.stringify({ type: 'event_msg', payload: { type: 'user_message', message: 'Build the report' } }),
+      JSON.stringify({
+        type: 'response_item',
+        payload: {
+          type: 'message', role: 'assistant', phase: 'final_answer',
+          content: [{ type: 'output_text', text: 'Summary:\r\n```text\r\nhello\r\n```\r\nDownload [report](/tmp/report.pdf)' }],
+        },
+      }),
+    ].join('\n');
+    expect(extractTranscriptFileActivityFromJsonl(crlfRollout).writes).toEqual([
+      { path: '/tmp/report.pdf', toolName: 'final_answer', toolUseId: null, occurredAtEpoch: 0 },
+    ]);
+
+    const closingVariants = [
+      'Summary:\r\n```text\r\n[inside](/tmp/inside.pdf)\r\n```\r\nDownload [report](/tmp/report.pdf)',
+      'Summary:\r\n~~~text\r\n[inside](/tmp/inside.pdf)\r\n~~~\r\nDownload [report](/tmp/report.pdf)',
+      'Summary:\n```text\n[inside](/tmp/inside.pdf)\n```  \t \nDownload [report](/tmp/report.pdf)',
+      'Summary:\n```text\n[inside](/tmp/inside.pdf)\n````\nDownload [report](/tmp/report.pdf)',
+      'Summary:\n~~~text\n[inside](/tmp/inside.pdf)\n~~~~~\nDownload [report](/tmp/report.pdf)',
+      'Summary:\n  ```text\n  [inside](/tmp/inside.pdf)\n   ``` \nDownload [report](/tmp/report.pdf)',
+      '```\n```\n```text\n[inside](/tmp/inside.pdf)\n```\nDownload [report](/tmp/report.pdf)',
+      '```example```\nDownload [report](/tmp/report.pdf)',
+    ];
+    for (const text of closingVariants) {
+      expect(scan([turn('my-turn'), user('Build the report'), answer(text)]).writes.map(write => write.path))
+        .toEqual(['/tmp/report.pdf']);
+    }
+
+    const hookStop = extractTranscriptFileActivityFromJsonl(
+      [turn('my-turn'), user('Build the report')].join('\n'),
+      {
+        codexTurnId: 'my-turn',
+        codexFinalAnswer: {
+          text: 'Summary:\r\n```text\r\nhello\r\n````  \r\nDownload [report](/tmp/report.pdf)',
+          at: 99,
+        },
+      },
+    );
+    expect(hookStop.writes).toEqual([
+      { path: '/tmp/report.pdf', toolName: 'final_answer', toolUseId: null, occurredAtEpoch: 99 },
+    ]);
+  });
+
+  it.each([
+    ['bullet list fence', '- ~~~text\n  example\n  ~~~\n\n[report](/tmp/report.pdf)'],
+    ['ordered list fence', '10. ```text\n    [example](/tmp/example.pdf)\n    ````  \n\n[report](/tmp/report.pdf)'],
+    ['end of a list item', '* ~~~\n  [example](/tmp/example.pdf)\n\n[report](/tmp/report.pdf)'],
+    ['inline triple backticks', '```[example](/tmp/example.pdf)```\n[report](/tmp/report.pdf)'],
+    ['mixed backtick runs', 'See ``a ` [example](/tmp/example.pdf)`` and [`report`](/tmp/report.pdf)'],
+    ['unmatched backtick', 'A literal ` before [report](/tmp/report.pdf)'],
+    ['an escaped backtick before inline code', '\\` [report](/tmp/report.pdf) `[example](/tmp/example.pdf)`'],
+    ['three backslashes before a backtick', '\\'.repeat(3) + '`[report](/tmp/report.pdf)`'],
+    ['two backslashes before a backtick', '\\\\`[example](/tmp/example.pdf)` [report](/tmp/report.pdf)'],
+    ['a backslash before a closing backtick', '`[example](/tmp/example.pdf)\\` [report](/tmp/report.pdf)'],
+    ['a backslash before a closing pair', '``a ` [example](/tmp/example.pdf)\\`` [report](/tmp/report.pdf)'],
+    ['an escaped first tick in a pair', '\\``[report](/tmp/report.pdf)``'],
+    ['two opening ticks after an escaped tick', '\\```[example](/tmp/example.pdf)`` [report](/tmp/report.pdf)'],
+  ])('keeps only the offered report with %s', (_variant, text) => {
+    expect(scan([turn('my-turn'), user('Build the report'), answer(text)]).writes.map(write => write.path))
+      .toEqual(['/tmp/report.pdf']);
+  });
+
+  it('continues ignoring links inside fenced code blocks when fences do not legally close', () => {
+    const cases: Array<[string, string[]]> = [
+      [
+        'Before [before](/tmp/before.pdf)\n```text\n[inside](/tmp/inside.pdf)\n```\nAfter [after](/tmp/after.pdf)',
+        ['/tmp/before.pdf', '/tmp/after.pdf'],
+      ],
+      [
+        '````markdown\n```text\nhello\n```\n[nested](/tmp/nested.pdf)\n````\n[after](/tmp/after.pdf)',
+        ['/tmp/after.pdf'],
+      ],
+      [
+        '```text\n~~~\n[inside](/tmp/inside.pdf)\n```\n[after](/tmp/after.pdf)',
+        ['/tmp/after.pdf'],
+      ],
+      [
+        '~~~text\n```\n[inside](/tmp/inside.pdf)\n~~~\n[after](/tmp/after.pdf)',
+        ['/tmp/after.pdf'],
+      ],
+      [
+        '```markdown\n```text\n[inside](/tmp/inside.pdf)\n``` [inline](/tmp/inline.pdf)\n    ```\n[still-inside](/tmp/still-inside.pdf)\n```\n[after](/tmp/after.pdf)',
+        ['/tmp/after.pdf'],
+      ],
+      [
+        'Before [before](/tmp/before.pdf)\n```text\n[unclosed](/tmp/unclosed.pdf)',
+        ['/tmp/before.pdf'],
+      ],
+      [
+        '<private>[secret](/tmp/secret.pdf)</private>\r\n```text\r\n[inside](/tmp/inside.pdf)\r\n```\r\n[after](/tmp/after.pdf)',
+        ['/tmp/after.pdf'],
+      ],
+    ];
+    for (const [text, expected] of cases) {
+      expect(scan([turn('my-turn'), user('Build the report'), answer(text)]).writes.map(write => write.path))
+        .toEqual(expected);
+    }
+  });
 });

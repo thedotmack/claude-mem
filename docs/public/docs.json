@@ -118,6 +118,8 @@
           "platform-integration",
           "contextforge",
           "openclaw-integration",
+          "cc-switch-integration",
+          "goose-integration",
           "hermes-integration",
           "hermes-desktop-integration",
           "kimi-integration",
@@ -154,6 +156,7 @@
           "ag2-integration",
           "agno-integration",
           "autogen-integration",
+          "bedrock-agentcore",
           "claude-agent-sdk",
           "crewai-integration",
           "dify-integration",
@@ -164,13 +167,19 @@
           "llamaindex-integration",
           "microsoft-agent-framework",
           "n8n",
+          "omnigent-integration",
           "openai-agents-integration",
+          "paperclip",
+          "perplexity-integration",
           "pipecat",
           "pydantic-ai-integration",
           "smolagents-integration",
           "strands-agents-integration",
+          "tealtiger-integration",
+          "vapi-integration",
           "vercel-ai-sdk",
-          "vercel-chat"
+          "vercel-chat",
+          "zapier-integration"
         ]
       },
       {

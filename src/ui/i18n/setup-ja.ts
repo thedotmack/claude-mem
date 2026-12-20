@@ -30,7 +30,6 @@ export const setupJa: Record<string, string> = {
   'If you continue after {days} days': '{days}日後に継続する場合',
   'No card needed for your first trial. Add a card later if you want to continue.': '初回の無料体験にはカードが不要です。継続する場合は後からカードを登録してください。',
   'Your first charge is due when the trial ends only if you choose to renew.': '継続を選んだ場合に限り、無料体験の終了時に初回の料金が発生します。',
-  'Connect your device': '端末を接続',
   'Confirm your plan in the new tab and connect this device. Setup continues here.': '新しいタブでプランを確定し、この端末を接続してください。その後、ここで設定を続けられます。',
   'Cloud Sync setup didn’t finish.': 'Cloud Sync の設定が完了しませんでした。',
   'Reopen Cloud Sync setup to try again.': 'Cloud Sync の設定を開き直して、もう一度お試しください。',
@@ -422,6 +421,7 @@ export const setupJa: Record<string, string> = {
   'Find a focus area…': '注力分野を検索…',
   'No focus areas match your search.': '一致する注力分野がありません。',
   'Start your free trial': '無料体験を始める',
-  'Start Cloud Sync in the new tab. Connect this computer after your trial is active.': '新しいタブで Cloud Sync を始めてください。無料体験が有効になってから、この端末を接続してください。',
+  'Start your free trial in the new tab. This computer connects right after: type the code below when cmem.ai asks.': '新しいタブで無料体験を始めてください。この端末はその直後に接続されます。cmem.ai に聞かれたら、下のコードを入力してください。',
+  'No new tab? Start your free trial here': '新しいタブが開きませんか？ ここから無料体験を始める',
   'Start your trial without connecting this computer': 'この端末を接続せずに無料体験を始める',
 };

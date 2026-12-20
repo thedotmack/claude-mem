@@ -94,6 +94,21 @@ describe('MCP server instructions', () => {
     expect(WORK_STATE_RULE).toContain('any deck, document, page, image or spreadsheet you wrote outside the source tree');
   });
 
+  it('keeps Chinese guidance within the host limit and scoped to the enabled tools', () => {
+    for (const runtime of ['worker', 'server'] as const) {
+      const options = { runtime, workStateEnabled: true, memoryInstructionsEnabled: true };
+      const text = mcpServerInstructions({ ...options, language: 'zh' });
+      expect(text.length).toBeLessThanOrEqual(CLAUDE_CODE_MCP_INSTRUCTIONS_MAX_CHARS);
+      expect(text).toContain('\n- 读取所有列表（包括已关闭的列表）：work_state_read(includeClosed=true)');
+      expect(text).toContain('~/.claude-mem/deliverables/<project>/');
+      expect(text).toContain('get_observations({ids})');
+      expect(text.includes('save_memory({text, title, project})')).toBe(runtime === 'worker');
+      expect(text.includes('observation_add')).toBe(runtime === 'server');
+      expect(mcpServerInstructions({ ...options, language: 'unknown' })).toBe(mcpServerInstructions(options));
+      expect(mcpServerInstructions({ ...options, language: 'zh', workStateEnabled: false, memoryInstructionsEnabled: false })).toBe('');
+    }
+  });
+
   it('keeps MEMORY_PLUGIN_INSTRUCTIONS extractable as a literal template string for local activation', () => {
     const source = readFileSync(join(import.meta.dir, '../../src/shared/memory-instructions.ts'), 'utf8');
     const extracted = source.match(/MEMORY_PLUGIN_INSTRUCTIONS = `([\s\S]*?)`;/)?.[1];

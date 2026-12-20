@@ -64,12 +64,17 @@ async function layout(page) {
 }
 
 async function featuredFor(page) {
-  const button = page.locator('[data-action=featured]');
-  assert.equal(await button.innerText(), 'Share my card');
+  const entry = page.locator('[data-action=export]');
+  assert.equal(await entry.innerText(), 'Share My Card');
+  assert.equal(await page.locator('[data-action=replay]').count(), 0);
+  await entry.click();
+  const button = page.locator('[data-action=share]');
+  assert.equal(await button.innerText(), 'Share image');
   const before = await page.evaluate(() => window.shares.length);
   await button.click();
   await page.waitForFunction((n) => window.shares.length === n + 1, before);
-  assert.equal(await page.locator('dialog[open]').count(), 0);
+  assert.equal(await page.locator('dialog[open]').count(), 1);
+  await page.keyboard.press('Escape');
   const png = await page.locator('#deck canvas').first().evaluate((c) => c.toDataURL().split(',')[1]);
   const sha = hash(Buffer.from(png, 'base64'));
   assert.deepEqual(await page.evaluate(() => window.shares.at(-1)), {
@@ -83,10 +88,28 @@ async function exportsFor(page, dest, save = false) {
   const featured = await featuredFor(page);
   await page.click('[data-action=export]');
   await page.waitForSelector('#details[data-panel=export]');
+  const captions = new Set();
   for (const card of ['identity', 'run', 'year']) {
     await page.click('[data-card=' + card + ']');
+    const caption = await page.locator('#card-caption').textContent();
+    assert.match(caption, /\?\nhttps:\/\/cmem\.ai\/2026$/);
+    assert.doesNotMatch(caption, forbidden);
+    assert.doesNotMatch(caption, /Cloud Sync|trial|Codex|Grok Build|file:\/\/|\?r=/i);
+    if (card === 'identity') assert.match(caption, /^I’m The .+\. 240 memories in 2026\. What did you build\?/);
+    if (card === 'run') assert.match(caption, /streak was 60 days/);
+    if (card === 'year') assert.match(caption, /240 memories/);
+    await page.evaluate(() => { window.open = (...args) => { window.draft = args; }; });
+    await page.getByRole('button', { name: 'Draft on X ↗' }).click();
+    const [url, target, features] = await page.evaluate(() => window.draft);
+    assert.equal(url, 'https://x.com/intent/tweet?text=' + encodeURIComponent(caption));
+    assert.equal(target, '_blank');
+    assert.equal(features, 'noopener,noreferrer');
+    captions.add(caption);
+    await page.click('#suggested-caption button');
+    assert.equal(await page.evaluate(() => window.copies.at(-1)), caption);
     for (const format of ['portrait', 'story']) {
       await page.click('[data-format=' + format + ']');
+      assert.equal(await page.locator('#card-caption').textContent(), caption);
       assert.equal(await page.locator('[data-card][aria-pressed=true]').getAttribute('data-card'), card);
       assert.equal(await page.locator('[data-format][aria-pressed=true]').getAttribute('data-format'), format);
       const name = 'Claude-Mem-2026-' + card + '-' + format + '.png';
@@ -120,7 +143,12 @@ async function exportsFor(page, dest, save = false) {
       await download.delete();
     }
   }
+  assert.equal(captions.size, 3);
   if (save) {
+    await page.evaluate(() => (window.denyCopy = true));
+    await page.click('#suggested-caption button');
+    assert.equal(await page.evaluate(() => window.getSelection().toString()), await page.locator('#card-caption').textContent());
+    await page.evaluate(() => (window.denyCopy = false));
     await page.evaluate(() => (window.shareError = 'AbortError'));
     await page.click('[data-action=share]');
     assert.equal(await page.locator('#image-preview [role=status]').innerText(), '');
@@ -143,34 +171,30 @@ async function exportsFor(page, dest, save = false) {
 async function shareFallbacks(browser, page, dir, reference, issues) {
   const name = 'Claude-Mem-2026-identity-portrait.png';
   const save = async (p) => {
-    const link = p.locator('[data-action=featured]');
-    assert.equal(await link.innerText(), 'Save my card');
+    const link = p.locator('#image-preview a[download]');
+    assert.equal(await link.innerText(), 'Save PNG');
     const [download] = await Promise.all([p.waitForEvent('download'), link.click()]);
     assert.equal(download.suggestedFilename(), name);
     assert.equal(hash(readFileSync(await download.path())), reference[name]);
     await download.delete();
   };
   await page.goto(file(dir, 'free'));
+  await page.click('[data-action=export]');
   const downloads = [];
   page.on('download', (d) => downloads.push(d));
   await page.evaluate(() => (window.shareError = 'AbortError'));
-  await page.click('[data-action=featured]');
+  await page.click('[data-action=share]');
   assert.equal(await page.locator('#share-note').innerText(), '');
-  assert.equal(await page.locator('[data-action=featured]').innerText(), 'Share my card');
+  assert.equal(await page.locator('[data-action=share]').innerText(), 'Share image');
   await page.evaluate(() => (window.shareError = 'NotAllowedError'));
-  await page.click('[data-action=featured]');
+  await page.click('[data-action=share]');
   assert.match(await page.locator('#share-note').innerText(), /Sharing is unavailable/);
   assert.equal(downloads.length, 0);
-  assert.equal(await page.locator('#featured a.secondary').count(), 1);
-  await page.click('[data-cloud=decline]');
-  assert.equal(await page.locator('#featured a.primary').count(), 1);
+  assert.equal(await page.locator('#image-preview a.primary').count(), 1);
   await save(page);
   assert.equal(downloads.length, 1);
   await page.reload();
-  await page.click('#info');
-  await page.click('#temp');
-  await page.keyboard.press('Escape');
-  assert.notEqual(await featuredFor(page), reference[name], 'rebuild the PNG after a scope change');
+  assert.equal(await featuredFor(page), reference[name], 'the standard card survives a reload');
 
   const fallback = await browser.newContext({ offline: true, reducedMotion: 'reduce', acceptDownloads: true });
   fallback.setDefaultTimeout(8000);
@@ -195,21 +219,22 @@ async function shareFallbacks(browser, page, dir, reference, issues) {
       } });
     }, mode);
     await p.goto(file(dir, 'titles'));
+    await p.click('[data-action=export]');
     if (mode === 'copy') {
-      assert.equal(await p.locator('[data-action=featured]').innerText(), 'Copy my card');
-      await p.click('[data-action=featured]');
+      assert.equal(await p.locator('[data-action=share]').innerText(), 'Copy my card');
+      await p.click('[data-action=share]');
       await p.waitForFunction(() => !!window.copied);
       assert.deepEqual(await p.evaluate(() => window.copied), { count: 1, types: ['image/png'], sha: reference[name] });
       assert.match(await p.locator('#share-note').innerText(), /Card copied/);
       await p.evaluate(() => (window.denyCopy = true));
-      await p.click('[data-action=featured]');
+      await p.click('[data-action=share]');
       assert.match(await p.locator('#share-note').innerText(), /Copying is unavailable/);
     }
     await save(p);
     await p.close();
   }
   await fallback.close();
-  console.log('PASS one-click PNG, cancel, permission denial, changed filters, clipboard and download fallback');
+  console.log('PASS card picker PNG, cancel, permission denial, reload, clipboard and download fallback');
 }
 
 // Compare the same points in the two films. The ordinary playback test below
@@ -283,6 +308,60 @@ async function run(dir) {
     });
     const page = await context.newPage();
     page.on('pageerror', (err) => issues.push(err.message));
+    // Use the packaged free report with the same flag the panel renderer
+    // writes. Exercise the shipped JS and the actual link without opening it.
+    const post = 'https://x.com/Claude_Memory/status/123456789';
+    const popup = readFileSync(join(dir, 'free.html'), 'utf8').replace(
+      /(<script id="data" type="application\/octet-stream">)([^<]+)/,
+      (_, tag, encoded) => {
+        const model = JSON.parse(Buffer.from(encoded, 'base64').toString());
+        assert.equal(model.fromPanel, undefined);
+        return tag + Buffer.from(JSON.stringify({ ...model, fromPanel: true, post, postExpiry: Date.now() + 60000 })).toString('base64');
+      },
+    );
+    await page.setContent(popup);
+    assert.equal(
+      await page.locator('[data-action=cloud][data-cloud=handoff]').getAttribute('href'),
+      'https://cmem.ai/2026/sync/popup',
+    );
+    const thread = page.locator('.support-post');
+    assert.equal(await thread.innerText(), 'Repost on X ↗');
+    assert.equal(await thread.getAttribute('href'), post);
+    assert.equal(await thread.getAttribute('rel'), 'noopener noreferrer');
+    assert.match(await page.locator('.repost-note').innerText(), /open source/);
+    assert.equal(await page.locator('.recap-actions .secondary').count(), 2);
+    await layout(page);
+    await page.screenshot({ path: join(screens, 'popup-offer.png'), fullPage: true });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await layout(page);
+    assert.equal(await thread.isVisible(), true);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const measured = await context.newPage();
+    await measured.evaluate(() => {
+      window.actions = [];
+      Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+      window.fetch = async url => { window.actions.push(url.split('/').pop()); };
+    });
+    const live = popup.replace('</head>', '<meta name="local-actions" content="http://127.0.0.1:1/local" data-until="' + (Date.now() + 60000) + '"></head>');
+    await measured.setContent(live);
+    // Install after setContent replaces the document. Never navigate to checkout in this test.
+    await measured.evaluate(() => {
+      document.addEventListener('click', event => { if (event.target.closest('a')) event.preventDefault(); }, true);
+    });
+    await measured.waitForFunction(() => window.actions.includes('cards_seen'));
+    await measured.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await measured.evaluate(() => window.actions.includes('trial_offer_seen')), false);
+    await measured.evaluate(() => {
+      delete document.hidden;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await measured.waitForFunction(() => window.actions.includes('trial_offer_seen'));
+    await measured.locator('[data-cloud=handoff]').click();
+    await measured.locator('[data-cloud=handoff]').click();
+    assert.deepEqual(await measured.evaluate(() => window.actions.sort()),
+      ['cards_seen', 'cloud_clicked', 'cloud_cta_seen', 'trial_offer_clicked', 'trial_offer_seen']);
+    await measured.close();
+    console.log('PASS popup recap links to the attributed no-card trial');
     let reference;
     for (const name of ['free', 'titles', 'trial', 'waiting', 'connected', 'replica']) {
       await page.goto(file(dir, name));
@@ -290,57 +369,45 @@ async function run(dir) {
       assert.equal(await page.locator('#player').isVisible(), false);
       const text = await page.locator('#stage').innerText();
       assert.doesNotMatch(text, forbidden);
+      assert.equal(await page.locator('#info,[data-action=counts],#agents,#temp,#tool-mix,#moments').count(), 0);
+      assert.doesNotMatch(text, /what counted|include agent tags|include temporary folders/i);
       if (name === 'replica') {
-        assert.equal(await page.locator('[data-action=cloud],[data-action=export],[data-action=featured]').count(), 0);
+        assert.equal(await page.locator('[data-action=cloud],[data-action=export]').count(), 0);
         await page.screenshot({ path: join(screens, 'received-only.png'), fullPage: true });
         continue;
       }
       if (name === 'titles' || name === 'free') {
-        assert.match(text, /You’ve built 240 memories\.\s+Take them everywhere\./);
-        assert.match(text, /Sync new memories from Codex and Grok Build across computers\./);
+        assert.equal(await page.locator('#offer-title').textContent(), 'Bring your memory everywhere.');
+        assert.match(text, /Make a decision in Codex\. Pick up in Grok Build/);
+        assert.match(await page.locator('.score').innerText(), /240 memories/);
+        assert.doesNotMatch(text, /across computers/i);
         assert.match(text, /Start my free 30-day trial/);
         assert.match(text, /No credit card required\. No automatic charges\./);
         assert.match(text, /\$12\/month if you opt in/);
         assert.match(text, /Already on a trial/);
         assert.equal(await page.locator('#story .primary').getAttribute('data-action'), 'cloud');
-        assert.equal(await page.locator('#featured .secondary').count(), 1);
-        await page.focus('#info');
+        assert.equal(await page.locator('[data-action=export].secondary').count(), 1);
+        await page.focus('#scene');
         await page.keyboard.press('Tab');
         assert.equal(await page.evaluate(() => document.activeElement.dataset.action), 'cloud');
-        await page.click('#info');
-        await page.locator('#tool-mix summary').click();
-        assert.deepEqual(await page.locator('#tool-mix .pair').allTextContents(), [
-          'Codex144 sessions · 144 memories',
-          'Grok Build96 sessions · 96 memories',
-        ]);
-        await page.locator('#tool-mix summary').click();
-        await page.locator('summary').filter({ hasText: 'First and last memories' }).click();
-        const detail = await page.locator('#moments').innerText();
-        if (name === 'titles') {
-          assert.match(detail, /CANARY-title-0/);
-          assert.match(detail, /Use plum for the fictional observatory/);
-          assert.doesNotMatch(detail, /CANARY-prompt|CANARY-narrative|CANARY-project/);
-          await page.locator('#details').screenshot({ path: join(screens, 'private-titles.png') });
-        } else assert.doesNotMatch(detail, forbidden);
-        await page.keyboard.press('Escape');
-        await page.locator('#details').waitFor({ state: 'hidden' });
         assert.doesNotMatch(await page.locator('body').innerText(), forbidden);
       }
       assert.doesNotMatch(text, /another computer|Trial in Review|phone|Laptop.*Desktop/i);
       assert.match(text, /144 of 240 sessions came from Codex\./);
-      if (['free', 'titles', 'trial'].includes(name)) assert.match(text, /Codex and Grok Build/);
+      if (name === 'trial') assert.match(text, /Codex and Grok Build/);
+      else if (name === 'free' || name === 'titles') assert.equal(await page.locator('.sync-context').count(), 1);
       else assert.equal(await page.locator('.sync-context').count(), 0);
       assert.equal(await page.locator('.carry a').count(), 1);
       if (name === 'connected') assert.match(text, /This computer has synced a memory/);
-      if (name === 'trial') assert.match(text, /Connect this computer/);
+      if (name === 'trial') assert.match(text, /Connect another agent/);
       if (name === 'trial' || name === 'connected' || name === 'waiting') {
-        assert.doesNotMatch(text, /Start my free 30-day trial|No automatic charges|You’ve built/);
-        assert.equal(await page.locator('#featured .primary').count(), 1);
+        assert.doesNotMatch(text, /Start my free 30-day trial|No automatic charges|Bring your memory everywhere/);
+        assert.equal(await page.locator('[data-action=export].primary').count(), 1);
       }
       const link = page.locator('[data-action=cloud][data-cloud=handoff]');
       assert.equal(
         await link.getAttribute('href'),
-        'https://cmem.ai/cloud-sync/start?offer=cloud_sync_monthly&trial_entry=skills&utm_source=claude_mem_skill&utm_campaign=year_in_review_2026',
+        'https://cmem.ai/2026/sync',
       );
       assert.equal(await link.getAttribute('referrerpolicy'), 'no-referrer');
       assert.equal(await link.getAttribute('rel'), 'noopener noreferrer');
@@ -368,10 +435,10 @@ async function run(dir) {
         if (width >= 1024) {
           if (name === 'free') {
             const trial = await page.locator('[data-action=cloud]').boundingBox();
-            const share = await page.locator('[data-action=featured]').boundingBox();
+            const share = await page.locator('[data-action=export]').boundingBox();
             assert(trial.y + trial.height < share.y && trial.width > share.width);
           }
-          for (const action of ['featured', 'cloud']) {
+          for (const action of ['export', 'cloud']) {
             const bounds = await page.locator('[data-action=' + action + ']').boundingBox();
             assert(bounds.y > 0 && bounds.y + bounds.height <= height);
           }
@@ -380,10 +447,10 @@ async function run(dir) {
       await page.setViewportSize({ width: 1440, height: 900 });
       if (name === 'free') {
         await page.click('[data-cloud=decline]');
-        assert.equal(await page.evaluate(() => document.activeElement?.dataset?.action), 'featured');
+        assert.equal(await page.evaluate(() => document.activeElement?.dataset?.action), 'export');
         assert.equal(await page.locator('[data-action=cloud]').count(), 0);
         assert.match(await page.locator('.score').innerText(), /240 memories/);
-        assert.equal(await page.locator('#story .primary').getAttribute('data-action'), 'featured');
+        assert.equal(await page.locator('#story .primary').getAttribute('data-action'), 'export');
         assert.deepEqual(await exportsFor(page, screens), reference);
       }
       console.log('PASS', name, '• identical six PNGs, responsive actions, no private text');
@@ -391,7 +458,7 @@ async function run(dir) {
     writeFileSync(join(dir, 'card-hashes.json'), JSON.stringify(reference, null, 2) + '\n', { mode: 0o600 });
     await shareFallbacks(browser, page, dir, reference, issues);
     await filmLabels(context, dir);
-    console.log('PASS saved titles visible in private details only, identical film labels and six exports');
+    console.log('PASS no counting controls or saved titles in the recap, identical film labels and six exports');
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     await page.goto(file(dir, 'free'));
     await page.waitForSelector('#player');
@@ -403,7 +470,9 @@ async function run(dir) {
     await page.click('#pause');
     await page.waitForFunction((t) => document.querySelector('#progress').value > t, at);
     await page.click('#skip');
-    await page.click('[data-action=replay]');
+    await page.waitForSelector('#stage h1');
+    assert.equal(await page.locator('[data-action=replay]').count(), 0);
+    await page.reload();
     await page.waitForSelector('#player');
     await page.waitForSelector('#stage h1', { timeout: 26000 });
     assert.equal(await page.locator('#stage h1').count(), 1);
@@ -411,7 +480,7 @@ async function run(dir) {
     assert.doesNotMatch(await page.evaluate(() => [...window.drawn].join('\n')), forbidden);
     assert.deepEqual(issues, []);
     console.log(
-      'PASS zero-click playback, pause, skip, replay, automatic ending, local share, zero network requests',
+      'PASS zero-click playback, pause, skip, reload, automatic ending, local share, zero network requests',
     );
   } finally {
     await browser.close();

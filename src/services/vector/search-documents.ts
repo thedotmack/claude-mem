@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
 import type { DocKind } from './doc-kind.js';
 
+/** Paid indexes survive local model upgrades and switches back to local search. */
+export const REMOTE_INDEX_PREFIX = 'openai-compatible:';
+
 export const SEARCH_DOCUMENT_FIELDS = {
   observation: ['title', 'subtitle', 'narrative', 'text', 'facts'],
   summary: ['request', 'investigated', 'learned', 'completed', 'next_steps', 'notes'],

@@ -35,6 +35,7 @@
  */
 
 import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, rmSync, writeFileSync, writeSync } from 'fs';
+import { homedir } from 'os';
 import path from 'path';
 import type { ChildProcess } from 'child_process';
 import { installedPluginsPath, marketplaceDirectory, pluginCacheDirectory } from '../../npx-cli/utils/paths.js';
@@ -70,6 +71,8 @@ import {
   AUTO_UPDATE_INSTALLER_DEADLINE_MS,
   AUTO_UPDATE_SUPERVISOR_DEADLINE_MS,
   AUTO_UPDATE_WORKER_STARTUP_CEILING_MS,
+  AWAKE_TIME_TICK_MS,
+  autoUpdateInstallerWallClockLimitMs,
   INSTALLER_EXIT_AFTER_KILL_WAIT_MS,
   WORKER_PID_CAPTURE_TIMEOUT_MS,
 } from './auto-update-deadlines.js';
@@ -542,6 +545,7 @@ export function productionAutoUpdateApplyDeps(options: { port: number; logPath: 
       return runAutoUpdateInstaller(invocation.invocation, {
         logPath,
         deadlineMs: AUTO_UPDATE_INSTALLER_DEADLINE_MS,
+        wallClockLimitMs: autoUpdateInstallerWallClockLimitMs(Date.now() - attemptStartedAt),
         runFolderName: autoUpdateInstallerRunFolderName(attemptStartedAt, version),
       });
     },
@@ -748,7 +752,8 @@ export function claudeMemUpdateInvocation(
  * off Claude Code's background update (auto-update-check.ts
  * settleClaudeCodeBackgroundUpdate). On Windows it is the supervisor's own
  * lookup. Elsewhere the supervisor starts the bare name `npx`, which spawn
- * finds on PATH, so Bun.which looks it up on the same PATH. The supervisor's
+ * finds on the PATH it is given (withNpxOnPath), so Bun.which looks it up on
+ * the same PATH. The supervisor's
  * environment is the worker's process.env through sanitizeEnv, which keeps
  * PATH (env-sanitizer.ts), so that PATH is the one read, passed to Bun.which
  * explicitly: on its own, Bun.which reads the PATH the process started with,
@@ -757,9 +762,58 @@ export function claudeMemUpdateInvocation(
 export function findNpxForTheInstaller(
   platform: NodeJS.Platform = process.platform,
   findWindowsCommand: (command: string) => string | null = lookupWindowsCommand,
-  findOnPath: (command: string) => string | null = (command) => Bun.which(command, { PATH: process.env.PATH }),
+  findOnPath: (command: string) => string | null = (command) => Bun.which(command, { PATH: withNpxOnPath(process.env).PATH }),
 ): string | null {
   return platform === 'win32' ? findWindowsCommand('npx') : findOnPath('npx');
+}
+
+/**
+ * Where Node.js and its npx usually are on macOS and Linux: the version
+ * managers' folders, then the per-user and the system-wide ones. nvm keeps one
+ * folder per version, and the newest comes first, as in the hooks' PATH
+ * (hook-shell-template.ts CLAUDE_CODE_HOOK_PATH_PRELUDE). asdf is left out:
+ * its shims run `asdf`, which a PATH without npx rarely has either.
+ */
+export function usualNodeFolders(env: NodeJS.ProcessEnv = process.env): string[] {
+  const home = env.HOME || homedir();
+  const nvmVersions = path.join(env.NVM_DIR || path.join(home, '.nvm'), 'versions', 'node');
+  let newestFirst: string[] = [];
+  try {
+    newestFirst = readdirSync(nvmVersions).sort((a, b) => b.localeCompare(a, 'en', { numeric: true }));
+  } catch {
+    // No nvm here, or its folder cannot be read: the other folders are still looked in.
+  }
+  return [
+    ...newestFirst.map((version) => path.join(nvmVersions, version, 'bin')),
+    path.join(home, '.volta', 'bin'),
+    path.join(home, '.local', 'share', 'fnm', 'aliases', 'default', 'bin'),
+    path.join(home, 'Library', 'Application Support', 'fnm', 'aliases', 'default', 'bin'),
+    path.join(home, '.local', 'share', 'mise', 'shims'),
+    path.join(home, '.local', 'bin'),
+    '/opt/homebrew/bin',
+    '/usr/local/bin',
+    '/home/linuxbrew/.linuxbrew/bin',
+  ];
+}
+
+/**
+ * `env` with a PATH that has npx on it, when one of `folders` has both npx and
+ * node (npx is a script that needs node). A worker
+ * that an app or a service started gets a short PATH without the folder Node.js
+ * is in, and every update then failed as `Executable not found in $PATH:
+ * "npx"`. The folder goes first, so npx's `#!/usr/bin/env node` starts the
+ * node beside it. A PATH that already has npx is left as it is, and so is
+ * every PATH on Windows, where claudeMemUpdateInvocation looks npx up itself.
+ */
+export function withNpxOnPath(
+  env: NodeJS.ProcessEnv,
+  folders?: string[],
+  platform: NodeJS.Platform = process.platform,
+): NodeJS.ProcessEnv {
+  if (platform === 'win32' || Bun.which('npx', { PATH: env.PATH ?? '' }) !== null) return env;
+  const folder = (folders ?? usualNodeFolders(env))
+    .find((candidate) => ['npx', 'node'].every((command) => Bun.which(command, { PATH: candidate }) !== null));
+  return folder === undefined ? env : { ...env, PATH: [folder, env.PATH].filter(Boolean).join(path.delimiter) };
 }
 
 /** The folder in the data dir that holds each installer run's own folder. */
@@ -973,7 +1027,10 @@ function invocationRunsClaudeMem(invocation: CommandInvocation): boolean {
 
 export interface AutoUpdateInstallerOptions {
   logPath: string;
+  /** How long the installer may run while the machine is awake (startAwakeTimeDeadline). */
   deadlineMs: number;
+  /** The longest it may run by the wall clock, sleep included (autoUpdateInstallerWallClockLimitMs). Without it, no longer than deadlineMs. */
+  wallClockLimitMs?: number;
   /** The run's own folder in the installer folder (autoUpdateInstallerRunFolderName), made new for it. */
   runFolderName: string;
   /** Kill the installer's tree at the deadline (kill-process-tree.ts killProcessTree). */
@@ -1013,6 +1070,7 @@ export async function runAutoUpdateInstaller(invocation: CommandInvocation, opti
   const spawnImplementation = options.spawnImplementation ?? spawnHidden;
   const killTree = options.killProcessTree ?? ((pid: number) => killProcessTree(pid));
   const exitAfterKillWaitMs = options.exitAfterKillWaitMs ?? INSTALLER_EXIT_AFTER_KILL_WAIT_MS;
+  const wallClockLimitMs = options.wallClockLimitMs ?? options.deadlineMs;
   const deadlineSeconds = Math.round(options.deadlineMs / MILLISECONDS_PER_SECOND);
   mkdirSync(path.dirname(options.logPath), { recursive: true });
   const appendToLog = (line: string): void => {
@@ -1046,13 +1104,13 @@ export async function runAutoUpdateInstaller(invocation: CommandInvocation, opti
 
   return new Promise<AutoUpdateInstallerRun>((resolve) => {
     let settled = false;
-    let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+    let stopDeadline = (): void => {};
     // Resolves first, so nothing after it can leave the run unsettled; the
     // log calls after it never throw.
     const settle = (run: AutoUpdateInstallerRun, logLine: string): void => {
       if (settled) return;
       settled = true;
-      clearTimeout(deadlineTimer);
+      stopDeadline();
       resolve(run);
       closeLog();
       appendToLog(logLine);
@@ -1063,7 +1121,7 @@ export async function runAutoUpdateInstaller(invocation: CommandInvocation, opti
       child = spawnImplementation(invocation.command, invocation.args, {
         cwd: workingDirectory,
         stdio: ['ignore', logFd, logFd],
-        env: autoUpdateInstallerEnv(process.env),
+        env: withNpxOnPath(autoUpdateInstallerEnv(process.env)),
         windowsVerbatimArguments: invocation.windowsVerbatimArguments,
       });
     } catch (error: unknown) {
@@ -1121,7 +1179,7 @@ export async function runAutoUpdateInstaller(invocation: CommandInvocation, opti
       settle({ kind: 'timed-out', deadlineMs: options.deadlineMs, killError, installerPid, installerStillRunning },
         `installer ran past its ${deadlineSeconds} s deadline; ${killNote}; ${installerStillRunning ? `pid ${installerPid} was still running ${exitAfterKillWaitMs} ms later` : 'it exited'}`);
     };
-    deadlineTimer = setTimeout(() => {
+    stopDeadline = startAwakeTimeDeadline({ deadlineMs: options.deadlineMs, wallClockLimitMs }, () => {
       if (settled) return;
       deadlinePassed = true;
       killAtDeadline().catch((error: unknown) => {
@@ -1132,8 +1190,35 @@ export async function runAutoUpdateInstaller(invocation: CommandInvocation, opti
         settle({ kind: 'timed-out', deadlineMs: options.deadlineMs, killError: errorMessageOf(error), installerPid: child.pid ?? null, installerStillRunning: child.pid !== undefined && !childExited },
           `installer ran past its ${deadlineSeconds} s deadline; its deadline handling failed: ${errorMessageOf(error)}`);
       });
-    }, options.deadlineMs);
+    });
   });
+}
+
+/**
+ * Call `onPassed` once the machine has been awake for `deadlineMs`, or once
+ * `wallClockLimitMs` has passed by the wall clock. Returns how to stop it.
+ *
+ * One long timer would count sleep: macOS's monotonic clock, which Bun's
+ * timers read, keeps running while a Mac sleeps. A Mac that slept during an
+ * update woke past the whole deadline, and its working installer was killed
+ * (14.1% of updates on US Macs between 1 and 7 at night against 5.5% by day,
+ * 14 days to 2026-12-20). So
+ * the time is counted in short ticks, and a sleep adds at most one of them.
+ */
+function startAwakeTimeDeadline(limits: { deadlineMs: number; wallClockLimitMs: number }, onPassed: () => void): () => void {
+  const startedAt = Date.now();
+  let awakeMsLeft = limits.deadlineMs;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const scheduleNextTick = (): void => {
+    const tickMs = Math.min(AWAKE_TIME_TICK_MS, awakeMsLeft);
+    timer = setTimeout(() => {
+      awakeMsLeft -= tickMs;
+      if (awakeMsLeft <= 0 || Date.now() - startedAt >= limits.wallClockLimitMs) onPassed();
+      else scheduleNextTick();
+    }, tickMs);
+  };
+  scheduleNextTick();
+  return () => clearTimeout(timer);
 }
 
 /** Whether `promise` settles within `timeoutMs`; the timer never outlives the answer. */

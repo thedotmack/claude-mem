@@ -22,7 +22,7 @@ const oversized = { body: 'x'.repeat(MAX * 3) };
 function countingCompressor(): { compress: FieldCompressor; calls: () => number } {
   let calls = 0;
   return {
-    compress: async () => { calls++; return { text: 'condensed', truncated: false }; },
+    compress: async () => { calls++; return { text: '<condensed_payload>condensed</condensed_payload>', truncated: false }; },
     calls: () => calls,
   };
 }

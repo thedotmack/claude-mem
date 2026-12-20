@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, afterAll, mock } from 'bun:test';
+import { describe, it, expect, beforeEach, afterEach, afterAll, mock, spyOn } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -9,6 +9,7 @@ import {
   getDependencyStatus,
   resetDependencyStatusesForTesting,
 } from '../../src/shared/dependency-health.js';
+import { clearClaudeCliSelfHealAttempts } from '../../src/services/worker/stale-spawn-recovery.js';
 import type { ActiveSession } from '../../src/services/worker-types.js';
 // Capture real exports before mock.module mutates the live namespace, then
 // re-register the snapshot in afterAll so this mock does not leak into later
@@ -295,7 +296,7 @@ describe('Claude setup-required generator gate', () => {
       rmSync(dir, { recursive: true, force: true });
     });
 
-    function harness() {
+    function harness(spawnErrorCode = 'EINVAL', shutdownInProgress = false) {
       const session = makeSession();
       const state = { starts: 0, shutdowns: 0 };
       const sessionManager = {
@@ -308,9 +309,11 @@ describe('Claude setup-required generator gate', () => {
         startSession: async () => {
           state.starts += 1;
           if (state.starts === 1) {
-            throw new ClassifiedProviderError(`spawn ${shim} EINVAL`, {
+            throw new ClassifiedProviderError(`spawn ${shim} ${spawnErrorCode}`, {
               kind: 'setup_required',
-              cause: Object.assign(new Error(`spawn ${shim} EINVAL`), { code: 'EINVAL' }),
+              cause: spawnErrorCode === 'ENOENT'
+                ? new actualFindClaude.ClaudeExecutableUnspawnableError([{ path: shim, detail: 'ENOENT' }])
+                : Object.assign(new Error(`spawn ${shim} ${spawnErrorCode}`), { code: spawnErrorCode }),
               executablePath: shim,
             });
           }
@@ -320,7 +323,7 @@ describe('Claude setup-required generator gate', () => {
       const routes = new SessionRoutes(
         sessionManager as any, {} as any, claudeProvider as any,
         { startSession: async () => {} } as any, { startSession: async () => {} } as any,
-        {} as any, { shutdown: async () => { state.shutdowns += 1; } } as any,
+        {} as any, { shutdownInProgress, shutdown: async () => { state.shutdowns += 1; } } as any,
         { finalizeSession: async () => {} } as any,
       );
       return { session, state, routes };
@@ -358,5 +361,30 @@ describe('Claude setup-required generator gate', () => {
       await session.generatorPromise;
       expect(state.shutdowns).toBe(0);
     });
+
+    for (const shutdownInProgress of [false, true]) {
+      it(shutdownInProgress
+        ? 'leaves the exit to a shutdown already in progress when the CLI was swapped out'
+        : 'restarts, then ends this process, when the CLI was swapped out', async () => {
+        clearClaudeCliSelfHealAttempts();
+        const ended: number[] = [];
+        // Windows ends by SIGKILL, every other platform by exit(0).
+        const exit = spyOn(process, 'exit').mockImplementation((() => { ended.push(state.shutdowns); }) as never);
+        const kill = spyOn(process, 'kill').mockImplementation((() => { ended.push(state.shutdowns); return true; }) as never);
+        const { session, state, routes } = harness('ENOENT', shutdownInProgress);
+        try {
+          await routes.ensureGeneratorRunning(session.sessionDbId, 'observation');
+          await session.generatorPromise;
+          await new Promise(resolve => setTimeout(resolve, 0));
+          // One end, recorded after the shutdown ran; none when another shutdown owns the exit.
+          expect(ended).toEqual(shutdownInProgress ? [] : [1]);
+          expect(state.shutdowns).toBe(shutdownInProgress ? 0 : 1);
+        } finally {
+          exit.mockRestore();
+          kill.mockRestore();
+          clearClaudeCliSelfHealAttempts();
+        }
+      });
+    }
   });
 });

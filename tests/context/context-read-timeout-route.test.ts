@@ -4,11 +4,16 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ContextReadTimeoutError } from '../../src/services/context/ContextReadWorkerClient.js';
+import { ContextReadPausedError, ContextReadTimeoutError } from '../../src/services/context/ContextReadWorkerClient.js';
 import { SearchRoutes } from '../../src/services/worker/http/routes/SearchRoutes.js';
 import { ContextCacheService } from '../../src/services/worker/ContextCacheService.js';
 import { contextCacheKeys } from '../../src/shared/context-cache.js';
 import { logger } from '../../src/utils/logger.js';
+import { SearchManager } from '../../src/services/worker/SearchManager.js';
+import { FormattingService } from '../../src/services/worker/FormattingService.js';
+import { TimelineService } from '../../src/services/worker/TimelineService.js';
+import { SessionSearch } from '../../src/services/sqlite/SessionSearch.js';
+import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
 
 async function inject(contextReader: unknown, query = 'projects=app'): Promise<{ status: number; body: unknown }> {
   const routes = new SearchRoutes({ getSessionStore: () => ({ getLocalSyncDeviceId: () => '' }) } as any, undefined, null, contextReader as any);
@@ -60,7 +65,16 @@ describe('context injection when a context read runs past the deadline', () => {
 
     const result = await inject(readerThatFails(new ContextReadTimeoutError(120_000, 'render', 80_000, 40_000)), query);
 
-    expect(result).toEqual({ status: 500, body: { error: 'Context reader timed out after 120000ms' } });
+    expect(result).toEqual({ status: 500, body: { error: 'Context reader timed out after 120000ms (method=render, queued=80000ms, running=40000ms)' } });
+    expect(sunk).toHaveLength(0);
+  });
+
+  it('answers 503 without an error-tracking exception while renders are paused behind stuck ones', async () => {
+    logger.setErrorSink(error => sunk.push(error));
+
+    const result = await inject(readerThatFails(new ContextReadPausedError('render')));
+
+    expect(result.status).toBe(503);
     expect(sunk).toHaveLength(0);
   });
 
@@ -71,6 +85,49 @@ describe('context injection when a context read runs past the deadline', () => {
 
     expect(result.status).toBe(500);
     expect(sunk.length).toBeGreaterThan(0);
+  });
+
+  const semantic = ['/api/context/semantic', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ q: 'why does the context reader time out so often', project: 'app' }),
+  }] as const;
+  const search = ['/api/search?query=reader&project=app&format=json', {}] as const;
+  const searchByDate = ['/api/search?query=reader&project=app&format=json&orderBy=date_desc', {}] as const;
+  const exported = ['/api/search?query=reader&project=app&format=export', {}] as const;
+  const timedOut = new ContextReadTimeoutError(120_000, 'searchObservations', 0, 120_000);
+  const paused = new ContextReadPausedError('searchObservations');
+  const broken = new Error('database disk image is malformed');
+  it.each([
+    ['per-prompt recall: a timed-out read', semantic, timedOut, 200, false],
+    ['per-prompt recall: a paused read', semantic, paused, 200, false],
+    ['per-prompt recall: any other failure', semantic, broken, 200, true],
+    ['search: a timed-out read', search, timedOut, 500, false],
+    ['search: a paused read', search, paused, 500, false],
+    ['search: any other failure', search, broken, 500, true],
+    ['search by date: a timed-out read', searchByDate, timedOut, 500, false],
+    ['search by date: any other failure', searchByDate, broken, 500, true],
+    ['export: a timed-out read', exported, timedOut, 500, false],
+    ['export: any other failure', exported, broken, 500, true],
+  ] as const)('sends only real failures to error tracking (%s)', async (_label, [path, init], failure, status, reported) => {
+    const fail = () => Promise.reject(failure);
+    const store = new SessionStore(':memory:');
+    const manager = new SearchManager(new SessionSearch(store.db), store, null, new FormattingService(), new TimelineService(),
+      undefined, { searchObservations: fail, searchSessions: fail, searchUserPrompts: fail } as any);
+    const app = express();
+    app.use(express.json());
+    new SearchRoutes(manager).setupRoutes(app);
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise(resolve => server.once('listening', resolve));
+    logger.setErrorSink(error => sunk.push(error));
+    try {
+      const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}${path}`, init);
+      expect(response.status).toBe(status);
+      expect(sunk.length > 0).toBe(reported);
+    } finally {
+      server.closeAllConnections();
+      await new Promise(resolve => server.close(resolve));
+      store.close();
+    }
   });
 
   it('logs a cache re-render that hits the deadline as a warning', async () => {

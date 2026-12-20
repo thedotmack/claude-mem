@@ -14,6 +14,7 @@
  * recency and privacy rules apply as they do for search. The question wording is the one measured on LoCoMo:
  * https://gist.github.com/chichengmessi/41370d864513254328d9d48f81d76a95
  */
+import { epochMs } from '../../shared/epoch-ms.js';
 import { MAX_DECISION_BODY_BYTES, type DecisionClient } from '../work-view/request-judge.mjs';
 import type { ObservationSearchResult, SessionSummarySearchResult } from '../sqlite/types.js';
 
@@ -156,10 +157,11 @@ export async function retrieveWithDrex(input: DrexRetrievalInput): Promise<DrexR
   const summaryBySession = new Map<string, SessionSummarySearchResult>();
   for (const summary of summaries) {
     const held = summaryBySession.get(summary.memory_session_id);
-    if (!held || summary.created_at_epoch > held.created_at_epoch
-        || (summary.created_at_epoch === held.created_at_epoch && summary.id > held.id)) {
-      summaryBySession.set(summary.memory_session_id, summary);
+    if (held) {
+      const elapsed = epochMs(summary.created_at_epoch) - epochMs(held.created_at_epoch);
+      if (elapsed < 0 || (elapsed === 0 && summary.id <= held.id)) continue;
     }
+    summaryBySession.set(summary.memory_session_id, summary);
   }
   const sessionIds = [...sessionObservations.keys()];
 

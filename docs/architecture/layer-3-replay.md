@@ -1,0 +1,138 @@
+# Layer 3 and question-driven observation
+
+An observer might record that two cats appear in a series. A later question asks **which cats actually played with a marble**. The names alone cannot answer that question. We need to revisit what each animal did, separate interaction from proximity, and recognize the same animal across sightings.
+
+The local worker can now keep the evidence for that second pass. A transcript records what a host reported. It can contain errors, claims, instructions and failed attempts. A tool result can contradict the agent's final reply.
+
+## What gets recorded
+
+**Archive transcript events** is on by default for new installs and upgrades. It applies to new turns when Memory capture and Keep conversation transcripts are on. To opt out, turn off **Archive transcript events** in Record and summarize or set `"CLAUDE_MEM_TRANSCRIPT_ARCHIVE_ENABLED": "false"`. Existing opt-outs are preserved. Capture adds no model call. Historical TITANS runs separately after a session ends.
+
+```mermaid
+flowchart TD
+    A[Live prompt and tool hooks] --> B{Capture allowed?}
+    B -->|Yes| C[Partial local events]
+    B -->|No| D[Skip capture]
+    E[Local Claude Code or Codex Stop] --> F{Turn matches?}
+    F -->|Yes| G[Filter the visible turn]
+    F -->|No| C
+    C --> H[SQLite event archive]
+    G -->|Replace live fragments| H
+    H --> I[Compressed JSON records]
+    H --> J[FTS5 terms]
+```
+
+The Stop hook reads the current turn from the host's local JSONL. It checks session and turn boundaries and the final reply. The worker checks the stored prompt and applies tool exclusions. A matching turn can include intermediate assistant messages, tool calls with inputs, outputs, errors and retries. Repeated delivery of an identical turn preserves its event IDs.
+
+The archive is a normalized text record. It omits private blocks, hidden reasoning and raw images. An image description is useful only for what it actually describes. Reading the original pixels with a visual observer would be a separate feature. Existing redaction settings still matter. Tool inputs and output may contain sensitive information.
+
+A missing, malformed, oversized or unsupported transcript leaves whatever eligible live events arrived, marked partial. The native handoff is bounded by the existing 5 MiB request limit and 4,096 events. The prompt check uses the existing transcript text limit of 200,000 characters. Other integrations can retain live fragments. There is no promise of byte-for-byte reconstruction or recovery of lost host events.
+
+## Where the data lives
+
+The default database is `~/.claude-mem/claude-mem.db`. A custom data directory moves it. Gzip reduces payload size and does not encrypt it. Index terms, metadata and saved findings remain readable locally. Disk use grows with retained history. Existing prompt, reply and tool stores still have their own copies.
+
+| SQLite data | Purpose |
+| --- | --- |
+| `transcript_segments` | Existing prompt and final reply lookup by observation |
+| `transcript_events` | Session, prompt number, sequence, part, timestamp, completeness flag, SHA-256 digest and one gzip member per fragment of up to 8,000 UTF-16 code units |
+| `transcript_event_fts` | Contentless FTS5 index over tool names and text. Search inflates only selected records |
+| `transcript_meta` and `transcript_meta_fts` | Explicitly saved local findings and their searchable text |
+| `transcript_meta_events` and `transcript_meta_observations` | Indexed links between findings and their evidence |
+| `observations` and `search_vectors` | Existing memory and semantic search, including ordinary conversation observations when indexed |
+
+The new tables stay local. Returning evidence to a connected agent makes that evidence available in its context. Consider that agent's provider when deciding which projects to exclude. Disabling the option stops new capture and archive access. It leaves existing rows on disk. Deleting the prompt, its numbered summary or the session removes the corresponding archive records and index entries. This is a logical deletion, with no guarantee of physical erasure from backups.
+
+## Backfill TITANS after upgrading
+
+TITANS reads what the user and assistant said. For example, a tool observation might record a deployment while missing the user's correction to deploy only after the archive is ready. The historical pass can recover that correction on the original project's timeline.
+
+After Layer 3 storage is ready, the local worker records the highest existing prompt ID once. This startup step runs no model and reads no transcript bodies. The first session completion gives the worker an opportunity to run one background pass over that fixed history across projects. New live turns never enlarge the automatic pass. The worker uses an installed, loopback Ollama completion model only. If none is available, history stays pending. A later worker can continue after a session ends. There is no timer or automatic switch to a paid provider.
+
+With the local worker running, use these commands to check coverage or process history on demand. An explicit run considers all current local prompts, including imports made after the upgrade.
+
+```sh
+# Preview counts and estimated model requests. No generation or writes.
+claude-mem observer backfill-titans
+
+# Process all eligible turns locally. Add --model NAME to select an installed model.
+claude-mem observer backfill-titans --apply
+
+# Process up to ten new turns locally. Repeat to continue.
+claude-mem observer backfill-titans --apply --limit 10
+
+# Explicitly share historical conversation text with the configured observer.
+# This can incur charges. Stop after at most five provider requests.
+claude-mem observer backfill-titans --apply --max-paid-sends 5
+```
+
+The configured-provider option accepts 1–50 sends per command. Long turns need multiple requests. A turn that cannot fit the remaining budget is left for a larger budget or a local run. The worker stops on an unhealthy observer, quota cooldown or provider failure. No paid run resumes automatically. The CLI streams progress to stderr and prints aggregate JSON to stdout.
+
+### Coverage and privacy
+
+- The pass looks for a retained local human prompt and an assistant response. It reads compressed events through the last page, including intermediate assistant words. It falls back to older transcript segments even when the event table has never been created.
+- For missing replies, it checks local Claude Code and Codex files for a unique match to an existing prompt by session, checkout, text, time and available native identity. There is no date cutoff. Ambiguous, unreadable, oversized (over 256 MiB), unanchored and unsupported sources can leave gaps. Replies that were interrupted or aborted are skipped. A summary cannot stand in for a reply.
+- Memory, transcript, archive and conversation-observer opt-outs apply. Private turns, excluded projects, replica prompts, child agents and tool payloads are excluded. A setup-only prompt without a workspace sharing grant needs an explicit run. A grant for another account stays out. Saved TITANS observations follow ordinary memory and Cloud Sync settings. Raw transcripts stay out of the sync payload.
+- Each exchange is independent. The observer reads long exchanges in bounded windows and must return valid TITANS blocks or an explicit skip for every window. An existing TITANS observation for that turn counts as covered. A newer observation elsewhere in the session does not hide an earlier gap.
+- The worker rechecks the source and settings before committing. New memories and a receipt in `history_replay_receipts` commit together. The receipt holds a source key, digest and observation IDs, including an empty list for a valid skip. Reruns skip completed turns and preserve deleted results. Incomplete replies and changed evidence receive no receipt.
+- In the report, `scanned` counts prompt rows inspected. `eligible` counts new exchanges with both speakers, including `native` matches. `windows` is the number of requests those exchanges need. `calls` counts actual requests. `completed` includes `nothingNoted` skips. `stored` counts new observations. Review `busy`, `changed`, `failed`, `limited` and `stopped` for partial runs.
+
+## When ordinary search falls short
+
+```mermaid
+flowchart TD
+    A[Question] --> B[Ordinary memory search]
+    B -->|Sufficient| C[Answer from memory]
+    B -->|Miss or explicit deeper read| D[Search archive terms]
+    D --> E{Evidence sufficient?}
+    E -->|Yes| F[Read and cite events]
+    E -->|No| G[Choose a series and observation rule]
+    G --> H[Re-observe each window]
+    H --> I[Search temporary findings]
+    I --> J{Coverage and support?}
+    J -->|Yes| K[Answer with citations]
+    J -->|No| L[Report gaps or inspect another page]
+```
+
+1. An eligible local `search` with a named project and zero ordinary hits can return up to five archived excerpts. For weak hits, repeat with `includeTranscripts=true`. Use `false` to skip this step. Exports, viewer feeds, incompatible filters and active branch scopes skip it. This does not change ordinary vector ranks.
+2. A hit includes a session, prompt number, sequence, event ID and any same-turn observation IDs. `get_transcript_segment` can open that turn three fragments at a time. Pass the question and use `cursor=sequence-1` to start at the match. A calling agent can reread and cite the material directly.
+3. For a different observation task, preview `reobserve_transcript`. A selected range or project page can contain relevant events even if **no word in the question appears in the archive**. With explicit `apply=true`, a local Ollama model proposes an observation rule, then extracts findings with exact, checked event quotes. Each analysis window contains at most four fragments from one session. The service rejects unknown source IDs and unrelated observation citations.
+4. MemSearch embeds the question and temporary findings when its local embedding model is ready and idle. It ranks them by similarity. If unavailable it uses a temporary SQLite FTS5 index. The CLI uses this lexical path. No transcript text or temporary finding enters the persistent vector index. The synthesis step sees the full bounded candidate set including contradictory evidence.
+5. A model selects supporting finding indices. For distinct counts, it groups evidence by identity. The code normalizes labels and counts unique groups. Evidence checks establish that quoted text exists. Identity resolution and whether the evidence supports the claim still require judgment. A similarity score cannot establish an interaction.
+
+A page covers up to 16 archived fragments. **Coverage is relative to the selected archive**, never a guarantee that every real-world event was recorded. Prefer an explicit session and turn range when the series is known. A partial, resumed, oversized or unfinished page yields findings without a whole-series answer. Inspect the remaining pages, combine cited findings and reconcile repeated identities before reporting totals. A preview costs zero model calls. Dynamic analysis costs at most one call per window plus planning and synthesis, up to 18 local generation calls per page. There is no automatic continuation, restart replay or paid recovery queue.
+
+## Try it
+
+```sh
+# Preview ranked passages from the project. No inference.
+claude-mem observer dream --project orchard --question "What caused the rollout to stall?"
+
+# Preview a series irrespective of literal matches, then re-observe locally.
+claude-mem observer dream --project orchard --session-db-id 42 --from 3 --to 5 \
+  --question "Which retries hid a timeout?" --dynamic
+claude-mem observer dream --project orchard --session-db-id 42 --from 3 --to 5 \
+  --question "Which retries hid a timeout?" --dynamic --apply
+```
+
+Use a locally installed Ollama completion model. An optional `--model` chooses one. Use `next.from` and `next.cursor` for a session range, or `next.cursor` alone for a dynamic project scan. A project cursor is an event ID. A session cursor is a sequence number. An explicit `--apply --save` stores verified findings with links. The MCP re-observation call is read-only. Its separate `save_meta_observation` tool accepts a finding and cited IDs on explicit request.
+
+## How to trace a finding
+
+```mermaid
+flowchart TD
+    M["#M7 · Pip batted the bead"] -->|Based on| O["#31 · Two cats appeared"]
+    M -->|Quotes| E["#E82 · Pip batted a glass bead"]
+    M -->|Quotes| R["#E87 · Pip chased it again"]
+    O --> T[Original turn]
+    E --> T
+    R --> U[Later turn in same session]
+```
+
+These IDs are illustrative. Each saved finding must cite at least one event. Any cited observation must belong to a cited turn in the same session and project. A turn the first observer missed can still support a finding. Opening a source turn returns its linked notes. Deleting a cited event or observation invalidates the finding and all its links. Changing a cited observation's relevant content or replacing an archived turn also invalidates dependent findings.
+
+## How to evaluate it
+
+Freeze a post-capture snapshot and keep `--save` off. For each question compare ordinary retrieval, archive excerpts, and fresh observation with a second search. Hold source scope and response budget fixed. Track answer support, corrections to wrong answers, abstentions, coverage gaps, model calls, time and peak memory. Evaluate repeated identities, non-interactions and absent evidence. Switch the order of questions and check that the stored graph is unchanged.
+
+The regression fixture for the cat example uses scripted model outputs and vectors. It tests citation checks, rank order, deduplication and isolation. It does not measure a live model's accuracy or establish a benchmark improvement.

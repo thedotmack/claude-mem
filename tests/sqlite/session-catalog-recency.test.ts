@@ -97,7 +97,8 @@ describe('project session catalog recency', () => {
         const plan = (store.db.query(`EXPLAIN QUERY PLAN ${statements[0].toString()}`).all() as Array<{ detail: string }>)
           .map(row => row.detail);
         expect(plan.some(detail => detail.includes('USE TEMP B-TREE'))).toBe(false);
-        expect(plan.some(detail => /SEARCH s USING INDEX.*\(project=\?\)/.test(detail))).toBe(true);
+        // The started_at_epoch range keeps the same project index and only narrows its scan.
+        expect(plan.some(detail => /SEARCH s USING (?:COVERING )?INDEX.*\(project=\?(?: AND started_at_epoch>\? AND started_at_epoch<\?)?\)/.test(detail))).toBe(true);
       } finally {
         store.close();
       }

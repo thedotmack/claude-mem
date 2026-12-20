@@ -482,16 +482,26 @@ function reviewList(value, max, label, options) {
   return list.filter((_, index) => newestIndexes.has(index));
 }
 
-/** On the retry, a preference missing its words or the owner's quote is dropped: neither can be shortened into being,
- * and the review's state and summary are saved without it. Each drop is named in `droppedPreferences`, apart from the
- * trimmed fields. */
+/** On the retry, a preference missing its words or the owner's quote, or whose scope cannot be saved, is dropped:
+ * none can be shortened into being and a partial scope must not become an everywhere rule, so the review's state
+ * and summary are saved without it. Each drop is named in `droppedPreferences`, apart from the trimmed fields. */
 function quotedPreferences(list, options) {
   if (!options.coerce || !Array.isArray(list)) return list;
   const said = (value) => typeof value === 'string' && value.trim() !== '';
   return list.filter((preference, index) => {
-    if (said(preference?.preference) && said(preference?.quote)) return true;
-    options.droppedPreferences.add(`preferences[${index}]`);
-    return false;
+    const label = `preferences[${index}]`;
+    if (!said(preference?.preference) || !said(preference?.quote)) {
+      options.droppedPreferences.add(label);
+      return false;
+    }
+    try {
+      preferenceScope(preference, label);
+      return true;
+    } catch (error) {
+      if (!(error instanceof TypeError)) throw error;
+      options.droppedPreferences.add(label);
+      return false;
+    }
   });
 }
 

@@ -53,12 +53,14 @@ describe('resolveDateBound', () => {
 });
 
 describe('whitespace-padded date bounds', () => {
-  it('normalizes both boundaries in a non-UTC timezone', () => {
+  it('normalizes both local search and UTC boundaries in a non-UTC timezone', () => {
     const previousTZ = process.env.TZ;
     process.env.TZ = 'America/New_York';
     try {
       const midnight = Date.parse('2025-01-01T00:00:00.000Z');
       for (const value of [' 2025-01-01 ', '\t2025-01-01\n']) {
+        expect(resolveDateBound(value, 'start', 'local')).toBe(Date.parse('2025-01-01T05:00:00.000Z'));
+        expect(resolveDateBound(value, 'end', 'local')).toBe(Date.parse('2025-01-02T04:59:59.999Z'));
         expect(resolveDateBound(value, 'start')).toBe(midnight);
         expect(resolveDateBound(value, 'end')).toBe(midnight + 86_400_000 - 1);
       }
@@ -67,4 +69,23 @@ describe('whitespace-padded date bounds', () => {
       else process.env.TZ = previousTZ;
     }
   });
+});
+
+it('includes the full local day across clock changes, including a repeated last hour', () => {
+  const previousTZ = process.env.TZ;
+  try {
+    for (const [zone, day, hours] of [
+      ['America/New_York', '2025-03-09', 23],
+      ['America/New_York', '2025-11-02', 25],
+      ['America/Santiago', '2025-04-05', 25],
+    ] as const) {
+      process.env.TZ = zone;
+      const start = resolveDateBound(day, 'start', 'local');
+      const end = resolveDateBound(day, 'end', 'local');
+      expect(end - start + 1).toBe(hours * 3_600_000);
+    }
+  } finally {
+    if (previousTZ === undefined) delete process.env.TZ;
+    else process.env.TZ = previousTZ;
+  }
 });

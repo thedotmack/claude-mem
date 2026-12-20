@@ -239,15 +239,35 @@ describe('checkout and file selection', () => {
   it('handles multiple prompt paths, nested globs, quotes, tools and switching files', () => {
     expect(selectStandingRules([ui, docs], options)).toEqual([]);
     expect(ids('修改src/ui/card.tsx并测试')).toEqual(['ui']);
+    expect(ids("修改'src/ui/my card.tsx'并测试")).toEqual(['ui']);
     expect(ids('edit `src/ui/nav/item.tsx` and "docs/user guide.md"').sort()).toEqual(['docs', 'ui']);
+    expect(ids("I'm updating src/ui/card.tsx and I'll add tests.")).toEqual(['ui']);
+    expect(ids("Don't skip 'docs/user guide.md' when it's ready.")).toEqual(['docs']);
     expect(ids('edit src/ui/nav/style.css')).toEqual([]);
     expect(ids('edit src/ui/style.css')).toEqual(['ui']);
+    expect(ids('src/ui/card.tsx:12:8: error: missing return type')).toEqual(['ui']);
     expect(ids('edit src/ui/a.tsx', ['/repo/docs/guide.md'])).toEqual(['docs']);
     expect(ids('continue', ['src\\ui\\a.tsx'])).toEqual(['ui']);
     expect(ids('', ['docs/usage.md'])).toEqual(['docs']);
     expect(ids('Use Spanish and accessible components.')).toEqual([]);
     expect(ids('other', ['/other/docs/a.md', '../docs/a.md'])).toEqual([]);
     expect(selectMatchingRules([ui], 'edit ui/a.tsx', { ...options, cwd: '/repo/src' })).toHaveLength(1);
+  });
+
+  it('keeps route groups and dynamic segments in bare prompt paths', () => {
+    expect(ids('edit src/ui/(chat)/layout.tsx')).toEqual(['ui']);
+    expect(ids('edit src/ui/chat/[id]/page.tsx')).toEqual(['ui']);
+    expect(ids('edit src/ui/(chat)/[[...slug]]/page.tsx:12:8')).toEqual(['ui']);
+    expect(ids('edit src/ui/(设置)/[用户]/page.tsx')).toEqual(['ui']);
+    expect(ids('edit src/ui/[id].tsx')).toEqual(['ui']);
+    expect(ids('see [the page](src/ui/(chat)/chat/[id]/page.tsx)')).toEqual(['ui']);
+    expect(ids('see [src/ui/card.tsx] and (docs/guide.md)').sort()).toEqual(['docs', 'ui']);
+    expect(ids('edit ../src/ui/[id]/page.tsx')).toEqual([]);
+  });
+
+  it('treats a period after a bracketed filename as punctuation', () => {
+    const readme = makeRule({ ...ui, when: 'files: README.md' });
+    expect(selectMatchingRules([readme], 'edit [README.md].', options)).toEqual([readme]);
   });
 
   it('finds every file, not only the first ones', () => {

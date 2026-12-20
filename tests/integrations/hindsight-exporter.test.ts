@@ -150,6 +150,18 @@ describe('hindsight content and item', () => {
     }
   });
 
+  it('keeps whole characters at the content and context limits', () => {
+    const prefix = 'claude-mem observation in ';
+    const project = 'x'.repeat(99 - prefix.length);
+    const item = buildHindsightItem(record({
+      project: project + '🚀',
+      observation: { ...observation, title: 'sync🚀' },
+    }), SOURCE_ID, 5);
+
+    expect(item.content).toBe('sync');
+    expect(item.context).toBe(prefix + project);
+  });
+
   it('maps an observation to one retain item with a stable document id and string metadata', () => {
     const item = buildHindsightItem(record(), SOURCE_ID);
     expect(item.document_id).toBe(hindsightDocumentId(SOURCE_ID, 42));

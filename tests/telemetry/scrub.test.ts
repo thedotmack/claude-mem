@@ -13,7 +13,7 @@ describe('scrubProperties', () => {
       'error_category', 'locale', 'is_ci', 'endpoint', 'ide', 'provider', 'runtime_mode', 'trigger',
       'count', 'has_summary', 'is_update', 'os_version', 'is_wsl', 'node_version', 'interactive',
       'install_method', 'bun_version', 'claude_code_version', 'trial_days',
-      'trial_variant', 'offer_surface', 'funnel_source', 'observation_count', 'session_count',
+      'trial_variant', 'offer_surface', 'delivery_version', 'wrapped_layout', 'funnel_source', 'observation_count', 'session_count',
       'timeline_depth_days', 'has_session_summary', 'obs_type_bugfix', 'obs_type_other',
       'tokens_injected', 'tokens_saved_vs_naive', 'mode', 'search_strategy', 'observation_type',
       'hook', 'compression_ms', 'tokens_input', 'tokens_output', 'compression_ratio', 'model',

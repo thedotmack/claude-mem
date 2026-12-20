@@ -3,9 +3,10 @@ import { describe, expect, it } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { build } from 'esbuild';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { removeTempDir } from '../helpers/temp-dir.js';
 
 const banner = [
   'var __CM_FILENAME__ = typeof __filename !== "undefined" ? __filename : require("node:path").resolve(process.argv[1] || "");',
@@ -78,7 +79,7 @@ describe('work view reader packaging', () => {
       expect(existsSync(join(directory, 'node_modules'))).toBe(false);
       await assertReadStaysResponsive([process.execPath, entry], directory);
     } finally {
-      rmSync(directory, { recursive: true, force: true });
+      await removeTempDir(directory);
     }
   }, 60_000);
 
@@ -96,7 +97,7 @@ describe('work view reader packaging', () => {
       expect(existsSync(join(directory, 'work-view-read-worker.cjs'))).toBe(false);
       await assertReadStaysResponsive([entry], directory);
     } finally {
-      rmSync(directory, { recursive: true, force: true });
+      await removeTempDir(directory);
     }
   }, 60_000);
 

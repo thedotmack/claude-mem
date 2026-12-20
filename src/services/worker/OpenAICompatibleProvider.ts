@@ -31,7 +31,7 @@ import {
   windowAwareConversationMaxChars,
 } from '../../shared/observer-recycle.js';
 import { resolveContextWindowTokens, observationFieldMaxChars, resolveObserverMaxOutputTokens } from './context-window.js';
-import { recycleObserverConversation, loadSessionStartContext, openObserverGeneration, observesBarePrompts } from './session/recycle-conversation.js';
+import { recycleObserverConversation, loadSessionStartContext, openObserverGeneration, appendObserverTurn, observesBarePrompts } from './session/recycle-conversation.js';
 import { optimizeObservationFields, buildFieldCompressionPrompt, type CompressedField } from './field-optimizer.js';
 import { resolveFieldCondenseEnabled, resolveFieldOptimizeTimeoutMs } from './retry.js';
 import { buildTelegramWrapupPrompt, type TelegramWrapupFormatterInput } from '../integrations/TelegramWrapupNotifier.js';
@@ -795,7 +795,7 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
     }
     const turnPrompt = this.observationTurnPrompt(session, message, obsPrompt);
     if (this.rejectAbortedObservation) session.abortController.signal.throwIfAborted();
-    session.conversationHistory.push({ role: 'user', content: turnPrompt });
+    appendObserverTurn(session, message, turnPrompt);
 
     // Keep completed turns unchanged within this bounded generation so every
     // request preserves the provider's cached prefix. Retire the generation
@@ -851,7 +851,7 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
 
   private async processSummaryMessage(
     session: ActiveSession,
-    message: { last_assistant_message?: string; prompt_number?: number },
+    message: PendingMessageWithId,
     worker: WorkerRef | undefined,
     config: TConfig,
     mode: ModeConfig,
@@ -904,7 +904,7 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
       promptNumber: message.prompt_number ?? session.lastPromptNumber,
     };
 
-    session.conversationHistory.push({ role: 'user', content: summaryPrompt });
+    appendObserverTurn(session, message, summaryPrompt);
 
     session.lastPromptSentAt = Date.now();
     session.lastGeneratorSource = 'summarize';

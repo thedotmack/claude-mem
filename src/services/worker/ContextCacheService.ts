@@ -45,7 +45,7 @@ import {
 import { writeJsonFileAtomic } from '../../shared/atomic-json.js';
 import { onContextInvalidation, type ContextInvalidation } from '../../shared/context-invalidation.js';
 import { isSessionStartWorkStateList } from '../context/sections/WorkStateRenderer.js';
-import { ContextReadTimeoutError } from '../context/ContextReadWorkerClient.js';
+import { ContextReadPausedError, ContextReadTimeoutError } from '../context/ContextReadWorkerClient.js';
 import { logger } from '../../utils/logger.js';
 
 export const CONTEXT_CACHE_RENDER_DEBOUNCE_MS = 2_000;
@@ -403,6 +403,8 @@ export class ContextCacheService {
           const { method, queuedMs, runningMs } = failure;
           logger.warn('CONTEXT_CACHE', 'Context re-render failed: a context read ran past the deadline; removing the cached block',
             { variantId, keys: variant.keys, method, queuedMs, runningMs }, failure);
+        } else if (failure instanceof ContextReadPausedError) {
+          logger.warn('CONTEXT_CACHE', 'Context re-render failed: this context read is paused; removing the cached block', { variantId, keys: variant.keys }, failure);
         } else {
           logger.error('CONTEXT_CACHE', 'Context re-render failed; removing the cached block', { variantId, keys: variant.keys }, failure);
         }

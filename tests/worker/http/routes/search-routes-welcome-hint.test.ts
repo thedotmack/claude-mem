@@ -1,4 +1,5 @@
 import { Database } from 'bun:sqlite';
+import { ModeManager } from '../../../../src/services/domain/ModeManager.js';
 import { SessionStore } from '../../../../src/services/sqlite/SessionStore.js';
 import { DataRoutes } from '../../../../src/services/worker/http/routes/DataRoutes.js';
 import { ContextCacheService } from '../../../../src/services/worker/ContextCacheService.js';
@@ -90,6 +91,8 @@ describe('SearchRoutes Welcome Hint', () => {
   }
 
   beforeEach(() => {
+    // The real worker loads its mode at startup. Isolated route tests have no worker.
+    ModeManager.getInstance().loadMode('code');
     loggerSpies = [
       spyOn(logger, 'info').mockImplementation(() => {}),
       spyOn(logger, 'debug').mockImplementation(() => {}),

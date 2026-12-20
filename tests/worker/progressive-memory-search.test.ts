@@ -172,6 +172,22 @@ describe('worker Dumb search with real SQLite fixtures', () => {
     expect(result.observations.map(row => row.id)).toEqual([earlier, later]);
   });
 
+  it.each([
+    ['用户 登录', '修复用户登录失败', '用户'],
+    ['ユーザー 認証', 'ユーザー認証の不具合修正', 'ユーザー'],
+    ['ข้อมูล ผู้ใช้', 'แก้ไขข้อมูลผู้ใช้', 'ข้อมูล'],
+  ])('keeps both title terms in %s at the one-row cutoff', async (query, title, partial) => {
+    const target = 'script-ranking';
+    const match = seed(target, title, query, epoch - 1000);
+    seed(target, partial, query, epoch);
+    // Both bodies match. With no timeline neighbors, only the index can select the better title.
+    const input = { query, project: target, maxDetails: 1, depthBefore: 0, depthAfter: 0 };
+    for (const limit of [2, 1]) {
+      const result = await progressive.run({ ...input, limit });
+      expect(result.observations.map(row => row.id)).toEqual([match]);
+    }
+  });
+
   it('reranks semantic candidates beyond the requested limit before cutting the index (#4865)', async () => {
     const target = 'candidate-limit-fixture';
     const query = 'Authentication token expiry correction';

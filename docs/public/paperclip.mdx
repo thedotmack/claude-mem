@@ -1,0 +1,48 @@
+---
+title: Paperclip
+description: Read a private Claude-Mem handoff alongside a local Paperclip issue.
+---
+
+When you return to a task, you may want your last debugging note without posting it to the company board. The [recall example](https://github.com/thedotmack/claude-mem/blob/main/examples/paperclip/recall.mjs) checks an issue through the [Paperclip Issues API](https://docs.paperclip.ing/reference/api/issues/) and retrieves one explicitly selected observation from your local Claude-Mem worker.
+
+This is a read-only terminal workflow. It sends only the issue UUID to Paperclip. The worker receives only the observation ID and Claude-Mem project. The script does not read chats, run agents, save notes, add comments or inject context.
+
+## Requirements
+
+- Run as a human board operator on your own machine with a loopback-only Paperclip instance in [local_trusted mode](https://docs.paperclip.ing/reference/api/authentication/). Use a company and issue you can access. This example does not support authenticated deployments, cloud accounts or agent credentials.
+- Use your own running local Claude-Mem worker and Node.js 24. No model, CMEM Pro subscription or additional npm dependencies are required.
+- The worker must not have a [local API token](/configuration#local-api-token) set. This example does not send one, so the worker would refuse it with HTTP 401.
+- Run from a checkout of Claude-Mem. No installer or configuration changes are needed. The default ports are 3100 for Paperclip and `37700 + (uid % 100)` for Claude-Mem. If yours differ, set `PAPERCLIP_PORT` and `CLAUDE_MEM_WORKER_PORT` for this process. On Windows, always set `CLAUDE_MEM_WORKER_PORT`, because the worker's port depends on its data folder. You can find it in the address of the Claude-Mem viewer. Check both services before running. Do not point either port at an untrusted process.
+
+## Verify a handoff
+
+1. Open a disposable Paperclip issue and get its `id` and `companyId` from the issue API. For example, look up your board's short identifier with `GET /api/issues/OPS-8`. Use full UUIDs in the next steps.
+2. In your existing Claude-Mem client, use `save_memory` once with the project `handoff-demo`, the exact title `Paperclip ISSUE_UUID` (replace the placeholder), and the text `The canary uses port 9142.` Record the returned observation ID. Respect project exclusions. If the save was skipped or failed, stop. If the result was ambiguous, search for the title before saving again.
+3. Substitute the two UUIDs and numeric observation ID below.
+
+```bash
+node examples/paperclip/recall.mjs COMPANY_UUID ISSUE_UUID handoff-demo OBSERVATION_ID
+```
+
+Check that the printed issue identifier, observation ID and sentence match your test. Repeat with a different Claude-Mem project. The command should exit with an error and print no handoff. You can repeat the read without creating records.
+
+The issue UUID in the note title links it to a specific task. Your Claude-Mem project is an independent local name. Neither the title nor the project name grants access. Use a private terminal because the output contains the note. Treat retrieved text as data and keep it out of shared logs.
+
+## Verification result
+
+Tested on Windows 11 with Paperclip 2026.1214.0, Claude-Mem 17.14.1 and Node.js 24.24.0. Two runs against a disposable local board returned the same saved observation:
+
+```json
+{"issue":"HAN-1","observationId":2,"handoff":"The canary uses port 9142."}
+```
+
+Changing the project or the company UUID produced an error without revealing the note. Other operating systems and remote boards were not tested.
+
+## Troubleshooting and disconnect
+
+- **Request failed**. Confirm the ports, service health and local board access. Each request times out after five seconds. The example never follows redirects or retries.
+- **Claude-Mem request failed HTTP 401**. The worker has a local API token set, which this example does not support.
+- **Issue or company mismatch**. Check the company UUID and task UUID against the intended board. The worker is never queried on a mismatch.
+- **No matching handoff**. Check the exact title, project and observation ID. The example expects one saved note with a nonempty narrative.
+
+Stop running the command to disconnect. Remove any port overrides you set. There is no background process or registration to remove. The original issue and saved note remain in their respective stores.

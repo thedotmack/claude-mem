@@ -17,6 +17,8 @@ import { logger } from '../../utils/logger.js';
 import { isTransientSqliteBusy } from '../worker/db-init-retry.js';
 import { DOC_KINDS, type DocKind } from './doc-kind.js';
 import { eventLoopSlices } from './event-loop-slices.js';
+import { loadRemoteEmbedder, REMOTE_DOCUMENT_BATCH } from './RemoteEmbedder.js';
+import { REMOTE_INDEX_PREFIX } from './search-documents.js';
 import type { EmbeddingHostDocumentOutcome } from './embedding-host.js';
 import {
   DEFAULT_EMBEDDING_BACKFILL_PAUSE_RATIO,
@@ -26,7 +28,7 @@ import {
   resolveEmbeddingMaxThreads,
   resolveEmbeddingNiceness,
 } from './EmbeddingService.js';
-import { LOAD_RETRY_MS, WORKER_DEFAULT_EMBEDDING_MODEL, type EmbeddingModelName } from './models.js';
+import { LOAD_RETRY_MS, WORKER_DEFAULT_EMBEDDING_MODEL, localIndexName, type EmbeddingModelName } from './models.js';
 
 // The pause is the batch time times the ratio, and only a slow machine reaches
 // this cap: a batch of 32 took 0.7 s (1.2 s at most) on an Apple laptop. It stays
@@ -54,6 +56,8 @@ export class VectorIndexer {
   private countPages: SearchIndexPages<{ indexed: number; quarantined: number; total: number }> = new Map();
   private completed: ReturnType<typeof searchIndexRevisions> | undefined;
   private otherModelsDeleted = false;
+  /** The one batch whose write failed. The next try writes it instead of embedding, and maybe paying for, it again. */
+  private unsaved: { batch: SearchDocument[]; outcomes: EmbeddingHostDocumentOutcome[] } | undefined;
   private readonly batchSize: number;
   private readonly debounceMs: number;
   private readonly pauseRatio: number;
@@ -62,7 +66,7 @@ export class VectorIndexer {
   constructor(
     private readonly db: Database,
     private readonly embeddings: Pick<EmbeddingService, 'embedDocuments'> & Partial<Pick<EmbeddingService, 'embedDocumentBatch' | 'unavailableReason' | 'retryAfterInferenceFailure'>>,
-    private readonly model: EmbeddingModelName,
+    private readonly model: string,
     options: { batchSize?: number; debounceMs?: number; pauseRatio?: number; retryMs?: number } = {},
   ) {
     this.batchSize = options.batchSize ?? 32;
@@ -190,7 +194,29 @@ export class VectorIndexer {
     this.countPages = refreshSearchIndexPages(this.db, this.countPages, pageRevision, page => countIndexed(this.db, this.model, page));
   }
 
+  private saveUnsaved(): void {
+    if (!this.unsaved) return;
+    const { batch, outcomes } = this.unsaved;
+    this.db.transaction(() => {
+      batch.forEach((doc, i) => {
+        // The text may have changed or been deleted during the async embed.
+        // Check under the same write lock as the insert, including across DB connections.
+        if (readSearchDocument(this.db, doc.kind, doc.id)?.textHash !== doc.textHash) return;
+        const outcome = outcomes[i]!;
+        const reason = failureReason(outcome);
+        if (reason) {
+          quarantineSearchDocument(this.db, doc.kind, doc.id, this.model, doc.textHash, reason);
+          logger.warn('SEARCH', 'Quarantined document after embedding failure', { kind: doc.kind, id: doc.id, reason });
+        } else {
+          writeDocumentVectors(this.db, doc.kind, doc.id, this.model, doc.textHash, (outcome as { vectors: Float32Array[] }).vectors);
+        }
+      });
+    }).immediate();
+    this.unsaved = undefined;
+  }
+
   private async backfill(): Promise<void> {
+    this.saveUnsaved();
     while (!this.stopped) {
       await this.warm();
       if (this.stopped) return;
@@ -208,21 +234,8 @@ export class VectorIndexer {
       }
       const embedElapsedMs = Date.now() - embedStartedAt;
       if (this.stopped) return;
-      this.db.transaction(() => {
-        batch.forEach((doc, i) => {
-          // The text may have changed or been deleted during the async embed.
-          // Check under the same write lock as the insert, including across DB connections.
-          if (readSearchDocument(this.db, doc.kind, doc.id)?.textHash !== doc.textHash) return;
-          const outcome = outcomes[i]!;
-          const reason = failureReason(outcome);
-          if (reason) {
-            quarantineSearchDocument(this.db, doc.kind, doc.id, this.model, doc.textHash, reason);
-            logger.warn('SEARCH', 'Quarantined document after embedding failure', { kind: doc.kind, id: doc.id, reason });
-          } else {
-            writeDocumentVectors(this.db, doc.kind, doc.id, this.model, doc.textHash, (outcome as { vectors: Float32Array[] }).vectors);
-          }
-        });
-      }).immediate();
+      this.unsaved = { batch, outcomes };
+      this.saveUnsaved();
       const pauseMs = this.pauseRatio > 0
         ? Math.min(MAX_BACKFILL_PAUSE_MS, Math.round(embedElapsedMs * this.pauseRatio))
         : 0;
@@ -236,9 +249,9 @@ export class VectorIndexer {
     }
   }
 
-  /** Vectors of another model can only be left from an earlier worker, so look once. */
+  /** Retire superseded local models only. Remote indexes can cost money to replace. */
   private async deleteOtherModels(): Promise<void> {
-    if (this.otherModelsDeleted) return;
+    if (this.otherModelsDeleted || this.model.startsWith(REMOTE_INDEX_PREFIX)) return;
     const nextSlice = eventLoopSlices();
     for (const page of [...this.countPages.values()]) {
       if (this.stopped) return;
@@ -297,7 +310,7 @@ export class VectorIndexer {
 }
 
 export interface MeaningSearchIndex {
-  model: EmbeddingModelName;
+  model: string;
   embeddings: EmbeddingService;
   indexer: VectorIndexer;
 }
@@ -313,14 +326,24 @@ export function createMeaningSearchIndex(
   setting: string,
   createEmbeddings?: (model: EmbeddingModelName) => EmbeddingService,
   pacingSettings?: MeaningSearchIndexSettings,
+  dataDir?: string,
 ): MeaningSearchIndex | null {
   if (setting === 'false') return null;
   const model = WORKER_DEFAULT_EMBEDDING_MODEL;
   const niceness = resolveEmbeddingNiceness(pacingSettings?.CLAUDE_MEM_EMBEDDING_PROCESS_NICE);
   const threads = resolveEmbeddingMaxThreads(pacingSettings?.CLAUDE_MEM_EMBEDDING_MAX_THREADS);
   const pauseRatio = resolveEmbeddingBackfillPauseRatio(pacingSettings?.CLAUDE_MEM_EMBEDDING_BACKFILL_PAUSE_RATIO);
+  let remote;
+  try {
+    remote = dataDir && !createEmbeddings ? loadRemoteEmbedder(dataDir) : undefined;
+  } catch {
+    logger.warn('SEARCH', 'Check remote-embeddings.json and its permissions; meaning search disabled');
+    return null;
+  }
   const embeddings = createEmbeddings
     ? createEmbeddings(model)
-    : new EmbeddingService({ model, niceness, threads });
-  return { model, embeddings, indexer: new VectorIndexer(db, embeddings, model, { pauseRatio }) };
+    : new EmbeddingService({ model, niceness, threads, remote });
+  const namespace = remote?.namespace ?? localIndexName(model);
+  const indexer = new VectorIndexer(db, embeddings, namespace, { pauseRatio, batchSize: remote ? REMOTE_DOCUMENT_BATCH : undefined });
+  return { model: namespace, embeddings, indexer };
 }

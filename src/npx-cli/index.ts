@@ -54,7 +54,7 @@ ${styleText('bold', 'Install Commands')} (no Bun required):
   ${styleText('cyan', 'claude-mem messages status|enable|disable')}   Show or change the "Messages from Claude-Mem" note (on by default)
 
 ${styleText('bold', 'Year in Review')} (requires Bun and local Claude-Mem history):
-  ${styleText('cyan', 'npx claude-mem@latest 2026')}         Open your private 2026 recap from any terminal
+  ${styleText('cyan', 'npx claude-mem@latest 2026')}         Watch your 2026 recap and share a card
 
 ${styleText('bold', 'Runtime Commands')} (requires Bun, delegates to installed plugin):
   ${styleText('cyan', 'npx claude-mem sync connect --account <account-id>')}   Connect an installed computer without importing history
@@ -87,7 +87,9 @@ ${styleText('bold', 'Runtime Commands')} (requires Bun, delegates to installed p
   ${styleText('cyan', 'npx claude-mem work-state recover --from opencode [--apply]')}   Preview or recover lost work_state_write entries from a host SQLite DB
   ${styleText('cyan', 'npx claude-mem import --from mem0 --source-account <label> --user <id> --project <name>')}   Import Mem0 memories (MEM0_API_KEY)
   ${styleText('cyan', 'npx claude-mem import --from supermemory --source-account <label> --namespace <id> --project <name>')}   Import Supermemory memories (SUPERMEMORY_API_KEY); add --documents for source text, --platform <host> for a host other than Claude Code, or --dry-run to preview
-  ${styleText('cyan', 'npx claude-mem transcript watch')}     Start transcript watcher
+  ${styleText('cyan', 'npx claude-mem observer backfill-titans [--apply]')}   Preview or fill historical conversation memories across projects. See --help for model and cost controls
+  ${styleText('cyan', 'npx claude-mem observer dream --project NAME --question TEXT [--dynamic] [--apply]')}   Preview matching transcript events or re-observe locally with Ollama. See --help for turn ranges and saving
+  ${styleText('cyan', 'npx claude-mem transcript watch [--config <path>]')}     Start transcript watcher
   ${styleText('cyan', 'npx claude-mem memory ingest [--source <dir> | --all] [--dry-run] [--require-cwd]')}   Import Claude Code auto-memory notes as observations
   ${styleText('cyan', 'npx claude-mem antigravity-cli install|status|uninstall')}   Manage Antigravity CLI hooks + MCP config
   ${styleText('cyan', 'npx claude-mem kimi install|status|uninstall')}   Manage Kimi Code CLI hooks + MCP config
@@ -212,7 +214,7 @@ const HELP_AWARE_COMMANDS = new Set([
 
 async function main(): Promise<void> {
   // A private review runs entirely from this package, even before the worker
-  // is started. Keep it out of installation, account and CLI telemetry paths.
+  // is started. The shared launcher counts recap attempts. Skip cli_command.
   if (command === '2026') {
     const { runYearReview } = await import('./commands/year-review.js');
     process.exitCode = runYearReview(args.slice(1));
@@ -560,10 +562,10 @@ async function runCommand(): Promise<void> {
       const subCommand = args[1]?.toLowerCase();
       if (subCommand === 'watch') {
         const { runTranscriptWatchCommand } = await import('./commands/runtime.js');
-        runTranscriptWatchCommand();
+        runTranscriptWatchCommand(args.slice(2));
       } else {
         console.error(styleText('red', `Unknown transcript subcommand: ${subCommand ?? '(none)'}`));
-        console.error(`Usage: npx claude-mem transcript watch`);
+        console.error(`Usage: npx claude-mem transcript watch [--config <path>]`);
         process.exit(1);
       }
       break;
@@ -584,12 +586,12 @@ async function runCommand(): Promise<void> {
 
     case 'observer': {
       const subCommand = args[1]?.toLowerCase();
-      if (subCommand === 'gaps' || subCommand === 'recover') {
+      if (subCommand === 'gaps' || subCommand === 'recover' || subCommand === 'dream' || subCommand === 'backfill-titans') {
         const { runObserverSubcommand } = await import('./commands/runtime.js');
         runObserverSubcommand(subCommand, args.slice(2));
       } else {
         console.error(styleText('red', `Unknown observer subcommand: ${subCommand ?? '(none)'}`));
-        console.error(`Usage: npx claude-mem observer <gaps|recover> ...`);
+        console.error(`Usage: npx claude-mem observer <gaps|recover|dream|backfill-titans> ...`);
         process.exit(1);
       }
       break;

@@ -4,7 +4,12 @@ import { z } from 'zod';
 import path from 'path';
 import { readFileSync, statSync, existsSync } from 'fs';
 import { logger } from '../../../../utils/logger.js';
-import { getPackageRoot, paths } from '../../../../shared/paths.js';
+import { isTrustedMediaRead } from './MediaRoutes.js';
+import { isTranscriptArchiveEnabled } from '../../../../shared/archived-turn.js';
+import { SettingsDefaultsManager } from '../../../../shared/SettingsDefaultsManager.js';
+import { isProjectExcluded } from '../../../../utils/project-filter.js';
+import { saveMetaObservation } from '../../../sqlite/transcript-archive.js';
+import { getPackageRoot, paths, USER_SETTINGS_PATH } from '../../../../shared/paths.js';
 import { getWorkerPort } from '../../../../shared/worker-utils.js';
 import { PaginationHelper, decodeFeedCursor, type FeedCursorArg } from '../../PaginationHelper.js';
 import { DatabaseManager } from '../../DatabaseManager.js';
@@ -92,6 +97,16 @@ const observationsBatchSchema = z.object({
 // Layer 3 of progressive disclosure: the conversation behind one observation.
 // One observation id per call; `query` narrows the answer to the chunks of that
 // turn that mention it.
+const citationIds = z.array(z.number().int().positive()).max(64);
+const transcriptMetaSchema = z.object({
+  project: z.string().trim().min(1).max(512),
+  platformSource: z.string().trim().min(1).max(128).optional(),
+  text: z.string().trim().min(1).max(4000),
+  question: z.string().trim().max(2000).optional(),
+  sourceEventIds: citationIds.min(1),
+  sourceObservationIds: citationIds.default([]),
+}).strict();
+
 const transcriptSegmentSchema = z.object({
   observation_id: z.coerce.number().int().positive(),
   query: z.string().max(500).optional(),
@@ -257,6 +272,7 @@ export class DataRoutes extends BaseRouteHandler {
     app.post('/api/sdk-sessions/batch', validateBody(sdkSessionsBatchSchema), this.handleGetSdkSessionsByIds.bind(this));
     app.get('/api/tool-uses', this.handleListToolUses.bind(this));
     app.post('/api/tool-uses/batch', validateBody(toolUsesBatchSchema), this.handleGetToolUsesByIds.bind(this));
+    app.post('/api/transcript/meta', requireLocalhost, validateBody(transcriptMetaSchema), this.handleSaveMeta.bind(this));
     app.post('/api/transcript/segment', validateBody(transcriptSegmentSchema), this.handleGetTranscriptSegment.bind(this));
     app.get('/api/prompt/:id', this.handleGetPromptById.bind(this));
     app.delete('/api/observation/:id', this.handleDeleteObservation.bind(this));
@@ -474,6 +490,30 @@ export class DataRoutes extends BaseRouteHandler {
       return;
     }
     res.json(readTranscriptSegment(store.db, observation, query));
+  });
+
+  private handleSaveMeta = this.wrapHandler((req: Request, res: Response): void => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!isTrustedMediaRead(req) || !req.is('application/json') || Object.keys(req.query).length) {
+      res.status(403).json({ error: 'Local transcript access required.' });
+      return;
+    }
+    const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
+    const input = req.body as z.infer<typeof transcriptMetaSchema>;
+    if (!isTranscriptArchiveEnabled(settings)) {
+      return this.badRequest(res, 'Transcript archive unavailable for this project.');
+    }
+    try {
+      const store = this.dbManager.getSessionStore();
+      // SQLite matches citations with NOCASE. Check stored spellings as on transcript reads.
+      const projects = projectReadKeysFor(store, input.project, undefined);
+      if (projects.some(key => isProjectExcluded(key, settings.CLAUDE_MEM_EXCLUDED_PROJECTS))) {
+        return this.badRequest(res, 'Transcript archive unavailable for this project.');
+      }
+      res.json(saveMetaObservation(store.db, { ...input, projects }));
+    } catch {
+      this.badRequest(res, 'Cannot save this finding. Check the source events, observations and their project.');
+    }
   });
 
   private handleGetSessionById = this.wrapHandler((req: Request, res: Response): void => {

@@ -371,7 +371,7 @@ class RecordingProvider extends OpenAICompatibleProvider<{ apiKey: string; model
     const condense = history.length === 1 && history[0].content.match(/^Condense the tool payload below to under (\d+) characters/);
     if (condense) {
       this.condenseBudgets.push(Number(condense[1]));
-      return { content: 'condensed payload' };
+      return { content: '<condensed_payload>condensed payload</condensed_payload>' };
     }
     this.requestChars.push(history.reduce((sum, message) => sum + message.content.length, 0));
     return { content: history.length === 1 ? 'ready' : 'ok' };

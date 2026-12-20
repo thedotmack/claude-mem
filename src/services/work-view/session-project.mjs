@@ -73,20 +73,24 @@ const isAbsoluteOn = (path, platform) => (
 export function pathsIn(toolInput, platform = process.platform) {
   let parsed = toolInput;
   if (typeof toolInput === 'string') { try { parsed = JSON.parse(toolInput); } catch { parsed = toolInput; } }
-  const strings = [];
-  const walk = (value) => {
-    if (typeof value === 'string') strings.push(value);
-    else if (Array.isArray(value)) value.forEach(walk);
-    else if (value && typeof value === 'object') Object.values(value).forEach(walk);
-  };
-  walk(parsed);
   const paths = [];
-  for (const text of strings) for (const match of text.matchAll(PATH_START)) {
-    const raw = match[1].trim();
+  const addPath = (text) => {
+    const raw = text.trim();
     const path = raw.startsWith('~/') || (platform === 'win32' && raw.startsWith('~\\')) ? join(HOME, raw.slice(2)) : raw;
     // Only absolute paths: a relative one would resolve against this process's folder.
     if (path.length > 1 && isAbsoluteOn(path, platform) && !isAgentHome(path)) paths.push(path);
-  }
+  };
+  const walk = (value, key) => {
+    if (typeof value === 'string') {
+      // A structured path can contain shell delimiters such as & and parentheses.
+      if (key === 'file_path' || key === 'path' || key === 'cwd') addPath(value);
+      else for (const match of value.matchAll(PATH_START)) addPath(match[1]);
+    } else if (Array.isArray(value)) value.forEach(walk);
+    else if (value && typeof value === 'object') {
+      for (const [name, child] of Object.entries(value)) walk(child, name);
+    }
+  };
+  walk(parsed);
   return paths;
 }
 

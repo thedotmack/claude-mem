@@ -39,7 +39,7 @@ function resolvePatternSymlinks(pattern: string): string {
   return /[*?]/.test(resolvedPrefix) ? pattern : `${resolvedPrefix}${pattern.slice(prefixEnd)}`;
 }
 
-function globToRegex(pattern: string): RegExp {
+function globToRegex(pattern: string, ignoreCase: boolean): RegExp {
   const expanded = expandPattern(pattern);
 
   let regex = expanded.replace(/[.+^${}()|[\]\\]/g, '\\$&');
@@ -55,19 +55,23 @@ function globToRegex(pattern: string): RegExp {
     .replace(/<<<GLOBSTAR_DIR>>>\//g, '(?:.*/)?');
 
   // Directory names may contain line terminators, which globstars must also match.
-  return new RegExp(`^${regex}$`, 'su');
+  return new RegExp(`^${regex}$`, ignoreCase ? 'isu' : 'su');
 }
 
 /**
  * `dir/**` means "everything under dir" and users also expect it to cover `dir`
  * itself, but the regex needs a character after `dir/`. Match the pattern with
  * its trailing `/**` removed against the path as well.
+ *
+ * Windows paths compare without case: hosts report the same folder as `C:\app`
+ * and `c:\app` (VS Code lowercases the drive letter).
  */
 function matchesPattern(pattern: string, normalizedPath: string, pathBasename: string): boolean {
-  const regex = globToRegex(pattern);
+  const ignoreCase = /^[A-Za-z]:(?:\/|$)/.test(normalizedPath);
+  const regex = globToRegex(pattern, ignoreCase);
   if (regex.test(normalizedPath) || regex.test(pathBasename)) return true;
   if (pattern.replace(/\\/g, '/').endsWith('/**')) {
-    return globToRegex(pattern.slice(0, -3)).test(normalizedPath.replace(/\/+$/, ''));
+    return globToRegex(pattern.slice(0, -3), ignoreCase).test(normalizedPath.replace(/\/+$/, ''));
   }
   return false;
 }

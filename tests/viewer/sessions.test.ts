@@ -295,6 +295,9 @@ describe('what a session is called (one rule for the list and the session page)'
     expect(matchesSessionSearch(row, 'acme 66055a58')).toBe(true);
     expect(matchesSessionSearch(row, 'claude')).toBe(true);
     expect(matchesSessionSearch(row, 'ship missing')).toBe(false);
+    const accented = entry({ project: 'Cafe\u0301', summary_title: 'Résumé' });
+    expect(matchesSessionSearch(accented, 'CAFÉ re\u0301sume\u0301')).toBe(true);
+    expect(matchesSessionSearch(accented, 'resume')).toBe(false);
     expect(matchesSessionSearch(row, '   ')).toBe(true);
   });
 });

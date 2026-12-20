@@ -12,7 +12,8 @@ const snapshot = { ...sessionInit };
 const prompts: unknown[] = [];
 const receive = async (input: NormalizedHookInput) => { prompts.push(input.prompt); return { continue: true, suppressOutput: true }; };
 mock.module('../../src/cli/handlers/session-init.js', () => ({ sessionInitHandler: { execute: receive }, recordSessionPrompt: receive }));
-afterAll(() => mock.module('../../src/cli/handlers/session-init.js', () => snapshot));
+// Braces matter: when the hook returns what mock.module returns, the stub stays for later test files.
+afterAll(() => { mock.module('../../src/cli/handlers/session-init.js', () => snapshot); });
 import { TranscriptWatcher } from '../../src/services/transcripts/watcher.js';
 const schema: TranscriptSchema = { name: 'utf8', sessionIdPath: 'session', events: [
   { name: 'prompt', action: 'session_init', fields: { prompt: 'text', cwd: 'cwd' } },

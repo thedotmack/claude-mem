@@ -83,6 +83,20 @@ describe('SessionSearch.findByFile for a folder', () => {
     expect(observations.map(obs => obs.id).sort()).toEqual([forwardSlashes, backslashes].sort());
   });
 
+  it('finds a Windows folder when tools and the query spell its path with different case', () => {
+    const absolute = seedObservation('abs', 'Tool read', ['C:\\Work\\Repo\\Src\\file.ts']);
+    const relative = seedObservation('rel', 'Patch', [], ['SRC/edit.ts']);
+    seedObservation('nested', 'Nested', ['C:/work/repo/src/lib/deeper.ts']);
+    seedObservation('other', 'Another drive', ['D:/work/repo/src/file.ts']);
+
+    const options = { project, isFolder: true };
+    const folder = 'c:/work/repo/src';
+    const { observations } = search.findByFile(folder, options);
+
+    expect(observations.map(obs => obs.id).sort()).toEqual([absolute, relative].sort());
+    expect(search.findFileObservationIds(folder, options)).toEqual(new Set([absolute, relative]));
+  });
+
   for (const folder of ['.', './', '.\\']) {
     for (const surface of ['observations', 'sessions'] as const) {
       it(`finds extensionless root ${surface} for ${JSON.stringify(folder)} without admitting nested files`, () => {

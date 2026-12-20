@@ -20,21 +20,23 @@ export const RRF_K = 60;
  */
 export function fuseByReciprocalRank<T extends { id: number; created_at_epoch: number }>(
   lists: readonly (readonly T[])[],
-  k: number = RRF_K
+  k: number = RRF_K,
+  rowWeights?: readonly (readonly number[] | undefined)[],
 ): T[] {
   const fused = new Map<number, { row: T; score: number }>();
-  for (const list of lists) {
+  lists.forEach((list, listIndex) => {
     const seen = new Set<number>();
     list.forEach((row, index) => {
       // A list ranks a row once: its first place is its rank.
       if (seen.has(row.id)) return;
       seen.add(row.id);
-      const score = 1 / (k + index + 1);
+      const weight = rowWeights?.[listIndex]?.[index] ?? 1;
+      const score = weight / (k + index + 1);
       const entry = fused.get(row.id);
       if (entry) entry.score += score;
       else fused.set(row.id, { row, score });
     });
-  }
+  });
   return Array.from(fused.values())
     .sort((a, b) => b.score - a.score
       || epochMs(b.row.created_at_epoch) - epochMs(a.row.created_at_epoch)

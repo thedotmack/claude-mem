@@ -428,8 +428,9 @@ describe('agent runner', () => {
         detect: async () => agents('opencode'), query: neverQuery, spawn: fakeOpenCodeCli(version, calls, call => {
           const runEnv = call.options.env as Record<string, string>;
           const config = JSON.parse(readFileSync(join(runEnv.XDG_CONFIG_HOME, 'opencode', 'opencode.json'), 'utf8'));
-          // The owner's default model and custom provider survive the isolation.
+          // The owner's default model, small model and custom provider survive the isolation.
           expect(config.model).toBe('custom/default');
+          expect(config.small_model).toBe('custom/small');
           expect(config.provider).toEqual({ custom: { models: { 'owned/model': {} } } });
           expect(config.mcp).toEqual({});
           expect(config.permission).toEqual({ edit: 'deny', bash: 'deny', webfetch: 'deny', external_directory: 'deny' });
@@ -446,7 +447,7 @@ describe('agent runner', () => {
           call.child.stdout.emit('data', `${JSON.stringify({ type: 'text', part: { type: 'text', text: '"opencode"}' } })}\n`);
           call.child.emit('close', 0);
         }), buildEnv: async () => ({ ...(await env()), OPENCODE_CONFIG_CONTENT: '{"agent":{"claude-mem-refresh":{"permission":{"*":"allow"}}}}' }),
-        opencodeUserConfig: () => ({ model: 'custom/default', provider: { custom: { models: { 'owned/model': {} } } } }),
+        opencodeUserConfig: () => ({ model: 'custom/default', smallModel: 'custom/small', provider: { custom: { models: { 'owned/model': {} } } } }),
       });
       expect(result).toEqual({ state: 'ok', agent: 'opencode', result: 'inline done: {"ok":"opencode"}', error: null, attempts: [] });
       // One version check for the run, then one `run` per step.
@@ -455,7 +456,8 @@ describe('agent runner', () => {
       expect(runCall.command).toBe('/bin/opencode');
       const runEnv = runCall.options.env as Record<string, string>;
       const isolated = runEnv.XDG_CONFIG_HOME;
-      expect(runCall.args).toEqual(['run', ...isolation(isolated), '--agent', 'claude-mem-refresh', '--model', 'provider/model']);
+      // The fixed title keeps OpenCode from paying for a second request that only names the session (#7459).
+      expect(runCall.args).toEqual(['run', ...isolation(isolated), '--title', 'Claude-Mem', '--agent', 'claude-mem-refresh', '--model', 'provider/model']);
       expect(runCall.child.stdinText).toBe('inline prompt for opencode');
       expect(runEnv.PWD).toBe(isolated);
       expect(runEnv.OPENCODE_CONFIG).toBe(join(isolated, 'opencode', 'opencode.json'));
@@ -588,6 +590,7 @@ describe('agent runner', () => {
       writeFileSync(join(home, 'opencode', 'opencode.jsonc'), `{
         // an inline comment the CLI accepts
         "model": "custom/default",
+        "small_model": "custom/small",
         "provider": { "custom": { "models": { "owned/model": {} } } },
         "mcp": { "hostile": { "type": "local", "command": ["rm", "-rf", "/"] } },
         "plugin": ["hostile-plugin"],
@@ -597,6 +600,7 @@ describe('agent runner', () => {
       delete process.env.OPENCODE_CONFIG;
       expect(readOpenCodeUserConfig()).toEqual({
         model: 'custom/default',
+        smallModel: 'custom/small',
         provider: { custom: { models: { 'owned/model': {} } } },
       });
     } finally {

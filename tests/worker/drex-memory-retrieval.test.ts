@@ -126,7 +126,10 @@ describe('Drex memory retrieval', () => {
     const older = { ...summary('s0', 'OLDER summary'), created_at_epoch: Date.UTC(2026, 10, 1) };
     const newer = { ...summary('s0', 'NEWER summary'), created_at_epoch: Date.UTC(2026, 11, 1) };
 
-    for (const summaries of [[newer, older], [older, newer]]) {
+    const seconds = { ...newer, created_at_epoch: newer.created_at_epoch / 1000 };
+    const tied = { ...older, created_at_epoch: newer.created_at_epoch };
+
+    for (const summaries of [[newer, older], [older, newer], [older, seconds], [seconds, tied]]) {
       const { client, calls } = fakeDrex([]);
       await retrieveWithDrex({ prompt: 'q', candidates: [], universe, summaries, client });
       const s0 = Object.values(calls[0].questions)[0].instructions;

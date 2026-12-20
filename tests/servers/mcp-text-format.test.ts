@@ -198,6 +198,19 @@ describe('purpose-specific model responses', () => {
     expect(timeline).toContain(`#e — Excerpt: ${'x'.repeat(159)}…`);
     expect(timeline).not.toMatch(loneSurrogate);
   });
+  it('shortens quoted archive text without splitting an emoji', () => {
+    // These lines are JSON-quoted, so half an emoji would print as an escape such as \ud83d.
+    const event = { eventId: 75, project: 'orchard', platformSource: 'claude', sessionDbId: 12, promptNumber: 4, sequence: 2, role: 'tool_result' };
+    const note = { id: 7, sourceEventIds: [75], sourceObservationIds: [], text: `${'n'.repeat(239)}🚀 shipped on Friday` };
+    const search = formatMcpPayload('search', { transcriptEvents: [{ ...event, excerpt: `${'x'.repeat(359)}😀 and the rest of the output`, metaObservation: note }] }).content[0].text;
+    expect(search).toContain(`\n  "${'x'.repeat(359)}…"\n`);
+    expect(search).toEndWith(` "${'n'.repeat(239)}…"`);
+    const turn = formatMcpPayload('archive-turn', { question: `${'q'.repeat(1999)}😀?`, metaObservations: [note], events: [] }).content[0].text;
+    expect(turn).toContain(`Question: "${'q'.repeat(1999)}…"\n`);
+    expect(turn).toEndWith(` "${'n'.repeat(239)}…"`);
+    const whole = formatMcpPayload('search', { transcriptEvents: [{ ...event, excerpt: `${'x'.repeat(358)}😀` }] }).content[0].text;
+    expect(whole).toEndWith(`\n  "${'x'.repeat(358)}😀"`);
+  });
   it('preserves operation receipts, actionable error advice, and valid bounded UTF-8', () => {
     expect(formatMcpPayload('event', { event: { id: 'e' }, generationJob: { id: 'j', status: 'queued', payload: 'PRIVATE_PAYLOAD' } }).content[0].text).toBe('Recorded event #e. Generation job j: queued.');
     expect(formatMcpPayload('job', { generationJob: { id: 'j', status: 'failed', payload: 'PRIVATE_PAYLOAD' } }).content[0].text).toBe('Generation job j: failed.');
@@ -290,5 +303,25 @@ describe('transcript segment responses (Layer 3)', () => {
     });
     expect(result.content[0].text).toContain('5');
     expect(result.content[0].text).toContain('matching part');
+  });
+});
+
+describe('temporary re-observation results', () => {
+  it('preserves citations and continuation without presenting an answer for incomplete evidence', () => {
+    const result = formatWorkerMcpResponse('archive-reobserve', {
+      preview: false, calls: 2, maxCalls: 3, events: 16, coverageComplete: false,
+      answer: 'UNSUPPORTED_TOTAL', matched: [1], next: { from: 4, cursor: 9 },
+      findings: Array.from({ length: 64 }, (_, i) => ({
+        text: '内容'.repeat(400), sourceEventIds: [i + 1], sourceObservationIds: [],
+        evidence: [{ eventId: i + 1, quote: 'historical text', extra: 'PRIVATE' }], extra: 'PRIVATE',
+      })),
+      content: [{ type: 'text', text: 'PRIVATE' }],
+    });
+    expect(result.structuredContent).toMatchObject({ answer: null, matched: [1], next: { from: 4, cursor: 9 } });
+    expect(result.structuredContent?.findings).toHaveLength(64);
+    expect(result.content[0].text).toContain('Additional findings omitted');
+    expect(Buffer.byteLength(result.content[0].text)).toBeLessThanOrEqual(128 * 1024);
+    expect(JSON.stringify(result)).not.toContain('UNSUPPORTED_TOTAL');
+    expect(JSON.stringify(result)).not.toContain('PRIVATE');
   });
 });
