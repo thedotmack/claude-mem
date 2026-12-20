@@ -113,7 +113,7 @@ export function sessionStartBannerHeader(
 ): string {
   // The Cloud Sync status line, when there is one, stands where the trial pitch was:
   // for a free install it is that invitation, for a synced one where sync stands.
-  return [syncLine ?? proTrialLine('session-start', plan), trialDaysLine, teamBrainDiscoveryLine]
+  return [syncLine ?? proTrialLine(plan), trialDaysLine, teamBrainDiscoveryLine]
     .filter(Boolean).join('\n');
 }
 

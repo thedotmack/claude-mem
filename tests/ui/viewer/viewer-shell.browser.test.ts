@@ -209,7 +209,7 @@ const BAR_FACTS = `(() => {
     expect(await page.evaluate(`(() => {
       const gift = document.querySelector('.mem-gift');
       return {
-        links: [...document.querySelectorAll('a[href="https://cmem.ai/sync?utm_source=timeline_gift&utm_campaign=holiday_cloud_sync"]')].map(link => ({ inGift: gift.contains(link), opensIn: link.target })),
+        links: [...document.querySelectorAll('a[href="https://cmem.ai/gift"]')].map(link => ({ inGift: gift.contains(link), opensIn: link.target })),
         giftBeforeFind: Boolean(gift.compareDocumentPosition(document.querySelector('.mem-toolbar')) & Node.DOCUMENT_POSITION_FOLLOWING),
       };
     })()`)).toEqual({ links: [{ inGift: true, opensIn: '_blank' }], giftBeforeFind: true });
@@ -217,7 +217,7 @@ const BAR_FACTS = `(() => {
     await page.evaluate(`document.querySelector('.header-more').focus()`);
     await key(page, 'ArrowDown', 'ArrowDown', 40);
     expect(await page.evaluate(`({ first: document.activeElement.textContent,
-      trial: !!document.querySelector('.header-menu [role="menuitem"][href="https://cmem.ai/cloud-sync?from=viewer"]') })`))
+      trial: !!document.querySelector('.header-menu [role="menuitem"][href="https://cmem.ai/cloud-sync"]') })`))
       .toEqual({ first: 'Settings', trial: false });
   } finally { opened?.page.close(); await opened?.chrome.close(); opened?.server.stop(true); }
 }, 60_000);

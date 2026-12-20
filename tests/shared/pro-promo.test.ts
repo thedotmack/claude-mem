@@ -3,8 +3,8 @@ import {
   PRO_TRIAL_MAX_DAYS,
   PRO_TRIAL_LABEL,
   PRO_TRIAL_PITCH,
+  PRO_TRIAL_URL,
   proTrialLine,
-  proTrialUrl,
 } from '../../src/shared/pro-promo.js';
 import * as viewerPromo from '../../src/ui/viewer/constants/promo.js';
 
@@ -16,14 +16,14 @@ describe('pro trial promo copy', () => {
     expect(PRO_TRIAL_PITCH).not.toMatch(/free for up to|\b14 days\b/i);
   });
 
-  it('tags links with the source only — no trial length hint', () => {
-    expect(proTrialUrl('installer')).toBe('https://cmem.ai/cloud-sync?from=installer');
-    expect(proTrialUrl('session-start')).not.toContain('trial=');
-    expect(proTrialLine('welcome-hint')).toContain('https://cmem.ai/cloud-sync?from=welcome-hint');
+  it('shows a plain trial link with no tracking tags', () => {
+    expect(PRO_TRIAL_URL).toBe('https://cmem.ai/cloud-sync');
+    expect(proTrialLine()).toContain(' https://cmem.ai/cloud-sync');
+    expect(proTrialLine()).not.toMatch(/[?&](from|utm_[a-z]+|trial)=/);
   });
 
   it('trims a plan before checking trial eligibility', () => {
-    expect(proTrialLine('context-banner', ' trial ')).toBe('');
+    expect(proTrialLine(' trial ')).toBe('');
   });
 
   it('keeps the viewer mirror in sync with the Node-side copy', () => {
@@ -31,6 +31,6 @@ describe('pro trial promo copy', () => {
     expect(viewerPromo.PRO_TRIAL_LABEL).toBe(PRO_TRIAL_LABEL);
     expect(viewerPromo.PRO_TRIAL_PITCH).toBe(PRO_TRIAL_PITCH);
     expect(viewerPromo.PRO_TRIAL_SHORT).toBe(PRO_TRIAL_LABEL);
-    expect(viewerPromo.PRO_TRIAL_URL).toBe(proTrialUrl('viewer'));
+    expect(viewerPromo.PRO_TRIAL_URL).toBe(PRO_TRIAL_URL);
   });
 });
