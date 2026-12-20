@@ -59,12 +59,60 @@ function linkDestination(text: string, start: number): { value: string; end: num
   return text[index] === ')' ? { value, end: index + 1 } : null;
 }
 
+/** Skip fenced examples at the top level or introduced by a list marker. */
+function stripFencedCodeBlocks(text: string): string {
+  const visible: string[] = [];
+  let fence: { character: string; length: number; indent: string } | null = null;
+  for (const line of text.split(/\r\n?|\n/)) {
+    // A nonblank line outside the list item ends its fence. Check closers relative to the item.
+    if (fence && !line.startsWith(fence.indent) && line.trim()) fence = null;
+    const listPrefix: string = fence?.indent ?? /^ {0,3}(?:[-+*]|\d{1,9}[.)]) {1,4}(?=[`~])/.exec(line)?.[0] ?? '';
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line.slice(listPrefix.length));
+    if (fence) {
+      if (marker && marker[1][0] === fence.character && marker[1].length >= fence.length && /^[ \t]*$/.test(marker[2])) {
+        fence = null;
+      }
+      continue;
+    }
+    if (marker && !(marker[1][0] === '`' && marker[2].includes('`'))) {
+      fence = { character: marker[1][0], length: marker[1].length, indent: ' '.repeat(listPrefix.length) };
+      continue;
+    }
+    visible.push(line);
+  }
+  return visible.join('\n');
+}
+
+/** Pair each backtick run with the next run of its width on the same line, without rescanning unmatched spans. */
+function inlineCodeEnds(text: string): Map<number, number> {
+  const ends = new Map<number, number>();
+  if (!text.includes('`')) return ends;
+  const previous = new Map<number, number>();
+  for (const run of text.matchAll(/`+|\n/g)) {
+    if (run[0] === '\n') {
+      previous.clear();
+      continue;
+    }
+    const width = run[0].length;
+    const start = previous.get(width);
+    if (start !== undefined) ends.set(start, run.index + width);
+    previous.set(width, run.index);
+  }
+  return ends;
+}
+
 /** Only links in the final answer count as offered output. The collector separately verifies file type, workspace and disk. */
 function finalAnswerPaths(text: string): string[] {
   const paths: string[] = [];
-  const visible = stripMemoryTags(text).replace(/(^|\n)(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n\2(?:\n|$)|$)/g, '\n');
-  const links = /\[[^\]\n]+\]\(\s*/g;
-  while (links.exec(visible) !== null) {
+  const visible = stripFencedCodeBlocks(stripMemoryTags(text));
+  const codeEnds = inlineCodeEnds(visible);
+  const links = /`+|\[[^\]\n]+\]\(\s*/g;
+  let match;
+  while ((match = links.exec(visible)) !== null) {
+    if (match[0][0] === '`') {
+      links.lastIndex = codeEnds.get(match.index) ?? links.lastIndex;
+      continue;
+    }
     const destination = linkDestination(visible, links.lastIndex);
     if (!destination) continue;
     links.lastIndex = destination.end;
