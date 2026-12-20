@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import json
 from pathlib import Path
 from types import ModuleType
 
@@ -28,6 +29,16 @@ def test_scoped_memory_arguments_and_validation() -> None:
         project="battle-training-s3",
     )
     assert args["project"] == "battle-training-s3"
+    assert "projects" not in args
+
+    for read_tool in ("search", "timeline", "get_observations"):
+        scoped_read = mod.scoped_memory_arguments(
+            read_tool,
+            {"query": "ladder", "projects": json.dumps(["other-project"])},
+            project="battle-training-s3",
+        )
+        assert scoped_read["project"] == "battle-training-s3"
+        assert scoped_read["projects"] == json.dumps(["battle-training-s3"])
 
     with pytest.raises(ValueError, match="Unknown Claude-Mem tool"):
         mod.scoped_memory_arguments("delete_all", {}, project="battle-training-s3")
@@ -45,6 +56,12 @@ def test_sync_arena_to_memory_persists_and_searches() -> None:
     saved_text = res["search"]["matches"][0]["text"]
     assert "extra-vanguard" in saved_text
     assert res["search"]["matches"][0]["project"] == "battle-training-s3"
+
+    custom = mod.run_mock(project="custom-arena")
+    assert custom["saved"]["project"] == "custom-arena"
+    assert custom["search"]["project"] == "custom-arena"
+    assert custom["search"]["projects"] == json.dumps(["custom-arena"])
+    assert custom["search"]["matches"][0]["project"] == "custom-arena"
 
 
 def test_read_only_allowlist_and_https_guard() -> None:

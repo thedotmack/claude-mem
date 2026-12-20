@@ -1,14 +1,21 @@
-"""Persist battle.training Streamable HTTP MCP telemetry into Claude-Mem.
+"""Format and scope battle.training Streamable HTTP MCP telemetry for Claude-Mem.
 
 Connects to the public keyless Streamable HTTP MCP endpoint at
 ``https://api.battle.training/mcp`` using the official ``mcp`` Python SDK
-(``streamable_http_client`` + ``ClientSession``) and formats/stores tactical
-Season 3 arena observations using Claude-Mem's scoped memory tool contract
-(``save_memory``, ``search``, ``timeline``, ``get_observations``).
+(``streamable_http_client`` + ``ClientSession``) and builds project-scoped
+arguments for Claude-Mem's memory tool contract (``save_memory``, ``search``,
+``timeline``, ``get_observations``).
+
+CLI modes:
+    --probe  Live read-only telemetry preview (does not write to Claude-Mem).
+    --mock   Offline simulation of ``sync_arena_to_memory`` with an in-memory store.
+
+To persist live telemetry into a running Claude-Mem server, pass your MCP
+tool-caller coroutine as ``memory_caller`` to ``sync_arena_to_memory``.
 
 Usage:
     python examples/battle-training-mcp/arena_memory.py --probe
-    python examples/battle-training-mcp/arena_memory.py --mock
+    python examples/battle-training-mcp/arena_memory.py --mock --project my-project
 """
 
 from __future__ import annotations
@@ -63,6 +70,8 @@ def scoped_memory_arguments(
     if not clean_project:
         raise ValueError("Project name must be non-empty.")
     scoped = {**arguments, "project": clean_project}
+    if tool_name in {"search", "timeline", "get_observations"}:
+        scoped["projects"] = json.dumps([clean_project])
     if tool_name == "save_memory" and not str(scoped.get("text", "")).strip():
         raise ValueError("save_memory requires non-empty text.")
     return scoped
@@ -176,7 +185,7 @@ async def sync_arena_to_memory(
     }
 
 
-def run_mock() -> dict[str, Any]:
+def run_mock(project: str = DEFAULT_PROJECT) -> dict[str, Any]:
     """Run an offline end-to-end simulation without network or worker."""
     stored: list[dict[str, Any]] = []
 
@@ -201,12 +210,19 @@ def run_mock() -> dict[str, Any]:
     async def _mock_memory(tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if tool_name == "save_memory":
             stored.append(arguments)
-            return {"ok": True, "id": f"obs-{len(stored)}"}
+            return {"ok": True, "id": f"obs-{len(stored)}", "project": arguments["project"]}
         if tool_name == "search":
-            return {"ok": True, "matches": stored[: arguments.get("limit", 3)]}
+            allowed = set(json.loads(arguments.get("projects", "[]")))
+            matches = [item for item in stored if item.get("project") in allowed]
+            return {
+                "ok": True,
+                "project": arguments["project"],
+                "projects": arguments["projects"],
+                "matches": matches[: arguments.get("limit", 3)],
+            }
         raise ValueError(f"Unsupported mock tool: {tool_name}")
 
-    return asyncio.run(sync_arena_to_memory(_mock_arena, _mock_memory))
+    return asyncio.run(sync_arena_to_memory(_mock_arena, _mock_memory, project=project))
 
 
 async def run_probe(mcp_url: str = DEFAULT_MCP_URL, project: str = DEFAULT_PROJECT) -> dict[str, Any]:
@@ -231,7 +247,7 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.mock:
-        print(json.dumps(run_mock(), indent=2))
+        print(json.dumps(run_mock(project=args.project), indent=2))
         return
     print(json.dumps(asyncio.run(run_probe(args.mcp_url, args.project)), indent=2))
 

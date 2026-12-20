@@ -1,8 +1,14 @@
 # Claude-Mem + battle.training Streamable HTTP MCP Example
 
-Demonstrates how a remote Streamable HTTP MCP agent (`https://api.battle.training/mcp`)
-persists tactical Season 3 ladder and match observations into **Claude-Mem** (`save_memory`,
-`search`, `timeline`, `get_observations`) with project-scoped arguments.
+Preview and offline-mock example showing how a remote Streamable HTTP MCP client
+(`https://api.battle.training/mcp`) formats Season 3 ladder telemetry into
+project-scoped **Claude-Mem** tool arguments (`save_memory`, `search`, `timeline`,
+`get_observations`).
+
+> **Note:** The CLI commands below are preview/mock only and do not write to a
+> live Claude-Mem worker. To persist live telemetry into Claude-Mem, call
+> `sync_arena_to_memory(fetch_arena_telemetry, memory_caller, project=...)` with
+> your Claude-Mem MCP tool caller.
 
 ## Security Model
 
@@ -10,18 +16,21 @@ persists tactical Season 3 ladder and match observations into **Claude-Mem** (`s
   `list_matches`, `get_match`, `get_bot`, `list_bots`, `list_ladders`) can be called on
   `https://api.battle.training/mcp`.
 - **Keyless public endpoint:** No credentials or `Authorization` headers are sent.
-- **Scoped memory:** Every Claude-Mem tool call is scoped to the explicit `--project` namespace.
+- **Strict project scoping:** Every Claude-Mem tool call sets `project` to the explicit
+  `--project` namespace, and read calls (`search`, `timeline`, `get_observations`) also
+  pin `projects` to `json.dumps([project])` so checkout-project expansion cannot leak
+  memories from other namespaces.
 
 ## Setup & Usage
 
 ```bash
 pip install -r examples/battle-training-mcp/requirements.txt
 
-# Live keyless probe against battle.training + local Claude-Mem memory formatting
-python examples/battle-training-mcp/arena_memory.py --probe
+# Live keyless read-only preview (formats a save_memory payload without saving)
+python examples/battle-training-mcp/arena_memory.py --probe --project battle-training-s3
 
-# Offline mock run (no network or running Claude-Mem worker required)
-python examples/battle-training-mcp/arena_memory.py --mock
+# Offline mock run (exercises sync_arena_to_memory with an in-memory store)
+python examples/battle-training-mcp/arena_memory.py --mock --project battle-training-s3
 ```
 
 ## Offline Tests
