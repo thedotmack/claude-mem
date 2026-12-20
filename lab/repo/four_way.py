@@ -31,8 +31,9 @@ def summarize(records, arms=ARMS):
         if complete not in (0, 1) or min(usage) < 0 or not sum(usage):
             raise ValueError("Invalid outcome or token count")
         groups[arm][task] = (complete, sum(usage), sum(usage[:-1]), int(row["tools"]))
-    tasks = sorted(groups["memory"])
-    if not tasks or any(sorted(g) != tasks for g in groups.values()):
+    # Preserve the seeded resampling order across integer IDs and their CSV strings.
+    tasks = sorted(groups["memory"], key=lambda t: (len(str(t)), str(t)))
+    if not tasks or any(g.keys() != groups["memory"].keys() for g in groups.values()):
         raise ValueError("Each task needs exactly one session per arm")
 
     results = {}

@@ -32,3 +32,14 @@ class Matched(unittest.TestCase):
         self.rows[-1]["session"] = self.rows[0]["session"]
         with self.assertRaises(ValueError):
             summarize(self.rows)
+
+    def test_csv_resampling_order(self):
+        rows = []
+        for i in (1, 2, 10, 11, 12):
+            for arm in ARMS:
+                row = dict(self.rows[0], task=i, session=f"{arm}-{i}", method=arm)
+                row["input_tokens"] = i if arm == "personal" else i * i
+                rows.append(row)
+        self.assertEqual(
+            summarize(rows), summarize([dict(r, task=str(r["task"])) for r in rows])
+        )
