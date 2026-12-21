@@ -19,6 +19,7 @@ type Snapshot = {
   scope: Scope;
   available: Scope[];
   revision?: string;
+  canPreview?: boolean;
   profile: { created: number; projects: unknown[]; localOnly: boolean };
 };
 type State = Snapshot | 'loading' | 'empty' | 'local' | 'error';
@@ -68,9 +69,22 @@ function ProfileContent({ snapshot, scope }: { snapshot: Snapshot; scope?: Scope
         revision = result.revision;
         return result;
       };
+      const preview = async (project: number, prompt: string, signal: AbortSignal) => {
+        const response = await fetch('/api/memory/profile/preview?scope=workspace', {
+          method: 'POST', cache: 'no-store', redirect: 'error', signal,
+          headers: { 'Content-Type': 'application/json', 'X-Claude-Mem-Profile': '1' },
+          body: JSON.stringify({ revision, project, prompt }),
+        });
+        if (!response.ok) throw new Error('Preview unavailable');
+        const { packet } = await response.json();
+        if (typeof packet !== 'string' || packet.length > 800) throw new Error('Invalid preview');
+        return packet;
+      };
       return mountProfile(root, snapshot.profile, {
         integrated: true,
         delivery: snapshot.progress?.mode,
+        preview: snapshot.canPreview === true && revision && snapshot.scope === 'workspace'
+          && snapshot.profile.localOnly === true ? preview : undefined,
         navigation: {
           current() {
             const route = parseViewRoute(window.location.hash);

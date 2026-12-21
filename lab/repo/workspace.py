@@ -706,8 +706,94 @@ def maintain():
             )
 
 
+def can_preview(cfg):
+    return preview_only(cfg) or (
+        cfg.get("recall") is True
+        and cfg.get("memory") is True
+        and cfg.get("ranking") == "continuity"
+    )
+
+
+def preview_context(cfg, query, *, proof=None):
+    """Rehearse a new session without starting a watcher, trial or duplicate filter."""
+    path = HOME / "map.sqlite"
+    patterns = exclusions()
+    if not can_preview(cfg):
+        raise ValueError("Preview unavailable")
+    if proof is not None:
+        from personal import exclusions_hash, selection_hash
+        from profile_graph import identifier
+
+        stat = path.stat()
+        if (
+            cfg.get("profile") is not True
+            or proof.get("selection") != selection_hash(True)
+            or proof.get("exclusions") != exclusions_hash(patterns)
+            or not path.is_file()
+            or path.resolve() != path
+            or stat.st_uid != os.getuid()
+            or stat.st_nlink != 1
+            or stat.st_mode & 0o077
+            or "@repo:" in query
+        ):
+            raise ValueError("Preview unavailable")
+    with closing(
+        sqlite3.connect(
+            path.resolve().as_uri() + "?mode=ro",
+            uri=True,
+            timeout=0.05,
+        )
+    ) as c:
+        if proof is None:
+            cwd = os.getcwd()
+        else:
+            matches = [
+                r
+                for r in roots(c)
+                if identifier("preview/" + proof["selection"], r)
+                == proof.get("checkout")
+            ]
+            if len(matches) != 1 or not permitted(matches[0], cfg, patterns):
+                raise ValueError("Checkout no longer available")
+            cwd = matches[0]
+            if cwd in cfg.get("from_folder", []):
+                raise ValueError("Expected a checkout")
+        sample = {
+            "sessionId": "preview-" + os.urandom(16).hex(),
+            "cwd": cwd,
+            "prompt": query,
+        }
+        out = context(c, dict(cfg, trial=None, recall=True, memory=True), sample)
+        if cfg != settings() or patterns != exclusions():
+            raise ValueError("Workspace changed during preview")
+        return out
+
+
+def viewer_preview():
+    # No shell arguments, logging, fallback to the current directory or
+    # persistence of a test request. The worker verifies the revision too.
+    try:
+        request = json.loads(sys.stdin.buffer.read(32769))
+        if not isinstance(request, dict) or set(request) != {
+            "prompt",
+            "selection",
+            "exclusions",
+            "checkout",
+        }:
+            raise ValueError()
+        query = request.pop("prompt")
+        if not isinstance(query, str) or not query.strip() or len(query) > 2000:
+            raise ValueError()
+        packet = preview_context(settings(), query, proof=request)
+        print(json.dumps({"packet": packet}, ensure_ascii=False))
+    except (ValueError, OSError, sqlite3.Error, TypeError, KeyError):
+        raise SystemExit(1) from None
+
+
 def cli(args):
     os.umask(0o077)
+    if args == ["preview", "--viewer"]:
+        return viewer_preview()
     HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
     p = argparse.ArgumentParser(prog="deepwiki")
     p.add_argument(
@@ -1017,15 +1103,8 @@ def cli(args):
         )
         return
     if a.action == "preview":
-        local = bool(cfg and preview_only(cfg))
-        if not cfg or not (
-            local
-            or (
-                cfg.get("recall")
-                and cfg.get("memory")
-                and cfg.get("ranking") == "continuity"
-            )
-        ):
+        local = preview_only(cfg)
+        if not can_preview(cfg):
             p.error(
                 "Preview requires a continuity workspace. For a local trial use enable --profile-history --ranking continuity."
             )
@@ -1038,36 +1117,21 @@ def cli(args):
             if sys.stdin.isatty()
             else sys.stdin.read(2001)
         )
-        with closing(
-            sqlite3.connect(
-                (HOME / "map.sqlite").resolve().as_uri() + "?mode=ro",
-                uri=True,
-                timeout=0.05,
+        try:
+            out = preview_context(cfg, query)
+        except ValueError:
+            p.error("Workspace changed during preview")
+        if not out:
+            print(
+                "No additional context. Check the enrolled checkout, current files, evidence and privacy settings."
             )
-        ) as c:
-            sample = {
-                "sessionId": "preview-" + os.urandom(16).hex(),
-                "cwd": os.getcwd(),
-                "prompt": query,
-            }
-            # Preview does not enroll a trial participant, start maintenance or suppress future delivery.
-            # The preview is an intentional local request on stdin. Reuse the
-            # live selection policy in memory without changing enrollment.
-            preview = dict(cfg, trial=None, recall=True, memory=True)
-            out = context(c, preview, sample)
-            if cfg != settings():
-                p.error("Workspace changed during preview")
-            if not out:
-                print(
-                    "No additional context. Check the enrolled checkout, current files, evidence and privacy settings."
-                )
-            else:
-                print(
-                    "Local preview only. Automatic recall is off."
-                    if local
-                    else "Local preview only. The live hook can suppress duplicate or paused context."
-                )
-                print(out)
+        else:
+            print(
+                "Local preview only. Automatic recall is off."
+                if local
+                else "Local preview only. The live hook can suppress duplicate or paused context."
+            )
+            print(out)
         return
     if a.action == "recall":
         if not cfg:

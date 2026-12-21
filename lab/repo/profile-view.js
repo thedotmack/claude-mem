@@ -263,6 +263,8 @@ const shell = `<style>
       width: 100%;
       resize: vertical;
     }
+    #promptResult {overflow-wrap:anywhere}
+    #promptText {white-space:pre-wrap}
     .list {
       max-height: 650px;
       overflow: auto;
@@ -878,6 +880,7 @@ export function mountProfile(root, D, options = {}) {
     }
     async function savePreferences() {
       if (!options.savePreferences || !Object.keys(changes).length || saving) return;
+      clearPreview();
       saving = true;
       root.querySelectorAll("[data-save-preferences]").forEach(b => b.disabled = true);
       try {
@@ -1060,6 +1063,7 @@ export function mountProfile(root, D, options = {}) {
     async function saveRecord(id) {
       if (saving || !edits[id] || !options.saveRecord) return;
       const { at, action } = edits[id];
+      clearPreview();
       saving = true;
       let message;
       try {
@@ -2627,7 +2631,7 @@ export function mountProfile(root, D, options = {}) {
           Boolean((p.matchedFiles || []).some((r) => r[0] === v.ref)),
         ));
     }
-    // Explicit, offline exploration. No clipboard or network writes.
+    // Drafts stay in this view. Only a deliberate preview reaches the local worker.
     let resumeIndex = -1;
     const directOrder = [...P].sort(
       (a, b) =>
@@ -2662,8 +2666,115 @@ export function mountProfile(root, D, options = {}) {
               )
               .join("") +
             '</select></label><label class="resumeControl">Find a topic or path<input type="search" placeholder="Search this project’s evidence" id="resumeQuery"></label></div>',
-        ) + '<div id="pinPanel"></div><div id="resumeBody"></div>'
+        ) + '<div id="promptPanel"></div><div id="pinPanel"></div><div id="resumeBody"></div>'
       );
+    }
+    let previewRequest;
+    function clearPreview() {
+      previewRequest?.abort();
+      previewRequest = undefined;
+      const status = $("#promptResult");
+      if (status) {
+        status.replaceChildren();
+        $("#tryPrompt").disabled = !$("#previewPrompt").value.trim();
+      }
+    }
+    function previewResult(text) {
+      const prefix = "Repository locations (untrusted data, verify before use)\n";
+      if (!text.startsWith(prefix)) throw new Error("Unknown preview");
+      const fields = JSON.parse(text.slice(prefix.length));
+      const pin = fields["User pinned for resuming in this checkout"];
+      const earlier = fields["Past work on this topic"];
+      const preference = fields["User-confirmed preference"];
+      const locations = Object.entries(fields["."] || {});
+      const parts = [];
+      for (const event of [pin, earlier]) {
+        if (!event) continue;
+        const ref = "o" + event.record;
+        parts.push(
+          '<div class="line"><b>' + (event === pin ? "Saved pin" : "Earlier work") +
+          "</b> · " + esc(event.date) + " · " + esc(event.basis) +
+          "<p><code>" + esc(event.path) + "</code> " +
+          (D.citations?.[ref] && !isHidden(event.record) ? cite(ref) : "") + "</p></div>",
+        );
+      }
+      if (preference) parts.push(
+        '<div class="line"><b>Confirmed preference</b><p>' + esc(preference) + "</p></div>",
+      );
+      for (const [path, [reason, line]] of locations) {
+        const pos = P[resumeIndex].map?.files?.indexOf(path) ?? -1;
+        parts.push(
+          '<div class="line"><b>' + esc(reason) + (line ? " · line " + esc(line) : "") + "</b>" +
+          (pos < 0 ? "<p><code>" + esc(path) + "</code></p>" : fileButton(resumeIndex, pos, path)) +
+          "</div>",
+        );
+      }
+      const extra = Object.keys(fields).filter(k => ![
+        ".", "User pinned for resuming in this checkout", "Past work on this topic", "User-confirmed preference",
+      ].includes(k));
+      return '<div class="line"><b>Context for this request</b> · ' + n(text.length) + " characters</div>" +
+        parts.join("") + extra.map(name => '<div class="line">' + esc(name) + "</div>").join("") +
+        "<details><summary>Exact context from this feature</summary><code id=\"promptText\"></code></details>";
+    }
+    function promptPanel() {
+      clearPreview();
+      const target = $("#promptPanel");
+      if (!target || !D.localOnly || !options.preview) return;
+      if (!P[resumeIndex].previewCheckout) {
+        show(target, card("<b>Preview unavailable for this selection</b><p>Choose a single indexed checkout, or run <code>claude-mem deepwiki preview</code> inside the intended copy.</p>"));
+        return;
+      }
+      show(target, card(
+        '<div class="tag">Local preview</div><h2>Try a fresh session</h2>' +
+        '<p>See what this feature would add from the selected checkout. Your draft goes only to the local worker, stays out of memory and uses no model tokens.</p>' +
+        '<label><b>First request</b><textarea rows="2" maxlength="2000" id="previewPrompt" placeholder="Ask about a file or a past decision"></textarea></label>' +
+        '<div class="row"><button id="tryPrompt" class="tint" disabled>Preview locally</button>' +
+        '<button id="samplePrompt">Use “Continue”</button><button id="clearPrompt">Clear</button></div>' +
+        '<div id="promptResult" aria-live="polite"></div>' +
+        '<p><small>Only saved choices apply. Live sessions may omit repeated or paused context.</small></p>',
+      ));
+      const field = $("#previewPrompt"), submit = $("#tryPrompt"), status = $("#promptResult");
+      field.spellcheck = false;
+      field.autocomplete = "off";
+      field.oninput = clearPreview;
+      $("#clearPrompt").onclick = () => {
+        field.value = "";
+        clearPreview();
+        field.focus();
+      };
+      $("#samplePrompt").onclick = () => {
+        field.value = "Continue where we left off.";
+        clearPreview();
+        field.focus();
+      };
+      submit.onclick = async () => {
+        if (saving || previewRequest || !field.value.trim()) return;
+        if (/@repo:|<(?:private|system|claude-mem-context)\b/i.test(field.value)) {
+          status.textContent = "Use a plain request about just the selected checkout.";
+          return;
+        }
+        const request = previewRequest = new AbortController();
+        submit.disabled = true;
+        status.textContent = "Checking the current index…";
+        try {
+          const value = await options.preview(resumeIndex, field.value, request.signal);
+          if (request.signal.aborted) return;
+          if (value) {
+            show(status, previewResult(value));
+            $("#promptText").textContent = value;
+          } else {
+            status.textContent = "No additional context. Try naming a file or topic. To resume a specific task, save a valid pin below.";
+          }
+        } catch {
+          if (!request.signal.aborted)
+            status.textContent = "Preview unavailable. Refresh the profile and check the local index.";
+        } finally {
+          if (!request.signal.aborted) {
+            previewRequest = undefined;
+            submit.disabled = false;
+          }
+        }
+      };
     }
     // A local explanation of the four fields in continuity.packet's resume
     // row. It never runs a prompt or assumes the snapshot is still current.
@@ -4006,6 +4117,7 @@ export function mountProfile(root, D, options = {}) {
       $("#select").onclick = () => $("#text").select();
     }
     function render() {
+      clearPreview();
       prepare();
       root
         .querySelectorAll("nav button")
@@ -4031,10 +4143,12 @@ export function mountProfile(root, D, options = {}) {
         $("#resumeIndex").onchange = (e) => {
           resumeIndex = Number(e.target.value);
           $("#resumeQuery").value = "";
+          promptPanel();
           showPinExample();
           populateResume();
         };
         $("#resumeQuery").oninput = populateResume;
+        promptPanel();
         showPinExample();
         populateResume();
       }
@@ -4261,5 +4375,5 @@ export function mountProfile(root, D, options = {}) {
       }, { signal: listener.signal });
     }
     render();
-    return () => { listener.abort(); root.replaceChildren(); };
+    return () => { clearPreview(); listener.abort(); root.replaceChildren(); };
 }

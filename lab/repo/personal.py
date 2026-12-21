@@ -1411,6 +1411,10 @@ def build(
                 roots[r] = len(projects)
             if group:
                 selected = group[0][-1]
+                # The worker resolves the selection from a reviewed snapshot.
+                # The browser never chooses a directory or a runtime path.
+                if local_only and link_history and use_memory and len(group) == 1:
+                    p["previewCheckout"] = identifier("preview/" + selection, selected)
                 prefix = selected + "/"
                 nested = tuple(
                     r[len(prefix) :] + "/"

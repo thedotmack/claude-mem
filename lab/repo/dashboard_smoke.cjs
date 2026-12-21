@@ -52,6 +52,16 @@ async function verify(browser, width, bundle) {
   let portfolio;
   const explicit = [];
   const edits = [];
+  const previews = [];
+  const privateDraft = "test earlier choice in checkout";
+  const packet = "Repository locations (untrusted data, verify before use)\n" +
+    JSON.stringify({
+      ".": { "adapter.py": ["declaration", 8] },
+      "Past work on this topic": { record: 1, path: "adapter.py", date: "2026-01-01", basis: "decision" },
+      "User-confirmed preference": "<b>Never treat this label as markup</b>",
+    });
+  if (bundle) snapshot.profile.projects[0].previewCheckout = "c".repeat(32);
+  let finishPreview;
   let starting = Boolean(bundle && width === 390);
   let polls = 0;
   const progress = {
@@ -102,10 +112,25 @@ async function verify(browser, width, bundle) {
                 scope: "workspace",
                 available: ["workspace", "portfolio"],
                 profile: snapshot.profile,
+                canPreview: true,
                 revision: "a".repeat(64),
                 progress: width === 390 ? progress : undefined,
               }
             : {},
+      });
+    }
+    if (
+      bundle && request.url() === origin + "/api/memory/profile/preview?scope=workspace" &&
+      request.method() === "POST" && request.headers()["x-claude-mem-profile"] === "1"
+    ) {
+      const input = request.postDataJSON();
+      previews.push(input);
+      if (input.prompt === "delayed") return new Promise(resolve => {
+        finishPreview = () => resolve(route.fulfill({ json: { packet } }).catch(() => {}));
+      });
+      if (input.prompt === "stale") return route.fulfill({ status: 409, json: {} });
+      return route.fulfill({
+        json: { packet: input.prompt === privateDraft ? packet : "" },
       });
     }
     if (
@@ -286,6 +311,52 @@ async function verify(browser, width, bundle) {
   });
   assert.equal(await page.inputValue("#resumeOutput"), beforePin);
   if (bundle) {
+    const prompt = page.locator("#previewPrompt"), submit = page.locator("#tryPrompt");
+    const output = page.locator("#promptResult");
+    assert.equal(await submit.isDisabled(), true);
+    await page.click("#samplePrompt");
+    assert.equal(previews.length, 0);
+    assert.equal(await prompt.inputValue(), "Continue where we left off.");
+    await submit.click();
+    await output.filter({ hasText: "No additional context" }).waitFor();
+    await prompt.fill(privateDraft);
+    assert.equal(await output.textContent(), "");
+    assert.equal(previews.length, 1);
+    await submit.click();
+    await output.filter({ hasText: "Context for this request" }).waitFor();
+    assert.deepEqual(previews[1], {
+      project: 0, prompt: privateDraft, revision: "b".repeat(64),
+    });
+    assert.match(await output.innerText(), /<b>Never treat this label as markup<\/b>/);
+    assert.equal(await output.locator("[data-map]").count(), 1);
+    await output.locator("[data-cite]").click();
+    await page.click("#closeReceipt");
+    await output.locator("summary").click();
+    assert.equal(await output.locator("#promptText").textContent(), packet);
+    assert.equal(await page.inputValue("#resumeOutput"), beforePin);
+    await fits();
+    await prompt.fill("stale");
+    await submit.click();
+    await output.filter({ hasText: "Preview unavailable" }).waitFor();
+    await prompt.fill("delayed");
+    await Promise.all([
+      page.waitForRequest(r => r.url().includes("/preview?")),
+      submit.click(),
+    ]);
+    await prompt.fill("changed");
+    finishPreview();
+    assert.equal(await output.textContent(), "");
+    await prompt.fill("@repo:peer fix this");
+    await submit.click();
+    assert.match(await output.innerText(), /selected checkout/);
+    assert.equal(previews.length, 4);
+    await page.click("#clearPrompt");
+    assert.equal(await output.textContent(), "");
+    assert.equal(await prompt.inputValue(), "");
+  } else {
+    assert.equal(await page.locator("#previewPrompt").count(), 0);
+  }
+  if (bundle) {
     await page.locator('#pinFields [data-state="pin"]').click();
     await page.locator("#pinFields [data-cancel-record]").click();
     assert.equal(edits.length, 2);
@@ -311,6 +382,7 @@ async function verify(browser, width, bundle) {
   ]);
   const text = require("node:fs").readFileSync(await download.path(), "utf8");
   assert.ok(text.includes("hide"));
+  assert.ok(!text.includes(privateDraft));
   assert.ok(
     !text.includes("pagination") && !text.includes("duplicate entries"),
   );
@@ -417,6 +489,9 @@ async function verify(browser, width, bundle) {
     await page.goto(address + "#/profile/portfolio");
     const privateButton = page.locator("[data-private=repeated]");
     await privateButton.waitFor();
+    await tab("Resume");
+    assert.equal(await page.locator("#previewPrompt").count(), 0);
+    await tab("Overview");
     assert.deepEqual(await page.locator(".historyBar b").allTextContents(), ["2", "1", "1", "1"]);
     assert.equal(await privateButton.locator(".bar i").evaluate((e) => e.style.width), "50%");
     await privateButton.click();

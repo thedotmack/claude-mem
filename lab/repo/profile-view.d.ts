@@ -3,6 +3,7 @@ export function mountProfile(root: ShadowRoot, profile: object, options: {
   integrated: true;
   delivery?: 'local' | 'paths' | 'preview' | 'continuity';
   navigation: { current(): string | null; select(name: string): void };
+  preview?: (project: number, prompt: string, signal: AbortSignal) => Promise<string>;
   savePreferences?: (choices: Record<string, 'confirm' | 'suppress' | 'reset'>) => Promise<
     Record<string, { review: null | { confirmed: boolean; at: number }; paused: boolean }>
   >;

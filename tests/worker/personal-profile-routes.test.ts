@@ -3,7 +3,7 @@ import express from 'express';
 import { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
 import {
-  chmodSync, linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync,
+  chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync,
   truncateSync, unlinkSync, utimesSync, writeFileSync,
 } from 'node:fs';
 import type { Server } from 'node:http';
@@ -213,6 +213,115 @@ describe.skipIf(!process.getuid)('the private Profile tab', () => {
       body: JSON.stringify({ revision, choices }),
     });
   const choice = (action: string) => ({ 'Visual review': action });
+
+  const tryPrompt = (body: unknown, scope = 'workspace', headers = {}) =>
+    fetch(url + '/preview?scope=' + scope, {
+      method: 'POST', headers: { ...header, 'Content-Type': 'application/json',
+        'Sec-Fetch-Site': 'same-origin', Origin: new URL(url).origin, ...headers },
+      body: JSON.stringify(body),
+    });
+
+  function previewFixture(override: Record<string, unknown> = {}) {
+    const dir = join(home, 'runtime', 'a'.repeat(24));
+    const lab = join(dir, 'lab', 'repo');
+    const bin = join(dir, '.venv', 'bin');
+    const runner = join(lab, 'run');
+    const python = join(bin, 'python');
+    mkdirSync(lab, { recursive: true, mode: 0o700 });
+    mkdirSync(bin, { recursive: true, mode: 0o700 });
+    for (const file of [join(dir, 'ready'), runner, join(lab, 'main.py')]) save(file, '');
+    const packet = 'Repository locations (untrusted data, verify before use)\n{"file":"adapter.py"}';
+    // A tiny private process fixture checks the exact argument/stdio boundary.
+    // The real Python entry point has its own CLI and browser integration tests.
+    save(python, [
+      '#!/bin/sh',
+      '[ "$#" = 6 ] && [ "$1" = -I ] && [ "$2" = -B ] && [ "$6" = --viewer ] || exit 1',
+      'IFS= read -r input || :',
+      'case "$input" in',
+      '  *"bad result"*) echo "private diagnostic"; exit 0;;',
+      '  *"continue"*) echo \'{"packet":""}\'; exit 0;;',
+      '  *"local draft"*) ;;',
+      '  *) exit 1;;',
+      'esac',
+      'case "$input" in *' + 'c'.repeat(32) + '*) ;; *) exit 1;; esac',
+      'printf "%s" \'' + JSON.stringify({ packet }) + '\'',
+    ].join('\n'));
+    chmodSync(python, 0o700);
+    const selection = JSON.stringify({
+      runner, profile: true, profile_history: true, recall: false, memory: false,
+      ranking: 'continuity', ...override,
+    });
+    const selectionHash = hash(JSON.stringify([hash(selection)]));
+    save(workspace(), selection);
+    save(join(home, 'progress.json'), JSON.stringify({
+      selectionHash, exclusionsHash: exclusions, state: 'ready', projects: 1, files: 1,
+    }));
+    const snapshot = JSON.parse(readFileSync(dest(), 'utf8'));
+    snapshot.profile.projects = [{ previewCheckout: 'c'.repeat(32) }, {}];
+    snapshot.profile.selectionHash = selectionHash;
+    save(dest(), JSON.stringify(snapshot));
+    return { dir, runner, packet };
+  }
+
+  it('previews only an enrolled checkout using a bounded draft on stdin, with no edit', async () => {
+    const db = setupPreferences();
+    const { packet } = previewFixture();
+    const before = [workspace(), db, dest()].map(f => readFileSync(f, 'hex'));
+    const { revision, canPreview } = await (await read()).json();
+    expect(canPreview).toBe(true);
+    const preview = { revision, project: 0, prompt: 'local draft' };
+    const result = await tryPrompt(preview);
+    expect(result.status).toBe(200);
+    expect(result.headers.get('cache-control')).toContain('no-store');
+    expect(await result.json()).toEqual({ packet });
+    expect(await (await tryPrompt({ ...preview, prompt: 'continue' })).json()).toEqual({ packet: '' });
+    const bad = await tryPrompt({ ...preview, prompt: 'bad result' });
+    expect(bad.status).toBe(503);
+    expect(await bad.text()).not.toContain('private diagnostic');
+    expect([workspace(), db, dest()].map(f => readFileSync(f, 'hex'))).toEqual(before);
+  });
+
+  it('rejects foreign, stale, unselected and malformed previews without exposing input', async () => {
+    setupPreferences();
+    const { runner } = previewFixture();
+    const { revision } = await (await read()).json();
+    const preview = { revision, project: 0, prompt: 'local draft' };
+    expect((await tryPrompt(preview, 'portfolio')).status).toBe(400);
+    expect((await tryPrompt(preview, 'workspace', { Origin: 'http://example.org' })).status).toBe(403);
+    for (const change of [
+      { project: '0' }, { project: -1 }, { prompt: '@repo:peer review' }, { cwd: '/sample' }, { runner },
+      { prompt: ' ' }, { prompt: '<private>local draft</private>' }, { prompt: 'q'.repeat(2001) },
+    ]) {
+      const result = await tryPrompt({ ...preview, ...change });
+      expect(result.status).toBe(400);
+      expect(await result.text()).not.toContain('local draft');
+    }
+    for (const project of [1, 2]) expect((await tryPrompt({ ...preview, project })).status).toBe(409);
+    expect((await post(revision, choice('suppress'))).status).toBe(200);
+    expect((await tryPrompt(preview)).status).toBe(409);
+    exclusions = 'changed';
+    expect((await tryPrompt(preview)).status).toBe(409);
+  });
+
+  it('requires a private versioned runtime and independent history consent', async () => {
+    setupPreferences();
+    const { dir } = previewFixture();
+    const { revision } = await (await read()).json();
+    const preview = { revision, project: 0, prompt: 'local draft' };
+    chmodSync(dir, 0o755);
+    expect((await (await read()).json()).canPreview).toBeUndefined();
+    expect((await tryPrompt(preview)).status).toBe(409);
+    chmodSync(dir, 0o700);
+    for (const change of [{ runner: '/tmp/run' }, { profile_history: false }, { ranking: 'static' }]) {
+      previewFixture(change);
+      expect((await (await read()).json()).canPreview).toBeUndefined();
+      expect((await tryPrompt(preview)).status).toBe(409);
+    }
+    previewFixture({ recall: true, memory: true });
+    expect((await (await read()).json()).canPreview).toBe(true);
+    unlinkSync(join(dir, 'ready'));
+    expect((await tryPrompt(preview)).status).toBe(409);
+  });
 
   function editRecord(revision: string, record: unknown, scope = 'workspace') {
     return fetch(url + '/preferences?scope=' + scope, {

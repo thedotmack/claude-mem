@@ -4,6 +4,7 @@ import { constants } from 'node:fs';
 import { lstat, open, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { installedPreview, previewPacket, validPreview } from './personal-profile-preview.js';
 import { ChangedProfile, localPreferences, validEdit } from './personal-profile-preferences.js';
 import { hasForwardedClientHeaders, hasLoopbackHostHeader, isLocalhost } from '../../../../server/middleware/request-auth-helpers.js';
 import { paths, expandTilde } from '../../../../shared/paths.js';
@@ -118,12 +119,19 @@ export function setupPersonalProfileRoutes(
   base = join(homedir(), '.claude-mem-lab', 'ri'),
   exclusions = currentExclusions,
 ): void {
-  const handle = async (req: Request, res: Response) => {
+  let previewBusy = false;
+  const handle = (action: 'read' | 'edit' | 'preview') => async (req: Request, res: Response) => {
     const asked = req.query.scope;
-    const writing = req.method === 'POST';
-    if (writing && (!asked || req.get('sec-fetch-site') !== 'same-origin'
+    const writing = action === 'edit';
+    const preview = action === 'preview';
+    if (action !== 'read' && (!asked || req.get('sec-fetch-site') !== 'same-origin'
       || req.get('origin') !== req.protocol + '://' + req.get('host'))) {
       res.status(403).json({ code: 'local_profile_only' });
+      return;
+    }
+    if (preview && (asked !== 'workspace' || Object.keys(req.query).length !== 1
+      || !req.is('application/json') || !validPreview(req.body))) {
+      res.status(400).json({ code: 'invalid_preview' });
       return;
     }
     if (writing && (!req.is('application/json') || !validEdit(req.body))) {
@@ -135,7 +143,7 @@ export function setupPersonalProfileRoutes(
       return;
     }
     try {
-      if (!writing && req.query.status === '1') {
+      if (action === 'read' && req.query.status === '1') {
         res.json({ progress: await workspaceProgress(base, exclusions) });
         return;
       }
@@ -168,13 +176,41 @@ export function setupPersonalProfileRoutes(
           res.json(preferences);
           return;
         }
+        const eligible = scope === 'workspace' && preferences && progress?.phase === 'ready'
+          && (progress.mode === 'preview' || progress.mode === 'continuity');
+        const runtime = eligible
+          ? await installedPreview(base, (await statusFile(join(base, 'workspace.json'))).data) : undefined;
+        if (preview) {
+          const { project, prompt, revision } = req.body;
+          const checkout = p.projects[project]?.previewCheckout;
+          if (!runtime || !preferences || preferences.revision !== revision || p.asOf > Date.now()
+            || typeof checkout !== 'string' || !/^[0-9a-f]{32}$/.test(checkout)) throw new ChangedProfile();
+          if (previewBusy) {
+            res.status(429).json({ code: 'preview_busy' });
+            return;
+          }
+          previewBusy = true;
+          try {
+            const packet = await previewPacket(base, runtime, {
+              checkout, prompt, selection: p.selectionHash, exclusions: p.exclusionsHash,
+            });
+            // A concurrent edit, deletion or change in eligibility invalidates
+            // even a successful result. Never release an older pin.
+            if (p.exclusionsHash !== exclusions() || p.selectionHash !== await selectionHash(base, scope)
+              || !(await snapshotPath(base, scope))
+              || (await localPreferences(dirname(file), p))?.revision !== revision) throw new ChangedProfile();
+            res.json({ packet });
+          } finally { previewBusy = false; }
+          return;
+        }
         if (preferences) {
           if (preferences.recordChoices) p.recordChoices = preferences.recordChoices;
           for (const [key, data] of Object.entries(preferences.reviews)) {
             Object.assign(p.graph.preferences[key], data);
           }
         }
-        res.json({ scope, available, profile: p, revision: preferences?.revision, progress });
+        res.json({ scope, available, profile: p, revision: preferences?.revision, progress,
+          canPreview: runtime ? true : undefined });
       } finally { await source.close(); }
     } catch (error) {
       if (error instanceof ChangedProfile) {
@@ -184,8 +220,9 @@ export function setupPersonalProfileRoutes(
       res.status(503).json({ code: 'profile_unavailable' });
     }
   };
-  app.get('/api/memory/profile', requireLocalProfile, handle);
+  app.get('/api/memory/profile', requireLocalProfile, handle('read'));
   const writes = express.Router();
-  writes.post('/preferences', requireLocalProfile, express.json({ limit: 4096 }), handle);
+  writes.post('/preferences', requireLocalProfile, express.json({ limit: 4096 }), handle('edit'));
+  writes.post('/preview', requireLocalProfile, express.json({ limit: 16384 }), handle('preview'));
   app.use('/api/memory/profile', writes);
 }

@@ -641,6 +641,34 @@ class Continuity(unittest.TestCase):
         self.assertEqual(status["last_scan"]["episodes"]["with_indexed_files"], 3)
         before = (base / "workspace.json").read_bytes()
         q = b"Continue where we left off."
+        workspace = json.loads(view.read_text())["profile"]
+        self.assertNotIn("previewCheckout", profile["projects"][0])
+        self.assertNotIn(self.root, view.read_text())
+
+        def preview(**changes):
+            entry = {
+                "checkout": workspace["projects"][0]["previewCheckout"],
+                "selection": workspace["selectionHash"],
+                "exclusions": workspace["exclusionsHash"],
+                "prompt": q.decode(),
+            }
+            packet = run(
+                "preview", "--viewer", data=json.dumps(entry | changes).encode()
+            )
+            return json.loads(packet)["packet"]
+
+        self.assertEqual(preview(), "")
+        for changed in [
+            {"checkout": "f" * 32},
+            {"selection": "mismatch"},
+            {"exclusions": "different"},
+            {"cwd": self.root},
+            {"prompt": "@repo:other inspect this"},
+            {"prompt": "t" * 2001},
+        ]:
+            with self.assertRaises(subprocess.CalledProcessError) as rejected:
+                preview(**changed)
+            self.assertEqual(rejected.exception.output, b"")
         self.assertIn(b"No additional context", run("preview", data=q))
         run("evidence", "pin", "1", "--workspace")
         for _ in range(2):
@@ -648,6 +676,9 @@ class Continuity(unittest.TestCase):
             self.assertIn(b"Automatic recall is off", result)
             self.assertIn(b"adapter.py", result)
             self.assertNotIn(b"Preserve cursor", result)
+            self.assertEqual(preview(), result.decode().split("\n", 1)[1].rstrip())
+        self.assertEqual(preview(prompt="<private>continue</private>"), "")
+        self.assertIn("adapter.py", preview(prompt="Where is adapter implemented?"))
         self.assertNotIn(
             b"adapter.py", run("preview", data=b"<private>continue</private>")
         )
@@ -666,6 +697,9 @@ class Continuity(unittest.TestCase):
         self.assertIn(b"No additional context", run("preview", data=q))
         run("enable", self.root, "--profile", "--no-watch", "--foreground", "--exact")
         restricted = json.loads(view.read_text())["profile"]
+        self.assertNotIn("previewCheckout", restricted["projects"][0])
+        with self.assertRaises(subprocess.CalledProcessError):
+            preview()
         self.assertEqual(restricted["graph"]["preferences"], {})
 
     def test_cli(self):
