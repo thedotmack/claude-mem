@@ -73,6 +73,8 @@ The visible workspace polls only aggregate counters after initial loading. A mil
 
 ## Preference feedback in Memory
 
+Long sessions create more opportunities for two unrelated requests to co-occur. The report counts a joint request only when both positive edges share a session, prompt ID and timestamp. It counts each session once, excludes any session opposing either category and preserves an example of each kind of overlap when available. A pair never confirms a preference or changes delivery.
+
 The profile checks how much a suggested pattern relies on records with unknown authorship. It repeats the same recency, session, day and disagreement checks using only main-thread support while preserving all contrary votes. If the pattern depends on older records, Overview explains the uncertainty and leaves it out of the two leading suggestions unless explicitly confirmed. Review choices, the context policy and the underlying counts are unchanged.
 
 Wording groups explain which rule produced a suggestion without copying the matching substring. A pull request match, for example, can span an arbitrary private identifier between a verb and the object. The evidence row stores fixed rule keys and the source marker. The report decodes known keys only. It counts each supporting session once per category and separately counts sessions with just that category. A negative request takes precedence. A later direct veto within one prompt also blocks a positive vote. If any supporting request lacks a valid basis, the breakdown is withheld until the next build. Session attribution is limited to the main thread or unknown authorship. Neither establishes who typed the request.

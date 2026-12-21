@@ -317,6 +317,8 @@ With GitHub connected the first command uses the existing approved indexes. The 
 
 ### Correct or clear a profile
 
+**Distinguish a combined request from a long session.** In **Workflow → Which requests appear together?**, compare the number of sessions containing both categories with the number where a single short request matched both. An example with two prompt IDs shows separate requests. Either category may recur during a session. A shared session alone cannot establish an instruction to apply both preferences together.
+
 **See why a preference appeared.** Expand **Evidence and controls → What matched** to see the wording categories behind the suggestion. A session can match several categories. “Only matching category” counts sessions where no other wording for this preference matched. Main-thread matches are separate from sessions supported only by older records with no author marker. The label on a request is a built-in category. A person can approve one step without authorizing future actions.
 
 **Check where a request recurs.** In **Memory → Profile → Overview → Working preferences**, open **Where this came up**. Compare the number of supporting sessions with the subset that had file activity in the same turn. Each group links to its project, latest matching request and file record. Contrary examples appear alongside supporting ones. A session can touch several projects in different turns. Project counts can therefore overlap. A request repeated in one folder may be a local convention. Review each suggestion before applying it across an enrolled workspace.

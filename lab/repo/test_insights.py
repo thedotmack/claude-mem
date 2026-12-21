@@ -581,6 +581,38 @@ class Insights(unittest.TestCase):
             [pair[k] for k in ("a", "b", "count", "ab", "ba")], ["A", "B", 3, 2, 2]
         )
         self.assertEqual({r[1] for r in pair["examples"]}, {"10", "21", "30"})
+        self.assertEqual(pair["sameRequest"], 0)
+
+    def test_one_message_overlap_is_distinct_from_a_shared_session(self):
+        from insights import recurring_pairs
+
+        for sid in range(1, 9):
+            for label, ref in (("A", sid * 10), ("B", sid * 10 + 1)):
+                self.stage.add(
+                    "prompt", ref, "self", "requested", label, sid, self.at + sid
+                )
+            if sid in (1, 2):
+                # Several later joint matches still count only once.
+                for pid in (sid * 10 + 2, sid * 10 + 3):
+                    for label in ("A", "B"):
+                        self.stage.add(
+                            "prompt",
+                            pid,
+                            "self",
+                            "requested",
+                            label,
+                            sid,
+                            self.at + sid + pid - sid * 10,
+                        )
+        self.stage.add("prompt", 24, "self", "requested", "B", 2, self.at + 8, -1)
+        self.stage.add("prompt", 90, "self", "requested", "A", 8, self.now + 1)
+        self.stage.add("prompt", 90, "self", "requested", "B", 8, self.now + 1)
+        self.finish()
+        [pair] = recurring_pairs(self.c, self.now)
+        self.assertEqual((pair["count"], pair["sameRequest"]), (7, 1))
+        self.assertEqual(len(pair["examples"]), 4)
+        self.assertEqual([r[1] for r in pair["examples"] if r[1] == r[2]], ["13"])
+        self.assertNotIn("23", [r[1] for r in pair["examples"]])
 
     def test_checkout_relationships_stop_at_the_nearest_boundary(self):
         from personal import relate_checkouts

@@ -1995,11 +1995,13 @@ export function mountProfile(root, D, options = {}) {
           " sessions with short requests, these combinations occurred in at least three.</p>" +
           pairs
             .slice(0, all ? pairs.length : 3)
-            .map(({ a, b, count, ab, ba, examples }, i) => {
+            .map(({ a, b, count, ab, ba, sameRequest, examples }, i) => {
               if (profiles[a].frequency > profiles[b].frequency) {
                 [a, b] = [b, a];
                 [ab, ba] = [ba, ab];
+                examples = examples.map(([day, first, second]) => [day, second, first]);
               }
+              const breakdown = Number.isInteger(sameRequest) && sameRequest >= 0 && sameRequest <= count;
               return (
                 "<details " +
                 (i ? "" : "open ") +
@@ -2017,18 +2019,24 @@ export function mountProfile(root, D, options = {}) {
                 esc(a) +
                 "” also asked for “" +
                 esc(b) +
-                "”. The latter appeared in " +
+                "”. “" + esc(b) + "” appeared in " +
                 n(profiles[b].frequency) +
-                " sessions overall.</p><p>In " +
-                n(ab) +
-                ", the first request preceded the second. In " +
-                n(ba) +
-                ", the reverse happened. Both can happen in one session.</p>" +
+                " sessions overall.</p>" +
+                (breakdown ? '<p class="requestOverlap">' +
+                  (sameRequest
+                    ? "<b>" + n(sameRequest) + " of " + n(count) + " sessions</b> included both categories in a single request." +
+                      (sameRequest === count ? "" : " The remaining matches came from separate requests.")
+                    : "<b>Separate requests only.</b> No short request in these sessions matched both categories.") +
+                  "</p>" : "") +
+                (ab || ba ? "<p>Across separate requests, “" + esc(a) + "” came before “" +
+                  esc(b) + "” in " + n(ab) + (ab === 1 ? " session" : " sessions") +
+                  " and after it in " + n(ba) + ". Both orders can occur in one session.</p>" : "") +
                 examples
                   .map(
                     ([day, id, other]) =>
                       "<p><small>" +
                       esc(day) +
+                      (breakdown ? (id === other ? " · Same request" : " · Separate requests") : "") +
                       " · " +
                       [...new Set([id, other])]
                         .map((r) => cite("p" + r))

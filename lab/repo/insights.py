@@ -767,22 +767,36 @@ def recurring_pairs(c, now):
         if len(common) < 3:
             continue
         ab = ba = 0
-        examples = []
+        shared = []
+        separate = []
         for sid in common:
             _, ta, ra = left[sid][0]
             _, tb, rb = right[sid][0]
             ab += ta < right[sid][-1][1]
             ba += tb < left[sid][-1][1]
-            examples.append((max(ta, tb), ra, rb))
+            # A single prompt has the same source ID and timestamp on both
+            # edges. Equal timestamps alone do not identify one request.
+            together = set(left[sid]).intersection(right[sid])
+            if together:
+                _, at, ref = max(together)
+                shared.append((at, ref, ref))
+            else:
+                separate.append((max(ta, tb), ra, rb))
+        # Keep an inspectable example for both categories when both exist.
+        shared.sort(reverse=True)
+        separate.sort(reverse=True)
+        examples = shared[:1] + separate[:1]
+        examples += sorted(shared[1:] + separate[1:], reverse=True)[: 4 - len(examples)]
         result.append(
             {
                 "a": a,
                 "b": b,
                 "count": len(common),
+                "sameRequest": len(shared),
                 "ab": ab,
                 "ba": ba,
                 "examples": [
-                    [date(at), x, y] for at, x, y in sorted(examples, reverse=True)[:4]
+                    [date(at), x, y] for at, x, y in sorted(examples, reverse=True)
                 ],
             }
         )

@@ -713,6 +713,11 @@ async function verify(browser, width, bundle) {
     } };
     portfolio.citations.p9001 = {at: 4000, signals: [["Visual review", 1]], next: ["o9101"],
       wording: {"Visual review": ["legacy", ["Screenshot"]]}};
+    portfolio.citations.p9001.signals.push(["Review before changing", 1]);
+    portfolio.practicePairs = [{
+      a: "Visual review", b: "Review before changing", count: 3, ab: 2, ba: 0,
+      sameRequest: 1, examples: [["1970-01-01", "9001", "9001"]],
+    }];
     portfolio.citations.p9002 = {at: 7000, signals: [["Visual review", -1]], next: ["o9102"]};
     portfolio.citations.o9101 = {at: 4010, basis: "file", kind: "change", editable: true,
       projects: [0], previous: ["p9001"]};
@@ -760,6 +765,13 @@ async function verify(browser, width, bundle) {
     assert.equal(await proof.locator("[data-cite]").count(), 4);
     assert.ok(await bridge.isEnabled());
     assert.equal(edits.length, initialEdits);
+    const joint = page.locator(".patternPair");
+    assert.match(await joint.innerText(), /1 of 3 sessions.*single request/);
+    assert.match(await joint.innerText(), /came before.*in 2 sessions/);
+    assert.equal(await joint.locator('[data-cite="p9001"]').count(), 1);
+    await joint.locator('[data-cite="p9001"]').click();
+    assert.match(await page.locator("#receipt").innerText(), /Review before changing/);
+    await page.keyboard.press("Escape");
     const comparison = page.locator("#practiceComparison");
     assert.match(await comparison.innerText(), /2 of 10 sessions \(20%\).*4 of 40 sessions \(10%\)/);
     await comparison.locator("button").click();
@@ -795,11 +807,14 @@ async function verify(browser, width, bundle) {
     // A changed project attribution invalidates the entire summary.
     portfolio.citations.o9102.projects = [1];
     delete portfolio.citations.p9001.wording;
+    portfolio.practicePairs[0].sameRequest = 0;
+    portfolio.practicePairs[0].examples = [];
     await page.goBack();
     await bridge.waitFor();
     assert.match(await proof.innerText(), /Rebuild this profile/);
     assert.equal(await proof.locator("[data-cite]").count(), 0);
     assert.equal(await wording.count(), 0);
+    assert.match(await joint.innerText(), /Separate requests only/);
     assert.doesNotMatch(await choice.innerText(), /below the evidence threshold/);
     await page.goForward();
     await active("Overview");
