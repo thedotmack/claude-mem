@@ -5870,7 +5870,7 @@ __export(request_judge_exports, {
 import { readFileSync as readFileSync9 } from "node:fs";
 import { join as join10 } from "node:path";
 function packageVersion() {
-  if (true) return "17.18.0";
+  if (true) return "17.18.1";
   try {
     return JSON.parse(readFileSync9(new URL("../../../package.json", import.meta.url), "utf8")).version || "0.0.0-dev";
   } catch {
@@ -7577,9 +7577,10 @@ function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now(), pri
       const previous = details.previousReview;
       const amendSince = previous && reviewIsCurrent(previous, keys, 0) ? previous.reviewedThrough : null;
       const since2 = amendSince ? Date.parse(amendSince) : 0;
-      const observations = db().prepare(`SELECT o.id, o.type, o.title, o.subtitle, ${asMs("o.created_at_epoch")} AS created_at_epoch FROM observations o
+      const observationTime = asMs("o.created_at_epoch");
+      const observations = db().prepare(`SELECT o.id, o.type, o.title, o.subtitle, ${observationTime} AS created_at_epoch FROM observations o
         JOIN sdk_sessions s ON o.memory_session_id = s.memory_session_id
-        WHERE s.platform_source = ? AND s.content_session_id = ? AND o.created_at_epoch > ? ORDER BY created_at_epoch, o.id`);
+        WHERE s.platform_source = ? AND s.content_session_id = ? AND ${observationTime} > ? ORDER BY created_at_epoch, o.id`);
       const conversations = details.conversations.map((conversation2) => {
         const [, platform, sessionId] = JSON.parse(conversation2.conversationKey);
         return {
