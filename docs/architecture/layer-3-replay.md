@@ -126,6 +126,15 @@ contributing event and cites the quantity and qualifying action together.
 The worker checks the references and computes the sum. Distinguishing two
 accounts of one event from two independent events still requires judgment.
 
+A null quantity excludes an entire event from a sum. The worker accepts it
+only when the original event is a single explicit exclusion or duplicate
+statement and all linked findings in the pass reproduce it verbatim. The
+observer must cite the finding and copy the phrase establishing exclusion.
+If one event reports completed work for one service and excludes another,
+the completed work still counts. The worker withholds the total if it cannot
+verify the contribution or the exclusion, including when the wording falls
+outside the supported English patterns or a note paraphrases the exclusion.
+
 In the report, `reusedIds` identifies saved notes, `revisitedEventIds` identifies
 events sent for extraction, and `newFindingIndexes` points into `findings`.
 Use `matched` to distinguish evidence for the answer from other candidates.

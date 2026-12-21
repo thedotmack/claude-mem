@@ -784,3 +784,33 @@ it('uses scoped title hints only for ordinary synthesis and withholds uncited pr
     index: 0, text: 'Connection failure', sourceEventIds: [eventId], evidence: [], sourceTitles: ['Deployment West'],
   }] });
 });
+
+it('never discards completed work when a different subject in the same event was excluded', async () => {
+  const positive = 'Atlas processed 13 jobs.';
+  const excluded = 'Hera was excluded from the run.';
+  const mixed = positive + ' ' + excluded;
+  for (const [original, notes, quantity, expected] of [
+    [mixed, [mixed], null, null],
+    [mixed, [excluded], null, null],
+    [mixed, [excluded, positive], null, null],
+    [excluded + ' ' + positive, [excluded], null, null],
+    ['Atlas completed 13 jobs, but ' + excluded, [excluded], null, null],
+    [mixed, [positive, excluded], 13, 27],
+  ] as const) {
+    saveArchivedTurn(store.db, { sessionDbId, promptNumber: 1, events: [
+      { role: 'tool_result', text: 'West processed 14 jobs.' },
+      { role: 'tool_result', text: original },
+    ] });
+    const [west, other] = readArchivedTurn(store.db, scope()).events;
+    const findings = [west.text, ...notes].map((text, i) => ({
+      text, evidence: [{ eventId: i === 0 ? west.eventId : other.eventId, quote: text }], sourceObservationIds: [],
+    }));
+    observe.mockResolvedValueOnce(JSON.stringify({ ...plan, sumUnit: 'jobs' }))
+      .mockResolvedValueOnce(JSON.stringify({ findings }))
+      .mockResolvedValueOnce(JSON.stringify({ quantities: [
+        { eventId: west.eventId, quantity: 14, matched: [0] },
+        { eventId: other.eventId, quantity, matched: [1], ...(quantity === null && { qualifier: 'excluded from the run' }) },
+      ] }));
+    expect(await run('--dynamic', '--apply', '--question', 'How many jobs were processed?')).toMatchObject({ count: expected });
+  }
+});
