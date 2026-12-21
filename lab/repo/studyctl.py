@@ -55,12 +55,16 @@ def coverage(roots, *, base=BASE, until=None):
     totals = {"claude": 0, "codex": 0, "other": 0}
     active = {key: set() for key in totals}
     with closing(memory()) as c:
+        # Match the viewer's legacy seconds and default Claude source. Use
+        # two indexable ranges and preserve fractions at both window edges.
         for cwd, project, client, copies in c.execute(
-            """select cwd,project,platform_source,
+            """select cwd,project,coalesce(platform_source,'claude'),
                       count(*) over (partition by content_session_id)
-               from sdk_sessions where started_at_epoch>=? and started_at_epoch<?
+               from sdk_sessions
+               where ((started_at_epoch>=? and started_at_epoch<?)
+                   or (started_at_epoch>=? and started_at_epoch<?))
                and coalesce(content_session_id,'')<>''""",
-            (start, end),
+            (start, end, start / 1000, end / 1000),
         ):
             cwd = recorded_path(None, cwd)
             root = locate(cwd, selected)

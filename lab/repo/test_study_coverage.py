@@ -87,6 +87,32 @@ class StudyCoverage(unittest.TestCase):
         self.assertEqual(result["roots"], 2)
         self.assertEqual(result["active_roots"]["codex"], 2)
 
+    def test_legacy_seconds_share_the_window_and_duplicate_check(self):
+        end = END + 500
+        start = end - 14 * DAY
+        cases = [
+            ("before", start // 1000, "claude"),
+            ("at_start", start / 1000, "claude"),
+            ("inside", start // 1000 + 1, None),
+            ("last_second", end // 1000, "claude"),
+            ("at_end", end / 1000, "claude"),
+            ("after", end // 1000 + 1, "claude"),
+            ("both_units", END, "claude"),
+            ("both_units", END // 1000, "claude"),
+        ]
+        with closing(sqlite3.connect(self.db)) as c, c:
+            c.executemany(
+                "insert into sdk_sessions values(?,?,?,?,?)",
+                [
+                    (str(self.second), "example", client, uid, at)
+                    for uid, at, client in cases
+                ],
+            )
+        result = coverage([str(self.second)], until=end)
+        self.assertEqual(
+            result["recorded_starts"], {"claude": 3, "codex": 1, "other": 0}
+        )
+
     def test_requires_explicit_permitted_roots_or_enabled_trial(self):
         self.enabled.unlink()
         for roots in ([], [""], [str(self.home)], [str(self.root / "alias")]):

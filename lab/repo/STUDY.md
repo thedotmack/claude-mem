@@ -14,7 +14,7 @@ Use the source checkout to see whether recent sessions actually started in the p
 
 This read-only check uses the configured local Claude-Mem database. It counts recorded starts and active checkouts by client over the last 14 days. It reads session metadata only, emits no identifiers, and leaves hooks and enrollment unchanged. It skips ambiguous session IDs within the window, known evaluation namespaces, excluded locations and unselected nested checkouts. The check requires permitted roots and respects the recall pause.
 
-Look at the Claude count before choosing a sample size. Codex activity can explain a busy project with zero enrollments. Even a recorded Claude start may be automated, resumed or otherwise ineligible. Missing capture can also produce a zero. These numbers measure potential coverage only. Keep a frozen trial intact when designing a study for a different client or set of folders.
+The check includes both seconds and milliseconds. Like the viewer, it groups records with a null platform under Claude. Look at the Claude count before choosing a sample size. Codex activity can explain a busy project with zero enrollments. Even a recorded Claude start may be automated, resumed or otherwise ineligible. Missing capture can also produce a zero. These numbers measure potential coverage only. Keep a frozen trial intact when designing a study for a different client or set of folders.
 
 ## Enrollment and control
 
