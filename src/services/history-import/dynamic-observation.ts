@@ -210,6 +210,15 @@ function mentionsQuantity(text: string, quantity: number) {
   return amounts(text).includes(quantity);
 }
 
+// The sum format allows one contribution per event. A short quote (or
+// saved note) can hide a second one, even if both have the same value.
+function soleContribution(source: string, quantity: number) {
+  // In "Attempt 1 saw 3 timeouts" only 3 is a contribution.
+  const label = /^(?:attempt|run|build|batch|job|step) +\d+ +(?=(?:saw|reported|logged|recorded|processed|completed)\b)/iu;
+  const values = amounts(source.trimStart().replace(label, ''));
+  return values.length === 1 && values[0] === quantity;
+}
+
 // Check every value independently, even when the question isn't a total.
 // A short exact quote might be a substring of a version or a larger number.
 // Saved findings have no quotes, so check against the scoped events already
@@ -282,6 +291,7 @@ function sumBySource(reply: z.infer<typeof sumReply>, findings: Finding[], resul
           (item.sourceEventIds.length !== 1 || item.text.trim() !== source))) return null;
       continue;
     }
+    if (!filtered && !soleContribution(events.get(eventId) ?? '', quantity)) return null;
     if (filtered && !matched.some(i => !mentionsQuantity(findings[i].text, quantity))) {
       if (!qualifier || !phrase || mentionsQuantity(qualifier, quantity)) return null;
     }

@@ -661,6 +661,58 @@ it('counts an original result once even when a saved assistant note repeats it',
   expect(await ask([{ ...repeated, qualifier: 'Atlas' }], true)).toMatchObject({ count: null });
 });
 
+it('withholds a partial total even when one citation covers the only tool result', async () => {
+  const atlas = 'Atlas restarted 7 workers.';
+  const hera = 'Hera restarted 13 workers.';
+  for (const [second, quotes] of [
+    [hera, [atlas, hera]],
+    [hera, [atlas]],
+    ['Hera restarted 7 workers.', [atlas]],
+    ['Hera restarted thirteen workers.', [atlas]],
+  ] as const) {
+    saveArchivedTurn(store.db, { sessionDbId, promptNumber: 1, events: [
+      { role: 'tool_result', text: atlas + ' ' + second },
+      { role: 'assistant', text: atlas },
+    ] });
+    const { eventId } = readArchivedTurn(store.db, scope()).events[0];
+    const findings = quotes.map(text => ({ text, evidence: [{ eventId, quote: text }], sourceObservationIds: [] }));
+    observe.mockResolvedValueOnce(JSON.stringify({ ...plan, sumUnit: 'workers' }))
+      .mockResolvedValueOnce(JSON.stringify({ findings }))
+      .mockResolvedValueOnce(JSON.stringify({ quantities: [{ eventId, quantity: 7, matched: [0] }] }));
+    expect(await run('--dynamic', '--apply', '--question', 'How many workers restarted in total?'))
+      .toMatchObject({ calls: 3, answer: null, count: null, matched: [], quantities: [] });
+  }
+});
+
+it('checks the full event behind a saved excerpt but preserves a qualified subtotal', async () => {
+  const text = 'Atlas restarted 7 workers.';
+  saveArchivedTurn(store.db, { sessionDbId, promptNumber: 1, events: [
+    { role: 'tool_result', text: text + ' Hera restarted 13 workers.' },
+  ] });
+  const { eventId } = readArchivedTurn(store.db, scope()).events[0];
+  const note = saveMetaObservation(store.db, { projects: ['builds'], text, sourceEventIds: [eventId], sourceObservationIds: [] });
+  for (const filtered of [false, true]) {
+    observe.mockResolvedValueOnce(JSON.stringify({ ...plan, sumUnit: 'workers', filtered, revisitEventIds: [] }))
+      .mockResolvedValueOnce(JSON.stringify({ quantities: [{ eventId, quantity: 7, matched: [0], qualifier: 'Atlas' }] }));
+    const question = filtered ? 'How many workers did Atlas restart?' : 'How many workers restarted in total?';
+    expect(await run('--dynamic', '--apply', '--question', question))
+      .toMatchObject({ calls: 2, reusedIds: [note.id], revisitedEventIds: [], count: filtered ? 7 : null });
+  }
+});
+
+it('does not use the number in a source label as its contribution', async () => {
+  const text = 'Batch 2 processed 1,000 jobs.';
+  saveArchivedTurn(store.db, { sessionDbId, promptNumber: 1, events: [{ role: 'tool_result', text }] });
+  const { eventId } = readArchivedTurn(store.db, scope()).events[0];
+  for (const quantity of [2, 1000]) {
+    observe.mockResolvedValueOnce(JSON.stringify({ ...plan, sumUnit: 'jobs' }))
+      .mockResolvedValueOnce(JSON.stringify([{ text, evidence: [{ eventId, quote: text }], sourceObservationIds: [] }]))
+      .mockResolvedValueOnce(JSON.stringify({ quantities: [{ eventId, quantity, matched: [0] }] }));
+    expect(await run('--dynamic', '--apply', '--question', 'How many jobs were processed in total?'))
+      .toMatchObject({ count: quantity === 2 ? null : 1000 });
+  }
+});
+
 it('still totals conversational sources when a turn has no tool results', async () => {
   saveArchivedTurn(store.db, { sessionDbId, promptNumber: 1, events: [
     { role: 'user', text: 'Atlas completed 14 jobs.' },
