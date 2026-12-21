@@ -190,6 +190,17 @@ export function classifyClaudeError(err: unknown): ClassifiedProviderError {
   const message = err instanceof Error ? err.message : String(err);
   const errAny = err as { name?: string; status?: number; error?: { type?: string }; body?: unknown };
 
+  // The observer working directory cannot be created: the data dir is a file,
+  // sits under one, or is not writable (ensureObserverSessionsDir). Retrying
+  // cannot fix that, so it is a setup problem. The CLI's own
+  // `Path "..." does not exist` result is deliberately NOT matched here:
+  // telemetry shows it once per install and never again (occurrence_count 1
+  // across 13.10-13.25), so parking Claude starts behind the setup cooldown
+  // for it would cost more than the retry.
+  if (message.startsWith(`${OBSERVER_WORKING_DIRECTORY_ERROR_PREFIX}: `)) {
+    return new ClassifiedProviderError(message, { kind: 'setup_required', code: OBSERVER_DIR_UNUSABLE_CODE, cause: err });
+  }
+
   // Executable / spawn issues — unrecoverable, no point retrying. EINVAL is the
   // shape modern Node raises when the SDK spawns a Windows .cmd/.bat shim
   // (e.g. a codex or uv shim reached via CLAUDE_CODE_PATH) without a shell.
@@ -203,17 +214,6 @@ export function classifyClaudeError(err: unknown): ClassifiedProviderError {
     message.startsWith('spawn ')
   ) {
     return new ClassifiedProviderError(message, { kind: 'setup_required', cause: err });
-  }
-
-  // The observer working directory cannot be created: the data dir is a file,
-  // sits under one, or is not writable (ensureObserverSessionsDir). Retrying
-  // cannot fix that, so it is a setup problem. The CLI's own
-  // `Path "..." does not exist` result is deliberately NOT matched here:
-  // telemetry shows it once per install and never again (occurrence_count 1
-  // across 13.10-13.25), so parking Claude starts behind the setup cooldown
-  // for it would cost more than the retry.
-  if (message.startsWith(`${OBSERVER_WORKING_DIRECTORY_ERROR_PREFIX}: `)) {
-    return new ClassifiedProviderError(message, { kind: 'setup_required', code: OBSERVER_DIR_UNUSABLE_CODE, cause: err });
   }
 
   // Anthropic auth failures.
