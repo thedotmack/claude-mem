@@ -5,6 +5,7 @@ import os
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -582,6 +583,98 @@ class Continuity(unittest.TestCase):
         self.assertTrue(send(86402))
         with closing(sqlite3.connect(self.directory / "offers.sqlite")) as c:
             self.assertNotIn("example", "\n".join(c.iterdump()))
+
+    def test_local_setup_asks_separately_before_reading_parent_file_records(self):
+        dest = self.home / ".claude-mem"
+        dest.mkdir()
+        with closing(sqlite3.connect(dest / "claude-mem.db")) as other:
+            self.m.backup(other)
+            other.execute("update sdk_sessions set cwd=? where id>1", (str(self.home),))
+            other.execute(
+                "update observations set files_modified=? where id>1",
+                ('["demo/adapter.py"]',),
+            )
+            other.execute(
+                "update observations set files_read=? where id=3", ('["outside.py"]',)
+            )
+            other.execute(
+                "update observation_files set path='demo/adapter.py' where observation_id>1"
+            )
+            other.commit()
+        base = self.home / ".claude-mem-lab" / "ri"
+        env = dict(os.environ, HOME=str(self.home), CMEM_REPO_HOME=str(base))
+        lab = Path(__file__).resolve().parent
+        view = base / "personal" / "workspace" / "viewer.json"
+
+        def setup(include):
+            answers = (["y"] if view.exists() else []) + [
+                self.root,
+                "n",
+                "y",
+                "y",
+                include,
+                "n",
+            ]
+            # Run the same one-shot indexing pass synchronously in an isolated
+            # process. Never leave a watcher behind if a question changes.
+            script = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import workspace
+def finish():
+    assert workspace.settings()["watch"] is False
+    workspace.maintain()
+workspace.launch = finish
+workspace.cli(["setup"])
+"""
+            result = subprocess.check_output(
+                [sys.executable, "-I", "-c", script, str(lab)],
+                env=env,
+                cwd=self.repo,
+                input=("\n".join(answers) + "\n").encode(),
+                timeout=15,
+            )
+            self.assertIn(b"parent folder", result)
+            self.assertIn(b"stay in the local profile", result)
+            cfg = json.loads((base / "workspace.json").read_bytes())
+            self.assertTrue(cfg["profile_history"])
+            self.assertFalse(cfg["recall"] or cfg["memory"] or cfg["watch"])
+            self.assertEqual(cfg["parent_history"], include == "y")
+            return json.loads(view.read_bytes())["profile"]
+
+        initial = setup("")
+        self.assertFalse(initial["fileHistory"]["parentHistory"])
+        self.assertEqual(initial["fileHistory"]["records"], 1)
+        self.assertEqual(initial["fileHistory"]["parent"], 0)
+        subprocess.check_output(
+            [str(lab / "run"), "deepwiki", "evidence", "hide", "1", "--workspace"],
+            env=env,
+            cwd=self.repo,
+            timeout=15,
+        )
+        expanded = setup("y")
+        self.assertEqual(expanded["recordChoices"]["1"]["action"], "hide")
+        self.assertTrue(expanded["fileHistory"]["parentHistory"])
+        self.assertEqual(expanded["fileHistory"]["records"], 1)
+        self.assertEqual(expanded["fileHistory"]["parent"], 1)
+        self.assertEqual(expanded["citations"]["o2"]["via"], "parent")
+        self.assertNotIn("o3", expanded["citations"])
+        self.assertNotIn("viewer", expanded["citations"]["o2"])
+        self.assertFalse((base / "trial.sqlite").exists())
+        self.assertFalse((view.parent / "offers.sqlite").exists())
+
+        subprocess.check_output(
+            [str(lab / "run"), "deepwiki", "evidence", "pin", "2", "--workspace"],
+            env=env,
+            cwd=self.repo,
+            timeout=15,
+        )
+        restricted = setup("")
+        self.assertEqual(restricted["fileHistory"]["records"], 0)
+        self.assertNotIn("o2", restricted["citations"])
+        self.assertEqual(restricted["recordChoices"]["1"]["action"], "hide")
+        self.assertNotIn("2", restricted["recordChoices"])
+        self.assertFalse(profile_graph.pin_proofs(view.parent))
 
     def test_local_profile_history_is_independent_of_recall(self):
         dest = self.home / ".claude-mem"

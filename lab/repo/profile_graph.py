@@ -352,7 +352,7 @@ def command(directory, args):
         print(json.dumps(controls(c), indent=2))
 
 
-def forget(directory, *, reviews=False):
+def forget(directory, *, reviews=False, withdraw_parent=False):
     """Invalidate generated evidence and exports, preserving original sources."""
     directory = Path(directory)
     if not directory.exists():
@@ -378,10 +378,22 @@ def forget(directory, *, reviews=False):
     (directory / "offers.sqlite").unlink(missing_ok=True)
     if (directory / "profile.sqlite").is_file():
         with database(directory) as c, c:
+            if withdraw_parent:
+                # Same enrollment, narrower history. Keep explicit suppressions
+                # and pins with direct checkout evidence. A parent pin must not
+                # reappear if the user later re-enables that source.
+                c.execute("""delete from record_choices where action='pin' and not exists(
+                    select 1 from evidence e join pin_proof p on p.ref=record_choices.ref
+                    where e.source='file event' and e.ref=cast(record_choices.ref as text)
+                    and e.at=record_choices.at and e.basis='checkout/'||p.fingerprint)""")
+                c.execute(
+                    "delete from pin_proof where ref not in (select ref from record_choices where action='pin')"
+                )
+            else:
+                c.execute("delete from record_choices")
+                c.execute("delete from pin_proof")
             c.execute("delete from evidence")
             c.execute("delete from metadata")
-            c.execute("delete from record_choices")
-            c.execute("delete from pin_proof")
             if reviews:
                 c.execute("delete from preferences")
 

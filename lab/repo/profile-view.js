@@ -1938,7 +1938,16 @@ export function mountProfile(root, D, options = {}) {
     }
     function linkedActivity(detailed = false) {
       const h = D.fileHistory;
-      if (!h?.records) return "";
+      if (!h?.records) {
+        if (!D.localOnly || !h || detailed) return "";
+        return card(
+          "<h2>No file history matched these checkouts yet</h2><p>" +
+          (h.parentHistory
+            ? "History from parent folders is enabled. Each file record must point to one selected checkout."
+            : "Only sessions started inside the selected checkouts are included. If you usually open Claude one folder higher, setup offers a separate option to include parent-folder file history.") +
+          "</p><p>New work can appear after the next scan. Existing session history stays in Memory.</p>",
+        );
+      }
       const projects = [...P]
         .filter((p) => p.linkedRecords)
         .sort((a, b) => b.linkedRecords - a.linkedRecords);
@@ -1954,9 +1963,10 @@ export function mountProfile(root, D, options = {}) {
             " sessions</h2><p>One session accounts for " +
             spike +
             " of these records. A long session can produce many references to the same file. That alone is weak evidence of a lasting preference.</p>" +
-            "<p>" +
-            n(h.parent) +
-            " records came from a parent folder. Every file reference in each of those records identified one enrolled checkout. Parent prompts and titles stay outside this view.</p>" +
+            (h.parentHistory === false
+              ? "<p>Parent-folder history is off. Only sessions opened in these checkouts contribute file records.</p>"
+              : "<p>" + n(h.parent) +
+                " records came from a parent folder. Every file reference in each of those records identified one enrolled checkout. Parent prompts and titles stay outside this view.</p>") +
             bars(
               rank(h.roles).map(([k, v]) => [
                 {

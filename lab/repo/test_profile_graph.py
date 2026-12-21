@@ -160,6 +160,42 @@ class ProfileGraph(unittest.TestCase):
             self.assertFalse(graph.summary(c, 500)[label]["paused"])
             self.assertTrue(graph.controls(c)[label]["confirmed"])
 
+    def test_withdrawing_parent_evidence_keeps_only_direct_pins_and_suppressions(self):
+        with graph.database(self.directory) as c:
+            stage = graph.Staging(c)
+            for ref, source in [
+                (1, "checkout"),
+                (2, "parent"),
+                (3, "checkout"),
+                (4, "checkout"),
+            ]:
+                stage.add(
+                    "file event",
+                    ref,
+                    "session",
+                    "reference",
+                    "file",
+                    at=ref * 10,
+                    basis=source + "/" + "a" * 32,
+                )
+            stage.finish(100)
+            with c:
+                for ref in (1, 2, 3, 4):
+                    graph.choose_record(c, ref, "hide" if ref == 3 else "pin")
+                c.execute("update pin_proof set fingerprint='stale' where ref=4")
+        graph.forget(self.directory, withdraw_parent=True)
+        self.assertEqual(graph.pin_proofs(self.directory), {1: "a" * 32})
+        self.assertEqual(
+            graph.read_choices(self.directory), {(1, 10): "pin", (3, 30): "hide"}
+        )
+        with graph.database(self.directory) as c:
+            self.assertEqual(
+                c.execute("select count(*) from evidence").fetchone()[0], 0
+            )
+        graph.forget(self.directory)
+        self.assertFalse(graph.read_choices(self.directory))
+        self.assertFalse(graph.pin_proofs(self.directory))
+
     def test_review_boundary(self):
         with graph.database(self.directory) as c:
             for item in (

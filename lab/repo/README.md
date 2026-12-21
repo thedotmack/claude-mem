@@ -346,7 +346,11 @@ lab/repo/run deepwiki enable "$HOME/Projects" --profile-history --ranking contin
 lab/repo/run deepwiki status
 ```
 
-Open **Memory → Profile** in the local viewer. The status should read **Local preview only. Automatic recall is off.** Select a project and save a file-linked pin. Run `claude-mem deepwiki preview` from that checkout and enter “Continue where we left off.” The command reads a prompt on standard input, uses a fresh identity and shows what would qualify at that moment. It leaves the live hook, the duplicate filter and study enrollment untouched. A hidden, missing or changed source can leave the preview empty.
+If you usually open a session in a parent folder, answer **yes** to the separate file-history question or add `--parent-history` to the enable command. The default is off. Every referenced file in a record must point to a single permitted checkout. Parent prompts and titles stay out of this view. Selecting this option in local preview keeps automatic recall off. In a workspace that already sends matched paths to a provider, the setup prompt explains that the new file matches can be shared too. This choice never enables requests from a parent folder.
+
+Adding parent history to the same selection preserves existing pins and hidden records. Removing it clears the broader profile and removes parent pins. Hidden record choices and verified pins from sessions directly in the selected checkouts remain. Use `deepwiki dashboard --forget --workspace` to clear the generated profile and its record choices.
+
+Open **Memory → Profile** in the local viewer. The status should read **Local preview only. Automatic recall is off.** In **Resume**, select a project, save a file-linked pin and try **Use “Continue” → Preview locally**. You can also run `claude-mem deepwiki preview` from that checkout and enter “Continue where we left off.” The command reads a prompt on standard input, uses a fresh identity and shows what would qualify at that moment. It leaves the live hook, the duplicate filter and study enrollment untouched. A hidden, missing or changed source can leave the preview empty.
 
 To allow automatic use, repeat setup and explicitly approve matched paths, memory ranking and continuity. For an existing local checkout the equivalent commands are below. Enabling a new scope can clear pins and output derived from the previous scope. Check the latest profile before relying on it.
 

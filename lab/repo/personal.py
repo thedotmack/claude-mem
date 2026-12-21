@@ -1248,6 +1248,7 @@ def workspace_history(
         "pending": len(waiting),
         "returns": file_returns(visits, roots, projects),
         "parent": len(set().union(*linked.values())),
+        "parentHistory": parents,
         "sessions": len(per_session),
         "projects": len(seen),
         "largestSession": max(map(len, per_session.values()), default=0),

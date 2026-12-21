@@ -1216,10 +1216,22 @@ def cli(args):
             == "y"
         ):
             a.ranking = "continuity"
+        if a.ranking == "continuity" and a.profile:
+            # Parent-folder attribution is a separate choice in both modes.
+            # A local preview must never require consent to provider recall.
             a.parent_history = (
                 input(
-                    "Include past work started in a parent directory when all paths identify one enrolled checkout? [y/N] "
-                ).lower()
+                    "Include file records from sessions started in a parent folder "
+                    "when every path points to one selected checkout? "
+                    + (
+                        "They stay in the local profile and preview. "
+                        if not a.recall
+                        else "Matching file paths may reach your model provider. "
+                    )
+                    + "[y/N] "
+                )
+                .strip()
+                .lower()
                 == "y"
             )
         a.learn = (
@@ -1343,24 +1355,27 @@ def cli(args):
         p.error("Connect GitHub and review the selection first")
     old = settings()
     save(CONFIG, cfg)
-    if old and (
-        old.get("folders") != cfg["folders"]
-        or old.get("exact", False) != cfg["exact"]
-        or old.get("memory") != cfg["memory"]
-        or old.get("profile") != cfg["profile"]
-        or old.get("profile_history", False) != cfg["profile_history"]
-        or old.get("parent_history", False) != cfg["parent_history"]
-    ):
+    if old:
         from profile_graph import forget
 
-        forget(PROFILE)
+        if (
+            old.get("folders") != cfg["folders"]
+            or old.get("exact", False) != cfg["exact"]
+            or old.get("memory") != cfg["memory"]
+            or old.get("profile") != cfg["profile"]
+            or old.get("profile_history", False) != cfg["profile_history"]
+        ):
+            forget(PROFILE)
+        elif old.get("parent_history") and not cfg["parent_history"]:
+            forget(PROFILE, withdraw_parent=True)
     if cfg.get("profile"):
         print(
             "Open Memory → Profile in your local Claude-Mem viewer after the first scan."
         )
     if preview_only(cfg):
         print(
-            "Automatic recall is off. After indexing, run claude-mem deepwiki preview inside a selected checkout."
+            "Automatic recall is off. Try a request in Memory → Profile → Resume "
+            "or run claude-mem deepwiki preview inside a selected checkout."
         )
     if a.foreground:
         maintain()
