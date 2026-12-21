@@ -151,6 +151,18 @@ Run `python lab/repo/resume_eval.py --before-ms EPOCH_MILLISECONDS`. This local 
 - Score one offer against any file in the first event, its non-root directory, all files in the first hour and edits in the first hour. A file in the record need not have been the intended target. Separate exact generic opening prompts, eligible short first prompts, private projects, the first instance of each checkout and initial file set, and the sample after removing the largest project. An omitted or filtered first prompt cannot be replaced by a later one.
 - Report Wilson intervals among offers as descriptive summaries. Distinct sessions can involve the same task. A repeat file may be incidental. This diagnostic cannot measure completion, reduced explanation or provider usage.
 
+### Recorded file events
+
+There were 485 eligible threads in 18 project groups. Only 102 had earlier same-checkout evidence in the 14-day window. The largest project contributed 348 threads and no eligible predictions. The sample contained 35 eligible short openings, **zero** qualifying generic continue openings and **zero** qualifying starts in a private checkout. The test measures a location heuristic across ordinary starts. It cannot estimate intent on a genuine request to continue.
+
+| Rule at up to 100 earlier streams | Offers | First file | Non-root folder | Any file in first hour | Edited in first hour |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Most recent reference | 102 | 8 | 46 | 13 | 1 |
+| Most recent edit | 88 | 0 | 10 | 4 | 0 |
+| Most recurring edit or decision | 17 | 0 | 0 | 3 | 0 |
+
+With zero earlier streams every rule abstained. With caps of 10, 25, 50 and 100 the latest reference found 8/102 first files each time (7.8%, Wilson 95% interval 4.0% to 14.7%). The other rules had no exact first-file hits at any cap. Counting a checkout and initial file set only once reduced the latest-reference result to 2/91 (2.2%, 0.6% to 7.7%). On the short openings it was 1/21. Keep file selection under user control. Even a correctly guessed folder may contain many unrelated tasks.
+
 ## 7. What does history outside the current project contribute?
 
 Run `python lab/repo/preference_scope.py --before-ms EPOCH_MILLISECONDS` with the same cutoff. This exploratory replay asks whether an earlier signal would have been available from the same project alone. It uses the seven fixed request categories and the original rule for waiting until the topic is relevant. Only prompts contribute votes. A repository supplies a grouping label, never evidence of a personal preference.
@@ -158,6 +170,23 @@ Run `python lab/repo/preference_scope.py --before-ms EPOCH_MILLISECONDS` with th
 - Require an unambiguous recorded session ID, an eligible opening submission, an allowed absolute starting directory and a distinct normalized opening. An excluded or delayed opening cannot be replaced by a follow-up. A separate sensitivity analysis accepts a later first eligible prompt. A group is the currently recognized local project, including registered worktrees, or the exact starting directory if no project is identified. Unassigned directories and direct private project starts are reported separately.
 - For each opening, take the most recent 0, 10, 25, 50 or 100 other streams with eligible prompts both recorded and synchronized before that opening. Compare all such history, the same group within that window, other indexed groups only and unassigned directories only. Also consider the same number of previous streams in the same group without a global cap. The topic-only reference does not require historical support. With no historical support the history-based rules abstain.
 - Count offers before a first request for a category or its opposite. Report later requests, contrary wording and unresolved offers separately. Count all exposures including final prompts without follow-up. Positive sessions have a later positive category without contrary wording or an opening request for it. The groups overlap. Intervals describe the sample and repeated tasks can be correlated. No cross-project text is shared with a live assistant by this test.
+
+### Recorded request categories
+
+Of 315 distinct eligible openings, 59 were in 14 indexed groups. Of those 59, 30 had eligible follow-ups and 17 had a later positive category. None started in a recognized private checkout. The remaining 256 openings were outside the mapped groups. This cohort uses the stricter opening and identity checks above. The earlier request study in section 1 uses a different inclusion rule.
+
+| Prior evidence at up to 100 streams | Positive sessions anticipated / 17 | Offers with follow-up | Later match | Contrary | Unresolved | All offers |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Same group within the last 100 | 1 | 3 | 1 | 0 | 2 | 5 |
+| Last 100 in the same group | 1 | 3 | 1 | 0 | 2 | 5 |
+| Other indexed groups only | 0 | 0 | 0 | 0 | 0 | 0 |
+| Unassigned directories only | 5 | 19 | 8 | 1 | 10 | 20 |
+| All eligible groups | 6 | 32 | 12 | 1 | 19 | 36 |
+| Current topic alone | 8 | 60 | 20 | 1 | 39 | 64 |
+
+At 0, 10, 25, 50 and 100 earlier streams, the all-groups rule anticipated 0, 0, 0, 3 and 6 of 17. Its last result was 35% [Wilson 95% interval 17% to 59%], compared with 6% [1% to 27%] for the same group and 47% [26% to 69%] for topic alone. Five sessions gained a match against the same-group rule, with no losses. The extra history also added 29 offers with follow-up. A session can match more than one category and an unresolved offer has no observed verdict.
+
+Removing the largest indexed group left 36 sessions with five positive cases. The all-groups rule anticipated none of those five. The other-indexed-only rule made no offers in the main comparison. Extending the cohort to all 315 openings, the all-groups rule anticipated 8/38 positives. Allowing the first eligible message to be a follow-up raised that to 15/54 in 351 streams. These samples overlap. The broader history signal appears concentrated and depends on the cohort. **This does not establish that indexing other repositories learns transferable preferences.** Keep the signals in the local review interface and require confirmation before delivery. Neither diagnostic made a model call or measured completion, user satisfaction or token savings.
 
 ## 8. Prospective use
 
