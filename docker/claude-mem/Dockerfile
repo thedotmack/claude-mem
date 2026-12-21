@@ -20,7 +20,7 @@ RUN apt-get update \
       sqlite3 \
  && apt-get clean && rm -rf /var/lib/apt/lists/*
 
-ARG BUN_VERSION=1.3.12
+ARG BUN_VERSION=1.4.4
 ENV BUN_INSTALL="/usr/local/bun"
 # Pin the installer script itself by SHA-256 (re-pin when bun.sh ships a new
 # one): the release is already pinned by BUN_VERSION, but piping an
