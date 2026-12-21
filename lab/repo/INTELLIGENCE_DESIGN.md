@@ -55,6 +55,12 @@ The shared renderer is part of the application build. The worker reads data from
 
 The browser tests exercise the same synthetic export in both interfaces at small and large widths. They check that opening a decision, choosing its reason for a draft and hiding the record preserve the source boundaries. A global URL filter initially removed the input type from checkboxes. The test now requires a checked control and the selected reason in the draft.
 
+## Explaining repeated file changes
+
+Repeated changes in Git are an observation. The reason for them is unknown. When the user opens Files, the viewer joins repeated pairs to the resolved imports already in the same snapshot. It counts each unordered pair once. A direct import takes precedence. Otherwise a breadth-first search from both endpoints can find a directed path of two to four imports. If neither direction connects, the next checks look for a common dependency, then an importer of both files. The viewer shows one witness in import order and lets the user open the intervening files.
+
+This analysis is lazy, uses only approved file IDs in the current project and makes no model or network calls. Walking and comparing neighbors is limited to 200,000 visits per project and one million per profile. The viewer distinguishes a truncated search from a completed search with no short link. A parser can miss dynamic loads and unsupported languages. These explanations are available on demand. A shared utility alone does not justify suggesting a file in a prompt.
+
 ## Freshness while a workspace is open
 
 The watcher used to reconcile recent history every two minutes while the viewer could show a removed observation until the next 30-minute enrollment scan. A local Git and SQLite test reproduced the discrepancy. The watcher now combines indexed path, fingerprint, commit and eligible episode changes into a single publication on the next check. A failed publication leaves the workspace pending for retry. A change in enrollment or exclusions ends that watcher cycle. Enrollment with `--file-map` explicitly keeps the path map across publications. A one-time export grants no ongoing permission.

@@ -606,6 +606,51 @@ async function verify(browser, width, bundle) {
     assert.equal(previews.at(-1).prompt, "Adjust the dashboard layout");
     assert.equal(page.url(), address + "#/profile/workspace/resume");
     await fits();
+
+    // Follow a reverse import path without putting source names into the URL.
+    fixture.map = {
+      ...fixture.map,
+      files: ["lib/end.ts", "tests/start.ts", "lib/bridge.ts", "lib/schema.ts", "lib/other.ts",
+        "src/entry.ts", "lib/twin.ts", "lib/unrelated.ts"],
+      imports: [[1, 2], [2, 0], [0, 3], [4, 3], [5, 0], [5, 6]],
+      pairs: [1, 4, 6, 7].flatMap(id => [[0, id, 2, 5, 1200, 91200], [id, 0, 2, 2, 1200, 91200]]),
+      sample: [5],
+    };
+    const refreshed = page.waitForResponse(origin + "/api/memory/profile?scope=workspace");
+    await page.click(".mem-toolbar button");
+    await refreshed;
+    await active("Resume");
+    await tab("Files");
+    await page.selectOption("#mapRepo", "0");
+    const kinds = page.locator("#changeKind");
+    await kinds.selectOption("path");
+    assert.equal(await page.locator("#fileMatches button").count(), 2);
+    assert.equal(await page.locator("#fileCard .filePair").count(), 1);
+    const pathTrace = page.locator('#fileCard .importTrace[data-kind="path"]');
+    await pathTrace.locator("summary").click();
+    assert.deepEqual(await pathTrace.locator("button span").allTextContents(),
+      ["1. tests/start.ts", "2. lib/bridge.ts", "3. lib/end.ts"]);
+    await fits();
+    await pathTrace.locator("button").nth(1).click();
+    assert.equal(await page.innerText("#fileCard h2"), "lib/bridge.ts");
+    assert.equal(await kinds.inputValue(), "");
+    assert.equal(await page.inputValue("#mapRepo"), "0");
+    for (const [kind, witness] of [["dependency", "lib/schema.ts"], ["importer", "src/entry.ts"]]) {
+      await kinds.selectOption(kind);
+      const trace = page.locator('#fileCard .importTrace[data-kind="' + kind + '"]');
+      await trace.locator("summary").click();
+      assert.equal(await trace.locator("button span").innerText(), witness);
+      await trace.locator("button").click();
+      assert.equal(await page.innerText("#fileCard h2"), witness);
+    }
+    await kinds.selectOption("unresolved");
+    assert.equal(await page.locator("#fileCard .importTrace").count(), 0);
+    assert.match(await page.innerText("#fileCard"), /No path within four imports/);
+    await kinds.selectOption("indirect");
+    assert.equal(await page.locator("#fileMatches button").count(), 5);
+    assert.equal(page.url(), address + "#/profile/workspace/files");
+    assert.equal(previews.length, beforeExamples + 1);
+    await fits();
   }
   assert.deepEqual(errors, []);
   await page.close();

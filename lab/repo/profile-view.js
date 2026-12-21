@@ -392,6 +392,12 @@ const shell = `<style>
     .filePair .bar {
       margin: 5px 8px 12px;
     }
+    .filePair .importTrace {
+      margin: 6px 8px 14px;
+      padding-left: 10px;
+      border-left: 2px solid var(--line);
+      font-size: 14px;
+    }
     #fileMatches button,
     #fileCard .entry {
       font-size: 14px;
@@ -524,6 +530,102 @@ const shell = `<style>
     <button id="closeReceipt" class="tint" type="button">Close</button>
     <div id="receiptBody"></div>
   </dialog>`;
+
+const pairKey = (a, b) => a < b ? a + "/" + b : b + "/" + a;
+
+// Work only with this snapshot's permitted file IDs. A change in the opposite
+// direction is the same pair, but the arrows in a path always follow imports.
+export function explainChanges(map, limit = 200000) {
+  const pairs = new Map(), outgoing = new Map(), incoming = new Map();
+  let visits = 0;
+  if (!map.pairs.length) return { pairs, visits };
+  const valid = (i) => Number.isInteger(i) && i >= 0 && i < map.files.length;
+  function add(index, a, b) {
+    if (!index.has(a)) index.set(a, new Set());
+    index.get(a).add(b);
+  }
+  for (const [a, b] of map.imports) {
+    if (a === b || !valid(a) || !valid(b)) continue;
+    add(outgoing, a, b);
+    add(incoming, b, a);
+  }
+  const targets = new Map();
+  for (const [a, b, count, , first, last] of map.pairs) {
+    if (a === b || !valid(a) || !valid(b) || count < 2) continue;
+    const key = pairKey(a, b);
+    if (pairs.has(key)) continue;
+    const direct = outgoing.get(a)?.has(b) || outgoing.get(b)?.has(a);
+    pairs.set(key, {
+      a: Math.min(a, b), b: Math.max(a, b),
+      spanning: count >= 3 && last - first >= 86400,
+      kind: direct ? "direct" : "unresolved", nodes: [],
+    });
+    if (!direct) {
+      add(targets, a, b);
+      add(targets, b, a);
+    }
+  }
+
+  // One breadth-first walk per endpoint for all its peers. The export orders
+  // edges by path. Stop before large generated modules can monopolize the tab.
+  function walk(start, peers) {
+    const parent = new Map([[start, null]]);
+    let layer = [start], remaining = peers.size;
+    for (let depth = 1; depth <= 4 && layer.length; depth++) {
+      const next = [];
+      for (const from of layer) {
+        for (const to of outgoing.get(from) || []) {
+          if (visits >= limit) return false;
+          visits++;
+          if (parent.has(to)) continue;
+          parent.set(to, from);
+          next.push(to);
+          if (!peers.has(to)) continue;
+          const match = pairs.get(pairKey(start, to));
+          if (!match.nodes.length || depth + 1 < match.nodes.length) {
+            const path = [to];
+            for (let p = from; p !== null; p = parent.get(p)) path.push(p);
+            match.kind = "path";
+            match.nodes = path.reverse();
+          }
+          if (--remaining === 0) return true;
+        }
+      }
+      layer = next;
+    }
+    return true;
+  }
+  const incomplete = new Set();
+  for (const [a, peers] of targets) {
+    if (!walk(a, peers)) incomplete.add(a);
+  }
+  for (const pair of pairs.values()) {
+    if (pair.kind !== "unresolved") continue;
+    const { a, b } = pair;
+    if (incomplete.has(a) || incomplete.has(b)) {
+      pair.kind = "limited";
+      continue;
+    }
+    for (const [kind, index] of [["dependency", outgoing], ["importer", incoming]]) {
+      let left = index.get(a), right = index.get(b);
+      if (!left || !right) continue;
+      if (left.size > right.size) [left, right] = [right, left];
+      for (const id of left) {
+        if (visits >= limit) {
+          pair.kind = "limited";
+          break;
+        }
+        visits++;
+        if (!right.has(id)) continue;
+        pair.kind = kind;
+        pair.nodes = [a, id, b];
+        break;
+      }
+      if (pair.kind !== "unresolved") break;
+    }
+  }
+  return { pairs, visits };
+}
 
 export function mountProfile(root, D, options = {}) {
     const listener = new AbortController();
@@ -3619,31 +3721,51 @@ export function mountProfile(root, D, options = {}) {
       .filter((i) => P[i].map?.files?.length)
       .sort((a, b) => P[a].name.localeCompare(P[b].name));
     const mapTotals = (key) => sum(maps, (i) => P[i].map[key].length);
-    const fileSets = new Map(),
-      noImport = new Map();
-    let repeated = 0,
-      additional = 0,
-      spanning = 0,
-      restrictFiles = false;
-    for (const i of maps) {
-      const map = P[i].map;
-      if (!map.pairs.length) continue;
-      const edges = new Set(map.imports.map(([a, b]) => a + "/" + b));
-      const peers = new Set();
-      for (const [a, b, count, , first, last] of map.pairs) {
-        if (a >= b) continue;
-        repeated++;
-        if (edges.has(a + "/" + b) || edges.has(b + "/" + a)) continue;
-        peers.add(a);
-        peers.add(b);
-        if (count >= 3 && last - first >= 86400) spanning++;
-        additional++;
-      }
-      noImport.set(i, peers);
-    }
+    const fileSets = new Map(), changeMaps = new Map();
+    const kinds = {
+      indirect: "Without a direct import",
+      path: "Connected by 2–4 imports",
+      dependency: "Both import the same file",
+      importer: "Both imported by the same file",
+      unresolved: "No short link found",
+      limited: "Search incomplete",
+    };
     let mapProject = -1,
+      changeKind = "",
       fileQuery = "",
       fileFocus = null;
+    function indexChanges() {
+      if (changeMaps.size) return;
+      let remaining = 1000000;
+      for (const i of maps) {
+        const { pairs, visits } = explainChanges(P[i].map, Math.min(200000, remaining));
+        remaining -= visits;
+        const byKind = {}, counts = { repeated: pairs.size, spanning: 0 };
+        for (const { a, b, kind, spanning } of pairs.values()) {
+          if (kind === "direct") continue;
+          if (spanning) counts.spanning++;
+          for (const group of ["indirect", kind]) {
+            (byKind[group] ??= new Set()).add(a).add(b);
+            counts[group] = (counts[group] || 0) + 1;
+          }
+        }
+        changeMaps.set(i, { pairs, byKind, counts });
+      }
+    }
+    const chosenMaps = () => mapProject < 0 ? maps : [mapProject];
+    const countPairs = (key, selected) =>
+      sum(selected, (i) => changeMaps.get(i).counts[key] || 0);
+    function changeOptions() {
+      return '<option value="">All files</option>' +
+        Object.entries(kinds).map(([key, label]) => {
+          const count = countPairs(key, chosenMaps());
+          if (!count && key !== changeKind) return "";
+          return '<option value="' + key + '"' + (key === changeKind ? ' selected' : '') +
+            '>' + label + ' · ' + n(count) + (count === 1 ? ' pair' : ' pairs') + '</option>';
+        }).join("");
+    }
+    const matchesChange = (i, id) =>
+      !changeKind || changeMaps.get(i).byKind[changeKind]?.has(id);
     $("nav [data-tab=Files]").hidden = !maps.length;
     function fileButton(i, id, text, active = false) {
       return (
@@ -3683,7 +3805,10 @@ export function mountProfile(root, D, options = {}) {
       return sorted;
     }
     function filesView() {
+      indexChanges();
       const withHistory = maps.filter((i) => P[i].map.sample).length;
+      const additional = countPairs("indirect", maps);
+      const limited = countPairs("limited", maps);
       return grid(
         card(
           '<div class="tag">Source files · Local snapshot</div><h2>What else should I check?</h2><p>' +
@@ -3694,19 +3819,16 @@ export function mountProfile(root, D, options = {}) {
             n(withHistory) +
             " projects with local change history.</p>" +
             (additional
-              ? '<details class="line"><summary>Changed together without an import link · ' +
+              ? '<details class="line"><summary>Changed together without a direct import · ' +
                 n(additional) +
-                " pairs</summary><p>Of " +
-                n(repeated) +
-                " file pairs that changed together more than once, " +
-                n(additional) +
-                " have no resolved import in either direction. Of these, " +
-                n(spanning) +
-                ' changed together at least three times across 24 hours or more. These counts cannot tell us if a future change will touch both files. Check them for related tests, documentation or conventions. Missing parser support can also explain the gap.</p></details><label class="resumeChoice"><input id="showPairs" type="checkbox" ' +
-                (restrictFiles ? "checked" : "") +
-                "><span>Only files in these " +
-                n(additional) +
-                " pairs</span></label>"
+                " of " + n(countPairs("repeated", maps)) + " pairs</summary><p>Across all mapped projects, " +
+                n(countPairs("path", maps)) + " connect through two to four imports. Another " +
+                n(countPairs("dependency", maps) + countPairs("importer", maps)) +
+                " share an import or an importer. " + n(countPairs("unresolved", maps)) +
+                " have no short link in the map." +
+                (limited ? " The search stopped early for " + n(limited) + " pairs to keep this page responsive." : "") +
+                "</p><p>Of those without a direct import, " + n(countPairs("spanning", maps)) +
+                " changed together three or more times over a span of at least 24 hours. Check for related tests or conventions. Imports and timing alone cannot explain why files changed.</p></details>"
               : "") +
             '<div class="row"><label class="resumeControl">Project<select id="mapRepo"><option value="-1">All mapped projects</option>' +
             maps
@@ -3721,7 +3843,11 @@ export function mountProfile(root, D, options = {}) {
                   "</option>",
               )
               .join("") +
-            '</select></label><label class="resumeControl">File or directory<input type="search" id="fileQuery" placeholder="Search relative paths" value="' +
+            '</select></label>' +
+            (additional
+              ? '<label class="resumeControl">Changed together<select id="changeKind">' + changeOptions() + '</select></label>'
+              : "") +
+            '<label class="resumeControl">File or directory<input type="search" id="fileQuery" placeholder="Search relative paths" value="' +
             esc(fileQuery) +
             '"></label></div>' +
             '<p id="fileCount" aria-live="polite"></p><div id="fileMatches" class="list"></div>' +
@@ -3736,11 +3862,10 @@ export function mountProfile(root, D, options = {}) {
       const query = fileQuery.toLowerCase().trim();
       let total = 0,
         items = [];
-      const choices = mapProject === -1 ? maps : [mapProject];
-      for (const i of choices) {
+      for (const i of chosenMaps()) {
         const m = P[i].map;
         for (const id of orderFiles(i)) {
-          if (restrictFiles && !noImport.get(i)?.has(id)) continue;
+          if (!matchesChange(i, id)) continue;
           const path = m.files[id];
           if (query && !path.toLowerCase().includes(query)) continue;
           total++;
@@ -3770,7 +3895,7 @@ export function mountProfile(root, D, options = {}) {
         ? n(total) +
           (total === 1 ? " match" : " matches") +
           (total > 100 ? " · first 100 shown, refine to narrow" : "")
-        : "No matching source file. Try a shorter path.";
+        : "No matching source file. Try a shorter path or clear a filter.";
       renderFile();
     }
     function renderFile() {
@@ -3785,7 +3910,13 @@ export function mountProfile(root, D, options = {}) {
         name = m.files[id],
         incoming = m.imports.filter(([, b]) => b === id).map(([a]) => a),
         outgoing = m.imports.filter(([a]) => a === id).map(([, b]) => b),
-        pairs = m.pairs.filter(([a]) => a === id),
+        evidence = changeMaps.get(i).pairs,
+        pairs = m.pairs.filter(([a, b]) => {
+          if (a !== id) return false;
+          const pair = evidence.get(pairKey(a, b));
+          if (!pair || !changeKind) return !!pair;
+          return changeKind === "indirect" ? pair.kind !== "direct" : pair.kind === changeKind;
+        }),
         references = Object.entries(D.citations || {}).filter(
           ([key, v]) =>
             key.startsWith("o") &&
@@ -3802,6 +3933,21 @@ export function mountProfile(root, D, options = {}) {
           if (dest !== -1)
             shared.push(fileButton(j, dest, P[j].name + " · " + b));
         }
+      }
+      function trace(peer) {
+        const { kind, nodes } = evidence.get(pairKey(id, peer));
+        if (kind === "direct") return "<small>Direct import</small>";
+        if (kind === "limited") return "<small>No direct import. Search for other links stopped early.</small>";
+        if (kind === "unresolved") return "<small>No path within four imports or shared file found in the map.</small>";
+        const isPath = kind === "path";
+        const summary = isPath ? "Trace " + (nodes.length - 1) + " imports" : kinds[kind];
+        const steps = isPath
+          ? "<p>Each file imports the next.</p>" + nodes.map((node, step) =>
+              fileButton(i, node, (step + 1) + ". " + m.files[node], node === id),
+            ).join("")
+          : fileButton(i, nodes[1], m.files[nodes[1]]);
+        return '<details class="importTrace" data-kind="' + kind + '"><summary>' +
+          summary + '</summary>' + steps + '</details>';
       }
       function group(label, items) {
         if (!items.length) return "";
@@ -3841,7 +3987,7 @@ export function mountProfile(root, D, options = {}) {
             " non-merge commits with 1–16 eligible files from a sample of up to 500. Check each relationship before using it as a dependency.</p>"
           : "<p>No local change history in this snapshot. Import links come from parsed source files.</p>") +
         group(
-          "Changed together",
+          changeKind ? "Changed together · " + kinds[changeKind] : "Changed together",
           pairs.map(
             ([, b, num, total, first, last]) =>
               '<div class="filePair">' +
@@ -3855,12 +4001,9 @@ export function mountProfile(root, D, options = {}) {
               " to " +
               esc(date(last)) +
               (last - first < 86400 ? " · spans less than 24 hours" : "") +
-              (!incoming.includes(b) && !outgoing.includes(b)
-                ? " · no resolved import"
-                : "") +
               '</small><div class="bar"><i style="width:' +
               pct(num, total) +
-              '"></i></div></div>',
+              '"></i></div>' + trace(b) + '</div>',
           ),
         ) +
         (m.sample && !pairs.length
@@ -4284,19 +4427,16 @@ export function mountProfile(root, D, options = {}) {
         $("#decisionMode").onchange = update;
       }
       if (tab === "Files") {
-        if ($("#showPairs"))
-          $("#showPairs").onchange = (e) => {
-            restrictFiles = e.target.checked;
+        if ($("#changeKind"))
+          $("#changeKind").onchange = (e) => {
+            changeKind = e.target.value;
             fileFocus = null;
-            fileQuery = "";
-            mapProject = -1;
-            $("#mapRepo").value = "-1";
-            $("#fileQuery").value = "";
             $("#fileMatches").scrollTop = 0;
             findFiles();
           };
         $("#mapRepo").onchange = (e) => {
           mapProject = Number(e.target.value);
+          if ($("#changeKind")) show($("#changeKind"), changeOptions());
           fileFocus = null;
           fileQuery = "";
           $("#fileQuery").value = "";
@@ -4362,10 +4502,18 @@ export function mountProfile(root, D, options = {}) {
           a.file !== undefined &&
           (mapProject === next || mapProject < 0)
         ) {
+          if (!matchesChange(next, fileFocus[1])) {
+            changeKind = "";
+            show($("#changeKind"), changeOptions());
+          }
+          if (!P[next].map.files[fileFocus[1]].toLowerCase().includes(fileQuery.toLowerCase().trim())) {
+            fileQuery = "";
+            $("#fileQuery").value = "";
+          }
           findFiles();
         } else {
           fileQuery = "";
-          restrictFiles = false;
+          changeKind = "";
           mapProject = next;
           tab = "Files";
           options.navigation?.select(tab);

@@ -396,6 +396,8 @@ The dashboard option applies to one export. To keep **Files** available through 
 
 A repeated pair appears in two or more sampled commits, with the last occurrence in the previous year. Git history uses at most 500 non-merge commits, skipping broad changes outside 1–16 eligible files. One burst of changes can produce many pairs. Missing import links can reflect limited parser coverage. These are suggestions to inspect. No change is required solely because two paths appear together.
 
+In **Memory → Profile → Files**, choose a project and filter **Changed together** to explore pairs without a direct import. Open **Trace imports** on a pair to follow the files in import order, even when that chain starts at the other file. For a shared dependency or importer, open the explanation to inspect the common file. Counts refer to pairs in the chosen project. The results list counts distinct matching files. The viewer only follows links inside that project's map and keeps file names out of the URL.
+
 The map skips a checkout on revision mismatch and filters missing or changed files, symlinks, exclusions and sensitive paths. Run `deepwiki refresh` to reconcile edits. For large projects over 25,000 indexed paths or 100,000 import edges use the single-file command. No code, commit subjects or author names are embedded by this option. Local exports require the same care as the source data.
 
 ### Check a claim before using it

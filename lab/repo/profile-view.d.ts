@@ -1,3 +1,19 @@
+/** Walk permitted import edges inside one exported project. */
+export function explainChanges(map: {
+  files: string[];
+  imports: number[][];
+  pairs: number[][];
+}, limit?: number): {
+  visits: number;
+  pairs: Map<string, {
+    a: number;
+    b: number;
+    spanning: boolean;
+    kind: 'direct' | 'path' | 'dependency' | 'importer' | 'unresolved' | 'limited';
+    nodes: number[];
+  }>;
+};
+
 /** The local viewer owns transport, navigation and markup sanitation. */
 export function mountProfile(root: ShadowRoot, profile: object, options: {
   integrated: true;
