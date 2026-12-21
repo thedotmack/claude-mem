@@ -1,5 +1,5 @@
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { ORPHANED_MARKER_FILENAME } from '../../services/auto-update/auto-update-install-shape.js';
 import { parseJsonWithBom, renameWithWindowsRetry, resolveSymlinkWriteTarget, writeTextFileAtomic } from '../../shared/atomic-json.js';
@@ -12,7 +12,11 @@ import { ensureBun, installPluginDependencies, writeInstallMarker } from './setu
 
 function directoryId(path: string) {
   const stat = lstatSync(path, { bigint: true });
-  if (!stat.isDirectory()) throw new Error('Expected an installation directory at ' + path);
+  // These paths start at a canonical parent. Check both the entry and
+  // its destination, including Windows junctions and moved ancestors.
+  if (stat.isSymbolicLink() || !stat.isDirectory() || relative(path, realpathSync(path)) !== '') {
+    throw new Error('Expected an installation directory at ' + path);
+  }
   return [stat.dev, stat.ino];
 }
 
@@ -98,7 +102,7 @@ export async function prepareAutoUpdateCache(
   summary: InstallSummary,
   log: { info(message: string): void; warn(message: string): void },
   copyMarketplace: (directory: string) => void,
-  installMarketplace: (directory: string, bunVersion: string) => Promise<void>,
+  installMarketplace: (directory: string, bunVersion: string, assertStage: () => void) => Promise<void>,
 ) {
   if (!isVersionDirectoryName(version)) throw new Error('Invalid plugin cache version: ' + version);
   const cache = stageBeside(pluginCacheDirectory(version));
@@ -124,17 +128,21 @@ export async function prepareAutoUpdateCache(
     copyMarketplace(market.staged);
     const owned = new Set([...readdirSync(market.staged), '.install-version', 'package-lock.json', 'node_modules']);
     const staged = areas.map(area => directoryId(area.staged));
+    const marketPlugin = join(market.staged, 'plugin');
+    const pluginId = directoryId(marketPlugin);
     const assertUnchanged = () => {
       if (areas.some((area, i) => !area.current() || !isDeepStrictEqual(staged[i], directoryId(area.staged)))
+        || !isDeepStrictEqual(pluginId, directoryId(marketPlugin))
         || !isDeepStrictEqual(before, snapshot(cache.live, market.live))) {
         throw new Error('The plugin installation changed while the automatic update was preparing. Leaving it alone.');
       }
     };
     const { bunPath, version: bunVersion } = await ensureBun(summary);
-    await installPluginDependencies(cache.staged, bunPath, { staged: true });
+    assertUnchanged();
+    await installPluginDependencies(cache.staged, bunPath, { staged: true, assertStage: assertUnchanged });
     assertUnchanged();
     log.info('Checking marketplace dependencies with npm…');
-    await installMarketplace(market.staged, bunVersion);
+    await installMarketplace(market.staged, bunVersion, assertUnchanged);
     assertUnchanged();
     const entries = readdirSync(market.staged).filter(name => owned.has(name));
     if (entries.includes('node_modules')) directoryId(join(market.staged, 'node_modules'));

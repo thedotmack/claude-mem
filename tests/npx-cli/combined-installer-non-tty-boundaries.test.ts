@@ -145,7 +145,7 @@ mock.module('../../src/npx-cli/install/setup-runtime.js', () => ({
     throw new Error('Core runtime must not depend on uv');
   },
   isInstallCurrent: () => true,
-  installPluginDependencies: async (dir: string, _bunPath: string, options: { staged?: boolean }) => {
+  installPluginDependencies: async (dir: string, _bunPath: string, options: Parameters<typeof runtime.installPluginDependencies>[2]) => {
     if (!installDependencies) throw new Error('Unexpected dependency install');
     await installDependencies(dir);
     runtime.verifyCriticalModules(dir, options);
@@ -474,20 +474,42 @@ describe('automatic updates prepare the cache before changing the install', () =
       }
     }
   });
-  it('leaves a substituted junction and its destination out of the published cache', async () => {
-    const outside = join(fixture, 'other-folder');
+  for (const boundary of ['bun', 'npm', 'npm retry', 'npm plugin']) it('refuses a substituted junction during ' + boundary, async () => {
+    const outside = join(fixture, 'other-folder-' + boundary);
     write(outside, 'unrelated', 'keep');
-    installDependencies = async dir => {
-      addDependency(dir);
+    // A verifier following this junction would fail to parse the manifest
+    // before the installer ever checked that its original tree was gone.
+    write(outside, 'package.json', 'do not read');
+    const before = read();
+    let installs = 0;
+    const swap = (dir: string) => {
+      installs++;
       renameSync(dir, dir + '-moved');
-      addDependency(outside);
-      write(outside, 'package.json', '{"dependencies":{"shell-quote":"1.9.0"}}');
       symlinkSync(outside, dir, 'junction');
     };
+    if (boundary === 'bun') installDependencies = async dir => swap(dir);
+    else installMarketplaceDependencies = async dir => {
+      if (boundary === 'npm plugin') addDependency(dir);
+      swap(boundary === 'npm plugin' ? join(dir, 'plugin') : dir);
+      return { code: boundary === 'npm retry' ? 1 : 0, stdout: '', stderr: 'npm error code ERESOLVE', timedOut: false };
+    };
     await expect(runInstallCommand({ update: true })).rejects.toThrow('Expected an installation directory');
+    expect(installs).toBe(1);
     expect(taskBoundaryCalls).toBe(0);
+    expect(read()).toEqual(before);
+    expect(readdirSync(outside).sort()).toEqual(['package.json', 'unrelated']);
     expect(readFileSync(join(outside, 'unrelated'), 'utf8')).toBe('keep');
-    expect(existsSync(join(outside, '.install-version'))).toBe(false);
+    expect(readFileSync(join(outside, 'package.json'), 'utf8')).toBe('do not read');
+  });
+  it('rejects a different directory at the same canonical staging path before reading its manifest', async () => {
+    const before = read();
+    installDependencies = async dir => {
+      renameSync(dir, dir + '-moved');
+      write(dir, 'package.json', 'do not read');
+    };
+    await expect(runInstallCommand({ update: true })).rejects.toThrow('installation changed');
+    expect(taskBoundaryCalls).toBe(0);
+    expect(read()).toEqual(before);
   });
   it('restores both trees byte-for-byte when the second marketplace replacement is denied', async () => {
     const before = read();
