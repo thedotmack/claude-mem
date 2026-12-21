@@ -69,8 +69,12 @@ function recordStop(db, now) {
 function stop(root, now = Date.now()) {
   return ledger(root, db => recordStop(db, now));
 }
+// A recap ends reminders only after a successful save in review.mjs.
+function endsReminders(choice) {
+  return choice === 'dismiss' || choice === 'thread';
+}
 // Welcome → first eligible compact → day three → day seven. Skip missed
-// reminders. A dismissal or successful recap permanently closes this campaign.
+// reminders. An explicit stop applies to the whole profile.
 function next(events, compact, now) {
   if (now >= end || events.length >= 4 || events.some(e => e.kind === 'stop')) return '';
   if (!events.length) return 'welcome'; // A compact can recover a missed first startup.
@@ -154,11 +158,11 @@ function confirm(root, attempt, choice, now) {
   return ledger(root, db => {
     // Dismissal always wins, even after sleep or a concurrent recap.
     if (!['dismiss','shown','thread','open'].includes(choice)) return false;
-    if (choice === 'dismiss') {
+    if (choice !== 'dismiss' && !holds(db, attempt)) return false;
+    if (endsReminders(choice)) {
       recordStop(db, now);
       return true;
     }
-    if (!holds(db, attempt)) return false;
     // Recorded when the panel appears, then again with its final result.
     db.run('INSERT OR IGNORE INTO events VALUES (?, ?)', attempt.kind, now);
     db.run('DELETE FROM pending WHERE id=2');
@@ -452,4 +456,4 @@ async function offer(root, compact, codex, runner, consent, allowText = true) {
     if (!claimed) release(root, attempt);
   }
 }
-module.exports = { layoutFor, panelHost, destination, campaign, stop, next, claim, message, offer, deliver, ledger, end, statsKey, statsCode, finishStats, supportsTextBudget: true };
+module.exports = { layoutFor, panelHost, destination, campaign, stop, endsReminders, next, claim, message, offer, deliver, ledger, end, statsKey, statsCode, finishStats, supportsTextBudget: true };
