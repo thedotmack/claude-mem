@@ -38,6 +38,7 @@ import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync, 
 import { homedir } from 'os';
 import path from 'path';
 import type { ChildProcess } from 'child_process';
+import { readClaudeMemInstallShape, type ClaudeMemInstallShape } from './auto-update-install-shape.js';
 import { installedPluginsPath, marketplaceDirectory, pluginCacheDirectory } from '../../npx-cli/utils/paths.js';
 import { readUserScopeRegisteredCacheVersions } from '../../npx-cli/utils/prune-cache.js';
 import { INSTALL_RUN_BY_AUTO_UPDATE_ENV, INSTALL_RUN_BY_AUTO_UPDATE_VALUE } from '../../shared/auto-update-install-run.js';
@@ -551,6 +552,7 @@ export function productionAutoUpdateApplyDeps(options: { port: number; logPath: 
     },
     proveWorkerOnVersion: autoUpdateWorkerProof(port),
     readInstallVersions: () => readInstallVersions(),
+    readInstallShape: readCurrentInstallShape,
     readDatabaseSchemaStamp: () => readDatabaseSchemaStamp(),
     supervisorSchemaVersion: LATEST_SCHEMA_VERSION,
     pluginCacheDirectory,
@@ -570,7 +572,10 @@ export function productionAutoUpdateApplyDeps(options: { port: number; logPath: 
  * here reads the database or npm.
  */
 export function workerInterruptedAttemptReader(): (attempt: { targetVersion: string; previousVersion: string }) => Promise<InterruptedAttemptInstall> {
-  return (attempt) => readInterruptedAttemptInstall(attempt, { readInstallVersions: () => readInstallVersions() });
+  return (attempt) => readInterruptedAttemptInstall(attempt, {
+    readInstallVersions: () => readInstallVersions(),
+    readInstallShape: readCurrentInstallShape,
+  });
 }
 
 /**
@@ -594,6 +599,10 @@ export function autoUpdateWorkerProof(
       ? { ok: false, startupFailed: true, detail: `pid ${proof.pid}: ${proof.message}` }
       : { ok: false, startupFailed: false, detail: `${Math.round(ceilingMs / MILLISECONDS_PER_SECOND)} s, ${proof.lastObserved}` };
   };
+}
+
+export function readCurrentInstallShape(): ClaudeMemInstallShape {
+  return readClaudeMemInstallShape({ installedPluginsPath: installedPluginsPath(), marketplaceDirectory: marketplaceDirectory() });
 }
 
 /**

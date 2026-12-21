@@ -6,26 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
-### A more reliable year in review
+### Follow a question back to the evidence
 
-- **One invitation at a time.** Claude and Codex now coordinate panel and text reminders for the same local profile. If a native helper fails before it can display anything, a supported startup or compaction can offer the recap command as text. A busy composer or hidden window does not trigger that fallback. Existing dismissal and completion preferences stay in place. (#7609)
-- **More reliable Windows startup.** The panel handles PowerShell's output formatting, checks that the original window can still show the reminder and distinguishes setup failures from a visible panel. (#7605, #7609)
-- **Fresh local counts.** Wrapped rechecks cached eligibility when the local database or its write-ahead log changes. A text invitation can use a short check for qualifying activity without waiting for a full count. The recap uses the same privacy filters. (#7607)
-- **Bring your memory everywhere.** Returning Cloud Sync users can connect an agent or check their account directly from the recap. New visitors can explore the trial. The service checks plan eligibility after sign-in. (#7611)
-- Small Mac windows now show a complete reminder when the full memory count would run off the edge. (#7614)
-- On phones, **Share My Card** now sits in the center when the X link is absent. (#7615)
-- Run `/2026` in Claude Code, `$2026` in Codex with the shortcut installed or `npx claude-mem@latest 2026` in your terminal. Running the recap does not turn on Cloud Sync.
+- **MemSearch can reuse what it learns from a follow-up.** Start with search, timeline and selected observations as usual. If a deployment note says a rollout succeeded but leaves out which service timed out, ask for a local re-observation. The focused TITANS observer checks existing notes and can revisit the relevant archived text, including turns that never produced a note. It searches the combined findings again and reports which saved notes it considered, which events it revisited and which findings it added. (#7625)
+- **Keep the new evidence when you choose.** Preview `reobserve_transcript` to see the scope and maximum model calls. Applying the request uses an installed local Ollama model. Save supported findings explicitly with `save_meta_observation` or the CLI’s `observer dream --dynamic --apply --save`. The local index keeps earlier notes alongside the additions. A later question can combine saved actions and quantities from the same source without sending the original event text to the model again.
+- **Check the citations before relying on a total.** The worker checks new quotes against archived text and computes sums from cited quantities. Partial or resumed pages yield no whole-series answer. Coverage is limited to the permitted archive, and deciding whether two accounts describe the same event still takes judgment. [How local re-observation works](https://github.com/thedotmack/claude-mem/blob/v17.18.0/docs/architecture/layer-3-replay.md#reusing-evidence-after-a-clarification)
 
-### Installations and session history
+### More reliable history and knowledge exports
 
-- Automatic installation prepares and checks runtime dependencies before stopping the current worker. This reduces interruption when a dependency cannot be installed. (#7606)
-- Claude and Codex hook launchers skip retired or incomplete managed plugin copies when resolving the installed version. (#7608)
-- Session lists keep their chronological order when older timestamps are in seconds and newer ones use milliseconds. (#7604)
-
-### Privacy and measurement
-
-- Anonymous reporting distinguishes a fallback offered by a hook from a confirmed panel view. Fixed categories distinguish helper startup and local history read failures, including an unfinished database or a temporary lock. (#7605, #7609)
-- With explicit telemetry consent, the automatically opened preview can report when recap content, cards and Cloud Sync offers enter view for up to three minutes. Popup launches can include their existing button layout. The feature sends no prompts, memory text or local paths. Saved reports still open offline. Set `DO_NOT_TRACK=1` to opt out. (#7610, #7613)
+- Session batches and memory exports now put the newest sessions first even when older records use seconds and newer records use milliseconds. (#7604 by @dark13b)
+- Request progress orders older prompts correctly, displays their actual dates and can find those prompts when checking the evidence for a request. (#7617 by @LuckVd)
+- Knowledge corpora retain files read or changed when an observation stored a single path as plain text or a JSON string. (#7618 by @HEOJUNFO)
 
 ## [17.17.0] - 2026-12-20
 
