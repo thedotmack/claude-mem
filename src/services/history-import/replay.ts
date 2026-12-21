@@ -36,7 +36,7 @@ export class IncompleteObserverOutputError extends Error {
 
 export interface ChatObserver {
   model: string;
-  observe(system: string, evidence: string): Promise<string>;
+  observe(system: string, evidence: string, format?: object): Promise<string>;
 }
 
 export function conversationKey(chat: Pick<HistoricalChat, 'source' | 'id'>): string {
