@@ -368,6 +368,7 @@ const sessionInit = {
       return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
     }
 
+    const canNotify = !requireRecordedPrompt && NOTIFYING_PLATFORMS.has(input.platform ?? '');
     const initResult = await dependencies.executeWithWorkerFallback<SessionInitResponse>(
       '/api/sessions/init',
       'POST',
@@ -389,29 +390,33 @@ const sessionInit = {
         // so a worker on another machine never has to read this folder.
         projectMode: readProjectModeId(cwd) ?? null,
         // Only where a hook's systemMessage reaches the person; elsewhere the question waits.
-        ...(!requireRecordedPrompt && NOTIFYING_PLATFORMS.has(input.platform ?? '') ? { canNotify: true } : {}),
+        ...(canNotify ? { canNotify: true } : {}),
         // #6996: the account this session's observations will bill.
         ...(observerClaudeConfigDir !== undefined ? { observerClaudeConfigDir } : {}),
       },
-      workerSessionInitOptions(platformSource, initTimeoutMs),
+      {
+        ...workerSessionInitOptions(platformSource, initTimeoutMs),
+        ...(!requireRecordedPrompt ? { interruptedPrompt: canNotify ? 'notify' : 'silent' } : {}),
+      },
     );
 
     if (dependencies.isWorkerFallback(initResult)) {
       if (requireRecordedPrompt) {
         throw new SessionPromptNotRecordedError('reason' in initResult ? initResult.reason : 'worker_fallback');
       }
-      // The prompt always goes through. Once an outage has tripped the
-      // fail-loud latch, tell the user once per session: UserPromptSubmit is
-      // synchronous, so its systemMessage is shown to them. The agent gets the
-      // same notice as context, because when it says to restart, the agent
-      // is the one that restarts.
-      const outageNotice = await dependencies.consumeWorkerOutageNotice(sessionId);
+      // A ready worker may already have accepted the prompt. If its response
+      // was interrupted, show the user diagnostics without directing the
+      // agent to restart it. A failed startup still uses the normal notice.
+      const diagnoseOnly = 'requestInterrupted' in initResult && initResult.requestInterrupted === true;
+      const outageNotice = diagnoseOnly && !canNotify
+        ? null
+        : await dependencies.consumeWorkerOutageNotice(sessionId, { diagnoseOnly });
       return {
         continue: true,
         suppressOutput: true,
         exitCode: HOOK_EXIT_CODES.SUCCESS,
-        ...(outageNotice ? {
-          systemMessage: outageNotice,
+        ...(outageNotice ? { systemMessage: outageNotice } : {}),
+        ...(outageNotice && !diagnoseOnly ? {
           hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: outageNotice },
         } : {}),
       };

@@ -2090,7 +2090,7 @@ async function acquireHookFailureLock(waitMs = HOOK_FAILURE_LOCK_WAIT_MS): Promi
   const payload = JSON.stringify({ pid: process.pid, token });
   const deadline = Date.now() + waitMs;
 
-  while (Date.now() <= deadline) {
+  do {
     try {
       mkdirSync(stateDir, { recursive: true });
       writeFileSync(lockPath, payload, { flag: 'wx' });
@@ -2105,6 +2105,7 @@ async function acquireHookFailureLock(waitMs = HOOK_FAILURE_LOCK_WAIT_MS): Promi
         }, err);
         return null;
       }
+      if (waitMs === 0) return null;
 
       let mtimeMs: number;
       try {
@@ -2133,7 +2134,7 @@ async function acquireHookFailureLock(waitMs = HOOK_FAILURE_LOCK_WAIT_MS): Promi
 
       await new Promise(resolve => setTimeout(resolve, HOOK_FAILURE_LOCK_RETRY_MS));
     }
-  }
+  } while (Date.now() <= deadline);
 
   logger.warn('SYSTEM', 'Timed out waiting for hook-failure lock; skipping failure-state update', {
     lockPath,
@@ -2256,6 +2257,11 @@ export function getActiveHookType(): TelemetryHookType | null {
   return activeHookType;
 }
 
+interface WorkerOutageOptions {
+  /** A ready worker may have accepted the POST. Avoid suggesting a restart. */
+  diagnoseOnly?: boolean;
+}
+
 /**
  * The worker-outage notice, read by the user and the agent. The worker is an
  * optional background service, so the notice never blocks: it says memory is
@@ -2265,7 +2271,10 @@ export function getActiveHookType(): TelemetryHookType | null {
  * this hook process diagnosed an orphaned or unbindable port, a restart cannot
  * bind it either: the port fix replaces the restart.
  */
-function buildWorkerOutageNotice(consecutiveFailures: number): string {
+function buildWorkerOutageNotice(consecutiveFailures: number, { diagnoseOnly }: WorkerOutageOptions): string {
+  if (diagnoseOnly) {
+    return `claude-mem worker unreachable for ${consecutiveFailures} consecutive hooks. Your prompt will continue, but memory may be incomplete. Run \`npx claude-mem doctor\` to check the worker.`;
+  }
   const recovery = unbindablePortDiagnosis !== null
     ? `The worker cannot bind port ${unbindablePortDiagnosis} on ${getWorkerHost()}: the system refuses it (EACCES or EADDRNOTAVAIL). ${UNBINDABLE_PORT_REMEDIATION}.`
     : orphanedPortDiagnosis !== null
@@ -2316,7 +2325,7 @@ export function isWorkerUnavailableError(error: unknown): boolean {
 }
 
 let workerUnreachableScopeActive = false;
-let workerUnreachableRecordedThisProcess = false;
+let workerUnreachableRecordedThisProcess: WorkerOutageOptions | null = null;
 
 /**
  * Open a per-hook-process scope for recordWorkerUnreachable. hookCommand calls
@@ -2326,7 +2335,7 @@ let workerUnreachableRecordedThisProcess = false;
  */
 export function resetWorkerUnreachableState(): void {
   workerUnreachableScopeActive = true;
-  workerUnreachableRecordedThisProcess = false;
+  workerUnreachableRecordedThisProcess = null;
 }
 
 /**
@@ -2359,6 +2368,13 @@ function isAutoUpdateInFlight(): boolean {
   }
 }
 
+// The worker can become unavailable after readiness, or an update can begin
+// with an earlier notice still pending. Neither path may ask for a local
+// restart while another process manages the worker.
+function suppressWorkerOutage(): boolean {
+  return isWorkerAutostartDisabled(loadFromFileOnce()) || isAutoUpdateInFlight();
+}
+
 /**
  * Count one worker-unreachable hook. Never blocks and never exits: a memory
  * outage must not stop the user's prompt, Read or Stop (plan-17 step 2).
@@ -2368,7 +2384,7 @@ function isAutoUpdateInFlight(): boolean {
  * operator diagnostic. The user sees the notice through
  * consumeWorkerOutageNotice on the next synchronous hook.
  */
-export async function recordWorkerUnreachable(): Promise<number> {
+export async function recordWorkerUnreachable(options: WorkerOutageOptions = {}): Promise<number> {
   // The counter tracks consecutive hook invocations (processes), not individual
   // worker API attempts: a composite handler (e.g. Kimi's session-init-context)
   // can hit the unreachable worker more than once in one process.
@@ -2376,7 +2392,7 @@ export async function recordWorkerUnreachable(): Promise<number> {
     if (workerUnreachableRecordedThisProcess) {
       return readHookFailureState().consecutiveFailures;
     }
-    workerUnreachableRecordedThisProcess = true;
+    workerUnreachableRecordedThisProcess = options;
   }
 
   // An in-flight auto-update restarts the worker on purpose (#6450): skip
@@ -2384,7 +2400,7 @@ export async function recordWorkerUnreachable(): Promise<number> {
   // sessions are not told to run `npx claude-mem restart` during a planned
   // restart. Once the attempt finishes, its supervisor is gone, or it passes
   // its recorded deadline, unreachable hooks count and escalate normally.
-  if (isAutoUpdateInFlight()) {
+  if (suppressWorkerOutage()) {
     return readHookFailureState().consecutiveFailures;
   }
 
@@ -2398,6 +2414,9 @@ export async function recordWorkerUnreachable(): Promise<number> {
   let preLatchState = false;
   try {
     const { state, preLatchWriter } = readHookFailureStateWithWriter();
+    // A supervisor can claim the planned restart while this hook waits for
+    // the counter lock. Keep the preceding streak intact in that window.
+    if (isAutoUpdateInFlight()) return state.consecutiveFailures;
     preLatchState = preLatchWriter;
     next = {
       consecutiveFailures: state.consecutiveFailures + 1,
@@ -2435,7 +2454,7 @@ export async function recordWorkerUnreachable(): Promise<number> {
     // DIAGNOSTIC only (stderr, bypassing the hook's stderr buffer). This used
     // to be emitBlockingError, whose exit 2 blocked the user's prompt on
     // UserPromptSubmit and denied Read on PreToolUse (#2966, #3481, #3523).
-    emitDiagnostic(`${buildWorkerOutageNotice(next.consecutiveFailures)}\n`);
+    emitDiagnostic(`${buildWorkerOutageNotice(next.consecutiveFailures, options)}\n`);
   }
   return next.consecutiveFailures;
 }
@@ -2452,19 +2471,27 @@ export async function recordWorkerUnreachable(): Promise<number> {
  * null otherwise, including when the state cannot be locked or persisted (a
  * notice that cannot be recorded as shown would repeat on every prompt).
  */
-export async function consumeWorkerOutageNotice(sessionId: string | undefined): Promise<string | null> {
+export async function consumeWorkerOutageNotice(
+  sessionId: string | undefined,
+  options: WorkerOutageOptions = {},
+): Promise<string | null> {
   if (!sessionId) return null;
-  const lockToken = await acquireHookFailureLock();
+  // A composite hook (Kimi) may try again during context injection. Its
+  // model-only channel must not turn an interrupted prompt into a restart.
+  if (workerUnreachableRecordedThisProcess?.diagnoseOnly && !options.diagnoseOnly) return null;
+  // An interrupted POST can already have spent the whole prompt budget and
+  // waited for the counter lock. A busy lock leaves the notice pending.
+  const lockToken = await acquireHookFailureLock(options.diagnoseOnly ? 0 : HOOK_FAILURE_LOCK_WAIT_MS);
   if (lockToken === null) return null;
   try {
     const state = readHookFailureState();
     const notifiedSessionIds = state.notifiedSessionIds ?? [];
-    if (!state.thresholdTripped || notifiedSessionIds.includes(sessionId)) return null;
+    if (!state.thresholdTripped || notifiedSessionIds.includes(sessionId) || suppressWorkerOutage()) return null;
     const persisted = writeHookFailureStateAtomic({
       ...state,
       notifiedSessionIds: [...notifiedSessionIds, sessionId].slice(-MAX_NOTIFIED_SESSION_IDS),
     });
-    return persisted ? buildWorkerOutageNotice(state.consecutiveFailures) : null;
+    return persisted ? buildWorkerOutageNotice(state.consecutiveFailures, options) : null;
   } finally {
     releaseHookFailureLock(lockToken);
   }
@@ -2493,7 +2520,7 @@ const WORKER_FALLBACK_BRAND: unique symbol = Symbol.for('claude-mem/worker-fallb
 
 export type WorkerFallback =
   | { continue: true; [WORKER_FALLBACK_BRAND]: true }
-  | { continue: true; reason: string; [WORKER_FALLBACK_BRAND]: true };
+  | { continue: true; reason: string; requestInterrupted?: true; [WORKER_FALLBACK_BRAND]: true };
 
 export type WorkerCallResult<T> = T | WorkerFallback;
 
@@ -2504,6 +2531,8 @@ export function isWorkerFallback<T>(result: WorkerCallResult<T>): result is Work
 }
 
 export interface WorkerFallbackOptions {
+  /** A submitted prompt may already be recorded. Only some hosts can notify the person. */
+  interruptedPrompt?: 'notify' | 'silent';
   /** Context renders must never turn a client-error body into model input. */
   requireOk?: boolean;
   /**
@@ -2559,15 +2588,33 @@ export async function executeWithWorkerFallback<T = unknown>(
     init.timeoutMs = requestTimeoutMs;
   }
 
+  // Only failures during the request or response body reach this fallback.
+  // Readiness and budget failures above did not submit the request.
+  const interruptedRequest = async (reason: string): Promise<WorkerFallback> => {
+    const diagnoseOnly = options.interruptedPrompt !== undefined;
+    if (!boundedStartup) await recordWorkerUnreachable({ diagnoseOnly });
+    return {
+      continue: true, reason, [WORKER_FALLBACK_BRAND]: true,
+      ...(diagnoseOnly ? { requestInterrupted: true } : {}),
+    };
+  };
   let response: Response;
   try {
     response = await workerHttpRequest(url, init);
-  } catch (error) {
-    if (!boundedStartup) throw error;
+  } catch (error: unknown) {
+    if (!boundedStartup) {
+      if (options.interruptedPrompt && error instanceof Error && isWorkerUnavailableError(error)) {
+        if (options.interruptedPrompt === 'notify') return interruptedRequest('worker_unreachable');
+        // Keep the original abort of the remaining composite calls. The
+        // outer hook catch shares this process's once-only failure record.
+        await recordWorkerUnreachable({ diagnoseOnly: true });
+      }
+      throw error;
+    }
     logger.debug('SYSTEM', 'Worker unavailable for best-effort hook call', {
       error: error instanceof Error ? error.message : String(error),
     });
-    return { continue: true, reason: 'worker_unreachable', [WORKER_FALLBACK_BRAND]: true };
+    return interruptedRequest('worker_unreachable');
   }
   if (!response.ok) {
     const text = await response.text().catch(() => '');
@@ -2599,10 +2646,7 @@ export async function executeWithWorkerFallback<T = unknown>(
     logger.debug('SYSTEM', 'Worker response body could not be read; treating the worker as unreachable', {
       error: error instanceof Error ? error.message : String(error),
     });
-    if (!boundedStartup) {
-      await recordWorkerUnreachable();
-    }
-    return { continue: true, reason: 'worker_body_read_failed', [WORKER_FALLBACK_BRAND]: true };
+    return interruptedRequest('worker_body_read_failed');
   }
   await resetWorkerFailureCounter();
   if (text.length === 0) return undefined as unknown as T;
