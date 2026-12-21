@@ -923,6 +923,29 @@ describe('overall requests and progress reviews', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
+  it('grounds a seconds-stored quote only the exact-time query can settle, not the reviewed-prompt fallback', () => {
+    const dir = ledgerDir();
+    try {
+      const database = fixtureDatabase();
+      const said = NOW - 2 * DAY + 123000;
+      // The quoted prompt sits in a conversation the review never read, so the reviewed-prompt fallback
+      // cannot find it: only the exact-time query reaches it, and only through its seconds arm.
+      database.prepare('INSERT INTO user_prompts (session_db_id, prompt_number, prompt_text, created_at_epoch) VALUES (?, ?, ?, ?)')
+        .run(3, 1, 'Just ship the release cards today.', Math.floor(said / 1000));
+      const run = (args: string[], value: unknown) => {
+        const file = join(dir, 'input.json');
+        writeFileSync(file, JSON.stringify(value));
+        runCli([...args, file], { dir, database, now: NOW, print: () => {}, localDeviceId: '' });
+      };
+      run(['apply'], { groups: [{ title: 'Release cards', conversations: [key('a')] }] });
+      run(['record-progress'], { groupId: groupIdFor(key('a')), state: 'in-progress', percent: 45,
+        summary: 'Writing.', reviewBasis: { checkedThrough: new Date(NOW).toISOString(), conversations: [key('a')] } });
+      const exact = new Date(said).toISOString();
+      run(['record-story'], { narrative: 'Working.', preferences: [{ preference: 'Ship the release cards.', supportCount: 1, quotes: [{ quote: 'ship the release cards', at: exact }] }] });
+      expect(readLedger(dir).story.preferences).toMatchObject([{ preference: 'Ship the release cards.', scopeTier: 'project', scopeName: 'repo/other', supportCount: 1, quotes: [{ quote: 'ship the release cards', at: exact }] }]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   it('show: renders a seconds-stored observation at its real instant, not 1970', () => {
   const dir = ledgerDir();
   try {
