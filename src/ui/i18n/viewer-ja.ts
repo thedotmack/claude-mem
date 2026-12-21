@@ -11,7 +11,7 @@ export const viewerJa: Record<string, string> = {
   'Could not open this profile. Rebuild it locally and refresh.': 'プロフィールを開けません。ローカルで再作成してから更新してください。',
   'Open this profile on the worker machine.': 'ワーカーを実行している端末でプロフィールを開いてください。',
   'Start with a local folder': 'ローカルフォルダーから始める',
-  'Choose which folders and memories to include. GitHub is optional. Run setup in your terminal, then refresh this tab.': '対象のフォルダーとメモリを選択します。GitHub は任意です。ターミナルでセットアップを実行し、このタブを更新してください。',
+  'Choose which folders and memories to include. GitHub is optional. Run setup in your terminal, then refresh this tab.': '対象のフォルダーと記憶を選択します。GitHub は任意です。ターミナルでセットアップを実行し、このタブを更新してください。',
   'Last scan': '前回のスキャン',
   'Discovering repositories…': 'リポジトリを検出中…',
   'Indexing repositories…': 'リポジトリのインデックスを作成中…',
