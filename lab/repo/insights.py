@@ -8,8 +8,8 @@ from itertools import combinations
 
 from episodes import anchors
 from lessons import FAILURE, FIX, PASS
-from practice import PRIVATE
-from profile_graph import DAY, date, identifier
+from practice import PRIVATE, request_detail
+from profile_graph import DAY, date, identifier, preference_summary
 
 GOAL = re.compile(
     r"(?i)\b(?:my (?:main |top )?(?:goal|priority)|our (?:main |top )?(?:goal|priority)|"
@@ -537,6 +537,8 @@ def citations(c, projects, stats, routes=None):
             entry("p", a)
             entry("p", b)
     for item in stats.get("practiceCoverage", {}).values():
+        for cue in item.get("wording", {}).get("cues", []):
+            entry("p", cue["example"])
         for group in item["examples"]:
             for key in ("support", "opposition"):
                 if proof := group.get(key):
@@ -597,6 +599,8 @@ def citations(c, projects, stats, routes=None):
                     connect(item, "locations", [index, offset])
             elif relation == "requested":
                 connect(item, "signals", [target, sign])
+                if detail := request_detail(target, sign, basis):
+                    item.setdefault("wording", {})[target] = detail
             elif relation in ("about", "priority wording near"):
                 connect(item, "topics", target)
             if routes and sid in routes and item.get("via") != "parent":
@@ -604,17 +608,72 @@ def citations(c, projects, stats, routes=None):
     return result
 
 
-def request_votes(c, now):
+def request_votes(c, now, details=None):
     votes = defaultdict(lambda: defaultdict(list))
-    for label, sid, at, ref, sign in c.execute(
+    for label, sid, at, ref, sign, basis in c.execute(
         """
-        select object,session,at,ref,sign from evidence
+        select object,session,at,ref,sign,basis from evidence
         where source='prompt' and relation='requested' and subject='self' and at>0 and at<=? order by at,ref""",
         (now,),
     ):
         if sid:
             votes[label][sid].append((sign, at, ref))
+            if details is not None:
+                details[label, ref] = request_detail(label, sign, basis)
     return votes
+
+
+def request_wording(label, sessions, details, now):
+    """Explain lifetime supporting votes, including single-cue sessions."""
+    matches = defaultdict(dict)
+    alone = Counter()
+    main = legacy = 0
+    attributed = []
+    for sid, votes in sessions.items():
+        if any(sign < 0 for sign, _, _ in votes):
+            # Keep every veto, including legacy ones. Removing both signs
+            # could make a preference look stronger by losing its conflicts.
+            attributed.extend(
+                (sid, at, ref, sign) for sign, at, ref in votes if sign < 0
+            )
+            continue
+        cues = set()
+        recorded = False
+        for _, at, ref in votes:
+            detail = details.get((label, ref))
+            if not detail:
+                # A partial breakdown can make mixed evidence look exclusive.
+                return None
+            source, names = detail
+            recorded |= source == "main"
+            if source == "main":
+                attributed.append((sid, at, ref, 1))
+            for name in names:
+                cues.add(name)
+                matches[name][sid] = (at, int(ref))
+        if recorded:
+            main += 1
+        else:
+            legacy += 1
+        if len(cues) == 1:
+            alone.update(cues)
+    if not matches:
+        return None
+    conservative = preference_summary({label: attributed}, {}, now).get(label, {})
+    return {
+        "main": main,
+        "legacyOnly": legacy,
+        "mainSupported": conservative.get("supported", False),
+        "cues": [
+            {
+                "name": name,
+                "sessions": len(rows),
+                "alone": alone[name],
+                "example": max(rows.values())[1],
+            }
+            for name, rows in sorted(matches.items(), key=lambda x: (-len(x[1]), x[0]))
+        ],
+    }
 
 
 def practice_coverage(c, projects, now):
@@ -637,7 +696,8 @@ def practice_coverage(c, projects, now):
         matches[sid, pid, at].append((positions.get(key), oid))
 
     result = {}
-    for label, sessions in request_votes(c, now).items():
+    details = {}
+    for label, sessions in request_votes(c, now, details).items():
         support, opposition = defaultdict(dict), defaultdict(dict)
         links = Counter()
         contrary = set()
@@ -684,6 +744,8 @@ def practice_coverage(c, projects, now):
             "examples": examples,
             "omitted": len(ordered) - len(examples),
         }
+        if wording := request_wording(label, sessions, details, now):
+            result[label]["wording"] = wording
     return result
 
 

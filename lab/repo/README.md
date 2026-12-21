@@ -317,6 +317,8 @@ With GitHub connected the first command uses the existing approved indexes. The 
 
 ### Correct or clear a profile
 
+**See why a preference appeared.** Expand **Evidence and controls → What matched** to see the wording categories behind the suggestion. A session can match several categories. “Only matching category” counts sessions where no other wording for this preference matched. Main-thread matches are separate from sessions supported only by older records with no author marker. The label on a request is a built-in category. A person can approve one step without authorizing future actions.
+
 **Check where a request recurs.** In **Memory → Profile → Overview → Working preferences**, open **Where this came up**. Compare the number of supporting sessions with the subset that had file activity in the same turn. Each group links to its project, latest matching request and file record. Contrary examples appear alongside supporting ones. A session can touch several projects in different turns. Project counts can therefore overlap. A request repeated in one folder may be a local convention. Review each suggestion before applying it across an enrolled workspace.
 
 **Compare requests over time.** Open **History → What changed in your requests**. Each row compares the share of sessions with a supporting request in the earlier and latest 14 days. Expand a row for counts, contrary wording and example records from both periods. The denominator includes sessions with an eligible short request, even when none match the label. A session active in both periods can appear on both sides. A larger count may simply reflect more activity. **Overview** shows one vote per session across all dates, so the period counts need not add up to the overall count.

@@ -21,7 +21,7 @@ from indexer import HOME
 from main import denied, exclusions
 from portfolio import BASE, PLAN, api_state, reason
 from portrait import architecture, infer_domains, installed, inventory_edges, timeline
-from practice import PRIVATE, signals
+from practice import PRIVATE, request_basis, signals
 from profile_graph import Staging, database, identifier, review_scope
 from scope import private_config, recorded_path
 from signals import RULES, locate, memory
@@ -939,7 +939,7 @@ def gather(
                     sid,
                     at or started[sid],
                     sign,
-                    "wording",
+                    request_basis(label, sign, normalized, legacy_marker),
                 )
             if sign == 1:
                 matches[label].setdefault(sid, pid)

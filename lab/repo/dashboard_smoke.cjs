@@ -710,7 +710,8 @@ async function verify(browser, width, bundle) {
       }},
       overlap: 1,
     } };
-    portfolio.citations.p9001 = {at: 4000, signals: [["Visual review", 1]], next: ["o9101"]};
+    portfolio.citations.p9001 = {at: 4000, signals: [["Visual review", 1]], next: ["o9101"],
+      wording: {"Visual review": ["legacy", ["Screenshot"]]}};
     portfolio.citations.p9002 = {at: 7000, signals: [["Visual review", -1]], next: ["o9102"]};
     portfolio.citations.o9101 = {at: 4010, basis: "file", kind: "change", editable: true,
       projects: [0], previous: ["p9001"]};
@@ -719,6 +720,9 @@ async function verify(browser, width, bundle) {
     portfolio.practiceCoverage = { "Visual review": {
       sessions: 2, projects: 1, repeated: 1, private: 1, privateRepeated: 1,
       multiple: 0, contrary: 1, omitted: 0,
+      wording: {main: 2, legacyOnly: 4, mainSupported: false, cues: [
+        {name: "Screenshot", alone: 6, sessions: 6, example: 9001},
+      ]},
       examples: [{project: 0, support: [2, 9001, 9101], opposition: [1, 9002, 9102]}],
     } };
     snapshot.profile.graph.preferenceOptions["Visual review"].review = {confirmed: false, at: 201};
@@ -726,6 +730,18 @@ async function verify(browser, width, bundle) {
     const bridge = page.locator("[data-review-workspace]");
     await bridge.waitFor();
     assert.equal(await bridge.count(), 1);
+    const choice = page.locator('[data-profile-choice="Visual review"]');
+    assert.match(await choice.locator(".wordingSummary").innerText(), /6 of 6 sessions/);
+    assert.match(await choice.innerText(), /below the evidence threshold/);
+    assert.match(await choice.locator(".pill").first().innerText(), /Confirmed/);
+    await choice.locator("summary").filter({hasText: "Evidence and controls"}).click();
+    const wording = choice.locator(".requestWording");
+    assert.match(await wording.innerText(), /In 4 sessions.*unknown authorship/);
+    await wording.locator('[data-cite="p9001"]').click();
+    assert.match(await page.locator("#receipt").innerText(), /no thread attribution/);
+    assert.match(await page.locator("#receipt").innerText(), /Wording categories · Screenshot/);
+    await page.keyboard.press("Escape");
+    await choice.locator("summary").filter({hasText: "Evidence and controls"}).click();
     const proof = page.locator('[data-practice-projects="Visual review"]');
     await proof.locator("summary").click();
     assert.match(await proof.innerText(), /2 of 6 supporting sessions/);
@@ -777,10 +793,13 @@ async function verify(browser, width, bundle) {
     await fits();
     // A changed project attribution invalidates the entire summary.
     portfolio.citations.o9102.projects = [1];
+    delete portfolio.citations.p9001.wording;
     await page.goBack();
     await bridge.waitFor();
     assert.match(await proof.innerText(), /Rebuild this profile/);
     assert.equal(await proof.locator("[data-cite]").count(), 0);
+    assert.equal(await wording.count(), 0);
+    assert.doesNotMatch(await choice.innerText(), /below the evidence threshold/);
     await page.goForward();
     await active("Overview");
     assert.equal(await notice.count(), 0);

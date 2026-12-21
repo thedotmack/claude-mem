@@ -770,6 +770,7 @@ export function mountProfile(root, D, options = {}) {
       if (!receipt) return;
       const dialog = $("#receipt"),
         isPrompt = key[0] === "p",
+        recorded = Object.values(receipt.wording || [])[0]?.[0],
         ref = Number(key.slice(1)),
         name = isPrompt ? "Prompt" : "Observation",
         visible = (keys) =>
@@ -795,7 +796,10 @@ export function mountProfile(root, D, options = {}) {
               : isPrompt
                 ? receipt.brief
                   ? "A longer request paired goal wording with these topics. Long messages can include quotations and may be truncated. The projects below had nearby file activity. Check the original before assigning a goal to a project."
-                  : "This short request came from the main thread or a legacy record with unknown authorship. Automation may appear here. The prompt text stays in the source database."
+                  : (recorded === "main" ? "The request was recorded on the main thread."
+                    : recorded === "legacy" ? "This older record has no thread attribution."
+                    : "This short request came from the main thread or a legacy record with unknown authorship.") +
+                    " Automation may appear here. The prompt text stays in the source database."
                 : method ||
                   "This observation’s title matched a tracked topic. A topic match alone does not establish a project.",
         linked = (keys) =>
@@ -871,7 +875,9 @@ export function mountProfile(root, D, options = {}) {
               '<div class="line"><b>' +
               esc(label) +
               "</b><p>" +
-              (sign > 0 ? "Matching phrase" : "Contrary phrase") +
+              (sign > 0 && receipt.wording?.[label]?.[1]?.length
+                ? "Wording categories · " + receipt.wording[label][1].map(esc).join(", ")
+                : sign > 0 ? "Matching phrase" : "Contrary phrase") +
               " · This session counts at most once. A contrary phrase takes precedence within the same session.</p></div>",
           )
           .join("") +
@@ -1147,6 +1153,37 @@ export function mountProfile(root, D, options = {}) {
             " · " + rate(prior, k) + " → " + rate(recent, k) + "</summary>" +
             practiceHistory(k) + "</details>").join("");
     }
+    function requestWording(label, total) {
+      const row = D.practiceCoverage?.[label]?.wording;
+      if (!row || row.main + row.legacyOnly !== total || !row.cues?.length) return {};
+      const items = [];
+      for (const cue of row.cues) {
+        const key = "p" + cue.example;
+        const prompt = D.citations?.[key];
+        if (!prompt?.signals?.some(([k, sign]) => k === label && sign === 1) ||
+            !prompt.wording?.[label]?.[1]?.includes(cue.name) ||
+            !(0 <= cue.alone && cue.alone <= cue.sessions && cue.sessions <= total)) return {};
+        items.push('<div class="line"><b>' + esc(cue.name) + "</b> · " +
+          n(cue.sessions) + (cue.sessions === 1 ? " session" : " sessions") +
+          "<br>" + (cue.alone ? "Only match in " + n(cue.alone) +
+            (cue.alone === 1 ? " session" : " sessions") : "Always appeared with another category") + " · " +
+          cite(key, "Request #" + cue.example) + "</div>");
+      }
+      const dominant = row.cues.find(cue => cue.alone > total / 2);
+      return {
+        dependsOnLegacy: row.legacyOnly > 0 && row.mainSupported === false,
+        summary: dominant && total > 1 ? '<p class="wordingSummary">' + n(dominant.alone) + " of " + n(total) +
+          " sessions matched only the “" + esc(dominant.name) + "” category.</p>" : "",
+        detail: '<div class="requestWording"><b>What matched</b>' +
+          "<p>A request can apply to a single task. Categories describe the wording that triggered this suggestion. " +
+          "They give no permission to act. Each session can match several categories.</p>" +
+          "<p>" + n(row.main) + (row.main === 1 ? " session" : " sessions") +
+          " had a match on the main thread." +
+          (row.legacyOnly ? " In " + n(row.legacyOnly) + (row.legacyOnly === 1 ? " session" : " sessions") +
+            " the only matches came from older records with unknown authorship." : "") +
+          "</p>" + items.join("") + "</div>",
+      };
+    }
     function practiceProjects(label) {
       const coverage = D.practiceCoverage?.[label];
       const total = profiles[label]?.frequency;
@@ -1231,6 +1268,8 @@ export function mountProfile(root, D, options = {}) {
           rows
             .map(([label, v]) => {
               const approved = accepted(label);
+              const wording = requestWording(label, v.frequency);
+              const reliesOnLegacy = v.supported && wording.dependsOnLegacy;
               const status =
                 approved === true
                   ? "Confirmed"
@@ -1240,9 +1279,11 @@ export function mountProfile(root, D, options = {}) {
                       ? "Paused · review again"
                       : !v.current
                         ? "Stale or contradicted"
-                        : v.supported
-                          ? "Repeated pattern"
-                          : "Limited evidence";
+                        : reliesOnLegacy
+                          ? "Depends on older records"
+                          : v.supported
+                            ? "Repeated wording"
+                            : "Limited evidence";
               return (
                 '<div class="line" data-profile-choice="' + esc(label) + '"><div class="row"><b>' +
                 esc(label) +
@@ -1260,6 +1301,8 @@ export function mountProfile(root, D, options = {}) {
                 "<p>" +
                 esc(annotations["request " + label] || v.suggestion) +
                 "</p>" +
+                (wording.summary || "") +
+                (reliesOnLegacy ? "<p>Without support from records of unknown authorship, this pattern falls below the evidence threshold. All contrary requests still count.</p>" : "") +
                 workspaceLink(label, v) +
                 (v.paused && !changes[label]
                   ? "<p>Your confirmation is paused. Check for a later contrary request or an inconsistent date before confirming again.</p>"
@@ -1269,6 +1312,7 @@ export function mountProfile(root, D, options = {}) {
                 " · Last match " +
                 esc(v.last || "—") +
                 "</p>" +
+                (wording.detail || "") +
                 practiceHistory(label) +
                 "<small>Matching prompt IDs across all dates</small><br>" +
                 v.examples.map((id) => cite("p" + id)).join("") +
@@ -1837,7 +1881,8 @@ export function mountProfile(root, D, options = {}) {
       const suggested = Object.entries(profiles)
         .filter(
           ([label, x]) =>
-            x.supported && x.current && !x.paused && accepted(label) !== false,
+            x.supported && x.current && !x.paused && accepted(label) !== false &&
+            (accepted(label) === true || !requestWording(label, x.frequency).dependsOnLegacy),
         )
         .sort((a, b) => b[1].frequency - a[1].frequency)
         .slice(0, 2);
@@ -1880,7 +1925,7 @@ export function mountProfile(root, D, options = {}) {
                   (accepted(label) === true
                     ? "Confirmed in this review"
                     : "Needs your review") +
-                  "</small></div>",
+                  "</small>" + (requestWording(label, x.frequency).summary || "") + "</div>",
               )
               .join("") ||
               "<p>There is too little current evidence to suggest a working preference.</p>") +

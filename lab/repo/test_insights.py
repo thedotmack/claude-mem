@@ -6,6 +6,7 @@ import unittest
 
 import profile_graph
 from insights import DAY, Evidence, citations, file_returns, period, practice_coverage
+from practice import request_basis, request_detail, signals
 
 
 class Insights(unittest.TestCase):
@@ -61,6 +62,124 @@ class Insights(unittest.TestCase):
         row = periods["recent"]["votes"]["Visual review"]
         self.assertEqual((row["positive"], row["contrary"]), (15, 14))
         self.assertEqual({x[0] for x in row["examples"]}, {1, 2, 3, 4})
+
+    def test_wording_groups_distinct_sessions_and_honors_contrary_requests(self):
+        label = "Continuing independently"
+
+        def add(sid, ref, text, legacy=False):
+            sign = signals(text)[label]
+            self.stage.add(
+                "prompt",
+                ref,
+                "self",
+                "requested",
+                label,
+                sid,
+                self.at + ref,
+                sign,
+                request_basis(label, sign, text, legacy),
+            )
+
+        add(1, 1, "Go ahead with the change", True)
+        add(1, 2, "Go ahead with the next step", True)
+        add(2, 3, "Go ahead and keep going")
+        add(2, 4, "Keep going", True)
+        add(3, 5, "Persistent mode")
+        add(3, 6, "Ask me first")
+        self.finish()
+        coverage = practice_coverage(self.c, self.ps, self.now)
+        wording = coverage[label]["wording"]
+        self.assertEqual((wording["main"], wording["legacyOnly"]), (1, 1))
+        self.assertEqual(
+            wording["cues"],
+            [
+                {"name": "Go ahead", "sessions": 2, "alone": 1, "example": 3},
+                {
+                    "name": "Keep going or continue working",
+                    "sessions": 1,
+                    "alone": 0,
+                    "example": 4,
+                },
+            ],
+        )
+        lookup = citations(
+            self.c,
+            [],
+            {
+                "graph": {"preferences": {}},
+                "topics": {},
+                "practiceCoverage": coverage,
+            },
+        )
+        self.assertEqual(
+            lookup["p3"]["wording"][label],
+            ["main", ["Keep going or continue working", "Go ahead"]],
+        )
+        self.assertEqual(lookup["p4"]["wording"][label][0], "legacy")
+        self.assertNotIn("p5", lookup)
+        self.c.execute("update evidence set basis='wording' where ref='4'")
+        self.assertNotIn("wording", practice_coverage(self.c, self.ps, self.now)[label])
+
+    def test_wording_never_copies_intervening_text_or_unknown_rules(self):
+        label = "Pull request follow-through"
+        text = "Open a review for PRIVATE_TEXT in a PR"
+        self.assertEqual(signals(text), {label: 1})
+        basis = request_basis(label, 1, text, False)
+        self.assertNotIn("PRIVATE_TEXT", basis)
+        self.assertEqual(
+            request_detail(label, 1, basis),
+            ["main", ["Prepare or open a pull request"]],
+        )
+        self.assertIsNone(request_detail(label, 1, "wording/main/PRIVATE_TEXT"))
+        self.assertIsNone(request_detail(label, 1, "wording/main/continue_work"))
+        self.assertIsNone(request_detail(label, 1, "wording/other/prepare"))
+        self.assertIsNone(request_detail(label, -1, basis))
+        self.assertIsNone(request_detail(label, 1, "wording"))
+        # A direct veto in the same prompt can override an earlier match.
+        self.assertEqual(
+            signals("Go ahead. Do not keep going"), {"Continuing independently": -1}
+        )
+        self.assertEqual(
+            signals("Take a screenshot. Don't include screenshots"),
+            {"Visual review": -1},
+        )
+        self.assertEqual(
+            signals("Run a benchmark. Do not edit the benchmark report"),
+            {"Empirical validation": 1},
+        )
+
+    def test_attribution_check_keeps_older_disagreement_and_respects_days(self):
+        label = "Visual review"
+        for i in range(1, 12):
+            contrary = i > 9
+            text = "skip screenshots" if contrary else "show screenshots"
+            sign = signals(text)[label]
+            self.stage.add(
+                "prompt",
+                i,
+                "self",
+                "requested",
+                label,
+                i,
+                self.now - i * DAY,
+                sign,
+                request_basis(label, sign, text, i > 5),
+            )
+        self.finish()
+
+        def attributed():
+            return practice_coverage(self.c, self.ps, self.now)[label]["wording"]
+
+        self.assertTrue(profile_graph.summary(self.c, self.now)[label]["supported"])
+        self.assertEqual(attributed()["main"], 5)
+        self.assertEqual(attributed()["legacyOnly"], 4)
+        self.assertFalse(attributed()["mainSupported"])
+        self.c.execute("delete from evidence where ref='11'")
+        self.assertTrue(attributed()["mainSupported"])
+        self.c.execute(
+            "update evidence set at=? where basis like 'wording/main/%'", (self.now,)
+        )
+        self.assertFalse(attributed()["mainSupported"])
 
     def test_project_evidence_is_per_turn_and_one_vote_per_session(self):
         label = "Visual review"

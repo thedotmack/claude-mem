@@ -2,21 +2,30 @@
 
 import re
 from dataclasses import dataclass
+from functools import cached_property
 
 
 @dataclass(frozen=True)
 class Practice:
-    phrase: str
+    cues: tuple[tuple[str, str, str], ...]
     opposite: str
     relevant: str
     suggestion: str
     intent: str
     example: str
 
+    @cached_property
+    def phrase(self):
+        alternatives = "|".join(f"(?P<{key}>{expr})" for key, _, expr in self.cues)
+        return rf"\b(?:{alternatives})\b"
+
 
 PRACTICES = {
     "Local implementation": Practice(
-        r"\b(locally|local build|local version|on my (?:mac|machine))\b",
+        (
+            ("local", "Local work or build", r"locally|local build|local version"),
+            ("device", "Work on this device", r"on my (?:mac|machine)"),
+        ),
         r"\b(cloud only|remote only|skip (?:the )?local build)\b",
         r"\b(implement|onboarding|prototype|build|install|setup|upgrade|migration)\b",
         "Start with a locally testable version and include a way to verify it.",
@@ -24,7 +33,15 @@ PRACTICES = {
         "Build a new prototype",
     ),
     "Empirical validation": Practice(
-        r"\b(benchmarks?|benchmarking|run (?:the |an? )?experiment|measure (?:the|how)|compare against)\b",
+        (
+            ("benchmark", "Benchmark", r"benchmarks?|benchmarking"),
+            ("experiment", "Run an experiment", r"run (?:the |an? )?experiment"),
+            (
+                "measure",
+                "Measurement or comparison",
+                r"measure (?:the|how)|compare against",
+            ),
+        ),
         r"\b(skip|stop|avoid) (?:the )?(?:tests?|benchmarks?|experiment)\b",
         r"\b(improve|optimi[zs]e|faster|slow|performance|efficiency|recall|latency|compare|regression)\b",
         "Establish a baseline, then report the measured change and the limits of the comparison.",
@@ -32,7 +49,15 @@ PRACTICES = {
         "Compare query latency",
     ),
     "Visual review": Practice(
-        r"\b(screenshots?|visuali[sz](?:e|ations?)|mockups?|show me (?:a |the )?(?:preview|design)|what (?:it|this) looks like)\b",
+        (
+            ("capture", "Screenshot", r"screenshots?"),
+            ("mockup", "Visualization or mockup", r"visuali[sz](?:e|ations?)|mockups?"),
+            (
+                "preview",
+                "Preview or appearance",
+                r"show me (?:a |the )?(?:preview|design)|what (?:it|this) looks like",
+            ),
+        ),
         r"\b(?:text only|skip (?:the )?(?:screenshots?|preview))\b",
         r"\b(layout|interface|page|viewer|visual|ui|ux|screen|design|dashboard|onboarding)\b",
         "For interface changes, include an inspectable preview and verify narrow screens.",
@@ -40,7 +65,19 @@ PRACTICES = {
         "Adjust the dashboard layout",
     ),
     "Continuing independently": Practice(
-        r"\b(go ahead|keep going|continue working|without (?:asking|stopping)|persistent mode)\b",
+        (
+            ("proceed", "Go ahead", r"go ahead"),
+            (
+                "continue_work",
+                "Keep going or continue working",
+                r"keep going|continue working",
+            ),
+            (
+                "persist",
+                "Persistence or fewer interruptions",
+                r"without (?:asking|stopping)|persistent mode",
+            ),
+        ),
         r"\b(ask (?:me )?(?:first|before)|wait for (?:my )?(approval|confirmation)|stop here)\b",
         r"\b(finish|continue|resume|complete|implement)\b",
         "Carry an agreed change through verification. Ask before irreversible actions.",
@@ -48,7 +85,19 @@ PRACTICES = {
         "Finish the change",
     ),
     "Pull request follow-through": Practice(
-        r"\b(?:update|open|create|submit|prepare|push|make|raise|merge)\b.{0,38}\b(?:pr|pull request)\b",
+        (
+            (
+                "update",
+                "Update or push a pull request",
+                r"(?:update|push)\b.{0,38}\b(?:pr|pull request)",
+            ),
+            (
+                "prepare",
+                "Prepare or open a pull request",
+                r"(?:open|create|submit|prepare|make|raise)\b.{0,38}\b(?:pr|pull request)",
+            ),
+            ("merge", "Merge a pull request", r"merge\b.{0,38}\b(?:pr|pull request)"),
+        ),
         r"\b(?:skip|hold off on) (?:the )?(?:pull request|pr)\b",
         r"\b(commit|branch|merge|ship|land|publish|changelog)\b",
         "Check whether an existing pull request covers the change before proposing another.",
@@ -56,7 +105,18 @@ PRACTICES = {
         "Prepare a branch for this change",
     ),
     "Review before changing": Practice(
-        r"\b(think through|before (?:we|you) (?:build|implement|change)|walk me through|let.s explore)\b",
+        (
+            (
+                "discuss",
+                "Discussion or walkthrough",
+                r"think through|walk me through|let.s explore",
+            ),
+            (
+                "before",
+                "Before implementation",
+                r"before (?:we|you) (?:build|implement|change)",
+            ),
+        ),
         r"\b(skip (?:the )?(?:discussion|review)|just implement)\b",
         r"\b(why|would|should|recommend|approach|alternatives?|explore)\b",
         "For exploratory questions, explain tradeoffs before changing the implementation.",
@@ -64,7 +124,15 @@ PRACTICES = {
         "Which approach would work?",
     ),
     "Concise explanations": Practice(
-        r"\b(keep (?:this|it|the answer) (?:short|brief|concise)|summari[zs]e (?:this|it)|in (?:one|two|three) sentences?|tldr|tl;dr)\b",
+        (
+            (
+                "short",
+                "Brevity or sentence limit",
+                r"keep (?:this|it|the answer) (?:short|brief|concise)|in (?:one|two|three) sentences?",
+            ),
+            ("summary", "Summarize this or it", r"summari[zs]e (?:this|it)"),
+            ("tldr", "TLDR", r"tldr|tl;dr"),
+        ),
         r"\b(explain in depth|in detail|be comprehensive)\b",
         r"\b(explain|overview|progress|status|update|report)\b",
         "Lead with the conclusion and a short explanation. Offer detail on request.",
@@ -74,6 +142,13 @@ PRACTICES = {
 }
 NEGATION = re.compile(
     r"\b(?:don['’]?t|do not|never|without|not|no|avoid|skip|stop|instead of)\b[^.?!;]{0,40}$",
+    re.IGNORECASE,
+)
+# On a subsequent match require a direct veto. Distant negations in another
+# clause can refer to unrelated work in a multi-part request.
+DIRECT_VETO = re.compile(
+    r"\b(?:don['’]?t|do not|never|without|not|no|avoid|skip|stop|instead of)\s+"
+    r"(?:(?:run|use|take|make|include|send|show|do)\s+)?(?:(?:the|an?|any|more)\s+)?$",
     re.IGNORECASE,
 )
 PRIVATE = re.compile(
@@ -87,14 +162,47 @@ def signals(text):
         return {}
     result = {}
     for label, practice in PRACTICES.items():
-        match = re.search(practice.phrase, text, re.IGNORECASE)
-        if re.search(practice.opposite, text, re.IGNORECASE) or (
-            match and NEGATION.search(text[: match.start()])
+        matches = re.finditer(practice.phrase, text, re.IGNORECASE)
+        match = next(matches, None)
+        if (
+            re.search(practice.opposite, text, re.IGNORECASE)
+            or (match and NEGATION.search(text[: match.start()]))
+            or any(DIRECT_VETO.search(text[: m.start()]) for m in matches)
         ):
             result[label] = -1
         elif match:
             result[label] = 1
     return result
+
+
+def request_basis(label, sign, text, legacy):
+    """Record only fixed rule identifiers. A regex can span arbitrary private text."""
+    origin = "legacy" if legacy else "main"
+    if sign < 0:
+        return f"wording/{origin}/contrary"
+    spec = PRACTICES[label]
+    cues = {
+        m.lastgroup
+        for m in re.finditer(spec.phrase, text, re.IGNORECASE)
+        if not NEGATION.search(text[: m.start()])
+    }
+    return f"wording/{origin}/" + ",".join(sorted(cues))
+
+
+def request_detail(label, sign, basis):
+    """Decode known rules only. Older graphs have no per-request attribution."""
+    parts = (basis or "").split("/")
+    if len(parts) != 3 or parts[0] != "wording" or parts[1] not in ("legacy", "main"):
+        return None
+    if label not in PRACTICES:
+        return None
+    if sign < 0:
+        return [parts[1], []] if parts[2] == "contrary" else None
+    names = {key: name for key, name, _ in PRACTICES[label].cues}
+    keys = parts[2].split(",")
+    if not set(keys) <= names.keys():
+        return None
+    return [parts[1], [names[key] for key in keys]]
 
 
 def applicable(label, prompt):
