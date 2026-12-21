@@ -38,16 +38,16 @@ to that user. API-key login is rejected. Use a Codex CLI version that supports
 app-server ephemeral threads and instruction-source attestation; unsupported
 protocol responses fail rather than silently relaxing isolation.
 
-Failures are handled like every other observer provider's, and buffered work is
-kept for the next attempt:
+What happens after a failure depends on its cause.
 
-- A spent usage limit or a refused login pauses Codex requests behind the
-  provider breaker; one request re-probes every 30 minutes, and a served
-  request clears it. A request already waiting for the app-server is withheld
-  while the breaker is armed instead of earning the same refusal.
-- A missing CLI or ChatGPT login (or an auth file other users can read) is
-  reported as `codex_cli` setup in `/api/health`; Codex starts wait 5 minutes
-  between recovery probes.
+- After a spent usage limit or a refused login, new activity can trigger one
+  check after the 30-minute cooldown. A successful request clears the pause.
+- A missing CLI, a missing ChatGPT login or an auth file other users can read
+  triggers a `codex_cli` setup warning. The next eligible start can check again
+  after five minutes. For a missing login, run `codex login status` as the
+  user running claude-mem. If needed, run `codex login` and sign in with ChatGPT.
+- Quota and authentication pauses, including a missing ChatGPT login, discard
+  pending observer inputs. Signing in does not replay them. Saved memories remain available.
 - Timeouts and connection faults resume on the observer's transport backoff.
 
 When testing from source, build the worker with `node scripts/build-hooks.js`
@@ -62,4 +62,4 @@ worker bundle.
 
 Codex immediately combines up to `CLAUDE_MEM_CODEX_OBSERVATION_BATCH_SIZE=8` observations (integer 1-32). The rendered observation turn is capped by `CLAUDE_MEM_CODEX_OBSERVATION_BATCH_MAX_CHARS=32000` (integer 4000-128000); invalid settings use defaults. This budget excludes prior conversation history. There is no wait to fill a batch. FIFO summaries, prompt numbers, working directories, and agent attribution changes stop a batch. Each input retains its timestamp, tool fields, tool-use ID and pending ID. Oversized next items run separately through existing field compression; an oversized first item uses explicit field elision after compression to respect the cap (if even its metadata does not fit, both fields are elided).
 
-Only included items are claimed, and the existing response/storage path acknowledges them after an accepted response (including an explicit `<skip_summary />`). A reply that is neither XML nor the skip sentinel asks for the whole batch once more, like any provider's. Quota and transport pauses, aborts and conversation recycling retain buffered work. Other providers keep single-observation requests. The queue remains in RAM: process crashes still require transcript replay.
+Only included items are claimed, and the existing response/storage path acknowledges them after an accepted response (including an explicit `<skip_summary />`). A reply that is neither XML nor the skip sentinel asks for the whole batch once more, like any provider's. Transport pauses and conversation recycling can retain live work within the buffer limits. Other providers keep single-observation requests. A process crash clears the in-memory buffer.

@@ -75,6 +75,10 @@ function isCodexExecutable(executablePath: string): boolean {
  */
 export const CODEX_CLI_SETUP_RECHECK_COOLDOWN_MS = 5 * 60_000;
 
+export const CODEX_LOGIN_REMEDIATION =
+  'Run `codex login status` as the user running claude-mem. If needed, run `codex login` and sign in with ChatGPT. ' +
+  `After the ${CODEX_CLI_SETUP_RECHECK_COOLDOWN_MS / 60_000}-minute wait, new activity can trigger a login check.`;
+
 export const CODEX_CLI_SETUP_REMEDIATION =
   'Install the Codex CLI and run `codex login` with your ChatGPT account as the user running claude-mem, ' +
   'or set CLAUDE_MEM_CODEX_PATH in ~/.claude-mem/settings.json. Codex starts check again every 5 minutes.';
@@ -153,10 +157,11 @@ export function recordClaudeSetupRequired(error: { message: string; code?: strin
  */
 export function recordCodexCliSetupRequired(
   message: string,
-  remediation: string = CODEX_CLI_SETUP_REMEDIATION,
+  remediation?: string,
   loginRequired = false,
 ): DependencyStatus {
-  const status = recordDependencyStatus('codex_cli', 'setup_required', message, remediation);
+  const action = remediation ?? (loginRequired ? CODEX_LOGIN_REMEDIATION : CODEX_CLI_SETUP_REMEDIATION);
+  const status = recordDependencyStatus('codex_cli', 'setup_required', message, action);
   if (loginRequired) status.loginRequired = true;
   return status;
 }

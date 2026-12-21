@@ -12,6 +12,10 @@ import {
 } from '../../../src/shared/session-start-card-slot.js';
 import { TEAMBRAIN_DISCOVERY_LINE, TEAMBRAIN_DISCOVERY_NOTICE_MARKER } from '../../../src/shared/teambrain.js';
 import { paths } from '../../../src/shared/paths.js';
+import { OBSERVER_HEALTH_FILENAME } from '../../../src/shared/observer-health.js';
+import { claudeCodeAdapter } from '../../../src/cli/adapters/claude-code.js';
+import { codexAdapter } from '../../../src/cli/adapters/codex.js';
+import { CODEX_LOGIN_REQUIRED_CODE } from '../../../src/services/worker/provider-errors.js';
 import { serverSessionStartBudgetMs } from '../../../src/shared/host-hook-limits.js';
 import {
   contextCacheDir,
@@ -909,6 +913,58 @@ describe('contextHandler SessionStart path', () => {
       expect(outageNoticeRequests).toEqual(['session-outage']);
     } finally {
       workerUnreachable = false;
+    }
+  });
+
+  it.each([
+    {
+      provider: 'claude', kind: 'auth_invalid', code: null, expected: 'Run /login in Claude Code.',
+      message: 'Claude Code could not authenticate the observer', action: 'Run /login in Claude Code.',
+    },
+    {
+      provider: 'codex', kind: 'setup_required', code: CODEX_LOGIN_REQUIRED_CODE, expected: 'codex login status',
+      message: 'No Codex ChatGPT login at /private-profile/auth.json',
+      action: 'Install the Codex CLI. Codex starts check again every 5 minutes.',
+    },
+  ])('keeps $provider observer guidance separate from announcements and respects both hosts’ preview settings', async row => {
+    const { contextHandler } = await import('../../../src/cli/handlers/context.js');
+    const { appendWrappedAnnouncement } = await import('../../../src/cli/wrapped-announcement.js');
+    const dir = mkdtempSync(path.join(tmpdir(), 'observer-guidance-'));
+    const dataDir = spyOn(paths, 'dataDir').mockReturnValue(dir);
+    const env = { HOME: dir, USERPROFILE: dir, CLAUDE_MEM_DATA_DIR: dir, CLAUDE_MEM_ANNOUNCEMENTS: 'off' };
+    const previous = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
+    Object.assign(process.env, env);
+    try {
+      writeFileSync(path.join(dir, OBSERVER_HEALTH_FILENAME), JSON.stringify({
+        consecutiveFailures: 1, failingSinceAt: Date.now(), lastErrorAt: Date.now(), lastSuccessAt: null,
+        lastErrorKind: row.kind, lastErrorProvider: row.provider, lastErrorCode: row.code,
+        lastErrorMessage: row.message, lastErrorAction: row.action,
+      }));
+      workerContext = contextBuilder.withObserverHealthWarning('empty project', true);
+      workerModelContext = contextBuilder.withObserverHealthWarning('empty project', false);
+      for (const platform of ['claude-code', 'codex']) {
+        for (const banner of [true, false]) {
+          showTerminalOutput = banner;
+          const input = { platform, sessionId: 'guidance-' + platform + banner, sessionSource: 'startup' as const, cwd: dir };
+          const result = await contextHandler.execute(input);
+          await appendWrappedAnnouncement(input, 'context', result, path.resolve('plugin/skills/2026/scripts'));
+          const adapter = platform === 'codex' ? codexAdapter : claudeCodeAdapter;
+          const wire = adapter.formatOutput(result) as typeof result;
+          expect(wire.hookSpecificOutput?.additionalContext).toContain('(Assistant:');
+          expect(wire.hookSpecificOutput?.additionalContext).toContain(row.expected);
+          expect(JSON.stringify(wire)).not.toMatch(/private-profile|every 5 minutes|restart the memory worker yourself|npx claude-mem restart/);
+          expect(wire.systemMessage ?? '').not.toMatch(/Assistant:|quoting the error|Wrapped/);
+          expect(wire.systemMessage?.includes(row.expected) ?? false).toBe(platform === 'claude-code' && banner);
+        }
+      }
+    } finally {
+      showTerminalOutput = false;
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      dataDir.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 

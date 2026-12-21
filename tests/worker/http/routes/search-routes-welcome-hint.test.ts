@@ -77,6 +77,7 @@ function captureContextInjectHandler(routes: SearchRoutes): (req: Request, res: 
 
 describe('SearchRoutes Welcome Hint', () => {
   let presenceQueryStub: ReturnType<typeof mock>;
+  let previousPlan: string | undefined;
   let mockSessionStore: any;
   let mockSearchManager: any;
 
@@ -106,11 +107,15 @@ describe('SearchRoutes Welcome Hint', () => {
     generateContextStub.mockClear();
     workStateEntriesStub.mockClear();
     workStateEntriesStub.mockImplementation(() => []);
+    previousPlan = process.env.CLAUDE_MEM_PRO_PLAN;
+    process.env.CLAUDE_MEM_PRO_PLAN = 'none';
     delete process.env.CLAUDE_MEM_WELCOME_HINT_ENABLED;
   });
 
   afterEach(() => {
     loggerSpies.forEach(spy => spy.mockRestore());
+    if (previousPlan === undefined) delete process.env.CLAUDE_MEM_PRO_PLAN;
+    else process.env.CLAUDE_MEM_PRO_PLAN = previousPlan;
     delete process.env.CLAUDE_MEM_WELCOME_HINT_ENABLED;
     delete process.env.CLAUDE_MEM_WORK_STATE_ENABLED;
     delete process.env.CLAUDE_MEM_WORKER_PORT;
@@ -202,12 +207,67 @@ describe('SearchRoutes Welcome Hint', () => {
     expect(res.send).toHaveBeenCalledTimes(1);
     const body = (res.send as any).mock.calls[0][0] as string;
     expect(body).toContain('# claude-mem status');
+    expect(body).toContain('This session will seed it.');
+    expect(body).toContain('Try Cloud Sync free');
     expect(body).toContain('/learn-codebase');
     expect(body).toContain('http://localhost:');
     expect(body).toContain('Memory injection starts on your second session in a project.');
     expect(body).toContain('disappears once the first observation or session summary lands');
     expect(body).not.toContain('Welcome');
     expect(generateContextStub).not.toHaveBeenCalled();
+  });
+
+  it('keeps the welcome honest through a refusal, a later save and a working backup', async () => {
+    const handler = captureContextInjectHandler(new SearchRoutes(mockSearchManager));
+    const read = async (colors: boolean) => {
+      const res = createMockRes();
+      await handler({ query: { projects: 'empty', colors: String(colors) } } as unknown as Request, res as unknown as Response);
+      await new Promise(resolve => setImmediate(resolve));
+      return res.send.mock.calls[0][0] as string;
+    };
+    const now = Date.now();
+    const refusal = {
+      consecutiveFailures: 1, failingSinceAt: now, lastErrorAt: now, lastSuccessAt: null,
+      lastErrorKind: 'auth_invalid', lastErrorProvider: 'claude',
+      lastErrorMessage: 'Claude Code could not authenticate the observer',
+      lastErrorAction: 'Run /login in Claude Code.',
+    };
+    mkdirSync(realPaths.paths.dataDir(), { recursive: true });
+    writeFileSync(observerHealthPath, JSON.stringify(refusal));
+    const model = await read(false);
+    const human = await read(true);
+    for (const text of [model, human]) {
+      expect(text).toContain('This project has no memory yet.');
+      expect(text).toContain('Run /login in Claude Code.');
+      expect(text).not.toMatch(/will seed it|second session|builds passively|Try Cloud Sync|\$12\/month|from=welcome-hint/);
+    }
+    expect(model).toContain('(Assistant:');
+    expect(human).not.toContain('(Assistant:');
+
+    writeFileSync(observerHealthPath, JSON.stringify({ ...refusal, lastSuccessAt: now + 1 }));
+    expect(await read(false)).toContain('This session will seed it.');
+    writeFileSync(observerHealthPath, JSON.stringify({
+      ...refusal, consecutiveFailures: 0, lastSuccessAt: now + 1,
+      quotaCooldown: {
+        active: true, provider: 'gemini', servingProvider: 'codex', armedAt: now,
+        until: now + 60_000, window: 'five_hour', message: 'Limit reached',
+      },
+    }));
+    const backup = await read(false);
+    expect(backup).toContain('using Codex to save memories');
+    expect(backup).toContain('This session will seed it.');
+
+    rmSync(observerHealthPath);
+    const syncPath = join(realPaths.paths.dataDir(), 'sync-health.json');
+    writeFileSync(syncPath, JSON.stringify({ state: 'auth_paused', code: 'subscription_inactive' }));
+    try {
+      const syncOnly = await read(true);
+      expect(syncOnly).toContain('Cloud sync is paused');
+      expect(syncOnly).toContain('This session will seed it.');
+      expect(syncOnly).toContain('Try Cloud Sync free');
+    } finally {
+      rmSync(syncPath, { force: true });
+    }
   });
 
   it('appends the observer-health warning to the welcome hint when the observer is failing', async () => {
@@ -280,6 +340,7 @@ describe('SearchRoutes Welcome Hint', () => {
     expect(res.send).toHaveBeenCalledTimes(1);
     const body = (res.send as any).mock.calls[0][0] as string;
     expect(body).toContain('claude-mem has paused saving memories');
+    expect(body).not.toMatch(/will seed it|second session|builds passively|Try Cloud Sync/);
     expect(body).toContain("Activity during the pause isn't saved");
     expect(body).toContain('# claude-mem status');
     expect(body).not.toContain("can't save memories");

@@ -14,6 +14,8 @@ import {
   readWorkerStartedAtMs,
   renderObserverHealthWarning,
   renderObserverQuotaCooldownNotice,
+  observerFailureNotice,
+  observerQuotaNotice,
   isQuotaFailureStale,
   isDeadlineFailureStale,
   isQuotaGuardPause,
@@ -469,6 +471,10 @@ describe('a quota banner that has gone stale (#4083)', () => {
   it('a stale quota failure reports a last-known state instead', () => {
     const nowMs = ERROR_AT + 63 * 60 * 60_000;
     const warning = renderObserverHealthWarning(quotaState(), nowMs);
+    const notice = observerFailureNotice(quotaState(), nowMs);
+    expect(notice.savingPaused).toBe(false);
+    expect(notice.human).toContain('may already be working');
+    expect(notice.human).not.toContain('(Assistant:');
 
     expect(warning).toContain('last failed with a spent allowance');
     expect(warning).toContain('may already be working');
@@ -931,6 +937,9 @@ describe('renderObserverQuotaCooldownNotice', () => {
     it(fixture.name, () => {
       const notice = renderObserverQuotaCooldownNotice(fixture.state, QUOTA_NOTICE_NOW);
       expect(notice).toBe(fixture.expected);
+      const rendered = observerQuotaNotice(fixture.state, QUOTA_NOTICE_NOW);
+      expect(rendered.human).toBe(fixture.expected.replace('\n' + QUOTA_NOTICE_MODEL_LINE, ''));
+      expect(rendered.savingPaused).toBe(fixture.expected.includes('has paused saving memories'));
       expect(notice).not.toMatch(/quota cooldown|seven_day|five_hour|\bobserver\b|\bcapture\b|\bbreaker\b|\bprobe\b|clears at|\d{4}-\d{2}-\d{2}T|minutes? from now/i);
       expect(notice).not.toContain('\x1b[');
       if (notice.startsWith('⚠️')) expect(notice.split('\n').at(-1)).toBe(QUOTA_NOTICE_MODEL_LINE);
@@ -1079,7 +1088,8 @@ describe('auth warning for a verdict read from an exit', () => {
     expect(warning).toContain('looks like a refused login');
     expect(warning).toContain('may be wrong');
     expect(warning).toContain('codex login status');
-    expect(warning).toContain('the next captured event or an operator retry can trigger another attempt after the cooldown ends');
+    expect(warning).toContain('new activity after the cooldown');
+    expect(warning).not.toContain('operator retry');
     expect(warning).not.toContain('retries by itself');
     expect(warning).not.toContain('credentials have been refused');
     expect(warning).not.toContain('the provider refused the credentials');
@@ -1089,6 +1099,37 @@ describe('auth warning for a verdict read from an exit', () => {
     const warning = renderObserverHealthWarning(authState(null));
     expect(warning).toContain('credentials have been refused by codex');
     expect(warning).toContain('Restarting will NOT help here: the provider refused the credentials');
+    expect(warning).toContain('codex login status');
+  });
+
+  it.each([
+    ['claude', 'Ask your organization admin to enable subscription access.'],
+    ['openrouter', 'Check your subscription on the provider dashboard.'],
+  ])('keeps a specific %s remedy without suggesting a login or restart', (provider, action) => {
+    const notice = observerFailureNotice({ ...authState(null), lastErrorProvider: provider, lastErrorAction: action });
+    expect(notice.savingPaused).toBe(true);
+    for (const text of [notice.model, notice.human]) {
+      expect(text).toContain(action);
+      expect(text).not.toMatch(/\/login|codex login|claude auth|npx claude-mem restart/);
+    }
+  });
+
+  it('explains what fixing Claude access can help, even with the old verification action on disk', () => {
+    const claude = { ...authState(null), lastErrorProvider: 'claude' };
+    const plain = renderObserverHealthWarning(claude);
+    expect(plain).toContain('claude auth status');
+    expect(plain).toContain('/login in Claude Code');
+    const verification = renderObserverHealthWarning({
+      ...claude, lastErrorAction: 'Complete the account check in Anthropic’s Verification Portal, then retry the preserved work',
+    });
+    expect(verification).toContain('Complete the account check in Anthropic’s Verification Portal');
+    expect(verification).not.toContain('/login');
+    for (const text of [plain, verification]) {
+      expect(text).toContain('new activity');
+      expect(text).toContain('Existing memories');
+      expect(text).toContain('Skipped activity');
+      expect(text).not.toMatch(/preserved work|nothing from this session|retry automatically/);
+    }
   });
 
   it('offers npx claude-mem restart for macOS keychain lookup failures before a restart, and stops looping after a failed restart (#5250)', () => {
@@ -1183,6 +1224,8 @@ describe('ContextBuilder observer-health injection', () => {
     }
     expect(humanText).toContain(RED);
     expect(humanText).toContain(RESET);
+    expect(humanText).not.toContain('(Assistant:');
+    expect(agentText).toContain('(Assistant:');
     // Every non-blank warning line is painted, not just the first.
     const warningLines = humanText
       .slice(humanText.indexOf(RED))
@@ -1271,7 +1314,20 @@ describe('ContextBuilder observer-health injection', () => {
     expect(agentText).toContain(fixture.expected);
     expect(agentText).not.toContain(RED);
     expect(humanText).toContain(RED);
-    expect(humanText).toContain(QUOTA_NOTICE_MODEL_LINE);
+    expect(agentText).toContain(QUOTA_NOTICE_MODEL_LINE);
+    expect(humanText).not.toContain(QUOTA_NOTICE_MODEL_LINE);
+  });
+
+  it('keeps cloud sync guidance after removing only the observer instructions', () => {
+    writeFileSync(healthPath, JSON.stringify(unhealthyState({ lastErrorKind: 'auth_invalid' })));
+    writeFileSync(join(dataDir, 'sync-health.json'), JSON.stringify({ state: 'auth_paused', code: 'subscription_inactive' }));
+    const { agentText, humanText } = runContextChild(dataDir);
+    for (const text of [agentText, humanText]) {
+      expect(text).toContain("can't save memories");
+      expect(text).toContain('⚠ Cloud sync is paused');
+    }
+    expect(agentText).toContain('(Assistant:');
+    expect(humanText).not.toMatch(/Assistant:|quoting the error above/);
   });
 
   it('paints a composed saving notice and sync warning red', () => {
@@ -1284,6 +1340,18 @@ describe('ContextBuilder observer-health injection', () => {
     expect(agentText).toContain('⚠ Cloud sync is paused');
     expect(agentText).not.toContain(RED);
     expect(humanText).toContain(RED);
+  });
+
+  it('does not promise new local saves during a simultaneous sync and capture outage', () => {
+    writeFileSync(join(dataDir, 'sync-health.json'), JSON.stringify({ state: 'failing', consecutiveFailures: 6 }));
+    expect(runContextChild(dataDir).humanText).toContain('New memories are saved locally');
+    writeFileSync(healthPath, JSON.stringify(unhealthyState({ lastErrorKind: 'auth_invalid' })));
+    const { agentText, humanText } = runContextChild(dataDir);
+    for (const text of [agentText, humanText]) {
+      expect(text).toContain('Cloud sync has been failing');
+      expect(text).toContain('/api/sync/status');
+      expect(text).not.toContain('New memories are saved locally');
+    }
   });
 
   it('stays silent about a cooldown that pauses another Claude account', () => {

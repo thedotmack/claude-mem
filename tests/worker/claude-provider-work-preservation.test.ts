@@ -834,8 +834,10 @@ describe('work preservation — a generator that throws, seen from the runner', 
       expect(session.abortReason).toBeNull();
       expect(booked).toHaveLength(1);
       expect(booked[0][0]).toBe('claude');
-      expect(booked[0][1]).toMatchObject({ kind: 'auth_invalid' });
-      expect(booked[0][1]).toMatchObject({ action: expect.stringContaining('Verification Portal') });
+      expect(booked[0][1]).toMatchObject({
+        kind: 'auth_invalid',
+        action: 'Complete the account check in Anthropic’s Verification Portal.',
+      });
       expect(JSON.stringify(booked)).not.toContain('private-org-id');
     } finally {
       recordFailure.mockRestore();

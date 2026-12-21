@@ -895,7 +895,7 @@ export async function processAgentResponse(
       worker?.broadcastProcessingStatus?.();
       worker?.recordAiInteraction?.({ success: false, error: 'unauthenticated', provider: providerName });
       // Do not log the response preview: its verification URL contains an account identifier.
-      logger.error('PARSER', `${agentName} refused: Claude account verification is required; queued batch preserved`, {
+      logger.error('PARSER', `${agentName} refused: Claude account verification is required for future saves`, {
         sessionId: session.sessionDbId,
         outputClass: 'prose',
         remediation: 'anthropic_verification_portal',
@@ -920,8 +920,8 @@ export async function processAgentResponse(
       // keep producing nothing until re-auth, so say so instead of "ok".
       worker?.recordAiInteraction?.({ success: false, error: 'unauthenticated', provider: providerName });
       logger.error('PARSER', orgDisabledSubscription
-        ? `${agentName} refused: the organization has disabled Claude subscription access; queued batch preserved`
-        : `${agentName} authentication failed; run /login to preserve queued batch`, {
+        ? `${agentName} refused: the organization has disabled Claude subscription access`
+        : `${agentName} authentication failed. Run /login in Claude Code for future saves`, {
         sessionId: session.sessionDbId,
         outputClass: 'prose',
         remediation: orgDisabledSubscription ? 'api_key_or_admin' : '/login',
@@ -932,7 +932,7 @@ export async function processAgentResponse(
 
     // A response that is the child's OWN transport/API failure is not the
     // observer declining to say anything — it is the observer never having
-    // run. Preserve the batch like the quota and auth cases above; confirming
+    // run. Preserve the batch on this transport failure. Confirming
     // it here would turn a transient network fault into permanent data loss
     // (#3752).
     if (isTransportFailureObserverOutput(text)) {

@@ -30,13 +30,13 @@ import {
   AMBIGUOUS_QUOTA_MESSAGE,
   CLAUDE_KEYCHAIN_LOOKUP_FAILED_CODE,
   CLAUDE_LOGIN_UNREADABLE_CODE,
+  CLAUDE_VERIFICATION_ACTION,
   recordObserverFailure,
   type ObserverQuotaReason,
 } from '../../../shared/observer-health.js';
 import { MACOS_KEYCHAIN_LOOKUP_FAILED_PREFIX } from '../../../shared/oauth-token.js';
 import { explainQuotaAbort, globalRateLimitStore } from '../RateLimitStore.js';
 import {
-  CODEX_CLI_SETUP_REMEDIATION,
   recordClaudeSetupRequired,
   recordCodexCliSetupRequired,
 } from '../../../shared/dependency-health.js';
@@ -296,12 +296,12 @@ export async function startGeneratorWithProvider(
         }
         if (disableResume) session.recoveryFailureReason = 'setup_required';
         if (error.code !== CODEX_COOLDOWN_REFUSAL_CODE) {
-          recordCodexCliSetupRequired(error.message, error.action, loginRequired);
+          const { remediation } = recordCodexCliSetupRequired(error.message, error.action, loginRequired);
           recordObserverFailure(provider, {
             message: error.message,
             kind: error.kind,
             code: error.code,
-            action: error.action ?? CODEX_CLI_SETUP_REMEDIATION,
+            action: remediation,
           });
         }
         logger.warn('SESSION', 'Codex generator requires setup; future Codex starts will be skipped until repaired', {
@@ -578,7 +578,7 @@ export async function startGeneratorWithProvider(
         recordObserverFailure(provider, {
           message: 'Claude Code cannot receive replies until the account verification hold is resolved',
           kind: 'auth_invalid',
-          action: 'Complete the account check in Anthropic’s Verification Portal, then retry the preserved work',
+          action: CLAUDE_VERIFICATION_ACTION,
         });
       }
       // A Claude fallback run, or a run on the quota-fallback credential,
@@ -593,7 +593,7 @@ export async function startGeneratorWithProvider(
       if (claudeStandInAuthBlocked) {
         recordAuthCooldown('claude', 'Claude Code refused the fallback observer', session.observerProfile, scopeContextOf(session));
       }
-      // The org-policy refusal (#4677) goes down the same preserved auth path,
+      // The org-policy refusal (#4677) goes down the same auth path,
       // but logging in again cannot lift it, so it carries the notice's own
       // remedy instead of the /login advice.
       if (reason === 'auth:observer_org_policy' && provider === 'claude' && !failureBooked) {

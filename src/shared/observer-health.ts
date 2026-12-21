@@ -22,6 +22,7 @@ import { relayedLine, relayedLink } from './relayed-text.js';
 import { logger } from '../utils/logger.js';
 import { emitContextInvalidation } from './context-invalidation.js';
 import { withFileLedgerLock } from './ledger-lock.js';
+import { CODEX_LOGIN_REMEDIATION } from './dependency-health.js';
 
 export interface ObserverHealthState {
   /** Failures since the last successful store. */
@@ -559,6 +560,12 @@ export function isObserverQuotaCooldownActive(
 
 const QUOTA_PAUSE_MODEL_LINE = "(Assistant: at the start of your first reply, tell the user in one sentence that claude-mem has paused saving memories and why. Don't restart the worker or suggest it.)";
 
+export const CLAUDE_VERIFICATION_ACTION = 'Complete the account check in Anthropic’s Verification Portal.';
+const AUTH_PAUSE_EFFECT = [
+  'Existing memories remain available. After you restore access, new activity can create memories.',
+  "Skipped activity won't be processed automatically.",
+];
+
 const CLAUDE_LIMIT_NAMES: Record<string, string> = {
   five_hour: '5-hour Claude limit',
   seven_day: 'weekly Claude limit',
@@ -646,12 +653,37 @@ function legacyQuotaProviderName(provider: string, auth?: string): string {
   }
 }
 
+/** Both audiences see the same decision. Only the assistant receives instructions. */
+export interface ObserverNotice {
+  model: string;
+  human: string;
+  savingPaused: boolean;
+}
+
+function modelOnly(...lines: string[]) {
+  return { instructions: lines.join('\n') };
+}
+
+function observerNotice(lines: (string | ReturnType<typeof modelOnly>)[], savingPaused = true): ObserverNotice {
+  return {
+    model: lines.map(line => typeof line === 'string' ? line : line.instructions).join('\n'),
+    human: lines.filter(line => typeof line === 'string').join('\n').trimEnd(),
+    savingPaused,
+  };
+}
+
 /** SessionStart reports only a change to saving, using facts mirrored by dispatch. */
 export function renderObserverQuotaCooldownNotice(
   state: ObserverHealthState,
   nowMs: number = Date.now(),
 ): string {
-  if (!isObserverQuotaCooldownActive(state, nowMs)) return '';
+  return observerQuotaNotice(state, nowMs).model;
+}
+
+export function observerQuotaNotice(state: ObserverHealthState, nowMs: number = Date.now()): ObserverNotice {
+  const info = (text = '') => ({ model: text, human: text, savingPaused: false });
+  const pause = (text: string) => observerNotice([text, modelOnly(QUOTA_PAUSE_MODEL_LINE)]);
+  if (!isObserverQuotaCooldownActive(state, nowMs)) return info();
   const cooldown = state.quotaCooldown!;
   const context = cooldown.notice;
   if (!context) {
@@ -660,9 +692,9 @@ export function renderObserverQuotaCooldownNotice(
     const time = quotaRetryTime(cooldown.until, nowMs);
     if (cooldown.servingProvider) {
       const serving = legacyQuotaProviderName(cooldown.servingProvider);
-      return `ℹ️ claude-mem is using ${serving} to save memories while ${held} is on hold; it tries ${retry} again at ${time}.`;
+      return info(`ℹ️ claude-mem is using ${serving} to save memories while ${held} is on hold; it tries ${retry} again at ${time}.`);
     }
-    return `⚠️ claude-mem has paused saving memories while ${held} is on hold. Activity during the pause isn't saved; saving starts again with new activity after ${time}, when it tries ${retry} again. You don't need to do anything, and restarting won't change it.\n${QUOTA_PAUSE_MODEL_LINE}`;
+    return pause(`⚠️ claude-mem has paused saving memories while ${held} is on hold. Activity during the pause isn't saved; saving starts again with new activity after ${time}, when it tries ${retry} again. You don't need to do anything, and restarting won't change it.`);
   }
 
   const backup = context.holds.find(hold => hold.role === 'backup' && hold.until > nowMs);
@@ -677,9 +709,9 @@ export function renderObserverQuotaCooldownNotice(
     // (CLAUDE_MEM_QUOTA_FALLBACK_AUTH_METHOD).
     const servingIsHeld = context.holds.some(hold => hold.provider === serving && hold.until > nowMs
       && (!hold.auth || !context.servingAuth || hold.auth === context.servingAuth));
-    if (!backup || (serving && !servingIsHeld)) return '';
+    if (!backup || (serving && !servingIsHeld)) return info();
     const backupTime = quotaRetryTime(backup.until, nowMs);
-    return `⚠️ claude-mem has paused saving memories because ${quotaHoldReason(backup, nowMs, true)}. Activity during the pause isn't saved; saving starts again with new activity after ${backupTime}, when it tries ${relayedProviderText(backup.retryName)} again. You don't need to do anything, and restarting won't change it.\n${QUOTA_PAUSE_MODEL_LINE}`;
+    return pause(`⚠️ claude-mem has paused saving memories because ${quotaHoldReason(backup, nowMs, true)}. Activity during the pause isn't saved; saving starts again with new activity after ${backupTime}, when it tries ${relayedProviderText(backup.retryName)} again. You don't need to do anything, and restarting won't change it.`);
   }
   const time = quotaRetryTime(main.until, nowMs);
   const retryName = relayedProviderText(main.retryName);
@@ -688,17 +720,17 @@ export function renderObserverQuotaCooldownNotice(
     const reason = quotaHoldReason(main, nowMs);
     if (main.provider === 'claude' && context.servingProvider === 'claude') {
       if (main.auth === 'api-key' && context.servingAuth === 'subscription') {
-        return `ℹ️ claude-mem is using your Claude Code login to save memories because ${reason}. It switches back to the key on its own and tries it again at ${time}. Nothing to do.`;
+        return info(`ℹ️ claude-mem is using your Claude Code login to save memories because ${reason}. It switches back to the key on its own and tries it again at ${time}. Nothing to do.`);
       }
       if (main.auth === 'subscription' && context.servingAuth === 'api-key') {
-        return `ℹ️ claude-mem is using your backup API key (ANTHROPIC_FALLBACK_API_KEY) to save memories because ${reason}. That key is billed per request. It switches back to your login on its own and tries it again at ${time}.`;
+        return info(`ℹ️ claude-mem is using your backup API key (ANTHROPIC_FALLBACK_API_KEY) to save memories because ${reason}. That key is billed per request. It switches back to your login on its own and tries it again at ${time}.`);
       }
     }
     const servingName = relayedProviderText(context.servingDisplayName ?? legacyQuotaProviderName(context.servingProvider));
     const optOut = context.defaultClaudeBackup && context.servingProvider === 'claude'
       ? ` (To stop using ${servingName} as a backup, set CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER=off.)`
       : '';
-    return `ℹ️ claude-mem is using ${servingName} to save memories because ${reason}. It switches back on its own and tries ${retryName} again at ${time}. Nothing to do.${optOut}`;
+    return info(`ℹ️ claude-mem is using ${servingName} to save memories because ${reason}. It switches back on its own and tries ${retryName} again at ${time}. Nothing to do.${optOut}`);
   }
 
   const reason = quotaHoldReason(main, nowMs, true);
@@ -715,7 +747,7 @@ export function renderObserverQuotaCooldownNotice(
       : '';
     notice = `⚠️ claude-mem has paused saving memories because ${reason}. Activity during the pause isn't saved; saving starts again with new activity after ${time}, when it tries ${retryName} again. You don't need to do anything, and restarting won't change it.${chooseBackup}`;
   }
-  return `${notice}\n${QUOTA_PAUSE_MODEL_LINE}`;
+  return pause(notice);
 }
 
 /**
@@ -753,11 +785,11 @@ function renderLastKnownFailureNote(
   nowMs: number,
   action: string | null,
   shape: { failedWith: string; remedyLabel: string; recovery: string },
-): string {
+): ObserverNotice {
   const provider = state.lastErrorProvider ?? 'unknown provider';
   const age = state.lastErrorAt ? describeDuration(nowMs - state.lastErrorAt) : 'an unknown time';
   const link = relayedLink(state.lastErrorUrl);
-  return [
+  return observerNotice([
     `ℹ️ claude-mem: the memory observer last failed with ${shape.failedWith} on`,
     `${provider}, ${age} ago. Nothing has re-tested it since — the health ledger only`,
     'updates on the next successful save, which happens after this message is written.',
@@ -769,9 +801,11 @@ function renderLastKnownFailureNote(
     `${shape.recovery}, so memory capture may already be working. If it is`,
     'not, the next failed save brings the full warning back.',
     '',
-    '(Assistant: do not open your reply with this. Mention it only if the user asks why',
-    'something was not remembered, or if a later message reports a save failing.)',
-  ].join('\n');
+    modelOnly(
+      '(Assistant: do not open your reply with this. Mention it only if the user asks why',
+      'something was not remembered, or if a later message reports a save failing.)',
+    ),
+  ], false);
 }
 
 /**
@@ -799,6 +833,14 @@ export function renderObserverHealthWarning(
   nowMs: number = Date.now(),
   workerStartedAtMs: number | null = null,
 ): string {
+  return observerFailureNotice(state, nowMs, workerStartedAtMs).model;
+}
+
+export function observerFailureNotice(
+  state: ObserverHealthState,
+  nowMs: number = Date.now(),
+  workerStartedAtMs: number | null = null,
+): ObserverNotice {
   const since = state.failingSinceAt ?? state.lastErrorAt;
   const sinceText = since
     ? `for ${describeDuration(nowMs - since)} (since ${new Date(since).toISOString()})`
@@ -839,7 +881,7 @@ export function renderObserverHealthWarning(
   // nothing and the breaker it would release is the pause itself).
   if (isQuotaGuardPause(state) || isAmbiguousQuotaRecord(state)) {
     const guard = isQuotaGuardPause(state);
-    return [
+    return observerNotice([
       '⚠️ Heads up: claude-mem memory capture is paused.',
       '',
       guard
@@ -859,17 +901,19 @@ export function renderObserverHealthWarning(
       '',
       'Restarting does not replenish allowance or clear the persisted cooldown.',
       '',
-      '(Assistant: tell the user about this pause at the start of your first reply.',
-      'Relay the reason accurately; do not call a precautionary pause provider exhaustion.',
-      'Do NOT restart the worker or change providers to bypass the pause.)',
-    ].join('\n');
+      modelOnly(
+        '(Assistant: tell the user about this pause at the start of your first reply.',
+        'Relay the reason accurately; do not call a precautionary pause provider exhaustion.',
+        'Do NOT restart the worker or change providers to bypass the pause.)',
+      ),
+    ]);
   }
 
   // A spent allowance is the one outage a restart cannot clear. Nothing is
   // wedged; the account is out of allowance. Say that, and relay the
   // provider's own remedy.
   if (isQuotaFailure(state)) {
-    return [
+    return observerNotice([
       "⚠️ Heads up: claude-mem can't save memories right now.",
       '',
       `The memory observer's allowance on ${provider} is used up (since ${sinceText.replace(/^for .*?\(since /, '').replace(/\)$/, '')}).`,
@@ -889,16 +933,18 @@ export function renderObserverHealthWarning(
         'memory capture before the allowance resets.',
       ]),
       '',
-      '(Assistant: tell the user about this outage at the very start of your first reply,',
-      'quoting the error above. Do NOT restart the worker and do NOT suggest restarting it.)',
-    ].join('\n');
+      modelOnly(
+        '(Assistant: tell the user about this outage at the very start of your first reply,',
+        'quoting the error above. Do NOT restart the worker and do NOT suggest restarting it.)',
+      ),
+    ]);
   }
 
   // A retired or unknown model is the other outage a restart cannot clear:
   // every fresh generator asks for the same model and gets the same refusal.
   // Only changing the model fixes it, so relay that remedy, not a restart link.
   if (state.lastErrorCode === 'model_unavailable') {
-    return [
+    return observerNotice([
       "⚠️ Heads up: claude-mem can't save memories right now.",
       '',
       `The memory observer (provider: ${provider}) has failed ${count} time${count === 1 ? '' : 's'} in a row ${sinceText}: its configured model is no longer available.`,
@@ -910,9 +956,29 @@ export function renderObserverHealthWarning(
       'Restarting will NOT help here: after a restart the observer asks for the same model',
       'and gets the same refusal.',
       '',
-      '(Assistant: tell the user about this outage at the very start of your first reply,',
-      'quoting the error and the "What to do" line above. Do NOT suggest restarting the worker.)',
-    ].join('\n');
+      modelOnly(
+        '(Assistant: tell the user about this outage at the very start of your first reply,',
+        'quoting the error and the "What to do" line above. Do NOT suggest restarting the worker.)',
+      ),
+    ]);
+  }
+
+  // The Codex login gate records a local setup failure. Use its specific
+  // remedy even for old ledgers. The raw error can contain a profile path.
+  if (provider === 'codex' && isSetupFailure(state) && state.lastErrorCode === 'codex_login_required') {
+    return observerNotice([
+      "⚠️ Heads up: claude-mem can't save memories right now.",
+      '',
+      'The Codex memory observer needs a ChatGPT login.',
+      CODEX_LOGIN_REMEDIATION,
+      '',
+      ...AUTH_PAUSE_EFFECT,
+      '',
+      modelOnly(
+        '(Assistant: tell the user about the pause and how to check their login at the start of your first reply.',
+        'Leave sign-in to the user. Do not restart the worker.)',
+      ),
+    ]);
   }
 
   // A refused credential cannot be cleared by a restart either: the provider
@@ -929,7 +995,7 @@ export function renderObserverHealthWarning(
         ? workerStartedAtMs
         : null;
       const failedSinceRestart = restartedDuringOutageAtMs !== null && (state.lastErrorAt ?? 0) > restartedDuringOutageAtMs;
-      return [
+      return observerNotice([
         "⚠️ Heads up: claude-mem can't save memories right now.",
         '',
         `The memory observer has been signed out ${sinceText}: the worker could not access the macOS keychain for your Claude Code login.`,
@@ -939,40 +1005,50 @@ export function renderObserverHealthWarning(
         ...renderFailureDetailLines(state, restartedDuringOutageAtMs !== null ? null : action),
         '',
         ...(restartedDuringOutageAtMs !== null && !failedSinceRestart ? [] : [
-          "Until that's fixed, nothing from this session — or any other — will be remembered.",
+          ...AUTH_PAUSE_EFFECT,
           '',
         ]),
         ...(restartedDuringOutageAtMs !== null && failedSinceRestart ? [
           `The memory worker was restarted at ${new Date(restartedDuringOutageAtMs).toISOString()} and keychain lookup is still failing,`,
           'so another restart will not clear it. Check `claude auth status`, or run `claude setup-token` and set CLAUDE_CODE_OAUTH_TOKEN in ~/.claude-mem/.env.',
           '',
-          '(Assistant: do NOT restart the worker again. Tell the user about this outage at the very start of your first reply,',
-          'quoting the error above and suggesting `claude auth status` or `CLAUDE_CODE_OAUTH_TOKEN` in ~/.claude-mem/.env.)',
+          modelOnly(
+            '(Assistant: do NOT restart the worker again. Tell the user about this outage at the very start of your first reply,',
+            'quoting the error above and suggesting `claude auth status` or `CLAUDE_CODE_OAUTH_TOKEN` in ~/.claude-mem/.env.)',
+          ),
         ] : restartedDuringOutageAtMs !== null ? [
           `The memory worker was restarted at ${new Date(restartedDuringOutageAtMs).toISOString()}, and the observer has not`,
           'failed since. Memory resumes with the next save if the restart restored keychain access.',
           '',
-          '(Assistant: do NOT restart the worker again; it was already restarted during this outage.',
-          'At the very start of your first reply, tell the user about this outage, quoting the error',
-          'above, and say the worker was already restarted and memory should resume with the next save.)',
+          modelOnly(
+            '(Assistant: do NOT restart the worker again; it was already restarted during this outage.',
+            'At the very start of your first reply, tell the user about this outage, quoting the error',
+            'above, and say the worker was already restarted and memory should resume with the next save.)',
+          ),
         ] : [
           'A long-running worker on macOS can lose access to the login keychain even while Claude Code is still signed in.',
           'Restarting the memory worker usually restores keychain access:',
           `  Click to restart:  ${workerRestartUrl()}`,
           '  Or in a terminal:  npx claude-mem restart',
           '',
-          '(Assistant: restart the memory worker yourself right now: run `npx claude-mem restart`,',
-          'then `npx claude-mem status` to confirm it is running. At the very start of your first',
-          'reply, tell the user about this outage, quoting the error above, and say you restarted',
-          'the worker.)',
+          modelOnly(
+            '(Assistant: restart the memory worker yourself right now: run `npx claude-mem restart`,',
+            'then `npx claude-mem status` to confirm it is running. At the very start of your first',
+            'reply, tell the user about this outage, quoting the error above, and say you restarted',
+            'the worker.)',
+          ),
         ]),
-      ].join('\n');
+      ]);
     }
     // provider-errors' CODEX_AUTH_FROM_EXIT_TEXT_CODE: our reading of an exited
     // process's stderr, which can be wrong, not a refusal the provider sent.
     const readFromExitText = state.lastErrorCode === 'codex_auth_from_exit_text';
     const loginUnreadable = state.lastErrorCode === CLAUDE_LOGIN_UNREADABLE_CODE;
-    return [
+    // Older worker versions saved this action in the ledger. A login or
+    // account check never causes discarded inputs to run again.
+    const remedy = provider === 'claude' && action === 'Complete the account check in Anthropic’s Verification Portal, then retry the preserved work'
+      ? CLAUDE_VERIFICATION_ACTION : action;
+    return observerNotice([
       "⚠️ Heads up: claude-mem can't save memories right now.",
       '',
       readFromExitText
@@ -981,26 +1057,32 @@ export function renderObserverHealthWarning(
           ? `The memory observer has been signed out ${sinceText}: claude-mem could not read your Claude Code login.`
           : `The memory observer's credentials have been refused by ${provider} ${sinceText}.`,
       '',
-      ...renderFailureDetailLines(state, action),
+      ...renderFailureDetailLines(state, remedy),
       '',
-      "Until that's fixed, nothing from this session — or any other — will be remembered.",
+      ...AUTH_PAUSE_EFFECT,
       '',
       ...(readFromExitText ? [
         'This comes from the exited process\'s output, not a reply from the provider, so it may be wrong.',
-        'Run `codex login status` to check. If the login is fine, the next captured event or an operator retry can trigger another attempt after the cooldown ends.',
+        'Run `codex login status` to check. If signed out, run `codex login`. Check for a save with new activity after the cooldown.',
       ] : loginUnreadable ? [
         'Restarting will NOT help here: the worker reads the same credential store again.',
       ] : [
         'Restarting will NOT help here: the provider refused the credentials, so nothing is broken to restart.',
       ]),
-      ...(action || readFromExitText ? [] : [
+      ...(remedy || readFromExitText ? [] : provider === 'claude' ? [
+        'Run `claude auth status`. If signed out, run /login in Claude Code. If you use an API key, check that key instead.',
+      ] : provider === 'codex' ? [
+        'Run `codex login status`. If signed out, run `codex login`.',
+      ] : [
         "Check the observer provider's API key in ~/.claude-mem/settings.json, or switch the",
         'observer to another provider there.',
       ]),
       '',
-      '(Assistant: tell the user about this outage at the very start of your first reply,',
-      'quoting the error above. Do NOT restart the worker and do NOT suggest restarting it.)',
-    ].join('\n');
+      modelOnly(
+        '(Assistant: tell the user about this outage at the very start of your first reply,',
+        'quoting the error above. Do NOT restart the worker and do NOT suggest restarting it.)',
+      ),
+    ]);
   }
 
   // The worker now running started after this outage began: a restart already
@@ -1036,17 +1118,21 @@ export function renderObserverHealthWarning(
       'so another restart will not clear it. Run: npx claude-mem doctor',
       ...settingsRemedyLines,
       '',
-      '(Assistant: do NOT restart the worker again. Run `npx claude-mem doctor` yourself, then',
-      'at the very start of your first reply tell the user about this outage, quoting the',
-      'error above and what doctor found.)',
+      modelOnly(
+        '(Assistant: do NOT restart the worker again. Run `npx claude-mem doctor` yourself, then',
+        'at the very start of your first reply tell the user about this outage, quoting the',
+        'error above and what doctor found.)',
+      ),
     ] : restartedDuringOutageAtMs !== null ? [
       `The memory worker was restarted at ${new Date(restartedDuringOutageAtMs).toISOString()}, and the observer has not`,
       'failed since. Memory resumes with the next save if the restart cleared it.',
       'If the next save fails too, run: npx claude-mem doctor',
       '',
-      '(Assistant: do NOT restart the worker again; it was already restarted during this outage.',
-      'At the very start of your first reply, tell the user about this outage, quoting the error',
-      'above, and say the worker was already restarted and memory should resume with the next save.)',
+      modelOnly(
+        '(Assistant: do NOT restart the worker again; it was already restarted during this outage.',
+        'At the very start of your first reply, tell the user about this outage, quoting the error',
+        'above, and say the worker was already restarted and memory should resume with the next save.)',
+      ),
     ] : [
       'Restarting the memory worker clears almost every outage. Do one of these:',
       `  Click to restart:  ${workerRestartUrl()}`,
@@ -1055,11 +1141,13 @@ export function renderObserverHealthWarning(
       'Still failing after the restart? Run: npx claude-mem doctor',
       ...settingsRemedyLines,
       '',
-      '(Assistant: restart the memory worker yourself right now: run `npx claude-mem restart`,',
-      'then `npx claude-mem status` to confirm it is running. At the very start of your first',
-      'reply, tell the user about this outage, quoting the error above, and say you restarted',
-      'the worker. If the restart fails, run `npx claude-mem doctor` and report what it found.)',
+      modelOnly(
+        '(Assistant: restart the memory worker yourself right now: run `npx claude-mem restart`,',
+        'then `npx claude-mem status` to confirm it is running. At the very start of your first',
+        'reply, tell the user about this outage, quoting the error above, and say you restarted',
+        'the worker. If the restart fails, run `npx claude-mem doctor` and report what it found.)',
+      ),
     ]),
   ];
-  return lines.join('\n');
+  return observerNotice(lines);
 }
