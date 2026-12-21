@@ -232,6 +232,41 @@ jobs:
             $read = Invoke-RestMethod -Uri "http://127.0.0.1:37891/api/observation/$($saved.id)" -TimeoutSec 10
             if ($read.narrative -cne $marker -or $read.project -cne 'windows-acquisition-qa') { throw 'Memory failed round trip' }
             Write-Host 'Verified manual memory write and exact readback on packed Windows worker'
+            $base = 'http://127.0.0.1:37891/api'
+            function Save-TestNote($title, $text) {
+              $data = @{project='windows-acquisition-qa'; title=$title; text=$text} | ConvertTo-Json
+              $result = Invoke-RestMethod -Method Post -Uri "$base/memory/save?setupHandoff=true" -Body $data -ContentType 'application/json' -TimeoutSec 15
+              if (!$result.success) { throw 'Fixture save failed' }
+              return $result.id
+            }
+            $target = Save-TestNote 'Garden' 'The gardener planted red roses and yellow tulips in flowerbeds. OrchidBeacon'
+            $other = Save-TestNote 'Vehicle' 'The mechanic repaired a broken diesel engine and replaced the transmission.'
+            function Search-TestNotes($q, $project='windows-acquisition-qa') {
+              $escaped = [uri]::EscapeDataString($q)
+              return Invoke-RestMethod -Uri "$base/search?query=$escaped&project=$project&format=json&limit=5" -TimeoutSec 30
+            }
+            $literal = Search-TestNotes 'OrchidBeacon'
+            Write-Host "Cold literal results=$($literal.totalResults) fallback=$($literal.keywordFallback)"
+            if ($target -notin $literal.observations.id) { throw 'Literal lookup missed the marker' }
+            if ((Search-TestNotes 'OrchidBeacon' 'other-qa-project').totalResults -ne 0) { throw 'Project isolation failed' }
+            Write-Host 'Exact keyword and empty project control passed'
+            $status = Invoke-RestMethod "$base/search/status"
+            Write-Host "Cold index state=$($status.state) indexed=$($status.indexed) total=$($status.total) model=$($status.model)"
+            $deadline = (Get-Date).AddMinutes(3)
+            do {
+              $status = Invoke-RestMethod "$base/search/status" -TimeoutSec 10
+              if ($status.indexed -ge 3 -and $status.indexed -ge $status.total) { break }
+              if ($status.state -in @('off','failed','error')) { break }
+              Start-Sleep -Seconds 4
+            } until ((Get-Date) -ge $deadline)
+            Write-Host "Index state=$($status.state) indexed=$($status.indexed) total=$($status.total) model=$($status.model)"
+            foreach ($probe in @(@{query='flowers blooming outdoors'; expected=$target}, @{query='car motor maintenance'; expected=$other})) {
+              $found = Search-TestNotes $probe.query
+              $top = @($found.observations)[0].id
+              Write-Host "Paraphrase '$($probe.query)' first=$top expected=$($probe.expected) results=$($found.totalResults) fallback=$($found.keywordFallback)"
+              if ($found.keywordFallback -or !$top -or $top -ne $probe.expected) { throw 'Meaning search did not rank the expected note first' }
+            }
+            Write-Host 'Two paraphrase searches passed'
           } finally {
             & $node $cli stop
           }
