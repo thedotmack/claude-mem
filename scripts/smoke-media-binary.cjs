@@ -20,19 +20,19 @@ try {
   const decoder = path.join(temporary, 'node_modules', 'sharp');
   fs.renameSync(decoder, decoder + '.disabled');
   try {
-    const text = spawnSync(binary, ['--version'], { cwd: os.tmpdir(), encoding: 'utf8', timeout: 30_000,
+    const text = spawnSync(binary, ['--version'], { cwd: temporary, encoding: 'utf8', timeout: 30_000,
       env: { ...process.env, NODE_PATH: '', CLAUDE_MEM_DATA_DIR: path.join(temporary, 'data'),
         CLAUDE_MEM_MEDIA_CAPTURE_ENABLED: 'false', CLAUDE_MEM_MEDIA_INFERENCE_ENABLED: 'false' } });
     if (text.error || text.status !== 0 || text.stdout.trim() !== version) {
       throw new Error('Flags-off binary failed to print its exact version and exit without Sharp');
     }
-    const missing = spawnSync(binary, ['media-smoke'], { cwd: os.tmpdir(), encoding: 'utf8', timeout: 30_000,
+    const missing = spawnSync(binary, ['media-smoke'], { cwd: temporary, encoding: 'utf8', timeout: 30_000,
       env: { ...process.env, NODE_PATH: '', CLAUDE_MEM_DATA_DIR: path.join(temporary, 'data') } });
     if (missing.error || missing.status !== 1 || missing.stderr.trim() !== '{"mediaRuntime":"failed","code":"decoder_unavailable"}') {
       throw new Error('Missing native sidecar did not fail with bounded JSON and nonzero exit');
     }
   } finally { fs.renameSync(decoder + '.disabled', decoder); }
-  const result = spawnSync(binary, ['media-smoke'], { cwd: os.tmpdir(), encoding: 'utf8', timeout: 30_000,
+  const result = spawnSync(binary, ['media-smoke'], { cwd: temporary, encoding: 'utf8', timeout: 30_000,
     env: { ...process.env, NODE_PATH: '', CLAUDE_MEM_DATA_DIR: path.join(temporary, 'data') } });
   if (result.error || result.status !== 0 || !result.stdout.includes('"mediaRuntime":"ok"')) {
     throw new Error(`Native binary decoder smoke failed: ${result.stderr || result.stdout}`);
