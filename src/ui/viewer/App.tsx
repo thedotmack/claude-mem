@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef, useLayoutEffect } from 'react';
 import { useI18n, interpolate } from '../i18n';
+import { PersonalProfile } from './components/PersonalProfile';
 import { Header, PlaceBottomBar } from './components/Header';
 import { TimelineGift, useTimelineGiftDismissal } from './components/TimelineGift';
 import { Feed, type FeedEmptyHint } from './components/Feed';
@@ -591,7 +592,7 @@ export function App() {
   const tabs = (
     <>
       <header className="mem-pagehead">
-        <h1 className="mem-title" tabIndex={-1}>{route.view === 'timeline' ? t('Memory timeline') : t('Sessions')}</h1>
+        <h1 className="mem-title" tabIndex={-1}>{route.view === 'timeline' ? t('Memory timeline') : route.view === 'profile' ? t('What Claude-Mem Knows About Me') : t('Sessions')}</h1>
         {route.view === 'sessions' && <p className="mem-leadtext">{t('Revisit one agent conversation and what it saved.')}</p>}
       </header>
       {activeTab && <ViewTabs active={activeTab} />}
@@ -653,7 +654,9 @@ export function App() {
       : undefined;
 
   let content: React.ReactNode;
-  if (route.view === 'sessions') {
+  if (route.view === 'profile') {
+    content = <PersonalProfile header={tabs} />;
+  } else if (route.view === 'sessions') {
     content = (
       <SessionList
         header={tabs}

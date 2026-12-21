@@ -282,6 +282,8 @@ At most one reminder is claimed per turn, even when tools finish concurrently. T
 
 ## What Claude-Mem Knows About Me
 
+Open **Memory → Profile** on the local worker from this branch, normally at [localhost](http://127.0.0.1:37701/viewer#/profile). The tab sits alongside Timeline and Sessions. A released worker from before this change will still show the older tabs. Pick the workspace or a separately approved portfolio when both are available. Use **Refresh** to load the latest completed snapshot. It does not start a scan.
+
 The private report works without a GitHub account. After [preparing the pilot](#use), enroll a folder with `lab/repo/run deepwiki setup`. Wait for `lab/repo/run deepwiki status` to show the first completed index. The report can show code evidence before the first coding session.
 
 ```sh
@@ -289,7 +291,11 @@ lab/repo/run deepwiki dashboard --workspace
 lab/repo/run deepwiki dashboard --workspace --include-history --installed
 ```
 
-The first command respects the enrolled history choice. The second explicitly adds history for those folders and local skill and plugin labels. It reads skill directory names in the standard Claude, Codex and Agents locations and the Claude installed plugin registry. The report does not open skill instructions or assume use from installation. The report path prints after generation. Open that file directly in a browser. No web server or embedding service is required.
+The first command respects the enrolled history choice. The second explicitly adds history for those folders and local skill and plugin labels. It reads skill directory names in the standard Claude, Codex and Agents locations and the Claude installed plugin registry. The report does not open skill instructions or assume use from installation. The report path prints after generation. The same view is available in Memory. The printed file is a portable offline copy that can open without a worker or embedding service.
+
+The local viewer reads a data-only snapshot on demand. The worker rejects remote, forwarded and cross-origin profile reads. Changing the local selection, skip list or excluded projects invalidates the snapshot on the next load. GitHub installation permissions are checked during a portfolio refresh. A disconnected computer cannot learn about a remote revocation until it reconnects and refreshes. Close open views and delete any independent downloads when removing access. Use `deepwiki dashboard --workspace --forget` for the local profile or `deepwiki dashboard --forget` for a connected portfolio. The separate source history stays intact.
+
+The navigation and setup guidance follow the viewer language. Profile contents currently use English. No profile is sent to a model by opening the tab. The browser can hold private project notes on this origin. Remove notes in the report or clear that origin's browser storage to erase them.
 
 For the optional GitHub App flow, select repositories first. A GitHub CLI login alone cannot provide this app's grant. The report verifies selection and current access. It never expands the grant or enables automatic context.
 
@@ -335,7 +341,7 @@ lab/repo/run deepwiki status
 lab/repo/run deepwiki dashboard --workspace
 ```
 
-- `--profile` alone provides an offline view. No prompt sharing is required. With continuity, this view is maintained automatically. The settings in the last enrollment replace earlier options.
+- `--profile` alone provides a local viewer tab and an offline copy. No prompt sharing is required. With continuity, this view is maintained automatically. The settings in the last enrollment replace earlier options.
 - `--ranking continuity` requires explicit memory and recall permission. A scoped prompt can receive up to 800 characters of checked locations, session counts, local observation IDs, dates, reviewed lessons or preferences and sampled Git co-changes. Context can reach your model provider. Titles stay off unless `--lesson-titles` is selected. Titles are historical assertions from the original memory, which may be inaccurate. User-confirmed preferences can be superseded by a later conflicting request.
 - `--parent-history` can link records from sessions opened above a checkout. All referenced paths must resolve to one enrolled checkout. Parent headings stay local even with title sharing enabled. The status count of candidate records includes records without a usable file. Look for `with_indexed_files` and the separate project detail in the dashboard.
 - `--validation-history` reads top-level Claude logs for enrolled checkouts. Add `--codex-checks` to include local Codex threads started in a selected checkout. The index keeps session hashes, fixed check labels and observed results per file. On relevant prompts it can share counts from two or more other sessions. Count a failure followed by the same successful command separately. A check associated with an edit cannot establish causality or task completion.
@@ -370,7 +376,7 @@ The map skips a checkout on revision mismatch and filters missing or changed fil
 
 Select a numbered prompt or observation to see its date, why the match was made, related evidence and a link back to the relevant project. Prompt and observation numbers are separate. The report includes only a bounded sample. Opening a citation requires no server, model or network connection. Raw prompts stay out of the report. The `--titles` option adds filtered observation examples. Keep the generated HTML, browser notes and downloaded reviews private.
 
-For optional session navigation, generate a dashboard with `--viewer-port 37701` using the port of your own local Claude-Mem worker. This adds platform and conversation identifiers to eligible citations. Only a deliberate click opens the full session in a separate tab on `127.0.0.1`. The viewer can show content beyond the sampled evidence. Parent sessions, ambiguous identifiers, unsupported clients and detected mixed or excluded locations have no session link. The option applies only to this export. Automatic refresh omits it.
+For optional session navigation, generate a dashboard with `--viewer-port 37701` using the port of your own local Claude-Mem worker. This adds platform and conversation identifiers to eligible citations. This flag also explicitly enables the portfolio in the local viewer. Selecting a citation can open the session in Memory. An offline copy opens the local worker in a separate tab on `127.0.0.1`. The viewer can show content beyond the sampled evidence. Parent sessions, ambiguous identifiers, unsupported clients and detected mixed or excluded locations have no session link. The option applies only to this export. Automatic refresh omits it.
 
 A newer contrary request pauses a confirmed suggestion, even if later positive matches make it look frequent again. A fresh confirmation after inspection can restore it. The browser binds new exports to this profile and snapshot. Import refuses a stale confirmation after a newer conflicting record has been reconciled. While waiting for refresh, prompt delivery checks up to 32 more recent short requests in the exact starting checkout and abstains on overflow or unavailable data. The broader workspace can lag until the next full reconciliation. Browser-only notes never become prompt instructions.
 

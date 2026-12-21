@@ -102,23 +102,23 @@ Longer spans and more previous changes did not establish greater accuracy. Show 
 
 ## 4. Recorded coding prompts
 
-Run `python lab/repo/session_replay.py --before-ms EPOCH_MILLISECONDS --codex --test-parents`. The optional Codex source considers completed local editor turns with a user text item and completed file changes or successful read actions. It does not load generated explanations or command bodies. The base source uses Claude-Mem prompts and tool or observation paths within the same prompt number, strictly later, within one hour and before the next prompt. Exclude explicit agent submissions, recognized evaluation namespaces, inaccessible locations, sensitive records and long prompts. Keep one earliest qualifying turn per thread and deduplicate repeated instructions. A remaining thread can include automation. Only 35 of the 79 selected turns were recorded openings.
+Run `python lab/repo/session_replay.py --before-ms EPOCH_MILLISECONDS --codex --test-parents`. The optional Codex source considers completed local editor turns with a user text item and completed file changes or successful read actions. It does not load generated explanations or command bodies. The base source uses Claude-Mem prompts and tool or observation paths within the same prompt number, strictly later, within one hour and before the next prompt. Exclude explicit agent submissions, recognized evaluation namespaces, inaccessible locations, sensitive records and long prompts. Keep one earliest qualifying turn per thread and deduplicate repeated instructions. A remaining thread can include automation. Only 35 of the 78 selected turns were recorded openings.
 
 Use earlier observation titles, excluding all selected threads across the control and learned history, with the same chronological SQLite SessionSearch implementation as in the provider study. Where synchronization timestamps exist, eligibility uses the later of observation and sync time. Exclude reinforced observations with recorded repeated occurrences. Current source metadata cannot prove every past edit or historical client visibility. Snapshot retrieval uses the earlier first-parent Git tree, with non-monotone dates guarded by the maximum ancestor timestamp. We know the current authorized worktree mapping, not the branch, file availability or grants at every historical instant. We never substitute today's file contents for a missing tree.
 
 The comparison uses a maximum of two file locations. The literal control has the opening folder and named files only. Memory uses historical search. Static ranks words, declarations and imports, then fills vacant slots from memory. Continuity also applies the live consolidation and file selection rules to earlier matching work. Report hits for files the prompt did not already name. Folder hits require the same project and immediate non-root directory. A component is the first non-generic parent directory. An observation of use or a tool request is weak ground truth, even if recorded correctly.
 
-| Policy | Project among later targets / 79 | Unnamed file / 76 | Folder / 70 | Component / 69 | Edited file / 9 |
+| Policy | Project among later targets / 78 | Unnamed file / 75 | Folder / 69 | Component / 68 | Edited file / 9 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Literal and initial folder | 50 | 0 | 0 | 0 | 0 |
-| Restricted session search | 50 | 1 | 2 | 3 | 0 |
-| Static plus search | 50 | 2 | 2 | 3 | 0 |
-| Continuity plus search | 50 | 2 | 2 | 3 | 0 |
-| Explicit parent scenario, either indexed arm | 53 | 3 | 3 | 4 | 0 |
+| Literal and initial folder | 49 | 0 | 0 | 0 | 0 |
+| Restricted session search | 49 | 1 | 2 | 4 | 0 |
+| Static plus search | 49 | 2 | 2 | 4 | 0 |
+| Continuity plus search | 49 | 2 | 2 | 4 | 0 |
+| Explicit parent scenario, either indexed arm | 52 | 3 | 3 | 5 | 0 |
 
-The 79 threads touched 36 project groups. There were 65 single-project threads. The cluster analysis assigns each thread to one consistently ordered target group (30 nonempty clusters), so shared projects can still create dependence. For the default policy 21 threads lacked a known starting checkout, 38 lacked a usable commit history there, and one predated its available history. Nineteen had a tree and just one had an unnamed target in that tree. Earlier personal evidence changed no suggestions. At 0, 10, 25, 50 and 100 earlier sessions the one eligible file stayed the same. One retrospective case cannot measure a learning curve.
+The 78 threads touched 36 project groups. There were 64 single-project threads. The cluster analysis assigns each thread to one consistently ordered target group (30 nonempty clusters), so shared projects can still create dependence. For the default policy 21 threads lacked a known starting checkout, another 38 lacked a usable historical tree at the time. Nineteen had a tree and just one had an unnamed target in that tree. Earlier personal evidence changed no suggestions. At 0, 10, 25, 50 and 100 earlier sessions the one eligible file stayed the same. One retrospective case cannot measure a learning curve.
 
-The parent-folder follow-up used the same threads after seeing the coverage problem. It assumes the user had explicitly shared the eligible roots and authorized the exact starting directory. It uses today's directory names, requires a pre-prompt commit and excludes pins created later. Three of 21 unplaced threads had a unique eligible name. Each matched a later project, Wilson 95% interval 44% to 100% for those three. Overall project coverage rose from 50/79 to 53/79, a paired +3.8 points [0 to +10.4]. Eight wrong project identifications remained. On recorded openings the count moved from 29/35 to 31/35. In the 17 threads touching private projects it moved from 2 to 4. On the 74 questions with an unnamed observed read or edit, excluding mere tool targets, file hits went from 2 to 3. The last policy's overall file rate was 3/76 [Wilson 95% 1.4% to 11.0%]. This was a small, exploratory change to project identification. It did not demonstrate a gain from learned preferences. Keep automatic guessing from the last touched project off.
+The parent-folder follow-up used the same threads after seeing the coverage problem. It assumes the user had explicitly shared the eligible roots and authorized the exact starting directory. It uses today's directory names, requires a pre-prompt commit and excludes pins created later. Three of 21 unplaced threads had a unique eligible name. Each matched a later project, Wilson 95% interval 44% to 100% for those three. Overall project coverage rose from 49/78 to 52/78, a paired +3.8 points [0 to +10.4]. Eight wrong project identifications remained. On recorded openings the count moved from 29/35 to 31/35. In the 17 threads touching private projects it moved from 2 to 4. On the 73 questions with an unnamed observed read or edit, excluding mere tool targets, file hits went from 2 to 3. The last policy's overall file rate was 3/75 [Wilson 95% 1.4% to 11.1%]. This was a small, exploratory change to project identification. It did not demonstrate a gain from learned preferences. Keep automatic guessing from the last touched project off.
 
 ## 5. Recorded work after the first file
 
@@ -128,13 +128,15 @@ One prediction per thread. The focus-only arm abstains by construction. The sear
 
 | Cohort | Threads | Focus only | Search | Static | Learned |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| All matched records | 256 | 0 | 3 | 4 | 4 |
-| First 25 per project at most | 104 | 0 | 3 | 4 | 4 |
-| Exclude largest project | 79 | 0 | 3 | 4 | 4 |
-| Has an eligible short prompt in Claude-Mem | 46 | 0 | 1 | 2 | 2 |
+| All matched records | 253 | 0 | 3 | 4 | 4 |
+| First 25 per project at most | 101 | 0 | 3 | 4 | 4 |
+| Exclude largest project | 76 | 0 | 3 | 4 | 4 |
+| Has an eligible short prompt in Claude-Mem | 44 | 0 | 1 | 2 | 2 |
 | Private-project subset | 7 | 0 | 0 | 1 | 1 |
 
-These are distinct recorded threads in 24 projects. One project provided 177, with only two having an eligible short prompt. The sample mixes system and human activity. The number of independent human tasks is unknown. Only nine had both an initial and a later target path in the available tree. The learned policy found a later file in 4/256 [Wilson 95% 0.6% to 3.9%], the very next distinct file in 1/256, and an edited file in 0/35 with later edits. Static gained one vs search [paired project bootstrap difference +0.4 points, 0 to +3.6]. Earlier Git co-change and repeated-session signals were each available once. Neither yielded a hit. The learned policy matched static across all questions. Identical scores give no statistical evidence of equivalence. Varying only repeated-session history from 0 to 10, 25, 50 and 100 sessions gave 4 hits at each stage. Just two threads had 100 earlier eligible sessions in the project. Both missed at every stage. Runtime was 29.55 s and peak RSS about 193 MiB. Including the corrected main-thread marker expanded the prompt subset from 26 to 46 while leaving overall results unchanged. The opening replay already accepted that marker and reproduced exactly.
+These are distinct recorded threads in 23 projects. One project provided 177, with only two having an eligible short prompt. The sample mixes system and human activity. The number of independent human tasks is unknown. Only nine had both an initial and a later target path in the available tree. The learned policy found a later file in 4/253 [Wilson 95% 0.6% to 4.0%], the very next distinct file in 1/253, and an edited file in 0/34 with later edits. Static gained one vs search [paired project bootstrap difference +0.4 points, 0 to +3.8]. Earlier Git co-change and repeated-session signals were each available once. Neither yielded a hit. The learned policy matched static across all questions. Identical scores give no statistical evidence of equivalence. Varying only repeated-session history from 0 to 10, 25, 50 and 100 sessions gave 4 hits at each stage. Just two threads had 100 earlier eligible sessions in the project. Both missed at every stage. Runtime was 32.60 s and peak RSS about 191 MiB. The recorded prompt replay took 27.33 s and about 101 MiB.
+
+A follow-up audit found that home-relative and other nonliteral path references could attach to the wrong checkout. The figures in sections 4 and 5 use the original cutoff and exclude these references. The eligible samples fell from 79 to 78 and from 256 to 253 threads. Exact file hits were unchanged. Removing incorrectly attributed history also changed the component ranking. Historical prompts with both empty and null main-thread markers are included.
 
 ### How to interpret these studies
 

@@ -1,4 +1,5 @@
 
+import { setupPersonalProfileRoutes } from './PersonalProfileRoutes.js';
 import express, { Request, Response } from 'express';
 import path from 'path';
 import { readFileSync, existsSync } from 'fs';
@@ -235,6 +236,7 @@ export class ViewerRoutes extends BaseRouteHandler {
     });
     app.use(express.static(path.join(packageRoot, 'ui')));
 
+    setupPersonalProfileRoutes(app);
     app.get('/health', this.handleHealth.bind(this));
     app.get('/', this.handleWorkViewUI.bind(this));
     app.get('/viewer', this.handleViewerUI.bind(this));

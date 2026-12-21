@@ -11,6 +11,7 @@ import type { SessionRef } from './sessions';
  * - `#/sessions`: the Sessions list; `#/sessions/<platform>/<id>`: one session.
  * - `#/settings`: Memory settings on its first category; `#/settings/<category>` on that one, with an optional `?setting=<key>` to focus a field.
  * - `#/context-preview`: the saved context preview, one action from the settings.
+ * - `#/profile`: the on-device personal profile.
  * - `#/logs`: Memory logs.
  *
  * Anything else reads as the timeline, so an old or hand-edited link still opens Memory.
@@ -21,17 +22,19 @@ export type ViewRoute =
   | { view: 'session'; session: SessionRef }
   | { view: 'settings'; section: SettingsSection; setting?: string }
   | { view: 'context-preview' }
+  | { view: 'profile' }
   | { view: 'logs' };
 
 /** Memory's pages, by the route that names them. */
 export type MemoryView = ViewRoute['view'];
 
-/** The two tabs under the Memory heading, in the order they show: one array, so another tab is one entry (PR #4800). */
-export const MEMORY_TABS = ['timeline', 'sessions'] as const satisfies readonly MemoryView[];
+/** The tabs under the Memory heading, in the order they show: one array, so another tab is one entry (PR #4800). */
+export const MEMORY_TABS = ['timeline', 'sessions', 'profile'] as const satisfies readonly MemoryView[];
 export type MemoryTab = (typeof MEMORY_TABS)[number];
 
 /** Which tab a page sits under; the settings, preview and logs pages sit under none. */
 export function tabOfRoute(route: ViewRoute): MemoryTab | null {
+  if (route.view === 'profile') return 'profile';
   if (route.view === 'timeline') return 'timeline';
   if (route.view === 'sessions' || route.view === 'session') return 'sessions';
   return null;
@@ -41,6 +44,7 @@ const FIND_PARAMETER = 'find';
 const SESSIONS_HASH = '#/sessions';
 const SETTINGS_HASH = '#/settings';
 const CONTEXT_PREVIEW_HASH = '#/context-preview';
+const PROFILE_HASH = '#/profile';
 const LOGS_HASH = '#/logs';
 
 /** The timeline's address, with words in its find box when there are any. */
@@ -74,6 +78,7 @@ export function logsHash(): string {
 
 /** The address of a tab's page. */
 export function tabHash(tab: MemoryTab): string {
+  if (tab === 'profile') return PROFILE_HASH;
   return tab === 'sessions' ? sessionsHash() : timelineHash();
 }
 
@@ -133,6 +138,7 @@ export function parseViewRoute(hash: string): ViewRoute {
     return { view: 'settings', section: resolveSettingsSection(asked), ...(setting ? { setting } : {}) };
   }
   if (hash === CONTEXT_PREVIEW_HASH) return { view: 'context-preview' };
+  if (hash === PROFILE_HASH) return { view: 'profile' };
   if (hash === LOGS_HASH) return { view: 'logs' };
   return { view: 'timeline', find: findWords(hash) };
 }
@@ -145,6 +151,7 @@ export function routeHash(route: ViewRoute): string {
     case 'session': return sessionHash(route.session);
     case 'settings': return settingsHash(route.section, route.setting);
     case 'context-preview': return contextPreviewHash();
+    case 'profile': return PROFILE_HASH;
     case 'logs': return logsHash();
   }
 }

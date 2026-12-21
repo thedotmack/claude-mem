@@ -1,15 +1,6 @@
-<!doctype html>
-<html lang="en">
-  <meta charset="utf-8" /><meta
-    name="viewport"
-    content="width=device-width,initial-scale=1"
-  />
-  <meta
-    http-equiv="Content-Security-Policy"
-    content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; base-uri 'none'"
-  />
-  <title>What Claude-Mem Knows About Me</title>
-  <style>
+// The Memory tab and the portable offline report use this same renderer.
+// Only this packaged module supplies markup and code. A local snapshot is data.
+const shell = `<style>
     * {
       box-sizing: border-box;
     }
@@ -421,9 +412,65 @@
     nav {
       flex-wrap: wrap;
     }
+    :host {
+      display:block;
+      --green:var(--color-accent-primary);
+      --muted:var(--color-text-secondary);
+      --line:var(--color-border-secondary);
+      color:var(--color-text-primary);
+      font:inherit;
+      font-size:14px;
+      line-height:1.5;
+    }
+    :host header, :host nav {background:transparent;color:inherit}
+    :host nav, :host main { max-width:none; padding:0 }
+    :host main {padding-bottom:32px}
+    :host .intro, :host footer, :host nav b {display:none}
+    :host nav {gap:4px;min-height:0;margin:0 0 16px}
+    :host nav button {padding:7px 10px;color:var(--muted)}
+    :host nav .on, :host .tint, :host button:hover, :host .resumeChoice:has(input:checked) {
+      background:var(--color-tone-green-bg);
+      color:var(--color-tone-green);
+    }
+    :host .card, :host dialog {
+      padding:18px;
+      border-color:var(--line);
+      border-radius:12px;
+      background:var(--color-bg-card);
+    }
+    :host input,:host select,:host textarea {
+      background:var(--color-bg-input);
+      color:var(--color-text-primary);
+      border-color:var(--color-border-control);
+    }
+    :host button { font-weight:550; font-family:inherit }
+    :host .cite {background:var(--color-bg-secondary);color:var(--green);border-color:var(--line)}
+    :host h2, :host .accent h2 {font-weight:600; font-family:inherit; font-size:18px; line-height:1.35; letter-spacing:-0.35px }
+    :host h3 {font-weight:600;font-size:15px}
+    :host .accent {background:var(--color-tone-green-bg); color:var(--color-text-primary); border-color:var(--color-tone-green-bg)}
+    :host .accent p,:host .accent small {color:var(--muted)}
+    :host .accent .tag {color:var(--green)}
+    :host .accent button {background:var(--color-bg-card);color:var(--green)}
+    :host .metrics strong {line-height:1.18;font-family:inherit;font-size:27px;font-weight:600;letter-spacing:-.85px}
+    :host .tag {font-size:11px;letter-spacing:.8px}
+    :host .note,:host .pill,:host .bar {background:var(--color-bg-secondary);color:var(--color-text-primary)}
+    :host .bar i {background:var(--green)}
+    :host .metrics {align-items:stretch}
+    :host .metrics .card {padding:14px 16px}
+    :host .metrics small {display:block}
+    :host .grid,:host .metrics {gap:12px}
+    :host button:focus-visible {outline:2px solid var(--color-accent-focus)}
+    :host .entry:hover,:host .cite:hover {background:var(--color-bg-control-hover);color:var(--color-text-primary)}
+    @media(max-width:820px) {
+      :host .grid {grid-template-columns:minmax(0,1fr)}
+      :host .metrics {grid-template-columns:repeat(2,minmax(0,1fr))}
+      :host nav button {padding:7px 8px}
+      :host .card {padding:14px}
+      :host .metrics .card {padding:12px}
+    }
   </style>
   <header>
-    <nav>
+    <nav aria-label="Profile sections">
       <b>✳ &nbsp; Claude-Mem</b><button data-tab="Overview">Overview</button
       ><button data-tab="Resume">Resume</button
       ><button data-tab="Projects">Projects</button
@@ -464,11 +511,19 @@
   <dialog id="receipt" aria-labelledby="receiptName">
     <button id="closeReceipt" class="tint" type="button">Close</button>
     <div id="receiptBody"></div>
-  </dialog>
-  <script>
-    const D = __PERSONAL_SNAPSHOT__,
+  </dialog>`;
+
+export function mountProfile(root, D, options = {}) {
+    const listener = new AbortController();
+    root.innerHTML = shell;
+    const scrollToTop = options.scrollToTop || (() => window.scrollTo(0, 0));
+    const show = (target, value) => {
+      target.innerHTML = options.sanitize ? options.sanitize(value) : value;
+    };
+
+    const
       P = D.projects,
-      $ = (s) => document.querySelector(s),
+      $ = (s) => root.querySelector(s),
       n = (x) => Number(x).toLocaleString("en-US"),
       pct = (a, b) => (b ? Math.round((100 * a) / b) + "%" : "—"),
       date = (x) =>
@@ -482,7 +537,7 @@
       filter = "All",
       sort = D.fileHistory?.records ? "linkedRecords" : "observations",
       annotations = {},
-      key = "cmem.feedback." + location.pathname;
+      key = "cmem.feedback." + location.pathname + (options.integrated ? "."+ D.reviewScope : "");
     try {
       annotations = JSON.parse(localStorage.getItem(key) || "{}");
     } catch {}
@@ -626,20 +681,18 @@
           /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id)
         ) {
           const url =
-            "http://127.0.0.1:" +
-            D.viewerPort +
-            "/viewer#/sessions/" +
+            (options.integrated ? "" : "http://127.0.0.1:" + D.viewerPort + "/viewer")+
+            "#/sessions/" +
             platform +
             "/" +
             id;
           viewer =
             '<div class="line"><a href="' +
             esc(url) +
-            '" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Open full session in local viewer ↗</a><p><small>The viewer shows the broader conversation, which can contain private material outside this snapshot. Only open it on your own device with your local worker running.</small></p></div>';
+            (options.integrated?'"':'" target="_blank"')+' rel="noopener noreferrer" referrerpolicy="no-referrer">Open full session in local viewer ↗</a><p><small>The viewer shows the broader conversation, which can contain private material outside this snapshot. Only open it on your own device with your local worker running.</small></p></div>';
         }
       }
-      $("#receiptBody").innerHTML =
-        '<div class="tag">Source evidence · ' +
+      show($("#receiptBody"),'<div class="tag">Source evidence · ' +
         esc(seen) +
         '</div><h2 id="receiptName">' +
         name +
@@ -703,7 +756,7 @@
         (receipt.editable && receipt.at
           ? recordControls(ref, receipt.at, Boolean(receipt.via), false)
           : "") +
-        viewer;
+        viewer);
       if (!dialog.open) dialog.showModal();
       dialog.scrollTop = 0;
       $("#closeReceipt").focus({ preventScroll: true });
@@ -1836,8 +1889,7 @@
             .includes(q),
         )
         .sort((a, b) => b.day.localeCompare(a.day) || b.id - a.id);
-      $("#claims").innerHTML =
-        "<p>" +
+      show($("#claims"),"<p>" +
         n(events.length) +
         " matches · Showing up to 24</p>" +
         events
@@ -1858,7 +1910,7 @@
               go(P.indexOf(x.p), x.p.name) +
               "</p></details>",
           )
-          .join("");
+          .join(""));
     }
     function projectFacts(p) {
       return (
@@ -2236,7 +2288,7 @@
         decisionFocus = items[0]?.ref;
       $("#decisionCount").textContent =
         n(items.length) + " matches · newest first";
-      $("#decisionResults").innerHTML = items
+      show($("#decisionResults"),items
         .map(
           (v) =>
             '<button data-decision="' +
@@ -2254,17 +2306,15 @@
             esc(v.title) +
             "</span><b>→</b></button>",
         )
-        .join("");
+        .join(""));
       const v = decisionById.get(decisionFocus);
       if (!v) {
-        $("#decisionDetail").innerHTML =
-          "<h2>No eligible match</h2><p>Try a broader topic or include all projects. Earlier work may lack a direct file reference or a decision record.</p>";
+        show($("#decisionDetail"),"<h2>No eligible match</h2><p>Try a broader topic or include all projects. Earlier work may lack a direct file reference or a decision record.</p>");
         return;
       }
       const p = P[v.project],
         late = laterVisible(v) ? v.later : null;
-      $("#decisionDetail").innerHTML =
-        '<div class="tag">' +
+      show($("#decisionDetail"),'<div class="tag">' +
         esc(date(v.at / 1000)) +
         " · " +
         esc(p.name) +
@@ -2321,7 +2371,7 @@
           v.ref,
           v.at,
           Boolean((p.matchedFiles || []).some((r) => r[0] === v.ref)),
-        );
+        ));
     }
     // Explicit, offline exploration. No clipboard or network writes.
     let resumeIndex = -1;
@@ -2644,9 +2694,9 @@
           : "") +
         "A recorded change or a similar file cannot establish that a task succeeded, shipped, or remains your priority.</p>" +
         "<p>For automatic recall, pin a record under Past work linked by file in an enrolled workspace. Then export and import the review from Overview.</p>";
-      $("#resumeBody").innerHTML = grid(card(first), card(second));
+      show($("#resumeBody"),grid(card(first), card(second)));
       const collect = () => {
-        const chosen = [...document.querySelectorAll(".resumeBox:checked")].map(
+        const chosen = [...root.querySelectorAll(".resumeBox:checked")].map(
           (el) => filtered[Number(el.value)],
         );
         const draft = chosen.length
@@ -2663,12 +2713,12 @@
         $("#resumeSize").textContent =
           chosen.length + " / 6 · " + draft.length + " characters";
         $("#selectResume").disabled = !draft;
-        document
+        root
           .querySelectorAll(".resumeBox")
           .forEach((el) => (el.disabled = !el.checked && chosen.length >= 6));
       };
       $("#selectResume").onclick = () => $("#resumeOutput").select();
-      document
+      root
         .querySelectorAll(".resumeBox")
         .forEach((el) => (el.onchange = collect));
       if (startWith && filtered[0]?.id === startWith)
@@ -3094,7 +3144,7 @@
             Number(P[a].map.files[j].toLowerCase() === query),
         );
       if (!fileFocus && items.length) fileFocus = items[0];
-      $("#fileMatches").innerHTML = items
+      show($("#fileMatches"),items
         .slice(0, 100)
         .map(([i, j]) =>
           fileButton(
@@ -3104,7 +3154,7 @@
             fileFocus?.[0] === i && fileFocus[1] === j,
           ),
         )
-        .join("");
+        .join(""));
       $("#fileCount").textContent = total
         ? n(total) +
           (total === 1 ? " match" : " matches") +
@@ -3115,8 +3165,7 @@
     function renderFile() {
       const block = $("#fileCard");
       if (!fileFocus) {
-        block.innerHTML =
-          "<h2>No file selected</h2><p>Choose an eligible file to inspect its connections.</p>";
+        show(block,"<h2>No file selected</h2><p>Choose an eligible file to inspect its connections.</p>");
         return;
       }
       const [i, id] = fileFocus,
@@ -3158,8 +3207,7 @@
           "</div>"
         );
       }
-      block.innerHTML =
-        '<div class="tag">' +
+      show(block,'<div class="tag">' +
         (p.scope === "remote" ? "GitHub snapshot" : "Local checkout") +
         " · " +
         esc(date(m.checked)) +
@@ -3217,7 +3265,7 @@
         (shared.length
           ? "<small>Exact snapshot matches selected from the project examples. Check context and ownership before reusing anything.</small>"
           : "") +
-        "<p><small>Connections reflect the index at export. Check your current checkout before changing files.</small></p>";
+        "<p><small>Connections reflect the index at export. Check your current checkout before changing files.</small></p>");
     }
     function projects() {
       return grid(
@@ -3302,8 +3350,7 @@
         })
         .sort((a, b) => (P[b][sort] || 0) - (P[a][sort] || 0));
       $("#count").textContent = a.length + " results";
-      $("#results").innerHTML =
-        a
+      show($("#results"),a
           .map(
             (i) =>
               '<button data-project="' +
@@ -3324,7 +3371,7 @@
               (sort === "latest" ? date(P[i].latest) : n(P[i][sort] || 0)) +
               "</b></button>",
           )
-          .join("") || "<p>No matching projects.</p>";
+          .join("") || "<p>No matching projects.</p>");
     }
     function workflow() {
       return (
@@ -3552,10 +3599,10 @@
     }
     function render() {
       prepare();
-      document
+      root
         .querySelectorAll("nav button")
         .forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
-      $("#view").innerHTML = {
+      show($("#view"),{
         Overview: overview,
         Resume: resumeView,
         Projects: projects,
@@ -3564,7 +3611,7 @@
         History: historyView,
         Decisions: decisionView,
         Evidence: sources,
-      }[tab]();
+      }[tab]());
       if ($("#export")) $("#export").onclick = download;
       if (tab === "Resume" && $("#resumeIndex")) {
         $("#resumeIndex").onchange = (e) => {
@@ -3641,7 +3688,7 @@
       }
     }
     $("#closeReceipt").onclick = () => $("#receipt").close();
-    document.addEventListener("click", (e) => {
+    root.addEventListener("click", (e) => {
       let el = e.target.closest(
         "[data-decision],[data-map],[data-cite],[data-tab],[data-project],[data-day],[data-note],[data-remove],[data-action],[data-ref],[data-brief]",
       );
@@ -3678,7 +3725,7 @@
           mapProject = next;
           tab = "Files";
           render();
-          window.scrollTo(0, 0);
+          scrollToTop();
         }
         if (a.file !== undefined) {
           const target = $("#fileCard");
@@ -3703,7 +3750,7 @@
           $("#export").disabled = !editCount();
           $("#export").textContent = "Export review · " + editCount();
         }
-        document
+        root
           .querySelectorAll('[data-choice="' + a.ref + '"]')
           .forEach((b) => {
             b.textContent = edits[a.ref]
@@ -3757,10 +3804,10 @@
         search = "";
       } else tab = a.tab;
       render();
-      window.scrollTo(0, 0);
+      scrollToTop();
       if (a.project !== undefined && innerWidth <= 800)
         $("#detail").scrollIntoView();
-    });
+    }, {signal: listener.signal});
     render();
-  </script>
-</html>
+    return () => { listener.abort(); root.replaceChildren(); };
+}

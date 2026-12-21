@@ -1205,6 +1205,23 @@ def relate_checkouts(roots, blocked, projects, stage):
         )
 
 
+def selection_hash(local):
+    """Bind the viewer snapshot to the local selection, including skip rules."""
+    files = (
+        [HOME / "workspace.json"]
+        if local
+        else [
+            BASE / name
+            for name in ("grant.json", "portfolio.json", "portfolio-skip.json")
+        ]
+    )
+    parts = [
+        hashlib.sha256(f.read_bytes()).hexdigest() if f.is_file() else None
+        for f in files
+    ]
+    return hashlib.sha256(json.dumps(parts, separators=(",", ":")).encode()).hexdigest()
+
+
 def build(
     local_only=False,
     folders=None,
@@ -1241,6 +1258,7 @@ def build(
     with lock_path.open("a") as lock, closing(read(HOME / "map.sqlite")) as c:
         fcntl.flock(lock, fcntl.LOCK_EX)
         c.execute("begin")
+        selection = selection_hash(local_only)
         review_targets = {} if github_reviews else None
         rows, groups, blocked, total = inventory(
             c,
@@ -1451,7 +1469,11 @@ def build(
                     if "unable to open database file" not in str(error):
                         raise
                     status = "unavailable"
-            if not active() or patterns != exclusions():
+            if (
+                not active()
+                or patterns != exclusions()
+                or selection != selection_hash(local_only)
+            ):
                 raise ValueError("Scope changed during refresh")
             if titles:
                 representatives = {
@@ -1496,6 +1518,11 @@ def build(
             projects=projects,
             links=links,
             visible=total,
+            viewerEnabled=viewer_port is not None,
+            selectionHash=selection,
+            exclusionsHash=hashlib.sha256(
+                json.dumps(patterns, ensure_ascii=False, separators=(",", ":")).encode()
+            ).hexdigest(),
             skills=skills,
             installed=catalog,
             activitySamples=activity_stats,
@@ -1509,16 +1536,52 @@ def build(
         return data
 
 
-def publish(data, directory=DEST):
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    template = Path(__file__).with_name("personal.html").read_text()
-    value = json.dumps(data, separators=(",", ":")).replace("<", r"\u003c")
+def write_private(path, content):
     with tempfile.NamedTemporaryFile(
-        mode="w", dir=directory, delete=False, encoding="utf-8"
+        mode="w", dir=path.parent, delete=False, encoding="utf-8"
     ) as f:
-        f.write(template.replace("__PERSONAL_SNAPSHOT__", value))
+        try:
+            f.write(content)
+            f.flush()
+            os.replace(f.name, path)
+        finally:
+            Path(f.name).unlink(missing_ok=True)
+
+
+def publish(data, directory=DEST):
+    """Use a data-only local worker snapshot and a portable copy of the same UI."""
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if (
+        directory.is_symlink()
+        or directory.stat().st_uid != os.getuid()
+        or directory.stat().st_mode & 0o077
+    ):
+        raise ValueError("Choose a private profile directory")
+    script = Path(__file__).with_name("profile-view.js").read_text()
+    value = json.dumps(data, separators=(",", ":")).replace("<", r"\u003c")
+    viewer = directory / "viewer.json"
+    if data.get("localOnly") or data.get("viewerEnabled"):
+        write_private(viewer, '{"version":1,"profile":' + value + "}")
+    else:
+        viewer.unlink(missing_ok=True)
+    html = (
+        """<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>What Claude-Mem Knows About Me</title>
+<div id="profile"></div>
+<script type="application/json" id="snapshot">"""
+        + value
+        + """</script>
+<script type="module">"""
+        + script
+        + """
+mountProfile(document.getElementById("profile"),JSON.parse(document.getElementById("snapshot").textContent));
+</script></html>"""
+    )
     path = directory / "index.html"
-    os.replace(f.name, path)
+    write_private(path, html)
     return path
 
 

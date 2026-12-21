@@ -733,7 +733,7 @@ def cli(args):
     p.add_argument(
         "--profile",
         action="store_true",
-        help="Maintain a local, inspectable workspace dashboard",
+        help="Maintain Memory → Profile on localhost and an offline copy",
     )
     p.add_argument(
         "--github",
@@ -1058,7 +1058,7 @@ def cli(args):
         )
         a.profile = (
             input(
-                "Keep an offline dashboard of these folders, with review controls? [Y/n] "
+                "Show these folders in Memory → Profile on localhost and keep a private offline copy? [Y/n] "
             ).lower()
             != "n"
         )
@@ -1203,6 +1203,8 @@ def cli(args):
         from profile_graph import forget
 
         forget(PROFILE)
+    if cfg.get("profile"):
+        print("Open Memory → Profile in your local Claude-Mem viewer after the first scan.")
     if a.foreground:
         maintain()
         report = json.loads(STATE.read_text()) if STATE.exists() else {}

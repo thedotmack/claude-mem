@@ -45,7 +45,7 @@ FILES = tuple(
         "trial",
         "workspace",
     ]
-) + ("personal.html", "explorer.html", "run", "requirements.txt", "runtime.py")
+) + ("profile-view.js", "explorer.html", "run", "requirements.txt", "runtime.py")
 
 
 def identity(source):

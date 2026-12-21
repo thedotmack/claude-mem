@@ -109,7 +109,7 @@
     "lab/repo/transfer.py",
     "lab/repo/trial.py",
     "lab/repo/workspace.py",
-    "lab/repo/personal.html",
+    "lab/repo/profile-view.js",
     "lab/repo/explorer.html",
     "lab/repo/run",
     "lab/repo/requirements.txt",

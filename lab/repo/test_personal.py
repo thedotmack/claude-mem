@@ -77,6 +77,23 @@ class Profile(unittest.TestCase):
             self.assertNotIn("__PERSONAL_SNAPSHOT__", f.read_text())
             self.assertEqual(f.stat().st_mode & 0o777, 0o600)
 
+    def test_viewer_data_requires_workspace_or_explicit_portfolio_opt_in(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            viewer = home / "viewer.json"
+            scope = {"localOnly": False, "viewerEnabled": False}
+            p.publish(scope, home)
+            self.assertFalse(viewer.exists())
+            for local in (False, True):
+                snapshot = {"localOnly": local, "viewerEnabled": not local}
+                p.publish(snapshot, home)
+                self.assertEqual(viewer.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(
+                    json.loads(viewer.read_text()), {"version": 1, "profile": snapshot}
+                )
+                p.publish(scope, home)
+                self.assertFalse(viewer.exists())
+
     def test_history(self):
         m = sqlite3.connect(":memory:")
         m.executescript("""

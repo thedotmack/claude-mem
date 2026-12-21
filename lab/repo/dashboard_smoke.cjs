@@ -4,18 +4,86 @@ const assert = require("node:assert/strict");
 const { pathToFileURL } = require("node:url");
 const { chromium } = require(process.env.CMEM_TEST_PLAYWRIGHT);
 
-async function verify(browser, width) {
+const { readFileSync } = require("node:fs");
+const path = require("node:path");
+const origin = "http://127.0.0.1:37701";
+
+async function viewerBundle() {
+  const result = await require("esbuild").build({
+    stdin: {
+      loader: "tsx",
+      resolveDir: path.resolve(__dirname, "../../src/ui/viewer"),
+      contents: `
+        import { createRoot } from "react-dom/client";
+        import { PersonalProfile } from "./components/PersonalProfile";
+        import { ViewTabs } from "./components/ViewTabs";
+        createRoot(document.getElementById("root")).render(
+          <PersonalProfile header={<ViewTabs active="profile" />} />
+        );
+      `,
+    },
+    define: { "process.env.NODE_ENV": '"production"' },
+    write: false,
+    bundle: true,
+    jsx: "automatic",
+    target: "es2020",
+  });
+  return result.outputFiles[0].text;
+}
+
+async function verify(browser, width, bundle) {
   const page = await browser.newPage({ viewport: { width, height: 900 } });
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.name));
+  const file = pathToFileURL(process.argv[2]).href;
+  const address = bundle ? origin + "/viewer" : file;
+  const snapshot = JSON.parse(
+    readFileSync(
+      path.join(path.dirname(process.argv[2]), "viewer.json"),
+      "utf8",
+    ),
+  );
+  let reads = 0;
+  let status = 200;
   await page.route("**/*", (route) => {
-    if (route.request().url() === pathToFileURL(process.argv[2]).href)
-      return route.continue();
+    const request = route.request();
+    if (bundle && request.url() === address)
+      return route.fulfill({
+        contentType: "text/html",
+        body: '<div id="root"></div>',
+      });
+    if (
+      bundle &&
+      request.url() === origin + "/api/memory/profile" &&
+      request.method() === "GET" &&
+      request.headers()["x-claude-mem-profile"] === "1"
+    ) {
+      reads++;
+      return route.fulfill({
+        status,
+        json:
+          status === 200
+            ? {
+                scope: "workspace",
+                available: ["workspace"],
+                profile: snapshot.profile,
+              }
+            : {},
+      });
+    }
+    if (!bundle && request.url() === file) return route.continue();
     errors.push("Unexpected request");
     return route.abort();
   });
   page.setDefaultTimeout(4000);
-  await page.goto(pathToFileURL(process.argv[2]).href);
+  await page.goto(address);
+  if (bundle) {
+    await page.addScriptTag({ content: bundle });
+    await page.waitForSelector(
+      '.mem-tab[href="#/profile"][aria-current="page"]',
+    );
+  }
+  await page.waitForSelector("nav [data-tab=Overview]");
   const tab = (name) => page.click('nav [data-tab="' + name + '"]');
   async function fits() {
     assert.ok(
@@ -65,6 +133,24 @@ async function verify(browser, width) {
   assert.ok(
     !text.includes("pagination") && !text.includes("duplicate entries"),
   );
+  if (bundle) {
+    assert.equal(reads, 1);
+    for (status of [404, 403, 409, 200]) {
+      await page.click(".mem-toolbar button");
+      await page.waitForSelector(
+        status === 404
+          ? ".mem-profile-setup code"
+          : status === 403
+            ? "p[role=status]:not(.mem-meta)"
+            : status === 409
+              ? "[role=alert]"
+              : "nav [data-tab=Overview]",
+      );
+      if (status !== 200)
+        assert.equal(await page.locator(".mem-profile-content").count(), 0);
+    }
+    assert.equal(reads, 5);
+  }
   assert.deepEqual(errors, []);
   await page.close();
 }
@@ -73,7 +159,11 @@ async function main() {
     executablePath: process.env.CMEM_TEST_CHROME || undefined,
   });
   try {
-    for (const width of [390, 1280]) await verify(browser, width);
+    const bundle = await viewerBundle();
+    for (const width of [390, 1280]) {
+      await verify(browser, width);
+      await verify(browser, width, bundle);
+    }
   } finally {
     await browser.close();
   }

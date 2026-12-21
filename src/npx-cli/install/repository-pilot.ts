@@ -42,7 +42,7 @@ export async function startRepositoryPilot(options: PilotOptions, env: NodeJS.Pr
       options.warn('Workspace setup incomplete. You can retry with claude-mem deepwiki setup.');
       return;
     }
-    options.info('Run claude-mem deepwiki status for progress or claude-mem deepwiki dashboard --workspace to build your local report.');
+    options.info('Run claude-mem deepwiki status for progress. Open Memory → Profile in your local viewer if you enabled it.');
   } catch {
     options.warn('Could not start local repository discovery.');
     return;

@@ -345,6 +345,9 @@ def forget(directory, *, reviews=False):
         raise ValueError("Expected private profile folder")
     for name in (
         "index.html",
+        "viewer.json",
+        "viewer.png",
+        "viewer-mobile.png",
         "snapshot.json",
         "preview.png",
         "small.png",

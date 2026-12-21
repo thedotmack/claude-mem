@@ -221,6 +221,7 @@ class DecisionEvidence(unittest.TestCase):
             self.assertNotIn(TITLE, report.read_text())
             run("dashboard", "--forget", "--workspace")
             self.assertFalse(report.exists())
+            self.assertFalse((report.parent / "viewer.json").exists())
             with closing(sqlite3.connect(mem / "claude-mem.db")) as m:
                 self.assertEqual(
                     m.execute(

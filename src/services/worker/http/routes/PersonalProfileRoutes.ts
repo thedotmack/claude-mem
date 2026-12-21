@@ -1,0 +1,117 @@
+import type { Application, NextFunction, Request, Response } from 'express';
+import { createHash } from 'node:crypto';
+import { constants } from 'node:fs';
+import { lstat, open, realpath } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { hasForwardedClientHeaders, hasLoopbackHostHeader, isLocalhost } from '../../../../server/middleware/request-auth-helpers.js';
+import { paths, expandTilde } from '../../../../shared/paths.js';
+import { SettingsDefaultsManager } from '../../../../shared/SettingsDefaultsManager.js';
+import { isForeignBrowserRead } from './SettingsRoutes.js';
+
+const scopes = ['workspace', 'portfolio'] as const;
+type Scope = typeof scopes[number];
+// The report contains private local file names and history that are outside the
+// viewer's synced records. Never serve the HTML export, scripts or arbitrary paths.
+const MAX_BYTES = 32 * 1024 * 1024;
+
+export function requireLocalProfile(req: Request, res: Response, next: NextFunction): void {
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+  if (!isLocalhost(req) || !hasLoopbackHostHeader(req) || hasForwardedClientHeaders(req)
+    || isForeignBrowserRead(req) || req.get('X-Claude-Mem-Profile') !== '1'
+    || (req.get('sec-fetch-site') && req.get('sec-fetch-site') !== 'same-origin')) {
+    res.status(403).json({ code: 'local_profile_only' });
+    return;
+  }
+  next();
+}
+
+function currentExclusions(): string {
+  const settings = SettingsDefaultsManager.loadFromFile(paths.settings(), true, { readOnly: true });
+  const patterns = settings.CLAUDE_MEM_EXCLUDED_PROJECTS.split(',').map(v => v.trim()).filter(Boolean)
+    .map(v => expandTilde(v).replace(/\/\*\*$/, '').replace(/\/+$/, ''));
+  return createHash('sha256').update(JSON.stringify(patterns)).digest('hex');
+}
+
+// This is a local authorization check. The indexer revalidates the installation
+// with GitHub on refresh. Rendering the viewer never makes a network call.
+async function selectionHash(base: string, scope: Scope): Promise<string> {
+  const files = scope === 'workspace' ? [join(base, 'workspace.json')]
+    : ['grant.json', 'portfolio.json', 'portfolio-skip.json'].map(name => join(base, 'github', name));
+  const hashes = await Promise.all(files.map(async (file, i) => {
+    try {
+      const source = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      try {
+        const stat = await source.stat();
+        if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.size > 4 * 1024 * 1024
+          || (stat.mode & 0o022)) throw new Error('Invalid selection');
+        return createHash('sha256').update(await source.readFile()).digest('hex');
+      } finally { await source.close(); }
+    } catch (error) {
+      if (i !== 0 && (error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw error;
+    }
+  }));
+  return createHash('sha256').update(JSON.stringify(hashes)).digest('hex');
+}
+
+async function snapshotPath(base: string, scope: Scope): Promise<string | null> {
+  if (!process.getuid) return null;
+  const uid = process.getuid();
+  const directory = scope === 'workspace' ? join(base, 'personal', 'workspace') : join(base, 'personal');
+  const file = join(directory, 'viewer.json');
+  const consent = scope === 'workspace' ? join(base, 'workspace.json') : join(base, 'github', 'grant.json');
+  try {
+    if (await realpath(directory) !== directory || await realpath(consent) !== consent) return null;
+    const [parent, selection, snapshot] = await Promise.all([lstat(directory), lstat(consent), lstat(file)]);
+    if (!parent.isDirectory() || !selection.isFile() || !snapshot.isFile()
+      || [parent, selection, snapshot].some(s => s.uid !== uid || (s.mode & 0o077))
+      || snapshot.size > MAX_BYTES || snapshot.nlink !== 1 || snapshot.mtimeMs < selection.mtimeMs) return null;
+    return file;
+  } catch { return null; }
+}
+
+export function setupPersonalProfileRoutes(
+  app: Application,
+  base = join(homedir(), '.claude-mem-lab', 'ri'),
+  exclusions = currentExclusions,
+): void {
+  app.get('/api/memory/profile', requireLocalProfile, async (req, res) => {
+    const asked = req.query.scope;
+    if (asked !== undefined && asked !== 'workspace' && asked !== 'portfolio') {
+      res.status(400).json({ code: 'invalid_scope' });
+      return;
+    }
+    try {
+      const files = await Promise.all(scopes.map(scope => snapshotPath(base, scope)));
+      const available = scopes.filter((_, i) => files[i] !== null);
+      const scope = asked || available[0];
+      const file = files[scopes.indexOf(scope)];
+      if (!file || !process.getuid) {
+        res.status(404).json({ available, code: 'no_profile' });
+        return;
+      }
+      const source = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      try {
+        const stat = await source.stat();
+        if (!stat.isFile() || stat.uid !== process.getuid() || stat.nlink !== 1
+          || stat.size > MAX_BYTES || (stat.mode & 0o077)) throw new Error('Invalid profile');
+        const snapshot = JSON.parse(await source.readFile('utf8'));
+        const p = snapshot?.profile;
+        if (snapshot?.version !== 1 || p?.localOnly !== (scope === 'workspace') || !Array.isArray(p?.projects)
+          || !p?.graph?.preferences || typeof p?.reviewScope !== 'string' || !Number.isSafeInteger(p?.asOf)
+          || (scope === 'portfolio' && p.viewerEnabled !== true)
+          || p.exclusionsHash !== exclusions() || p.selectionHash !== await selectionHash(base, scope)
+          || !(await snapshotPath(base, scope))) {
+          res.status(409).json({ code: 'refresh_profile' });
+          return;
+        }
+        res.json({ scope, available, profile: p });
+      } finally { await source.close(); }
+    } catch {
+      res.status(503).json({ code: 'profile_unavailable' });
+    }
+  });
+}
