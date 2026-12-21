@@ -24,6 +24,44 @@ class Insights(unittest.TestCase):
         self.stage.finish(self.now)
         return result
 
+    def test_preference_history_uses_each_period_own_sessions_and_conflicts(self):
+        label = "Local implementation"
+        boundary = self.now - 14 * DAY
+        self.e.practice(1, boundary, 10, {label: 1})
+        self.e.practice(1, boundary + 1, 11, {label: 1})
+        self.e.practice(1, self.at, 12, {label: -1})
+        self.e.practice(1, self.now, 13, {label: 1})
+        # A session with no match is still part of the denominator.
+        self.e.practice(2, self.at, 14, {})
+        self.e.practice(3, self.at, 15, {label: 1})
+        self.e.practice(3, self.now, 16, {label: 1})
+        self.e.practice(4, self.now - 28 * DAY, 17, {label: 1})
+        self.e.practice(5, self.now + 1, 18, {label: 1})
+        self.e.practice(6, None, 19, {label: -1})
+        report = self.finish()
+        before, after = (report["practicePeriods"][k] for k in ("prior", "recent"))
+        self.assertEqual((before["sessions"], after["sessions"]), (1, 3))
+        self.assertEqual(before["votes"][label]["positive"], 1)
+        self.assertEqual(after["votes"][label]["positive"], 1)
+        self.assertEqual(after["votes"][label]["contrary"], 1)
+        self.assertEqual(report["practicePeriods"]["overlap"], 1)
+        receipts = citations(
+            self.c, [], {"topics": {}, "graph": {"preferences": {}}, "insights": report}
+        )
+        self.assertEqual(set(receipts), {"p10", "p12", "p16"})
+        self.assertEqual(receipts["p10"]["at"], boundary)
+        self.assertEqual(receipts["p12"]["signals"], [[label, -1]])
+        self.assertEqual(profile_graph.summary(self.c, self.now), {})
+
+    def test_preference_history_limits_examples_without_losing_session_counts(self):
+        for i in range(1, 30):
+            self.e.practice(i, self.now - i, i, {"Visual review": 1 if i % 2 else -1})
+        periods = self.finish()["practicePeriods"]
+        self.assertEqual(periods["prior"]["sessions"], 0)
+        row = periods["recent"]["votes"]["Visual review"]
+        self.assertEqual((row["positive"], row["contrary"]), (15, 14))
+        self.assertEqual({x[0] for x in row["examples"]}, {1, 2, 3, 4})
+
     def test_returning_files_require_distinct_sessions_in_the_same_checkout(self):
         def event(sid, hours, oid):
             return (self.now + hours * 3600000, sid, oid, "reference", "parent")

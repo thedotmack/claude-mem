@@ -140,6 +140,27 @@ insert into tool_uses values(1,'Bash','{"command":"bun test PRIVATE_TEXT"}','/co
         self.assertEqual((d["before"], d["calls"], d["summaries"]), (1, 2, 0))
         self.assertEqual(d["requests"]["Empirical validation"], [1, [11]])
         self.assertNotIn("PRIVATE_TEXT", json.dumps([projects, d]))
+        # The two equivalent requests span adjacent periods. Keep one lifetime
+        # vote but allow both periods to be reconstructed, with no child or
+        # excluded-folder records entering the comparison.
+        m.execute("alter table user_prompts add column created_at_epoch")
+        now = 1800000000000
+        m.execute("update user_prompts set created_at_epoch=?", (now,))
+        m.execute(
+            "update user_prompts set created_at_epoch=? where id=10",
+            (now - 15 * 86400000,),
+        )
+        with patch.object(p.time, "time", return_value=now / 1000):
+            report = p.gather(m, [], {}, {"/code/blocked"}, [])
+        self.assertEqual(report["requests"]["Empirical validation"], [1, [11]])
+        periods = report["insights"]["practicePeriods"]
+        self.assertEqual(periods["overlap"], 1)
+        for window, ref in (("prior", 10), ("recent", 11)):
+            self.assertEqual(periods[window]["sessions"], 1)
+            row = periods[window]["votes"]["Empirical validation"]
+            self.assertEqual(row["positive"], 1)
+            self.assertEqual([item[0] for item in row["examples"]], [ref])
+        self.assertNotIn("PRIVATE_TEXT", json.dumps(report))
         m.close()
 
     def test_viewer_routes_are_local_and_optional(self):

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import DOMPurify from 'dompurify';
 import { mountProfile } from '../../../../lab/repo/profile-view.js';
+import { PROFILE_PREFERENCES } from '../../../shared/profile-preferences.js';
 import { useI18n } from '../../i18n';
 import { parseViewRoute, profileHash, type ProfileScope as Scope } from '../utils/memory-route';
 
@@ -48,7 +49,11 @@ function profileSanitizer() {
 // The profile shares the viewer's page, theme, navigation and local-token fetch.
 // A shadow root keeps profile selectors and delegated events inside this tab.
 // Never load executable content from the user's report directory.
-function ProfileContent({ snapshot, scope }: { snapshot: Snapshot; scope?: Scope }) {
+type PreferenceLink = { current: number | null };
+
+function ProfileContent({ snapshot, scope, link, focus }: {
+  snapshot: Snapshot; scope?: Scope; link: PreferenceLink; focus?: string;
+}) {
   const host = useRef<HTMLDivElement>(null);
   const [failed, setFailed] = useState(false);
   const { t } = useI18n();
@@ -87,6 +92,14 @@ function ProfileContent({ snapshot, scope }: { snapshot: Snapshot; scope?: Scope
         preview: snapshot.canPreview === true && revision && snapshot.scope === 'workspace'
           && snapshot.profile.localOnly === true ? preview : undefined,
         navigation: {
+          reviewWorkspace: snapshot.scope === 'portfolio' && snapshot.available.includes('workspace')
+            ? (name: string) => {
+                const index = PROFILE_PREFERENCES.indexOf(name);
+                if (index < 0) return;
+                link.current = index;
+                window.location.hash = profileHash('Overview', 'workspace');
+              } : undefined,
+          focusPreference: scope === 'workspace' ? focus : undefined,
           current() {
             const route = parseViewRoute(window.location.hash);
             return route.view === 'profile' ? route.section ?? 'Overview' : null;
@@ -105,7 +118,7 @@ function ProfileContent({ snapshot, scope }: { snapshot: Snapshot; scope?: Scope
       root.replaceChildren();
       setFailed(true);
     }
-  }, [snapshot, scope]);
+  }, [snapshot, scope, link, focus]);
   return failed ? <p role="alert">{t('Could not open this profile. Rebuild it locally and refresh.')}</p>
     : <div ref={host} className="mem-profile-content" />;
 }
@@ -140,8 +153,20 @@ function IndexProgress({ progress, profile }: { progress: Progress; profile?: Sn
   );
 }
 
-export function PersonalProfile({ header, scope }: { header: React.ReactNode; scope?: Scope }) {
+type ProfileProps = { header: React.ReactNode; scope?: Scope };
+
+export function PersonalProfile(props: ProfileProps) {
+  // Only a setting's position may survive a deliberate scope switch. Remount
+  // the whole reader, including all local state, drafts and fetch handlers.
+  const link = useRef<number | null>(null);
+  return <ScopedProfile key={props.scope} {...props} link={link} />;
+}
+
+function ScopedProfile({ header, scope, link }: ProfileProps & { link: PreferenceLink }) {
   const { t } = useI18n();
+  const [focus] = useState(() => scope === 'workspace' && link.current !== null
+    ? PROFILE_PREFERENCES[link.current] : undefined);
+  useEffect(() => { link.current = null; }, [link]);
   const [revision, setRevision] = useState(0);
   const [state, setState] = useState<State>('loading');
   const [progress, setProgress] = useState<Progress>();
@@ -247,7 +272,8 @@ export function PersonalProfile({ header, scope }: { header: React.ReactNode; sc
             <code>npx claude-mem deepwiki setup</code>
           </section>
         )}
-        {snapshot && <ProfileContent snapshot={snapshot} scope={scope} />}
+        {snapshot && <ProfileContent snapshot={snapshot} scope={scope} link={link}
+          focus={revision === 0 ? focus : undefined} />}
       </div>
     </main>
   );

@@ -93,6 +93,8 @@ class Evidence:
         self.results = defaultdict(list)
         self.requests = defaultdict(list)
         self.historical = defaultdict(set)
+        self.practice_sessions = defaultdict(set)
+        self.practice_votes = defaultdict(lambda: defaultdict(dict))
         self.topics = defaultdict(lambda: defaultdict(set))
         self.goals = []
         self.briefs = []
@@ -126,6 +128,46 @@ class Evidence:
                     self.results[i, sid, checkout, path].append(
                         (at, oid, outcome, title)
                     )
+
+    def practice(self, sid, at, pid, signs):
+        """Record a session once per period, before lifetime wording deduplication."""
+        if not sid or not at or at > self.now:
+            return
+        bucket = period(self.now, at)
+        if not bucket:
+            return
+        self.practice_sessions[bucket].add(sid)
+        for label, sign in signs.items():
+            votes = self.practice_votes[bucket][label]
+            # A contrary request takes priority within this period only. For
+            # ties use the most recent example regardless of input order.
+            prior = votes.get(sid)
+            if prior is None or (-sign, at, pid) > (-prior[0], prior[1], prior[2]):
+                votes[sid] = (sign, at, pid)
+
+    def practice_periods(self):
+        result = {
+            "overlap": len(
+                self.practice_sessions["prior"] & self.practice_sessions["recent"]
+            )
+        }
+        for bucket in ("prior", "recent"):
+            rows = {}
+            for label, votes in self.practice_votes[bucket].items():
+                row = {"examples": []}
+                for sign, field in ((1, "positive"), (-1, "contrary")):
+                    matches = sorted(
+                        ((at, ref) for s, at, ref in votes.values() if s == sign),
+                        reverse=True,
+                    )
+                    row[field] = len(matches)
+                    row["examples"].extend([ref, at, sign] for at, ref in matches[:2])
+                rows[label] = row
+            result[bucket] = {
+                "sessions": len(self.practice_sessions[bucket]),
+                "votes": rows,
+            }
+        return result
 
     def request(self, sid, turn, at, pid, topics, text):
         if not at or at > self.now:
@@ -344,6 +386,7 @@ class Evidence:
             "requests": self.attach_turns(projects, stage, bounds),
             "sequences": self.sequences(projects, stage),
             "windows": {k: len(self.historical[k]) for k in ("recent", "prior")},
+            "practicePeriods": self.practice_periods(),
             "topics": {
                 topic: {k: len(items[k]) for k in ("recent", "prior")}
                 for topic, items in self.topics.items()
@@ -501,6 +544,15 @@ def citations(c, projects, stats, routes=None):
             pair("p", ref, oid)
     for ref, *_ in stats.get("insights", {}).get("priority", []):
         entry("p", ref)
+    # Identical wording can recur across periods in one session. Its earlier
+    # receipt stays inspectable without granting a second lifetime vote.
+    windows = stats.get("insights", {}).get("practicePeriods", {})
+    for bucket in ("prior", "recent"):
+        for label, votes in windows.get(bucket, {}).get("votes", {}).items():
+            for ref, at, sign in votes["examples"]:
+                item = entry("p", ref)
+                item["at"] = at
+                connect(item, "signals", [label, sign])
     for group in ("preferences", "preferenceOptions"):
         for v in stats["graph"].get(group, {}).values():
             for ref in v["examples"] + v["conflicts"]:

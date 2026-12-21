@@ -655,7 +655,7 @@ export function App() {
 
   let content: React.ReactNode;
   if (route.view === 'profile') {
-    content = <PersonalProfile key={route.scope} scope={route.scope} header={tabs} />;
+    content = <PersonalProfile scope={route.scope} header={tabs} />;
   } else if (route.view === 'sessions') {
     content = (
       <SessionList

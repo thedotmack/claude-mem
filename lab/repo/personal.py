@@ -874,7 +874,7 @@ def gather(
                     t["ids"].append([oid, day, kind])
     prompts = 0
     summaries = 0
-    seen = set()
+    seen = {}
     matches = defaultdict(dict)
     request_sessions = set()
     for topic in topics.values():
@@ -918,13 +918,17 @@ def gather(
                 insight.brief(sid, num, at, pid, text)
             continue
         normalized = " ".join(text.casefold().split())
-        if (sid, normalized) in seen:
+        key = (sid, normalized)
+        repeated = key in seen
+        if not repeated:
+            seen[key] = signals(normalized)
+        insight.practice(sid, at, pid, seen[key])
+        if repeated:
             continue
-        seen.add((sid, normalized))
         capture["legacy" if legacy_marker else "main"] += 1
         latest_request = max(latest_request, at or 0)
         request_sessions.add(sid)
-        for label, sign in signals(normalized).items():
+        for label, sign in seen[key].items():
             if stage:
                 stage.add(
                     "prompt",

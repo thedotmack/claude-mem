@@ -21,7 +21,7 @@ async function viewerBundle() {
         const app = createRoot(document.getElementById("root"));
         function render() {
           const { scope } = parseViewRoute(window.location.hash);
-          app.render(<PersonalProfile key={scope} scope={scope} header={<ViewTabs active="profile" />} />);
+          app.render(<PersonalProfile scope={scope} header={<ViewTabs active="profile" />} />);
         }
         window.addEventListener("hashchange", render);
         render();
@@ -651,6 +651,81 @@ async function verify(browser, width, bundle) {
     assert.equal(page.url(), address + "#/profile/workspace/files");
     assert.equal(previews.length, beforeExamples + 1);
     await fits();
+
+    // An explicit handoff locates one setting. The workspace keeps its own
+    // suggestion, contrary evidence and saved review, even if they disagree.
+    const portfolioChoice = {
+      frequency: 6, days: 5, current: true, supported: true, counter: 0,
+      examples: [], conflicts: [], prior: 2, recent: 4, suggestion: "Portfolio example only",
+      review: { confirmed: true, at: 199 }, paused: false,
+    };
+    portfolio.graph = { ...portfolio.graph, preferences: {
+      "Visual review": portfolioChoice,
+      "Concise explanations": { ...portfolioChoice, paused: true },
+      "Review before changing": { ...portfolioChoice, current: false },
+      "Local implementation": { ...portfolioChoice, review: { confirmed: false, at: 200 } },
+    } };
+    portfolio.insights = { ...portfolio.insights, practicePeriods: {
+      prior: {sessions: 10, votes: {
+        "Visual review": {positive: 2, contrary: 0, examples: [[9001, 4000, 1]]}
+      }},
+      recent: {sessions: 40, votes: {
+        "Visual review": {positive: 4, contrary: 1, examples: [[9002, 7000, -1]]}
+      }},
+      overlap: 1,
+    } };
+    portfolio.citations.p9001 = {at: 4000, signals: [["Visual review", 1]]};
+    portfolio.citations.p9002 = {at: 7000, signals: [["Visual review", -1]]};
+    snapshot.profile.graph.preferenceOptions["Visual review"].review = {confirmed: false, at: 201};
+    await page.goto(address + "#/profile/portfolio");
+    const bridge = page.locator("[data-review-workspace]");
+    await bridge.waitFor();
+    assert.equal(await bridge.count(), 1);
+    const comparison = page.locator("#practiceComparison");
+    assert.match(await comparison.innerText(), /2 of 10 sessions \(20%\).*4 of 40 sessions \(10%\)/);
+    await comparison.locator("button").click();
+    await page.locator('[data-practice-period="prior"] [data-cite="p9001"]').click();
+    await page.locator("#receipt[open]").waitFor();
+    await page.keyboard.press("Escape");
+    await fits();
+    await tab("History");
+    const rates = page.locator(".requestRate");
+    await rates.locator("summary").click();
+    assert.match(await rates.innerText(), /20% → 10%/);
+    assert.match(await rates.innerText(), /1 contrary/);
+    await rates.locator('[data-cite="p9002"]').click();
+    await page.locator("#receipt[open]").waitFor();
+    await page.keyboard.press("Escape");
+    await fits();
+    await tab("Overview");
+    const saved = edits.length;
+    await bridge.click();
+    const notice = page.locator("#workspaceReview");
+    await notice.waitFor();
+    const target = page.locator(".reviewTarget");
+    assert.equal(page.url(), address + "#/profile/workspace");
+    assert.equal(await target.getAttribute("data-profile-choice"), "Visual review");
+    assert.equal(await target.evaluate(el => el.getRootNode().activeElement === el), true);
+    assert.match(await target.innerText(), /Suppressed/);
+    assert.match(await target.innerText(), /Test narrow screens/);
+    assert.doesNotMatch(await page.locator("#view").innerText(), /Portfolio example only/);
+    assert.equal(await page.locator("[data-save-preferences]").count(), 0);
+    assert.equal(await page.locator("#choices input").count(), 0);
+    assert.equal(edits.length, saved);
+    await fits();
+    await page.goBack();
+    await bridge.waitFor();
+    await page.goForward();
+    await active("Overview");
+    assert.equal(await notice.count(), 0);
+    assert.equal(await bridge.count(), 0);
+    await page.goBack();
+    await bridge.waitFor();
+    delete snapshot.profile.graph.preferenceOptions["Visual review"];
+    await bridge.click();
+    await notice.filter({hasText: "no matching setting"}).waitFor();
+    assert.equal(edits.length, saved);
+    assert.equal(previews.length, beforeExamples + 1);
   }
   assert.deepEqual(errors, []);
   await page.close();

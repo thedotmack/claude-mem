@@ -392,6 +392,14 @@ const shell = `<style>
     .filePair .bar {
       margin: 5px 8px 12px;
     }
+    .reviewTarget {
+      border-left: 3px solid var(--green);
+      padding: 8px 12px;
+      scroll-margin: 24px;
+    }
+    .reviewTarget:focus {
+      outline: 1px solid var(--line);
+    }
     .filePair .importTrace {
       margin: 6px 8px 14px;
       padding-left: 10px;
@@ -1034,7 +1042,7 @@ export function mountProfile(root, D, options = {}) {
             : v.paused ? "Paused · review again"
             : !v.review ? "Unset"
             : v.review.confirmed ? "Confirmed by you" : "Suppressed";
-          return '<div class="line"><div class="row"><b>' + esc(label) +
+          return '<div class="line" data-profile-choice="' + esc(label) + '"><div class="row"><b>' + esc(label) +
             '</b><span class="pill">' + esc(status) + "</span></div>" +
             "<p>" + esc(v.suggestion) + "</p>" +
             (v.counter ? "<p>Contrary requests in " + n(v.counter) +
@@ -1043,6 +1051,96 @@ export function mountProfile(root, D, options = {}) {
         }).join("") +
         "</details>"
       );
+    }
+    function workspaceLink(label, value) {
+      if (!options.navigation?.reviewWorkspace || D.localOnly || !value.current ||
+          value.paused || accepted(label) === false) return "";
+      return '<button type="button" class="tint" data-review-workspace="' + esc(label) +
+        '" aria-label="Review ' + esc(label) + ' in local workspace"' +
+        (editCount() || saving ? " disabled" : "") + '>Review in local workspace →</button>';
+    }
+    function focusWorkspaceChoice() {
+      const label = options.navigation?.focusPreference;
+      if (!label || !D.localOnly || tab !== "Overview") return;
+      const row = Array.from(root.querySelectorAll("[data-profile-choice]"))
+        .find(el => el.dataset.profileChoice === label);
+      const note = document.createElement("p");
+      note.id = "workspaceReview";
+      note.textContent = !row
+        ? "This workspace has no matching setting in its current profile. Nothing changed."
+        : "Local workspace · No evidence or choices were copied from your portfolio. " +
+          (options.delivery === "continuity"
+            ? "If you confirm and save, a relevant preference can reach your model."
+            : options.delivery === "preview"
+              ? "If you confirm and save, you can try it in Resume. Automatic recall is off."
+              : "Review this workspace’s own choice below.");
+      const parent = row?.closest("details");
+      if (parent) parent.open = true;
+      const evidence = row?.querySelector("details");
+      if (evidence) evidence.open = true;
+      (row || $("#view")).prepend(note);
+      const target = row || note;
+      target.classList.add("reviewTarget");
+      target.tabIndex = -1;
+      target.focus({ preventScroll: true });
+      target.scrollIntoView({ block: "center" });
+    }
+    const periods = D.insights?.practicePeriods;
+    function practiceShare(bucket, label) {
+      if (!bucket.sessions) return "No eligible sessions";
+      const count = bucket.votes[label]?.positive || 0;
+      return n(count) + " of " + n(bucket.sessions) + " sessions (" +
+        pct(count, bucket.sessions) + ")";
+    }
+    function practiceComparison(rows) {
+      if (!periods || !periods.prior.sessions || !periods.recent.sessions) return "";
+      const { prior, recent, overlap } = periods;
+      const example = rows.find(([label, value]) => value.current && value.supported &&
+        accepted(label) !== false && !value.paused &&
+        prior.votes[label]?.positive && recent.votes[label]?.positive);
+      if (!example) return "";
+      const [label] = example;
+      return '<div id="practiceComparison" class="note"><b>Compare the share of sessions</b><p>' +
+        esc(label) + " · " + practiceShare(prior, label) + " in the earlier 14 days and " +
+        practiceShare(recent, label) + " in the latest 14 days.</p>" +
+        "<small>Activity and projects can change. " + n(overlap) +
+        (overlap === 1 ? " session appears" : " sessions appear") +
+        ' in both periods. This comparison alone cannot establish a change in preference.</small>' +
+        '<p><button type="button" class="tint" data-compare-practice="' + esc(label) +
+        '">Check both periods →</button></p></div>';
+    }
+    function practiceHistory(label) {
+      if (!periods) return "";
+      return ["prior", "recent"].map(key => {
+        const bucket = periods[key], vote = bucket.votes[label];
+        const positive = vote?.positive || 0, contrary = vote?.contrary || 0;
+        const examples = (sign) => (vote?.examples || [])
+          .filter(([, , direction]) => sign === direction)
+          .map(([ref]) => cite("p" + ref)).join(" ");
+        return '<div class="line" data-practice-period="' + key + '"><b>' +
+          (key === "prior" ? "Earlier 14 days" : "Latest 14 days") + "</b><p>" +
+          practiceShare(bucket, label) + " " + examples(1) + "</p>" +
+          (bucket.sessions
+            ? '<div class="bar"><i style="width:' + pct(positive, bucket.sessions) +
+              '"></i></div><small>' + n(contrary) + " contrary " + examples(-1) + "</small>"
+            : "") + "</div>";
+      }).join("") +
+        "<p><small>Each session counts once per period among sessions with eligible short requests. Contrary wording takes priority within that period. The overall count uses one vote for the full history.</small></p>";
+    }
+    function requestRates() {
+      if (!periods) return "<p>Rebuild the profile to compare eligible sessions in each period.</p>";
+      const {prior, recent} = periods;
+      const labels = Object.keys(profiles).filter(k => prior.votes[k] || recent.votes[k]);
+      if (!labels.length) return "<p>No matching requests in these periods.</p>";
+      const rate = (group, k) => group.sessions
+        ? pct(group.votes[k]?.positive || 0, group.sessions) : "No sessions";
+      return "<p>Share of sessions with supporting requests. Earlier 14 days (" +
+        n(prior.sessions) + " eligible) → latest 14 days (" + n(recent.sessions) +
+        " eligible). A change in projects or capture volume can affect both periods.</p>" +
+        labels.sort((a, b) => profiles[b].frequency - profiles[a].frequency)
+          .map(k => '<details class="line requestRate"><summary>' + esc(k) +
+            " · " + rate(prior, k) + " → " + rate(recent, k) + "</summary>" +
+            practiceHistory(k) + "</details>").join("");
     }
     function patterns() {
       if (!Object.keys(profiles).length)
@@ -1060,6 +1158,11 @@ export function mountProfile(root, D, options = {}) {
           (rows.length ? "<p>Counts use one vote per session across " + n(D.requestSessions) +
             " sessions with short prompts. A phrase can be a one-off request. These suggestions grant no permissions.</p>"
             : "<p>No preferences inferred yet. You can set one directly without granting any permissions.</p>") +
+          practiceComparison(rows) +
+          (options.navigation?.reviewWorkspace && !D.localOnly
+            ? "<p>Open the matching setting in your local workspace to review it there. Your evidence and choices stay separate." +
+              (editCount() ? " Save pending changes or refresh to discard them before opening a workspace setting." : "") + "</p>"
+            : "") +
           (options.savePreferences
             ? '<p id="reviewStatus" tabindex="-1" aria-live="polite">' +
               esc(feedbackStatus || (!D.localOnly
@@ -1086,7 +1189,7 @@ export function mountProfile(root, D, options = {}) {
                           ? "Repeated pattern"
                           : "Limited evidence";
               return (
-                '<div class="line"><div class="row"><b>' +
+                '<div class="line" data-profile-choice="' + esc(label) + '"><div class="row"><b>' +
                 esc(label) +
                 '</b><span class="pill">' +
                 (changes[label] ? "Pending · " + esc(changes[label]) : status) +
@@ -1102,6 +1205,7 @@ export function mountProfile(root, D, options = {}) {
                 "<p>" +
                 esc(annotations["request " + label] || v.suggestion) +
                 "</p>" +
+                workspaceLink(label, v) +
                 (v.paused && !changes[label]
                   ? "<p>Your confirmation is paused. Check for a later contrary request or an inconsistent date before confirming again.</p>"
                   : "") +
@@ -1109,11 +1213,9 @@ export function mountProfile(root, D, options = {}) {
                 esc(v.first || "—") +
                 " · Last match " +
                 esc(v.last || "—") +
-                "<br>Previous 14 days → last 14 days &nbsp; " +
-                v.prior +
-                " → " +
-                v.recent +
-                "</p><small>Matching prompt IDs</small><br>" +
+                "</p>" +
+                practiceHistory(label) +
+                "<small>Matching prompt IDs across all dates</small><br>" +
                 v.examples.map((id) => cite("p" + id)).join("") +
                 (v.conflicts.length
                   ? "<p>Recent contrary prompt IDs · " +
@@ -2186,13 +2288,6 @@ export function mountProfile(root, D, options = {}) {
         .filter((p) => p.direct > 0)
         .sort((a, b) => (b.recentFiles || 0) - (a.recentFiles || 0))
         .slice(0, 8);
-      const changes = Object.entries(profiles)
-        .filter(([k, v]) => v.recent + v.prior > 1)
-        .sort(
-          (a, b) =>
-            Math.abs(b[1].recent - b[1].prior) -
-            Math.abs(a[1].recent - a[1].prior),
-        );
       return (
         metrics([
           ["Recently committed", n(active.length), "Within 30 days"],
@@ -2240,19 +2335,8 @@ export function mountProfile(root, D, options = {}) {
                 .join("") || "<p>No direct references in this history.</p>"),
           ),
           card(
-            '<div class="tag">User requests</div><h2>What changed in your requests</h2><p>Distinct sessions with short matching requests. Earlier 14 days → latest 14 days. Changes in capture volume can shift the counts.</p>' +
-              (changes
-                .map(
-                  ([k, v]) =>
-                    '<div class="row line"><b>' +
-                    esc(k) +
-                    "</b><span>" +
-                    n(v.prior) +
-                    " → " +
-                    n(v.recent) +
-                    "</span></div>",
-                )
-                .join("") || "<p>No repeated requests in this window.</p>") +
+            '<div class="tag">User requests</div><h2>What changed in your requests</h2>' +
+              requestRates() +
               nav("Overview", "Review assumptions"),
           ),
         ) +
@@ -4391,6 +4475,19 @@ export function mountProfile(root, D, options = {}) {
         Evidence: sources,
       }[tab]());
       if ($("#export")) $("#export").onclick = download;
+      const compare = $("[data-compare-practice]");
+      if (compare) compare.onclick = () => {
+        const row = Array.from(root.querySelectorAll("[data-profile-choice]"))
+          .find(el => el.dataset.profileChoice === compare.dataset.comparePractice);
+        const detail = row?.querySelector("details");
+        if (!detail) return;
+        detail.open = true;
+        detail.querySelector("summary").focus({ preventScroll: true });
+        detail.scrollIntoView({ block: "start" });
+      };
+      root.querySelectorAll("[data-review-workspace]").forEach(b => b.onclick = () => {
+        if (!saving && !editCount()) options.navigation?.reviewWorkspace?.(b.dataset.reviewWorkspace);
+      });
       root.querySelectorAll("[data-save-preferences]").forEach(b => b.onclick = savePreferences);
       if (tab === "Resume" && $("#resumeIndex")) {
         $("#resumeIndex").onchange = (e) => {
@@ -4633,5 +4730,6 @@ export function mountProfile(root, D, options = {}) {
       }, { signal: listener.signal });
     }
     render();
+    focusWorkspaceChoice();
     return () => { clearPreview(); listener.abort(); root.replaceChildren(); };
 }

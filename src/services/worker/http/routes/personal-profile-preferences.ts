@@ -2,13 +2,9 @@ import { Database } from 'bun:sqlite';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstat, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
+import { PROFILE_PREFERENCES } from '../../../../shared/profile-preferences.js';
 
-// Match the closed suggestion vocabulary in lab/repo/practice.py. Neither a
-// browser annotation nor a GitHub portfolio can grant workspace recall access.
-const ALLOWED_LABELS = new Set([
-  'Local implementation', 'Empirical validation', 'Visual review', 'Continuing independently',
-  'Pull request follow-through', 'Review before changing', 'Concise explanations',
-]);
+const ALLOWED_LABELS = new Set(PROFILE_PREFERENCES);
 type Choice = 'confirm' | 'suppress' | 'reset';
 type Preferences = Record<string, { review?: unknown; paused?: boolean }>;
 type Profile = {
