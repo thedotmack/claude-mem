@@ -558,7 +558,7 @@
     function patterns() {
       if (!Object.keys(profiles).length)
         return card(
-          '<div class="tag">Working preferences</div><h2>No suggested preferences yet</h2><p>Claude-Mem looks for recurring short requests in the sessions you include. To enable local analysis, rebuild with <code>--include-history</code>. No profile text is sent to a provider by this report.</p>' +
+          '<div id="preferenceSection" class="tag">Working preferences</div><h2>No suggested preferences yet</h2><p>Claude-Mem looks for recurring short requests in the sessions you include. To enable local analysis, rebuild with <code>--include-history</code>. No profile text is sent to a provider by this report.</p>' +
             reviewPanel(),
         );
 
@@ -566,7 +566,7 @@
         (a, b) => b[1].frequency - a[1].frequency,
       );
       return card(
-        '<div class="tag">Working preferences · Review</div><h2>How I would adapt the next session</h2><p>Counts use one vote per session across ' +
+        '<div id="preferenceSection" class="tag">Working preferences · Review</div><h2>How I would adapt the next session</h2><p>Counts use one vote per session across ' +
           n(D.requestSessions) +
           " sessions with short prompts. A phrase can be a one-off request. These suggestions grant no permissions.</p>" +
           rows
@@ -803,6 +803,245 @@
         )
         .join("");
     }
+    function recentWork() {
+      return P.filter((p) => p.work?.recent).sort(
+        (a, b) =>
+          b.work.recent - a.work.recent ||
+          b.work.last.localeCompare(a.work.last) ||
+          (b.requestCount || 0) - (a.requestCount || 0),
+      );
+    }
+    function focusPanel() {
+      const p = recentWork()
+        .filter((v) => v.recentRequestSessions > 0 && v.files)
+        .sort(
+          (a, b) =>
+            b.recentRequestSessions - a.recentRequestSessions ||
+            b.work.last.localeCompare(a.work.last),
+        )[0];
+      if (!p || D.fileHistory?.records) return "";
+      const w = p.work,
+        i = P.indexOf(p);
+      const suggested = Object.entries(profiles)
+        .filter(
+          ([label, x]) => x.supported && x.current && accepted(label) !== false,
+        )
+        .sort((a, b) => b[1].frequency - a[1].frequency)
+        .slice(0, 2);
+      return grid(
+        card(
+          '<div class="tag">Fresh session · Starting point</div><h2>' +
+            esc(p.name) +
+            " had file activity after a request in " +
+            n(p.recentRequestSessions) +
+            " recent sessions</h2><p>Earlier 14 days → latest 14 days · " +
+            n(p.priorRequestSessions) +
+            " → " +
+            n(p.recentRequestSessions) +
+            ". This is a place to pick up work based on distinct sessions with a short request followed by file evidence. Automated requests can appear here.</p><p>Latest file evidence " +
+            esc(w.last) +
+            " · " +
+            n(p.requestCount || 0) +
+            ' short requests linked across the full sample.</p><button class="tint" data-brief="' +
+            i +
+            '">Build a brief →</button> ' +
+            go(i, "Check evidence"),
+          "accent",
+        ),
+        card(
+          '<div class="tag">What I would check first</div><h2>How much should an assistant take on?</h2>' +
+            (suggested
+              .map(
+                ([label, x]) =>
+                  '<div class="line"><b>' +
+                  esc(label) +
+                  "</b><p>" +
+                  esc(x.suggestion) +
+                  "</p><small>" +
+                  n(x.frequency) +
+                  " supporting sessions · " +
+                  n(x.counter) +
+                  " contrary · " +
+                  (accepted(label) === true
+                    ? "Confirmed in this review"
+                    : "Needs your review") +
+                  "</small></div>",
+              )
+              .join("") ||
+              "<p>There is too little current evidence to suggest a working preference.</p>") +
+            '<p>These patterns can guide a conversation. They never grant permissions.</p><button class="tint" id="seePatterns">Review preferences ↓</button>',
+        ),
+      );
+    }
+    function requestTrends() {
+      const v = D.insights;
+      if (!v || (!v.windows.recent && !v.windows.prior)) return "";
+      const a = v.windows.prior,
+        b = v.windows.recent;
+      const entries = Object.entries(v.topics).sort(
+        (x, y) => y[1].recent - x[1].recent,
+      );
+      const groups = recentWork();
+      return grid(
+        card(
+          '<div class="tag">Topics in short requests</div><h2>What you asked about</h2><p>Each session counts at most once per topic in each window. The earlier 14 days had ' +
+            n(a) +
+            " sessions with eligible requests. The latest 14 had " +
+            n(b) +
+            ". Topics can overlap.</p>" +
+            (entries
+              .map(
+                ([k, x]) =>
+                  '<div class="row line"><b>' +
+                  esc(k) +
+                  "</b><span>" +
+                  n(x.prior) +
+                  " (" +
+                  pct(x.prior, a) +
+                  ") → " +
+                  n(x.recent) +
+                  " (" +
+                  pct(x.recent, b) +
+                  ')</span></div><div class="bar"><i style="width:' +
+                  (b ? pct(x.recent, b) : "0%") +
+                  '"></i></div>',
+              )
+              .join("") || "<p>No tracked topics in this window.</p>") +
+            "<h3>Goals and priorities to check</h3>" +
+            (v.priority.length
+              ? "<p>Explicit priority wording appeared alongside these topics. Check the original request before treating it as an active goal.</p>" +
+                v.priority
+                  .map(
+                    ([id, d, topics]) =>
+                      '<div class="line">' +
+                      esc(topics.join(", ")) +
+                      "<br><small>Prompt #" +
+                      n(id) +
+                      " · " +
+                      esc(d) +
+                      "</small></div>",
+                  )
+                  .join("")
+              : "<p>No eligible short prompt paired explicit priority wording with a tracked topic. Frequency alone cannot establish a goal.</p>") +
+            nav("Evidence", "Inspect prompt IDs"),
+        ),
+        card(
+          '<div class="tag">Work across sessions</div><h2>Which projects keep coming up?</h2><p>Distinct sessions with a direct file reference to one project in a record. The same session can appear in several projects. Earlier 14 days → latest 14 days.</p>' +
+            (groups
+              .slice(0, 8)
+              .map(
+                (p) =>
+                  '<button class="entry line" data-project="' +
+                  P.indexOf(p) +
+                  '"><span>' +
+                  esc(p.name) +
+                  "</span><b>" +
+                  n(p.work.prior) +
+                  " → " +
+                  n(p.work.recent) +
+                  "</b></button>",
+              )
+              .join("") || "<p>No recent session-level links.</p>") +
+            "<p>Across the full sample, " +
+            n(v.requests) +
+            " short requests had file evidence for a single project in the same turn. A linked file does not prove a task was completed.</p>" +
+            nav("Resume", "Build a brief"),
+        ),
+      );
+    }
+    function taskExamples(p) {
+      if (!p.work) return "";
+      const w = p.work;
+      return (
+        "<details><summary>Work in " +
+        n(w.sessions) +
+        " distinct sessions</summary><p>" +
+        n(w.records) +
+        " file-linked records across " +
+        n(w.days) +
+        " dates · " +
+        esc(w.first) +
+        " to " +
+        esc(w.last) +
+        ". The busiest session accounts for " +
+        pct(w.largest, w.records) +
+        ".</p>" +
+        w.examples
+          .map(
+            ([id, d, kind, at]) =>
+              '<div class="line">#' +
+              esc(id) +
+              " · " +
+              esc(kind) +
+              " · " +
+              esc(d) +
+              recordControls(id, at) +
+              "</div>",
+          )
+          .join("") +
+        "<p>Matched " +
+        n(p.requestCount || 0) +
+        " short requests with later single-project file evidence. Up to six examples with tracked topics follow.</p>" +
+        (p.workExamples || [])
+          .map(
+            ([pid, oid, day, topics]) =>
+              '<div class="line">' +
+              esc(topics.join(", ")) +
+              "<br><small>Prompt #" +
+              esc(pid) +
+              " → observation #" +
+              esc(oid) +
+              " · " +
+              esc(day) +
+              "</small></div>",
+          )
+          .join("") +
+        "</details>"
+      );
+    }
+    function sequences() {
+      if (!D.insights?.sequences) return "";
+      const rows = P.flatMap((p) =>
+        (p.followups || []).map((row) => [p, row]),
+      ).sort((a, b) => b[1][4] - a[1][4]);
+      const minute = (t) =>
+        new Date(t).toISOString().slice(0, 16).replace("T", " ");
+      return card(
+        '<div class="tag">Debugging · Candidates for review</div><h2>What followed a reported failure?</h2><p>' +
+          n(D.insights.sequences) +
+          " pairs shared a session, file and at least two topic terms within two hours. The second report may concern a different issue. Check both records before reusing an approach.</p>" +
+          rows
+            .slice(0, 10)
+            .map(
+              ([p, [a, start, problem, b, end, followup, path, kind]]) =>
+                "<details><summary>" +
+                esc(p.name) +
+                " · " +
+                esc(path) +
+                " · " +
+                esc(kind) +
+                "</summary><p><b>" +
+                esc(problem) +
+                "</b></p><small>#" +
+                esc(a) +
+                " · " +
+                minute(start) +
+                "</small>" +
+                recordControls(a, start) +
+                "<p>" +
+                esc(followup) +
+                "</p><small>#" +
+                esc(b) +
+                " · " +
+                minute(end) +
+                "</small>" +
+                recordControls(b, end) +
+                go(P.indexOf(p), "Inspect project") +
+                "</details>",
+            )
+            .join(""),
+      );
+    }
     function linkedActivity(detailed = false) {
       const h = D.fileHistory;
       if (!h?.records) return "";
@@ -935,6 +1174,8 @@
               ],
         ]) +
         linkedActivity(true) +
+        requestTrends() +
+        sequences() +
         grid(
           card(
             '<div class="tag">Direct file references</div><h2>Where sessions point</h2><p>Earlier 14 days → latest 14 days. All indexed groups, including local worktrees. Directory-only matches are excluded.</p>' +
@@ -1583,6 +1824,7 @@
               ],
           ["Code connections", n(D.links), "Pairs across all checkouts"],
         ]) +
+        focusPanel() +
         linkedActivity() +
         grid(
           card(
@@ -1761,6 +2003,7 @@
         "<p><span class='pill'>" +
         esc(projectStage(p)) +
         "</span></p>" +
+        taskExamples(p) +
         sampled(p) +
         projectFacts(p) +
         neighborList(p) +
@@ -2125,6 +2368,9 @@
         $("#resumeQuery").oninput = populateResume;
         populateResume();
       }
+      if ($("#seePatterns"))
+        $("#seePatterns").onclick = () =>
+          $("#preferenceSection")?.scrollIntoView({ block: "center" });
       if (tab === "History" && $("#historyFilter")) {
         claimResults();
         $("#historyFilter").oninput = claimResults;

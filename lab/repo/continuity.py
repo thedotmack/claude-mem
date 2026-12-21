@@ -120,7 +120,9 @@ def select_paths(rows, q, safe, history):
     return paths, matched, prior
 
 
-def packet(c, idx, rows, request, cfg, directory, permitted, m=None, *, now=None):
+def packet(
+    c, idx, rows, request, cfg, directory, permitted, m=None, *, now=None, origin=None
+):
     """Serialize complete records, with a reason for each. No guess for a weak match."""
     q = request["prompt"]
     if not permitted_prompt(q) or not cfg.get("recall") or not cfg.get("memory"):
@@ -130,7 +132,7 @@ def packet(c, idx, rows, request, cfg, directory, permitted, m=None, *, now=None
     seen = set(request.get("seen") or [])
     focused = anchors(q)
     is_resume = bool(RESUME.fullmatch(q))
-    if not focused and not is_resume:
+    if not focused and not is_resume and not origin:
         return ""
     try:
         choices = read_choices(directory)
@@ -157,6 +159,8 @@ def packet(c, idx, rows, request, cfg, directory, permitted, m=None, *, now=None
         return False
 
     def reviewed_lesson(path, *, resuming=False):
+        if origin:
+            return
         # A pin selects a specific file. It never grants permission to share text.
         for lesson in entries(c, idx.root, path):
             if lesson["status"] != "current" or not lesson["share"]:
@@ -172,6 +176,8 @@ def packet(c, idx, rows, request, cfg, directory, permitted, m=None, *, now=None
             break
 
     output = {}
+    if origin and not add("Checkout relative to current folder", list(origin)):
+        return ""
     if is_resume:
         if m is None or not choices:
             return ""
@@ -198,7 +204,8 @@ def packet(c, idx, rows, request, cfg, directory, permitted, m=None, *, now=None
             "basis": pin.role,
         }
         if (
-            cfg.get("lesson_titles")
+            not origin
+            and cfg.get("lesson_titles")
             and pin.title
             and eligible_title(pin.title)
             and receipt(pin.title) not in seen
@@ -252,7 +259,8 @@ def packet(c, idx, rows, request, cfg, directory, permitted, m=None, *, now=None
             "supporting sessions": prior.sessions,
         }
         if (
-            cfg.get("lesson_titles")
+            not origin
+            and cfg.get("lesson_titles")
             and eligible_title(prior.title)
             and receipt(prior.title) not in seen
         ):
@@ -273,6 +281,7 @@ def packet(c, idx, rows, request, cfg, directory, permitted, m=None, *, now=None
             break
     if (
         paths
+        and not origin
         and cfg.get("validation_history")
         and re.search(
             r"(?i)\b(debug|test|tests|verify|validate|lint|regression|build|failing|failed|typecheck)\b",
@@ -284,7 +293,7 @@ def packet(c, idx, rows, request, cfg, directory, permitted, m=None, *, now=None
         fact = guidance(c, idx.root, paths[0], session)
         if fact:
             add("Prior check outcomes near this file", fact)
-    choice = reviewed(directory, q, now)
+    choice = None if origin else reviewed(directory, q, now)
     if choice and receipt(choice[1]) not in seen:
         add("User-confirmed preference", choice[1])
     if not output:

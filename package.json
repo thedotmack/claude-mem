@@ -90,6 +90,7 @@
     "lab/repo/gh_cli.py",
     "lab/repo/gh_index.py",
     "lab/repo/indexer.py",
+    "lab/repo/insights.py",
     "lab/repo/knowledge.py",
     "lab/repo/lessons.py",
     "lab/repo/main.py",

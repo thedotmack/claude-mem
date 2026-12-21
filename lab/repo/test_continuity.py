@@ -529,6 +529,84 @@ class Continuity(unittest.TestCase):
         self.assertTrue(eligible(Path(".claude/skills/review/SKILL.md")))
         self.assertTrue(eligible(Path("src/settings.ts")))
 
+    def test_shared_parent_start(self):
+        from unittest.mock import patch
+        import workspace
+
+        query = "@repo:demo Why cursor pagination again?"
+        cfg = self.cfg | dict(
+            exact=True,
+            share=[self.root],
+            from_folder=[str(self.home)],
+            lesson_titles=True,
+        )
+        request = dict(sessionId="new", cwd=str(self.home), prompt=query)
+        dest = self.home / "copy.sqlite"
+        with closing(sqlite3.connect(dest)) as m:
+            self.m.backup(m)
+
+        def check(q=query, **override):
+            with (
+                patch.object(workspace, "PROFILE", self.directory),
+                patch.object(workspace, "memory", lambda: sqlite3.connect(dest)),
+            ):
+                return workspace.context(
+                    self.c, cfg | override, dict(request, prompt=q)
+                )
+
+        self.assertFalse(check(share=[]))
+        self.assertFalse(check(exact=False))
+        self.assertFalse(check(from_folder=[]))
+        self.assertFalse(check("why cursor pagination again?"))
+        self.assertFalse(check("@repo:demo @repo:demo explain cursor pagination"))
+        self.assertFalse(check("Do not use @repo:demo for cursor pagination"))
+        self.assertFalse(check("<private> @repo:demo cursor pagination"))
+        self.assertFalse(check("Continue"))
+        with patch.dict(os.environ, CLAUDE_MEM_EXCLUDED_PROJECTS=self.root):
+            self.assertFalse(check())
+        output = check()
+        self.assertLessEqual(len(output), 800)
+        self.assertIn("adapter.py", output)
+        self.assertNotIn("Preserve cursor", output)
+        self.assertNotIn(str(self.home), output)
+        self.assertEqual(
+            json.loads(output.splitlines()[1])["Checkout relative to current folder"][
+                0
+            ],
+            "demo",
+        )
+        with profile_graph.database(self.directory) as g:
+            from personal import workspace_history
+
+            stage = profile_graph.Staging(g)
+            workspace_history(
+                self.c, self.m, stage, {self.root: 0}, [dict(key="ok")], []
+            )
+            stage.finish(self.now)
+            with g:
+                profile_graph.choose_record(g, 1, "pin")
+            self.assertIn("only pinned checkout", check("Continue"))
+            self.assertNotIn("Preserve cursor", check("Continue"))
+            with g:
+                profile_graph.choose_record(g, 1, "hide")
+            self.assertFalse(check("Continue"))
+        (self.home / ".git").mkdir()
+        self.assertFalse(check())
+
+    def test_named_selection_rejects_ambiguous_requests(self):
+        from workspace import named_checkout
+
+        roots = ["/work/testing-kit", "/work/other-kit", "/work/demo"]
+        self.assertEqual(named_checkout("Check Testing-Kit.", roots), roots[0])
+        self.assertIsNone(named_checkout("Check testing-kit and other-kit", roots))
+        self.assertIsNone(
+            named_checkout("Check testing-kit", roots + ["/work/sub/testing-kit"])
+        )
+        self.assertIsNone(named_checkout("Check testing-kit-2", roots))
+        self.assertIsNone(named_checkout("Do a demo", roots))
+        self.assertIsNone(named_checkout("Not testing-kit please", roots))
+        self.assertEqual(named_checkout("Check @repo:demo", roots), roots[2])
+
     def test_change_counts(self):
         changes = affinity.Changes()
         changes.observe(10, ["x.py", "x.py", "a.py"])

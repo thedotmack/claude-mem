@@ -295,6 +295,7 @@ def gather(
 ):
     from functools import lru_cache
 
+    from insights import Evidence
     from lessons import classify
     from lessons import eligible as eligible_title
 
@@ -427,8 +428,19 @@ def gather(
     corroboration = Counter()
     now = int(time.time() * 1000)
     connected = set()
-    for oid, mid, proj, kind, title, ts in select(
-        "select id,memory_session_id,project,type,title,created_at_epoch from observations",
+    insight = Evidence(now)
+    unique = Counter(mid for _, mid, _ in sessions.values() if mid)
+
+    def optional(table, field):
+        return (
+            field
+            if any(r[1] == field for r in m.execute("pragma table_info(" + table + ")"))
+            else "null"
+        )
+
+    turn = optional("observations", "prompt_number")
+    for oid, mid, proj, kind, title, ts, num in select(
+        f"select id,memory_session_id,project,type,title,created_at_epoch,{turn} from observations",
         "memory_session_id",
         mids,
         " order by created_at_epoch desc",
@@ -490,6 +502,19 @@ def gather(
             method = "session"
         else:
             method = "unknown"
+        if method == "file" and unique.get(mid) == 1:
+            example = None
+            if (
+                titles
+                and len(targets) == 1
+                and eligible_title(title)
+                and safe(title)
+                and not PRIVATE.search(title)
+            ):
+                file = examples.get((next(iter(targets)), oid))
+                if file:
+                    example = (file, title)
+            insight.observe(ids[mid], num, ts, oid, targets, kind, example=example)
         methods[method] += 1
         if stage and (kind in ("decision", "bugfix", "feature", "refactor") or targets):
             sid = ids.get(mid, "")
@@ -660,8 +685,19 @@ def gather(
         )
         else "null"
     )
-    for sid, pid, text, at in select(
-        f"select session_db_id,id,substr(prompt_text,1,601),{timestamp} from user_prompts",
+    bounds = defaultdict(list)
+    if timestamp != "null":
+        for sid, stamp in select(
+            "select session_db_id,created_at_epoch from user_prompts",
+            "session_db_id",
+            sessions,
+            " order by created_at_epoch",
+        ):
+            if sid in sessions and stamp:
+                bounds[sid].append(stamp)
+    turn = optional("user_prompts", "prompt_number")
+    for sid, pid, text, at, num in select(
+        f"select session_db_id,id,substr(prompt_text,1,601),{timestamp},{turn} from user_prompts",
         "session_db_id",
         sessions,
         (" and " if scoped else " where ")
@@ -690,11 +726,13 @@ def gather(
             if sign == 1:
                 matches[label].setdefault(sid, pid)
         prompts += 1
+        prompt_topics = []
         for rule, t in rules:
             if rule.search(text):
                 t["requests"] += 1
+                key = next(k for k, v in topics.items() if v is t)
+                prompt_topics.append(key)
                 if stage:
-                    key = next(k for k, v in topics.items() if v is t)
                     stage.add(
                         "prompt",
                         pid,
@@ -707,6 +745,7 @@ def gather(
                     )
                 if len(t["examples"]) < 5:
                     t["examples"].append(pid)
+        insight.request(sid, num, at, pid, prompt_topics, text)
     for mid, proj, request in select(
         "select memory_session_id,project,substr(request,1,800) from session_summaries",
         "memory_session_id",
@@ -800,6 +839,7 @@ def gather(
     }
     return {
         "requests": requests,
+        "insights": insight.finish(projects, stage, bounds),
         "provenance": methods,
         "agreement": corroboration,
         "corpus": excluded_corpus,

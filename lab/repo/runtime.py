@@ -25,6 +25,7 @@ FILES = tuple(
         "gh_cli",
         "gh_index",
         "indexer",
+        "insights",
         "knowledge",
         "lessons",
         "main",

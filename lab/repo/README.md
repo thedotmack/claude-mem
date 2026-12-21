@@ -361,6 +361,27 @@ Use `--exact` to skip discovery of nested repositories. Exclusions still apply. 
 
 A continuity workspace shows distinct file-linked records and contributing sessions over 180 days. It shows the busiest session's share, references, edits and decisions separately. The optional parent-folder analysis can add records even when no sessions started within a checkout. The general workflow analysis still uses sessions started within the selected checkouts. A record can touch multiple files. Each counts once in the headline total.
 
+### Start from a parent folder
+
+A session can start outside Git, with several checkouts below it. Use the optional `--from-folder` with `--exact` and explicitly mark each allowed destination with `--share`. Re-enabling saves the whole selection and all options. The following commands create a separate local preview.
+
+```sh
+export CMEM_REPO_HOME="$HOME/.claude-mem-lab/preview"
+lab/repo/run deepwiki enable "$HOME/work/one" "$HOME/work/two" \
+  --exact --recall --memory --ranking continuity --no-watch --foreground \
+  --from-folder "$HOME/work" --share "$HOME/work/one" --share "$HOME/work/two"
+```
+
+In the named parent folder, try `deepwiki preview` and enter `@repo:one Where is the import handler?` on stdin. The folder must itself be outside any Git checkout. Only that exact starting folder qualifies. This does not add its contents to the scan. A unique whole checkout name can also work for distinctive names. A generic “continue” requires an eligible user pin in just one selected child. Multiple matching names, negated references, multiple pinned projects or missing permissions suppress the suggestion. A valid match can report the checkout path relative to that folder and the reason for choosing it. Parent delivery withholds titles, reviewed prose, preferences and check history. It can include matched file paths and local record IDs. The existing `--share` option also enables explicit peer lookup between the shared roots. A named project can still be incidental to a prompt, so enable this only for a folder whose members you are willing to share in context.
+
+`--parent-history` is independent. That option identifies earlier work in a specific checkout from parent-folder observations. It cannot enable parent-folder delivery.
+
+### Read the evidence
+
+**Overview** can suggest a starting project from recent, distinct sessions with a short request followed by a file reference. **History** compares two 14-day windows. Each window shows its own denominator. A change in captured clients, activity or coverage can move the results. The project view links a request to a later file observation only within the same session and turn, before the next prompt and within an hour. It requires a single project among the included file records. The report keeps references and fixed topic labels. It never displays raw prompts.
+
+A priority phrase with a tracked topic links to the original request for review. It cannot establish an active goal. With the local `--titles` option, a failure report and later fix or check report can appear together when they share a file, session and two terms within two hours. The presentation shows the individual records. Sequence does not prove a fix, its cause or user acceptance. The profile never inserts these candidate pairs into model prompts.
+
 ### Resume a task and correct the evidence
 
 Open **Resume** in the private dashboard to search one project and choose evidence for a fresh-session brief. The draft starts empty, accepts up to six items, and stays on the page. It can include private project names, paths, record IDs and filtered assertions. Review it before copying. The separate working-preference brief omits project details unless added to a personal note.

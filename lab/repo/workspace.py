@@ -42,6 +42,126 @@ def permitted(root, cfg, patterns):
     )
 
 
+def outside_checkout(folder):
+    # Re-evaluate the boundary at request time. A new parent Git repository
+    # must never silently turn the folder into a cross-project endpoint.
+    return (
+        folder.parent != folder
+        and folder.is_dir()
+        and not any(os.path.lexists(p / ".git") for p in (folder, *folder.parents))
+    )
+
+
+def named_checkout(query, children):
+    """Use a unique, whole directory name. Never select by substring or recency."""
+    explicit = re.findall(r"(?<!\S)@repo:([\w.-]+)(?=\s|$)", query)
+    if "@repo:" in query and (len(explicit) != 1 or query.count("@repo:") != 1):
+        return
+    if re.search(
+        r"(?i)\b(not|never|except|ignore|exclude|skip|avoid|without|instead of|don['’]t)\b",
+        query,
+    ):
+        return
+    words = {w.strip(".").casefold() for w in re.findall(r"[\w.-]+", query)}
+    hits = []
+    for root in set(children):
+        name = Path(root).name
+        if name.casefold() not in words:
+            continue
+        if not explicit and (
+            len(name) < 4
+            or name.casefold()
+            in {
+                "main",
+                "test",
+                "tests",
+                "docs",
+                "work",
+                "code",
+                "build",
+                "project",
+                "app",
+                "data",
+                "site",
+                "demo",
+                "client",
+                "service",
+                "server",
+                "agent",
+                "memory",
+                "tools",
+                "personal",
+                "review",
+                "workspace",
+                "example",
+            }
+        ):
+            continue
+        hits.append(root)
+    if len(hits) == 1 and (not explicit or Path(hits[0]).name == explicit[0]):
+        return hits[0]
+
+
+def starting_checkout(c, cfg, query, cwd, indexed, patterns):
+    from continuity import RESUME, permitted_prompt
+    from episodes import SENSITIVE
+    from practice import PRIVATE
+    from profile_graph import read_choices
+
+    if (
+        cfg.get("ranking") != "continuity"
+        or not cfg.get("exact")
+        or not cfg.get("memory")
+        or not permitted_prompt(query)
+        or not outside_checkout(cwd)
+        or str(cwd) not in cfg.get("from_folder", [])
+    ):
+        return
+    children = {root for root in cfg["folders"] if cwd in Path(root).parents}
+    if RESUME.fullmatch(query):
+        try:
+            pins = [
+                (ref, at)
+                for (ref, at), a in read_choices(PROFILE).items()
+                if a == "pin"
+            ]
+        except (ValueError, OSError, sqlite3.Error):
+            return
+        matches = {
+            r
+            for ref, at in pins
+            for (r,) in c.execute(
+                "select root from episodes where obs=? and at=?", (ref, at)
+            )
+            if r in children
+        }
+        if len(matches) != 1:
+            return
+        target = next(iter(matches))
+        reason = "only pinned checkout"
+    else:
+        target = named_checkout(query, children)
+        reason = "checkout named in prompt"
+    if (
+        not target
+        or target not in cfg.get("share", [])
+        or target not in indexed
+        or not permitted(target, cfg, patterns)
+    ):
+        return
+    relative = Path(target).relative_to(cwd)
+    label = str(relative)
+    if (
+        len(label) > 150
+        or not label.isprintable()
+        or SENSITIVE.search(label)
+        or PRIVATE.search(label)
+        or any(part.startswith(".") for part in relative.parts)
+    ):
+        return
+    return target, (label, reason)
+
+
 def context(c, cfg, request):
     q = request.get("prompt", "")
     if cfg.get("ranking") == "jit":
@@ -50,9 +170,21 @@ def context(c, cfg, request):
         return ""
     cwd = Path(request["cwd"]).resolve()
     patterns = exclusions()
-    if denied(cwd, patterns) or not any(cwd.is_relative_to(d) for d in cfg["folders"]):
+    if denied(cwd, patterns):
         return ""
     indexed = roots(c)
+    origin = None
+    if str(cwd) in cfg.get("from_folder", []):
+        match = starting_checkout(c, cfg, q, cwd, indexed, patterns)
+        if not match:
+            return ""
+        root, origin = match
+        q = re.sub(r"(?<!\S)@repo:[\w.-]+(?=\s|$)", "", q).strip()
+        if not usable(q):
+            return ""
+        request = dict(request, prompt=q)
+    elif not any(cwd.is_relative_to(d) for d in cfg["folders"]):
+        return ""
     previous, recent = None, []
     if (
         cfg.get("ranking") != "continuity"
@@ -66,7 +198,8 @@ def context(c, cfg, request):
                 )
         except sqlite3.Error:
             pass
-    root = route(str(cwd), indexed, previous, cfg["folders"], cfg.get("follow"))
+    if not origin:
+        root = route(str(cwd), indexed, previous, cfg["folders"], cfg.get("follow"))
     if not root or not permitted(root, cfg, patterns):
         return ""
     # A named lookup requires both endpoints to be in the explicitly shared set.
@@ -117,9 +250,9 @@ def context(c, cfg, request):
         )
         try:
             with closing(memory()) as m:
-                return packet(*arguments, m=m)
+                return packet(*arguments, m=m, origin=origin)
         except sqlite3.Error:
-            return packet(*arguments)
+            return packet(*arguments, origin=origin)
     if ranking and target == root and not ref:
         from transfer import local_graph, linked_activity, render
 
@@ -575,6 +708,12 @@ def cli(args):
         help="Explicit checkout allowed to participate in @repo:name requests",
     )
     p.add_argument(
+        "--from-folder",
+        action="append",
+        default=[],
+        help="Allow a named or pinned shared checkout from this exact non-Git parent folder. Continuity with --exact only.",
+    )
+    p.add_argument(
         "--validation-history",
         action="store_true",
         help="Continuity only. Learn fixed check outcomes from local Claude transcripts in enrolled checkouts.",
@@ -957,6 +1096,9 @@ def cli(args):
         citations=a.citations,
         trial=(cfg.get("trial") or os.urandom(16).hex()) if a.trial else None,
         folders=folders,
+        from_folder=sorted(
+            {str(Path(d).expanduser().resolve()) for d in a.from_folder}
+        ),
         exact=a.exact,
         recall=a.recall,
         memory=a.memory,
@@ -968,6 +1110,20 @@ def cli(args):
     )
     if a.exact and any(not permitted(root, cfg, exclusions()) for root in folders):
         p.error("--exact requires existing Git checkout roots")
+    if a.from_folder:
+        if a.ranking != "continuity" or not a.exact or not a.share:
+            p.error(
+                "--from-folder requires --exact, --ranking continuity and an explicit --share checkout"
+            )
+        for folder in cfg["from_folder"]:
+            if (
+                not outside_checkout(Path(folder))
+                or denied(folder, exclusions())
+                or not any(Path(folder) in Path(r).parents for r in cfg["share"])
+            ):
+                p.error(
+                    "Choose a non-excluded parent folder outside Git with a shared checkout below it"
+                )
     if a.parent_history and a.ranking != "continuity":
         p.error("--parent-history requires --ranking continuity")
     if a.ranking == "jit" and a.trial:
