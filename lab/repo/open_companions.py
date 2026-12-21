@@ -1,7 +1,7 @@
 """Open retrieval diagnostic. No candidate list, LLM, provider or disk copies of Git trees."""
 
 import json
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 from statistics import median
 
@@ -32,6 +32,31 @@ def static_neighbor(idx, focus, tree):
     return min(scores, key=lambda path: (-scores[path], path))
 
 
+def connection(edges, a, b):
+    """Independently classify one offer on the parent tree, before scoring it."""
+    outgoing, incoming = defaultdict(set), defaultdict(set)
+    for source, target in edges:
+        if source != target:
+            outgoing[source].add(target)
+            incoming[target].add(source)
+    if b in outgoing[a] or a in outgoing[b]:
+        return "direct"
+    for start, goal in ((a, b), (b, a)):
+        seen, frontier = {start}, {start}
+        for _ in range(4):
+            frontier = {y for x in frontier for y in outgoing[x]} - seen
+            if goal in frontier:
+                return "path"
+            if not frontier:
+                break
+            seen.update(frontier)
+    if outgoing[a] & outgoing[b]:
+        return "dependency"
+    if incoming[a] & incoming[b]:
+        return "importer"
+    return "unresolved"
+
+
 def run(plan):
     # Replay the same held-out tasks. Never persist paths or revision IDs.
     tracked = set()
@@ -45,6 +70,16 @@ def run(plan):
         focus = case["focus"]
         candidate = case["open_pair"]
         baseline = static_neighbor(idx, focus, tree)
+        kind = None
+        if candidate is not None:
+            kind = connection(
+                history.c.execute(
+                    "select source,target from edges where root=?", (root,)
+                ),
+                focus,
+                candidate,
+            )
+            assert (kind == "direct") == (candidate in idx.deps.get(focus, set()))
         targets = set(case["other"])
         assert case["choices"][case["answer"]] in targets
         rows.append(
@@ -59,6 +94,7 @@ def run(plan):
                 candidate in idx.deps.get(focus, set()),
                 case["open_span"] >= 86400,
                 case["open_overlap"] >= 3,
+                kind,
                 len(targets),
             )
         )
@@ -91,6 +127,22 @@ def run(plan):
         "cochange": summary(offered, 5),
         "resolved_import": summary([r for r in offered if r[7]], 5),
         "without_import": summary([r for r in offered if not r[7]], 5),
+        "indirect_or_shared": summary(
+            [r for r in offered if r[10] in ("path", "dependency", "importer")], 5
+        ),
+        "no_short_link": summary([r for r in offered if r[10] == "unresolved"], 5),
+        # Would requiring a visible connection hide a useful suggestion?
+        # Keep the original static fallback for any withheld offer.
+        "require_link_vs_unfiltered": compare(
+            (
+                r[0],
+                r[5] if r[4] else r[3],
+                r[5] if r[4] and r[10] != "unresolved" else r[3],
+                0,
+                0,
+            )
+            for r in rows
+        ),
         "span_under_one_day": summary([r for r in offered if not r[8]], 5),
         "span_at_least_one_day": summary([r for r in offered if r[8]], 5),
         "without_import_at_least_three_over_one_day": summary(

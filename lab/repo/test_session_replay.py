@@ -6,7 +6,7 @@ import unittest
 from dataclasses import replace
 from unittest.mock import patch
 
-from open_companions import static_neighbor
+from open_companions import connection, static_neighbor
 from session_cases import Scope, Turn, cmem_turns, independent
 from session_replay import (
     Prior,
@@ -16,6 +16,21 @@ from session_replay import (
     revision_at,
     vote_paths,
 )
+
+
+class ImportEvidence(unittest.TestCase):
+    def test_only_directed_paths_within_four_edges_count(self):
+        edges = [(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (1, 0)]
+        self.assertEqual(connection(edges, 1, 0), "direct")
+        self.assertEqual(connection(edges, 4, 0), "path")
+        self.assertEqual(connection(edges, 0, 5), "unresolved")
+        self.assertEqual(connection([(0, 1), (2, 1), (2, 3)], 0, 3), "unresolved")
+
+    def test_common_file_direction_and_priority(self):
+        edges = [(0, 1), (2, 1), (3, 2), (3, 0)]
+        self.assertEqual(connection(edges[2:], 0, 2), "importer")
+        self.assertEqual(connection(edges, 0, 2), "dependency")
+        self.assertEqual(connection(edges + [(0, 4), (4, 2)], 0, 2), "path")
 
 
 class Replay(unittest.TestCase):
