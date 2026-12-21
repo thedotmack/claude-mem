@@ -485,35 +485,28 @@ check_bun() {
   fi
 }
 
+# Runs an installer only once all of it has arrived: piping curl into a shell
+# executes whatever came before a dropped connection. It reads /dev/null, not
+# our stdin, which is the rest of this script under `curl ... | bash`.
+run_downloaded_installer() {
+  local url="$1" shell_command="$2" download_dir
+  download_dir="$(mktemp -d)" || return 1
+  register_cleanup_dir "$download_dir"
+  curl -fsSL "$url" -o "$download_dir/install.sh" || return 1
+  "$shell_command" "$download_dir/install.sh" < /dev/null
+}
+
 install_bun() {
   info "Installing Bun runtime..."
 
-  # Download the installer first, verify its SHA-256, then execute.
-  # TODO: pin the installer SHA-256 by fetching https://bun.sh/install once
-  # and recording its digest here, mirroring the Dockerfile pattern.
-  local bun_install_sha256=""
-  local installer="${TMPDIR:-/tmp}/bun-install.sh"
-  if ! curl -fsSL https://bun.sh/install -o "$installer"; then
-    error "Failed to download Bun installer"
-    exit 1
-  fi
-  if [[ -n "$bun_install_sha256" ]]; then
-    if ! echo "$bun_install_sha256  $installer" | sha256sum -c -; then
-      error "Bun installer SHA-256 mismatch — aborting"
-      rm -f "$installer"
-      exit 1
-    fi
-  fi
-  if ! bash "$installer"; then
+  if ! run_downloaded_installer https://bun.sh/install bash; then
     error "Failed to install Bun automatically"
     error "Please install manually:"
     error "  curl -fsSL https://bun.sh/install | bash"
     error "  Or: brew install oven-sh/bun/bun (macOS)"
     error "Then restart your terminal and re-run this installer."
-    rm -f "$installer"
     exit 1
   fi
-  rm -f "$installer"
 
   if ! find_bun_path; then
     error "Bun installation completed but binary not found in expected locations"
@@ -566,32 +559,14 @@ check_uv() {
 install_uv() {
   info "Installing uv (Python package manager for Chroma support)..."
 
-  # Download the installer first, verify its SHA-256, then execute.
-  # TODO: pin the installer SHA-256 by fetching https://astral.sh/uv/install.sh
-  # once and recording its digest here.
-  local uv_install_sha256=""
-  local installer="${TMPDIR:-/tmp}/uv-install.sh"
-  if ! curl -LsSf https://astral.sh/uv/install.sh -o "$installer"; then
-    error "Failed to download uv installer"
-    exit 1
-  fi
-  if [[ -n "$uv_install_sha256" ]]; then
-    if ! echo "$uv_install_sha256  $installer" | sha256sum -c -; then
-      error "uv installer SHA-256 mismatch — aborting"
-      rm -f "$installer"
-      exit 1
-    fi
-  fi
-  if ! sh "$installer"; then
+  if ! run_downloaded_installer https://astral.sh/uv/install.sh sh; then
     error "Failed to install uv automatically"
     error "Please install manually:"
     error "  curl -LsSf https://astral.sh/uv/install.sh | sh"
     error "  Or: brew install uv (macOS)"
     error "Then restart your terminal and re-run this installer."
-    rm -f "$installer"
     exit 1
   fi
-  rm -f "$installer"
 
   if ! find_uv_path; then
     error "uv installation completed but binary not found in expected locations"
