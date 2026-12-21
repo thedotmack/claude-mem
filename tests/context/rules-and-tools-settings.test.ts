@@ -79,7 +79,7 @@ describe('Rules + Tools settings in the persistent context reader', () => {
     const root = mkdtempSync(join(tmpdir(), 'cm-rules-tools-settings-'));
     try {
       const env = { ...process.env, CLAUDE_MEM_DATA_DIR: root, CLAUDE_CONFIG_DIR: join(root, 'config'),
-        CLAUDE_MEM_RUNTIME: 'worker', CLAUDE_MEM_TELEMETRY_ENABLED: 'false' };
+        CLAUDE_MEM_RUNTIME: 'worker', DO_NOT_TRACK: '1' };
       delete env.CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED;
       delete env.CLAUDE_MEM_WORK_STATE_ENABLED;
       const run = Bun.spawnSync([process.execPath, '-e', fixture], {

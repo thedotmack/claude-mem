@@ -43,6 +43,7 @@ async function withServer(
       CLAUDE_MEM_WORKER_AUTOSTART: 'false',
       CLAUDE_MEM_RUNTIME: 'worker',
       ...env,
+      DO_NOT_TRACK: '1',
     } as Record<string, string>,
   });
   const client = new Client({ name: 'teambrain-tools-fixture', version: '1' });

@@ -27,6 +27,8 @@ function run(args: string[], executable = process.execPath, entry = join(repo, '
     cwd: repo,
     env: {
       ...process.env,
+      // Child CLIs use their own HTTP client, outside the test process's mock.
+      DO_NOT_TRACK: '1',
       HERMES_HOME: home,
       CLAUDE_CONFIG_DIR: join(root, 'claude'),
       CLAUDE_PLUGIN_ROOT: repo,
@@ -45,6 +47,7 @@ describe('Hermes dedicated command', () => {
     expect(result.stderr).toBe('');
     expect(result.status).toBe(0);
     expect(result.stdout).toContain('Selected memory provider: honcho');
+    expect(existsSync(join(root, 'worker', 'telemetry.json'))).toBe(false);
   });
 
   it.each([

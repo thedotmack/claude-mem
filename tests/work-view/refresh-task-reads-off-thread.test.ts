@@ -77,7 +77,7 @@ process.exit(0);
       try {
         const child = Bun.spawn([process.execPath, '-e', childScript], {
           cwd: REPO_ROOT,
-          env: { ...process.env, CLAUDE_MEM_DATA_DIR: dataDir, CLAUDE_CONFIG_DIR: dataDir, CLAUDE_MEM_TELEMETRY_ENABLED: 'false' },
+          env: { ...process.env, CLAUDE_MEM_DATA_DIR: dataDir, CLAUDE_CONFIG_DIR: dataDir, DO_NOT_TRACK: '1' },
           stdout: 'pipe',
           stderr: 'pipe',
         });
