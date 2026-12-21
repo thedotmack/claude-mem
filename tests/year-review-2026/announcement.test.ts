@@ -226,6 +226,15 @@ test('Windows panel routes only known desktop and terminal entry points', () => 
   }
 });
 
+test.skipIf(process.platform !== 'win32')('Windows panel routes the renamed Codex app only with its package family', () => {
+  const ps = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const result = spawnSync(ps, ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA',
+    '-File', join(import.meta.dir, 'windows-owner.ps1')], { encoding: 'utf8', timeout: 20000, windowsHide: true });
+  expect(result.stderr).toBe('');
+  expect(result.status).toBe(0);
+  expect(result.stdout.trim()).toBe('owner checks passed');
+}, 25000);
+
 test.skipIf(process.platform !== 'win32')('Windows builds both WPF layouts and routes clicks and keys', () => {
   const ps = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   for (const [layout, height, client, action, single] of [
