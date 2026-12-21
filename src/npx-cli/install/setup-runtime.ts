@@ -539,7 +539,10 @@ async function installUv(): Promise<void> {
  */
 const ZOD_REQUIRED_SUBPATHS = ['zod/v3', 'zod/v4', 'zod/v4-mini'] as const;
 
-export function verifyCriticalModules(targetDir: string, options: { staged?: boolean } = {}): void {
+export function verifyCriticalModules(targetDir: string, options: { staged?: boolean; assertStage?: () => void } = {}): void {
+  // A dependency process ran asynchronously. Verify that we still own
+  // its working directory before even reading the package manifest.
+  options.assertStage?.();
   const pkg = JSON.parse(readFileSync(join(targetDir, 'package.json'), 'utf-8'));
   const dependencies = Object.keys(pkg.dependencies || {});
   // Never load a native module from a parent folder during preparation.
@@ -598,6 +601,7 @@ export function verifyCriticalModules(targetDir: string, options: { staged?: boo
   // optional package. A missing native decoder must fail install/repair here,
   // rather than silently disabling image capture in an otherwise healthy worker.
   if (dependencies.includes('sharp')) {
+    options.assertStage?.();
     try {
       if (options.staged) {
         // A native module loaded into this installer can keep a DLL open
@@ -840,7 +844,7 @@ function runBunShimInstall(invocation: CommandInvocation, cwd: string): Promise<
 export async function installPluginDependencies(
   targetDir: string,
   bunPath: string,
-  options: { optional?: boolean; staged?: boolean } = {},
+  options: { optional?: boolean; staged?: boolean; assertStage?: () => void } = {},
 ): Promise<void> {
   if (!existsSync(join(targetDir, 'package.json'))) {
     throw new Error(`installPluginDependencies: no package.json at ${targetDir}`);

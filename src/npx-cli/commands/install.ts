@@ -1227,7 +1227,11 @@ function writeMarketplaceInstallMarkers(
  * confirmed ERESOLVE token, announced loudly. `--ignore-scripts` is the default
  * (v12.6.2 lesson: a transitive postinstall can hang the install).
  */
-async function runNpmInstallInMarketplace(summary: InstallSummary, marketplaceDir = marketplaceDirectory()): Promise<void> {
+async function runNpmInstallInMarketplace(
+  summary: InstallSummary,
+  marketplaceDir = marketplaceDirectory(),
+  assertStage?: () => void,
+): Promise<void> {
   const packageJsonPath = join(marketplaceDir, 'package.json');
 
   if (!existsSync(packageJsonPath)) return;
@@ -1261,6 +1265,7 @@ async function runNpmInstallInMarketplace(summary: InstallSummary, marketplaceDi
   log.warn('npm reported an ERESOLVE peer-dependency conflict in marketplace deps; retrying once with --legacy-peer-deps.');
   log.warn(extractEresolveBlock(strictResult.stderr));
 
+  assertStage?.();
   const legacyResult = await runNpmStrict(marketplaceDir, [...baseFlags, '--legacy-peer-deps']);
   if (legacyResult.code === 0) {
     summary.warnings.push({
@@ -3660,9 +3665,10 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
 
   if (!resumeSetup) {
     const prepared = needsMarketplace && !browserSetup && options.update && isInstallRunByAutoUpdate()
-      ? await prepareAutoUpdateCache(version, summary, log, copyPluginToMarketplace, async (directory, bunVersion) => {
-          await runNpmInstallInMarketplace(summary, directory);
-          verifyCriticalModules(directory, { staged: true });
+      ? await prepareAutoUpdateCache(version, summary, log, copyPluginToMarketplace, async (directory, bunVersion, assertStage) => {
+          await runNpmInstallInMarketplace(summary, directory, assertStage);
+          verifyCriticalModules(directory, { staged: true, assertStage });
+          assertStage();
           writeMarketplaceInstallMarkers(directory, version, bunVersion, 'not-required');
         })
       : null;
