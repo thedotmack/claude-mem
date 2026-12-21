@@ -67,9 +67,27 @@ it('HTTP preview is read-only, sample-free and never wakes uploads; create and r
 
 it('rejects foreign origins, proxy hosts, malformed scope and arbitrary repair bodies without mutations', async () => {
   const f = await fixture(); const before = f.db.serialize();
-  for (const headers of [ { Origin: 'https://foreign.test' }, { 'Sec-Fetch-Site': 'cross-site' }, { 'X-Forwarded-For': '127.0.0.1' }, { Host: 'foreign.test' } ]) {
-    expect((await f.post('/preview', scope, headers)).status).toBe(403);
+  for (const headers of [
+    { Origin: 'https://foreign.test' },
+    { Origin: 'http://localhost:3000' },
+    { 'Sec-Fetch-Site': 'same-site' },
+    { 'Sec-Fetch-Site': 'cross-site' },
+    { Referer: 'http://localhost:3000/' },
+    { 'X-Forwarded-For': '127.0.0.1' },
+    { Host: 'foreign.test' },
+  ]) {
+    const preview = await f.post('/preview', scope, headers);
+    expect({ headers, path: '/preview', status: preview.status }).toEqual({ headers, path: '/preview', status: 403 });
+    expect(await preview.json()).toEqual({ code: 'recovery_local_only' });
+    for (const path of ['/inventory', '/jobs', '/jobs/00000000-0000-4000-8000-000000000000', '/conflicts']) {
+      const response = await fetch(`${f.url}/api/sync/recovery${path}`, { headers });
+      expect({ headers, path, status: response.status }).toEqual({ headers, path, status: 403 });
+      expect(await response.json()).toEqual({ code: 'recovery_local_only' });
+    }
   }
+  expect((await fetch(`${f.url}/api/sync/recovery/jobs`, { headers: { Referer: `${f.url}/`, 'Sec-Fetch-Site': 'same-origin' } })).status).toBe(200);
+  expect((await fetch(`${f.url}/api/sync/recovery/jobs`, { headers: { Origin: f.url, Referer: `${f.url}/`, 'Sec-Fetch-Site': 'same-origin' } })).status).toBe(200);
+  expect((await fetch(`${f.url}/api/sync/recovery/jobs`)).status).toBe(200);
   expect((await f.post('/preview', { ...scope, force: true })).status).toBe(400);
   expect((await f.post('/preview', { ...scope, kinds: ['observation', 'observation'] })).status).toBe(400);
   expect((await f.post('/conflicts/apply', { previewToken: 'a'.repeat(32), body: 'arbitrary' })).status).toBe(400);

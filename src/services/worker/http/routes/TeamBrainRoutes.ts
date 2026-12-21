@@ -19,7 +19,7 @@ import {
 } from '../../../../shared/teambrain.js';
 import { acknowledgeTeamViewer, sameTeamViewer, TEAM_VIEWER_HEADER } from './teambrain-viewer.js';
 import { workViewLoopbackOnly } from './WorkViewRoutes.js';
-import { isForeignLoopbackBrowserWrite } from './SettingsRoutes.js';
+import { isForeignBrowserRead } from './SettingsRoutes.js';
 
 /** An agent's tool call can wait longer than SessionStart's 2 s, but not indefinitely. */
 export const TEAMBRAIN_PROXY_TIMEOUT_MS = 10_000;
@@ -32,7 +32,7 @@ export const TEAMBRAIN_PROXY_TIMEOUT_MS = 10_000;
  * keep the loopback-trust model. Same check as the work view's share reads.
  */
 export function requireTeamBrainOrigin(req: Request, res: Response, next: NextFunction): void {
-  if (req.get('sec-fetch-site') === 'cross-site' || isForeignLoopbackBrowserWrite(req)) {
+  if (req.get('sec-fetch-site') === 'cross-site' || isForeignBrowserRead(req)) {
     res.status(403).json({ error: 'TeamBrain is available only from the local viewer, the MCP tools or the CLI.' });
     return;
   }
