@@ -575,6 +575,60 @@ class Continuity(unittest.TestCase):
         with closing(sqlite3.connect(self.directory / "offers.sqlite")) as c:
             self.assertNotIn("example", "\n".join(c.iterdump()))
 
+    def test_local_profile_history_is_independent_of_recall(self):
+        dest = self.home / ".claude-mem"
+        dest.mkdir()
+        with closing(sqlite3.connect(dest / "claude-mem.db")) as other:
+            self.m.backup(other)
+        base = self.home / ".claude-mem-lab" / "ri"
+        env = dict(os.environ, HOME=str(self.home), CMEM_REPO_HOME=str(base))
+        lab = str(Path(__file__).with_name("run").resolve())
+
+        def run(*args, data=b""):
+            return subprocess.check_output(
+                [lab, "deepwiki", *args], env=env, cwd=self.repo, input=data, timeout=15
+            )
+
+        run(
+            "enable",
+            self.root,
+            "--profile-history",
+            "--no-watch",
+            "--foreground",
+            "--exact",
+        )
+        status = json.loads(run("status"))
+        self.assertTrue(status["settings"]["profile_history"])
+        self.assertFalse(status["settings"]["recall"])
+        self.assertFalse(status["settings"]["memory"])
+        self.assertEqual(status["last_scan"]["state"], "ready")
+        run("dashboard", "--workspace")
+        view = base / "personal" / "workspace" / "viewer.json"
+        profile = json.loads(view.read_text())["profile"]
+        self.assertEqual(status["last_scan"]["selectionHash"], profile["selectionHash"])
+        self.assertEqual(
+            status["last_scan"]["exclusionsHash"], profile["exclusionsHash"]
+        )
+        self.assertEqual(
+            profile["graph"]["preferences"]["Visual review"]["frequency"], 3
+        )
+        self.assertEqual(
+            run(
+                "recall",
+                data=json.dumps(
+                    {
+                        "cwd": self.root,
+                        "sessionId": "new",
+                        "prompt": "Improve this dashboard design",
+                    }
+                ).encode(),
+            ),
+            b"",
+        )
+        run("enable", self.root, "--profile", "--no-watch", "--foreground", "--exact")
+        restricted = json.loads(view.read_text())["profile"]
+        self.assertEqual(restricted["graph"]["preferences"], {})
+
     def test_cli(self):
         dest = self.home / ".claude-mem"
         dest.mkdir()

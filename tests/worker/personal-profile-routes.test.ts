@@ -142,6 +142,30 @@ describe.skipIf(!process.getuid)('the private Profile tab', () => {
     expect((await read()).status).toBe(404);
   });
 
+  it('shows scoped aggregate progress before the first report without returning local paths or settings', async () => {
+    const selection = JSON.stringify({ profile: true, profile_history: true, watch: true, folders: ['/sample'] });
+    save(workspace(), selection);
+    save(join(home, 'progress.json'), JSON.stringify({
+      state: 'indexing', projects: 2, files: 18, errors: 1, runner: '/sample/run',
+      profile: { path: '/sample/personal/index.html', updated: 120 },
+      selectionHash: hash(JSON.stringify([hash(selection)])), exclusionsHash: exclusions,
+    }));
+    const result = await read();
+    expect(result.status).toBe(404);
+    const { progress } = await result.json();
+    expect(progress).toEqual({ phase: 'indexing', projects: 2, files: 18, errors: 1,
+      updated: 120, watch: true, recent: true, mode: 'local' });
+    const poll = await (await read('?status=1')).json();
+    expect(poll).toEqual({ progress });
+    expect(JSON.stringify(poll)).not.toContain('sample');
+    exclusions = 'different';
+    expect(await (await read('?status=1')).json()).toEqual({});
+    exclusions = hash('[]');
+    save(workspace(), JSON.stringify({profile:true, folders: []}));
+    utimesSync(workspace(), 1, 1);
+    expect(await (await read('?status=1')).json()).toEqual({});
+  });
+
   function setupPreferences() {
     publish(true, { graph: { preferences: { 'Visual review': { frequency: 2 } } } });
     const file = join(directory(true), 'profile.sqlite');

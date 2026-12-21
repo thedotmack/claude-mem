@@ -74,6 +74,42 @@ async function snapshotPath(base: string, scope: Scope): Promise<string | null> 
   } catch { return null; }
 }
 
+async function statusFile(file: string) {
+  if (await realpath(file) !== file) throw new Error('Invalid status');
+  const source = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = await source.stat();
+    if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.nlink !== 1
+      || stat.size > 1024 * 1024 || (stat.mode & 0o077)) throw new Error('Invalid status');
+    const text = await source.readFile('utf8');
+    return { data: JSON.parse(text), modified: stat.mtimeMs, text };
+  } finally { await source.close(); }
+}
+
+// Show aggregate progress for the current local selection. Paths, runner
+// configuration, project names and raw maintenance failures stay on disk.
+async function workspaceProgress(base: string, exclusions: () => string) {
+  try {
+    const config = await statusFile(join(base, 'workspace.json'));
+    if (config.data?.profile !== true) return;
+    const selected = createHash('sha256').update(config.text).digest('hex');
+    const signature = createHash('sha256').update(JSON.stringify([selected])).digest('hex');
+    const file = await statusFile(join(base, 'progress.json'));
+    const state = file.data;
+    if (file.modified < config.modified || signature !== state.selectionHash ||
+        state.exclusionsHash !== exclusions() || !['discovering', 'indexing', 'ready'].includes(state.state)) return;
+    const count = (n: unknown) => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? n : 0;
+    return {
+      phase: state.state as 'discovering' | 'indexing' | 'ready',
+      projects: count(state.projects), files: count(state.files), errors: count(state.errors),
+      updated: count(state.profile?.updated),
+      recent: Date.now() - file.modified < 10 * 60 * 1000,
+      watch: config.data.watch === true,
+      mode: config.data.recall !== true ? 'local' : config.data.ranking === 'continuity' ? 'continuity' : 'paths',
+    };
+  } catch { return; }
+}
+
 export function setupPersonalProfileRoutes(
   app: Application,
   base = join(homedir(), '.claude-mem-lab', 'ri'),
@@ -96,12 +132,17 @@ export function setupPersonalProfileRoutes(
       return;
     }
     try {
+      if (!writing && req.query.status === '1') {
+        res.json({ progress: await workspaceProgress(base, exclusions) });
+        return;
+      }
       const files = await Promise.all(scopes.map(scope => snapshotPath(base, scope)));
       const available = scopes.filter((_, i) => files[i] !== null);
       const scope = asked || available[0];
       const file = files[scopes.indexOf(scope)];
+      const progress = writing || scope === 'portfolio' ? undefined : await workspaceProgress(base, exclusions);
       if (!file || !process.getuid) {
-        res.status(404).json({ available, code: 'no_profile' });
+        res.status(404).json({ available, code: 'no_profile', progress });
         return;
       }
       const source = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -129,7 +170,7 @@ export function setupPersonalProfileRoutes(
             Object.assign(p.graph.preferences[key], data);
           }
         }
-        res.json({ scope, available, profile: p, revision: preferences?.revision });
+        res.json({ scope, available, profile: p, revision: preferences?.revision, progress });
       } finally { await source.close(); }
     } catch (error) {
       if (error instanceof ChangedProfile) {

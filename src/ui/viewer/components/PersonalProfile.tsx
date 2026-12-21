@@ -4,7 +4,18 @@ import { mountProfile } from '../../../../lab/repo/profile-view.js';
 import { useI18n } from '../../i18n';
 
 type Scope = 'workspace' | 'portfolio';
+type Progress = {
+  phase: 'discovering' | 'indexing' | 'ready';
+  projects: number;
+  files: number;
+  errors: number;
+  updated: number;
+  recent: boolean;
+  watch: boolean;
+  mode: 'local' | 'paths' | 'continuity';
+};
 type Snapshot = {
+  progress?: Progress;
   scope: Scope;
   available: Scope[];
   revision?: string;
@@ -71,16 +82,44 @@ function ProfileContent({ snapshot }: { snapshot: Snapshot }) {
     : <div ref={host} className="mem-profile-content" />;
 }
 
+function IndexProgress({ progress, timestamp }: { progress: Progress; timestamp?: number }) {
+  const { t } = useI18n();
+  const scanning = progress.phase !== 'ready' && progress.recent;
+  const title = !scanning ? t('Last scan')
+    : progress.phase === 'discovering' ? t('Discovering repositories…') : t('Indexing repositories…');
+  const mode = progress.mode === 'local' ? t('Local profile only')
+    : progress.mode === 'continuity' ? t('Continuity enabled') : t('Repository recall enabled');
+  return (
+    <section className="mem-profile-progress" role="status">
+      <div className="mem-meta">
+        <strong>{title}</strong>
+        <span>{t('Projects')} {progress.projects.toLocaleString()}</span>
+        <span>{t('Files')} {progress.files.toLocaleString()}</span>
+        {progress.errors > 0 && <span>{t('Scan errors')} {progress.errors.toLocaleString()}</span>}
+      </div>
+      <div className="mem-meta">
+        <span>{mode}</span>
+        {progress.watch && <span>{t('Automatic updates enabled')}</span>}
+        {timestamp && progress.updated > timestamp && <b>{t('Refresh to view newer results.')}</b>}
+      </div>
+      {scanning && <progress aria-label={title} />}
+      {(!timestamp || progress.errors > 0) && <code>npx claude-mem deepwiki status</code>}
+    </section>
+  );
+}
+
 export function PersonalProfile({ header }: { header: React.ReactNode }) {
   const { t } = useI18n();
   const [scope, setScope] = useState<Scope | null>(null);
   const [revision, setRevision] = useState(0);
   const [state, setState] = useState<State>('loading');
+  const [progress, setProgress] = useState<Progress>();
 
   useEffect(() => {
     const controller = new AbortController();
     const path = '/api/memory/profile' + (scope ? '?scope=' + scope : '');
     setState('loading');
+    setProgress(undefined);
     void (async () => {
       const response = await fetch(path, {
         signal: controller.signal, cache: 'no-store', redirect: 'error',
@@ -88,19 +127,57 @@ export function PersonalProfile({ header }: { header: React.ReactNode }) {
       });
       if (controller.signal.aborted) return;
       if (response.status === 403) return setState('local');
-      if (response.status === 404) return setState('empty');
+      if (response.status === 404) {
+        const empty = await response.json().catch(() => null);
+        if (!controller.signal.aborted) {
+          setProgress(empty?.progress);
+          setState('empty');
+        }
+        return;
+      }
       if (!response.ok) return setState('error');
       const data = await response.json() as Snapshot;
       if (controller.signal.aborted) return;
       if (!Array.isArray(data.available) || !Array.isArray(data.profile?.projects)
         || !Number.isFinite(data.profile.created)
         || (data.scope !== 'workspace' && data.scope !== 'portfolio')) return setState('error');
+      setProgress(data.progress);
       setState(data);
     })().catch(() => { if (!controller.signal.aborted) setState('error'); });
     return () => controller.abort();
   }, [scope, revision]);
 
   const snapshot = typeof state === 'object' ? state : undefined;
+  // While indexing, only poll a small set of counters. Load the first usable
+  // snapshot automatically. Never replace someone's in-progress review.
+  useEffect(() => {
+    if (!progress?.recent || progress.phase === 'ready') return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      if (document.hidden) {
+        setProgress({ ...progress });
+        return;
+      }
+      try {
+        const response = await fetch('/api/memory/profile?status=1', {
+          signal: controller.signal, cache: 'no-store', redirect: 'error',
+          headers: { 'X-Claude-Mem-Profile': '1' },
+        });
+        if (!response.ok) throw new Error('Profile status unavailable');
+        const next: Progress | undefined = (await response.json()).progress;
+        if (controller.signal.aborted) return;
+        if (!next || (!snapshot && (next.updated || next.phase === 'ready'))) {
+          setRevision(n => n + 1);
+        } else {
+          setProgress(next);
+        }
+      } catch {
+        if (!controller.signal.aborted) setProgress({ ...progress, recent: false });
+      }
+    }, 5000);
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [progress, snapshot]);
+
   const label = (s: Scope) => s === 'workspace' ? t('Local workspace') : t('Repository portfolio');
   return (
     <main className="mem-scroll" aria-label={t('Profile')}>
@@ -120,7 +197,8 @@ export function PersonalProfile({ header }: { header: React.ReactNode }) {
         {state === 'loading' && <p role="status" className="mem-meta">{t('Loading profile…')}</p>}
         {state === 'local' && <p role="status">{t('Open this profile on the worker machine.')}</p>}
         {state === 'error' && <p role="alert">{t('Could not open this profile. Rebuild it locally and refresh.')}</p>}
-        {(state === 'error' || state === 'empty') && (
+        {progress && <IndexProgress progress={progress} timestamp={snapshot?.profile.created} />}
+        {(state === 'error' || (state === 'empty' && !progress)) && (
           <section className="mem-profile-setup">
             <h2>{t('Start with a local folder')}</h2>
             <p>{t('Choose which folders and memories to include. GitHub is optional. Run setup in your terminal, then refresh this tab.')}</p>

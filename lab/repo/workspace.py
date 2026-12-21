@@ -468,7 +468,14 @@ def cycle(c, cfg):
     selected = set()
     profile = episodes = None
     started = time.monotonic()
-    save(STATE, dict(state="discovering"))
+    visible = {}
+    if cfg.get("profile"):
+        from personal import exclusions_hash, selection_hash
+
+        visible = dict(
+            selectionHash=selection_hash(True), exclusionsHash=exclusions_hash(patterns)
+        )
+    save(STATE, dict(state="discovering", **visible))
     for p in enrolled(cfg, patterns):
         if settings() != cfg:
             return
@@ -496,6 +503,7 @@ def cycle(c, cfg):
             STATE,
             dict(
                 state="indexing",
+                **visible,
                 projects=count,
                 files=files,
                 errors=errors,
@@ -563,13 +571,16 @@ def cycle(c, cfg):
         return
     if cfg.get("profile"):
         try:
-            profile = publish_profile(cfg, history=cfg.get("memory", False))
+            profile = publish_profile(
+                cfg, history=bool(cfg.get("memory") or cfg.get("profile_history"))
+            )
         except (sqlite3.Error, OSError, ValueError):
             errors += 1
     save(
         STATE,
         dict(
             state="ready",
+            **visible,
             generation=cfg.get("generation"),
             profile=profile,
             episodes=episodes,
@@ -730,6 +741,11 @@ def cli(args):
         help="Match earlier parent-folder sessions only when every file reference resolves to one enrolled checkout. Parent titles stay private.",
     )
     p.add_argument("--no-watch", action="store_true")
+    p.add_argument(
+        "--profile-history",
+        action="store_true",
+        help="Include enrolled Claude-Mem history in the local profile without enabling prompt recall",
+    )
     p.add_argument(
         "--profile",
         action="store_true",
@@ -1062,6 +1078,14 @@ def cli(args):
             ).lower()
             != "n"
         )
+        a.profile_history = (
+            a.profile
+            and not a.memory
+            and input(
+                "Include existing Claude-Mem history from these folders in Profile only? No extra history goes to a model. [y/N] "
+            ).lower()
+            == "y"
+        )
         if (
             a.profile
             and a.memory
@@ -1114,7 +1138,8 @@ def cli(args):
     cfg = dict(
         runner=str(RUN),
         learn=a.learn,
-        profile=a.profile or a.ranking == "continuity",
+        profile=a.profile or a.profile_history or a.ranking == "continuity",
+        profile_history=a.profile_history,
         parent_history=a.parent_history,
         validation_history=a.validation_history,
         ranking=a.ranking,
@@ -1198,13 +1223,16 @@ def cli(args):
         or old.get("exact", False) != cfg["exact"]
         or old.get("memory") != cfg["memory"]
         or old.get("profile") != cfg["profile"]
+        or old.get("profile_history", False) != cfg["profile_history"]
         or old.get("parent_history", False) != cfg["parent_history"]
     ):
         from profile_graph import forget
 
         forget(PROFILE)
     if cfg.get("profile"):
-        print("Open Memory → Profile in your local Claude-Mem viewer after the first scan.")
+        print(
+            "Open Memory → Profile in your local Claude-Mem viewer after the first scan."
+        )
     if a.foreground:
         maintain()
         report = json.loads(STATE.read_text()) if STATE.exists() else {}

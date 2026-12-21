@@ -284,6 +284,8 @@ At most one reminder is claimed per turn, even when tools finish concurrently. T
 
 Open **Memory → Profile** on the local worker from this branch, normally at [localhost](http://127.0.0.1:37701/viewer#/profile). The tab sits alongside Timeline and Sessions. A released worker from before this change will still show the older tabs. Pick the workspace or a separately approved portfolio when both are available. Use **Refresh** to load the latest completed snapshot. It does not start a scan.
 
+During the first scan the tab shows aggregate project and file counts. It loads the first usable snapshot as soon as one is available and leaves any subsequent review in place. An update hint appears when indexing finishes with a newer result. **Automatic updates enabled** describes the workspace setting. Use `deepwiki status` to verify that the watcher is currently running.
+
 The private report works without a GitHub account. After [preparing the pilot](#use), enroll a folder with `lab/repo/run deepwiki setup`. Wait for `lab/repo/run deepwiki status` to show the first completed index. The report can show code evidence before the first coding session.
 
 ```sh
@@ -343,6 +345,7 @@ lab/repo/run deepwiki status
 lab/repo/run deepwiki dashboard --workspace
 ```
 
+- To see history privately without automatic prompts, decline prompt sharing in setup and opt into profile history. Alternatively, run `lab/repo/run deepwiki enable "$HOME/Projects" --profile-history` for a folder you choose. This flag enables the profile and uses scoped historical records. It does not switch on recall or history-based ranking. Omitting it on re-enrollment with `--profile` alone clears the derived history from the next local report.
 - `--profile` alone provides a local viewer tab and an offline copy. No prompt sharing is required. With continuity, this view is maintained automatically. The settings in the last enrollment replace earlier options.
 - `--ranking continuity` requires explicit memory and recall permission. A scoped prompt can receive up to 800 characters of checked locations, session counts, local observation IDs, dates, reviewed lessons or preferences and sampled Git co-changes. Context can reach your model provider. Titles stay off unless `--lesson-titles` is selected. Titles are historical assertions from the original memory, which may be inaccurate. User-confirmed preferences can be superseded by a later conflicting request.
 - `--parent-history` can link records from sessions opened above a checkout. All referenced paths must resolve to one enrolled checkout. Parent headings stay local even with title sharing enabled. The status count of candidate records includes records without a usable file. Look for `with_indexed_files` and the separate project detail in the dashboard.

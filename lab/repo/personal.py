@@ -1205,6 +1205,12 @@ def relate_checkouts(roots, blocked, projects, stage):
         )
 
 
+def exclusions_hash(patterns):
+    return hashlib.sha256(
+        json.dumps(patterns, ensure_ascii=False, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
 def selection_hash(local):
     """Bind the viewer snapshot to the local selection, including skip rules."""
     files = (
@@ -1520,9 +1526,7 @@ def build(
             visible=total,
             viewerEnabled=viewer_port is not None,
             selectionHash=selection,
-            exclusionsHash=hashlib.sha256(
-                json.dumps(patterns, ensure_ascii=False, separators=(",", ":")).encode()
-            ).hexdigest(),
+            exclusionsHash=exclusions_hash(patterns),
             skills=skills,
             installed=catalog,
             activitySamples=activity_stats,
@@ -1681,7 +1685,8 @@ def main(args=()):
         local,
         folders if local else None,
         directory,
-        use_memory=a.include_history or (local and cfg.get("memory", False)),
+        use_memory=a.include_history
+        or (local and (cfg.get("memory", False) or cfg.get("profile_history", False))),
         include_extra=a.all_indexed,
         exact=local and cfg.get("exact", False),
         include_installed=a.installed,

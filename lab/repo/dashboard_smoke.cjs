@@ -45,6 +45,18 @@ async function verify(browser, width, bundle) {
   );
   let reads = 0;
   const edits = [];
+  let starting = Boolean(bundle && width === 390);
+  let polls = 0;
+  const progress = {
+    phase: "indexing",
+    recent: true,
+    mode: "local",
+    watch: true,
+    projects: 1,
+    files: 2,
+    errors: 0,
+    updated: 0,
+  };
   let status = 200;
   await page.route("**/*", (route) => {
     const request = route.request();
@@ -53,12 +65,20 @@ async function verify(browser, width, bundle) {
         contentType: "text/html",
         body: '<div id="root"></div>',
       });
+    if (bundle && request.url() === origin + "/api/memory/profile?status=1") {
+      polls++;
+      starting = false;
+      progress.phase = "ready";
+      progress.updated = snapshot.profile.created;
+      return route.fulfill({ json: { progress } });
+    }
     if (
       bundle &&
       request.url() === origin + "/api/memory/profile" &&
       request.method() === "GET" &&
       request.headers()["x-claude-mem-profile"] === "1"
     ) {
+      if (starting) return route.fulfill({ status: 404, json: { progress } });
       reads++;
       return route.fulfill({
         status,
@@ -69,6 +89,7 @@ async function verify(browser, width, bundle) {
                 available: ["workspace"],
                 profile: snapshot.profile,
                 revision: "a".repeat(64),
+                progress: width === 390 ? progress : undefined,
               }
             : {},
       });
@@ -104,6 +125,20 @@ async function verify(browser, width, bundle) {
     await page.addScriptTag({ content: bundle });
     await page.waitForSelector(
       '.mem-tab[href="#/profile"][aria-current="page"]',
+    );
+  }
+  if (starting) {
+    await page.waitForSelector(".mem-profile-progress progress");
+    assert.equal(await page.locator(".mem-profile-setup").count(), 0);
+    await page.waitForSelector("nav [data-tab=Overview]", { timeout: 9500 });
+    assert.equal(polls, 1);
+    assert.match(
+      await page.locator(".mem-profile-progress").innerText(),
+      /Local profile only/,
+    );
+    assert.equal(
+      await page.locator(".mem-profile-progress progress").count(),
+      0,
     );
   }
   await page.waitForSelector("nav [data-tab=Overview]");
