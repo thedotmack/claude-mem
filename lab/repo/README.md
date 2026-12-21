@@ -436,6 +436,12 @@ A priority phrase with a tracked topic links to the source ID for review. It can
 
 With the local `--titles` option, a failure report and later fix or check report can appear together when they share a file, session and two terms within two hours. The presentation shows the individual records. Sequence does not prove a fix, its cause or user acceptance. The profile never inserts these candidate pairs into model prompts.
 
+### See which files recur across sessions
+
+In a workspace using continuity history, open **Memory → Profile → History**. The file summary counts an indexed path separately in each checkout and distinguishes references from recorded edits or decisions. One long session counts once. The examples require two different sessions with file records at least 24 hours apart. Open either dated record to inspect or hide it. Counts update on rebuild. A link to **Files** appears only when both records support the same location in the selected map.
+
+The panel shows up to six examples across projects. A project with several copies contributes to totals but cannot supply a named example. Repeated reads may be routine. These examples cannot grant a preference, mark a task complete or trigger automatic context.
+
 ### Look up an earlier decision
 
 To investigate past design choices locally, run the following in the development checkout. Omit `--workspace` for the separately reviewed GitHub portfolio. Include `--all-indexed` there only if you want other local groups and unassigned history in scope.

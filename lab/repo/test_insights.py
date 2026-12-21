@@ -5,7 +5,7 @@ import sqlite3
 import unittest
 
 import profile_graph
-from insights import DAY, Evidence, citations, period
+from insights import DAY, Evidence, citations, file_returns, period
 
 
 class Insights(unittest.TestCase):
@@ -23,6 +23,55 @@ class Insights(unittest.TestCase):
         result = self.e.finish(self.ps, self.stage, bounds or {})
         self.stage.finish(self.now)
         return result
+
+    def test_returning_files_require_distinct_sessions_in_the_same_checkout(self):
+        def event(sid, hours, oid):
+            return (self.now + hours * 3600000, sid, oid, "reference", "parent")
+
+        open_work = [event("long", 0, 1), event("long", 40, 2)]
+        brief = open_work + [event("other", 20, 3)]
+        sustained = open_work + [event("other", 15, 4)]
+        visits = {
+            ("a", "file.py"): open_work,
+            ("b", "file.py"): [event("different", 72, 8)],
+            ("a", "short.py"): brief,
+            ("a", "repeat.py"): sustained,
+            ("b", "twice.py"): [event("first", 1, 9), event("second", 25, 10)],
+        }
+        stats = file_returns(visits, {"a": 0, "b": 1}, self.ps)
+        self.assertEqual(
+            [stats[k] for k in ("paths", "repeated", "separated")], [5, 3, 2]
+        )
+        self.assertEqual(stats["changed"], 0)
+        self.assertEqual(stats["changedAgain"], 0)
+        self.assertNotIn("long", json.dumps(stats))
+        examples = stats["examples"]
+        self.assertEqual([r["path"] for r in examples], ["repeat.py", "twice.py"])
+        self.assertEqual([r[0] for r in examples[0]["pair"]], [4, 2])
+        self.assertEqual(examples[0]["sessions"], 2)
+        for project in self.ps:
+            project["evidence"] = []
+        self.ps[0]["matchedFiles"] = [
+            [2, "day", "file.py", "reference", "parent", open_work[1][0]]
+        ]
+        evidence = citations(
+            self.c,
+            self.ps,
+            {
+                "topics": {},
+                "graph": {"preferences": {}},
+                "fileHistory": {"returns": stats},
+            },
+        )
+        self.assertEqual(evidence["o2"]["file"], "file.py")
+        self.assertEqual(evidence["o4"]["returnSource"], "parent")
+        self.assertNotIn("via", evidence["o4"])
+        self.assertNotIn("viewer", evidence["o4"])
+        self.ps[0]["copies"] = 2
+        revised = file_returns(visits, {"a": 0, "b": 1}, self.ps)
+        self.assertEqual(revised["separated"], 2)
+        self.assertEqual(len(revised["examples"]), 1)
+        self.assertEqual(revised["examples"][0]["project"], 1)
 
     def test_same_turn_with_strict_boundaries(self):
         t = self.at

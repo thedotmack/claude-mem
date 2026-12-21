@@ -356,6 +356,62 @@ class Evidence:
         }
 
 
+def file_returns(visits, roots, projects):
+    """Compare sessions per checkout and path. One burst is never a return."""
+    repeated = separated = changed = changed_again = 0
+    examples = []
+    for (root, path), events in visits.items():
+        sessions = len({row[1] for row in events})
+        if sessions < 2:
+            continue
+        repeated += 1
+        work = {sid for _, sid, _, role, _ in events if role in ("edit", "decision")}
+        changed += bool(work)
+        changed_again += len(work) >= 2
+        first, last = min(events), max(events)
+        if first[1] == last[1]:
+            # A long session can bracket every other visit. Choose the most
+            # widely separated pair that actually came from different sessions.
+            other = [row for row in events if row[1] != first[1]]
+            first, last = max(
+                [(first, max(other)), (min(other), last)],
+                key=lambda pair: pair[1][0] - pair[0][0],
+            )
+        if last[0] - first[0] < DAY:
+            continue
+        separated += 1
+        i = roots[root]
+        if projects[i].get("copies", 1) != 1:
+            continue  # A project name cannot identify which copy to open.
+        examples.append(
+            {
+                "project": i,
+                "path": path,
+                "sessions": sessions,
+                "pair": [
+                    [oid, at, role, via] for at, _, oid, role, via in (first, last)
+                ],
+            }
+        )
+    # Give each project a chance before showing a second file from one group.
+    examples.sort(
+        key=lambda e: (-e["sessions"], -e["pair"][1][1], e["project"], e["path"])
+    )
+    seen = set()
+    lead, extra = [], []
+    for row in examples:
+        (extra if row["project"] in seen else lead).append(row)
+        seen.add(row["project"])
+    return {
+        "paths": len(visits),
+        "repeated": repeated,
+        "separated": separated,
+        "changed": changed,
+        "changedAgain": changed_again,
+        "examples": (lead + extra)[:6],
+    }
+
+
 def citations(c, projects, stats, routes=None):
     """Build receipts for displayed samples only, without copying arbitrary source text.
 
@@ -408,6 +464,16 @@ def citations(c, projects, stats, routes=None):
             pair("p", pid, oid)
         for before, _, _, after, *_ in p.get("followups", []):
             pair("o", before, after)
+
+    for sample in stats.get("fileHistory", {}).get("returns", {}).get("examples", []):
+        for ref, at, role, via in sample["pair"]:
+            receipt = entry("o", ref)
+            # An observation can mention more than one file. Keep the original
+            # pin target and give additional supporting records inspection only.
+            if "via" not in receipt and "returnSource" not in receipt:
+                receipt.update(at=at, role=role, returnSource=via, editable=True)
+                receipt.setdefault("file", sample["path"])
+            connect(receipt, "projects", sample["project"])
 
     for item in stats.get("decisionHistory", {}).get("items", []):
         observed = entry("o", item["ref"])

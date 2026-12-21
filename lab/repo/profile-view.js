@@ -673,9 +673,9 @@ export function mountProfile(root, D, options = {}) {
             "This is the session’s starting folder. No specific file is established.",
         }[receipt.basis],
         explanation =
-          receipt.via === "parent"
+          (receipt.via || receipt.returnSource) === "parent"
             ? "A session started outside the checkout. Its file evidence matched one enrolled project. Parent sessions stay separate from sessions started inside the project."
-            : receipt.via === "checkout"
+            : (receipt.via || receipt.returnSource) === "checkout"
               ? "This record names a path in the current index. The file may have changed since the observation."
               : isPrompt
                 ? receipt.brief
@@ -1056,6 +1056,7 @@ export function mountProfile(root, D, options = {}) {
         node.hidden = isHidden(id);
       });
       if (tab === "Files" && fileFocus) renderFile();
+      if (tab === "History" && $("#fileReturns")) show($("#fileReturns"), fileReturns());
       root.querySelectorAll('[data-choice="' + id + '"]').forEach((node) => {
         show(node, recordStatus(id, message));
       });
@@ -1890,6 +1891,51 @@ export function mountProfile(root, D, options = {}) {
             .join(""),
       );
     }
+    function returnSummary() {
+      const counts = D.fileHistory?.returns;
+      if (!counts?.paths) return "";
+      return "<p><b>" + n(counts.repeated) + " of " + n(counts.paths) +
+        (counts.paths === 1 ? " file path" : " file paths") + "</b> appeared in different sessions in the same checkout. " +
+        n(counts.separated) + " had records at least 24 hours apart across sessions.</p>";
+    }
+    function fileReturns() {
+      const counts = D.fileHistory?.returns;
+      if (!counts?.repeated) return "";
+      const rows = counts.examples.flatMap(({ project, path, sessions, pair }) => {
+        if (!P[project] || P[project].copies !== 1 || pair.length !== 2 ||
+          pair.some(([ref, at]) => {
+            const ev = D.citations?.["o" + ref];
+            return isHidden(ref) || ev?.at !== at || !ev.projects?.includes(project);
+          })) return [];
+        const position = P[project].map?.files?.indexOf(path) ?? -1;
+        const mapped = position >= 0 && pair.every(([ref]) =>
+          fileLocations(ref, D.citations["o" + ref]).some(
+            ([i, j]) => i === project && j === position,
+          ),
+        );
+        const links = pair.map(([ref, at, role]) =>
+          cite("o" + ref, date(at / 1000) + " · " + role + " #" + ref),
+        );
+        return [
+          '<div class="line returningFile"><div class="row">' + go(project, P[project].name) +
+          "<b>" + n(sessions) + " sessions</b></div>" +
+          (mapped ? fileButton(project, position, path) : "<p><code>" + esc(path) + "</code></p>") +
+          "<p>" + links.join(" → ") + "</p></div>",
+        ];
+      });
+      return card(
+        '<div class="tag">File history · Last 180 days</div><h2>Files seen across sessions</h2>' +
+        returnSummary() +
+        (Number.isSafeInteger(counts.changedAgain) ?
+          "<p>Of the recurring paths, " + n(counts.changed) +
+          " had an edit or decision recorded in at least one session. " +
+          (counts.changedAgain ? n(counts.changedAgain) + " had" : "None had") + " an edit or decision in two or more sessions.</p>" : "") +
+        "<p><small>Counts reflect the last scan. Repeated reads can be automated. A matching path does not mean the contents or the task stayed the same.</small></p>" +
+        (rows.length
+          ? "<p>Up to six examples with records at least a day apart. Open either record to check the evidence.</p>" + rows.join("")
+          : ""),
+      );
+    }
     function linkedActivity(detailed = false) {
       const h = D.fileHistory;
       if (!h?.records) return "";
@@ -1921,7 +1967,8 @@ export function mountProfile(root, D, options = {}) {
                 v,
               ]),
             ) +
-            "<small>Roles can overlap. A record can reference one file and edit another.</small><p>" +
+            "<small>Roles can overlap. A record can reference one file and edit another.</small>" +
+            (!detailed ? returnSummary() : "") + "<p>" +
             nav(
               detailed ? "Resume" : "History",
               detailed ? "Draft a handoff" : "Inspect the timeline",
@@ -2021,6 +2068,7 @@ export function mountProfile(root, D, options = {}) {
                 n(claims.length) + " projects with titles",
               ],
         ]) +
+        (D.fileHistory?.returns?.repeated ? '<div id="fileReturns">' + fileReturns() + '</div>' : "") +
         linkedActivity(true) +
         goalPanel(true) +
         requestTrends() +

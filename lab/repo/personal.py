@@ -1122,6 +1122,7 @@ def workspace_history(
 ):
     """Show the scoped evidence used for recall separately from directory aggregates."""
     import episodes
+    from insights import file_returns
     from session_evidence import summary
 
     known = {r for (r,) in c.execute("select root from projects")}
@@ -1135,6 +1136,7 @@ def workspace_history(
     nodes = {}
     maps = local_maps(projects, representatives)
     waiting = set()
+    visits = defaultdict(list)
     latest = int(time.time() * 1000)
     for row in episodes.records(
         m, latest, known, permitted, selected=set(roots), parent_history=parents
@@ -1158,6 +1160,7 @@ def workspace_history(
                 continue
             if not ready:
                 waiting.add(oid)
+            visits[r, path].append((at, session, oid, role, via))
             seen[i].add(oid)
             per_project[i].add(session)
             per_role[role].add(oid)
@@ -1243,6 +1246,7 @@ def workspace_history(
     return {
         "records": len(set().union(*seen.values())),
         "pending": len(waiting),
+        "returns": file_returns(visits, roots, projects),
         "parent": len(set().union(*linked.values())),
         "sessions": len(per_session),
         "projects": len(seen),

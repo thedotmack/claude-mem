@@ -243,6 +243,22 @@ async function verify(browser, width, bundle) {
   } else {
     assert.equal(await page.locator("[data-save-preferences]").count(), 0);
   }
+  await tab("History");
+  const recurring = page.locator("#fileReturns .returningFile");
+  assert.equal(await recurring.count(), 1);
+  assert.match(await recurring.innerText(), /3 sessions/);
+  assert.equal(await recurring.locator("[data-map]").count(), 1);
+  assert.equal(await recurring.locator("[data-cite]").count(), 2);
+  await recurring.locator('[data-cite="o3"]').click();
+  assert.match(await page.locator("#receiptName").innerText(), /Observation #3/);
+  if (bundle) {
+    await page.locator('#receipt [data-state="hide"]').click();
+    assert.equal(await recurring.count(), 0);
+    await page.locator("#receipt [data-cancel-record]").click();
+    assert.equal(await recurring.count(), 1);
+  }
+  await page.click("#closeReceipt");
+  await fits();
   await tab("Decisions");
   await page.selectOption("#decisionMode", "elsewhere");
   assert.equal(
