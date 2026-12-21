@@ -1,0 +1,209 @@
+"""Synthetic boundary and consistency tests. No user history or network required."""
+
+import io
+import json
+import sqlite3
+import subprocess
+import tempfile
+import unittest
+from contextlib import closing, redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+import personal
+import profile_graph as graph
+from attribution import evaluation, registered, tool_locations
+from indexer import db, scan
+from practice import applicable, signals
+
+
+class ProfileGraph(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name).resolve()
+        self.directory = self.folder / "profile"
+
+    def test_atomic_reconcile_and_correction(self):
+        with graph.database(self.directory) as c:
+
+            def refresh(value):
+                stage = graph.Staging(c)
+                for x in value:
+                    for _ in range(2):
+                        stage.add(
+                            "prompt",
+                            x,
+                            "self",
+                            "requested",
+                            "Visual review",
+                            x,
+                            graph.DAY * x,
+                        )
+                return stage.finish(7 * graph.DAY)
+
+            self.assertEqual(refresh([1, 2])["links"], 2)
+            self.assertEqual(refresh([1, 2])["updated"], 0)
+            with self.assertRaises(ValueError):
+                graph.apply(
+                    c,
+                    {
+                        "version": 1,
+                        "choices": {"Visual review": "confirm", "unknown": "confirm"},
+                    },
+                )
+            self.assertEqual(graph.controls(c), {})
+            graph.apply(c, {"version": 1, "choices": {"Visual review": "suppress"}})
+            diff = refresh([2, 3])
+            self.assertEqual((diff["updated"], diff["removed"]), (1, 1))
+            self.assertFalse(
+                diff["preferences"]["Visual review"]["review"]["confirmed"]
+            )
+            # Abandoned extraction never removes current evidence.
+            graph.Staging(c).add(
+                "prompt", 4, "self", "requested", "Visual review", 4, 5
+            )
+            self.assertEqual(
+                c.execute("select count(*) from evidence").fetchone()[0], 2
+            )
+            graph.apply(c, {"version": 1, "choices": {"Visual review": "reset"}})
+            self.assertFalse(refresh([])["preferences"])
+
+    def test_one_vote_per_session_and_recent_conflict(self):
+        day = graph.DAY
+        rows = {"Visual review": [(x, x * day, x, 1) for x in range(1, 7)]}
+
+        def result(n=10):
+            return graph.preference_summary(rows, {}, day * n)["Visual review"]
+
+        self.assertTrue(result()["supported"])
+        self.assertFalse(result(100)["current"])
+        rows["Visual review"].extend(
+            [(6, day * 6, 7, -1), (6, day * 7, 8, 1), (7, day * 11, 9, 1)]
+        )
+        self.assertEqual((result()["counter"], result()["frequency"]), (1, 5))
+        self.assertFalse(result()["current"])
+        self.assertTrue(result(12)["current"])
+
+    def test_review_boundary(self):
+        with graph.database(self.directory) as c:
+            for item in (
+                None,
+                ["confirm"],
+                {"version": True, "choices": {}},
+                {"version": 1, "choices": {"Visual review": "arbitrary sentence"}},
+                {"version": 1, "choices": {}, "note": "not imported"},
+            ):
+                with self.assertRaises(ValueError):
+                    graph.apply(c, item)
+        review = self.folder / "review.json"
+        review.write_text(
+            json.dumps({"version": 1, "choices": {"Visual review": "confirm"}})
+        )
+        with redirect_stdout(io.StringIO()):
+            graph.command(self.directory, ["import", str(review), "--workspace"])
+        with graph.database(self.directory) as c:
+            self.assertFalse(graph.controls(c))
+        workspace = self.directory / "workspace"
+        with graph.database(workspace) as c:
+            self.assertTrue(graph.controls(c)["Visual review"]["confirmed"])
+        graph.forget(workspace, reviews=True)
+        with graph.database(workspace) as c:
+            self.assertFalse(graph.controls(c))
+        self.assertTrue(review.exists())
+
+    def test_private_path_checks(self):
+        self.directory.mkdir(mode=0o700)
+        target = self.folder / "source"
+        target.write_text("original")
+        (self.directory / "profile.sqlite").symlink_to(target)
+        with self.assertRaises(ValueError), graph.database(self.directory):
+            pass
+        self.assertEqual(target.read_text(), "original")
+
+    def test_patterns(self):
+        self.assertEqual(signals("Do not make a screenshot"), {"Visual review": -1})
+        self.assertFalse(signals("show me the preview <private>test"))
+        self.assertFalse(signals("run benchmarks password=irrelevant"))
+        self.assertTrue(applicable("Visual review", "Design this page"))
+        self.assertFalse(
+            applicable("Visual review", "Design this page, no screenshots")
+        )
+        self.assertFalse(applicable("Visual review", "Design and show me the preview"))
+        self.assertTrue(evaluation("cmem-bench-obs/abc"))
+        self.assertTrue(evaluation("paired-edit-0123456789"))
+        self.assertFalse(evaluation("build-a-benchmark"))
+
+    def test_tool_provenance(self):
+        with closing(sqlite3.connect(":memory:")) as m:
+            m.executescript("""
+            create table tool_uses(observation_id,session_db_id,cwd);
+            create table observations(id,memory_session_id);
+            insert into observations values(1,'s'),(2,'s'),(3,'other'),(4,'s');
+            insert into tool_uses values(1,1,'one'),(1,1,'two'),(2,1,'bad'),
+            (3,1,'one'),(4,1,'outside');
+            """)
+            result, skip = tool_locations(
+                m,
+                {1: (0, "s", "")},
+                {"one": 0, "two": 1, "bad": -1}.get,
+                lambda x: False,
+                scoped=True,
+            )
+            self.assertEqual(result, {1: {0, 1}})
+            self.assertEqual(skip, {2, 4})
+
+    def test_registered_worktrees_and_scope(self):
+        repo = self.folder / "source"
+        copy = self.folder / "other"
+        storage = self.folder / "data"
+
+        def git(*args):
+            subprocess.run(
+                ["git", *args], check=True, cwd=self.folder, capture_output=True
+            )
+
+        git("init", "-q", str(repo))
+        (repo / "client.py").write_text("def sample(): pass")
+        git("-C", str(repo), "add", "client.py")
+        git(
+            "-C",
+            str(repo),
+            "-c",
+            "user.email=user@example.invalid",
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "Example",
+        )
+        git("-C", str(repo), "worktree", "add", "--detach", str(copy), "HEAD")
+        with closing(db(storage)) as c:
+            scan(c, repo)
+            self.assertEqual(
+                registered(c, {str(repo): 2}, set(), lambda x: False), {str(copy): 2}
+            )
+            self.assertFalse(
+                registered(c, {str(repo): 2}, {str(copy)}, lambda x: False)
+            )
+            self.assertFalse(registered(c, {str(repo): 2}, set(), lambda x: True))
+            scan(c, copy)
+        with (
+            patch.object(personal, "HOME", storage),
+            patch.object(personal, "memory", side_effect=AssertionError),
+            patch.object(personal, "api_state", side_effect=AssertionError),
+        ):
+            snapshot = personal.build(
+                True, [str(repo)], self.directory, use_memory=False
+            )
+            self.assertEqual(len(snapshot["projects"]), 1)
+            self.assertEqual(snapshot["history"], "off")
+            self.assertEqual(snapshot["projects"][0]["files"], 1)
+            self.assertGreater(snapshot["graph"]["links"], 0)
+            self.assertNotIn(str(copy), json.dumps(snapshot))
+
+
+if __name__ == "__main__":
+    unittest.main()

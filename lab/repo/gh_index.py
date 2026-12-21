@@ -100,9 +100,11 @@ def build(directory, repo, sha, latest, archive):
     return len(paths)
 
 
-def origins(local):
+def origins(local, include=None):
     out = {}
     for (root,) in local.execute("select root from projects"):
+        if include and not include(root):
+            continue
         try:
             url = (
                 git(root, "config", "--local", "--get", "remote.origin.url")

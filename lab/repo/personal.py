@@ -15,10 +15,14 @@ from datetime import UTC, datetime
 from itertools import combinations
 from pathlib import Path
 
+from attribution import evaluation, registered, tool_locations
 from gh_index import origins
 from indexer import HOME
 from main import denied, exclusions
 from portfolio import BASE, PLAN, api_state, reason
+from portrait import architecture, infer_domains, installed, inventory_edges, timeline
+from practice import PRIVATE, signals
+from profile_graph import Staging, database, identifier
 from signals import RULES, locate, memory
 
 DEST = HOME / "personal"
@@ -61,20 +65,17 @@ TOPICS = {
     "Memory & retrieval": r"\b(recall|retrieval|context window|knowledge graph|indexing)\b",
     "Data & reporting": r"\b(analytics|posthog|metrics|reporting|charts?)\b",
 }
-REQUESTS = {
-    "Local implementation": r"\b(locally|local build|local version|on my (?:mac|machine))\b",
-    "Empirical validation": r"\b(benchmarks?|benchmarking|run (?:the |an? )?experiment|measure (?:the|how)|compare against)\b",
-    "Visual review": r"\b(screenshots?|visuali[sz](?:e|ations?)|mockups?|show me (?:a |the )?(?:preview|design)|what (?:it|this) looks like)\b",
-    "Continuing independently": r"\b(go ahead|keep going|continue working|without (?:asking|stopping)|persistent mode)\b",
-    "Pull request follow-through": r"\b(?:update|open|create|submit|prepare|push|make|raise|merge)\b.{0,38}\b(?:pr|pull request)\b",
-    "Review before changing": r"\b(think through|before (?:we|you) (?:build|implement|change)|walk me through|let.s explore)\b",
-}
 
 
 def short_request(text):
     return bool(
         text
         and len(text) <= 600
+        and not PRIVATE.search(text)
+        and not re.search(
+            r"(?i)^\s*(?:\[?(?:orx|agent message|artifact view context)\b|below is the (?:record|end)|name this chat|using only the startup|\[media prompt\])",
+            text,
+        )
         and not re.search(
             r"(?i)<[a-z/]|AGENTS\.md|^#|^/|^automation|^system:|^task:|\x00|\x60\x60\x60",
             text.strip(),
@@ -95,10 +96,32 @@ def safe(s):
     )
 
 
-def inventory(c, patterns):
-    api, state, login = api_state()
-    cat = api.catalog()
-    plan = json.loads(PLAN.read_text())
+def inventory(c, patterns, local_only=False, folders=None, include_extra=True):
+    if local_only:
+        plan = cat = {}
+        login = ""
+    else:
+        api, state, login = api_state()
+        cat = api.catalog()
+        plan = (
+            json.loads(PLAN.read_text())
+            if PLAN.is_file() and "selection" not in state
+            else {}
+        )
+        # Normal app selection does not require the account-wide inventory experiment.
+        if not plan:
+            plan = {
+                k: {
+                    "name": cat[k]["full_name"],
+                    "scope": "remote" if k in state["downloads"] else "local",
+                }
+                for k in state["ids"]
+                if k in cat
+                and (
+                    "selection" not in state
+                    or state["selection"].get(k) == cat[k]["full_name"]
+                )
+            }
     approved = {}
     for k, v in plan.items():
         r = cat.get(k)
@@ -106,7 +129,7 @@ def inventory(c, patterns):
             v["scope"] not in ("local", "remote")
             or not r
             or r["full_name"] != v["name"]
-            or r["owner"]["login"] != login
+            or (r["owner"]["login"] != login and k not in state["ids"])
             or reason(r, patterns)
             or r.get("disabled")
         ):
@@ -114,7 +137,7 @@ def inventory(c, patterns):
         if v["scope"] == "remote" and (
             k not in state["downloads"]
             or k not in state["ids"]
-            or state.get("portfolio", {}).get(k) != v["name"]
+            or (state.get("portfolio") and state["portfolio"].get(k) != v["name"])
         ):
             continue
         if not k.isdecimal() or not safe(v["name"]):
@@ -122,10 +145,25 @@ def inventory(c, patterns):
         approved[k] = {
             "name": v["name"],
             "private": r["private"],
+            "domains": infer_domains(r.get("description") or ""),
             "scope": v["scope"],
             "pushed": (r.get("pushed_at") or "")[:10],
         }
-    urls = {root: name for name, roots in origins(c).items() for root in roots}
+
+    def in_scope(root):
+        path = Path(root)
+        return (
+            (folders is None or any(path.is_relative_to(f) for f in folders))
+            and not denied(root, patterns)
+            and not SENSITIVE.search(root)
+            and path.resolve() == path
+            and (path / ".git").exists()
+            and not (path / ".git").is_symlink()
+        )
+
+    urls = {
+        root: name for name, roots in origins(c, in_scope).items() for root in roots
+    }
     matched = {
         v["name"].lower(): k for k, v in approved.items() if v["scope"] == "local"
     }
@@ -135,14 +173,12 @@ def inventory(c, patterns):
     for root, family, latest, checked in c.execute(
         "select root,family,latest,checked from projects"
     ):
-        path = Path(root)
         url = urls.get(root, "")
         key = matched.get(url)
         if (
-            not path.joinpath(".git").exists()
-            or path.resolve() != path
-            or denied(root, patterns)
-            or SENSITIVE.search(root)
+            not in_scope(root)
+            or (not key and not local_only and not include_extra)
+            or (key and plan[key].get("roots") and root not in plan[key]["roots"])
             or (not key and (url in known or url.startswith(login.lower() + "/")))
         ):
             blocked.add(root)
@@ -179,7 +215,7 @@ def describe(c, root, p, nested=()):
     langs = Counter()
     dirs = Counter()
     digests = {}
-    count = 0
+    paths = set()
     symbols = 0
     for path, lang, digest, n in c.execute(
         "select path,lang,files.digest,json_array_length(symbols) from files left join facts on files.digest=facts.digest where root=?",
@@ -187,7 +223,7 @@ def describe(c, root, p, nested=()):
     ):
         if nested and path.startswith(nested):
             continue
-        count += 1
+        paths.add(path)
         if lang in LANG:
             langs[LANG[lang]] += 1
         part = path.split("/")[0] if "/" in path else "(root)"
@@ -197,15 +233,14 @@ def describe(c, root, p, nested=()):
         if digest and n and n >= 3 and safe(path):
             digests.setdefault(digest, path)
     p.update(
-        files=count,
+        files=len(paths),
         langs=dict(langs.most_common()),
         dirs=dirs.most_common(6),
         symbols=symbols,
         digests=digests,
-        edges=c.execute("select count(*) from edges where root=?", (root,)).fetchone()[
-            0
-        ],
     )
+    architecture(c, root, p, paths, safe)
+    timeline(p, json.loads(row[2]), safe)
 
 
 def connect(projects):
@@ -233,10 +268,14 @@ def date(t):
     return datetime.fromtimestamp(t / 1000, UTC).date().isoformat()
 
 
-def gather(m, projects, roots, blocked, patterns):
+def gather(
+    m, projects, roots, blocked, patterns, aliases=None, stage=None, scoped=False
+):
     from functools import lru_cache
 
-    allowed = set(roots) | blocked
+    aliases = aliases or {}
+    lookup = {**aliases, **roots}
+    allowed = set(lookup) | blocked
 
     @lru_cache(maxsize=30000)
     def match(path):
@@ -244,7 +283,7 @@ def gather(m, projects, roots, blocked, patterns):
         return (
             -1
             if r in blocked or (path and patterns and denied(path, patterns))
-            else roots.get(r)
+            else lookup.get(r)
         )
 
     def excluded(project):
@@ -254,6 +293,11 @@ def gather(m, projects, roots, blocked, patterns):
         )
 
     client = {}
+    corpus = set()
+    excluded_corpus = 0
+    methods = Counter()
+    legacy = set()
+    started = {}
     sessions = {}
     skipped = set()
     sources = Counter()
@@ -263,10 +307,31 @@ def gather(m, projects, roots, blocked, patterns):
         "select id,memory_session_id,project,cwd,platform_source,started_at_epoch from sdk_sessions"
     ):
         i = match(cwd)
-        if i == -1 or excluded(proj) or SENSITIVE.search(cwd or ""):
+        if evaluation(proj, cwd):
+            if mid:
+                corpus.add(mid)
+            continue
+        if (
+            i == -1
+            or (scoped and i is None)
+            or excluded(proj)
+            or SENSITIVE.search(cwd or "")
+        ):
             skipped.add(mid)
             continue
         sessions[sid] = (i, mid, cwd)
+        started[sid] = ts
+        if stage and i is not None:
+            stage.add(
+                "session",
+                sid,
+                "session/" + str(sid),
+                "in",
+                projects[i]["key"],
+                sid,
+                ts,
+                basis="directory",
+            )
         client[sid] = (
             source
             if source
@@ -279,32 +344,52 @@ def gather(m, projects, roots, blocked, patterns):
         if i is not None:
             projects[i]["sessions"] += 1
     mids = {mid: (i, cwd) for i, mid, cwd in sessions.values() if mid}
+    ids = {mid: sid for sid, (_, mid, _) in sessions.items() if mid}
     files = defaultdict(set)
     omit = set()
+    absolute = defaultdict(set)
     for oid, path, mid in m.execute(
         "select f.observation_id,f.path,o.memory_session_id from observation_files f join observations o on f.observation_id=o.id"
     ):
+        is_absolute = bool(path and os.path.isabs(path))
         cwd = mids.get(mid, (None, None))[1]
         if path and not os.path.isabs(path) and cwd:
             path = os.path.normpath(os.path.join(cwd, path))
         if not path:
             continue
-        if SENSITIVE.search(path) or match(path) == -1:
+        if (
+            SENSITIVE.search(path)
+            or match(path) == -1
+            or (scoped and match(path) is None)
+        ):
             omit.add(oid)
         elif os.path.isabs(path) and (i := match(path)) is not None:
             files[oid].add(i)
+            if is_absolute:
+                absolute[oid].add(i)
+            if locate(path, allowed) in roots:
+                legacy.add(oid)
+    tool, skip_tools = tool_locations(
+        m, sessions, match, SENSITIVE.search, scoped=scoped
+    )
+    omit.update(skip_tools)
     topics = {k: {"hits": 0, "ids": [], "weeks": Counter()} for k in TOPICS}
     rules = [(re.compile(v, re.IGNORECASE), topics[k]) for k, v in TOPICS.items()]
     types = Counter()
     linked = 0
     attributed = 0
     timeline = Counter()
+    corroboration = Counter()
     now = int(time.time() * 1000)
     for oid, mid, proj, kind, title, ts in m.execute(
         "select id,memory_session_id,project,type,title,created_at_epoch from observations order by created_at_epoch desc"
     ):
+        if mid in corpus or evaluation(proj):
+            excluded_corpus += 1
+            continue
         if (
             oid in omit
+            or (scoped and mid not in mids)
             or (mid and mid in skipped)
             or excluded(proj)
             or kind in ("sensitive", "security_note")
@@ -323,17 +408,93 @@ def gather(m, projects, roots, blocked, patterns):
         if proj and re.fullmatch(r"[\w .-]{2,45}", proj) and safe(proj):
             places[proj.strip()] += 1
         targets = files.get(oid, set())
+        session_project, session_dir = mids.get(mid, (None, None))
+        if session_project is not None and locate(session_dir, allowed) in roots:
+            legacy.add(oid)
+        if targets and oid in absolute:
+            if len(tool.get(oid, ())) == 1:
+                corroboration["toolTotal"] += 1
+                if tool[oid] & absolute[oid]:
+                    corroboration["toolAgrees"] += 1
+            if session_project is not None:
+                corroboration["cwdTotal"] += 1
+                if session_project in absolute[oid]:
+                    corroboration["cwdAgrees"] += 1
+            if locate(session_dir, allowed) in aliases:
+                corroboration["aliasTotal"] += 1
+                if session_project in absolute[oid]:
+                    corroboration["aliasAgrees"] += 1
         if targets:
             linked += 1
+            method = "file"
+        elif tool.get(oid):
+            if len(tool[oid]) == 1 and (
+                session_project is None or session_project in tool[oid]
+            ):
+                targets = tool[oid]
+                method = "tool"
+            else:
+                method = "ambiguous"
+        elif session_project is not None:
+            targets = {session_project}
+            method = "session"
         else:
-            i = mids.get(mid, (None, None))[0]
-            if i is not None:
-                targets = {i}
+            method = "unknown"
+        methods[method] += 1
+        if stage and (kind in ("decision", "bugfix", "feature", "refactor") or targets):
+            sid = ids.get(mid, "")
+            for i in targets:
+                stage.add(
+                    "observation",
+                    oid,
+                    projects[i]["key"],
+                    "recorded",
+                    kind,
+                    sid,
+                    ts,
+                    basis=method,
+                )
+            if kind in ("decision", "bugfix", "feature", "refactor"):
+                for k, rx in TOPICS.items():
+                    if re.search(rx, (title or "")[:400], re.IGNORECASE):
+                        stage.add(
+                            "observation",
+                            oid,
+                            "observation/" + str(oid),
+                            "about",
+                            k,
+                            sid,
+                            ts,
+                            basis="title match",
+                        )
+
         if targets:
             attributed += 1
+            if oid not in legacy:
+                methods["added"] += 1
+        if oid in legacy:
+            methods["baseline"] += 1
         for i in targets:
             p = projects[i]
             p["observations"] += 1
+            p.setdefault("sources", Counter())[method] += 1
+            p.setdefault("types", Counter())[kind] += 1
+            if (
+                len(p.setdefault("decisions", [])) < 6
+                and kind == "decision"
+                and method == "file"
+            ):
+                p["decisions"].append(
+                    [
+                        oid,
+                        day,
+                        [
+                            k
+                            for k, rx in TOPICS.items()
+                            if re.search(rx, (title or "")[:400], re.IGNORECASE)
+                        ],
+                    ]
+                )
             if oid in files:
                 p["direct"] += 1
             age = (now - ts) / 86400000
@@ -354,8 +515,16 @@ def gather(m, projects, roots, blocked, patterns):
     request_sessions = set()
     for topic in topics.values():
         topic.update(requests=0, summary=0, examples=[])
-    for sid, pid, text in m.execute(
-        "select session_db_id,id,substr(prompt_text,1,601) from user_prompts where submitted_by_agent_id is null order by id desc"
+    timestamp = (
+        "created_at_epoch"
+        if any(
+            r[1] == "created_at_epoch"
+            for r in m.execute("pragma table_info(user_prompts)")
+        )
+        else "null"
+    )
+    for sid, pid, text, at in m.execute(
+        f"select session_db_id,id,substr(prompt_text,1,601),{timestamp} from user_prompts where submitted_by_agent_id is null order by id desc"
     ):
         if sid not in sessions or not short_request(text):
             continue
@@ -364,19 +533,48 @@ def gather(m, projects, roots, blocked, patterns):
             continue
         seen.add((sid, normalized))
         request_sessions.add(sid)
-        for label, rx in REQUESTS.items():
-            if re.search(rx, normalized):
+        for label, sign in signals(normalized).items():
+            if stage:
+                stage.add(
+                    "prompt",
+                    pid,
+                    "self",
+                    "requested",
+                    label,
+                    sid,
+                    at or started[sid],
+                    sign,
+                    "wording",
+                )
+            if sign == 1:
                 matches[label].setdefault(sid, pid)
         prompts += 1
         for rule, t in rules:
             if rule.search(text):
                 t["requests"] += 1
+                if stage:
+                    key = next(k for k, v in topics.items() if v is t)
+                    stage.add(
+                        "prompt",
+                        pid,
+                        "session/" + str(sid),
+                        "about",
+                        key,
+                        sid,
+                        at or started[sid],
+                        basis="wording",
+                    )
                 if len(t["examples"]) < 5:
                     t["examples"].append(pid)
     for mid, proj, request in m.execute(
         "select memory_session_id,project,substr(request,1,800) from session_summaries"
     ):
-        if (mid and mid in skipped) or excluded(proj):
+        if (
+            (mid and (mid in skipped or mid in corpus))
+            or (scoped and mid not in mids)
+            or excluded(proj)
+            or evaluation(proj)
+        ):
             continue
         summaries += 1
         for rule, t in rules:
@@ -385,10 +583,23 @@ def gather(m, projects, roots, blocked, patterns):
     tools = Counter()
     calls = Counter()
     actions = defaultdict(dict)
+    patterns_by_action = {
+        **RULES,
+        "PR inspection": r"\bgh pr (?:list|view|checks|diff|status)\b",
+        "review submission": r"\bgh pr review\b",
+        "PR creation": r"\bgh pr create\b",
+        "compilation": r"\b(?:tsc|(?:bun|npm|pnpm|cargo|go|swift) (?:run )?build)\b",
+        "debugging": r"\b(?:lldb|gdb|pdb|debugpy|git bisect|git blame|log show)\b",
+    }
     for sid, name, cmd, cwd, ts in m.execute(
         """select session_db_id,tool_name,case when json_valid(tool_input) then substr(json_extract(tool_input,'$.command'),1,1024) end,cwd,created_at_epoch from tool_uses order by created_at_epoch"""
     ):
-        if sid not in sessions or match(cwd) == -1 or SENSITIVE.search(cwd or ""):
+        if (
+            sid not in sessions
+            or match(cwd) == -1
+            or (scoped and cwd and match(cwd) is None)
+            or SENSITIVE.search(cwd or "")
+        ):
             continue
         calls[sid] += 1
         tools[
@@ -410,9 +621,22 @@ def gather(m, projects, roots, blocked, patterns):
             else ("MCP tools" if (name or "").startswith("mcp__") else "Other")
         ] += 1
         if isinstance(cmd, str):
-            for label, regex in RULES.items():
+            for label, regex in patterns_by_action.items():
                 if re.search(regex, cmd):
                     actions[sid].setdefault(label, ts)
+    if stage:
+        for sid, ops in actions.items():
+            for name, stamp in ops.items():
+                stage.add(
+                    "tool group",
+                    sid,
+                    "session/" + str(sid),
+                    "attempted",
+                    name,
+                    sid,
+                    stamp,
+                    basis="command pattern",
+                )
     activity = Counter(a for d in actions.values() for a in d)
     before = sum(
         d.get("test", float("inf")) < d["commit"]
@@ -430,6 +654,10 @@ def gather(m, projects, roots, blocked, patterns):
     }
     return {
         "requests": requests,
+        "provenance": methods,
+        "agreement": corroboration,
+        "corpus": excluded_corpus,
+        "aliases": len(aliases),
         "requestSessions": len(request_sessions),
         "clients": clients,
         "topTen": sum(sorted(calls.values(), reverse=True)[:10]),
@@ -454,12 +682,66 @@ def gather(m, projects, roots, blocked, patterns):
     }
 
 
-def build():
+SOURCES = (
+    "sdk_sessions",
+    "observations",
+    "tool_uses",
+    "session_summaries",
+    "user_prompts",
+)
+
+
+def empty_history():
+    return {
+        "requests": {},
+        "provenance": {},
+        "agreement": {},
+        "corpus": 0,
+        "aliases": 0,
+        "requestSessions": 0,
+        "clients": {},
+        "topTen": 0,
+        "prompts": 0,
+        "summaries": 0,
+        "observations": 0,
+        "linked": 0,
+        "attributed": 0,
+        "types": {},
+        "workspaces": [],
+        "sessions": 0,
+        "sources": {},
+        "days": {},
+        "timeline": {},
+        "topics": {},
+        "tools": {},
+        "calls": 0,
+        "recorded": 0,
+        "median": 0,
+        "activity": {},
+        "before": 0,
+        "available": dict.fromkeys(SOURCES, 0),
+    }
+
+
+def build(
+    local_only=False,
+    folders=None,
+    directory=DEST,
+    *,
+    use_memory=True,
+    include_extra=True,
+    include_installed=False,
+    write=False,
+    active=lambda: True,
+):
     patterns = exclusions()
-    with (BASE / "lock").open("a") as lock, closing(read(HOME / "map.sqlite")) as c:
+    lock_path = HOME / "personal.lock" if local_only else BASE / "lock"
+    with lock_path.open("a") as lock, closing(read(HOME / "map.sqlite")) as c:
         fcntl.flock(lock, fcntl.LOCK_EX)
         c.execute("begin")
-        rows, groups, blocked, total = inventory(c, patterns)
+        rows, groups, blocked, total = inventory(
+            c, patterns, local_only, folders, include_extra
+        )
         projects = []
         roots = {}
         skills = Counter()
@@ -469,6 +751,7 @@ def build():
                 p["name"] += " · " + hashlib.sha256(key.encode()).hexdigest()[:6]
             group = sorted(groups[key], reverse=True)
             p.update(
+                key=identifier("project", key),
                 copies=len(group),
                 files=0,
                 langs={},
@@ -501,32 +784,96 @@ def build():
                         describe(remote, p["name"], p)
             projects.append(p)
         for root, data in c.execute("select root,skills from events"):
-            if root in roots:
+            if use_memory and root in roots:
                 for name, n in json.loads(data or "{}").items():
                     if safe(name) and re.fullmatch(r"[\w.:-]+", name):
                         skills[name] += n
-    links = connect(projects)
-    with closing(memory()) as m:
-        m.execute("begin")
-        stats = gather(m, projects, roots, blocked, patterns)
-        stats["available"] = {
-            t: m.execute("select count(*) from " + t).fetchone()[0]
-            for t in (
-                "sdk_sessions",
-                "observations",
-                "tool_uses",
-                "session_summaries",
-                "user_prompts",
+        aliases = (
+            {}
+            if folders is not None or not use_memory or not include_extra
+            else registered(
+                c,
+                roots,
+                blocked,
+                lambda path: denied(path, patterns) or SENSITIVE.search(path),
             )
-        }
-    return dict(
-        created=int(time.time()),
-        projects=projects,
-        links=links,
-        visible=total,
-        skills=skills,
-        **stats,
-    )
+        )
+        links = connect(projects)
+        with database(directory) as graph:
+            stage = Staging(graph)
+            inventory_edges(stage, projects)
+            catalog = (
+                installed(Path.home(), safe, patterns) if include_installed else {}
+            )
+            for category, values in catalog.items():
+                for label in values:
+                    stage.add(
+                        "installed",
+                        identifier(category, label),
+                        "self",
+                        "installed " + category,
+                        label,
+                        basis="registry",
+                    )
+            for name in skills:
+                stage.add(
+                    "skill",
+                    identifier("skill", name),
+                    "self",
+                    "invoked",
+                    name,
+                    basis="sampled transcripts",
+                )
+            stats = empty_history()
+            status = "off"
+            if use_memory:
+                try:
+                    with closing(memory()) as m:
+                        m.execute("begin")
+                        scoped = folders is not None or not include_extra
+                        stats = gather(
+                            m,
+                            projects,
+                            roots,
+                            blocked,
+                            patterns,
+                            aliases,
+                            stage,
+                            scoped,
+                        )
+                        stats["available"] = (
+                            {
+                                t: m.execute("select count(*) from " + t).fetchone()[0]
+                                for t in SOURCES
+                            }
+                            if not scoped
+                            else {}
+                        )
+                        status = "scoped" if scoped else "all"
+                except sqlite3.OperationalError as error:
+                    # An absent DB is normal at first install. Do not publish a partial
+                    # evidence graph on a schema, permissions or lock failure.
+                    if "unable to open database file" not in str(error):
+                        raise
+                    status = "unavailable"
+            if not active() or patterns != exclusions():
+                raise ValueError("Scope changed during refresh")
+            stats["graph"] = stage.finish(int(time.time() * 1000))
+            stats["profileBytes"] = (directory / "profile.sqlite").stat().st_size
+            stats["history"] = status
+        data = dict(
+            created=int(time.time()),
+            projects=projects,
+            links=links,
+            visible=total,
+            skills=skills,
+            installed=catalog,
+            localOnly=local_only,
+            **stats,
+        )
+        if write:
+            publish(data, directory)
+        return data
 
 
 def publish(data, directory=DEST):
@@ -542,12 +889,72 @@ def publish(data, directory=DEST):
     return path
 
 
-def main():
+def main(args=()):
+    import argparse
+
+    from workspace import settings
+
+    parser = argparse.ArgumentParser(prog="deepwiki dashboard")
+    parser.add_argument(
+        "--workspace",
+        action="store_true",
+        help="Use only enrolled local folders, without GitHub",
+    )
+    parser.add_argument(
+        "--installed",
+        action="store_true",
+        help="Include local skill directory names and registered Claude plugin names",
+    )
+    parser.add_argument(
+        "--include-history",
+        action="store_true",
+        help="Analyze local Claude-Mem history for this profile",
+    )
+    parser.add_argument(
+        "--all-indexed",
+        action="store_true",
+        help="Include other already indexed local projects and unassigned history in a GitHub profile",
+    )
+    parser.add_argument(
+        "--forget",
+        action="store_true",
+        help="Clear this generated dashboard, graph and reviews, keeping source memories",
+    )
+    a = parser.parse_args(args)
     os.umask(0o077)
-    if not PLAN.is_file() or not (BASE / "grant.json").is_file():
-        raise SystemExit("A reviewed GitHub portfolio and active grant are required.")
-    data = build()
-    print(publish(data))
+    local = a.workspace or not (BASE / "grant.json").is_file()
+    cfg = settings()
+    folders = cfg.get("folders")
+    if a.forget:
+        from profile_graph import forget
+
+        directory = DEST / "workspace" if local else DEST
+        if directory.is_dir():
+            lock_file = HOME / "personal.lock" if local else BASE / "lock"
+            with lock_file.open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                forget(directory, reviews=True)
+        return
+    if local and a.all_indexed:
+        parser.error(
+            "--all-indexed needs a reviewed portfolio. Local profiles are scoped to enrolled folders"
+        )
+    if local and not folders:
+        parser.error("Run deepwiki setup to enroll local folders first")
+    if not (HOME / "map.sqlite").is_file():
+        parser.error("Wait for the first local index")
+    directory = DEST / "workspace" if local else DEST
+    data = build(
+        local,
+        folders if local else None,
+        directory,
+        use_memory=a.include_history or (local and cfg.get("memory", False)),
+        include_extra=a.all_indexed,
+        include_installed=a.installed,
+        write=True,
+        active=lambda: not local or cfg == settings(),
+    )
+    print(directory / "index.html")
     print(
         len(data["projects"]),
         "repositories,",

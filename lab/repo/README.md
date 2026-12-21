@@ -282,13 +282,43 @@ At most one reminder is claimed per turn, even when tools finish concurrently. T
 
 ## What Claude-Mem Knows About Me
 
-Run `lab/repo/run dashboard` after the reviewed portfolio pilot has created both its selection plan and GitHub grant. This command needs the pilot Python environment, the local repository index, the current Claude-Mem database schema, network access to verify the selection, and the existing GitHub App connection. It does not select additional repositories. A normal GitHub CLI login alone cannot supply the pilot grant.
+The private report works without a GitHub account. After [preparing the pilot](#use), enroll a folder with `lab/repo/run deepwiki setup`. Wait for `lab/repo/run deepwiki status` to show the first completed index. The report can show code evidence before the first coding session.
 
-The command writes an owner-only HTML snapshot to `$CMEM_REPO_HOME/personal/index.html` (default `~/.claude-mem-lab/ri/personal/index.html`). Open it locally. It needs no web server. Rebuild after refreshing the indexes or changing scope. Older snapshots are sensitive exports that remain readable even after disconnect. Delete them separately. Browser notes are separate from the HTML and can be removed in the same browser.
+```sh
+lab/repo/run deepwiki dashboard --workspace
+lab/repo/run deepwiki dashboard --workspace --include-history --installed
+```
 
-- **Overview** shows exact code overlap, recent activity, keyword-based hypotheses about requests, and the share of memories linked to checkouts. Review or correct each suggestion before selecting it for the optional session brief. It starts empty. Nothing is automatically injected.
-- **Projects** groups local worktrees by GitHub origin or Git family. It uses the newest indexed commit as the representative checkout. Additional groups come from the existing local index and may include experiments or upstream dependencies. A repository connection requires an identical source fingerprint with at least three parsed symbols in two to eight groups. Shared code does not establish ownership or dependency direction.
-- **Workflow** distinguishes the median and mean within sessions that have tool records. Tool call counts include automation. Command patterns are weak signals, and outcomes are unknown.
-- **Evidence** gives coverage counts and sample local row IDs. File references take priority over session directories. Totals count linked observations once even when the same record appears in several projects. Short prompts are filtered and deduplicated within sessions. Prompt authorship and intent cannot always be determined.
+The first command respects the enrolled history choice. The second explicitly adds history for those folders and local skill and plugin labels. It reads skill directory names in the standard Claude, Codex and Agents locations and the Claude installed plugin registry. The report does not open skill instructions or assume use from installation. The report path prints after generation. Open that file directly in a browser. No web server or embedding service is required.
 
-The export includes repository and workspace names, sample relative paths, record IDs, aggregate activity and limited skill names. It omits raw prompts, command bodies, source text and memory narratives. Exclusions are best effort. Do not publish it. Notes use browser storage where supported and may be unavailable for local files in some browsers. They change how the snapshot presents a working preference and the optional brief. They do not change saved memories, install a plugin, or enable ongoing background observation.
+For the optional GitHub App flow, select repositories first. A GitHub CLI login alone cannot provide this app's grant. The report verifies selection and current access. It never expands the grant or enables automatic context.
+
+```sh
+lab/repo/run deepwiki dashboard
+lab/repo/run deepwiki dashboard --include-history --all-indexed --installed
+```
+
+With GitHub connected the first command uses the existing approved indexes. The second also examines other previously indexed local groups, registered Git worktree locations and unassigned local history. Only use it if that wider scope is intended. Scope checks apply to each source. If GitHub is disconnected, use the workspace view. A report represents its last successful refresh. Review the dates before relying on it.
+
+- **Overview** compares recent focus, source overlap, recurring requests and unresolved evidence. A preference gets at most one vote per session. A negative request takes precedence in a mixed session. Repeated support requires at least five sessions across three days, positive evidence newer than any counterexample within 60 days and fewer than one conflicting session for four supporting sessions. These are qualitative signals. Review every suggestion.
+- **Projects** groups checkouts by origin or Git family, using the newest indexed commit as representative. Inspect framework imports, topics from documentation, frequent changes, integration points and file-backed decisions. An overlap needs an identical source fingerprint with at least three parsed symbols in two to eight groups. Shared code cannot establish ownership or dependency direction.
+- **Workflow** separates presence from use. Tool distributions include automation. A matching command can be quoted or fail. The report cannot determine review quality or task success from command fragments.
+- **Evidence** distinguishes direct file references, same-session tool directories, session folders and abstentions. The closest reviewed checkout wins. Paths may be relative to a recorded folder. Conflicting directory evidence stays unresolved. Imported benchmark namespaces are filtered. One observation may link to several projects but counts once in the overall total.
+
+### Correct or clear a profile
+
+Choose Confirm, Suppress or Reset under a suggestion. Export the review file and import it locally. Only built-in suggestions and those three choices are accepted. Browser notes remain in that browser. A free-form note can enter the manually selected brief when you copy it. It cannot become an automatic instruction.
+
+```sh
+lab/repo/run deepwiki preferences import ~/Downloads/cmem-review.json --workspace
+lab/repo/run deepwiki preferences list --workspace
+lab/repo/run deepwiki preferences suppress 'Visual review' --workspace
+lab/repo/run deepwiki preferences reset 'Visual review' --workspace
+lab/repo/run deepwiki dashboard --workspace --include-history
+```
+
+Omit `--workspace` from preference commands for the separate portfolio review. Rebuild after changing the scope or review. The SQLite graph stores source references and derived labels. Refresh updates changed evidence, prunes missing sources and retains review choices. A suppressed suggestion remains visible for review and is omitted from the session brief.
+
+`lab/repo/run deepwiki dashboard --workspace --forget` clears that generated report, derived graph and choices. With GitHub connected use `lab/repo/run deepwiki dashboard --forget` for the portfolio. Disconnect removes the managed portfolio report and its reviews. The original local memories and Git checkouts stay intact. Remove any saved copies, browser notes and downloaded reviews separately. A watched profile may be rebuilt while enabled.
+
+Keep files under `$CMEM_REPO_HOME/personal` (default `~/.claude-mem-lab/ri/personal`) private. The HTML includes repository and workspace names, relative paths, record IDs and activity. The graph can still reveal relationships. The report omits raw prompts, command text, source bodies and memory narratives. A copied snapshot cannot be revoked. See the [design review and research](INTELLIGENCE_DESIGN.md) for the rationale and limits.

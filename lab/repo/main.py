@@ -194,10 +194,15 @@ def prior_paths(c, root, q, project):
 
 
 def main():
-    if sys.argv[1:] == ["dashboard"]:
+    args = sys.argv[2:] if sys.argv[1:2] == ["deepwiki"] else sys.argv[1:]
+    if args[:1] == ["preferences"]:
+        from profile_graph import command
+
+        return command(HOME / "personal", args[1:])
+    if args[:1] == ["dashboard"]:
         from personal import main as dashboard
 
-        return dashboard()
+        return dashboard(args[1:])
     if sys.argv[1:2] == ["deepwiki"]:
         from workspace import cli
 

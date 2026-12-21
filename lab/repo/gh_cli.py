@@ -67,7 +67,15 @@ def settings():
     return client, slug
 
 
+def invalidate_profile(home, reviews=False):
+    from profile_graph import forget
+
+    if home == HOME / "github":
+        forget(HOME / "personal", reviews=reviews)
+
+
 def disconnect(home, vault):
+    invalidate_profile(home, reviews=True)
     for path in home.glob("*.sqlite"):
         path.unlink()
     for path in home.glob("build-*"):
@@ -148,6 +156,9 @@ def operate(action, home, api, state, local, deny, args, write, active=lambda: T
     if state["uid"] != user["id"]:
         raise Revoked("GitHub identity changed.")
     catalog = api.catalog()
+    if state.get("selection"):
+        catalog = {k:r for k,r in catalog.items()
+                   if k not in state["selection"] or r["full_name"] == state["selection"][k]}
     if state.get("portfolio"):
         from portfolio import reason
 
@@ -164,6 +175,7 @@ def operate(action, home, api, state, local, deny, args, write, active=lambda: T
         k for k in state["ids"] if k in catalog and not deny(catalog[k]["full_name"])
     ]
     if keep != state["ids"] or set(allowed) != set(state["downloads"]):
+        invalidate_profile(home)
         state["downloads"] = list(allowed)
         state["ids"] = keep
         write()
@@ -172,12 +184,16 @@ def operate(action, home, api, state, local, deny, args, write, active=lambda: T
         ids = choose(catalog, current, deny)
         if ids is None:
             return False
+        if set(ids) != set(state["ids"]):
+            invalidate_profile(home)
         for k in set(state["ids"]) - set(ids):
             purge(home, k)
         state["downloads"] = [
             k for k in ids if catalog[k]["full_name"].lower() not in current
         ]
         state["ids"] = ids
+        state["selection"] = {k:catalog[k]["full_name"] for k in ids}
+        state.pop("portfolio",None)
         write()
         allowed = reconcile(home, ids, catalog, deny, current)
     if action == "list":

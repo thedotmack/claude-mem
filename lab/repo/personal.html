@@ -373,11 +373,15 @@
       annotations = JSON.parse(localStorage.getItem(key) || "{}");
     } catch {}
     const owned = P.filter((p) => p.scope != "checkout"),
+      portfolio = D.localOnly ? P : owned,
       sorted = [...P].sort((a, b) => b.observations - a.observations),
       pairs = P.flatMap((p, i) =>
         p.links
           .filter(
-            ([j]) => i < j && p.scope != "checkout" && P[j].scope != "checkout",
+            ([j]) =>
+              i < j &&
+              (D.localOnly ||
+                (p.scope != "checkout" && P[j].scope != "checkout")),
           )
           .map(([j, v]) => [i, j, v]),
       ).sort((a, b) => b[2] - a[2]);
@@ -386,7 +390,10 @@
         (a, b) => b[1].requests - a[1].requests,
       );
     $("#stamp").textContent =
-      "Private • Local snapshot   /   " + date(D.created);
+      "Private • Local snapshot   /   " +
+      date(D.created) +
+      " • History " +
+      (D.history || "all");
     const card = (s, c = "") =>
         '<section class="card ' + c + '">' + s + "</section>",
       grid = (a, b) => '<div class="grid">' + a + b + "</div>",
@@ -490,53 +497,195 @@
         '</small></div><p id="day">Choose a day to compare observations with session starts.</p>'
       );
     }
-    const suggestions = {
-      "Continuing independently":
-        "Once the scope is clear, carry the work through verification. Ask before any irreversible step.",
-      "Local implementation":
-        "Start with a locally testable version and include a way to verify it.",
-      "Empirical validation":
-        "Establish a baseline, then report the measured change and the limits of the comparison.",
-      "Visual review":
-        "For interface changes, include an inspectable preview and verify narrow screens.",
-      "Pull request follow-through":
-        "Check whether an existing PR needs updating before opening another.",
-      "Review before changing":
-        "For exploratory questions, explain the tradeoffs before changing the implementation.",
-    };
+    const profiles = D.graph.preferences,
+      changes = {};
+    const suggestions = Object.fromEntries(
+      Object.entries(profiles).map(([k, v]) => [k, v.suggestion]),
+    );
+    function accepted(label) {
+      return changes[label] === "reset"
+        ? undefined
+        : changes[label]
+          ? changes[label] === "confirm"
+          : profiles[label].review?.confirmed;
+    }
     function patterns() {
-      const rows = Object.entries(D.requests);
+      if (!Object.keys(profiles).length)
+        return card(
+          '<div class="tag">Working preferences</div><h2>No suggested preferences yet</h2><p>Claude-Mem looks for recurring short requests in the sessions you include. To enable local analysis, rebuild with <code>--include-history</code>. No profile text is sent to a provider by this report.</p>',
+        );
+
+      const rows = Object.entries(profiles).sort(
+        (a, b) => b[1].frequency - a[1].frequency,
+      );
       return card(
-        '<div class="tag">Working preferences · Hypotheses</div><h2>How I would adapt the next session</h2><p>Each count represents a session with matching wording among ' +
+        '<div class="tag">Working preferences · Review</div><h2>How I would adapt the next session</h2><p>Counts use one vote per session across ' +
           n(D.requestSessions) +
-          " sessions with short prompts deduplicated per session. These suggestions are tentative. They grant no permissions.</p>" +
+          " sessions with short prompts. A phrase can be a one-off request. These suggestions grant no permissions.</p>" +
           rows
-            .map(
-              ([label, [count, ids]]) =>
+            .map(([label, v]) => {
+              const approved = accepted(label);
+              const status =
+                approved === true
+                  ? "Confirmed"
+                  : approved === false
+                    ? "Suppressed"
+                    : !v.current
+                      ? "Stale or contradicted"
+                      : v.supported
+                        ? "Repeated pattern"
+                        : "Limited evidence";
+              return (
                 '<div class="line"><div class="row"><b>' +
                 esc(label) +
-                "</b><small>" +
-                n(count) +
-                " sessions</small></div><p>" +
-                esc(annotations["request " + label] || suggestions[label]) +
-                "</p><details><summary>See prompt IDs</summary>" +
-                ids
+                '</b><span class="pill">' +
+                status +
+                "</span></div><small>" +
+                n(v.frequency) +
+                " sessions · " +
+                n(v.days) +
+                " days · " +
+                n(v.counter) +
+                " contrary signals</small>" +
+                "<p>" +
+                esc(annotations["request " + label] || v.suggestion) +
+                "</p>" +
+                "<details><summary>Evidence and controls</summary><p>First match " +
+                esc(v.first || "—") +
+                " · Last match " +
+                esc(v.last || "—") +
+                "<br>Previous 14 days → last 14 days &nbsp; " +
+                v.prior +
+                " → " +
+                v.recent +
+                "</p><small>Matching prompt IDs</small><br>" +
+                v.examples
                   .map((id) => '<span class="pill">#' + esc(id) + "</span>")
                   .join("") +
+                (v.conflicts.length
+                  ? "<p>Recent contrary prompt IDs · " +
+                    v.conflicts.map((x) => "#" + esc(x)).join(", ") +
+                    "</p>"
+                  : "") +
+                '<p>Review the original suggestion</p><div class="note">' +
+                esc(v.suggestion) +
+                "</div>" +
+                ["confirm", "suppress", "reset"]
+                  .map(
+                    (a) =>
+                      '<button class="tint" data-action="' +
+                      a +
+                      '" data-label="' +
+                      esc(label) +
+                      '">' +
+                      a[0].toUpperCase() +
+                      a.slice(1) +
+                      "</button>",
+                  )
+                  .join(" ") +
                 "</details>" +
                 feedback("request " + label) +
-                "</div>",
-            )
-            .join(""),
+                "</div>"
+              );
+            })
+            .join("") +
+          "<p>Review choices stay on this page until you export and import the file. Notes stay in this browser. Only the enrolled workspace review can affect automatic recall with continuity enabled.</p>" +
+          '<button id="export" class="tint" ' +
+          (!Object.keys(changes).length ? "disabled" : "") +
+          ">Export review · " +
+          Object.keys(changes).length +
+          "</button><p><code>lab/repo/run deepwiki preferences import ~/Downloads/cmem-review.json" +
+          (D.localOnly ? " --workspace" : "") +
+          "</code></p><small>Rebuild the dashboard after import. Reset removes a previous choice.</small>",
+      );
+    }
+    function download() {
+      const a = document.createElement("a"),
+        url = URL.createObjectURL(
+          new Blob([JSON.stringify({ version: 1, choices: changes })], {
+            type: "application/json",
+          }),
+        );
+      a.href = url;
+      a.download = "cmem-review.json";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 500);
+    }
+    function projectFacts(p) {
+      return (
+        (p.domains?.length
+          ? "<h3>Topics from project documentation</h3>" +
+            p.domains
+              .map((x) => '<span class="pill">' + esc(x) + "</span>")
+              .join("")
+          : "") +
+        (p.tech?.length
+          ? "<details><summary>Technologies and import evidence</summary>" +
+            p.tech
+              .map(
+                ([label, count]) =>
+                  '<div class="line"><b>' +
+                  esc(label) +
+                  "</b> · " +
+                  n(count) +
+                  " imports<br><small>" +
+                  esc(p.techSources[label] || "") +
+                  "</small></div>",
+              )
+              .join("") +
+            "</details>"
+          : "") +
+        (p.hubs?.length
+          ? "<details><summary>High-impact files</summary><p>Check callers before changing these interfaces.</p>" +
+            p.hubs
+              .map(
+                ([file, v]) =>
+                  '<div class="line">' +
+                  esc(file) +
+                  "<br><small>" +
+                  n(v) +
+                  " direct importers</small></div>",
+              )
+              .join("") +
+            "</details>"
+          : "") +
+        (p.roles && Object.keys(p.roles).length
+          ? "<details><summary>Components by path</summary>" +
+            bars(rank(p.roles)) +
+            "</details>"
+          : "") +
+        (p.weeks?.length
+          ? "<details><summary>Commit history and frequent changes</summary><small>Latest 12 recorded weeks · All contributors</small>" +
+            bars([...p.weeks].sort((a, b) => b[1] - a[1])) +
+            "<p>Frequently touched areas in sampled Git history</p>" +
+            bars(p.hotspots) +
+            "</details>"
+          : "") +
+        (p.decisions?.length
+          ? "<details><summary>Decisions with a file reference</summary>" +
+            p.decisions
+              .map(
+                ([id, d, t]) =>
+                  '<div class="line">#' +
+                  esc(id) +
+                  " · " +
+                  esc(d) +
+                  "<br>" +
+                  esc(t.join(" · ") || "No recognized topic") +
+                  "</div>",
+              )
+              .join("") +
+            "</details>"
+          : "")
       );
     }
     function recent() {
       const hot = sorted
-        .filter((p) => p.scope !== "checkout" && p.recent > 0)
+        .filter((p) => (D.localOnly || p.scope !== "checkout") && p.recent > 0)
         .sort((a, b) => b.recent - a.recent)
         .slice(0, 8);
       return card(
-        '<div class="tag">Portfolio · Recent activity</div><h2>Where attention shifted</h2><p>Observations linked to GitHub projects in the last 14 days compared with the preceding 14. Directory links can include automated work.</p>' +
+        '<div class="tag">Portfolio · Recent activity</div><h2>Where attention shifted</h2><p>Observations linked to portfolio projects in the last 14 days compared with the preceding 14. Directory links can include automated work.</p>' +
           hot
             .map(
               (p) =>
@@ -555,16 +704,33 @@
           feedback("focus"),
       );
     }
+    function inventoryCard() {
+      const languages = {},
+        frameworks = {};
+      for (const p of portfolio) {
+        for (const k of Object.keys(p.langs))
+          languages[k] = (languages[k] || 0) + 1;
+        for (const [k] of p.tech || [])
+          frameworks[k] = (frameworks[k] || 0) + 1;
+      }
+      return card(
+        '<div class="tag">Code evidence</div><h2>What appears across projects</h2><p>Counted once per repository. Language and import matches show availability. They cannot establish preference or authorship.</p>' +
+          bars(rank(languages).slice(0, 6)) +
+          "<h3>Common imports</h3>" +
+          bars(rank(frameworks).slice(0, 6)) +
+          nav("Projects", "Inspect projects"),
+      );
+    }
     function overview() {
       let [i, j, v] = pairs[0] || [],
-        [topic, t] = topics[0],
+        [topic, t] = topics[0] || [],
         mean = D.calls / Math.max(1, D.recorded);
       return (
         metrics([
           [
-            "GitHub portfolio",
-            n(owned.length),
-            n(owned.filter((p) => p.files).length) + " with indexed files",
+            D.localOnly ? "Local projects" : "GitHub portfolio",
+            n(portfolio.length),
+            n(portfolio.filter((p) => p.files).length) + " with indexed files",
           ],
           ["Sessions", n(D.sessions), n(D.recorded) + " with tool records"],
           [
@@ -589,18 +755,28 @@
                 : "<h2>No exact matches found</h2>"),
             "accent",
           ),
-          card(
-            '<div class="tag">Workflow · Observed</div><h2 style="margin-top:12px">The median session has ' +
-              n(D.median) +
-              " recorded calls</h2><p>The mean is " +
-              mean.toFixed(1) +
-              " across sessions with tool records. The ten busiest account for " +
-              pct(D.topTen, D.calls) +
-              " of all recorded calls.</p>" +
-              nav("Workflow", "Compare usage"),
-          ),
+          D.recorded === 0
+            ? inventoryCard()
+            : card(
+                '<div class="tag">Workflow · Observed</div><h2 style="margin-top:12px">The median session has ' +
+                  n(D.median) +
+                  " recorded calls</h2><p>The mean is " +
+                  mean.toFixed(1) +
+                  " across sessions with tool records. The ten busiest account for " +
+                  pct(D.topTen, D.calls) +
+                  " of all recorded calls.</p>" +
+                  nav("Workflow", "Compare usage"),
+              ),
         ) +
-        grid(patterns(), recent()) +
+        grid(
+          patterns(),
+          D.recorded
+            ? recent()
+            : card(
+                "<h2>Start with the code</h2><p>Use Projects to explore indexed files, import hubs and change history. A lack of session data limits what I can infer about how you work.</p>" +
+                  nav("Projects", "Explore architecture"),
+              ),
+        ) +
         grid(
           card(
             "<h2>Memory activity</h2><small>Observations per recorded day · Includes automated activity</small>" +
@@ -623,8 +799,14 @@
           card(
             "<h2>How much can I place?</h2><p>" +
               n(D.linked) +
-              " observations mention a path inside an indexed checkout. Session directories account for another " +
-              n(D.attributed - D.linked) +
+              " observations cite files. Another " +
+              n(D.provenance.tool || 0) +
+              " link by a tool directory and " +
+              n(D.provenance.session || 0) +
+              " by a session directory. Directory links provide workspace context only. Git confirmed " +
+              n(D.aliases) +
+              " linked worktrees. Known evaluation collections excluded · " +
+              n(D.corpus) +
               '.</p><div class="bar"><i style="width:' +
               pct(D.attributed, D.observations) +
               '"></i></div><p>' +
@@ -724,6 +906,7 @@
             n(p.commits || 0) +
             " sampled non-merge commits from the newest indexed copy.</p>"
           : "") +
+        projectFacts(p) +
         "<h3>Memory anchors</h3><p>" +
         n(p.observations) +
         " observations, including " +
@@ -805,7 +988,13 @@
         .filter((i) => {
           let p = P[i];
           return (
-            (p.name + " " + Object.keys(p.langs).join(" "))
+            [
+              p.name,
+              ...Object.keys(p.langs),
+              ...(p.domains || []),
+              ...(p.tech || []).map((t) => t[0]),
+            ]
+              .join(" ")
               .toLowerCase()
               .includes(search.toLowerCase()) &&
             {
@@ -889,7 +1078,13 @@
             "<h2>Session sources</h2>" +
               bars(rank(D.sources)) +
               "<h3>Skills in the local index</h3><p>Only explicit Skill events in sampled transcripts are counted. This sample is too small to rank preferences.</p>" +
-              bars(rank(D.skills)),
+              bars(rank(D.skills)) +
+              (D.installed?.skills
+                ? "<h3>Installed locally</h3><p>Skill folders under Claude, Codex and Agents, plus registered Claude plugins. Presence is separate from usage.</p>" +
+                  [...Object.keys(D.installed.skills), ...D.installed.plugins]
+                    .map((k) => '<span class="pill">' + esc(k) + "</span>")
+                    .join("")
+                : "<p>To include installed skills and Claude plugins, rebuild with <code>--installed</code>.</p>"),
           ),
         ) +
         grid(
@@ -904,10 +1099,10 @@
               feedback("workflow"),
           ),
           card(
-            "<h2>Languages across projects</h2><p>Number of GitHub projects containing each language by extension. A repository can count more than once.</p>" +
+            "<h2>Languages across projects</h2><p>Number of portfolio projects containing each language by extension. A repository can count more than once.</p>" +
               bars(
                 rank(
-                  owned.reduce((a, p) => {
+                  portfolio.reduce((a, p) => {
                     for (let l of Object.keys(p.langs)) a[l] = (a[l] || 0) + 1;
                     return a;
                   }, {}),
@@ -943,16 +1138,37 @@
                     l +
                     "</span><b>" +
                     n(v) +
-                    " / " +
-                    n(D.available[k]) +
+                    (D.available[k] == null
+                      ? " in scope"
+                      : " / " + n(D.available[k])) +
                     "</b></div>",
                 )
                 .join("") +
-              "<p>Included / available. Exclusions, sensitive categories, missing session links and prompt filters affect these counts. Synced history and automated runs may appear. No raw messages, command text or source bodies are embedded.</p>" +
+              "<p>History · " +
+              esc(D.history || "all") +
+              ". Counts use included rows. Portfolio mode also shows available totals. Exclusions, sensitive categories, missing session links and prompt filters affect these counts. Synced history and automated runs may appear. No raw messages, command text or source bodies are embedded.</p>" +
               feedback("coverage"),
           ),
           card(
-            "<h2>Evidence rules</h2><p><b>Path matches.</b> The closest indexed checkout wins. Relative paths resolve against the session directory. A record may touch several checkouts.</p><p><b>Code matches.</b> Exact source fingerprints in two to eight project groups with at least three indexed symbols. Only JavaScript, TypeScript and Python are parsed. Index dates may differ. Templates and vendor code can contribute.</p><p><b>Topic matches.</b> Keyword matches in prompts up to 600 characters deduplicated per session, summary requests and observation titles. Markup, repeated text and some automated prompts are filtered. Authors cannot always be identified. These are clues about recorded work, not proof of personal preferences. IDs refer to local Claude-Mem rows.</p><p><b>Corrections.</b> Browser notes are local annotations. Delete this snapshot to remove the export. Use the original memory controls to change underlying records.</p>",
+            "<h2>Graph and provenance</h2><p>" +
+              n(D.graph.links) +
+              " evidence links · " +
+              n(D.graph.updated) +
+              " added or revised · " +
+              n(D.graph.removed) +
+              " removed in the last refresh.</p><p>Same-sample attribution before and after worktree and tool matching · " +
+              n(D.provenance.baseline || 0) +
+              " → " +
+              n(D.attributed) +
+              ". This is coverage, not accuracy.</p><p>Where an absolute path was also available, the tool directory matched in " +
+              n(D.agreement.toolAgrees || 0) +
+              " of " +
+              n(D.agreement.toolTotal || 0) +
+              " observations. Session directories agreed in " +
+              n(D.agreement.cwdAgrees || 0) +
+              " of " +
+              n(D.agreement.cwdTotal || 0) +
+              ".</p><h2>Evidence rules</h2><p><b>Path matches.</b> The closest indexed checkout wins. Relative paths resolve against the session directory. When a file is unavailable, the tool and session directories must agree if both are known. Known evaluation namespaces are excluded from personal learning. A record may touch several checkouts.</p><p><b>Code matches.</b> Exact source fingerprints in two to eight project groups with at least three indexed symbols. Only JavaScript, TypeScript and Python are parsed. Index dates may differ. Templates and vendor code can contribute.</p><p><b>Topic matches.</b> Keyword matches in prompts up to 600 characters deduplicated per session, summary requests and observation titles. Markup, repeated text and some automated prompts are filtered. Authors cannot always be identified. A repeated pattern needs five sessions across three dates, a match within 60 days newer than any contrary signal and fewer than one contrary signal per four matches. These are descriptive grades, not probabilities. IDs refer to local Claude-Mem rows.</p><p><b>Corrections.</b> Browser notes are local annotations. Delete this snapshot to remove the export. Use the original memory controls to change underlying records.</p>",
           ),
         ) +
         '<h2>Topic evidence</h2><div class="grid">' +
@@ -982,7 +1198,8 @@
     function prepare() {
       const choices = $("#choices");
       choices.replaceChildren();
-      for (const label of Object.keys(D.requests)) {
+      for (const label of Object.keys(profiles)) {
+        if (accepted(label) === false) continue;
         const row = document.createElement("label"),
           box = document.createElement("input");
         box.type = "checkbox";
@@ -1020,6 +1237,7 @@
         Workflow: workflow,
         Evidence: sources,
       }[tab]();
+      if ($("#export")) $("#export").onclick = download;
       if (tab === "Projects") {
         list();
         $("#query").oninput = (e) => {
@@ -1038,10 +1256,15 @@
     }
     document.addEventListener("click", (e) => {
       let el = e.target.closest(
-        "[data-tab],[data-project],[data-day],[data-note],[data-remove]",
+        "[data-tab],[data-project],[data-day],[data-note],[data-remove],[data-action]",
       );
       if (!el) return;
       let a = el.dataset;
+      if (a.action && Object.hasOwn(profiles, a.label)) {
+        changes[a.label] = a.action;
+        render();
+        return;
+      }
       if (a.day) {
         $("#day").textContent =
           a.day +

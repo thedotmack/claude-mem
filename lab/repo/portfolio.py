@@ -112,6 +112,7 @@ def run():
         remote = {k: v for k, v in remote.items() if k in state["downloads"]}
     if not set(state["ids"]) <= remote.keys():
         raise Problem("Review previous scope before changing selection.")
+    state.pop("selection", None)
     state["portfolio"] = {k: r["full_name"] for k, r in remote.items()}
     state["ids"] = state["downloads"] = list(remote)
     save(BASE / "grant.json", state)
