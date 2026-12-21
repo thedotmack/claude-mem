@@ -78,7 +78,9 @@ def load(m, scope, cutoff):
         )
     )
     history = defaultdict(list)
-    for row in records(m, cutoff, scope.known, scope.safe, selected=set(scope.roots)):
+    for row in records(
+        m, cutoff, scope.known, scope.safe, selected=set(scope.roots), historical=True
+    ):
         root, oid, _, uid, at, *_ = row
         thread = threads.get(uid)
         if not thread or thread.root != root or at <= thread.start or oid not in clocks:
@@ -86,7 +88,7 @@ def load(m, scope, cutoff):
         available = max(at, clocks[oid])
         if available >= cutoff:
             continue
-        fields = links(row, scope.known, scope.safe)
+        fields = links(row, scope.known, scope.safe, distinguish_edits=True)
         if fields:
             history[root].append(
                 Event(uid, oid, at, available, tuple(sorted(fields.items())))

@@ -518,7 +518,8 @@ const shell = `<style>
       <p>
         Choose which working preferences to include. Review your corrections
         before copying. This local brief contains no repository names, paths or
-        record IDs unless you added them to a correction.
+        record IDs unless you added them to a correction. Selections last until
+        you reload or switch profiles.
       </p>
       <div id="choices"></div>
       <textarea
@@ -760,7 +761,7 @@ export function mountProfile(root, D, options = {}) {
       const rows = fileLocations(ref, receipt);
       if (!rows.length) return "";
       return (
-        '<div class="line mappedFiles" data-locations-for="' + ref + '"><b>In the selected checkout</b><p><small>These paths matched the file map when it was built. The contents may have changed.</small></p>' +
+        '<div class="line mappedFiles" data-locations-for="' + ref + '"><b>In the selected checkout</b><p><small>These paths matched the file map when it was built. The session may have started elsewhere and the contents may have changed.</small></p>' +
         rows.map(([i, j]) => fileButton(i, j, P[i].map.files[j])).join("") +
         "</div>"
       );
@@ -1171,7 +1172,7 @@ export function mountProfile(root, D, options = {}) {
       }
       const dominant = row.cues.find(cue => cue.alone > total / 2);
       return {
-        dependsOnLegacy: row.legacyOnly > 0 && row.mainSupported === false,
+        dependsOnLegacy: row.mainSupported === false,
         summary: dominant && total > 1 ? '<p class="wordingSummary">' + n(dominant.alone) + " of " + n(total) +
           " sessions matched only the “" + esc(dominant.name) + "” category.</p>" : "",
         detail: '<div class="requestWording"><b>What matched</b>' +
@@ -2828,6 +2829,17 @@ export function mountProfile(root, D, options = {}) {
       laterVisible = (v) => v.origin && v.later && !isHidden(v.later.ref),
       matchedReason = (v) => v.note && v.matched?.length && v.origin === "selected";
     function decisionLocation(v) {
+      if (v.origin === "unverified") return "Recording checkout unknown · A file reference alone cannot identify where a session started.";
+      if (v.origin === "other-project" && Number.isInteger(v.startProject) && Number.isInteger(v.project) && P[v.startProject]) {
+        return 'Session started in <button class="tint" data-project="' + v.startProject + '">' +
+          esc(P[v.startProject].name) + '</button>. The referenced files are in <button class="tint" data-project="' +
+          v.project + '">' + esc(P[v.project].name) +
+          '</button>. The starting folder alone cannot establish a dependency.';
+      }
+      if (v.differentCheckout) {
+        const source = v.origin === "linked" ? "a linked Git worktree" : v.origin === "sibling" ? "another indexed checkout" : "the selected checkout";
+        return "Recorded in " + source + " · The files belong to a different checkout. Verify both copies before reusing this decision.";
+      }
       if (v.origin === "linked") return "Linked Git worktree · This record came from another checkout. Its files were not scanned for this view.";
       if (v.origin === "sibling") return "Other indexed checkout · Verify the active version before reusing this decision.";
       if (v.origin !== "selected") return "Recording checkout unverified · Rebuild this profile to compare paths.";
@@ -2837,6 +2849,8 @@ export function mountProfile(root, D, options = {}) {
     }
     function decisionView() {
       const subset = decisions.filter(activeDecision);
+      const cross = subset.filter(v => v.origin === "other-project" && P[v.startProject]);
+      const pairs = new Set(cross.map(v => v.startProject + "/" + v.project));
       return (
         metrics([
           [
@@ -2864,7 +2878,11 @@ export function mountProfile(root, D, options = {}) {
           '<div class="tag">Historical decisions · Local only</div><h2>Why did we do it this way?</h2><p>Search a feature, project or path. These are recorded decisions, which may have changed. A later mention is a reason to check the current implementation.</p>' +
             '<p id="checkoutBasis"><b>' +
             n(subset.filter(v => v.origin === "linked" || v.origin === "sibling").length) +
-            ' from other checkouts.</b> Identical paths can refer to different code. The file map shows the selected checkout. Later activity requires the same recorded checkout.</p>' +
+            ' from other copies of the same project. ' +
+            (cross.length ? n(cross.length) + ' from sessions that started in a different project (' + n(pairs.size) +
+              (pairs.size === 1 ? ' project pair). ' : ' project pairs). ') : '') +
+            n(subset.filter(v => v.origin === "unverified" || !v.origin).length) +
+            ' with an unknown recording checkout.</b> Identical paths can refer to different code. Later activity requires the same recording checkout, file checkout and path.</p>' +
             '<div class="row"><label class="resumeControl">Search decisions<input id="decisionSearch" type="search" value="' +
             esc(decisionSearch) +
             '" placeholder="Feature, file or record number"></label>' +
@@ -2887,6 +2905,8 @@ export function mountProfile(root, D, options = {}) {
               ["why", "With a possible reason"],
               ["matched", "Reason and matching local path"],
               ["elsewhere", "From other checkouts"],
+              ["other-project", "Session started in another project"],
+              ["unverified", "Recording checkout unknown"],
               ["later", "With later activity"],
               ["missing", "At least one path missing"],
             ]
@@ -2928,6 +2948,8 @@ export function mountProfile(root, D, options = {}) {
           (decisionMode === "why" && !v.note) ||
           (decisionMode === "matched" && !matchedReason(v)) ||
           (decisionMode === "elsewhere" && v.origin !== "linked" && v.origin !== "sibling") ||
+          (decisionMode === "other-project" && v.origin !== "other-project") ||
+          (decisionMode === "unverified" && v.origin && v.origin !== "unverified") ||
           (decisionMode === "later" && !laterVisible(v)) ||
           (decisionMode === "missing" && v.indexed.length === v.paths.length)
         )
@@ -2936,6 +2958,7 @@ export function mountProfile(root, D, options = {}) {
           v.title,
           v.note?.text,
           P[v.project].name,
+          v.origin === "other-project" ? P[v.startProject]?.name : "",
           "#" + v.ref,
           ...v.paths,
         ]
@@ -2961,7 +2984,7 @@ export function mountProfile(root, D, options = {}) {
             " · " +
             esc(P[v.project].name) +
             (v.note ? " · Reason" : "") +
-            (v.origin === "linked" ? " · Worktree" : v.origin === "sibling" ? " · Other copy" : "") +
+            (v.origin === "linked" ? " · Worktree" : v.origin === "sibling" ? " · Other copy" : v.origin === "unverified" ? " · Checkout unknown" : v.origin === "other-project" ? " · Started in " + esc(P[v.startProject]?.name || "another project") : "") +
             "</small>" +
             esc(v.title) +
             "</span><b>→</b></button>",
@@ -4619,6 +4642,9 @@ export function mountProfile(root, D, options = {}) {
     }
     function prepare() {
       const choices = $("#choices");
+      // Keep only still-eligible choices while this profile stays mounted.
+      // A remount or change of profile starts with an empty brief.
+      const prior = new Set(Array.from(choices.querySelectorAll(":checked"), el => el.value));
       choices.replaceChildren();
       for (const label of Object.keys(profiles)) {
         if (
@@ -4631,6 +4657,7 @@ export function mountProfile(root, D, options = {}) {
           box = document.createElement("input");
         box.type = "checkbox";
         box.value = label;
+        box.checked = prior.has(label);
         box.style.minWidth = "0";
         row.style.display = "block";
         row.append(box, " " + label);

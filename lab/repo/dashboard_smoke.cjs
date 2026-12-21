@@ -610,9 +610,15 @@ async function verify(browser, width, bundle) {
     await preferenceMenu.getByText("Confirmed by you").waitFor();
     assert.deepEqual(edits.at(-1).choices, { "Visual review": "confirm" });
     assert.equal(await page.locator("#choices input").count(), 1);
+    await page.click("#brief > summary");
+    await page.check("#choices input");
+    const selectedBrief = await page.inputValue("#text");
+    assert.match(selectedBrief, /Test narrow screens/);
     const beforeExamples = previews.length;
     await page.getByText("Try a saved preference").click();
     await active("Resume");
+    assert.equal(await page.inputValue("#text"), selectedBrief);
+    assert.ok(await page.isChecked("#choices input"));
     await page.selectOption("#preferenceExample", {label: "Visual review"});
     assert.equal(await page.inputValue("#previewPrompt"), "Adjust the dashboard layout");
     assert.equal(previews.length, beforeExamples);
@@ -804,6 +810,15 @@ async function verify(browser, width, bundle) {
     assert.equal(await page.locator("#choices input").count(), 0);
     assert.equal(edits.length, saved);
     await fits();
+    // Mixed sessions can rely on additional legacy dates even when every
+    // session also has a main-thread match.
+    Object.assign(portfolio.practiceCoverage["Visual review"].wording, { main: 6, legacyOnly: 0 });
+    await page.goBack();
+    await bridge.waitFor();
+    assert.match(await choice.innerText(), /below the evidence threshold/);
+    await page.goForward();
+    await active("Overview");
+    await notice.waitFor({state: "detached"});
     // A changed project attribution invalidates the entire summary.
     portfolio.citations.o9102.projects = [1];
     delete portfolio.citations.p9001.wording;

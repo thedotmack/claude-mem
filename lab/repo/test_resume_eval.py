@@ -142,6 +142,7 @@ class Unpinned(unittest.TestCase):
         classify.assert_called_once_with("Continue")
         result = report(replay(threads, history, cutoff))
         self.assertEqual(result["all"]["threads"], 2)
+        self.assertEqual(result["all"]["with_edit"], 2)
         self.assertEqual(result["generic_continue"]["threads"], 1)
         self.assertEqual(result["unique_first_set"]["threads"], 1)
         self.assertEqual(result["other_projects"]["threads"], 0)

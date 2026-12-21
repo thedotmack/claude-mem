@@ -185,10 +185,20 @@ def request_revision(c, m, selected, permitted, now):
 
 
 def records(
-    m, now, checkouts, permitted, *, obs=None, selected=None, parent_history=False
+    m,
+    now,
+    checkouts,
+    permitted,
+    *,
+    obs=None,
+    selected=None,
+    parent_history=False,
+    historical=False,
 ):
     """Filter sessions before reading linked source rows. Do not infer a cwd from a name."""
-    nested = checkout_boundary()
+    # Historical diagnostics must not use a later Git directory to interpret
+    # a recorded event. They still enforce the authorized inventory and filters.
+    nested = (lambda root, folder: False) if historical else checkout_boundary()
 
     @lru_cache(maxsize=2048)
     def match(path):
@@ -315,7 +325,7 @@ def records(
             )
 
 
-def links(row, checkouts, permitted):
+def links(row, checkouts, permitted, *, distinguish_edits=False):
     root, _, _, _, _, _, kind, cwd, reads, edits = row
     result = {}
     for field, role in [(reads, "reference"), (edits, "edit")]:
@@ -334,7 +344,11 @@ def links(row, checkouts, permitted):
                 or len(str(p)) > 240
             ):
                 return {}
-            result[str(p)] = "decision" if kind == "decision" else role
+            result[str(p)] = (
+                "decision"
+                if kind == "decision" and not (distinguish_edits and role == "edit")
+                else role
+            )
     return result if len(result) <= 24 else {}
 
 

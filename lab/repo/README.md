@@ -468,6 +468,8 @@ The panel shows up to six examples across projects. A project with several copie
 
 ### Look up an earlier decision
 
+To see work spanning two projects, set **Evidence** to **Session started in another project**. The result links the starting project and the project whose files appeared in the observation. Search either name. A shared workspace or parent directory can explain the link. Inspect the record before assuming the code depends on the other project. **Recording checkout unknown** keeps records without an identifiable starting checkout out of later-activity comparisons.
+
 To investigate past design choices locally, run the following in the development checkout. Omit `--workspace` for the separately reviewed GitHub portfolio. Include `--all-indexed` there only if you want other local groups and unassigned history in scope.
 
 ```sh

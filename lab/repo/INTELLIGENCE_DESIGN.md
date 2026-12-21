@@ -109,6 +109,10 @@ The installed worker needs no new Python process to save a preference. Tests cov
 
 ## Separate histories for linked worktrees
 
+Use the recorded session directory for the recording checkout and each literal file reference for the destination checkout. A linked worktree can refer to a file in another copy. Match later evidence only if both identities and the relative path agree. When no recording checkout can be established, mark it unknown and withhold later comparisons and current-file confirmation. Seeing the same filename in the selected index is a weaker observation. The index can show it separately.
+
+Repeated request wording across different turns can refer to different projects. Retain every eligible turn for these links and group the resulting evidence by project and session. Lifetime wording totals still deduplicate identical requests within a session. A session can contain both main-thread and unattributed evidence. Show a warning whenever removing unattributed support drops a suggestion below threshold, even if every session had a main-thread request.
+
 A project can have many active and historical copies. A project and filename match can join unrelated decisions. The evidence graph therefore stores a pseudonymous checkout identity and the relationship to the indexed copy. A later reference requires the same recording checkout and path. Reported failure and follow-up pairs also require the same checkout. Reject mixed records for these purposes. A linked worktree stays outside the index until explicitly enrolled.
 
 The interactive view distinguishes records from the selected checkout, another indexed copy and a registered worktree. For a same-checkout path, verify file type, symlinks, mtime, inode and size against the index at generation time. No file content is needed for this test. A path match cannot prove that the code still follows an old decision. Neither this check nor a recorded reason can enable prompt delivery.

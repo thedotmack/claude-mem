@@ -189,6 +189,116 @@ class DecisionEvidence(unittest.TestCase):
         self.assertNotIn("later", item)
         self.m.execute("insert into observation_files values('/repo/adapter.py',1)")
         self.assertEqual(rows(), [])
+        self.m.execute(
+            "delete from observation_files where observation_id=1 and path='adapter.py'"
+        )
+        self.m.execute("update sdk_sessions set cwd='/registered' where id=1")
+        [linked] = rows()
+        self.assertEqual(linked["origin"], "linked")
+        self.assertTrue(linked["differentCheckout"])
+        self.assertNotIn("later", linked)
+        self.assertNotIn("/registered", json.dumps(linked))
+
+    def test_cross_project_sessions_have_separate_start_and_destination_evidence(self):
+        graph = sqlite3.connect(":memory:")
+        self.addCleanup(graph.close)
+        initialize(graph)
+        self.m.execute(
+            "update observation_files set path='/repo/adapter.py' where observation_id=1"
+        )
+        for cwd, expected in (
+            ("/other/sub", "other-project"),
+            ("/parent", "unverified"),
+        ):
+            projects = [
+                dict(
+                    key=k,
+                    scope="local",
+                    sessions=0,
+                    evidence=[],
+                    observations=0,
+                    direct=0,
+                    prior=0,
+                    recent=0,
+                )
+                for k in ("start", "target")
+            ]
+            self.m.execute("update sdk_sessions set cwd=? where id=1", (cwd,))
+            stage = Staging(graph)
+            with patch("personal.time.time", return_value=NOW / 1000):
+                data = gather(
+                    self.m,
+                    projects,
+                    {"/repo": 1, "/other": 0},
+                    set(),
+                    [],
+                    titles=True,
+                    decision_notes=True,
+                    stage=stage,
+                )
+            stage.finish(NOW)
+            [item] = data["decisionHistory"]["items"]
+            self.assertEqual(item["origin"], expected)
+            self.assertEqual(item["project"], 1)
+            self.assertEqual(
+                item.get("startProject"), 0 if expected == "other-project" else None
+            )
+            self.assertNotIn("later", item)
+            self.assertNotIn(cwd, json.dumps(item))
+            links = graph.execute(
+                "select object from evidence where relation='session started in'"
+            ).fetchall()
+            self.assertEqual(links, [("start",)] if expected == "other-project" else [])
+
+    def test_identical_wording_in_different_turns_retains_both_project_links(self):
+        from insights import practice_coverage
+
+        self.m.execute("alter table user_prompts add column prompt_number")
+        self.m.execute("alter table observations add column prompt_number")
+        self.m.execute("delete from sdk_sessions where id<>1")
+        self.m.execute(
+            "update user_prompts set session_db_id=1, prompt_number=id, prompt_text='show screenshots',created_at_epoch=?+id*100,submitted_by_agent_id=''",
+            (NOW - 1000,),
+        )
+        self.m.execute(
+            "update observations set memory_session_id='m1',prompt_number=id,created_at_epoch=?+id*100+5",
+            (NOW - 1000,),
+        )
+        self.m.execute(
+            "update observation_files set path='/other/view.py' where observation_id=2"
+        )
+        self.m.execute("delete from observations where id=3")
+        projects = [
+            dict(
+                key=key,
+                scope="local",
+                sessions=0,
+                evidence=[],
+                observations=0,
+                direct=0,
+                prior=0,
+                recent=0,
+            )
+            for key in ("one", "two")
+        ]
+        graph = sqlite3.connect(":memory:")
+        self.addCleanup(graph.close)
+        initialize(graph)
+        stage = Staging(graph)
+        with patch("personal.time.time", return_value=NOW / 1000):
+            stats = gather(
+                self.m, projects, {"/repo": 0, "/other": 1}, set(), [], stage=stage
+            )
+        self.assertEqual(stats["prompts"], 1)
+        self.assertEqual(
+            stage.finish(NOW)["preferences"]["Visual review"]["frequency"], 1
+        )
+        coverage = practice_coverage(graph, projects, NOW)["Visual review"]
+        self.assertEqual(
+            (coverage["sessions"], coverage["multiple"], coverage["projects"]),
+            (1, 1, 2),
+        )
+        self.assertEqual([p["requestSessions"] for p in projects], [1, 1])
 
     def test_file_map_links_require_the_same_checkout_and_a_current_map(self):
         graph = sqlite3.connect(":memory:")

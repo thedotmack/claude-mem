@@ -179,10 +179,12 @@ There were 485 eligible threads in 18 project groups. Only 102 had earlier same-
 | Rule at up to 100 earlier streams | Offers | First file | Non-root folder | Any file in first hour | Edited in first hour |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Most recent reference | 102 | 8 | 46 | 13 | 1 |
-| Most recent edit | 88 | 0 | 10 | 4 | 0 |
+| Most recent edit | 88 | 1 | 12 | 5 | 0 |
 | Most recurring edit or decision | 17 | 0 | 0 | 3 | 0 |
 
-With zero earlier streams every rule abstained. With caps of 10, 25, 50 and 100 the latest reference found 8/102 first files each time (7.8%, Wilson 95% interval 4.0% to 14.7%). The other rules had no exact first-file hits at any cap. Counting a checkout and initial file set only once reduced the latest-reference result to 2/91 (2.2%, 0.6% to 7.7%). On the short openings it was 1/21. Keep file selection under user control. Even a correctly guessed folder may contain many unrelated tasks.
+With zero earlier streams every rule abstained. With caps of 10, 25, 50 and 100 the latest reference found 8/102 first files each time (7.8%, Wilson 95% interval 4.0% to 14.7%). Counting a checkout and initial file set only once reduced the latest-reference result to 2/91 (2.2%, 0.6% to 7.7%). On the short openings it was 1/21. Keep file selection under user control. Even a correctly guessed folder may contain many unrelated tasks.
+
+The first replay missed edits inside decision observations. The corrected replay distinguishes read paths from modified paths within a decision. A paired check against the same data and cutoff raised threads with a first-hour edit from 39 to 41. Last-edit predictions found one first file at each nonzero cap, on 61, 86, 88 and 88 offers respectively. The previous 0/88 becomes 1/88 (1.1%, Wilson 95% interval 0.2% to 6.2%). No last-edit suggestion matched an edit in the first hour. The recurring-file rule still had zero first-file matches.
 
 ## 7. What does history outside the current project contribute?
 

@@ -122,7 +122,7 @@ def check_locations(c, item, root):
         if not row:
             continue
         item["indexed"].append(name)
-        if item["origin"] != "selected":
+        if item["origin"] != "selected" or item.get("differentCheckout"):
             continue
         try:
             rel = Path(name)
@@ -157,18 +157,28 @@ class Decisions:
         *,
         checkout=None,
         origin="selected",
+        destination=None,
+        start_project=None,
     ):
         # An origin is evidence about the recording location. It never enrolls a checkout.
-        if origin not in ("linked", "sibling", "selected"):
+        if origin not in (
+            "linked",
+            "sibling",
+            "selected",
+            "unverified",
+            "other-project",
+        ):
             return
         # All paths must have passed the report's scope and privacy checks.
         if not session or not 1 <= len(names) <= 12:
             return
         if not all(eligible(Path(p)) and Path(p).suffix for p in names):
             return
-        for path in names:
-            records = self.by_path[project, checkout, path]
-            records[session] = max(records.get(session, ()), (at, ref, kind))
+        destination = destination or checkout
+        if origin != "unverified":
+            for path in names:
+                records = self.by_path[project, checkout, destination, path]
+                records[session] = max(records.get(session, ()), (at, ref, kind))
         if kind != "decision" or not eligible_title(title):
             return
         self.available += 1
@@ -176,13 +186,35 @@ class Decisions:
             return
         self.by_project[project] += 1
         self.rows.append(
-            (project, ref, at, session, title, sorted(names), checkout, origin)
+            (
+                project,
+                ref,
+                at,
+                session,
+                title,
+                sorted(names),
+                checkout,
+                origin,
+                destination,
+                start_project,
+            )
         )
 
     def finish(self, m, projects, stage):
         notes = details(m, {row[1]: row[4] for row in self.rows})
         decisions = []
-        for project, ref, at, sid, title, names, checkout, origin in self.rows:
+        for (
+            project,
+            ref,
+            at,
+            sid,
+            title,
+            names,
+            checkout,
+            origin,
+            destination,
+            start_project,
+        ) in self.rows:
             key = projects[project]["key"]
             subject = "observation/" + str(ref)
             item = {
@@ -193,6 +225,21 @@ class Decisions:
                 "paths": names,
                 "origin": origin,
             }
+            if checkout and destination != checkout:
+                item["differentCheckout"] = True
+            if origin == "other-project" and start_project is not None:
+                item["startProject"] = start_project
+                if stage:
+                    stage.add(
+                        "observation",
+                        ref,
+                        subject,
+                        "session started in",
+                        projects[start_project]["key"],
+                        sid,
+                        at,
+                        basis="recorded folder",
+                    )
             if stage and checkout:
                 stage.add(
                     "observation",
@@ -229,14 +276,14 @@ class Decisions:
                         subject,
                         "mentions path",
                         identifier("file", key + "/" + path)
-                        if origin == "selected"
-                        else identifier("checkout-file", str(checkout) + "/" + path),
+                        if origin == "selected" and checkout == destination
+                        else identifier("checkout-file", str(destination) + "/" + path),
                         sid,
                         at,
                         basis="file",
                     )
                 for other, (stamp, oid, kind) in self.by_path[
-                    project, checkout, path
+                    project, checkout, destination, path
                 ].items():
                     if stamp <= at or other == sid:
                         continue

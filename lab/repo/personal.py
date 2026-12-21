@@ -715,6 +715,13 @@ def gather(
                 if file:
                     example = (file, title)
             checkout = example_roots.pop(oid, None)
+            # A file's absolute path can point out of the recording worktree.
+            # Keep the source separate from the destination of the reference.
+            recording = (
+                locate(session_dir, allowed)
+                if session_project is not None and unique.get(mid) == 1
+                else None
+            )
             if (
                 decisions
                 and example
@@ -724,10 +731,14 @@ def gather(
             ):
                 project = next(iter(targets))
                 origin = (
-                    "linked"
-                    if checkout in aliases
+                    "unverified"
+                    if not recording
+                    else "other-project"
+                    if session_project != project
+                    else "linked"
+                    if recording in aliases
                     else "sibling"
-                    if representatives and representatives.get(project) != checkout
+                    if representatives and representatives.get(project) != recording
                     else "selected"
                 )
                 decisions.observe(
@@ -738,7 +749,11 @@ def gather(
                     kind,
                     title,
                     decision_files.pop(oid, ()),
-                    checkout=identifier("checkout", checkout),
+                    checkout=identifier("checkout", recording) if recording else None,
+                    destination=identifier("checkout", checkout),
+                    start_project=session_project
+                    if origin == "other-project"
+                    else None,
                     origin=origin,
                 )
             insight.observe(
@@ -751,7 +766,7 @@ def gather(
                 example=example
                 if oid not in ineligible and oid not in unresolved
                 else None,
-                checkout=checkout,
+                checkout=(recording, checkout),
             )
         methods[method] += 1
         if stage and (kind in ("decision", "bugfix", "feature", "refactor") or targets):
@@ -959,11 +974,6 @@ def gather(
         if not repeated:
             seen[key] = signals(normalized)
         insight.practice(sid, at, pid, seen[key])
-        if repeated:
-            continue
-        capture["legacy" if legacy_marker else "main"] += 1
-        latest_request = max(latest_request, at or 0)
-        request_sessions.add(sid)
         for label, sign in seen[key].items():
             if stage:
                 stage.add(
@@ -979,6 +989,14 @@ def gather(
                 )
             if sign == 1:
                 matches[label].setdefault(sid, pid)
+        if repeated:
+            # Reusing wording does not erase a distinct turn's project link.
+            # Do not count a second goal or duplicate the wording statistics.
+            insight.request(sid, num, at, pid, (), text)
+            continue
+        capture["legacy" if legacy_marker else "main"] += 1
+        latest_request = max(latest_request, at or 0)
+        request_sessions.add(sid)
         prompts += 1
         prompt_topics = []
         for rule, t in rules:
