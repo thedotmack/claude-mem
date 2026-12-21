@@ -76,17 +76,60 @@ function stageBeside(destination: string) {
   mkdirSync(parent, { recursive: true });
   const canonical = realpathSync(parent);
   const scratch = mkdtempSync(join(canonical, '.cm-'));
-  const identity = directoryId(scratch);
-  const owned = () => isDeepStrictEqual(identity, directoryId(scratch));
+  const staged = join(scratch, 'new');
+  const backup = join(scratch, 'old');
+  const directories = new Map<string, bigint[] | null>();
+  const watch = (path: string) => directories.set(path, directoryId(path));
+  watch(scratch);
+  mkdirSync(staged);
+  watch(staged);
+  // Parents precede their children. Do not inspect a child through a
+  // replaced parent, even if a dependency failed before the next check.
+  const matches = (path: string) => {
+    const id = directories.get(path);
+    if (id === null) return !lstatSync(path, { throwIfNoEntry: false });
+    return isDeepStrictEqual(id, directoryId(path));
+  };
+  const current = () => realpathSync(parent) === canonical && [...directories.keys()].every(matches);
+  const containers: string[] = [];
+  const previous = new Map<string, bigint[]>();
+  let published = false;
   return {
-    scratch,
-    staged: join(scratch, 'new'),
-    backup: join(scratch, 'old'),
+    scratch, staged, backup, watch, current,
     live: join(canonical, basename(destination)),
-    current: () => realpathSync(parent) === canonical && owned(),
+    makeBackupDirectory(path: string) {
+      mkdirSync(path);
+      watch(path);
+      containers.push(path);
+    },
+    rememberBackup(path: string, source: string) {
+      const { dev, ino } = lstatSync(source, { bigint: true });
+      previous.set(path, [dev, ino]);
+    },
+    committed(moved: string) {
+      // A successful publish moved this directory out of the scratch
+      // tree. Anything that appears in its place belongs to someone else.
+      directories.set(moved, null);
+      published = true;
+    },
     dispose() {
-      if (!owned()) throw new Error('The temporary folder changed');
-      rmSync(scratch, { recursive: true, force: true, maxRetries: 3 });
+      if (!current()) throw new Error('The temporary folder changed');
+      // Only discard entries we moved from the live installation after
+      // a successful switch. Leave unknown siblings and recovery files.
+      if (published) {
+        for (const [path, id] of previous) {
+          // A moved parent can become a junction back to the very same files.
+          if (!matches(dirname(path))) throw new Error('A backup directory changed');
+          const { dev, ino } = lstatSync(path, { bigint: true });
+          if (!isDeepStrictEqual(id, [dev, ino])) throw new Error('A backup changed');
+          rmSync(path, { recursive: true, maxRetries: 3 });
+        }
+        // Removing an old dependency tree can take time.
+        if (!current()) throw new Error('The temporary folder changed');
+      }
+      if (directories.get(staged)) rmSync(staged, { recursive: true, maxRetries: 3 });
+      for (const dir of containers.reverse()) rmdirSync(dir);
+      rmdirSync(scratch);
     },
   };
 }
@@ -127,12 +170,10 @@ export async function prepareAutoUpdateCache(
     if (!existsSync(join(cache.staged, 'scripts', 'worker-service.cjs'))) throw new Error('The prepared plugin has no worker script.');
     copyMarketplace(market.staged);
     const owned = new Set([...readdirSync(market.staged), '.install-version', 'package-lock.json', 'node_modules']);
-    const staged = areas.map(area => directoryId(area.staged));
     const marketPlugin = join(market.staged, 'plugin');
-    const pluginId = directoryId(marketPlugin);
+    market.watch(marketPlugin);
     const assertUnchanged = () => {
-      if (areas.some((area, i) => !area.current() || !isDeepStrictEqual(staged[i], directoryId(area.staged)))
-        || !isDeepStrictEqual(pluginId, directoryId(marketPlugin))
+      if (areas.some(area => !area.current())
         || !isDeepStrictEqual(before, snapshot(cache.live, market.live))) {
         throw new Error('The plugin installation changed while the automatic update was preparing. Leaving it alone.');
       }
@@ -145,12 +186,12 @@ export async function prepareAutoUpdateCache(
     await installMarketplace(market.staged, bunVersion, assertUnchanged);
     assertUnchanged();
     const entries = readdirSync(market.staged).filter(name => owned.has(name));
-    if (entries.includes('node_modules')) directoryId(join(market.staged, 'node_modules'));
+    if (entries.includes('node_modules')) market.watch(join(market.staged, 'node_modules'));
     writeInstallMarker(cache.staged, version, bunVersion, 'not-required');
     // Until both registrations have succeeded, even older resolvers must
     // ignore this cache if the installer is interrupted.
     writeFileSync(join(cache.staged, ORPHANED_MARKER_FILENAME), String(Date.now()), { flag: 'wx' });
-    mkdirSync(market.backup);
+    market.makeBackupDirectory(market.backup);
     return {
       bunVersion,
       previousVersion: before.resolved,
@@ -178,7 +219,11 @@ export async function prepareAutoUpdateCache(
         };
         const replace = (name: string) => {
           const live = join(market.live, name);
-          if (lstatSync(live, { throwIfNoEntry: false })) move(live, join(market.backup, name));
+          if (lstatSync(live, { throwIfNoEntry: false })) {
+            const backup = join(market.backup, name);
+            market.rememberBackup(backup, live);
+            move(live, backup);
+          }
           move(join(market.staged, name), live);
         };
         // Merge npm's top-level packages, scopes and executable shims. A
@@ -186,7 +231,7 @@ export async function prepareAutoUpdateCache(
         const publishPackages = (dir: string) => {
           directoryId(join(market.staged, dir));
           keepDirectory(join(market.live, dir));
-          mkdirSync(join(market.backup, dir));
+          market.makeBackupDirectory(join(market.backup, dir));
           for (const entry of readdirSync(join(market.staged, dir), { withFileTypes: true })) {
             const name = join(dir, entry.name);
             if (dir === 'node_modules' && entry.isDirectory() && (entry.name.startsWith('@') || entry.name === '.bin')) {
@@ -209,7 +254,10 @@ export async function prepareAutoUpdateCache(
           });
         };
         try {
-          if (existsSync(cache.live)) move(cache.live, cache.backup);
+          if (existsSync(cache.live)) {
+            cache.rememberBackup(cache.backup, cache.live);
+            move(cache.live, cache.backup);
+          }
           move(cache.staged, cache.live);
           // A linked dependency must still resolve after the directory moves.
           const missing = findMissingPluginDependencies(cache.live);
@@ -224,6 +272,8 @@ export async function prepareAutoUpdateCache(
           register(knownMarketplacesPath(), before.known, registerMarketplace);
           register(installedPluginsPath(), before.installed, registerPlugin);
           rmSync(join(cache.live, ORPHANED_MARKER_FILENAME));
+          cache.committed(cache.staged);
+          market.committed(marketPlugin);
         } catch (error) {
           const failures: unknown[] = [];
           for (const restore of undo.reverse()) {
