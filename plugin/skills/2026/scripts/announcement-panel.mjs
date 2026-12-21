@@ -19,7 +19,7 @@ export function showPanel(argv, onResult = () => false, onFailure) {
     present([argv[0], argv[1], heading, summary, argv[4]], onResult, confirm, renew, category => {
       failed(category);
       onFailure?.(category);
-    }), undefined, handoff);
+    }), undefined, handoff, onFailure);
 }
 
 // These are the only nonzero replies with a known pre-show stage. An unsigned
