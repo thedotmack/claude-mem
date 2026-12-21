@@ -8,8 +8,8 @@ const row = {
   files_read: '[]', files_modified: '[]',
 };
 
-async function build(facts: string, concepts: string) {
-  const rows = [{ ...row, facts, concepts }];
+async function build(facts: string, concepts: string, files: { files_read?: string; files_modified?: string } = {}) {
+  const rows = [{ ...row, facts, concepts, ...files }];
   return new CorpusBuilder(
     { getObservationsByIds: () => rows } as any,
     { search: async () => ({ results: { observations: rows } }) } as any,
@@ -34,4 +34,19 @@ test('keeps structured list entries and excludes blank or non-string items', asy
   const corpus = await build('["first", "", "  ", null, 12, "second"]', '["recovery"]');
   expect(corpus.observations[0].facts).toEqual(['first', 'second']);
   expect(corpus.observations[0].concepts).toEqual(['recovery']);
+});
+
+test('keeps plain and JSON-string legacy file paths in knowledge context', async () => {
+  const corpus = await build('[]', '[]', { files_read: JSON.stringify('docs/notes.md'), files_modified: 'src/plain.ts' });
+  expect(corpus.observations[0].files_read).toEqual(['docs/notes.md']);
+  expect(corpus.observations[0].files_modified).toEqual(['src/plain.ts']);
+  const text = new CorpusRenderer().renderCorpus(corpus);
+  expect(text).toContain('**Files Read:** docs/notes.md');
+  expect(text).toContain('**Files Modified:** src/plain.ts');
+});
+
+test('keeps structured file lists and excludes blank or non-string items', async () => {
+  const corpus = await build('[]', '[]', { files_read: '["src/a.ts", "", "  ", null, 12, "src/b.ts"]', files_modified: '[]' });
+  expect(corpus.observations[0].files_read).toEqual(['src/a.ts', 'src/b.ts']);
+  expect(corpus.observations[0].files_modified).toEqual([]);
 });
