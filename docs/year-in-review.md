@@ -111,6 +111,12 @@ Native installations randomly choose one of two layouts with equal probability o
 
 For each `wrapped_layout` on `wrapped_2026_popup_shown`, count distinct installations with `outcome=view_recap` divided by distinct installations shown that layout. Compare dismissals, passive closures and X opens separately. Exclude events without a layout. Use the same campaign window for each group. Text fallbacks do not enter the comparison. No account or billing identifier is added to client events.
 
+When the popup passes its assigned layout directly to the launcher,
+`wrapped_2026_started`, `wrapped_2026_generated` and eligible live actions
+carry that same `single` or `dual` label with `trigger=popup`. Other launch
+paths and older popups without an assigned layout omit it. The layout stays
+out of the saved report, links and checkout.
+
 ### Measuring the 2026 invitation
 
 With [anonymous telemetry](https://docs.claude-mem.ai/telemetry) enabled, the native
@@ -167,10 +173,18 @@ and cannot trigger a button action.
 
 When telemetry is explicitly enabled, the automatically opened local preview
 can report `wrapped_2026_action` once per action for up to three minutes.
-`film_finished` means the story reached its end. Skipping straight to the
-cards can record `cards_seen` alone. A download or Cloud Sync click only
-records intent. Reopen the saved report to replay it offline after the
-temporary preview file expires.
+`recap_opened` requires a visible, nonempty preview with at least half the
+film, personal score or front card in view. `cards_seen` requires at least
+half the front card in view. Skipping the film or using reduced motion can
+record both without `film_finished`, which means playback reached the end.
+These signals measure browser visibility. They cannot tell whether someone
+watched. A download or Cloud Sync click records intent.
+
+The live receiver requires explicit permission even where anonymous run
+counts are enabled by default. It honors `DO_NOT_TRACK=1` and browser Do Not
+Track signals. Browser restrictions, a hidden tab, an expired preview or
+an unavailable receiver can leave a generated report without an open signal.
+Reopening the saved report is always offline.
 
 Deploy the website redirects for `/2026/sync` and `/2026/sync/popup` before releasing this client. The saved HTML uses these plain URLs. With explicit live telemetry, `cloud_cta_seen` and `trial_offer_seen` require at least half the corresponding button to enter the visible viewport. The latter covers only the explicit trial offer. `trial_offer_clicked` is a subset of `cloud_clicked`. `x_draft_clicked` records a request to open the X composer. None of these actions confirms an external conversion.
 

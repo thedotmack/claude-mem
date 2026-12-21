@@ -10,7 +10,7 @@ import { resolveDataDir } from '../shared/data-dir.js';
 import { wrappedTelemetryPermitted } from './wrapped-panel.js';
 
 const interactions = new Set([
-  'film_finished', 'cards_seen', 'picker_opened', 'download_clicked',
+  'recap_opened', 'film_finished', 'cards_seen', 'picker_opened', 'download_clicked',
   'share_completed', 'image_copied', 'support_x', 'cloud_clicked',
   'cloud_cta_seen', 'trial_offer_seen', 'trial_offer_clicked', 'x_draft_clicked',
 ]);
@@ -22,8 +22,14 @@ function allowed() {
   return consent.enabled && consent.source !== 'default';
 }
 
-export async function liveActions(trigger: string, lifetime = 180000) {
+export function wrappedRunProperties(trigger: string, layout?: string) {
+  return trigger === 'popup' && (layout === 'single' || layout === 'dual')
+    ? { trigger, wrapped_layout: layout } : { trigger };
+}
+
+export async function liveActions(trigger: string, lifetime = 180000, layout?: string) {
   if (!allowed() || !['skill', 'cli', 'popup', 'menu'].includes(trigger)) return;
+  const expires = Date.now() + Math.min(lifetime, 180000);
   const nonce = randomUUID();
   const seen = new Set<string>();
   const server = createServer({ maxHeaderSize: 4096 }, (req, res) => {
@@ -35,9 +41,9 @@ export async function liveActions(trigger: string, lifetime = 180000) {
       return;
     }
     res.writeHead(204, { 'Access-Control-Allow-Origin': 'null', 'Cache-Control': 'no-store', Connection: 'close' }).end();
-    if (!allowed() || seen.has(outcome)) return;
+    if (Date.now() >= expires || req.headers.dnt === '1' || !allowed() || seen.has(outcome)) return;
     seen.add(outcome);
-    void captureCliEvent('wrapped_2026_action', { trigger, outcome }, { bypassVolume: true });
+    void captureCliEvent('wrapped_2026_action', { ...wrappedRunProperties(trigger, layout), outcome }, { bypassVolume: true });
   });
   let host = '';
   server.requestTimeout = server.headersTimeout = 3000;
@@ -62,7 +68,7 @@ export async function liveActions(trigger: string, lifetime = 180000) {
     server.closeAllConnections?.();
     try { unlinkSync(temporary); } catch { /* The launcher used its offline fallback. */ }
   }
-  const timer = setTimeout(close, lifetime);
+  const timer = setTimeout(close, expires - Date.now());
   process.once('SIGINT', close);
   process.once('SIGTERM', close);
   process.once('exit', close);

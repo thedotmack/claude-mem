@@ -174,7 +174,8 @@ async function present(argv, onResult, confirm, renew, onFailure) {
   if (choice === 'open') {
     // Cover the 30 s renderer and 5.5 s browser handoff plus process startup.
     spawnSync(process.execPath, ['--no-env-file', join(import.meta.dir, 'open.cjs'),
-      ...(attributed ? ['--from-panel'] : [])], {
+      ...(attributed ? ['--from-panel'] : []),
+      ...(attributed && (layout === 'single' || layout === 'dual') ? [layout] : [])], {
       cwd: import.meta.dir, windowsHide: true, stdio: 'ignore', timeout: 40000, env: { ...process.env, BUN: process.execPath },
     });
   }
