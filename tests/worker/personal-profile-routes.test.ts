@@ -147,14 +147,14 @@ describe.skipIf(!process.getuid)('the private Profile tab', () => {
     save(workspace(), selection);
     save(join(home, 'progress.json'), JSON.stringify({
       state: 'indexing', projects: 2, files: 18, errors: 1, runner: '/sample/run',
-      profile: { path: '/sample/personal/index.html', updated: 120 },
+      profile: { path: '/sample/personal/index.html', updated: 120, asOf: 120123 },
       selectionHash: hash(JSON.stringify([hash(selection)])), exclusionsHash: exclusions,
     }));
     const result = await read();
     expect(result.status).toBe(404);
     const { progress } = await result.json();
     expect(progress).toEqual({ phase: 'indexing', projects: 2, files: 18, errors: 1,
-      updated: 120, watch: true, recent: true, mode: 'local' });
+      updated: 120, asOf: 120123, watch: true, recent: true, mode: 'local' });
     const poll = await (await read('?status=1')).json();
     expect(poll).toEqual({ progress });
     expect(JSON.stringify(poll)).not.toContain('sample');

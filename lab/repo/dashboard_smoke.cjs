@@ -63,6 +63,7 @@ async function verify(browser, width, bundle) {
   if (bundle) snapshot.profile.projects[0].previewCheckout = "c".repeat(32);
   let finishPreview;
   let starting = Boolean(bundle && width === 390);
+  if (starting) await page.clock.install();
   let polls = 0;
   const progress = {
     phase: "indexing",
@@ -87,6 +88,7 @@ async function verify(browser, width, bundle) {
       starting = false;
       progress.phase = "ready";
       progress.updated = snapshot.profile.created;
+      progress.asOf = snapshot.profile.asOf + polls - 1;
       return route.fulfill({ json: { progress } });
     }
     if (
@@ -207,6 +209,15 @@ async function verify(browser, width, bundle) {
       page.waitForSelector('nav [data-tab="' + name + '"][aria-current=page]');
     await active("Decisions");
     await page.fill("#decisionSearch", "private-query");
+    if (width === 390) {
+      // The watcher may publish twice within one second. Keep the current draft.
+      assert.equal(await page.locator(".mem-profile-progress b").count(), 0);
+      await page.clock.fastForward(60_050);
+      await page.getByText("Refresh to view newer results.").waitFor();
+      assert.equal(polls, 2);
+      assert.equal(reads, 1);
+      assert.equal(await page.inputValue("#decisionSearch"), "private-query");
+    }
     await tab("Resume");
     await active("Resume");
     assert.equal(page.url(), address + "#/profile/resume");

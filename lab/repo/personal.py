@@ -1807,7 +1807,7 @@ def main(args=()):
         commit_activity=a.commit_activity,
         titles=a.titles,
         viewer_port=a.viewer_port,
-        file_map=a.file_map,
+        file_map=a.file_map or (local and cfg.get("file_map") is True),
         github_reviews=a.github_reviews,
         decision_notes=a.decision_notes,
         link_history=local and cfg.get("ranking") == "continuity",

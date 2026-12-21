@@ -352,8 +352,8 @@ def command(directory, args):
         print(json.dumps(controls(c), indent=2))
 
 
-def forget(directory, *, reviews=False, withdraw_parent=False):
-    """Invalidate generated evidence and exports, preserving original sources."""
+def clear_exports(directory):
+    """Discard generated reports without disturbing the user's review choices."""
     directory = Path(directory)
     if not directory.exists():
         return
@@ -375,6 +375,14 @@ def forget(directory, *, reviews=False, withdraw_parent=False):
         "resume.png",
     ):
         (directory / name).unlink(missing_ok=True)
+
+
+def forget(directory, *, reviews=False, withdraw_parent=False):
+    """Invalidate generated evidence and exports, preserving original sources."""
+    directory = Path(directory)
+    clear_exports(directory)
+    if not directory.exists():
+        return
     (directory / "offers.sqlite").unlink(missing_ok=True)
     if (directory / "profile.sqlite").is_file():
         with database(directory) as c, c:

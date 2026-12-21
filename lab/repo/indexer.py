@@ -233,7 +233,7 @@ def rebuild_edges(c, key, paths):
     c.executemany("insert into edges values(?,?,?)", edges)
 
 
-def scan(c, root, *, fingerprints=False):
+def scan(c, root, *, fingerprints=False, on_change=None):
     root = Path(root).resolve()
     if (
         root == Path.home()
@@ -287,7 +287,6 @@ def scan(c, root, *, fingerprints=False):
                     continue
                 if not safe(root, rel):
                     continue
-                changed = True
                 ext = p.suffix[1:].lower()
                 lang = EXT.get(ext, ext)
                 digest = None
@@ -310,6 +309,12 @@ def scan(c, root, *, fingerprints=False):
                 elif fingerprints and st.st_size <= 512 * 1024:
                     # Preserve file identity even without a parser. No symbol facts implied.
                     digest = "content:" + hashlib.sha256(p.read_bytes()).hexdigest()
+                # A timestamp-only change should update the stamp without
+                # rebuilding edges or the profile. Unknown digests stay conservative.
+                if not changed:
+                    changed = digest is None or c.execute(
+                        "select digest from files where root=? and path=?", (key, path)
+                    ).fetchone() != (digest,)
                 paths.add(path)
                 add_path(c, path)
                 c.execute(
@@ -342,6 +347,8 @@ def scan(c, root, *, fingerprints=False):
                 "delete from experience where root=? and source not in ('memory','citation') and not exists (select 1 from files f where f.root=experience.root and f.path=experience.path and f.digest=experience.digest)",
                 (key,),
             )
+    if refresh and on_change:
+        on_change()
     return len(paths), count
 
 

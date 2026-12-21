@@ -11,11 +11,15 @@ import time
 import unittest
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
 import affinity
 import continuity
 import episodes
+import main
+import personal
 import profile_graph
+import workspace
 from context import candidates
 from indexer import db, scan
 from lessons import record
@@ -681,6 +685,156 @@ workspace.cli(["setup"])
         self.assertEqual(restricted["recordChoices"]["1"]["action"], "hide")
         self.assertNotIn("2", restricted["recordChoices"])
         self.assertFalse(profile_graph.pin_proofs(view.parent))
+
+    def watcher(self, **options):
+        base = self.home / "db"
+        self.enterContext(
+            patch.dict(os.environ, HOME=str(self.home), CLAUDE_MEM_EXCLUDED_PROJECTS="")
+        )
+        self.enterContext(patch.object(personal, "HOME", base))
+        self.enterContext(
+            patch.multiple(
+                workspace,
+                HOME=base,
+                PROFILE=base / "personal/workspace",
+                CONFIG=base / "workspace.json",
+                STATE=base / "progress.json",
+            )
+        )
+        source_db = self.home / ".claude-mem/claude-mem.db"
+        source_db.parent.mkdir()
+        self.writer = self.enterContext(closing(sqlite3.connect(source_db)))
+        self.m.backup(self.writer)
+        cfg = (
+            dict(
+                self.cfg,
+                profile=True,
+                profile_history=True,
+                memory=False,
+                recall=False,
+                generation="watch",
+                watch=True,
+                exact=True,
+            )
+            | options
+        )
+        workspace.save(workspace.CONFIG, cfg)
+        marker = workspace.memory_stamp() if cfg["ranking"] == "continuity" else None
+        selected = workspace.cycle(self.c, cfg)
+        with patch.object(main, "watch") as watch:
+            workspace.watch_workspace(self.c, cfg, selected, [], marker)
+        return watch.call_args.kwargs
+
+    def test_watcher_republishes_matching_history_and_retries_failed_write(self):
+        callbacks = self.watcher()
+        tick = callbacks["tick"]
+        view = workspace.PROFILE / "viewer.json"
+        before = view.read_bytes()
+        self.assertEqual(json.loads(before)["profile"]["fileHistory"]["records"], 3)
+        with patch.object(workspace, "publish_profile", side_effect=OSError) as publish:
+            tick()
+            with self.writer:
+                self.writer.execute("create table unrelated(id)")
+            tick()
+            publish.assert_not_called()
+            with self.writer:
+                self.writer.execute("delete from observations where id=1")
+            tick()
+            publish.assert_called_once()
+        failed = json.loads(workspace.STATE.read_text())
+        self.assertEqual(failed["errors"], 1)
+        self.assertEqual(failed["generation"], "watch")
+        self.assertEqual(view.read_bytes(), before)
+        # The episode index already saw this deletion. Publication must retry.
+        tick()
+        updated = json.loads(view.read_text())["profile"]
+        report = json.loads(workspace.STATE.read_text())
+        self.assertEqual(updated["fileHistory"]["records"], 2)
+        self.assertEqual(report["episodes"]["rows"], 2)
+        self.assertEqual(report["profile"]["asOf"], updated["asOf"])
+        self.assertNotIn("o1", updated["citations"])
+        with self.writer:
+            self.writer.execute(
+                "update observations set title='New decision' where id=2"
+            )
+        with patch.dict(os.environ, CLAUDE_MEM_EXCLUDED_PROJECTS=self.root):
+            self.assertFalse(callbacks["active"]())
+            tick()
+        self.assertEqual(json.loads(view.read_text())["profile"], updated)
+
+    def test_watcher_batches_edits_and_detects_cached_paths_deletions_and_commits(self):
+        callbacks = self.watcher(ranking="paths", profile_history=False, file_map=True)
+        path = self.repo / "copy.py"
+        with (
+            patch.object(workspace, "memory", side_effect=AssertionError),
+            patch.object(
+                workspace, "publish_profile", wraps=workspace.publish_profile
+            ) as publish,
+        ):
+
+            def update():
+                callbacks["refresh_root"](self.root)
+
+            def check(published, files):
+                callbacks["tick"]()
+                self.assertEqual(publish.call_count, published)
+                self.assertEqual(
+                    json.loads(workspace.STATE.read_text())["files"], files
+                )
+
+            update()
+            check(0, 2)
+            for text in ("a=1", "a=2", "a=3"):
+                path.write_text(text)
+                update()
+            publish.assert_not_called()
+            check(1, 3)
+            view = workspace.PROFILE / "viewer.json"
+
+            def paths():
+                return json.loads(view.read_text())["profile"]["projects"][0]["map"][
+                    "files"
+                ]
+
+            self.assertIn("copy.py", paths())
+            path.touch()
+            update()
+            check(1, 3)
+            path.write_bytes((self.repo / "adapter.py").read_bytes())
+            update()
+            check(2, 3)
+            path.unlink()
+            update()
+            check(3, 2)
+            self.assertNotIn("copy.py", paths())
+            self.git("commit", "--allow-empty", "-qm", "Fixture")
+            update()
+            check(4, 2)
+            path.write_text("changed=True")
+            update()
+            workspace.CONFIG.unlink()
+            self.assertFalse(callbacks["active"]())
+            check(4, 2)
+
+    def test_enrolled_file_map_survives_refresh_until_withdrawn(self):
+        base = self.home / "pilot"
+        env = dict(os.environ, HOME=str(self.home), CMEM_REPO_HOME=str(base))
+        lab = str(Path(__file__).with_name("run").resolve())
+        view = base / "personal/workspace/viewer.json"
+
+        def run(*args):
+            subprocess.check_output(
+                [lab, "deepwiki", *args], env=env, cwd=self.repo, timeout=15
+            )
+            return json.loads(view.read_text())["profile"]["projects"][0]
+
+        enroll = ["enable", self.root, "--profile", "--no-watch", "--foreground"]
+        self.assertNotIn("map", run(*enroll))
+        self.assertIn("adapter.py", run(*enroll, "--file-map")["map"]["files"])
+        self.assertIn("adapter.py", run("dashboard", "--workspace")["map"]["files"])
+        self.assertNotIn("map", run(*enroll))
+        self.assertIn("map", run("dashboard", "--workspace", "--file-map"))
+        self.assertNotIn("map", run("dashboard", "--workspace"))
 
     def test_local_profile_history_is_independent_of_recall(self):
         dest = self.home / ".claude-mem"

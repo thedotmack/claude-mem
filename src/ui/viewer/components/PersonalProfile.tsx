@@ -10,6 +10,7 @@ type Progress = {
   files: number;
   errors: number;
   updated: number;
+  asOf?: number;
   recent: boolean;
   watch: boolean;
   mode: 'local' | 'preview' | 'paths' | 'continuity';
@@ -20,7 +21,7 @@ type Snapshot = {
   available: Scope[];
   revision?: string;
   canPreview?: boolean;
-  profile: { created: number; projects: unknown[]; localOnly: boolean };
+  profile: { created: number; asOf: number; projects: unknown[]; localOnly: boolean };
 };
 type State = Snapshot | 'loading' | 'empty' | 'local' | 'error';
 
@@ -109,9 +110,12 @@ function ProfileContent({ snapshot, scope }: { snapshot: Snapshot; scope?: Scope
     : <div ref={host} className="mem-profile-content" />;
 }
 
-function IndexProgress({ progress, timestamp }: { progress: Progress; timestamp?: number }) {
+function IndexProgress({ progress, profile }: { progress: Progress; profile?: Snapshot['profile'] }) {
   const { t } = useI18n();
   const scanning = progress.phase !== 'ready' && progress.recent;
+  const newer = profile && (progress.asOf
+    ? progress.asOf > profile.asOf
+    : progress.updated > profile.created);
   const title = !scanning ? t('Last scan')
     : progress.phase === 'discovering' ? t('Discovering repositories…') : t('Indexing repositories…');
   const mode = progress.mode === 'preview' ? t('Local preview only. Automatic recall is off.')
@@ -128,10 +132,10 @@ function IndexProgress({ progress, timestamp }: { progress: Progress; timestamp?
       <div className="mem-meta">
         <span>{mode}</span>
         {progress.watch && <span>{t('Automatic updates enabled')}</span>}
-        {timestamp && progress.updated > timestamp && <b>{t('Refresh to view newer results.')}</b>}
+        {newer && <b>{t('Refresh to view newer results.')}</b>}
       </div>
       {scanning && <progress aria-label={title} />}
-      {(!timestamp || progress.errors > 0) && <code>npx claude-mem deepwiki status</code>}
+      {(!profile || progress.errors > 0) && <code>npx claude-mem deepwiki status</code>}
     </section>
   );
 }
@@ -176,10 +180,12 @@ export function PersonalProfile({ header, scope }: { header: React.ReactNode; sc
   }, [scope, revision]);
 
   const snapshot = typeof state === 'object' ? state : undefined;
-  // While indexing, only poll a small set of counters. Load the first usable
-  // snapshot automatically. Never replace someone's in-progress review.
+  // Load the first usable snapshot automatically. While watching, only poll
+  // the counters so a background publication never replaces a draft review.
   useEffect(() => {
-    if (!progress?.recent || progress.phase === 'ready') return;
+    if (!progress) return;
+    const scanning = progress.recent && progress.phase !== 'ready';
+    if (!scanning && !(progress.watch && snapshot?.scope === 'workspace')) return;
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       if (document.hidden) {
@@ -202,7 +208,7 @@ export function PersonalProfile({ header, scope }: { header: React.ReactNode; sc
       } catch {
         if (!controller.signal.aborted) setProgress({ ...progress, recent: false });
       }
-    }, 5000);
+    }, scanning ? 5000 : 60_000);
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [progress, snapshot]);
 
@@ -233,7 +239,7 @@ export function PersonalProfile({ header, scope }: { header: React.ReactNode; sc
         {state === 'loading' && <p role="status" className="mem-meta">{t('Loading profile…')}</p>}
         {state === 'local' && <p role="status">{t('Open this profile on the worker machine.')}</p>}
         {state === 'error' && <p role="alert">{t('Could not open this profile. Rebuild it locally and refresh.')}</p>}
-        {progress && <IndexProgress progress={progress} timestamp={snapshot?.profile.created} />}
+        {progress && <IndexProgress progress={progress} profile={snapshot?.profile} />}
         {(state === 'error' || (state === 'empty' && !progress)) && (
           <section className="mem-profile-setup">
             <h2>{t('Start with a local folder')}</h2>

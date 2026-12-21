@@ -106,6 +106,7 @@ async function workspaceProgress(base: string, exclusions: () => string) {
       phase: state.state as 'discovering' | 'indexing' | 'ready',
       projects: count(state.projects), files: count(state.files), errors: count(state.errors),
       updated: count(state.profile?.updated),
+      asOf: count(state.profile?.asOf),
       recent: Date.now() - file.modified < 10 * 60 * 1000,
       watch: config.data.watch === true,
       mode: localPreview ? 'preview' : config.data.recall !== true ? 'local'

@@ -354,13 +354,14 @@ def launch():
     )
 
 
-def refresh_checkout(c, root, cfg):
+def refresh_checkout(c, root, cfg, *, on_change=None):
     from lessons import sync_history
 
     result = scan(
         c,
         root,
         fingerprints=cfg.get("ranking") in ("decisions", "lessons", "continuity"),
+        on_change=on_change,
     )
     if cfg.get("ranking") == "continuity":
         from affinity import refresh
@@ -374,17 +375,22 @@ def refresh_checkout(c, root, cfg):
     return result
 
 
-def publish_profile(cfg, *, history):
+def publish_profile(cfg, *, history=None):
     from personal import build
 
     data = build(
         True,
         cfg["folders"],
         PROFILE,
-        use_memory=history,
+        use_memory=(
+            bool(cfg.get("memory") or cfg.get("profile_history"))
+            if history is None
+            else history
+        ),
         exact=cfg.get("exact", False),
         include_extra=False,
         include_installed=False,
+        file_map=cfg.get("file_map") is True,
         link_history=cfg.get("ranking") == "continuity",
         parent_history=cfg.get("parent_history", False),
         validation_history=cfg.get("validation_history", False),
@@ -395,6 +401,7 @@ def publish_profile(cfg, *, history):
         "projects": len(data["projects"]),
         "history": data["history"],
         "updated": data["created"],
+        "asOf": data["asOf"],
         "evidence": data["graph"]["links"],
         "path": str(PROFILE / "index.html"),
     }
@@ -611,9 +618,7 @@ def cycle(c, cfg):
         return
     if cfg.get("profile"):
         try:
-            profile = publish_profile(
-                cfg, history=bool(cfg.get("memory") or cfg.get("profile_history"))
-            )
+            profile = publish_profile(cfg)
         except (sqlite3.Error, OSError, ValueError):
             errors += 1
     save(
@@ -647,63 +652,111 @@ def memory_stamp():
     return stamps
 
 
-def maintain():
+def watch_workspace(c, cfg, selected, patterns, marker):
     from main import watch
 
+    continuity = cfg.get("ranking") == "continuity"
+    dirty = False
+
+    def active():
+        return settings() == cfg and patterns == exclusions()
+
+    def changed():
+        nonlocal dirty
+        dirty = True
+
+    def failure(reason):
+        # Keep the last usable progress and its scope. A failed publication
+        # stays dirty so the next tick retries even after episode reconciliation.
+        if active():
+            report = json.loads(STATE.read_text())
+            report["errors"] = report.get("errors", 0) + 1
+            save(STATE, dict(report, lastFailure=reason, checked=int(time.time())))
+
+    def update(root):
+        try:
+            if root in selected and active() and permitted(root, cfg, patterns):
+                refresh_checkout(c, root, cfg, on_change=changed)
+        except (
+            OSError,
+            ValueError,
+            subprocess.SubprocessError,
+            sqlite3.Error,
+            RuntimeError,
+        ):
+            failure("refresh failed")
+
+    def tick():
+        nonlocal dirty, marker
+        stamp = memory_stamp() if continuity else None
+        if (not dirty and marker == stamp) or not active():
+            return
+        try:
+            report = json.loads(STATE.read_text())
+            if report.get("generation") != cfg.get("generation"):
+                return
+            live = {r for r in selected if permitted(r, cfg, patterns)}
+            if dirty:
+                report["projects"] = len(live)
+                report["files"] = sum(
+                    c.execute(
+                        "select count(*) from files where root=?", (r,)
+                    ).fetchone()[0]
+                    for r in live
+                )
+            if continuity:
+                episodes = refresh_personal(c, cfg, live, patterns)
+                if episodes is not None:
+                    prior = report.get("episodes") or {}
+                    if (
+                        episodes.get("updated")
+                        or episodes.get("pruned")
+                        or episodes.get("state") != prior.get("state")
+                    ):
+                        changed()
+                    report.update(episodes=episodes, learned=int(time.time()))
+            if dirty and active():
+                if cfg.get("profile"):
+                    report["profile"] = publish_profile(cfg)
+                if active():
+                    save(STATE, dict(report, checked=int(time.time())))
+                    dirty = False
+            marker = stamp
+        except (
+            sqlite3.Error,
+            ValueError,
+            OSError,
+            RuntimeError,
+            subprocess.SubprocessError,
+        ):
+            failure("background refresh failed")
+
+    watch(
+        c,
+        selected,
+        active=active,
+        renew=True,
+        refresh_root=update,
+        tick=tick if continuity or cfg.get("profile") else None,
+    )
+
+
+def maintain():
     with (HOME / "workspace.lock").open("a") as lock, closing(db()) as c:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return
         while cfg := settings():
+            # Writes during a long initial scan must wake the first tick too.
+            patterns = exclusions()
+            marker = memory_stamp() if cfg.get("ranking") == "continuity" else None
             selected = cycle(c, cfg)
-            if cfg != settings():
+            if cfg != settings() or patterns != exclusions():
                 continue
             if not cfg["watch"]:
                 return
-
-            def update(root):
-                try:
-                    if settings() == cfg and permitted(root, cfg, exclusions()):
-                        refresh_checkout(c, root, cfg)
-                except (
-                    OSError,
-                    ValueError,
-                    subprocess.SubprocessError,
-                    sqlite3.Error,
-                    RuntimeError,
-                ):
-                    save(STATE, dict(state="refresh failed", checked=int(time.time())))
-
-            markers = [memory_stamp()]
-
-            def refresh_changed():
-                stamp = memory_stamp()
-                if markers[0] == stamp or cfg != settings():
-                    return
-                try:
-                    patterns = exclusions()
-                    live = {r for r in selected if permitted(r, cfg, patterns)}
-                    episodes = refresh_personal(c, cfg, live, patterns)
-                    report = json.loads(STATE.read_text())
-                    save(
-                        STATE, dict(report, episodes=episodes, learned=int(time.time()))
-                    )
-                    markers[0] = stamp
-                except (sqlite3.Error, ValueError, OSError):
-                    save(
-                        STATE,
-                        dict(state="history refresh failed", checked=int(time.time())),
-                    )
-
-            watch(
-                c,
-                selected,
-                active=lambda: settings() == cfg,
-                renew=True,
-                refresh_root=update,
-                tick=refresh_changed if cfg.get("ranking") == "continuity" else None,
-            )
+            watch_workspace(c, cfg, selected, patterns, marker)
 
 
 def can_preview(cfg):
@@ -878,6 +931,11 @@ def cli(args):
         help="Maintain Memory → Profile on localhost and an offline copy",
     )
     p.add_argument(
+        "--file-map",
+        action="store_true",
+        help="With Profile, maintain searchable relative paths and import links in both local views",
+    )
+    p.add_argument(
         "--github",
         action="store_true",
         help="Refresh an existing reviewed GitHub selection",
@@ -943,6 +1001,8 @@ def cli(args):
         p.error("Use enable --foreground --no-watch when no other scan is running")
     if a.forget and a.action != "disable":
         p.error("Use disable --forget or dashboard --forget")
+    if a.file_map and a.action not in ("enable", "setup"):
+        p.error("Use --file-map during enrollment or with dashboard for one export")
     cfg = settings()
     if a.action in (
         "explore",
@@ -1272,6 +1332,7 @@ def cli(args):
         runner=str(RUN),
         learn=a.learn,
         profile=a.profile or a.profile_history or a.ranking == "continuity",
+        file_map=a.file_map,
         profile_history=a.profile_history,
         parent_history=a.parent_history,
         validation_history=a.validation_history,
@@ -1294,6 +1355,8 @@ def cli(args):
         share=sorted({str(Path(d).expanduser().resolve()) for d in a.share}),
         generation=time.time_ns(),
     )
+    if cfg["file_map"] and not cfg["profile"]:
+        p.error("--file-map requires an enabled profile")
     if a.exact and any(not permitted(root, cfg, exclusions()) for root in folders):
         p.error("--exact requires existing Git checkout roots")
     if a.from_folder:
@@ -1368,6 +1431,10 @@ def cli(args):
             forget(PROFILE)
         elif old.get("parent_history") and not cfg["parent_history"]:
             forget(PROFILE, withdraw_parent=True)
+        elif old.get("file_map") and not cfg["file_map"]:
+            from profile_graph import clear_exports
+
+            clear_exports(PROFILE)
     if cfg.get("profile"):
         print(
             "Open Memory → Profile in your local Claude-Mem viewer after the first scan."
