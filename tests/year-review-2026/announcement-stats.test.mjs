@@ -2,6 +2,8 @@ import { afterEach, expect, setSystemTime, spyOn, test } from 'bun:test';
 import { appendFileSync, cpSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { codexAdapter } from '../../src/cli/adapters/codex.ts';
+import { appendWrappedAnnouncement } from '../../src/cli/wrapped-announcement.ts';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.ts';
 import { readYear } from '../../plugin/skills/2026/scripts/review.mjs';
 import { pathOf, schema, writer } from './fixture.mjs';
@@ -241,11 +243,11 @@ function olderEligible(db) {
 
 // A shared CI runner may take longer than a hook budget just to launch Bun.
 // Check the real timeout requested and give the paused helper time to signal.
-function slowText(app, root, codex) {
+function slowText(start) {
   const schedule = globalThis.setTimeout;
   const timer = spyOn(globalThis, 'setTimeout').mockImplementation(fn => schedule(fn, 1200));
   try {
-    const result = app.offer(root, false, codex);
+    const result = start();
     expect(timer.mock.calls[0][1]).toBeLessThanOrEqual(155);
     return result;
   } finally { timer.mockRestore(); }
@@ -258,10 +260,16 @@ test('a slow verified text invitation omits counts and shares the reminder sched
   try {
     writer(db)();
     process.env.CLAUDE_MEM_WRAPPED_PANEL = 'off';
-    const text = await slowText(app, root, true);
-    expect(text).toContain('View recap → $claude-mem:2026');
-    expect(text).toContain('hide permanently');
-    expect(text).not.toMatch(/\d+ (memory|memories|days?)|DO-NOT-EXPORT/);
+    delete process.env.CLAUDE_MEM_INTERNAL;
+    const result = { systemMessage: 'Original', hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: 'Only context' } };
+    const input = { sessionId: 'test', cwd: root, platform: 'codex', sessionSource: 'startup' };
+    await slowText(() => appendWrappedAnnouncement(input, 'context', result, scripts));
+    expect(codexAdapter.formatOutput(result)).toEqual({
+      systemMessage: 'Original\n\n🎁 Your 2026 Claude-Mem Wrapped is ready. · View recap → $claude-mem:2026\n' +
+        'Options or hide permanently → npx claude-mem@latest 2026 --menu',
+      hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: 'Only context' },
+    });
+    expect(result.systemMessage).not.toMatch(/\d+ (memory|memories|days?)|DO-NOT-EXPORT/);
     const compact = app.message('compact', { eligible: true }, '$claude-mem:2026');
     expect(compact).toContain('$claude-mem:2026');
     expect(compact).not.toContain('\n');
@@ -281,7 +289,7 @@ test('a private marker after an early positive signal prevents text delivery', a
   try {
     writer(db)();
     process.env.CLAUDE_MEM_WRAPPED_PANEL = 'off';
-    const text = slowText(app, root, false);
+    const text = slowText(() => app.offer(root, false, false));
     await scan.wait(now);
     db.exec('INSERT INTO private_prompt_turns VALUES (1,1)');
     expect(await text).toBe('');

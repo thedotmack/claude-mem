@@ -58,6 +58,17 @@ async function layout(page) {
       const { x, right, width } = el.getBoundingClientRect();
       return width > 0 && (x < -1 || right > innerWidth + 1);
     });
+    // A centered grid can still strand the only action in its first column.
+    if (scope === document.documentElement && matchMedia('(max-width: 760px)').matches) {
+      const buttons = [...document.querySelectorAll('.recap-actions .action')].map(el => el.getBoundingClientRect());
+      if (buttons.length) {
+        const story = document.getElementById('story').getBoundingClientRect();
+        const left = Math.min(...buttons.map(b => b.left));
+        const right = Math.max(...buttons.map(b => b.right));
+        const offset = (left + right - story.left - story.right) / 2;
+        if (Math.abs(offset) > 1) throw Error(`Recap actions are ${offset}px off center at ${innerWidth}px`);
+      }
+    }
     return { overflow: scope.scrollWidth > scope.clientWidth + 1, cut: hidden.map((el) => el.innerText) };
   });
   assert.deepEqual(errors, { overflow: false, cut: [] });
@@ -486,15 +497,16 @@ async function run(dir) {
       assert.equal(await page.locator('.carry a').count(), 1);
       if (name === 'connected') assert.match(text, /This computer has synced a memory/);
       if (name === 'trial') assert.match(text, /Connect another agent/);
+      if (name === 'waiting') assert.match(text, /Sign in to check your plan and device sync status/);
       if (name === 'trial' || name === 'connected' || name === 'waiting') {
         assert.doesNotMatch(text, /Start my free 30-day trial|No automatic charges|Bring your memory everywhere/);
         assert.equal(await page.locator('[data-action=export].primary').count(), 1);
       }
       const link = page.locator('[data-action=cloud][data-cloud=handoff]');
-      assert.equal(
-        await link.getAttribute('href'),
-        'https://cmem.ai/2026/sync',
-      );
+      const destination = name === 'trial' ? 'https://cmem.ai/connect'
+        : name === 'connected' || name === 'waiting' ? 'https://cmem.ai/account'
+        : 'https://cmem.ai/2026/sync';
+      assert.equal(await link.getAttribute('href'), destination);
       assert.equal(await link.getAttribute('referrerpolicy'), 'no-referrer');
       assert.equal(await link.getAttribute('rel'), 'noopener noreferrer');
       const files = await exportsFor(page, screens, !reference);

@@ -153,6 +153,15 @@ function ownerState(pid, number, active) {
   if (!number) return top;
   return !exists ? 'gone' : active && top === number ? 'front' : 'away';
 }
+// Measure the actual placeholder, including the text cell's insets. A count
+// and a reminder of the same length can need very different widths.
+function fitSummary(field, summary, style) {
+  const width = field.frame.size.width;
+  for (const line of new Set([summary, ...summary.split(' · '), 'Your 2026 recap'])) {
+    field.placeholderAttributedString = style(line);
+    if (Math.ceil(field.cell.cellSize.width) <= width) break;
+  }
+}
 function run(args) {
   const [host, command, headline, summary, compact, dry, markPath] = args;
   const single = args[7] === 'single';
@@ -295,11 +304,10 @@ function run(args) {
   const start = compact ? 122 : left;
   const end = wide ? support.origin.x - 5 : width - 37;
   const shortcuts = 'Enter opens X · /2026 + Enter opens your recap · Esc hides Wrapped for good';
-  const stats = end-start < 205 ? summary.split(' · ')[0] : summary;
-  field.placeholderAttributedString = compact ? styled(stats,field.font,silver) : chromatic(stats,field.font);
-  field.frame = box(start,compact ? height-39 : height-(wide ? 74 : 68),end-start,22);
-  field.toolTip = 'Click here for shortcuts. ' + shortcuts;
   field.usesSingleLineMode = true;
+  field.frame = box(start,compact ? height-39 : height-(wide ? 74 : 68),end-start,22);
+  fitSummary(field, summary, line => compact ? styled(line,field.font,silver) : chromatic(line,field.font));
+  field.toolTip = 'Click here for shortcuts. ' + shortcuts;
   field.setAccessibilityLabel('Wrapped shortcuts. Enter opens X. Type /2026 and press Enter for your recap. Escape hides Wrapped for good.');
   body.addSubview(field);
   let result = '';

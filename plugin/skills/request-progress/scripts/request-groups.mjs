@@ -5534,6 +5534,19 @@ var init_progress_states = __esm({
   }
 });
 
+// src/services/telemetry/common.ts
+function asMs(col) {
+  return `CASE WHEN ${col} < ${MILLIS_EPOCH_FLOOR} THEN ${col} * 1000 ELSE ${col} END`;
+}
+var MILLIS_EPOCH_FLOOR;
+var init_common = __esm({
+  "src/services/telemetry/common.ts"() {
+    "use strict";
+    init_logger();
+    MILLIS_EPOCH_FLOOR = 1e12;
+  }
+});
+
 // src/shared/gemini-error-details.ts
 var init_gemini_error_details = __esm({
   "src/shared/gemini-error-details.ts"() {
@@ -5857,7 +5870,7 @@ __export(request_judge_exports, {
 import { readFileSync as readFileSync9 } from "node:fs";
 import { join as join10 } from "node:path";
 function packageVersion() {
-  if (true) return "17.17.0";
+  if (true) return "17.18.0";
   try {
     return JSON.parse(readFileSync9(new URL("../../../package.json", import.meta.url), "utf8")).version || "0.0.0-dev";
   } catch {
@@ -6252,7 +6265,7 @@ function sessionsOf(database, conversationKeys) {
   return queryInChunks(database, pairs, (chunk) => `${SESSION_COLUMNS} WHERE (platform_source, content_session_id) IN (VALUES ${chunk.map(() => "(?, ?)").join(",")})`, (chunk) => chunk.flat(), 250);
 }
 function promptsOf(database, sessionIds, { fullAsks = false } = {}) {
-  const prompts = queryInChunks(database, [...new Set(sessionIds)], (chunk) => `SELECT id, session_db_id, prompt_number, ${fullAsks ? "prompt_text" : "substr(prompt_text, 1, 1200) AS prompt_text"}, created_at_epoch
+  const prompts = queryInChunks(database, [...new Set(sessionIds)], (chunk) => `SELECT id, session_db_id, prompt_number, ${fullAsks ? "prompt_text" : "substr(prompt_text, 1, 1200) AS prompt_text"}, ${asMs("created_at_epoch")} AS created_at_epoch
     FROM user_prompts WHERE session_db_id IN (${placeholders(chunk)})`);
   const bySession = /* @__PURE__ */ new Map();
   for (const prompt of prompts) {
@@ -6292,13 +6305,13 @@ function readCandidates(database, { sinceEpoch = 0, conversationKeys = null, ful
   const sessions = withDerivedProjects(database, stored);
   const ids = [...new Set(sessions.map((session) => session.id))];
   const promptsBySession = promptsOf(database, ids, { fullAsks });
-  const writes2 = queryInChunks(database, ids, (chunk) => `SELECT session_db_id, tool_input, created_at_epoch FROM tool_uses
+  const writes2 = queryInChunks(database, ids, (chunk) => `SELECT session_db_id, tool_input, ${asMs("created_at_epoch")} AS created_at_epoch FROM tool_uses
     WHERE tool_name LIKE '%work_state_write%' AND session_db_id IN (${placeholders(chunk)})`);
-  const observations = queryInChunks(database, ids, (chunk) => `SELECT s.id AS session_db_id, COUNT(*) AS count, MAX(o.created_at_epoch) AS last_epoch
+  const observations = queryInChunks(database, ids, (chunk) => `SELECT s.id AS session_db_id, COUNT(*) AS count, MAX(${asMs("o.created_at_epoch")}) AS last_epoch
     FROM observations o JOIN sdk_sessions s ON o.memory_session_id = s.memory_session_id
     WHERE s.id IN (${placeholders(chunk)}) GROUP BY s.id`);
   const observationsBySession = new Map(observations.map((row) => [row.session_db_id, row]));
-  const toolActivity = queryInChunks(database, ids, (chunk) => `SELECT session_db_id, MAX(created_at_epoch) AS last_epoch FROM tool_uses
+  const toolActivity = queryInChunks(database, ids, (chunk) => `SELECT session_db_id, MAX(${asMs("created_at_epoch")}) AS last_epoch FROM tool_uses
     WHERE session_db_id IN (${placeholders(chunk)}) GROUP BY session_db_id`);
   const lastToolUseBySession = new Map(toolActivity.map((row) => [row.session_db_id, row.last_epoch ?? 0]));
   const candidates = /* @__PURE__ */ new Map();
@@ -6922,9 +6935,12 @@ function groundStoryPreferences(preferences, ledger, open2, refused) {
     };
     const times = [...checks.values()].map((check2) => check2.time).filter((time4) => time4 && !time4.dayOnly);
     for (const { from, to } of times) {
-      const rows = database.prepare(`SELECT u.id, u.prompt_text, u.created_at_epoch, s.content_session_id, s.platform_source
-        FROM user_prompts u JOIN sdk_sessions s ON s.id = u.session_db_id WHERE u.created_at_epoch >= ? AND u.created_at_epoch < ?`).all(from, to);
-      for (const row of rows) read(row, [row]);
+      const probe = database.prepare(`SELECT u.id, u.prompt_text, ${asMs("u.created_at_epoch")} AS created_at_epoch, s.content_session_id, s.platform_source
+        FROM user_prompts u JOIN sdk_sessions s ON s.id = u.session_db_id
+        WHERE u.created_at_epoch >= ? AND u.created_at_epoch < ?`);
+      const rows = /* @__PURE__ */ new Map();
+      for (const row of [...probe.all(from, to), ...probe.all(Math.ceil(from / 1e3), Math.ceil(to / 1e3))]) rows.set(row.id, row);
+      for (const row of rows.values()) read(row, [row]);
     }
     readProjects();
     if (preferences.some((item) => item.quotes.some((quote2) => !isSaved(item, quote2) && !spokenInScope(item, quote2).length))) {
@@ -7561,9 +7577,9 @@ function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now(), pri
       const previous = details.previousReview;
       const amendSince = previous && reviewIsCurrent(previous, keys, 0) ? previous.reviewedThrough : null;
       const since2 = amendSince ? Date.parse(amendSince) : 0;
-      const observations = db().prepare(`SELECT o.id, o.type, o.title, o.subtitle, o.created_at_epoch FROM observations o
+      const observations = db().prepare(`SELECT o.id, o.type, o.title, o.subtitle, ${asMs("o.created_at_epoch")} AS created_at_epoch FROM observations o
         JOIN sdk_sessions s ON o.memory_session_id = s.memory_session_id
-        WHERE s.platform_source = ? AND s.content_session_id = ? AND o.created_at_epoch > ? ORDER BY o.created_at_epoch, o.id`);
+        WHERE s.platform_source = ? AND s.content_session_id = ? AND o.created_at_epoch > ? ORDER BY created_at_epoch, o.id`);
       const conversations = details.conversations.map((conversation2) => {
         const [, platform, sessionId] = JSON.parse(conversation2.conversationKey);
         return {
@@ -7707,6 +7723,7 @@ var init_request_groups = __esm({
     init_rule_files();
     init_my_rules();
     init_progress_states();
+    init_common();
     init_atomic_json();
     init_data_dir();
     init_request_projection();
@@ -7724,7 +7741,7 @@ var init_request_groups = __esm({
     MAX_READINGS = 20;
     iso3 = (epoch2) => Number.isFinite(epoch2) && epoch2 > 0 ? new Date(epoch2).toISOString() : null;
     groupIdFor = (anchorConversationKey) => `g_${createHash6("sha256").update(anchorConversationKey).digest("hex").slice(0, 12)}`;
-    SESSION_COLUMNS = "SELECT id, platform_source, content_session_id, project, user_prompt, started_at_epoch FROM sdk_sessions";
+    SESSION_COLUMNS = `SELECT id, platform_source, content_session_id, project, user_prompt, ${asMs("started_at_epoch")} AS started_at_epoch FROM sdk_sessions`;
     bytesHash = (bytes2) => bytes2 === null ? "missing" : createHash6("sha256").update(bytes2).digest("hex");
     ledgerFileHash = (path4) => bytesHash(readBytes(path4));
     emptyGroups = () => ({ version: 1, updatedAt: null, conversations: {}, groups: {}, ignored: {} });
@@ -7990,12 +8007,8 @@ function observationMediaFromMetadata(metadataJson) {
   }
 }
 
-// src/services/telemetry/common.ts
-init_logger();
-var MILLIS_EPOCH_FLOOR = 1e12;
-function asMs(col) {
-  return `CASE WHEN ${col} < ${MILLIS_EPOCH_FLOOR} THEN ${col} * 1000 ELSE ${col} END`;
-}
+// src/services/work-view/agent-view.mjs
+init_common();
 
 // src/services/work-view/work-state-labels.mjs
 init_my_focus();

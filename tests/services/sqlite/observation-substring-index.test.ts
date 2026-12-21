@@ -9,6 +9,40 @@ import { ensureMemorySubstringIndex } from '../../../src/services/sqlite/memory-
 
 const OBSERVATION_SUBSTRING_INDEX = 'observation_substring_fts';
 
+it('preserves observation fallback matches and paging when using indexed candidates', async () => {
+  const store = new SessionStore(':memory:');
+  try {
+    const session = store.createSDKSession('keyword-fallback', 'demo', 'prompt');
+    store.ensureMemorySessionIdRegistered(session, 'keyword-memory');
+    const add = (title: string, narrative: string, time: number) => store.storeObservation('keyword-memory', 'demo', {
+      type: 'discovery', title, subtitle: null, narrative,
+      facts: [], concepts: [], files_read: [], files_modified: [],
+    }, time).id;
+
+    const inText = add('PRECHECKPOINTING', '確認 preverifiable', 1);
+    const rawFact = add('Legacy fact', '確認 preverifiable', 2);
+    const rawConcept = add('Legacy concept', '確認 preverifiable', 3);
+    add('checkpointing in the wrong entry', 'no second term', 4);
+    add('確認', 'anchor behind a NUL\0checkpointing', 5);
+    const update = store.db.query('UPDATE observations SET facts = ?, concepts = ? WHERE id = ?');
+    update.run('[{"legacycheckpointingkey":"ignored"}]', '[]', rawFact);
+    update.run('[]', '[{"key":"legacycheckpointingvalue"}]', rawConcept);
+
+    const search = new SessionSearch(store.db);
+    const page = (query: string, offset: number) => search.searchObservations(query, {
+      project: 'demo', orderBy: 'date_asc', limit: 1, offset,
+    }).map(row => row.id);
+    const pages = (query: string) => [0, 1, 2, 3].map(offset => page(query, offset));
+    const expected = [[inText], [rawFact], [rawConcept], []];
+    const queries = ['checkpointing 確認', 'checkpointing verifiable'];
+    for (const query of queries) expect(pages(query)).toEqual(expected);
+    await search.initializeMemorySubstringIndexes();
+    for (const query of queries) expect(pages(query)).toEqual(expected);
+  } finally {
+    store.close();
+  }
+});
+
 for (const indexed of [false, true]) {
   it(`keeps #id references across NULs before paging with the substring index ${indexed ? 'ready' : 'absent'}`, async () => {
     const store = new SessionStore(':memory:');

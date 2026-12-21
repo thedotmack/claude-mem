@@ -443,7 +443,8 @@ describe.skipIf(!isPosixHost)('ensureLauncherOnPath', () => {
 
   // Protocol 1 predates the Bun discovery fixes (#4934). Protocol 7 still
   // suppresses other hosts' hooks when Claude Code disables the plugin.
-  it.each([1, 7])('replaces a protocol-%i launcher during both install and SessionStart self-heal', protocol => {
+  // Protocol 8 can run a retired cache version via an environment hint.
+  it.each([1, 7, 8])('replaces a protocol-%i launcher during both install and SessionStart self-heal', protocol => {
     expect(LAUNCHER_PROTOCOL).toBeGreaterThan(protocol);
     for (const invocationContext of ['npx-installer', 'session-start-self-heal'] as const) {
       const scratchHome = makeScratchHome();

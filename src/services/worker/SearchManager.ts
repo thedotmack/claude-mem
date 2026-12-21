@@ -21,7 +21,7 @@ import type { MemorySearchMatch } from '../../ui/memory-search-contract.js';
 import { KEYWORD_FALLBACK_NOTICE, type MeaningSearchCoverage, type MeaningSearchStatus } from '../../ui/meaning-search-state.js';
 import { epochMs } from '../../shared/epoch-ms.js';
 import { retainTextHeadTail } from '../../shared/text-truncation.js';
-import { formatTime, formatDateTime, formatSystemLocaleDateTime, extractFirstFile, groupByDate, estimateTokens } from '../../shared/timeline-formatting.js';
+import { formatTime, formatDateTime, formatSystemLocaleDateTime, extractFirstFile, groupByDate, estimateTokens, parseJsonArray } from '../../shared/timeline-formatting.js';
 import { ModeManager } from '../domain/ModeManager.js';
 
 import {
@@ -1208,35 +1208,11 @@ export class SearchManager {
           if (summary.learned) lines.push(`**Learned:** ${summary.learned}`);
           if (summary.next_steps) lines.push(`**Next Steps:** ${summary.next_steps}`);
 
-          if (summary.files_read) {
-            try {
-              const filesRead = JSON.parse(summary.files_read);
-              if (Array.isArray(filesRead) && filesRead.length > 0) {
-                lines.push(`**Files Read:** ${filesRead.join(', ')}`);
-              }
-            } catch (error) {
-              const errorObject = error instanceof Error ? error : new Error(String(error));
-              logger.debug('WORKER', 'files_read is plain string, using as-is', {}, errorObject);
-              if (summary.files_read.trim()) {
-                lines.push(`**Files Read:** ${summary.files_read}`);
-              }
-            }
-          }
+          const filesRead = parseJsonArray(summary.files_read);
+          if (filesRead.length > 0) lines.push(`**Files Read:** ${filesRead.join(', ')}`);
 
-          if (summary.files_edited) {
-            try {
-              const filesEdited = JSON.parse(summary.files_edited);
-              if (Array.isArray(filesEdited) && filesEdited.length > 0) {
-                lines.push(`**Files Edited:** ${filesEdited.join(', ')}`);
-              }
-            } catch (error) {
-              const errorObject = error instanceof Error ? error : new Error(String(error));
-              logger.debug('WORKER', 'files_edited is plain string, using as-is', {}, errorObject);
-              if (summary.files_edited.trim()) {
-                lines.push(`**Files Edited:** ${summary.files_edited}`);
-              }
-            }
-          }
+          const filesEdited = parseJsonArray(summary.files_edited);
+          if (filesEdited.length > 0) lines.push(`**Files Edited:** ${filesEdited.join(', ')}`);
 
           const date = formatSystemLocaleDateTime(summary.created_at);
           lines.push(`**Date:** ${date}`);

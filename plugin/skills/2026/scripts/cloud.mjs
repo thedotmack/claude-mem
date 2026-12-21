@@ -15,9 +15,9 @@ export const JOURNEYS = Object.freeze({
   options: ['cloud', 'One memory. <span>Across your agents.</span>', 'Explore Cloud Sync',
     'Sign in to check your free trial eligibility or connect an existing plan.'],
   connect: ['laptop', 'Pick up where you left off.', 'Connect another agent',
-    'Sign in with your existing account, then approve the device code.'],
+    'Sign in to check your access and choose an app or device to connect.'],
   check: ['cloud', 'Cloud Sync settings found.', 'Check sync status',
-    'Sign in to check whether your account has received a memory.'],
+    'Sign in to check your plan and device sync status.'],
   synced: ['check', 'This computer has synced a memory.', 'Manage Cloud Sync', ''],
 });
 export const CLOUD_VIEWS = Object.keys(JOURNEYS);
