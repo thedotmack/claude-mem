@@ -880,6 +880,33 @@ describe('overall requests and progress reviews', () => {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+  it('amends a review with only newer observations across seconds and milliseconds', () => {
+    const dir = ledgerDir(), database = fixtureDatabase();
+    try {
+      const { run, write } = cliRunner(dir, database, focusFixture(database).save);
+      const group = groupIdFor(key('a'));
+      run(['apply', write('d.json', { groups: [{ title: 'Release cards', conversations: [key('a')] }] })]);
+      const { reviewBasis } = run(['show', group]);
+      run(['record-progress', write('r.json', { groupId: group, state: 'in-progress', percent: 40, summary: 'Under way.', reviewBasis })]);
+      const add = database.prepare("INSERT INTO observations (memory_session_id, title, created_at_epoch) VALUES ('m1', ?, ?)");
+      add.run('Already reviewed', NOW / 1000);
+      const due = () => run(['pending', '--days', '14'], NOW + DAY).groups.map((g: { groupId: string }) => g.groupId);
+      expect(due()).not.toContain(group);
+      add.run('Later in seconds', NOW / 1000 + 1);
+      expect(due()).toContain(group);
+      add.run('Earlier in milliseconds', NOW + 1);
+      const amendment = run(['show', group], NOW + DAY);
+      expect(amendment.mode).toBe('amend');
+      expect(amendment.conversations[0].observations).toMatchObject([
+        { title: 'Earlier in milliseconds', at: new Date(NOW + 1).toISOString() },
+        { title: 'Later in seconds', at: new Date(NOW + 1000).toISOString() },
+      ]);
+    } finally {
+      database.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('checks new story quotes against the original prompt and bounds support by reviewed requests', () => {
     const dir = ledgerDir();
     try {

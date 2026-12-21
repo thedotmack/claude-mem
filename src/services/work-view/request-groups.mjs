@@ -1879,11 +1879,11 @@ export function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now
       const amendSince = previous && reviewIsCurrent(previous, keys, 0) ? previous.reviewedThrough : null;
       const since = amendSince ? Date.parse(amendSince) : 0;
       // The conversations' own observations (only the new ones when amending), so a reviewer without memory tools has the evidence.
-      // Normalized in the SELECT, so a seconds-stored legacy observation renders at its real instant, not 1970;
-      // the WHERE stays on the raw column, so amending still excludes what the last review already checked.
-      const observations = db().prepare(`SELECT o.id, o.type, o.title, o.subtitle, ${asMs('o.created_at_epoch')} AS created_at_epoch FROM observations o
+      // Compare in the same milliseconds as reviewedThrough, including rows stored in seconds.
+      const observationTime = asMs('o.created_at_epoch');
+      const observations = db().prepare(`SELECT o.id, o.type, o.title, o.subtitle, ${observationTime} AS created_at_epoch FROM observations o
         JOIN sdk_sessions s ON o.memory_session_id = s.memory_session_id
-        WHERE s.platform_source = ? AND s.content_session_id = ? AND o.created_at_epoch > ? ORDER BY created_at_epoch, o.id`);
+        WHERE s.platform_source = ? AND s.content_session_id = ? AND ${observationTime} > ? ORDER BY created_at_epoch, o.id`);
       const conversations = details.conversations.map((conversation) => {
         const [, platform, sessionId] = JSON.parse(conversation.conversationKey);
         return {
