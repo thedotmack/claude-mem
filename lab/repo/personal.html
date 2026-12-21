@@ -1,0 +1,1083 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; base-uri 'none'"
+  />
+  <title>What Claude-Mem Knows About Me</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: #f5f4ee;
+      color: #172f2a;
+      font:
+        15px/1.52 system-ui,
+        sans-serif;
+      --green: #006854;
+      --muted: #536a64;
+      --line: #dedfd6;
+    }
+    header {
+      background: #103e35;
+      color: white;
+    }
+    nav,
+    main {
+      margin: auto;
+      max-width: 1220px;
+      padding: 0 4vw;
+    }
+    nav,
+    .row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    nav {
+      min-height: 70px;
+    }
+    nav b {
+      font-size: 19px;
+      letter-spacing: -0.7px;
+      margin-right: auto;
+    }
+    nav button {
+      color: #daede6;
+      padding: 8px 12px;
+    }
+    button,
+    input,
+    select,
+    textarea {
+      font: inherit;
+      color: inherit;
+      background: none;
+      border: 0;
+      border-radius: 7px;
+      padding: 8px;
+    }
+    button {
+      cursor: pointer;
+      font-weight: 570;
+    }
+    button:hover,
+    nav .on,
+    .tint {
+      background: #e0efe5;
+      color: #154c3f;
+    }
+    button:focus-visible {
+      outline: 3px solid #c18227;
+    }
+    main {
+      padding-bottom: 70px;
+    }
+    h1,
+    h2,
+    h3,
+    p {
+      margin: 0;
+    }
+    h1 {
+      font:
+        clamp(33px, 4vw, 51px) / 1.08 Georgia,
+        serif;
+      letter-spacing: -1.5px;
+      margin: 10px 0 14px;
+    }
+    h2 {
+      font-size: 21px;
+      letter-spacing: -0.65px;
+      margin: 0 0 9px;
+    }
+    h3 {
+      font-size: 16px;
+      margin: 8px 0;
+    }
+    p {
+      color: var(--muted);
+      margin: 8px 0 15px;
+    }
+    small,
+    .tag {
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .tag {
+      font-weight: 700;
+      letter-spacing: 1.3px;
+      text-transform: uppercase;
+      color: var(--green);
+    }
+    .intro {
+      padding: 36px 0 16px;
+    }
+    .grid,
+    .metrics {
+      display: grid;
+      grid-template-columns: 1.2fr 1fr;
+      gap: 16px;
+      margin: 16px 0;
+      align-items: start;
+    }
+    .metrics {
+      grid-template-columns: repeat(4, 1fr);
+      align-items: stretch;
+    }
+    .metrics strong {
+      font: 34px Georgia;
+      display: block;
+      letter-spacing: -1px;
+      margin: 5px 0;
+    }
+    .card {
+      background: #fffefa;
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 22px;
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+    .accent {
+      background: #143e35;
+      color: white;
+      border-color: #143e35;
+    }
+    .accent p,
+    .accent small,
+    .accent .tag {
+      color: #c7e6dc;
+    }
+    .accent h2 {
+      font: 29px/1.18 Georgia;
+      margin: 12px 0;
+    }
+    .accent button {
+      background: #d4f2cb;
+      color: #123d35;
+    }
+    .line {
+      padding: 11px 0;
+      border-top: 1px solid var(--line);
+    }
+    .row > :first-child {
+      margin-right: auto;
+    }
+    .bar {
+      height: 7px;
+      border-radius: 4px;
+      background: #edece6;
+      overflow: hidden;
+      margin: 5px 0 12px;
+    }
+    .bar i {
+      display: block;
+      height: 100%;
+      background: #268774;
+    }
+    .chart {
+      display: flex;
+      gap: 3px;
+      align-items: end;
+      height: 136px;
+      margin: 16px 0 4px;
+      border-bottom: 1px solid #bdd0c5;
+    }
+    .chart button {
+      flex: 1;
+      min-width: 0;
+      padding: 0;
+      background: #278673;
+      border-radius: 4px 4px 0 0;
+    }
+    .chart button:hover,
+    .chart button:focus {
+      background: #d88c47;
+    }
+    .entry {
+      width: 100%;
+      text-align: left;
+      display: flex;
+      gap: 10px;
+      justify-content: space-between;
+      align-items: center;
+      overflow-wrap: anywhere;
+    }
+    .entry span {
+      min-width: 0;
+    }
+    .entry b {
+      white-space: nowrap;
+    }
+    input,
+    select,
+    textarea {
+      background: white;
+      border: 1px solid #b9c7bf;
+      max-width: 100%;
+    }
+    input {
+      flex: 1;
+      min-width: 150px;
+    }
+    textarea {
+      width: 100%;
+      resize: vertical;
+    }
+    .list {
+      max-height: 650px;
+      overflow: auto;
+      margin-top: 12px;
+    }
+    .pill {
+      display: inline-block;
+      background: #eef0e9;
+      color: #365e54;
+      border-radius: 6px;
+      padding: 4px 7px;
+      margin: 2px;
+      font-size: 13px;
+    }
+    .note {
+      background: #fff1d5;
+      color: #704716;
+      padding: 12px;
+      border-radius: 10px;
+      margin: 10px 0;
+      white-space: pre-wrap;
+    }
+    summary {
+      cursor: pointer;
+      color: var(--green);
+      font-weight: 600;
+      margin: 12px 0;
+    }
+    svg {
+      width: 100%;
+      max-height: 370px;
+    }
+    svg g {
+      cursor: pointer;
+    }
+    svg g:hover circle {
+      fill: #c47c38;
+    }
+    svg text {
+      font-size: 13px;
+      fill: #163f36;
+    }
+    footer {
+      margin-top: 22px;
+      border-top: 1px solid var(--line);
+      padding: 15px 0;
+      color: var(--muted);
+      font-size: 13px;
+    }
+    @media (max-width: 800px) {
+      .grid {
+        grid-template-columns: 1fr;
+      }
+      .metrics {
+        grid-template-columns: 1fr 1fr;
+      }
+      nav {
+        gap: 4px;
+        padding-block: 12px;
+      }
+      nav b {
+        width: 100%;
+      }
+      nav button {
+        padding: 6px;
+        font-size: 14px;
+      }
+      .list {
+        max-height: 255px;
+      }
+      .card {
+        padding: 16px;
+      }
+      .metrics {
+        gap: 8px;
+      }
+      .metrics strong {
+        font-size: 28px;
+      }
+      .chart {
+        gap: 1px;
+      }
+    }
+  </style>
+  <header>
+    <nav>
+      <b>✳ &nbsp; Claude-Mem</b><button data-tab="Overview">Overview</button
+      ><button data-tab="Projects">Projects</button
+      ><button data-tab="Workflow">Workflow</button
+      ><button data-tab="Evidence">Evidence</button>
+    </nav>
+  </header>
+  <main>
+    <div class="intro">
+      <div class="tag" id="stamp"></div>
+      <h1>What Claude-Mem Knows About Me</h1>
+    </div>
+    <div id="view"></div>
+    <details class="card" id="brief">
+      <summary>Prepare a brief for a fresh session</summary>
+      <p>
+        Choose which working preferences to include. Review your corrections
+        before copying. This local brief contains no repository names, paths or
+        record IDs unless you added them to a correction.
+      </p>
+      <div id="choices"></div>
+      <textarea
+        id="text"
+        aria-label="Session brief"
+        readonly
+        rows="6"
+      ></textarea>
+      <button id="select" class="tint">Select brief</button>
+    </details>
+    <footer>
+      Private snapshot · All dates UTC · No external requests · Anyone with this
+      file can read its contents.
+    </footer>
+  </main>
+  <script>
+    const D = __PERSONAL_SNAPSHOT__,
+      P = D.projects,
+      $ = (s) => document.querySelector(s),
+      n = (x) => Number(x).toLocaleString("en-US"),
+      pct = (a, b) => (b ? Math.round((100 * a) / b) + "%" : "—"),
+      date = (x) =>
+        x ? new Date(x * 1000).toISOString().slice(0, 10) : "Unknown",
+      esc = (x) =>
+        String(x).replace(/[&<>"']/g, (c) => "&#" + c.charCodeAt(0) + ";"),
+      rank = (obj) => Object.entries(obj).sort((a, b) => b[1] - a[1]),
+      sum = (arr, f) => arr.reduce((s, a) => s + f(a), 0);
+    let tab = "Overview",
+      search = "",
+      filter = "All",
+      sort = "observations",
+      annotations = {},
+      key = "cmem.feedback." + location.pathname;
+    try {
+      annotations = JSON.parse(localStorage.getItem(key) || "{}");
+    } catch {}
+    const owned = P.filter((p) => p.scope != "checkout"),
+      sorted = [...P].sort((a, b) => b.observations - a.observations),
+      pairs = P.flatMap((p, i) =>
+        p.links
+          .filter(
+            ([j]) => i < j && p.scope != "checkout" && P[j].scope != "checkout",
+          )
+          .map(([j, v]) => [i, j, v]),
+      ).sort((a, b) => b[2] - a[2]);
+    let selected = P.indexOf(sorted[0]),
+      topics = Object.entries(D.topics).sort(
+        (a, b) => b[1].requests - a[1].requests,
+      );
+    $("#stamp").textContent =
+      "Private • Local snapshot   /   " + date(D.created);
+    const card = (s, c = "") =>
+        '<section class="card ' + c + '">' + s + "</section>",
+      grid = (a, b) => '<div class="grid">' + a + b + "</div>",
+      metrics = (rows) =>
+        '<div class="metrics">' +
+        rows
+          .map(([k, v, s]) =>
+            card(
+              "<small>" +
+                k +
+                "</small><strong>" +
+                v +
+                "</strong><small>" +
+                s +
+                "</small>",
+            ),
+          )
+          .join("") +
+        "</div>";
+    function bars(rows) {
+      return rows
+        .map(
+          ([k, v]) =>
+            '<div class="row"><span>' +
+            esc(k) +
+            "</span><b>" +
+            n(v) +
+            '</b></div><div class="bar"><i style="width:' +
+            pct(v, rows[0][1]) +
+            '"></i></div>',
+        )
+        .join("");
+    }
+    const nav = (t, label) =>
+        '<button class="tint" data-tab="' + t + '">' + label + " →</button>",
+      go = (i, text) =>
+        '<button class="tint" data-project="' +
+        i +
+        '">' +
+        esc(text) +
+        " →</button>";
+    function evidence(rows) {
+      return (
+        rows
+          .map(
+            ([id, d, k]) =>
+              '<div class="line row"><b>#' +
+              n(id).replaceAll(",", "") +
+              "</b><small>" +
+              esc(k) +
+              " · " +
+              esc(d) +
+              "</small></div>",
+          )
+          .join("") || "<p>No directly attributed observations.</p>"
+      );
+    }
+    function feedback(k) {
+      let note = annotations[k];
+      return (
+        (note
+          ? '<div class="note">Your correction · ' + esc(note) + "</div>"
+          : "") +
+        '<details><summary>Correct this interpretation</summary><textarea maxlength="500" aria-label="Local correction" placeholder="What should I remember instead?">' +
+        esc(note || "") +
+        '</textarea><button class="tint" data-note="' +
+        esc(k) +
+        '">Save note</button> <button data-remove="' +
+        esc(k) +
+        '">Remove</button><p>Stored in this browser for this file only. Does not modify source memories or assistant behavior.</p></details>'
+      );
+    }
+    function chart() {
+      let days = Object.keys(D.timeline).sort();
+      if (!days.length) return "";
+      let max = Math.max(...Object.values(D.timeline));
+      return (
+        '<div class="chart">' +
+        days
+          .map(
+            (d) =>
+              '<button aria-label="' +
+              d +
+              " · " +
+              n(D.timeline[d]) +
+              ' observations" title="' +
+              d +
+              " · " +
+              n(D.timeline[d]) +
+              '" style="height:' +
+              Math.max(1, (D.timeline[d] * 100) / max) +
+              '%" data-day="' +
+              d +
+              '"></button>',
+          )
+          .join("") +
+        '</div><div class="row"><small>' +
+        days[0] +
+        "</small><small>" +
+        days.at(-1) +
+        '</small></div><p id="day">Choose a day to compare observations with session starts.</p>'
+      );
+    }
+    const suggestions = {
+      "Continuing independently":
+        "Once the scope is clear, carry the work through verification. Ask before any irreversible step.",
+      "Local implementation":
+        "Start with a locally testable version and include a way to verify it.",
+      "Empirical validation":
+        "Establish a baseline, then report the measured change and the limits of the comparison.",
+      "Visual review":
+        "For interface changes, include an inspectable preview and verify narrow screens.",
+      "Pull request follow-through":
+        "Check whether an existing PR needs updating before opening another.",
+      "Review before changing":
+        "For exploratory questions, explain the tradeoffs before changing the implementation.",
+    };
+    function patterns() {
+      const rows = Object.entries(D.requests);
+      return card(
+        '<div class="tag">Working preferences · Hypotheses</div><h2>How I would adapt the next session</h2><p>Each count represents a session with matching wording among ' +
+          n(D.requestSessions) +
+          " sessions with short prompts deduplicated per session. These suggestions are tentative. They grant no permissions.</p>" +
+          rows
+            .map(
+              ([label, [count, ids]]) =>
+                '<div class="line"><div class="row"><b>' +
+                esc(label) +
+                "</b><small>" +
+                n(count) +
+                " sessions</small></div><p>" +
+                esc(annotations["request " + label] || suggestions[label]) +
+                "</p><details><summary>See prompt IDs</summary>" +
+                ids
+                  .map((id) => '<span class="pill">#' + esc(id) + "</span>")
+                  .join("") +
+                "</details>" +
+                feedback("request " + label) +
+                "</div>",
+            )
+            .join(""),
+      );
+    }
+    function recent() {
+      const hot = sorted
+        .filter((p) => p.scope !== "checkout" && p.recent > 0)
+        .sort((a, b) => b.recent - a.recent)
+        .slice(0, 8);
+      return card(
+        '<div class="tag">Portfolio · Recent activity</div><h2>Where attention shifted</h2><p>Observations linked to GitHub projects in the last 14 days compared with the preceding 14. Directory links can include automated work.</p>' +
+          hot
+            .map(
+              (p) =>
+                '<button class="entry line" data-project="' +
+                P.indexOf(p) +
+                '"><span>' +
+                esc(p.name) +
+                "</span><b>" +
+                n(p.prior) +
+                " → " +
+                n(p.recent) +
+                "</b></button>",
+            )
+            .join("") +
+          "<p>GitHub-only snapshots rarely have local history. A zero does not imply inactivity.</p>" +
+          feedback("focus"),
+      );
+    }
+    function overview() {
+      let [i, j, v] = pairs[0] || [],
+        [topic, t] = topics[0],
+        mean = D.calls / Math.max(1, D.recorded);
+      return (
+        metrics([
+          [
+            "GitHub portfolio",
+            n(owned.length),
+            n(owned.filter((p) => p.files).length) + " with indexed files",
+          ],
+          ["Sessions", n(D.sessions), n(D.recorded) + " with tool records"],
+          [
+            "Observations",
+            n(D.observations),
+            pct(D.attributed, D.observations) + " linked to a checkout",
+          ],
+          ["Code connections", n(D.links), "Pairs across all checkouts"],
+        ]) +
+        grid(
+          card(
+            '<div class="tag">Repository overlap · Exact match</div>' +
+              (v
+                ? "<h2>" +
+                  esc(P[i].name) +
+                  " and " +
+                  esc(P[j].name) +
+                  " share " +
+                  n(v) +
+                  " identical source fingerprints</h2><p>Before porting a fix, check the matching paths. Shared files may come from an upstream project or a template.</p>" +
+                  go(i, "Inspect the overlap")
+                : "<h2>No exact matches found</h2>"),
+            "accent",
+          ),
+          card(
+            '<div class="tag">Workflow · Observed</div><h2 style="margin-top:12px">The median session has ' +
+              n(D.median) +
+              " recorded calls</h2><p>The mean is " +
+              mean.toFixed(1) +
+              " across sessions with tool records. The ten busiest account for " +
+              pct(D.topTen, D.calls) +
+              " of all recorded calls.</p>" +
+              nav("Workflow", "Compare usage"),
+          ),
+        ) +
+        grid(patterns(), recent()) +
+        grid(
+          card(
+            "<h2>Memory activity</h2><small>Observations per recorded day · Includes automated activity</small>" +
+              chart() +
+              feedback("activity"),
+          ),
+          card(
+            "<h2>Recurring requests</h2><p>Topic matches in " +
+              n(D.prompts) +
+              " short prompts deduplicated per session. Categories can overlap.</p>" +
+              bars(topics.map(([k, t]) => [k, t.requests])) +
+              nav("Evidence", "Inspect evidence"),
+          ),
+        ) +
+        grid(
+          card(
+            "<h2>Where work is recorded</h2><p>Workspace labels can span several projects.</p>" +
+              bars(D.workspaces.slice(0, 6)),
+          ),
+          card(
+            "<h2>How much can I place?</h2><p>" +
+              n(D.linked) +
+              " observations mention a path inside an indexed checkout. Session directories account for another " +
+              n(D.attributed - D.linked) +
+              '.</p><div class="bar"><i style="width:' +
+              pct(D.attributed, D.observations) +
+              '"></i></div><p>' +
+              n(D.observations - D.attributed) +
+              " remain unassigned. A workspace label alone is too broad to identify a project.</p>" +
+              nav("Projects", "Explore projects") +
+              feedback("attribution"),
+          ),
+        )
+      );
+    }
+    function graph(i) {
+      const links = P[i].links.slice(0, 6);
+      if (!links.length)
+        return "<p>No uncommon identical source fingerprints found in the supported languages.</p>";
+      let h = links.length * 54 + 20;
+      return (
+        '<svg viewBox="0 0 450 ' +
+        h +
+        '" aria-label="Nearest code matches">' +
+        links
+          .map(
+            ([j, v], k) =>
+              '<path d="M35 ' +
+              h / 2 +
+              " C100 " +
+              h / 2 +
+              " 75 " +
+              (k * 54 + 36) +
+              " 138 " +
+              (k * 54 + 36) +
+              '" fill="none" stroke="#a3c6b4" stroke-width="' +
+              (1 + Math.log10(v)) +
+              '"/>',
+          )
+          .join("") +
+        '<circle cx="35" cy="' +
+        h / 2 +
+        '" r="17" fill="#153e34"/>' +
+        links
+          .map(
+            ([j, v], k) =>
+              '<g data-project="' +
+              j +
+              '" transform="translate(138 ' +
+              (k * 54 + 36) +
+              ')"><circle r="8" fill="#21816a"/><text x="19" y="-2">' +
+              esc(P[j].name.slice(0, 37)) +
+              '</text><text x="19" y="15">' +
+              n(v) +
+              " files</text></g>",
+          )
+          .join("") +
+        "</svg>"
+      );
+    }
+    function detail() {
+      let p = P[selected];
+      if (!p) return "";
+      return (
+        '<div class="tag">' +
+        (p.scope === "checkout"
+          ? "Local checkout"
+          : (p.private ? "Private" : "Public") +
+            " · " +
+            (p.scope === "remote" ? "GitHub index" : "Local index")) +
+        "</div><h2>" +
+        esc(p.name) +
+        "</h2><p>Last indexed commit " +
+        date(p.latest) +
+        " · Snapshot checked " +
+        date(p.checked) +
+        "</p>" +
+        (p.files
+          ? '<div class="row"><b>' +
+            n(p.files) +
+            " files</b><span>" +
+            n(p.symbols) +
+            " symbols</span><span>" +
+            n(p.edges) +
+            " file links</span></div><p>" +
+            p.dirs
+              .map(
+                ([k, c]) =>
+                  '<span class="pill">' + esc(k) + " · " + n(c) + "</span>",
+              )
+              .join("") +
+            "</p>" +
+            bars(rank(p.langs).slice(0, 5))
+          : p.checked
+            ? "<p>The snapshot has no eligible files.</p>"
+            : "<p>No snapshot available. Check for an empty repository or a pending sync.</p>") +
+        (p.copies
+          ? "<p>" +
+            p.copies +
+            " local checkout(s) · " +
+            n(p.commits || 0) +
+            " sampled non-merge commits from the newest indexed copy.</p>"
+          : "") +
+        "<h3>Memory anchors</h3><p>" +
+        n(p.observations) +
+        " observations, including " +
+        n(p.direct) +
+        " linked by file path. Last 14 days " +
+        n(p.recent) +
+        " · Previous 14 days " +
+        n(p.prior) +
+        ".</p><details><summary>Latest observation IDs</summary>" +
+        evidence(p.evidence) +
+        "</details><h3>Shared code</h3>" +
+        graph(selected) +
+        p.links
+          .map(
+            ([j, v, paths]) =>
+              '<details class="line"><summary>' +
+              esc(P[j].name) +
+              " · " +
+              n(v) +
+              " matches</summary>" +
+              paths
+                .map(([a, b]) => "<p>" + esc(a) + " → " + esc(b) + "</p>")
+                .join("") +
+              go(j, "Open project") +
+              "</details>",
+          )
+          .join("") +
+        feedback("project " + p.name)
+      );
+    }
+    function projects() {
+      return grid(
+        card(
+          '<h2>Repository explorer</h2><div class="row"><input id="query" type="search" aria-label="Search projects" placeholder="Project or language" value="' +
+            esc(search) +
+            '"><select aria-label="Scope" id="scope">' +
+            [
+              "All",
+              "GitHub",
+              "Private",
+              "Local only",
+              "With history",
+              "Without files",
+            ]
+              .map(
+                (k) =>
+                  "<option " +
+                  (k === filter ? "selected" : "") +
+                  ">" +
+                  k +
+                  "</option>",
+              )
+              .join("") +
+            '</select></div><div class="row"><small id="count"></small><select id="sort" aria-label="Order by">' +
+            Object.entries({
+              observations: "Most memories",
+              recent: "Last 14 days",
+              latest: "Latest commit",
+              files: "Most files",
+            })
+              .map(
+                ([k, v]) =>
+                  '<option value="' +
+                  k +
+                  '" ' +
+                  (k === sort ? "selected" : "") +
+                  ">" +
+                  v +
+                  "</option>",
+              )
+              .join("") +
+            '</select></div><div class="list" id="results"></div>',
+        ),
+        card('<div id="detail">' + detail() + "</div>"),
+      );
+    }
+    function list() {
+      let a = P.map((p, i) => i)
+        .filter((i) => {
+          let p = P[i];
+          return (
+            (p.name + " " + Object.keys(p.langs).join(" "))
+              .toLowerCase()
+              .includes(search.toLowerCase()) &&
+            {
+              All: true,
+              GitHub: p.scope != "checkout",
+              Private: p.private,
+              "Local only": p.scope === "checkout",
+              "With history": p.observations > 0,
+              "Without files": !p.files,
+            }[filter]
+          );
+        })
+        .sort((a, b) => (P[b][sort] || 0) - (P[a][sort] || 0));
+      $("#count").textContent = a.length + " results";
+      $("#results").innerHTML =
+        a
+          .map(
+            (i) =>
+              '<button data-project="' +
+              i +
+              '" class="entry ' +
+              (i === selected ? "tint" : "") +
+              '"><span>' +
+              esc(P[i].name) +
+              "<br><small>" +
+              n(P[i].files) +
+              " files · " +
+              (P[i].scope === "checkout"
+                ? "Local"
+                : P[i].private
+                  ? "Private"
+                  : "Public") +
+              "</small></span><b>" +
+              (sort === "latest" ? date(P[i].latest) : n(P[i][sort])) +
+              "</b></button>",
+          )
+          .join("") || "<p>No matching projects.</p>";
+    }
+    function workflow() {
+      return (
+        metrics([
+          [
+            "Recorded tool calls",
+            n(D.calls),
+            "Across " + n(D.recorded) + " sessions",
+          ],
+          ["Median calls", n(D.median), "Sessions with tool data"],
+          [
+            "Mean calls",
+            (D.calls / Math.max(1, D.recorded)).toFixed(1),
+            "Calls per recorded session",
+          ],
+          [
+            "Tool coverage",
+            pct(D.recorded, D.sessions),
+            "Of included sessions",
+          ],
+        ]) +
+        card(
+          "<h2>Tool activity by client</h2><p>Session lengths and available instrumentation differ across clients. These are recorded calls, including automated work.</p>" +
+            Object.entries(D.clients)
+              .map(
+                ([k, [count, total, median]]) =>
+                  '<div class="row line"><b>' +
+                  esc(k) +
+                  "</b><span>" +
+                  n(count) +
+                  " sessions · " +
+                  n(total) +
+                  " calls</span><span>Mean " +
+                  (total / count).toFixed(1) +
+                  " · Median " +
+                  n(median) +
+                  "</span></div>",
+              )
+              .join(""),
+        ) +
+        grid(
+          card("<h2>Recorded tools</h2>" + bars(rank(D.tools))),
+          card(
+            "<h2>Session sources</h2>" +
+              bars(rank(D.sources)) +
+              "<h3>Skills in the local index</h3><p>Only explicit Skill events in sampled transcripts are counted. This sample is too small to rank preferences.</p>" +
+              bars(rank(D.skills)),
+          ),
+        ) +
+        grid(
+          card(
+            "<h2>Review and testing signals</h2><p>Sessions with a matching command fragment</p>" +
+              bars(rank(D.activity)) +
+              "<p>In " +
+              n(D.before) +
+              " of " +
+              n(D.activity.commit || 0) +
+              " sessions with a commit signal, a test signal appeared before the first commit signal. Commands can be quoted or fail. Review includes git diff and git show. This cannot measure review quality or test pass rates.</p>" +
+              feedback("workflow"),
+          ),
+          card(
+            "<h2>Languages across projects</h2><p>Number of GitHub projects containing each language by extension. A repository can count more than once.</p>" +
+              bars(
+                rank(
+                  owned.reduce((a, p) => {
+                    for (let l of Object.keys(p.langs)) a[l] = (a[l] || 0) + 1;
+                    return a;
+                  }, {}),
+                ).slice(0, 9),
+              ),
+          ),
+        )
+      );
+    }
+    function sources() {
+      return (
+        grid(
+          card(
+            "<h2>What went into this profile</h2><p>" +
+              owned.length +
+              " previously approved GitHub repositories out of " +
+              D.visible +
+              " visible. " +
+              owned.filter((p) => p.private).length +
+              " are private. " +
+              (P.length - owned.length) +
+              " additional local groups include workspaces, dependencies and experiments. No ownership is inferred.</p>" +
+              [
+                ["Sessions", D.sessions, "sdk_sessions"],
+                ["Observations", D.observations, "observations"],
+                ["Distinct short prompts", D.prompts, "user_prompts"],
+                ["Summary requests", D.summaries, "session_summaries"],
+                ["Tool calls", D.calls, "tool_uses"],
+              ]
+                .map(
+                  ([l, v, k]) =>
+                    '<div class="row line"><span>' +
+                    l +
+                    "</span><b>" +
+                    n(v) +
+                    " / " +
+                    n(D.available[k]) +
+                    "</b></div>",
+                )
+                .join("") +
+              "<p>Included / available. Exclusions, sensitive categories, missing session links and prompt filters affect these counts. Synced history and automated runs may appear. No raw messages, command text or source bodies are embedded.</p>" +
+              feedback("coverage"),
+          ),
+          card(
+            "<h2>Evidence rules</h2><p><b>Path matches.</b> The closest indexed checkout wins. Relative paths resolve against the session directory. A record may touch several checkouts.</p><p><b>Code matches.</b> Exact source fingerprints in two to eight project groups with at least three indexed symbols. Only JavaScript, TypeScript and Python are parsed. Index dates may differ. Templates and vendor code can contribute.</p><p><b>Topic matches.</b> Keyword matches in prompts up to 600 characters deduplicated per session, summary requests and observation titles. Markup, repeated text and some automated prompts are filtered. Authors cannot always be identified. These are clues about recorded work, not proof of personal preferences. IDs refer to local Claude-Mem rows.</p><p><b>Corrections.</b> Browser notes are local annotations. Delete this snapshot to remove the export. Use the original memory controls to change underlying records.</p>",
+          ),
+        ) +
+        '<h2>Topic evidence</h2><div class="grid">' +
+        topics
+          .map(([k, t]) =>
+            card(
+              "<h2>" +
+                esc(k) +
+                "</h2><p>" +
+                n(t.requests) +
+                " prompts · " +
+                n(t.summary) +
+                " summaries · " +
+                n(t.hits) +
+                " observations</p><details><summary>Show local record IDs</summary><p>Prompt IDs · " +
+                t.examples.map(esc).join(", ") +
+                "</p>" +
+                evidence(t.ids) +
+                "</details>" +
+                feedback(k),
+            ),
+          )
+          .join("") +
+        "</div>"
+      );
+    }
+    function prepare() {
+      const choices = $("#choices");
+      choices.replaceChildren();
+      for (const label of Object.keys(D.requests)) {
+        const row = document.createElement("label"),
+          box = document.createElement("input");
+        box.type = "checkbox";
+        box.value = label;
+        box.style.minWidth = "0";
+        row.style.display = "block";
+        row.append(box, " " + label);
+        choices.append(row);
+      }
+      choices.onchange = () => {
+        const selected = Array.from(
+          choices.querySelectorAll(":checked"),
+          (el) => el.value,
+        );
+        $("#text").value = selected.length
+          ? [
+              "Working preferences for this session. These do not grant additional permissions.",
+              ...selected.map(
+                (l) => "- " + (annotations["request " + l] || suggestions[l]),
+              ),
+            ].join("\n")
+          : "";
+      };
+      choices.onchange();
+      $("#select").onclick = () => $("#text").select();
+    }
+    function render() {
+      prepare();
+      document
+        .querySelectorAll("nav button")
+        .forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
+      $("#view").innerHTML = {
+        Overview: overview,
+        Projects: projects,
+        Workflow: workflow,
+        Evidence: sources,
+      }[tab]();
+      if (tab === "Projects") {
+        list();
+        $("#query").oninput = (e) => {
+          search = e.target.value;
+          list();
+        };
+        $("#scope").onchange = (e) => {
+          filter = e.target.value;
+          list();
+        };
+        $("#sort").onchange = (e) => {
+          sort = e.target.value;
+          list();
+        };
+      }
+    }
+    document.addEventListener("click", (e) => {
+      let el = e.target.closest(
+        "[data-tab],[data-project],[data-day],[data-note],[data-remove]",
+      );
+      if (!el) return;
+      let a = el.dataset;
+      if (a.day) {
+        $("#day").textContent =
+          a.day +
+          " · " +
+          n(D.timeline[a.day]) +
+          " observations · " +
+          n(D.days[a.day] || 0) +
+          " sessions started";
+        return;
+      }
+      if (a.note || a.remove) {
+        const k = a.note || a.remove,
+          v = el.parentElement.querySelector("textarea").value.trim();
+        if (a.remove || !v) delete annotations[k];
+        else annotations[k] = v;
+        try {
+          localStorage.setItem(key, JSON.stringify(annotations));
+        } catch {
+          alert(
+            "Browser storage is unavailable. This edit will only last until reload.",
+          );
+        }
+        render();
+        return;
+      }
+      if (a.project !== undefined) {
+        selected = Number(a.project);
+        tab = "Projects";
+        filter = "All";
+        search = "";
+      } else tab = a.tab;
+      render();
+      window.scrollTo(0, 0);
+      if (a.project !== undefined && innerWidth <= 800)
+        $("#detail").scrollIntoView();
+    });
+    render();
+  </script>
+</html>

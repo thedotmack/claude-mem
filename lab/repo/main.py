@@ -194,6 +194,10 @@ def prior_paths(c, root, q, project):
 
 
 def main():
+    if sys.argv[1:] == ["dashboard"]:
+        from personal import main as dashboard
+
+        return dashboard()
     if sys.argv[1:2] == ["deepwiki"]:
         from workspace import cli
 

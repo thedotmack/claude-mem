@@ -1,0 +1,102 @@
+import json
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import personal as p
+
+
+class Profile(unittest.TestCase):
+    def test_controls(self):
+        self.assertFalse(p.short_request("<system>benchmark this"))
+        self.assertFalse(p.short_request("x" * 601))
+        self.assertFalse(p.safe("config/.env.production"))
+        self.assertTrue(p.short_request("Please run a benchmark"))
+
+    def test_grant(self):
+        api = Mock()
+        r = {
+            "full_name": "owner/example",
+            "name": "example",
+            "private": True,
+            "owner": {"login": "owner"},
+            "id": 1,
+            "size": 5,
+        }
+        api.catalog.return_value = {"1": r}
+        state = {"ids": ["1"], "downloads": ["1"], "portfolio": {"1": "owner/example"}}
+        c = sqlite3.connect(":memory:")
+        c.execute("create table projects(root,family,latest,checked)")
+        with (
+            tempfile.TemporaryDirectory() as d,
+            patch.object(p, "api_state", return_value=(api, state, "owner")),
+            patch.object(p, "PLAN", Path(d) / "plan.json"),
+            patch.object(p, "reason", return_value=None),
+        ):
+            p.PLAN.write_text(
+                json.dumps({"1": {"scope": "remote", "name": "owner/example"}})
+            )
+            self.assertIn("1", p.inventory(c, [])[0])
+            state["downloads"] = []
+            self.assertFalse(p.inventory(c, [])[0])
+            state["downloads"] = ["1"]
+            r["full_name"] = "owner/renamed"
+            self.assertFalse(p.inventory(c, [])[0])
+            api.catalog.return_value = {}
+            self.assertFalse(p.inventory(c, [])[0])
+        c.close()
+
+    def test_pairs(self):
+        ps = [
+            {"digests": {"too_common": "c", **({"x": "a"} if i < 2 else {})}}
+            for i in range(9)
+        ]
+        self.assertEqual(p.connect(ps), 1)
+        self.assertEqual(ps[0]["links"], [[1, 1, [("a", "a")]]])
+        self.assertEqual(ps[1]["links"][0][0], 0)
+        self.assertTrue(all("digests" not in x for x in ps))
+
+    def test_output(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = p.publish({"test": "</script><script>bad()"}, Path(d))
+            self.assertNotIn("</script><script>bad()", f.read_text())
+            self.assertNotIn("__PERSONAL_SNAPSHOT__", f.read_text())
+            self.assertEqual(f.stat().st_mode & 0o777, 0o600)
+
+    def test_history(self):
+        m = sqlite3.connect(":memory:")
+        m.executescript("""
+create table sdk_sessions(id,memory_session_id,project,cwd,platform_source,started_at_epoch);
+insert into sdk_sessions values(1,'a','work','/code','claude',10000),(2,'b','hidden','/code/blocked','codex',10000);
+create table observations(id,memory_session_id,project,type,title,created_at_epoch);
+insert into observations values(1,'a','work','decision','benchmark PRIVATE_TEXT',20000),(2,'b','hidden','change','benchmark',20000),(3,'a','work','sensitive','benchmark',30000),(4,'a','work','change','release',30000),(5,'a','work','change','ignored',50000);
+create table observation_files(observation_id,path);
+insert into observation_files values(1,'child/code'),(1,'child/code'),(5,'blocked/data');
+create table user_prompts(id,session_db_id,prompt_text,submitted_by_agent_id);
+insert into user_prompts values(10,1,'benchmark PRIVATE_TEXT',null),(11,1,'Benchmark   PRIVATE_TEXT',null),(12,2,'run a benchmark',null),(13,1,'benchmark extra','agent');
+create table session_summaries(memory_session_id,project,request);
+insert into session_summaries values('b','hidden','benchmark');
+create table tool_uses(session_db_id,tool_name,tool_input,cwd,created_at_epoch);
+insert into tool_uses values(1,'Bash','{"command":"bun test PRIVATE_TEXT"}','/code',1200),(1,'Bash','{"command":"git commit"}','/code',1300),(2,'Bash','{}','/code/blocked',1400);
+""")
+        projects = [
+            {
+                "observations": 0,
+                "sessions": 0,
+                "evidence": [],
+                "direct": 0,
+                "prior": 0,
+                "recent": 0,
+            }
+            for _ in range(2)
+        ]
+        d = p.gather(m, projects, {"/code": 0, "/code/child": 1}, {"/code/blocked"}, [])
+        self.assertEqual((d["observations"], d["attributed"], d["linked"]), (2, 2, 1))
+        self.assertEqual(projects[0]["observations"], 1)
+        self.assertEqual(projects[1]["direct"], 1)
+        self.assertEqual((d["before"], d["calls"], d["summaries"]), (1, 2, 0))
+        self.assertEqual(d["requests"]["Empirical validation"], [1, [11]])
+        self.assertNotIn("PRIVATE_TEXT", json.dumps([projects, d]))
+        m.close()
