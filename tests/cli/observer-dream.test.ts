@@ -614,6 +614,8 @@ it('requests explicit plan fields and an object of cited findings only for dynam
     .mockResolvedValueOnce(JSON.stringify(wrapped))
     .mockResolvedValueOnce(JSON.stringify({ answer: finding().text, matched: [0] }));
   expect(await run(...flags)).toMatchObject({ calls: 3, answer: finding().text, findings: wrapped.findings });
+  const ordinary = observe.mock.calls[2][2] as { properties: object };
+  expect(Object.keys(ordinary.properties)).toEqual(['matched', 'answer']);
   expect(observe.mock.calls[0][2]).toMatchObject({
     type: 'object', required: expect.arrayContaining(['lens', 'terms', 'revisitEventIds', 'distinctUnit', 'sumUnit', 'filtered']),
   });
@@ -719,7 +721,11 @@ it('allows a trailing pronoun in an action finding but never uses it as a verifi
 it('accepts a numbered exclusion but not a negated exclusion or an adjective describing a counted group', async () => {
   for (const [text, qualifier, count] of [
     ['Attempt 2 was excluded from the run.', 'excluded from the run', 14],
+    ['Hera was excluded from the run because no workers were available.', 'excluded from the run', 14],
+    ['Atlas had no failures, but Hera was excluded from the run.', 'excluded from the run', 14],
+    ['Hera was never actually excluded from the run.', 'excluded from the run', null],
     ['Attempt 2 was not excluded from the run.', 'excluded from the run', null],
+    ['Attempt 2 was not, in fact, excluded from the run.', 'excluded from the run', null],
     ['Attempt 2 processed 8 excluded jobs.', 'excluded jobs', null],
   ] as const) {
     saveArchivedTurn(store.db, { sessionDbId, promptNumber: 1, events: [
@@ -738,4 +744,25 @@ it('accepts a numbered exclusion but not a negated exclusion or an adjective des
       ] }));
     expect(await run('--dynamic', '--apply', '--question', 'How many jobs were processed?')).toMatchObject({ count });
   }
+});
+
+it('uses scoped title hints only for ordinary synthesis and withholds uncited prose', async () => {
+  const { eventId } = readArchivedTurn(store.db, scope()).events[2];
+  store.storeObservation('memory-builds', 'builds', {
+    title: 'Deployment West', type: 'discovery', subtitle: null, narrative: null, facts: ['Planning hint only'],
+    concepts: [], files_read: [], files_modified: [],
+  }, 1);
+  saveMetaObservation(store.db, { projects: ['builds'], text: 'Connection failure',
+    sourceEventIds: [eventId], sourceObservationIds: [] });
+  observe.mockResolvedValueOnce(JSON.stringify({ ...plan, revisitEventIds: [] }))
+    .mockResolvedValueOnce(JSON.stringify({ matched: [], answer: 'No supporting evidence' }));
+  const question = 'Which deployment failed?';
+  expect(await run('--question', question, '--dynamic', '--apply'))
+    .toMatchObject({ answer: null, matched: [], revisitedEventIds: [] });
+  const [system, data, format] = observe.mock.calls[1];
+  expect(system).toContain('locator hints only');
+  expect(format).toMatchObject({ properties: { answer: { type: 'string' } } });
+  expect(JSON.parse(data)).toEqual({ question, candidates: [{
+    index: 0, text: 'Connection failure', sourceEventIds: [eventId], evidence: [], sourceTitles: ['Deployment West'],
+  }] });
 });
