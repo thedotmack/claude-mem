@@ -435,6 +435,55 @@ describe('automatic updates prepare the cache before changing the install', () =
     await expect(runInstallCommand({ update: true })).rejects.toThrow('spawn lock');
     expect(read()).toEqual(before);
   });
+  if (process.platform === 'win32') {
+    // The mocked denial below only tests the rollback branch. Hold a real
+    // read handle without FileShare.Delete through the entire rename retry
+    // window. Use a disposable profile and never lock the runner's files.
+    const known = installPaths.knownMarketplacesPath();
+    const manifest = join(marketplaceRoot, 'package.json');
+    for (const path of [manifest, known, installedPluginsFile]) {
+      it('rolls back a real Windows sharing violation on ' + basename(path), async () => {
+        const before = read();
+        const bytes = () => [manifest, known, installedPluginsFile,
+          join(newRoot, '.orphaned_at'), join(marketplaceRoot, 'node_modules', 'shell-quote', 'index.js'),
+          join(oldRoot, 'scripts', 'worker-service.cjs')].map(file => readFileSync(file));
+        const originalFiles = bytes();
+        const ready = join(fixture, basename(path) + '.ready');
+        const holder = Bun.spawn({
+          cmd: ['pwsh.exe', '-NoLogo', '-NonInteractive', '-NoProfile', '-Command', `
+            $ErrorActionPreference = 'Stop'
+            $file = [IO.File]::Open($env:CMEM_TEST_FILE, 'Open', 'Read', 'Read')
+            try {
+              [IO.File]::WriteAllText($env:CMEM_TEST_READY, 'ready')
+              $timer = [Diagnostics.Stopwatch]::StartNew()
+              while ([IO.File]::Exists($env:CMEM_TEST_READY)) {
+                if ($timer.ElapsedMilliseconds -ge 8000) { throw 'Timeout releasing fixture lock' }
+                Start-Sleep -Milliseconds 25
+              }
+            } finally { $file.Dispose() }
+          `],
+          env: { ...process.env, CMEM_TEST_FILE: path, CMEM_TEST_READY: ready },
+          stdin: 'ignore', stdout: 'ignore', stderr: 'inherit',
+        });
+        try {
+          const deadline = Date.now() + 5000;
+          while (!existsSync(ready) && holder.exitCode === null && Date.now() < deadline) await Bun.sleep(25);
+          expect(existsSync(ready)).toBe(true);
+          const error = await runInstallCommand({ update: true }).catch(error => error);
+          expect(holder.exitCode).toBeNull();
+          expect(taskBoundaryCalls).toBeGreaterThan(0);
+          expect(error).toBeInstanceOf(Error);
+          expect(error.message).toMatch(/EPERM|EBUSY|EACCES|permission denied|resource busy/i);
+          expect(read()).toEqual(before);
+          expect(bytes()).toEqual(originalFiles);
+        } finally {
+          rmSync(ready, { force: true });
+          expect(await holder.exited).toBe(0);
+        }
+      });
+    }
+  }
+
   it('restores the original directory when Windows denies the prepared cache rename', async () => {
     const before = read();
     const fs = await import('node:fs');
