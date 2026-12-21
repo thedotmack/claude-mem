@@ -58,6 +58,17 @@ async function layout(page) {
       const { x, right, width } = el.getBoundingClientRect();
       return width > 0 && (x < -1 || right > innerWidth + 1);
     });
+    // A centered grid can still strand the only action in its first column.
+    if (scope === document.documentElement && matchMedia('(max-width: 760px)').matches) {
+      const buttons = [...document.querySelectorAll('.recap-actions .action')].map(el => el.getBoundingClientRect());
+      if (buttons.length) {
+        const story = document.getElementById('story').getBoundingClientRect();
+        const left = Math.min(...buttons.map(b => b.left));
+        const right = Math.max(...buttons.map(b => b.right));
+        const offset = (left + right - story.left - story.right) / 2;
+        if (Math.abs(offset) > 1) throw Error(`Recap actions are ${offset}px off center at ${innerWidth}px`);
+      }
+    }
     return { overflow: scope.scrollWidth > scope.clientWidth + 1, cut: hidden.map((el) => el.innerText) };
   });
   assert.deepEqual(errors, { overflow: false, cut: [] });

@@ -589,9 +589,10 @@ dialog strong {
   .repost-note { margin-inline: auto; }
 }
 .recap-actions {
+  --recap-gap: 12px;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  gap: var(--recap-gap);
   width: min(100%, 330px);
 }
 .recap-actions .action {
@@ -602,7 +603,14 @@ dialog strong {
 }
 @media (max-width: 760px) {
   .recap-actions { margin-inline: auto; }
+  /* Keep the same button size when the optional X link is absent. */
+  .recap-actions .action:only-child {
+    grid-column: 1 / -1;
+    justify-self: center;
+    width: calc((100% - var(--recap-gap)) / 2);
+  }
 }
 @media (max-width: 340px) {
   .recap-actions { grid-template-columns: 1fr; gap: 8px; }
+  .recap-actions .action:only-child { width: 100%; }
 }
