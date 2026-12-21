@@ -20,7 +20,7 @@
       {
         "name": "claude-mem",
         "command": "npx",
-        "args": ["-y", "claude-mem", "mcp"],
+        "args": ["-y", "claude-mem@17.18.0", "mcp"],
         "env": {
           "CLAUDE_MEM_SCOPE_MODE": "workspace"
         }

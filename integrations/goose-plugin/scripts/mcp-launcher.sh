@@ -25,4 +25,4 @@ if command -v claude-mem >/dev/null 2>&1; then
   exec claude-mem mcp "$@"
 fi
 
-exec npx -y claude-mem mcp "$@"
+exec npx -y claude-mem@17.18.0 mcp "$@"
