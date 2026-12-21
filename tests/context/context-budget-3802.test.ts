@@ -277,12 +277,13 @@ describe('what the fitted block delivers (#3811 review)', () => {
   it('renders the terminal once from the model-fitted items and config, retaining health warnings', () => {
     const queried = Array.from({ length: 50 }, (_, i) => obs(i));
     const config = makeConfig();
+    const warning = { human: WARNING, model: WARNING + '\n\n(Assistant: quoting the error above.)', savingPaused: true };
     const model = fitContextForDelivery(
-      queried, [], config, WARNING, renderBlock, CONTEXT_OUTPUT_LIMIT, false,
+      queried, [], config, warning, renderBlock, CONTEXT_OUTPUT_LIMIT, false,
     );
     let previewCalls = 0;
     const preview = fitContextForDelivery(
-      queried, [], config, WARNING, renderBlock, CONTEXT_OUTPUT_LIMIT, false,
+      queried, [], config, warning, renderBlock, CONTEXT_OUTPUT_LIMIT, false,
       (selected, fittedConfig) => {
         previewCalls++;
         expect(selected).toEqual(queried.slice(0, model.stats.observation_count));
@@ -296,6 +297,8 @@ describe('what the fitted block delivers (#3811 review)', () => {
     expect(preview.stats).toEqual(model.stats);
     expect(preview.text.length).toBeLessThanOrEqual(CONTEXT_OUTPUT_LIMIT);
     expect(preview.text).toContain('Terminal preview truncated');
+    expect(model.text).toContain('(Assistant:');
+    expect(preview.text).not.toMatch(/Assistant:|quoting the error/);
     // Above the timeline: the preview ends on its newest entry, never on the warning.
     expect(preview.text.startsWith(`\x1b[31m${WARNING}\x1b[0m\n\n`)).toBe(true);
     expect(preview.text.endsWith(`\x1b[31m${WARNING}\x1b[0m`)).toBe(false);

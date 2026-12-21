@@ -7,11 +7,12 @@ import { SessionRoutes } from '../../src/services/worker/http/routes/SessionRout
 import { telemetryBuffer } from '../../src/services/telemetry/buffer.js';
 import { classifyCodexError } from '../../src/services/worker/CodexProvider.js';
 import { OpenAICompatibleProvider, type ProviderQueryResult } from '../../src/services/worker/OpenAICompatibleProvider.js';
-import { ClassifiedProviderError, CODEX_COOLDOWN_REFUSAL_CODE } from '../../src/services/worker/provider-errors.js';
+import { ClassifiedProviderError, CODEX_COOLDOWN_REFUSAL_CODE, CODEX_LOGIN_REQUIRED_CODE } from '../../src/services/worker/provider-errors.js';
 import {
   OBSERVER_HEALTH_FILENAME,
   isObserverUnhealthy,
   readObserverHealth,
+  renderObserverHealthWarning,
 } from '../../src/shared/observer-health.js';
 import {
   getQuotaCooldown,
@@ -185,6 +186,28 @@ describe('a Codex setup failure reaches observer-health', () => {
     await runCodex(classifyCodexError(Object.assign(new Error('spawn codex ENOENT'), { code: 'ENOENT' })));
 
     expect(readObserverHealth(healthPath)?.lastErrorAction).toContain('codex login');
+    expect(readObserverHealth(healthPath)?.lastErrorAction).toContain('CLAUDE_MEM_CODEX_PATH');
+  });
+
+  it('gives a missing login its own remedy without promising scheduled retries or replay', async () => {
+    const error = classifyCodexError(Object.assign(new Error('No Codex ChatGPT login at /private-profile/auth.json'), {
+      code: CODEX_LOGIN_REQUIRED_CODE,
+    }));
+    const { session, discardBufferedWork } = await runCodex(error);
+    expect(session.pausedReason).toBe('auth');
+    expect(discardBufferedWork).toHaveBeenCalledTimes(1);
+    const state = readObserverHealth(healthPath)!;
+    expect(state.lastErrorKind).toBe('setup_required');
+    expect(state.lastErrorCode).toBe(CODEX_LOGIN_REQUIRED_CODE);
+    const status = getDependencyStatus('codex_cli');
+    expect(status?.loginRequired).toBe(true);
+    expect(status?.remediation).toBe(state.lastErrorAction);
+    expect(state.lastErrorAction).toContain('codex login status');
+    expect(state.lastErrorAction).toContain('new activity');
+    expect(state.lastErrorAction).not.toContain('every 5 minutes');
+    const warning = renderObserverHealthWarning(state);
+    expect(warning).toContain('Skipped activity');
+    expect(warning).not.toMatch(/private-profile|restart the memory worker yourself|npx claude-mem restart/);
   });
 });
 

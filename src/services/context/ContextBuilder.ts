@@ -64,8 +64,9 @@ import {
   isQuotaFailure,
   isQuotaGuardPause,
   readWorkerStartedAtMs,
-  renderObserverHealthWarning,
-  renderObserverQuotaCooldownNotice,
+  observerFailureNotice,
+  observerQuotaNotice,
+  type ObserverNotice,
 } from '../../shared/observer-health.js';
 import { cooldownAppliesToCurrentAccount, isOtherActiveSessionScopeHold } from '../../shared/quota-cooldown.js';
 import { readSyncHealth, renderSyncHealthWarning } from '../../shared/sync-health.js';
@@ -325,8 +326,8 @@ function paintRed(text: string): string {
  * (buildAgentContextOutput) and the terminal preview above it
  * (prependObserverHealthWarning).
  */
-export function withObserverHealthWarning(text: string, forHuman: boolean = false): string {
-  return appendObserverHealthWarning(observerHealthWarning(forHuman), text);
+export function withObserverHealthWarning(text: string, forHuman = false, notice = contextHealthNotice()): string {
+  return appendObserverHealthWarning(observerHealthWarning(forHuman, notice), text);
 }
 
 /**
@@ -337,7 +338,14 @@ export function withObserverHealthWarning(text: string, forHuman: boolean = fals
  * render repeatedly, and `readObserverHealth` touches state: re-reading it per
  * reduction would let the measured length change under the loop.
  */
-export function observerHealthWarning(forHuman: boolean = false): string {
+export function observerHealthWarning(forHuman = false, notice = contextHealthNotice()): string {
+  if (!forHuman) return notice.model;
+  return notice.human.includes('⚠') ? paintRed(notice.human) : notice.human;
+}
+
+const NO_NOTICE: ObserverNotice = { model: '', human: '', savingPaused: false };
+
+export function contextHealthNotice(): ObserverNotice {
   const health = readObserverHealth();
   // The structured quota notice knows whether the main provider or its backup
   // is saving, so it supersedes the failure that armed that hold, including
@@ -363,33 +371,26 @@ export function observerHealthWarning(forHuman: boolean = false): string {
           : { auth: hold.auth ?? mirrored.auth, credentialKey: mirrored.credentialKey }),
       })) } }
     : mirrored;
-  let notice: string | null = null;
+  let notice = NO_NOTICE;
   if (health && isObserverQuotaCooldownActive(health) && cooldown
     && (cooldown.notice ? cooldown.notice.holds.length > 0 : cooldownAppliesToCurrentAccount(cooldown))
     && (!isObserverUnhealthy(health) || (cooldown.notice && (isQuotaFailure(health) || isQuotaGuardPause(health))))) {
-    notice = renderObserverQuotaCooldownNotice({ ...health, quotaCooldown: cooldown });
+    notice = observerQuotaNotice({ ...health, quotaCooldown: cooldown });
   } else if (isObserverUnhealthy(health)) {
-    notice = renderObserverHealthWarning(health, Date.now(), readWorkerStartedAtMs());
+    notice = observerFailureNotice(health, Date.now(), readWorkerStartedAtMs());
   }
+  // Other scopes and cloud sync do not change whether local saving is paused.
   const sessionScopedHoldCount = (mirrored?.sessionScopedHolds ?? [])
     .filter((h) => h.until > Date.now() && isOtherActiveSessionScopeHold(h))
     .length;
-  if (sessionScopedHoldCount > 0) {
-    const infoLine = `ℹ Observer: ${sessionScopedHoldCount} session model scope(s) currently in quota cooldown (other models continue normally).`;
-    notice = notice ? `${notice}\n${infoLine}` : infoLine;
-  }
+  const infoLine = sessionScopedHoldCount > 0
+    ? `ℹ Observer: ${sessionScopedHoldCount} session model scope(s) currently in quota cooldown (other models continue normally).` : '';
   // Cloud sync health rides the same slot: a paused (401/403) or long-failing
   // sync is the other outage users otherwise discover only by missing memories.
-  const syncNotice = renderSyncHealthWarning(readSyncHealth());
-  if (syncNotice) {
-    notice = notice ? `${notice}\n\n${syncNotice}` : syncNotice;
-  }
-  if (!notice) {
-    return '';
-  }
-  // Colors only on the human render: the agent copy is fetched separately
-  // (colors=false) and ANSI escapes there are noise in the model's context.
-  return forHuman && notice.includes('⚠') ? paintRed(notice) : notice;
+  const syncNotice = renderSyncHealthWarning(readSyncHealth(), Date.now(), notice.savingPaused);
+  if (!infoLine && !syncNotice) return notice;
+  const combine = (text: string) => [[text, infoLine].filter(Boolean).join('\n'), syncNotice].filter(Boolean).join('\n\n');
+  return { model: combine(notice.model), human: combine(notice.human), savingPaused: notice.savingPaused };
 }
 
 /**
@@ -504,7 +505,7 @@ export function fitContextForDelivery(
   observations: Observation[],
   summaries: SessionSummary[],
   config: ContextConfig,
-  healthWarning: string,
+  healthWarning: string | ObserverNotice,
   renderBlock: (items: Observation[], cfg: ContextConfig, healthWarning: string) => string,
   limit: number,
   full: boolean,
@@ -513,7 +514,7 @@ export function fitContextForDelivery(
   const budget = fitContextToBudget(
     observations,
     config,
-    (items, cfg) => renderBlock(items, cfg, healthWarning),
+    (items, cfg) => renderBlock(items, cfg, typeof healthWarning === 'string' ? healthWarning : healthWarning.model),
     limit
   );
 
@@ -530,7 +531,7 @@ export function fitContextForDelivery(
   const selected = observations.slice(0, budget.observationCount);
   let text = budget.text;
   if (renderPreview) {
-    const warning = paintRed(healthWarning);
+    const warning = paintRed(typeof healthWarning === 'string' ? healthWarning : healthWarning.human);
     const warningLength = warning ? warning.length + 2 : 0;
     text = prependObserverHealthWarning(warning, truncateTerminalPreview(
       renderPreview(selected, budget.config),
@@ -631,14 +632,13 @@ export function renderContextFromRows(
 
   const renderAgentBlock = (items: Observation[], cfg: ContextConfig, healthWarning: string, rulesSection: string): string =>
     buildAgentContextOutput(items, summaries, cfg, cwd, input?.session_id, { healthWarning, rulesSection, workStateSection }, retainSummaryDetail);
-  // The model's form: selection is fitted on the model render, and the
-  // terminal preview paints this same warning red after truncating (#4252).
-  const healthWarning = healthWarningForContext(input);
+  // Fit against the complete model copy even when rendering a human preview.
+  const health = input?.includeHealthWarning === false ? NO_NOTICE : contextHealthNotice();
   // The rules get what the block has left once the timeline is at its smallest
   // (a limit of 0 gives up everything that can be given up), so however many
   // there are, the block still fits with its newest observation.
   const rules = standingRules && fitRuleSection(standingRules, limit - LEAD_SECTION_SEPARATOR_CHARS
-    - fitContextToBudget(observations, config, (items, cfg) => renderAgentBlock(items, cfg, healthWarning, ''), 0).text.length);
+    - fitContextToBudget(observations, config, (items, cfg) => renderAgentBlock(items, cfg, health.model, ''), 0).text.length);
 
   // `--full` is an explicit human request for everything; only the block that
   // has to survive a hook's 10,000-character delivery limit is fitted (#3802).
@@ -646,7 +646,7 @@ export function renderContextFromRows(
     observations,
     summaries,
     config,
-    healthWarning,
+    health,
     (items, cfg, warning) => renderAgentBlock(items, cfg, warning, rules?.text ?? ''),
     limit,
     Boolean(input?.full),

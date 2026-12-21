@@ -57,7 +57,7 @@ curl -X POST http://127.0.0.1:$WORKER_PORT/api/processing \
   -d '{"isProcessing": false}'
 ```
 
-`POST /api/processing` is localhost-only and rejects a foreign browser page on another local port. It starts pending generators and retries the auth/transport pauses that the automatic sweep leaves alone.
+`POST /api/processing` is localhost-only and rejects a foreign browser page on another local port. It can restart processing for sessions with pending live work. It cannot recover inputs skipped during a quota or authentication pause.
 
 ## What the Status Reports
 

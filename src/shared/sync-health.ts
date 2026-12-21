@@ -174,7 +174,7 @@ export function shouldWarnSyncHealth(state: SyncHealthState | null, nowMs: numbe
 }
 
 /** One short block: cause, what is safe, what to do. '' when healthy. */
-export function renderSyncHealthWarning(state: SyncHealthState | null, nowMs: number = Date.now()): string {
+export function renderSyncHealthWarning(state: SyncHealthState | null, nowMs: number = Date.now(), savingPaused = false): string {
   if (!shouldWarnSyncHealth(state, nowMs)) return '';
   if (state.state === 'auth_paused') {
     const known = state.code === 'subscription_inactive' || state.code === 'invalid_token'
@@ -188,7 +188,8 @@ export function renderSyncHealthWarning(state: SyncHealthState | null, nowMs: nu
   const detail = state.message ? ` Last error: ${scrubErrorMessage(state.message)}` : '';
   return [
     `⚠ Cloud sync has been failing${since} (${state.consecutiveFailures} attempt${state.consecutiveFailures === 1 ? '' : 's'}). `
-      + 'New memories are saved locally and queued; they upload once the sync server accepts them.'
+      + (savingPaused ? 'Already saved memories remain available locally.'
+        : 'New memories are saved locally and queued; they upload once the sync server accepts them.')
       + detail,
     'Details: /api/sync/status on the claude-mem worker.',
   ].join('\n');

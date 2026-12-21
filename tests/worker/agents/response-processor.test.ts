@@ -1190,7 +1190,7 @@ describe('ResponseProcessor', () => {
     });
   });
 
-  describe('signed-out CLI prose preserves the batch (#3606)', () => {
+  describe('signed-out CLI prose hands the batch to the auth exit (#3606)', () => {
     // End to end over the branch the matcher gates: the CLI's signed-out
     // wording must reach the auth branch (reset to pending + abort) instead of
     // the prose fallback, which confirms the claim and loses the work.
@@ -1218,9 +1218,11 @@ describe('ResponseProcessor', () => {
       expect(resetProcessingToPending).toHaveBeenCalledWith(1);
       expect(confirmClaimedMessages).not.toHaveBeenCalled();
       expect(session.abortReason).toBe('auth:observer_text');
+      expect(logger.error).toHaveBeenCalledWith('PARSER', expect.stringContaining('/login'), expect.anything());
+      expect(logger.error).not.toHaveBeenCalledWith('PARSER', expect.stringContaining('preserve'), expect.anything());
     });
 
-    it('preserves the batch on the org-disabled subscription notice with its own abort reason (#4677)', async () => {
+    it('uses the org-disabled subscription abort reason (#4677)', async () => {
       const confirmClaimedMessages = mock(async () => 0);
       const resetProcessingToPending = mock(async () => 1);
       const mockSessionManager = {
@@ -1245,9 +1247,10 @@ describe('ResponseProcessor', () => {
       expect(resetProcessingToPending).toHaveBeenCalledWith(1);
       expect(confirmClaimedMessages).not.toHaveBeenCalled();
       expect(session.abortReason).toBe('auth:observer_org_policy');
+      expect(logger.error).not.toHaveBeenCalledWith('PARSER', expect.stringContaining('preserved'), expect.anything());
     });
 
-    it('preserves the batch on an Anthropic verification hold without logging its account URL (#5251)', async () => {
+    it('reports the Anthropic verification hold without logging its account URL (#5251)', async () => {
       const confirmClaimedMessages = mock(async () => 0);
       const resetProcessingToPending = mock(async () => 1);
       const mockSessionManager = {
@@ -1273,6 +1276,7 @@ describe('ResponseProcessor', () => {
       expect(resetProcessingToPending).toHaveBeenCalledWith(1);
       expect(confirmClaimedMessages).not.toHaveBeenCalled();
       expect(session.abortReason).toBe('auth:observer_verification_hold');
+      expect(logger.error).not.toHaveBeenCalledWith('PARSER', expect.stringContaining('preserved'), expect.anything());
       expect(mockRecordAiInteraction).toHaveBeenCalledWith(
         expect.objectContaining({ success: false, error: 'unauthenticated' })
       );

@@ -44,7 +44,7 @@ import { retrieveWithDrex, universeCapsHit, UNIVERSE_OBSERVATIONS, UNIVERSE_SESS
 import { filterToActiveModeIds, loadContextConfig } from '../../../context/ContextConfigLoader.js';
 import { ModeManager } from '../../../domain/ModeManager.js';
 import { platformModeId } from '../../session/session-mode.js';
-import { observerHealthWarning, withObserverHealthWarning } from '../../../context/ContextBuilder.js';
+import { contextHealthNotice, withObserverHealthWarning } from '../../../context/ContextBuilder.js';
 import type { ContextInjectStats } from '../../../context/ContextBuilder.js';
 import {
   ALL_PLATFORM_SOURCES_CACHE_KEY,
@@ -170,13 +170,15 @@ const SETTINGS_CACHE_TTL_MS = 5000;
 
 /** Bound on the session-start pull when sync's Realtime channel is not live. */
 
-const WELCOME_HINT_TEMPLATE = `# claude-mem status
-
-This project has no memory yet. This session will seed it.
+const FIRST_SESSION_GUIDANCE = ` This session will seed it.
 
 Memory injection starts on your second session in a project.
 
-\`/learn-codebase\` is available if the user wants to front-load the entire repo into memory in a single pass (~5 minutes on a typical repo, optional). Otherwise memory builds passively as work happens.
+\`/learn-codebase\` is available if the user wants to front-load the entire repo into memory in a single pass (~5 minutes on a typical repo, optional). Otherwise memory builds passively as work happens.`;
+
+const WELCOME_HINT_TEMPLATE = `# claude-mem status
+
+This project has no memory yet.{guidance}
 
 Live activity: {viewer_url}{pro_trial_line}
 How it works: \`/how-it-works\`
@@ -1007,7 +1009,8 @@ export class SearchRoutes extends BaseRouteHandler {
     // session that asked: a block that may carry either is served live only.
     // A project mode that can't load renders the global mode; that body must
     // never be kept under the project mode's cache key.
-    const cacheable = !request.includePriorMessage && observerHealthWarning(false) === ''
+    const health = request.includePriorMessage ? undefined : contextHealthNotice();
+    const cacheable = health?.model === ''
       && (!request.projectMode || projectModeLoads(request.projectMode));
 
     // The agent's open to-do lists and working state go in every answer this
@@ -1043,14 +1046,16 @@ export class SearchRoutes extends BaseRouteHandler {
       if (!await this.projectsHaveObservations(sessionStore, projects, platformSource)) {
         const port = process.env.CLAUDE_MEM_WORKER_PORT ?? settings.CLAUDE_MEM_WORKER_PORT;
         const viewerUrl = getViewerBaseUrl(port);
-        const promo = proTrialLine('welcome-hint', process.env.CLAUDE_MEM_PRO_PLAN ?? settings.CLAUDE_MEM_PRO_PLAN);
+        const notice = health ?? contextHealthNotice();
+        const promo = notice.savingPaused ? '' : proTrialLine('welcome-hint', process.env.CLAUDE_MEM_PRO_PLAN ?? settings.CLAUDE_MEM_PRO_PLAN);
         const hintBody = WELCOME_HINT_TEMPLATE
+          .replace('{guidance}', notice.savingPaused ? '' : FIRST_SESSION_GUIDANCE)
           .replace('{viewer_url}', viewerUrl)
           .replace('{pro_trial_line}', promo ? `\n${promo}` : '');
         // A project with no memory is exactly where a failing observer
         // hides: without this the health warning (applied inside
         // generateContextWithStats) never reached the user this early-return serves.
-        const hint = withWorkState(withObserverHealthWarning(hintBody, forHuman));
+        const hint = withWorkState(withObserverHealthWarning(hintBody, forHuman, notice));
         if (!request.standingRules) return { body: hint, stats: null, cacheable };
         const rules = fitRuleSection(request.standingRules, CONTEXT_OUTPUT_LIMIT - reserveChars - hint.length - '\n\n'.length);
         return { body: `${rules.text}\n\n${hint}`, stats: null, cacheable, shownStandingRuleIndexes: rules.shownLineIndexes };
