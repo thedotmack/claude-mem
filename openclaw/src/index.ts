@@ -669,8 +669,16 @@ async function connectToSSEStream(
         buffer += decoder.decode(value, { stream: true });
 
         if (buffer.length > MAX_SSE_BUFFER_SIZE) {
-          api.logger.warn("[claude-mem] SSE buffer overflow, clearing buffer");
-          buffer = "";
+          // Drop the oldest data up to the last complete frame boundary,
+          // preserving any complete frames still in the buffer instead of
+          // clearing everything and losing observations silently.
+          const lastBoundary = buffer.lastIndexOf("\n\n");
+          if (lastBoundary >= 0) {
+            buffer = buffer.slice(lastBoundary + 2);
+          } else {
+            buffer = "";
+          }
+          api.logger.warn("[claude-mem] SSE buffer overflow, dropped oldest data");
         }
 
         const frames = buffer.split("\n\n");
