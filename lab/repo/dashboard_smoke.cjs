@@ -17,9 +17,14 @@ async function viewerBundle() {
         import { createRoot } from "react-dom/client";
         import { PersonalProfile } from "./components/PersonalProfile";
         import { ViewTabs } from "./components/ViewTabs";
-        createRoot(document.getElementById("root")).render(
-          <PersonalProfile header={<ViewTabs active="profile" />} />
-        );
+        import { parseViewRoute } from "./utils/memory-route";
+        const app = createRoot(document.getElementById("root"));
+        function render() {
+          const { scope } = parseViewRoute(window.location.hash);
+          app.render(<PersonalProfile key={scope} scope={scope} header={<ViewTabs active="profile" />} />);
+        }
+        window.addEventListener("hashchange", render);
+        render();
       `,
     },
     define: { "process.env.NODE_ENV": '"production"' },
@@ -44,6 +49,7 @@ async function verify(browser, width, bundle) {
     ),
   );
   let reads = 0;
+  const explicit = [];
   const edits = [];
   let starting = Boolean(bundle && width === 390);
   let polls = 0;
@@ -74,19 +80,23 @@ async function verify(browser, width, bundle) {
     }
     if (
       bundle &&
-      request.url() === origin + "/api/memory/profile" &&
+      ["", "?scope=workspace", "?scope=portfolio"].some(
+        (suffix) => request.url() === origin + "/api/memory/profile" + suffix,
+      ) &&
       request.method() === "GET" &&
       request.headers()["x-claude-mem-profile"] === "1"
     ) {
       if (starting) return route.fulfill({ status: 404, json: { progress } });
       reads++;
+      const scope = new URL(request.url()).searchParams.get("scope");
+      if (scope) explicit.push(scope);
       return route.fulfill({
         status,
         json:
           status === 200
             ? {
                 scope: "workspace",
-                available: ["workspace"],
+                available: ["workspace", "portfolio"],
                 profile: snapshot.profile,
                 revision: "a".repeat(64),
                 progress: width === 390 ? progress : undefined,
@@ -329,6 +339,30 @@ async function verify(browser, width, bundle) {
         assert.equal(await page.locator(".mem-profile-content").count(), 0);
     }
     assert.equal(reads, 5);
+    // A saved workspace link must stay in that scope. Missing or mislabeled
+    // responses must never expose the other profile.
+    const menu = page.locator(".mem-toolbar select");
+    status = 404;
+    await menu.selectOption("portfolio");
+    await page.waitForSelector(".mem-profile-setup code");
+    assert.equal(page.url(), address + "#/profile/portfolio/resume");
+    assert.equal(await page.locator(".mem-profile-content").count(), 0);
+    status = 200;
+    await page.click(".mem-toolbar button");
+    await page.waitForSelector("[role=alert]");
+    assert.equal(await page.locator(".mem-profile-content").count(), 0);
+    await page.locator('.mem-toolbar a[href="#/profile"]').click();
+    await page.waitForSelector("nav [data-tab=Overview]");
+    await page.goto(address + "#/profile/workspace/resume");
+    await page.waitForSelector("nav [data-tab=Resume][aria-current=page]");
+    assert.equal(await menu.inputValue(), "workspace");
+    await page.locator("nav [data-tab=Decisions]").click();
+    assert.equal(page.url(), address + "#/profile/workspace/decisions");
+    await page.goBack();
+    await page.waitForSelector("nav [data-tab=Resume][aria-current=page]");
+    assert.deepEqual(explicit, ["portfolio", "portfolio", "workspace"]);
+    assert.equal(reads, 9);
+    assert.equal(edits.length, 4);
   }
   assert.deepEqual(errors, []);
   await page.close();
