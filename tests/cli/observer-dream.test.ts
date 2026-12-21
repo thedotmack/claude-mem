@@ -13,7 +13,7 @@ let sessionDbId: number;
 let args: string[];
 const scope = () => ({ projects: ['builds'], sessionDbId, promptNumber: 1 });
 const settings = (changes = {}) => writeFileSync(settingsPath, JSON.stringify(changes));
-const observe = mock(async (_system: string, _request: string) => '[]');
+const observe = mock(async (_system: string, _request: string, _format?: object) => '[]');
 const observer = mock(async () => ({ model: 'local-fixture', observe }));
 const run = (...flags: string[]) => dreamFromArchive([...args, ...flags], { dbPath, settingsPath, observer });
 
@@ -604,4 +604,28 @@ it('normalizes grouped integers while rejecting pieces of dates, decimals and id
   }));
   expect(await run()).toMatchObject({ count: 1000, coverageComplete: true });
   expect(readArchivedTurn(store.db, scope()).metaObservations).toHaveLength(1);
+});
+
+it('requests explicit plan fields and an object of cited findings only for dynamic generation', async () => {
+  const flags = ['--dynamic', '--apply', '--question', 'Which remedy masks outages?'];
+  const explicit = { ...plan, sumUnit: null, distinctUnit: null, filtered: false, revisitEventIds: null };
+  const wrapped = { findings: [finding()] };
+  observe.mockResolvedValueOnce(JSON.stringify(explicit))
+    .mockResolvedValueOnce(JSON.stringify(wrapped))
+    .mockResolvedValueOnce(JSON.stringify({ answer: finding().text, matched: [0] }));
+  expect(await run(...flags)).toMatchObject({ calls: 3, answer: finding().text, findings: wrapped.findings });
+  expect(observe.mock.calls[0][2]).toMatchObject({
+    type: 'object', required: expect.arrayContaining(['lens', 'terms', 'revisitEventIds', 'distinctUnit', 'sumUnit', 'filtered']),
+  });
+  expect(observe.mock.calls[1][2]).toMatchObject({
+    type: 'object', required: ['findings'], properties: { findings: { type: 'array', maxItems: 4 } },
+  });
+
+  observe.mockResolvedValueOnce(JSON.stringify(explicit))
+    .mockResolvedValueOnce(JSON.stringify({ findings: [{ ...finding(), evidence: [{ eventId: 999, quote: 'missing' }] }] }));
+  await expect(run(...flags, '--save')).rejects.toThrow('unverifiable');
+  observe.mockResolvedValueOnce(JSON.stringify(wrapped));
+  await expect(run('--apply', '--save')).rejects.toThrow('unverifiable');
+  expect(observe.mock.calls.at(-1)?.[2]).toBeUndefined();
+  expect(readArchivedTurn(store.db, scope()).metaObservations).toEqual([]);
 });
