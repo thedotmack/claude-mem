@@ -4271,9 +4271,9 @@ export class SessionStore {
   latestPromptTurnBoundaryAt(sessionDbId: number): number | null {
     const row = this.db.prepare(`
       SELECT MAX(at) AS at FROM (
-        SELECT MAX(created_at_epoch) AS at FROM user_prompts WHERE session_db_id = ?
+        SELECT MAX(${asMs('created_at_epoch')}) AS at FROM user_prompts WHERE session_db_id = ?
         UNION ALL
-        SELECT MAX(created_at_epoch) AS at FROM private_prompt_turns WHERE session_db_id = ?
+        SELECT MAX(${asMs('created_at_epoch')}) AS at FROM private_prompt_turns WHERE session_db_id = ?
       )
     `).get(sessionDbId, sessionDbId) as { at: number | null };
     return row?.at ?? null;
@@ -4326,9 +4326,9 @@ export class SessionStore {
   getNewestCapturedActivityEpoch(): number | null {
     const row = this.db.prepare(`
       SELECT MAX(newest) AS newest FROM (
-        SELECT MAX(created_at_epoch) AS newest FROM user_prompts WHERE origin_device_id IS NULL
+        SELECT MAX(${asMs('created_at_epoch')}) AS newest FROM user_prompts WHERE origin_device_id IS NULL
         UNION ALL
-        SELECT MAX(created_at_epoch) AS newest FROM tool_uses
+        SELECT MAX(${asMs('created_at_epoch')}) AS newest FROM tool_uses
       )
     `).get() as { newest: number | null } | null;
     return row?.newest ?? null;
@@ -4589,8 +4589,8 @@ export class SessionStore {
       const hookRows = this.db.prepare(`SELECT id, created_at_epoch FROM user_prompts
         WHERE session_db_id = ? AND native_prompt_id IS NULL AND origin_device_id IS NULL
           AND prompt_text IN (${texts.map(() => '?').join(', ')})
-          AND ABS(created_at_epoch - ?) <= ?
-        ORDER BY ABS(created_at_epoch - ?), id`)
+          AND ABS(${asMs('created_at_epoch')} - ?) <= ?
+        ORDER BY ABS(${asMs('created_at_epoch')} - ?), id`)
         .all(sessionDbId, ...texts, prompt.createdAtEpoch, prompt.hookMatchWindowMs, prompt.createdAtEpoch) as Array<{ id: number }>;
       const hookRow = hookRows.find(row => !prompt.claimedHookRowIds.has(row.id));
       if (hookRow) {
@@ -4654,11 +4654,11 @@ export class SessionStore {
     id: number; platformSource: string; contentSessionId: string; project: string; cwd: string | null; promptText: string; createdAtEpoch: number;
   }> {
     return this.db.prepare(`SELECT up.id, COALESCE(NULLIF(s.platform_source, ''), ?) AS platformSource,
-        s.content_session_id AS contentSessionId, s.project, s.cwd, up.prompt_text AS promptText, up.created_at_epoch AS createdAtEpoch
+        s.content_session_id AS contentSessionId, s.project, s.cwd, up.prompt_text AS promptText, ${asMs('up.created_at_epoch')} AS createdAtEpoch
       FROM user_prompts up JOIN sdk_sessions s ON s.id = up.session_db_id
-      WHERE up.created_at_epoch >= ? AND s.project != ?
+      WHERE ${asMs('up.created_at_epoch')} >= ? AND s.project != ?
         AND (up.native_prompt_id IS NULL OR up.native_prompt_id NOT LIKE 'transcript:%')
-      ORDER BY up.created_at_epoch, up.id`)
+      ORDER BY createdAtEpoch, up.id`)
       .all(DEFAULT_PLATFORM_SOURCE, sinceEpochMs, OBSERVER_SESSIONS_PROJECT) as Array<{
         id: number; platformSource: string; contentSessionId: string; project: string; cwd: string | null; promptText: string; createdAtEpoch: number;
       }>;

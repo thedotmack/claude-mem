@@ -18,6 +18,8 @@ import { createHash } from 'crypto';
 import { logger } from '../../utils/logger.js';
 import { DEFAULT_PLATFORM_SOURCE, normalizePlatformSource } from '../../shared/platform-source.js';
 import { isRecursiveMemoryTool } from '../../shared/memory-retrieval-tools.js';
+import { asMs } from '../telemetry/common.js';
+import { epochMs } from '../../shared/epoch-ms.js';
 export { isRecursiveMemoryTool } from '../../shared/memory-retrieval-tools.js';
 
 /**
@@ -431,12 +433,13 @@ export function getToolUsesByIds(
 
   const rowLimit = options.limit && options.limit > 0 ? Math.floor(options.limit) : TOOL_USES_BATCH_DEFAULT_ROWS;
 
-  return db.prepare(`
+  const rows = db.prepare(`
     SELECT * FROM tool_uses
     WHERE ${conditions.join(' AND ')}
-    ORDER BY created_at_epoch DESC
+    ORDER BY ${asMs('created_at_epoch')} DESC, id DESC
     LIMIT ${rowLimit}
   `).all(...params) as ToolUseRow[];
+  return rows.map(row => ({ ...row, created_at_epoch: epochMs(row.created_at_epoch) }));
 }
 
 /** Bounded full-row listing for callers that explicitly need stored bodies. */
@@ -496,11 +499,11 @@ function queryToolUseRows(db: Database, filters: ToolUseQueryFilters, projection
     params.push(platform.param);
   }
   if (typeof filters.dateStart === 'number') {
-    conditions.push('created_at_epoch >= ?');
+    conditions.push(`${asMs('created_at_epoch')} >= ?`);
     params.push(filters.dateStart);
   }
   if (typeof filters.dateEnd === 'number') {
-    conditions.push('created_at_epoch <= ?');
+    conditions.push(`${asMs('created_at_epoch')} <= ?`);
     params.push(filters.dateEnd);
   }
 
@@ -509,12 +512,15 @@ function queryToolUseRows(db: Database, filters: ToolUseQueryFilters, projection
   const limit = Math.min(Math.max(Math.floor(filters.limit ?? 50), 1), 500);
   const offset = Math.max(Math.floor(filters.offset ?? 0), 0);
 
-  return db.prepare(`
+  const rows = db.prepare(`
     SELECT ${projection} FROM tool_uses
     ${whereClause}
-    ORDER BY created_at_epoch ${order}, id ${order}
+    ORDER BY ${asMs('created_at_epoch')} ${order}, id ${order}
     LIMIT ${limit} OFFSET ${offset}
-  `).all(...params);
+  `).all(...params) as Array<Record<string, unknown>>;
+  return rows.map(row => 'created_at_epoch' in row
+    ? { ...row, created_at_epoch: epochMs(Number(row.created_at_epoch)) }
+    : row);
 }
 
 /**
@@ -542,11 +548,11 @@ export function countToolUses(
     params.push(filters.agentId);
   }
   if (typeof filters.dateStart === 'number') {
-    conditions.push('created_at_epoch >= ?');
+    conditions.push(`${asMs('created_at_epoch')} >= ?`);
     params.push(filters.dateStart);
   }
   if (typeof filters.dateEnd === 'number') {
-    conditions.push('created_at_epoch <= ?');
+    conditions.push(`${asMs('created_at_epoch')} <= ?`);
     params.push(filters.dateEnd);
   }
 
@@ -587,15 +593,15 @@ const MCP_TOOL_USE_ROWS = 100_000;
 export function listMcpToolUses(db: Database, rowLimit = MCP_TOOL_USE_ROWS): McpToolUse[] {
   const recent = 'id > (SELECT COALESCE(MAX(id), 0) FROM tool_uses) - ?';
   const uses = db.prepare(`
-    SELECT project, tool_name AS toolName, platform_source AS platform, MAX(created_at_epoch) AS lastUsedAt
+    SELECT project, tool_name AS toolName, platform_source AS platform, MAX(${asMs('created_at_epoch')}) AS lastUsedAt
     FROM tool_uses WHERE tool_name >= 'mcp_' AND tool_name < 'mcp\`' AND ${recent}
     GROUP BY project, tool_name, platform_source
     UNION
-    SELECT project, tool_name, platform_source, MAX(created_at_epoch)
+    SELECT project, tool_name, platform_source, MAX(${asMs('created_at_epoch')})
     FROM tool_uses WHERE platform_source = 'opencode' AND instr(tool_name, '_') > 0 AND ${recent}
     GROUP BY project, tool_name
     UNION
-    SELECT project, mcp_tool_name, platform_source, MAX(created_at_epoch)
+    SELECT project, mcp_tool_name, platform_source, MAX(${asMs('created_at_epoch')})
     FROM tool_uses WHERE mcp_tool_name IS NOT NULL AND ${recent}
     GROUP BY project, mcp_tool_name, platform_source
   `).all(rowLimit, rowLimit, rowLimit) as McpToolUse[];
@@ -635,12 +641,12 @@ export function purgeLinkedToolUses(db: Database, retentionDays: number, nowEpoc
   if (!Number.isSafeInteger(retentionDays) || retentionDays <= 0) return 0;
   try {
     if (!toolUsesTableExists(db)) return 0;
-    const cutoffEpoch = nowEpoch - retentionDays * 24 * 60 * 60 * 1000;
+    const cutoffEpoch = epochMs(nowEpoch) - retentionDays * 24 * 60 * 60 * 1000;
     db
       .prepare(
         `DELETE FROM tool_uses
           WHERE observation_id IS NOT NULL
-            AND created_at_epoch < ?
+            AND ${asMs('created_at_epoch')} < ?
             AND EXISTS (SELECT 1 FROM observations WHERE observations.id = tool_uses.observation_id)`
       )
       .run(cutoffEpoch);

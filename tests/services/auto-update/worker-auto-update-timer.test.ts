@@ -1004,19 +1004,27 @@ describe('SessionStore.getNewestCapturedActivityEpoch', () => {
   it('is the newest of this device\'s prompts and captured tool uses', () => {
     store = new SessionStore(':memory:');
     const sessionDbId = store.createSDKSession('content-session-1', 'project', 'first prompt');
-    store.saveUserPrompt('content-session-1', 1, 'first', sessionDbId, undefined, undefined, 1_000);
-    store.saveUserPrompt('content-session-1', 2, 'second', sessionDbId, undefined, undefined, 2_000);
-    expect(store.getNewestCapturedActivityEpoch()).toBe(2_000);
+    store.saveUserPrompt('content-session-1', 1, 'first', sessionDbId, undefined, undefined, 1_000_000_000_000);
+    store.saveUserPrompt('content-session-1', 2, 'second', sessionDbId, undefined, undefined, 1_000_000_000_001);
+    expect(store.getNewestCapturedActivityEpoch()).toBe(1_000_000_000_001);
 
-    store.upsertToolUse({ toolUseId: 'tool-use-1', contentSessionId: 'content-session-1', sessionDbId, project: 'project', toolName: 'Read', createdAtEpoch: 3_000 });
-    expect(store.getNewestCapturedActivityEpoch()).toBe(3_000);
+    store.upsertToolUse({ toolUseId: 'tool-use-1', contentSessionId: 'content-session-1', sessionDbId, project: 'project', toolName: 'Read', createdAtEpoch: 1_000_000_000_002 });
+    expect(store.getNewestCapturedActivityEpoch()).toBe(1_000_000_000_002);
+  });
+
+  it('normalizes a newer legacy seconds row to milliseconds', () => {
+    store = new SessionStore(':memory:');
+    store.saveUserPrompt('content-session-1', 1, 'here', undefined, undefined, undefined, 1_700_000_000_000);
+    store.db.prepare(`INSERT INTO user_prompts (content_session_id, prompt_number, prompt_text, created_at, created_at_epoch, origin_device_id, origin_local_id)
+      VALUES ('content-session-2', 1, 'legacy seconds', 'x', 1800000000, NULL, NULL)`).run();
+    expect(store.getNewestCapturedActivityEpoch()).toBe(1_800_000_000_000);
   });
 
   it('leaves out prompts synced from another device', () => {
     store = new SessionStore(':memory:');
-    store.saveUserPrompt('content-session-1', 1, 'here', undefined, undefined, undefined, 1_000);
+    store.saveUserPrompt('content-session-1', 1, 'here', undefined, undefined, undefined, 1_000_000_000_000);
     store.db.prepare(`INSERT INTO user_prompts (content_session_id, prompt_number, prompt_text, created_at, created_at_epoch, origin_device_id, origin_local_id)
-      VALUES ('content-session-2', 1, 'on the laptop', 'x', 9000, 'other-device', '17')`).run();
-    expect(store.getNewestCapturedActivityEpoch()).toBe(1_000);
+      VALUES ('content-session-2', 1, 'on the laptop', 'x', 1_000_000_009_000, 'other-device', '17')`).run();
+    expect(store.getNewestCapturedActivityEpoch()).toBe(1_000_000_000_000);
   });
 });

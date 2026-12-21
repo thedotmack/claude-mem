@@ -6,6 +6,7 @@ import { projectScopeSql, scopedProjects } from './project-read-keys.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
 import { resolveDateBound } from '../../shared/date-bounds.js';
 import type { SearchOptions } from './types.js';
+import { asMs } from '../telemetry/common.js';
 
 // A derived, optional index: its version does not change the tool_uses writer schema.
 const VERSION = 1;
@@ -194,7 +195,7 @@ export function searchToolUses(db: Database, query: string, options: SearchOptio
   }
   for (const [bound, operator] of [['start', '>='], ['end', '<=']] as const) {
     if (options.dateRange?.[bound] != null && options.dateRange[bound] !== '') {
-      conditions.push(`t.created_at_epoch ${operator} ?`);
+      conditions.push(`${asMs('t.created_at_epoch')} ${operator} ?`);
       params.push(resolveDateBound(options.dateRange[bound], bound));
     }
   }
@@ -208,9 +209,9 @@ export function searchToolUses(db: Database, query: string, options: SearchOptio
     : { clause: 'tool_uses_fts MATCH ?', params: [buildFTSMatchQuery(query)] };
   // LIMIT+1 is a bounded probe, not an exact corpus count or a second paging cursor.
   const limit = Math.min(10, Math.max(1, Math.floor(Number(options.limit) || 5)));
-  const order = options.orderBy === 'date_asc' ? 't.created_at_epoch ASC, t.id ASC'
-    : options.orderBy === 'date_desc' || literal ? 't.created_at_epoch DESC, t.id DESC'
-    : 'tool_uses_fts.rank, t.created_at_epoch DESC, t.id DESC';
+  const order = options.orderBy === 'date_asc' ? `${asMs('t.created_at_epoch')} ASC, t.id ASC`
+    : options.orderBy === 'date_desc' || literal ? `${asMs('t.created_at_epoch')} DESC, t.id DESC`
+    : `tool_uses_fts.rank, ${asMs('t.created_at_epoch')} DESC, t.id DESC`;
   // Random delimiters cannot be confused with ordinary stored text. Bind them
   // so the prepared query remains reusable. Only bounded snippets leave the reader.
   const nonce = randomUUID();
@@ -218,7 +219,7 @@ export function searchToolUses(db: Database, query: string, options: SearchOptio
   const excerpt = literal ? "COALESCE(t.tool_input, '') AS input_excerpt, COALESCE(t.tool_response, '') AS response_excerpt"
     : "snippet(tool_uses_fts, 0, ?, ?, ' … ', 24) AS input_excerpt, snippet(tool_uses_fts, 1, ?, ?, ' … ', 24) AS response_excerpt";
   const rows = db.query(`SELECT t.id, t.tool_use_id, t.tool_name, t.project,
-    t.content_session_id, t.platform_source, t.created_at_epoch, ${excerpt}
+    t.content_session_id, t.platform_source, ${asMs('t.created_at_epoch')} AS created_at_epoch, ${excerpt}
     FROM tool_uses t ${literal ? '' : 'JOIN tool_uses_fts ON tool_uses_fts.rowid = t.id'}
     WHERE ${[...conditions, match.clause].join(' AND ')} ORDER BY ${order} LIMIT ?
   `).all(...(literal ? [] : [...markers, ...markers]), ...params, ...match.params, limit + 1) as Array<
