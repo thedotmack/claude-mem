@@ -158,6 +158,7 @@
           "autogen-integration",
           "bedrock-agentcore",
           "claude-agent-sdk",
+          "composio-integration",
           "crewai-integration",
           "dify-integration",
           "elizaos",
