@@ -2828,13 +2828,15 @@ export function mountProfile(root, D, options = {}) {
     const activeDecision = (v) => !isHidden(v.ref),
       laterVisible = (v) => v.origin && v.later && !isHidden(v.later.ref),
       matchedReason = (v) => v.note && v.matched?.length && v.origin === "selected";
-    function decisionLocation(v) {
+    function decisionProjectLink(i) {
+      return '<button class="tint" data-project="' + i + '">' + esc(P[i].name) + '</button>';
+    }
+    // Resume uses this sentence as plain text in both the selector and draft.
+    function decisionLocation(v, projectName = (i) => P[i].name) {
       if (v.origin === "unverified") return "Recording checkout unknown · A file reference alone cannot identify where a session started.";
       if (v.origin === "other-project" && Number.isInteger(v.startProject) && Number.isInteger(v.project) && P[v.startProject]) {
-        return 'Session started in <button class="tint" data-project="' + v.startProject + '">' +
-          esc(P[v.startProject].name) + '</button>. The referenced files are in <button class="tint" data-project="' +
-          v.project + '">' + esc(P[v.project].name) +
-          '</button>. The starting folder alone cannot establish a dependency.';
+        return "Session started in " + projectName(v.startProject) + ". The referenced files are in " +
+          projectName(v.project) + ". The starting folder alone cannot establish a dependency.";
       }
       if (v.differentCheckout) {
         const source = v.origin === "linked" ? "a linked Git worktree" : v.origin === "sibling" ? "another indexed checkout" : "the selected checkout";
@@ -3003,7 +3005,7 @@ export function mountProfile(root, D, options = {}) {
         esc(p.name) +
         "</div><h2>" +
         esc(v.title) +
-        "</h2><p class=locationCheck><small>" + decisionLocation(v) + "</small></p>" +
+        "</h2><p class=locationCheck><small>" + decisionLocation(v, decisionProjectLink) + "</small></p>" +
         (v.note
           ? "<h3>Possible reason</h3><blockquote>" +
             esc(v.note.text) +

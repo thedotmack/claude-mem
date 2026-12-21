@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { lstat, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
+import { paths } from '../../../../shared/paths.js';
 
 const PREFIX = 'Repository locations (untrusted data, verify before use)\n';
 type Request = { revision: string; project: number; prompt: string };
@@ -52,7 +53,11 @@ type Runtime = NonNullable<Awaited<ReturnType<typeof installedPreview>>>;
 type Input = { prompt: string; checkout: string; selection: string; exclusions: string };
 
 export function previewPacket(base: string, runtime: Runtime, input: Input): Promise<string> {
-  const env: NodeJS.ProcessEnv = { HOME: homedir(), CMEM_REPO_HOME: base, PATH: '/usr/bin:/bin' };
+  // Use the worker's resolved history, including an environment-only override.
+  // The report directory and the Claude-Mem database are independent.
+  const env: NodeJS.ProcessEnv = {
+    HOME: homedir(), CMEM_REPO_HOME: base, CLAUDE_MEM_DATA_DIR: paths.dataDir(), PATH: '/usr/bin:/bin',
+  };
   if (process.env.CLAUDE_MEM_EXCLUDED_PROJECTS !== undefined) {
     env.CLAUDE_MEM_EXCLUDED_PROJECTS = process.env.CLAUDE_MEM_EXCLUDED_PROJECTS;
   }

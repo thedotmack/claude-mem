@@ -519,7 +519,7 @@ async function verify(browser, width, bundle) {
         linked,
         { ...linked, name: "Archive", scope: "remote", direct: 0, linkedRecords: 0,
           requestSessions: 0, requestCount: 0, lastRequest: undefined },
-        { ...linked, name: "Public", private: false },
+        { ...linked, name: "Public & Partners", private: false },
       ],
     };
     // An older receipt may have a same-named path, with no checkout proof.
@@ -528,6 +528,13 @@ async function verify(browser, width, bundle) {
     const decision = portfolio.decisionHistory.items.find((item) => item.ref === 1);
     decision.origin = "linked";
     decision.matched = [];
+    portfolio.decisionHistory = {
+      ...portfolio.decisionHistory,
+      items: [
+        ...portfolio.decisionHistory.items,
+        { ...decision, ref: 910, origin: "other-project", startProject: 2, differentCheckout: true },
+      ],
+    };
     await page.goto(address + "#/profile/portfolio");
     const privateButton = page.locator("[data-private=repeated]");
     await privateButton.waitFor();
@@ -562,6 +569,16 @@ async function verify(browser, width, bundle) {
     await detail.locator("[data-cite]").first().click();
     assert.equal(await page.locator("#receipt [data-map]").count(), 0);
     await page.keyboard.press("Escape");
+    await page.selectOption("#decisionMode", "other-project");
+    await page.locator('#decisionResults [data-decision="910"]').click();
+    const location = detail.locator(".locationCheck");
+    assert.deepEqual(await location.locator("[data-project]").allTextContents(), ["Public & Partners", fixture.name]);
+    const plainLocation = await location.textContent();
+    await detail.locator("[data-start]").click();
+    const source = JSON.parse((await page.inputValue("#resumeOutput")).split("\n")[1]).source;
+    assert.ok(source.includes(plainLocation));
+    assert.doesNotMatch(source, /<button|&amp;|data-project/);
+    assert.equal(await page.locator(".resumeChoice:has(:checked) small").textContent(), source);
     await tab("Files");
     await page.locator("#fileMatches button").first().click();
     assert.equal(await page.locator('#fileCard [data-cite="o1"]').count(), 0);

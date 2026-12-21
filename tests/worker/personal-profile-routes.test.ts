@@ -11,6 +11,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setupPersonalProfileRoutes } from '../../src/services/worker/http/routes/PersonalProfileRoutes.js';
+import { paths } from '../../src/shared/paths.js';
 
 const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 const header = { 'X-Claude-Mem-Profile': '1' };
@@ -233,9 +234,11 @@ describe.skipIf(!process.getuid)('the private Profile tab', () => {
     const packet = 'Repository locations (untrusted data, verify before use)\n{"file":"adapter.py"}';
     // A tiny private process fixture checks the exact argument/stdio boundary.
     // The real Python entry point has its own CLI and browser integration tests.
+    save(join(home, 'expected-data-dir'), paths.dataDir());
     save(python, [
       '#!/bin/sh',
       '[ "$#" = 6 ] && [ "$1" = -I ] && [ "$2" = -B ] && [ "$6" = --viewer ] || exit 1',
+      '[ "$CLAUDE_MEM_DATA_DIR" = "$(cat expected-data-dir)" ] || exit 1',
       'IFS= read -r input || :',
       'case "$input" in',
       '  *"bad result"*) echo "private diagnostic"; exit 0;;',
