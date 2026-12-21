@@ -44,6 +44,7 @@ import { readWorkStateRows, reduceWorkState } from './work-state-reduce.mjs';
 import { filePatterns } from './rule-files.mjs';
 import { buildRules, MY_RULES_LIST, RULE_SCOPE_TIERS, ruleMergePair, ruleIdForPreference } from './my-rules.mjs';
 import { PROGRESS_STATES } from './progress-states.mjs';
+import { asMs } from '../telemetry/common.js';
 import { writeJsonFileAtomic } from '../../shared/atomic-json.js';
 import { resolveDataDir } from '../../shared/data-dir.js';
 
@@ -86,7 +87,10 @@ function queryInChunks(database, values, sqlFor, parametersFor = (chunk) => chun
   return rows;
 }
 
-const SESSION_COLUMNS = 'SELECT id, platform_source, content_session_id, project, user_prompt, started_at_epoch FROM sdk_sessions';
+// The epoch columns hold mixed units historically (seconds for a few hundred legacy rows, milliseconds since), so
+// every read normalizes to ms here, the way agent-view.mjs does — everything downstream (sorts, Math.max, iso) can
+// then compare the values directly.
+const SESSION_COLUMNS = `SELECT id, platform_source, content_session_id, project, user_prompt, ${asMs('started_at_epoch')} AS started_at_epoch FROM sdk_sessions`;
 
 /** The recorded sessions of these conversations. 250 pairs (500 parameters) per query, under SQLite's 999-parameter
  * limit before 3.32. */
@@ -97,7 +101,7 @@ function sessionsOf(database, conversationKeys) {
 
 /** The prompts of these sessions, each as a list by session id. */
 function promptsOf(database, sessionIds, { fullAsks = false } = {}) {
-  const prompts = queryInChunks(database, [...new Set(sessionIds)], (chunk) => `SELECT id, session_db_id, prompt_number, ${fullAsks ? 'prompt_text' : 'substr(prompt_text, 1, 1200) AS prompt_text'}, created_at_epoch
+  const prompts = queryInChunks(database, [...new Set(sessionIds)], (chunk) => `SELECT id, session_db_id, prompt_number, ${fullAsks ? 'prompt_text' : 'substr(prompt_text, 1, 1200) AS prompt_text'}, ${asMs('created_at_epoch')} AS created_at_epoch
     FROM user_prompts WHERE session_db_id IN (${placeholders(chunk)})`);
   const bySession = new Map();
   for (const prompt of prompts) {
@@ -172,14 +176,14 @@ export function readCandidates(database, { sinceEpoch = 0, conversationKeys = nu
   const sessions = withDerivedProjects(database, stored);
   const ids = [...new Set(sessions.map((session) => session.id))];
   const promptsBySession = promptsOf(database, ids, { fullAsks });
-  const writes = queryInChunks(database, ids, (chunk) => `SELECT session_db_id, tool_input, created_at_epoch FROM tool_uses
+  const writes = queryInChunks(database, ids, (chunk) => `SELECT session_db_id, tool_input, ${asMs('created_at_epoch')} AS created_at_epoch FROM tool_uses
     WHERE tool_name LIKE '%work_state_write%' AND session_db_id IN (${placeholders(chunk)})`);
-  const observations = queryInChunks(database, ids, (chunk) => `SELECT s.id AS session_db_id, COUNT(*) AS count, MAX(o.created_at_epoch) AS last_epoch
+  const observations = queryInChunks(database, ids, (chunk) => `SELECT s.id AS session_db_id, COUNT(*) AS count, MAX(${asMs('o.created_at_epoch')}) AS last_epoch
     FROM observations o JOIN sdk_sessions s ON o.memory_session_id = s.memory_session_id
     WHERE s.id IN (${placeholders(chunk)}) GROUP BY s.id`);
   const observationsBySession = new Map(observations.map((row) => [row.session_db_id, row]));
   // Work after a review without a new prompt or observation (a commit, a push) still makes the review due again.
-  const toolActivity = queryInChunks(database, ids, (chunk) => `SELECT session_db_id, MAX(created_at_epoch) AS last_epoch FROM tool_uses
+  const toolActivity = queryInChunks(database, ids, (chunk) => `SELECT session_db_id, MAX(${asMs('created_at_epoch')}) AS last_epoch FROM tool_uses
     WHERE session_db_id IN (${placeholders(chunk)}) GROUP BY session_db_id`);
   const lastToolUseBySession = new Map(toolActivity.map((row) => [row.session_db_id, row.last_epoch ?? 0]));
   const candidates = new Map();
@@ -914,9 +918,15 @@ function groundStoryPreferences(preferences, ledger, open, refused) {
     };
     const times = [...checks.values()].map(check => check.time).filter(time => time && !time.dayOnly);
     for (const { from, to } of times) {
-      const rows = database.prepare(`SELECT u.id, u.prompt_text, u.created_at_epoch, s.content_session_id, s.platform_source
-        FROM user_prompts u JOIN sdk_sessions s ON s.id = u.session_db_id WHERE u.created_at_epoch >= ? AND u.created_at_epoch < ?`).all(from, to);
-      for (const row of rows) read(row, [row]);
+      // Each unit probed by its own statement so both ranges keep their index seeks — one mixed-unit OR would
+      // degenerate into a covering-index scan; the seconds range holds only the few hundred legacy rows. Its
+      // bounds are computed in JS so the seek covers every legacy row whose normalized value lands in the window.
+      const probe = database.prepare(`SELECT u.id, u.prompt_text, ${asMs('u.created_at_epoch')} AS created_at_epoch, s.content_session_id, s.platform_source
+        FROM user_prompts u JOIN sdk_sessions s ON s.id = u.session_db_id
+        WHERE u.created_at_epoch >= ? AND u.created_at_epoch < ?`);
+      const rows = new Map();
+      for (const row of [...probe.all(from, to), ...probe.all(Math.ceil(from / 1000), Math.ceil(to / 1000))]) rows.set(row.id, row);
+      for (const row of rows.values()) read(row, [row]);
     }
     readProjects();
     if (preferences.some(item => item.quotes.some(quote => !isSaved(item, quote) && !spokenInScope(item, quote).length))) {
@@ -1869,9 +1879,11 @@ export function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now
       const amendSince = previous && reviewIsCurrent(previous, keys, 0) ? previous.reviewedThrough : null;
       const since = amendSince ? Date.parse(amendSince) : 0;
       // The conversations' own observations (only the new ones when amending), so a reviewer without memory tools has the evidence.
-      const observations = db().prepare(`SELECT o.id, o.type, o.title, o.subtitle, o.created_at_epoch FROM observations o
+      // Normalized in the SELECT, so a seconds-stored legacy observation renders at its real instant, not 1970;
+      // the WHERE stays on the raw column, so amending still excludes what the last review already checked.
+      const observations = db().prepare(`SELECT o.id, o.type, o.title, o.subtitle, ${asMs('o.created_at_epoch')} AS created_at_epoch FROM observations o
         JOIN sdk_sessions s ON o.memory_session_id = s.memory_session_id
-        WHERE s.platform_source = ? AND s.content_session_id = ? AND o.created_at_epoch > ? ORDER BY o.created_at_epoch, o.id`);
+        WHERE s.platform_source = ? AND s.content_session_id = ? AND o.created_at_epoch > ? ORDER BY created_at_epoch, o.id`);
       const conversations = details.conversations.map((conversation) => {
         const [, platform, sessionId] = JSON.parse(conversation.conversationKey);
         return {
