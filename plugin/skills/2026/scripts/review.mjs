@@ -1,5 +1,6 @@
 import profile from './profile.cjs';
 import announcement from './announcement.cjs';
+import stats from './stats-failures.json' with { type: 'json' };
 import { aggregate } from './summarize.mjs';
 import { JOURNEYS, CLOUD_VIEWS, cloudView, hasOwnReceipt } from './cloud.mjs';
 import { Database } from 'bun:sqlite';
@@ -108,7 +109,7 @@ function recentRecords(sql) {
 
 // All times are measured in this device's calendar. endExclusive is a ceiling on event
 // timestamps, not a time-travel copy of data that may have been deleted or backfilled.
-export function readYear(databasePath, endExclusive = Date.now(), { titles = false, cloud = 'none', onEligible } = {}) {
+export function readYear(databasePath, endExclusive = Date.now(), { titles = false, cloud = 'none', onEligible, onFailure } = {}) {
   if (!Number.isSafeInteger(endExclusive)) throw new ReviewError('Check the clock on this device.');
   const start = +new Date(YEAR, 0, 1),
     limit = +new Date(YEAR + 1, 0, 1),
@@ -118,14 +119,17 @@ export function readYear(databasePath, endExclusive = Date.now(), { titles = fal
   try {
     stat = fs.statSync(databasePath);
   } catch (e) {
+    onFailure?.(e.code === 'ENOENT' ? stats.history_missing : stats.history_unavailable);
     if (e.code === 'ENOENT')
       throw new ReviewError(
         'No local Claude-Mem database found. Check your active profile or start a session, then retry /2026.',
       );
     throw new ReviewError('Claude-Mem could not read local history. Check its permissions and retry.');
   }
-  if (!stat.isFile() || !stat.size)
+  if (!stat.isFile() || !stat.size) {
+    onFailure?.(stat.isFile() ? stats.schema_unready : stats.history_unavailable);
     throw new ReviewError('No readable Claude-Mem database found. Check your active profile.');
+  }
   let db, closedPath, stamp;
   try {
     // The worker's writes finish in milliseconds. Waiting up to 1.5 s rides out a checkpoint; past that, say so
@@ -150,10 +154,12 @@ export function readYear(databasePath, endExclusive = Date.now(), { titles = fal
         tableDef?.type !== 'table' ||
         !list.every((c) => found.has(c)) ||
         (titles && table === 'observations' && !found.has('title'))
-      )
+      ) {
+        onFailure?.(stats.schema_unready);
         throw new ReviewError(
           'This database lacks the fields needed to verify local records. Update Claude-Mem and start a new session, then retry /2026.',
         );
+      }
     }
     const sql = fs.readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'records.sql'), 'utf8');
     const args = [start, stop, tempRoot(tmpdir()), Number(process.platform === 'win32')];
@@ -194,6 +200,7 @@ export function readYear(databasePath, endExclusive = Date.now(), { titles = fal
     };
   } catch (e) {
     if (e instanceof ReviewError) throw e;
+    onFailure?.(announcement.statsCode(e));
     throw new ReviewError(
       'Claude-Mem could not verify a consistent local snapshot. Check the active profile and try again in a moment.',
     );
