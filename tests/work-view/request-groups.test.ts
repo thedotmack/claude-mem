@@ -16,7 +16,7 @@ import { scratchDir } from '../helpers/scratch-dir.js';
 
 const ledgerDir = () => scratchDir('request-groups-test');
 const key = (session: string) => JSON.stringify(['conversation', 'claude', session]);
-const DAY = 86400000, NOW = 100 * DAY;
+const DAY = 86400000, NOW = Date.UTC(2026, 11, 9, 12);
 
 function fixtureDatabase() {
   const db = new Database(':memory:');
@@ -52,6 +52,22 @@ describe('overall requests and progress reviews', () => {
   expect(linked.conversations).toEqual([key('a'), key('b')]);
   expect(linked.links[0].evidence).toBe('work list "release-cards" in repo/tree');
   expect(proposedGroups.length).toBe(2);
+});
+
+  it('reads one conversation across seconds and milliseconds', () => {
+  const database = fixtureDatabase();
+  // The newer prompt of conversation a came from a database that stored seconds.
+  const at = NOW - 2 * DAY;
+  database.prepare('INSERT INTO user_prompts (id, session_db_id, prompt_number, prompt_text, created_at_epoch) VALUES (10, 1, 2, ?, ?)')
+    .run('Now ship the cards', Math.floor(at / 1000));
+  const candidates = readCandidates(database, { conversationKeys: [key('a')] });
+  expect(candidates).toHaveLength(1);
+  const candidate = candidates[0];
+  // The seconds-stored newer prompt sorts after the ms prompt, at its real instant, not as a 1970 date.
+  expect(candidate.asks.map((ask: { promptId: number }) => ask.promptId)).toEqual([1, 10]);
+  expect(candidate.lastActivityEpoch).toBe(at);
+  expect(candidate.lastActivityAt).toBe(new Date(at).toISOString());
+  expect(candidate.asks[1].at).toBe(new Date(at).toISOString());
 });
 
   it('group decisions need evidence and keep a stable anchor id', () => {
@@ -882,6 +898,28 @@ describe('overall requests and progress reviews', () => {
         { ...preference, scopeTier: 'project', scopeName: 'repo/other' },
         { ...preference, preference: 'Fabricated.', quotes: [{ at, quote: 'Always push to production.' }] }] });
       expect(readLedger(dir).story.preferences).toMatchObject([{ ...preference, scopeTier: 'project', scopeName: 'repo/tree', supportCount: 1 }]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('grounds a story quote at its exact time across seconds and milliseconds', () => {
+    const dir = ledgerDir();
+    try {
+      const database = fixtureDatabase();
+      const said = NOW - 2 * DAY + 123000;
+      // The quoted prompt came from a database that stored seconds.
+      database.prepare('INSERT INTO user_prompts (id, session_db_id, prompt_number, prompt_text, created_at_epoch) VALUES (10, 1, 2, ?, ?)')
+        .run('Just ship the release cards today.', Math.floor(said / 1000));
+      const run = (args: string[], value: unknown) => {
+        const file = join(dir, 'input.json');
+        writeFileSync(file, JSON.stringify(value));
+        runCli([...args, file], { dir, database, now: NOW, print: () => {}, localDeviceId: '' });
+      };
+      run(['apply'], { groups: [{ title: 'Release cards', conversations: [key('a')] }] });
+      run(['record-progress'], { groupId: groupIdFor(key('a')), state: 'in-progress', percent: 45,
+        summary: 'Writing.', reviewBasis: { checkedThrough: new Date(NOW).toISOString(), conversations: [key('a')] } });
+      const exact = new Date(said).toISOString();
+      run(['record-story'], { narrative: 'Working.', preferences: [{ preference: 'Ship the release cards.', supportCount: 1, quotes: [{ quote: 'ship the release cards', at: exact }] }] });
+      expect(readLedger(dir).story.preferences).toMatchObject([{ quotes: [{ quote: 'ship the release cards', at: exact }] }]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
