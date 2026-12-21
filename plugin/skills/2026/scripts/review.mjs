@@ -3,7 +3,7 @@ import announcement from './announcement.cjs';
 import stats from './stats-failures.json' with { type: 'json' };
 import { aggregate } from './summarize.mjs';
 import { JOURNEYS, CLOUD_VIEWS, cloudView, hasOwnReceipt } from './cloud.mjs';
-import { Database } from 'bun:sqlite';
+import { Database, constants } from 'bun:sqlite';
 import fs from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { homedir, tmpdir } from 'node:os';
@@ -76,8 +76,13 @@ function closedFileStamp(path) {
   return [st.dev, st.ino, st.size, st.mtimeNs, st.ctimeNs].join('/');
 }
 
-function startRead(path) {
-  const db = new Database(path, { readonly: true, create: false, strict: true });
+function startRead(path, { immutable = false } = {}) {
+  // Some SQLite builds require OPEN_URI to recognize immutable=1. Only the
+  // checked, escaped file URL uses flags. Bun's strict option covers named
+  // bindings, and the snapshot queries use positional parameters throughout.
+  const db = immutable
+    ? new Database(pathToFileURL(path).href + '?immutable=1', constants.SQLITE_OPEN_READONLY | constants.SQLITE_OPEN_URI)
+    : new Database(path, { readonly: true, create: false, strict: true });
   try {
     db.exec(
       'PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA busy_timeout=1500; BEGIN',
@@ -140,7 +145,7 @@ export function readYear(databasePath, endExclusive = Date.now(), { titles = fal
       if (e.code !== 'SQLITE_CANTOPEN') throw e;
       closedPath = fs.realpathSync(databasePath);
       stamp = closedFileStamp(closedPath);
-      db = startRead(pathToFileURL(closedPath).href + '?immutable=1');
+      db = startRead(closedPath, { immutable: true });
     }
     for (const [table, list] of Object.entries(required)) {
       const tableDef = db.query('SELECT type FROM sqlite_master WHERE name=?').get(table);
