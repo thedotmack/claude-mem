@@ -83,9 +83,9 @@ Check Claude Code and Codex in a terminal and in their desktop coding sessions.
    **Our year on X** opens the community story. The end screen invites a
    voluntary repost next to **Share My Card** while the campaign is live.
    **Repost on X** opens the same post. The user decides what to share on X.
-   Opening X leaves the recap available. A successful nonempty interactive
-   recap or dismissal ends reminders across clients sharing this profile.
-   The recap command still works after dismissal.
+   Choosing X from the invitation or keyboard menu, dismissing it, or
+   saving a nonempty interactive recap ends reminders across clients
+   sharing this profile. The recap command still works afterward.
 
 ### Measuring recap runs
 

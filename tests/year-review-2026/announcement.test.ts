@@ -357,19 +357,22 @@ test('Windows menu hands the HTTPS thread to FileProtocolHandler as one argument
     Object.defineProperty(process, 'platform', { value: 'win32' });
     Date.now = () => ${now};
     require('./menu.cjs').menu = async () => 'thread';
-    require('node:child_process').spawnSync = (cmd, args) => {
+    const { spawnSync } = require('node:child_process');
+    require('node:child_process').spawnSync = (cmd, args, opts) => {
+      if (cmd === process.env.BUN && args[2] === '--dismiss') return spawnSync(cmd, args, opts);
       console.log(JSON.stringify([cmd, ...args]));
       return { status: 0 };
     };
     require('./open.cjs');
   `);
   const result = spawnSync('node', [mock, '--menu'], {
-    env: { ...process.env, HOME: root, USERPROFILE: root, SystemRoot: root, CLAUDE_MEM_DATA_DIR: root,
+    env: { ...process.env, HOME: root, USERPROFILE: root, SystemRoot: root, CLAUDE_MEM_DATA_DIR: root, BUN: process.execPath,
       CLAUDE_MEM_ANNOUNCEMENTS: '', CMEM_REVIEW_NO_OPEN: '', CI: '', SSH_CONNECTION: '', SSH_TTY: '' },
     encoding: 'utf8',
   });
   expect(result.status).toBe(0);
   expect(JSON.parse(result.stdout)).toEqual([exe, 'url.dll,FileProtocolHandler', post]);
+  expect(campaign.claim(root, true, now + day)).toBe('');
 });
 
 function nativeProfile() {
@@ -461,6 +464,42 @@ test('an open panel retains its slot across app switches and reminder boundaries
   expect(outcome).toBe(true);
   expect(campaign.claim(root, true, now + 93000)).toBe('');
 });
+
+test('choosing X ends both native and text reminders across clients, even after the cooldown', async () => {
+  for (const compact of [false, true]) {
+    const root = nativeProfile();
+    const choice = await campaign.deliver(root, compact, (_h:string, _s:string, confirm:(s:string)=>boolean) => {
+      expect(confirm('shown')).toBe(true);
+      return confirm('thread');
+    }, counts);
+    expect(choice).toBe(true);
+    setSystemTime(now + day);
+    expect(await campaign.deliver(root, true, visible, counts)).toBe('suppressed');
+    expect(campaign.claim(root, false, now + 2 * day)).toBe('');
+    expect(campaign.claim(root, true, now + 6 * day)).toBe('');
+  }
+});
+
+test.skipIf(process.platform !== 'darwin')('a legacy panel reports the X choice once and ends reminders', () => {
+  const root = nativeProfile();
+  const scripts = join(root, 'skill', 'scripts');
+  cpSync(base, join(root, 'skill'), { recursive: true });
+  writeFileSync(join(scripts, 'desktop-panel.js'), "function run() { return 'thread'; }");
+  expect(campaign.claim(root, false, now)).toBe('welcome');
+  const child = spawnSync(process.execPath, ['--no-env-file', '-e', `
+    Date.now = () => ${now};
+    const {showPanel} = await import(${JSON.stringify(join(scripts, 'announcement-panel.mjs'))});
+    const seen = [];
+    const result = await showPanel(['com.openai.codex','$claude-mem:2026','Title','Summary',''], c => seen.push(c));
+    console.log(JSON.stringify([result,seen]));
+  `], {
+    env: { PATH: process.env.PATH, HOME: root, USERPROFILE: root, CLAUDE_MEM_DATA_DIR: root, CMEM_REVIEW_NO_OPEN: '1' },
+    encoding:'utf8', timeout: 6000,
+  });
+  expect(child.status).toBe(0);
+  expect(JSON.parse(child.stdout)).toEqual(['visible', ['thread']]);
+  expect(campaign.claim(root, true, now + day)).toBe('');
+}, 8000);
 
 test('a completed recap in another client retires the open invitation', async () => {
   const root = nativeProfile();
