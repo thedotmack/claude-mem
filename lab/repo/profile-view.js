@@ -1427,6 +1427,50 @@ export function mountProfile(root, D, options = {}) {
           (b.requestCount || 0) - (a.requestCount || 0),
       );
     }
+    // A busy parent is poor evidence for any one of its repositories.
+    // Show the latest dated pairs without treating them as assignments.
+    function nestedActivity(parent, compact) {
+      if (!parent.children?.length) return "";
+      const day = 86400000;
+      const rows = parent.children.flatMap((index) => {
+        const project = P[index];
+        if (!project?.recentRequestSessions || !project.lastRequest) return [];
+        const [stamp, pid, at, oid] = project.lastRequest;
+        const prompt = D.citations?.["p" + pid];
+        const observation = D.citations?.["o" + oid];
+        if (
+          !Number.isSafeInteger(stamp) || !Number.isSafeInteger(at) ||
+          !(D.asOf - 14 * day < stamp && stamp < at && at <= D.asOf) ||
+          prompt?.at !== stamp || observation?.at !== at ||
+          !prompt.next?.includes("o" + oid) ||
+          observation.basis !== "file" ||
+          !observation.projects?.includes(index) || isHidden(oid)
+        ) return [];
+        return [{ project, index, stamp, pid, oid }];
+      }).sort((a, b) => b.stamp - a.stamp || a.index - b.index);
+      if (!rows.length)
+        return compact ? "<p>This workspace contains " + n(parent.children.length) +
+          " indexed projects. Check the specific checkout before choosing where to resume.</p>" : "";
+      const today = rows.filter((r) => r.stamp > D.asOf - day).length;
+      const cards = rows.slice(0, compact ? 1 : rows.length).map(({ project, index, stamp, pid, oid }) =>
+        '<div class="line nestedRequest">' +
+        go(index, project.name) + " " +
+        '<button class="tint" data-brief="' + index + '">Build a brief →</button>' +
+        "<p><small>Last linked request · " +
+        new Date(stamp).toISOString().slice(0, 16).replace("T", " ") +
+        " UTC · " + n(project.recentRequestSessions) + " sessions in 14 days</small></p>" +
+        cite("p" + pid, "Request #" + pid) + " → " +
+        cite("o" + oid, "File record #" + oid) + "</div>"
+      ).join("");
+      return (
+        '<section class="nestedActivity"><h3>Inside this workspace</h3><p>' +
+        n(rows.length) + " of " + n(parent.children.length) +
+        " nested projects had a request followed by a file reference in the last 14 days. " +
+        n(today) + " in the 24 hours before this snapshot.</p>" +
+        (compact ? "<small>Most recent match · Check the evidence before resuming.</small>" : "") +
+        cards + "</section>"
+      );
+    }
     function focusPanel() {
       const p = recentWork()
         .filter((v) => v.recentRequestSessions > 0 && v.files)
@@ -1460,15 +1504,11 @@ export function mountProfile(root, D, options = {}) {
             " · " +
             n(p.requestCount || 0) +
             " short requests linked across the full sample.</p>" +
-            (p.children?.length
-              ? "<p>This workspace contains " +
-                n(p.children.length) +
-                " indexed projects. Check the specific checkout before choosing where to resume.</p>"
-              : "") +
             '<button class="tint" data-brief="' +
             i +
             '">Build a brief →</button> ' +
-            go(i, "Check evidence"),
+            go(i, p.children?.length ? "Check workspace" : "Check evidence") +
+            nestedActivity(p, true),
           "accent",
         ),
         card(
@@ -3071,7 +3111,8 @@ export function mountProfile(root, D, options = {}) {
                 p.parents.map((i) => go(i, P[i].name)).join(" ")
               : "") +
             (p.children?.length
-              ? "<h3>Nested projects · " +
+              ? nestedActivity(p, false) +
+                "<h3>All nested projects · " +
                 n(p.children.length) +
                 "</h3>" +
                 p.children

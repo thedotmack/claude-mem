@@ -249,6 +249,11 @@ class Evidence:
                         "prompt", pid, task, "about", topic, sid, stamp, basis="wording"
                     )
             p["requestCount"] = p.get("requestCount", 0) + 1
+            # A session may belong to a large parent folder. Keep the newest
+            # unambiguous request and its file evidence separate from raw
+            # observation recency, including requests with no topic labels.
+            if (stamp, pid) > tuple(p.get("lastRequest", (0, 0))[:2]):
+                p["lastRequest"] = [stamp, pid, at, oid]
             if topics:
                 p.setdefault("workExamples", []).append(
                     [pid, oid, date(stamp), list(topics), at]
@@ -395,6 +400,9 @@ def citations(c, projects, stats, routes=None):
         for _, _, _, ref, *_ in p.get("sharedHistory", []):
             entry("o", ref)
         for pid, oid, *_ in p.get("workExamples", []):
+            pair("p", pid, oid)
+        if "lastRequest" in p:
+            _, pid, _, oid = p["lastRequest"]
             pair("p", pid, oid)
         for before, _, _, after, *_ in p.get("followups", []):
             pair("o", before, after)

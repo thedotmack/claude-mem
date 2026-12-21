@@ -5,7 +5,7 @@ import sqlite3
 import unittest
 
 import profile_graph
-from insights import DAY, Evidence, period
+from insights import DAY, Evidence, citations, period
 
 
 class Insights(unittest.TestCase):
@@ -51,6 +51,31 @@ class Insights(unittest.TestCase):
         )
         g = profile_graph.Staging(self.c).finish(self.now + 1)
         self.assertEqual(g["links"], 0)
+
+    def test_latest_request_follows_a_unique_project_even_without_a_topic(self):
+        t = self.at
+        for num in (2, 1, 3, 4):
+            self.e.request(1, num, t + num * 10, num, [], "No topic here")
+            self.e.observe(1, num, t + num * 10 + 1, num + 10, {0}, "change")
+        self.e.observe(1, 3, t + 33, 13, {1}, "change")
+        self.e.observe(1, 4, t + 45, 14, {1}, "change")
+        # A later standalone file event cannot advance the last-request time.
+        self.e.observe(1, 5, t + 80, 16, {0}, "change")
+        result = self.finish({1: [t + x for x in (10, 20, 30, 40)]})
+        self.assertEqual(result["requests"], 2)
+        self.assertEqual(self.ps[0]["lastRequest"], [t + 20, 2, t + 21, 12])
+        self.assertNotIn("workExamples", self.ps[0])
+        self.assertNotIn("lastRequest", self.ps[1])
+        for p in self.ps:
+            p["evidence"] = []
+        stats = {"topics": {}, "graph": {"preferences": {}}, "insights": result}
+        receipts = citations(self.c, self.ps, stats)
+        self.assertEqual(receipts["p2"]["next"], ["o12"])
+        self.assertEqual(receipts["o12"]["previous"], ["p2"])
+        self.assertNotIn("p3", receipts)
+        self.assertNotIn("p4", receipts)
+        self.assertEqual(receipts["p2"]["at"], t + 20)
+        self.assertEqual(receipts["o12"]["at"], t + 21)
 
     def test_strict_mismatches(self):
         for sid in range(1, 6):
