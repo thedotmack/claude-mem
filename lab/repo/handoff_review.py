@@ -47,6 +47,17 @@ def first_request(c, sid, captured, until):
         if not rows[1][1] or rows[1][0] == number:
             return
         stop = min(stop, rows[1][1])
+    # A fully private turn has no user_prompts row. Its anchor can invalidate
+    # the apparent opening or end the first turn before the next public row.
+    private_number, private_at = c.execute(
+        f"""select min(prompt_number),min({stamp("created_at_epoch")})
+        from private_prompt_turns where session_db_id=?""",
+        (sid,),
+    ).fetchone()
+    if private_number is not None:
+        if private_number <= number or not private_at or private_at <= at:
+            return
+        stop = min(stop, private_at)
     prior = c.execute(
         f"""select 1 from tool_uses where session_db_id=?
         and {stamp("created_at_epoch")}<? limit 1""",

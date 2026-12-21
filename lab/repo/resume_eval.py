@@ -16,7 +16,7 @@ from episodes import MAX_AGE, links, records
 from paired import wilson
 from personal import short_request
 from profile_graph import DAY, identifier
-from session_cases import CLIENTS, sources
+from session_cases import CLIENTS, sources, turn_checks
 from signals import locate, memory
 
 WINDOWS = (0, 10, 25, 50, 100)
@@ -98,8 +98,9 @@ def load(m, scope, cutoff):
     # came from a subagent, was filtered, or was still waiting for sync.
     observed = {event.uid for events in history.values() for event in events}
     ids = [sid for sid, key in sessions.items() if key in observed]
+    opener, _ = turn_checks(m)
     for sid, stamp, text in m.execute(
-        """with opening as (
+        f"""with opening as (
               select id,row_number() over (
                 partition by session_db_id order by created_at_epoch,id
               ) as position from user_prompts
@@ -107,7 +108,7 @@ def load(m, scope, cutoff):
             )
             select session_db_id,created_at_epoch,substr(prompt_text,1,601)
             from user_prompts where id in (select id from opening where position=1)
-            and coalesce(submitted_by_agent_id,'')='' and coalesce(synced_at,0)<?""",
+            and {opener} and coalesce(submitted_by_agent_id,'')='' and coalesce(synced_at,0)<?""",
         (json.dumps(ids), cutoff, cutoff),
     ):
         if isinstance(text, str) and short_request(text) and permitted_prompt(text):

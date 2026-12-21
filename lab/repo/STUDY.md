@@ -107,7 +107,7 @@ The small start record contains a keyed session identifier, the client, folder n
 
 ### Interpret or stop
 
-Read the two clients separately. The offline check uses existing session IDs, folder and file associations, event timing, prompt numbers and agent markers from the configured local store. It never selects prompt bodies. It requires a matched launch, request number one recorded strictly after the check within a day, no earlier recorded tool action and one eligible destination in the first turn within an hour. A missing receipt, stale assignment, deleted path, different client, unsupported schema or missing observation can prevent a match.
+Read the two clients separately. The offline check uses existing session IDs, folder and file associations, event timing, prompt numbers and agent markers from the configured local store. It never selects prompt bodies. It requires a matched launch, request number one recorded strictly after the check within a day, no earlier recorded tool action and one eligible destination in the first turn within an hour. It requires the private-turn metadata table. A private opening rules out a match. The next public or private request ends the window for file evidence. A missing receipt, stale assignment, deleted path, different client, unsupported schema or missing observation can prevent a match.
 
 | Count | Required evidence |
 | --- | --- |

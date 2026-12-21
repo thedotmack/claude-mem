@@ -203,6 +203,7 @@ class HandoffStarts(unittest.TestCase):
         self.history.executescript("""
           create table sdk_sessions(id,content_session_id,memory_session_id,cwd,project,platform_source,started_at_epoch);
           create table user_prompts(id,session_db_id,prompt_number,created_at_epoch,submitted_by_agent_id);
+          create table private_prompt_turns(session_db_id,prompt_number,created_at_epoch);
           create table observations(id,memory_session_id,project,prompt_number,created_at_epoch,agent_id,occurrence_count);
           create table observation_files(observation_id,path);
           create table tool_uses(session_db_id,created_at_epoch);
@@ -432,6 +433,53 @@ class HandoffStarts(unittest.TestCase):
                 (self.when - 1500,),
             )
         self.assertEqual(self.review()["codex"]["first_requests"], 0)
+
+    def test_private_opening_or_conflicting_anchor_is_never_a_fresh_request(self):
+        self.history_fixture()
+        for number, at in (
+            (1, self.when - 500),
+            (1, self.when + 1),
+            (2, self.when),
+            (3, self.when - 1),
+        ):
+            with self.history as c:
+                c.execute("delete from private_prompt_turns")
+                c.execute(
+                    "insert into private_prompt_turns values(1,?,?)",
+                    (number, at / 1000),
+                )
+            self.assertEqual(self.review()["codex"]["first_requests"], 0)
+        with self.history as c:
+            c.execute("update user_prompts set prompt_number=2 where id=1")
+            c.execute("delete from user_prompts where id=2")
+            c.execute("update private_prompt_turns set prompt_number=1")
+        self.assertEqual(self.review()["codex"]["first_requests"], 0)
+
+    def test_private_next_turn_closes_the_window_for_both_path_formats(self):
+        self.history_fixture()
+        with self.history as c:
+            c.execute(
+                "insert into private_prompt_turns values(42,1,?)", (self.when - 50,)
+            )
+            c.execute(
+                "insert into private_prompt_turns values(1,2,?)",
+                ((self.when + 400) / 1000,),
+            )
+        self.assertEqual(self.review()["codex"]["with_base"], 1)
+        with self.history as c:
+            c.execute(
+                "update private_prompt_turns set created_at_epoch=? where session_db_id=1",
+                (self.when + 300,),
+            )
+        r = self.review()["codex"]
+        self.assertEqual(
+            (r["first_requests"], r["one_target"], r["with_base"]), (1, 0, 0)
+        )
+        with self.history as c:
+            c.execute(
+                "update observation_files set path='repo/source.py' where observation_id=1"
+            )
+        self.assertEqual(self.review()["codex"]["relative_one_target"], 0)
 
     def test_receipt_limit_expiry_and_changed_selection(self):
         starts.enable(self.base)

@@ -165,3 +165,14 @@ class HistoryScope(unittest.TestCase):
         self.assertEqual(values["private_openings"]["sessions"], 0)
         self.assertEqual(values["first_eligible"]["sessions"], 3)
         self.assertEqual(values["indexed_openings"]["stages"], {})
+        m.execute(
+            "create table private_prompt_turns(session_db_id,prompt_number,created_at_epoch)"
+        )
+        m.execute("insert into private_prompt_turns values(2,1,?)", (NOW / 1000,))
+        streams, delays = read_streams(m, Choice(), NOW + 30)
+        self.assertFalse(any(stream.opening for stream in streams))
+        self.assertEqual(len(streams), 3)
+        m.execute("delete from private_prompt_turns")
+        m.execute("alter table user_prompts add column prompt_number integer default 2")
+        streams, _ = read_streams(m, Choice(), NOW + 30)
+        self.assertFalse(any(stream.opening for stream in streams))

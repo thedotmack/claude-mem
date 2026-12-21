@@ -146,3 +146,15 @@ class Unpinned(unittest.TestCase):
         self.assertEqual(result["generic_continue"]["threads"], 1)
         self.assertEqual(result["unique_first_set"]["threads"], 1)
         self.assertEqual(result["other_projects"]["threads"], 0)
+        m.execute(
+            "create table private_prompt_turns(session_db_id,prompt_number,created_at_epoch)"
+        )
+        m.execute("insert into private_prompt_turns values(1,1,?)", (NOW / 1000,))
+        with patch("resume_eval.short_request") as classify:
+            load(m, scope, cutoff)
+        classify.assert_not_called()
+        m.execute("delete from private_prompt_turns")
+        m.execute("alter table user_prompts add column prompt_number integer default 2")
+        with patch("resume_eval.short_request") as classify:
+            load(m, scope, cutoff)
+        classify.assert_not_called()

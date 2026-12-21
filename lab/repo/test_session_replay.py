@@ -176,6 +176,21 @@ class Replay(unittest.TestCase):
         result = cmem_turns(c, self.scope, t + 400)
         self.assertEqual(len(result), 1)
         self.assertEqual(result[0].edited, {("one", "right.py")})
+        self.assertTrue(result[0].first)
+        c.execute(
+            "create table private_prompt_turns(session_db_id,prompt_number,created_at_epoch)"
+        )
+        c.execute("insert into private_prompt_turns values(1,2,?)", ((t + 1) / 1000,))
+        self.assertEqual(cmem_turns(c, self.scope, t + 400), [])
+        c.execute(
+            "update private_prompt_turns set created_at_epoch=?,prompt_number=1",
+            (t - 1,),
+        )
+        c.execute("update user_prompts set prompt_number=3 where id=1")
+        c.execute("update observations set prompt_number=3 where prompt_number=1")
+        after = cmem_turns(c, self.scope, t + 400)
+        self.assertEqual(len(after), 1)
+        self.assertFalse(after[0].first)
 
     def test_actual_policies(self):
         class Stub:

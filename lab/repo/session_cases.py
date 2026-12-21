@@ -99,6 +99,27 @@ class Turn:
         return {(k, path) for k, path, role in self.target if role == "edit"}
 
 
+def turn_checks(m):
+    """SQL expressions for historical screens, including pre-v77 stores.
+
+    The first visible row can be a follow-up to a fully private request.
+    A subsequent private turn ends the window for attributing file activity.
+    """
+    columns = {row[1] for row in m.execute("pragma table_info(user_prompts)")}
+    first = "user_prompts.prompt_number=1" if "prompt_number" in columns else "1"
+    if not m.execute("pragma table_info(private_prompt_turns)").fetchone():
+        return first, "null"
+    when = """(case when p.created_at_epoch<1000000000000
+        then p.created_at_epoch*1000 else p.created_at_epoch end)"""
+    before = f"""not exists (select 1 from private_prompt_turns p
+        where p.session_db_id=user_prompts.session_db_id
+        and {when}<=user_prompts.created_at_epoch)"""
+    stop = f"""(select min({when}) from private_prompt_turns p
+        where p.session_db_id=user_prompts.session_db_id
+        and {when}>=user_prompts.created_at_epoch)"""
+    return f"({first} and {before})", stop
+
+
 def cmem_turns(m, scope, cutoff):
     """Ground truth needs the same session, same prompt number, and a later file event before the next prompt."""
     active = {}
@@ -119,14 +140,19 @@ def cmem_turns(m, scope, cutoff):
             mids[mid] = None if mid in mids else sid
     turns = {}
     order = Counter()
-    for sid, n, t, text, agent in m.execute(
-        """select session_db_id,prompt_number,created_at_epoch,substr(prompt_text,1,601),submitted_by_agent_id from user_prompts where created_at_epoch<? order by created_at_epoch,id""",
-        (cutoff,),
+    opener, private_stop = turn_checks(m)
+    for sid, n, t, text, agent, opening, boundary in m.execute(
+        f"""select session_db_id,prompt_number,created_at_epoch,substr(prompt_text,1,601),
+        submitted_by_agent_id,{opener},{private_stop} from user_prompts
+        where session_db_id in (select value from json_each(?))
+        and created_at_epoch<? order by created_at_epoch,id""",
+        (json.dumps(list(sessions)), cutoff),
     ):
         if sid not in sessions or not t or t < 10**12:
             continue
         if sid in active:
-            turns[active.pop(sid)]["stop"] = t
+            previous = turns[active.pop(sid)]
+            previous["stop"] = min(previous["stop"], t)
         order[sid] += 1
         if (
             agent not in (None, "")
@@ -142,9 +168,9 @@ def cmem_turns(m, scope, cutoff):
         turns[sid, n] = {
             "q": text,
             "start": t,
-            "stop": cutoff,
+            "stop": min(cutoff, boundary) if boundary is not None else cutoff,
             "targets": set(),
-            "first": order[sid] == 1,
+            "first": order[sid] == 1 and bool(opening),
         }
 
     def add(sid, n, t, names, kind, cwd=None):

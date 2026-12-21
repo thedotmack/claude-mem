@@ -17,7 +17,7 @@ from practice import PRACTICES, applicable, requested_work, signals
 from preference_eval import WINDOWS, available, reevaluate
 from profile_graph import identifier, preference_summary
 from scope import recorded_path
-from session_cases import CLIENTS, sources
+from session_cases import CLIENTS, sources, turn_checks
 from signals import memory
 
 
@@ -53,16 +53,17 @@ def read_streams(m, scope, cutoff):
     messages = defaultdict(list)
     normalized = defaultdict(set)
     received = {}
-    for sid, pid, at, text, synced, agent in m.execute(
-        """select session_db_id,id,created_at_epoch,
+    opener, _ = turn_checks(m)
+    for sid, pid, at, text, synced, agent, opening in m.execute(
+        f"""select session_db_id,id,created_at_epoch,
               case when coalesce(submitted_by_agent_id,'')='' and coalesce(synced_at,0)<?
                    then substr(prompt_text,1,601) end,
-              coalesce(synced_at,0),submitted_by_agent_id
+              coalesce(synced_at,0),submitted_by_agent_id,{opener}
            from user_prompts where session_db_id in (select value from json_each(?))
            and created_at_epoch<? order by created_at_epoch,id""",
         (cutoff, json.dumps(ids), cutoff),
     ):
-        first.setdefault(sid, pid)
+        first.setdefault(sid, pid if opening else None)
         if (
             at < candidates[sid][2]
             or agent not in (None, "")
