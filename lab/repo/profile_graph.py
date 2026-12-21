@@ -74,17 +74,48 @@ def apply(c, data, *, workspace=False):
         raise ValueError("Expected a Claude-Mem review")
     version = data["version"]
     expected = {"version", "choices"}
-    if version == 2:
+    if version in (2, 3):
         expected |= {"records", "scope"}
+    if version == 3:
+        expected.add("asOf")
     if (
-        version not in (1, 2)
+        version not in (1, 2, 3)
         or set(data) != expected
         or not isinstance(data["choices"], dict)
     ):
         raise ValueError("Expected a Claude-Mem review")
     with c:
+        cutoff = None
+        if version == 3:
+            cutoff = data["asOf"]
+            latest = c.execute(
+                "select value from metadata where key='refresh'"
+            ).fetchone()
+            if (
+                type(cutoff) is not int
+                or not latest
+                or not 0 < cutoff <= min(int(latest[0]), int(time.time() * 1000))
+            ):
+                raise ValueError("Choose a review from a current dashboard")
         for label, action in data["choices"].items():
-            review(c, label, action)
+            if cutoff and (
+                c.execute(
+                    "select 1 from preferences where label=? and at>?", (label, cutoff)
+                ).fetchone()
+                or (
+                    action == "confirm"
+                    and c.execute(
+                        "select 1 from evidence where subject='self' and relation='requested' and object=? and sign<0 and at>?",
+                        (label, cutoff),
+                    ).fetchone()
+                )
+            ):
+                raise ValueError(
+                    "Newer feedback exists. Refresh the dashboard and review it first."
+                )
+            # A delayed export cannot implicitly approve contrary requests which
+            # appeared after the user saw this snapshot.
+            review(c, label, action, now=cutoff if action == "confirm" else None)
         if version == 1:
             return
         records = data["records"]
@@ -162,6 +193,11 @@ def preference_summary(rows, reviewed, now):
             "prior": prior,
             "suggestion": spec.suggestion,
             "review": choice,
+            "paused": bool(
+                choice
+                and choice["confirmed"]
+                and (counter > choice["at"] or choice["at"] > now)
+            ),
             "supported": strong,
             "current": current,
         }
@@ -312,6 +348,7 @@ def forget(directory, *, reviews=False):
         "snapshot.json",
         "preview.png",
         "small.png",
+        "overview.png",
         "resume.png",
     ):
         (directory / name).unlink(missing_ok=True)

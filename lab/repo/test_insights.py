@@ -150,3 +150,53 @@ class Insights(unittest.TestCase):
     def test_no_times_no_history(self):
         self.assertFalse(self.finish()["priority"])
         self.assertNotIn("work", self.ps[0])
+
+    def test_citations_keep_namespaces_separate_and_filter_examples(self):
+        from insights import citations
+
+        self.stage.add(
+            "observation", 7, "left", "recorded", "decision", 1, self.at, basis="file"
+        )
+        self.stage.add(
+            "prompt", 7, "self", "requested", "Visual review", 1, self.at - 1, 1
+        )
+        self.stage.add(
+            "prompt", 8, "self", "requested", "Visual review", 2, self.at, -1
+        )
+        self.stage.add(
+            "observation", 9, "right", "recorded", "decision", 3, self.at, basis="file"
+        )
+        self.stage.add(
+            "file event",
+            11,
+            "opaque",
+            "edit",
+            "fingerprint",
+            "opaque",
+            self.at,
+            basis="parent/digest",
+        )
+        stats = {"graph": self.stage.finish(self.now), "topics": {}}
+        self.ps[0].update(
+            evidence=[[7, "today", "decision"]],
+            workExamples=[[7, 7, "today", [], self.at]],
+        )
+        self.ps[1].update(
+            evidence=[],
+            matchedFiles=[[11, "today", "app.py", "edit", "parent", self.at]],
+        )
+        rows = citations(
+            self.c,
+            self.ps,
+            stats,
+            {"1": ["claude", "session"], "opaque": ["claude", "not-shared"]},
+        )
+        self.assertEqual(set(rows), {"o7", "p7", "p8", "o11"})
+        self.assertEqual(rows["o7"]["projects"], [0])
+        self.assertEqual(rows["o7"]["previous"], ["p7"])
+        self.assertEqual(rows["p7"]["next"], ["o7"])
+        self.assertIn("viewer", rows["p7"])
+        self.assertNotIn("viewer", rows["o11"])
+        self.assertEqual(rows["p8"]["signals"], [["Visual review", -1]])
+        self.assertNotIn("fingerprint", json.dumps(rows))
+        self.assertNotIn("session", json.dumps(citations(self.c, self.ps, stats)))

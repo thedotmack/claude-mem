@@ -340,11 +340,11 @@ class Continuity(unittest.TestCase):
             pin = found["User pinned for resuming in this checkout"]
             self.assertEqual(pin["path"], "adapter.py")
             self.assertNotIn("historical claim", pin)
-            decision = dict(
-                approach="Keep cursor state",
-                reason="Resume after restart",
-                evidence="Desktop tests passed",
-            )
+            decision = {
+                "approach": "Keep cursor state",
+                "reason": "Resume after restart",
+                "evidence": "Desktop tests passed",
+            }
             record(self.c, self.root, "adapter.py", "decision", decision)
             self.assertNotIn("Reviewed decision", self.packet(q))
             record(self.c, self.root, "adapter.py", "decision", decision, True)
@@ -375,6 +375,37 @@ class Continuity(unittest.TestCase):
             self.assertFalse(self.packet(q))
             self.m.execute("delete from observations where id=1")
             self.assertFalse(self.packet(q))
+
+    def test_pending_negative_veto_is_scoped_and_bounded(self):
+        q = "Improve this dashboard design"
+        key = "User-confirmed preference"
+        with profile_graph.database(self.directory) as c, c:
+            profile_graph.review(c, "Visual review", "confirm", self.now - 10)
+        self.m.execute(
+            "insert into sdk_sessions values(9,'out','unrelated','test','/other','claude',?)",
+            (self.now - 20,),
+        )
+        self.m.executemany(
+            "insert into user_prompts values(?,?,?,?,?)",
+            [
+                (4, 9, "skip screenshots", None, self.now - 8),
+                (5, 1, "skip screenshots", "agent", self.now - 7),
+                (6, 1, "skip screenshots", None, self.now + 1),
+                (7, 1, "skip screenshots", None, self.now - 11),
+            ],
+        )
+        self.assertIn(key, self.packet(q))
+        self.m.execute(
+            "insert into user_prompts values(8,1,'skip screenshots',null,?)",
+            (self.now - 4,),
+        )
+        self.assertNotIn(key, self.packet(q))
+        self.m.execute("delete from user_prompts where id=8")
+        self.m.executemany(
+            "insert into user_prompts values(?,1,'other work',null,?)",
+            [(i, self.now - 3) for i in range(10, 43)],
+        )
+        self.assertNotIn(key, self.packet(q))
 
     def test_review_and_visibility(self):
         q = "Improve this dashboard design"
@@ -501,8 +532,8 @@ class Continuity(unittest.TestCase):
 
     def test_exact_selection_and_sensitive_files(self):
         import workspace
-        from scope import eligible
         from gh_index import remote_eligible
+        from scope import eligible
 
         nested = self.repo / "nested"
         nested.mkdir()
@@ -531,16 +562,17 @@ class Continuity(unittest.TestCase):
 
     def test_shared_parent_start(self):
         from unittest.mock import patch
+
         import workspace
 
         query = "@repo:demo Why cursor pagination again?"
-        cfg = self.cfg | dict(
-            exact=True,
-            share=[self.root],
-            from_folder=[str(self.home)],
-            lesson_titles=True,
-        )
-        request = dict(sessionId="new", cwd=str(self.home), prompt=query)
+        cfg = self.cfg | {
+            "exact": True,
+            "share": [self.root],
+            "from_folder": [str(self.home)],
+            "lesson_titles": True,
+        }
+        request = {"sessionId": "new", "cwd": str(self.home), "prompt": query}
         dest = self.home / "copy.sqlite"
         with closing(sqlite3.connect(dest)) as m:
             self.m.backup(m)
@@ -580,7 +612,7 @@ class Continuity(unittest.TestCase):
 
             stage = profile_graph.Staging(g)
             workspace_history(
-                self.c, self.m, stage, {self.root: 0}, [dict(key="ok")], []
+                self.c, self.m, stage, {self.root: 0}, [{"key": "ok"}], []
             )
             stage.finish(self.now)
             with g:

@@ -1,5 +1,6 @@
 """Session-level evidence for the private report. No free-form profile is generated."""
 
+import json
 import re
 from bisect import bisect_right
 from collections import Counter, defaultdict
@@ -249,3 +250,87 @@ class Evidence:
                 for at, pid, sid, topics in sorted(self.goals, reverse=True)[:6]
             ],
         }
+
+
+def citations(c, projects, stats, routes=None):
+    """Build receipts for displayed samples only, without copying arbitrary source text.
+
+    Observation and prompt IDs come from different sequences. Only displayed
+    project IDs, typed relations and controlled labels can enter the output.
+    Parent-folder events have a one-way session fingerprint, never a viewer link.
+    """
+    refs = {"p": set(), "o": set()}
+    result = {}
+    positions = {p["key"]: i for i, p in enumerate(projects)}
+
+    def entry(kind, ref):
+        refs[kind].add(str(ref))
+        return result.setdefault(kind + str(ref), {})
+
+    def connect(key, field, value):
+        links = key.setdefault(field, [])
+        if value not in links:
+            links.append(value)
+
+    def pair(k, a, b):
+        right = "o" + str(b)
+        left = k + str(a)
+        connect(entry(k, a), "next", right)
+        connect(entry("o", b), "previous", left)
+
+    for i, p in enumerate(projects):
+        for rows in (
+            p["evidence"],
+            p.get("decisions", []),
+            p.get("work", {}).get("examples", []),
+        ):
+            for ref, *_ in rows:
+                entry("o", ref)
+        for rows in p.get("claims", {}).values():
+            for ref, _, file, *_ in rows:
+                entry("o", ref)["file"] = file
+        for ref, _, path, role, via, at in p.get("matchedFiles", []):
+            item = entry("o", ref)
+            item.update(file=path, role=role, via=via, at=at, editable=True)
+            connect(item, "projects", i)
+        for _, _, _, ref, *_ in p.get("sharedHistory", []):
+            entry("o", ref)
+        for pid, oid, *_ in p.get("workExamples", []):
+            pair("p", pid, oid)
+        for before, _, _, after, *_ in p.get("followups", []):
+            pair("o", before, after)
+
+    for label, group in stats["topics"].items():
+        for ref, day, kind in group["ids"]:
+            item = entry("o", ref)
+            item.update(day=day, kind=kind)
+            connect(item, "topics", label)
+        for ref in group["examples"]:
+            entry("p", ref)
+    for ref, *_ in stats.get("insights", {}).get("priority", []):
+        entry("p", ref)
+    for v in stats["graph"]["preferences"].values():
+        for ref in v["examples"] + v["conflicts"]:
+            entry("p", ref)
+
+    for kind, source in (("o", "observation"), ("p", "prompt")):
+        # Range lookups on the evidence primary key avoid a query per source row.
+        for ref, subject, relation, target, sid, at, sign, basis in c.execute(
+            """select ref,subject,relation,object,session,at,sign,basis from evidence
+               where source=? and ref in (select value from json_each(?))
+               order by ref,subject,relation,object""",
+            (source, json.dumps(sorted(refs[kind]))),
+        ):
+            item = result[kind + ref]
+            if at:
+                item["at"] = at
+            if relation == "recorded" and subject in positions:
+                item.update(kind=target, basis=basis, editable=True)
+                connect(item, "projects", positions[subject])
+            elif relation == "requested":
+                connect(item, "signals", [target, sign])
+            elif relation in ("about", "priority wording near"):
+                connect(item, "topics", target)
+            if routes and sid in routes and item.get("via") != "parent":
+                item["viewer"] = routes[sid]
+    return result

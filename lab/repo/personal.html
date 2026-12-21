@@ -74,6 +74,36 @@
       background: #e0efe5;
       color: #154c3f;
     }
+    .cite {
+      font-size: 0.92rem;
+      margin: 2px;
+      padding: 4px 7px;
+      color: var(--green);
+      border: 1px solid #bad8cb;
+      background: #f7faf8;
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+    dialog {
+      width: min(92vw, 550px);
+      max-height: 88vh;
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      background: white;
+      color: inherit;
+      padding: 23px;
+      overflow-wrap: anywhere;
+    }
+    dialog::backdrop {
+      background: #0b2e29a6;
+    }
+    dialog a {
+      color: var(--green);
+    }
+    #closeReceipt {
+      float: right;
+      margin: 0 3px 6px 10px;
+    }
     button:focus-visible {
       outline: 3px solid #c18227;
     }
@@ -394,6 +424,10 @@
       file can read its contents.
     </footer>
   </main>
+  <dialog id="receipt" aria-labelledby="receiptName">
+    <button id="closeReceipt" class="tint" type="button">Close</button>
+    <div id="receiptBody"></div>
+  </dialog>
   <script>
     const D = __PERSONAL_SNAPSHOT__,
       P = D.projects,
@@ -480,14 +514,146 @@
         '">' +
         esc(text) +
         " →</button>";
+    function cite(key, text) {
+      if (!D.citations?.[key]) return esc(text || "#" + key.slice(1));
+      const name = key[0] === "p" ? "Prompt" : "Observation";
+      return (
+        '<button type="button" class="cite" data-cite="' +
+        esc(key) +
+        '" aria-label="Inspect ' +
+        name.toLowerCase() +
+        " " +
+        esc(key.slice(1)) +
+        '">' +
+        esc(text || "#" + key.slice(1)) +
+        "</button>"
+      );
+    }
+    function inspect(key) {
+      const receipt = D.citations?.[key];
+      if (!receipt) return;
+      const dialog = $("#receipt"),
+        isPrompt = key[0] === "p",
+        ref = Number(key.slice(1)),
+        name = isPrompt ? "Prompt" : "Observation",
+        seen = receipt.at
+          ? new Date(receipt.at).toISOString().replace("T", " ").slice(0, 16) +
+            " UTC"
+          : receipt.day || "Date unavailable",
+        method = {
+          file: "A file recorded with this observation was inside the project.",
+          tool: "A linked tool ran in this project. There is no direct file attribution.",
+          session:
+            "This is the session’s starting folder. No specific file is established.",
+        }[receipt.basis],
+        explanation =
+          receipt.via === "parent"
+            ? "A session started outside the checkout. Its file evidence matched one enrolled project. Parent sessions stay separate from sessions started inside the project."
+            : receipt.via === "checkout"
+              ? "This record names a path in the current index. The file may have changed since the observation."
+              : isPrompt
+                ? "A short, non-agent request matched a tracked phrase. A request can be specific to one task. The prompt text stays in the source database."
+                : method ||
+                  "This observation’s title matched a tracked topic. A topic match alone does not establish a project.",
+        linked = (keys) =>
+          keys
+            .map((other) =>
+              cite(
+                other,
+                (other[0] === "p" ? "Prompt" : "Observation") +
+                  " #" +
+                  other.slice(1),
+              ),
+            )
+            .join(" "),
+        title =
+          D.titles && receipt.projects?.length === 1
+            ? Object.values(P[receipt.projects[0]].claims || {})
+                .flat()
+                .find((row) => row[0] === ref)?.[3]
+            : null;
+      let viewer = "";
+      if (
+        receipt.viewer &&
+        Number.isInteger(D.viewerPort) &&
+        D.viewerPort > 0 &&
+        D.viewerPort <= 65535
+      ) {
+        const [platform, id] = receipt.viewer;
+        if (
+          ["claude", "codex"].includes(platform) &&
+          /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id)
+        ) {
+          const url =
+            "http://127.0.0.1:" +
+            D.viewerPort +
+            "/viewer#/sessions/" +
+            platform +
+            "/" +
+            id;
+          viewer =
+            '<div class="line"><a href="' +
+            esc(url) +
+            '" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Open full session in local viewer ↗</a><p><small>The viewer shows the broader conversation, which can contain private material outside this snapshot. Only open it on your own device with your local worker running.</small></p></div>';
+        }
+      }
+      $("#receiptBody").innerHTML =
+        '<div class="tag">Source evidence · ' +
+        esc(seen) +
+        '</div><h2 id="receiptName">' +
+        name +
+        " #" +
+        ref +
+        "</h2>" +
+        (receipt.kind || receipt.role
+          ? '<span class="pill">' +
+            esc(receipt.kind || receipt.role) +
+            "</span>"
+          : "") +
+        (receipt.topics || [])
+          .map((x) => '<span class="pill">' + esc(x) + "</span>")
+          .join("") +
+        (title ? '<p class="note">' + esc(title) + "</p>" : "") +
+        "<p>" +
+        esc(explanation) +
+        "</p>" +
+        (receipt.file ? "<p><code>" + esc(receipt.file) + "</code></p>" : "") +
+        (receipt.projects || []).map((i) => go(i, P[i].name)).join(" ") +
+        (receipt.signals || [])
+          .map(
+            ([label, sign]) =>
+              '<div class="line"><b>' +
+              esc(label) +
+              "</b><p>" +
+              (sign > 0 ? "Matching phrase" : "Contrary phrase") +
+              " · This session counts at most once. A contrary phrase takes precedence within the same session.</p></div>",
+          )
+          .join("") +
+        (receipt.previous?.length
+          ? "<p>Earlier evidence · " + linked(receipt.previous) + "</p>"
+          : "") +
+        (receipt.next?.length
+          ? "<p>Later evidence · " + linked(receipt.next) + "</p>"
+          : "") +
+        (receipt.previous?.length || receipt.next?.length
+          ? "<p><small>Requests are paired with a file in the same turn before the next request. Paired observations share a session, file and specific terms. A sequence cannot establish cause or success.</small></p>"
+          : "") +
+        (receipt.editable && receipt.at
+          ? recordControls(ref, receipt.at, Boolean(receipt.via), false)
+          : "") +
+        viewer;
+      if (!dialog.open) dialog.showModal();
+      dialog.scrollTop = 0;
+      $("#closeReceipt").focus({ preventScroll: true });
+    }
     function evidence(rows) {
       return (
         rows
           .map(
             ([id, d, k]) =>
-              '<div class="line row"><b>#' +
-              n(id).replaceAll(",", "") +
-              "</b><small>" +
+              '<div class="line row">' +
+              cite("o" + id) +
+              "<small>" +
               esc(k) +
               " · " +
               esc(d) +
@@ -553,7 +719,9 @@
         ? undefined
         : changes[label]
           ? changes[label] === "confirm"
-          : profiles[label].review?.confirmed;
+          : profiles[label].paused
+            ? undefined
+            : profiles[label].review?.confirmed;
     }
     function patterns() {
       if (!Object.keys(profiles).length)
@@ -577,11 +745,13 @@
                   ? "Confirmed"
                   : approved === false
                     ? "Suppressed"
-                    : !v.current
-                      ? "Stale or contradicted"
-                      : v.supported
-                        ? "Repeated pattern"
-                        : "Limited evidence";
+                    : v.paused && !changes[label]
+                      ? "Paused · review again"
+                      : !v.current
+                        ? "Stale or contradicted"
+                        : v.supported
+                          ? "Repeated pattern"
+                          : "Limited evidence";
               return (
                 '<div class="line"><div class="row"><b>' +
                 esc(label) +
@@ -597,6 +767,9 @@
                 "<p>" +
                 esc(annotations["request " + label] || v.suggestion) +
                 "</p>" +
+                (v.paused && !changes[label]
+                  ? "<p>Your confirmation is paused. Check for a later contrary request or an inconsistent date before confirming again.</p>"
+                  : "") +
                 "<details><summary>Evidence and controls</summary><p>First match " +
                 esc(v.first || "—") +
                 " · Last match " +
@@ -606,12 +779,10 @@
                 " → " +
                 v.recent +
                 "</p><small>Matching prompt IDs</small><br>" +
-                v.examples
-                  .map((id) => '<span class="pill">#' + esc(id) + "</span>")
-                  .join("") +
+                v.examples.map((id) => cite("p" + id)).join("") +
                 (v.conflicts.length
                   ? "<p>Recent contrary prompt IDs · " +
-                    v.conflicts.map((x) => "#" + esc(x)).join(", ") +
+                    v.conflicts.map((x) => cite("p" + x)).join(" ") +
                     "</p>"
                   : "") +
                 '<p>Review the original suggestion</p><div class="note">' +
@@ -656,7 +827,7 @@
     function editCount() {
       return Object.keys(changes).length + Object.keys(edits).length;
     }
-    function recordControls(id, at, pinnable = false) {
+    function recordControls(id, at, pinnable = false, inspectable = true) {
       if (
         !D.reviewScope ||
         !Number.isSafeInteger(id) ||
@@ -677,6 +848,9 @@
         "</button>";
       return (
         '<div class="recordTools">' +
+        (inspectable && D.citations?.["o" + id]
+          ? cite("o" + id, "Inspect #" + id)
+          : "") +
         (pinnable && D.localOnly ? button("pin", "Pin for next session") : "") +
         button("hide", "Hide record") +
         button("reset", "Reset") +
@@ -719,16 +893,13 @@
         url = URL.createObjectURL(
           new Blob(
             [
-              JSON.stringify(
-                Object.keys(edits).length
-                  ? {
-                      version: 2,
-                      scope: D.reviewScope,
-                      choices: changes,
-                      records: edits,
-                    }
-                  : { version: 1, choices: changes },
-              ),
+              JSON.stringify({
+                version: 3,
+                scope: D.reviewScope,
+                asOf: D.asOf,
+                choices: changes,
+                records: edits,
+              }),
             ],
             {
               type: "application/json",
@@ -824,7 +995,8 @@
         i = P.indexOf(p);
       const suggested = Object.entries(profiles)
         .filter(
-          ([label, x]) => x.supported && x.current && accepted(label) !== false,
+          ([label, x]) =>
+            x.supported && x.current && !x.paused && accepted(label) !== false,
         )
         .sort((a, b) => b[1].frequency - a[1].frequency)
         .slice(0, 2);
@@ -915,8 +1087,8 @@
                     ([id, d, topics]) =>
                       '<div class="line">' +
                       esc(topics.join(", ")) +
-                      "<br><small>Prompt #" +
-                      n(id) +
+                      "<br><small>Prompt " +
+                      cite("p" + id) +
                       " · " +
                       esc(d) +
                       "</small></div>",
@@ -987,10 +1159,10 @@
             ([pid, oid, day, topics]) =>
               '<div class="line">' +
               esc(topics.join(", ")) +
-              "<br><small>Prompt #" +
-              esc(pid) +
-              " → observation #" +
-              esc(oid) +
+              "<br><small>Prompt " +
+              cite("p" + pid) +
+              " → observation " +
+              cite("o" + oid) +
               " · " +
               esc(day) +
               "</small></div>",
@@ -1373,8 +1545,8 @@
             p.decisions
               .map(
                 ([id, d, t]) =>
-                  '<div class="line">#' +
-                  esc(id) +
+                  '<div class="line">' +
+                  cite("o" + id) +
                   " · " +
                   esc(d) +
                   "<br>" +
@@ -1497,8 +1669,8 @@
               esc(there) +
               " in " +
               go(j, P[j].name) +
-              "</p><small>Other project · #" +
-              esc(id) +
+              "</p><small>Other project · " +
+              cite("o" + id) +
               " · " +
               esc(day) +
               " · " +
@@ -1750,7 +1922,10 @@
               esc(item.label) +
               "<br><small>" +
               esc(item.source) +
-              "</small></span></label>",
+              "</small></span></label>" +
+              (item.id && D.citations?.["o" + item.id]
+                ? cite("o" + item.id, "Inspect #" + item.id)
+                : ""),
           )
           .join("");
       const second =
@@ -2303,7 +2478,7 @@
                 " summaries · " +
                 n(t.hits) +
                 " observations</p><details><summary>Show local record IDs</summary><p>Prompt IDs · " +
-                t.examples.map(esc).join(", ") +
+                t.examples.map((id) => cite("p" + id)).join(" ") +
                 "</p>" +
                 evidence(t.ids) +
                 "</details>" +
@@ -2318,7 +2493,11 @@
       const choices = $("#choices");
       choices.replaceChildren();
       for (const label of Object.keys(profiles)) {
-        if (accepted(label) === false) continue;
+        if (
+          accepted(label) === false ||
+          (profiles[label].paused && accepted(label) !== true)
+        )
+          continue;
         const row = document.createElement("label"),
           box = document.createElement("input");
         box.type = "checkbox";
@@ -2391,12 +2570,15 @@
         };
       }
     }
+    $("#closeReceipt").onclick = () => $("#receipt").close();
     document.addEventListener("click", (e) => {
       let el = e.target.closest(
-        "[data-tab],[data-project],[data-day],[data-note],[data-remove],[data-action],[data-ref],[data-brief]",
+        "[data-cite],[data-tab],[data-project],[data-day],[data-note],[data-remove],[data-action],[data-ref],[data-brief]",
       );
       if (!el) return;
       let a = el.dataset;
+      if (a.cite) return inspect(a.cite);
+      if (a.project !== undefined && $("#receipt").open) $("#receipt").close();
       if (a.ref) {
         if (!Object.hasOwn(edits, a.ref) && Object.keys(edits).length >= 50) {
           alert("Export this review before adding more records.");

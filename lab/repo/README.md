@@ -346,6 +346,14 @@ lab/repo/run deepwiki dashboard --workspace
 
 For a new user with no history, the evidence comes from folders, Git, checked source files, imports and project documentation. Empty memory panels are expected. Repeated requests can qualify for review as evidence accumulates. Repetition alone never authorizes personalized instructions.
 
+### Check a claim before using it
+
+Select a numbered prompt or observation to see its date, why the match was made, related evidence and a link back to the relevant project. Prompt and observation numbers are separate. The report includes only a bounded sample. Opening a citation requires no server, model or network connection. Raw prompts stay out of the report. The `--titles` option adds filtered observation examples. Keep the generated HTML, browser notes and downloaded reviews private.
+
+For optional session navigation, generate a dashboard with `--viewer-port 37701` using the port of your own local Claude-Mem worker. This adds platform and conversation identifiers to eligible citations. Only a deliberate click opens the full session in a separate tab on `127.0.0.1`. The viewer can show content beyond the sampled evidence. Parent sessions, ambiguous identifiers, unsupported clients and detected mixed or excluded locations have no session link. The option applies only to this export. Automatic refresh omits it.
+
+A newer contrary request pauses a confirmed suggestion, even if later positive matches make it look frequent again. A fresh confirmation after inspection can restore it. The browser binds new exports to this profile and snapshot. Import refuses a stale confirmation after a newer conflicting record has been reconciled. While waiting for refresh, prompt delivery checks up to 32 more recent short requests in the exact starting checkout and abstains on overflow or unavailable data. The broader workspace can lag until the next full reconciliation. Browser-only notes never become prompt instructions.
+
 ### Choose only specific repositories
 
 For a fixed selection, pass the exact Git checkout roots. This example runs a single scan, waits for the result and leaves the watcher off. The workspace will be available for recall on the next matching prompt. Standard setup saves the selection in the default local pilot directory. Use an isolated `CMEM_REPO_HOME` for a separate preview that the installed hook cannot see.

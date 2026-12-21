@@ -114,3 +114,29 @@ insert into tool_uses values(1,'Bash','{"command":"bun test PRIVATE_TEXT"}','/co
         self.assertEqual(d["requests"]["Empirical validation"], [1, [11]])
         self.assertNotIn("PRIVATE_TEXT", json.dumps([projects, d]))
         m.close()
+
+    def test_viewer_routes_are_local_and_optional(self):
+        m = sqlite3.connect(":memory:")
+        self.addCleanup(m.close)
+        m.execute("create table sdk_sessions(id integer)")
+        self.assertFalse(p.viewer_routes(m, {1: "claude"}, {1}))
+        m.execute("alter table sdk_sessions add column content_session_id")
+        token = "00000000-0000-4000-b000-000000000000"
+        m.executemany(
+            "insert into sdk_sessions values(?,?)",
+            [
+                (1, token),
+                (2, token + "/more"),
+                (3, token[:-1] + "1"),
+                (4, token[:-1] + "2"),
+            ],
+        )
+        result = p.viewer_routes(
+            m, {1: "claude", 2: "codex", 3: "external", 4: "claude"}, {1, 2, 3}
+        )
+        self.assertEqual(result, {"1": ["claude", token]})
+        m.execute("insert into sdk_sessions values(5,?)", (token,))
+        self.assertFalse(p.viewer_routes(m, {1: "claude"}, {1}))
+        for value in [True, -1, 0, 65536, "37701"]:
+            with self.assertRaises(ValueError):
+                p.build(viewer_port=value)

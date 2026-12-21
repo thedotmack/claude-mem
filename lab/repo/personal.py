@@ -18,12 +18,12 @@ from pathlib import Path
 from attribution import evaluation, registered, tool_locations
 from gh_index import origins
 from indexer import HOME
-from scope import private_config
 from main import denied, exclusions
 from portfolio import BASE, PLAN, api_state, reason
 from portrait import architecture, infer_domains, installed, inventory_edges, timeline
 from practice import PRIVATE, signals
 from profile_graph import Staging, database, identifier, review_scope
+from scope import private_config
 from signals import RULES, locate, memory
 
 DEST = HOME / "personal"
@@ -281,6 +281,30 @@ def date(t):
     return datetime.fromtimestamp(t / 1000, UTC).date().isoformat()
 
 
+def viewer_routes(m, clients, candidates):
+    """Allow session navigation only from uniquely mapped checkout sessions."""
+    if not candidates or not any(
+        row[1] == "content_session_id"
+        for row in m.execute("pragma table_info(sdk_sessions)")
+    ):
+        return {}
+    routes = {}
+    for sid, token in m.execute(
+        """select id,content_session_id from sdk_sessions
+           where id in (select value from json_each(?))
+            and content_session_id in (select content_session_id from sdk_sessions
+            group by content_session_id having count(*)=1)""",
+        (json.dumps(sorted(candidates)),),
+    ):
+        if (
+            clients.get(sid) in ("claude", "codex")
+            and isinstance(token, str)
+            and re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", token)
+        ):
+            routes[str(sid)] = [clients[sid], token]
+    return routes
+
+
 def gather(
     m,
     projects,
@@ -292,6 +316,7 @@ def gather(
     scoped=False,
     titles=False,
     shared=None,
+    routes=None,
 ):
     from functools import lru_cache
 
@@ -379,6 +404,21 @@ def gather(
             return m.execute(sql + suffix, (json.dumps(list(values)),))
         return m.execute(sql + suffix)
 
+    # A viewer reveals more than a receipt. Fail closed on mixed locations,
+    # ambiguous identities, hidden records and unmapped session directories.
+    possible_view = set()
+    if routes is not None:
+        counts = Counter(mid for _, mid, _ in sessions.values() if mid)
+        possible_view = {
+            sid
+            for sid, (i, mid, cwd) in sessions.items()
+            if mid
+            and mid not in skipped
+            and mid not in corpus
+            and counts[mid] == 1
+            and i is not None
+            and locate(cwd, allowed) in roots
+        }
     files = defaultdict(set)
     omit = set()
     absolute = defaultdict(set)
@@ -393,6 +433,8 @@ def gather(
         cwd = mids.get(mid, (None, None))[1]
         if path and not os.path.isabs(path) and cwd:
             path = os.path.normpath(os.path.join(cwd, path))
+        if possible_view and match(path) != mids.get(mid, (None,))[0]:
+            possible_view.discard(ids.get(mid))
         if not path:
             continue
         if (
@@ -446,6 +488,7 @@ def gather(
         " order by created_at_epoch desc",
     ):
         if mid in corpus or evaluation(proj):
+            possible_view.discard(ids.get(mid))
             excluded_corpus += 1
             continue
         if (
@@ -457,6 +500,7 @@ def gather(
             or kind in ("sensitive", "security_note")
             or not ts
         ):
+            possible_view.discard(ids.get(mid))
             continue
         day = date(ts)
         timeline[day] += 1
@@ -703,6 +747,8 @@ def gather(
         (" and " if scoped else " where ")
         + "submitted_by_agent_id is null order by id desc",
     ):
+        if possible_view and (not text or PRIVATE.search(text)):
+            possible_view.discard(sid)
         if sid not in sessions or not short_request(text):
             continue
         normalized = " ".join(text.casefold().split())
@@ -779,12 +825,15 @@ def gather(
         sessions,
         " order by created_at_epoch",
     ):
+        if sid in possible_view and cwd and match(cwd) != sessions[sid][0]:
+            possible_view.discard(sid)
         if (
             sid not in sessions
             or match(cwd) == -1
             or (scoped and cwd and match(cwd) is None)
             or SENSITIVE.search(cwd or "")
         ):
+            possible_view.discard(sid)
             continue
         calls[sid] += 1
         tools[
@@ -833,6 +882,8 @@ def gather(
         values = [v for sid, v in calls.items() if client[sid] == source]
         if values:
             clients[source] = [len(values), sum(values), statistics.median(values)]
+    if routes is not None:
+        routes.update(viewer_routes(m, client, possible_view))
     requests = {
         k: [len(d), list(d.values())[:8]]
         for k, d in sorted(matches.items(), key=lambda x: -len(x[1]))
@@ -1042,9 +1093,17 @@ def build(
     link_history=False,
     parent_history=False,
     validation_history=False,
+    viewer_port=None,
     write=False,
     active=lambda: True,
 ):
+    from insights import citations
+
+    if viewer_port is not None and (
+        type(viewer_port) is not int or not 1 <= viewer_port <= 65535
+    ):
+        raise ValueError("Choose a local viewer port from 1 to 65535")
+    routes = {} if viewer_port else None
     patterns = exclusions()
     lock_path = HOME / "personal.lock" if local_only else BASE / "lock"
     with lock_path.open("a") as lock, closing(read(HOME / "map.sqlite")) as c:
@@ -1160,6 +1219,7 @@ def build(
                     name,
                     basis="sampled transcripts",
                 )
+            snapshot_at = int(time.time() * 1000)
             stats = empty_history()
             status = "off"
             if use_memory:
@@ -1178,6 +1238,7 @@ def build(
                             scoped,
                             titles,
                             shared,
+                            routes=routes,
                         )
                         if (
                             local_only
@@ -1230,7 +1291,11 @@ def build(
                 str(ref): {"action": state, "at": at}
                 for (ref, at), state in stage.choices.items()
             }
-            stats["graph"] = stage.finish(int(time.time() * 1000))
+            stats["asOf"] = snapshot_at
+            stats["graph"] = stage.finish(snapshot_at)
+            stats["citations"] = citations(graph, projects, stats, routes)
+            if routes and any("viewer" in item for item in stats["citations"].values()):
+                stats["viewerPort"] = viewer_port
             stats["profileBytes"] = (directory / "profile.sqlite").stat().st_size
             stats["history"] = status
         data = dict(
@@ -1283,6 +1348,12 @@ def main(args=()):
         "--titles",
         action="store_true",
         help="Embed a filtered sample of local observation titles and file references in this private HTML",
+    )
+    parser.add_argument(
+        "--viewer-port",
+        type=int,
+        metavar="PORT",
+        help="Include local session links for eligible citations. Opening a link loads the full session in the viewer at 127.0.0.1",
     )
     parser.add_argument(
         "--installed",
@@ -1338,6 +1409,7 @@ def main(args=()):
         include_installed=a.installed,
         commit_activity=a.commit_activity,
         titles=a.titles,
+        viewer_port=a.viewer_port,
         link_history=local and cfg.get("ranking") == "continuity",
         parent_history=local and cfg.get("parent_history", False),
         validation_history=local and cfg.get("validation_history", False),

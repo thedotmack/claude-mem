@@ -85,6 +85,40 @@ class ProfileGraph(unittest.TestCase):
         self.assertFalse(result()["current"])
         self.assertTrue(result(12)["current"])
 
+    def test_dashboard_choice_pauses_after_conflict_and_requires_current_review(self):
+        label = "Visual review"
+        with graph.database(self.directory) as c:
+            stage = graph.Staging(c)
+            stage.add("prompt", 3, "self", "requested", label, 1, 100)
+            stage.finish(200)
+            packet = {
+                "version": 3,
+                "scope": graph.review_scope(c),
+                "choices": {label: "confirm"},
+                "records": {},
+                "asOf": 200,
+            }
+            graph.apply(c, packet)
+            self.assertFalse(graph.summary(c, 200)[label]["paused"])
+            stage = graph.Staging(c)
+            stage.add("prompt", 4, "self", "requested", label, 2, 300, -1)
+            stage.add("prompt", 5, "self", "requested", label, 3, 400)
+            paused = stage.finish(500)["preferences"][label]
+            self.assertTrue(paused["current"])
+            self.assertTrue(paused["paused"])
+            for changes in (
+                {},
+                {"asOf": True},
+                {"scope": "other", "asOf": 500},
+                {"asOf": 501},
+            ):
+                with self.assertRaises(ValueError):
+                    graph.apply(c, packet | changes)
+            self.assertTrue(graph.summary(c, 500)[label]["paused"])
+            graph.apply(c, packet | {"asOf": 500})
+            self.assertFalse(graph.summary(c, 500)[label]["paused"])
+            self.assertTrue(graph.controls(c)[label]["confirmed"])
+
     def test_review_boundary(self):
         with graph.database(self.directory) as c:
             for item in (
