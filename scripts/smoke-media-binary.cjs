@@ -13,7 +13,7 @@ try {
     fs.copyFileSync(path.join(artifacts, file), path.join(temporary, file));
   }
   const install = spawnSync('npm.cmd', ['ci', '--ignore-scripts', '--no-audit', '--no-fund'], {
-    cwd: temporary, encoding: 'utf8', shell: true, timeout: 180_000,
+    cwd: temporary, encoding: 'utf8', timeout: 180_000,
   });
   if (install.status !== 0) throw new Error(`Native sidecar install failed: ${install.stderr}`);
   const binary = path.join(temporary, `worker-service-v${version}-win-x64.exe`);
