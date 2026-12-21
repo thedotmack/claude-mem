@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import express from 'express';
+import { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
 import {
   chmodSync, linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync,
@@ -139,5 +140,74 @@ describe.skipIf(!process.getuid)('the private Profile tab', () => {
     publish();
     truncateSync(dest(), 32 * 1024 * 1024 + 1);
     expect((await read()).status).toBe(404);
+  });
+
+  function setupPreferences() {
+    publish(true, { graph: { preferences: { 'Visual review': { frequency: 2 } } } });
+    const file = join(directory(true), 'profile.sqlite');
+    const db = new Database(file);
+    db.exec(`
+      CREATE TABLE preferences(label TEXT PRIMARY KEY,accepted INTEGER,at INTEGER);
+      CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT);
+      CREATE TABLE evidence(subject TEXT, relation TEXT, object TEXT, at INTEGER, sign INTEGER);
+      INSERT INTO metadata VALUES ('review_scope','test'),('refresh','123');
+    `);
+    db.close();
+    chmodSync(file, 0o600);
+    return file;
+  }
+
+  const post = (revision: string, choices: unknown, extra = {}, scope = 'workspace') =>
+    fetch(url + '/preferences?scope=' + scope, {
+      method: 'POST', headers: { ...header, 'Content-Type': 'application/json',
+        'Sec-Fetch-Site': 'same-origin', Origin: new URL(url).origin, ...extra },
+      body: JSON.stringify({ revision, choices }),
+    });
+  const choice = (action: string) => ({ 'Visual review': action });
+
+  it('persists only the displayed preference, supports suppression and reset and rejects stale drafts', async () => {
+    const file = setupPreferences();
+    const { revision } = await (await read()).json();
+    expect(revision).toHaveLength(64);
+    const confirmation = await post(revision, choice('confirm'));
+    expect(confirmation.status).toBe(200);
+    const confirmed = await confirmation.json();
+    expect(confirmed.reviews['Visual review']).toEqual({ review: { confirmed: true, at: 123 }, paused: false });
+    expect((await post(revision, choice('suppress'))).status).toBe(409);
+    const loaded = await (await read()).json();
+    expect(loaded.profile.graph.preferences['Visual review'].review.confirmed).toBe(true);
+    const suppressed = await (await post(confirmed.revision, choice('suppress'))).json();
+    expect(suppressed.reviews['Visual review'].review.confirmed).toBe(false);
+    const reset = await (await post(suppressed.revision, choice('reset'))).json();
+    expect(reset.reviews['Visual review'].review).toBeNull();
+    expect((await post(revision, choice('confirm'))).status).toBe(409);
+    const db = new Database(file, { readonly: true });
+    expect(db.query('SELECT * FROM preferences').all()).toEqual([]);
+    expect(db.query("SELECT value FROM metadata WHERE key='reviewed/Visual review'").get()).toBeTruthy();
+    db.close();
+  });
+
+  it('checks origin, vocabulary, publication, cutoff, DB identity and exclusions on every write', async () => {
+    const file = setupPreferences();
+    const { revision } = await (await read()).json();
+    expect((await post(revision, choice('confirm'), {Origin: 'https://example.org'})).status).toBe(403);
+    expect((await post(revision, choice('confirm'), {'Sec-Fetch-Site': 'none'})).status).toBe(403);
+    expect((await post(revision, choice('confirm'), {}, 'portfolio')).status).toBe(404);
+    for (const input of [choice('text'), { 'Other': 'confirm' }, {}, 'confirm', ['confirm']]) {
+      expect((await post(revision, input)).status).toBe(400);
+    }
+    expect((await post(revision, {...choice('confirm'), 'Local implementation': 'confirm'})).status).toBe(409);
+    exclusions = 'changed';
+    expect((await post(revision, choice('confirm'))).status).toBe(409);
+    exclusions = hash('[]');
+    const db = new Database(file);
+    expect(db.query('SELECT * FROM preferences').all()).toEqual([]);
+    db.run("UPDATE metadata SET value='500' WHERE key='refresh'");
+    expect((await post(revision, choice('confirm'))).status).toBe(409);
+    db.run("UPDATE metadata SET value='123' WHERE key='refresh'");
+    db.run("UPDATE metadata SET value='other' WHERE key='review_scope'");
+    expect((await post(revision, choice('confirm'))).status).toBe(409);
+    expect(db.query('SELECT * FROM preferences').all()).toEqual([]);
+    db.close();
   });
 });

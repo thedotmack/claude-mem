@@ -49,6 +49,10 @@ def initialize(c):
 def review(c, label, action, now=None):
     if label not in PRACTICES or action not in REVIEW:
         raise ValueError("Unknown preference or action")
+    c.execute(
+        "insert or replace into metadata values('preference_revision',?)",
+        (os.urandom(16).hex(),),
+    )
     if action == "reset":
         c.execute("delete from preferences where label=?", (label,))
     else:
@@ -101,6 +105,10 @@ def apply(c, data, *, workspace=False):
             if cutoff and (
                 c.execute(
                     "select 1 from preferences where label=? and at>?", (label, cutoff)
+                ).fetchone()
+                or c.execute(
+                    "select 1 from metadata where key=? and cast(value as integer)>?",
+                    ("reviewed/" + label, cutoff),
                 ).fetchone()
                 or (
                     action == "confirm"

@@ -313,7 +313,9 @@ With GitHub connected the first command uses the existing approved indexes. The 
 
 ### Correct or clear a profile
 
-Choose Confirm, Suppress or Reset under a suggestion. Export the review file and import it locally. Only built-in suggestions and those three choices are accepted. Browser notes remain in that browser. A free-form note can enter the manually selected brief when you copy it. It cannot become an automatic instruction.
+In **Memory → Profile → Overview**, expand a working preference. Choose **Confirm**, **Suppress** or **Reset**, then **Save preferences**. The worker writes only reviewed choices to the selected profile's local SQLite database. It checks the version you saw and refuses to overwrite a newer review or refresh. Read the updated evidence before retrying. You can change your mind and save again. The separate portfolio never grants permission to send suggestions to your provider.
+
+For an offline copy or for individual observation actions, export the review file and import it locally. Only built-in suggestions and those three choices are accepted. Browser notes remain in that browser. A free-form note can enter the manually selected brief when you copy it. It cannot become an automatic instruction.
 
 ```sh
 lab/repo/run deepwiki preferences import ~/Downloads/cmem-review.json --workspace
@@ -323,7 +325,7 @@ lab/repo/run deepwiki preferences reset 'Visual review' --workspace
 lab/repo/run deepwiki dashboard --workspace --include-history
 ```
 
-Omit `--workspace` from preference commands for the separate portfolio review. Rebuild after changing the scope or review. The SQLite graph stores source references and derived labels. Refresh updates changed evidence, prunes missing sources and retains review choices. A suppressed suggestion remains visible for review and is omitted from the session brief.
+Omit `--workspace` from preference commands for the separate portfolio review. Rebuild offline exports after changing the scope or review. The SQLite graph stores source references and derived labels. Refresh updates changed evidence, prunes missing sources and retains review choices. A suppressed suggestion remains visible for review and is omitted from the session brief.
 
 `lab/repo/run deepwiki dashboard --workspace --forget` clears that generated report, derived graph and choices. With GitHub connected use `lab/repo/run deepwiki dashboard --forget` for the portfolio. Disconnect removes the managed portfolio report and its reviews. The original local memories and Git checkouts stay intact. Remove any saved copies, browser notes and downloaded reviews separately. A watched profile may be rebuilt while enabled.
 

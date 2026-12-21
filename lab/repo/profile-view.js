@@ -838,6 +838,40 @@ export function mountProfile(root, D, options = {}) {
             ? undefined
             : profiles[label].review?.confirmed;
     }
+    let saving = false, feedbackStatus = "";
+    function saveButton() {
+      const count = Object.keys(changes).length;
+      if (!options.savePreferences || !count) return "";
+      return (
+        '<p><button class="tint" type="button" data-save-preferences ' +
+        (saving ? "disabled" : "") +
+        ">" + (saving ? "Saving…" : "Save preferences · " + count) +
+        "</button></p>"
+      );
+    }
+    async function savePreferences() {
+      if (!options.savePreferences || !Object.keys(changes).length || saving) return;
+      saving = true;
+      root.querySelectorAll("[data-save-preferences]").forEach(b => b.disabled = true);
+      try {
+        const reviews = await options.savePreferences({ ...changes });
+        for (const label of Object.keys(changes)) {
+          if (!Object.hasOwn(reviews, label)) throw new Error("Missing review");
+          Object.assign(profiles[label], reviews[label]);
+          delete changes[label];
+        }
+        feedbackStatus = "Saved to this local profile. Offline copies update on the next build.";
+      } catch {
+        feedbackStatus = "Could not verify this save. Refresh and check the latest choices before trying again.";
+      } finally {
+        saving = false;
+        if (!listener.signal.aborted && tab === "Overview") {
+          render();
+          $("#reviewStatus")?.focus({ preventScroll: true });
+          $("#reviewStatus")?.scrollIntoView({ block: "nearest" });
+        }
+      }
+    }
     function patterns() {
       if (!Object.keys(profiles).length)
         return card(
@@ -852,6 +886,13 @@ export function mountProfile(root, D, options = {}) {
         '<div id="preferenceSection" class="tag">Working preferences · Review</div><h2>How I would adapt the next session</h2><p>Counts use one vote per session across ' +
           n(D.requestSessions) +
           " sessions with short prompts. A phrase can be a one-off request. These suggestions grant no permissions.</p>" +
+          (options.savePreferences
+            ? '<p id="reviewStatus" tabindex="-1" aria-live="polite">' +
+              esc(feedbackStatus || (D.localOnly
+                ? "Save reviewed preferences here. Only an enrolled workspace with continuity enabled can use them in prompts."
+                : "Saved preferences stay in this portfolio. They do not enable automatic recall.")) +
+              "</p>" + saveButton()
+            : "") +
           rows
             .map(([label, v]) => {
               const approved = accepted(label);
@@ -871,8 +912,10 @@ export function mountProfile(root, D, options = {}) {
                 '<div class="line"><div class="row"><b>' +
                 esc(label) +
                 '</b><span class="pill">' +
-                status +
-                "</span></div><small>" +
+                (changes[label] ? "Pending · " + esc(changes[label]) : status) +
+                "</span></div>" +
+                (changes[label] ? saveButton() : "") +
+                "<small>" +
                 n(v.frequency) +
                 " sessions · " +
                 n(v.days) +
@@ -929,7 +972,9 @@ export function mountProfile(root, D, options = {}) {
       return (
         previousChoices() +
         "<p>Record choices apply after import and refresh. A workspace pin can supply a verified file when you ask to resume that checkout. Hiding removes derived links from this profile. Source memories are preserved.</p>" +
-        "<p>Review choices stay on this page until you export and import the file. Notes stay in this browser. Only the enrolled workspace review can affect automatic recall with continuity enabled.</p>" +
+        (options.savePreferences
+          ? "<p>Save preferences here. Export record choices for local import. Personal notes stay in this browser.</p>"
+          : "<p>Review choices stay on this page until you export and import the file. Notes stay in this browser. Only the enrolled workspace review can affect automatic recall with continuity enabled.</p>") +
         '<button id="export" class="tint" ' +
         (!editCount() ? "disabled" : "") +
         ">Export review · " +
@@ -3613,6 +3658,7 @@ export function mountProfile(root, D, options = {}) {
         Evidence: sources,
       }[tab]());
       if ($("#export")) $("#export").onclick = download;
+      root.querySelectorAll("[data-save-preferences]").forEach(b => b.onclick = savePreferences);
       if (tab === "Resume" && $("#resumeIndex")) {
         $("#resumeIndex").onchange = (e) => {
           resumeIndex = Number(e.target.value);
@@ -3760,6 +3806,8 @@ export function mountProfile(root, D, options = {}) {
         return;
       }
       if (a.action && Object.hasOwn(profiles, a.label)) {
+        if (saving) return;
+        feedbackStatus = "";
         changes[a.label] = a.action;
         render();
         return;

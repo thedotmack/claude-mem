@@ -7,6 +7,7 @@ type Scope = 'workspace' | 'portfolio';
 type Snapshot = {
   scope: Scope;
   available: Scope[];
+  revision?: string;
   profile: { created: number; projects: unknown[]; localOnly: boolean };
 };
 type State = Snapshot | 'loading' | 'empty' | 'local' | 'error';
@@ -43,10 +44,23 @@ function ProfileContent({ snapshot }: { snapshot: Snapshot }) {
     if (!node) return;
     const root = node.shadowRoot || node.attachShadow({ mode: 'open' });
     try {
+      let revision = snapshot.revision;
       return mountProfile(root, snapshot.profile, {
         integrated: true,
         scrollToTop: () => node.closest('main')?.scrollTo(0, 0),
         sanitize: profileSanitizer(),
+        savePreferences: !revision ? undefined : async choices => {
+          const response = await fetch('/api/memory/profile/preferences?scope=' + snapshot.scope, {
+            method: 'POST', cache: 'no-store', redirect: 'error',
+            headers: { 'Content-Type': 'application/json', 'X-Claude-Mem-Profile': '1' },
+            body: JSON.stringify({ revision, choices }),
+          });
+          if (!response.ok) throw new Error('Could not save');
+          const result = await response.json();
+          if (typeof result?.revision !== 'string' || !result.reviews) throw new Error('Invalid review');
+          revision = result.revision;
+          return result.reviews;
+        },
       });
     } catch {
       root.replaceChildren();

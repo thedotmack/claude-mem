@@ -1,9 +1,10 @@
-import type { Application, NextFunction, Request, Response } from 'express';
+import express, { type Application, type NextFunction, type Request, type Response } from 'express';
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, open, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { ChangedProfile, localPreferences, validEdit } from './personal-profile-preferences.js';
 import { hasForwardedClientHeaders, hasLoopbackHostHeader, isLocalhost } from '../../../../server/middleware/request-auth-helpers.js';
 import { paths, expandTilde } from '../../../../shared/paths.js';
 import { SettingsDefaultsManager } from '../../../../shared/SettingsDefaultsManager.js';
@@ -78,8 +79,18 @@ export function setupPersonalProfileRoutes(
   base = join(homedir(), '.claude-mem-lab', 'ri'),
   exclusions = currentExclusions,
 ): void {
-  app.get('/api/memory/profile', requireLocalProfile, async (req, res) => {
+  const handle = async (req: Request, res: Response) => {
     const asked = req.query.scope;
+    const writing = req.method === 'POST';
+    if (writing && (!asked || req.get('sec-fetch-site') !== 'same-origin'
+      || req.get('origin') !== req.protocol + '://' + req.get('host'))) {
+      res.status(403).json({ code: 'local_profile_only' });
+      return;
+    }
+    if (writing && (!req.is('application/json') || !validEdit(req.body))) {
+      res.status(400).json({ code: 'invalid_review' });
+      return;
+    }
     if (asked !== undefined && asked !== 'workspace' && asked !== 'portfolio') {
       res.status(400).json({ code: 'invalid_scope' });
       return;
@@ -108,10 +119,28 @@ export function setupPersonalProfileRoutes(
           res.status(409).json({ code: 'refresh_profile' });
           return;
         }
-        res.json({ scope, available, profile: p });
+        const preferences = await localPreferences(dirname(file), p, writing ? req.body : undefined);
+        if (writing) {
+          res.json(preferences);
+          return;
+        }
+        if (preferences) {
+          for (const [key, data] of Object.entries(preferences.reviews)) {
+            Object.assign(p.graph.preferences[key], data);
+          }
+        }
+        res.json({ scope, available, profile: p, revision: preferences?.revision });
       } finally { await source.close(); }
-    } catch {
+    } catch (error) {
+      if (error instanceof ChangedProfile) {
+        res.status(409).json({ code: 'refresh_profile' });
+        return;
+      }
       res.status(503).json({ code: 'profile_unavailable' });
     }
-  });
+  };
+  app.get('/api/memory/profile', requireLocalProfile, handle);
+  const writes = express.Router();
+  writes.post('/preferences', requireLocalProfile, express.json({ limit: 4096 }), handle);
+  app.use('/api/memory/profile', writes);
 }

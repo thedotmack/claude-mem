@@ -69,6 +69,26 @@ class ProfileGraph(unittest.TestCase):
             graph.apply(c, {"version": 1, "choices": {"Visual review": "reset"}})
             self.assertFalse(refresh([])["preferences"])
 
+    def test_viewer_reset_vetoes_a_delayed_export_from_an_older_snapshot(self):
+        label = "Visual review"
+        with graph.database(self.directory) as c:
+            graph.Staging(c).finish(500)
+            c.execute("insert into metadata values(?,?)", ("reviewed/" + label, "300"))
+            c.commit()
+            packet = {
+                "version": 3,
+                "scope": graph.review_scope(c),
+                "choices": {label: "confirm"},
+                "records": {},
+                "asOf": 200,
+            }
+            c.commit()
+            with self.assertRaises(ValueError):
+                graph.apply(c, packet)
+            self.assertEqual(graph.controls(c), {})
+            graph.apply(c, packet | {"asOf": 500})
+            self.assertTrue(graph.controls(c)[label]["confirmed"])
+
     def test_one_vote_per_session_and_recent_conflict(self):
         day = graph.DAY
         rows = {"Visual review": [(x, x * day, x, 1) for x in range(1, 7)]}

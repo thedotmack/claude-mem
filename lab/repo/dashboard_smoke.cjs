@@ -44,6 +44,7 @@ async function verify(browser, width, bundle) {
     ),
   );
   let reads = 0;
+  const edits = [];
   let status = 200;
   await page.route("**/*", (route) => {
     const request = route.request();
@@ -67,8 +68,30 @@ async function verify(browser, width, bundle) {
                 scope: "workspace",
                 available: ["workspace"],
                 profile: snapshot.profile,
+                revision: "a".repeat(64),
               }
             : {},
+      });
+    }
+    if (
+      bundle &&
+      request.url() ===
+        origin + "/api/memory/profile/preferences?scope=workspace" &&
+      request.method() === "POST" &&
+      request.headers()["x-claude-mem-profile"] === "1"
+    ) {
+      edits.push(request.postDataJSON());
+      return route.fulfill({
+        status: edits.length === 1 ? 200 : 409,
+        json: {
+          revision: "b".repeat(64),
+          reviews: {
+            "Visual review": {
+              review: { confirmed: true, at: 123 },
+              paused: false,
+            },
+          },
+        },
       });
     }
     if (!bundle && request.url() === file) return route.continue();
@@ -91,6 +114,31 @@ async function verify(browser, width, bundle) {
     );
   }
   await fits();
+  if (bundle) {
+    for (const action of ["confirm", "suppress"]) {
+      const button = page.locator(
+        '[data-label="Visual review"][data-action="' + action + '"]',
+      );
+      await button.evaluate((el) => {
+        el.closest("details").open = true;
+      });
+      await button.click();
+      await page.locator("[data-save-preferences]").first().click();
+      await page
+        .locator("#reviewStatus")
+        .filter({
+          hasText: action === "confirm" ? "Saved to" : "Could not verify",
+        })
+        .waitFor();
+    }
+    assert.deepEqual(edits, [
+      { revision: "a".repeat(64), choices: { "Visual review": "confirm" } },
+      { revision: "b".repeat(64), choices: { "Visual review": "suppress" } },
+    ]);
+    assert.ok((await page.locator("[data-save-preferences]").count()) > 0);
+  } else {
+    assert.equal(await page.locator("[data-save-preferences]").count(), 0);
+  }
   await tab("Decisions");
   await page.selectOption("#decisionMode", "why");
   await page.fill("#decisionSearch", "pagination duplicate");
