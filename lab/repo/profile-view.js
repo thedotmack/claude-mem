@@ -972,9 +972,9 @@ export function mountProfile(root, D, options = {}) {
     function reviewPanel() {
       return (
         previousChoices() +
-        "<p>Record choices apply after import and refresh. A workspace pin can supply a verified file when you ask to resume that checkout. Hiding removes derived links from this profile. Source memories are preserved.</p>" +
+        "<p>A workspace pin can supply a verified file when you ask to resume that checkout with continuity enabled. Hiding withholds a record from personal recall and removes its links on the next build. Source memories and earlier exports are preserved.</p>" +
         (options.savePreferences
-          ? "<p>Save preferences here. Export record choices for local import. Personal notes stay in this browser.</p>"
+          ? "<p>Save a record choice beside the evidence or save your preferences above. Personal notes stay in this browser.</p>"
           : "<p>Review choices stay on this page until you export and import the file. Notes stay in this browser. Only the enrolled workspace review can affect automatic recall with continuity enabled.</p>") +
         '<button id="export" class="tint" ' +
         (!editCount() ? "disabled" : "") +
@@ -988,6 +988,70 @@ export function mountProfile(root, D, options = {}) {
     function editCount() {
       return Object.keys(changes).length + Object.keys(edits).length;
     }
+    function savedChoice(id) {
+      const choice = D.recordChoices?.[id];
+      const at = D.citations?.["o" + id]?.at;
+      return choice && (!at || at === choice.at) ? choice.action : undefined;
+    }
+    function isHidden(id) {
+      return (edits[id]?.action || savedChoice(id)) === "hide";
+    }
+    function recordStatus(id, message = "") {
+      const pending = edits[id]?.action;
+      const saved = savedChoice(id);
+      if (!pending) return esc(message || (saved ? "Saved " + saved : ""));
+      if (!options.saveRecord)
+        return "Pending " + esc(pending) + " · Export your review in Overview";
+      const label = { pin: "Save pin", hide: "Save hide", reset: "Save reset" }[pending];
+      const info = {
+        pin: "Only an enrolled workspace with continuity enabled can recall this file.",
+        hide: "Removes this evidence from personal recall. Rebuild to update the snapshot. The source stays intact.",
+        reset: "Removes the earlier choice. A hidden record may need a new scan to return.",
+      }[pending];
+      return (
+        '<button class="tint" type="button" data-save-record="' + id + '">' +
+        label + "</button> " +
+        '<button class="tint" type="button" data-cancel-record="' + id + '">Cancel</button> ' +
+        "<small>" + esc(message || info) + "</small>"
+      );
+    }
+    function updateRecord(id, message) {
+      if ($("#export")) {
+        $("#export").disabled = !editCount();
+        $("#export").textContent = "Export review · " + editCount();
+      }
+      root.querySelectorAll('[data-choice="' + id + '"]').forEach((node) => {
+        show(node, recordStatus(id, message));
+      });
+    }
+    async function saveRecord(id) {
+      if (saving || !edits[id] || !options.saveRecord) return;
+      const { at, action } = edits[id];
+      saving = true;
+      let message;
+      try {
+        const records = await options.saveRecord({ ref: Number(id), at, action });
+        if (!records || (action === "reset"
+          ? Object.hasOwn(records, id)
+          : records[id]?.at !== at || records[id]?.action !== action))
+          throw new Error("Missing record confirmation");
+        D.recordChoices = records;
+        delete edits[id];
+        message = {
+          pin: "Saved pin. Recall still checks the source and current file.",
+          hide: "Saved hide. Rebuild to update this snapshot.",
+          reset: "Reset saved. Rebuild to restore previously hidden evidence.",
+        }[action];
+      } catch {
+        message = "Could not verify this save. Refresh and review the latest evidence before trying again.";
+      } finally {
+        saving = false;
+        if (!listener.signal.aborted) {
+          updateRecord(id, message);
+          if (tab === "Resume" && action === "hide") populateResume();
+        }
+      }
+    }
     function recordControls(id, at, pinnable = false, inspectable = true) {
       if (
         !D.reviewScope ||
@@ -995,8 +1059,6 @@ export function mountProfile(root, D, options = {}) {
         !Number.isSafeInteger(at)
       )
         return "";
-      const pending = edits[id]?.action,
-        saved = D.recordChoices?.[id]?.action;
       const button = (action, text) =>
         '<button type="button" class="tint" data-ref="' +
         id +
@@ -1007,41 +1069,33 @@ export function mountProfile(root, D, options = {}) {
         '">' +
         text +
         "</button>";
+      const editable = !options.saveRecord || D.citations?.["o" + id]?.editable;
       return (
         '<div class="recordTools">' +
         (inspectable && D.citations?.["o" + id]
           ? cite("o" + id, "Inspect #" + id)
           : "") +
-        (pinnable && D.localOnly ? button("pin", "Pin for next session") : "") +
-        button("hide", "Hide record") +
+        (pinnable && D.localOnly && editable ? button("pin", "Pin for next session") : "") +
+        (editable ? button("hide", "Hide record") : "") +
         button("reset", "Reset") +
-        '<p data-choice="' +
-        id +
-        '" aria-live="polite">' +
-        esc(
-          pending
-            ? "Pending " + pending + " · Export your review in Overview"
-            : saved
-              ? "Saved " + saved
-              : "",
-        ) +
+        '<p data-choice="' + id + '" aria-live="polite">' +
+        recordStatus(id) +
         "</p></div>"
       );
     }
     function previousChoices() {
-      const saved = Object.entries(D.recordChoices || {});
-      if (!saved.length) return "";
+      const choices = Object.entries({ ...D.recordChoices, ...edits });
+      if (!choices.length) return "";
       return (
-        "<details><summary>Saved record choices · " +
-        n(saved.length) +
+        '<details id="recordReview"' + (Object.keys(edits).length ? " open" : "") +
+        '><summary>Record choices · ' +
+        n(choices.length) +
         "</summary>" +
-        saved
+        choices
           .map(
             ([id, v]) =>
               "<p>Observation #" +
               esc(id) +
-              " · " +
-              esc(v.action) +
               "</p>" +
               recordControls(Number(id), v.at),
           )
@@ -2227,8 +2281,8 @@ export function mountProfile(root, D, options = {}) {
       decisionMode = "all",
       startWith;
     $("nav [data-tab=Decisions]").hidden = !D.decisionHistory;
-    const activeDecision = (v) => edits[v.ref]?.action !== "hide",
-      laterVisible = (v) => v.origin && v.later && edits[v.later.ref]?.action !== "hide",
+    const activeDecision = (v) => !isHidden(v.ref),
+      laterVisible = (v) => v.origin && v.later && !isHidden(v.later.ref),
       matchedReason = (v) => v.note && v.matched?.length && v.origin === "selected";
     function decisionLocation(v) {
       if (v.origin === "linked") return "Linked Git worktree · This record came from another checkout. Its files were not scanned for this view.";
@@ -2508,7 +2562,7 @@ export function mountProfile(root, D, options = {}) {
       }
       for (const [kind, list] of Object.entries(p.claims || {})) {
         for (const [id, day, path, title, at, indexed] of list) {
-          if (edits[id]?.action === "hide" || decisionById.has(id)) continue;
+          if (isHidden(id) || decisionById.has(id)) continue;
           items.push({
             id,
             day,
@@ -2531,7 +2585,7 @@ export function mountProfile(root, D, options = {}) {
       for (const [id, day, path, kind, via, at] of p.matchedFiles || []) {
         if (
           items.some((item) => item.id === id) ||
-          edits[id]?.action === "hide"
+          isHidden(id)
         )
           continue;
         items.push({
@@ -2550,7 +2604,7 @@ export function mountProfile(root, D, options = {}) {
         if (
           matches.length !== 1 ||
           P[matches[0][0]] !== p ||
-          edits[matches[0][1]]?.action === "hide"
+          isHidden(matches[0][1])
         )
           continue;
         items.push({
@@ -2595,7 +2649,7 @@ export function mountProfile(root, D, options = {}) {
       for (const [id, day, topics] of p.decisions || []) {
         if (
           items.some((item) => item.id === id) ||
-          edits[id]?.action === "hide"
+          isHidden(id)
         )
           continue;
         items.push({
@@ -2637,7 +2691,7 @@ export function mountProfile(root, D, options = {}) {
       for (const [j, there, here, id, day, kind] of (
         p.sharedHistory || []
       ).slice(0, 3)) {
-        if (edits[id]?.action === "hide") continue;
+        if (isHidden(id)) continue;
         items.push({
           kind: "Related work to check",
           label: here + " ↔ " + P[j].name + " / " + there,
@@ -2757,7 +2811,10 @@ export function mountProfile(root, D, options = {}) {
           ? "There is no independently checked build or test outcome here. "
           : "") +
         "A recorded change or a similar file cannot establish that a task succeeded, shipped, or remains your priority.</p>" +
-        "<p>For automatic recall, pin a record under Past work linked by file in an enrolled workspace. Then export and import the review from Overview.</p>";
+        "<p>For automatic recall, pin a record under Past work linked by file in an enrolled workspace. " +
+        (options.saveRecord
+          ? "Choose Save pin beside that record. Continuity must also be enabled."
+          : "Then export and import the review from Overview.") + "</p>";
       show($("#resumeBody"),grid(card(first), card(second)));
       const collect = () => {
         const chosen = [...root.querySelectorAll(".resumeBox:checked")].map(
@@ -3760,7 +3817,7 @@ export function mountProfile(root, D, options = {}) {
     $("#closeReceipt").onclick = () => $("#receipt").close();
     root.addEventListener("click", (e) => {
       let el = e.target.closest(
-        "[data-decision],[data-map],[data-cite],[data-tab],[data-project],[data-day],[data-note],[data-remove],[data-action],[data-ref],[data-brief]",
+        "[data-save-record],[data-cancel-record],[data-decision],[data-map],[data-cite],[data-tab],[data-project],[data-day],[data-note],[data-remove],[data-action],[data-ref],[data-brief]",
       );
       if (!el) return;
       let a = el.dataset;
@@ -3809,7 +3866,15 @@ export function mountProfile(root, D, options = {}) {
       }
       if (a.cite) return inspect(a.cite);
       if (a.project !== undefined && $("#receipt").open) $("#receipt").close();
+      if (a.saveRecord) return saveRecord(a.saveRecord);
+      if (a.cancelRecord) {
+        if (saving || !Object.hasOwn(edits, a.cancelRecord)) return;
+        delete edits[a.cancelRecord];
+        updateRecord(a.cancelRecord);
+        return;
+      }
       if (a.ref) {
+        if (saving || !/^[1-9]\d*$/.test(a.ref) || !["hide", "pin", "reset"].includes(a.state)) return;
         if (!Object.hasOwn(edits, a.ref) && Object.keys(edits).length >= 50) {
           alert("Export this review before adding more records.");
           return;
@@ -3817,17 +3882,7 @@ export function mountProfile(root, D, options = {}) {
         if (a.state === "reset" && !D.recordChoices?.[a.ref])
           delete edits[a.ref];
         else edits[a.ref] = { at: Number(a.at), action: a.state };
-        if ($("#export")) {
-          $("#export").disabled = !editCount();
-          $("#export").textContent = "Export review · " + editCount();
-        }
-        root
-          .querySelectorAll('[data-choice="' + a.ref + '"]')
-          .forEach((b) => {
-            b.textContent = edits[a.ref]
-              ? "Pending " + a.state + " · Export your review in Overview"
-              : "";
-          });
+        updateRecord(a.ref);
         return;
       }
       if (a.action && Object.hasOwn(profiles, a.label)) {
@@ -3863,7 +3918,7 @@ export function mountProfile(root, D, options = {}) {
         return;
       }
       if (a.brief !== undefined) {
-        if (a.start && edits[a.start]?.action === "hide") {
+        if (a.start && isHidden(a.start)) {
           decisionResults();
           return;
         }

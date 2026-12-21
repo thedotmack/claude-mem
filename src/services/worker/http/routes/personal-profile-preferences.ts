@@ -12,17 +12,29 @@ const ALLOWED_LABELS = new Set([
 type Choice = 'confirm' | 'suppress' | 'reset';
 type Profile = {
   reviewScope: string;
+  localOnly: boolean;
+  recordChoices?: Record<string, unknown>;
+  citations?: Record<string, { at: number; editable?: boolean; via?: string }>;
   asOf: number;
   graph: { preferences: Record<string, { review?: unknown; paused?: boolean }> };
 };
 type Saved = { label: string; accepted: number; at: number };
-export type Edit = { revision: string; choices: Record<string, Choice> };
+type RecordEdit = { ref: number; at: number; action: 'hide' | 'pin' | 'reset' };
+type SavedRecord = { ref: number; at: number; action: 'hide' | 'pin'; chosen: string };
+export type Edit = { revision: string } & ({ choices: Record<string, Choice> } | { record: RecordEdit });
 
 export function validEdit(input: unknown): input is Edit {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return false;
-  const { revision, choices } = input as Edit;
-  if (Object.keys(input).length !== 2 || typeof revision !== 'string' || !/^[a-f0-9]{64}$/.test(revision)
-    || !choices || typeof choices !== 'object' || Array.isArray(choices)) return false;
+  const data = input as Edit;
+  if (Object.keys(data).length !== 2 || typeof data.revision !== 'string' || !/^[a-f0-9]{64}$/.test(data.revision)) return false;
+  if ('record' in data) {
+    const r = data.record;
+    return !!r && typeof r === 'object' && !Array.isArray(r) && Object.keys(r).length === 3
+      && Number.isSafeInteger(r.ref) && r.ref > 0 && Number.isSafeInteger(r.at) && r.at > 0
+      && ['hide', 'pin', 'reset'].includes(r.action);
+  }
+  const { choices } = data;
+  if (!choices || typeof choices !== 'object' || Array.isArray(choices)) return false;
   const entries = Object.entries(choices);
   return entries.length > 0 && entries.length <= ALLOWED_LABELS.size && entries.every(([label, action]) =>
     ALLOWED_LABELS.has(label) && ['confirm', 'suppress', 'reset'].includes(action));
@@ -30,10 +42,44 @@ export function validEdit(input: unknown): input is Edit {
 
 export class ChangedProfile extends Error {}
 
+// Same record identity and pin proof as profile_graph.choose_record. The
+// browser supplies no path, source text, fingerprint or prompt permission.
+function applyRecord(db: Database, profile: Profile, edit: RecordEdit) {
+  const { ref, at, action } = edit;
+  const prior = db.query<{ at: number }, [number]>('SELECT at FROM record_choices WHERE ref=?').get(ref);
+  if (at > profile.asOf || (prior && prior.at !== at)) throw new ChangedProfile();
+  if (action === 'reset') {
+    // The latest build may already have pruned the hidden citation.
+    if (!prior) throw new ChangedProfile();
+    db.run('DELETE FROM record_choices WHERE ref=?', [ref]);
+    db.run('DELETE FROM pin_proof WHERE ref=?', [ref]);
+  } else {
+    const citation = profile.citations?.['o' + ref];
+    if (citation?.editable !== true || citation.at !== at) throw new ChangedProfile();
+    const rows = db.query<{ at: number; basis: string }, [string, string, string]>(`
+      SELECT DISTINCT at,basis FROM evidence WHERE source='file event' AND ref=?
+      UNION SELECT DISTINCT at,basis FROM evidence
+        WHERE source='observation' AND relation='recorded' AND ref=? AND ?='hide'
+    `).all(String(ref), String(ref), action);
+    if (!rows.length || rows.some(r => r.at !== at)) throw new ChangedProfile();
+    if (action === 'pin') {
+      const match = /^(checkout|parent)\/([a-f0-9]{32})$/.exec(rows[0].basis);
+      if (!profile.localOnly || rows.length !== 1 || !match || citation.via !== match[1]) throw new ChangedProfile();
+      db.run('INSERT OR REPLACE INTO pin_proof(ref,fingerprint) VALUES(?,?)', [ref, match[2]]);
+    } else {
+      db.run('DELETE FROM pin_proof WHERE ref=?', [ref]);
+    }
+    // The Python reader sorts mixed CLI and viewer actions by nanoseconds.
+    db.run('INSERT OR REPLACE INTO record_choices(ref,at,action,chosen) VALUES(?,?,?,?)',
+      [ref, at, action, String(Date.now()) + '000000']);
+  }
+  db.run('INSERT OR REPLACE INTO metadata(key,value) VALUES(?,?)', ['reviewed-record/' + ref, String(Date.now())]);
+}
+
 /**
- * Use the pilot's existing preference table. Leave the snapshot, source
- * memories, permissions, pins and notes untouched. Read through the table
- * after a save so the viewer reflects edits before the next indexing cycle.
+ * Reuse the pilot's review tables. Leave the snapshot, source memories,
+ * permissions and browser notes untouched. Read through the tables after
+ * a save so the viewer reflects edits before the next indexing cycle.
  */
 export async function localPreferences(directory: string, profile: Profile, edit?: Edit) {
   const file = join(directory, 'profile.sqlite');
@@ -48,8 +94,10 @@ export async function localPreferences(directory: string, profile: Profile, edit
     db.exec('PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=40');
     const meta = db.query<{value: string}, [string]>('SELECT value FROM metadata WHERE key=?');
     const saved = db.query<Saved, []>('SELECT label, accepted, at FROM preferences ORDER BY label');
+    const records = profile.recordChoices && profile.citations ? db.query<SavedRecord, []>(
+      'SELECT ref,at,action,CAST(chosen AS TEXT) AS chosen FROM record_choices ORDER BY ref') : null;
     const revision = () => createHash('sha256').update(JSON.stringify([
-      profile.reviewScope, profile.asOf, meta.get('preference_revision')?.value, saved.all(),
+      profile.reviewScope, profile.asOf, meta.get('preference_revision')?.value, saved.all(), records?.all(),
     ])).digest('hex');
     const sync = db.transaction(() => {
       if (meta.get('review_scope')?.value !== profile.reviewScope
@@ -57,7 +105,10 @@ export async function localPreferences(directory: string, profile: Profile, edit
       const preferences = profile.graph.preferences;
       if (edit) {
         if (revision() !== edit.revision || profile.asOf <= 0 || profile.asOf > Date.now()) throw new ChangedProfile();
-        for (const [label, action] of Object.entries(edit.choices)) {
+        if ('record' in edit) {
+          if (!records) throw new ChangedProfile();
+          applyRecord(db, profile, edit.record);
+        } else for (const [label, action] of Object.entries(edit.choices)) {
           if (!Object.hasOwn(preferences, label)) throw new ChangedProfile();
           if (action === 'reset') {
             db.run('DELETE FROM preferences WHERE label=?', [label]);
@@ -80,7 +131,9 @@ export async function localPreferences(directory: string, profile: Profile, edit
         const paused = !!review?.confirmed && (review.at > profile.asOf || !!contrary.get(label, review.at));
         return [label, { review, paused }];
       }));
-      return { revision: revision(), reviews };
+      const recordChoices = records ? Object.fromEntries(
+        records.all().map(({ ref, at, action }) => [ref, { at, action }])) : undefined;
+      return { revision: revision(), reviews, recordChoices };
     });
     return edit ? sync.immediate() : sync();
   } finally {

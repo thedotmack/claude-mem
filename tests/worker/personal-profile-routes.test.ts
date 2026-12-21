@@ -166,14 +166,24 @@ describe.skipIf(!process.getuid)('the private Profile tab', () => {
     expect(await (await read('?status=1')).json()).toEqual({});
   });
 
-  function setupPreferences() {
-    publish(true, { graph: { preferences: { 'Visual review': { frequency: 2 } } } });
-    const file = join(directory(true), 'profile.sqlite');
+  function setupPreferences(local = true) {
+    publish(local, {
+      graph: { preferences: { 'Visual review': { frequency: 2 } } },
+      recordChoices: {},
+      citations: { o1: { editable: true, at: 50, via: 'checkout' }, o2: { editable: true, at: 70 }, p3: { at: 50 } },
+    });
+    const file = join(directory(local), 'profile.sqlite');
     const db = new Database(file);
     db.exec(`
       CREATE TABLE preferences(label TEXT PRIMARY KEY,accepted INTEGER,at INTEGER);
       CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT);
-      CREATE TABLE evidence(subject TEXT, relation TEXT, object TEXT, at INTEGER, sign INTEGER);
+      CREATE TABLE evidence(subject TEXT, relation TEXT, object TEXT, at INTEGER, sign INTEGER, source TEXT, ref TEXT, basis TEXT);
+      CREATE TABLE record_choices(ref INTEGER PRIMARY KEY, at INTEGER, action TEXT, chosen INTEGER);
+      CREATE TABLE pin_proof(ref INTEGER PRIMARY KEY, fingerprint TEXT);
+      INSERT INTO evidence(source,ref,relation,at,basis) VALUES
+        ('file event','1','decision',50,'checkout/${'a'.repeat(32)}'),
+        ('observation','1','recorded',50,'observed'), ('observation','2','recorded',70,'observed'),
+        ('observation','3','recorded',50,'observed');
       INSERT INTO metadata VALUES ('review_scope','test'),('refresh','123');
     `);
     db.close();
@@ -188,6 +198,72 @@ describe.skipIf(!process.getuid)('the private Profile tab', () => {
       body: JSON.stringify({ revision, choices }),
     });
   const choice = (action: string) => ({ 'Visual review': action });
+
+  function editRecord(revision: string, record: unknown, scope = 'workspace') {
+    return fetch(url + '/preferences?scope=' + scope, {
+      method: 'POST', headers: { ...header, 'Content-Type': 'application/json',
+        'Sec-Fetch-Site': 'same-origin', Origin: new URL(url).origin },
+      body: JSON.stringify({ revision, record }),
+    });
+  }
+
+  it('saves the file proof and withholds stale choices across viewer and CLI actions', async () => {
+    const file = setupPreferences();
+    const pin = { ref: 1, at: 50, action: 'pin' };
+    const { revision } = await (await read()).json();
+    const pinned = await editRecord(revision, pin);
+    expect(pinned.status).toBe(200);
+    const result = await pinned.json();
+    expect(result.recordChoices).toEqual({ 1: { at: 50, action: 'pin' } });
+    expect((await (await read()).json()).profile.recordChoices).toEqual(result.recordChoices);
+    const db = new Database(file);
+    try {
+      expect(db.query('SELECT * FROM pin_proof').get()).toEqual({ ref: 1, fingerprint: 'a'.repeat(32) });
+      expect(db.query('SELECT length(chosen) AS digits FROM record_choices').get()).toEqual({ digits: 19 });
+      expect((await editRecord(revision, { ...pin, action: 'reset' })).status).toBe(409);
+      db.run("UPDATE record_choices SET chosen=chosen+1");
+      expect((await editRecord(result.revision, { ...pin, action: 'hide' })).status).toBe(409);
+      const refreshed = await (await read()).json();
+      const hidden = await editRecord(refreshed.revision, { ...pin, action: 'hide' });
+      expect(hidden.status).toBe(200);
+      expect(db.query('SELECT * FROM pin_proof').get()).toBeNull();
+      expect(db.query('SELECT action FROM record_choices').get()).toEqual({ action: 'hide' });
+      expect(db.query("SELECT value FROM metadata WHERE key='reviewed-record/1'").get()).toBeTruthy();
+      db.run('DELETE FROM evidence');
+      const rev = (await hidden.json()).revision;
+      expect((await editRecord(rev, { ref: 1, at: 70, action: 'reset' })).status).toBe(409);
+      const reset = await editRecord(rev, { ...pin, action: 'reset' });
+      expect((await reset.json()).recordChoices).toEqual({});
+      expect(db.query('SELECT * FROM record_choices').get()).toBeNull();
+      expect((await editRecord(revision, pin)).status).toBe(409);
+    } finally { db.close(); }
+  });
+
+  it('rejects unseen observations, ambiguous proofs, stale dates and arbitrary fields', async () => {
+    const file = setupPreferences();
+    const pin = { ref: 1, at: 50, action: 'pin' };
+    const { revision } = await (await read()).json();
+    for (const r of [null, {}, { ...pin, path: 'x' }, { ...pin, action: 'publish' },
+      { ...pin, ref: '1' }, { ...pin, at: -2 }, { ...pin, ref: Number.MAX_SAFE_INTEGER + 1 }]) {
+      expect((await editRecord(revision, r)).status).toBe(400);
+    }
+    for (const r of [{ ...pin, at: 51 }, { ...pin, ref: 2, at: 70 }, { ...pin, ref: 3, action: 'hide' }]) {
+      expect((await editRecord(revision, r)).status).toBe(409);
+    }
+    const db = new Database(file);
+    db.run("INSERT INTO evidence(source,ref,at,basis) VALUES('file event','1',50,?)", ['checkout/' + 'b'.repeat(32)]);
+    db.close();
+    expect((await editRecord(revision, pin)).status).toBe(409);
+    expect((await editRecord(revision, { ref: 2, at: 70, action: 'hide' })).status).toBe(200);
+  });
+
+  it('allows removing a portfolio record from the profile but never turning it into a workspace pin', async () => {
+    setupPreferences(false);
+    const { revision } = await (await read()).json();
+    const pin = { ref: 1, at: 50, action: 'pin' };
+    expect((await editRecord(revision, pin, 'portfolio')).status).toBe(409);
+    expect((await editRecord(revision, { ...pin, action: 'hide' }, 'portfolio')).status).toBe(200);
+  });
 
   it('persists only the displayed preference, supports suppression and reset and rejects stale drafts', async () => {
     const file = setupPreferences();

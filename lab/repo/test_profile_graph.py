@@ -89,6 +89,27 @@ class ProfileGraph(unittest.TestCase):
             graph.apply(c, packet | {"asOf": 500})
             self.assertTrue(graph.controls(c)[label]["confirmed"])
 
+    def test_decision_correction_survives_stale_offline_review(self):
+        with graph.database(self.directory) as c:
+            stage = graph.Staging(c)
+            stage.add("observation", 1, "sample", "recorded", "change", at=100)
+            stage.finish(500)
+            c.execute("insert into metadata values('reviewed-record/1','300')")
+            packet = {
+                "version": 3,
+                "scope": graph.review_scope(c),
+                "choices": {"Visual review": "confirm"},
+                "records": {"1": {"at": 100, "action": "hide"}},
+                "asOf": 300,
+            }
+            c.commit()
+            with self.assertRaises(ValueError):
+                graph.apply(c, packet)
+            self.assertEqual(graph.controls(c), {})
+            self.assertEqual(graph.record_choices(c), {})
+            graph.apply(c, packet | {"asOf": 500})
+            self.assertEqual(graph.record_choices(c), {(1, 100): "hide"})
+
     def test_one_vote_per_session_and_recent_conflict(self):
         day = graph.DAY
         rows = {"Visual review": [(x, x * day, x, 1) for x in range(1, 7)]}

@@ -5,6 +5,9 @@ export function mountProfile(root: ShadowRoot, profile: object, options: {
   savePreferences?: (choices: Record<string, 'confirm' | 'suppress' | 'reset'>) => Promise<
     Record<string, { review: null | { confirmed: boolean; at: number }; paused: boolean }>
   >;
+  saveRecord?: (record: { ref: number; at: number; action: 'pin' | 'hide' | 'reset' }) => Promise<
+    Record<string, { at: number; action: 'pin' | 'hide' }>
+  >;
   scrollToTop: () => void;
   sanitize: (markup: string) => string;
 }): () => void;

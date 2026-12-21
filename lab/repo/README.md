@@ -319,7 +319,7 @@ With GitHub connected the first command uses the existing approved indexes. The 
 
 In **Memory → Profile → Overview**, expand a working preference. Choose **Confirm**, **Suppress** or **Reset**, then **Save preferences**. The worker writes only reviewed choices to the selected profile's local SQLite database. It checks the version you saw and refuses to overwrite a newer review or refresh. Read the updated evidence before retrying. You can change your mind and save again. The separate portfolio never grants permission to send suggestions to your provider.
 
-For an offline copy or for individual observation actions, export the review file and import it locally. Only built-in suggestions and those three choices are accepted. Browser notes remain in that browser. A free-form note can enter the manually selected brief when you copy it. It cannot become an automatic instruction.
+For an offline copy, export the review file and import it locally. The importer accepts the built-in preference choices and the record actions below. Browser notes remain in that browser. A free-form note can enter the manually selected brief when you copy it. It cannot become an automatic instruction.
 
 ```sh
 lab/repo/run deepwiki preferences import ~/Downloads/cmem-review.json --workspace
@@ -445,7 +445,9 @@ Run `.venv/bin/python -m unittest discover -s lab/repo -p test_decisions.py` for
 
 Open **Resume** in the private dashboard to search one project and choose evidence for a fresh-session brief. The draft starts empty, accepts up to six items, and stays on the page. It can include private project names, paths, record IDs and filtered assertions. Review it before copying. The separate working-preference brief omits project details unless added to a personal note.
 
-Under **Projects → Past work linked by file**, select a workspace record and choose **Pin for next session**. Use **Hide record** to withhold a record from this profile. Export the review in **Overview**, import it into the same local profile and refresh. The importer checks the profile identifier and observation time. Browser drafts, downloaded files and the original Claude-Mem rows remain separate.
+In **Memory → Profile → Projects → Past work linked by file**, select a workspace record, choose **Pin for next session**, then **Save pin**. A future request to continue in this checkout can use the verified file if continuity is enabled. A portfolio cannot supply a pin. **Hide record** withholds that observation from personal recall after you save it. The current snapshot can contain earlier references until the next build. **Overview → Record choices** lists pending and saved actions. Choose **Reset** and save to remove one.
+
+For an offline copy, export the review in **Overview**, import it into the same local profile and refresh. The importer checks the profile identifier, observation time and any newer viewer correction. Browser drafts, downloaded files and original Claude-Mem rows remain separate.
 
 ```sh
 lab/repo/run deepwiki preferences import ~/Downloads/cmem-review.json --workspace

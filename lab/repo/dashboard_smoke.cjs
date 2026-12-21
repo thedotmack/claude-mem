@@ -102,6 +102,20 @@ async function verify(browser, width, bundle) {
       request.headers()["x-claude-mem-profile"] === "1"
     ) {
       edits.push(request.postDataJSON());
+      const { record } = edits.at(-1);
+      if (record) {
+        const allowed = edits.length === 4;
+        return route.fulfill({
+          status: allowed ? 200 : 409,
+          json: {
+            revision: "c".repeat(64),
+            reviews: {},
+            recordChoices: {
+              [record.ref]: { at: record.at, action: "hide" },
+            },
+          },
+        });
+      }
       return route.fulfill({
         status: edits.length === 1 ? 200 : 409,
         json: {
@@ -247,6 +261,38 @@ async function verify(browser, width, bundle) {
     !text.includes("pagination") && !text.includes("duplicate entries"),
   );
   if (bundle) {
+    // A pending hide removes the row from Decisions. Overview keeps the
+    // choice accessible for cancel, save or export.
+    const pending = page.locator("#recordReview");
+    await pending.locator("[data-cancel-record]").click();
+    assert.equal(await pending.locator("[data-save-record]").count(), 0);
+    await tab("Decisions");
+    await page.locator("#decisionResults [data-decision]").first().click();
+    await detail.locator('[data-state="hide"]').click();
+    const confirm = detail.locator("[data-save-record]");
+    await confirm.click();
+    await detail
+      .locator("[data-choice]")
+      .filter({ hasText: "Could not verify" })
+      .waitFor();
+    await confirm.click();
+    await detail
+      .locator("[data-choice]")
+      .filter({ hasText: "Saved hide" })
+      .waitFor();
+    const expected = {
+      revision: "b".repeat(64),
+      record: { ref: 1, at: snapshot.profile.citations.o1.at, action: "hide" },
+    };
+    assert.deepEqual(edits.slice(2), [expected, expected]);
+    await tab("Resume");
+    assert.equal(
+      await page
+        .locator(".resumeChoice")
+        .filter({ hasText: "duplicate entries" })
+        .count(),
+      0,
+    );
     assert.equal(reads, 1);
     for (status of [404, 403, 409, 200]) {
       await page.click(".mem-toolbar button");

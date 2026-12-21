@@ -57,6 +57,18 @@ function ProfileContent({ snapshot }: { snapshot: Snapshot }) {
     const root = node.shadowRoot || node.attachShadow({ mode: 'open' });
     try {
       let revision = snapshot.revision;
+      const save = async (edit: { choices: object } | { record: object }) => {
+        const response = await fetch('/api/memory/profile/preferences?scope=' + snapshot.scope, {
+          method: 'POST', cache: 'no-store', redirect: 'error',
+          headers: { 'Content-Type': 'application/json', 'X-Claude-Mem-Profile': '1' },
+          body: JSON.stringify({ revision, ...edit }),
+        });
+        if (!response.ok) throw new Error('Could not save');
+        const result = await response.json();
+        if (typeof result?.revision !== 'string' || !result.reviews) throw new Error('Invalid review');
+        revision = result.revision;
+        return result;
+      };
       return mountProfile(root, snapshot.profile, {
         integrated: true,
         navigation: {
@@ -71,18 +83,8 @@ function ProfileContent({ snapshot }: { snapshot: Snapshot }) {
         },
         scrollToTop: () => node.closest('main')?.scrollTo(0, 0),
         sanitize: profileSanitizer(),
-        savePreferences: !revision ? undefined : async choices => {
-          const response = await fetch('/api/memory/profile/preferences?scope=' + snapshot.scope, {
-            method: 'POST', cache: 'no-store', redirect: 'error',
-            headers: { 'Content-Type': 'application/json', 'X-Claude-Mem-Profile': '1' },
-            body: JSON.stringify({ revision, choices }),
-          });
-          if (!response.ok) throw new Error('Could not save');
-          const result = await response.json();
-          if (typeof result?.revision !== 'string' || !result.reviews) throw new Error('Invalid review');
-          revision = result.revision;
-          return result.reviews;
-        },
+        savePreferences: revision ? async choices => (await save({ choices })).reviews : undefined,
+        saveRecord: revision ? async record => (await save({ record })).recordChoices : undefined,
       });
     } catch {
       root.replaceChildren();

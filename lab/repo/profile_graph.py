@@ -147,6 +147,14 @@ def apply(c, data, *, workspace=False):
                 or (item["action"] == "pin" and not workspace)
             ):
                 raise ValueError("Invalid record action for this profile")
+            reviewed = c.execute(
+                "select value from metadata where key=?",
+                ("reviewed-record/" + str(int(ref)),),
+            ).fetchone()
+            if reviewed and (not cutoff or int(reviewed[0]) >= cutoff):
+                raise ValueError(
+                    "A viewer choice changed this record. Review it again in the current profile."
+                )
             choose_record(c, int(ref), item["action"], expected_at=item["at"])
 
 

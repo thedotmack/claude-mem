@@ -166,6 +166,7 @@ export function setupPersonalProfileRoutes(
           return;
         }
         if (preferences) {
+          if (preferences.recordChoices) p.recordChoices = preferences.recordChoices;
           for (const [key, data] of Object.entries(preferences.reviews)) {
             Object.assign(p.graph.preferences[key], data);
           }
