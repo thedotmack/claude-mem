@@ -18,7 +18,7 @@ import {
   SESSION_DELETE_STOPPED,
 } from '../../src/ui/viewer/utils/sessions';
 import {
-  contextPreviewHash, correctedSettingsHash, logsHash, MEMORY_TABS, parseViewRoute, routeHash, sessionHash, sessionsHash, settingsHash,
+  contextPreviewHash, correctedSettingsHash, logsHash, MEMORY_TABS, parseViewRoute, profileHash, routeHash, sessionHash, sessionsHash, settingsHash,
   tabHash, tabOfRoute, timelineHash, type ViewRoute,
 } from '../../src/ui/viewer/utils/memory-route';
 import { SETTINGS_SECTIONS } from '../../src/ui/viewer/utils/settings-form';
@@ -92,6 +92,20 @@ describe('view routes (design pass Phase 11: every Memory page has its own addre
     // An older category keeps the field it names.
     expect(correctedSettingsHash('#/settings/provider?setting=CLAUDE_MEM_PROVIDER')).toBe(settingsHash('record-and-summarize', 'CLAUDE_MEM_PROVIDER'));
     for (const hash of [settingsHash(), timelineHash(), sessionsHash(), contextPreviewHash(), logsHash()]) expect(correctedSettingsHash(hash)).toBeNull();
+  });
+
+  it('allows only fixed profile sections in an address', () => {
+    for (const name of ['Resume', 'Projects', 'Files', 'Decisions', 'History', 'Workflow', 'Evidence']) {
+      const hash = '#/profile/' + name.toLowerCase();
+      expect(profileHash(name)).toBe(hash);
+      expect(parseViewRoute(hash)).toEqual({ view: 'profile', section: name });
+      expect(tabOfRoute(parseViewRoute(hash))).toBe('profile');
+      expect(routeHash(parseViewRoute(hash))).toBe(hash);
+    }
+    for (const other of ['private-file', 'Decisions?find=private', 'Resume/123', '%', 'Overview']) {
+      expect(profileHash(other)).toBe('#/profile');
+      expect(parseViewRoute('#/profile/' + other.toLowerCase())).toEqual({ view: 'profile' });
+    }
   });
 
   it('writes every route back to an address that reads as the same route', () => {

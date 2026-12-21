@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import DOMPurify from 'dompurify';
 import { mountProfile } from '../../../../lab/repo/profile-view.js';
 import { useI18n } from '../../i18n';
+import { parseViewRoute, profileHash } from '../utils/memory-route';
 
 type Scope = 'workspace' | 'portfolio';
 type Progress = {
@@ -58,6 +59,16 @@ function ProfileContent({ snapshot }: { snapshot: Snapshot }) {
       let revision = snapshot.revision;
       return mountProfile(root, snapshot.profile, {
         integrated: true,
+        navigation: {
+          current() {
+            const route = parseViewRoute(window.location.hash);
+            return route.view === 'profile' ? route.section ?? 'Overview' : null;
+          },
+          select(name) {
+            const hash = profileHash(name);
+            if (hash !== window.location.hash) window.location.hash = hash;
+          },
+        },
         scrollToTop: () => node.closest('main')?.scrollTo(0, 0),
         sanitize: profileSanitizer(),
         savePreferences: !revision ? undefined : async choices => {

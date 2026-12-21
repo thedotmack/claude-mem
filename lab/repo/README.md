@@ -284,6 +284,8 @@ At most one reminder is claimed per turn, even when tools finish concurrently. T
 
 Open **Memory → Profile** on the local worker from this branch, normally at [localhost](http://127.0.0.1:37701/viewer#/profile). The tab sits alongside Timeline and Sessions. A released worker from before this change will still show the older tabs. Pick the workspace or a separately approved portfolio when both are available. Use **Refresh** to load the latest completed snapshot. It does not start a scan.
 
+Bookmark [Decisions](http://127.0.0.1:37701/viewer#/profile/decisions) to check past choices or [Resume](http://127.0.0.1:37701/viewer#/profile/resume) to prepare a handoff. Back and Forward move between sections. A section link leaves out project names, observation IDs, searches and draft text. It opens the default local snapshot if you reload. A section with no enabled data opens Overview instead.
+
 During the first scan the tab shows aggregate project and file counts. It loads the first usable snapshot as soon as one is available and leaves any subsequent review in place. An update hint appears when indexing finishes with a newer result. **Automatic updates enabled** describes the workspace setting. Use `deepwiki status` to verify that the watcher is currently running.
 
 The private report works without a GitHub account. After [preparing the pilot](#use), enroll a folder with `lab/repo/run deepwiki setup`. Wait for `lab/repo/run deepwiki status` to show the first completed index. The report can show code evidence before the first coding session.

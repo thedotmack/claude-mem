@@ -23,7 +23,10 @@ export function ViewTabs({ active }: { active: MemoryTab }) {
     <nav className="mem-tabs" aria-label={t('Memory views')}>
       {MEMORY_TABS.filter(tab => tab !== 'profile' || local).map(tab => (
         <a key={tab} className="mem-tab" href={tabHash(tab)} aria-current={tab === active ? 'page' : undefined}
-          onClick={event => { if (tab === active && isPlainClick(event)) event.preventDefault(); }}>
+          onClick={event => {
+            if (tab === 'profile' && window.location.hash !== tabHash(tab)) return;
+            if (tab === active && isPlainClick(event)) event.preventDefault();
+          }}>
           {TAB_WORDS[tab](t)}
         </a>
       ))}

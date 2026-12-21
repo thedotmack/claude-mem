@@ -120,7 +120,7 @@ async function verify(browser, width, bundle) {
     return route.abort();
   });
   page.setDefaultTimeout(4000);
-  await page.goto(address);
+  await page.goto(bundle ? address + "#/profile/decisions" : address);
   if (bundle) {
     await page.addScriptTag({ content: bundle });
     await page.waitForSelector(
@@ -150,6 +150,22 @@ async function verify(browser, width, bundle) {
   }
   await fits();
   if (bundle) {
+    const active = (name) =>
+      page.waitForSelector('nav [data-tab="' + name + '"][aria-current=page]');
+    await active("Decisions");
+    await page.fill("#decisionSearch", "private-query");
+    await tab("Resume");
+    await active("Resume");
+    assert.equal(page.url(), address + "#/profile/resume");
+    await page.goBack();
+    await active("Decisions");
+    assert.equal(await page.inputValue("#decisionSearch"), "private-query");
+    await page.fill("#decisionSearch", "");
+    await page.goForward();
+    await active("Resume");
+    await page.click('.mem-tab[href="#/profile"]');
+    await active("Overview");
+    assert.equal(page.url(), address + "#/profile");
     for (const action of ["confirm", "suppress"]) {
       const button = page.locator(
         '[data-label="Visual review"][data-action="' + action + '"]',

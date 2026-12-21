@@ -3665,7 +3665,12 @@ export function mountProfile(root, D, options = {}) {
       prepare();
       root
         .querySelectorAll("nav button")
-        .forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
+        .forEach((b) => {
+          const active = b.dataset.tab === tab;
+          b.classList.toggle("on", active);
+          if (active) b.setAttribute("aria-current", "page");
+          else b.removeAttribute("aria-current");
+        });
       show($("#view"),{
         Overview: overview,
         Resume: resumeView,
@@ -3789,6 +3794,7 @@ export function mountProfile(root, D, options = {}) {
           restrictFiles = false;
           mapProject = next;
           tab = "Files";
+          options.navigation?.select(tab);
           render();
           scrollToTop();
         }
@@ -3870,11 +3876,32 @@ export function mountProfile(root, D, options = {}) {
         filter = "All";
         search = "";
       } else tab = a.tab;
+      options.navigation?.select(tab);
       render();
       scrollToTop();
       if (a.project !== undefined && innerWidth <= 800)
         $("#detail").scrollIntoView();
     }, {signal: listener.signal});
+    // Switching sections leaves filters and pending reviews out of the URL.
+    // Back and Forward reuse this private snapshot.
+    if (options.navigation) {
+      const section = () => {
+        const requested = options.navigation.current();
+        if (!requested) return null;
+        const visible = Array.from(root.querySelectorAll("nav [data-tab]"))
+          .some((button) => !button.hidden && button.dataset.tab === requested);
+        return visible ? requested : "Overview";
+      };
+      tab = section() || tab;
+      window.addEventListener("hashchange", () => {
+        const next = section();
+        if (!next || next === tab) return;
+        if ($("#receipt").open) $("#receipt").close();
+        tab = next;
+        render();
+        scrollToTop();
+      }, { signal: listener.signal });
+    }
     render();
     return () => { listener.abort(); root.replaceChildren(); };
 }

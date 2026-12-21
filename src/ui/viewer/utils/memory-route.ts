@@ -11,7 +11,7 @@ import type { SessionRef } from './sessions';
  * - `#/sessions`: the Sessions list; `#/sessions/<platform>/<id>`: one session.
  * - `#/settings`: Memory settings on its first category; `#/settings/<category>` on that one, with an optional `?setting=<key>` to focus a field.
  * - `#/context-preview`: the saved context preview, one action from the settings.
- * - `#/profile`: the on-device personal profile.
+ * - `#/profile` and its fixed sections, e.g. `#/profile/resume`. Private filters and drafts stay off the URL.
  * - `#/logs`: Memory logs.
  *
  * Anything else reads as the timeline, so an old or hand-edited link still opens Memory.
@@ -22,7 +22,7 @@ export type ViewRoute =
   | { view: 'session'; session: SessionRef }
   | { view: 'settings'; section: SettingsSection; setting?: string }
   | { view: 'context-preview' }
-  | { view: 'profile' }
+  | { view: 'profile'; section?: ProfileSection }
   | { view: 'logs' };
 
 /** Memory's pages, by the route that names them. */
@@ -46,6 +46,15 @@ const SETTINGS_HASH = '#/settings';
 const CONTEXT_PREVIEW_HASH = '#/context-preview';
 const PROFILE_HASH = '#/profile';
 const LOGS_HASH = '#/logs';
+
+const PROFILE_SECTIONS = ['Resume', 'Projects', 'Files', 'Decisions', 'History', 'Workflow', 'Evidence'] as const;
+type ProfileSection = (typeof PROFILE_SECTIONS)[number];
+
+/** Use a closed set of names even when called from the plain JS report renderer. */
+export function profileHash(name?: string): string {
+  const section = PROFILE_SECTIONS.find(item => item === name);
+  return section ? `${PROFILE_HASH}/${section.toLowerCase()}` : PROFILE_HASH;
+}
 
 /** The timeline's address, with words in its find box when there are any. */
 export function timelineHash(find: string | null = null): string {
@@ -138,7 +147,10 @@ export function parseViewRoute(hash: string): ViewRoute {
     return { view: 'settings', section: resolveSettingsSection(asked), ...(setting ? { setting } : {}) };
   }
   if (hash === CONTEXT_PREVIEW_HASH) return { view: 'context-preview' };
-  if (hash === PROFILE_HASH) return { view: 'profile' };
+  if (hash === PROFILE_HASH || hash.startsWith(`${PROFILE_HASH}/`)) {
+    const section = PROFILE_SECTIONS.find(name => hash === profileHash(name));
+    return section ? { view: 'profile', section } : { view: 'profile' };
+  }
   if (hash === LOGS_HASH) return { view: 'logs' };
   return { view: 'timeline', find: findWords(hash) };
 }
@@ -151,7 +163,7 @@ export function routeHash(route: ViewRoute): string {
     case 'session': return sessionHash(route.session);
     case 'settings': return settingsHash(route.section, route.setting);
     case 'context-preview': return contextPreviewHash();
-    case 'profile': return PROFILE_HASH;
+    case 'profile': return profileHash(route.section);
     case 'logs': return logsHash();
   }
 }
