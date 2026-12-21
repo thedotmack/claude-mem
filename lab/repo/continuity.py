@@ -58,7 +58,7 @@ def pending_conflict(m, label, root, after, now):
         """select substr(p.prompt_text,1,601),s.project from user_prompts p
             join sdk_sessions s on s.id=p.session_db_id
             where p.created_at_epoch>? and p.created_at_epoch<=?
-            and p.submitted_by_agent_id is null and s.cwd=?
+            and coalesce(p.submitted_by_agent_id,'')='' and s.cwd=?
             order by p.created_at_epoch desc limit 33""",
         (after, now, root),
     )

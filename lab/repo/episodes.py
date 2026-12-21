@@ -12,7 +12,7 @@ from attribution import evaluation
 from postings import terms
 from practice import PRIVATE
 from profile_graph import DAY, identifier
-from scope import eligible
+from scope import eligible, recorded_path
 from signals import locate
 
 MAX_AGE = 180 * DAY
@@ -220,17 +220,16 @@ def records(
                 or SENSITIVE.search(title)
             ):
                 continue
+            references = paths(reads) + paths(edits)
+            # Apply the current scope rule before fingerprint reuse so a previously
+            # accepted mixed record is retired without invalidating unrelated pins.
+            if len(references) > 24:
+                continue
+            resolved = [recorded_path(cwd, f) for f in references]
+            if not all(resolved):
+                continue
             if cwd in parents:
-                references = paths(reads) + paths(edits)
-                if (
-                    not references
-                    or len(references) > 24
-                    or any(".." in Path(f).parts for f in references)
-                ):
-                    continue
-                destinations = {
-                    match(os.path.normpath(os.path.join(cwd, f))) for f in references
-                }
+                destinations = {match(f) for f in resolved}
                 if len(destinations) != 1:
                     continue
                 target = next(iter(destinations))
@@ -261,7 +260,9 @@ def links(row, checkouts, permitted):
     result = {}
     for field, role in [(reads, "reference"), (edits, "edit")]:
         for path in paths(field):
-            full = os.path.normpath(os.path.join(cwd, path))
+            full = recorded_path(cwd, path)
+            if not full:
+                return {}
             p = Path(os.path.relpath(full, root))
             # A mixed source may include an inaccessible project. Omit the entire record.
             if (

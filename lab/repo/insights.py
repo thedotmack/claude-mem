@@ -4,9 +4,11 @@ import json
 import re
 from bisect import bisect_right
 from collections import Counter, defaultdict
+from itertools import combinations
 
 from episodes import anchors
 from lessons import FAILURE, FIX, PASS
+from practice import PRIVATE
 from profile_graph import DAY, date, identifier
 
 GOAL = re.compile(
@@ -16,6 +18,46 @@ GOAL = re.compile(
 NEGATIVE = re.compile(
     r"(?i)\b(?:no|not|never|don['’]t|didn['’]t|without|unsolved|unresolved|revert|avoid|still|pending|plan|try)\b|\?"
 )
+# A long project brief is a source of goal wording only. Never let embedded
+# examples, requirements or quoted preferences cast votes for a practice.
+GOAL_TOPICS = {
+    "Continuity across sessions": r"\b(?:continuity|long.term memory|(?:new|fresh|every|across) sessions?)\b",
+    "Working preferences": r"\b(?:preferences?|personalization|personali[sz]ed)\b",
+    "Earlier decisions": r"\b(?:decisions?|past attempts?|prior work)\b",
+    "System architecture": r"\b(?:architecture|dependencies|codebase)\b",
+    "Reliability": r"\b(?:reliability|outages?|uptime|data loss|robustness)\b",
+    "Performance": r"\b(?:latency|performance|speed|throughput)\b",
+    "Costs": r"\b(?:costs?|expenses?|spend|tokens?)\b",
+    "Privacy": r"\b(?:privacy|consent|data retention)\b",
+    "New users": r"\b(?:installation|onboarding|new users?)\b",
+    "Verification": r"\b(?:testing|validation|benchmarks?|regressions?)\b",
+}
+
+
+def goal_terms(text):
+    if (
+        not isinstance(text, str)
+        or not 600 < len(text) <= 4000
+        or PRIVATE.search(text)
+        or re.search(r"(?i)AGENTS\.md|<[/a-z]|\x60\x60\x60|\x00", text)
+    ):
+        return []
+    marker = GOAL.search(text)
+    if not marker or NEGATIVE.search(
+        text[max(0, marker.start() - 48) : marker.start()]
+    ):
+        return []
+    passage = text[marker.end() :].lstrip(" :.–—-\r\n\t")[:440]
+    passage = re.split(r"\n\s*\n", passage, maxsplit=1)[0]
+    if NEGATIVE.search(passage):
+        return []
+    return [
+        label
+        for label, pattern in GOAL_TOPICS.items()
+        if re.search(pattern, passage, re.IGNORECASE)
+    ]
+
+
 GENERIC = {
     "fixed",
     "failed",
@@ -53,6 +95,7 @@ class Evidence:
         self.historical = defaultdict(set)
         self.topics = defaultdict(lambda: defaultdict(set))
         self.goals = []
+        self.briefs = []
 
     def observe(self, sid, turn, at, oid, projects, kind, *, example=None):
         if not sid or not at or at > self.now:
@@ -95,6 +138,70 @@ class Evidence:
         if GOAL.search(text) and not NEGATIVE.search(text) and topics:
             self.goals.append((at, pid, sid, tuple(topics)))
 
+    def turn_projects(self, sid, num, stamp, bounds):
+        times = bounds.get(sid, [])
+        offset = bisect_right(times, stamp)
+        if (
+            not offset
+            or times[offset - 1] != stamp
+            or (offset > 1 and times[offset - 2] == stamp)
+        ):
+            return {}
+        stop = min(
+            stamp + 3600000, times[offset] if offset < len(times) else self.now + 1
+        )
+        observed = [r for r in self.by_turn.get((sid, num), ()) if stamp < r[0] < stop]
+        earliest = {}
+        for t, oid, refs in observed:
+            for i in refs:
+                earliest[i] = min((t, oid), earliest.get(i, (t, oid)))
+        return earliest
+
+    def brief(self, sid, turn, at, pid, text):
+        if at and 0 < at <= self.now and (topics := goal_terms(text)):
+            self.briefs.append((at, pid, sid, turn, topics))
+
+    def attach_briefs(self, projects, stage, bounds):
+        summaries = []
+        for at, pid, sid, num, topics in sorted(self.briefs, reverse=True):
+            matches = self.turn_projects(sid, num, at, bounds) if num else {}
+            if len(matches) > 4:
+                matches = {}
+            task = identifier("task", pid)
+            if stage:
+                for topic in topics:
+                    stage.add(
+                        "prompt",
+                        pid,
+                        task,
+                        "brief mentions",
+                        topic,
+                        sid,
+                        at,
+                        basis="goal wording",
+                    )
+                for i, (ts, oid) in matches.items():
+                    stage.add(
+                        "observation",
+                        oid,
+                        task,
+                        "file evidence in",
+                        projects[i]["key"],
+                        sid,
+                        ts,
+                        basis="same turn",
+                    )
+            if len(summaries) < 8:
+                summaries.append(
+                    [
+                        pid,
+                        date(at),
+                        topics,
+                        [[i, oid] for i, (_, oid) in sorted(matches.items())],
+                    ]
+                )
+        return summaries
+
     def attach_turns(self, projects, stage, bounds):
         linked = 0
         distinct = defaultdict(set)
@@ -103,24 +210,11 @@ class Evidence:
             if len(requests) != 1 or (sid, num) not in self.by_turn:
                 continue
             stamp, pid, topics = requests[0]
-            times = bounds.get(sid, [])
-            offset = bisect_right(times, stamp)
-            if (
-                not offset
-                or times[offset - 1] != stamp
-                or (offset > 1 and times[offset - 2] == stamp)
-            ):
+            matches = self.turn_projects(sid, num, stamp, bounds)
+            if len(matches) != 1:
                 continue
-            stop = min(
-                stamp + 3600000, times[offset] if offset < len(times) else self.now + 1
-            )
-            observed = [r for r in self.by_turn[sid, num] if stamp < r[0] < stop]
-            candidates = {i for _, _, refs in observed for i in refs}
-            if len(candidates) != 1:
-                continue
-            i = next(iter(candidates))
+            i, (at, oid) = next(iter(matches.items()))
             p = projects[i]
-            at, oid, _ = min(observed)
             linked += 1
             distinct[i].add(sid)
             windows[i][period(self.now, stamp)].add(sid)
@@ -245,6 +339,7 @@ class Evidence:
                 topic: {k: len(items[k]) for k in ("recent", "prior")}
                 for topic, items in self.topics.items()
             },
+            "briefs": self.attach_briefs(projects, stage, bounds),
             "priority": [
                 [pid, date(at), list(topics)]
                 for at, pid, sid, topics in sorted(self.goals, reverse=True)[:6]
@@ -307,6 +402,16 @@ def citations(c, projects, stats, routes=None):
             connect(item, "topics", label)
         for ref in group["examples"]:
             entry("p", ref)
+    for group in stats.get("practicePairs", []):
+        for _, a, b in group["examples"]:
+            entry("p", a)
+            entry("p", b)
+    for ref, _, topics, matches in stats.get("insights", {}).get("briefs", []):
+        item = entry("p", ref)
+        item.update(brief=True, topics=topics)
+        for idx, oid in matches:
+            connect(item, "projects", idx)
+            pair("p", ref, oid)
     for ref, *_ in stats.get("insights", {}).get("priority", []):
         entry("p", ref)
     for v in stats["graph"]["preferences"].values():
@@ -334,3 +439,51 @@ def citations(c, projects, stats, routes=None):
             if routes and sid in routes and item.get("via") != "parent":
                 item["viewer"] = routes[sid]
     return result
+
+
+def recurring_pairs(c, now):
+    """Show coexistence, not causation. Exclude mixed sessions for either label."""
+    votes = defaultdict(lambda: defaultdict(list))
+    for label, sid, at, ref, sign in c.execute(
+        """
+        select object,session,at,ref,sign from evidence
+        where source='prompt' and relation='requested' and subject='self' and at>0 and at<=? order by at,ref""",
+        (now,),
+    ):
+        if sid:
+            votes[label][sid].append((sign, at, ref))
+    positive = {
+        label: {
+            sid: rows
+            for sid, rows in sessions.items()
+            if all(sign > 0 for sign, _, _ in rows)
+        }
+        for label, sessions in votes.items()
+    }
+    result = []
+    for a, b in combinations(sorted(positive), 2):
+        left, right = positive[a], positive[b]
+        common = left.keys() & right.keys()
+        if len(common) < 3:
+            continue
+        ab = ba = 0
+        examples = []
+        for sid in common:
+            _, ta, ra = left[sid][0]
+            _, tb, rb = right[sid][0]
+            ab += ta < right[sid][-1][1]
+            ba += tb < left[sid][-1][1]
+            examples.append((max(ta, tb), ra, rb))
+        result.append(
+            {
+                "a": a,
+                "b": b,
+                "count": len(common),
+                "ab": ab,
+                "ba": ba,
+                "examples": [
+                    [date(at), x, y] for at, x, y in sorted(examples, reverse=True)[:4]
+                ],
+            }
+        )
+    return sorted(result, key=lambda p: -p["count"])

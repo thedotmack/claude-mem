@@ -331,7 +331,7 @@ def prepare(cutoff):
         requests = {
             identifier("session", uid)
             for uid, text in m.execute(
-                "select content_session_id,substr(prompt_text,1,601) from user_prompts where submitted_by_agent_id is null and created_at_epoch<?",
+                "select content_session_id,substr(prompt_text,1,601) from user_prompts where coalesce(submitted_by_agent_id,'')='' and created_at_epoch<?",
                 (cutoff,),
             )
             if uid and short_request(text)

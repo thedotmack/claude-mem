@@ -173,6 +173,94 @@ class Continuity(unittest.TestCase):
         self.assertFalse(self.packet())
         self.assertFalse(self.refresh()["rows"])
 
+    def test_sensitive_or_unrecognized_records_cannot_supply_profile_evidence(self):
+        from personal import gather
+
+        self.m.execute("update observations set type='security_alert' where id=1")
+        self.m.execute("update observations set type='custom_private' where id=2")
+        self.m.execute(
+            "update observations set title='Check API key after build' where id=3"
+        )
+        self.m.execute(
+            "insert into session_summaries values('m1','sample','<private>run benchmarks</private>')"
+        )
+        project = {
+            "key": "test",
+            "sessions": 0,
+            "evidence": [],
+            "observations": 0,
+            "direct": 0,
+            "recent": 0,
+            "prior": 0,
+        }
+        stats = gather(self.m, [project], {self.root: 0}, set(), [], titles=True)
+        self.assertEqual(stats["observations"], 0)
+        self.assertEqual(stats["summaries"], 0)
+        self.assertEqual(project["direct"], 0)
+        self.assertNotIn("claims", project)
+
+    def test_unplaced_reference_never_establishes_a_project(self):
+        from personal import gather
+        from scope import recorded_path
+        from session_evidence import relative
+
+        for ref in (
+            "~/side/a.py",
+            "$HOME/side.py",
+            "file:///here.py",
+            "C:\\code\\demo.py",
+            "~other/app",
+            "../demo/ok.py",
+            "%HOME%/file",
+            "draft/*",
+        ):
+            self.assertIsNone(recorded_path(self.root, ref))
+            self.assertIsNone(relative(self.root, self.root, ref))
+        self.assertEqual(
+            recorded_path(self.root, "./demo/file.py"), self.root + "/demo/file.py"
+        )
+        self.assertIsNone(recorded_path(None, "file.py"))
+        self.assertEqual(recorded_path(None, "/demo/file.py"), "/demo/file.py")
+        self.m.execute(
+            "update observations set files_modified=?",
+            ('["adapter.py","~/notes.txt"]',),
+        )
+        self.assertFalse(self.packet())
+        self.assertEqual(self.refresh()["rows"], 0)
+        self.m.execute(
+            "update observation_files set path='~/notes.txt' where observation_id=1"
+        )
+        self.m.execute("insert into observation_files values('~/outside.log',2)")
+        self.m.execute("insert into observation_files values('~/.env',3)")
+        for restrict, patterns, expected in [
+            (False, [], 1),
+            (True, [], 0),
+            (False, ["*/ignored"], 0),
+        ]:
+            project = {
+                "key": "test",
+                "sessions": 0,
+                "evidence": [],
+                "observations": 0,
+                "direct": 0,
+                "recent": 0,
+                "prior": 0,
+            }
+            stats = gather(
+                self.m,
+                [project],
+                {self.root: 0},
+                set(),
+                patterns,
+                scoped=restrict,
+                titles=True,
+            )
+            self.assertEqual(project["direct"], expected)
+            self.assertEqual(project["observations"], expected)
+            self.assertNotIn("claims", project)
+            self.assertEqual(stats["provenance"]["mixedPaths"], expected)
+            self.assertEqual(stats["provenance"]["unplacedPaths"], 2 * expected)
+
     def test_parent_history_requires_opt_in_and_unanimous_paths(self):
         self.m.execute("update sdk_sessions set cwd=?", (str(self.home),))
         self.m.execute(
@@ -376,6 +464,44 @@ class Continuity(unittest.TestCase):
             self.m.execute("delete from observations where id=1")
             self.assertFalse(self.packet(q))
 
+    def test_main_thread_marker_matches_prompt_storage(self):
+        from personal import gather
+        from preference_eval import episodes as openings
+
+        self.m.execute("update user_prompts set submitted_by_agent_id='' where id=1")
+        self.m.execute(
+            "update user_prompts set submitted_by_agent_id='child' where id=3"
+        )
+        self.m.execute(
+            "insert into user_prompts values(4,2,'skip screenshots','child',?)",
+            (self.now - 100,),
+        )
+        sample = openings(self.m, [], {self.root}, {self.root}, self.now)
+        self.assertEqual({pid for rows in sample for _, pid, _, _ in rows}, {1, 2})
+        ps = [
+            {
+                "key": "test",
+                "sessions": 0,
+                "evidence": [],
+                "observations": 0,
+                "direct": 0,
+                "recent": 0,
+                "prior": 0,
+            }
+        ]
+        with profile_graph.database(self.directory) as c:
+            stage = profile_graph.Staging(c)
+            data = gather(
+                self.m, ps, {self.root: 0}, set(), [], stage=stage, scoped=True
+            )
+            self.assertEqual(data["prompts"], 2)
+            self.assertEqual(data["promptCoverage"]["legacy"], 1)
+            self.assertEqual(data["promptCoverage"]["main"], 1)
+            observed = stage.finish(self.now)["preferences"]["Visual review"]
+            self.assertEqual(observed["frequency"], 2)
+            self.assertEqual(observed["counter"], 0)
+            self.assertNotIn("skip screenshots", json.dumps(data))
+
     def test_pending_negative_veto_is_scoped_and_bounded(self):
         q = "Improve this dashboard design"
         key = "User-confirmed preference"
@@ -396,7 +522,7 @@ class Continuity(unittest.TestCase):
         )
         self.assertIn(key, self.packet(q))
         self.m.execute(
-            "insert into user_prompts values(8,1,'skip screenshots',null,?)",
+            "insert into user_prompts values(8,1,'skip screenshots','',?)",
             (self.now - 4,),
         )
         self.assertNotIn(key, self.packet(q))

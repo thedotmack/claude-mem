@@ -8,19 +8,26 @@ Run `.venv/bin/python lab/repo/preference_eval.py --before-ms EPOCH_MILLISECONDS
 
 Each test starts with the first eligible message. Learn from the most recent 0, 10, 25, 50 or 100 other recorded streams, using only messages available strictly before that opening. The signals are engineering requests in a fixed vocabulary. A category already requested in the opening cannot count as anticipated. A later contrary request prevents a positive label. At the second timing, allow an earlier applicable turn in the same stream, before the first explicit request in that category. A prediction with no later matching or opposing request is unresolved.
 
-| Earlier streams | Candidates on first message | Candidates before a request, any turn | Followed by a matching request | Unresolved |
-| ---: | ---: | ---: | ---: | ---: |
-| 0 | 0 | 0 | 0 | 0 |
-| 10 | 0 | 0 | 0 | 0 |
-| 25 | 0 | 1 | 0 | 1 |
-| 50 | 1 | 7 | 1 | 6 |
-| 100 | 1 | 9 | 2 | 7 |
+| Earlier streams | At opening, with follow-up | Any turn with follow-up | Later match | Contrary | Unresolved | All offers including final turns |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 10 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 25 | 0 | 2 | 0 | 0 | 2 | 2 |
+| 50 | 3 | 19 | 5 | 0 | 14 | 23 |
+| 100 | 9 | 67 | 21 | 2 | 44 | 79 |
+| Topic alone, no support required | 39 | 251 | 64 | 3 | 184 | 280 |
 
-One local history sample yielded 295 streams, 290 distinct eligible openings, 74 with later messages, 33 with at least one positive later category, 70 positive and 4 contrary category labels. At 100 prior streams only 10/70 had sufficient previous support. Six matched the topic at opening. One met both tests. Waiting for a more relevant turn anticipated a label in 2/33 sessions with a later positive signal, 6.1% with a descriptive Wilson 95% interval of 1.7% to 19.6%. The seven unresolved predictions cannot count as helpful or as unsupported claims. Timing was examined after seeing the first-message result. The two hits are exploratory.
+There were 58 total opening offers for the topic-only condition, 39 with follow-ups.
 
-A sensitivity check also deferred every training prompt until its recorded sync timestamp where later. The candidate counts and hits at all five stages stayed the same.
+A corrected read of the same cutoff included 387 streams, 372 distinct eligible openings, 117 with follow-up and 58 with at least one positive later category. These had 128 positive and seven contrary labels. The original 290-opening result omitted newer main-thread rows stored with an empty agent identifier. The correction accepts both that marker and legacy NULL. A nonempty agent ID still excludes the request. This is a coverage change.
 
-As a separate check, require at least 100 earlier completed streams and use the earliest 0, 10, 25, 50 and 100 of those 100 for the same test sessions. Only 22 eligible streams with follow-ups remained. No window anticipated any of their 30 positive categories. The rolling comparison does not demonstrate longitudinal improvement. Keep user confirmation between the dashboard and automatic preference delivery.
+At 100 earlier streams, 52/128 later categories had sufficient historical support, 11 matched the opening topic and five met both tests. There were 15 opening offers in total, nine with follow-ups. Waiting for an applicable turn anticipated a later request in 15/58 sessions, 25.9% with a descriptive Wilson 95% interval of 16.3% to 38.4%. A last turn is only recognizable in hindsight. A real trigger could have offered 12 more suggestions on turns without follow-up. The final column includes those ungradable cases. No suggestion was actually shown in this replay.
+
+A control that used only the current topic anticipated a later request in 36/58 sessions. Adding history excluded 201 potential offers and missed 21 more sessions with a matching request. Many sessions include multiple applicable topics. The absence of a later request cannot establish usefulness, distraction or an unsupported claim. Topic matching and delivery timing are exploratory. Retain user review before including preferences in a prompt.
+
+Delaying each training prompt until its recorded sync timestamp where later reduced historical support from 52 to 49 at 100 earlier streams. The candidate and match counts stayed the same at all five stages.
+
+A fixed-cohort check kept 65 streams with follow-ups and 88 positive category labels. For each opening require 100 other streams whose last eligible record preceded it. Use the earliest 0, 10, 25, 50 or 100 of that set of 100. This retrospective restriction uses the observed end of each stream. At the five stages, offers before a follow-up numbered 0, 0, 6, 14 and 34. The corresponding matching labels numbered 0, 0, 3, 4 and 10. At 100, one offer met contrary evidence and 23 were unresolved. Only one category matched on the opening turn. More history produced more offers. Neither analysis establishes that personalization improves task success over time.
 
 ## 2. Companion-file reasoning from historical commits
 
@@ -124,10 +131,10 @@ One prediction per thread. The focus-only arm abstains by construction. The sear
 | All matched records | 256 | 0 | 3 | 4 | 4 |
 | First 25 per project at most | 104 | 0 | 3 | 4 | 4 |
 | Exclude largest project | 79 | 0 | 3 | 4 | 4 |
-| Has an eligible short prompt in Claude-Mem | 26 | 0 | 1 | 1 | 1 |
+| Has an eligible short prompt in Claude-Mem | 46 | 0 | 1 | 2 | 2 |
 | Private-project subset | 7 | 0 | 0 | 1 | 1 |
 
-These are distinct recorded threads in 24 projects. One project provided 177, with only two having an eligible short prompt. The sample mixes system and human activity. The number of independent human tasks is unknown. Only nine had both an initial and a later target path in the available tree. The learned policy found a later file in 4/256 [Wilson 95% 0.6% to 3.9%], the very next distinct file in 1/256, and an edited file in 0/35 with later edits. Static gained one vs search [paired project bootstrap difference +0.4 points, 0 to +3.6]. Earlier Git co-change and repeated-session signals were each available once. Neither yielded a hit. The learned policy matched static across all questions. Identical scores give no statistical evidence of equivalence. Varying only repeated-session history from 0 to 10, 25, 50 and 100 sessions gave 4 hits at each stage. Just two threads had 100 earlier eligible sessions in the project. Both missed at every stage. Runtime was 28.14 s and peak RSS about 194 MiB.
+These are distinct recorded threads in 24 projects. One project provided 177, with only two having an eligible short prompt. The sample mixes system and human activity. The number of independent human tasks is unknown. Only nine had both an initial and a later target path in the available tree. The learned policy found a later file in 4/256 [Wilson 95% 0.6% to 3.9%], the very next distinct file in 1/256, and an edited file in 0/35 with later edits. Static gained one vs search [paired project bootstrap difference +0.4 points, 0 to +3.6]. Earlier Git co-change and repeated-session signals were each available once. Neither yielded a hit. The learned policy matched static across all questions. Identical scores give no statistical evidence of equivalence. Varying only repeated-session history from 0 to 10, 25, 50 and 100 sessions gave 4 hits at each stage. Just two threads had 100 earlier eligible sessions in the project. Both missed at every stage. Runtime was 29.55 s and peak RSS about 193 MiB. Including the corrected main-thread marker expanded the prompt subset from 26 to 46 while leaving overall results unchanged. The opening replay already accepted that marker and reproduced exactly.
 
 ### How to interpret these studies
 

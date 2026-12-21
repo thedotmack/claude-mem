@@ -15,6 +15,8 @@ if __name__ == "__main__":
 
 def targets(event, root):
     """Never use tool output as a query, filename, instruction or hint."""
+    from scope import recorded_path
+
     args = event.get("tool_input")
     name = event.get("tool_name")
     cwd = event.get("cwd")
@@ -38,9 +40,10 @@ def targets(event, root):
         return []
     paths = []
     for value in names:
-        if not isinstance(value, str) or not value or not value.isprintable():
+        full = recorded_path(cwd, value)
+        if not full:
             continue
-        p = Path(os.path.normpath(os.path.join(cwd, value)))
+        p = Path(full)
         if p.is_relative_to(root) and p.resolve() == p and p.is_file():
             paths.append(str(p.relative_to(root)))
     return list(dict.fromkeys(paths))[:8]

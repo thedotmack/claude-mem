@@ -1,9 +1,32 @@
+import os
+import re
 from pathlib import Path
-import os, re
 
 SKIP = set(
     "Library Applications Pictures Movies Music Downloads Public .git vendor node_modules target build dist coverage DerivedData Pods __pycache__ venv env virtualenv site-packages caches backups uv-cache".split()
 )
+
+
+def recorded_path(cwd, raw):
+    """Resolve literal POSIX references. The recording host may have a different home.
+
+    A shell variable, URI, glob, Windows drive or home shorthand cannot safely
+    identify a checkout. Never expand them using this machine's environment.
+    """
+    if (
+        not isinstance(raw, str)
+        or not raw
+        or not raw.isprintable()
+        or re.match(r"^(?:~|%[^%]+%|[a-zA-Z][\w+.-]*:|//)", raw)
+        or any(c in raw for c in ("$", "\\", "*", "?"))
+        or ".." in raw.split("/")
+    ):
+        return None
+    if os.path.isabs(raw):
+        return os.path.normpath(raw)
+    if not cwd or not os.path.isabs(cwd):
+        return None
+    return os.path.normpath(os.path.join(cwd, raw))
 
 
 def allowed(part):

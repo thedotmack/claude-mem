@@ -1,10 +1,16 @@
 """Only store aggregates and file links, never prompts, shell commands or tool output."""
 
-import json, re, sqlite3, os, hashlib, statistics
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import statistics
 from collections import Counter
 from pathlib import Path
+
 from indexer import db
-from scope import eligible
+from scope import eligible, recorded_path
 
 
 def locate(path, roots):
@@ -25,10 +31,7 @@ def attach(c, m, roots):
     for path, oid, cwd in m.execute(
         "select f.path,f.observation_id,s.cwd from observation_files f join observations o on f.observation_id=o.id left join sdk_sessions s on o.memory_session_id=s.memory_session_id"
     ):
-        if not os.path.isabs(path):
-            if not cwd:
-                continue
-            path = os.path.join(cwd, path)
+        path = recorded_path(cwd, path)
         root = locate(path, roots)
         if root:
             pairs.add((root, os.path.relpath(path, root), oid))
@@ -97,8 +100,8 @@ def session(f, roots):
                 ):
                     skills[skill] += 1
                 path = arg.get("file_path")
-                if isinstance(path, str):
-                    rel = Path(os.path.relpath(os.path.join(cwd, path), r))
+                if full := recorded_path(cwd, path):
+                    rel = Path(os.path.relpath(full, r))
                     if eligible(rel):
                         paths[str(rel)] += 1
                 if name in ("Edit", "Write", "MultiEdit"):

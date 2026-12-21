@@ -15,7 +15,7 @@ from personal import HOME, inventory, read, short_request
 from personal import SENSITIVE as PROFILE
 from practice import PRIVATE
 from profile_graph import identifier
-from scope import eligible
+from scope import eligible, recorded_path
 from signals import locate, memory
 
 CLIENTS = {"claude", "codex", "devin", "antigravity-cli", "windsurf"}
@@ -54,15 +54,9 @@ class Scope:
         return self.roots.get(locate(cwd, self.known))
 
     def location(self, cwd, name):
-        if (
-            not isinstance(name, str)
-            or not name
-            or not name.isprintable()
-            or len(name) > 640
-            or ".." in Path(name).parts
-        ):
+        path = recorded_path(cwd, name)
+        if not path or len(name) > 640:
             return
-        path = os.path.normpath(os.path.join(cwd or "", name))
         key = self.checkout(path)
         if not key or PRIVATE.search(path):
             return
@@ -134,7 +128,12 @@ def cmem_turns(m, scope, cutoff):
         if sid in active:
             turns[active.pop(sid)]["stop"] = t
         order[sid] += 1
-        if agent or not short_request(text) or len(text) < 10 or not n:
+        if (
+            agent not in (None, "")
+            or not short_request(text)
+            or len(text) < 10
+            or not n
+        ):
             continue
         if (sid, n) in turns:
             turns[(sid, n)]["skip"] = True

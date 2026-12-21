@@ -23,7 +23,7 @@ from portfolio import BASE, PLAN, api_state, reason
 from portrait import architecture, infer_domains, installed, inventory_edges, timeline
 from practice import PRIVATE, signals
 from profile_graph import Staging, database, identifier, review_scope
-from scope import private_config
+from scope import private_config, recorded_path
 from signals import RULES, locate, memory
 
 DEST = HOME / "personal"
@@ -434,6 +434,7 @@ def gather(
         }
     files = defaultdict(set)
     omit = set()
+    unresolved = set()
     absolute = defaultdict(set)
     examples = {}
     possible = defaultdict(set)
@@ -444,12 +445,22 @@ def gather(
     ):
         is_absolute = bool(path and os.path.isabs(path))
         cwd = mids.get(mid, (None, None))[1]
-        if path and not os.path.isabs(path) and cwd:
-            path = os.path.normpath(os.path.join(cwd, path))
+        raw = path
+        path = recorded_path(cwd, raw)
+        if not path:
+            possible_view.discard(ids.get(mid))
+            unresolved.add(oid)
+            if (
+                scoped
+                or patterns
+                or not raw
+                or SENSITIVE.search(raw)
+                or private_config(Path(raw))
+            ):
+                omit.add(oid)
+            continue
         if possible_view and match(path) != mids.get(mid, (None,))[0]:
             possible_view.discard(ids.get(mid))
-        if not path:
-            continue
         if (
             SENSITIVE.search(path)
             or private_config(Path(path))
@@ -510,9 +521,24 @@ def gather(
             or (scoped and mid not in mids)
             or (mid and mid in skipped)
             or excluded(proj)
-            or kind in ("sensitive", "security_note")
+            or kind
+            not in (
+                "decision",
+                "bugfix",
+                "feature",
+                "refactor",
+                "change",
+                "discovery",
+                "gotcha",
+                "pattern",
+                "problem-solution",
+            )
             or not ts
+            or ts > now
         ):
+            possible_view.discard(ids.get(mid))
+            continue
+        if title and (SENSITIVE.search(title) or PRIVATE.search(title)):
             possible_view.discard(ids.get(mid))
             continue
         day = date(ts)
@@ -546,6 +572,9 @@ def gather(
         if targets:
             linked += 1
             method = "file"
+        elif oid in unresolved:
+            # A non-literal file cannot establish activity in the starting folder.
+            method = "unknown"
         elif tool.get(oid):
             if len(tool[oid]) == 1 and (
                 session_project is None or session_project in tool[oid]
@@ -559,6 +588,13 @@ def gather(
             method = "session"
         else:
             method = "unknown"
+        if oid in unresolved:
+            methods["unplacedPaths"] += 1
+            if targets:
+                methods["mixedPaths"] += 1
+            # Other literal files may still be charted separately in the wider
+            # portfolio. A mixed record cannot supply a title or a session link.
+            title = None
         if method == "file" and unique.get(mid) == 1:
             example = None
             if (
@@ -753,21 +789,31 @@ def gather(
             if sid in sessions and stamp:
                 bounds[sid].append(stamp)
     turn = optional("user_prompts", "prompt_number")
-    for sid, pid, text, at, num in select(
-        f"select session_db_id,id,substr(prompt_text,1,601),{timestamp},{turn} from user_prompts",
+    # SessionStore writes '' for the main thread. NULL means legacy or unknown
+    # attribution. Nonempty child IDs can bound turns but cannot supply goals.
+    capture = Counter()
+    latest_request = 0
+    for sid, pid, text, at, num, legacy_marker in select(
+        f"select session_db_id,id,substr(prompt_text,1,4001),{timestamp},{turn},submitted_by_agent_id is null from user_prompts",
         "session_db_id",
         sessions,
         (" and " if scoped else " where ")
-        + "submitted_by_agent_id is null order by id desc",
+        + "coalesce(submitted_by_agent_id,'')='' order by id desc",
     ):
-        if possible_view and (not text or PRIVATE.search(text)):
+        if possible_view and (not text or len(text) > 4000 or PRIVATE.search(text)):
             possible_view.discard(sid)
-        if sid not in sessions or not short_request(text):
+        if sid not in sessions or (at and at > now):
+            continue
+        if not short_request(text):
+            if text and len(text) > 600 and short_request(text[:600]):
+                insight.brief(sid, num, at, pid, text)
             continue
         normalized = " ".join(text.casefold().split())
         if (sid, normalized) in seen:
             continue
         seen.add((sid, normalized))
+        capture["legacy" if legacy_marker else "main"] += 1
+        latest_request = max(latest_request, at or 0)
         request_sessions.add(sid)
         for label, sign in signals(normalized).items():
             if stage:
@@ -815,7 +861,9 @@ def gather(
             or (scoped and mid not in mids)
             or excluded(proj)
             or evaluation(proj)
+            or PRIVATE.search(request or "")
         ):
+            possible_view.discard(ids.get(mid))
             continue
         summaries += 1
         for rule, t in rules:
@@ -903,6 +951,11 @@ def gather(
     }
     return {
         "requests": requests,
+        "promptCoverage": {
+            "legacy": capture["legacy"],
+            "main": capture["main"],
+            "last": date(latest_request) if latest_request else None,
+        },
         "insights": insight.finish(projects, stage, bounds),
         "provenance": methods,
         "agreement": corroboration,
@@ -1092,6 +1145,30 @@ def empty_history():
     }
 
 
+def relate_checkouts(roots, blocked, projects, stage):
+    """Record physical containment once per pair. A blocked ancestor breaks the chain."""
+    boundaries = set(roots) | blocked
+    contained = set()
+    for checkout, child in roots.items():
+        parent = locate(str(Path(checkout).parent), boundaries)
+        if parent not in roots or roots[parent] == child:
+            continue
+        contained.add((roots[parent], child))
+    for parent, child in sorted(contained):
+        container, item = projects[parent], projects[child]
+        container.setdefault("children", []).append(child)
+        item.setdefault("parents", []).append(parent)
+        stage.add(
+            "index",
+            container["key"],
+            container["key"],
+            "contains checkout of",
+            item["key"],
+            basis="nested repositories",
+            at=1000 * min(container.get("checked", 0), item.get("checked", 0)),
+        )
+
+
 def build(
     local_only=False,
     folders=None,
@@ -1113,7 +1190,7 @@ def build(
     active=lambda: True,
 ):
     from affinity import impact_map
-    from insights import citations
+    from insights import citations, recurring_pairs
 
     if viewer_port is not None and (
         type(viewer_port) is not int or not 1 <= viewer_port <= 65535
@@ -1256,6 +1333,7 @@ def build(
                 graph.execute("delete from metadata where key like 'pair/%'")
             stage = Staging(graph)
             inventory_edges(stage, projects)
+            relate_checkouts(roots, blocked, projects, stage)
             if github_reviews:
                 from reviews import link
 
@@ -1356,6 +1434,7 @@ def build(
             }
             stats["asOf"] = snapshot_at
             stats["graph"] = stage.finish(snapshot_at)
+            stats["practicePairs"] = recurring_pairs(graph, snapshot_at)
             stats["citations"] = citations(graph, projects, stats, routes)
             if routes and any("viewer" in item for item in stats["citations"].values()):
                 stats["viewerPort"] = viewer_port

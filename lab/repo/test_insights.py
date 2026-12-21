@@ -200,3 +200,90 @@ class Insights(unittest.TestCase):
         self.assertEqual(rows["p8"]["signals"], [["Visual review", -1]])
         self.assertNotIn("fingerprint", json.dumps(rows))
         self.assertNotIn("session", json.dumps(citations(self.c, self.ps, stats)))
+
+    def test_long_brief_has_only_controlled_topics_and_a_verified_turn(self):
+        from insights import goal_terms
+
+        text = "My top priority is improving onboarding and reliability.\n\n" + (
+            "unrelated sensitive example " * 30
+        )
+        self.e.brief(1, 1, self.at, 22, text)
+        self.e.observe(1, 1, self.at + 1, 27, {0}, "change")
+        result = self.finish({1: [self.at]})
+        self.assertEqual(
+            result["briefs"],
+            [
+                [
+                    22,
+                    profile_graph.date(self.at),
+                    ["Reliability", "New users"],
+                    [[0, 27]],
+                ]
+            ],
+        )
+        self.assertFalse(result["requests"])
+        self.assertNotIn("unrelated", json.dumps(result) + "".join(self.c.iterdump()))
+        self.assertNotIn("requested", "".join(self.c.iterdump()))
+        self.assertFalse(goal_terms("Not " + text))
+        self.assertFalse(goal_terms(text + " private key"))
+        self.assertFalse(goal_terms(text + "<private>"))
+        self.assertFalse(goal_terms(text + "a" * 5000))
+
+    def test_keep_competing_candidates_for_mixed_goal_turn(self):
+        self.e.brief(
+            1,
+            1,
+            self.at,
+            22,
+            "Our goal is better testing.\n\n" + "Further context " * 45,
+        )
+        for i in (0, 1):
+            self.e.observe(1, 1, self.at + i + 1, i + 1, {i}, "change")
+        self.assertEqual(self.finish({1: [self.at]})["briefs"][0][-1], [[0, 1], [1, 2]])
+
+    def test_pair_counts_include_both_orders_but_drop_mixed_votes(self):
+        from insights import recurring_pairs
+
+        for sid in range(1, 5):
+            for k, kind in enumerate(("ABA", "BA", "AB", "BAA")[sid - 1]):
+                self.stage.add(
+                    "prompt",
+                    10 * sid + k,
+                    "self",
+                    "requested",
+                    kind,
+                    sid,
+                    self.at + k,
+                    -1 if (sid, k) == (4, 2) else 1,
+                )
+        self.stage.add("prompt", 70, "self", "requested", "B", 2, self.now + 1, -1)
+        self.finish()
+        [pair] = recurring_pairs(self.c, self.now)
+        self.assertEqual(
+            [pair[k] for k in ("a", "b", "count", "ab", "ba")], ["A", "B", 3, 2, 2]
+        )
+        self.assertEqual({r[1] for r in pair["examples"]}, {"10", "21", "30"})
+
+    def test_checkout_relationships_stop_at_the_nearest_boundary(self):
+        from personal import relate_checkouts
+
+        projects = self.ps + [{"key": "blocked parent"}, {"key": "indirect"}]
+        roots = {
+            "/root": 0,
+            "/root/child": 1,
+            "/root/copy": 1,
+            "/root/excluded/nested": 2,
+            "/root/child/descendant": 3,
+        }
+        relate_checkouts(roots, {"/root/excluded"}, projects, self.stage)
+        self.assertEqual(projects[0]["children"], [1])
+        self.assertEqual(projects[1]["children"], [3])
+        self.assertEqual(projects[3]["parents"], [1])
+        self.assertNotIn("parents", projects[2])
+        self.finish()
+        self.assertEqual(
+            self.c.execute(
+                "select count(*) from evidence where relation='contains checkout of'"
+            ).fetchone()[0],
+            2,
+        )

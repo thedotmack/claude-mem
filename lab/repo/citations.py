@@ -1,7 +1,12 @@
 """Stream successful same-turn reads cited by Claude. Never retain message contents."""
 
-import json, os, hashlib, re
+import hashlib
+import json
+import os
+import re
+
 from context import usable
+from scope import recorded_path
 from signals import locate
 
 
@@ -54,7 +59,7 @@ def cited(path, selected):
                     args = block.get("input")
                     name = args.get("file_path") if isinstance(args, dict) else None
                     if isinstance(name, str) and isinstance(block.get("id"), str):
-                        full = os.path.normpath(os.path.join(cwd, name))
+                        full = recorded_path(cwd, name)
                         if locate(full, selected) == root:
                             reads[block["id"]] = os.path.relpath(full, root)
                 elif block.get("type") == "text" and isinstance(block.get("text"), str):

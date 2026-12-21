@@ -9,7 +9,7 @@ from unittest.mock import Mock
 
 import activity
 import runtime
-from preference_eval import available, reevaluate
+from preference_eval import available, evaluate, reevaluate
 from profile_graph import DAY, initialize
 
 
@@ -78,6 +78,23 @@ class PrivateRuntime(unittest.TestCase):
         self.assertEqual(reevaluate(session, {"Visual review"}), {"Visual review"})
         self.assertFalse(reevaluate(list(reversed(session)), {"Visual review"}))
         self.assertFalse(reevaluate(session[:1], {"Visual review"}))
+
+    def test_topic_only_control_includes_the_cost_of_broad_suggestions(self):
+        rows = [
+            [
+                (DAY, 1, "design the page", {}),
+                (2 * DAY, 2, "show screenshots", {"Visual review": 1}),
+            ],
+            [(3 * DAY, 3, "design another screen", {})],
+        ]
+        scores = evaluate(rows)
+        for result in scores.values():
+            self.assertEqual(result["topic_only_positive"], 1)
+            self.assertEqual(result["all_topic_opening_offers"], 2)
+            self.assertEqual(result["all_topic_anytime_offers"], 2)
+            self.assertEqual(result["topic_only_candidates"], 1)
+            self.assertEqual(result["topic_opening_with_followup"], 1)
+            self.assertFalse(result["candidate_anytime"])
 
     def test_cleanup_only_new_temporary_install(self):
         source = Path(__file__).resolve().parent

@@ -571,7 +571,9 @@
             : receipt.via === "checkout"
               ? "This record names a path in the current index. The file may have changed since the observation."
               : isPrompt
-                ? "A short, non-agent request matched a tracked phrase. A request can be specific to one task. The prompt text stays in the source database."
+                ? receipt.brief
+                  ? "A longer request paired goal wording with these topics. Long messages can include quotations and may be truncated. The projects below had nearby file activity. Check the original before assigning a goal to a project."
+                  : "This short request came from the main thread or a legacy record with unknown authorship. Automation may appear here. The prompt text stays in the source database."
                 : method ||
                   "This observation’s title matched a tracked topic. A topic match alone does not establish a project.",
         linked = (keys) =>
@@ -586,7 +588,7 @@
             )
             .join(" "),
         title =
-          D.titles && receipt.projects?.length === 1
+          !isPrompt && D.titles && receipt.projects?.length === 1
             ? Object.values(P[receipt.projects[0]].claims || {})
                 .flat()
                 .find((row) => row[0] === ref)?.[3]
@@ -1272,7 +1274,13 @@
             esc(w.last) +
             " · " +
             n(p.requestCount || 0) +
-            ' short requests linked across the full sample.</p><button class="tint" data-brief="' +
+            " short requests linked across the full sample.</p>" +
+            (p.children?.length
+              ? "<p>This workspace contains " +
+                n(p.children.length) +
+                " indexed projects. Check the specific checkout before choosing where to resume.</p>"
+              : "") +
+            '<button class="tint" data-brief="' +
             i +
             '">Build a brief →</button> ' +
             go(i, "Check evidence"),
@@ -1302,6 +1310,127 @@
             '<p>These patterns can guide a conversation. They never grant permissions.</p><button class="tint" id="seePatterns">Review preferences ↓</button>',
         ),
       );
+    }
+    function goalExcerpt([id, day, topics, matches]) {
+      return (
+        '<div class="line goal"><small>' +
+        esc(day) +
+        " · Prompt " +
+        cite("p" + id) +
+        "</small><h3>" +
+        esc(topics.join(" · ")) +
+        "</h3><p>" +
+        (matches.length > 1
+          ? "More than one project had file activity in this turn. Choose where to pick up."
+          : matches.length === 1
+            ? "One project matched the eligible file references in this turn. Check the match before resuming."
+            : "No clear match to a small set of projects in this turn.") +
+        "</p>" +
+        matches
+          .map(
+            ([i, oid]) =>
+              "<p>" +
+              go(i, P[i].name) +
+              " " +
+              cite("o" + oid, "File evidence #" + oid) +
+              ' <button class="tint" data-brief="' +
+              i +
+              '">Build a brief →</button></p>',
+          )
+          .join("") +
+        "</div>"
+      );
+    }
+    function goalPanel(all = false) {
+      const items = D.insights?.briefs;
+      if (!items?.length) return "";
+      return card(
+        '<div class="tag">Goal wording · Check the source</div><h2>' +
+          (all
+            ? "Topics near stated goals"
+            : "What did you want to carry forward?") +
+          "</h2>" +
+          items
+            .slice(0, all ? 8 : 1)
+            .map(goalExcerpt)
+            .join("") +
+          "<p><small>Only the topic labels are kept from the passage. A long brief can quote someone else or describe an earlier aim. A file link means activity within an hour, before the next recorded prompt.</small></p>" +
+          (!all && items.length > 1
+            ? nav("History", "Check earlier goal wording")
+            : ""),
+      );
+    }
+    function combinedPatterns(all = false) {
+      const eligible = (name) =>
+        profiles[name] && !profiles[name].paused && accepted(name) !== false;
+      const pairs = (D.practicePairs || []).filter(
+        ({ a, b }) => eligible(a) && eligible(b),
+      );
+      if (!pairs.length) return "";
+      return card(
+        '<div class="tag">Work habits · Observed together</div><h2>Which requests appear together?</h2><p>Of ' +
+          n(D.requestSessions) +
+          " sessions with short requests, these combinations occurred in at least three.</p>" +
+          pairs
+            .slice(0, all ? pairs.length : 3)
+            .map(({ a, b, count, ab, ba, examples }, i) => {
+              if (profiles[a].frequency > profiles[b].frequency) {
+                [a, b] = [b, a];
+                [ab, ba] = [ba, ab];
+              }
+              return (
+                "<details " +
+                (i ? "" : "open ") +
+                'class="line patternPair"><summary>' +
+                esc(a) +
+                " + " +
+                esc(b) +
+                " · " +
+                n(count) +
+                "</summary><p><b>" +
+                n(count) +
+                " of " +
+                n(profiles[a].frequency) +
+                "</b> sessions asking for “" +
+                esc(a) +
+                "” also asked for “" +
+                esc(b) +
+                "”. The latter appeared in " +
+                n(profiles[b].frequency) +
+                " sessions overall.</p><p>In " +
+                n(ab) +
+                ", the first request preceded the second. In " +
+                n(ba) +
+                ", the reverse happened. Both can happen in one session.</p>" +
+                examples
+                  .map(
+                    ([day, id, other]) =>
+                      "<p><small>" +
+                      esc(day) +
+                      " · " +
+                      [...new Set([id, other])]
+                        .map((r) => cite("p" + r))
+                        .join(" + ") +
+                      "</small></p>",
+                  )
+                  .join("") +
+                "</details>"
+              );
+            })
+            .join("") +
+          "<p><small>Sessions with opposing requests for either practice are excluded from the overlap. Long sessions have more chances to match. No standing permission is implied.</small></p>" +
+          (all || pairs.length <= 3
+            ? ""
+            : nav(
+                "Workflow",
+                "Explore all " + n(pairs.length) + " combinations",
+              )),
+      );
+    }
+    function continuityPanel() {
+      const goal = goalPanel(),
+        pairs = combinedPatterns();
+      return goal && pairs ? grid(goal, pairs) : goal || pairs;
     }
     function requestTrends() {
       const v = D.insights;
@@ -1604,6 +1733,7 @@
               ],
         ]) +
         linkedActivity(true) +
+        goalPanel(true) +
         requestTrends() +
         sequences() +
         grid(
@@ -2036,6 +2166,52 @@
           canPin: true,
         });
       }
+      for (const [id, day, topics, matches] of D.insights?.briefs || []) {
+        if (
+          matches.length !== 1 ||
+          P[matches[0][0]] !== p ||
+          edits[matches[0][1]]?.action === "hide"
+        )
+          continue;
+        items.push({
+          prompt: id,
+          day,
+          kind: "Goal wording to verify",
+          label:
+            topics.join(", ") +
+            ". Check whether these topics are still in scope.",
+          source:
+            "Prompt #" +
+            id +
+            " · " +
+            day +
+            " · File evidence #" +
+            matches[0][1] +
+            " in the same turn",
+          weight: 3,
+        });
+      }
+      const c = p.reviews?.counts;
+      if (c?.merged) {
+        items.push({
+          kind: "Review history",
+          label:
+            n(c.before || 0) +
+            " of " +
+            n(c.merged) +
+            " sampled merged requests by this account had another account’s review before merge. " +
+            n(c.onlyBot || 0) +
+            " had only bot reviews on record. Check the current project rules.",
+          source:
+            "GitHub · " +
+            n(c.sample || 0) +
+            " of " +
+            n(p.reviews.total) +
+            " requests sampled · " +
+            date(D.reviewSamples.at / 1000),
+          weight: 2,
+        });
+      }
       for (const [id, day, topics] of p.decisions || []) {
         if (
           items.some((item) => item.id === id) ||
@@ -2181,9 +2357,11 @@
               "<br><small>" +
               esc(item.source) +
               "</small></span></label>" +
-              (item.id && D.citations?.["o" + item.id]
-                ? cite("o" + item.id, "Inspect #" + item.id)
-                : ""),
+              (item.prompt
+                ? cite("p" + item.prompt, "Inspect prompt #" + item.prompt)
+                : item.id && D.citations?.["o" + item.id]
+                  ? cite("o" + item.id, "Inspect #" + item.id)
+                  : ""),
           )
           .join("");
       const second =
@@ -2258,6 +2436,7 @@
           ["Code connections", n(D.links), "Pairs across all checkouts"],
         ]) +
         focusPanel() +
+        continuityPanel() +
         linkedActivity() +
         grid(
           card(
@@ -2437,6 +2616,29 @@
         esc(projectStage(p)) +
         "</span></p>" +
         openMap(selected, "Explore source files") +
+        (p.parents?.length || p.children?.length
+          ? '<details id="relatedCheckouts"><summary>Related checkouts</summary><p>This is where the folders live. A nested repository can have its own history and purpose.</p>' +
+            (p.parents?.length
+              ? "<h3>Parent workspaces</h3>" +
+                p.parents.map((i) => go(i, P[i].name)).join(" ")
+              : "") +
+            (p.children?.length
+              ? "<h3>Nested projects · " +
+                n(p.children.length) +
+                "</h3>" +
+                p.children
+                  .slice()
+                  .sort(
+                    (a, b) =>
+                      (P[b].recentRequestSessions || 0) -
+                        (P[a].recentRequestSessions || 0) ||
+                      P[a].name.localeCompare(P[b].name),
+                  )
+                  .map((i) => go(i, P[i].name))
+                  .join(" ")
+              : "") +
+            "</details>"
+          : "") +
         taskExamples(p) +
         sampled(p) +
         reviewExamples(p) +
@@ -2887,6 +3089,7 @@
               )
               .join(""),
         ) +
+        combinedPatterns(true) +
         grid(
           card("<h2>Recorded tools</h2>" + bars(rank(D.tools))),
           card(
@@ -2967,6 +3170,26 @@
                   " records from parent folders"
                 : "") +
               ". Counts use included rows. Portfolio mode also shows available totals. Exclusions, sensitive categories, missing session links and prompt filters affect these counts. Synced history and automated runs may appear. No raw messages, command text or source bodies are embedded.</p>" +
+              (D.promptCoverage
+                ? '<p id="promptCoverage"><b>Short requests</b> · ' +
+                  n(D.promptCoverage.main) +
+                  " marked as main thread, " +
+                  n(D.promptCoverage.legacy) +
+                  " older or unattributed. Repeats count once per session. Named subagents are excluded. " +
+                  (D.promptCoverage.last
+                    ? "Latest qualifying request " +
+                      esc(D.promptCoverage.last) +
+                      ". "
+                    : "") +
+                  "Long messages contribute only separate goal topics, never votes for a working preference.</p>"
+                : "") +
+              (D.provenance?.unplacedPaths
+                ? '<p id="unplacedPaths">' +
+                  n(D.provenance.unplacedPaths) +
+                  " records contained unresolved paths such as home shorthand. " +
+                  n(D.provenance.mixedPaths || 0) +
+                  " also had a separate literal project file. Only those literal paths count as file evidence. These records supply no titles or viewer links.</p>"
+                : "") +
               feedback("coverage"),
           ),
           card(

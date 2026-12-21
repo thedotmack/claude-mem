@@ -38,7 +38,7 @@ def episodes(m, patterns, all_roots, allowed_roots, until=2**62):
     groups = defaultdict(list)
     for sid, pid, ts, text in m.execute("""
         select session_db_id,id,created_at_epoch,substr(prompt_text,1,601) from user_prompts
-        where submitted_by_agent_id is null and created_at_epoch>1000000000000
+        where coalesce(submitted_by_agent_id,'')='' and created_at_epoch>1000000000000
         order by created_at_epoch,id"""):
         if sid not in active or ts >= until or not short_request(text):
             continue
@@ -74,11 +74,13 @@ def available(sessions, at, limit, received=None):
     return rows
 
 
-def reevaluate(rows, history):
+def reevaluate(rows, history, *, include_last=False):
     """Can a relevant signal be recognized on an earlier turn before it was requested?"""
     issued = set()
     blocked = set()
-    for at, _, q, tags in rows[:-1]:
+    # A live policy cannot know which turn is the last. Count additional
+    # exposure separately even when there is no way to grade the response.
+    for at, _, q, tags in rows if include_last else rows[:-1]:
         blocked.update(tags)
         for label in history - issued - blocked:
             if applicable(label, q):
@@ -102,22 +104,37 @@ def evaluate(sessions, received=None):
                     later[label].add(sign)
         positive = {k for k, v in later.items() if v == {1}}
         contrary = {k for k, v in later.items() if -1 in v}
+        topic_only = reevaluate(session, set(PRACTICES))
+        all_topic = reevaluate(session, set(PRACTICES), include_last=True)
+        timely = {k for k in PRACTICES if applicable(k, request)}
         for limit in WINDOWS:
             score = results[limit]
             score["sessions"] += 1
-            if len(session) < 2:
-                continue
-            score["followups"] += 1
-            score["later_requests"] += len(positive)
-            score["later_contrary"] += len(contrary)
             history = available(sessions[:i], at, limit, received)
             supported = {
                 k
                 for k, v in preference_summary(history, {}, at).items()
                 if v["supported"]
             }
-            timely = {k for k in PRACTICES if applicable(k, request)}
             candidate = supported & timely
+            score["all_topic_anytime_offers"] += len(all_topic)
+            score["all_anytime_offers"] += len(all_topic & supported)
+            score["all_opening_offers"] += len(candidate)
+            score["opening_without_followup"] += (
+                len(candidate) if len(session) < 2 else 0
+            )
+            score["all_topic_opening_offers"] += len(timely)
+            if len(session) < 2:
+                continue
+            score["topic_opening_with_followup"] += len(timely)
+            score["topic_only_candidates"] += len(topic_only)
+            score["topic_only_positive"] += len(topic_only & positive)
+            score["topic_only_contrary"] += len(topic_only & contrary)
+            score["topic_only_unresolved"] += len(topic_only - positive - contrary)
+            score["topic_only_sessions"] += bool(topic_only & positive)
+            score["followups"] += 1
+            score["later_requests"] += len(positive)
+            score["later_contrary"] += len(contrary)
             score["covered_if_unfiltered"] += len(supported & positive)
             score["topics_matching_later_requests"] += len(timely & positive)
             delayed = reevaluate(session, supported)
@@ -152,6 +169,8 @@ def evaluate(sessions, received=None):
                 score["stable_matches"] += len(valid & timely & positive)
                 score["stable_reviewed"] += len(proposed)
                 score["stable_anytime"] += len(proposed & positive)
+                score["stable_contrary"] += len(proposed & contrary)
+                score["stable_unknown"] += len(proposed - positive - contrary)
                 score["stable_sessions"] += 1
     return {
         str(k): dict(

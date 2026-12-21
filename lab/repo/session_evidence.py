@@ -9,7 +9,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
-from scope import eligible
+from scope import eligible, recorded_path
 
 RUNNERS = {
     "pytest": "Python tests",
@@ -47,9 +47,10 @@ def command(text):
 
 
 def relative(root, cwd, value):
-    if not isinstance(value, str) or not value:
+    full = recorded_path(cwd, value)
+    if not full:
         return
-    path = Path(os.path.normpath(os.path.join(cwd, value)))
+    path = Path(full)
     if path.is_relative_to(root) and eligible(path.relative_to(root)):
         return str(path.relative_to(root))
 

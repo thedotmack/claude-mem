@@ -1,7 +1,12 @@
 """Private, checkout-scoped links from earlier work. No prompt bodies are retained."""
 
-import hashlib, json, os, time, math
+import hashlib
+import json
+import math
+import os
+import time
 from collections import Counter
+
 from postings import terms
 
 
@@ -123,8 +128,9 @@ def hints(label, rows):
 
 def absorb(c, m, selected):
     """Reconcile eligible past edits from local memory without copying the prompts."""
-    from signals import locate
     from context import usable
+    from scope import recorded_path
+    from signals import locate
 
     updates = []
     for oid, q, cwd, modified in m.execute("""
@@ -138,7 +144,7 @@ def absorb(c, m, selected):
         for file in json.loads(modified):
             if not isinstance(file, str) or not file:
                 continue
-            full = os.path.normpath(os.path.join(cwd or "", file))
+            full = recorded_path(cwd, file)
             root = locate(full, selected)
             if root:
                 updates.append((root, str(oid), q, os.path.relpath(full, root)))
@@ -219,9 +225,10 @@ def timeline(c, root):
 
 
 def summarize(c, root):
-    from pathlib import Path
-    from indexer import safe
     import re
+    from pathlib import Path
+
+    from indexer import safe
 
     base = Path(root)
     head, latest, history, checked = c.execute(
