@@ -437,6 +437,9 @@ def citations(c, projects, stats, routes=None):
         for ref in v["examples"] + v["conflicts"]:
             entry("p", ref)
 
+    # Never join a citation to the file map by relative name alone. Rebuild
+    # positions from stable keys so reordering a map cannot redirect a link.
+    file_positions = {}
     for kind, source in (("o", "observation"), ("p", "prompt")):
         # Range lookups on the evidence primary key avoid a query per source row.
         for ref, subject, relation, target, sid, at, sign, basis in c.execute(
@@ -451,6 +454,20 @@ def citations(c, projects, stats, routes=None):
             if relation == "recorded" and subject in positions:
                 item.update(kind=target, basis=basis, editable=True)
                 connect(item, "projects", positions[subject])
+            elif relation == "file in selected checkout" and subject in positions:
+                index = positions[subject]
+                project = projects[index]
+                if index not in file_positions:
+                    view = project.get("map", {})
+                    file_positions[index] = {
+                        identifier("file", subject + "/" + name): j
+                        for j, name in enumerate(view.get("files", ()))
+                        if view.get("state") == "ready"
+                        and project.get("scope") != "remote"
+                    }
+                offset = file_positions[index].get(target)
+                if offset is not None:
+                    connect(item, "locations", [index, offset])
             elif relation == "requested":
                 connect(item, "signals", [target, sign])
             elif relation in ("about", "priority wording near"):

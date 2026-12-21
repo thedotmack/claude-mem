@@ -247,7 +247,15 @@ async function verify(browser, width, bundle) {
     /Observation #1/,
   );
   assert.match(await page.locator("#receipt").innerText(), /subtitle/);
+  const mapped = page.locator("#receipt .mappedFiles [data-map]");
+  assert.match(await mapped.innerText(), /adapter.py/);
+  await mapped.click();
+  assert.equal(await page.locator("#receipt").isVisible(), false);
+  assert.equal(await page.locator("#fileCard h2").first().innerText(), "adapter.py");
+  await page.locator('#fileCard [data-cite="o1"]').click();
+  assert.match(await page.locator("#receiptName").innerText(), /Observation #1/);
   await page.keyboard.press("Escape");
+  await tab("Decisions");
   await detail.locator("[data-start]").click();
   assert.equal(await page.locator(".resumeBox:checked").count(), 1);
   assert.match(await page.inputValue("#resumeOutput"), /duplicate entries/);
@@ -379,6 +387,12 @@ async function verify(browser, width, bundle) {
         { ...linked, name: "Public", private: false },
       ],
     };
+    // An older receipt may have a same-named path, with no checkout proof.
+    const receipt = portfolio.citations.o1;
+    delete receipt.locations;
+    const decision = portfolio.decisionHistory.items.find((item) => item.ref === 1);
+    decision.origin = "linked";
+    decision.matched = [];
     await page.goto(address + "#/profile/portfolio");
     const privateButton = page.locator("[data-private=repeated]");
     await privateButton.waitFor();
@@ -403,6 +417,15 @@ async function verify(browser, width, bundle) {
     assert.equal(await page.locator("#detail h2").count(), 0);
     assert.equal(page.url(), address + "#/profile/portfolio/projects");
     await fits();
+    await tab("Decisions");
+    await page.locator("#decisionResults [data-decision]").first().click();
+    assert.equal(await detail.locator("[data-map]").count(), 0);
+    await detail.locator("[data-cite]").first().click();
+    assert.equal(await page.locator("#receipt [data-map]").count(), 0);
+    await page.keyboard.press("Escape");
+    await tab("Files");
+    await page.locator("#fileMatches button").first().click();
+    assert.equal(await page.locator('#fileCard [data-cite="o1"]').count(), 0);
     assert.equal(reads, 10);
     assert.equal(edits.length, 4);
   }

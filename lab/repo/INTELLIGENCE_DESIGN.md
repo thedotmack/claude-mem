@@ -67,6 +67,12 @@ A project can have many active and historical copies. A project and filename mat
 
 The interactive view distinguishes records from the selected checkout, another indexed copy and a registered worktree. For a same-checkout path, verify file type, symlinks, mtime, inode and size against the index at generation time. No file content is needed for this test. A path match cannot prove that the code still follows an old decision. Neither this check nor a recorded reason can enable prompt delivery.
 
+### From an earlier request to the file map
+
+Matching a relative filename at display time can point a user to the wrong Git worktree. The profile now adds a graph relationship only when the recorded location resolves into the checkout used for that project’s map. Each mapped path must already pass the local file-map filters. Directory-only assignments, mixed checkouts, remote snapshots and records containing nonliteral paths cannot establish this link. The workspace uses its existing scoped file-event checks for enrolled parent-folder evidence.
+
+Store stable file keys in the graph and compute list positions when producing the snapshot. Verify the associated project before opening a file from a receipt or looking up receipts from the file map. A decision can also use the separate same-checkout metadata check. A path can be valid even if the old advice has expired. Hide withdraws the UI links. A refresh removes the underlying derived edges when a path, map, observation or permission is no longer eligible.
+
 ## Try continuity before sharing anything with a provider
 
 A private profile used to require opting into live recall to rehearse a prompt. The local trial now prepares the same dated episode links and Git relationships under `--profile-history --ranking continuity`. The saved settings have both recall and memory sharing off. An intentional terminal preview runs the selector against read-only indexes with a new session identity. It leaves future duplicate suppression intact and never calls a provider. The normal hook skips the runner when watching is also off. With background maintenance on, a restart check receives an empty input stream, and the client discards any output from that local-only run.

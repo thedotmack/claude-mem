@@ -632,6 +632,27 @@ export function mountProfile(root, D, options = {}) {
         "</button>"
       );
     }
+    function fileLocations(ref, receipt) {
+      if (!receipt || isHidden(ref) || receipt.projects?.length !== 1)
+        return [];
+      return (receipt.locations || []).filter(
+        ([i, j]) =>
+          i === receipt.projects[0] &&
+          P[i]?.scope !== "remote" &&
+          P[i]?.map?.state === "ready" &&
+          Number.isSafeInteger(j) &&
+          typeof P[i].map.files?.[j] === "string",
+      );
+    }
+    function mapButtons(ref, receipt) {
+      const rows = fileLocations(ref, receipt);
+      if (!rows.length) return "";
+      return (
+        '<div class="line mappedFiles"><b>In the selected checkout</b><p><small>These paths matched the file map when it was built. The contents may have changed.</small></p>' +
+        rows.map(([i, j]) => fileButton(i, j, P[i].map.files[j])).join("") +
+        "</div>"
+      );
+    }
     function inspect(key) {
       const receipt = D.citations?.[key];
       if (!receipt) return;
@@ -722,17 +743,11 @@ export function mountProfile(root, D, options = {}) {
         "<p>" +
         esc(explanation) +
         "</p>" +
-        (receipt.file ? "<p><code>" + esc(receipt.file) + "</code></p>" : "") +
-        (receipt.projects || []).map((i) => go(i, P[i].name)).join(" ") +
-        (receipt.file && receipt.projects?.length === 1
-          ? (() => {
-              const i = receipt.projects[0],
-                index = P[i].map?.files?.indexOf(receipt.file);
-              return index >= 0
-                ? fileButton(i, index, "Inspect this file’s connections")
-                : "";
-            })()
+        (receipt.file && !fileLocations(ref, receipt).some(([i, j]) => P[i].map.files[j] === receipt.file)
+          ? "<p>Recorded path<br><code>" + esc(receipt.file) + "</code></p>"
           : "") +
+        (receipt.projects || []).map((i) => go(i, P[i].name)).join(" ") +
+        (isPrompt ? "" : mapButtons(ref, receipt)) +
         (receipt.signals || [])
           .map(
             ([label, sign]) =>
@@ -1750,6 +1765,26 @@ export function mountProfile(root, D, options = {}) {
         ),
       );
     }
+    function latestRequest(p) {
+      if (!p.lastRequest) return "";
+      const [stamp, pid, at, oid] = p.lastRequest;
+      const prompt = D.citations?.["p" + pid];
+      const receipt = D.citations?.["o" + oid];
+      if (
+        isHidden(oid) || prompt?.at !== stamp || receipt?.at !== at ||
+        !prompt.next?.includes("o" + oid) || !(stamp < at && at <= D.asOf) ||
+        receipt.basis !== "file" || !receipt.projects?.includes(P.indexOf(p))
+      ) return "";
+      return (
+        '<div class="line lastTask"><b>Latest linked request</b><p>' +
+        cite("p" + pid, "Request #" + pid) + " → " +
+        cite("o" + oid, "File record #" + oid) + " · " + date(stamp / 1000) +
+        "</p>" +
+        (mapButtons(oid, receipt) ||
+          "<small>The project is known. No file in this checkout was verified for this request.</small>") +
+        "</div>"
+      );
+    }
     function taskExamples(p) {
       if (!p.work) return "";
       const w = p.work;
@@ -2545,13 +2580,13 @@ export function mountProfile(root, D, options = {}) {
         v.paths
           .map((path) => {
             const j = p.map?.files?.indexOf(path);
-            return j >= 0
+            return j >= 0 && v.origin === "selected" && v.matched?.includes(path)
               ? fileButton(v.project, j, path)
               : "<p><code>" +
                   esc(path) +
                   "</code><br><small>" +
                   (v.indexed.includes(path)
-                    ? "Path in the indexed checkout"
+                    ? "The selected index has this name. The recorded checkout or current file could not be matched."
                     : "Missing from the representative snapshot") +
                   "</small></p>";
           })
@@ -3304,6 +3339,7 @@ export function mountProfile(root, D, options = {}) {
               : "") +
             "</details>"
           : "") +
+        latestRequest(p) +
         taskExamples(p) +
         sampled(p) +
         reviewExamples(p) +
@@ -3514,7 +3550,11 @@ export function mountProfile(root, D, options = {}) {
         outgoing = m.imports.filter(([a]) => a === id).map(([, b]) => b),
         pairs = m.pairs.filter(([a]) => a === id),
         references = Object.entries(D.citations || {}).filter(
-          ([, v]) => v.file === name && v.projects?.includes(i),
+          ([key, v]) =>
+            key.startsWith("o") &&
+            fileLocations(Number(key.slice(1)), v).some(
+              ([project, position]) => project === i && position === id,
+            ),
         ),
         shared = [];
       for (const [j, , paths] of p.links) {

@@ -318,6 +318,33 @@ def viewer_routes(m, clients, candidates):
     return routes
 
 
+def local_maps(projects, representatives):
+    """Resolve only paths already included in a requested, current local file map."""
+    return {
+        i: set(p["map"]["files"])
+        for i, p in enumerate(projects)
+        if i in (representatives or {})
+        and p.get("scope") != "remote"
+        and p.get("map", {}).get("state") == "ready"
+    }
+
+
+def map_record(stage, project, oid, at, session, name):
+    # Store stable, project-relative keys. Ordinals belong only to a snapshot.
+    file = identifier("file", project["key"] + "/" + name)
+    stage.add(
+        "observation",
+        oid,
+        project["key"],
+        "file in selected checkout",
+        file,
+        session,
+        at,
+        basis="literal path in local map",
+    )
+    stage.add("index", file, file, "belongs to", project["key"], basis="tracked path")
+
+
 def gather(
     m,
     projects,
@@ -347,6 +374,9 @@ def gather(
     aliases = aliases or {}
     lookup = {**aliases, **roots}
     allowed = set(lookup) | blocked
+    maps = local_maps(projects, representatives) if stage else {}
+    mapped = defaultdict(set)
+    outside = set()
 
     @lru_cache(maxsize=30000)
     def match(path):
@@ -466,6 +496,16 @@ def gather(
             ):
                 omit.add(oid)
             continue
+        if maps:
+            index = match(path)
+            if index not in maps or locate(path, allowed) != representatives[index]:
+                outside.add(oid)
+            elif oid not in outside:
+                relative = os.path.relpath(path, representatives[index])
+                if relative in maps[index]:
+                    mapped[oid].add(relative)
+                    if len(mapped[oid]) > 12:
+                        outside.add(oid)
         if decisions and match(path) is None:
             ineligible.add(oid)
         if possible_view and match(path) != mids.get(mid, (None,))[0]:
@@ -618,6 +658,15 @@ def gather(
             # portfolio. A mixed record cannot supply a title or a session link.
             title = None
         if method == "file" and unique.get(mid) == 1:
+            if (
+                oid in mapped
+                and oid not in outside
+                and oid not in unresolved
+                and len(targets) == 1
+            ):
+                project = projects[next(iter(targets))]
+                for name in mapped.pop(oid):
+                    map_record(stage, project, oid, ts, ids[mid], name)
             example = None
             if (
                 titles
@@ -1060,7 +1109,16 @@ SOURCES = (
 
 
 def workspace_history(
-    c, m, stage, roots, projects, patterns, *, parents=False, checks=False
+    c,
+    m,
+    stage,
+    roots,
+    projects,
+    patterns,
+    *,
+    parents=False,
+    checks=False,
+    representatives=None,
 ):
     """Show the scoped evidence used for recall separately from directory aggregates."""
     import episodes
@@ -1075,6 +1133,7 @@ def workspace_history(
     per_session = defaultdict(set)
     dates = defaultdict(set)
     nodes = {}
+    maps = local_maps(projects, representatives)
     latest = int(time.time() * 1000)
     for row in episodes.records(
         m, latest, known, permitted, selected=set(roots), parent_history=parents
@@ -1097,6 +1156,8 @@ def workspace_history(
             dates[date(at)].add(oid)
             if via == "parent":
                 linked[i].add(oid)
+            if i in maps and representatives[i] == r and path in maps[i]:
+                map_record(stage, item, oid, at, session, path)
             file = identifier("file", item["key"] + "/" + path)
             nodes[file] = item["key"]
             stage.add(
@@ -1492,6 +1553,7 @@ def build(
                                 patterns,
                                 parents=parent_history,
                                 checks=validation_history,
+                                representatives=representatives,
                             )
                         stats["available"] = (
                             {

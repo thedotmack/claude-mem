@@ -450,6 +450,8 @@ In **Decisions**, type a topic or path. Filter by project, possible reason, late
 
 Run `.venv/bin/python -m unittest discover -s lab/repo -p test_decisions.py` for an isolated report, correction, refresh and removal test. To exercise browser interactions at two widths with no downloads, set `CMEM_TEST_PLAYWRIGHT` to an absolute installation of Playwright Core and `CMEM_TEST_CHROME` to your Chromium executable before the test.
 
+When the optional **Files** map is enabled, open a project's **Latest linked request** or a file-linked observation. **In the selected checkout** lists paths that also matched the local map. Choose a path to inspect imports, related changes and other evidence. A matching name in another worktree cannot create a link. The path can still have changed since that session. Rebuild an older report to add the checked links.
+
 ### Resume a task and correct the evidence
 
 Open **Memory → Profile → Resume**. Choose **Local workspace** if both profiles are available. Pick a project with file history. Under **“Continue where we left off.”**, select a record to see its file, date, role and source ID. Select **Inspect** for the evidence. Choosing an example leaves the draft and saved choices alone. The file list is a sample from the last scan. Live recall checks the current file and original source again. Separately approved titles or decisions can add context.

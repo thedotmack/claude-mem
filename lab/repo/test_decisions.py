@@ -190,6 +190,66 @@ class DecisionEvidence(unittest.TestCase):
         self.m.execute("insert into observation_files values('/repo/adapter.py',1)")
         self.assertEqual(rows(), [])
 
+    def test_file_map_links_require_the_same_checkout_and_a_current_map(self):
+        graph = sqlite3.connect(":memory:")
+        self.addCleanup(graph.close)
+        initialize(graph)
+
+        def collect(state="ready", scope="local", names=("adapter.py", "index.py")):
+            project = {
+                "key": "one",
+                "scope": scope,
+                "map": {"state": state, "files": list(names)},
+                "sessions": 0,
+                "evidence": [],
+                "observations": 0,
+                "direct": 0,
+                "prior": 0,
+                "recent": 0,
+            }
+            stage = Staging(graph)
+            with patch("personal.time.time", return_value=NOW / 1000):
+                stats = gather(
+                    self.m,
+                    [project],
+                    {"/repo": 0, "/copy": 0},
+                    set(),
+                    [],
+                    aliases={"/registered": 0},
+                    stage=stage,
+                    representatives={0: "/repo"},
+                )
+            stats["graph"] = stage.finish(NOW)
+            receipts = citations(graph, [project], stats)
+            return receipts["o1"].get("locations", []), stats["graph"]["updated"]
+
+        self.assertEqual(collect()[0], [[0, 0]])
+        self.assertNotIn("adapter.py", "".join(graph.iterdump()))
+        self.assertEqual(collect(names=("index.py", "adapter.py")), ([[0, 1]], 0))
+        self.assertEqual(collect(state="refresh")[0], [])
+        self.assertEqual(collect(scope="remote")[0], [])
+        self.assertEqual(collect(names=("index.py",))[0], [])
+        for root in ("/registered", "/copy", "/other"):
+            self.m.execute("update sdk_sessions set cwd=? where id=1", (root,))
+            self.assertEqual(collect()[0], [])
+
+        self.m.execute("update sdk_sessions set cwd='/repo' where id=1")
+        self.m.execute("insert into observation_files values('index.py',1)")
+        self.assertCountEqual(collect()[0], [[0, 0], [0, 1]])
+        for bad in (
+            "~/private.txt",
+            "/other/file.py",
+            "/copy/index.py",
+            "/registered/index.py",
+        ):
+            self.m.execute("insert into observation_files values(?,1)", (bad,))
+            self.assertEqual(collect()[0], [])
+            self.m.execute("delete from observation_files where path=?", (bad,))
+        self.m.execute(
+            "update observation_files set path='untracked.py' where observation_id=1"
+        )
+        self.assertEqual(collect()[0], [])
+
     def test_opt_in_provenance_and_retraction(self):
         with (
             closing(sqlite3.connect(":memory:")) as graph,
@@ -270,6 +330,23 @@ class DecisionEvidence(unittest.TestCase):
             subprocess.run(["git", "init", "-q"], cwd=root, env=env, check=True)
             (root / "adapter.py").write_text("def cursor(): pass\n")
             subprocess.run(["git", "add", "adapter.py"], cwd=root, env=env, check=True)
+            subprocess.run(
+                [
+                    "git",
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=fixture@example.invalid",
+                    "-c",
+                    "commit.gpgSign=false",
+                    "commit",
+                    "-qm",
+                    "Initial fixture",
+                ],
+                cwd=root,
+                env=env,
+                check=True,
+            )
             with closing(db(home / "reports")) as index:
                 scan(index, root)
             (home / "reports" / "workspace.json").write_text(
@@ -329,6 +406,8 @@ class DecisionEvidence(unittest.TestCase):
             self.assertIn(WHY, report.read_text())
             self.assertEqual(report.stat().st_mode & 0o777, 0o600)
             self.assertIn('"indexed":["adapter.py"]', report.read_text())
+            viewer = json.loads(report.with_name("viewer.json").read_text())["profile"]
+            self.assertEqual(viewer["citations"]["o1"]["locations"], [[0, 0]])
             if os.environ.get("CMEM_TEST_PLAYWRIGHT"):
                 subprocess.run(
                     [
