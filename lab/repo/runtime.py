@@ -36,6 +36,7 @@ FILES = tuple(
         "practice",
         "profile_graph",
         "recall",
+        "reviews",
         "scope",
         "session_evidence",
         "signals",

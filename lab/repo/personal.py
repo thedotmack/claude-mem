@@ -98,7 +98,14 @@ def safe(s):
 
 
 def inventory(
-    c, patterns, local_only=False, folders=None, include_extra=True, *, exact=False
+    c,
+    patterns,
+    local_only=False,
+    folders=None,
+    include_extra=True,
+    *,
+    exact=False,
+    review_targets=None,
 ):
     if local_only:
         plan = cat = {}
@@ -145,6 +152,12 @@ def inventory(
             continue
         if not k.isdecimal() or not safe(v["name"]):
             continue
+        if (
+            review_targets is not None
+            and r["owner"]["login"] == login
+            and isinstance(r.get("node_id"), str)
+        ):
+            review_targets[k] = (state["uid"], r["node_id"])
         approved[k] = {
             "name": v["name"],
             "private": r["private"],
@@ -1095,6 +1108,7 @@ def build(
     validation_history=False,
     viewer_port=None,
     file_map=False,
+    github_reviews=False,
     write=False,
     active=lambda: True,
 ):
@@ -1111,9 +1125,21 @@ def build(
     with lock_path.open("a") as lock, closing(read(HOME / "map.sqlite")) as c:
         fcntl.flock(lock, fcntl.LOCK_EX)
         c.execute("begin")
+        review_targets = {} if github_reviews else None
         rows, groups, blocked, total = inventory(
-            c, patterns, local_only, folders, include_extra, exact=exact
+            c,
+            patterns,
+            local_only,
+            folders,
+            include_extra,
+            exact=exact,
+            review_targets=review_targets,
         )
+        review_stats = None
+        if github_reviews:
+            from reviews import collect
+
+            review_stats = collect(review_targets, rows, int(time.time() * 1000))
         projects = []
         samples = []
         roots = {}
@@ -1230,6 +1256,10 @@ def build(
                 graph.execute("delete from metadata where key like 'pair/%'")
             stage = Staging(graph)
             inventory_edges(stage, projects)
+            if github_reviews:
+                from reviews import link
+
+                link(stage, projects)
             catalog = (
                 installed(Path.home(), safe, patterns) if include_installed else {}
             )
@@ -1339,6 +1369,7 @@ def build(
             skills=skills,
             installed=catalog,
             activitySamples=activity_stats,
+            reviewSamples=review_stats,
             titles=titles,
             localOnly=local_only,
             **stats,
@@ -1381,6 +1412,11 @@ def main(args=()):
         "--titles",
         action="store_true",
         help="Embed a filtered sample of local observation titles and file references in this private HTML",
+    )
+    parser.add_argument(
+        "--github-reviews",
+        action="store_true",
+        help="Also use a matching, signed-in GitHub CLI to sample PR and review metadata on approved personal projects. Never requests titles or bodies.",
     )
     parser.add_argument(
         "--file-map",
@@ -1428,6 +1464,10 @@ def main(args=()):
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 forget(directory, reviews=True)
         return
+    if local and a.github_reviews:
+        parser.error(
+            "--github-reviews requires a reviewed GitHub portfolio and matching local gh login"
+        )
     if local and a.all_indexed:
         parser.error(
             "--all-indexed needs a reviewed portfolio. Local profiles are scoped to enrolled folders"
@@ -1449,6 +1489,7 @@ def main(args=()):
         titles=a.titles,
         viewer_port=a.viewer_port,
         file_map=a.file_map,
+        github_reviews=a.github_reviews,
         link_history=local and cfg.get("ranking") == "continuity",
         parent_history=local and cfg.get("parent_history", False),
         validation_history=local and cfg.get("validation_history", False),

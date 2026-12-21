@@ -101,6 +101,7 @@
     "lab/repo/practice.py",
     "lab/repo/profile_graph.py",
     "lab/repo/recall.py",
+    "lab/repo/reviews.py",
     "lab/repo/scope.py",
     "lab/repo/session_evidence.py",
     "lab/repo/signals.py",

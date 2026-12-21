@@ -84,7 +84,7 @@ Run `.venv/bin/python lab/repo/read_cost.py` to count raw JS, TS and Python sour
 
 ## GitHub onboarding pilot
 
-The optional connector uses a dedicated GitHub App. CMEM account sign-in, including Google sign-in, is independent. This pilot does not use personal access tokens, gh credentials or the CMEM cloud login. Use a trusted app registered for device flow with expiring user access tokens, only read access to Contents and the default read access to Metadata. For an existing trusted public registration, run the local CLI with `deepwiki github connect` and enter its owner/slug when prompted. The pilot checks the app owner and read-only permissions. For installer integration, configure its public identifiers in the installer environment. Never supply a private key or client secret.
+The optional connector uses a dedicated GitHub App. CMEM account sign-in, including Google sign-in, is independent. The repository connector does not use personal access tokens, gh credentials or the CMEM cloud login. An optional, separate dashboard command can request pull request metadata through a matching, signed-in GitHub CLI. Use a trusted app registered for device flow with expiring user access tokens, only read access to Contents and the default read access to Metadata. For an existing trusted public registration, run the local CLI with `deepwiki github connect` and enter its owner/slug when prompted. The pilot checks the app owner and read-only permissions. For installer integration, configure its public identifiers in the installer environment. Never supply a private key or client secret.
 
 ```sh
 export CLAUDE_MEM_REPO_LAB="$PWD/lab/repo/run"
@@ -345,6 +345,16 @@ lab/repo/run deepwiki dashboard --workspace
 - Suspend delivery with **Settings → Privacy → Pause DeepWiki recall**. Use `deepwiki disable` to stop maintenance or `deepwiki disable --forget` to also clear the workspace report, choices, offered-packet hashes, check cache, co-change data and derived episode links. This preserves source memories, the portfolio, file indexes and explicit lessons. Remove exported copies separately.
 
 For a new user with no history, the evidence comes from folders, Git, checked source files, imports and project documentation. Empty memory panels are expected. Repeated requests can qualify for review as evidence accumulates. Repetition alone never authorizes personalized instructions.
+
+### Understand code review practices
+
+The repository App remains read-only with Contents and Metadata. To add review evidence, explicitly run `deepwiki dashboard --github-reviews` alongside any other desired dashboard flags. This is a separate read-only request through an existing GitHub CLI login on GitHub.com. It never runs during setup, credential renewal, background refresh or recall. There is no need to enable PR permissions in the App.
+
+The CLI must match the App account. The command uses only previously selected, currently visible repositories owned by that account. It discards missing, transferred or renamed repository results, checks account identity in every response and ignores token overrides. It sends only approved node IDs and pagination arguments to GitHub. Queries exclude titles, patches, reviewer logins, comments and review text. The local report includes PR numbers, account roles, dates, merge and reviewer categories and project aggregates. Graph records link a hashed PR reference to the project and the account’s observed action. A later export without the flag clears these derived observations.
+
+**Workflow** shows aggregate counts, concentration and monthly rates by PR opening date. Select a project to see its examples. Reviews after merge, pending reviews and self-reviews cannot count toward pre-merge coverage. A GitHub user account can be automated. Absence of a submitted review cannot rule out comments, CI, offline work or a separate process.
+
+The command checks up to 300 repositories in batches of ten. It starts with the 20 most recently updated pull requests per project and up to 20 review records per PR. Up to 30 additional pages of 100 PRs are available, with at most 220 PRs per project. It stops if the reported GraphQL budget drops below 100 points. The report shows sample denominators, incomplete review counts and API usage. Missing permission or an unavailable CLI leaves the optional section empty. The next explicit export rechecks the live state because reviews can change independently of commits.
 
 ### See what else could be affected
 

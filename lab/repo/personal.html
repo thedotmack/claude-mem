@@ -948,6 +948,236 @@
           ? "Dormant"
           : "Earlier commits";
     }
+    function reviewTimeline(projects) {
+      const months = {};
+      for (const project of projects) {
+        for (const [, , stamp, merged, before] of project.reviews.evidence) {
+          if (!merged) continue;
+          const month = date(stamp / 1000).slice(0, 7);
+          const bucket = (months[month] ??= [0, 0]);
+          bucket[1]++;
+          if (before.length) bucket[0]++;
+        }
+      }
+      if (!Object.keys(months).length) return "";
+      return (
+        "<details><summary>Review rates by opening month</summary><p>Among merged pull requests opened by your account that month, how many had a review by another account before merge? Changes in the project mix can shift these rates.</p>" +
+        Object.keys(months)
+          .sort()
+          .reverse()
+          .map((month) => {
+            const [count, total] = months[month];
+            return (
+              '<div class="row"><b>' +
+              esc(month) +
+              "</b><small>" +
+              n(count) +
+              " of " +
+              n(total) +
+              " · " +
+              pct(count, total) +
+              '</small></div><div class="bar"><i style="width:' +
+              pct(count, total) +
+              '"></i></div>'
+            );
+          })
+          .join("") +
+        "</details>"
+      );
+    }
+    function reviewSamples() {
+      const status = D.reviewSamples;
+      if (!status) return "";
+      if (!status.checked)
+        return card(
+          '<div class="tag">GitHub reviews</div><h2>No review sample available</h2><p>' +
+            esc(status.state) +
+            ". Confirm that the selected GitHub account and GitHub CLI match. Missing requests are excluded from behavior counts.</p>",
+        );
+      const projects = P.filter((p) => p.reviews),
+        total = sum(projects, (p) => p.reviews.total);
+      const tally = (k) => sum(projects, (p) => p.reviews.counts[k] || 0),
+        merged = tally("merged");
+      const withMerges = projects.filter((p) => p.reviews.counts.merged),
+        withPrior = withMerges
+          .filter((p) => p.reviews.counts.before)
+          .sort((a, b) => b.reviews.counts.before - a.reviews.counts.before),
+        top = withPrior.slice(0, 2),
+        largest = sum(top, (p) => p.reviews.counts.before);
+      return grid(
+        card(
+          '<div class="tag">GitHub · Explicit sample</div><h2>Before merging your own pull requests</h2><p>Checked ' +
+            n(status.checked) +
+            " of " +
+            n(status.scope) +
+            " approved personal repositories. Of " +
+            n(tally("sample")) +
+            " sampled pull requests, your account opened " +
+            n(tally("authored")) +
+            " and " +
+            n(merged) +
+            " of those merged.</p>" +
+            (merged
+              ? "<p>Another account submitted a review before merge on <b>" +
+                n(tally("before")) +
+                " of " +
+                n(merged) +
+                "</b>.</p>" +
+                '<div class="bar"><i style="width:' +
+                pct(tally("before"), merged) +
+                '"></i></div>' +
+                "<small>" +
+                pct(tally("before"), merged) +
+                " reviewed · " +
+                n(tally("accountBefore")) +
+                " by a GitHub user account · " +
+                n(tally("botBefore")) +
+                " by a GitHub bot</small>" +
+                "<p>" +
+                n(tally("onlyBot")) +
+                " had only bot reviews in the available pre-merge records. " +
+                n(merged - tally("before")) +
+                " had no recorded review by another account before merge.</p>" +
+                "<small>Categories can overlap. Accounts can run automations. Missing reviews can reflect sampling, comments elsewhere or deleted records.</small>" +
+                (withMerges.length > 1
+                  ? '<div class="line"><h3>Check the project before assuming a workflow</h3><p>Pre-merge reviews appeared in ' +
+                    n(withPrior.length) +
+                    " of " +
+                    n(withMerges.length) +
+                    " projects where your account opened a merged pull request." +
+                    (withPrior.length > 2
+                      ? " The two projects with the most reviewed pull requests account for " +
+                        n(largest) +
+                        " of " +
+                        n(tally("before")) +
+                        " cases."
+                      : "") +
+                    "</p>" +
+                    top
+                      .map(
+                        (p) =>
+                          go(P.indexOf(p), p.name) +
+                          " <small>" +
+                          n(p.reviews.counts.before) +
+                          " of " +
+                          n(p.reviews.counts.merged) +
+                          "</small><br>",
+                      )
+                      .join("") +
+                    "</div>"
+                  : "") +
+                reviewTimeline(projects)
+              : "<p>No merged pull requests from this account were available to assess.</p>"),
+        ),
+        card(
+          '<div class="tag">Your account as reviewer</div><h2>' +
+            (tally("reviewed")
+              ? n(tally("reviewed")) +
+                " pull requests reviewed for other accounts"
+              : "No submissions found on other accounts’ work") +
+            "</h2>" +
+            (tally("reviewed")
+              ? "<p>Submitted reviews on pull requests opened by other accounts</p>" +
+                bars(
+                  [
+                    ["Approved", "APPROVED"],
+                    ["Requested changes", "CHANGES_REQUESTED"],
+                    ["Commented", "COMMENTED"],
+                    ["Dismissed", "DISMISSED"],
+                  ]
+                    .map(([k, key]) => [k, tally(key)])
+                    .filter(([, v]) => v)
+                    .sort((a, b) => b[1] - a[1]),
+                )
+              : "<p>No such submitted review in this sample. This cannot establish whether you review code elsewhere.</p>") +
+            "<details><summary>Review evidence by project</summary>" +
+            projects
+              .filter((p) => p.reviews.evidence.length)
+              .sort(
+                (a, b) => b.reviews.evidence.length - a.reviews.evidence.length,
+              )
+              .map(
+                (p) =>
+                  '<div class="line">' +
+                  go(P.indexOf(p), p.name) +
+                  "<br><small>" +
+                  n(p.reviews.counts.authored || 0) +
+                  " opened · " +
+                  n(p.reviews.counts.reviewed || 0) +
+                  " reviewed on other accounts’ work</small></div>",
+              )
+              .join("") +
+            "</details>" +
+            "<p><small>" +
+            n(tally("sample")) +
+            " of " +
+            n(total) +
+            " pull requests · up to 220 most recently updated per repository, last 20 review records each. " +
+            n(tally("partial")) +
+            " have more review records. Captured " +
+            esc(date(status.at / 1000)) +
+            ". The review query used " +
+            n(status.requests) +
+            " GitHub requests and " +
+            n(status.points) +
+            " GraphQL points. Counts cannot establish review quality or a preferred process.</small></p>",
+        ),
+      );
+    }
+    function reviewExamples(p) {
+      const r = p.reviews;
+      if (!r) return "";
+      const c = r.counts;
+      return (
+        '<details id="reviewExamples"><summary>GitHub reviews · ' +
+        n(c.sample || 0) +
+        " of " +
+        n(r.total) +
+        " pull requests sampled</summary><p>Activity linked to your signed-in account. Dates mark creation for your own work or the most recent sampled review you submitted on someone else’s work.</p>" +
+        (c.merged
+          ? "<p>" +
+            n(c.before || 0) +
+            " of " +
+            n(c.merged) +
+            " merged requests had reviews by another account before merge. " +
+            n(c.onlyBot || 0) +
+            " had only bot reviews in the available pre-merge records.</p>"
+          : "") +
+        reviewTimeline([p]) +
+        (r.evidence
+          .map(
+            ([num, role, stamp, merged, before]) =>
+              '<div class="line"><b>PR #' +
+              n(num).replaceAll(",", "") +
+              "</b> · " +
+              esc(role) +
+              " · " +
+              esc(date(stamp / 1000)) +
+              (merged
+                ? "<br><small>Merged · " +
+                  (before.length
+                    ? "Prior review by " +
+                      esc(
+                        before
+                          .map((k) =>
+                            k === "account"
+                              ? "a GitHub user"
+                              : k === "bot"
+                                ? "a GitHub bot"
+                                : "an unknown account",
+                          )
+                          .join(", "),
+                      )
+                    : "No prior review found in this sample") +
+                  "</small>"
+                : "") +
+              "</div>",
+          )
+          .join("") ||
+          "<p>No activity linked to your account in these records.</p>") +
+        "<small>Only PR numbers, roles, dates and aggregate counts appear here. No titles or review text were requested.</small></details>"
+      );
+    }
     function sampled(p) {
       const a = p.activity;
       if (!a) return "";
@@ -2209,6 +2439,7 @@
         openMap(selected, "Explore source files") +
         taskExamples(p) +
         sampled(p) +
+        reviewExamples(p) +
         projectFacts(p) +
         neighborList(p) +
         claimList(p) +
@@ -2636,6 +2867,7 @@
             "Of included sessions",
           ],
         ]) +
+        reviewSamples() +
         card(
           "<h2>Tool activity by client</h2><p>Session lengths and available instrumentation differ across clients. These are recorded calls, including automated work.</p>" +
             Object.entries(D.clients)

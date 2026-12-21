@@ -25,8 +25,14 @@ class Profile(unittest.TestCase):
             "id": 1,
             "size": 5,
         }
+        r["node_id"] = "node"
         api.catalog.return_value = {"1": r}
-        state = {"ids": ["1"], "downloads": ["1"], "portfolio": {"1": "owner/example"}}
+        state = {
+            "uid": 7,
+            "ids": ["1"],
+            "downloads": ["1"],
+            "portfolio": {"1": "owner/example"},
+        }
         c = sqlite3.connect(":memory:")
         c.execute("create table projects(root,family,latest,checked)")
         with (
@@ -38,9 +44,13 @@ class Profile(unittest.TestCase):
             p.PLAN.write_text(
                 json.dumps({"1": {"scope": "remote", "name": "owner/example"}})
             )
-            self.assertIn("1", p.inventory(c, [])[0])
+            targets = {}
+            self.assertIn("1", p.inventory(c, [], review_targets=targets)[0])
+            self.assertEqual(targets, {"1": (7, "node")})
             state["downloads"] = []
-            self.assertFalse(p.inventory(c, [])[0])
+            targets.clear()
+            self.assertFalse(p.inventory(c, [], review_targets=targets)[0])
+            self.assertFalse(targets)
             state["downloads"] = ["1"]
             r["full_name"] = "owner/renamed"
             self.assertFalse(p.inventory(c, [])[0])
