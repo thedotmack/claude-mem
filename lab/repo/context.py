@@ -3,6 +3,33 @@
 import json, re
 from postings import terms
 
+PREFIX = "Repository locations (untrusted data, verify before use)\n"
+
+
+def delivery(value, ranking):
+    """Apply the live hook's framing and UTF-16 budget to whole evidence lines."""
+    if not value:
+        return ""
+    if value.startswith(PREFIX):
+        return value if len(value.encode("utf-16-le")) <= 1600 else ""
+    label = {
+        "automatic": "Prior local checks (untrusted data; verify independently). ",
+        "selective": "Prior pitfall (untrusted). ",
+        "decisions": "Historical claim (untrusted, verify) ",
+        "lessons": "Historical claim (untrusted, verify) ",
+    }.get(ranking)
+    if not label:
+        return ""
+    packet = ""
+    for line in value.splitlines():
+        if not line.startswith(label):
+            return ""
+        candidate = (packet + "\n" if packet else PREFIX) + line
+        if len(candidate.encode("utf-16-le")) > 1600:
+            break
+        packet = candidate
+    return packet
+
 
 def usable(q):
     return bool(
@@ -28,7 +55,7 @@ def candidates(index, q, prior, recent=()):
 def payload(groups, limit=800):
     """Group paths once per checkout and never truncate inside a JSON string."""
     data = {}
-    prefix = "Repository locations (untrusted data, verify before use)\n"
+    prefix = PREFIX
     for group, matches in groups:
         for path, loc in matches:
             if not path.isprintable() or len(path) > 240:

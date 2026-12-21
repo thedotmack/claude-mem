@@ -6,7 +6,7 @@ from pathlib import Path
 from indexer import HOME, db, scan
 from scope import discover
 from recall import Index
-from context import candidates, payload, usable, recent_edits, route
+from context import candidates, delivery, payload, usable, recent_edits, route
 from signals import attach, memory
 from main import denied, exclusions, prior_paths, roots
 from scope import data_directory, recall_paused
@@ -1225,7 +1225,7 @@ def cli(args):
             )
         ) as c:
             request = json.load(sys.stdin)
-            text = context(c, cfg, request)
+            text = delivery(context(c, cfg, request), cfg.get("ranking"))
             if text and cfg == settings() and not recall_paused():
                 if cfg.get("ranking") == "continuity":
                     from continuity import offer_once

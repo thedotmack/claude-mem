@@ -2,7 +2,8 @@ import json, os, sqlite3, subprocess, tempfile, unittest
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
-from study import hook, ledger, status
+from study import evidence_weight, hook, ledger, status
+from policy import WEIGHT
 from studyctl import hooks
 from prospective import COUNTS
 
@@ -55,7 +56,7 @@ class Study(unittest.TestCase):
         self.send(sid, "SessionStart")
         return self.send(sid, "UserPromptSubmit", prompt=q)
 
-    def finish(self, sid, fail=False):
+    def finish(self, sid, fail=False, *, tool="Read", checked=False):
         stamp = datetime.now(timezone.utc).isoformat()
         msg = dict(
             id="id",
@@ -65,7 +66,7 @@ class Study(unittest.TestCase):
                 dict(
                     type="tool_use",
                     id="t",
-                    name="Read",
+                    name=tool,
                     input=dict(file_path=str(self.source)),
                 )
             ],
@@ -78,6 +79,18 @@ class Study(unittest.TestCase):
                 ),
             )
         ]
+        if checked:
+            msg["content"].append(
+                dict(
+                    type="tool_use",
+                    id="check",
+                    name="Bash",
+                    input={"command": "swift test Render.swift"},
+                )
+            )
+            rows[-1]["message"]["content"].append(
+                dict(type="tool_result", tool_use_id="check", is_error=False)
+            )
         (self.logs / (sid + ".jsonl")).write_text(
             "".join(
                 json.dumps(dict(r, timestamp=stamp, sessionId=sid)) + "\n" for r in rows
@@ -146,6 +159,49 @@ class Study(unittest.TestCase):
             os.environ.pop("CLAUDE_MEM_REPO_RECALL_PAUSED", None)
             self.assertIsNone(self.start("wrapped", "Fix quarterly invoices"))
             self.assertEqual(status(self.base, self.t)["enrolled"], 0)
+
+    def test_interactive_named_agent_is_distinct_from_a_child(self):
+        self.send("child", "SessionStart", agent_type="custom", agent_id="other")
+        self.send("main", "SessionStart", agent_type="custom")
+        for sid in ("child", "main"):
+            self.send(
+                sid,
+                "UserPromptSubmit",
+                agent_type="custom",
+                prompt="Fix quarterly invoice layout",
+            )
+        self.assertEqual(status(self.base, self.t)["enrolled"], 1)
+        self.assertEqual(
+            self.c.execute("select sid from sessions").fetchone()[0],
+            self.t.key("session", "main"),
+        )
+
+    def test_confirmation_only_upgrades_actual_edits_even_after_tests(self):
+        for i, tool in enumerate(("Read", "Edit")):
+            sid = "sample" + str(i)
+            self.start(sid, "Fix quarterly invoice layout " + str(i))
+            self.finish(sid, tool=tool, checked=True)
+            raw = self.c.execute(
+                "select actions from evidence where sid=?",
+                (self.t.key("session", sid),),
+            ).fetchone()[0]
+            action = next(iter(json.loads(raw).values()))
+            self.assertEqual(action[1:], [WEIGHT["tested"], tool == "Edit"])
+            self.assertEqual(
+                evidence_weight(action, "confirmed", 0)[1],
+                WEIGHT["resolved" if tool == "Edit" else "tested"],
+            )
+            self.assertEqual(
+                evidence_weight(action, "confirmed", 1)[1], WEIGHT["tested"]
+            )
+            self.assertEqual(evidence_weight(action, "partial", 0)[1], WEIGHT["tested"])
+            self.assertEqual(
+                evidence_weight(action[:2], "confirmed", 0)[1], WEIGHT["tested"]
+            )
+        self.assertEqual(
+            evidence_weight(["old", WEIGHT["edit"]], "confirmed", 0),
+            ("old", WEIGHT["resolved"]),
+        )
 
     def test_registration(self):
         spec = {"hooks": [{"type": "command", "command": "existing"}]}

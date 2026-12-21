@@ -75,6 +75,12 @@ On an isolated copy of an enrolled workspace, one unrelated database wake-up too
 
 The visible workspace polls only aggregate counters after initial loading. A millisecond timestamp distinguishes two publications that finish within one second. The viewer preserves the current draft and shows a refresh hint. The 30-minute full scan still covers missed events and sources outside the continuity index.
 
+## Evidence from earlier turns
+
+The experimental citation signal requires a successful read followed by a reference to the file during that turn. Distinguish later turns in the same transcript so new wording can teach a new association after an edit. Preserve the digest recorded for prior reads, require two matching terms within one turn and count only the strongest match in a session for each path. Withdrawal of a turn removes its contribution.
+
+Codex check history pairs each patch result with its request. Relative paths use the recorded checkout or turn folder. Only acknowledged additions or modifications count. An earlier broad check followed by an edit remains a failure unless the same command later passes in the same turn. Passing checks alone do not establish task success.
+
 ## Preference feedback in Memory
 
 Long sessions create more opportunities for two unrelated requests to co-occur. The report counts a joint request only when both positive edges share a session, prompt ID and timestamp. It counts each session once, excludes any session opposing either category and preserves an example of each kind of overlap when available. A pair never confirms a preference or changes delivery.

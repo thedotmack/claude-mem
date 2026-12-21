@@ -227,4 +227,8 @@ A separate local check used cloned indexes from 23 selected checkouts and seven 
 
 ## 8. Prospective use
 
+### Which delivery path was measured
+
+The historical lesson, recurrence and selective trials delivered their packets through dedicated experiment hooks. The debugging trial also used a dedicated tool-event hook. Those trials did not exercise the normal TypeScript reader for this optional workspace. In earlier drafts, the reader rejected check-only or lesson-only text when it lacked the repository header. A local integration test now sends all four affected modes through the Python CLI and, when Bun is available, the actual TypeScript reader. It checks packet equality, untrusted-data labeling and the 800-character limit. This validates delivery only. It does not change the recorded trials or demonstrate a benefit from unsolicited reminders.
+
 The separately enrolled [prospective study](STUDY.md) observes qualifying interactive sessions. It measures the earlier current, static and learning conditions, with no automatic substitution of this new policy. Retain the assigned condition and require independent outcome confirmation. Model usage in a closed-choice trial does not establish token savings per completed engineering task. Missing outcomes, repeated explanations, project identity, correction handling and historical recall need separate measurements.

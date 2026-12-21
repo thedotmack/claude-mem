@@ -12,6 +12,7 @@ from signals import locate
 
 def cited(path, selected):
     prompt = None
+    turn = 0
     current = None
     reads = {}
     confirmed = set()
@@ -36,6 +37,8 @@ def cited(path, selected):
                 continue
             content = msg.get("content")
             if row["type"] == "user" and isinstance(content, str):
+                turn += 1
+                identity = row.get("uuid") or turn
                 prompt = content if not row.get("isMeta") and usable(content) else None
                 current = root
                 reads.clear()
@@ -65,7 +68,10 @@ def cited(path, selected):
                 elif block.get("type") == "text" and isinstance(block.get("text"), str):
                     for rel in confirmed:
                         if rel in block["text"]:
-                            yield root, prompt, rel
+                            key = hashlib.sha256(
+                                json.dumps([identity, prompt]).encode()
+                            ).hexdigest()
+                            yield root, key, prompt, rel
 
 
 def reconcile(c, selected, base):
@@ -80,8 +86,8 @@ def reconcile(c, selected, base):
                 continue
             event = "read-" + hashlib.sha256(path.stem.encode()).hexdigest()
             try:
-                for root, q, rel in cited(path, selected):
-                    evidence.append((root, event, q, rel))
+                for root, turn, q, rel in cited(path, selected):
+                    evidence.append((root, event + ":" + turn, q, rel))
             except OSError:
                 continue
     from knowledge import reconcile_links

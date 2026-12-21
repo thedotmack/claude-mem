@@ -126,6 +126,27 @@ class Repo(unittest.TestCase):
             self.assertEqual(scan(self.c, self.path)[0], 3)
             self.assertTrue(Index(self.c, self.root).valid("internal/core.ts"))
 
+    def test_replay_has_no_denominator_on_a_new_install(self):
+        from contextlib import closing, redirect_stdout
+        import bench, io, sqlite3
+
+        with closing(sqlite3.connect(":memory:")) as m:
+            m.executescript("""
+                create table user_prompts(id,prompt_text,created_at_epoch,content_session_id,prompt_number);
+                create table sdk_sessions(content_session_id,memory_session_id,cwd);
+                create table observations(project,files_modified,created_at_epoch,memory_session_id,prompt_number);
+            """)
+            out = io.StringIO()
+            with (
+                patch.object(bench, "memory", return_value=m),
+                patch.object(bench, "baseline") as call,
+                redirect_stdout(out),
+            ):
+                bench.replay(self.c)
+            self.assertIn("eligible 0", out.getvalue())
+            self.assertIn("unavailable", out.getvalue())
+            call.assert_not_called()
+
     def test_installer_and_context_hook(self):
         run = str(Path(__file__).with_name("run").resolve())
         env = {

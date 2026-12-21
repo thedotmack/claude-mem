@@ -157,4 +157,27 @@ class Knowledge(unittest.TestCase):
         self.assertFalse(
             suggest(self.c, self.root, "overnight scheduling", include_citations=False)
         )
+        first = [prompt, read, result, answer]
+        second = [event("user", "Explain invoice reconciliation"), read, result, answer]
+        self.assertTrue(found(first + second))
+        self.assertEqual(
+            suggest(self.c, self.root, "invoice reconciliation"), ["jobs.ts"]
+        )
+        self.assertFalse(suggest(self.c, self.root, "overnight invoice"))
+        self.assertEqual(document(self.c, self.root)["learned"], 1)
+        self.src.write_text("export function nextJob(){}")
+        scan(self.c, self.path)
+        third = [
+            event("user", "Investigate broken notifications"),
+            read,
+            result,
+            answer,
+        ]
+        self.assertFalse(found(first + second + third))
+        self.assertFalse(suggest(self.c, self.root, "invoice reconciliation"))
+        self.assertEqual(
+            suggest(self.c, self.root, "broken notifications"), ["jobs.ts"]
+        )
+        self.assertFalse(found(first + second))
+        self.assertFalse(suggest(self.c, self.root, "broken notifications"))
         self.assertFalse(found([prompt, read, result]))

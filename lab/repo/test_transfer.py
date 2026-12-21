@@ -26,6 +26,9 @@ class Transfer(unittest.TestCase):
         rows = [("a", ("getData", 2)), ("b", None)]
         self.assertEqual(select(None, "getData", rows, None, {"b": 99}), rows)
         self.assertEqual(select(None, "data", rows, None, {"b": 99}), rows[::-1])
+        methods = [("a", ("Record.getData", 2)), ("b", None)]
+        for query in ("getData", "Record.getData"):
+            self.assertEqual(select(None, query, methods, None, {"b": 99}), methods)
 
     def setUp(self):
         test_workspace.Workspace.setUp(self)

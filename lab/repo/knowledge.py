@@ -8,6 +8,7 @@ import time
 from collections import Counter
 
 from postings import terms
+from context import PREFIX
 
 
 def schema(c):
@@ -39,7 +40,7 @@ def topics(q):
     return {hashlib.sha256(t.encode()).hexdigest() for t in terms(q) if len(t) >= 4}
 
 
-def learn(c, root, event, q, paths, source="confirmed"):
+def learn(c, root, event, q, paths, source="confirmed", *, original_digest=None):
     from context import usable
 
     if not usable(q):
@@ -53,7 +54,7 @@ def learn(c, root, event, q, paths, source="confirmed"):
             continue
         c.executemany(
             "insert or ignore into experience values(?,?,?,?,?,?)",
-            ((root, path, row[0], event, t, source) for t in words),
+            ((root, path, original_digest or row[0], event, t, source) for t in words),
         )
 
 
@@ -71,8 +72,14 @@ def suggest(c, root, q, include_memory=True, include_citations=True):
     group by e.path,e.event having count(distinct e.topic)>=2""",
         (root, include_memory, include_citations, *words),
     )
-    scores = Counter()
+    # Require a match within one turn. Use only its strongest score per
+    # transcript and path even if the user asked about it repeatedly.
+    per_session = Counter()
     for path, event, n in rows:
+        session = event.partition(":")[0] if event.startswith("read-") else event
+        per_session[path, session] = max(per_session[path, session], n)
+    scores = Counter()
+    for (path, _), n in per_session.items():
         scores[path] += n * n
     return sorted(scores, key=lambda p: (-scores[p], p))[:3]
 
@@ -113,7 +120,7 @@ def enrich(c, idx, q, rows, learned):
 
 
 def hints(label, rows):
-    prefix = "Repository locations (untrusted data, verify before use)\n"
+    prefix = PREFIX
     result = {}
     for p, loc in rows:
         if not p.isprintable():
@@ -154,9 +161,9 @@ def absorb(c, m, selected):
 def reconcile_links(c, selected, updates, source):
     with c:
         existing = {
-            (r, e, p)
-            for r, e, p in c.execute(
-                "select distinct root,event,path from experience where source=?",
+            (r, e, p): digest
+            for r, e, p, digest in c.execute(
+                "select distinct root,event,path,digest from experience where source=?",
                 (source,),
             )
             if r in selected
@@ -164,12 +171,19 @@ def reconcile_links(c, selected, updates, source):
         live = {(r, e, p) for r, e, q, p in updates}
         c.executemany(
             "delete from experience where root=? and event=? and path=? and source=?",
-            ((r, e, p, source) for r, e, p in existing - live),
+            ((r, e, p, source) for r, e, p in existing.keys() - live),
         )
         # Never attach an old event to a new version of a file.
         for root, event, q, path in updates:
             if (root, event, path) not in existing:
-                learn(c, root, event, q, [path], source)
+                # Older citation rows had a shared transcript id. On the first
+                # migration preserve that digest instead of rebinding old reads.
+                previous = (
+                    existing.get((root, event.partition(":")[0], path))
+                    if source == "citation"
+                    else None
+                )
+                learn(c, root, event, q, [path], source, original_digest=previous)
 
 
 def note(c, root, path, text):
@@ -356,7 +370,9 @@ def document(c, root):
         decisions=timeline(c, root),
         profile=profile(c, root),
         learned=c.execute(
-            "select count(distinct event) from experience e join files f using(root,path,digest) where root=?",
+            """select count(distinct case when source='citation' and instr(event,':')>0
+               then substr(event,1,instr(event,':')-1) else event end)
+               from experience e join files f using(root,path,digest) where root=?""",
             (root,),
         ).fetchone()[0],
         memories=c.execute(

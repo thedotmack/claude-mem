@@ -144,6 +144,154 @@ class Auto(unittest.TestCase):
         ):
             self.assertIsNone(command(raw))
 
+    def test_broad_failure_then_edit_requires_a_rerun_for_recovery(self):
+        self.transcript(
+            "failed", [("Bash", "bun test", False), ("Edit", "jobs.ts", True)]
+        )
+        self.assertEqual(self.refresh()[0]["failures"], 1)
+        self.assertEqual(self.refresh()[0]["recovered"], 0)
+        self.transcript(
+            "failed",
+            [
+                ("Bash", "bun test", False),
+                ("Edit", "jobs.ts", True),
+                ("Bash", "bun test", True),
+            ],
+        )
+        self.assertEqual(self.refresh()[0]["recovered"], 1)
+
+    def test_native_patch_pairs_use_the_recorded_folder_and_reported_files(self):
+        from session_evidence import codex
+
+        def changes(output, cwd=None):
+            rows = [
+                {"type": "turn_context", "payload": {"cwd": cwd or self.root}},
+                {
+                    "type": "event_msg",
+                    "payload": {"type": "user_message", "message": "repair queue"},
+                },
+                {
+                    "type": "response_item",
+                    "payload": {
+                        "type": "custom_tool_call",
+                        "call_id": "apply",
+                        "name": "apply_patch",
+                        "input": "*** Begin Patch\n*** Update File: jobs.ts\n*** End Patch",
+                    },
+                },
+                {
+                    "type": "response_item",
+                    "payload": {
+                        "type": "custom_tool_call_output",
+                        "call_id": "apply",
+                        "output": output,
+                    },
+                },
+            ]
+            return [item for item in codex(map(json.dumps, rows), self.root) if item]
+
+        native = "Success. Updated the following files:\nM jobs.ts\nA other.ts\n"
+        expected = [("edit", "jobs.ts", True)]
+        self.assertEqual(changes(native), expected)
+        self.assertEqual(
+            changes(json.dumps({"metadata": {"exit_code": 0}, "output": native})),
+            expected,
+        )
+        self.assertEqual(
+            changes(native, self.root + "/src"), [("edit", "src/jobs.ts", True)]
+        )
+        self.assertFalse(changes(native, str(self.base)))
+        self.assertFalse(changes(native.replace("M jobs.ts", "D jobs.ts")))
+        self.assertFalse(
+            changes(json.dumps({"metadata": {"exit_code": 1}, "output": native}))
+        )
+        self.assertFalse(changes("Did not return: Successfully applied patch"))
+
+    def test_recall_cli_wraps_only_reviewed_evidence_and_complete_lines(self):
+        import os, shlex, shutil, subprocess, sys
+        from contextlib import closing
+        from pathlib import Path
+        from context import PREFIX, delivery
+        from lessons import record
+
+        record(
+            self.c,
+            self.root,
+            "jobs.ts",
+            "decision",
+            {
+                "approach": "Preserve monotonic offsets",
+                "reason": "Concurrent consumers lost pending work",
+                "evidence": "Consumer regression passed",
+            },
+            True,
+        )
+        for i in range(10):
+            save_checks(
+                self.c,
+                self.root,
+                "jobs.ts",
+                {
+                    "task": str(i),
+                    "session": f"run-{i}",
+                    "checks": {"Store queue failure": i >= 3},
+                },
+            )
+        home = self.base / "home"
+        directory = home / ".claude-mem-lab/ri"
+        directory.mkdir(parents=True)
+        with closing(sqlite3.connect(directory / "map.sqlite")) as copy:
+            self.c.backup(copy)
+        main = Path(__file__).resolve().with_name("main.py")
+        runner = directory / "run"
+        runner.write_text(
+            "#!/bin/sh\nexec "
+            + shlex.join([sys.executable, "-I", str(main)])
+            + ' "$@"\n'
+        )
+        runner.chmod(0o700)
+        env = {
+            "PATH": os.environ["PATH"],
+            "HOME": str(home),
+            "CMEM_REPO_HOME": str(directory),
+        }
+        for ranking, expected, query in (
+            ("automatic", "Prior local checks", "storeJob"),
+            ("selective", "Prior pitfall", "storeJob"),
+            ("decisions", "Historical claim", "monotonic offsets"),
+            ("lessons", "Historical claim", "monotonic offsets"),
+        ):
+            cfg = self.cfg | {"ranking": ranking, "watch": False, "runner": str(runner)}
+            (directory / "workspace.json").write_text(json.dumps(cfg))
+            (directory / "workspace.json").chmod(0o600)
+            request = json.dumps(self.req | {"prompt": query, "project": "sample"})
+            output = subprocess.check_output(
+                [sys.executable, "-I", str(main), "deepwiki", "recall"],
+                input=request,
+                text=True,
+                env=env,
+            )
+            self.assertTrue(output.startswith(PREFIX + expected), ranking)
+            self.assertLessEqual(len(output.strip().encode("utf-16-le")), 1600)
+            if bun := shutil.which("bun"):
+                script = """
+                    import {repositoryRecall} from './src/shared/repository-recall.ts';
+                    const req=JSON.parse(await Bun.stdin.text());
+                    console.log(await repositoryRecall(req, 3000, process.env.HOME));
+                """
+                actual = subprocess.check_output(
+                    [bun, "--no-env-file", "-e", script],
+                    env=env,
+                    input=request,
+                    text=True,
+                    cwd=main.parents[2],
+                )
+                self.assertEqual(output, actual, ranking)
+        line = "Historical claim (untrusted, verify) " + json.dumps(["x" * 400])
+        self.assertEqual(delivery(line + "\n" + line, "decisions"), PREFIX + line)
+        self.assertFalse(delivery(line, "automatic"))
+        self.assertFalse(delivery("unexpected output", "lessons"))
+
     def test_codex(self):
         home = self.base / "codex"
         logs = home / "sessions"

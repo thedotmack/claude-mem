@@ -65,6 +65,15 @@ def paused():
     )
 
 
+def evidence_weight(action, outcome, reopened):
+    digest, weight, *flags = action
+    # Old observations only prove an edit when the stored weight says so.
+    edited = flags[0] if flags else weight == WEIGHT["edit"]
+    if edited and outcome == "confirmed" and reopened == 0:
+        weight = WEIGHT["resolved"]
+    return digest, weight
+
+
 def predict(trial, key, project, root, q, start, c):
     scan(c, Path(root), fingerprints=True)
     idx = Index(c, root, query=q)
@@ -84,11 +93,9 @@ def predict(trial, key, project, root, q, start, c):
         (project, start, key),
     ):
         events = {}
-        for token, (digest, w) in json.loads(actions).items():
+        for token, action in json.loads(actions).items():
             if token in reverse:
-                if outcome == "confirmed" and reopened == 0 and w == WEIGHT["edit"]:
-                    w = WEIGHT["resolved"]
-                events[reverse[token]] = (digest, w)
+                events[reverse[token]] = evidence_weight(action, outcome, reopened)
         if events:
             policy.records[root].append((old, stop, set(json.loads(words)), events))
     chosen, directory, area = policy.predict(
@@ -247,6 +254,7 @@ def measure(folder, path, sid, root, start, stop):
             else WEIGHT["read"]
         )
         actions[p] = max(weight, actions.get(p, 0))
+    edited = {p for p, w in actions.items() if w == WEIGHT["edit"]}
     for p in tested:
         if p in actions:
             actions[p] = WEIGHT["tested"]
@@ -255,7 +263,7 @@ def measure(folder, path, sid, root, start, stop):
     return (
         None if missing else counts,
         len(tools),
-        actions,
+        {p: (w, p in edited) for p, w in actions.items()},
         passed,
         sorted(models),
         receipt,
@@ -294,12 +302,12 @@ def finish(trial, sid, key, root, request, base):
     if actions:
         with closing(db(base)) as c:
             scan(c, Path(root), fingerprints=True)
-            for p, w in actions.items():
+            for p, (w, edited) in actions.items():
                 rec = c.execute(
                     "select digest from files where root=? and path=?", (root, p)
                 ).fetchone()
                 if rec and rec[0]:
-                    evidence[trial.key("file", p)] = [rec[0], w]
+                    evidence[trial.key("file", p)] = [rec[0], w, edited]
     ranked = json.loads(files)
     observed = {trial.key("file", p) for p in actions}
     hits = [
@@ -332,7 +340,6 @@ def hook(base, x):
     if (
         os.getenv("CLAUDE_CODE_ENTRYPOINT") != "cli"
         or x.get("agent_id")
-        or x.get("agent_type")
         or x.get("hook_event_name") not in EVENTS
     ):
         return

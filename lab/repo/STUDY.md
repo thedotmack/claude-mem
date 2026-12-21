@@ -23,6 +23,8 @@ Eligibility requires an interactive CLI startup in an enrolled Git checkout, fol
 
 ## Allocation and feedback
 
+Record the frozen runner version alongside any reported result. In the revised runner a named main agent can participate. A child agent with its own agent ID cannot enroll independently. A tested edit keeps both the test weight and an edit flag. Only independent confirmation with no reopening can upgrade that edit to the resolved weight. Older two-field records can establish an edit only when the saved weight explicitly says edit. Earlier frozen enrollments retain their original policy. A source update does not rewrite installed hooks, receipts or assignments.
+
 The plan uses 33 independently shuffled blocks containing one session per arm, then one final learning session. The ledger caps assignments at 100 and never replaces failures. All arms retain their normal plugin memory and tools. At the first prompt all arms scan the same checkout and generate local rankings. Control receives no repository hints. Static and learning can receive up to three file locations and declarations within 800 characters. No further study context is sent in that session.
 
 | Arm | Sessions | Added behavior |

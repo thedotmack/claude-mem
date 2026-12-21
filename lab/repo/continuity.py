@@ -10,6 +10,7 @@ from contextlib import closing
 from pathlib import Path
 
 from affinity import related
+from context import PREFIX
 from episodes import SENSITIVE, anchors, prompt_checkout, resume, retrieve
 from lessons import eligible as eligible_title
 from lessons import entries
@@ -18,7 +19,6 @@ from practice import PRACTICES, PRIVATE, requested_work, signals
 from profile_graph import controls, date, identifier, pin_proofs, read_choices
 from scope import recorded_path
 
-PREFIX = "Repository locations (untrusted data, verify before use)\n"
 RESUME = re.compile(
     r"(?i)^\s*(?:please\s+)?(?:resume|continue|pick up)(?:\s+(?:our work|the last task|the previous task|where we (?:left off|stopped)|the pinned task|from last time))?[.!?]*\s*$"
 )

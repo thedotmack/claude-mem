@@ -135,10 +135,44 @@ def claude(stream, root):
                     yield (*action, not b.get("is_error"))
 
 
+def patch_results(output, requested, root, cwd):
+    """Match successful Codex results to the paths in their own patch request."""
+    if not isinstance(output, str):
+        return set()
+    if output.lstrip().startswith("{"):
+        try:
+            wrapper = json.loads(output)
+        except ValueError:
+            return set()
+        if not isinstance(wrapper, dict) or not isinstance(
+            wrapper.get("metadata"), dict
+        ):
+            return set()
+        code = wrapper["metadata"].get("exit_code")
+        output = wrapper.get("output")
+        if type(code) is not int or code != 0 or not isinstance(output, str):
+            return set()
+    lines = output.splitlines()
+    if not lines:
+        return set()
+    if lines[0].rstrip(".") == "Successfully applied patch":
+        return requested
+    if lines[0] != "Success. Updated the following files:":
+        return set()
+    changed = {
+        relative(root, cwd, line[2:])
+        for line in lines[1:]
+        if line.startswith(("A ", "M "))
+    }
+    return requested.intersection(changed)
+
+
 def codex(stream, root):
     """Require an explicit checkout workdir and a terminal exit code."""
     pending = {}
     active = False
+    # codex_files requires an exact match on the thread's initial cwd.
+    folder = root
     for row in records(stream):
         event = row.get("payload")
         if not row:
@@ -147,6 +181,10 @@ def codex(stream, root):
             yield None
         if not isinstance(event, dict):
             continue
+        if row.get("type") in ("session_meta", "turn_context") and "cwd" in event:
+            folder = recorded_path(None, event["cwd"])
+            if not folder or not Path(folder).is_relative_to(root):
+                folder = None
         if row.get("type") == "event_msg" and event.get("type") == "user_message":
             active = "<private" not in str(event.get("message", "")).lower()
             pending.clear()
@@ -161,24 +199,21 @@ def codex(stream, root):
             and event.get("name") == "apply_patch"
         ):
             patch = event.get("input")
-            if isinstance(patch, str):
-                paths = [
-                    relative(root, root, p)
+            if isinstance(patch, str) and folder:
+                paths = {
+                    relative(root, folder, p)
                     for p in re.findall(
-                        r"(?m)^\*\*\* (?:Update|Add) File: (.+)$", patch
+                        r"(?m)^\*\*\* (?:(?:Update|Add) File|Move to): (.+)$", patch
                     )
-                    if os.path.isabs(p)
-                ]
-                pending[key] = ("patch", paths)
+                }
+                pending[key] = ("patch", paths - {None}, folder)
         if event.get("type") == "custom_tool_call_output" and key in pending:
             action = pending.pop(key)
-            if (
-                action[0] == "patch"
-                and "Successfully applied patch" in str(event.get("output", ""))[:250]
-            ):
-                for p in action[1]:
-                    if p:
-                        yield "edit", p, True
+            if action[0] == "patch":
+                for p in sorted(
+                    patch_results(event.get("output"), action[1], root, action[2])
+                ):
+                    yield "edit", p, True
         if event.get("type") == "function_call" and event.get("name") == "exec_command":
             try:
                 args = json.loads(event.get("arguments") or "{}")
@@ -205,7 +240,7 @@ def codex(stream, root):
                 if isinstance(output, str)
                 else None
             )
-            if status and len(action) == 3:
+            if status and len(action) == 3 and action[0] != "patch":
                 yield "check", action, status[1] == "0"
 
 
@@ -223,9 +258,10 @@ def outcomes(events, root, paths):
         if kind == "edit":
             if ok and value in paths:
                 edited.add(value)
-                for involved in failed.values():
+                for (_, label, _), involved in failed.items():
                     if not involved:
                         involved.add(value)
+                        facts[value, label] = "fail"
             continue
         cwd, label, argv = value
         direct = {relative(root, cwd, x) for x in argv[1:]} & paths
@@ -255,6 +291,7 @@ def source_stamp(path, parser, paths):
         return None
     st = path.stat()
     raw = (
+        "local-checks-v2",
         parser.__name__,
         str(path),
         st.st_dev,

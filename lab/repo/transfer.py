@@ -94,7 +94,11 @@ def select(idx, query, rows, graph=None, behavior=None):
     ranked = []
     for pos, row in enumerate(rows):
         path, loc = row
-        literal = bool(loc and loc[0].casefold() == query.strip().casefold())
+        literal = bool(
+            loc
+            and query.strip().casefold()
+            in {loc[0].casefold(), loc[0].rsplit(".", 1)[-1].casefold()}
+        )
         score = 1 / (1 + pos)
         if graph:
             digest = idx.c.execute(

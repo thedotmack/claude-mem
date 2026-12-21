@@ -244,7 +244,7 @@ def recall(
         ).fetchone()
         if cached:
             for revision, title, files in json.loads(cached[0]):
-                if any(p in idx.stamps for p in files):
+                if files and all(idx.valid(p) for p in files):
                     records.append((None, "git " + revision[:8], title, files))
     if m is not None:
         for p in paths:

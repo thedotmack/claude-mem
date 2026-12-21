@@ -1,16 +1,21 @@
 import json, subprocess, time, statistics, random, os, sys, re
 from pathlib import Path
 from collections import defaultdict, Counter
-import tiktoken
+from functools import cache
 from indexer import db, git
 from recall import Index, compact, terms
 from signals import memory, locate
 
-enc = tiktoken.get_encoding("o200k_base")
+
+@cache
+def encoding():
+    import tiktoken
+
+    return tiktoken.get_encoding("o200k_base")
 
 
 def tokens(t):
-    return len(enc.encode_ordinary(t))
+    return len(encoding().encode_ordinary(t))
 
 
 def baseline(mode, cases):
@@ -112,10 +117,16 @@ def path_rank(past, prompt, prior):
 
 
 def replay(c):
+    from contextlib import closing
     from history_eval import Historical
 
-    historical = Historical()
-    m = memory()
+    with closing(memory()) as m:
+        historical = Historical()
+        with closing(historical.c):
+            return _replay(c, historical, m)
+
+
+def _replay(c, historical, m):
     roots = {r for (r,) in c.execute("select root from projects")}
     tasks = {}
     for (
@@ -171,6 +182,9 @@ def replay(c):
     print(
         "eligible", len(cases), "checkouts", len(set(t[0] for t in cases)), flush=True
     )
+    if not cases:
+        print("No eligible history. Recall and latency are unavailable.")
+        return
     print(
         "largest checkout share",
         Counter(r for r, *_ in cases).most_common(1)[0][1],
