@@ -330,13 +330,18 @@ def gather(
     titles=False,
     shared=None,
     routes=None,
+    decision_notes=False,
 ):
     from functools import lru_cache
 
+    from decisions import Decisions
     from insights import Evidence
     from lessons import classify
     from lessons import eligible as eligible_title
 
+    decisions = Decisions() if decision_notes and titles else None
+    decision_files = defaultdict(set)
+    ineligible = set()
     aliases = aliases or {}
     lookup = {**aliases, **roots}
     allowed = set(lookup) | blocked
@@ -459,6 +464,8 @@ def gather(
             ):
                 omit.add(oid)
             continue
+        if decisions and match(path) is None:
+            ineligible.add(oid)
         if possible_view and match(path) != mids.get(mid, (None,))[0]:
             possible_view.discard(ids.get(mid))
         if (
@@ -472,6 +479,15 @@ def gather(
             files[oid].add(i)
             if titles or shared:
                 file = os.path.relpath(path, locate(path, allowed))
+                if decisions:
+                    if (
+                        safe(file)
+                        and not PRIVATE.search(file)
+                        and len(decision_files[oid]) <= 12
+                    ):
+                        decision_files[oid].add(file)
+                    else:
+                        ineligible.add(oid)
                 if safe(file) and not PRIVATE.search(file):
                     if titles:
                         examples.setdefault((i, oid), file)
@@ -607,6 +623,21 @@ def gather(
                 file = examples.get((next(iter(targets)), oid))
                 if file:
                     example = (file, title)
+            if (
+                decisions
+                and example
+                and oid not in ineligible
+                and oid not in unresolved
+            ):
+                decisions.observe(
+                    next(iter(targets)),
+                    oid,
+                    ts,
+                    ids[mid],
+                    kind,
+                    title,
+                    decision_files.pop(oid, ()),
+                )
             insight.observe(ids[mid], num, ts, oid, targets, kind, example=example)
         methods[method] += 1
         if stage and (kind in ("decision", "bugfix", "feature", "refactor") or targets):
@@ -951,6 +982,11 @@ def gather(
     }
     return {
         "requests": requests,
+        **(
+            {"decisionHistory": decisions.finish(m, projects, stage)}
+            if decisions
+            else {}
+        ),
         "promptCoverage": {
             "legacy": capture["legacy"],
             "main": capture["main"],
@@ -1186,12 +1222,15 @@ def build(
     viewer_port=None,
     file_map=False,
     github_reviews=False,
+    decision_notes=False,
     write=False,
     active=lambda: True,
 ):
     from affinity import impact_map
     from insights import citations, recurring_pairs
 
+    if decision_notes and not (titles and use_memory):
+        raise ValueError("Decision notes require both local history and titles")
     if viewer_port is not None and (
         type(viewer_port) is not int or not 1 <= viewer_port <= 65535
     ):
@@ -1380,6 +1419,7 @@ def build(
                             titles,
                             shared,
                             routes=routes,
+                            decision_notes=decision_notes,
                         )
                         if (
                             local_only
@@ -1427,6 +1467,17 @@ def build(
                                 (representatives[i], claim[2]),
                             ).fetchone()
                             claim.append(bool(exists))
+                for item in stats.get("decisionHistory", {}).get("items", []):
+                    i = item["project"]
+                    item["indexed"] = [
+                        name
+                        for name in item["paths"]
+                        if i in representatives
+                        and c.execute(
+                            "select 1 from files where root=? and path=?",
+                            (representatives[i], name),
+                        ).fetchone()
+                    ]
             stats["reviewScope"] = review_scope(graph)
             stats["recordChoices"] = {
                 str(ref): {"action": state, "at": at}
@@ -1493,6 +1544,11 @@ def main(args=()):
         help="Embed a filtered sample of local observation titles and file references in this private HTML",
     )
     parser.add_argument(
+        "--decision-notes",
+        action="store_true",
+        help="With --titles and --include-history, add local decision history and selected filtered reasons from observation subtitles or facts to this private HTML",
+    )
+    parser.add_argument(
         "--github-reviews",
         action="store_true",
         help="Also use a matching, signed-in GitHub CLI to sample PR and review metadata on approved personal projects. Never requests titles or bodies.",
@@ -1543,6 +1599,8 @@ def main(args=()):
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 forget(directory, reviews=True)
         return
+    if a.decision_notes and not (a.titles and a.include_history):
+        parser.error("--decision-notes requires --titles and --include-history")
     if local and a.github_reviews:
         parser.error(
             "--github-reviews requires a reviewed GitHub portfolio and matching local gh login"
@@ -1569,6 +1627,7 @@ def main(args=()):
         viewer_port=a.viewer_port,
         file_map=a.file_map,
         github_reviews=a.github_reviews,
+        decision_notes=a.decision_notes,
         link_history=local and cfg.get("ranking") == "continuity",
         parent_history=local and cfg.get("parent_history", False),
         validation_history=local and cfg.get("validation_history", False),

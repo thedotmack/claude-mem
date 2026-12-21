@@ -358,6 +358,23 @@
       min-width: 0;
       max-width: 100%;
     }
+    #decisionResults button {
+      line-height: 1.35;
+      padding: 12px;
+    }
+    #decisionResults small {
+      display: block;
+      margin-bottom: 4px;
+    }
+    #decisionDetail .tag {
+      line-height: 1.45;
+    }
+    #decisionDetail blockquote {
+      margin: 16px 0;
+      padding: 8px 16px;
+      border-left: 3px solid #347c61;
+      line-height: 1.6;
+    }
     #fileCard h2 {
       overflow-wrap: anywhere;
       font:
@@ -411,6 +428,7 @@
       ><button data-tab="Resume">Resume</button
       ><button data-tab="Projects">Projects</button
       ><button data-tab="Files">Files</button
+      ><button data-tab="Decisions">Decisions</button
       ><button data-tab="History">History</button
       ><button data-tab="Workflow">Workflow</button
       ><button data-tab="Evidence">Evidence</button>
@@ -587,12 +605,14 @@
               ),
             )
             .join(" "),
+        decision = isPrompt ? null : decisionById.get(ref),
         title =
-          !isPrompt && D.titles && receipt.projects?.length === 1
+          decision?.title ||
+          (!isPrompt && D.titles && receipt.projects?.length === 1
             ? Object.values(P[receipt.projects[0]].claims || {})
                 .flat()
                 .find((row) => row[0] === ref)?.[3]
-            : null;
+            : null);
       let viewer = "";
       if (
         receipt.viewer &&
@@ -659,6 +679,18 @@
               " · This session counts at most once. A contrary phrase takes precedence within the same session.</p></div>",
           )
           .join("") +
+        (decision?.note
+          ? "<blockquote>" +
+            esc(decision.note.text) +
+            "</blockquote><p><small>Reason wording from this observation’s " +
+            esc(decision.note.field) +
+            ". Check the original context before relying on it.</small></p>"
+          : "") +
+        (receipt.later?.length
+          ? "<p>Later reference to a shared path in a different session · " +
+            linked(receipt.later) +
+            "</p>"
+          : "") +
         (receipt.previous?.length
           ? "<p>Earlier evidence · " + linked(receipt.previous) + "</p>"
           : "") +
@@ -2086,6 +2118,211 @@
           nav("Projects", "Inspect projects"),
       );
     }
+    const decisions = D.decisionHistory?.items || [],
+      decisionById = new Map(decisions.map((v) => [v.ref, v])),
+      decisionProjects = [...new Set(decisions.map((v) => v.project))].sort(
+        (a, b) => P[a].name.localeCompare(P[b].name),
+      );
+    let decisionFocus,
+      decisionFilter = -1,
+      decisionSearch = "",
+      decisionMode = "all",
+      startWith;
+    $("nav [data-tab=Decisions]").hidden = !D.decisionHistory;
+    const activeDecision = (v) => edits[v.ref]?.action !== "hide",
+      laterVisible = (v) => v.later && edits[v.later.ref]?.action !== "hide";
+    function decisionView() {
+      const subset = decisions.filter(activeDecision);
+      return (
+        metrics([
+          [
+            "Decisions",
+            n(subset.length),
+            n(D.decisionHistory.available) + " eligible records",
+          ],
+          [
+            "Projects",
+            n(new Set(subset.map((v) => v.project)).size),
+            "With file evidence",
+          ],
+          [
+            "Possible reasons",
+            n(subset.filter((v) => v.note).length),
+            "Wording in the same record",
+          ],
+          [
+            "Later activity",
+            n(subset.filter(laterVisible).length),
+            "Same path in a different session",
+          ],
+        ]) +
+        card(
+          '<div class="tag">Historical decisions · Local only</div><h2>Why did we do it this way?</h2><p>Search a feature, project or path. These are recorded decisions, which may have changed. A later mention is a reason to check the current implementation.</p>' +
+            '<div class="row"><label class="resumeControl">Search decisions<input id="decisionSearch" type="search" value="' +
+            esc(decisionSearch) +
+            '" placeholder="Feature, file or record number"></label>' +
+            '<label class="resumeControl">Project<select id="decisionProject"><option value="-1">All projects</option>' +
+            decisionProjects
+              .map(
+                (i) =>
+                  '<option value="' +
+                  i +
+                  '" ' +
+                  (decisionFilter === i ? "selected" : "") +
+                  ">" +
+                  esc(P[i].name) +
+                  "</option>",
+              )
+              .join("") +
+            '</select></label><label class="resumeControl">Evidence<select id="decisionMode">' +
+            [
+              ["all", "All records"],
+              ["why", "With a possible reason"],
+              ["later", "With later activity"],
+              ["missing", "At least one path missing"],
+            ]
+              .map(
+                ([k, x]) =>
+                  '<option value="' +
+                  k +
+                  '" ' +
+                  (k === decisionMode ? "selected" : "") +
+                  ">" +
+                  x +
+                  "</option>",
+              )
+              .join("") +
+            "</select></label></div>",
+        ) +
+        grid(
+          card(
+            '<div class="tag" id="decisionCount" aria-live="polite"></div><div class="list" id="decisionResults"></div>',
+          ),
+          card('<div id="decisionDetail" tabindex="-1"></div>'),
+        ) +
+        "<p><small>This opt-in view shows up to 120 eligible decisions per project and 1,200 total. A possible reason uses a subtitle or fact with overlapping terms and explanatory wording. It comes from a memory record, which can be mistaken. No prompt receives these excerpts automatically.</small></p>"
+      );
+    }
+    function decisionResults() {
+      const words = decisionSearch
+        .toLowerCase()
+        .split(/\s+/)
+        .filter(Boolean)
+        .slice(0, 10);
+      const items = decisions.filter((v) => {
+        if (
+          !activeDecision(v) ||
+          (decisionFilter >= 0 && v.project !== decisionFilter)
+        )
+          return false;
+        if (
+          (decisionMode === "why" && !v.note) ||
+          (decisionMode === "later" && !laterVisible(v)) ||
+          (decisionMode === "missing" && v.indexed.length === v.paths.length)
+        )
+          return false;
+        const text = [
+          v.title,
+          v.note?.text,
+          P[v.project].name,
+          "#" + v.ref,
+          ...v.paths,
+        ]
+          .join(" ")
+          .toLowerCase();
+        return words.every((w) => text.includes(w));
+      });
+      if (!items.some((v) => v.ref === decisionFocus))
+        decisionFocus = items[0]?.ref;
+      $("#decisionCount").textContent =
+        n(items.length) + " matches · newest first";
+      $("#decisionResults").innerHTML = items
+        .map(
+          (v) =>
+            '<button data-decision="' +
+            v.ref +
+            '" aria-pressed="' +
+            (v.ref === decisionFocus) +
+            '" class="entry line ' +
+            (v.ref === decisionFocus ? "tint" : "") +
+            '"><span><small>' +
+            esc(date(v.at / 1000)) +
+            " · " +
+            esc(P[v.project].name) +
+            (v.note ? " · Reason" : "") +
+            "</small>" +
+            esc(v.title) +
+            "</span><b>→</b></button>",
+        )
+        .join("");
+      const v = decisionById.get(decisionFocus);
+      if (!v) {
+        $("#decisionDetail").innerHTML =
+          "<h2>No eligible match</h2><p>Try a broader topic or include all projects. Earlier work may lack a direct file reference or a decision record.</p>";
+        return;
+      }
+      const p = P[v.project],
+        late = laterVisible(v) ? v.later : null;
+      $("#decisionDetail").innerHTML =
+        '<div class="tag">' +
+        esc(date(v.at / 1000)) +
+        " · " +
+        esc(p.name) +
+        "</div><h2>" +
+        esc(v.title) +
+        "</h2>" +
+        (v.note
+          ? "<h3>Possible reason</h3><blockquote>" +
+            esc(v.note.text) +
+            "</blockquote><p><small>From " +
+            esc(v.note.field) +
+            " in " +
+            cite("o" + v.ref, "observation #" + v.ref) +
+            ".</small></p>"
+          : "<p>No separate reason met the evidence filter. Check the original record.</p>") +
+        "<h3>Referenced files</h3>" +
+        v.paths
+          .map((path) => {
+            const j = p.map?.files?.indexOf(path);
+            return j >= 0
+              ? fileButton(v.project, j, path)
+              : "<p><code>" +
+                  esc(path) +
+                  "</code><br><small>" +
+                  (v.indexed.includes(path)
+                    ? "Path in the indexed checkout"
+                    : "Missing from the representative snapshot") +
+                  "</small></p>";
+          })
+          .join("") +
+        (late
+          ? "<h3>What happened later</h3><p>" +
+            n(late.sessions) +
+            " other session" +
+            (late.sessions === 1 ? "" : "s") +
+            " mentioned a listed file after this decision. The latest was a " +
+            esc(late.kind) +
+            " record on " +
+            esc(date(late.at / 1000)) +
+            " for <code>" +
+            esc(late.path) +
+            "</code> " +
+            cite("o" + late.ref) +
+            ".</p>"
+          : "<p>No eligible later reference from another session in this sample.</p>") +
+        "<p>" +
+        go(v.project, "Inspect project") +
+        ' <button class="tint" data-brief="' +
+        v.project +
+        '" data-start="' +
+        v.ref +
+        '">Start a brief with this decision →</button></p>' +
+        recordControls(
+          v.ref,
+          v.at,
+          Boolean((p.matchedFiles || []).some((r) => r[0] === v.ref)),
+        );
+    }
     // Explicit, offline exploration. No clipboard or network writes.
     let resumeIndex = -1;
     const directOrder = [...P].sort(
@@ -2126,9 +2363,38 @@
     }
     function resumeItems(p) {
       const items = [];
+      for (const v of decisions) {
+        if (P[v.project] !== p || !activeDecision(v)) continue;
+        const day = date(v.at / 1000);
+        items.push({
+          id: v.ref,
+          day,
+          at: v.at,
+          path: v.paths[0],
+          kind: "decision",
+          source:
+            "Observation #" +
+            v.ref +
+            " · " +
+            day +
+            (v.note ? " · " + v.note.field : "") +
+            (v.indexed.length !== v.paths.length
+              ? " · Check missing paths"
+              : "") +
+            (laterVisible(v) ? " · Check later record #" + v.later.ref : ""),
+          label:
+            v.title +
+            " · " +
+            v.paths[0] +
+            (v.note
+              ? " · Possible reason from earlier memory · " + v.note.text
+              : ""),
+          weight: v.indexed.length === v.paths.length ? 7 : 3,
+        });
+      }
       for (const [kind, list] of Object.entries(p.claims || {})) {
         for (const [id, day, path, title, at, indexed] of list) {
-          if (edits[id]?.action === "hide") continue;
+          if (edits[id]?.action === "hide" || decisionById.has(id)) continue;
           items.push({
             id,
             day,
@@ -2304,6 +2570,9 @@
         .filter((item) => item.hits || !words.length)
         .sort(
           (a, b) =>
+            (startWith
+              ? Number(b.id === startWith) - Number(a.id === startWith)
+              : 0) ||
             b.hits - a.hits ||
             b.weight - a.weight ||
             (b.day || "").localeCompare(a.day || ""),
@@ -2402,6 +2671,9 @@
       document
         .querySelectorAll(".resumeBox")
         .forEach((el) => (el.onchange = collect));
+      if (startWith && filtered[0]?.id === startWith)
+        $(".resumeBox").checked = true;
+      startWith = undefined;
       collect();
     }
     function overview() {
@@ -2616,6 +2888,11 @@
         esc(projectStage(p)) +
         "</span></p>" +
         openMap(selected, "Explore source files") +
+        (decisionProjects.includes(selected)
+          ? ' <button class="tint" data-tab="Decisions" data-scope="' +
+            selected +
+            '">Explore decisions →</button>'
+          : "") +
         (p.parents?.length || p.children?.length
           ? '<details id="relatedCheckouts"><summary>Related checkouts</summary><p>This is where the folders live. A nested repository can have its own history and purpose.</p>' +
             (p.parents?.length
@@ -3285,6 +3562,7 @@
         Files: filesView,
         Workflow: workflow,
         History: historyView,
+        Decisions: decisionView,
         Evidence: sources,
       }[tab]();
       if ($("#export")) $("#export").onclick = download;
@@ -3303,6 +3581,20 @@
       if (tab === "History" && $("#historyFilter")) {
         claimResults();
         $("#historyFilter").oninput = claimResults;
+      }
+      if (tab === "Decisions") {
+        decisionResults();
+        const update = () => {
+          decisionSearch = $("#decisionSearch").value;
+          decisionFilter = Number($("#decisionProject").value);
+          decisionMode = $("#decisionMode").value;
+          decisionFocus = undefined;
+          $("#decisionResults").scrollTop = 0;
+          decisionResults();
+        };
+        $("#decisionSearch").oninput = update;
+        $("#decisionProject").onchange = update;
+        $("#decisionMode").onchange = update;
       }
       if (tab === "Files") {
         if ($("#showPairs"))
@@ -3351,10 +3643,24 @@
     $("#closeReceipt").onclick = () => $("#receipt").close();
     document.addEventListener("click", (e) => {
       let el = e.target.closest(
-        "[data-map],[data-cite],[data-tab],[data-project],[data-day],[data-note],[data-remove],[data-action],[data-ref],[data-brief]",
+        "[data-decision],[data-map],[data-cite],[data-tab],[data-project],[data-day],[data-note],[data-remove],[data-action],[data-ref],[data-brief]",
       );
       if (!el) return;
       let a = el.dataset;
+      if (a.decision) {
+        decisionFocus = Number(a.decision);
+        decisionResults();
+        const detail = $("#decisionDetail");
+        detail.focus({ preventScroll: true });
+        if (innerWidth <= 800) detail.scrollIntoView();
+        return;
+      }
+      if (a.tab === "Decisions" && a.scope !== undefined) {
+        decisionFilter = Number(a.scope);
+        decisionMode = "all";
+        decisionSearch = "";
+        decisionFocus = undefined;
+      }
       if (a.map !== undefined) {
         if ($("#receipt").open) $("#receipt").close();
         const next = Number(a.map);
@@ -3437,6 +3743,11 @@
         return;
       }
       if (a.brief !== undefined) {
+        if (a.start && edits[a.start]?.action === "hide") {
+          decisionResults();
+          return;
+        }
+        startWith = a.start ? Number(a.start) : undefined;
         resumeIndex = Number(a.brief);
         tab = "Resume";
       } else if (a.project !== undefined) {

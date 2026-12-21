@@ -36,3 +36,9 @@ We inspected public source at the linked revisions on 2026-12-21. Dates below ar
 3. A zero exit code establishes the result of one command. It cannot prove the whole task succeeded.
 4. Withholding a few final turns while indexing today's repository can put future answers into the benchmark. Reconstruct available evidence at each cutoff or mark the metric unavailable.
 5. The previous [reminder experiment](JIT.md) did not establish a useful improvement in completion or cost. Keep broad tool-time reminders opt-in and compare new policies against existing memory.
+
+## From a decision to its evidence
+
+A file link identifies where past work was reported. Recovering the reason calls for stricter evidence. A nearby session summary may discuss several tasks, and a future fix cannot explain what the author believed earlier. The expanded local view uses the decision record's own subtitle or an individual fact. Select a bounded item with explanatory language and shared terms. Omit the reason when the record lacks suitable evidence. Memory observations can themselves contain model errors. Do not present these excerpts as user assertions or verified design requirements.
+
+The project and relative path together define a later reference. Count each other session once, require a strictly later observation, and show its date and ID. Show whether the earlier file is present in the indexed representative. Sharing a path may reflect an unrelated change. A later mention can prompt verification but cannot supersede the earlier design on its own. The evidence store keeps the field and relationship IDs. Only the explicitly expanded private HTML contains the selected excerpt. Automatic delivery keeps its existing narrower scope.

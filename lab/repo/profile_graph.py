@@ -351,6 +351,8 @@ def forget(directory, *, reviews=False):
         "overview.png",
         "files.png",
         "reviews.png",
+        "goals.png",
+        "decisions.png",
         "resume.png",
     ):
         (directory / name).unlink(missing_ok=True)

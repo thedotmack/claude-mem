@@ -18,6 +18,7 @@ FILES = tuple(
         "citations",
         "context",
         "continuity",
+        "decisions",
         "episodes",
         "explorer",
         "extraction",

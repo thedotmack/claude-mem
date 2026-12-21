@@ -83,6 +83,7 @@
     "lab/repo/citations.py",
     "lab/repo/context.py",
     "lab/repo/continuity.py",
+    "lab/repo/decisions.py",
     "lab/repo/episodes.py",
     "lab/repo/explorer.py",
     "lab/repo/extraction.py",

@@ -395,6 +395,13 @@ def citations(c, projects, stats, routes=None):
         for before, _, _, after, *_ in p.get("followups", []):
             pair("o", before, after)
 
+    for item in stats.get("decisionHistory", {}).get("items", []):
+        observed = entry("o", item["ref"])
+        observed["file"] = item["paths"][0]
+        if "later" in item:
+            later = item["later"]
+            entry("o", later["ref"]).setdefault("file", later["path"])
+            connect(observed, "later", "o" + str(later["ref"]))
     for label, group in stats["topics"].items():
         for ref, day, kind in group["ids"]:
             item = entry("o", ref)

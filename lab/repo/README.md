@@ -414,6 +414,20 @@ A priority phrase with a tracked topic links to the source ID for review. It can
 
 With the local `--titles` option, a failure report and later fix or check report can appear together when they share a file, session and two terms within two hours. The presentation shows the individual records. Sequence does not prove a fix, its cause or user acceptance. The profile never inserts these candidate pairs into model prompts.
 
+### Look up an earlier decision
+
+To investigate past design choices locally, run the following in the development checkout. Omit `--workspace` for the separately reviewed GitHub portfolio. Include `--all-indexed` there only if you want other local groups and unassigned history in scope.
+
+```sh
+lab/repo/run deepwiki dashboard --workspace --include-history --titles --decision-notes --file-map
+```
+
+In **Decisions**, type a topic or path. Filter by project, possible reason, later activity or paths missing from the representative checkout. Select a result to inspect the observation ID, the referenced files, and the most recent eligible later mention of a shared path in another session. File presence alone cannot establish that the original reasoning still holds. Later activity can include a read. Choose **Start a brief with this decision** to preselect one item in a private draft, then edit the selection in Resume. The browser does not send the draft anywhere.
+
+`--decision-notes` requires `--include-history` and `--titles`. This local export embeds additional filtered titles, paths and at most one bounded subtitle or fact from the **same** decision record. It omits narratives, command text and user messages. Keep it private. Filters reject many sensitive patterns but cannot detect every private detail. The excerpt needs explanatory wording, at least two specific terms in common with the title, and at least two additional terms. A stored explanation can still be wrong. No automatic hook reads this export or sends the excerpts to a provider. The report is limited to the newest 120 eligible decisions per project and 1,200 overall. Earlier versions of the memory schema without subtitles and facts produce no excerpts. Refreshing without this option removes this extension from the resulting dashboard. An exported copy remains independent.
+
+Run `.venv/bin/python -m unittest discover -s lab/repo -p test_decisions.py` for an isolated report, correction, refresh and removal test. To exercise browser interactions at two widths with no downloads, set `CMEM_TEST_PLAYWRIGHT` to an absolute installation of Playwright Core and `CMEM_TEST_CHROME` to your Chromium executable before the test.
+
 ### Resume a task and correct the evidence
 
 Open **Resume** in the private dashboard to search one project and choose evidence for a fresh-session brief. The draft starts empty, accepts up to six items, and stays on the page. It can include private project names, paths, record IDs and filtered assertions. Review it before copying. The separate working-preference brief omits project details unless added to a personal note.
