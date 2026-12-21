@@ -50,7 +50,12 @@ Check Claude Code and Codex in a terminal and in their desktop coding sessions.
 1. Start a new session. Verify the local memory and active-day counts and try
    `/2026` in Claude or `$claude-mem:2026` in Codex. Use a separate fresh profile
    to test each first impression. For a native panel, the detached helper waits up to 12 seconds for
-   local counts without blocking startup. Text-only hosts keep a short wait.
+   local counts without blocking startup. Text-only hosts budget about 180 ms.
+   If a full count takes longer, a recent eligible memory can confirm the
+   invitation without showing a count. The detached helper checks the latest
+   16 observation rows with the recap's normal rules, including privacy,
+   deletion and duplicate prompt checks. If none qualify, the full count
+   continues in the background. A later session can use the result.
 2. If a background startup never showed a panel, try the first invitation
    again at compaction. After a visible welcome, check compaction after 24 hours.
    All hosts using the same local data directory share four opportunities at most,
@@ -191,6 +196,12 @@ The hook message depends on the host's display support.
 Use `npx claude-mem@latest 2026 --dismiss` to dismiss locally, or set
 `CLAUDE_MEM_ANNOUNCEMENTS=off` in the host environment. Both switches also accept "off" in
 `~/.claude-mem/settings.json` or the active data directory’s settings file.
-An opt-out in either location wins. Timing and cached
-aggregate counts live in `year-in-review/announcements-2026.sqlite` under the
-local profile. The campaign ends January 13, 2027 at 08:00 UTC.
+An opt-out in either location wins. Timing and cached aggregate counts live in
+`year-in-review/announcements-2026.sqlite` under the local profile. Positive
+counts are reused for up to a day while the database, SQLite write-ahead log,
+time zone and system temporary folder stay the same. A zero expires after five
+minutes in case the first memory was timestamped at or just past the cutoff.
+Changes during a scan can delay an invitation until a later session. On a busy
+profile with only older eligible memories, repeated writes and slow counts can
+keep a text invitation from appearing. You can still run the recap command
+directly for a fresh read. The campaign ends January 13, 2027 at 08:00 UTC.
