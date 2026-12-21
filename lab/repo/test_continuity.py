@@ -546,6 +546,58 @@ class Continuity(unittest.TestCase):
         )
         self.assertNotIn(key, self.packet(q))
 
+    def test_suggested_prompts_each_match_one_saved_preference(self):
+        key = "User-confirmed preference"
+        from practice import PRACTICES, requested_work
+
+        for label, p in PRACTICES.items():
+            with self.subTest(label=label):
+                self.assertNotIn(key, self.packet(p.example))
+                self.assertEqual(
+                    [
+                        name
+                        for name in PRACTICES
+                        if requested_work(
+                            name, p.example, focused=bool(continuity.anchors(p.example))
+                        )
+                    ],
+                    [label],
+                )
+                with profile_graph.database(self.directory) as c, c:
+                    profile_graph.review(c, label, "confirm", self.now - 10)
+                self.assertEqual(self.packet(p.example)[key], p.suggestion)
+                with profile_graph.database(self.directory) as c, c:
+                    profile_graph.review(c, label, "reset")
+
+    def test_confirmed_preference_can_match_ambiguous_work_without_a_guessed_path(self):
+        key = "User-confirmed preference"
+        for label, request, lookup in (
+            ("Continuing independently", "Finish the change", "When will this finish?"),
+            (
+                "Review before changing",
+                "Which approach would work?",
+                "Where is the approach documented?",
+            ),
+            ("Visual review", "Improve dashboard design", "Where is the dashboard?"),
+            ("Concise explanations", "What is the status?", "Update the tests"),
+        ):
+            with self.subTest(label=label):
+                self.assertNotIn(key, self.packet(request))
+                with profile_graph.database(self.directory) as c, c:
+                    profile_graph.review(c, label, "confirm", self.now - 10)
+                result = self.packet(request)
+                self.assertIn(key, result)
+                if not continuity.anchors(request):
+                    self.assertEqual(set(result), {key})
+                self.assertNotIn(key, self.packet(lookup))
+                self.assertNotIn(key, self.packet("Continue where we left off."))
+                self.assertNotIn(
+                    key, self.packet(request, seen=[continuity.receipt(result[key])])
+                )
+                with profile_graph.database(self.directory) as c, c:
+                    profile_graph.review(c, label, "reset")
+                self.assertNotIn(key, self.packet(request))
+
     def test_review_and_visibility(self):
         q = "Improve this dashboard design"
         with profile_graph.database(self.directory) as c, c:

@@ -24,6 +24,35 @@ class ProfileGraph(unittest.TestCase):
         self.folder = Path(folder.name).resolve()
         self.directory = self.folder / "profile"
 
+    def test_explicit_options_are_never_inferred_evidence(self):
+        label = "Visual review"
+        with graph.database(self.directory) as c:
+            initial = graph.Staging(c).finish(100, include_options=True)
+            self.assertEqual(initial["preferences"], {})
+            self.assertEqual(initial["links"], 0)
+            self.assertEqual(set(initial["preferenceOptions"]), set(graph.PRACTICES))
+            self.assertEqual(graph.controls(c), {})
+            graph.review(c, label, "confirm", now=110)
+            chosen = graph.Staging(c).finish(120, include_options=True)
+            self.assertNotIn(label, chosen["preferenceOptions"])
+            value = chosen["preferences"][label]
+            self.assertTrue(value["review"]["confirmed"])
+            self.assertEqual(value["frequency"], 0)
+            self.assertFalse(value["supported"])
+            self.assertFalse(value["current"])
+            self.assertEqual(chosen["links"], 0)
+            stage = graph.Staging(c)
+            stage.add("prompt", 5, "self", "requested", label, 2, 130, -1)
+            after = stage.finish(140, include_options=True)
+            self.assertTrue(after["preferences"][label]["paused"])
+            graph.review(c, label, "reset", now=150)
+            stage = graph.Staging(c)
+            stage.add("prompt", 5, "self", "requested", label, 2, 130, -1)
+            reset = stage.finish(160, include_options=True)
+            self.assertEqual(reset["preferences"], {})
+            self.assertEqual(reset["preferenceOptions"][label]["conflicts"], ["5"])
+            self.assertNotIn("preferenceOptions", graph.Staging(c).finish(170))
+
     def test_atomic_reconcile_and_correction(self):
         with graph.database(self.directory) as c:
 

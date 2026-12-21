@@ -132,7 +132,7 @@ async function verify(browser, width, bundle) {
       });
       if (input.prompt === "stale") return route.fulfill({ status: 409, json: {} });
       return route.fulfill({
-        json: { packet: input.prompt === privateDraft ? packet : "" },
+        json: { packet: [privateDraft, "Adjust the dashboard layout"].includes(input.prompt) ? packet : "" },
       });
     }
     if (
@@ -158,7 +158,7 @@ async function verify(browser, width, bundle) {
         });
       }
       return route.fulfill({
-        status: edits.length === 1 ? 200 : 409,
+        status: edits.length === 1 || edits.length === 5 ? 200 : 409,
         json: {
           revision: "b".repeat(64),
           reviews: {
@@ -198,6 +198,8 @@ async function verify(browser, width, bundle) {
   }
   await page.waitForSelector("nav [data-tab=Overview]");
   const tab = (name) => page.click('nav [data-tab="' + name + '"]');
+  const active = (name) =>
+    page.waitForSelector('nav [data-tab="' + name + '"][aria-current=page]');
   async function fits() {
     assert.ok(
       await page.evaluate(() => document.body.scrollWidth <= innerWidth),
@@ -205,8 +207,6 @@ async function verify(browser, width, bundle) {
   }
   await fits();
   if (bundle) {
-    const active = (name) =>
-      page.waitForSelector('nav [data-tab="' + name + '"][aria-current=page]');
     await active("Decisions");
     await page.fill("#decisionSearch", "private-query");
     if (width === 390) {
@@ -566,6 +566,46 @@ async function verify(browser, width, bundle) {
     assert.equal(reads, 13);
     await fits();
     assert.equal(edits.length, 4);
+    // A workspace can have file records from a parent with no prompt evidence.
+    // An explicit choice must never appear as a prior request.
+    snapshot.profile.fileHistory = {
+      records: 1, parent: 1, sessions: 1, largestSession: 1,
+      days: {"2026-01-01": 1}, roles: {reference: 1},
+    };
+    snapshot.profile.parentHistory = true;
+    snapshot.profile.sessions = 0;
+    snapshot.profile.graph.preferences = {};
+    snapshot.profile.graph.preferenceOptions = {
+      "Visual review": {
+        frequency: 0, counter: 0, conflicts: [], review: null,
+        suggestion: "Test narrow screens.", example: "Adjust the dashboard layout",
+      },
+    };
+    await page.click(".mem-toolbar button");
+    await page.locator("#view").filter({ hasText: "What I still cannot infer" }).waitFor();
+    await page.locator("#preferenceOptions summary").click();
+    const preferenceMenu = page.locator("#preferenceOptions");
+    assert.match(await preferenceMenu.innerText(), /no supporting requests/);
+    assert.equal(await page.locator("#choices input").count(), 0);
+    await preferenceMenu.locator('[data-action="confirm"]').click();
+    assert.equal(await page.locator("#choices input").count(), 0);
+    assert.equal(edits.length, 4);
+    await preferenceMenu.locator("[data-save-preferences]").click();
+    await preferenceMenu.getByText("Confirmed by you").waitFor();
+    assert.deepEqual(edits.at(-1).choices, { "Visual review": "confirm" });
+    assert.equal(await page.locator("#choices input").count(), 1);
+    const beforeExamples = previews.length;
+    await page.getByText("Try a saved preference").click();
+    await active("Resume");
+    await page.selectOption("#preferenceExample", {label: "Visual review"});
+    assert.equal(await page.inputValue("#previewPrompt"), "Adjust the dashboard layout");
+    assert.equal(previews.length, beforeExamples);
+    await page.click("#tryPrompt");
+    await page.locator("#promptResult").filter({hasText: "Confirmed preference"}).waitFor();
+    assert.equal(previews.length, beforeExamples + 1);
+    assert.equal(previews.at(-1).prompt, "Adjust the dashboard layout");
+    assert.equal(page.url(), address + "#/profile/workspace/resume");
+    await fits();
   }
   assert.deepEqual(errors, []);
   await page.close();

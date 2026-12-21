@@ -389,6 +389,31 @@ describe.skipIf(!process.getuid)('the private Profile tab', () => {
     expect((await editRecord(revision, { ...pin, action: 'hide' }, 'portfolio')).status).toBe(200);
   });
 
+  it('keeps explicit workspace choices separate from inferences and the portfolio', async () => {
+    const fields = { graph: { preferences: {}, preferenceOptions: { 'Visual review': { frequency: 0 } } } };
+    const file = setupPreferences();
+    publish(true, fields);
+    const { revision } = await (await read()).json();
+    const response = await post(revision, choice('confirm'));
+    expect(response.status).toBe(200);
+    const { profile } = await (await read()).json();
+    expect(profile.graph.preferences).toEqual({});
+    expect(profile.graph.preferenceOptions['Visual review']).toEqual({
+      frequency: 0, review: { confirmed: true, at: 123 }, paused: false,
+    });
+    const db = new Database(file);
+    db.run("INSERT INTO evidence(subject,relation,object,at,sign) VALUES('self','requested','Visual review',124,-1)");
+    db.close();
+    const paused = await (await read()).json();
+    expect(paused.profile.graph.preferenceOptions['Visual review'].paused).toBe(true);
+    const cleared = await (await post(paused.revision, choice('reset'))).json();
+    expect(cleared.reviews['Visual review'].review).toBeNull();
+    setupPreferences(false);
+    publish(false, fields);
+    const portfolio = await (await read('?scope=portfolio')).json();
+    expect((await post(portfolio.revision, choice('confirm'), {}, 'portfolio')).status).toBe(409);
+  });
+
   it('persists only the displayed preference, supports suppression and reset and rejects stale drafts', async () => {
     const file = setupPreferences();
     const { revision } = await (await read()).json();

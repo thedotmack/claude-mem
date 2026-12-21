@@ -501,9 +501,10 @@ def citations(c, projects, stats, routes=None):
             pair("p", ref, oid)
     for ref, *_ in stats.get("insights", {}).get("priority", []):
         entry("p", ref)
-    for v in stats["graph"]["preferences"].values():
-        for ref in v["examples"] + v["conflicts"]:
-            entry("p", ref)
+    for group in ("preferences", "preferenceOptions"):
+        for v in stats["graph"].get(group, {}).values():
+            for ref in v["examples"] + v["conflicts"]:
+                entry("p", ref)
 
     # Never join a citation to the file map by relative name alone. Rebuild
     # positions from stable keys so reordering a map cannot redirect a link.

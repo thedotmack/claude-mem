@@ -188,6 +188,22 @@ At 0, 10, 25, 50 and 100 earlier streams, the all-groups rule anticipated 0, 0, 
 
 Removing the largest indexed group left 36 sessions with five positive cases. The all-groups rule anticipated none of those five. The other-indexed-only rule made no offers in the main comparison. Extending the cohort to all 315 openings, the all-groups rule anticipated 8/38 positives. Allowing the first eligible message to be a follow-up raised that to 15/54 in 351 streams. These samples overlap. The broader history signal appears concentrated and depends on the cohort. **This does not establish that indexing other repositories learns transferable preferences.** Keep the signals in the local review interface and require confirmation before delivery. Neither diagnostic made a model call or measured completion, user satisfaction or token savings.
 
+### When does a stated preference belong in a response?
+
+The same command also produces `hypothetical_preference_delivery`. A person can explicitly choose a preference even before there are any supporting observations. We replayed each fixed choice separately on the same 315 distinct eligible openings. This tests the prompt filter with hypothetical consent. No user was assigned preferences or shown these suggestions. None of the 315 started in a recognized private checkout.
+
+Each session can contribute one offer per choice. Already requested or contradicted choices are ineligible. The all-turn column includes last turns with no observable follow-up. The other counts cover opportunities with a later eligible turn. A match means a later request in that category. It cannot establish the usefulness of an earlier reminder. An unresolved offer may have been useful or irrelevant.
+
+| Prompt rule | All turns | Offers with follow-up | Later match | Contrary | Unresolved | Sessions anticipated / 38 | Wilson 95% interval |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Prior topic and file-term filter | 181 | 157 | 49 | 2 | 106 | 23 | 44.7–74.4% |
+| Require additional intent wording for every request | 132 | 124 | 40 | 2 | 82 | 21 | 39.7–69.9% |
+| Separate task intent from file selection | 165 | 147 | 49 | 2 | 96 | 23 | 44.7–74.4% |
+
+We rejected the blanket intent requirement. It lost two positive sessions. The retained rule separates simple factual lookups and uses clearer wording for broad requests and concise updates. It kept the same 23 positive sessions with ten fewer unresolved offers. Two later contradictions remained. We selected the revised rule after inspecting results on this cohort. A new holdout is needed. This replay omits competition between simultaneous preferences, the workspace permissions, message budget and suppression of repeated packets.
+
+A separate local check used cloned indexes from 23 selected checkouts and seven scripted preference scenarios. The initial matcher included the expected preference for 115 of 161 positive cases. Requests about how to approach the work or finishing an agreed change lacked code-specific terms. The revised matcher included it for 161 of 161. Both omitted the preference in all 805 controls covering no choice, unrelated work, a contrary request, suppression and reset. These 966 checks share prompts across checkouts and are functional regression checks. They establish neither a recall rate in real sessions nor provider token savings.
+
 ## 8. Prospective use
 
 The separately enrolled [prospective study](STUDY.md) observes qualifying interactive sessions. It measures the earlier current, static and learning conditions, with no automatic substitution of this new policy. Retain the assigned condition and require independent outcome confirmation. Model usage in a closed-choice trial does not establish token savings per completed engineering task. Missing outcomes, repeated explanations, project identity, correction handling and historical recall need separate measurements.

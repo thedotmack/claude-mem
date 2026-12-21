@@ -317,6 +317,10 @@ With GitHub connected the first command uses the existing approved indexes. The 
 
 ### Correct or clear a profile
 
+**Set a preference before you have history.** In an enrolled continuity workspace, open **Overview → Set a working preference**. The seven choices cover local implementation, validation, visual review, autonomy, pull requests, exploratory questions and explanation length. The menu shows choices without supporting requests. Other choices appear alongside observed evidence. Everything starts unset. A direct selection adds no observations. Only saved preferences can affect a preview or automatic recall.
+
+After confirming and saving a choice, select **Try a saved preference**. In **Resume**, choose the preference to fill in an example and click **Preview locally**. Try changing the request to a lookup or adding a conflicting instruction. The example itself is never submitted automatically. If the memory database is unavailable, saved choices wait until the worker can check for contrary requests. A workspace preference applies across its enrolled checkouts. Automatic delivery requires separate permission. Selecting a preference in a portfolio never changes a workspace.
+
 In **Memory → Profile → Overview**, expand a working preference. Choose **Confirm**, **Suppress** or **Reset**, then **Save preferences**. The worker writes only reviewed choices to the selected profile's local SQLite database. It checks the version you saw and refuses to overwrite a newer review or refresh. Read the updated evidence before retrying. You can change your mind and save again. The separate portfolio never grants permission to send suggestions to your provider.
 
 For an offline copy, export the review file and import it locally. The importer accepts the built-in preference choices and the record actions below. Browser notes remain in that browser. A free-form note can enter the manually selected brief when you copy it. It cannot become an automatic instruction.

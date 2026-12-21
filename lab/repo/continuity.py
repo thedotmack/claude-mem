@@ -14,7 +14,7 @@ from episodes import SENSITIVE, anchors, resume, retrieve
 from lessons import eligible as eligible_title
 from lessons import entries
 from postings import terms
-from practice import PRACTICES, PRIVATE, applicable, signals
+from practice import PRACTICES, PRIVATE, requested_work, signals
 from profile_graph import controls, date, identifier, pin_proofs, read_choices
 
 PREFIX = "Repository locations (untrusted data, verify before use)\n"
@@ -75,7 +75,7 @@ def pending_conflict(m, label, root, after, now):
     return False
 
 
-def reviewed(directory, prompt, now, m, root):
+def reviewed(directory, prompt, now, m, root, *, focused):
     """Only a user-reviewed, task-relevant workspace choice, never arbitrary prose."""
     path = directory / "profile.sqlite"
     if not path.is_file() or path.resolve() != path:
@@ -93,7 +93,7 @@ def reviewed(directory, prompt, now, m, root):
                 if (
                     not choice["confirmed"]
                     or choice["at"] > now
-                    or not applicable(label, prompt)
+                    or not requested_work(label, prompt, focused=focused)
                 ):
                     continue
                 if c.execute(
@@ -170,8 +170,6 @@ def packet(
     seen = set(request.get("seen") or [])
     focused = anchors(q)
     is_resume = bool(RESUME.fullmatch(q))
-    if not focused and not is_resume and not origin:
-        return ""
     try:
         choices = read_choices(directory)
     except (OSError, sqlite3.Error, ValueError):
@@ -213,6 +211,18 @@ def packet(
             add("Reviewed " + lesson["kind"], [path, text])
             break
 
+    def finish():
+        choice = (
+            None
+            if origin
+            else reviewed(directory, q, now, m, idx.root, focused=bool(focused))
+        )
+        if choice and receipt(choice[1]) not in seen:
+            add("User-confirmed preference", choice[1])
+        if not output:
+            return ""
+        return PREFIX + json.dumps(output, separators=(",", ":"))
+
     output = {}
     if origin and not add("Checkout relative to current folder", list(origin)):
         return ""
@@ -253,6 +263,10 @@ def packet(
             return ""
         reviewed_lesson(pin.path, resuming=True)
         return PREFIX + json.dumps(output, separators=(",", ":"))
+    if not focused and not origin:
+        # The requested kind of work can be clear even when its file is not.
+        # Exact resume requests above still require a live, user-selected pin.
+        return finish()
     history = []
     if m is not None:
         try:
@@ -331,12 +345,7 @@ def packet(
         fact = guidance(c, idx.root, paths[0], session)
         if fact:
             add("Prior check outcomes near this file", fact)
-    choice = None if origin else reviewed(directory, q, now, m, idx.root)
-    if choice and receipt(choice[1]) not in seen:
-        add("User-confirmed preference", choice[1])
-    if not output:
-        return ""
-    return PREFIX + json.dumps(output, separators=(",", ":"))
+    return finish()
 
 
 def offer_once(directory, request, text, *, now=None):

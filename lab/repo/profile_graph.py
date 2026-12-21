@@ -166,7 +166,7 @@ def controls(c):
     }
 
 
-def preference_summary(rows, reviewed, now):
+def preference_summary(rows, reviewed, now, *, include_options=False):
     """One vote per session. Mixed evidence in a session counts against generalizing."""
     result = {}
     for label, spec in PRACTICES.items():
@@ -185,7 +185,7 @@ def preference_summary(rows, reviewed, now):
         neg = sorted(
             [(at, ref) for sign, at, ref in votes.values() if sign == -1], reverse=True
         )
-        if not pos and label not in reviewed:
+        if not pos and label not in reviewed and not include_options:
             continue
         latest = pos[0][0] if pos else 0
         counter = neg[0][0] if neg else 0
@@ -208,6 +208,7 @@ def preference_summary(rows, reviewed, now):
             "recent": recent,
             "prior": prior,
             "suggestion": spec.suggestion,
+            "example": spec.example,
             "review": choice,
             "paused": bool(
                 choice
@@ -220,13 +221,13 @@ def preference_summary(rows, reviewed, now):
     return result
 
 
-def summary(c, now):
+def summary(c, now, *, include_options=False):
     rows = {}
     for label, sid, at, ref, sign in c.execute(
         "select object,session,at,ref,sign from evidence where subject='self' and relation='requested'"
     ):
         rows.setdefault(label, []).append((sid, at, ref, sign))
-    return preference_summary(rows, controls(c), now)
+    return preference_summary(rows, controls(c), now, include_options=include_options)
 
 
 class Staging:
@@ -275,7 +276,7 @@ class Staging:
             )
             self.rows.clear()
 
-    def finish(self, now):
+    def finish(self, now, *, include_options=False):
         self.flush()
         c = self.c
         with c:
@@ -289,13 +290,21 @@ class Staging:
                 or evidence.sign<>excluded.sign or evidence.basis<>excluded.basis""").rowcount
             total = c.execute("select count(*) from evidence").fetchone()[0]
             c.execute("insert or replace into metadata values('refresh',?)", (now,))
-            result = summary(c, now)
-        return {
+            result = summary(c, now, include_options=include_options)
+        # Offer a fixed choice without inventing a single request or graph edge.
+        graph = {
             "links": total,
             "updated": updated,
             "removed": removed,
             "preferences": result,
         }
+        if include_options:
+            graph["preferenceOptions"] = {
+                label: result.pop(label)
+                for label, value in list(result.items())
+                if not value["frequency"] and not value["review"]
+            }
+        return graph
 
 
 @contextmanager

@@ -1622,7 +1622,9 @@ def build(
                 for (ref, at), state in stage.choices.items()
             }
             stats["asOf"] = snapshot_at
-            stats["graph"] = stage.finish(snapshot_at)
+            stats["graph"] = stage.finish(
+                snapshot_at, include_options=local_only and link_history and use_memory
+            )
             stats["practicePairs"] = recurring_pairs(graph, snapshot_at)
             stats["citations"] = citations(graph, projects, stats, routes)
             if routes and any("viewer" in item for item in stats["citations"].values()):

@@ -5,7 +5,7 @@ import { lstat, open, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { installedPreview, previewPacket, validPreview } from './personal-profile-preview.js';
-import { ChangedProfile, localPreferences, validEdit } from './personal-profile-preferences.js';
+import { ChangedProfile, displayedPreferences, localPreferences, validEdit } from './personal-profile-preferences.js';
 import { hasForwardedClientHeaders, hasLoopbackHostHeader, isLocalhost } from '../../../../server/middleware/request-auth-helpers.js';
 import { paths, expandTilde } from '../../../../shared/paths.js';
 import { SettingsDefaultsManager } from '../../../../shared/SettingsDefaultsManager.js';
@@ -206,8 +206,9 @@ export function setupPersonalProfileRoutes(
         }
         if (preferences) {
           if (preferences.recordChoices) p.recordChoices = preferences.recordChoices;
+          const displayed = displayedPreferences(p);
           for (const [key, data] of Object.entries(preferences.reviews)) {
-            Object.assign(p.graph.preferences[key], data);
+            Object.assign(displayed[key], data);
           }
         }
         res.json({ scope, available, profile: p, revision: preferences?.revision, progress,

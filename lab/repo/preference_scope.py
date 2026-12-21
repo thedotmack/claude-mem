@@ -13,7 +13,7 @@ from dataclasses import dataclass
 
 from paired import wilson
 from personal import short_request
-from practice import PRACTICES, signals
+from practice import PRACTICES, applicable, requested_work, signals
 from preference_eval import WINDOWS, available, reevaluate
 from profile_graph import identifier, preference_summary
 from scope import recorded_path
@@ -196,6 +196,64 @@ def aggregate(rows, windows=WINDOWS):
     return summary
 
 
+def delivery(rows):
+    """Counterfactual exposure if one fixed preference at a time were confirmed.
+
+    No approval is inferred. Compare the same prompt prefixes, stopping at the
+    first request or correction for each label. Last-turn offers are ungraded.
+    """
+    from context import usable
+    from continuity import RESUME, permitted_prompt
+    from episodes import anchors
+
+    counts = {"previous": Counter(), "strict": Counter(), "intent": Counter()}
+    changes = Counter()
+    for stream, positive, _ in rows:
+        _, contrary = future(stream.turns)
+        blocked = set()
+        exposures = {key: set() for key in counts}
+        early = {key: set() for key in counts}
+        for i, (_, _, text, tags) in enumerate(stream.turns):
+            blocked.update(tags)
+            if not usable(text) or not permitted_prompt(text) or RESUME.fullmatch(text):
+                continue
+            focused = bool(anchors(text))
+            for label in PRACTICES.keys() - blocked:
+                for policy, match in (
+                    ("previous", focused and applicable(label, text)),
+                    ("strict", requested_work(label, text, focused=False)),
+                    ("intent", requested_work(label, text, focused=focused)),
+                ):
+                    if match:
+                        exposures[policy].add(label)
+                        if i + 1 < len(stream.turns):
+                            early[policy].add(label)
+        for policy, labels in early.items():
+            counts[policy].update(
+                all_exposures=len(exposures[policy]),
+                offers=len(labels),
+                matched=len(labels & positive),
+                contrary=len(labels & contrary),
+                unresolved=len(labels - positive - contrary),
+                hits=int(bool(labels & positive)),
+            )
+        old = early["previous"] & positive
+        new = early["intent"] & positive
+        changes.update(
+            gained=int(bool(new) and not old), lost=int(bool(old) and not new)
+        )
+    total = sum(bool(positive) for _, positive, _ in rows)
+    return dict(
+        sessions=len(rows),
+        positive=total,
+        paired=changes,
+        **{
+            name: dict(stats, coverage_95=wilson(stats["hits"], total))
+            for name, stats in counts.items()
+        },
+    )
+
+
 def report(streams, received):
     openings = evaluate_scope(streams, received)
     indexed = [r for r in openings if r[0].indexed]
@@ -210,6 +268,7 @@ def report(streams, received):
             [r for r in openings if not r[0].indexed], (100,)
         ),
         "all_openings": aggregate(openings),
+        "hypothetical_preference_delivery": delivery(openings),
         "first_eligible": aggregate(
             evaluate_scope(streams, received, opening_only=False, windows=(100,)),
             (100,),

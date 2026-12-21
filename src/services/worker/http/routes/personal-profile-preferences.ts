@@ -10,14 +10,21 @@ const ALLOWED_LABELS = new Set([
   'Pull request follow-through', 'Review before changing', 'Concise explanations',
 ]);
 type Choice = 'confirm' | 'suppress' | 'reset';
+type Preferences = Record<string, { review?: unknown; paused?: boolean }>;
 type Profile = {
   reviewScope: string;
   localOnly: boolean;
   recordChoices?: Record<string, unknown>;
   citations?: Record<string, { at: number; editable?: boolean; via?: string }>;
   asOf: number;
-  graph: { preferences: Record<string, { review?: unknown; paused?: boolean }> };
+  graph: { preferences: Preferences; preferenceOptions?: Preferences };
 };
+
+export function displayedPreferences(profile: Profile): Preferences {
+  return profile.localOnly
+    ? { ...profile.graph.preferenceOptions, ...profile.graph.preferences }
+    : profile.graph.preferences;
+}
 type Saved = { label: string; accepted: number; at: number };
 type RecordEdit = { ref: number; at: number; action: 'hide' | 'pin' | 'reset' };
 type SavedRecord = { ref: number; at: number; action: 'hide' | 'pin'; chosen: string };
@@ -102,7 +109,7 @@ export async function localPreferences(directory: string, profile: Profile, edit
     const sync = db.transaction(() => {
       if (meta.get('review_scope')?.value !== profile.reviewScope
         || Number(meta.get('refresh')?.value) !== profile.asOf) throw new ChangedProfile();
-      const preferences = profile.graph.preferences;
+      const preferences = displayedPreferences(profile);
       if (edit) {
         if (revision() !== edit.revision || profile.asOf <= 0 || profile.asOf > Date.now()) throw new ChangedProfile();
         if ('record' in edit) {

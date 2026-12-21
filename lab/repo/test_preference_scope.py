@@ -43,6 +43,32 @@ def target(follow="please run a benchmark", group="beta"):
 
 
 class HistoryScope(unittest.TestCase):
+    def test_delivery_isolates_the_request_rule_and_counts_unresolved_lookups(self):
+        def sample(opening, later):
+            return Stream(
+                "group",
+                True,
+                False,
+                True,
+                (item(1, NOW, opening), item(2, NOW + 1, later)),
+            )
+
+        rows = [
+            sample("Which approach would work?", "Walk me through this"),
+            sample("Where is the dashboard?", "Found it"),
+            sample("Adjust the dashboard", "skip screenshots"),
+            sample("Finish the change", "go ahead"),
+            sample("Please continue", "Go ahead"),
+            sample("Check this file", "Design the dashboard"),
+        ]
+        replay = report(rows, {})["hypothetical_preference_delivery"]
+        self.assertEqual(replay["paired"], {"gained": 2, "lost": 0})
+        self.assertEqual(replay["previous"]["unresolved"], 1)
+        self.assertEqual(replay["intent"]["unresolved"], 0)
+        self.assertEqual(replay["intent"]["contrary"], 1)
+        self.assertEqual(replay["intent"]["offers"], 3)
+        self.assertEqual(replay["intent"]["all_exposures"], 4)
+
     def test_the_other_project_can_add_a_match_only_if_already_received(self):
         prev = earlier()
         current = target()

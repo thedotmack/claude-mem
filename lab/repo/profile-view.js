@@ -852,7 +852,10 @@ export function mountProfile(root, D, options = {}) {
         '</small></div><p id="day">Choose a day to compare observations with session starts.</p>'
       );
     }
-    const profiles = D.graph.preferences,
+    const profiles = {
+        ...(D.localOnly ? D.graph.preferenceOptions : {}),
+        ...D.graph.preferences,
+      },
       changes = {},
       edits = {};
     const suggestions = Object.fromEntries(
@@ -902,6 +905,43 @@ export function mountProfile(root, D, options = {}) {
         }
       }
     }
+    function preferenceButtons(label) {
+      return ["confirm", "suppress", "reset"]
+        .map((action) =>
+          '<button type="button" class="tint" data-action="' +
+          action + '" data-label="' + esc(label) + '">' +
+          action[0].toUpperCase() + action.slice(1) + "</button>")
+        .join(" ");
+    }
+    function savedExamples() {
+      return Object.entries(profiles).filter(([label, v]) =>
+        !changes[label] && accepted(label) === true && v.example);
+    }
+    function directPreferences(rows) {
+      if (!rows.length) return "";
+      const active = rows.some(([key, value]) => changes[key] || value.review);
+      return (
+        '<details id="preferenceOptions"' + (active ? " open" : "") +
+        "><summary>Set a working preference</summary>" +
+        "<p>These choices have no supporting requests in this profile. Choose only what you want me to do. Confirm sets your preference, Suppress withholds it and Reset clears your choice.</p>" +
+        (D.history === "unavailable"
+          ? "<p>Saved preferences wait for the memory database so I can check for conflicting requests.</p>"
+          : "") +
+        rows.map(([label, v]) => {
+          const status = changes[label] ? "Pending · " + changes[label]
+            : v.paused ? "Paused · review again"
+            : !v.review ? "Unset"
+            : v.review.confirmed ? "Confirmed by you" : "Suppressed";
+          return '<div class="line"><div class="row"><b>' + esc(label) +
+            '</b><span class="pill">' + esc(status) + "</span></div>" +
+            "<p>" + esc(v.suggestion) + "</p>" +
+            (v.counter ? "<p>Contrary requests in " + n(v.counter) +
+              " sessions · " + v.conflicts.map(id => cite("p" + id)).join(" ") + "</p>" : "") +
+            preferenceButtons(label) + (changes[label] ? saveButton() : "") + "</div>";
+        }).join("") +
+        "</details>"
+      );
+    }
     function patterns() {
       if (!Object.keys(profiles).length)
         return card(
@@ -909,19 +949,24 @@ export function mountProfile(root, D, options = {}) {
             reviewPanel(),
         );
 
-      const rows = Object.entries(profiles).sort(
+      const rows = Object.entries(profiles).filter(([, v]) => v.frequency > 0).sort(
         (a, b) => b[1].frequency - a[1].frequency,
       );
+      const direct = Object.entries(profiles).filter(([, v]) => v.frequency === 0);
       return card(
-        '<div id="preferenceSection" class="tag">Working preferences · Review</div><h2>How I would adapt the next session</h2><p>Counts use one vote per session across ' +
-          n(D.requestSessions) +
-          " sessions with short prompts. A phrase can be a one-off request. These suggestions grant no permissions.</p>" +
+        '<div id="preferenceSection" class="tag">Working preferences · Review</div><h2>How I would adapt the next session</h2>' +
+          (rows.length ? "<p>Counts use one vote per session across " + n(D.requestSessions) +
+            " sessions with short prompts. A phrase can be a one-off request. These suggestions grant no permissions.</p>"
+            : "<p>No preferences inferred yet. You can set one directly without granting any permissions.</p>") +
           (options.savePreferences
             ? '<p id="reviewStatus" tabindex="-1" aria-live="polite">' +
-              esc(feedbackStatus || (D.localOnly
-                ? "Save reviewed preferences here. Only an enrolled workspace with continuity enabled can use them in prompts."
-                : "Saved preferences stay in this portfolio. They do not enable automatic recall.")) +
-              "</p>" + saveButton()
+              esc(feedbackStatus || (!D.localOnly
+                ? "Saved preferences stay in this portfolio. They do not enable automatic recall."
+                : options.delivery === "preview"
+                  ? "Saved choices apply across this workspace. Try a relevant prompt in Resume. Automatic recall stays off."
+                  : "Saved choices apply across this workspace. With automatic continuity enabled a relevant preference can reach your model.")) +
+              "</p>" + saveButton() +
+              (options.preview && savedExamples().length ? nav("Resume", "Try a saved preference") : "")
             : "") +
           rows
             .map(([label, v]) => {
@@ -976,25 +1021,14 @@ export function mountProfile(root, D, options = {}) {
                 '<p>Review the original suggestion</p><div class="note">' +
                 esc(v.suggestion) +
                 "</div>" +
-                ["confirm", "suppress", "reset"]
-                  .map(
-                    (a) =>
-                      '<button class="tint" data-action="' +
-                      a +
-                      '" data-label="' +
-                      esc(label) +
-                      '">' +
-                      a[0].toUpperCase() +
-                      a.slice(1) +
-                      "</button>",
-                  )
-                  .join(" ") +
+                preferenceButtons(label) +
                 "</details>" +
                 feedback("request " + label) +
                 "</div>"
               );
             })
             .join("") +
+          directPreferences(direct) +
           reviewPanel(),
       );
     }
@@ -2784,9 +2818,14 @@ export function mountProfile(root, D, options = {}) {
         show(target, card("<b>Preview unavailable for this selection</b><p>Choose a single indexed checkout, or run <code>claude-mem deepwiki preview</code> inside the intended copy.</p>"));
         return;
       }
+      const examples = savedExamples();
       show(target, card(
         '<div class="tag">Local preview</div><h2>Try a fresh session</h2>' +
         '<p>See what this feature would add from the selected checkout. Your draft goes only to the local worker, stays out of memory and uses no model tokens.</p>' +
+        (examples.length ? '<label class="resumeControl">Try a saved preference<select id="preferenceExample">' +
+          '<option value="">Fill in an example request…</option>' +
+          examples.map(([label], i) => '<option value="' + i + '">' + esc(label) + '</option>').join("") +
+          '</select></label>' : "") +
         '<label><b>First request</b><textarea rows="2" maxlength="2000" id="previewPrompt" placeholder="Ask about a file or a past decision"></textarea></label>' +
         '<div class="row"><button id="tryPrompt" class="tint" disabled>Preview locally</button>' +
         '<button id="samplePrompt">Use “Continue”</button><button id="clearPrompt">Clear</button></div>' +
@@ -2797,6 +2836,14 @@ export function mountProfile(root, D, options = {}) {
       field.spellcheck = false;
       field.autocomplete = "off";
       field.oninput = clearPreview;
+      const example = $("#preferenceExample");
+      if (example) example.onchange = () => {
+        if (example.value === "") return;
+        field.value = examples[Number(example.value)][1].example;
+        example.value = "";
+        clearPreview();
+        field.focus();
+      };
       $("#clearPrompt").onclick = () => {
         field.value = "";
         clearPreview();
@@ -3146,7 +3193,7 @@ export function mountProfile(root, D, options = {}) {
         });
       }
       for (const [label, info] of Object.entries(profiles)) {
-        if (accepted(label) !== true) continue;
+        if (changes[label] || accepted(label) !== true) continue;
         items.push({
           kind: "Confirmed preference",
           label: info.suggestion,
@@ -3352,10 +3399,10 @@ export function mountProfile(root, D, options = {}) {
         ) +
         breadth() +
         (D.fileHistory?.records && !D.sessions
-          ? card(
+          ? grid(patterns(), card(
               "<h2>What I still cannot infer</h2><p>The matched history came from parent folders. This view does not use the rest of those sessions to infer your workflow, goals or preferences. The Evidence tab shows those stricter checkout totals separately.</p>" +
                 nav("Resume", "Review a fresh-session brief"),
-            )
+            ))
           : grid(
               patterns(),
               D.recorded
@@ -4148,6 +4195,7 @@ export function mountProfile(root, D, options = {}) {
       choices.replaceChildren();
       for (const label of Object.keys(profiles)) {
         if (
+          (!profiles[label].frequency && (changes[label] || accepted(label) !== true)) ||
           accepted(label) === false ||
           (profiles[label].paused && accepted(label) !== true)
         )
