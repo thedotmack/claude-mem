@@ -4082,7 +4082,7 @@ Fleet can install from npm again (`npx claude-mem@13.24.5` / `latest`).
 
 Main tip: `8bc631a7`
 
-## [17.18.1] - 2026-12-21
+## [Unreleased]
 
 ### Grok Bot awareness push pilot (Phase 0 + Phase 1)
 
