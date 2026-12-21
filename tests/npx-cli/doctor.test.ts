@@ -1410,6 +1410,37 @@ describe('npx doctor Host model row', () => {
     return log.mock.calls.map(call => call.map(String).join(' ')).join('\n').replace(ANSI_STYLE, '').split('\n');
   }
 
+  it('explains disabled observer capture before suggesting any login repair', async () => {
+    hostModelSettings.CLAUDE_MEM_OBSERVER_ENABLED = 'false';
+    const health = await import('../../src/shared/observer-health.js');
+    const read = spyOn(health, 'readObserverHealth').mockReturnValue(null);
+    const output = (await doctorOutputLines()).join('\n');
+    expect(output).toContain('CLAUDE_MEM_OBSERVER_ENABLED=false');
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('clears the local access warning after a newer successful save', async () => {
+    const health = await import('../../src/shared/observer-health.js');
+    spyOn(health, 'readObserverHealth').mockReturnValue({
+      consecutiveFailures: 1, lastErrorAt: 100, lastSuccessAt: 101, lastErrorKind: 'auth_invalid',
+    } as ReturnType<typeof health.readObserverHealth>);
+    expect((await doctorOutputLines()).join('\n')).not.toContain('Local memory capture');
+  });
+
+  it('reports a refused local observer login even with a responding worker, without printing provider text', async () => {
+    const health = await import('../../src/shared/observer-health.js');
+    spyOn(health, 'readObserverHealth').mockReturnValue({
+      consecutiveFailures: 1, lastErrorAt: 100, lastErrorKind: 'auth_invalid', lastErrorProvider: 'claude',
+      lastErrorMessage: 'private error text', lastErrorAction: 'private action',
+    } as ReturnType<typeof health.readObserverHealth>);
+    spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{}', { status: 200 }));
+    const output = (await doctorOutputLines()).join('\n');
+    expect(output).toContain('Local memory capture');
+    expect(output).toContain('claude auth status');
+    expect(output).not.toContain('private error text');
+    expect(output).not.toContain('private action');
+  });
+
   for (const status of Object.keys(HOST_MODEL_STATUS_WORDS) as HostModelStatus[]) {
     it(`host-model-doctor-lines: prints ${status} with the Record's check and the exact diagnosis`, async () => {
       const diagnostic: HostModelDiagnostic = {

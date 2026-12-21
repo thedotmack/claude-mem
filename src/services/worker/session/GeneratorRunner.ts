@@ -578,7 +578,7 @@ export async function startGeneratorWithProvider(
         recordObserverFailure(provider, {
           message: 'Claude Code cannot receive replies until the account verification hold is resolved',
           kind: 'auth_invalid',
-          action: 'Complete the account check in Anthropic’s Verification Portal, then retry the preserved work',
+          action: 'Complete the account check in Anthropic’s Verification Portal, then check that new work is saved',
         });
       }
       // A Claude fallback run, or a run on the quota-fallback credential,
