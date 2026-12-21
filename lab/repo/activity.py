@@ -124,3 +124,70 @@ def enrich(c, items, login):
         "delete from metadata where key=?", ((key,) for key in old.keys() - keep)
     )
     return {"reused": checked, "downloaded": downloaded, "unavailable": failed}
+
+
+def attach_pairs(c, items, now):
+    """Reuse Git change counts for the same revision and eligible path set.
+
+    Snapshot positions prevent paths, commit subjects or Git identities entering
+    the cache. Reapply time bounds on every export and prune obsolete samples.
+    """
+    from collections import defaultdict
+
+    from affinity import Changes, history, rank
+
+    old = dict(c.execute("select key,value from metadata where key like 'pair/%'"))
+    keep = set()
+    reused = fresh = failed = 0
+    for p, root, sha in items:
+        view = p.get("map")
+        if (
+            not root
+            or not sha
+            or not view
+            or not view.get("files")
+            or view["sample"] is not None
+        ):
+            continue
+        files = view["files"]
+        pos = {path: i for i, path in enumerate(files)}
+        key = "pair/" + identifier("cochange-v1", json.dumps([p["key"], sha, files]))
+        if key in old:
+            sample, rows = json.loads(old[key])
+            reused += 1
+        else:
+            try:
+                changes = Changes()
+                first = last = 0
+                for stamp, _, paths in history(root, sha):
+                    changes.observe(stamp, paths)
+                    first = min(first or stamp, stamp)
+                    last = max(last, stamp)
+                sample = [changes.size, first, last]
+                rows = sorted(
+                    [pos[a], pos[b], *rest]
+                    for a, b, *rest in changes.rows()
+                    if a in pos and b in pos
+                )
+            except (OSError, subprocess.SubprocessError, ValueError):
+                failed += 1
+                continue
+            fresh += 1
+            c.execute(
+                "insert or replace into metadata values(?,?)",
+                (key, json.dumps([sample, rows])),
+            )
+        keep.add(key)
+        grouped = defaultdict(list)
+        for a, b, *rest in rows:
+            grouped[a].append((files[b], *rest))
+        view["sample"] = sample
+        view["pairs"] = [
+            [a, pos[b], *rest]
+            for a, peers in grouped.items()
+            for _, b, *rest in rank(peers, now)
+        ]
+    c.executemany(
+        "delete from metadata where key=?", ((key,) for key in old.keys() - keep)
+    )
+    return {"reused": reused, "computed": fresh, "unavailable": failed}

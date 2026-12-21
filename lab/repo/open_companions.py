@@ -56,6 +56,9 @@ def run(plan):
                 candidate is not None,
                 candidate in targets,
                 candidate == case["choices"][case["answer"]],
+                candidate in idx.deps.get(focus, set()),
+                case["open_span"] >= 86400,
+                case["open_overlap"] >= 3,
                 len(targets),
             )
         )
@@ -86,6 +89,13 @@ def run(plan):
         "median_targets": median(r[-1] for r in rows),
         "static": summary(baseline, 3),
         "cochange": summary(offered, 5),
+        "resolved_import": summary([r for r in offered if r[7]], 5),
+        "without_import": summary([r for r in offered if not r[7]], 5),
+        "span_under_one_day": summary([r for r in offered if not r[8]], 5),
+        "span_at_least_one_day": summary([r for r in offered if r[8]], 5),
+        "without_import_at_least_three_over_one_day": summary(
+            [r for r in offered if not r[7] and r[8] and r[9]], 5
+        ),
         "same_selected_target": summary(offered, 6),
         "static_when_cochange_available": summary(offered, 3),
         "cochange_else_static": compare(

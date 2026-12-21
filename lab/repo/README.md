@@ -346,6 +346,16 @@ lab/repo/run deepwiki dashboard --workspace
 
 For a new user with no history, the evidence comes from folders, Git, checked source files, imports and project documentation. Empty memory panels are expected. Repeated requests can qualify for review as evidence accumulates. Repetition alone never authorizes personalized instructions.
 
+### See what else could be affected
+
+Run `deepwiki impact src/adapter.py` from an enrolled checkout. The JSON lists resolved imports in each direction. In a continuity workspace it also lists repeated Git changes, with the number of shared commits, how often the focus file changed in the sample and the earliest and latest overlap. This command is local. It requires no model call or additional sharing permission.
+
+For interactive exploration, generate a private report with `deepwiki dashboard --workspace --file-map`. Select **Files** to search relative paths across enrolled projects. Click a path to follow its imports or co-changes and inspect available evidence. For a reviewed GitHub portfolio use `deepwiki dashboard --file-map --commit-activity`. This adds paths for eligible selected repositories, including private ones. Extra local groups outside the GitHub selection are omitted from the map. Remote snapshots show resolved imports. Local history is available from a continuity index or with the explicit activity option. Only the activity option can make additional GitHub commit requests. The static export retains paths until regenerated or removed. Automatic refresh omits the map.
+
+A repeated pair appears in two or more sampled commits, with the last occurrence in the previous year. Git history uses at most 500 non-merge commits, skipping broad changes outside 1–16 eligible files. One burst of changes can produce many pairs. Missing import links can reflect limited parser coverage. These are suggestions to inspect. No change is required solely because two paths appear together.
+
+The map skips a checkout on revision mismatch and filters missing or changed files, symlinks, exclusions and sensitive paths. Run `deepwiki refresh` to reconcile edits. For large projects over 25,000 indexed paths or 100,000 import edges use the single-file command. No code, commit subjects or author names are embedded by this option. Local exports require the same care as the source data.
+
 ### Check a claim before using it
 
 Select a numbered prompt or observation to see its date, why the match was made, related evidence and a link back to the relevant project. Prompt and observation numbers are separate. The report includes only a bounded sample. Opening a citation requires no server, model or network connection. Raw prompts stay out of the report. The `--titles` option adds filtered observation examples. Keep the generated HTML, browser notes and downloaded reviews private.

@@ -358,6 +358,24 @@
       min-width: 0;
       max-width: 100%;
     }
+    #fileCard h2 {
+      overflow-wrap: anywhere;
+      font:
+        600 18px/1.4 ui-monospace,
+        monospace;
+      margin: 12px 0;
+    }
+    .filePair small {
+      display: block;
+      padding: 0 8px;
+    }
+    .filePair .bar {
+      margin: 5px 8px 12px;
+    }
+    #fileMatches button,
+    #fileCard .entry {
+      font-size: 14px;
+    }
     .resumeChoice {
       display: flex;
       gap: 12px;
@@ -392,6 +410,7 @@
       <b>✳ &nbsp; Claude-Mem</b><button data-tab="Overview">Overview</button
       ><button data-tab="Resume">Resume</button
       ><button data-tab="Projects">Projects</button
+      ><button data-tab="Files">Files</button
       ><button data-tab="History">History</button
       ><button data-tab="Workflow">Workflow</button
       ><button data-tab="Evidence">Evidence</button>
@@ -619,6 +638,15 @@
         "</p>" +
         (receipt.file ? "<p><code>" + esc(receipt.file) + "</code></p>" : "") +
         (receipt.projects || []).map((i) => go(i, P[i].name)).join(" ") +
+        (receipt.file && receipt.projects?.length === 1
+          ? (() => {
+              const i = receipt.projects[0],
+                index = P[i].map?.files?.indexOf(receipt.file);
+              return index >= 0
+                ? fileButton(i, index, "Inspect this file’s connections")
+                : "";
+            })()
+          : "") +
         (receipt.signals || [])
           .map(
             ([label, sign]) =>
@@ -2178,6 +2206,7 @@
         "<p><span class='pill'>" +
         esc(projectStage(p)) +
         "</span></p>" +
+        openMap(selected, "Explore source files") +
         taskExamples(p) +
         sampled(p) +
         projectFacts(p) +
@@ -2214,6 +2243,271 @@
           .join("") +
         feedback("project " + p.name)
       );
+    }
+    const maps = P.map((p, i) => i)
+      .filter((i) => P[i].map?.files?.length)
+      .sort((a, b) => P[a].name.localeCompare(P[b].name));
+    const mapTotals = (key) => sum(maps, (i) => P[i].map[key].length);
+    const fileSets = new Map(),
+      noImport = new Map();
+    let repeated = 0,
+      additional = 0,
+      spanning = 0,
+      restrictFiles = false;
+    for (const i of maps) {
+      const map = P[i].map;
+      if (!map.pairs.length) continue;
+      const edges = new Set(map.imports.map(([a, b]) => a + "/" + b));
+      const peers = new Set();
+      for (const [a, b, count, , first, last] of map.pairs) {
+        if (a >= b) continue;
+        repeated++;
+        if (edges.has(a + "/" + b) || edges.has(b + "/" + a)) continue;
+        peers.add(a);
+        peers.add(b);
+        if (count >= 3 && last - first >= 86400) spanning++;
+        additional++;
+      }
+      noImport.set(i, peers);
+    }
+    let mapProject = -1,
+      fileQuery = "",
+      fileFocus = null;
+    $("nav [data-tab=Files]").hidden = !maps.length;
+    function fileButton(i, id, text, active = false) {
+      return (
+        '<button class="entry ' +
+        (active ? "tint" : "") +
+        '" data-map="' +
+        i +
+        '" data-file="' +
+        id +
+        '"><span>' +
+        esc(text) +
+        '</span><b aria-hidden="true">→</b></button>'
+      );
+    }
+    function openMap(i, text) {
+      return P[i]?.map?.files?.length
+        ? '<button class="tint" data-map="' +
+            i +
+            '">' +
+            esc(text) +
+            " →</button>"
+        : "";
+    }
+    function orderFiles(i) {
+      if (fileSets.has(i)) return fileSets.get(i);
+      const m = P[i].map,
+        weights = m.files.map(() => 0);
+      for (const [a, b] of m.imports) {
+        weights[a]++;
+        weights[b]++;
+      }
+      for (const [a, , overlap] of m.pairs) weights[a] += overlap;
+      const sorted = m.files
+        .map((_, j) => j)
+        .sort((a, b) => weights[b] - weights[a] || a - b);
+      fileSets.set(i, sorted);
+      return sorted;
+    }
+    function filesView() {
+      const withHistory = maps.filter((i) => P[i].map.sample).length;
+      return grid(
+        card(
+          '<div class="tag">Source files · Local snapshot</div><h2>What else should I check?</h2><p>' +
+            n(mapTotals("files")) +
+            " source paths · " +
+            n(mapTotals("imports")) +
+            " resolved imports · " +
+            n(withHistory) +
+            " projects with local change history.</p>" +
+            (additional
+              ? '<details class="line"><summary>Changed together without an import link · ' +
+                n(additional) +
+                " pairs</summary><p>Of " +
+                n(repeated) +
+                " file pairs that changed together more than once, " +
+                n(additional) +
+                " have no resolved import in either direction. Of these, " +
+                n(spanning) +
+                ' changed together at least three times across 24 hours or more. These counts cannot tell us if a future change will touch both files. Check them for related tests, documentation or conventions. Missing parser support can also explain the gap.</p></details><label class="resumeChoice"><input id="showPairs" type="checkbox" ' +
+                (restrictFiles ? "checked" : "") +
+                "><span>Only files in these " +
+                n(additional) +
+                " pairs</span></label>"
+              : "") +
+            '<div class="row"><label class="resumeControl">Project<select id="mapRepo"><option value="-1">All mapped projects</option>' +
+            maps
+              .map(
+                (i) =>
+                  '<option value="' +
+                  i +
+                  '" ' +
+                  (mapProject === i ? "selected" : "") +
+                  ">" +
+                  esc(P[i].name) +
+                  "</option>",
+              )
+              .join("") +
+            '</select></label><label class="resumeControl">File or directory<input type="search" id="fileQuery" placeholder="Search relative paths" value="' +
+            esc(fileQuery) +
+            '"></label></div>' +
+            '<p id="fileCount" aria-live="polite"></p><div id="fileMatches" class="list"></div>' +
+            "<details><summary>Scope and limits</summary><p>The map includes supported source files in " +
+            n(maps.length) +
+            " selected projects with eligible paths. Extra local projects outside a GitHub selection are omitted. Snapshots can age. Regenerate with <code>--file-map</code> to update paths after indexing. Neither missing links nor activity counts prove that a change is safe.</p></details>",
+        ),
+        card('<div id="fileCard" aria-live="polite"></div>'),
+      );
+    }
+    function findFiles() {
+      const query = fileQuery.toLowerCase().trim();
+      let total = 0,
+        items = [];
+      const choices = mapProject === -1 ? maps : [mapProject];
+      for (const i of choices) {
+        const m = P[i].map;
+        for (const id of orderFiles(i)) {
+          if (restrictFiles && !noImport.get(i)?.has(id)) continue;
+          const path = m.files[id];
+          if (query && !path.toLowerCase().includes(query)) continue;
+          total++;
+          if (items.length < 100 || path.toLowerCase() === query)
+            items.push([i, id]);
+        }
+      }
+      if (query)
+        items.sort(
+          ([a, j], [b, k]) =>
+            Number(P[b].map.files[k].toLowerCase() === query) -
+            Number(P[a].map.files[j].toLowerCase() === query),
+        );
+      if (!fileFocus && items.length) fileFocus = items[0];
+      $("#fileMatches").innerHTML = items
+        .slice(0, 100)
+        .map(([i, j]) =>
+          fileButton(
+            i,
+            j,
+            (mapProject < 0 ? P[i].name + " · " : "") + P[i].map.files[j],
+            fileFocus?.[0] === i && fileFocus[1] === j,
+          ),
+        )
+        .join("");
+      $("#fileCount").textContent = total
+        ? n(total) +
+          (total === 1 ? " match" : " matches") +
+          (total > 100 ? " · first 100 shown, refine to narrow" : "")
+        : "No matching source file. Try a shorter path.";
+      renderFile();
+    }
+    function renderFile() {
+      const block = $("#fileCard");
+      if (!fileFocus) {
+        block.innerHTML =
+          "<h2>No file selected</h2><p>Choose an eligible file to inspect its connections.</p>";
+        return;
+      }
+      const [i, id] = fileFocus,
+        p = P[i],
+        m = p.map,
+        name = m.files[id],
+        incoming = m.imports.filter(([, b]) => b === id).map(([a]) => a),
+        outgoing = m.imports.filter(([a]) => a === id).map(([, b]) => b),
+        pairs = m.pairs.filter(([a]) => a === id),
+        references = Object.entries(D.citations || {}).filter(
+          ([, v]) => v.file === name && v.projects?.includes(i),
+        ),
+        shared = [];
+      for (const [j, , paths] of p.links) {
+        if (!P[j].map?.files) continue;
+        for (const [a, b] of paths) {
+          if (a !== name) continue;
+          const dest = P[j].map.files.indexOf(b);
+          if (dest !== -1)
+            shared.push(fileButton(j, dest, P[j].name + " · " + b));
+        }
+      }
+      function group(label, items) {
+        if (!items.length) return "";
+        return (
+          '<div class="line"><h3>' +
+          esc(label) +
+          " · " +
+          n(items.length) +
+          "</h3>" +
+          items.slice(0, 5).join("") +
+          (items.length > 5
+            ? "<details><summary>Show " +
+              n(items.length - 5) +
+              " more</summary>" +
+              items.slice(5).join("") +
+              "</details>"
+            : "") +
+          "</div>"
+        );
+      }
+      block.innerHTML =
+        '<div class="tag">' +
+        (p.scope === "remote" ? "GitHub snapshot" : "Local checkout") +
+        " · " +
+        esc(date(m.checked)) +
+        "</div><h2>" +
+        esc(name) +
+        "</h2>" +
+        go(i, p.name) +
+        (references.length
+          ? "<p>Related local evidence · " +
+            references.map(([k]) => cite(k)).join(" ") +
+            "</p>"
+          : "") +
+        (m.sample
+          ? "<p>Examined " +
+            n(m.sample[0]) +
+            " non-merge commits with 1–16 eligible files from a sample of up to 500. Check each relationship before using it as a dependency.</p>"
+          : "<p>No local change history in this snapshot. Import links come from parsed source files.</p>") +
+        group(
+          "Changed together",
+          pairs.map(
+            ([, b, num, total, first, last]) =>
+              '<div class="filePair">' +
+              fileButton(i, b, m.files[b]) +
+              "<small>" +
+              n(num) +
+              " of " +
+              n(total) +
+              " sampled changes to this file · " +
+              esc(date(first)) +
+              " to " +
+              esc(date(last)) +
+              (last - first < 86400 ? " · spans less than 24 hours" : "") +
+              (!incoming.includes(b) && !outgoing.includes(b)
+                ? " · no resolved import"
+                : "") +
+              '</small><div class="bar"><i style="width:' +
+              pct(num, total) +
+              '"></i></div></div>',
+          ),
+        ) +
+        (m.sample && !pairs.length
+          ? "<p>No repeated pair with activity in the last year.</p>"
+          : "") +
+        (incoming.length || outgoing.length
+          ? group(
+              "Imports this file",
+              incoming.map((j) => fileButton(i, j, m.files[j])),
+            ) +
+            group(
+              "Imported by this file",
+              outgoing.map((j) => fileButton(i, j, m.files[j])),
+            )
+          : "<p>No resolved imports in either direction. Some languages, paths and dynamic loads are outside parser coverage.</p>") +
+        group("Matching content in other projects", shared) +
+        (shared.length
+          ? "<small>Exact snapshot matches selected from the project examples. Check context and ownership before reusing anything.</small>"
+          : "") +
+        "<p><small>Connections reflect the index at export. Check your current checkout before changing files.</small></p>";
     }
     function projects() {
       return grid(
@@ -2533,6 +2827,7 @@
         Overview: overview,
         Resume: resumeView,
         Projects: projects,
+        Files: filesView,
         Workflow: workflow,
         History: historyView,
         Evidence: sources,
@@ -2554,6 +2849,34 @@
         claimResults();
         $("#historyFilter").oninput = claimResults;
       }
+      if (tab === "Files") {
+        if ($("#showPairs"))
+          $("#showPairs").onchange = (e) => {
+            restrictFiles = e.target.checked;
+            fileFocus = null;
+            fileQuery = "";
+            mapProject = -1;
+            $("#mapRepo").value = "-1";
+            $("#fileQuery").value = "";
+            $("#fileMatches").scrollTop = 0;
+            findFiles();
+          };
+        $("#mapRepo").onchange = (e) => {
+          mapProject = Number(e.target.value);
+          fileFocus = null;
+          fileQuery = "";
+          $("#fileQuery").value = "";
+          $("#fileMatches").scrollTop = 0;
+          findFiles();
+        };
+        $("#fileQuery").oninput = (e) => {
+          fileQuery = e.target.value;
+          fileFocus = null;
+          $("#fileMatches").scrollTop = 0;
+          findFiles();
+        };
+        findFiles();
+      }
       if (tab === "Projects") {
         list();
         $("#query").oninput = (e) => {
@@ -2573,10 +2896,38 @@
     $("#closeReceipt").onclick = () => $("#receipt").close();
     document.addEventListener("click", (e) => {
       let el = e.target.closest(
-        "[data-cite],[data-tab],[data-project],[data-day],[data-note],[data-remove],[data-action],[data-ref],[data-brief]",
+        "[data-map],[data-cite],[data-tab],[data-project],[data-day],[data-note],[data-remove],[data-action],[data-ref],[data-brief]",
       );
       if (!el) return;
       let a = el.dataset;
+      if (a.map !== undefined) {
+        if ($("#receipt").open) $("#receipt").close();
+        const next = Number(a.map);
+        if (!maps.includes(next)) return;
+        fileFocus = a.file !== undefined ? [next, Number(a.file)] : null;
+        if (
+          tab === "Files" &&
+          a.file !== undefined &&
+          (mapProject === next || mapProject < 0)
+        ) {
+          findFiles();
+        } else {
+          fileQuery = "";
+          restrictFiles = false;
+          mapProject = next;
+          tab = "Files";
+          render();
+          window.scrollTo(0, 0);
+        }
+        if (a.file !== undefined) {
+          const target = $("#fileCard");
+          target.setAttribute("tabindex", "-1");
+          target.focus({ preventScroll: true });
+          if (innerWidth <= 800 || target.getBoundingClientRect().top < 0)
+            target.scrollIntoView();
+        }
+        return;
+      }
       if (a.cite) return inspect(a.cite);
       if (a.project !== undefined && $("#receipt").open) $("#receipt").close();
       if (a.ref) {

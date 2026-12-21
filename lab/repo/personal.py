@@ -1094,9 +1094,11 @@ def build(
     parent_history=False,
     validation_history=False,
     viewer_port=None,
+    file_map=False,
     write=False,
     active=lambda: True,
 ):
+    from affinity import impact_map
     from insights import citations
 
     if viewer_port is not None and (
@@ -1148,6 +1150,20 @@ def build(
                 )
                 p["nested"] = len(nested)
                 describe(c, selected, p, nested)
+                if file_map and (local_only or p["scope"] == "local"):
+                    p["map"] = impact_map(
+                        c,
+                        selected,
+                        lambda path, nested=nested, selected=selected: (
+                            not path.startswith(nested)
+                            and (
+                                not patterns
+                                or not denied(Path(selected, path), patterns)
+                            )
+                        ),
+                        now=int(time.time()),
+                        learned=link_history,
+                    )
                 if commit_activity:
                     samples.append(
                         (
@@ -1163,6 +1179,17 @@ def build(
                 if path.exists() and not path.is_symlink():
                     with closing(read(path)) as remote:
                         describe(remote, p["name"], p)
+                        if file_map:
+                            p["map"] = impact_map(
+                                remote,
+                                p["name"],
+                                lambda path, name=p["name"]: (
+                                    not patterns
+                                    or not denied(Path(name, path), patterns)
+                                ),
+                                now=int(time.time()),
+                                remote=True,
+                            )
                         if commit_activity:
                             row = remote.execute(
                                 "select head from projects where root=?", (p["name"],)
@@ -1195,6 +1222,12 @@ def build(
             )
             if not commit_activity:
                 graph.execute("delete from metadata where key like 'sample/%'")
+            if commit_activity and file_map:
+                activity_stats["pairs"] = activity.attach_pairs(
+                    graph, samples, int(time.time())
+                )
+            else:
+                graph.execute("delete from metadata where key like 'pair/%'")
             stage = Staging(graph)
             inventory_edges(stage, projects)
             catalog = (
@@ -1350,6 +1383,11 @@ def main(args=()):
         help="Embed a filtered sample of local observation titles and file references in this private HTML",
     )
     parser.add_argument(
+        "--file-map",
+        action="store_true",
+        help="Include searchable relative source paths, import links and available change history for selected projects in this private export",
+    )
+    parser.add_argument(
         "--viewer-port",
         type=int,
         metavar="PORT",
@@ -1410,6 +1448,7 @@ def main(args=()):
         commit_activity=a.commit_activity,
         titles=a.titles,
         viewer_port=a.viewer_port,
+        file_map=a.file_map,
         link_history=local and cfg.get("ranking") == "continuity",
         parent_history=local and cfg.get("parent_history", False),
         validation_history=local and cfg.get("validation_history", False),

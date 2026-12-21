@@ -639,6 +639,106 @@ class Continuity(unittest.TestCase):
         self.assertIsNone(named_checkout("Not testing-kit please", roots))
         self.assertEqual(named_checkout("Check @repo:demo", roots), roots[2])
 
+    def test_impact_separates_import_directions_and_history(self):
+        path = "adapter.py"
+        for f, body in (
+            ("client.py", "import adapter"),
+            ("typesafe.py", "class Example: pass"),
+            (path, "import typesafe"),
+            ("extra.py", "import adapter"),
+        ):
+            (self.repo / f).write_text(body + "\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "Import evidence")
+        scan(self.c, self.repo, fingerprints=True)
+        focus = lambda: affinity.inspect_file(
+            self.c,
+            self.root,
+            path,
+            lambda f: f != "extra.py",
+            now=int(time.time()),
+            learned=True,
+        )
+        self.assertIsNone(focus()["sampled_commits"])
+        affinity.refresh(self.c, self.root)
+        row = focus()
+        self.assertEqual(row["imports"], ["typesafe.py"])
+        self.assertEqual(row["imported_by"], ["client.py"])
+        self.assertEqual(row["changed_together"][0]["path"], "test_adapter.py")
+        self.assertEqual(row["changed_together"][0]["together"], 3)
+        self.assertEqual(row["changed_together"][0]["touches"], 4)
+        self.assertNotIn("extra.py", json.dumps(row))
+        self.assertNotIn(self.root, json.dumps(row))
+        self.assertFalse(
+            affinity.inspect_file(
+                self.c, self.root, path, lambda f: True, now=int(time.time())
+            )["changed_together"]
+        )
+        (self.repo / "client.py").write_text("import typesafe\n")
+        (self.repo / "test_adapter.py").unlink()
+        (self.repo / "test_adapter.py").symlink_to("adapter.py")
+        self.assertFalse(focus()["imported_by"])
+        self.assertFalse(focus()["changed_together"])
+        self.git("commit", "--allow-empty", "-qm", "Change HEAD")
+        with self.assertRaises(ValueError):
+            focus()
+
+    def test_impact_suppresses_non_source_and_unsafe_paths(self):
+        now = int(time.time())
+        allowed = lambda path: path != "test_adapter.py"
+        for path in [
+            "api_key.py",
+            "private.env.py",
+            "../outside.py",
+            "sub/.env.python",
+            "secrets.py",
+        ]:
+            self.c.execute(
+                "insert into files values(?,?,?,?,?)",
+                (self.root, path, "fake", "py", None),
+            )
+        view = affinity.impact_map(
+            self.c, self.root, allowed, now=now, remote=True, learned=True
+        )
+        self.assertEqual(view["files"], ["adapter.py"])
+        self.assertFalse(view["sample"])
+        with self.assertRaises(ValueError):
+            affinity.inspect_file(
+                self.c, self.root, "test_adapter.py", allowed, now=now
+            )
+
+    def test_activity_pair_cache_rechecks_scope_and_time(self):
+        from unittest.mock import patch
+
+        import activity
+
+        view = affinity.impact_map(
+            self.c, self.root, lambda p: True, now=int(time.time())
+        )
+        p = {"key": "workspace", "map": view}
+        items = [(p, self.root, self.git("rev-parse", "HEAD").decode().strip())]
+        now = int(time.time())
+        with profile_graph.database(self.directory) as c:
+            self.assertEqual(activity.attach_pairs(c, items, now)["computed"], 1)
+            self.assertEqual(len(view["pairs"]), 2)
+            self.assertNotIn("adapter.py", "".join(c.iterdump()))
+            view.update(sample=None, pairs=[])
+            with patch(
+                "affinity.history",
+                side_effect=AssertionError("unchanged source was rescanned"),
+            ):
+                self.assertEqual(
+                    activity.attach_pairs(c, items, now + 366 * 86400)["reused"], 1
+                )
+            self.assertFalse(view["pairs"])
+            view.update(files=["adapter.py"], sample=None)
+            self.assertEqual(activity.attach_pairs(c, items, now)["computed"], 1)
+            self.assertFalse(view["pairs"])
+            activity.attach_pairs(c, [], now)
+            self.assertFalse(
+                c.execute("select 1 from metadata where key like 'pair/%'").fetchone()
+            )
+
     def test_change_counts(self):
         changes = affinity.Changes()
         changes.observe(10, ["x.py", "x.py", "a.py"])

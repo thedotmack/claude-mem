@@ -210,3 +210,149 @@ def related(c, idx, path, now):
         (idx.root, path, head),
     )
     return [row for row in rank(neighbors, now) if idx.valid(row[1])]
+
+
+def impact_map(c, root, permitted, *, now, focus=None, remote=False, learned=False):
+    """Inspect one file or build a private, bounded path map without source text.
+
+    Import direction comes from the current index. Historical associations have
+    independent support and dates. Never turn the latter into dependency edges.
+    """
+    from episodes import SENSITIVE
+    from practice import PRIVATE
+    from recall import current_file
+
+    row = c.execute(
+        "select head,checked from projects where root=?", (root,)
+    ).fetchone()
+    unavailable = {"state": "refresh"}
+    if not row:
+        return unavailable
+    head, checked = row
+
+    def current():
+        if remote:
+            return True
+        try:
+            value = git(root, "rev-parse", "--verify", "HEAD").decode().strip()
+            return value == head
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return False
+
+    if not current():
+        return unavailable
+    if (
+        not focus
+        and c.execute("select count(*) from files where root=?", (root,)).fetchone()[0]
+        > 25000
+    ):
+        return {"state": "large"}
+
+    def incident(a, b):
+        if not focus:
+            return "", ()
+        return f" and ({a}=? or {b}=?)", (focus, focus)
+
+    condition, args = incident("source", "target")
+    links = c.execute(
+        "select source,target from edges where root=?"
+        + condition
+        + " order by source,target limit 100001",
+        (root, *args),
+    ).fetchall()
+    if len(links) > 100000:
+        return {"state": "large"}
+    snapshot = None
+    signals = defaultdict(list)
+    if (
+        learned
+        and not remote
+        and c.execute(
+            "select 1 from sqlite_master where type='table' and name='history_head'"
+        ).fetchone()
+    ):
+        snapshot = c.execute(
+            "select samples,oldest,newest from history_head where root=? and head=?",
+            (root, head),
+        ).fetchone()
+        if snapshot:
+            for a, b, n, total, first, last in c.execute(
+                """select path,peer,overlap,touches,first_at,last_at from together
+                where root=?"""
+                + (" and path=?" if focus else "")
+                + " order by path,peer",
+                (root, focus) if focus else (root,),
+            ):
+                signals[a].append((b, n, total, first, last))
+    candidates = None
+    if focus:
+        candidates = {focus}
+        candidates.update(b for b, *_ in signals.get(focus, ()))
+        for a, b in links:
+            candidates.update((a, b))
+
+    files = []
+    for path, stamp in c.execute(
+        "select path,stamp from files where root=? order by path", (root,)
+    ):
+        if candidates is not None and path not in candidates:
+            continue
+        if (
+            not source(path)
+            or SENSITIVE.search(path)
+            or PRIVATE.search(path)
+            or not permitted(path)
+            or (not remote and not current_file(root, path, stamp))
+        ):
+            continue
+        files.append(path)
+    if focus and focus not in files:
+        return unavailable
+    pos = {path: i for i, path in enumerate(files)}
+    edges = [[pos[a], pos[b]] for a, b in links if a in pos and b in pos and a != b]
+    pairs = []
+    for a, values in signals.items():
+        if a not in pos:
+            continue
+        for _, b, n, total, first, last in rank(values, now):
+            if b in pos and a != b:
+                pairs.append([pos[a], pos[b], n, total, first, last])
+    if not current():
+        return unavailable
+    return {
+        "state": "ready",
+        "checked": checked,
+        "files": files,
+        "imports": edges,
+        "pairs": pairs,
+        "sample": snapshot,
+    }
+
+
+def inspect_file(c, root, path, permitted, *, now, learned=False):
+    data = impact_map(c, root, permitted, focus=path, now=now, learned=learned)
+    if data["state"] != "ready":
+        raise ValueError(
+            "Choose a current, eligible source file in this checkout. Run deepwiki refresh after edits or branch changes."
+        )
+    files = data["files"]
+    index = files.index(path)
+    return {
+        "path": path,
+        "checked": data["checked"],
+        "imports": [files[b] for a, b in data["imports"] if a == index],
+        "imported_by": [files[a] for a, b in data["imports"] if b == index],
+        "sampled_commits": data["sample"][0] if data["sample"] else None,
+        "changed_together": [
+            {
+                "path": files[b],
+                "together": n,
+                "touches": total,
+                "first": first,
+                "last": last,
+            }
+            for a, b, n, total, first, last in data["pairs"]
+            if a == index
+        ],
+        "limits": "Only resolved imports are shown. Repeated changes together suggest a file to inspect, without proving dependency or task success. Times use Unix seconds.",
+    }

@@ -81,6 +81,18 @@ For each of the same 100 changes, rank over the full eligible parent tree exclud
 
 Among the 63 cases with a historical suggestion, the static rule had 13 hits. Only 14 historical suggestions found the specific single target used in the six-choice trial. Success on the broader target is easier. The fallback gained 19 and lost 3 vs static, a paired difference of +16 points [95% project bootstrap +7.2 to +25.0]. Runtime was 62.29 s and peak RSS about 217 MiB. This diagnostic was designed after the provider trial, on the same tasks, with a simple static comparator. It supports inspecting related locations for an identified file. It offers no measurement of task completion or assistant behavior.
 
+A second, exploratory breakdown used the same frozen cases. We asked whether the suggestion was already a direct import neighbor in the parent tree and how much time separated the first and last earlier co-change. These are conditional rates among the 63 offered suggestions. Intervals are descriptive Wilson 95% intervals without repository clustering. The last row overlaps earlier rows.
+
+| Earlier evidence | Hits / offers | Projects | Interval |
+| --- | ---: | ---: | ---: |
+| Direct resolved import | 9 / 23 | 9 | 22–59% |
+| No direct resolved import | 20 / 40 | 11 | 35–65% |
+| Span under 24 hours | 18 / 35 | 12 | 36–67% |
+| Span of 24 hours or more | 11 / 28 | 6 | 24–58% |
+| No import, at least three co-changes over 24 hours or more | 3 / 12 | 6 | 9–53% |
+
+Longer spans and more previous changes did not establish greater accuracy. Show dates and counts separately. The Files view lets users inspect pairs without known imports and distinguishes short bursts. It does not label these as higher-confidence predictions. No new provider calls were made. The diagnostic rerun took 45.07 seconds with about 226 MiB peak RSS.
+
 ## 4. Recorded coding prompts
 
 Run `python lab/repo/session_replay.py --before-ms EPOCH_MILLISECONDS --codex --test-parents`. The optional Codex source considers completed local editor turns with a user text item and completed file changes or successful read actions. It does not load generated explanations or command bodies. The base source uses Claude-Mem prompts and tool or observation paths within the same prompt number, strictly later, within one hour and before the next prompt. Exclude explicit agent submissions, recognized evaluation namespaces, inaccessible locations, sensitive records and long prompts. Keep one earliest qualifying turn per thread and deduplicate repeated instructions. A remaining thread can include automation. Only 35 of the 79 selected turns were recorded openings.

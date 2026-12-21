@@ -666,6 +666,7 @@ def cli(args):
             "report",
             "explore",
             "document",
+            "impact",
             "related",
             "decision",
             "extracted",
@@ -804,6 +805,7 @@ def cli(args):
     if a.action in (
         "explore",
         "document",
+        "impact",
         "decision",
         "why",
         "related",
@@ -843,6 +845,32 @@ def cli(args):
                 return print(json.dumps(document(c, root), indent=2))
             if len(a.folders) != 1:
                 p.error("Supply a single indexed path")
+            if a.action == "impact":
+                from affinity import inspect_file
+
+                abs_path = Path(os.path.abspath(a.folders[0]))
+                if (
+                    abs_path.resolve() != abs_path
+                    or not abs_path.is_relative_to(root)
+                    or locate(str(abs_path), roots(c)) != root
+                ):
+                    p.error("Choose an indexed path in this checkout without symlinks")
+                known_roots = roots(c)
+                try:
+                    view = inspect_file(
+                        c,
+                        root,
+                        str(abs_path.relative_to(root)),
+                        lambda rel: (
+                            not denied(Path(root, rel), patterns)
+                            and locate(str(Path(root, rel)), known_roots) == root
+                        ),
+                        now=int(time.time()),
+                        learned=cfg.get("ranking") == "continuity",
+                    )
+                except ValueError as error:
+                    p.error(str(error))
+                return print(json.dumps(view, indent=2))
             path = os.path.relpath(Path(a.folders[0]).resolve(), root)
             if a.action == "checks":
                 from lessons import save_checks

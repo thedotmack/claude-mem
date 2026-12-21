@@ -226,8 +226,14 @@ def history_cases(root, patterns, *, open_search=False):
                     if open_search:
                         candidates = sorted(set(tree) - {focus})
                         choice = prior_pairs(full, focus, candidates, at)
+                        peer = candidates[choice[0]] if choice else None
                         extra = {
-                            "open_pair": candidates[choice[0]] if choice else None,
+                            "open_pair": peer,
+                            "open_overlap": full.pairs[focus][peer] if peer else 0,
+                            "open_span": full.last[focus, peer]
+                            - full.first[focus, peer]
+                            if peer
+                            else 0,
                             "other": sorted((legal & set(tree)) - {focus}),
                         }
                     cases.append(
