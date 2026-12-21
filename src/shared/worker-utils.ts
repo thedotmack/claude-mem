@@ -1492,7 +1492,12 @@ export async function ensureWorkerRunning(timeoutMs?: number): Promise<boolean> 
       if (outOfBudget('readiness wait')) return false;
       const readiness = await waitForWorkerReadiness(boundedByBudget(HOOK_READINESS_TIMEOUT_MS, deadlineAt));
       if (readiness.outcome === 'ready') {
-        if (expectedPluginVersion !== null && !isBudgetExhausted(deadlineAt)) {
+        // A diagnostic after a confirmed version match can consume the entire
+        // session-init deadline before the hook sends its first request. Keep
+        // the extra check for unknown versions and unbudgeted callers. A real
+        // recycle still verifies its successor separately below.
+        if (expectedPluginVersion !== null && (deadlineAt === null || workerVersion !== expectedPluginVersion)
+          && !isBudgetExhausted(deadlineAt)) {
           await warnIfVersionStillMismatched(expectedPluginVersion, null, probeTimeoutMs());
         }
         return true;
