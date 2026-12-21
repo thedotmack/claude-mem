@@ -4,6 +4,27 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+### A more reliable year in review
+
+- **One invitation at a time.** Claude and Codex now coordinate panel and text reminders for the same local profile. If a native helper fails before it can display anything, a supported startup or compaction can offer the recap command as text. A busy composer or hidden window does not trigger that fallback. Existing dismissal and completion preferences stay in place. (#7609)
+- **More reliable Windows startup.** The panel handles PowerShell's output formatting, checks that the original window can still show the reminder and distinguishes setup failures from a visible panel. (#7605, #7609)
+- **Fresh local counts.** Wrapped rechecks cached eligibility when the local database or its write-ahead log changes. A text invitation can use a short check for qualifying activity without waiting for a full count. The recap uses the same privacy filters. (#7607)
+- **Bring your memory everywhere.** Returning Cloud Sync users can connect an agent or check their account directly from the recap. New visitors can explore the trial. The service checks plan eligibility after sign-in. (#7611)
+- Run `/2026` in Claude Code, `$2026` in Codex with the shortcut installed or `npx claude-mem@latest 2026` in your terminal. Running the recap does not turn on Cloud Sync.
+
+### Installations and session history
+
+- Automatic installation prepares and checks runtime dependencies before stopping the current worker. This reduces interruption when a dependency cannot be installed. (#7606)
+- Claude and Codex hook launchers skip retired or incomplete managed plugin copies when resolving the installed version. (#7608)
+- Session lists keep their chronological order when older timestamps are in seconds and newer ones use milliseconds. (#7604)
+
+### Privacy and measurement
+
+- Anonymous reporting distinguishes a fallback offered by a hook from a confirmed panel view. Helper diagnostics use fixed categories. (#7605, #7609)
+- With explicit telemetry consent, the automatically opened preview can report when recap content, cards and Cloud Sync offers enter view for up to three minutes. Popup launches can include their existing button layout. The feature sends no prompts, memory text or local paths. Saved reports still open offline. Set `DO_NOT_TRACK=1` to opt out. (#7610)
+
 ## [17.17.0] - 2026-12-20
 
 ### Your year in review, at your pace
