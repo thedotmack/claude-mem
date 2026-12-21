@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **Fresh local counts.** Wrapped rechecks cached eligibility when the local database or its write-ahead log changes. A text invitation can use a short check for qualifying activity without waiting for a full count. The recap uses the same privacy filters. (#7607)
 - **Bring your memory everywhere.** Returning Cloud Sync users can connect an agent or check their account directly from the recap. New visitors can explore the trial. The service checks plan eligibility after sign-in. (#7611)
 - Small Mac windows now show a complete reminder when the full memory count would run off the edge. (#7614)
+- On phones, **Share My Card** now sits in the center when the X link is absent. (#7615)
 - Run `/2026` in Claude Code, `$2026` in Codex with the shortcut installed or `npx claude-mem@latest 2026` in your terminal. Running the recap does not turn on Cloud Sync.
 
 ### Installations and session history
