@@ -207,11 +207,11 @@ with what to run, and when:
   An update cut off on an install that looks whole shows nothing: the worker
   records how it ended at its next check.
 
-The notice is gone once a claude-mem worker finishes starting on the version
-your install uses, however you fixed it: the command, an update from Claude
-Code's `/plugin` screen, `npx claude-mem repair`, or the previous version's
-worker coming back on its own. Nothing is marked fixed while an update is
-still running.
+The notice goes away when a worker starts on the version your install uses.
+If the previous worker starts from a backup copy, the notice stays while the
+folder Claude Code loads is missing, incomplete or marked as replaced. Follow
+the repair instructions in the notice. Nothing is marked fixed while an
+update is still running.
 
 Every other failure shows only in `npx claude-mem doctor` and the logs. A
 failed update that left your previous version running is information, not a

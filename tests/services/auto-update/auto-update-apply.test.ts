@@ -14,6 +14,7 @@ import {
   type InterruptedAttemptReadingDeps,
   type MarketplaceCopyRead,
 } from '../../../src/services/auto-update/auto-update-apply.js';
+import { readClaudeMemInstallShape } from '../../../src/services/auto-update/auto-update-install-shape.js';
 import type { NpmPublicationRead } from '../../../src/services/auto-update/auto-update-check.js';
 import { autoUpdateInstallerFolder, autoUpdateInstallerRunFolderName, readDatabaseSchemaStamp, readInstallVersions, runAutoUpdateInstaller } from '../../../src/services/auto-update/auto-update-launch.js';
 import { registerPlugin } from '../../../src/npx-cli/commands/install.js';
@@ -333,6 +334,7 @@ function buildApplyHarness(options: HarnessOptions = {}) {
       return { ok: false, startupFailed: false, detail: `360 s, last /api/ready phase: ${JSON.stringify(worker)}` };
     },
     readInstallVersions: () => readScratchInstallVersions(install),
+    readInstallShape: () => readClaudeMemInstallShape({ installedPluginsPath: install.installedPluginsFile, marketplaceDirectory: install.marketplaceRoot }),
     readDatabaseSchemaStamp: () => readDatabaseSchemaStamp(install.databasePath),
     supervisorSchemaVersion: LATEST_SCHEMA_VERSION,
     pluginCacheDirectory: (version) => path.join(install.cacheRoot, version),
@@ -770,6 +772,76 @@ describe('applyAutoUpdate', () => {
       fixCommand: AUTO_UPDATE_FORWARD_FIX_COMMAND,
     });
     expect(harness.stored().lastAttemptOutcome!.message).toContain(`Run: ${AUTO_UPDATE_FORWARD_FIX_COMMAND}`);
+  });
+
+  for (const exitCode of [0, 1]) {
+    it(`keeps a repair when the restore exits ${exitCode} but Claude still loads the retired target`, async () => {
+      silenceLogger();
+      const harness = buildApplyHarness({
+        installers: { [TARGET]: stopsHalfWritten(TARGET), [PREVIOUS]: () => exitedWith(exitCode) },
+      });
+
+      await applyAutoUpdate(attempt, harness.deps);
+
+      expect(harness.installerRuns).toEqual([TARGET, PREVIOUS]);
+      expect(harness.isOrphaned(TARGET)).toBe(true);
+      expect(harness.world.worker).toMatchObject({ version: PREVIOUS, phase: 'ready' });
+      expect(harness.versions()).toMatchObject({ resolved: PREVIOUS, registered: { kind: 'read', versions: [TARGET] } });
+      expect(harness.stored().lastAttemptOutcome).toMatchObject({
+        result: 'restore_failed', failureStage: 'installer-exit', fixCommand: autoUpdateFixCommand(PREVIOUS),
+        fixCommandWhen: 'now', message: expect.stringContaining('the folder Claude Code loads claude-mem from'),
+      });
+      expect(harness.stored().versionsThatFailedToApply).toEqual([TARGET]);
+      expectFailureTelemetry(harness, 'installer-exit', exitCode === 0 ? 'restore-unproven' : 'restore-installer-failed');
+    });
+  }
+
+  it('accepts a complete restore even after a nonzero exit', async () => {
+    silenceLogger();
+    const harness = buildApplyHarness({
+      installers: { [TARGET]: stopsHalfWritten(TARGET), [PREVIOUS]: installsCompletely(PREVIOUS, { exitCode: 1 }) },
+    });
+    await applyAutoUpdate(attempt, harness.deps);
+    expect(harness.stored().lastAttemptOutcome).toMatchObject({ result: 'restored' });
+    expectFailureTelemetry(harness, 'installer-exit', 'restored');
+  });
+
+  it('does not recommend a downgrade if the schema advances during a failed restore', async () => {
+    silenceLogger();
+    const harness = buildApplyHarness({
+      installers: {
+        [TARGET]: stopsHalfWritten(TARGET),
+        [PREVIOUS]: (world) => {
+          writeDatabaseStamped(world.install, LATEST_SCHEMA_VERSION + 1);
+          return exitedWith(1);
+        },
+      },
+    });
+    await applyAutoUpdate(attempt, harness.deps);
+    expect(harness.installerRuns).toEqual([TARGET, PREVIOUS]);
+    expect(harness.stored().lastAttemptOutcome).toMatchObject({
+      result: 'restore_failed', fixCommand: AUTO_UPDATE_FORWARD_FIX_COMMAND, fixCommandWhen: 'once-a-release-newer-than-the-target-is-out',
+    });
+    expectFailureTelemetry(harness, 'installer-exit', 'restore-installer-failed');
+  });
+
+  it('does not point back to the old release when a newer registration is incomplete', async () => {
+    silenceLogger();
+    const harness = buildApplyHarness({
+      installers: {
+        [TARGET]: stopsHalfWritten(TARGET),
+        [PREVIOUS]: (world) => {
+          writeRegistration(world.install, NEWER);
+          return exitedWith(1);
+        },
+      },
+    });
+    await applyAutoUpdate(attempt, harness.deps);
+    expect(harness.installerRuns).toEqual([TARGET, PREVIOUS]);
+    expect(harness.versions().registered).toEqual({ kind: 'read', versions: [NEWER] });
+    expect(harness.stored().lastAttemptOutcome).toMatchObject({
+      result: 'restore_failed', fixCommand: AUTO_UPDATE_FORWARD_FIX_COMMAND, fixCommandWhen: 'once-a-release-newer-than-the-target-is-out',
+    });
   });
 
   it('restore also fails: restore_failed, naming the previous version\'s fix command, which npm shows fully published', async () => {

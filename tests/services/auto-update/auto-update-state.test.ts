@@ -393,9 +393,71 @@ describe('resolveAutoUpdateFailuresOnWorkerReady (a worker that finished startin
   });
 
   const readyWorker = (workerVersion: string, resolvedVersion: string | null = workerVersion) =>
-    resolveAutoUpdateFailuresOnWorkerReady({ statePath, now: NOW, workerVersion, resolvedVersion, isProcessAlive });
+    resolveAutoUpdateFailuresOnWorkerReady({ statePath, now: NOW, workerVersion, resolvedVersion, isProcessAlive, readInstallShape: () => ({ kind: 'looks-whole' }) });
   const onDisk = (): AutoUpdateState & Record<string, unknown> => JSON.parse(readFileSync(statePath, 'utf-8'));
   const restoreFailed = outcome('restore_failed', { fixCommand: 'npx claude-mem@15.13.0 update', failureStage: 'supervisor-vanished' });
+
+  it('keeps the repair visible until the registered install also works', () => {
+    const before = JSON.stringify(stateWith({ lastAttemptOutcome: restoreFailed }));
+    writeFileSync(statePath, before);
+    const ready = { statePath, now: NOW, workerVersion: '15.12.0', resolvedVersion: '15.12.0', isProcessAlive };
+    const stillBroken = resolveAutoUpdateFailuresOnWorkerReady({
+      ...ready, readInstallShape: () => ({ kind: 'looks-half-written', what: 'the registered folder is missing' }),
+    });
+    expect(stillBroken).toEqual({ outcome: null, interruptedAttempt: null });
+    expect(readFileSync(statePath, 'utf-8')).toBe(before);
+    expect(readyWorker(ready.workerVersion).outcome).toMatchObject({ resolvedAt: NOW });
+  });
+
+  it('never checks install shape on a healthy startup', () => {
+    writeFileSync(statePath, JSON.stringify(stateWith({ lastAttemptOutcome: null })));
+    resolveAutoUpdateFailuresOnWorkerReady({
+      statePath, now: NOW, workerVersion: '15.12.0', resolvedVersion: '15.12.0', isProcessAlive,
+      readInstallShape: () => { throw new Error('unexpected inspection'); },
+    });
+  });
+
+  it('preserves an interrupted attempt if the registered plugin is still incomplete', () => {
+    const before = JSON.stringify(stateWith({ inFlightAttempt: attemptStarted(MINUTE_MS, DEAD_SUPERVISOR_PID) }));
+    writeFileSync(statePath, before);
+    const stillBroken = resolveAutoUpdateFailuresOnWorkerReady({
+      statePath, now: NOW, workerVersion: '15.12.0', resolvedVersion: '15.12.0', isProcessAlive,
+      readInstallShape: () => ({ kind: 'looks-half-written', what: 'the registered folder has no dependencies' }),
+    });
+    expect(stillBroken.interruptedAttempt).toBeNull();
+    expect(readFileSync(statePath, 'utf-8')).toBe(before);
+  });
+
+  it('does not infer a partial install from unreadable registration alone', () => {
+    writeFileSync(statePath, JSON.stringify(stateWith({ lastAttemptOutcome: restoreFailed })));
+    const resolved = resolveAutoUpdateFailuresOnWorkerReady({
+      statePath, now: NOW, workerVersion: '15.12.0', resolvedVersion: '15.12.0', isProcessAlive,
+      readInstallShape: () => ({ kind: 'registration-unreadable', problem: 'invalid json' }),
+    });
+    expect(resolved.outcome).toMatchObject({ resolvedAt: NOW });
+  });
+
+  it('does not retain a stale repair command when a newer release is running', () => {
+    writeFileSync(statePath, JSON.stringify(stateWith({ lastAttemptOutcome: restoreFailed })));
+    const resolved = resolveAutoUpdateFailuresOnWorkerReady({
+      statePath, now: NOW, workerVersion: '15.14.0', resolvedVersion: '15.14.0', isProcessAlive,
+      readInstallShape: () => { throw new Error('must not gate a newer release on the previous install'); },
+    });
+    expect(resolved.outcome).toMatchObject({ resolvedAt: NOW, resolvedWithWorkerVersion: '15.14.0' });
+  });
+
+  it('checks the interrupted update separately from an earlier failed restoration', () => {
+    const interrupted = attemptStarted(MINUTE_MS, DEAD_SUPERVISOR_PID);
+    const prior = { ...restoreFailed, previousVersion: '15.11.0' };
+    writeFileSync(statePath, JSON.stringify(stateWith({ inFlightAttempt: interrupted, lastAttemptOutcome: prior })));
+    const resolved = resolveAutoUpdateFailuresOnWorkerReady({
+      statePath, now: NOW, workerVersion: '15.12.0', resolvedVersion: '15.12.0', isProcessAlive,
+      readInstallShape: () => ({ kind: 'looks-half-written', what: 'the registered folder is missing' }),
+    });
+    expect(resolved.interruptedAttempt).toBeNull();
+    expect(resolved.outcome).toMatchObject({ resolvedAt: NOW });
+    expect(onDisk().inFlightAttempt).toEqual(interrupted);
+  });
 
   it('fixed with npx: the person ran the fix, and a worker on the version it installed finished starting', () => {
     const before = { ...stateWith({ lastAttemptOutcome: restoreFailed, versionsThatFailedToApply: ['15.13.0'] }), aFieldALaterVersionAdded: { kept: true } };
