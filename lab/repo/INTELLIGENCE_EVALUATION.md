@@ -1,6 +1,6 @@
 # Personal continuity evaluation
 
-Primary question — does a fresh assistant retrieve something useful from earlier work without needing the user to repeat it? Keep the three evidence sources below separate. The existing [315-session debugging experiment](JIT.md) found no meaningful task completion or cost benefit from tool-time reminders.
+Primary question — does a fresh assistant retrieve something useful from earlier work without needing the user to repeat it? Keep the evidence sources below separate. The existing [315-session debugging experiment](JIT.md) found no meaningful task completion or cost benefit from tool-time reminders.
 
 ## 1. Chronological requests
 
@@ -67,6 +67,60 @@ At most 0, 10, 25, 50 and 100 earlier Git changes yielded 0, 21, 31, 36 and 37 s
 
 All four conditions combined used 391,481 reported tokens and USD 0.07330 in CLI estimates, excluding two generic setup probes (USD 0.000398). The provider run took 410.53 s with at most three concurrent requests. Preparation took 28.43 s with about 83.4 MiB peak RSS. Token totals were higher with the index. The per-correct ratio changed because more questions were answered correctly. **No gain from learning over static structure was demonstrated.** Do not extrapolate the ratio to successful coding tasks.
 
-## 3. Prospective use
+## 3. What changes without a shortlist?
+
+The provider result left two possibilities. The historical relationship might have little value, or the six choices and output format might obscure useful structure. We tested the retrieval step separately, with no model calls. Use `python lab/repo/open_companions.py "$D/tasks-v1.json"` in the same environment. The program aborts if the local sample no longer reproduces the frozen plan.
+
+For each of the same 100 changes, rank over the full eligible parent tree excluding the focus. The median number of alternatives was 121 (range 9 to 6,517). Count any other pre-existing eligible path actually touched in the change, median two. The static heuristic uses direct imports, shared filename terms, directory and common dependencies. The historical rule ranks earlier co-changes with the live age and support thresholds. Each gets one suggestion. Abstention counts as a miss.
+
+| Retrieval rule | Offered | Hits out of 100 |
+| --- | ---: | ---: |
+| Static heuristic | 83 | 21 |
+| Earlier co-change | 63 | 29 |
+| Earlier co-change with static fallback | At most one per task | 37 |
+
+Among the 63 cases with a historical suggestion, the static rule had 13 hits. Only 14 historical suggestions found the specific single target used in the six-choice trial. Success on the broader target is easier. The fallback gained 19 and lost 3 vs static, a paired difference of +16 points [95% project bootstrap +7.2 to +25.0]. Runtime was 62.29 s and peak RSS about 217 MiB. This diagnostic was designed after the provider trial, on the same tasks, with a simple static comparator. It supports inspecting related locations for an identified file. It offers no measurement of task completion or assistant behavior.
+
+## 4. Recorded coding prompts
+
+Run `python lab/repo/session_replay.py --before-ms EPOCH_MILLISECONDS --codex --test-parents`. The optional Codex source considers completed local editor turns with a user text item and completed file changes or successful read actions. It does not load generated explanations or command bodies. The base source uses Claude-Mem prompts and tool or observation paths within the same prompt number, strictly later, within one hour and before the next prompt. Exclude explicit agent submissions, recognized evaluation namespaces, inaccessible locations, sensitive records and long prompts. Keep one earliest qualifying turn per thread and deduplicate repeated instructions. A remaining thread can include automation. Only 35 of the 79 selected turns were recorded openings.
+
+Use earlier observation titles, excluding all selected threads across the control and learned history, with the same chronological SQLite SessionSearch implementation as in the provider study. Where synchronization timestamps exist, eligibility uses the later of observation and sync time. Exclude reinforced observations with recorded repeated occurrences. Current source metadata cannot prove every past edit or historical client visibility. Snapshot retrieval uses the earlier first-parent Git tree, with non-monotone dates guarded by the maximum ancestor timestamp. We know the current authorized worktree mapping, not the branch, file availability or grants at every historical instant. We never substitute today's file contents for a missing tree.
+
+The comparison uses a maximum of two file locations. The literal control has the opening folder and named files only. Memory uses historical search. Static ranks words, declarations and imports, then fills vacant slots from memory. Continuity also applies the live consolidation and file selection rules to earlier matching work. Report hits for files the prompt did not already name. Folder hits require the same project and immediate non-root directory. A component is the first non-generic parent directory. An observation of use or a tool request is weak ground truth, even if recorded correctly.
+
+| Policy | Project among later targets / 79 | Unnamed file / 76 | Folder / 70 | Component / 69 | Edited file / 9 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Literal and initial folder | 50 | 0 | 0 | 0 | 0 |
+| Restricted session search | 50 | 1 | 2 | 3 | 0 |
+| Static plus search | 50 | 2 | 2 | 3 | 0 |
+| Continuity plus search | 50 | 2 | 2 | 3 | 0 |
+| Explicit parent scenario, either indexed arm | 53 | 3 | 3 | 4 | 0 |
+
+The 79 threads touched 36 project groups. There were 65 single-project threads. The cluster analysis assigns each thread to one consistently ordered target group (30 nonempty clusters), so shared projects can still create dependence. For the default policy 21 threads lacked a known starting checkout, 38 lacked a usable commit history there, and one predated its available history. Nineteen had a tree and just one had an unnamed target in that tree. Earlier personal evidence changed no suggestions. At 0, 10, 25, 50 and 100 earlier sessions the one eligible file stayed the same. One retrospective case cannot measure a learning curve.
+
+The parent-folder follow-up used the same threads after seeing the coverage problem. It assumes the user had explicitly shared the eligible roots and authorized the exact starting directory. It uses today's directory names, requires a pre-prompt commit and excludes pins created later. Three of 21 unplaced threads had a unique eligible name. Each matched a later project, Wilson 95% interval 44% to 100% for those three. Overall project coverage rose from 50/79 to 53/79, a paired +3.8 points [0 to +10.4]. Eight wrong project identifications remained. On recorded openings the count moved from 29/35 to 31/35. In the 17 threads touching private projects it moved from 2 to 4. On the 74 questions with an unnamed observed read or edit, excluding mere tool targets, file hits went from 2 to 3. The last policy's overall file rate was 3/76 [Wilson 95% 1.4% to 11.0%]. This was a small, exploratory change to project identification. It did not demonstrate a gain from learned preferences. Keep automatic guessing from the last touched project off.
+
+## 5. Recorded work after the first file
+
+Run `python lab/repo/session_next.py --before-ms EPOCH_MILLISECONDS`. To check whether the task is easier once a file is known, use the first eligible file event in each source thread. Require at most four initial paths, a complete one-hour time window before the cutoff and a distinct later file in that project. Deduplicate identical project and initial and subsequent file sets. This is a conditional prediction task. It does not estimate how commonly follow-up work occurs. Source observations can lag the underlying tool calls.
+
+One prediction per thread. The focus-only arm abstains by construction. The search arm looks for earlier observation titles in the same project scope using initial filename terms. The static arm prefers a neighbor in the pre-event tree, then falls back to search. The learned rule tries an unambiguous later path seen after the same anchor in two or more earlier sessions, then earlier Git co-changes, then the static policy. It counts each past session once. Only earlier available events are visible. The earlier files can be historical references even when the current tree cannot be reconstructed. The personal transition rule was evaluated offline and is not enabled for delivery.
+
+| Cohort | Threads | Focus only | Search | Static | Learned |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| All matched records | 256 | 0 | 3 | 4 | 4 |
+| First 25 per project at most | 104 | 0 | 3 | 4 | 4 |
+| Exclude largest project | 79 | 0 | 3 | 4 | 4 |
+| Has an eligible short prompt in Claude-Mem | 26 | 0 | 1 | 1 | 1 |
+| Private-project subset | 7 | 0 | 0 | 1 | 1 |
+
+These are distinct recorded threads in 24 projects. One project provided 177, with only two having an eligible short prompt. The sample mixes system and human activity. The number of independent human tasks is unknown. Only nine had both an initial and a later target path in the available tree. The learned policy found a later file in 4/256 [Wilson 95% 0.6% to 3.9%], the very next distinct file in 1/256, and an edited file in 0/35 with later edits. Static gained one vs search [paired project bootstrap difference +0.4 points, 0 to +3.6]. Earlier Git co-change and repeated-session signals were each available once. Neither yielded a hit. The learned policy matched static across all questions. Identical scores give no statistical evidence of equivalence. Varying only repeated-session history from 0 to 10, 25, 50 and 100 sessions gave 4 hits at each stage. Just two threads had 100 earlier eligible sessions in the project. Both missed at every stage. Runtime was 28.14 s and peak RSS about 194 MiB.
+
+### How to interpret these studies
+
+The replays measure different questions with overlapping source histories. Never add their sample sizes. Replay arms use no provider tokens and cannot measure model completion, reduced explanations, unsupported personalized claims, decision recall or prevented regressions. The 100-question provider trial measures a narrow closed-choice task. The historical search arm is a constrained component of Claude-Mem. It cannot represent the entire current product. A complete comparison needs a separate approved live study with independent outcome labels, no cross-arm leakage, explicit grading of abstentions and claims, and provider receipts including every failed attempt. Treat the requested target rates as hypotheses.
+
+## 6. Prospective use
 
 The separately enrolled [prospective study](STUDY.md) observes qualifying interactive sessions. It measures the earlier current, static and learning conditions, with no automatic substitution of this new policy. Retain the assigned condition and require independent outcome confirmation. Model usage in a closed-choice trial does not establish token savings per completed engineering task. Missing outcomes, repeated explanations, project identity, correction handling and historical recall need separate measurements.

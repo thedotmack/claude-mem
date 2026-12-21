@@ -13,7 +13,8 @@ class Snapshot(Index):
 
 
 class Historical:
-    def __init__(self):
+    def __init__(self, permitted=None):
+        self.permitted = permitted
         self.rev = None
         self.c = sqlite3.connect(":memory:")
         self.c.executescript("""
@@ -39,7 +40,11 @@ class Historical:
                 continue
             path = name.decode(errors="replace")
             p = Path(path)
-            if not eligible(p):
+            if (
+                not eligible(p)
+                or (self.permitted and not self.permitted(root, path))
+                or not size.isdigit()
+            ):
                 continue
             paths.add(path)
             ext = p.suffix[1:].lower()

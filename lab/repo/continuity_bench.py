@@ -182,7 +182,7 @@ def structural(root, tree, focus, choices):
     return static_features(focus, choices, tree, imports)
 
 
-def history_cases(root, patterns):
+def history_cases(root, patterns, *, open_search=False):
     """Current branch first-parent lineage. No current file data or held-out messages."""
     head = git(root, "rev-parse", "--verify", "HEAD").decode().strip()
     linear = git(
@@ -222,8 +222,17 @@ def history_cases(root, patterns):
                         for prior, observed in past[-window:] if window else ():
                             recent.observe(prior, observed)
                         staged[str(window)] = prior_pairs(recent, focus, choices, at)
+                    extra = {}
+                    if open_search:
+                        candidates = sorted(set(tree) - {focus})
+                        choice = prior_pairs(full, focus, candidates, at)
+                        extra = {
+                            "open_pair": candidates[choice[0]] if choice else None,
+                            "other": sorted((legal & set(tree)) - {focus}),
+                        }
                     cases.append(
                         {
+                            **extra,
                             "stamp": at,
                             "rev": rev,
                             "parent": parents[0],
@@ -358,7 +367,7 @@ def choose(pool, n):
     return selected
 
 
-def prepare(allowed, known, n=100):
+def prepare(allowed, known, n=100, *, diagnostic=None):
     patterns = exclusions()
     pool = {}
     for root in allowed:
@@ -380,7 +389,9 @@ def prepare(allowed, known, n=100):
             ).returncode
             == 0
         ):
-            pool[root] = history_cases(root, patterns)
+            pool[root] = history_cases(
+                root, patterns, open_search=diagnostic is not None
+            )
     selected = choose(pool, n)
     if len(selected) < n:
         raise ValueError(f"Only {len(selected)} distinct eligible tasks")
@@ -396,6 +407,8 @@ def prepare(allowed, known, n=100):
                 focus, choices = case["focus"], case["choices"]
                 tree = tree_at(root, case["parent"], patterns)
                 evidence = structural(root, tree, focus, choices)
+                if diagnostic is not None:
+                    diagnostic(cluster, root, case, tree)
                 memory_hits, matched, total = hits[i]
                 tasks.append(
                     {

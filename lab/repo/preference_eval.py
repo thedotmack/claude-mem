@@ -6,8 +6,8 @@ from contextlib import closing
 
 from attribution import evaluation
 from main import denied, exclusions
-from personal import SENSITIVE, short_request
 from paired import wilson
+from personal import SENSITIVE, short_request
 from practice import PRACTICES, applicable, signals
 from profile_graph import preference_summary
 from signals import locate, memory
