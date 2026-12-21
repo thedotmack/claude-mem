@@ -924,6 +924,28 @@ describe('runAutoUpdateCheck — one row per gate', () => {
       },
     },
     {
+      name: 'interrupted restore still needs a repair at the next check when the registered folder is incomplete',
+      scenario: {
+        state: vanishedAttemptState('restoring-previous-version'),
+        interruptedAttemptInstall: {
+          kind: 'half-switched',
+          where: `${ON_PREVIOUS_VERSION_WHERE} The registered folder is missing.`,
+        },
+      },
+      decision: 'previously-failed',
+      verify: (checkHarness) => {
+        const state = checkHarness.stored();
+        expect(state.inFlightAttempt).toBeNull();
+        expect(state.lastAttemptOutcome!.message).not.toContain(`Part of ${PROMOTED} is in place`);
+        expect(state.lastAttemptOutcome).toMatchObject({
+          result: 'restore_failed', failureStage: 'supervisor-vanished', fixCommand: `npx claude-mem@${PROMOTED} update`,
+          message: expect.stringContaining('The registered folder is missing.'),
+        });
+        expect(state.lastAttemptOutcome!.resolvedAt).toBeUndefined();
+        expect(state.versionsThatFailedToApply).toEqual([PROMOTED]);
+      },
+    },
+    {
       name: 'vanished after a reboot cut off the installer with the target registered: restore_failed, naming the target\'s own installer, to run now',
       scenario: {
         state: inFlightAttemptState(NOW - AUTO_UPDATE_SUPERVISOR_DEADLINE_MS - MINUTE_MS, DEAD_SUPERVISOR_PID),
@@ -942,7 +964,7 @@ describe('runAutoUpdateCheck — one row per gate', () => {
           previousVersion: INSTALLED,
           finishedAt: NOW,
           failureStage: 'supervisor-vanished',
-          message: expect.stringContaining(`installed_plugins.json registers ${PROMOTED}; the marketplace copy is ${PROMOTED}. Part of ${PROMOTED} is in place, and nothing restored ${INSTALLED} or proved ${PROMOTED}. Run: npx claude-mem@${PROMOTED} update`),
+          message: expect.stringContaining(`installed_plugins.json registers ${PROMOTED}; the marketplace copy is ${PROMOTED}. The interrupted update left no verified installation of ${INSTALLED} or ${PROMOTED}. Run: npx claude-mem@${PROMOTED} update`),
           // The target was promoted and shown fully published before the
           // attempt started, while latest may be a release the owner holds:
           // the same command, on its own, with when to run it, for the notice

@@ -86,9 +86,10 @@ flowchart TD
     B -->|Miss or explicit deeper read| D[Search archive terms]
     D --> E{Evidence sufficient?}
     E -->|Yes| F[Read and cite events]
-    E -->|No| G[Choose a series and observation rule]
-    G --> H[Re-observe each window]
-    H --> I[Search temporary findings]
+    E -->|No| G[Plan from notes for the selected series]
+    G -->|Evidence missing| H[Revisit selected events]
+    G -->|Notes suffice| I[Search combined findings]
+    H --> I
     I --> J{Coverage and support?}
     J -->|Yes| K[Answer with citations]
     J -->|No| L[Report gaps or inspect another page]
@@ -97,10 +98,48 @@ flowchart TD
 1. An eligible local `search` with a named project and zero ordinary hits can return up to five archived excerpts. For weak hits, repeat with `includeTranscripts=true`. Use `false` to skip this step. Exports, viewer feeds, incompatible filters and active branch scopes skip it. This does not change ordinary vector ranks.
 2. A hit includes a session, prompt number, sequence, event ID and any same-turn observation IDs. `get_transcript_segment` can open that turn three fragments at a time. Pass the question and use `cursor=sequence-1` to start at the match. A calling agent can reread and cite the material directly.
 3. For a different observation task, preview `reobserve_transcript`. A selected range or project page can contain relevant events even if **no word in the question appears in the archive**. With explicit `apply=true`, a local Ollama model proposes an observation rule, then extracts findings with exact, checked event quotes. Each analysis window contains at most four fragments from one session. The service rejects unknown source IDs and unrelated observation citations.
-4. MemSearch embeds the question and temporary findings when its local embedding model is ready and idle. It ranks them by similarity. If unavailable it uses a temporary SQLite FTS5 index. The CLI uses this lexical path. No transcript text or temporary finding enters the persistent vector index. The synthesis step sees the full bounded candidate set including contradictory evidence.
+4. MemSearch embeds the question and combined findings when its local embedding model is ready and idle. It ranks them by similarity. If unavailable it uses a temporary SQLite FTS5 index. The CLI uses this lexical path. No transcript text or temporary finding enters the persistent vector index. The synthesis step sees the full bounded candidate set including contradictory evidence.
 5. A model selects supporting finding indices. For distinct counts, it groups evidence by identity. The code normalizes labels and counts unique groups. Evidence checks establish that quoted text exists. Identity resolution and whether the evidence supports the claim still require judgment. A similarity score cannot establish an interaction.
 
 A page covers up to 16 archived fragments. **Coverage is relative to the selected archive**, never a guarantee that every real-world event was recorded. Prefer an explicit session and turn range when the series is known. A partial, resumed, oversized or unfinished page yields findings without a whole-series answer. Inspect the remaining pages, combine cited findings and reconcile repeated identities before reporting totals. A preview costs zero model calls. Dynamic analysis costs at most one call per window plus planning and synthesis, up to 18 local generation calls per page. There is no automatic continuation, restart replay or paid recovery queue.
+
+## Reusing evidence after a clarification
+
+If the original notes answer the revised question, cite them directly. For
+example, a deployment summary and an earlier note about a timeout might
+together identify the successful retry. A question about the timeout duration
+may still require the tool result. Use the clarified question and keep the
+same scope when requesting a local pass.
+
+The worker reads the bounded archive page locally to validate access and
+coverage. Up to eight ordinary observation titles and their short, redacted
+facts help the planner identify gaps. These hints alone cannot support an
+answer in this pass. It considers up to eight recent linked notes per turn, newest first
+within an 8,000-character budget across the page. Every cited event and linked
+observation must be in scope. It rechecks this evidence before inference and
+before returning or saving findings. A saved note has source IDs but no stored
+quote. The planner can skip extraction when those notes suffice.
+
+The focused observer uses TITANS conversation categories when relevant and
+records quotes with event IDs. For sums, the model proposes one quantity per
+contributing event and cites the quantity and qualifying action together.
+The worker checks the references and computes the sum. Distinguishing two
+accounts of one event from two independent events still requires judgment.
+
+A null quantity excludes an entire event from a sum. The worker accepts it
+only when the original event is a single explicit exclusion or duplicate
+statement and all linked findings in the pass reproduce it verbatim. The
+observer must cite the finding and copy the phrase establishing exclusion.
+If one event reports completed work for one service and excludes another,
+the completed work still counts. The worker withholds the total if it cannot
+verify the contribution or the exclusion, including when the wording falls
+outside the supported English patterns or a note paraphrases the exclusion.
+
+In the report, `reusedIds` identifies saved notes, `revisitedEventIds` identifies
+events sent for extraction, and `newFindingIndexes` points into `findings`.
+Use `matched` to distinguish evidence for the answer from other candidates.
+The CLI's explicit `--save` keeps prior notes and indexes the additions in the
+local full-text index. When using MCP, request saves separately.
 
 ## Try it
 

@@ -5,6 +5,7 @@ import path from 'path';
 import {
   applyAutoUpdate,
   AUTO_UPDATE_FORWARD_FIX_COMMAND,
+  ORPHANED_MARKER_FILENAME,
   autoUpdateFixCommand,
   readInterruptedAttemptInstall,
   writeOrphanedMarker,
@@ -14,6 +15,7 @@ import {
   type InterruptedAttemptReadingDeps,
   type MarketplaceCopyRead,
 } from '../../../src/services/auto-update/auto-update-apply.js';
+import { readClaudeMemInstallShape } from '../../../src/services/auto-update/auto-update-install-shape.js';
 import type { NpmPublicationRead } from '../../../src/services/auto-update/auto-update-check.js';
 import { autoUpdateInstallerFolder, autoUpdateInstallerRunFolderName, readDatabaseSchemaStamp, readInstallVersions, runAutoUpdateInstaller } from '../../../src/services/auto-update/auto-update-launch.js';
 import { registerPlugin } from '../../../src/npx-cli/commands/install.js';
@@ -333,6 +335,7 @@ function buildApplyHarness(options: HarnessOptions = {}) {
       return { ok: false, startupFailed: false, detail: `360 s, last /api/ready phase: ${JSON.stringify(worker)}` };
     },
     readInstallVersions: () => readScratchInstallVersions(install),
+    readInstallShape: () => readClaudeMemInstallShape({ installedPluginsPath: install.installedPluginsFile, marketplaceDirectory: install.marketplaceRoot }),
     readDatabaseSchemaStamp: () => readDatabaseSchemaStamp(install.databasePath),
     supervisorSchemaVersion: LATEST_SCHEMA_VERSION,
     pluginCacheDirectory: (version) => path.join(install.cacheRoot, version),
@@ -770,6 +773,76 @@ describe('applyAutoUpdate', () => {
       fixCommand: AUTO_UPDATE_FORWARD_FIX_COMMAND,
     });
     expect(harness.stored().lastAttemptOutcome!.message).toContain(`Run: ${AUTO_UPDATE_FORWARD_FIX_COMMAND}`);
+  });
+
+  for (const exitCode of [0, 1]) {
+    it(`keeps a repair when the restore exits ${exitCode} but Claude still loads the retired target`, async () => {
+      silenceLogger();
+      const harness = buildApplyHarness({
+        installers: { [TARGET]: stopsHalfWritten(TARGET), [PREVIOUS]: () => exitedWith(exitCode) },
+      });
+
+      await applyAutoUpdate(attempt, harness.deps);
+
+      expect(harness.installerRuns).toEqual([TARGET, PREVIOUS]);
+      expect(harness.isOrphaned(TARGET)).toBe(true);
+      expect(harness.world.worker).toMatchObject({ version: PREVIOUS, phase: 'ready' });
+      expect(harness.versions()).toMatchObject({ resolved: PREVIOUS, registered: { kind: 'read', versions: [TARGET] } });
+      expect(harness.stored().lastAttemptOutcome).toMatchObject({
+        result: 'restore_failed', failureStage: 'installer-exit', fixCommand: autoUpdateFixCommand(PREVIOUS),
+        fixCommandWhen: 'now', message: expect.stringContaining('the folder Claude Code loads claude-mem from'),
+      });
+      expect(harness.stored().versionsThatFailedToApply).toEqual([TARGET]);
+      expectFailureTelemetry(harness, 'installer-exit', exitCode === 0 ? 'restore-unproven' : 'restore-installer-failed');
+    });
+  }
+
+  it('accepts a complete restore even after a nonzero exit', async () => {
+    silenceLogger();
+    const harness = buildApplyHarness({
+      installers: { [TARGET]: stopsHalfWritten(TARGET), [PREVIOUS]: installsCompletely(PREVIOUS, { exitCode: 1 }) },
+    });
+    await applyAutoUpdate(attempt, harness.deps);
+    expect(harness.stored().lastAttemptOutcome).toMatchObject({ result: 'restored' });
+    expectFailureTelemetry(harness, 'installer-exit', 'restored');
+  });
+
+  it('does not recommend a downgrade if the schema advances during a failed restore', async () => {
+    silenceLogger();
+    const harness = buildApplyHarness({
+      installers: {
+        [TARGET]: stopsHalfWritten(TARGET),
+        [PREVIOUS]: (world) => {
+          writeDatabaseStamped(world.install, LATEST_SCHEMA_VERSION + 1);
+          return exitedWith(1);
+        },
+      },
+    });
+    await applyAutoUpdate(attempt, harness.deps);
+    expect(harness.installerRuns).toEqual([TARGET, PREVIOUS]);
+    expect(harness.stored().lastAttemptOutcome).toMatchObject({
+      result: 'restore_failed', fixCommand: AUTO_UPDATE_FORWARD_FIX_COMMAND, fixCommandWhen: 'once-a-release-newer-than-the-target-is-out',
+    });
+    expectFailureTelemetry(harness, 'installer-exit', 'restore-installer-failed');
+  });
+
+  it('does not point back to the old release when a newer registration is incomplete', async () => {
+    silenceLogger();
+    const harness = buildApplyHarness({
+      installers: {
+        [TARGET]: stopsHalfWritten(TARGET),
+        [PREVIOUS]: (world) => {
+          writeRegistration(world.install, NEWER);
+          return exitedWith(1);
+        },
+      },
+    });
+    await applyAutoUpdate(attempt, harness.deps);
+    expect(harness.installerRuns).toEqual([TARGET, PREVIOUS]);
+    expect(harness.versions().registered).toEqual({ kind: 'read', versions: [NEWER] });
+    expect(harness.stored().lastAttemptOutcome).toMatchObject({
+      result: 'restore_failed', fixCommand: AUTO_UPDATE_FORWARD_FIX_COMMAND, fixCommandWhen: 'once-a-release-newer-than-the-target-is-out',
+    });
   });
 
   it('restore also fails: restore_failed, naming the previous version\'s fix command, which npm shows fully published', async () => {
@@ -1651,7 +1724,12 @@ describe('readInterruptedAttemptInstall', () => {
 
   /** The supervisor's own reading of the scratch install; gate 3 names the fix itself, so nothing else is read. */
   function readingDeps(install: ScratchInstall): { deps: InterruptedAttemptReadingDeps } {
-    return { deps: { readInstallVersions: () => readScratchInstallVersions(install) } };
+    return {
+      deps: {
+        readInstallVersions: () => readScratchInstallVersions(install),
+        readInstallShape: () => readClaudeMemInstallShape({ installedPluginsPath: install.installedPluginsFile, marketplaceDirectory: install.marketplaceRoot }),
+      },
+    };
   }
 
   /** Cut off after "Registering plugin", before "Setting up runtime": the target registered, its folders without dependencies. */
@@ -1683,6 +1761,27 @@ describe('readInterruptedAttemptInstall', () => {
       kind: 'half-switched',
       where: expect.stringContaining('the marketplace copy is incomplete: its package.json is 15.12.0, its plugin manifest missing or versionless, and its worker script missing'),
     });
+  });
+
+  it('retains the repair at the next check when the marketplace masks an incomplete registered cache', async () => {
+    const install = createScratchInstall();
+    writeCompleteInstall(install, PREVIOUS);
+    const registered = path.join(install.cacheRoot, PREVIOUS);
+    const { deps } = readingDeps(install);
+
+    for (const defect of ['dependencies', 'retired', 'missing']) {
+      writeCacheVersion(install, PREVIOUS, defect === 'dependencies' ? 'missing' : 'installed');
+      if (defect === 'retired') writeFileSync(path.join(registered, ORPHANED_MARKER_FILENAME), String(NOW));
+      if (defect === 'missing') rmSync(registered, { recursive: true });
+      expect(deps.readInstallVersions()).toEqual({
+        resolved: PREVIOUS, registered: { kind: 'read', versions: [PREVIOUS] }, marketplace: intactMarketplaceCopy(PREVIOUS),
+      });
+      expect(await readInterruptedAttemptInstall(versions, deps)).toMatchObject({
+        kind: 'half-switched', where: expect.stringContaining('the folder Claude Code loads claude-mem from'),
+      });
+    }
+    writeCacheVersion(install, PREVIOUS, 'installed');
+    expect(await readInterruptedAttemptInstall(versions, deps)).toMatchObject({ kind: 'on-previous-version' });
   });
 
   it('everything at the previous version, with no marketplace copy or one intact at another older version (a Claude Code clone): on the previous version', async () => {

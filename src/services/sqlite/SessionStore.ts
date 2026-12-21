@@ -3487,7 +3487,7 @@ export class SessionStore {
         COALESCE(platform_source, '${DEFAULT_PLATFORM_SOURCE}') as platform_source,
         project,
         ${includeCheckoutPaths ? 'cwd,' : ''}
-        MAX(started_at_epoch) as latest_epoch
+        MAX(${asMs('started_at_epoch')}) as latest_epoch
       FROM sdk_sessions
       WHERE project IS NOT NULL AND project != ''
         AND project != ?
@@ -4170,7 +4170,7 @@ export class SessionStore {
       `);
       for (const row of stmt.all(...batch) as ReturnType<SessionStore['getSdkSessionsBySessionIds']>) sessions.set(row.id, row);
     }
-    return [...sessions.values()].sort((a, b) => b.started_at_epoch - a.started_at_epoch);
+    return [...sessions.values()].sort((a, b) => epochMs(b.started_at_epoch) - epochMs(a.started_at_epoch) || b.id - a.id);
   }
 
   /**

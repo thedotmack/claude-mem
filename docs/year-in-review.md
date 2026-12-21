@@ -206,11 +206,19 @@ Reopening the saved report is always offline.
 
 Deploy the website redirects for `/2026/sync` and `/2026/sync/popup` before releasing this client. The saved HTML uses these plain URLs. With explicit live telemetry, `cloud_cta_seen` and `trial_offer_seen` require at least half the corresponding button to enter the visible viewport. The latter covers only the explicit trial offer. `trial_offer_clicked` is a subset of `cloud_clicked`. `x_draft_clicked` records a request to open the X composer. None of these actions confirms an external conversion.
 
-A recap opened from the panel carries the fixed checkout label
-`trial_entry=wrapped_popup`. Count distinct accounts on the server's
+The trial offer and **Explore Cloud Sync** use those plain paths. With
+evidence of earlier access or partial setup, **Connect another agent**
+opens `https://cmem.ai/connect`. With local sync settings, **Check sync
+status** and **Manage Cloud Sync** open `https://cmem.ai/account` for plan
+and device details. A receipt shows that a memory synced in the past.
+The website checks current access after sign-in. The recap sends no
+account, device or agent details with any link.
+
+The website assigns the fixed checkout label `trial_entry=wrapped_popup`
+to trial links opened from a panel recap. Count distinct accounts on the server's
 `cloud_sync_trial_started` event with that entry and `campaign=year_in_review_2026`.
-A direct recap keeps `trial_entry=skills`. The label travels only on the Cloud
-Sync link and never contains an anonymous ID. Compare these aggregate counts
+A direct recap keeps `trial_entry=skills`. Account and connection links
+carry no checkout label. Compare these aggregate counts
 separately. One person can have multiple installations, a trial can start later,
 and no account-to-installation join is made.
 

@@ -53,7 +53,7 @@ import { configuredFocusJudge } from '../../../work-view/focus-judge.mjs';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { captureEvent } from '../../../telemetry/telemetry.js';
 import { ownMemorySynced } from '../../../sync/own-memory-synced.js';
-import { isForeignLoopbackBrowserWrite } from './SettingsRoutes.js';
+import { isForeignBrowserRead, isForeignLoopbackBrowserWrite } from './SettingsRoutes.js';
 import { validateBody } from '../middleware/validateBody.js';
 import type { SetupScan, SetupScanState } from '../../../prompt-import/setup-scan.js';
 import { readHistoryCounts, type HistoryImport } from '../../../setup/history-import.js';
@@ -112,19 +112,27 @@ export function requireWorkViewOrigin(req: Request, res: Response, next: NextFun
   next();
 }
 
-// Reads that return share links or comments: the viewer's own page only. Worker CORS lets other local pages read
-// responses, and a cross-origin fetch carries its Origin. `refusal` words the 403 for what the route serves.
-function workViewReadOrigin(refusal: string) {
+// Reads that return work-view data: the viewer's own page only. Worker CORS lets other local pages read
+// responses, and a cross-origin fetch carries its Origin, while a no-cors or same-site fetch may carry no Origin;
+// isForeignBrowserRead also refuses a foreign Referer and a same-site/cross-site fetch with neither header.
+// Requests with no browser headers (hooks, the CLI, the installer) and same-origin fetches pass.
+// `refusal` words the 403 for what the route serves.
+function workViewReadOrigin(refusal: string, isForeign: (req: Request) => boolean = isForeignBrowserRead) {
   return (req: Request, res: Response, next: NextFunction): void => {
-    if (req.get('sec-fetch-site') === 'cross-site' || isForeignLoopbackBrowserWrite(req)) {
+    if (isForeign(req)) {
       res.status(403).json({ error: refusal });
       return;
     }
     next();
   };
 }
+// The setup page's reads keep their earlier checks: onboarding guards change only with the maintainer.
+const isCrossSiteOrForeignOrigin = (req: Request): boolean =>
+  req.get('sec-fetch-site') === 'cross-site' || isForeignLoopbackBrowserWrite(req);
 export const requireWorkViewReadOrigin = workViewReadOrigin('Sharing is available only from the local work viewer.');
-const requireSetupPageReadOrigin = workViewReadOrigin('The device code is available only from the local setup page.');
+const requireWorkViewDataReadOrigin = workViewReadOrigin('The work view is available only from the local work viewer.');
+const requireSetupTelemetryReadOrigin = workViewReadOrigin('Sharing is available only from the local work viewer.', isCrossSiteOrForeignOrigin);
+const requireSetupPageReadOrigin = workViewReadOrigin('The device code is available only from the local setup page.', isCrossSiteOrForeignOrigin);
 
 const ruleBody = z.object({
   action: z.enum(['approve', 'edit', 'turn-off', 'turn-on', 'dismiss', 'add', 'replace', 'restore-suggestion', 'merge']),
@@ -836,7 +844,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
   setupRoutes(app: express.Application): void {
     const setupTelemetry = this.setupTelemetry ?? createSetupTelemetry(this.setupStatePath);
     this.setupTelemetry = setupTelemetry;
-    app.get('/api/setup/telemetry', workViewLoopbackOnly, requireWorkViewReadOrigin, this.wrapHandler((_req, res) => {
+    app.get('/api/setup/telemetry', workViewLoopbackOnly, requireSetupTelemetryReadOrigin, this.wrapHandler((_req, res) => {
       res.setHeader('Cache-Control', 'no-store');
       res.json({ context: setupTelemetry.context() });
     }));
@@ -871,7 +879,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
         if (!this.updateViewerActivity(req.body.viewerId, req.body.visible, req.body.sequence)) { res.status(429).json({ error: 'Too many active viewer leases.' }); return; }
         res.status(204).end();
       }));
-    app.get('/api/work-view', workViewLoopbackOnly, this.wrapHandler(async (_req, res) => {
+    app.get('/api/work-view', workViewLoopbackOnly, requireWorkViewDataReadOrigin, this.wrapHandler(async (_req, res) => {
       res.setHeader('Cache-Control', 'no-store');
       const snapshot = await this.snapshot(0, 'http');
       const startedAt = process.hrtime.bigint();
@@ -881,11 +889,11 @@ export class WorkViewRoutes extends BaseRouteHandler {
       this.lastResponseDiagnostic = { transport: 'http', writeMs: boundedDurationMs(Number(process.hrtime.bigint() - startedAt) / 1e6),
         bytes: Number.isSafeInteger(bytes) && bytes >= 0 ? bytes : 0 };
     }));
-    app.get('/api/work-view/overview', workViewLoopbackOnly, this.wrapHandler(async (_req, res) => {
+    app.get('/api/work-view/overview', workViewLoopbackOnly, requireWorkViewDataReadOrigin, this.wrapHandler(async (_req, res) => {
       res.setHeader('Cache-Control', 'no-store');
       res.json(workViewOverview(await this.readWorkSnapshot()));
     }));
-    app.get('/api/work-view/requests/:id', workViewLoopbackOnly, this.wrapHandler(async (req, res) => {
+    app.get('/api/work-view/requests/:id', workViewLoopbackOnly, requireWorkViewDataReadOrigin, this.wrapHandler(async (req, res) => {
       res.setHeader('Cache-Control', 'no-store');
       const id = this.toStringParam(req.params.id);
       if (Object.keys(req.query).some(key => key !== 'fingerprint' && key !== 'revision')
@@ -906,12 +914,12 @@ export class WorkViewRoutes extends BaseRouteHandler {
       }
       res.json(detail);
     }));
-    app.get('/api/work-view/diagnostics', workViewLoopbackOnly, this.wrapHandler((_req, res) => {
+    app.get('/api/work-view/diagnostics', workViewLoopbackOnly, requireWorkViewDataReadOrigin, this.wrapHandler((_req, res) => {
       res.setHeader('Cache-Control', 'no-store');
       res.json({ reader: this.sourceReader.getDiagnostics(), snapshot: this.lastSnapshotDiagnostic, response: this.lastResponseDiagnostic });
     }));
-    app.get('/api/work-view/events', workViewLoopbackOnly, this.wrapHandler(this.events));
-    app.get('/api/work-view/evidence/:kind/:id', workViewLoopbackOnly, this.wrapHandler((req, res) => {
+    app.get('/api/work-view/events', workViewLoopbackOnly, requireWorkViewDataReadOrigin, this.wrapHandler(this.events));
+    app.get('/api/work-view/evidence/:kind/:id', workViewLoopbackOnly, requireWorkViewDataReadOrigin, this.wrapHandler((req, res) => {
       const id = this.parseIntParam(req, res, 'id');
       if (id === null) return;
       const evidence = this.source.evidence(this.toStringParam(req.params.kind), id);
@@ -924,7 +932,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
     // It reads real files, so another local page (which worker CORS lets read responses) is refused:
     // a cross-origin fetch carries its Origin, while the viewer opens files from its own origin.
     app.get('/api/work-view/file/:kind/:id/:index', workViewLoopbackOnly, this.wrapHandler((req, res) => {
-      if (req.get('sec-fetch-site') === 'cross-site' || isForeignLoopbackBrowserWrite(req)) {
+      if (isForeignBrowserRead(req)) {
         res.status(403).json({ error: 'Recorded files open only from the local work viewer.' });
         return;
       }
@@ -946,7 +954,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
     // through its record; the filename in the URL must be the copy's own, so a link never names another file.
     // Same sandbox and same-origin rules as a recorded file. Text and markdown open inline as plain text.
     app.get('/api/deliverables/:id/:filename', workViewLoopbackOnly, this.wrapHandler((req, res) => {
-      if (req.get('sec-fetch-site') === 'cross-site' || isForeignLoopbackBrowserWrite(req)) {
+      if (isForeignBrowserRead(req)) {
         res.status(403).json({ error: 'Deliverables open only from the local work viewer.' });
         return;
       }
