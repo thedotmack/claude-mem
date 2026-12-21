@@ -772,6 +772,11 @@ export function mountProfile(root, D, options = {}) {
         isPrompt = key[0] === "p",
         ref = Number(key.slice(1)),
         name = isPrompt ? "Prompt" : "Observation",
+        visible = (keys) =>
+          (keys || []).filter(other => other[0] !== "o" || !isHidden(other.slice(1))),
+        later = visible(receipt.later),
+        previous = visible(receipt.previous),
+        next = visible(receipt.next),
         seen = receipt.at
           ? new Date(receipt.at).toISOString().replace("T", " ").slice(0, 16) +
             " UTC"
@@ -878,18 +883,18 @@ export function mountProfile(root, D, options = {}) {
             esc(decision.note.field) +
             ". Check the original context before relying on it.</small></p>"
           : "") +
-        (receipt.later?.length && decision?.origin
+        (later.length && decision?.origin
           ? "<p>Later use of this path in the same checkout · " +
-            linked(receipt.later) +
+            linked(later) +
             "</p>"
           : "") +
-        (receipt.previous?.length
-          ? "<p>Earlier evidence · " + linked(receipt.previous) + "</p>"
+        (previous.length
+          ? "<p>Earlier evidence · " + linked(previous) + "</p>"
           : "") +
-        (receipt.next?.length
-          ? "<p>Later evidence · " + linked(receipt.next) + "</p>"
+        (next.length
+          ? "<p>Later evidence · " + linked(next) + "</p>"
           : "") +
-        (receipt.previous?.length || receipt.next?.length
+        (previous.length || next.length
           ? "<p><small>Requests are paired with a file in the same turn before the next request. Paired observations share a session, file and specific terms. A sequence cannot establish cause or success.</small></p>"
           : "") +
         (receipt.editable && receipt.at
@@ -1142,6 +1147,56 @@ export function mountProfile(root, D, options = {}) {
             " · " + rate(prior, k) + " → " + rate(recent, k) + "</summary>" +
             practiceHistory(k) + "</details>").join("");
     }
+    function practiceProjects(label) {
+      const coverage = D.practiceCoverage?.[label];
+      const total = profiles[label]?.frequency;
+      if (!coverage || !total) return "";
+      const stale = "<p>Rebuild this profile to update the project evidence after a change.</p>";
+      const examples = [];
+      for (const row of coverage.examples) {
+        const project = P[row.project];
+        if (!project) return stale;
+        const records = [];
+        for (const [key, sign, wording] of [["support", 1, "Supporting"], ["opposition", -1, "Contrary"]]) {
+          if (!row[key]) continue;
+          const [count, pid, oid] = row[key];
+          const prompt = D.citations?.["p" + pid], event = D.citations?.["o" + oid];
+          if (isHidden(oid) || !prompt?.signals?.some(([k, s]) => k === label && s === sign) ||
+              !prompt.next?.includes("o" + oid) || !event?.previous?.includes("p" + pid) ||
+              event.basis !== "file" || event.projects?.length !== 1 || event.projects[0] !== row.project ||
+              !(prompt.at > 0 && prompt.at < event.at && event.at - prompt.at < 3600000 && event.at <= D.asOf)) {
+            return stale;
+          }
+          records.push("<p>" + wording + " · " + n(count) + (count === 1 ? " session" : " sessions") +
+            "<br>" + esc(date(prompt.at / 1000)) + " · " + cite("p" + pid, "Request #" + pid) +
+            " → " + cite("o" + oid, "File record #" + oid) + "</p>");
+        }
+        examples.push('<div class="line">' + go(row.project, project.name) + records.join("") + "</div>");
+      }
+      const { sessions, projects, repeated, multiple, contrary } = coverage;
+      return '<details class="projectEvidence"><summary>Where this came up · ' +
+        n(sessions) + " of " + n(total) + " supporting sessions linked to files</summary>" +
+        (projects ? "<p>Requests matched file activity in " + n(projects) +
+          (projects === 1 ? " project group." : " project groups.") +
+          (repeated ? " The pattern appeared in multiple sessions in " + n(repeated) +
+            (repeated === 1 ? " group." : " groups.") : " No group had a repeat match.") + "</p>"
+          : "<p>There is too little file evidence to tie this preference to a project.</p>") +
+        (coverage.private === 1
+          ? "<p>One private repository had a match" +
+            (coverage.privateRepeated ? " in multiple sessions." : " in a single session.") + "</p>"
+          : coverage.private ? "<p>Of " + n(coverage.private) + " private repositories with a match, " +
+            (coverage.privateRepeated ? n(coverage.privateRepeated) : "none") +
+            " had matches in multiple sessions.</p>" : "") +
+        (multiple ? "<p>" + n(multiple) + (multiple === 1 ? " supporting session" : " supporting sessions") +
+          " involved several groups.</p>" : "") +
+        (contrary ? "<p>" + n(contrary) + (contrary === 1 ? " session" : " sessions") +
+          " linked a contrary request to file activity.</p>" : "") +
+        "<small>A match requires file activity in one group in the same turn as the request. " +
+        "Each example shows the latest match. A match alone cannot establish a project rule.</small>" +
+        examples.join("") +
+        (coverage.omitted ? "<small>Additional groups omitted · " + n(coverage.omitted) + "</small>" : "") +
+        "</details>";
+    }
     function patterns() {
       if (!Object.keys(profiles).length)
         return card(
@@ -1227,6 +1282,9 @@ export function mountProfile(root, D, options = {}) {
                 "</div>" +
                 preferenceButtons(label) +
                 "</details>" +
+                (D.practiceCoverage?.[label]
+                  ? '<div data-practice-projects="' + esc(label) + '">' + practiceProjects(label) + '</div>'
+                  : "") +
                 feedback("request " + label) +
                 "</div>"
               );
@@ -1270,8 +1328,9 @@ export function mountProfile(root, D, options = {}) {
       const pending = edits[id]?.action;
       const saved = savedChoice(id);
       if (!pending) return esc(message || (saved ? "Saved " + saved : ""));
+      const cancel = '<button class="tint" type="button" data-cancel-record="' + id + '">Cancel</button> ';
       if (!options.saveRecord)
-        return "Pending " + esc(pending) + " · Export your review in Overview";
+        return cancel + "Pending " + esc(pending) + " · Export your review in Overview";
       const label = { pin: "Save pin", hide: "Save hide", reset: "Save reset" }[pending];
       const info = {
         pin: "Only an enrolled workspace with continuity enabled can recall this file.",
@@ -1281,17 +1340,27 @@ export function mountProfile(root, D, options = {}) {
       return (
         '<button class="tint" type="button" data-save-record="' + id + '">' +
         label + "</button> " +
-        '<button class="tint" type="button" data-cancel-record="' + id + '">Cancel</button> ' +
+        cancel +
         "<small>" + esc(message || info) + "</small>"
       );
     }
     function updateRecord(id, message) {
+      root.querySelectorAll("[data-review-workspace]").forEach(node => {
+        node.disabled = Boolean(editCount() || saving);
+      });
       if ($("#export")) {
         $("#export").disabled = !editCount();
         $("#export").textContent = "Export review · " + editCount();
       }
       root.querySelectorAll('[data-locations-for="' + id + '"]').forEach((node) => {
         node.hidden = isHidden(id);
+      });
+      root.querySelectorAll("[data-practice-projects]").forEach(node => {
+        const label = node.dataset.practiceProjects;
+        if (D.practiceCoverage[label].examples.some(row =>
+          row.support?.[2] === Number(id) || row.opposition?.[2] === Number(id))) {
+          show(node, practiceProjects(label));
+        }
       });
       if (tab === "Files" && fileFocus) renderFile();
       if (tab === "History" && $("#fileReturns")) show($("#fileReturns"), fileReturns());

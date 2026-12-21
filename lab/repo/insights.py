@@ -536,6 +536,12 @@ def citations(c, projects, stats, routes=None):
         for _, a, b in group["examples"]:
             entry("p", a)
             entry("p", b)
+    for item in stats.get("practiceCoverage", {}).values():
+        for group in item["examples"]:
+            for key in ("support", "opposition"):
+                if proof := group.get(key):
+                    _, pid, oid = proof
+                    pair("p", pid, oid)
     for ref, _, topics, matches in stats.get("insights", {}).get("briefs", []):
         item = entry("p", ref)
         item.update(brief=True, topics=topics)
@@ -598,8 +604,7 @@ def citations(c, projects, stats, routes=None):
     return result
 
 
-def recurring_pairs(c, now):
-    """Show coexistence, not causation. Exclude mixed sessions for either label."""
+def request_votes(c, now):
     votes = defaultdict(lambda: defaultdict(list))
     for label, sid, at, ref, sign in c.execute(
         """
@@ -609,6 +614,82 @@ def recurring_pairs(c, now):
     ):
         if sid:
             votes[label][sid].append((sign, at, ref))
+    return votes
+
+
+def practice_coverage(c, projects, now):
+    """How much request evidence is grounded in work on specific projects?"""
+    positions = {p["key"]: i for i, p in enumerate(projects)}
+    matches = defaultdict(list)
+    # attach_turns already requires an unambiguous prompt, one project and
+    # a file event before the next turn. Verify the original file association
+    # is still in this revision rather than joining on session or folder alone.
+    for sid, pid, at, oid, key in c.execute(
+        """select p.session,p.ref,p.at,f.ref,f.object from evidence p
+        join evidence f on f.subject=p.object and f.relation='file evidence in'
+          and f.source='observation' and f.session=p.session and f.basis='same turn'
+        join evidence o on o.source='observation' and o.ref=f.ref and o.subject=f.object
+          and o.relation='recorded' and o.basis='file' and o.session=f.session and o.at=f.at
+        where p.source='prompt' and p.relation='requested task' and p.at>0
+          and f.at>p.at and f.at<p.at+3600000 and f.at<=?""",
+        (now,),
+    ):
+        matches[sid, pid, at].append((positions.get(key), oid))
+
+    result = {}
+    for label, sessions in request_votes(c, now).items():
+        support, opposition = defaultdict(dict), defaultdict(dict)
+        links = Counter()
+        contrary = set()
+        for sid, votes in sessions.items():
+            sign = min(v[0] for v in votes)
+            groups = support if sign > 0 else opposition
+            for direction, at, pid in votes:
+                files = matches.get((sid, pid, at), ())
+                if direction != sign or len(files) != 1:
+                    continue
+                project, oid = files[0]
+                if project is not None:
+                    # Votes arrive in timestamp order. Keep the newest proof.
+                    groups[project][sid] = (at, int(pid), int(oid))
+                    if sign < 0:
+                        contrary.add(sid)
+        for group in support.values():
+            links.update(group.keys())
+        private = [
+            i
+            for i in support
+            if projects[i].get("private") and projects[i].get("scope") == "local"
+        ]
+        ordered = sorted(
+            support.keys() | opposition.keys(),
+            key=lambda i: (-len(opposition.get(i, ())), -len(support.get(i, ())), i),
+        )
+        examples = []
+        for project in ordered[:20]:
+            row = {"project": project}
+            for field, groups in (("support", support), ("opposition", opposition)):
+                if group_votes := groups.get(project):
+                    _, pid, oid = max(group_votes.values())
+                    row[field] = [len(group_votes), pid, oid]
+            examples.append(row)
+        result[label] = {
+            "sessions": len(links),
+            "multiple": sum(n > 1 for n in links.values()),
+            "contrary": len(contrary),
+            "projects": len(support),
+            "repeated": sum(len(v) > 1 for v in support.values()),
+            "private": len(private),
+            "privateRepeated": sum(len(support[i]) > 1 for i in private),
+            "examples": examples,
+            "omitted": len(ordered) - len(examples),
+        }
+    return result
+
+
+def recurring_pairs(c, now):
+    """Show coexistence, not causation. Exclude mixed sessions for either label."""
+    votes = request_votes(c, now)
     positive = {
         label: {
             sid: rows

@@ -317,6 +317,8 @@ With GitHub connected the first command uses the existing approved indexes. The 
 
 ### Correct or clear a profile
 
+**Check where a request recurs.** In **Memory → Profile → Overview → Working preferences**, open **Where this came up**. Compare the number of supporting sessions with the subset that had file activity in the same turn. Each group links to its project, latest matching request and file record. Contrary examples appear alongside supporting ones. A session can touch several projects in different turns. Project counts can therefore overlap. A request repeated in one folder may be a local convention. Review each suggestion before applying it across an enrolled workspace.
+
 **Compare requests over time.** Open **History → What changed in your requests**. Each row compares the share of sessions with a supporting request in the earlier and latest 14 days. Expand a row for counts, contrary wording and example records from both periods. The denominator includes sessions with an eligible short request, even when none match the label. A session active in both periods can appear on both sides. A larger count may simply reflect more activity. **Overview** shows one vote per session across all dates, so the period counts need not add up to the overall count.
 
 **Review a portfolio suggestion in your workspace.** When both local profiles are available, choose **Review in local workspace** beside a current suggestion in **Repository portfolio → Overview**. This opens the matching workspace setting. The workspace keeps its own evidence, contradictions and choice. No setting changes until you explicitly confirm, suppress or reset and save there. A preference blocked in the workspace stays blocked. Opening the setting does not change automatic recall.

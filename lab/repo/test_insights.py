@@ -5,7 +5,7 @@ import sqlite3
 import unittest
 
 import profile_graph
-from insights import DAY, Evidence, citations, file_returns, period
+from insights import DAY, Evidence, citations, file_returns, period, practice_coverage
 
 
 class Insights(unittest.TestCase):
@@ -61,6 +61,70 @@ class Insights(unittest.TestCase):
         row = periods["recent"]["votes"]["Visual review"]
         self.assertEqual((row["positive"], row["contrary"]), (15, 14))
         self.assertEqual({x[0] for x in row["examples"]}, {1, 2, 3, 4})
+
+    def test_project_evidence_is_per_turn_and_one_vote_per_session(self):
+        label = "Visual review"
+        self.ps[0].update(private=True, scope="local", evidence=[])
+        self.ps[1].update(scope="checkout", evidence=[])
+        bounds = {}
+
+        def add(sid, pid, project, *, sign=1, source="file", recorded=True):
+            stamp, oid = self.at + pid * 10, pid + 100
+            bounds.setdefault(sid, []).append(stamp)
+            self.e.request(sid, pid, stamp, pid, [], "Test the layout")
+            self.stage.add("prompt", pid, "self", "requested", label, sid, stamp, sign)
+            if project is None:
+                return
+            self.e.observe(sid, pid, stamp + 1, oid, {project}, "change")
+            if recorded:
+                self.stage.add(
+                    "observation",
+                    oid,
+                    self.ps[project]["key"],
+                    "recorded",
+                    "change",
+                    sid,
+                    stamp + 1,
+                    basis=source,
+                )
+
+        add(1, 1, 0)
+        add(1, 2, 0)
+        add(1, 3, 1)
+        add(2, 4, 0)
+        add(3, 5, 1)
+        add(3, 6, 0, sign=-1)
+        add(4, 7, 1, source="session")
+        add(5, 8, 1, recorded=False)
+        add(6, 9, None)
+        result = self.finish(bounds)
+        coverage = practice_coverage(self.c, self.ps, self.now)
+        item = coverage[label]
+        self.assertEqual(
+            (item["sessions"], item["multiple"], item["contrary"]), (2, 1, 1)
+        )
+        self.assertEqual((item["projects"], item["repeated"]), (2, 1))
+        self.assertEqual((item["private"], item["privateRepeated"]), (1, 1))
+        self.assertEqual(item["examples"][0]["support"], [2, 4, 104])
+        self.assertEqual(item["examples"][0]["opposition"], [1, 6, 106])
+        self.assertEqual(item["examples"][1]["support"], [1, 3, 103])
+        receipts = citations(
+            self.c,
+            self.ps,
+            {
+                "topics": {},
+                "graph": {"preferences": {}},
+                "insights": result,
+                "practiceCoverage": coverage,
+            },
+        )
+        self.assertEqual(receipts["p4"]["next"], ["o104"])
+        self.assertEqual(receipts["p6"]["signals"], [[label, -1]])
+        # Once the file evidence disappears, a shared session is insufficient.
+        self.c.execute("delete from evidence where relation='recorded'")
+        self.assertEqual(
+            practice_coverage(self.c, self.ps, self.now)[label]["sessions"], 0
+        )
 
     def test_returning_files_require_distinct_sessions_in_the_same_checkout(self):
         def event(sid, hours, oid):

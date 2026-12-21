@@ -1361,7 +1361,7 @@ def build(
     active=lambda: True,
 ):
     from affinity import impact_map
-    from insights import citations, recurring_pairs
+    from insights import citations, practice_coverage, recurring_pairs
 
     if decision_notes and not (titles and use_memory):
         raise ValueError("Decision notes require both local history and titles")
@@ -1630,6 +1630,7 @@ def build(
                 snapshot_at, include_options=local_only and link_history and use_memory
             )
             stats["practicePairs"] = recurring_pairs(graph, snapshot_at)
+            stats["practiceCoverage"] = practice_coverage(graph, projects, snapshot_at)
             stats["citations"] = citations(graph, projects, stats, routes)
             if routes and any("viewer" in item for item in stats["citations"].values()):
                 stats["viewerPort"] = viewer_port

@@ -710,13 +710,39 @@ async function verify(browser, width, bundle) {
       }},
       overlap: 1,
     } };
-    portfolio.citations.p9001 = {at: 4000, signals: [["Visual review", 1]]};
-    portfolio.citations.p9002 = {at: 7000, signals: [["Visual review", -1]]};
+    portfolio.citations.p9001 = {at: 4000, signals: [["Visual review", 1]], next: ["o9101"]};
+    portfolio.citations.p9002 = {at: 7000, signals: [["Visual review", -1]], next: ["o9102"]};
+    portfolio.citations.o9101 = {at: 4010, basis: "file", kind: "change", editable: true,
+      projects: [0], previous: ["p9001"]};
+    portfolio.citations.o9102 = {at: 7010, basis: "file", kind: "change", editable: true,
+      projects: [0], previous: ["p9002"]};
+    portfolio.practiceCoverage = { "Visual review": {
+      sessions: 2, projects: 1, repeated: 1, private: 1, privateRepeated: 1,
+      multiple: 0, contrary: 1, omitted: 0,
+      examples: [{project: 0, support: [2, 9001, 9101], opposition: [1, 9002, 9102]}],
+    } };
     snapshot.profile.graph.preferenceOptions["Visual review"].review = {confirmed: false, at: 201};
     await page.goto(address + "#/profile/portfolio");
     const bridge = page.locator("[data-review-workspace]");
     await bridge.waitFor();
     assert.equal(await bridge.count(), 1);
+    const proof = page.locator('[data-practice-projects="Visual review"]');
+    await proof.locator("summary").click();
+    assert.match(await proof.innerText(), /2 of 6 supporting sessions/);
+    assert.match(await proof.innerText(), /Contrary · 1 session/);
+    await fits();
+    const initialEdits = edits.length;
+    await proof.locator('[data-cite="p9001"]').click();
+    await page.locator('#receipt [data-cite="o9101"]').click();
+    await page.locator('#receipt [data-state="hide"]').click();
+    assert.equal(await proof.locator("[data-cite]").count(), 0);
+    assert.match(await proof.innerText(), /Rebuild this profile/);
+    assert.ok(await bridge.isDisabled());
+    await page.locator("#receipt [data-cancel-record]").click();
+    await page.keyboard.press("Escape");
+    assert.equal(await proof.locator("[data-cite]").count(), 4);
+    assert.ok(await bridge.isEnabled());
+    assert.equal(edits.length, initialEdits);
     const comparison = page.locator("#practiceComparison");
     assert.match(await comparison.innerText(), /2 of 10 sessions \(20%\).*4 of 40 sessions \(10%\)/);
     await comparison.locator("button").click();
@@ -749,8 +775,12 @@ async function verify(browser, width, bundle) {
     assert.equal(await page.locator("#choices input").count(), 0);
     assert.equal(edits.length, saved);
     await fits();
+    // A changed project attribution invalidates the entire summary.
+    portfolio.citations.o9102.projects = [1];
     await page.goBack();
     await bridge.waitFor();
+    assert.match(await proof.innerText(), /Rebuild this profile/);
+    assert.equal(await proof.locator("[data-cite]").count(), 0);
     await page.goForward();
     await active("Overview");
     assert.equal(await notice.count(), 0);
