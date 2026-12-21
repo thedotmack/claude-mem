@@ -1,4 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, spyOn } from 'bun:test';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { logger } from '../../src/utils/logger.js';
 import { ModeManager } from '../../src/services/domain/ModeManager.js';
 import { isValidModeId } from '../../src/services/domain/mode-validation.js';
@@ -100,6 +103,27 @@ describe('isValidModeId', () => {
   it('rejects paths, capitals, empty and overlong ids', () => {
     for (const id of ['', '../code', 'code/../x', 'Code', 'code--', '--code', 'a'.repeat(129), 7, null]) {
       expect(isValidModeId(id)).toBe(false);
+    }
+  });
+});
+
+describe('user mode files', () => {
+  it('lists and loads a mode file saved with a UTF-8 BOM', () => {
+    const previous = process.env.CLAUDE_MEM_MODES_DIR;
+    const dir = mkdtempSync(join(tmpdir(), 'mode-bom-'));
+    try {
+      const code = JSON.parse(readFileSync(join(import.meta.dir, '../../plugin/modes/code.json'), 'utf-8'));
+      writeFileSync(join(dir, 'bom-mode.json'), '\uFEFF' + JSON.stringify({ ...code, name: 'BOM mode' }));
+      process.env.CLAUDE_MEM_MODES_DIR = dir;
+      // The singleton read the environment at construction, so use a fresh manager.
+      const modes: ModeManager = Reflect.construct(ModeManager, []);
+
+      expect(modes.listModes().find(mode => mode.id === 'bom-mode')?.name).toBe('BOM mode');
+      expect(modes.loadMode('bom-mode').name).toBe('BOM mode');
+    } finally {
+      if (previous === undefined) delete process.env.CLAUDE_MEM_MODES_DIR;
+      else process.env.CLAUDE_MEM_MODES_DIR = previous;
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
