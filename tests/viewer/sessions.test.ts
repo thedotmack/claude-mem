@@ -108,6 +108,21 @@ describe('view routes (design pass Phase 11: every Memory page has its own addre
     }
   });
 
+  it('preserves an explicitly selected profile on reload without including user data', () => {
+    for (const scope of ['workspace', 'portfolio'] as const) {
+      const base = '#/profile/' + scope;
+      expect(routeHash({ view: 'profile', scope })).toBe(base);
+      expect(parseViewRoute(base)).toEqual({ view: 'profile', scope });
+      expect(profileHash('Resume', scope)).toBe(base + '/resume');
+      expect(parseViewRoute(base + '/resume')).toEqual({ view: 'profile', section: 'Resume', scope });
+      expect(routeHash(parseViewRoute(base + '/decisions'))).toBe(base + '/decisions');
+      for (const input of ['resume/project', 'resume?project=private', 'portfolio', '%']) {
+        expect(routeHash(parseViewRoute(base + '/' + input))).toBe(base);
+      }
+    }
+    expect(routeHash(parseViewRoute('#/profile/unknown/resume'))).toBe('#/profile');
+  });
+
   it('writes every route back to an address that reads as the same route', () => {
     const routes: ViewRoute[] = [
       { view: 'timeline', find: null }, { view: 'timeline', find: 'a/b & c' }, { view: 'sessions' }, { view: 'profile' },

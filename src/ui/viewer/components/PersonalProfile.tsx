@@ -2,9 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import DOMPurify from 'dompurify';
 import { mountProfile } from '../../../../lab/repo/profile-view.js';
 import { useI18n } from '../../i18n';
-import { parseViewRoute, profileHash } from '../utils/memory-route';
+import { parseViewRoute, profileHash, type ProfileScope as Scope } from '../utils/memory-route';
 
-type Scope = 'workspace' | 'portfolio';
 type Progress = {
   phase: 'discovering' | 'indexing' | 'ready';
   projects: number;
@@ -47,7 +46,7 @@ function profileSanitizer() {
 // The profile shares the viewer's page, theme, navigation and local-token fetch.
 // A shadow root keeps profile selectors and delegated events inside this tab.
 // Never load executable content from the user's report directory.
-function ProfileContent({ snapshot }: { snapshot: Snapshot }) {
+function ProfileContent({ snapshot, scope }: { snapshot: Snapshot; scope?: Scope }) {
   const host = useRef<HTMLDivElement>(null);
   const [failed, setFailed] = useState(false);
   const { t } = useI18n();
@@ -78,7 +77,7 @@ function ProfileContent({ snapshot }: { snapshot: Snapshot }) {
             return route.view === 'profile' ? route.section ?? 'Overview' : null;
           },
           select(name) {
-            const hash = profileHash(name);
+            const hash = profileHash(name, scope);
             if (hash !== window.location.hash) window.location.hash = hash;
           },
         },
@@ -91,7 +90,7 @@ function ProfileContent({ snapshot }: { snapshot: Snapshot }) {
       root.replaceChildren();
       setFailed(true);
     }
-  }, [snapshot]);
+  }, [snapshot, scope]);
   return failed ? <p role="alert">{t('Could not open this profile. Rebuild it locally and refresh.')}</p>
     : <div ref={host} className="mem-profile-content" />;
 }
@@ -123,9 +122,8 @@ function IndexProgress({ progress, timestamp }: { progress: Progress; timestamp?
   );
 }
 
-export function PersonalProfile({ header }: { header: React.ReactNode }) {
+export function PersonalProfile({ header, scope }: { header: React.ReactNode; scope?: Scope }) {
   const { t } = useI18n();
-  const [scope, setScope] = useState<Scope | null>(null);
   const [revision, setRevision] = useState(0);
   const [state, setState] = useState<State>('loading');
   const [progress, setProgress] = useState<Progress>();
@@ -155,6 +153,7 @@ export function PersonalProfile({ header }: { header: React.ReactNode }) {
       if (controller.signal.aborted) return;
       if (!Array.isArray(data.available) || !Array.isArray(data.profile?.projects)
         || !Number.isFinite(data.profile.created)
+        || (scope && data.scope !== scope)
         || (data.scope !== 'workspace' && data.scope !== 'portfolio')) return setState('error');
       setProgress(data.progress);
       setState(data);
@@ -202,12 +201,20 @@ export function PersonalProfile({ header }: { header: React.ReactNode }) {
           {snapshot && (snapshot.available.length === 1
             ? <b>{label(snapshot.scope)}</b>
             : <select className="mem-btn" aria-label={t('Profile')} value={snapshot.scope}
-                onChange={event => setScope(event.currentTarget.value as Scope)}>
+                onChange={event => {
+                  const route = parseViewRoute(window.location.hash);
+                  if (route.view === 'profile') {
+                    window.location.hash = profileHash(route.section, event.currentTarget.value as Scope);
+                  }
+                }}>
                 {snapshot.available.map(s => <option key={s} value={s}>{label(s)}</option>)}
               </select>)}
           {snapshot && <span className="mem-meta">{t('Private snapshot')} · {new Date(snapshot.profile.created * 1000).toLocaleString()}</span>}
+          {scope && (state === 'empty' || state === 'error') && (
+            <><b>{label(scope)}</b><a className="mem-btn" href={profileHash()}>{t('Profile')}</a></>
+          )}
           <button type="button" className="mem-btn" disabled={state === 'loading'}
-            onClick={() => { if (!snapshot) setScope(null); setRevision(n => n + 1); }}>{t('Refresh')}</button>
+            onClick={() => setRevision(n => n + 1)}>{t('Refresh')}</button>
         </div>
         {state === 'loading' && <p role="status" className="mem-meta">{t('Loading profile…')}</p>}
         {state === 'local' && <p role="status">{t('Open this profile on the worker machine.')}</p>}
@@ -220,7 +227,7 @@ export function PersonalProfile({ header }: { header: React.ReactNode }) {
             <code>npx claude-mem deepwiki setup</code>
           </section>
         )}
-        {snapshot && <ProfileContent snapshot={snapshot} />}
+        {snapshot && <ProfileContent snapshot={snapshot} scope={scope} />}
       </div>
     </main>
   );
