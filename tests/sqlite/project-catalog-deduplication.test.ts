@@ -23,6 +23,15 @@ describe('project catalog source deduplication', () => {
       projectsBySource: { claude: ['latest', 'shared', 'older'] } });
   });
 
+  it('orders projects by their latest session across legacy seconds and milliseconds epochs', () => {
+    row('older-ms', 'claude', Date.UTC(2026, 6, 1, 12));
+    row('mixed', 'claude', Date.UTC(2026, 5, 1, 12));
+    row('mixed', 'claude', Date.UTC(2026, 6, 2, 12) / 1000);
+    row('newer-seconds', 'claude', Date.UTC(2026, 6, 3, 12) / 1000);
+    const projects = ['newer-seconds', 'mixed', 'older-ms'];
+    expect(store.getProjectCatalog()).toEqual({ projects, sources: ['claude'], projectsBySource: { claude: projects } });
+  });
+
   it('keeps literal project case and each platform membership', () => {
     row('App', 'claude', 3);
     row('app', 'claude-code', 2);
