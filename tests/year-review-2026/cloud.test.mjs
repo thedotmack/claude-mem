@@ -3,7 +3,8 @@ import { mkdtempSync, writeFileSync, symlinkSync, readFileSync, rmSync, unlinkSy
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { cloudView, hasOwnReceipt } from '../../plugin/skills/2026/scripts/cloud.mjs';
+import { runInNewContext } from 'node:vm';
+import { cloudView, hasOwnReceipt, JOURNEYS } from '../../plugin/skills/2026/scripts/cloud.mjs';
 import { readYear, render } from '../../plugin/skills/2026/scripts/review.mjs';
 import { schema, writer, now, pathOf } from './fixture.mjs';
 const temp = [];
@@ -90,6 +91,28 @@ test('existing accounts, partial configuration, TeamBrain and hosted plans get h
   expect(cloudView(dir({ env: connected }), now, {})).toBe('check');
   expect(cloudView(dir(connected), now, { CLAUDE_MEM_CLOUD_SYNC_TOKEN: '' })).toBe('connect');
   expect(cloudView(dir({ env: { CLAUDE_MEM_PROVIDER: 'claude' }, ...connected }), now, {})).toBe('connect');
+});
+test('private recap actions use plain links for the requested task from either entry point', () => {
+  const source = readFileSync(new URL('../../plugin/skills/2026/assets/cloud.js', import.meta.url), 'utf8');
+  const journey = runInNewContext(source + '\ncloudJourney', { JOURNEYS });
+  for (const panel of [false, true]) {
+    const trial = panel ? 'https://cmem.ai/2026/sync/popup' : 'https://cmem.ai/2026/sync';
+    const accounts = 'https://cmem.ai/account';
+    for (const [view, href] of [
+      ['offer', trial],
+      ['options', trial],
+      ['connect', 'https://cmem.ai/connect'],
+      ['check', accounts],
+      ['synced', accounts],
+    ]) {
+      const tools = [{ name: 'Codex' }, { name: 'Claude Code' }];
+      const html = journey(view, false, tools, panel);
+      expect([...html.matchAll(/href="([^"]+)"/g)].map((match) => match[1])).toEqual([href]);
+      expect(html).toContain('rel="noopener noreferrer" referrerpolicy="no-referrer"');
+      expect(journey(view, true, tools, panel)).not.toContain('href=');
+    }
+    expect(journey('none', false, [], panel)).toBe('');
+  }
 });
 function tables(db) {
   db.exec(`ALTER TABLE observations ADD COLUMN synced_at INTEGER;

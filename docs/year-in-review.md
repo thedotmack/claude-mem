@@ -50,16 +50,26 @@ Check Claude Code and Codex in a terminal and in their desktop coding sessions.
 1. Start a new session. Verify the local memory and active-day counts and try
    `/2026` in Claude or `$claude-mem:2026` in Codex. Use a separate fresh profile
    to test each first impression. For a native panel, the detached helper waits up to 12 seconds for
-   local counts without blocking startup. Text-only hosts keep a short wait.
+   local counts without blocking startup. Text-only hosts budget about 180 ms.
+   If a full count takes longer, a recent eligible memory can confirm the
+   invitation without showing a count. The detached helper checks the latest
+   16 observation rows with the recap's normal rules, including privacy,
+   deletion and duplicate prompt checks. If none qualify, the full count
+   continues in the background. A later session can use the result.
 2. If a background startup never showed a panel, try the first invitation
    again at compaction. After a visible welcome, check compaction after 24 hours.
    All hosts using the same local data directory share four opportunities at most,
-   one per rolling day. A temporary reservation prevents concurrent
-   panels. Native delivery counts only a visible panel or a user action.
-   A skipped window releases the reservation. A crashed helper expires after
-   75 seconds. A text-only invitation still counts on fallback hosts.
-   The hook line beside a native panel follows the same schedule, even
-   if the panel never becomes visible.
+   one per rolling day. A native panel and a text invitation share one
+   reservation. The hook no longer prints a second menu beside a panel.
+   A visible panel, a native action or an issued text invitation uses a turn.
+   Menu lines issued by older versions still count. When both a line and a
+   panel used the same turn, the later time sets the cooldown.
+   A background window or an ambiguous failure leaves the turn available
+   for a native retry. A crashed helper's reservation expires after 75 seconds.
+   When a process or dependency definitely failed before display, the next
+   eligible hook within six hours can issue that reminder as text instead.
+   It rechecks local history, preferences and dismissal before claiming.
+   The command follows the current host, even after switching clients.
    After the welcome and optional compact reminder, follow-ups
    are eligible on days three and seven. Missed slots are skipped.
 3. Click the memory count to show keyboard hints on the buttons. Press Enter with the field empty
@@ -101,6 +111,12 @@ Native installations randomly choose one of two layouts with equal probability o
 
 For each `wrapped_layout` on `wrapped_2026_popup_shown`, count distinct installations with `outcome=view_recap` divided by distinct installations shown that layout. Compare dismissals, passive closures and X opens separately. Exclude events without a layout. Use the same campaign window for each group. Text fallbacks do not enter the comparison. No account or billing identifier is added to client events.
 
+When the popup passes its assigned layout directly to the launcher,
+`wrapped_2026_started`, `wrapped_2026_generated` and eligible live actions
+carry that same `single` or `dual` label with `trigger=popup`. Other launch
+paths and older popups without an assigned layout omit it. The layout stays
+out of the saved report, links and checkout.
+
 ### Measuring the 2026 invitation
 
 With [anonymous telemetry](https://docs.claude-mem.ai/telemetry) enabled, the native
@@ -130,9 +146,39 @@ Checks exclude filtered projects and opt-outs. A check alone does not
 establish eligibility. Installer completions use a different ID from
 worker updates and popups. Keep those counts separate.
 
+`text_only` records a regular hook message. `fallback_offered` records a
+message issued after a confirmed failure before display. Neither proves
+that the host displayed the text. Neither counts as a visible panel or
+joins the layout comparison. `context_full` means the hook could not
+reserve 512 bytes for a text message. That check leaves the response and
+reminder budget intact. A native panel can still launch independently.
+
+For `outcome=stats_failed`, both the panel and text hook can include a
+fixed `error_category`. A missing file at the initial hook check still
+reports `no_database`. A successful scan without qualifying local records
+reports `empty`. A scan still running at the deadline stays `text_pending`
+or `stats_pending`, even if it encounters an error later.
+
+| Category | What the local check established |
+| --- | --- |
+| `history_missing` | The history file was missing during the scan. |
+| `history_unavailable` | The local file could not be read or opened. |
+| `schema_unready` | The file was empty or lacked required tables or columns. |
+| `database_busy` | SQLite reported a busy or locked database. |
+| `stats_spawn` | The statistics worker could not start. |
+| `stats_unknown` | The scan failed without a recognized reason. |
+
+These categories carry no memory counts, paths, process output or error text.
+They use the same consent and reporting limits as other delivery checks.
+
 For `outcome=helper_failed`, newer clients can include a fixed `error_category`.
 `runner_spawn` means the hook could not start the detached helper.
 `native_spawn` means the helper could not start the native process.
+On Windows the packaged script sends a startup signal and waits for a
+fixed acknowledgement before loading WPF. A silent exit with code 1 before
+this handshake is `wpf_start`. It confirms that the panel could not have
+appeared. It does not identify the cause. The launcher keeps the system's
+script policy and ignores error text.
 On Windows, `wpf_load`, `wpf_layout` and `wpf_window` identify a failure while
 loading WPF, constructing the layout or preparing the window before display.
 `startup_timeout` means the 20-second startup timer expired. `early_exit`
@@ -145,18 +191,34 @@ and cannot trigger a button action.
 
 When telemetry is explicitly enabled, the automatically opened local preview
 can report `wrapped_2026_action` once per action for up to three minutes.
-`film_finished` means the story reached its end. Skipping straight to the
-cards can record `cards_seen` alone. A download or Cloud Sync click only
-records intent. Reopen the saved report to replay it offline after the
-temporary preview file expires.
+`recap_opened` requires a visible, nonempty preview with at least half the
+film, personal score or front card in view. `cards_seen` requires at least
+half the front card in view. Skipping the film or using reduced motion can
+record both without `film_finished`, which means playback reached the end.
+These signals measure browser visibility. They cannot tell whether someone
+watched. A download or Cloud Sync click records intent.
+
+The live receiver requires explicit permission even where anonymous run
+counts are enabled by default. It honors `DO_NOT_TRACK=1` and browser Do Not
+Track signals. Browser restrictions, a hidden tab, an expired preview or
+an unavailable receiver can leave a generated report without an open signal.
+Reopening the saved report is always offline.
 
 Deploy the website redirects for `/2026/sync` and `/2026/sync/popup` before releasing this client. The saved HTML uses these plain URLs. With explicit live telemetry, `cloud_cta_seen` and `trial_offer_seen` require at least half the corresponding button to enter the visible viewport. The latter covers only the explicit trial offer. `trial_offer_clicked` is a subset of `cloud_clicked`. `x_draft_clicked` records a request to open the X composer. None of these actions confirms an external conversion.
 
-A recap opened from the panel carries the fixed checkout label
-`trial_entry=wrapped_popup`. Count distinct accounts on the server's
+The trial offer and **Explore Cloud Sync** use those plain paths. With
+evidence of earlier access or partial setup, **Connect another agent**
+opens `https://cmem.ai/connect`. With local sync settings, **Check sync
+status** and **Manage Cloud Sync** open `https://cmem.ai/account` for plan
+and device details. A receipt shows that a memory synced in the past.
+The website checks current access after sign-in. The recap sends no
+account, device or agent details with any link.
+
+The website assigns the fixed checkout label `trial_entry=wrapped_popup`
+to trial links opened from a panel recap. Count distinct accounts on the server's
 `cloud_sync_trial_started` event with that entry and `campaign=year_in_review_2026`.
-A direct recap keeps `trial_entry=skills`. The label travels only on the Cloud
-Sync link and never contains an anonymous ID. Compare these aggregate counts
+A direct recap keeps `trial_entry=skills`. Account and connection links
+carry no checkout label. Compare these aggregate counts
 separately. One person can have multiple installations, a trial can start later,
 and no account-to-installation join is made.
 
@@ -191,6 +253,12 @@ The hook message depends on the host's display support.
 Use `npx claude-mem@latest 2026 --dismiss` to dismiss locally, or set
 `CLAUDE_MEM_ANNOUNCEMENTS=off` in the host environment. Both switches also accept "off" in
 `~/.claude-mem/settings.json` or the active data directory’s settings file.
-An opt-out in either location wins. Timing and cached
-aggregate counts live in `year-in-review/announcements-2026.sqlite` under the
-local profile. The campaign ends January 13, 2027 at 08:00 UTC.
+An opt-out in either location wins. Timing and cached aggregate counts live in
+`year-in-review/announcements-2026.sqlite` under the local profile. Positive
+counts are reused for up to a day while the database, SQLite write-ahead log,
+time zone and system temporary folder stay the same. A zero expires after five
+minutes in case the first memory was timestamped at or just past the cutoff.
+Changes during a scan can delay an invitation until a later session. On a busy
+profile with only older eligible memories, repeated writes and slow counts can
+keep a text invitation from appearing. You can still run the recap command
+directly for a fresh read. The campaign ends January 13, 2027 at 08:00 UTC.

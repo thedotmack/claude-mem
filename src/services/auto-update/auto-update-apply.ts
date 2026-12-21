@@ -37,6 +37,8 @@
  *    restore-blocked-by-schema, naming the forward fix); when the stamp cannot
  *    be read, nothing more runs (restore_failed, schema-stamp-unreadable);
  *    otherwise the previous version is restored (restored, or restore_failed).
+ *    A ready fallback worker alone cannot prove a repair if Claude Code's
+ *    registered folder is still missing, incomplete or retired.
  *    Right before the previous version's installer starts, the readings and
  *    the stamp are read again, and the same rules stop it: a reading moved to
  *    a version newer than the target (failed, superseded-by-another-update),
@@ -76,7 +78,7 @@ import { NODE_ENGINE_REFUSED_EXIT_CODE, SUPPORTED_NODE_ENGINE_RANGE } from '../.
 import { compareVersionsDescending } from '../../shared/worker-utils.js';
 import { logger } from '../../utils/logger.js';
 import { INSTALLED_VERSION_PATTERN, type NpmPublicationRead } from './auto-update-check.js';
-import { ORPHANED_MARKER_FILENAME } from './auto-update-install-shape.js';
+import { ORPHANED_MARKER_FILENAME, type ClaudeMemInstallShape } from './auto-update-install-shape.js';
 import {
   AUTO_UPDATE_FORWARD_FIX,
   AUTO_UPDATE_FORWARD_FIX_COMMAND,
@@ -136,7 +138,7 @@ export type AutoUpdateRestoreResult =
   | 'previous-worker-unproven'
   /** No restore was tried; failure_stage says why (the install moved first, another update, the schema stamp, an installer still running). */
   | 'not-attempted'
-  /** The previous version's installer ran, and a worker on the previous version finished starting. */
+  /** The previous worker started after reinstall, with no evidence of a half-written plugin. */
   | 'restored'
   /** npm does not show the previous version as published by the workflow (gate 7), so its installer was not run. */
   | 'previous-not-published'
@@ -144,7 +146,7 @@ export type AutoUpdateRestoreResult =
   | 'previous-publication-unknown'
   /** The previous version's installer could not start (its folder included), exited non-zero, ran past its deadline, or was still running after it. */
   | 'restore-installer-failed'
-  /** Its installer exited 0, but the install does not resolve to the previous version, or no worker on it finished starting. */
+  /** Its installer exited 0, but the version or worker could not be verified, or the plugin is still half-written. */
   | 'restore-unproven'
   /** The supervisor threw before it could tell. */
   | 'unknown';
@@ -250,6 +252,7 @@ export interface AutoUpdateApplyDeps {
    */
   proveWorkerOnVersion: (oldPid: number | null, version: string) => Promise<AutoUpdateWorkerProof>;
   readInstallVersions: () => InstallVersionsRead;
+  readInstallShape: () => ClaudeMemInstallShape;
   readDatabaseSchemaStamp: () => DatabaseSchemaStampRead;
   /** The newest schema this supervisor's code knows (connection.ts LATEST_SCHEMA_VERSION): the previous version's, whose code it runs. */
   supervisorSchemaVersion: number;
@@ -801,6 +804,21 @@ async function restorePreviousVersion(
       ? restoreFailed('restore-installer-failed', `${restoreInstallFailure.message}, and ${proven.why}`, previousFix)
       : restoreFailed('restore-unproven', `its installer exited 0, but ${proven.why}`, previousFix);
   }
+  // The resolver skips retired or incomplete caches. Claude Code loads the
+  // registered directory directly, so a ready worker from the fallback
+  // cache can coexist with an unusable plugin. Use the launcher's check.
+  const shape = deps.readInstallShape();
+  if (shape.kind === 'looks-half-written') {
+    const change = classifyInstallChange(afterInstall, deps.readInstallVersions(), targetVersion);
+    const stampNow = deps.readDatabaseSchemaStamp();
+    const forwardOnly = change.kind === 'superseded' || stampNow.kind === 'unreadable'
+      || isStampedNewerThanThePreviousVersionKnows(stampNow, deps);
+    return restoreFailed(
+      restoreInstallFailure ? 'restore-installer-failed' : 'restore-unproven',
+      `its installer ${describeInstallerEnding(restoreInstall)} and a worker on ${previousVersion} started, but ${shape.what}`,
+      forwardOnly ? AUTO_UPDATE_FORWARD_FIX : previousFix,
+    );
+  }
   return {
     outcome: failedOutcome(attempt, deps.now(), 'restored', failure,
       `${notes} Restored ${previousVersion}: its installer ${describeInstallerEnding(restoreInstall)}, the install resolves to it, and a worker on it finished starting (pid ${proven.pid}).`),
@@ -924,12 +942,10 @@ export type InterruptedAttemptInstall =
   | { kind: 'on-previous-version'; where: string }
   /** A version newer than the target is in place: another update moved the install on, so nothing of this attempt is left to fix. */
   | { kind: 'moved-past-target'; where: string; newerVersion: string }
-  /** Anything else: part of the target is in place and nothing proved the install works. */
+  /** Anything else: the installation is incomplete or the version readings disagree. */
   | { kind: 'half-switched'; where: string };
 
-export interface InterruptedAttemptReadingDeps {
-  readInstallVersions: () => InstallVersionsRead;
-}
+export type InterruptedAttemptReadingDeps = Pick<AutoUpdateApplyDeps, 'readInstallVersions' | 'readInstallShape'>;
 
 /**
  * Gate 3's reading (auto-update-check.ts) of an attempt whose supervisor
@@ -959,6 +975,11 @@ export async function readInterruptedAttemptInstall(
   const newerVersion = firstVersionNewerThan(versionsRead, attempt.targetVersion);
   if (newerVersion !== undefined) return { kind: 'moved-past-target', where, newerVersion };
   if (resolvesAndIsRegisteredOnlyAt(read, attempt.previousVersion) && marketplaceCopyHoldsNoneOf(read.marketplace, attempt.targetVersion)) {
+    // The marketplace can start the same version that Claude Code has
+    // registered even when the registered cache itself cannot load. Keep
+    // the startup warning when this check records the interrupted attempt.
+    const shape = deps.readInstallShape();
+    if (shape.kind === 'looks-half-written') return { kind: 'half-switched', where: `${where} However, ${shape.what}.` };
     return { kind: 'on-previous-version', where };
   }
   return { kind: 'half-switched', where };

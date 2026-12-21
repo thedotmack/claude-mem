@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import panelFailures from '../../plugin/skills/2026/scripts/panel-failures.json';
+import statsFailures from '../../plugin/skills/2026/scripts/stats-failures.json';
 import { captureCliEvent } from '../services/telemetry/cli-telemetry.js';
 import { getOrCreateAnonymousDistinctId, getTelemetryConfigPath, loadTelemetryConfig, resolveTelemetryConsent } from '../services/telemetry/consent.js';
 
@@ -40,10 +41,12 @@ type NativePanel = (
 // paths, per-session IDs or counts cross this boundary.
 const checkResults = new Set([
   'no_database', 'stopped', 'cooldown', 'not_due', 'text_only', 'text_pending',
+  'fallback_offered', 'context_full',
   'in_flight', 'stats_pending', 'stats_failed', 'empty', 'unavailable',
   'suppressed', 'not_visible', 'no_window', 'not_foreground', 'helper_failed', 'superseded',
 ]);
 const failureCategories = new Set(Object.values(panelFailures));
+const statsCategories = new Set(Object.keys(statsFailures));
 
 export async function reportDelivery(args: string[], reason: unknown, category?: unknown) {
   const [host, command, , , compact] = args;
@@ -63,7 +66,8 @@ export async function reportDelivery(args: string[], reason: unknown, category?:
   if (!wrappedTelemetryPermitted()) return;
   await captureCliEvent('wrapped_2026_delivery', {
     ...panelProperties(host, command, compact), outcome: reason,
-    ...(reason === 'helper_failed' && typeof category === 'string' && failureCategories.has(category)
+    ...(typeof category === 'string' && ((reason === 'helper_failed' && failureCategories.has(category)) ||
+      (reason === 'stats_failed' && statsCategories.has(category)))
       ? { error_category: category } : {}),
   }, { bypassVolume: true });
 }

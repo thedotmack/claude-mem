@@ -6,8 +6,11 @@
   const local = receiver?.content;
   const expires = Number(receiver?.dataset.until);
   const reported = new Set();
+  function live() {
+    return local && Date.now() < expires && v.total && !data.sample && navigator.doNotTrack !== '1';
+  }
   function countAction(name) {
-    if (!local || !(Date.now() < expires) || reported.has(name)) return;
+    if (!live() || reported.has(name)) return;
     reported.add(name);
     try {
       fetch(local + '/' + name, {method: 'POST', mode: 'cors', credentials: 'omit',
@@ -147,32 +150,81 @@
     elapsed = 0,
     lastTick = null,
     paused = false;
+
+  // A saved file, a hidden tab and a player that never painted aren't
+  // evidence of an open. Observe only the live preview's current screen.
+  let exposure, expiry;
+  function stopWatching() {
+    exposure?.disconnect();
+    exposure = undefined;
+    stage.removeEventListener('animationend', recheckReveal);
+    stage.removeEventListener('animationcancel', recheckReveal);
+    clearTimeout(expiry);
+  }
+  function recheckReveal(event) {
+    // The deck and Cloud Sync button may intersect while their entrance
+    // animations still have zero opacity. Opacity changes alone don't
+    // trigger IntersectionObserver.
+    if (event.animationName === 'reveal') watchRecap();
+  }
+  function canReport() {
+    return live() && !document.hidden && document.visibilityState === 'visible' && !dialog.open;
+  }
+  function visibleNow(target) {
+    if (!target.isConnected || target.closest('[hidden]') ||
+        target.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) === false) return false;
+    const reveal = target.closest('#deck, .carry');
+    if (reveal && Number(getComputedStyle(reveal).opacity) === 0) return false;
+    // A queued intersection can be stale after a scroll, resize or reflow.
+    const box = target.getBoundingClientRect();
+    const { offsetLeft = 0, offsetTop = 0, width: w = innerWidth, height: h = innerHeight } = window.visualViewport || {};
+    const width = Math.min(offsetLeft + w, box.right) - Math.max(offsetLeft, box.left);
+    const height = Math.min(offsetTop + h, box.bottom) - Math.max(offsetTop, box.top);
+    return width > 0 && height > 0 && width * height >= box.width * box.height * 0.5;
+  }
+  function watchRecap() {
+    stopWatching();
+    if (!canReport() || typeof IntersectionObserver !== 'function') return;
+    const targets = new Map();
+    function watch(target, name) {
+      if (target && !reported.has(name)) targets.set(target, name);
+    }
+    if (!player.hidden) watch(el('film'), 'recap_opened');
+    else if (!stage.hidden) {
+      watch(stage.querySelector('.score'), 'recap_opened');
+      watch(stage.querySelector('#deck canvas'), 'cards_seen');
+      watch(stage.querySelector('[data-cloud="handoff"]'), 'cloud_cta_seen');
+    }
+    if (!targets.size) return;
+    const observer = exposure = new IntersectionObserver(entries => {
+      // Let the browser paint, then reconfirm the same screen and geometry.
+      requestAnimationFrame(() => {
+        if (observer !== exposure || !canReport()) return;
+        for (const { target, isIntersecting, intersectionRatio } of entries) {
+          if (!isIntersecting || intersectionRatio < 0.5 || !visibleNow(target)) continue;
+          const name = targets.get(target);
+          if (name === 'cards_seen') countAction('recap_opened');
+          countAction(name);
+          if (name === 'cloud_cta_seen' && data.cloud === 'offer') countAction('trial_offer_seen');
+          observer.unobserve(target);
+        }
+        if ([...targets.values()].every(name => reported.has(name))) stopWatching();
+      });
+    }, { threshold: 0.5 });
+    for (const target of targets.keys()) observer.observe(target);
+    if (!stage.hidden && !motion.matches) {
+      stage.addEventListener('animationend', recheckReveal);
+      stage.addEventListener('animationcancel', recheckReveal);
+    }
+    expiry = setTimeout(stopWatching, expires - Date.now());
+  }
+
   function present() {
     cancelAnimationFrame(frame);
     const focus = player.contains(document.activeElement);
     player.hidden = true;
     stage.hidden = false;
-    if (v.total) countAction('cards_seen');
-    // A generated file or a skipped film does not prove the CTA entered the viewport.
-    const cta = stage.querySelector('[data-cloud="handoff"]');
-    if (local && cta && !data.sample && 'IntersectionObserver' in window) {
-      const recheck = () => {
-        if (!document.hidden) {
-          observer.unobserve(cta);
-          observer.observe(cta);
-        }
-      };
-      const observer = new IntersectionObserver(entries => {
-        const entry = entries[entries.length - 1];
-        if (entry.intersectionRatio < 0.5 || document.hidden || !cta.isConnected) return;
-        countAction('cloud_cta_seen');
-        if (data.cloud === 'offer') countAction('trial_offer_seen');
-        observer.disconnect();
-        document.removeEventListener('visibilitychange', recheck);
-      }, { threshold: 0.5 });
-      document.addEventListener('visibilitychange', recheck);
-      observer.observe(cta);
-    }
+    watchRecap();
     if (focus) el('scene').focus({ preventScroll: true });
     if (v.total) el('live').textContent = cardDescription();
   }
@@ -222,6 +274,7 @@
     el('pause').textContent = 'Pause';
     el('live').textContent = '';
     paint();
+    watchRecap();
     resume();
   }
   el('pause').onclick = () => {
@@ -230,9 +283,10 @@
     resume();
   };
   el('skip').onclick = present;
-  document.addEventListener('visibilitychange', resume);
+  document.addEventListener('visibilitychange', () => { resume(); watchRecap(); });
   addEventListener('resize', () => {
     if (!player.hidden) paint();
+    watchRecap();
   });
   motion.addEventListener('change', () => {
     if (motion.matches && !player.hidden) present();
@@ -255,6 +309,7 @@
     if (event.target.closest('[data-cloud="decline"]')) {
       dismissed = true;
       el('story').querySelector('.carry').remove();
+      watchRecap();
       const row = el('story').querySelector('.recap-actions');
       for (const item of row.children) item.classList.replace('secondary', 'primary');
       row.querySelector('button').focus({ preventScroll: true });
@@ -271,6 +326,7 @@
     el('detailTitle').textContent = title;
     notes.innerHTML = html;
     if (!dialog.open) dialog.showModal();
+    stopWatching();
     dialog.scrollTop = 0;
     el('detailTitle').focus({ preventScroll: true });
   }
@@ -279,6 +335,7 @@
     if (dialog.open) return;
     notes.replaceChildren();
     delete dialog.dataset.panel;
+    watchRecap();
   });
   dialog.addEventListener('click', (e) => {
     if (e.target !== dialog) return;

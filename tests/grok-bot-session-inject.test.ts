@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
@@ -639,5 +640,28 @@ describe('ensureWatchesForLiveAgents', () => {
     expect(slugGrokBotProject('New Bot')).toBe('cmem_work_new-bot');
     expect(slugGrokBotProject('box')).toBe('cmem_work_root');
     expect(slugGrokBotProject('Orifice!')).toBe('cmem_work_orifice');
+  });
+});
+
+describe('grok-bot-session-inject command line', () => {
+  it('runs when started from a folder whose path needs URL encoding', () => {
+    // Real path: the entry check compares argv with the module URL, which has symlinks resolved.
+    const root = mkdtempSync(path.join(realpathSync(tmpdir()), 'grok inject cli '));
+    try {
+      const repo = path.join(import.meta.dir, '..');
+      for (const file of ['scripts/grok-bot-session-inject.mjs', 'src/services/integrations/grok-bot-untrusted-text.mjs']) {
+        cpSync(path.join(repo, file), path.join(root, file));
+      }
+      const result = spawnSync(process.execPath, [path.join(root, 'scripts', 'grok-bot-session-inject.mjs'), '--once'], {
+        encoding: 'utf8',
+        env: { ...process.env, CLAUDE_MEM_DATA_DIR: root, CLAUDE_MEM_GROK_BOT_INJECT_ENABLED: 'false' },
+        timeout: 15_000,
+      });
+
+      expect(result.stderr).toContain('grok-bot-session-inject is disabled');
+      expect(result.status).toBe(78);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

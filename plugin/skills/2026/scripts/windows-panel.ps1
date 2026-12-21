@@ -5,9 +5,17 @@ param(
     [ValidateSet('startup','compact')][string]$Layout,
     [int]$ParentId,
     [switch]$FocusRecap,
+    [switch]$ConfirmStart,
     [switch]$CheckLayout
 )
 $ErrorActionPreference = 'Stop'
+# The detached helper can distinguish a failed start from a lost result.
+# Direct invocations and older launchers do not use a control pipe.
+if ($ConfirmStart) {
+    [Console]::Out.WriteLine('ready')
+    [Console]::Out.Flush()
+    if ([Console]::In.ReadLine() -cne 'proceed') { exit 1 }
+}
 # Only report failures known to precede Show(). Never copy exception details,
 # policy text or paths into the helper protocol. CheckLayout keeps test errors.
 $startupPhase = 'load'

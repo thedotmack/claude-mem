@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
@@ -6,13 +7,57 @@ import { runInNewContext } from 'node:vm';
 // Exercise the actual JXA geometry functions on every platform. Don't start
 // AppKit or request any permissions from a developer or a CI runner.
 const source = readFileSync(join(import.meta.dir, '../../plugin/skills/2026/scripts/desktop-panel.js'), 'utf8');
-const { placement, composerRow, hostFrame } = runInNewContext(
-  source + '\n;({placement,composerRow,hostFrame})',
+const { placement, composerRow, hostFrame, fitSummary } = runInNewContext(
+  source + '\n;({placement,composerRow,hostFrame,fitSummary})',
   { ObjC: { import() {}, bindFunction() {} }, $: { AXIsProcessTrusted: () => false } },
 );
 
 const screen = { x: 0, y: 33, width: 1728, height: 1039 };
 const bounds = { ...screen, height: 1084 };
+
+test('selects a complete segment by measured width, including fractional cell padding', () => {
+  const fit = (width: number, summary: string, fullWidth: number) => {
+    const field = {
+      frame: { size: { width } }, placeholderAttributedString: '',
+      get cell() { return { cellSize: { width: this.placeholderAttributedString === summary ? fullWidth : 136 } }; },
+    };
+    fitSummary(field, summary, (text: string) => text);
+    return field.placeholderAttributedString;
+  };
+  const full = 'Remember day one? · 12,847 memories';
+  expect(fit(213, full, 258.17)).toBe('Remember day one?');
+  expect(fit(258, full, 258.17)).toBe('Remember day one?');
+  expect(fit(259, full, 258.17)).toBe(full);
+  expect(fit(270, 'Remember day one? · 1,234,567 memories', 278.42)).toBe('Remember day one?');
+  expect(fit(161, 'One last trip down memory lane?', 215.88)).toBe('Your 2026 recap');
+});
+
+// Use real AppKit cells on macOS. The fixture changes only the available
+// screen width and the existing offscreen layout probe's return value.
+for (const compact of [false, true]) for (const layout of ['single', 'dual']) {
+  test.skipIf(process.platform !== 'darwin')(`AppKit fits the ${layout} ${compact ? 'compact' : 'startup'} line`, () => {
+    const summary = compact ? 'Remember day one? · 12,847 memories' : '12,847 memories · 247 days';
+    const probe = source.replace("if (dry === 'layout') {", `if (dry === 'layout') {
+      const line = ObjC.unwrap(field.placeholderAttributedString.string);
+      const needed = field.cell.cellSize.width;
+      field.placeholderAttributedString = styled(summary, field.font, silver);
+      return JSON.stringify({width, line, needed, space: field.frame.size.width,
+        full: field.cell.cellSize.width, visible: panel.isVisible, key: panel.isKeyWindow});`);
+    for (const width of [320, 372, 440, 480, 680, 725, 738]) {
+      const script = probe + `\npanelFrame = (_, compact) => placement({x:0,y:0,width:${width + 40},height:1000},null,compact);`;
+      const child = spawnSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', script, 'test', '/2026',
+        'Your 2026 CMEM Wrapped is ready.', summary, compact ? 'compact' : '', 'layout',
+        join(import.meta.dir, '../../plugin/skills/2026/assets/winter-mark.json'), layout],
+        { encoding: 'utf8', timeout: 5000 });
+      if (child.status !== 0) throw Error(child.stderr || String(child.error));
+      const result = JSON.parse(child.stdout);
+      expect(result.width).toBe(width);
+      expect(result.visible || result.key).toBe(false);
+      expect(result.needed).toBeLessThanOrEqual(result.space);
+      expect(result.line).toBe(result.full <= result.space ? summary : summary.split(' · ')[0]);
+    }
+  }, 30000);
+}
 
 for (const sidebar of [0, 288, 375]) {
   test(`anchors both layouts to the full composer with a ${sidebar}pt sidebar`, () => {

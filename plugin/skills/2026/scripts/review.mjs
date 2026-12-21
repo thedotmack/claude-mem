@@ -1,8 +1,9 @@
 import profile from './profile.cjs';
 import announcement from './announcement.cjs';
+import stats from './stats-failures.json' with { type: 'json' };
 import { aggregate } from './summarize.mjs';
 import { JOURNEYS, CLOUD_VIEWS, cloudView, hasOwnReceipt } from './cloud.mjs';
-import { Database } from 'bun:sqlite';
+import { Database, constants } from 'bun:sqlite';
 import fs from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { homedir, tmpdir } from 'node:os';
@@ -75,8 +76,13 @@ function closedFileStamp(path) {
   return [st.dev, st.ino, st.size, st.mtimeNs, st.ctimeNs].join('/');
 }
 
-function startRead(path) {
-  const db = new Database(path, { readonly: true, create: false, strict: true });
+function startRead(path, { immutable = false } = {}) {
+  // Some SQLite builds require OPEN_URI to recognize immutable=1. Only the
+  // checked, escaped file URL uses flags. Bun's strict option covers named
+  // bindings, and the snapshot queries use positional parameters throughout.
+  const db = immutable
+    ? new Database(pathToFileURL(path).href + '?immutable=1', constants.SQLITE_OPEN_READONLY | constants.SQLITE_OPEN_URI)
+    : new Database(path, { readonly: true, create: false, strict: true });
   try {
     db.exec(
       'PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA busy_timeout=1500; BEGIN',
@@ -90,9 +96,25 @@ function startRead(path) {
   }
 }
 
+// A text-only hook can run out of time before we finish counting. Narrow
+// the inputs to the same selector, never its exclusions. Include *every*
+// prompt version for these turns so duplicates still disqualify a memory.
+// A miss says nothing about the rest of the year.
+function recentRecords(sql) {
+  return `WITH observations AS (
+      SELECT ${required.observations.join(',')} FROM main.observations ORDER BY id DESC LIMIT 16
+    ), user_prompts AS (
+      SELECT ${required.user_prompts.join(',')} FROM main.user_prompts
+      WHERE (session_db_id, prompt_number) IN (
+        SELECT s.id, o.prompt_number FROM observations o
+        JOIN main.sdk_sessions s ON s.memory_session_id = o.memory_session_id
+      )
+    ) SELECT * FROM (${sql})`;
+}
+
 // All times are measured in this device's calendar. endExclusive is a ceiling on event
 // timestamps, not a time-travel copy of data that may have been deleted or backfilled.
-export function readYear(databasePath, endExclusive = Date.now(), { titles = false, cloud = 'none' } = {}) {
+export function readYear(databasePath, endExclusive = Date.now(), { titles = false, cloud = 'none', onEligible, onFailure } = {}) {
   if (!Number.isSafeInteger(endExclusive)) throw new ReviewError('Check the clock on this device.');
   const start = +new Date(YEAR, 0, 1),
     limit = +new Date(YEAR + 1, 0, 1),
@@ -102,14 +124,17 @@ export function readYear(databasePath, endExclusive = Date.now(), { titles = fal
   try {
     stat = fs.statSync(databasePath);
   } catch (e) {
+    onFailure?.(e.code === 'ENOENT' ? stats.history_missing : stats.history_unavailable);
     if (e.code === 'ENOENT')
       throw new ReviewError(
         'No local Claude-Mem database found. Check your active profile or start a session, then retry /2026.',
       );
     throw new ReviewError('Claude-Mem could not read local history. Check its permissions and retry.');
   }
-  if (!stat.isFile() || !stat.size)
+  if (!stat.isFile() || !stat.size) {
+    onFailure?.(stat.isFile() ? stats.schema_unready : stats.history_unavailable);
     throw new ReviewError('No readable Claude-Mem database found. Check your active profile.');
+  }
   let db, closedPath, stamp;
   try {
     // The worker's writes finish in milliseconds. Waiting up to 1.5 s rides out a checkpoint; past that, say so
@@ -120,7 +145,7 @@ export function readYear(databasePath, endExclusive = Date.now(), { titles = fal
       if (e.code !== 'SQLITE_CANTOPEN') throw e;
       closedPath = fs.realpathSync(databasePath);
       stamp = closedFileStamp(closedPath);
-      db = startRead(pathToFileURL(closedPath).href + '?immutable=1');
+      db = startRead(closedPath, { immutable: true });
     }
     for (const [table, list] of Object.entries(required)) {
       const tableDef = db.query('SELECT type FROM sqlite_master WHERE name=?').get(table);
@@ -134,21 +159,27 @@ export function readYear(databasePath, endExclusive = Date.now(), { titles = fal
         tableDef?.type !== 'table' ||
         !list.every((c) => found.has(c)) ||
         (titles && table === 'observations' && !found.has('title'))
-      )
+      ) {
+        onFailure?.(stats.schema_unready);
         throw new ReviewError(
           'This database lacks the fields needed to verify local records. Update Claude-Mem and start a new session, then retry /2026.',
         );
+      }
     }
-    const q = db.query(fs.readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'records.sql'), 'utf8'));
+    const sql = fs.readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'records.sql'), 'utf8');
+    const args = [start, stop, tempRoot(tmpdir()), Number(process.platform === 'win32')];
+    // The immutable fallback cannot be validated until the end of the read.
+    if (onEligible && !closedPath) {
+      try {
+        if (aggregate(db.query(recentRecords(sql)).iterate(...args), null, stop).views.standard.total)
+          onEligible();
+      } catch { /* A failed preview must never prevent a full count. */ }
+    }
     const selectTitle = titles
       ? db.query('SELECT title FROM observations WHERE id=? AND origin_device_id IS NULL')
       : null;
     const getTitle = titles ? (id) => toTitle(selectTitle.get(id)?.title) : null;
-    const result = aggregate(
-      q.iterate(start, stop, tempRoot(tmpdir()), Number(process.platform === 'win32')),
-      getTitle,
-      stop,
-    );
+    const result = aggregate(db.query(sql).iterate(...args), getTitle, stop);
     const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     let next = CLOUD_VIEWS.includes(cloud) ? cloud : 'none';
     if (!result.views.standard.total) next = 'none';
@@ -174,6 +205,10 @@ export function readYear(databasePath, endExclusive = Date.now(), { titles = fal
     };
   } catch (e) {
     if (e instanceof ReviewError) throw e;
+    // The immutable checks touch both the profile path and its resolved file.
+    // A missing query asset can also raise ENOENT here.
+    const historyFile = typeof e?.path === 'string' && (e.path === databasePath || e.path === closedPath);
+    onFailure?.(announcement.statsCode(e, historyFile));
     throw new ReviewError(
       'Claude-Mem could not verify a consistent local snapshot. Check the active profile and try again in a moment.',
     );
