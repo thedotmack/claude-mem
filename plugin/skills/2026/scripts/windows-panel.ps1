@@ -32,14 +32,46 @@ using System.Runtime.InteropServices;
 public static class WrappedWindow {
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint owner);
+    [DllImport("kernel32.dll")] private static extern IntPtr OpenProcess(uint access, bool inherit, uint id);
+    [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int GetPackageFamilyName(IntPtr process, ref uint size, System.Text.StringBuilder name);
+
+    public static string PackageFamily(uint id) {
+        const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+        IntPtr process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id);
+        if (process == IntPtr.Zero) return null;
+        try {
+            // PACKAGE_FAMILY_NAME_MAX_LENGTH plus the terminator.
+            uint size = 65;
+            var name = new System.Text.StringBuilder((int)size);
+            return GetPackageFamilyName(process, ref size, name) == 0 ? name.ToString() : null;
+        } finally {
+            CloseHandle(process);
+        }
+    }
 }
 '@
+function Get-WrappedOwnerFamily([uint32]$Id) {
+    [WrappedWindow]::PackageFamily($Id)
+}
+function Test-WrappedOwner([string]$Expected, [string]$Actual, [uint32]$Id) {
+    if (!$Id -or !$Expected -or !$Actual) { return $false }
+    if ($Actual -eq $Expected) { return $true }
+    # The Windows Store Codex update renamed its desktop executable. Only
+    # accept this alias for the Codex package that owns the foreground HWND.
+    if ($Expected -ne 'Codex' -or $Actual -ne 'ChatGPT') { return $false }
+    try { return (Get-WrappedOwnerFamily $Id) -ceq 'OpenAI.Codex_2p2nqsd0c76g0' }
+    catch { return $false }
+}
 $ownerWindow = [WrappedWindow]::GetForegroundWindow()
 if (!$CheckLayout) {
     [uint32]$ownerId = 0
     [void][WrappedWindow]::GetWindowThreadProcessId($ownerWindow, [ref]$ownerId)
     # The owner can exit between the window lookup and Get-Process.
-    if (!$ownerId -or !$Client -or (Get-Process -Id $ownerId -ErrorAction SilentlyContinue).ProcessName -ne $Client) { return 'not_foreground' }
+    if (!$ownerId -or !$Client) { return 'not_foreground' }
+    $ownerName = (Get-Process -Id $ownerId -ErrorAction SilentlyContinue).ProcessName
+    if (!(Test-WrappedOwner $Client $ownerName $ownerId)) { return 'not_foreground' }
 }
 # Only static packaged markup is loaded. User counts are assigned as plain text.
 $startupPhase = 'layout'
@@ -181,7 +213,9 @@ $timer.Add_Tick({
 })
 $loop = [Windows.Threading.DispatcherFrame]::new()
 $window.Add_Closed({ $timer.Stop(); $loop.Continue = $false })
-if ([WrappedWindow]::GetForegroundWindow() -ne $ownerWindow) { return 'not_foreground' }
+[uint32]$verifiedOwner = 0
+[void][WrappedWindow]::GetWindowThreadProcessId($ownerWindow, [ref]$verifiedOwner)
+if ($verifiedOwner -ne $ownerId -or [WrappedWindow]::GetForegroundWindow() -ne $ownerWindow) { return 'not_foreground' }
 $window.Add_ContentRendered({
     $front = [WrappedWindow]::GetForegroundWindow()
     Confirm-WrappedRender ($front -eq $ownerWindow -or $front -eq $handle)
