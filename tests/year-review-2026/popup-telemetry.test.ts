@@ -176,31 +176,61 @@ test('live actions require explicit telemetry consent and forward only one copy 
   });
   try {
     const entry = join(import.meta.dir, '../../src/cli/wrapped-actions.ts');
+    const names = [
+      'recap_opened', 'film_finished', 'cards_seen', 'picker_opened', 'download_clicked',
+      'share_completed', 'image_copied', 'support_x', 'cloud_clicked', 'cloud_cta_seen',
+      'trial_offer_seen', 'trial_offer_clicked', 'x_draft_clicked',
+    ];
     const proc = Bun.spawn([process.execPath, '--no-env-file', '-e', `
       import { liveActions } from ${JSON.stringify(entry)};
       import assert from 'node:assert/strict';
       assert.equal(await liveActions('popup'),undefined);
       process.env.CLAUDE_MEM_TELEMETRY='1';
       assert.equal(await liveActions('PRIVATE'),undefined);
-      const relay=await liveActions('popup',3500);
+      process.env.SSH_TTY='fixture';
+      assert.equal(await liveActions('popup'),undefined);
+      delete process.env.SSH_TTY;
+      const expired=await liveActions('popup',40,'dual');
+      await Bun.sleep(90);
+      await assert.rejects(() => fetch(expired.endpoint + '/recap_opened',{method:'POST',headers:{origin:'null'},body:''}));
+      const relay=await liveActions('popup',3500,'dual');
       try {
         const post=(key,origin='null',body='')=>fetch(relay.endpoint+'/'+key,{method:'POST',headers:{origin},body});
         assert.equal((await post('PRIVATE')).status,404);
+        assert.equal((await post('recap_opened?PRIVATE')).status,404);
         assert.equal((await post('support_x','null','PRIVATE')).status,404);
         assert.equal((await post('support_x','https://example.org')).status,404);
-        assert.equal((await post('cards_seen')).status,204);
-        assert.equal((await post('cards_seen')).status,204);
-        await Bun.sleep(70);
-        process.env.DO_NOT_TRACK='1';
-        await post('support_x');
-        await Bun.sleep(60);
+        for (const name of ${JSON.stringify(names)}) {
+          assert.equal((await post(name)).status,204);
+          assert.equal((await post(name)).status,204);
+        }
       } finally { relay.close() }
+      for (const [trigger,layout] of [['skill','single'],['cli','dual'],['menu','single'],['popup','PRIVATE'],['popup',undefined]]) {
+        const current = await liveActions(trigger,3500,layout);
+        try {
+          await fetch(current.endpoint+'/recap_opened',{method:'POST',headers:{origin:'null'},body:''});
+        } finally { current.close() }
+      }
+      const revoked=await liveActions('popup',3500);
+      try {
+        await fetch(revoked.endpoint+'/support_x',{method:'POST',headers:{origin:'null',dnt:'1'},body:''});
+        process.env.DO_NOT_TRACK='1';
+        await fetch(revoked.endpoint+'/recap_opened',{method:'POST',headers:{origin:'null'},body:''});
+        await Bun.sleep(120);
+      } finally { revoked.close() }
     `],{env:{HOME:home,USERPROFILE:home,PATH:process.env.PATH,CLAUDE_MEM_DATA_DIR:home,
       CLAUDE_MEM_TELEMETRY_KEY:'fake',CLAUDE_MEM_TELEMETRY_HOST:server.url.origin}});
     expect(await proc.exited).toBe(0);
-    expect(events).toHaveLength(1);
-    expect(events[0].event).toBe('wrapped_2026_action');
-    expect(events[0].properties).toMatchObject({trigger:'popup',outcome:'cards_seen',$process_person_profile:false});
+    expect(events).toHaveLength(names.length + 5);
+    for (const item of events) {
+      expect(item.event).toBe('wrapped_2026_action');
+      expect(item.properties.$process_person_profile).toBe(false);
+    }
+    const labeled = events.filter(e => e.properties.wrapped_layout === 'dual');
+    expect(labeled.every(e => e.properties.trigger === 'popup')).toBe(true);
+    expect(labeled.map(e => e.properties.outcome).sort()).toEqual(names.sort());
+    expect(events.filter(e => e.properties.wrapped_layout === undefined).map(e => [e.properties.trigger, e.properties.outcome]).sort())
+      .toEqual(['cli','menu','popup','popup','skill'].map(trigger => [trigger, 'recap_opened']));
     expect(JSON.stringify(events)).not.toMatch(/PRIVATE|127\.0\.0\.1|recap-actions-/);
   } finally {
     server.stop(true);
