@@ -204,6 +204,16 @@ const shell = `<style>
       height: 100%;
       background: #268774;
     }
+    .historyBar {
+      display: block;
+      width: 100%;
+      padding: 4px 0;
+      text-align: left;
+    }
+    .historyBar .bar {
+      display: block;
+      margin-bottom: 3px;
+    }
     .chart {
       display: flex;
       gap: 3px;
@@ -535,6 +545,7 @@ export function mountProfile(root, D, options = {}) {
     let tab = "Overview",
       search = "",
       filter = "All",
+      projectEvidence = "all",
       sort = D.fileHistory?.records ? "linkedRecords" : "observations",
       annotations = {},
       key = "cmem.feedback." + location.pathname + (options.integrated ? "."+ D.reviewScope : "");
@@ -2201,6 +2212,42 @@ export function mountProfile(root, D, options = {}) {
           feedback("focus"),
       );
     }
+    const fileEvidence = (p) => p.direct > 0 || p.linkedRecords > 0;
+    const projectFilters = {
+      all: ["All evidence", () => true],
+      indexed: ["Indexed files", (p) => p.files > 0],
+      unmatched: ["Indexed files without a file record", (p) => p.files > 0 && !fileEvidence(p)],
+      linked: ["File history", fileEvidence],
+      ...(D.insights
+        ? {
+            requests: ["Request linked to a file", (p) => p.requestSessions > 0],
+            repeated: ["Requests in multiple sessions", (p) => p.requestSessions > 1],
+          }
+        : {}),
+    };
+    function privateCoverage() {
+      const projects = owned.filter((p) => p.private);
+      if (D.localOnly || !projects.length || !D.insights) return "";
+      const rows = [
+        ["indexed", "With indexed files"],
+        ["linked", "With file-linked memories"],
+        ["requests", "With a request linked to a file"],
+        ["repeated", "With linked requests in 2+ sessions"],
+      ];
+      return (
+        '<div id="privateCoverage"><h3>Private repositories · ' + n(projects.length) +
+        '</h3><p>Select a bar to inspect the repositories it counts. Groups overlap.</p>' +
+        rows.map(([kind, label]) => {
+          const count = projects.filter(projectFilters[kind][1]).length;
+          const share = Math.round(1000 * count / projects.length) / 10;
+          return '<button type="button" class="historyBar" data-tab="Projects" data-private="' + kind +
+            '"><span class="row"><span>' + label + '</span><b>' + n(count) +
+            '</b></span><span class="bar"><i style="width:' + share + '%"></i></span></button>';
+        }).join("") +
+        '<p><small>A request counts when Claude-Mem later recorded a file for one project in the same turn. Automated work can appear here.</small></p>' +
+        '<button type="button" class="tint" data-tab="Projects" data-private="all">Check private repositories →</button></div>'
+      );
+    }
     function breadth() {
       const local = portfolio.filter((p) => p.scope !== "remote"),
         other = portfolio.filter((p) => p.scope === "remote"),
@@ -2225,6 +2272,7 @@ export function mountProfile(root, D, options = {}) {
                 " remote snapshots have direct personal history."
               : "") +
             "</p><p>A file link shows where work was recorded. Neither a snapshot nor a shared file can establish your intent or a completed task.</p>" +
+            privateCoverage() +
             (other.length
               ? "<h3>Remote projects</h3>" +
                 bars([
@@ -3584,7 +3632,8 @@ export function mountProfile(root, D, options = {}) {
                   "</option>",
               )
               .join("") +
-            '</select></div><div class="row"><small id="count"></small><select id="sort" aria-label="Order by">' +
+            '</select></div><div class="row"><select id="projectEvidence" aria-label="Project evidence"></select></div>' +
+            '<div class="row"><small id="count" aria-live="polite"></small><select id="sort" aria-label="Order by">' +
             Object.entries({
               ...(D.fileHistory
                 ? {
@@ -3592,6 +3641,7 @@ export function mountProfile(root, D, options = {}) {
                     linkedSessions: "File-linked sessions",
                   }
                 : {}),
+              ...(D.insights ? { requestSessions: "Sessions with a linked request" } : {}),
               observations: "In-checkout observations",
               recent: "Last 14 days",
               latest: "Latest commit",
@@ -3610,11 +3660,11 @@ export function mountProfile(root, D, options = {}) {
               .join("") +
             '</select></div><div class="list" id="results"></div>',
         ),
-        card('<div id="detail">' + detail() + "</div>"),
+        card('<div id="detail"></div>'),
       );
     }
     function list() {
-      let a = P.map((p, i) => i)
+      const scoped = P.map((p, i) => i)
         .filter((i) => {
           let p = P[i];
           return (
@@ -3637,8 +3687,19 @@ export function mountProfile(root, D, options = {}) {
               [projectStage(p)]: true,
             }[filter]
           );
-        })
+        });
+      show($("#projectEvidence"), Object.entries(projectFilters)
+        .map(([key, [label, match]]) => '<option value="' + key + '"' +
+          (projectEvidence === key ? ' selected' : '') + '>' + label +
+          ' · ' + n(scoped.filter((i) => match(P[i])).length) + '</option>')
+        .join(""));
+      const a = scoped.filter((i) => projectFilters[projectEvidence][1](P[i]))
         .sort((a, b) => (P[b][sort] || 0) - (P[a][sort] || 0));
+      const previous = selected;
+      if (!a.includes(selected)) selected = a[0] ?? -1;
+      if (previous !== selected || !$("#detail").childElementCount) {
+        show($("#detail"), selected === -1 ? "<p>Try another project or evidence filter.</p>" : detail());
+      }
       $("#count").textContent = a.length + " results";
       show($("#results"),a
           .map(
@@ -3979,6 +4040,10 @@ export function mountProfile(root, D, options = {}) {
           filter = e.target.value;
           list();
         };
+        $("#projectEvidence").onchange = (e) => {
+          projectEvidence = e.target.value;
+          list();
+        };
         $("#sort").onchange = (e) => {
           sort = e.target.value;
           list();
@@ -4099,8 +4164,18 @@ export function mountProfile(root, D, options = {}) {
       } else if (a.project !== undefined) {
         selected = Number(a.project);
         tab = "Projects";
-        filter = "All";
+        if (!el.closest("#results")) {
+          filter = "All";
+          projectEvidence = "all";
+          search = "";
+        }
+      } else if (a.private && Object.hasOwn(projectFilters, a.private)) {
+        tab = "Projects";
+        filter = "Private";
+        projectEvidence = a.private;
+        sort = "requestSessions";
         search = "";
+        selected = -1;
       } else tab = a.tab;
       options.navigation?.select(tab);
       render();

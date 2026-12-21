@@ -49,6 +49,7 @@ async function verify(browser, width, bundle) {
     ),
   );
   let reads = 0;
+  let portfolio;
   const explicit = [];
   const edits = [];
   let starting = Boolean(bundle && width === 390);
@@ -90,6 +91,9 @@ async function verify(browser, width, bundle) {
       reads++;
       const scope = new URL(request.url()).searchParams.get("scope");
       if (scope) explicit.push(scope);
+      if (scope === "portfolio" && portfolio) {
+        return route.fulfill({ json: { scope, available: ["portfolio", "workspace"], profile: portfolio } });
+      }
       return route.fulfill({
         status,
         json:
@@ -362,6 +366,44 @@ async function verify(browser, width, bundle) {
     await page.waitForSelector("nav [data-tab=Resume][aria-current=page]");
     assert.deepEqual(explicit, ["portfolio", "portfolio", "workspace"]);
     assert.equal(reads, 9);
+    const [fixture] = snapshot.profile.projects;
+    const linked = { ...fixture, private: true, scope: "local", requestSessions: 2 };
+    portfolio = {
+      ...snapshot.profile,
+      localOnly: false,
+      fileHistory: undefined,
+      projects: [
+        linked,
+        { ...linked, name: "Archive", scope: "remote", direct: 0, linkedRecords: 0,
+          requestSessions: 0, requestCount: 0, lastRequest: undefined },
+        { ...linked, name: "Public", private: false },
+      ],
+    };
+    await page.goto(address + "#/profile/portfolio");
+    const privateButton = page.locator("[data-private=repeated]");
+    await privateButton.waitFor();
+    assert.deepEqual(await page.locator(".historyBar b").allTextContents(), ["2", "1", "1", "1"]);
+    assert.equal(await privateButton.locator(".bar i").evaluate((e) => e.style.width), "50%");
+    await privateButton.click();
+    assert.equal(await page.inputValue("#scope"), "Private");
+    assert.equal(await page.inputValue("#projectEvidence"), "repeated");
+    assert.equal(await page.locator("#results button").count(), 1);
+    await page.selectOption("#projectEvidence", "all");
+    assert.equal(await page.locator("#results button").count(), 2);
+    await page.selectOption("#projectEvidence", "unmatched");
+    assert.equal(await page.locator("#results button").count(), 1);
+    assert.equal(await page.locator("#detail h2").first().innerText(), "Archive");
+    await page.selectOption("#projectEvidence", "repeated");
+    assert.equal(await page.locator("#results button").count(), 1);
+    await page.locator("#results button").click();
+    assert.equal(await page.inputValue("#scope"), "Private");
+    assert.equal(await page.inputValue("#projectEvidence"), "repeated");
+    assert.equal(await page.locator("#detail h2").first().innerText(), fixture.name);
+    await page.fill("#query", "no_such_sample");
+    assert.equal(await page.locator("#detail h2").count(), 0);
+    assert.equal(page.url(), address + "#/profile/portfolio/projects");
+    await fits();
+    assert.equal(reads, 10);
     assert.equal(edits.length, 4);
   }
   assert.deepEqual(errors, []);
