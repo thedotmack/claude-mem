@@ -36,6 +36,25 @@ async function viewerBundle() {
   return result.outputFiles[0].text;
 }
 
+async function verifyCrossDecision(page, ref, target) {
+  await page.selectOption("#decisionMode", "other-project");
+  await page.locator('#decisionResults [data-decision="' + ref + '"]').click();
+  const detail = page.locator("#decisionDetail");
+  const location = detail.locator(".locationCheck");
+  assert.deepEqual(await location.locator("[data-project]").allTextContents(), ["QA <pilot> & UI", target]);
+  const plainLocation = await location.textContent();
+  await detail.locator('[data-cite="o' + ref + '"]').first().click();
+  const receipt = page.locator("#receipt[open] #receiptBody");
+  assert.ok((await receipt.textContent()).includes(plainLocation));
+  assert.equal(await receipt.locator("pilot").count(), 0);
+  await page.keyboard.press("Escape");
+  await detail.locator("[data-start]").click();
+  const source = JSON.parse((await page.inputValue("#resumeOutput")).split("\n")[1]).source;
+  assert.ok(source.includes(plainLocation));
+  assert.doesNotMatch(source, /<button|&amp;|data-project/);
+  assert.equal(await page.locator(".resumeChoice:has(:checked) small").textContent(), source);
+}
+
 async function verify(browser, width, bundle) {
   const page = await browser.newPage({ viewport: { width, height: 900 } });
   const errors = [];
@@ -519,7 +538,7 @@ async function verify(browser, width, bundle) {
         linked,
         { ...linked, name: "Archive", scope: "remote", direct: 0, linkedRecords: 0,
           requestSessions: 0, requestCount: 0, lastRequest: undefined },
-        { ...linked, name: "Public & Partners", private: false },
+        { ...linked, name: "QA <pilot> & UI", private: false },
       ],
     };
     // An older receipt may have a same-named path, with no checkout proof.
@@ -528,6 +547,7 @@ async function verify(browser, width, bundle) {
     const decision = portfolio.decisionHistory.items.find((item) => item.ref === 1);
     decision.origin = "linked";
     decision.matched = [];
+    portfolio.citations = { ...portfolio.citations, o910: receipt };
     portfolio.decisionHistory = {
       ...portfolio.decisionHistory,
       items: [
@@ -569,16 +589,7 @@ async function verify(browser, width, bundle) {
     await detail.locator("[data-cite]").first().click();
     assert.equal(await page.locator("#receipt [data-map]").count(), 0);
     await page.keyboard.press("Escape");
-    await page.selectOption("#decisionMode", "other-project");
-    await page.locator('#decisionResults [data-decision="910"]').click();
-    const location = detail.locator(".locationCheck");
-    assert.deepEqual(await location.locator("[data-project]").allTextContents(), ["Public & Partners", fixture.name]);
-    const plainLocation = await location.textContent();
-    await detail.locator("[data-start]").click();
-    const source = JSON.parse((await page.inputValue("#resumeOutput")).split("\n")[1]).source;
-    assert.ok(source.includes(plainLocation));
-    assert.doesNotMatch(source, /<button|&amp;|data-project/);
-    assert.equal(await page.locator(".resumeChoice:has(:checked) small").textContent(), source);
+    await verifyCrossDecision(page, 910, fixture.name);
     await tab("Files");
     await page.locator("#fileMatches button").first().click();
     assert.equal(await page.locator('#fileCard [data-cite="o1"]').count(), 0);
@@ -897,6 +908,13 @@ async function verify(browser, width, bundle) {
     assert.equal(await page.locator("#resumeIndex").count(), 0);
     assert.equal(edits.length, saved);
     assert.equal(previews.length, beforeExamples + 3);
+  }
+  if (!bundle) {
+    const portable = pathToFileURL(process.argv[3]).href;
+    await page.route(portable, (route) => route.continue());
+    await page.goto(portable);
+    await tab("Decisions");
+    await verifyCrossDecision(page, 1, snapshot.profile.projects[0].name);
   }
   assert.deepEqual(errors, []);
   await page.close();

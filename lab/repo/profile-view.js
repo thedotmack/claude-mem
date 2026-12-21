@@ -882,7 +882,7 @@ export function mountProfile(root, D, options = {}) {
               " · This session counts at most once. A contrary phrase takes precedence within the same session.</p></div>",
           )
           .join("") +
-        (decision ? "<p><small>" + decisionLocation(decision) + "</small></p>" : "") +
+        (decision ? "<p><small>" + esc(decisionLocationText(decision)) + "</small></p>" : "") +
         (decision?.note
           ? "<blockquote>" +
             esc(decision.note.text) +
@@ -2831,8 +2831,10 @@ export function mountProfile(root, D, options = {}) {
     function decisionProjectLink(i) {
       return '<button class="tint" data-project="' + i + '">' + esc(P[i].name) + '</button>';
     }
-    // Resume uses this sentence as plain text in both the selector and draft.
-    function decisionLocation(v, projectName = (i) => P[i].name) {
+    function decisionLocationText(v) {
+      return decisionLocation(v, (i) => P[i].name);
+    }
+    function decisionLocation(v, projectName) {
       if (v.origin === "unverified") return "Recording checkout unknown · A file reference alone cannot identify where a session started.";
       if (v.origin === "other-project" && Number.isInteger(v.startProject) && Number.isInteger(v.project) && P[v.startProject]) {
         return "Session started in " + projectName(v.startProject) + ". The referenced files are in " +
@@ -3429,7 +3431,7 @@ export function mountProfile(root, D, options = {}) {
             " · " +
             day +
             (v.note ? " · " + v.note.field : "") +
-            " · " + decisionLocation(v) +
+            " · " + decisionLocationText(v) +
             (v.indexed.length !== v.paths.length
               ? " · Check missing paths"
               : "") +

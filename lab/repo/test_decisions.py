@@ -17,6 +17,19 @@ WHY = "Cursor pagination prevents duplicate entries when new releases arrive."
 NOW = 1800000000000
 
 
+def local_project(key):
+    return {
+        "key": key,
+        "scope": "local",
+        "sessions": 0,
+        "evidence": [],
+        "observations": 0,
+        "direct": 0,
+        "prior": 0,
+        "recent": 0,
+    }
+
+
 class DecisionEvidence(unittest.TestCase):
     def setUp(self):
         self.m = sqlite3.connect(":memory:")
@@ -210,19 +223,7 @@ class DecisionEvidence(unittest.TestCase):
             ("/other/sub", "other-project"),
             ("/parent", "unverified"),
         ):
-            projects = [
-                dict(
-                    key=k,
-                    scope="local",
-                    sessions=0,
-                    evidence=[],
-                    observations=0,
-                    direct=0,
-                    prior=0,
-                    recent=0,
-                )
-                for k in ("start", "target")
-            ]
+            projects = [local_project("start"), local_project("target")]
             self.m.execute("update sdk_sessions set cwd=? where id=1", (cwd,))
             stage = Staging(graph)
             with patch("personal.time.time", return_value=NOW / 1000):
@@ -268,19 +269,7 @@ class DecisionEvidence(unittest.TestCase):
             "update observation_files set path='/other/view.py' where observation_id=2"
         )
         self.m.execute("delete from observations where id=3")
-        projects = [
-            dict(
-                key=key,
-                scope="local",
-                sessions=0,
-                evidence=[],
-                observations=0,
-                direct=0,
-                prior=0,
-                recent=0,
-            )
-            for key in ("one", "two")
-        ]
+        projects = [local_project("one"), local_project("two")]
         graph = sqlite3.connect(":memory:")
         self.addCleanup(graph.close)
         initialize(graph)
@@ -542,11 +531,28 @@ class DecisionEvidence(unittest.TestCase):
             viewer = json.loads(report.with_name("viewer.json").read_text())["profile"]
             self.assertEqual(viewer["citations"]["o1"]["locations"], [[0, 0]])
             if os.environ.get("CMEM_TEST_PLAYWRIGHT"):
+                from personal import publish
+
+                # Exercise the actual portable renderer without a viewer sanitizer.
+                viewer["projects"].append(
+                    dict(viewer["projects"][0], name="QA <pilot> & UI")
+                )
+                decision = next(
+                    d for d in viewer["decisionHistory"]["items"] if d["ref"] == 1
+                )
+                decision.update(
+                    origin="other-project",
+                    startProject=1,
+                    matched=[],
+                    differentCheckout=True,
+                )
+                portable = publish(viewer, home / "cross-project")
                 subprocess.run(
                     [
                         "node",
                         str(Path(__file__).with_name("dashboard_smoke.cjs").resolve()),
                         str(report),
+                        str(portable),
                     ],
                     check=True,
                     timeout=45,
