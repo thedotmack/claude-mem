@@ -1086,6 +1086,8 @@ export const myworkRu: Record<string, string> = {
   "Local work is available.": "Локальная работа доступна.",
   "Local worker": "Локальный воркер",
   "Machine and sync": "Компьютер и синхронизация",
+  "Memory profile": "Профиль памяти",
+  "Projects, decisions and preferences": "Проекты, решения и предпочтения",
   "Memory settings": "Настройки памяти",
   "Memory source": "Источник памяти",
   "Memory viewer": "Просмотр памяти",

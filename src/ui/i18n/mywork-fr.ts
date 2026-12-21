@@ -1089,6 +1089,8 @@ export const myworkFr: Record<string, string> = {
   "Local work is available.": "Votre activité locale est disponible.",
   "Local worker": "Worker local",
   "Machine and sync": "Machine et synchronisation",
+  "Memory profile": "Profil de mémoire",
+  "Projects, decisions and preferences": "Projets, décisions et préférences",
   "Memory settings": "Réglages de la mémoire",
   "Memory source": "Source de la mémoire",
   "Memory viewer": "Visionneuse de mémoire",

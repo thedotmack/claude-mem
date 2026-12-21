@@ -282,7 +282,7 @@ At most one reminder is claimed per turn, even when tools finish concurrently. T
 
 ## What Claude-Mem Knows About Me
 
-Open **Memory → Profile** on the local worker from this branch, normally at [localhost](http://127.0.0.1:37701/viewer#/profile). The tab sits alongside Timeline and Sessions. A released worker from before this change will still show the older tabs. Pick the workspace or a separately approved portfolio when both are available. Use **Refresh** to load the latest completed snapshot. It does not start a scan.
+Open **Memory → Profile** on the local worker from this branch, normally at [localhost](http://127.0.0.1:37701/viewer#/profile). The tab sits alongside Timeline and Sessions. In My Work on this computer, **Workspace → This computer → Memory profile** opens the same tab. A released worker from before this change will still show the older tabs. Pick the workspace or a separately approved portfolio when both are available. Use **Refresh** to load the latest completed snapshot. It does not start a scan.
 
 Bookmark [Decisions](http://127.0.0.1:37701/viewer#/profile/decisions) to check past choices or [Resume](http://127.0.0.1:37701/viewer#/profile/resume) to prepare a handoff. If you have both profiles, bookmark [Local workspace → Resume](http://127.0.0.1:37701/viewer#/profile/workspace/resume) or [Repository portfolio → Decisions](http://127.0.0.1:37701/viewer#/profile/portfolio/decisions). Back and Forward move between sections and profiles. A section link leaves out project names, observation IDs, searches and draft text. A link without a profile choice opens the default snapshot. Save any review changes before switching profiles or refreshing. A section with no enabled data opens Overview instead.
 

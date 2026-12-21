@@ -1055,6 +1055,8 @@ export const myworkJa: Record<string, string> = {
   'Local work is available.': 'この端末の作業を表示できます。',
   'Local worker': 'ローカルワーカー',
   'Machine and sync': '端末と同期',
+  'Memory profile': '記憶のプロフィール',
+  'Projects, decisions and preferences': 'プロジェクト、決定、好み',
   'Memory settings': '記憶の設定',
   'Memory source': '記憶の取得元',
   'Memory viewer': '記憶ビューアー',

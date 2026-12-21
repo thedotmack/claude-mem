@@ -22,7 +22,7 @@ import {
   tabHash, tabOfRoute, timelineHash, type ViewRoute,
 } from '../../src/ui/viewer/utils/memory-route';
 import { SETTINGS_SECTIONS } from '../../src/ui/viewer/utils/settings-form';
-import { MEMORY_SETTINGS_ADDRESS, MEMORY_PLACE, memoryFindAddress } from '../../src/ui/app-places';
+import { MEMORY_PROFILE_ADDRESS, MEMORY_SETTINGS_ADDRESS, MEMORY_PLACE, memoryFindAddress } from '../../src/ui/app-places';
 import { translateViewerError } from '../../src/ui/i18n/errors';
 import type { SessionCatalogEntry } from '../../src/ui/viewer/types';
 
@@ -135,6 +135,8 @@ describe('view routes (design pass Phase 11: every Memory page has its own addre
 
   it('reads the addresses My Work links to (src/ui/app-places.ts)', () => {
     const hashOf = (address: string) => address.slice(address.indexOf('#'));
+    expect(MEMORY_PROFILE_ADDRESS.startsWith(`${MEMORY_PLACE.address}#`)).toBe(true);
+    expect(parseViewRoute(hashOf(MEMORY_PROFILE_ADDRESS))).toEqual({ view: 'profile' });
     expect(MEMORY_SETTINGS_ADDRESS.startsWith(`${MEMORY_PLACE.address}#`)).toBe(true);
     expect(parseViewRoute(hashOf(MEMORY_SETTINGS_ADDRESS))).toEqual({ view: 'settings', section: SETTINGS_SECTIONS[0] });
     expect(parseViewRoute(hashOf(memoryFindAddress('focus links')))).toEqual({ view: 'timeline', find: 'focus links' });

@@ -1087,6 +1087,8 @@ export const myworkZh: Record<string, string> = {
   "Local work is available.": "本地工作可用。",
   "Local worker": "本地工作进程",
   "Machine and sync": "设备与同步",
+  "Memory profile": "记忆档案",
+  "Projects, decisions and preferences": "项目、决策和偏好",
   "Memory settings": "记忆设置",
   "Memory source": "记忆来源",
   "Memory viewer": "记忆查看器",

@@ -1056,6 +1056,8 @@ export const myworkPtBr: Record<string, string> = {
   "Local work is available.": "O trabalho local está disponível.",
   "Local worker": "Worker local",
   "Machine and sync": "Máquina e sincronização",
+  "Memory profile": "Perfil de memória",
+  "Projects, decisions and preferences": "Projetos, decisões e preferências",
   "Memory settings": "Configurações da memória",
   "Memory source": "Origem da memória",
   "Memory viewer": "Visualizador de memória",

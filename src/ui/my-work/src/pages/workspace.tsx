@@ -8,7 +8,7 @@
 import { useId, useState, type ReactNode } from 'react'
 import {
   ChevronRightIcon, CodeXmlIcon, CreditCardIcon, ExternalLinkIcon, ImageIcon, LanguagesIcon, LibraryIcon, LifeBuoyIcon,
-  MonitorIcon, MoonIcon, SettingsIcon, SunIcon, SunMoonIcon, UsersIcon, type LucideIcon,
+  MonitorIcon, MoonIcon, SettingsIcon, SunIcon, SunMoonIcon, UserRoundIcon, UsersIcon, type LucideIcon,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
@@ -32,7 +32,7 @@ import { isServedFromCloud } from '@/live/served-from'
 import { useStore, useWorkspace, type FocusArtwork } from '@/store'
 import { themeChoiceInUse } from '@/store/slices/view-slice'
 import { TEAMBRAIN_START_URL } from '../../../viewer/constants/promo'
-import { MEMORY_PLACE, MEMORY_SETTINGS_ADDRESS } from '../../../app-places'
+import { MEMORY_PLACE, MEMORY_PROFILE_ADDRESS, MEMORY_SETTINGS_ADDRESS } from '../../../app-places'
 import { CMEM_ACCOUNT_URL } from '../../../../shared/setup-funnel.ts'
 
 /** Each theme choice's words and mark. "Light mode", not "Light": the catalogs already give "Light" another meaning. */
@@ -109,7 +109,7 @@ export function Workspace() {
   // without them (it opens on the loading and failed screens too).
   const peopleCount = useStore((state) => state.work.load.state === 'loaded' ? state.work.load.model.people.length : null)
   const feedLabel = useStore((state) => state.work.connection?.label ?? null)
-  const sample = useStore((state) => state.work.sourceKind === 'sample')
+  const sourceKind = useStore((state) => state.work.sourceKind)
   const theme = useStore((state) => themeChoiceInUse(state.view))
   const { appearance, update: updateAppearance } = useAppearance()
   const showSpec = useStore((state) => state.view.showSpec)
@@ -146,7 +146,7 @@ export function Workspace() {
     : peopleCount === null ? null
       : interpolate(t(peopleCount === 1 ? '{count} person on this board' : '{count} people on this board'), { count: peopleCount })
   // Machine and sync's quiet line: the live feed's state (the sample's feed is a demonstration, so it says so).
-  const machineMeta = sample ? t('Sample data · not your work') : feedLabel && t(feedLabel)
+  const machineMeta = sourceKind === 'sample' ? t('Sample data · not your work') : feedLabel && t(feedLabel)
   return (
     <div className="space-y-8 md:space-y-9">
       <PanelPair>
@@ -198,6 +198,7 @@ export function Workspace() {
           <LinkRow icon={MonitorIcon} title={pageHeading('machine', t)} meta={machineMeta} href={machineHref} onPress={() => goToPage('machine')} />
           {!cloud && <LinkRow icon={UsersIcon} title={pageHeading('teambrain', t)} meta={t('What your team sees from this computer')} href={teamSharingHref} onPress={() => goToPage('teambrain')} />}
           <LinkRow icon={LibraryIcon} title={t('Memory viewer')} meta={t('Timeline and sessions')} href={MEMORY_PLACE.address} />
+          {!cloud && sourceKind === 'local' && <LinkRow icon={UserRoundIcon} title={t('Memory profile')} meta={t('Projects, decisions and preferences')} href={MEMORY_PROFILE_ADDRESS} />}
           <LinkRow icon={SettingsIcon} title={t('Memory settings')} href={MEMORY_SETTINGS_ADDRESS} />
         </Panel>
       </PanelPair>

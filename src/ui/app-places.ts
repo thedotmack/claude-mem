@@ -39,10 +39,10 @@ export const MY_WORK_PLACES: readonly MyWorkPlace[] = MY_WORK_PLACE_IDS.map(myWo
 export const MEMORY_PLACE = { label: 'Memory', address: '/viewer' } as const
 
 /**
- * Memory's own pages that My Work links to: its settings (the Workspace page) and its search of loaded memories with
- * the words typed in Find work. The memory viewer reads both (src/ui/viewer/utils/memory-route.ts: `#/settings`, which
- * opens the first category, and `#/?find=<words>`, which opens the timeline with the words in its find box).
+ * Workspace links to Memory settings and the local profile. Find work opens
+ * the timeline with search terms. See src/ui/viewer/utils/memory-route.ts.
  */
+export const MEMORY_PROFILE_ADDRESS = `${MEMORY_PLACE.address}#/profile`
 export const MEMORY_SETTINGS_ADDRESS = `${MEMORY_PLACE.address}#/settings`
 export const memoryFindAddress = (words: string): string => `${MEMORY_PLACE.address}#/?find=${encodeURIComponent(words)}`
 

@@ -1067,6 +1067,8 @@ export const myworkTr: Record<string, string> = {
   "Local work is available.": "Yerel çalışma kullanılabilir.",
   "Local worker": "Yerel worker",
   "Machine and sync": "Makine ve eşitleme",
+  "Memory profile": "Bellek profili",
+  "Projects, decisions and preferences": "Projeler, kararlar ve tercihler",
   "Memory settings": "Bellek ayarları",
   "Memory source": "Bellek kaynağı",
   "Memory viewer": "Bellek görüntüleyici",

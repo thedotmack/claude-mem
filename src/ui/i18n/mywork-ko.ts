@@ -1066,6 +1066,8 @@ export const myworkKo: Record<string, string> = {
   "Local work is available.": "로컬 작업을 사용할 수 있습니다.",
   "Local worker": "로컬 worker",
   "Machine and sync": "기기 및 동기화",
+  "Memory profile": "메모리 프로필",
+  "Projects, decisions and preferences": "프로젝트, 결정 및 선호 사항",
   "Memory settings": "메모리 설정",
   "Memory source": "메모리 출처",
   "Memory viewer": "메모리 뷰어",
