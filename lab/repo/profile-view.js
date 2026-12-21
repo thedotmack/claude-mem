@@ -648,7 +648,7 @@ export function mountProfile(root, D, options = {}) {
       const rows = fileLocations(ref, receipt);
       if (!rows.length) return "";
       return (
-        '<div class="line mappedFiles"><b>In the selected checkout</b><p><small>These paths matched the file map when it was built. The contents may have changed.</small></p>' +
+        '<div class="line mappedFiles" data-locations-for="' + ref + '"><b>In the selected checkout</b><p><small>These paths matched the file map when it was built. The contents may have changed.</small></p>' +
         rows.map(([i, j]) => fileButton(i, j, P[i].map.files[j])).join("") +
         "</div>"
       );
@@ -1049,6 +1049,10 @@ export function mountProfile(root, D, options = {}) {
         $("#export").disabled = !editCount();
         $("#export").textContent = "Export review · " + editCount();
       }
+      root.querySelectorAll('[data-locations-for="' + id + '"]').forEach((node) => {
+        node.hidden = isHidden(id);
+      });
+      if (tab === "Files" && fileFocus) renderFile();
       root.querySelectorAll('[data-choice="' + id + '"]').forEach((node) => {
         show(node, recordStatus(id, message));
       });
@@ -2815,6 +2819,9 @@ export function mountProfile(root, D, options = {}) {
       for (const [kind, list] of Object.entries(p.claims || {})) {
         for (const [id, day, path, title, at, indexed] of list) {
           if (isHidden(id) || decisionById.has(id)) continue;
+          const verified = fileLocations(id, D.citations?.["o" + id]).some(
+            ([i, j]) => P[i] === p && p.map.files[j] === path,
+          );
           items.push({
             id,
             day,
@@ -2825,11 +2832,13 @@ export function mountProfile(root, D, options = {}) {
               id +
               " · " +
               day +
-              (indexed === false
-                ? " · Path absent from the newest snapshot"
-                : ""),
+              (verified
+                ? " · File in the selected checkout"
+                : indexed === false
+                  ? " · Path absent from the newest snapshot"
+                  : " · Recorded path only"),
             label: title + " · " + path,
-            weight: (kind === "decision" ? 6 : 4) + (indexed ? 1 : 0),
+            weight: (kind === "decision" ? 6 : 4) + (verified ? 1 : 0),
             at,
           });
         }

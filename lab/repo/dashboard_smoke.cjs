@@ -249,11 +249,23 @@ async function verify(browser, width, bundle) {
   assert.match(await page.locator("#receipt").innerText(), /subtitle/);
   const mapped = page.locator("#receipt .mappedFiles [data-map]");
   assert.match(await mapped.innerText(), /adapter.py/);
+  if (bundle) {
+    await page.locator('#receipt [data-state="hide"]').click();
+    assert.equal(await mapped.isVisible(), false);
+    await page.locator("#receipt [data-cancel-record]").click();
+    assert.equal(await mapped.isVisible(), true);
+  }
   await mapped.click();
   assert.equal(await page.locator("#receipt").isVisible(), false);
   assert.equal(await page.locator("#fileCard h2").first().innerText(), "adapter.py");
   await page.locator('#fileCard [data-cite="o1"]').click();
   assert.match(await page.locator("#receiptName").innerText(), /Observation #1/);
+  if (bundle) {
+    await page.locator('#receipt [data-state="hide"]').click();
+    assert.equal(await page.locator('#fileCard [data-cite="o1"]').count(), 0);
+    await page.locator("#receipt [data-cancel-record]").click();
+    assert.equal(await page.locator('#fileCard [data-cite="o1"]').count(), 1);
+  }
   await page.keyboard.press("Escape");
   await tab("Decisions");
   await detail.locator("[data-start]").click();
