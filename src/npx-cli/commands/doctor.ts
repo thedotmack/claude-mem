@@ -72,6 +72,11 @@ import { diagnoseHostModel, HOST_MODEL_STATUS_WORDS } from '../../shared/openai-
 import { findLegacyClaudeMemAlias, type LegacyClaudeMemAliasFile } from './uninstall.js';
 import { treeSitterCliBinaryPath } from '../../services/smart-file-read/tree-sitter-cli-provision.js';
 import { checkTreeSitterCliLoadable, resolveTreeSitterBinPathFor, TREE_SITTER_CLI_PATH_WORKAROUND } from '../../services/smart-file-read/tree-sitter-bin-path.js';
+import {
+  CLAUDE_KEYCHAIN_LOOKUP_FAILED_CODE, CLAUDE_LOGIN_UNREADABLE_CODE,
+  isAuthFailure, isObserverUnhealthy, OBSERVER_HEALTH_FILENAME, readObserverHealth,
+} from '../../shared/observer-health.js';
+import { isObserverCaptureEnabled, type ObserverCaptureSettings } from '../../shared/observer-capture.js';
 import { DB_FILENAME, resolveDataDir } from '../../shared/paths.js';
 import { paths } from '../../shared/paths.js';
 import { isPidAlive } from '../../supervisor/process-registry.js';
@@ -1421,6 +1426,37 @@ export function packagesCheck(options: { npmCacheRoot?: string; pluginCacheRoot?
   }
 }
 
+// A successful HTTP probe and an installed CLI do not establish that the
+// local observer can save memory. Never relay the ledger's provider output.
+function localCaptureCheck(dataDir: string, settings: ObserverCaptureSettings): CheckResult | null {
+  if (!isObserverCaptureEnabled(settings)) {
+    return {
+      name: 'Local memory capture',
+      status: 'warn',
+      required: false,
+      detail: 'CLAUDE_MEM_OBSERVER_ENABLED=false disables new observations and session summaries. Leave it off if intentional.',
+    };
+  }
+  const state = readObserverHealth(join(dataDir, OBSERVER_HEALTH_FILENAME));
+  if (!isObserverUnhealthy(state) || !isAuthFailure(state)) return null;
+
+  let action = 'Check account access for the configured observer provider.';
+  if (state.lastErrorProvider === 'claude') {
+    action = 'Check `claude auth status` and the observer account’s access. If signed out, sign in again.';
+    if (state.lastErrorCode === CLAUDE_KEYCHAIN_LOOKUP_FAILED_CODE) {
+      action = 'Check `claude auth status` and confirm the worker can read your Claude login from the macOS Keychain.';
+    } else if (state.lastErrorCode === CLAUDE_LOGIN_UNREADABLE_CODE) {
+      action = 'Check `claude auth status` and confirm the worker uses the same Claude profile as your terminal.';
+    }
+  }
+  return {
+    name: 'Local memory capture',
+    status: 'warn',
+    required: false,
+    detail: 'Last observer failure was an access refusal. ' + action + ' Verify a new observation after repair. Missed inputs will not replay.',
+  };
+}
+
 export async function runDoctorCommand(): Promise<void> {
   const checks: CheckResult[] = [];
   const dataDir = resolveDataDir();
@@ -1585,6 +1621,8 @@ export async function runDoctorCommand(): Promise<void> {
   });
   checks.push(...searchChecks);
   checks.push(...dependencyChecks);
+  const captureCheck = localCaptureCheck(dataDir, doctorSettings);
+  if (captureCheck) checks.push(captureCheck);
 
   // 5b. Observer provider and CLI reachability (#5359).
   const openRouterState = resolveDoctorOpenRouterCheckState(persistedDoctorSettings, doctorSettings);

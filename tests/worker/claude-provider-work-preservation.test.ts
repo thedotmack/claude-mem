@@ -837,6 +837,7 @@ describe('work preservation — a generator that throws, seen from the runner', 
       expect(booked[0][1]).toMatchObject({ kind: 'auth_invalid' });
       expect(booked[0][1]).toMatchObject({ action: expect.stringContaining('Verification Portal') });
       expect(JSON.stringify(booked)).not.toContain('private-org-id');
+      expect(JSON.stringify(booked)).not.toContain('preserved work');
     } finally {
       recordFailure.mockRestore();
       cleanUp();
