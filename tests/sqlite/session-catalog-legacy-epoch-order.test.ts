@@ -61,4 +61,34 @@ describe('session catalog order across legacy seconds and milliseconds epochs', 
     // Five rows and the hasMore probe, not the twenty before them.
     expect(rowsRead).toEqual([6]);
   });
+
+  it('orders getSdkSessionsBySessionIds across legacy seconds and milliseconds epochs', () => {
+    const olderMs = Date.UTC(2026, 6, 1, 12);
+    const sameInstantMs = Date.UTC(2026, 6, 2, 12);
+    const newerMs = Date.UTC(2026, 6, 3, 12);
+    session('older-ms', 'proj', olderMs);
+    session('same-seconds', 'proj', sameInstantMs / 1000);
+    session('same-ms', 'proj', sameInstantMs);
+    session('newer-seconds', 'proj', newerMs / 1000);
+
+    const rows = store.getSdkSessionsBySessionIds([
+      'mem-older-ms',
+      'mem-same-seconds',
+      'mem-same-ms',
+      'mem-newer-seconds',
+    ]);
+    expect(rows.map(row => row.content_session_id)).toEqual([
+      'newer-seconds',
+      'same-ms',
+      'same-seconds',
+      'older-ms',
+    ]);
+    // Raw started_at_epoch values are preserved for export/import fidelity.
+    expect(rows.map(row => row.started_at_epoch)).toEqual([
+      newerMs / 1000,
+      sameInstantMs,
+      sameInstantMs / 1000,
+      olderMs,
+    ]);
+  });
 });
