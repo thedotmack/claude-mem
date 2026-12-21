@@ -48,9 +48,11 @@ function mayBeCompleteJson(input: string): boolean {
 }
 
 export const SAFETY_TIMEOUT_MS = 30000;
+export const MAX_PAYLOAD_BYTES = 4 * 1024 * 1024; // 4 MiB
 
 export interface ReadJsonFromStdinOptions {
   safetyTimeoutMs?: number;
+  maxPayloadBytes?: number;
   stdin?: Readable;
 }
 
@@ -62,6 +64,7 @@ export async function readJsonFromStdin(options: ReadJsonFromStdinOptions = {}):
   }
 
   const safetyTimeoutMs = options.safetyTimeoutMs ?? SAFETY_TIMEOUT_MS;
+  const maxPayloadBytes = options.maxPayloadBytes ?? MAX_PAYLOAD_BYTES;
 
   return new Promise((resolve, reject) => {
     let input = '';
@@ -116,6 +119,14 @@ export async function readJsonFromStdin(options: ReadJsonFromStdinOptions = {}):
 
     const onData = (chunk: Buffer | string) => {
       input += chunk;
+
+      // Reject oversized payloads before they can exhaust memory via
+      // quadratic re-parsing (tryParseJson re-parses the full buffer on
+      // every complete-JSON gate hit).
+      if (Buffer.byteLength(input) > maxPayloadBytes) {
+        rejectWith(new Error(`Stdin payload exceeds ${maxPayloadBytes} bytes`));
+        return;
+      }
 
       // EOF and the safety timeout still parse whatever arrived, so other
       // JSON values are read as before; only the early resolve is gated.
