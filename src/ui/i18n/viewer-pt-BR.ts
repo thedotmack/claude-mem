@@ -16,6 +16,7 @@ export const viewerPtBr: Record<string, string> = {
   'Discovering repositories…': 'Procurando repositórios…',
   'Indexing repositories…': 'Indexando repositórios…',
   'Local profile only': 'Somente perfil local',
+  'Local preview only. Automatic recall is off.': 'Apenas prévia local. A recuperação automática está desativada.',
   'Continuity enabled': 'Continuidade ativada',
   'Repository recall enabled': 'Recuperação de contexto dos repositórios ativada',
   'Scan errors': 'Erros de análise',

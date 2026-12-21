@@ -16,6 +16,7 @@ export const viewerRu: Record<string, string> = {
   'Discovering repositories…': 'Поиск репозиториев…',
   'Indexing repositories…': 'Индексация репозиториев…',
   'Local profile only': 'Только локальный профиль',
+  'Local preview only. Automatic recall is off.': 'Только локальный предпросмотр. Автоматическая подстановка контекста отключена.',
   'Continuity enabled': 'Преемственность сеансов включена',
   'Repository recall enabled': 'Контекст репозитория включён',
   'Scan errors': 'Ошибки проверки',

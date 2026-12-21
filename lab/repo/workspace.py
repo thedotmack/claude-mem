@@ -400,11 +400,24 @@ def publish_profile(cfg, *, history):
     }
 
 
+def preview_only(cfg):
+    """Explicitly scoped private rehearsal. It never arms the prompt hook."""
+    return (
+        cfg.get("ranking") == "continuity"
+        and cfg.get("profile_history") is True
+        and cfg.get("profile") is True
+        and cfg.get("recall") is False
+        and cfg.get("memory") is False
+    )
+
+
 def refresh_personal(c, cfg, selected, patterns):
     from episodes import reconcile
     from profile_graph import read_choices
 
-    if cfg.get("ranking") != "continuity" or not cfg.get("memory"):
+    if cfg.get("ranking") != "continuity" or not (
+        cfg.get("memory") or preview_only(cfg)
+    ):
         return None
     try:
         with closing(memory()) as m:
@@ -977,9 +990,17 @@ def cli(args):
         )
         return
     if a.action == "preview":
-        if not cfg or not cfg.get("recall") or cfg.get("ranking") != "continuity":
+        local = bool(cfg and preview_only(cfg))
+        if not cfg or not (
+            local
+            or (
+                cfg.get("recall")
+                and cfg.get("memory")
+                and cfg.get("ranking") == "continuity"
+            )
+        ):
             p.error(
-                "Preview requires an enrolled workspace with continuity recall enabled"
+                "Preview requires a continuity workspace. For a local trial use enable --profile-history --ranking continuity."
             )
         if not (HOME / "map.sqlite").exists():
             p.error("Wait for the first local scan")
@@ -1003,7 +1024,10 @@ def cli(args):
                 "prompt": query,
             }
             # Preview does not enroll a trial participant, start maintenance or suppress future delivery.
-            out = context(c, dict(cfg, trial=None), sample)
+            # The preview is an intentional local request on stdin. Reuse the
+            # live selection policy in memory without changing enrollment.
+            preview = dict(cfg, trial=None, recall=True, memory=True)
+            out = context(c, preview, sample)
             if cfg != settings():
                 p.error("Workspace changed during preview")
             if not out:
@@ -1012,7 +1036,9 @@ def cli(args):
                 )
             else:
                 print(
-                    "Local preview only. The live hook can suppress duplicate or paused context."
+                    "Local preview only. Automatic recall is off."
+                    if local
+                    else "Local preview only. The live hook can suppress duplicate or paused context."
                 )
                 print(out)
         return
@@ -1082,10 +1108,14 @@ def cli(args):
             a.profile
             and not a.memory
             and input(
-                "Include existing Claude-Mem history from these folders in Profile only? No extra history goes to a model. [y/N] "
+                "Include existing Claude-Mem history from these folders in Profile and preview relevant context locally? Automatic recall stays off. [y/N] "
+                if not a.recall
+                else "Include existing Claude-Mem history from these folders in Profile only? No extra history goes to a model. [y/N] "
             ).lower()
             == "y"
         )
+        if a.profile_history and not a.recall:
+            a.ranking = "continuity"
         if (
             a.profile
             and a.memory
@@ -1200,11 +1230,15 @@ def cli(args):
         p.error("Sharing historical text requires --ranking decisions or lessons")
     if a.lesson_titles and not a.memory:
         p.error("--lesson-titles requires --memory")
-    if a.ranking and (not a.recall or a.learn or a.follow):
+    if a.ranking and ((not a.recall and not preview_only(cfg)) or a.learn or a.follow):
         p.error("--ranking requires --recall and replaces --learn and --follow")
     if a.ranking in ("portfolio", "personal") and len(cfg["share"]) < 2:
         p.error("Choose at least two distinct local checkouts with --share")
-    if a.ranking in ("personal", "continuity") and not a.memory:
+    if (
+        a.ranking in ("personal", "continuity")
+        and not a.memory
+        and not preview_only(cfg)
+    ):
         p.error("Personal ranking requires --memory")
     if a.citations and not a.learn:
         p.error("--citations requires --learn")
@@ -1232,6 +1266,10 @@ def cli(args):
     if cfg.get("profile"):
         print(
             "Open Memory → Profile in your local Claude-Mem viewer after the first scan."
+        )
+    if preview_only(cfg):
+        print(
+            "Automatic recall is off. After indexing, run claude-mem deepwiki preview inside a selected checkout."
         )
     if a.foreground:
         maintain()

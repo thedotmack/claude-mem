@@ -16,6 +16,7 @@ export const viewerFr: Record<string, string> = {
   'Discovering repositories…': 'Recherche des dépôts…',
   'Indexing repositories…': 'Indexation des dépôts…',
   'Local profile only': 'Profil local uniquement',
+  'Local preview only. Automatic recall is off.': 'Aperçu local uniquement. Le rappel automatique est désactivé.',
   'Continuity enabled': 'Continuité activée',
   'Repository recall enabled': 'Rappel des dépôts activé',
   'Scan errors': 'Erreurs d’analyse',

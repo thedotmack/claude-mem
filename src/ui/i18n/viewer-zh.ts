@@ -16,6 +16,7 @@ export const viewerZh: Record<string, string> = {
   'Discovering repositories…': '正在查找仓库…',
   'Indexing repositories…': '正在为仓库建立索引…',
   'Local profile only': '仅限本地个人资料',
+  'Local preview only. Automatic recall is off.': '仅在本地预览。自动召回已关闭。',
   'Continuity enabled': '已开启会话连续性',
   'Repository recall enabled': '已开启仓库记忆检索',
   'Scan errors': '扫描错误',

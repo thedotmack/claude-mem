@@ -165,13 +165,13 @@ def main():
                 "Run claude-mem deepwiki setup interactively to prepare the optional local runtime."
             )
         print(
-            "DeepWiki can index Git folders you choose and build a private local dashboard."
+            "DeepWiki can index Git folders you choose and show a private Profile in the local Memory viewer."
         )
         print(
             "Setup downloads Python wheels from PyPI to an isolated environment. No models run during indexing."
         )
         return (
-            input("Prepare the optional dashboard and choose folders? [y/N] ")
+            input("Prepare the optional profile and choose folders? [y/N] ")
             .strip()
             .casefold()
             == "y"

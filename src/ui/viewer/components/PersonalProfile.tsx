@@ -13,7 +13,7 @@ type Progress = {
   updated: number;
   recent: boolean;
   watch: boolean;
-  mode: 'local' | 'paths' | 'continuity';
+  mode: 'local' | 'preview' | 'paths' | 'continuity';
 };
 type Snapshot = {
   progress?: Progress;
@@ -100,7 +100,8 @@ function IndexProgress({ progress, timestamp }: { progress: Progress; timestamp?
   const scanning = progress.phase !== 'ready' && progress.recent;
   const title = !scanning ? t('Last scan')
     : progress.phase === 'discovering' ? t('Discovering repositories…') : t('Indexing repositories…');
-  const mode = progress.mode === 'local' ? t('Local profile only')
+  const mode = progress.mode === 'preview' ? t('Local preview only. Automatic recall is off.')
+    : progress.mode === 'local' ? t('Local profile only')
     : progress.mode === 'continuity' ? t('Continuity enabled') : t('Repository recall enabled');
   return (
     <section className="mem-profile-progress" role="status">

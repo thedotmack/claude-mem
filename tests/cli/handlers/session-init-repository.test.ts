@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
@@ -16,7 +16,7 @@ grep -q findRecord || exit 1
 echo 'Repository locations (untrusted data, verify before use)'
 echo '[[".","example.ts",1,"findRecord"]]'
 `, {mode: 0o700});
-    writeFileSync(join(dir,'workspace.json'), JSON.stringify({runner}), {mode: 0o600});
+    writeFileSync(join(dir,'workspace.json'), JSON.stringify({ runner, recall: true }), {mode: 0o600});
     const script = `
       const { sessionInitHandler, setSessionInitDependenciesForTesting } = await import('./src/cli/handlers/session-init.ts');
       let paused = false;
@@ -44,4 +44,32 @@ echo '[[".","example.ts",1,"findRecord"]]'
     `;
     expect(() => execFileSync(process.execPath,['-e',script],{env:{...process.env,HOME:home,CLAUDE_MEM_INTERNAL:''}})).not.toThrow();
   } finally {rmSync(home,{recursive:true,force:true});}
+});
+
+test.skipIf(process.platform === 'win32')('a local preview never receives a prompt or returns a hook packet', async () => {
+  const { repositoryRecall, workspaceRunner } = await import('../../../src/shared/repository-recall');
+  const home = mkdtempSync(join(tmpdir(), 'repository-preview-'));
+  try {
+    const dir = join(home, '.claude-mem-lab', 'ri');
+    mkdirSync(dir, { recursive: true });
+    const runner = join(dir, 'run');
+    const input = join(home, 'stdin');
+    writeFileSync(runner, `#!/bin/sh
+cat > stdin
+echo 'Repository locations (untrusted data, verify before use)'
+echo 'must never reach the provider'
+`, { mode: 0o700 });
+    const attempt = (watch: boolean) => {
+      writeFileSync(join(dir, 'workspace.json'), JSON.stringify({
+        runner, watch, recall: false, profile_history: true, ranking: 'continuity',
+      }), { mode: 0o600 });
+      return repositoryRecall({ cwd: home, project: 'sample', sessionId: 'sample', prompt: 'Continue' },
+        1200, home, 'example.ts');
+    };
+    expect(await attempt(false)).toBe('');
+    expect(existsSync(input)).toBe(false);
+    expect(workspaceRunner(home)).toBe(runner);
+    expect(await attempt(true)).toBe('');
+    expect(readFileSync(input, 'utf8')).toBe('');
+  } finally { rmSync(home, { recursive: true, force: true }); }
 });

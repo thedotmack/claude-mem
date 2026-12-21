@@ -98,6 +98,8 @@ async function workspaceProgress(base: string, exclusions: () => string) {
     const state = file.data;
     if (file.modified < config.modified || signature !== state.selectionHash ||
         state.exclusionsHash !== exclusions() || !['discovering', 'indexing', 'ready'].includes(state.state)) return;
+    const localPreview = config.data.ranking === 'continuity' && config.data.profile_history === true
+      && config.data.recall === false && config.data.memory === false;
     const count = (n: unknown) => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? n : 0;
     return {
       phase: state.state as 'discovering' | 'indexing' | 'ready',
@@ -105,7 +107,8 @@ async function workspaceProgress(base: string, exclusions: () => string) {
       updated: count(state.profile?.updated),
       recent: Date.now() - file.modified < 10 * 60 * 1000,
       watch: config.data.watch === true,
-      mode: config.data.recall !== true ? 'local' : config.data.ranking === 'continuity' ? 'continuity' : 'paths',
+      mode: localPreview ? 'preview' : config.data.recall !== true ? 'local'
+        : config.data.ranking === 'continuity' ? 'continuity' : 'paths',
     };
   } catch { return; }
 }

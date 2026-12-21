@@ -972,7 +972,10 @@ export function mountProfile(root, D, options = {}) {
     function reviewPanel() {
       return (
         previousChoices() +
-        "<p>A workspace pin can supply a verified file when you ask to resume that checkout with continuity enabled. Hiding withholds a record from personal recall and removes its links on the next build. Source memories and earlier exports are preserved.</p>" +
+        (D.localOnly
+          ? "<p>A pin can supply a verified file when you ask to resume a checkout. Test it with <code>claude-mem deepwiki preview</code> inside that checkout. Only automatic continuity can send it to a model.</p>"
+          : "<p>Portfolio choices apply to this local profile. They do not activate recall for individual checkouts.</p>") +
+        "<p>Hiding withholds a record from personal recall and removes its links on the next build. Source memories and earlier exports are preserved.</p>" +
         (options.savePreferences
           ? "<p>Save a record choice beside the evidence or save your preferences above. Personal notes stay in this browser.</p>"
           : "<p>Review choices stay on this page until you export and import the file. Notes stay in this browser. Only the enrolled workspace review can affect automatic recall with continuity enabled.</p>") +

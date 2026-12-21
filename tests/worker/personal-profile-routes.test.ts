@@ -166,6 +166,21 @@ describe.skipIf(!process.getuid)('the private Profile tab', () => {
     expect(await (await read('?status=1')).json()).toEqual({});
   });
 
+  it('distinguishes private prompt rehearsal from automatic context', async () => {
+    for (const active of [false, true]) {
+      const selection = JSON.stringify({
+        profile: true, profile_history: true, ranking: 'continuity', recall: active, memory: active,
+      });
+      save(workspace(), selection);
+      save(join(home, 'progress.json'), JSON.stringify({
+        state: 'ready', projects: 1, files: 4, errors: 0,
+        selectionHash: hash(JSON.stringify([hash(selection)])), exclusionsHash: exclusions,
+      }));
+      const { progress } = await (await read('?status=1')).json();
+      expect(progress.mode).toBe(active ? 'continuity' : 'preview');
+    }
+  });
+
   function setupPreferences(local = true) {
     publish(local, {
       graph: { preferences: { 'Visual review': { frequency: 2 } } },

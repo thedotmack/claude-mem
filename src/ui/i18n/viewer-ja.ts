@@ -16,6 +16,7 @@ export const viewerJa: Record<string, string> = {
   'Discovering repositories…': 'リポジトリを検出中…',
   'Indexing repositories…': 'リポジトリのインデックスを作成中…',
   'Local profile only': 'ローカルプロフィールのみ',
+  'Local preview only. Automatic recall is off.': 'ローカルプレビューのみ。自動呼び出しはオフです。',
   'Continuity enabled': '継続機能が有効',
   'Repository recall enabled': 'リポジトリの情報取得が有効',
   'Scan errors': 'スキャンエラー',

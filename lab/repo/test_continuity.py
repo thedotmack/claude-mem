@@ -625,6 +625,45 @@ class Continuity(unittest.TestCase):
             ),
             b"",
         )
+        run(
+            "enable",
+            self.root,
+            "--profile-history",
+            "--ranking",
+            "continuity",
+            "--exact",
+            "--foreground",
+            "--no-watch",
+        )
+        status = json.loads(run("status"))
+        self.assertFalse(status["settings"]["recall"])
+        self.assertFalse(status["settings"]["memory"])
+        self.assertEqual(status["last_scan"]["episodes"]["with_indexed_files"], 3)
+        before = (base / "workspace.json").read_bytes()
+        q = b"Continue where we left off."
+        self.assertIn(b"No additional context", run("preview", data=q))
+        run("evidence", "pin", "1", "--workspace")
+        for _ in range(2):
+            result = run("preview", data=q)
+            self.assertIn(b"Automatic recall is off", result)
+            self.assertIn(b"adapter.py", result)
+            self.assertNotIn(b"Preserve cursor", result)
+        self.assertNotIn(
+            b"adapter.py", run("preview", data=b"<private>continue</private>")
+        )
+        self.assertFalse(
+            run(
+                "recall",
+                data=json.dumps(
+                    {"cwd": self.root, "sessionId": "new2", "prompt": q.decode()}
+                ).encode(),
+            )
+        )
+        self.assertFalse((view.parent / "offers.sqlite").exists())
+        self.assertFalse((base / "trial.sqlite").exists())
+        self.assertEqual(before, (base / "workspace.json").read_bytes())
+        run("evidence", "reset", "1", "--workspace")
+        self.assertIn(b"No additional context", run("preview", data=q))
         run("enable", self.root, "--profile", "--no-watch", "--foreground", "--exact")
         restricted = json.loads(view.read_text())["profile"]
         self.assertEqual(restricted["graph"]["preferences"], {})

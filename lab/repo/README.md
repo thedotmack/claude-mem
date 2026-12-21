@@ -339,7 +339,16 @@ Keep files under `$CMEM_REPO_HOME/personal` (default `~/.claude-mem-lab/ri/perso
 
 Start with `deepwiki setup`. Skip the folder to decline. Indexing is local, progressive and independent of a GitHub grant. Start with one folder, then enroll additional folders together. The first successful scan can produce an offline profile while slower repositories are still pending. Use the existing GitHub connection and repository picker for remote snapshots. Keep the optional portfolio report separate from prompt context.
 
-For example, from this checkout, with the above environment already prepared, use a local workspace you trust.
+To try a fresh-session prompt privately, decline automatic sharing during setup and agree to local profile history and preview. In a prepared checkout you can also choose the private mode explicitly.
+
+```sh
+lab/repo/run deepwiki enable "$HOME/Projects" --profile-history --ranking continuity
+lab/repo/run deepwiki status
+```
+
+Open **Memory → Profile** in the local viewer. The status should read **Local preview only. Automatic recall is off.** Select a project and save a file-linked pin. Run `claude-mem deepwiki preview` from that checkout and enter “Continue where we left off.” The command reads a prompt on standard input, uses a fresh identity and shows what would qualify at that moment. It leaves the live hook, the duplicate filter and study enrollment untouched. A hidden, missing or changed source can leave the preview empty.
+
+To allow automatic use, repeat setup and explicitly approve matched paths, memory ranking and continuity. For an existing local checkout the equivalent commands are below. Enabling a new scope can clear pins and output derived from the previous scope. Check the latest profile before relying on it.
 
 ```sh
 lab/repo/run deepwiki enable "$HOME/Projects" --profile --recall --memory --ranking continuity
@@ -347,9 +356,9 @@ lab/repo/run deepwiki status
 lab/repo/run deepwiki dashboard --workspace
 ```
 
-- To see history privately without automatic prompts, decline prompt sharing in setup and opt into profile history. Alternatively, run `lab/repo/run deepwiki enable "$HOME/Projects" --profile-history` for a folder you choose. This flag enables the profile and uses scoped historical records. It does not switch on recall or history-based ranking. Omitting it on re-enrollment with `--profile` alone clears the derived history from the next local report.
+- For a private history report without building the preview index, run `lab/repo/run deepwiki enable "$HOME/Projects" --profile-history` for a folder you choose. This flag enables the profile and uses scoped historical records. It does not switch on recall or history-based ranking. Omitting it on re-enrollment with `--profile` alone clears the derived history from the next local report.
 - `--profile` alone provides a local viewer tab and an offline copy. No prompt sharing is required. With continuity, this view is maintained automatically. The settings in the last enrollment replace earlier options.
-- `--ranking continuity` requires explicit memory and recall permission. A scoped prompt can receive up to 800 characters of checked locations, session counts, local observation IDs, dates, reviewed lessons or preferences and sampled Git co-changes. Context can reach your model provider. Titles stay off unless `--lesson-titles` is selected. Titles are historical assertions from the original memory, which may be inaccurate. User-confirmed preferences can be superseded by a later conflicting request.
+- Automatic delivery with `--ranking continuity` requires explicit `--memory` and `--recall` permission. A scoped prompt can receive up to 800 characters of checked locations, session counts, local observation IDs, dates, reviewed lessons or preferences and sampled Git co-changes. Context can reach your model provider. Titles stay off unless `--lesson-titles` is selected. Titles are historical assertions from the original memory, which may be inaccurate. User-confirmed preferences can be superseded by a later conflicting request.
 - `--parent-history` can link records from sessions opened above a checkout. All referenced paths must resolve to one enrolled checkout. Parent headings stay local even with title sharing enabled. The status count of candidate records includes records without a usable file. Look for `with_indexed_files` and the separate project detail in the dashboard.
 - `--validation-history` reads top-level Claude logs for enrolled checkouts. Add `--codex-checks` to include local Codex threads started in a selected checkout. The index keeps session hashes, fixed check labels and observed results per file. On relevant prompts it can share counts from two or more other sessions. Count a failure followed by the same successful command separately. A check associated with an edit cannot establish causality or task completion.
 - For a reviewed GitHub portfolio use `lab/repo/run deepwiki dashboard --include-history --all-indexed --installed --commit-activity --titles`. The additional options include eligible local projects outside the portfolio, local skill and plugin labels, sampled commit activity and filtered observation headings. Commit sampling reads up to 50 commits per remote head through the authorized app. It keeps counts and time ranges. Local counts use Git author identities without assuming they are yours. Repeated heads use cached counts. No PR or review permission is requested.

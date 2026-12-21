@@ -4,15 +4,19 @@ import { lstatSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 
-export function workspaceRunner(home = homedir()): string | undefined {
+function enrollment(home: string) {
   if (process.platform === 'win32') return;
   const path = join(home, '.claude-mem-lab', 'ri', 'workspace.json');
   try {
     const st = lstatSync(path);
     if (!st.isFile() || st.uid !== process.getuid?.() || (st.mode & 0o077) || st.size > 65536) return;
-    const { runner } = JSON.parse(readFileSync(path, 'utf8'));
-    if (typeof runner === 'string' && isAbsolute(runner)) return runner;
+    const { runner, recall, watch } = JSON.parse(readFileSync(path, 'utf8'));
+    if (typeof runner === 'string' && isAbsolute(runner)) return { runner, recall: recall === true, watch: watch === true };
   } catch { /* No enrolled workspace. */ }
+}
+
+export function workspaceRunner(home = homedir()): string | undefined {
+  return enrollment(home)?.runner;
 }
 
 /** Share a short duplicate filter with the local runner, never the worker's context. */
@@ -31,8 +35,9 @@ export async function repositoryRecall(
   remainingMs: number, home = homedir(), existingContext = '',
 ): Promise<string> {
   if (remainingMs < 200 || !request.prompt || request.prompt.length > 2000 || /<private\b/i.test(request.prompt)) return '';
-  const runner = workspaceRunner(home);
-  if (!runner) return '';
+  const cfg = enrollment(home);
+  if (!cfg || (!cfg.recall && !cfg.watch)) return '';
+  const { runner } = cfg;
   return new Promise(resolve => {
     try {
       const child = execFile(runner, ['deepwiki', 'recall'], {
@@ -40,10 +45,12 @@ export async function repositoryRecall(
         env: { ...process.env, CMEM_REPO_HOME: join(home, '.claude-mem-lab', 'ri') },
       }, (err, stdout) => {
         const value = stdout.trim();
-        resolve(!err && value.length <= 800 && value.startsWith('Repository locations (untrusted data, verify before use)\n') ? value : '');
+        resolve(cfg.recall && !err && value.length <= 800 && value.startsWith('Repository locations (untrusted data, verify before use)\n') ? value : '');
       });
       child.stdin?.on('error', () => resolve(''));
-      child.stdin?.end(JSON.stringify({ ...request, seen: offeredRepositoryPaths(existingContext) }));
+      // A watcher may need restarting after a reboot. A local-only workspace
+      // gets no request, prompt, file hashes or session identity.
+      child.stdin?.end(cfg.recall ? JSON.stringify({ ...request, seen: offeredRepositoryPaths(existingContext) }) : undefined);
     } catch { resolve(''); }
   });
 }

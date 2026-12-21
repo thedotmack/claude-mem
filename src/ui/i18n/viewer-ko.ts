@@ -16,6 +16,7 @@ export const viewerKo: Record<string, string> = {
   'Discovering repositories…': '저장소 찾는 중…',
   'Indexing repositories…': '저장소 색인 생성 중…',
   'Local profile only': '로컬 프로필만 사용',
+  'Local preview only. Automatic recall is off.': '로컬 미리보기만 사용합니다. 자동 회상은 꺼져 있습니다.',
   'Continuity enabled': '세션 연속성 사용 중',
   'Repository recall enabled': '저장소 정보 불러오기 사용 중',
   'Scan errors': '스캔 오류',
