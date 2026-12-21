@@ -1403,6 +1403,156 @@ workspace.cli(["setup"])
                 self.c, self.root, "test_adapter.py", allowed, now=now
             )
 
+    def portfolio_maps(self, history=False):
+        from unittest.mock import Mock
+
+        api = Mock()
+        api.catalog.return_value = {}
+        path = self.home / "history.sqlite"
+        if history:
+            with closing(sqlite3.connect(path)) as m:
+                self.m.backup(m)
+        self.enterContext(
+            patch.multiple(
+                personal,
+                HOME=self.home / "db",
+                BASE=self.home,
+                PLAN=self.home / "plan.json",
+                memory=Mock(
+                    side_effect=(lambda: personal.read(path))
+                    if history
+                    else AssertionError
+                ),
+                api_state=Mock(return_value=(api, {"ids": []}, "owner")),
+            )
+        )
+        return {
+            "directory": self.directory,
+            "use_memory": history,
+            "file_map": True,
+            "viewer_port": 37701,
+            "titles": history,
+            "decision_notes": history,
+        }
+
+    def test_portfolio_local_maps_recheck_git_scope_and_never_enroll(self):
+        for name in ("ignored.py", "outside.py", "new/other.py", "changed.py"):
+            path = self.repo / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_text("import adapter")
+        scan(self.c, self.repo)
+        (self.repo / ".gitignore").write_text("ignored.py\n")
+        (self.repo / "changed.py").write_text("import math\n")
+        self.git("init", "-q", "new")
+        options = self.portfolio_maps()
+        with patch.object(personal, "exclusions", return_value=["outside.py"]):
+            base = personal.build(**options)
+            self.assertNotIn("map", base["projects"][0])
+            data = personal.build(**options, include_local_maps=True)
+            (p,) = data["projects"]
+            self.assertEqual(data["history"], "off")
+            self.assertEqual(p["scope"], "checkout")
+            self.assertEqual(p["map"]["files"], ["adapter.py", "test_adapter.py"])
+            self.assertNotIn("previewCheckout", p)
+            self.assertNotIn("checkoutRefs", p)
+            with patch.object(affinity, "listed_paths", return_value=None):
+                skipped = personal.build(**options, include_local_maps=True)
+                self.assertEqual(skipped["projects"][0]["map"], {"state": "refresh"})
+            self.git(
+                "remote", "add", "origin", "https://github.com/owner/unselected.git"
+            )
+            data = personal.build(**options, include_local_maps=True)
+            self.assertEqual(data["projects"], [])
+
+    def test_decision_subset_preserves_verified_links_and_retracts_them(self):
+        (self.repo / "client.py").write_text("import adapter")
+        (self.repo / "adapter.py").write_text("import typesafe")
+        (self.repo / "typesafe.py").write_text("import unrelated")
+        (self.repo / "unrelated.py").write_text("pass")
+        scan(self.c, self.repo)
+        options = self.portfolio_maps(history=True)
+        with patch.object(personal, "LOCAL_MAP_BYTES", 1):
+            data = personal.build(**options, include_local_maps=True)
+            view = data["projects"][0]["map"]
+            self.assertEqual(view["partial"], "decisions")
+            self.assertEqual(view["files"], ["adapter.py", "client.py", "typesafe.py"])
+            self.assertEqual(view["imports"], [[0, 2], [1, 0]])
+            self.assertEqual(data["citations"]["o1"]["locations"], [[0, 0]])
+            self.assertIsNone(view["sample"])
+            with patch.object(personal, "DECISION_MAP_BYTES", 1):
+                data = personal.build(**options, include_local_maps=True)
+                self.assertEqual(data["projects"][0]["map"], {"state": "budget"})
+                self.assertNotIn("locations", data["citations"]["o1"])
+            self.assertNotIn("map", personal.build(**options)["projects"][0])
+            with profile_graph.database(self.directory) as c, c:
+                profile_graph.choose_record(c, 1, "hide")
+            data = personal.build(**options, include_local_maps=True)
+            self.assertEqual(data["projects"][0]["map"], {"state": "budget"})
+            self.assertNotIn("o1", data["citations"])
+
+    def test_decision_subset_refuses_stale_or_disallowed_seeds(self):
+        (self.repo / "client.py").write_text("import adapter")
+        scan(self.c, self.repo)
+
+        def view(permit, **kw):
+            return affinity.impact_map(
+                self.c,
+                self.root,
+                permit,
+                now=int(time.time()),
+                decisions=["adapter.py"],
+                **kw,
+            )
+
+        self.assertEqual(view(lambda x: x != "adapter.py")["state"], "refresh")
+        self.assertEqual(view(lambda x: x != "client.py")["files"], ["adapter.py"])
+        self.assertEqual(view(lambda x: True, remote=True)["state"], "refresh")
+        (self.repo / ".gitignore").write_text("client.py\n")
+        self.assertEqual(view(lambda x: True)["files"], ["adapter.py"])
+        with patch.object(affinity, "listed_paths", return_value=None):
+            self.assertEqual(view(lambda x: True)["state"], "refresh")
+        (self.repo / "adapter.py").write_text("pass")
+        self.assertEqual(view(lambda x: True)["state"], "refresh")
+
+    def test_partial_git_listing_is_bounded_and_literal(self):
+        names = [f"data-{n}.py" for n in range(70)] + ["--older.py", "[ab].py"]
+        for name in [*names, "a.py", "b.py"]:
+            (self.repo / name).write_text("pass")
+        self.assertEqual(affinity.listed_paths(self.root, names), set(names))
+        with patch.object(affinity, "git", side_effect=OSError) as run:
+            self.assertEqual(affinity.listed_paths(self.root, []), set())
+            run.assert_not_called()
+            self.assertIsNone(affinity.listed_paths(self.root, names))
+
+    def test_initial_branch_requires_decision_scope_and_current_git_identity(self):
+        self.git("switch", "--orphan", "prototype")
+        (self.repo / "adapter.py").write_text("import widget\n")
+        (self.repo / "widget.py").write_text("pass\n")
+        scan(self.c, self.repo)
+        options = self.portfolio_maps(history=True)
+
+        def build(**kw):
+            opts = options | kw
+            return personal.build(**opts, include_local_maps=True)["projects"][0]["map"]
+
+        self.assertEqual(build(decision_notes=False), {"state": "refresh"})
+        subset = build()
+        self.assertTrue(subset["uncommitted"])
+        self.assertEqual(subset["partial"], "decisions")
+        self.assertEqual(subset["imports"], [[0, 1]])
+        self.assertFalse(subset["pairs"])
+        self.assertEqual(
+            affinity.impact_map(
+                self.c, self.root, lambda _: True, now=int(time.time())
+            )["state"],
+            "refresh",
+        )
+        with patch.object(affinity, "unborn_branch", side_effect=["a", "a", "b"]):
+            self.assertEqual(build(), {"state": "refresh"})
+        self.git("add", "adapter.py")
+        self.git("commit", "-qm", "First revision")
+        self.assertEqual(build(), {"state": "refresh"})
+
     def test_activity_pair_cache_rechecks_scope_and_time(self):
         from unittest.mock import patch
 

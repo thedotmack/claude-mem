@@ -402,7 +402,11 @@ The command checks up to 300 repositories in batches of ten. It starts with the 
 
 Run `deepwiki impact src/adapter.py` from an enrolled checkout. The JSON lists resolved imports in each direction. In a continuity workspace it also lists repeated Git changes, with the number of shared commits, how often the focus file changed in the sample and the earliest and latest overlap. This command is local. It requires no model call or additional sharing permission.
 
-For interactive exploration, generate a private report with `deepwiki dashboard --workspace --file-map`. Select **Files** to search relative paths across enrolled projects. Click a path to follow its imports or co-changes and inspect available evidence. For a reviewed GitHub portfolio use `deepwiki dashboard --file-map --commit-activity`. This adds paths for eligible selected repositories, including private ones. Extra local groups outside the GitHub selection are omitted from the map. Remote snapshots show resolved imports. Local history is available from a continuity index or with the explicit activity option. Only the activity option can make additional GitHub commit requests. The static export retains paths until regenerated or removed.
+For interactive exploration, generate a private report with `deepwiki dashboard --workspace --file-map`. Select **Files** to search relative paths across enrolled projects. Click a path to follow its imports or co-changes and inspect available evidence. For a reviewed GitHub portfolio use `deepwiki dashboard --file-map --commit-activity`. This adds paths for eligible selected repositories, including private ones. Remote snapshots show resolved imports. Local history is available from a continuity index or with the explicit activity option. Only the activity option can make additional GitHub commit requests. The static export retains paths until regenerated or removed.
+
+Extra local projects stay out of the portfolio file map by default. To include their eligible paths just for this export, run `deepwiki dashboard --all-indexed --file-map --include-local-maps`. This uses already indexed local checkouts. It leaves GitHub selection, workspace enrollment, history access and automatic context settings unchanged. Adding `--include-history` to `--all-indexed` also includes eligible **unassigned** history. Use `--workspace` separately for a narrower report.
+
+Open **Files → Scope and limits** to see how many projects have paths. Large projects can show a **Partial map** around matched decisions when you also request `--include-history --titles --decision-notes`. This map includes eligible files and their direct import links. A branch without a first commit is labeled. You can remove additional maps by regenerating without `--include-local-maps`. Previously exported copies are independent.
 
 The dashboard option applies to one export. To keep **Files** available through workspace refreshes, add `--file-map` when enrolling the workspace. For example, `deepwiki setup --file-map` asks you to select a folder and enable Profile. `deepwiki enable "$PWD" --exact --profile --file-map` enrolls just this checkout, with history and model recall off. Enrollment replaces the existing selection and options. Include every intended folder and setting. Re-enroll without the flag to stop maintaining the map and clear the managed export. This option does not add paths to prompts, enroll GitHub projects or retain other one-time export options.
 
@@ -460,6 +464,12 @@ A priority phrase with a tracked topic links to the source ID for review. It can
 
 With the local `--titles` option, a failure report and later fix or check report can appear together when they share a file, session and two terms within two hours. The presentation shows the individual records. Sequence does not prove a fix, its cause or user acceptance. The profile never inserts these candidate pairs into model prompts.
 
+### See which projects appear together
+
+Open **Memory → Profile → History → Which projects appear together?** in a report with request history. Choose a project, an exact combination and, optionally, a session. Select a dated request or its supporting observations to inspect the evidence. You can also start from a project’s details. The panel appears only when the report has multi-project evidence.
+
+Each example has a short request and file references in two to six projects in the same turn. The panel shows the newest 512 examples and reports omitted groups. One long session can supply many requests. The session selector puts the busiest sessions first. A request to compare projects or an automated check may explain the overlap. Claude-Mem keeps these turns separate from single-project requests, personal preferences and dependency claims.
+
 ### See which files recur across sessions
 
 In a workspace using continuity history, open **Memory → Profile → History**. The file summary counts an indexed path separately in each checkout and distinguishes references from recorded edits or decisions. One long session counts once. The examples require two different sessions with file records at least 24 hours apart. Open either dated record to inspect or hide it. Counts update on rebuild. A link to **Files** appears only when both records support the same location in the selected map.
@@ -467,6 +477,8 @@ In a workspace using continuity history, open **Memory → Profile → History**
 The panel shows up to six examples across projects. A project with several copies contributes to totals but cannot supply a named example. Repeated reads may be routine. These examples cannot grant a preference, mark a task complete or trigger automatic context.
 
 ### Look up an earlier decision
+
+Choose **Decisions → Evidence → Open in Files** to find decisions with a verified file link. Select a path to see its import relationships and follow the observation number back to the evidence. A file can match local metadata and still be absent from the map, for example if its type is unsupported.
 
 To see work spanning two projects, set **Evidence** to **Session started in another project**. The result links the starting project and the project whose files appeared in the observation. Search either name. A shared workspace or parent directory can explain the link. Inspect the record before assuming the code depends on the other project. **Recording checkout unknown** keeps records without an identifiable starting checkout out of later-activity comparisons.
 

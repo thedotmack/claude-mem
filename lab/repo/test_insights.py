@@ -342,10 +342,89 @@ class Insights(unittest.TestCase):
         receipts = citations(self.c, self.ps, stats)
         self.assertEqual(receipts["p2"]["next"], ["o12"])
         self.assertEqual(receipts["o12"]["previous"], ["p2"])
-        self.assertNotIn("p3", receipts)
-        self.assertNotIn("p4", receipts)
+        for prompt in ("p3", "p4"):
+            self.assertNotIn("next", receipts[prompt])
+            self.assertNotIn("projects", receipts[prompt])
+            self.assertEqual(len(receipts[prompt]["multiProject"]), 2)
         self.assertEqual(receipts["p2"]["at"], t + 20)
         self.assertEqual(receipts["o12"]["at"], t + 21)
+
+    def test_multiple_projects_are_grouped_without_casting_a_project_vote(self):
+        t = self.at
+        bounds = {}
+        for sid, num, pid in [(82171, 1, 41), (82171, 2, 42), (33317, 1, 43)]:
+            stamp = t + pid * 10
+            bounds.setdefault(sid, []).append(stamp)
+            self.e.request(sid, num, stamp, pid, ["Testing"], "Private fixture text")
+            # The earliest link per project wins. A shared record may support both.
+            self.e.observe(sid, num, stamp + 4, pid + 10, {0, 1}, "change")
+            if pid != 43:
+                self.e.observe(sid, num, stamp + 2, pid + 5, {1}, "decision")
+        result = self.finish(bounds)
+        multi = result["multiProject"]
+        self.assertEqual(result["requests"], 0)
+        self.assertEqual([t[0] for t in multi["turns"]], [43, 42, 41])
+        self.assertEqual([t[2] for t in multi["turns"]], [0, 1, 1])
+        self.assertEqual(multi["turns"][0][3], [[0, 53], [1, 53]])
+        self.assertEqual(multi["turns"][1][3], [[0, 52], [1, 47]])
+        self.assertNotIn("82171", json.dumps(multi))
+        self.assertNotIn("Private fixture text", json.dumps(result))
+        self.assertNotIn("Private fixture text", "".join(self.c.iterdump()))
+        for p in self.ps:
+            self.assertNotIn("requestCount", p)
+            self.assertNotIn("lastRequest", p)
+            p["evidence"] = []
+        counts = dict(
+            self.c.execute("select relation,count(*) from evidence group by relation")
+        )
+        self.assertEqual(counts["multi-project activity"], 3)
+        self.assertEqual(counts["project referenced"], 6)
+        self.assertNotIn("requested task", counts)
+        self.assertNotIn("file evidence in", counts)
+        receipts = citations(
+            self.c,
+            self.ps,
+            {
+                "topics": {},
+                "graph": {"preferences": {}},
+                "insights": result,
+            },
+        )
+        self.assertEqual(receipts["p43"]["multiProject"], [[0, 53], [1, 53]])
+        self.assertEqual(receipts["p43"]["at"], t + 430)
+        self.assertEqual(receipts["o53"]["at"], t + 434)
+        self.assertNotIn("next", receipts["p43"])
+        self.assertNotIn("previous", receipts["o53"])
+        self.assertEqual(profile_graph.Staging(self.c).finish(self.now + 1)["links"], 0)
+
+    def test_multiple_project_limits_exclude_whole_turns_and_later_traffic(self):
+        from unittest.mock import patch
+
+        self.ps.extend({"key": str(i)} for i in range(2, 7))
+        times = [self.at + 10 * n for n in range(1, 6)]
+        for i, at in enumerate(times, 1):
+            self.e.request(99, i, at, i, [], "Review the change")
+            self.e.observe(
+                99, i, at + 2, 100 + i, set(range(7 if i == 3 else 2)), "change"
+            )
+        self.e.observe(99, 4, times[4], 200, {2}, "change")
+        self.e.request(99, 5, times[4], 6, [], "Same turn number")
+        with patch("insights.MAX_MULTI_TURNS", 2):
+            result = self.finish({99: times})
+        multi = result["multiProject"]
+        self.assertEqual([r[0] for r in multi["turns"]], [4, 2])
+        self.assertEqual(multi["turns"][0][3], [[0, 104], [1, 104]])
+        self.assertEqual((multi["older"], multi["wider"]), (1, 1))
+        self.assertEqual(result["requests"], 0)
+        self.assertEqual(
+            {
+                r
+                for (r,) in self.c.execute(
+                    "select ref from evidence where relation='multi-project activity'"
+                )
+            },
+            {"1", "2", "4"},
+        )
 
     def test_strict_mismatches(self):
         for sid in range(1, 6):

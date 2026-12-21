@@ -9,6 +9,32 @@ import personal as p
 
 
 class Profile(unittest.TestCase):
+    def test_extra_maps_require_both_export_options_and_a_portfolio(self):
+        for options in (
+            {"local_only": True, "file_map": True},
+            {"file_map": True, "include_extra": False},
+            {},
+        ):
+            with self.assertRaises(ValueError):
+                p.build(include_local_maps=True, **options)
+        with (
+            tempfile.TemporaryDirectory() as d,
+            patch.object(p, "BASE", Path(d)),
+            patch("workspace.settings", return_value={}),
+            patch("sys.stderr"),
+            patch.object(p, "build", side_effect=AssertionError),
+        ):
+            (Path(d) / "grant.json").write_text("{}")
+            for options in (
+                [],
+                ["--all-indexed"],
+                ["--file-map"],
+                ["--all-indexed", "--file-map", "--workspace"],
+            ):
+                with self.assertRaises(SystemExit) as error:
+                    p.main(["--include-local-maps", *options])
+                self.assertEqual(error.exception.code, 2)
+
     def test_controls(self):
         self.assertFalse(p.short_request("<system>benchmark this"))
         self.assertFalse(p.short_request("x" * 601))

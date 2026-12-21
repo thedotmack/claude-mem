@@ -1,5 +1,7 @@
 """Local change history. Keep file relationships independent of content revisions."""
 
+import json
+import os
 import re
 import subprocess
 from collections import Counter, defaultdict
@@ -217,7 +219,79 @@ def related(c, idx, path, now):
     return [row for row in rank(neighbors, now) if idx.valid(row[1])]
 
 
-def impact_map(c, root, permitted, *, now, focus=None, remote=False, learned=False):
+def unborn_branch(c, root):
+    """Recognize an ordinary local checkout with no commit on its current branch."""
+    try:
+        folder = Path(root)
+        metadata = folder / ".git"
+        family = c.execute(
+            "select family from projects where root=?", (root,)
+        ).fetchone()
+        if (
+            family != (str(metadata),)
+            or not metadata.is_dir()
+            or metadata.resolve() != metadata
+            or git(root, "rev-parse", "--show-toplevel").rstrip(b"\n")
+            != str(root).encode()
+        ):
+            return None
+        branch = (
+            git(root, "symbolic-ref", "--quiet", "--no-recurse", "HEAD")
+            .decode()
+            .rstrip("\n")
+        )
+        if not branch.startswith("refs/heads/"):
+            return None
+        git(root, "check-ref-format", branch)
+        try:
+            git(root, "show-ref", "--quiet", "--verify", branch)
+        except subprocess.CalledProcessError as error:
+            if error.returncode == 1:
+                return branch
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def listed_paths(root, names=None):
+    """Ask Git for literal candidates only when inspecting a small part of a large tree."""
+    try:
+        paths = set()
+        if names is None:
+            batches = [()]
+        else:
+            ordered = sorted(names)
+            batches = [ordered[i : i + 64] for i in range(0, len(ordered), 64)]
+        for batch in batches:
+            raw = git(
+                root,
+                "--literal-pathspecs",
+                "ls-files",
+                "-z",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+                "--",
+                *batch,
+            )
+            paths.update(os.fsdecode(path) for path in raw.split(b"\0") if path)
+        return paths
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def impact_map(
+    c,
+    root,
+    permitted,
+    *,
+    now,
+    focus=None,
+    remote=False,
+    learned=False,
+    decisions=None,
+    check_listing=False,
+):
     """Inspect one file or build a private, bounded path map without source text.
 
     Import direction comes from the current index. Historical associations have
@@ -234,10 +308,19 @@ def impact_map(c, root, permitted, *, now, focus=None, remote=False, learned=Fal
     if not row:
         return unavailable
     head, checked = row
+    # Only a requested, bounded file view can use metadata before the first
+    # commit. It never supplies revision history, recall or a full file map.
+    initial = (
+        unborn_branch(c, root)
+        if decisions and head == "" and not remote and not learned and not focus
+        else None
+    )
 
     def current():
         if remote:
             return True
+        if initial:
+            return initial == unborn_branch(c, root)
         try:
             value = git(root, "rev-parse", "--verify", "HEAD").decode().strip()
             return value == head
@@ -246,26 +329,66 @@ def impact_map(c, root, permitted, *, now, focus=None, remote=False, learned=Fal
 
     if not current():
         return unavailable
+
+    def valid(path, stamp):
+        return (
+            source(path)
+            and not SENSITIVE.search(path)
+            and not PRIVATE.search(path)
+            and permitted(path)
+            and (remote or current_file(root, path, stamp))
+        )
+
+    if decisions is not None:
+        # Large local portfolios can offer a small map around verified decisions.
+        # A stale, ignored or otherwise ineligible seed must not expose its peers.
+        if remote or learned or focus or not 1 <= len(decisions) <= 512:
+            return unavailable
+        seeds = {
+            path
+            for path, stamp in c.execute(
+                """select path,stamp from files where root=?
+                and path in (select value from json_each(?))""",
+                (root, json.dumps(sorted(decisions))),
+            )
+            if valid(path, stamp)
+        }
+        seeds.intersection_update(listed_paths(root, seeds) or ())
+        if not seeds:
+            return unavailable
+    else:
+        seeds = None
     if (
         not focus
+        and not seeds
         and c.execute("select count(*) from files where root=?", (root,)).fetchone()[0]
         > 25000
     ):
         return {"state": "large"}
 
     def incident(a, b):
+        if seeds:
+            encoded = json.dumps(sorted(seeds))
+            return (
+                (
+                    f" and ({a} in (select value from json_each(?))"
+                    f" or {b} in (select value from json_each(?)))"
+                ),
+                (encoded, encoded),
+            )
         if not focus:
             return "", ()
         return f" and ({a}=? or {b}=?)", (focus, focus)
 
     condition, args = incident("source", "target")
+    limit = 4096 if seeds else 100000
     links = c.execute(
         "select source,target from edges where root=?"
         + condition
-        + " order by source,target limit 100001",
-        (root, *args),
+        + " order by source,target limit ?",
+        (root, *args, limit + 1),
     ).fetchall()
-    if len(links) > 100000:
+    if len(links) > limit:
         return {"state": "large"}
     snapshot = None
     signals = defaultdict(list)
@@ -290,30 +413,32 @@ def impact_map(c, root, permitted, *, now, focus=None, remote=False, learned=Fal
             ):
                 signals[a].append((b, n, total, first, last))
     candidates = None
-    if focus:
-        candidates = {focus}
+    if focus or seeds:
+        candidates = set(seeds) if seeds else {focus}
         candidates.update(b for b, *_ in signals.get(focus, ()))
         for a, b in links:
             candidates.update((a, b))
 
-    files = []
-    for path, stamp in c.execute(
-        "select path,stamp from files where root=? order by path", (root,)
-    ):
-        if candidates is not None and path not in candidates:
-            continue
-        if (
-            not source(path)
-            or SENSITIVE.search(path)
-            or PRIVATE.search(path)
-            or not permitted(path)
-            or (not remote and not current_file(root, path, stamp))
-        ):
-            continue
-        files.append(path)
+    query = "select path,stamp from files where root=?"
+    args = (root,)
+    if candidates is not None:
+        query += " and path in (select value from json_each(?))"
+        args += (json.dumps(sorted(candidates)),)
+    files = [
+        path
+        for path, stamp in c.execute(query + " order by path", args)
+        if valid(path, stamp)
+    ]
+    if seeds or (check_listing and not remote):
+        active = listed_paths(root, files if seeds else None)
+        if active is None:
+            return unavailable
+        files = [path for path in files if path in active]
     if focus and focus not in files:
         return unavailable
     pos = {path: i for i, path in enumerate(files)}
+    if seeds and not seeds.issubset(pos):
+        return unavailable
     edges = [[pos[a], pos[b]] for a, b in links if a in pos and b in pos and a != b]
     pairs = []
     for a, values in signals.items():
@@ -331,6 +456,8 @@ def impact_map(c, root, permitted, *, now, focus=None, remote=False, learned=Fal
         "imports": edges,
         "pairs": pairs,
         "sample": snapshot,
+        **({"partial": "decisions"} if seeds else {}),
+        **({"uncommitted": True} if initial else {}),
     }
 
 

@@ -75,6 +75,11 @@ GENERIC = {
     "errors",
 }
 
+# Keep the viewer bounded. An incomplete combination would suggest a different
+# relationship, so skip wide turns as a whole.
+MAX_TURN_PROJECTS = 6
+MAX_MULTI_TURNS = 512
+
 
 def period(now, at):
     if now - 14 * DAY < at <= now:
@@ -250,6 +255,8 @@ class Evidence:
 
     def attach_turns(self, projects, stage, bounds):
         linked = 0
+        multi = []
+        wider = 0
         distinct = defaultdict(set)
         windows = defaultdict(lambda: defaultdict(set))
         for (sid, num), requests in self.requests.items():
@@ -257,6 +264,37 @@ class Evidence:
                 continue
             stamp, pid, topics = requests[0]
             matches = self.turn_projects(sid, num, stamp, bounds)
+            if len(matches) > MAX_TURN_PROJECTS:
+                wider += 1
+                continue
+            if len(matches) > 1:
+                # Preserve ambiguity. These records can explain activity across
+                # projects but cannot supply a project, preference or goal vote.
+                task = identifier("task", pid)
+                if stage:
+                    stage.add(
+                        "prompt",
+                        pid,
+                        "session/" + str(sid),
+                        "multi-project activity",
+                        task,
+                        sid,
+                        stamp,
+                        basis="short prompt",
+                    )
+                    for i, (at, oid) in matches.items():
+                        stage.add(
+                            "observation",
+                            oid,
+                            task,
+                            "project referenced",
+                            projects[i]["key"],
+                            sid,
+                            at,
+                            basis="same turn",
+                        )
+                multi.append((stamp, pid, sid, matches))
+                continue
             if len(matches) != 1:
                 continue
             i, (at, oid) = next(iter(matches.items()))
@@ -309,7 +347,24 @@ class Evidence:
                 p["workExamples"] = sorted(p["workExamples"], key=lambda row: -row[-1])[
                     :6
                 ]
-        return linked
+        # Temporary ordinals allow distinct-session counts after a local hide.
+        # They do not carry session IDs or identify a session in another export.
+        sessions = {}
+        turns = []
+        for stamp, pid, sid, matches in sorted(multi, reverse=True)[:MAX_MULTI_TURNS]:
+            turns.append(
+                [
+                    pid,
+                    stamp,
+                    sessions.setdefault(sid, len(sessions)),
+                    [[i, oid] for i, (_, oid) in sorted(matches.items())],
+                ]
+            )
+        return linked, {
+            "turns": turns,
+            "older": len(multi) - len(turns),
+            "wider": wider,
+        }
 
     def sequences(self, projects, stage):
         count = 0
@@ -382,8 +437,10 @@ class Evidence:
                         at,
                         basis="wording",
                     )
+        linked, multi = self.attach_turns(projects, stage, bounds)
         return {
-            "requests": self.attach_turns(projects, stage, bounds),
+            "requests": linked,
+            "multiProject": multi,
             "sequences": self.sequences(projects, stage),
             "windows": {k: len(self.historical[k]) for k in ("recent", "prior")},
             "practicePeriods": self.practice_periods(),
@@ -550,6 +607,15 @@ def citations(c, projects, stats, routes=None):
         for idx, oid in matches:
             connect(item, "projects", idx)
             pair("p", ref, oid)
+    # Keep this relationship separate from next/previous on a single-project
+    # task. A single observation can cite files from multiple projects.
+    for pid, _, _, matches in (
+        stats.get("insights", {}).get("multiProject", {}).get("turns", [])
+    ):
+        prompt = entry("p", pid)
+        for i, oid in matches:
+            connect(prompt, "multiProject", [i, oid])
+            entry("o", oid)
     for ref, *_ in stats.get("insights", {}).get("priority", []):
         entry("p", ref)
     # Identical wording can recur across periods in one session. Its earlier

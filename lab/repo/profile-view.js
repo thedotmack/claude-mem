@@ -192,6 +192,9 @@ const shell = `<style>
     .row > :first-child {
       margin-right: auto;
     }
+    #multiProjects > :first-child {
+      margin-right: 0;
+    }
     .bar {
       height: 7px;
       border-radius: 4px;
@@ -883,6 +886,9 @@ export function mountProfile(root, D, options = {}) {
           )
           .join("") +
         (decision ? "<p><small>" + esc(decisionLocationText(decision)) + "</small></p>" : "") +
+        (receipt.multiProject?.length && visibleTurn(key.slice(1), receipt)
+          ? "<p><small>Several projects had file references after this request. It stays separate from requests linked to one project.</small></p>"
+          : "") +
         (decision?.note
           ? "<blockquote>" +
             esc(decision.note.text) +
@@ -1409,6 +1415,10 @@ export function mountProfile(root, D, options = {}) {
       });
       if (tab === "Files" && fileFocus) renderFile();
       if (tab === "History" && $("#fileReturns")) show($("#fileReturns"), fileReturns());
+      if ($("#multiHistory")) updateMultiHistory();
+      if ($("#multiProjectEntry")) show($("#multiProjectEntry"), multiProjectEntry(selected));
+      const mapped = $('#decisionMode option[value="mapped"]');
+      if (mapped) mapped.textContent = mappedLabel();
       root.querySelectorAll('[data-choice="' + id + '"]').forEach((node) => {
         show(node, recordStatus(id, message));
       });
@@ -2387,6 +2397,136 @@ export function mountProfile(root, D, options = {}) {
         ),
       );
     }
+    // Keep each combination intact. Hiding one proof must not turn a request
+    // spanning three projects into apparent support for a pair.
+    let multiFilter = -1, multiKey = "";
+    function visibleTurn(pid, prompt) {
+      const links = prompt?.multiProject;
+      return Number.isSafeInteger(Number(pid)) && Number(pid) > 0 &&
+        prompt?.at > 0 && links?.length > 1 &&
+        links.every(([i, oid]) => {
+          const obs = D.citations?.["o" + oid];
+          return P[i] && Number.isInteger(i) && Number.isSafeInteger(oid) &&
+            !isHidden(oid) && obs?.basis === "file" && obs.projects?.includes(i) &&
+            prompt.at < obs.at && obs.at <= D.asOf && obs.at - prompt.at < 3600000;
+        });
+    }
+    function crossProjectHistory() {
+      const groups = new Map(), sessions = new Set(), projects = new Set();
+      let total = 0;
+      for (const [pid, at, sid, links] of D.insights?.multiProject?.turns || []) {
+        const prompt = D.citations?.["p" + pid];
+        if (!visibleTurn(pid, prompt) || prompt.at !== at ||
+            links.length !== prompt.multiProject.length ||
+            !links.every(([i, oid], k) => prompt.multiProject[k][0] === i && prompt.multiProject[k][1] === oid)) continue;
+        const ids = links.map(([i]) => i), key = ids.join(",");
+        if (!groups.has(key)) groups.set(key, {key, ids, rows: [], sessions: new Set()});
+        const group = groups.get(key);
+        group.rows.push({pid, at, links, sid});
+        group.sessions.add(sid);
+        sessions.add(sid);
+        for (const i of ids) projects.add(i);
+        total++;
+      }
+      return {
+        total, sessions: sessions.size,
+        projects: [...projects].sort((a, b) => P[a].name.localeCompare(P[b].name)),
+        groups: [...groups.values()].sort((a, b) =>
+          b.sessions.size - a.sessions.size || b.rows[0].at - a.rows[0].at),
+      };
+    }
+    function multiProjectEntry(i) {
+      const groups = crossProjectHistory().groups.filter(g => g.ids.includes(i));
+      return groups.length
+        ? '<p><button class="tint" data-tab="History" data-multi="' + i +
+          '">See which projects appeared alongside this one →</button></p>'
+        : "";
+    }
+    function multiEvidence({pid, at, links}) {
+      const topics = D.citations["p" + pid].topics || [];
+      const distinct = new Set(links.map(([, oid]) => oid));
+      return '<div class="line multiTurn"><div class="row"><b>' +
+        esc(new Date(at).toISOString().slice(0, 16).replace("T", " ")) + " UTC</b>" +
+        cite("p" + pid, "Request #" + pid) + "</div>" +
+        (topics.length ? "<small>" + esc(topics.join(" · ")) + "</small>" : "") +
+        links.map(([i, oid]) => '<div class="row"><span>' + esc(P[i].name) + '</span>' +
+          cite("o" + oid, "Observation #" + oid) + "</div>").join("") +
+        (distinct.size < links.length ? "<small>A single observation mentions multiple projects.</small>" : "") +
+        "</div>";
+    }
+    function updateMultiHistory(focus, session = "") {
+      const target = $("#multiHistory");
+      if (!target) return;
+      const {total, sessions, projects, groups} = crossProjectHistory();
+      const {older, wider} = D.insights.multiProject;
+      if (!total) {
+        show(target, card("<p>No complete multi-project examples are visible. Rebuild after updating evidence.</p>"));
+        return;
+      }
+      if (!projects.includes(multiFilter)) multiFilter = -1;
+      const choices = groups.filter(g => multiFilter < 0 || g.ids.includes(multiFilter));
+      const group = choices.find(g => g.key === multiKey) || choices[0];
+      multiKey = group.key;
+      const count = (v, noun) => n(v) + " " + noun + (v === 1 ? "" : "s");
+      const option = (key, text) => '<option value="' + esc(key) + '">' + esc(text) + "</option>";
+      const bySession = new Map();
+      for (const row of group.rows) {
+        const key = String(row.sid);
+        if (!bySession.has(key)) bySession.set(key, []);
+        bySession.get(key).push(row);
+      }
+      const batches = [...bySession].sort(([, a], [, b]) => b.length - a.length);
+      const rows = bySession.get(session) || group.rows;
+      const first = date(group.rows.at(-1).at / 1000), last = date(group.rows[0].at / 1000);
+      show(target, card(
+        '<div class="tag">History · File references</div><h2>Which projects appear together?</h2><p>' +
+        count(total, "request") + " across " + count(sessions, "session") +
+        " had file references in several projects. " +
+        n(groups.filter(g => g.sessions.size > 1).length) + " of " + count(groups.length, "combination") +
+        " recurred across sessions.</p>" +
+        '<div class="row"><label class="resumeControl">Include project<select id="multiFilter">' +
+        option(-1, "All projects") + projects.map(i => option(i, P[i].name)).join("") +
+        '</select></label><label class="resumeControl">Exact combination<select id="multiKey">' +
+        choices.map(g => option(g.key, count(g.sessions.size, "session") + " · " +
+          g.ids.map(i => P[i].name).join(" + "))).join("") + "</select></label></div>" +
+        '<p class="row" id="multiProjects">' + group.ids.map(i => go(i, P[i].name)).join("") +
+        '</p><p><b>' + count(group.rows.length, "request") + " · " + count(group.sessions.size, "session") +
+        "</b> · " + first + (first === last ? "" : " to " + last) + "</p>" +
+        (batches.length > 1
+          ? '<label class="resumeControl">Session<select id="multiSession">' +
+            option("", "All sessions") + batches.map(([key, list], i) =>
+              option(key, (i + 1) + ". " + count(list.length, "request") + " · last " +
+                new Date(list[0].at).toISOString().slice(0, 16).replace("T", " ") + " UTC")
+            ).join("") + "</select></label>" +
+            (batches[0][1].length > 1
+              ? "<small>One session accounts for " + n(batches[0][1].length) +
+                " of these " + count(group.rows.length, "request") + ".</small>" : "")
+          : "") +
+        "<p>Each project had a file reference within an hour and before the next prompt. " +
+        "A comparison or shared tool can explain the overlap. File references alone cannot establish a dependency or identify the intended project.</p>" +
+        multiEvidence(rows[0]) + (rows.length > 1
+          ? '<details id="multiEarlier"><summary>Earlier requests · ' + n(rows.length - 1) +
+            "</summary>" + rows.slice(1).map(multiEvidence).join("") + "</details>" : "") +
+        (older || wider ? "<p><small>Omitted from this view · " + n(older) +
+          " older requests and " + n(wider) + " involving more than six projects.</small></p>" : "")
+      ));
+      const picker = $("#multiSession");
+      if (picker) {
+        picker.value = session;
+        picker.onchange = () => updateMultiHistory("multiSession", picker.value);
+        if (focus === "multiSession") picker.focus({preventScroll:true});
+      }
+      for (const id of ["multiFilter", "multiKey"]) {
+        const control = $("#" + id);
+        control.value = id === "multiKey" ? multiKey : String(multiFilter);
+        control.onchange = () => {
+          if (id === "multiKey") multiKey = control.value;
+          else { multiFilter = Number(control.value); multiKey = ""; }
+          updateMultiHistory(id);
+        };
+        if (focus === id) control.focus({preventScroll:true});
+      }
+    }
     function historyView() {
       const samples = portfolio.filter((p) => p.activity),
         total = sum(samples, (p) => p.activity.sample),
@@ -2435,6 +2575,7 @@ export function mountProfile(root, D, options = {}) {
               ],
         ]) +
         (D.fileHistory?.returns?.repeated ? '<div id="fileReturns">' + fileReturns() + '</div>' : "") +
+        (D.insights?.multiProject?.turns?.length ? '<div id="multiHistory"></div>' : "") +
         linkedActivity(true) +
         goalPanel(true) +
         requestTrends() +
@@ -2831,6 +2972,18 @@ export function mountProfile(root, D, options = {}) {
     function decisionProjectLink(i) {
       return '<button class="tint" data-project="' + i + '">' + esc(P[i].name) + '</button>';
     }
+    function decisionFiles(v) {
+      const files = new Map();
+      if (v.origin !== "selected" || v.differentCheckout || !v.matched?.length) return files;
+      for (const [i, j] of fileLocations(v.ref, D.citations?.["o" + v.ref])) {
+        const path = P[i].map.files[j];
+        if (v.project === i && v.matched.includes(path)) files.set(path, j);
+      }
+      return files;
+    }
+    function mappedLabel() {
+      return "Open in Files · " + n(decisions.filter(v => activeDecision(v) && decisionFiles(v).size).length);
+    }
     function decisionLocationText(v) {
       return decisionLocation(v, (i) => P[i].name);
     }
@@ -2908,6 +3061,7 @@ export function mountProfile(root, D, options = {}) {
               ["all", "All records"],
               ["why", "With a possible reason"],
               ["matched", "Reason and matching local path"],
+              ...(maps.length ? [["mapped", mappedLabel()]] : []),
               ["elsewhere", "From other checkouts"],
               ["other-project", "Session started in another project"],
               ["unverified", "Recording checkout unknown"],
@@ -2951,6 +3105,7 @@ export function mountProfile(root, D, options = {}) {
         if (
           (decisionMode === "why" && !v.note) ||
           (decisionMode === "matched" && !matchedReason(v)) ||
+          (decisionMode === "mapped" && !decisionFiles(v).size) ||
           (decisionMode === "elsewhere" && v.origin !== "linked" && v.origin !== "sibling") ||
           (decisionMode === "other-project" && v.origin !== "other-project") ||
           (decisionMode === "unverified" && v.origin && v.origin !== "unverified") ||
@@ -2999,7 +3154,7 @@ export function mountProfile(root, D, options = {}) {
         show($("#decisionDetail"),"<h2>No eligible match</h2><p>Try a broader topic or include all projects. Earlier work may lack a direct file reference or a decision record.</p>");
         return;
       }
-      const p = P[v.project],
+      const p = P[v.project], targets = decisionFiles(v),
         late = laterVisible(v) ? v.later : null;
       show($("#decisionDetail"),'<div class="tag">' +
         esc(date(v.at / 1000)) +
@@ -3017,16 +3172,17 @@ export function mountProfile(root, D, options = {}) {
             cite("o" + v.ref, "observation #" + v.ref) +
             ".</small></p>"
           : "<p>No separate reason met the evidence filter. Check the original record.</p>") +
-        "<h3>Referenced files</h3>" +
+        '<div data-locations-for="' + v.ref + '"><h3>Referenced files</h3>' +
         v.paths
           .map((path) => {
-            const j = p.map?.files?.indexOf(path);
-            return j >= 0 && v.origin === "selected" && v.matched?.includes(path)
-              ? fileButton(v.project, j, path)
+            return targets.has(path)
+              ? fileButton(v.project, targets.get(path), path)
               : "<p><code>" +
                   esc(path) +
                   "</code><br><small>" +
-                  (v.indexed.includes(path)
+                  (v.origin === "selected" && v.matched?.includes(path)
+                    ? "Matched this checkout at scan time. This path is outside the exported file map."
+                    : v.indexed.includes(path)
                     ? "The selected index has this name. The recorded checkout or current file could not be matched."
                     : "Missing from the representative snapshot") +
                   "</small></p>";
@@ -3053,7 +3209,7 @@ export function mountProfile(root, D, options = {}) {
         v.project +
         '" data-start="' +
         v.ref +
-        '">Start a brief with this decision →</button></p>' +
+        '">Start a brief with this decision →</button></p></div>' +
         recordControls(
           v.ref,
           v.at,
@@ -3959,7 +4115,8 @@ export function mountProfile(root, D, options = {}) {
         "<p><span class='pill'>" +
         esc(projectStage(p)) +
         "</span></p>" +
-        openMap(selected, "Explore source files") +
+        openMap(selected, p.map?.partial ? "Explore decision files" : "Explore source files") +
+        mapLimit(p) +
         (decisionProjects.includes(selected)
           ? ' <button class="tint" data-tab="Decisions" data-scope="' +
             selected +
@@ -4008,7 +4165,7 @@ export function mountProfile(root, D, options = {}) {
         n(p.prior) +
         ".</p><details><summary>Latest observation IDs</summary>" +
         evidence(p.evidence) +
-        "</details><h3>Shared code</h3>" +
+        '</details><div id="multiProjectEntry">' + multiProjectEntry(selected) + "</div><h3>Shared code</h3>" +
         graph(selected) +
         p.links
           .map(
@@ -4100,6 +4257,37 @@ export function mountProfile(root, D, options = {}) {
             " →</button>"
         : "";
     }
+    function mapLimit(p) {
+      const m = p.map;
+      let line = "";
+      if (m?.partial === "decisions")
+        line = "Partial map · Verified decision files and their direct import links only. " +
+          (m.uncommitted ? "This branch had no commit at scan time. Files matched by path and local metadata." :
+            "Other files and change history are outside this view.");
+      else if (m?.state === "budget")
+        line = "This map would exceed the local export size limit. Generate a smaller workspace map to inspect its files.";
+      else if (m?.state === "large")
+        line = "This checkout is too large for a full map. Use deepwiki impact on an individual file in an enrolled checkout.";
+      else if (m?.state === "refresh")
+        line = "No current map. Refresh after the first commit or a branch change.";
+      else if (!m && !D.localOnly && p.scope === "checkout" && !D.includeLocalMaps && maps.length)
+        line = "Local file maps outside your GitHub selection are off for this export.";
+      return line ? '<p class="mapLimit"><small>' + esc(line) + "</small></p>" : "";
+    }
+    function fileScope() {
+      const extra = P.filter(p => p.scope === "checkout");
+      const count = test => n(extra.filter(test).length);
+      const details = D.localOnly || !extra.length ? "" : D.includeLocalMaps
+        ? "<p>Additional local projects with paths · " + count(p => p.map?.files?.length) +
+          " of " + n(extra.length) + ". Decision files and direct import links only · " +
+          count(p => p.map?.partial === "decisions") + ". Too large · " +
+          count(p => p.map?.state === "large") + ". Outside the export budget · " +
+          count(p => p.map?.state === "budget") + ". Others may lack a commit, a current index or supported files.</p>"
+        : "<p>Extra local projects outside your GitHub selection are omitted. To include eligible paths in a private export, add <code>--all-indexed --include-local-maps</code> with <code>--file-map</code>.</p>";
+      return '<details id="fileScope"><summary>Scope and limits</summary><p>Supported source files in ' +
+        n(maps.length) + " projects. Full maps allow up to 25,000 indexed paths and 100,000 imports per project.</p>" + details +
+        "<p>Snapshots can age. Rebuild with the same options after indexing. Missing links and activity counts cannot establish that a change is safe.</p></details>";
+    }
     function orderFiles(i) {
       if (fileSets.has(i)) return fileSets.get(i);
       const m = P[i].map,
@@ -4150,7 +4338,7 @@ export function mountProfile(root, D, options = {}) {
                   '" ' +
                   (mapProject === i ? "selected" : "") +
                   ">" +
-                  esc(P[i].name) +
+                  esc(P[i].name) + (P[i].map.partial ? " · decision files" : "") +
                   "</option>",
               )
               .join("") +
@@ -4162,9 +4350,7 @@ export function mountProfile(root, D, options = {}) {
             esc(fileQuery) +
             '"></label></div>' +
             '<p id="fileCount" aria-live="polite"></p><div id="fileMatches" class="list"></div>' +
-            "<details><summary>Scope and limits</summary><p>The map includes supported source files in " +
-            n(maps.length) +
-            " selected projects with eligible paths. Extra local projects outside a GitHub selection are omitted. Snapshots can age. Regenerate with <code>--file-map</code> to update paths after indexing. Neither missing links nor activity counts prove that a change is safe.</p></details>",
+            fileScope(),
         ),
         card('<div id="fileCard" aria-live="polite"></div>'),
       );
@@ -4287,6 +4473,7 @@ export function mountProfile(root, D, options = {}) {
         esc(name) +
         "</h2>" +
         go(i, p.name) +
+        mapLimit(p) +
         (references.length
           ? "<p>Related local evidence · " +
             references.map(([k]) => cite(k)).join(" ") +
@@ -4296,7 +4483,7 @@ export function mountProfile(root, D, options = {}) {
           ? "<p>Examined " +
             n(m.sample[0]) +
             " non-merge commits with 1–16 eligible files from a sample of up to 500. Check each relationship before using it as a dependency.</p>"
-          : "<p>No local change history in this snapshot. Import links come from parsed source files.</p>") +
+          : m.partial ? "" : "<p>No local change history in this snapshot. Import links come from parsed source files.</p>") +
         group(
           changeKind ? "Changed together · " + kinds[changeKind] : "Changed together",
           pairs.map(
@@ -4747,6 +4934,7 @@ export function mountProfile(root, D, options = {}) {
         claimResults();
         $("#historyFilter").oninput = claimResults;
       }
+      if (tab === "History") updateMultiHistory();
       if (tab === "Decisions") {
         decisionResults();
         const update = () => {
@@ -4828,6 +5016,10 @@ export function mountProfile(root, D, options = {}) {
         detail.focus({ preventScroll: true });
         if (innerWidth <= 800) detail.scrollIntoView();
         return;
+      }
+      if (a.tab === "History" && a.multi !== undefined) {
+        multiFilter = Number(a.multi);
+        multiKey = "";
       }
       if (a.tab === "Decisions" && a.scope !== undefined) {
         decisionFilter = Number(a.scope);
@@ -4962,6 +5154,7 @@ export function mountProfile(root, D, options = {}) {
       options.navigation?.select(tab);
       render();
       scrollToTop();
+      if (a.multi !== undefined) $("#multiHistory")?.scrollIntoView();
       if (a.project !== undefined && innerWidth <= 800)
         $("#detail").scrollIntoView();
     }, {signal: listener.signal});

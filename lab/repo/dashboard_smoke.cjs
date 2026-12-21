@@ -55,6 +55,46 @@ async function verifyCrossDecision(page, ref, target) {
   assert.equal(await page.locator(".resumeChoice:has(:checked) small").textContent(), source);
 }
 
+async function verifyMultiProject(page, native) {
+  await page.click('nav [data-tab="History"]');
+  const history = page.locator("#multiHistory");
+  assert.match(await history.innerText(), /4 requests across 3 sessions/);
+  assert.match(await history.innerText(), /1 of 2 combinations recurred/);
+  assert.equal(await page.inputValue("#multiKey"), "0,2");
+  assert.equal(await history.locator(".multiTurn").count(), 3);
+  assert.equal(await history.locator("pilot").count(), 0);
+  assert.match(await history.innerText(), /One session accounts for 2 of these 3 requests/);
+  await page.selectOption("#multiSession", { index: 1 });
+  assert.equal(await history.locator(".multiTurn").count(), 2);
+  await page.selectOption("#multiSession", { index: 2 });
+  assert.equal(await history.locator(".multiTurn").count(), 1);
+  await page.selectOption("#multiSession", "");
+  await page.click("#multiEarlier summary");
+  await history.locator('[data-cite="p9203"]').click();
+  assert.match(await page.locator("#receiptBody").innerText(), /several projects/i);
+  await page.keyboard.press("Escape");
+  await page.selectOption("#multiFilter", "1");
+  assert.equal(await history.locator("#multiSession").count(), 0);
+  assert.equal(await page.inputValue("#multiKey"), "1,2");
+  assert.match(await history.innerText(), /1 request · 1 session/);
+  await history.locator('[data-cite="o9100"]').first().click();
+  if (native) {
+    await page.click("#receipt [data-state=hide]");
+    assert.equal(await history.locator('[data-cite="p9200"]').count(), 0);
+    assert.equal(await history.locator("#multiKey option").count(), 1);
+    await page.click("#receipt [data-cancel-record]");
+    assert.equal(await history.locator("#multiKey option").count(), 2);
+  }
+  await page.keyboard.press("Escape");
+  await page.selectOption("#multiFilter", "-1");
+  await page.selectOption("#multiKey", "1,2");
+  await history.locator('[data-project="1"]').click();
+  await page.click('#multiProjectEntry [data-multi="1"]');
+  assert.equal(await page.inputValue("#multiFilter"), "1");
+  assert.equal(await history.locator("#multiKey option").count(), 1);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+}
+
 async function verify(browser, width, bundle) {
   const page = await browser.newPage({ viewport: { width, height: 900 } });
   const errors = [];
@@ -305,6 +345,9 @@ async function verify(browser, width, bundle) {
   await page.click("#closeReceipt");
   await fits();
   await tab("Decisions");
+  await page.selectOption("#decisionMode", "mapped");
+  assert.equal(await page.locator("#decisionResults [data-decision]").count(), 1);
+  assert.equal(await page.locator("#decisionDetail [data-map]").count(), 1);
   await page.selectOption("#decisionMode", "elsewhere");
   assert.equal(
     await page.locator("#decisionResults [data-decision]").count(),
@@ -338,8 +381,12 @@ async function verify(browser, width, bundle) {
   if (bundle) {
     await page.locator('#receipt [data-state="hide"]').click();
     assert.equal(await mapped.isVisible(), false);
+    assert.equal(await detail.locator("[data-map]").isVisible(), false);
+    assert.equal(await page.locator('#decisionMode option[value="mapped"]').textContent(), "Open in Files · 0");
     await page.locator("#receipt [data-cancel-record]").click();
     assert.equal(await mapped.isVisible(), true);
+    assert.equal(await detail.locator("[data-map]").isVisible(), true);
+    assert.equal(await page.locator('#decisionMode option[value="mapped"]').textContent(), "Open in Files · 1");
   }
   await mapped.click();
   assert.equal(await page.locator("#receipt").isVisible(), false);
@@ -533,12 +580,14 @@ async function verify(browser, width, bundle) {
     portfolio = {
       ...snapshot.profile,
       localOnly: false,
+      includeLocalMaps: true,
       fileHistory: undefined,
       projects: [
         linked,
         { ...linked, name: "Archive", scope: "remote", direct: 0, linkedRecords: 0,
           requestSessions: 0, requestCount: 0, lastRequest: undefined },
-        { ...linked, name: "QA <pilot> & UI", private: false },
+        { ...linked, name: "QA <pilot> & UI", private: false, scope: "checkout",
+          map: { ...linked.map, partial: "decisions", uncommitted: true, sample: null, pairs: [] } },
       ],
     };
     // An older receipt may have a same-named path, with no checkout proof.
@@ -548,6 +597,11 @@ async function verify(browser, width, bundle) {
     decision.origin = "linked";
     decision.matched = [];
     portfolio.citations = { ...portfolio.citations, o910: receipt };
+    const sample = JSON.parse(readFileSync(path.join(path.dirname(process.argv[3]), "viewer.json"), "utf8")).profile;
+    portfolio.insights = {...portfolio.insights, multiProject: sample.insights.multiProject};
+    for (const [key, item] of Object.entries(sample.citations)) {
+      if (/^[op]9[12]0[0-3]$/.test(key)) portfolio.citations[key] = item;
+    }
     portfolio.decisionHistory = {
       ...portfolio.decisionHistory,
       items: [
@@ -590,8 +644,19 @@ async function verify(browser, width, bundle) {
     assert.equal(await page.locator("#receipt [data-map]").count(), 0);
     await page.keyboard.press("Escape");
     await verifyCrossDecision(page, 910, fixture.name);
+    await tab("Decisions");
+    await page.selectOption("#decisionMode", "mapped");
+    assert.equal(await page.locator("#decisionResults [data-decision]").count(), 0);
+    await verifyMultiProject(page, true);
     await tab("Files");
+    await page.click("#fileScope summary");
+    assert.match(await page.innerText("#fileScope"), /Additional local projects with paths · 1 of 1/);
+    await page.selectOption("#mapRepo", "2");
     await page.locator("#fileMatches button").first().click();
+    assert.match(await page.innerText("#fileCard .mapLimit"), /Partial map.*no commit/);
+    await page.selectOption("#mapRepo", "0");
+    await page.locator("#fileMatches button").first().click();
+    assert.equal(await page.locator("#fileCard .mapLimit").count(), 0);
     assert.equal(await page.locator('#fileCard [data-cite="o1"]').count(), 0);
     assert.equal(reads, 11);
     snapshot.profile.history = "unavailable";
@@ -915,6 +980,7 @@ async function verify(browser, width, bundle) {
     await page.goto(portable);
     await tab("Decisions");
     await verifyCrossDecision(page, 1, snapshot.profile.projects[0].name);
+    await verifyMultiProject(page, false);
   }
   assert.deepEqual(errors, []);
   await page.close();

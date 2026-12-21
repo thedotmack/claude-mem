@@ -227,6 +227,33 @@ We rejected the blanket intent requirement. It lost two positive sessions. The r
 
 A separate local check used cloned indexes from 23 selected checkouts and seven scripted preference scenarios. The initial matcher included the expected preference for 115 of 161 positive cases. Requests about how to approach the work or finishing an agreed change lacked code-specific terms. The revised matcher included it for 161 of 161. Both omitted the preference in all 805 controls covering no choice, unrelated work, a contrary request, suppression and reset. These 966 checks share prompts across checkouts and are functional regression checks. They establish neither a recall rate in real sessions nor provider token savings.
 
+### Does expanding local checkout coverage help?
+
+We compared two local index snapshots using one read transaction on the same history, the same cutoff, scope checks and attribution rules. The smaller index predates an incremental refresh and discovery of additional local checkouts. Restricting the comparison to the 82,959 observation IDs eligible under both snapshots removed 191 newly eligible records and one previously eligible record. This measures the combined refresh and coverage change. It cannot isolate the effect of adding any particular repository.
+
+| Diagnostic | Prior index | Expanded index |
+| --- | ---: | ---: |
+| Observations linked to a project | 49,741 (59.96%) | 52,731 (63.56%) |
+| Requests with file evidence in exactly one project | 933 | 958 |
+| Sessions with such a request | 75 | 76 |
+| Projects with such a request | 35 | 34 |
+| Projects with such requests in multiple sessions | 15 | 16 |
+
+All 2,990 additional observation links came from one project in just two sessions. One session accounted for 2,908. Shared records lost no project links. The added links used file evidence in 2,426 cases, tool working directories in 484 and session folders in 80. An observation-level confidence interval would misleadingly treat correlated records as independent. With only two contributing sessions, the result is descriptive. No model calls were made. These counts do not establish improved assistant recall, task completion or lower token use.
+
+There were 28 new single-project request links and three withdrawals. Inspection found references to two projects in each withdrawn turn. The revised History view retained all three with their evidence, outside the single-project counts. Independent reconstruction from the local evidence and timestamps checked every displayed combination. Browser checks cover the native and offline views, filters, source navigation and hiding an example. A single past request can reference several projects for unrelated reasons. Determining whether a link helps a future session still needs prospective assessment.
+
+### How expensive is verifying large local checkouts?
+
+Two large local checkouts had decision references and no commit on their active branches. Replaying just the decision-map check in four fresh processes, in full, targeted, targeted, full order, gave the following measurements. Both implementations used the same SQLite snapshot, file metadata and Git rules. The full check held a Git path listing for each checkout. The targeted check asked Git about literal candidates in batches of up to 64.
+
+| Git membership check | Wall time, seconds | Peak process RSS, MiB |
+| --- | --- | --- |
+| Full listing | 5.14, 4.59 | 274.5, 277.1 |
+| Candidate paths | 0.41, 0.42 | 95.6, 95.7 |
+
+Both produced identical maps covering 78 paths and 12 import links. This is a local performance diagnostic for one step. The timings include process startup and snapshot reads. They exclude general indexing, profile construction, model calls and rendering. Filesystem caches and concurrent work were uncontrolled. Do not extrapolate a whole-profile speedup or any change in model usage.
+
 ## 8. Prospective use
 
 ### Which delivery path was measured

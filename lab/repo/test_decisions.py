@@ -534,18 +534,37 @@ class DecisionEvidence(unittest.TestCase):
                 from personal import publish
 
                 # Exercise the actual portable renderer without a viewer sanitizer.
-                viewer["projects"].append(
-                    dict(viewer["projects"][0], name="QA <pilot> & UI")
-                )
+                for name in ("Archive", "QA <pilot> & UI"):
+                    viewer["projects"].append(dict(viewer["projects"][0], name=name))
                 decision = next(
                     d for d in viewer["decisionHistory"]["items"] if d["ref"] == 1
                 )
                 decision.update(
                     origin="other-project",
-                    startProject=1,
+                    startProject=2,
                     matched=[],
                     differentCheckout=True,
                 )
+                turns = []
+                for j, (session, indices) in enumerate(
+                    [(0, [1, 2]), (1, [0, 2]), (1, [0, 2]), (2, [0, 2])]
+                ):
+                    at = viewer["asOf"] - 10000 * (j + 1)
+                    oid, pid = 9100 + j, 9200 + j
+                    matches = [[i, oid] for i in indices]
+                    viewer["citations"][f"o{oid}"] = {
+                        "projects": indices,
+                        "at": at + 100,
+                        "basis": "file",
+                        "kind": "change",
+                        "editable": True,
+                    }
+                    viewer["citations"][f"p{pid}"] = {
+                        "at": at,
+                        "multiProject": matches,
+                    }
+                    turns.append([pid, at, session, matches])
+                viewer["insights"]["multiProject"] = {"turns": turns}
                 portable = publish(viewer, home / "cross-project")
                 subprocess.run(
                     [

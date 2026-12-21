@@ -28,6 +28,8 @@ from scope import private_config, recorded_path
 from signals import RULES, checkout_boundary, locate, memory
 
 DEST = HOME / "personal"
+LOCAL_MAP_BYTES = 8 * 1024 * 1024
+DECISION_MAP_BYTES = 2 * 1024 * 1024
 SENSITIVE = re.compile(
     r"(?i)secret|creden|keychain|backup|recovery|vault|private.data|agent.transcript|security.evidence|password|api.key|\.env\b|[A-Za-z0-9_-]{48}"
 )
@@ -360,6 +362,78 @@ def local_maps(projects, representatives):
         and p.get("scope") != "remote"
         and p.get("map", {}).get("state") == "ready"
     }
+
+
+def extra_map_scope(root, nested, patterns):
+    """Reject nested checkouts, including any that appeared after indexing."""
+    boundary = checkout_boundary()
+
+    def permitted(path):
+        location = Path(root, path)
+        return (
+            not path.startswith(nested)
+            and not SENSITIVE.search(path)
+            and not denied(location, patterns)
+            and not boundary(root, location.parent)
+        )
+
+    return permitted
+
+
+def admit_map(project, view, remaining):
+    """Keep whole maps within the extra export budget, including activity pairs."""
+    size = len(json.dumps(view, separators=(",", ":")).replace("<", r"\u003c"))
+    if size > remaining:
+        project["map"] = {"state": "budget"}
+        return remaining
+    project["map"] = view
+    return remaining - size
+
+
+def decision_maps(c, stage, projects, items, roots, pending, patterns):
+    """Only use the current report's visible, same-checkout decisions as seeds."""
+    from affinity import impact_map
+
+    grouped = defaultdict(list)
+    for item in items:
+        i = item["project"]
+        if (
+            i in pending
+            and item.get("matched")
+            and item["origin"] == "selected"
+            and not item.get("differentCheckout")
+        ):
+            grouped[i].append(item)
+    budget = DECISION_MAP_BYTES
+    stage.flush()
+    for i, rows in grouped.items():
+        project = projects[i]
+        root = roots[i]
+        names = list(dict.fromkeys(path for row in rows for path in row["matched"]))
+        view = impact_map(
+            c,
+            root,
+            extra_map_scope(root, pending[i], patterns),
+            now=int(time.time()),
+            decisions=names[:512],
+        )
+        if view["state"] != "ready":
+            continue
+        budget = admit_map(project, view, budget)
+        if project["map"] is not view:
+            continue
+        positions = set(view["files"])
+        for item in rows:
+            # Reuse the checked, unique recording session. Never resolve a link
+            # by filename alone or disclose a session directory in the report.
+            row = stage.c.execute(
+                """select session from incoming where source='observation' and ref=?
+                and subject=? and relation='recorded' and at=? and basis='file'""",
+                (str(item["ref"]), project["key"], item["at"]),
+            ).fetchone()
+            if row and row[0]:
+                for path in positions.intersection(item["matched"]):
+                    map_record(stage, project, item["ref"], item["at"], row[0], path)
 
 
 def map_record(stage, project, oid, at, session, name):
@@ -1409,6 +1483,7 @@ def build(
     validation_history=False,
     viewer_port=None,
     file_map=False,
+    include_local_maps=False,
     github_reviews=False,
     decision_notes=False,
     write=False,
@@ -1417,6 +1492,10 @@ def build(
     from affinity import impact_map
     from insights import citations, practice_coverage, recurring_pairs
 
+    if include_local_maps and (local_only or not include_extra or not file_map):
+        raise ValueError(
+            "Additional maps require a portfolio with all indexed projects and file maps"
+        )
     if decision_notes and not (titles and use_memory):
         raise ValueError("Decision notes require both local history and titles")
     if viewer_port is not None and (
@@ -1446,6 +1525,8 @@ def build(
 
             review_stats = collect(review_targets, rows, int(time.time() * 1000))
         projects = []
+        map_budget = LOCAL_MAP_BYTES
+        extra_maps = {}
         samples = []
         roots = {}
         skills = Counter()
@@ -1489,7 +1570,17 @@ def build(
                 )
                 p["nested"] = len(nested)
                 describe(c, selected, p, nested, patterns=patterns)
-                if file_map and (local_only or p["scope"] == "local"):
+                if include_local_maps and p["scope"] == "checkout":
+                    extra_maps[len(projects)] = nested
+                    view = impact_map(
+                        c,
+                        selected,
+                        extra_map_scope(selected, nested, patterns),
+                        now=int(time.time()),
+                        check_listing=True,
+                    )
+                    map_budget = admit_map(p, view, map_budget)
+                elif file_map and (local_only or p["scope"] == "local"):
                     p["map"] = impact_map(
                         c,
                         selected,
@@ -1565,6 +1656,10 @@ def build(
                 activity_stats["pairs"] = activity.attach_pairs(
                     graph, samples, int(time.time())
                 )
+                map_budget = LOCAL_MAP_BYTES
+                for i in extra_maps:
+                    project = projects[i]
+                    map_budget = admit_map(project, project["map"], map_budget)
             else:
                 graph.execute("delete from metadata where key like 'pair/%'")
             stage = Staging(graph)
@@ -1676,8 +1771,24 @@ def build(
                             claim.append(bool(exists))
                 from decisions import check_locations
 
-                for item in stats.get("decisionHistory", {}).get("items", []):
+                decisions = stats.get("decisionHistory", {}).get("items", [])
+                for item in decisions:
                     check_locations(c, item, representatives.get(item["project"]))
+                if extra_maps and decisions:
+                    pending = {
+                        i: nested
+                        for i, nested in extra_maps.items()
+                        if projects[i]["map"]["state"] in ("large", "budget", "refresh")
+                    }
+                    decision_maps(
+                        c,
+                        stage,
+                        projects,
+                        decisions,
+                        representatives,
+                        pending,
+                        patterns,
+                    )
             stats["reviewScope"] = review_scope(graph)
             stats["recordChoices"] = {
                 str(ref): {"action": state, "at": at}
@@ -1708,6 +1819,7 @@ def build(
             reviewSamples=review_stats,
             titles=titles,
             localOnly=local_only,
+            includeLocalMaps=include_local_maps,
             **stats,
         )
         if write:
@@ -1811,6 +1923,11 @@ def main(args=()):
         help="Include searchable relative source paths, import links and available change history for selected projects in this private export",
     )
     parser.add_argument(
+        "--include-local-maps",
+        action="store_true",
+        help="With --all-indexed --file-map, also export eligible relative source paths from additional local projects outside the GitHub selection",
+    )
+    parser.add_argument(
         "--viewer-port",
         type=int,
         metavar="PORT",
@@ -1861,6 +1978,8 @@ def main(args=()):
         parser.error(
             "--all-indexed needs a reviewed portfolio. Local profiles are scoped to enrolled folders"
         )
+    if a.include_local_maps and not (a.all_indexed and a.file_map):
+        parser.error("--include-local-maps requires --all-indexed and --file-map")
     if local and not folders:
         parser.error("Run deepwiki setup to enroll local folders first")
     if not (HOME / "map.sqlite").is_file():
@@ -1883,6 +2002,7 @@ def main(args=()):
         titles=a.titles,
         viewer_port=a.viewer_port,
         file_map=a.file_map or (local and cfg.get("file_map") is True),
+        include_local_maps=a.include_local_maps,
         github_reviews=a.github_reviews,
         decision_notes=a.decision_notes,
         link_history=local and cfg.get("ranking") == "continuity",
