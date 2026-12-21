@@ -154,6 +154,7 @@ describe('resolveOpenAICompatConfig', () => {
     ['inference', 'https://api.inference.net/v1', 'deepseek-v4.1-flash-1017'],
     ['cheaper-inference', 'https://api.cheaperinference.com/v1', 'gpt-5.4-mini'],
     ['atlara', 'https://api.atlara.ai/v1', 'DeepSeek-V4.1-Flash'],
+    ['bullmodel', 'https://api.bullmodel.com/v1', 'deepseek-v4.1-flash'],
   ])('resolves %s with its hosted endpoint and default model', (id, baseUrl, defaultModel) => {
     process.env.CLAUDE_MEM_OPENAI_COMPAT_PRESET = id;
     process.env.CLAUDE_MEM_OPENAI_COMPAT_API_KEY = 'fixture-preset-key';

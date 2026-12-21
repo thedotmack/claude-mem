@@ -41,6 +41,7 @@ export const OPENAI_COMPAT_PRESET_OPTIONS: readonly OpenAICompatPresetOption[] =
   { id: 'ruapi', label: 'RuAPI (ruapi.ai)', baseUrl: 'https://www.ruapi.ai/v1', defaultModel: 'deepseek-flash' },
   { id: 'inference', label: 'Inference.net (inference.net)', baseUrl: 'https://api.inference.net/v1', defaultModel: 'deepseek-v4.1-flash-1017' },
   { id: 'atlara', label: 'Atlara (atlara.ai)', baseUrl: 'https://api.atlara.ai/v1', defaultModel: 'DeepSeek-V4.1-Flash' },
+  { id: 'bullmodel', label: 'BullModel (bullmodel.com)', baseUrl: 'https://api.bullmodel.com/v1', defaultModel: 'deepseek-v4.1-flash' },
   { id: 'cheaper-inference', label: 'Cheaper Inference', baseUrl: 'https://api.cheaperinference.com/v1', defaultModel: 'gpt-5.4-mini' },
   { id: 'deepseek', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', defaultModel: 'deepseek-chat' },
   { id: 'qwencloud', label: 'QwenCloud (qwencloud.com)', baseUrl: 'https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1', defaultModel: 'qwen3.8-flash', note: 'A key works only in the region it was created in. The default endpoint is Singapore; keys from another region need that region\'s Base URL.' },
