@@ -175,6 +175,20 @@ async function verify(browser, width, bundle) {
     assert.equal(await page.locator("[data-save-preferences]").count(), 0);
   }
   await tab("Decisions");
+  await page.selectOption("#decisionMode", "elsewhere");
+  assert.equal(
+    await page.locator("#decisionResults [data-decision]").count(),
+    0,
+  );
+  await page.selectOption("#decisionMode", "matched");
+  assert.equal(
+    await page.locator("#decisionResults [data-decision]").count(),
+    1,
+  );
+  assert.match(
+    await page.locator("#decisionDetail .locationCheck").innerText(),
+    /1 of 1 paths/,
+  );
   await page.selectOption("#decisionMode", "why");
   await page.fill("#decisionSearch", "pagination duplicate");
   const result = page.locator("#decisionResults [data-decision]");

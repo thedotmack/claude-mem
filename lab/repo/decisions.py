@@ -6,6 +6,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from episodes import SENSITIVE, anchors
+from indexer import safe as safe_path
 from lessons import eligible as eligible_title
 from practice import PRIVATE
 from profile_graph import identifier
@@ -108,6 +109,33 @@ def details(m, titles):
     }
 
 
+def check_locations(c, item, root):
+    """Check selected paths against the index and local file metadata, without reading content."""
+    item["indexed"] = []
+    item["matched"] = []
+    if not root:
+        return
+    for name in item["paths"]:
+        row = c.execute(
+            "select stamp from files where root=? and path=?", (root, name)
+        ).fetchone()
+        if not row:
+            continue
+        item["indexed"].append(name)
+        if item["origin"] != "selected":
+            continue
+        try:
+            rel = Path(name)
+            if not safe_path(Path(root), rel):
+                continue
+            st = (Path(root) / rel).lstat()
+            stamp = f"{st.st_mtime_ns}:{st.st_size}:{st.st_ino}"
+            if row[0] in (stamp, stamp + ":v2"):
+                item["matched"].append(name)
+        except (OSError, RuntimeError):
+            continue
+
+
 class Decisions:
     """A bounded, explicit extension to the local report. No prompt-time reader."""
 
@@ -117,14 +145,29 @@ class Decisions:
         self.by_project = Counter()
         self.available = 0
 
-    def observe(self, project, ref, at, session, kind, title, names):
+    def observe(
+        self,
+        project,
+        ref,
+        at,
+        session,
+        kind,
+        title,
+        names,
+        *,
+        checkout=None,
+        origin="selected",
+    ):
+        # An origin is evidence about the recording location. It never enrolls a checkout.
+        if origin not in ("linked", "sibling", "selected"):
+            return
         # All paths must have passed the report's scope and privacy checks.
         if not session or not 1 <= len(names) <= 12:
             return
         if not all(eligible(Path(p)) and Path(p).suffix for p in names):
             return
         for path in names:
-            records = self.by_path[project, path]
+            records = self.by_path[project, checkout, path]
             records[session] = max(records.get(session, ()), (at, ref, kind))
         if kind != "decision" or not eligible_title(title):
             return
@@ -132,12 +175,14 @@ class Decisions:
         if self.by_project[project] >= PER_PROJECT or len(self.rows) >= MAX_TOTAL:
             return
         self.by_project[project] += 1
-        self.rows.append((project, ref, at, session, title, sorted(names)))
+        self.rows.append(
+            (project, ref, at, session, title, sorted(names), checkout, origin)
+        )
 
     def finish(self, m, projects, stage):
-        notes = details(m, {ref: title for _, ref, _, _, title, _ in self.rows})
+        notes = details(m, {row[1]: row[4] for row in self.rows})
         decisions = []
-        for project, ref, at, sid, title, names in self.rows:
+        for project, ref, at, sid, title, names, checkout, origin in self.rows:
             key = projects[project]["key"]
             subject = "observation/" + str(ref)
             item = {
@@ -146,7 +191,19 @@ class Decisions:
                 "at": at,
                 "title": title,
                 "paths": names,
+                "origin": origin,
             }
+            if stage and checkout:
+                stage.add(
+                    "observation",
+                    ref,
+                    subject,
+                    "reported in checkout",
+                    checkout,
+                    sid,
+                    at,
+                    basis=origin,
+                )
             if ref in notes:
                 item["note"] = notes[ref]
                 if stage:
@@ -171,12 +228,16 @@ class Decisions:
                         ref,
                         subject,
                         "mentions path",
-                        identifier("file", key + "/" + path),
+                        identifier("file", key + "/" + path)
+                        if origin == "selected"
+                        else identifier("checkout-file", str(checkout) + "/" + path),
                         sid,
                         at,
                         basis="file",
                     )
-                for other, (stamp, oid, kind) in self.by_path[project, path].items():
+                for other, (stamp, oid, kind) in self.by_path[
+                    project, checkout, path
+                ].items():
                     if stamp <= at or other == sid:
                         continue
                     seen.add(other)
@@ -200,7 +261,7 @@ class Decisions:
                         "observation/" + str(oid),
                         other,
                         stamp,
-                        basis="same path",
+                        basis="same checkout and path",
                     )
             decisions.append(item)
         return {"available": self.available, "items": decisions}

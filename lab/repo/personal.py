@@ -331,6 +331,7 @@ def gather(
     shared=None,
     routes=None,
     decision_notes=False,
+    representatives=None,
 ):
     from functools import lru_cache
 
@@ -341,6 +342,7 @@ def gather(
 
     decisions = Decisions() if decision_notes and titles else None
     decision_files = defaultdict(set)
+    example_roots = {}
     ineligible = set()
     aliases = aliases or {}
     lookup = {**aliases, **roots}
@@ -478,7 +480,11 @@ def gather(
         elif os.path.isabs(path) and (i := match(path)) is not None:
             files[oid].add(i)
             if titles or shared:
-                file = os.path.relpath(path, locate(path, allowed))
+                location = locate(path, allowed)
+                file = os.path.relpath(path, location)
+                if titles and example_roots.setdefault(oid, location) != location:
+                    # A reason or outcome must not span two linked checkouts.
+                    ineligible.add(oid)
                 if decisions:
                     if (
                         safe(file)
@@ -623,22 +629,45 @@ def gather(
                 file = examples.get((next(iter(targets)), oid))
                 if file:
                     example = (file, title)
+            checkout = example_roots.pop(oid, None)
             if (
                 decisions
                 and example
+                and checkout
                 and oid not in ineligible
                 and oid not in unresolved
             ):
+                project = next(iter(targets))
+                origin = (
+                    "linked"
+                    if checkout in aliases
+                    else "sibling"
+                    if representatives and representatives.get(project) != checkout
+                    else "selected"
+                )
                 decisions.observe(
-                    next(iter(targets)),
+                    project,
                     oid,
                     ts,
                     ids[mid],
                     kind,
                     title,
                     decision_files.pop(oid, ()),
+                    checkout=identifier("checkout", checkout),
+                    origin=origin,
                 )
-            insight.observe(ids[mid], num, ts, oid, targets, kind, example=example)
+            insight.observe(
+                ids[mid],
+                num,
+                ts,
+                oid,
+                targets,
+                kind,
+                example=example
+                if oid not in ineligible and oid not in unresolved
+                else None,
+                checkout=checkout,
+            )
         methods[method] += 1
         if stage and (kind in ("decision", "bugfix", "feature", "refactor") or targets):
             sid = ids.get(mid, "")
@@ -1424,6 +1453,9 @@ def build(
                     basis="sampled transcripts",
                 )
             snapshot_at = int(time.time() * 1000)
+            representatives = {
+                i: max(groups[k])[2] for i, k in enumerate(rows) if groups[k]
+            }
             stats = empty_history()
             status = "off"
             if use_memory:
@@ -1444,6 +1476,7 @@ def build(
                             shared,
                             routes=routes,
                             decision_notes=decision_notes,
+                            representatives=representatives,
                         )
                         if (
                             local_only
@@ -1482,9 +1515,6 @@ def build(
             ):
                 raise ValueError("Scope changed during refresh")
             if titles:
-                representatives = {
-                    i: max(groups[k])[2] for i, k in enumerate(rows) if groups[k]
-                }
                 for i, p in enumerate(projects):
                     if i not in representatives:
                         continue
@@ -1495,17 +1525,10 @@ def build(
                                 (representatives[i], claim[2]),
                             ).fetchone()
                             claim.append(bool(exists))
+                from decisions import check_locations
+
                 for item in stats.get("decisionHistory", {}).get("items", []):
-                    i = item["project"]
-                    item["indexed"] = [
-                        name
-                        for name in item["paths"]
-                        if i in representatives
-                        and c.execute(
-                            "select 1 from files where root=? and path=?",
-                            (representatives[i], name),
-                        ).fetchone()
-                    ]
+                    check_locations(c, item, representatives.get(item["project"]))
             stats["reviewScope"] = review_scope(graph)
             stats["recordChoices"] = {
                 str(ref): {"action": state, "at": at}

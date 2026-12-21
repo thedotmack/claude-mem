@@ -732,6 +732,7 @@ export function mountProfile(root, D, options = {}) {
               " · This session counts at most once. A contrary phrase takes precedence within the same session.</p></div>",
           )
           .join("") +
+        (decision ? "<p><small>" + decisionLocation(decision) + "</small></p>" : "") +
         (decision?.note
           ? "<blockquote>" +
             esc(decision.note.text) +
@@ -739,8 +740,8 @@ export function mountProfile(root, D, options = {}) {
             esc(decision.note.field) +
             ". Check the original context before relying on it.</small></p>"
           : "") +
-        (receipt.later?.length
-          ? "<p>Later reference to a shared path in a different session · " +
+        (receipt.later?.length && decision?.origin
+          ? "<p>Later use of this path in the same checkout · " +
             linked(receipt.later) +
             "</p>"
           : "") +
@@ -2227,7 +2228,16 @@ export function mountProfile(root, D, options = {}) {
       startWith;
     $("nav [data-tab=Decisions]").hidden = !D.decisionHistory;
     const activeDecision = (v) => edits[v.ref]?.action !== "hide",
-      laterVisible = (v) => v.later && edits[v.later.ref]?.action !== "hide";
+      laterVisible = (v) => v.origin && v.later && edits[v.later.ref]?.action !== "hide",
+      matchedReason = (v) => v.note && v.matched?.length && v.origin === "selected";
+    function decisionLocation(v) {
+      if (v.origin === "linked") return "Linked Git worktree · This record came from another checkout. Its files were not scanned for this view.";
+      if (v.origin === "sibling") return "Other indexed checkout · Verify the active version before reusing this decision.";
+      if (v.origin !== "selected") return "Recording checkout unverified · Rebuild this profile to compare paths.";
+      return v.matched?.length
+        ? "Selected checkout · " + n(v.matched.length) + " of " + n(v.paths.length) + " paths matched the indexed metadata when checked. This does not establish that the decision still applies."
+        : "Selected checkout · No referenced file could be verified against current index metadata.";
+    }
     function decisionView() {
       const subset = decisions.filter(activeDecision);
       return (
@@ -2245,16 +2255,19 @@ export function mountProfile(root, D, options = {}) {
           [
             "Possible reasons",
             n(subset.filter((v) => v.note).length),
-            "Wording in the same record",
+            n(subset.filter(matchedReason).length) + " with a matching local path",
           ],
           [
             "Later activity",
             n(subset.filter(laterVisible).length),
-            "Same path in a different session",
+            "Same checkout and path, different session",
           ],
         ]) +
         card(
           '<div class="tag">Historical decisions · Local only</div><h2>Why did we do it this way?</h2><p>Search a feature, project or path. These are recorded decisions, which may have changed. A later mention is a reason to check the current implementation.</p>' +
+            '<p id="checkoutBasis"><b>' +
+            n(subset.filter(v => v.origin === "linked" || v.origin === "sibling").length) +
+            ' from other checkouts.</b> Identical paths can refer to different code. The file map shows the selected checkout. Later activity requires the same recorded checkout.</p>' +
             '<div class="row"><label class="resumeControl">Search decisions<input id="decisionSearch" type="search" value="' +
             esc(decisionSearch) +
             '" placeholder="Feature, file or record number"></label>' +
@@ -2275,6 +2288,8 @@ export function mountProfile(root, D, options = {}) {
             [
               ["all", "All records"],
               ["why", "With a possible reason"],
+              ["matched", "Reason and matching local path"],
+              ["elsewhere", "From other checkouts"],
               ["later", "With later activity"],
               ["missing", "At least one path missing"],
             ]
@@ -2314,6 +2329,8 @@ export function mountProfile(root, D, options = {}) {
           return false;
         if (
           (decisionMode === "why" && !v.note) ||
+          (decisionMode === "matched" && !matchedReason(v)) ||
+          (decisionMode === "elsewhere" && v.origin !== "linked" && v.origin !== "sibling") ||
           (decisionMode === "later" && !laterVisible(v)) ||
           (decisionMode === "missing" && v.indexed.length === v.paths.length)
         )
@@ -2347,6 +2364,7 @@ export function mountProfile(root, D, options = {}) {
             " · " +
             esc(P[v.project].name) +
             (v.note ? " · Reason" : "") +
+            (v.origin === "linked" ? " · Worktree" : v.origin === "sibling" ? " · Other copy" : "") +
             "</small>" +
             esc(v.title) +
             "</span><b>→</b></button>",
@@ -2365,7 +2383,7 @@ export function mountProfile(root, D, options = {}) {
         esc(p.name) +
         "</div><h2>" +
         esc(v.title) +
-        "</h2>" +
+        "</h2><p class=locationCheck><small>" + decisionLocation(v) + "</small></p>" +
         (v.note
           ? "<h3>Possible reason</h3><blockquote>" +
             esc(v.note.text) +
@@ -2395,7 +2413,7 @@ export function mountProfile(root, D, options = {}) {
             n(late.sessions) +
             " other session" +
             (late.sessions === 1 ? "" : "s") +
-            " mentioned a listed file after this decision. The latest was a " +
+            " mentioned a listed path in this checkout after the decision. The latest was a " +
             esc(late.kind) +
             " record on " +
             esc(date(late.at / 1000)) +
@@ -2404,7 +2422,7 @@ export function mountProfile(root, D, options = {}) {
             "</code> " +
             cite("o" + late.ref) +
             ".</p>"
-          : "<p>No eligible later reference from another session in this sample.</p>") +
+          : "<p>No verified later reference from another session in this checkout.</p>") +
         "<p>" +
         go(v.project, "Inspect project") +
         ' <button class="tint" data-brief="' +
@@ -2465,7 +2483,7 @@ export function mountProfile(root, D, options = {}) {
           id: v.ref,
           day,
           at: v.at,
-          path: v.paths[0],
+          path: v.matched?.[0] || v.paths[0],
           kind: "decision",
           source:
             "Observation #" +
@@ -2473,6 +2491,7 @@ export function mountProfile(root, D, options = {}) {
             " · " +
             day +
             (v.note ? " · " + v.note.field : "") +
+            " · " + decisionLocation(v) +
             (v.indexed.length !== v.paths.length
               ? " · Check missing paths"
               : "") +
@@ -2480,11 +2499,11 @@ export function mountProfile(root, D, options = {}) {
           label:
             v.title +
             " · " +
-            v.paths[0] +
+            (v.matched?.[0] || v.paths[0]) +
             (v.note
               ? " · Possible reason from earlier memory · " + v.note.text
               : ""),
-          weight: v.indexed.length === v.paths.length ? 7 : 3,
+          weight: matchedReason(v) ? 8 : v.matched?.length ? 7 : 3,
         });
       }
       for (const [kind, list] of Object.entries(p.claims || {})) {

@@ -97,7 +97,9 @@ class Evidence:
         self.goals = []
         self.briefs = []
 
-    def observe(self, sid, turn, at, oid, projects, kind, *, example=None):
+    def observe(
+        self, sid, turn, at, oid, projects, kind, *, example=None, checkout=None
+    ):
         if not sid or not at or at > self.now:
             return
         if turn:
@@ -121,7 +123,9 @@ class Evidence:
                     else None
                 )
                 if outcome and not (outcome == "failure" and FIX.search(title)):
-                    self.results[i, sid, path].append((at, oid, outcome, title))
+                    self.results[i, sid, checkout, path].append(
+                        (at, oid, outcome, title)
+                    )
 
     def request(self, sid, turn, at, pid, topics, text):
         if not at or at > self.now:
@@ -262,7 +266,7 @@ class Evidence:
 
     def sequences(self, projects, stage):
         count = 0
-        for (i, sid, path), events in self.results.items():
+        for (i, sid, _, path), events in self.results.items():
             prior = None
             for at, ref, kind, title in sorted(events):
                 if kind == "failure":
@@ -286,7 +290,7 @@ class Evidence:
                         "observation/" + str(ref),
                         sid,
                         at,
-                        basis="same session, path and terms",
+                        basis="same session, checkout, path and terms",
                     )
                 prior = None
                 count += 1

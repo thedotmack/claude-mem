@@ -88,6 +88,29 @@ class Insights(unittest.TestCase):
         self.assertEqual(period(self.now, self.now - 14 * DAY), "prior")
         self.assertIsNone(period(self.now, self.now - 28 * DAY))
 
+    def test_reported_fix_requires_the_same_checkout(self):
+        self.e.observe(
+            1,
+            1,
+            self.at,
+            1,
+            {0},
+            "change",
+            example=("app.py", "Cursor pagination tests failed"),
+            checkout="first",
+        )
+        self.e.observe(
+            1,
+            1,
+            self.at + 1,
+            2,
+            {0},
+            "change",
+            example=("app.py", "Cursor pagination tests passed"),
+            checkout="second",
+        )
+        self.assertEqual(self.finish()["sequences"], 0)
+
     def test_followup_requires_bounded_repeated_topic(self):
         self.e.observe(
             1,

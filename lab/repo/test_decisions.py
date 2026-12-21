@@ -6,7 +6,7 @@ import unittest
 from contextlib import closing
 from unittest.mock import patch
 
-from decisions import Decisions, details, explanation
+from decisions import Decisions, check_locations, details, explanation
 from insights import citations
 from personal import build, gather
 from profile_graph import Staging, initialize
@@ -74,6 +74,121 @@ class DecisionEvidence(unittest.TestCase):
         [row] = result["items"]
         self.assertEqual(row["note"]["field"], "subtitle")
         self.assertEqual((row["later"]["ref"], row["later"]["sessions"]), (3, 1))
+
+    def test_same_path_in_another_worktree_is_separate_evidence(self):
+        d = Decisions()
+        d.observe(
+            0,
+            1,
+            NOW,
+            "x",
+            "decision",
+            TITLE,
+            {"app.py"},
+            checkout="checkout-a",
+            origin="linked",
+        )
+        d.observe(
+            0,
+            2,
+            NOW + 10,
+            "y",
+            "change",
+            WHY,
+            {"app.py"},
+            checkout="checkout-b",
+            origin="linked",
+        )
+        result = d.finish(self.m, [{"key": "left"}], None)
+        [row] = result["items"]
+        self.assertEqual(row["origin"], "linked")
+        self.assertNotIn("later", row)
+        self.assertNotIn("checkout-a", json.dumps(row))
+        d.observe(
+            0,
+            3,
+            NOW + 5,
+            "z",
+            "change",
+            WHY,
+            {"app.py"},
+            checkout="checkout-a",
+            origin="linked",
+        )
+        [row] = d.finish(self.m, [{"key": "left"}], None)["items"]
+        self.assertEqual(row["later"]["ref"], 3)
+        self.assertEqual(row["later"]["sessions"], 1)
+
+    def test_path_checks_do_not_validate_another_checkout_or_an_edited_file(self):
+        from pathlib import Path
+        import tempfile
+
+        with (
+            tempfile.TemporaryDirectory() as d,
+            closing(sqlite3.connect(":memory:")) as c,
+        ):
+            root = Path(d).resolve()
+            f = root / "app.py"
+            f.write_text("first")
+            st = f.lstat()
+            c.execute("create table files(root,path,stamp)")
+            c.execute(
+                "insert into files values(?,?,?)",
+                (str(root), "app.py", f"{st.st_mtime_ns}:{st.st_size}:{st.st_ino}:v2"),
+            )
+            item = {"paths": ["app.py"], "origin": "selected"}
+            check_locations(c, item, str(root))
+            self.assertEqual(item["matched"], ["app.py"])
+            item["origin"] = "sibling"
+            check_locations(c, item, str(root))
+            self.assertEqual(item["indexed"], ["app.py"])
+            self.assertEqual(item["matched"], [])
+            item["origin"] = "selected"
+            f.write_text("second")
+            check_locations(c, item, str(root))
+            self.assertEqual(item["matched"], [])
+            f.rename(root / "moved.py")
+            f.symlink_to(root / "moved.py")
+            check_locations(c, item, str(root))
+            self.assertEqual(item["matched"], [])
+
+    def test_distinct_worktree_roots_inside_one_project(self):
+        def rows():
+            project = dict(
+                key="one",
+                sessions=0,
+                evidence=[],
+                observations=0,
+                direct=0,
+                prior=0,
+                recent=0,
+            )
+            with patch("personal.time.time", return_value=NOW / 1000):
+                data = gather(
+                    self.m,
+                    [project],
+                    {"/repo": 0, "/copy": 0},
+                    set(),
+                    [],
+                    aliases={"/registered": 0},
+                    scoped=True,
+                    titles=True,
+                    decision_notes=True,
+                    representatives={0: "/repo"},
+                )
+            return data["decisionHistory"]["items"]
+
+        self.m.execute("update sdk_sessions set cwd='/registered' where id=1")
+        [item] = rows()
+        self.assertEqual(item["origin"], "linked")
+        self.assertNotIn("later", item)
+        self.assertNotIn("/registered", json.dumps(item))
+        self.m.execute("update sdk_sessions set cwd='/copy' where id=1")
+        [item] = rows()
+        self.assertEqual(item["origin"], "sibling")
+        self.assertNotIn("later", item)
+        self.m.execute("insert into observation_files values('/repo/adapter.py',1)")
+        self.assertEqual(rows(), [])
 
     def test_opt_in_provenance_and_retraction(self):
         with (
