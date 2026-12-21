@@ -236,11 +236,16 @@ function exclusionPhrase(text: string, phrase: string) {
   if (at < 0 || /\p{L}$/u.test(text.slice(0, at)) || /^\p{L}/u.test(text.slice(at + phrase.length))) return false;
   const exclusion = /\b(?:(?:excluded|omitted|disqualified) from|(?:was|were|is|are|been) (?:excluded|omitted|skipped|disqualified)|out of scope|already counted|duplicate of|repeat of)\b/iu.exec(phrase);
   if (!exclusion) return false;
-  // Look back within the same clause. A reason given after the predicate
-  // or a negative statement in another clause does not negate it.
-  const prefix = text.slice(0, at + exclusion.index).replace(/,\s*[^,;.?!\n]+,\s*$/u, ' ');
-  const clause = prefix.split(/[.!?;,:\n]|\b(?:but|and|because|although|while|whereas)\b/iu).at(-1)!;
-  return !/\b(?:not|never|no|without)\b|n['’]t\b/iu.test(clause);
+  // Accept a direct affirmative statement only. Never restart the negation
+  // check at punctuation, conjunctions, line breaks or parenthetical asides.
+  // A nominal "no" before an explicit contrast can refer to another subject.
+  const prefix = text.slice(0, at + exclusion.index);
+  if (/[?]|\b(?:if|unless|might|may|could|would|should|possibly|perhaps|allegedly|whether)\b/iu.test(text)) return false;
+  if (/\b(?:not|never|without|neither|nor|unconfirmed|unclear)\b|n['’]t\b/iu.test(prefix)) return false;
+  const subject = prefix.replace(/^[^,.;!?\n]+, but /iu, '');
+  if (/\bno\b/iu.test(subject)) return false;
+  const predicate = subject + exclusion[0];
+  return /^(?:[\p{L}\p{N}_-]+ ){1,6}(?:was|were|is|are|has been|have been) (?:excluded|omitted|skipped|disqualified|out of scope|already counted|(?:a )?(?:duplicate|repeat) of)\b/iu.test(predicate);
 }
 
 function sumBySource(reply: z.infer<typeof sumReply>, findings: Finding[], resultIds: number[], filtered: boolean) {
