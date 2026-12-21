@@ -22,6 +22,7 @@ import {
   ensureBun,
   runtimeFailureStage,
   installPluginDependencies,
+  verifyCriticalModules,
   provisionTreeSitterCli,
   writeInstallMarker,
   isInstallCurrent,
@@ -182,6 +183,7 @@ import { holdSpawnLock, SPAWN_LOCK_STALE_MS } from '../../shared/worker-spawn-ga
 import { readOwnedWorkerPidInfo, type PidInfo } from '../../supervisor/process-registry.js';
 import { isWorkerAutostartDisabled } from '../../shared/worker-autostart.js';
 import { isInstallRunByAutoUpdate } from '../../shared/auto-update-install-run.js';
+import { prepareAutoUpdateCache } from '../install/auto-update-cache.js';
 import { stripLegacyClaudeMemAliasUnlessSkipped } from './uninstall.js';
 import { detectInstalledIDEs } from './ide-detection.js';
 import { initialIDESelection } from './ide-detection.js';
@@ -1041,8 +1043,7 @@ async function applyLegacyBrowserEmail(selection: SetupInstallSelection, version
   }
 }
 
-export function copyPluginToMarketplace(): void {
-  const marketplaceDir = marketplaceDirectory();
+export function copyPluginToMarketplace(marketplaceDir = marketplaceDirectory()): void {
   const packageRoot = npmPackageRootDirectory();
 
   const attribution = readProjectAttribution(packageRoot);
@@ -1172,7 +1173,10 @@ export async function copyPluginToCache(version: string): Promise<void> {
   ensureDirectoryExists(cachePath);
   cpSync(sourcePluginDirectory, cachePath, { recursive: true, force: true });
   applyInstalledSkillSelection(cachePath);
+  await pruneAfterCaching(version);
+}
 
+async function pruneAfterCaching(version: string, previousVersion?: string | null): Promise<void> {
   // Prune superseded versions now that the new one has landed. Without this the
   // cache grew one directory per release forever, and every retained directory
   // stayed a runnable old-version worker source (#4105). The safe prune keeps
@@ -1184,7 +1188,7 @@ export async function copyPluginToCache(version: string): Promise<void> {
   // Pruning is housekeeping: it runs inside runTasks, before the sign-in/trial
   // step, so any failure (a corrupt installed_plugins.json, say) only warns.
   try {
-    const pruned = await prunePluginCacheSafely({ additionalProtectedVersions: [version] });
+    const pruned = await prunePluginCacheSafely({ additionalProtectedVersions: previousVersion ? [version, previousVersion] : [version] });
     if (pruned.retainedForLiveWorker) {
       log.info('Skipped cache prune: a worker is running but its version could not be read; retaining all versions.');
     } else if (pruned.removed.length > 0) {
@@ -1223,8 +1227,7 @@ function writeMarketplaceInstallMarkers(
  * confirmed ERESOLVE token, announced loudly. `--ignore-scripts` is the default
  * (v12.6.2 lesson: a transitive postinstall can hang the install).
  */
-async function runNpmInstallInMarketplace(summary: InstallSummary): Promise<void> {
-  const marketplaceDir = marketplaceDirectory();
+async function runNpmInstallInMarketplace(summary: InstallSummary, marketplaceDir = marketplaceDirectory()): Promise<void> {
   const packageJsonPath = join(marketplaceDir, 'package.json');
 
   if (!existsSync(packageJsonPath)) return;
@@ -2997,6 +3000,8 @@ export interface WorkerStopDeps {
   readOwnedWorker?: () => PidInfo | null;
   /** How long to wait for the spawn lock; defaults to the lock's staleness window. */
   spawnLockWaitMs?: number;
+  /** A prepared automatic update must still own the switch before stopping a worker. */
+  assertInstallUnchanged?: () => void;
 }
 
 /**
@@ -3025,6 +3030,7 @@ export async function overwriteWithWorkerStopped(
     releaseSpawnLock = await holdSpawnLock(deps.spawnLockWaitMs ?? INSTALL_SPAWN_LOCK_WAIT_MS);
   }
   if (!releaseSpawnLock) {
+    if (deps.assertInstallUnchanged) throw new Error('Another launcher holds the spawn lock. Leaving the installation alone.');
     // Only a holder that keeps refreshing the lock (another install running
     // now) gets here. Aborting is not an option before sign-in, so overwrite
     // and say how to recover if a worker started from the half-copied files.
@@ -3036,6 +3042,7 @@ export async function overwriteWithWorkerStopped(
     }, summary);
   }
   try {
+    deps.assertInstallUnchanged?.();
     await requireWorkerStopped(port, 'pre-overwrite', summary, deps);
     await overwrite();
   } finally {
@@ -3652,12 +3659,24 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   const needsMarketplace = browserSetup || selectedIDEs.length > 0;
 
   if (!resumeSetup) {
+    const prepared = needsMarketplace && !browserSetup && options.update && isInstallRunByAutoUpdate()
+      ? await prepareAutoUpdateCache(version, summary, log, copyPluginToMarketplace, async (directory, bunVersion) => {
+          await runNpmInstallInMarketplace(summary, directory);
+          verifyCriticalModules(directory, { staged: true });
+          writeMarketplaceInstallMarkers(directory, version, bunVersion, 'not-required');
+        })
+      : null;
     const tasks: TaskDescriptor[] = [
       {
         title: 'Caching plugin version',
         task: async (message) => {
           message(`Caching v${version}...`);
-          await copyPluginToCache(version);
+          if (prepared) {
+            applyInstalledSkillSelection(pluginCacheDirectory(version));
+            await pruneAfterCaching(version, prepared.previousVersion);
+          } else {
+            await copyPluginToCache(version);
+          }
           return `Plugin cached (v${version}) ${styleText('green', 'OK')}`;
         },
       },
@@ -3665,13 +3684,13 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
         title: 'Setting up runtime (first install can take ~30s)',
         task: async (message) => {
           message('Checking Bun…');
-          const { version: bunVersion } = await ensureBun(summary);
+          const bunVersion = prepared?.bunVersion ?? (await ensureBun(summary)).version;
           // Since v17.5 the built-in vector index no longer launches Chroma/uvx.
           // Optional Python skills can install uv themselves; never gate core onboarding on it.
           const uvVersion = 'not-required';
           installedBunVersion = bunVersion;
           const cacheDir = pluginCacheDirectory(version);
-          if (!isInstallCurrent(cacheDir, version)) {
+          if (!prepared && !isInstallCurrent(cacheDir, version)) {
             const { bunPath } = await ensureBun();
             const stopHeartbeat = startHeartbeat(message, 'Installing plugin dependencies (bun install)…');
             try {
@@ -3692,7 +3711,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
           } finally {
             stopTreeSitterHeartbeat();
           }
-          writeInstallMarker(join(marketplaceDirectory(), 'plugin'), version, bunVersion, uvVersion);
+          if (!prepared) writeInstallMarker(join(marketplaceDirectory(), 'plugin'), version, bunVersion, uvVersion);
           message('Placing the claude-mem hook launcher on PATH…');
           const launcherStatus = placeHookLauncherOnPath(cacheDir, summary);
           return `Runtime ready (Bun ${bunVersion}) ${styleText('green', 'OK')}\n  ${launcherStatus}`;
@@ -3704,14 +3723,14 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
       {
         title: 'Registering marketplace',
         task: async () => {
-          registerMarketplace();
+          if (!prepared) registerMarketplace();
           return `Marketplace registered ${styleText('green', 'OK')}`;
         },
       },
       {
         title: 'Registering plugin',
         task: async () => {
-          registerPlugin(version);
+          if (!prepared) registerPlugin(version);
           return `Plugin registered ${styleText('green', 'OK')}`;
         },
       },
@@ -3730,11 +3749,15 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
         title: 'Copying plugin files to marketplace',
         task: async (message) => {
           message('Copying to marketplace directory...');
-          copyPluginToMarketplace();
+          if (prepared) {
+            prepared.publish(registerMarketplace, () => registerPlugin(version));
+          } else {
+            copyPluginToMarketplace();
+          }
           return `Plugin files copied ${styleText('green', 'OK')}`;
         },
       });
-      tasks.push({
+      if (!prepared) tasks.push({
         title: 'Installing marketplace dependencies',
         task: async (message) => {
           // runNpmInstallInMarketplace throws InstallAbortError on a real
@@ -3759,7 +3782,13 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     }
 
     if (needsMarketplace) {
-      await overwriteWithWorkerStopped(getSetting('CLAUDE_MEM_WORKER_PORT'), summary, () => runTasks(tasks));
+      try {
+        await overwriteWithWorkerStopped(getSetting('CLAUDE_MEM_WORKER_PORT'), summary, () => runTasks(tasks), {
+          assertInstallUnchanged: prepared?.assertUnchanged,
+        });
+      } finally {
+        prepared?.dispose();
+      }
     } else {
       await runTasks(tasks);
     }
