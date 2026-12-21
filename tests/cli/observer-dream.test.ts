@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { dreamFromArchive } from '../../src/cli/observer-dream.js';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
-import { readArchivedTurn, readArchiveSeries, saveArchivedTurn } from '../../src/services/sqlite/transcript-archive.js';
+import { readArchivedTurn, readArchiveSeries, saveArchivedTurn, saveMetaObservation, searchArchivedEvents } from '../../src/services/sqlite/transcript-archive.js';
 
 let dir: string, dbPath: string, settingsPath: string;
 let store: SessionStore;
@@ -319,7 +319,8 @@ it('stops at one page and resumes explicitly without seeing any event twice', as
 
 it('changes the observation rule, ranks new findings and counts distinct participants with evidence', async () => {
   const id = store.storeObservation('memory-builds', 'builds', {
-    title: 'Two cats, Pip and Lou', type: 'discovery', subtitle: null, narrative: null, facts: [],
+    title: 'Two cats, Pip and Lou', type: 'discovery', subtitle: null, narrative: null,
+    facts: ['Two animals in view.', '<private>Never replay this.</private>'],
     concepts: [], files_read: [], files_modified: [],
   }, 1).id;
   const captions = ['Lou slept beside a glass bead.', 'Pip batted the glass bead.', 'Pip chased it again.'];
@@ -348,6 +349,11 @@ it('changes the observation rule, ranks new findings and counts distinct partici
   const report = await dreamFromArchive([...args, '--question', question, '--dynamic', '--apply'], {
     dbPath, settingsPath, observer, embeddings,
   });
+  expect(JSON.parse(observe.mock.calls[0][1]).sources[0].observations).toMatchObject([
+    { id, facts: ['Two animals in view.'] },
+  ]);
+  expect(JSON.stringify(observe.mock.calls)).not.toContain('Never replay this.');
+  expect(observe.mock.calls[1][1]).not.toContain('Two animals in view.');
   expect(JSON.parse(observe.mock.calls[1][1]).lens).toBe(lens);
   expect(embeddings.embedQuery).toHaveBeenCalledWith(question);
   expect(embeddings.embedDocuments).toHaveBeenCalledWith(findings.map(f => f.text));
@@ -394,4 +400,154 @@ it('honors the exclusion of the checkout it was asked about, not the process dir
   settings({ CLAUDE_MEM_EXCLUDED_PROJECTS: process.cwd() });
   expect(await run()).toMatchObject({ preview: true, events: 4 });
   await expect(dreamFromArchive(args, { dbPath, settingsPath, observer, checkoutPath: process.cwd() })).rejects.toThrow('excluded');
+});
+
+// Only the local model is scripted. Each question opens a new reader, so reuse
+// must come from committed, indexed evidence and cannot depend on chat state.
+it('adds deployment facts, narrows a clarification and joins saved actions to quantities without replay', async () => {
+  saveArchivedTurn(store.db, { sessionDbId, promptNumber: 1, events: [
+    { role: 'user', text: 'Roll both services.' },
+    { role: 'tool_use', toolName: 'Deploy', toolUseId: 'a', text: 'roll --all' },
+    { role: 'tool_result', toolName: 'Deploy', toolUseId: 'a', text: 'Atlas restarted 7 workers. Operator Kai.' },
+    { role: 'tool_result', toolName: 'Deploy', toolUseId: 'a', text: 'Hera restarted 13 workers. Operator Atlas. Zone west.' },
+  ] });
+  const [, , atlas, hera] = readArchivedTurn(store.db, scope()).events;
+  const indexed = () => searchArchivedEvents(store.db, { projects: ['builds'], query: 'rollout' });
+  expect(indexed()).toEqual([]);
+  args.push('--dynamic', '--apply', '--save', '--question');
+  const request = (i: number) => JSON.parse(observe.mock.calls[i][1]);
+  const countPlan = { lens: 'Workers restarted per service', terms: ['rollout'], sumUnit: 'workers' };
+  const counts = [atlas, hera].map(({ eventId, text }) => ({
+    text: 'Rollout: ' + text.split('.')[0], evidence: [{ eventId, quote: text.split('.')[0] }], sourceObservationIds: [],
+  }));
+  observe.mockResolvedValueOnce(JSON.stringify(countPlan))
+    .mockResolvedValueOnce(JSON.stringify([...counts, counts[0]]))
+    .mockResolvedValueOnce(JSON.stringify({
+      answer: 'Use the supplied values', matched: [0, 1], quantities: [
+        { eventId: atlas.eventId, quantity: 7, matched: [0] },
+        { eventId: hera.eventId, quantity: 13, matched: [1] },
+      ],
+    }));
+  expect(await run('How many workers restarted in total?')).toMatchObject({
+    count: 20, calls: 3, newFindingIndexes: [0, 1], reusedIds: [],
+  });
+  expect(request(0).prior).toEqual([]);
+  expect(indexed().map(hit => hit.eventId).sort()).toEqual([atlas.eventId, hera.eventId].sort());
+  const initial = readArchivedTurn(store.db, scope()).metaObservations;
+  expect(initial).toHaveLength(2);
+
+  observe.mockClear();
+  const action = { text: 'Atlas operated the Hera rollout',
+    evidence: [{ eventId: hera.eventId, quote: 'Hera restarted 13 workers. Operator Atlas.' }], sourceObservationIds: [] };
+  observe.mockResolvedValueOnce(JSON.stringify({
+    lens: 'Identify the operator, not the service', terms: ['operator'], revisitEventIds: [hera.eventId],
+  })).mockResolvedValueOnce(JSON.stringify([action]))
+    .mockResolvedValueOnce(JSON.stringify({ answer: action.text, matched: [2] }));
+  const clarification = await run('By Atlas I mean the operator. Did Atlas roll Hera?');
+  expect(clarification).toMatchObject({ revisitedEventIds: [hera.eventId], newFindingIndexes: [2], calls: 3 });
+  expect(request(0).prior).toHaveLength(2);
+  expect(JSON.stringify(request(0))).not.toContain('Zone west');
+  expect(request(1).events).toEqual([hera]);
+  const saved = readArchivedTurn(store.db, scope()).metaObservations;
+  expect(saved).toHaveLength(3);
+  for (const note of initial) expect(saved).toContainEqual(note);
+
+  observe.mockClear();
+  observe.mockResolvedValueOnce(JSON.stringify({ ...countPlan, filtered: true, revisitEventIds: [] }))
+    .mockImplementationOnce(async (_, json) => {
+      const { candidates } = JSON.parse(json);
+      const matched = candidates.filter((row: { sourceEventIds: number[] }) =>
+        row.sourceEventIds.includes(hera.eventId)).map((row: { index: number }) => row.index);
+      expect(matched).toHaveLength(2);
+      return JSON.stringify({ answer: 'One qualifying rollout', matched,
+        quantities: [{ eventId: hera.eventId, quantity: 13, matched }] });
+    });
+  expect(await run('How many workers restarted on the service Atlas operated?')).toMatchObject({
+    count: 13, calls: 2, revisitedEventIds: [], newFindingIndexes: [],
+  });
+  expect(observe).toHaveBeenCalledTimes(2);
+  expect(JSON.stringify(observe.mock.calls)).not.toContain('Zone west');
+  expect(readArchivedTurn(store.db, scope()).metaObservations).toEqual(saved);
+  store.db.query('DELETE FROM user_prompts WHERE session_db_id = ?').run(sessionDbId);
+  expect(indexed()).toEqual([]);
+});
+
+it('keeps cross-turn notes out of a narrower question and refuses out-of-range extraction', async () => {
+  saveArchivedTurn(store.db, { sessionDbId, promptNumber: 2, events: [{ role: 'assistant', text: 'Recovered.' }] });
+  const first = readArchivedTurn(store.db, scope()).events[2].eventId;
+  const second = readArchivedTurn(store.db, { ...scope(), promptNumber: 2 }).events[0].eventId;
+  saveMetaObservation(store.db, { projects: ['builds'], text: 'Timeout followed by recovery',
+    sourceEventIds: [first, second], sourceObservationIds: [] });
+  expect(readArchivedTurn(store.db, scope()).metaObservations).toHaveLength(1);
+  observe.mockResolvedValueOnce(JSON.stringify({ ...plan, revisitEventIds: [second] }));
+  await expect(run('--dynamic', '--question', 'Which connection failed?', '--apply', '--save')).rejects.toThrow();
+  expect(observe).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(observe.mock.calls[0][1]).prior).toEqual([]);
+  expect(JSON.stringify(observe.mock.calls)).not.toContain('Timeout followed by recovery');
+});
+
+it('revisits an unrecorded turn for a total and withholds incomplete, duplicated or foreign quantities', async () => {
+  const first = readArchivedTurn(store.db, scope()).events[2].eventId;
+  const prior = saveMetaObservation(store.db, { projects: ['builds'], text: '1 connection failure',
+    sourceEventIds: [first], sourceObservationIds: [] });
+  saveArchivedTurn(store.db, { sessionDbId, promptNumber: 2, events: [
+    { role: 'tool_result', toolName: 'Connect', text: '12 more timeouts' },
+  ] });
+  const second = readArchivedTurn(store.db, { ...scope(), promptNumber: 2 }).events[0].eventId;
+  const a = { eventId: first, quantity: 1, matched: [0] };
+  const b = { eventId: second, quantity: 12, matched: [1] };
+  args.push('--to', '2', '--question', 'How many connections failed?', '--dynamic', '--apply');
+  for (const [quantities, count] of [
+    [[a], null],
+    [[a, b, b], null],
+    [[a, { ...b, quantity: 2 }], null],
+    [[{ ...a, matched: [0, 1] }, b], null],
+    [[a, b], 13],
+  ] as const) {
+    observe.mockResolvedValueOnce(JSON.stringify({ ...plan, sumUnit: 'failures', revisitEventIds: [] }))
+      .mockResolvedValueOnce(JSON.stringify([{
+        text: '12 more failures', evidence: [{ eventId: second, quote: '12 more timeouts' }], sourceObservationIds: [],
+      }]))
+      .mockResolvedValueOnce(JSON.stringify({ answer: 'A total', matched: quantities.flatMap(q => q.matched), quantities }));
+    expect(await run()).toMatchObject({ revisitedEventIds: [second], reusedIds: [prior.id], count });
+  }
+  expect(readArchivedTurn(store.db, { ...scope(), promptNumber: 2 }).metaObservations).toEqual([]);
+});
+
+it('stops if a saved fact is deleted after planning even though the transcript still exists', async () => {
+  const { eventId } = readArchivedTurn(store.db, scope()).events[2];
+  const note = saveMetaObservation(store.db, { projects: ['builds'], text: 'Connection failure',
+    sourceEventIds: [eventId], sourceObservationIds: [] });
+  observe.mockImplementationOnce(async (_, json) => {
+    expect(JSON.parse(json).prior).toEqual([note]);
+    store.db.query('DELETE FROM transcript_meta WHERE id = ?').run(note.id);
+    return JSON.stringify({ ...plan, revisitEventIds: [] });
+  });
+  await expect(run('--question', 'Did the connection fail?', '--dynamic', '--apply', '--save')).rejects.toThrow('changed');
+  expect(observe).toHaveBeenCalledTimes(1);
+  expect(readArchivedTurn(store.db, scope()).metaObservations).toEqual([]);
+});
+
+it('never saves an invented amount supported only by an unrelated exact quote', async () => {
+  observe.mockResolvedValueOnce(JSON.stringify({ ...plan, sumUnit: 'failures' }))
+    .mockResolvedValueOnce(JSON.stringify([{ ...finding(), text: '19 failures' }]));
+  expect(await run('--dynamic', '--question', 'How many connections failed?', '--apply', '--save')).toMatchObject({
+    coverageComplete: false, calls: 2, answer: null, count: null, findings: [],
+  });
+  expect(readArchivedTurn(store.db, scope()).metaObservations).toEqual([]);
+});
+
+it('withholds a total when a second tool result in the same turn has no finding', async () => {
+  saveArchivedTurn(store.db, { sessionDbId, promptNumber: 1, events: [
+    { role: 'tool_result', toolName: 'Connect', text: 'East saw 6 failures' },
+    { role: 'tool_result', toolName: 'Connect', text: 'West saw 8 failures' },
+  ] });
+  const { eventId, text } = readArchivedTurn(store.db, scope()).events[0];
+  observe.mockResolvedValueOnce(JSON.stringify({ ...plan, sumUnit: 'failures' }))
+    .mockResolvedValueOnce(JSON.stringify([{ text, evidence: [{ eventId, quote: text }], sourceObservationIds: [] }]))
+    .mockResolvedValueOnce(JSON.stringify({
+      answer: 'Six', matched: [0], quantities: [{ eventId, quantity: 6, matched: [0] }],
+    }));
+  expect(await run('--dynamic', '--question', 'How many failures across all regions?', '--apply'))
+    .toMatchObject({ answer: null, count: null });
 });

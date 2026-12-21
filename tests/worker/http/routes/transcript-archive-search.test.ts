@@ -147,6 +147,60 @@ describe('Layer 3 local recall on an ordinary search miss', () => {
     expect(page.metaObservations).toEqual([note]);
   });
 
+  it('reuses a separately saved finding through MemSearch without sending event text again', async () => {
+    saveArchivedTurn(store.db, { sessionDbId, promptNumber: 1, events: [
+      { role: 'tool_result', toolName: 'Read', toolUseId: 'x', text: 'apricot failed (exit 27)' },
+    ] });
+    const { eventId } = (await search()).transcriptEvents[0];
+    const text = 'The apricot job returned exit code 27';
+    const prompts: string[] = [];
+    const ollama = express();
+    ollama.use(express.json());
+    ollama.get('/api/tags', (_, res) => res.json({ models: [{ name: 'fixture' }] }));
+    ollama.post('/api/show', (_, res) => res.json({ model_info: { 'general.architecture': 'fixture' } }));
+    ollama.post('/api/generate', (req, res) => {
+      prompts.push(req.body.prompt);
+      const { prior, events } = JSON.parse(req.body.prompt);
+      const output = prior
+        ? { lens: 'Check the exit code', terms: ['exit'], revisitEventIds: prior.length ? [] : [eventId] }
+        : events ? [{ text, evidence: [{ eventId, quote: 'exit 27' }], sourceObservationIds: [] }]
+          : { answer: text, matched: [0] };
+      res.json({ done: true, response: JSON.stringify(output) });
+    });
+    const listener = ollama.listen(0, '127.0.0.1');
+    await new Promise<void>(resolve => listener.once('listening', resolve));
+    const previous = process.env.OLLAMA_HOST;
+    try {
+      process.env.OLLAMA_HOST = 'http://127.0.0.1:' + (listener.address() as { port: number }).port;
+      const scope = { sessionDbId, from: 1, question: 'What exit code did the job return?' };
+      expect(await (await preview(scope)).json()).toMatchObject({ calls: 0 });
+      const first = await (await preview({ ...scope, apply: true })).json() as any;
+      expect(first).toMatchObject({ calls: 3, answer: text, revisitedEventIds: [eventId], newFindingIndexes: [0] });
+      expect(prompts).toHaveLength(3);
+      expect((await search({ query: 'code' })).transcriptEvents).toBeUndefined();
+      const { sourceEventIds, sourceObservationIds } = first.findings[0];
+      const saved = await fetch(base + '/api/transcript/meta', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ project: options.project, text: first.findings[0].text, sourceEventIds, sourceObservationIds }),
+      });
+      expect(saved.status).toBe(200);
+      const note = await saved.json() as { id: number };
+      expect((await search({ query: 'code' })).transcriptEvents[0].metaObservation).toEqual(note);
+      prompts.length = 0;
+      const second = await preview({ ...scope, question: 'Which status did apricot report?', apply: true });
+      expect(await second.json()).toMatchObject({
+        answer: text, calls: 2, reusedIds: [note.id], revisitedEventIds: [], newFindingIndexes: [],
+      });
+      expect(prompts).toHaveLength(2);
+      expect(prompts.join('')).not.toContain('apricot failed');
+      expect(store.db.query('SELECT COUNT(*) AS n FROM transcript_meta').get()).toEqual({ n: 1 });
+    } finally {
+      if (previous === undefined) delete process.env.OLLAMA_HOST;
+      else process.env.OLLAMA_HOST = previous;
+      await new Promise<void>(resolve => listener.close(() => resolve()));
+    }
+  });
+
   it('previews, searches and saves findings from a project merged into the requested one', async () => {
     store.storeObservation('memory', options.project, {
       type: 'discovery', title: 'Logs', subtitle: null, narrative: 'No details', facts: [],
