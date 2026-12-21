@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { panelOutcome } from '../../src/cli/wrapped-panel';
+import failures from '../../plugin/skills/2026/scripts/panel-failures.json';
 
 test('only native display and action results count as impressions', () => {
   for (const value of ['', 'skip', 'ready', 'error', 'private prompt', 'open\nthread']) {
@@ -109,6 +110,56 @@ test('delivery reports use closed codes, one visible outcome, and the same anony
   } finally {
     server.stop(true);
     rmSync(home,{recursive:true,force:true});
+  }
+});
+
+test('helper diagnostics retain the delivery outcome, accept only fixed categories and recheck consent', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'helper-telemetry-'));
+  const events: any[] = [];
+  const server = Bun.serve({
+    hostname: '127.0.0.1', port: 0,
+    async fetch(req) { events.push(await req.json()); return new Response('ok'); },
+  });
+  try {
+    const entry = join(import.meta.dir, '../../src/cli/wrapped-panel.ts');
+    const categories = Object.values(failures);
+    const proc = Bun.spawn([process.execPath, '--no-env-file', '-e', `
+      import { runWrappedPanel, reportDelivery } from ${JSON.stringify(entry)};
+      const args = ['Claude','/2026','PRIVATE','12345 memories','','prepare'];
+      const fail = category => runWrappedPanel(args, async (_, note, onFailure) => {
+        onFailure(category);
+        return 'helper_failed';
+      });
+      const categories = ${JSON.stringify(categories)};
+      for (const category of categories) await fail(category);
+      await fail('PRIVATE stdout stderr /Users/PRIVATE');
+      await fail({ message: 'PRIVATE' });
+      await reportDelivery(args, 'not_foreground', categories[0]);
+      await runWrappedPanel(args, async (_, note, onFailure) => {
+        note('visible', 'dual');
+        onFailure(categories[0]);
+        return 'helper_failed';
+      });
+      await runWrappedPanel(args, async (_, note, onFailure) => {
+        onFailure(categories[0]);
+        process.env.DO_NOT_TRACK = '1';
+        return 'helper_failed';
+      });
+      await fail(categories[0]);
+      await reportDelivery(args, 'helper_failed', categories[0]);
+    `], { env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home, CLAUDE_MEM_DATA_DIR: home,
+      CLAUDE_MEM_TELEMETRY_KEY: 'fake', CLAUDE_MEM_TELEMETRY_HOST: server.url.origin } });
+    expect(await proc.exited).toBe(0);
+    expect(events.every(e => e.event === 'wrapped_2026_delivery')).toBe(true);
+    expect(events.map(e => [e.properties.outcome, e.properties.error_category])).toEqual([
+      ...categories.map(category => ['helper_failed', category]),
+      ['helper_failed', undefined], ['helper_failed', undefined], ['not_foreground', undefined], ['visible', undefined],
+    ]);
+    expect(events.slice(0, -1).every(e => e.properties.wrapped_layout === undefined)).toBe(true);
+    expect(JSON.stringify(events)).not.toMatch(/PRIVATE|12345 memories|stdout|stderr|helper-telemetry-/);
+  } finally {
+    server.stop(true);
+    rmSync(home, { recursive: true, force: true });
   }
 });
 

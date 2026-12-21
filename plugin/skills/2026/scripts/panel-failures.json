@@ -1,0 +1,11 @@
+{
+  "runnerSpawn": "runner_spawn",
+  "nativeSpawn": "native_spawn",
+  "wpfLoad": "wpf_load",
+  "wpfLayout": "wpf_layout",
+  "wpfWindow": "wpf_window",
+  "startupTimeout": "startup_timeout",
+  "earlyExit": "early_exit",
+  "emptyReply": "empty_reply",
+  "invalidReply": "invalid_reply"
+}
