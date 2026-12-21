@@ -2,6 +2,7 @@
 import type { EventHandler, NormalizedHookInput, HookResult } from '../types.js';
 import { spoolHookEvent } from '../spool-hook-event.js';
 import { logger } from '../../utils/logger.js';
+import { redactJsonStrings } from '../../utils/redaction.js';
 import { HOOK_EXIT_CODES } from '../../shared/hook-constants.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
 import { shouldTrackProject } from '../../shared/should-track-project.js';
@@ -49,7 +50,7 @@ export const fileEditHandler: EventHandler = {
       return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
     }
 
-    const toolInput = { filePath, edits };
+    const toolInput = redactJsonStrings({ filePath, edits });
     const toolResponse = { success: true };
 
     // The file edit is a write: in server runtime it must reach the server, not
