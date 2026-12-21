@@ -40,6 +40,7 @@ type NativePanel = (
 // paths, per-session IDs or counts cross this boundary.
 const checkResults = new Set([
   'no_database', 'stopped', 'cooldown', 'not_due', 'text_only', 'text_pending',
+  'fallback_offered', 'context_full',
   'in_flight', 'stats_pending', 'stats_failed', 'empty', 'unavailable',
   'suppressed', 'not_visible', 'no_window', 'not_foreground', 'helper_failed', 'superseded',
 ]);

@@ -59,12 +59,17 @@ Check Claude Code and Codex in a terminal and in their desktop coding sessions.
 2. If a background startup never showed a panel, try the first invitation
    again at compaction. After a visible welcome, check compaction after 24 hours.
    All hosts using the same local data directory share four opportunities at most,
-   one per rolling day. A temporary reservation prevents concurrent
-   panels. Native delivery counts only a visible panel or a user action.
-   A skipped window releases the reservation. A crashed helper expires after
-   75 seconds. A text-only invitation still counts on fallback hosts.
-   The hook line beside a native panel follows the same schedule, even
-   if the panel never becomes visible.
+   one per rolling day. A native panel and a text invitation share one
+   reservation. The hook no longer prints a second menu beside a panel.
+   A visible panel, a native action or an issued text invitation uses a turn.
+   Menu lines issued by older versions still count. When both a line and a
+   panel used the same turn, the later time sets the cooldown.
+   A background window or an ambiguous failure leaves the turn available
+   for a native retry. A crashed helper's reservation expires after 75 seconds.
+   When a process or dependency definitely failed before display, the next
+   eligible hook within six hours can issue that reminder as text instead.
+   It rechecks local history, preferences and dismissal before claiming.
+   The command follows the current host, even after switching clients.
    After the welcome and optional compact reminder, follow-ups
    are eligible on days three and seven. Missed slots are skipped.
 3. Click the memory count to show keyboard hints on the buttons. Press Enter with the field empty
@@ -135,9 +140,21 @@ Checks exclude filtered projects and opt-outs. A check alone does not
 establish eligibility. Installer completions use a different ID from
 worker updates and popups. Keep those counts separate.
 
+`text_only` records a regular hook message. `fallback_offered` records a
+message issued after a confirmed failure before display. Neither proves
+that the host displayed the text. Neither counts as a visible panel or
+joins the layout comparison. `context_full` means the hook could not
+reserve 512 bytes for a text message. That check leaves the response and
+reminder budget intact. A native panel can still launch independently.
+
 For `outcome=helper_failed`, newer clients can include a fixed `error_category`.
 `runner_spawn` means the hook could not start the detached helper.
 `native_spawn` means the helper could not start the native process.
+On Windows the packaged script sends a startup signal and waits for a
+fixed acknowledgement before loading WPF. A silent exit with code 1 before
+this handshake is `wpf_start`. It confirms that the panel could not have
+appeared. It does not identify the cause. The launcher keeps the system's
+script policy and ignores error text.
 On Windows, `wpf_load`, `wpf_layout` and `wpf_window` identify a failure while
 loading WPF, constructing the layout or preparing the window before display.
 `startup_timeout` means the 20-second startup timer expired. `early_exit`

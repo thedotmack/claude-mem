@@ -88,21 +88,25 @@ test('delivery reports use closed codes, one visible outcome, and the same anony
       mkdirSync(lock);
       setTimeout(() => rmdirSync(lock), 25);
       await reportDelivery(args,'cooldown');
+      await reportDelivery(args,'context_full');
+      await reportDelivery(args,'fallback_offered');
       await reportDelivery(args,'PRIVATE');
       await runWrappedPanel(args,async()=> 'no_window');
       await runWrappedPanel(args,async()=> 'PRIVATE');
       await runWrappedPanel(args,async(_,note)=>{ note('visible','single'); note('visible','single'); await Bun.sleep(60); note('thread','single'); return 'not_visible'; });
       process.env.DO_NOT_TRACK='1';
+      await reportDelivery(args,'fallback_offered');
       await runWrappedPanel(args,async()=> 'not_foreground');
       await reportDelivery(args,'empty');
     `], { env: { PATH:process.env.PATH, HOME:home, USERPROFILE:home, CLAUDE_MEM_DATA_DIR:home,
       CLAUDE_MEM_TELEMETRY_KEY:'fake',CLAUDE_MEM_TELEMETRY_HOST:server.url.origin }});
     expect(await proc.exited).toBe(0);
     expect(events.map(e=>[e.event, e.properties.outcome])).toEqual([
-      ['wrapped_2026_delivery','cooldown'], ['wrapped_2026_delivery','no_window'], ['wrapped_2026_delivery','visible'],
+      ['wrapped_2026_delivery','cooldown'], ['wrapped_2026_delivery','context_full'], ['wrapped_2026_delivery','fallback_offered'],
+      ['wrapped_2026_delivery','no_window'], ['wrapped_2026_delivery','visible'],
       ['wrapped_2026_popup_shown','support_x'],
     ]);
-    expect(events.slice(2).map(e=>e.properties.wrapped_layout)).toEqual(['single','single']);
+    expect(events.map(e=>e.properties.wrapped_layout)).toEqual([undefined,undefined,undefined,undefined,'single','single']);
     expect(events[0].properties.wrapped_layout).toBeUndefined();
     expect(events.every(e=>e.properties.delivery_version==='v2')).toBe(true);
     expect(new Set(events.map(e=>e.distinct_id)).size).toBe(1);
