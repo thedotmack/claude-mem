@@ -62,3 +62,57 @@ Status reports early and late halves, observed tool calls, available model ident
 Compare learning with static to estimate extra value from earlier sessions. Compare static with current to estimate the value of file hints. Mean token reduction uses measured sessions. Tokens per confirmed task include failed sessions and require complete usage and known outcomes in that arm. Provider-message IDs are deduplicated, including available child logs, and the four categories are input, output, cache creation and cache read. Counts reflect volume, not billed dollars. Missing logs, abrupt exits, delayed child work, changed working directories and hook timeouts can leave incomplete observations. Model and task mix may vary. The study is exploratory and shared history can cause spillover across arms. At roughly 33 sessions per arm, small differences are inconclusive.
 
 The index contains private paths and symbol metadata. The ledger stores pseudonymous session, checkout and path keys, hashed topics, file fingerprints, usage, model names and review metadata. The topic hashes can be guessed. Keep local data private. The pilot reads transcripts locally and does not upload them. Returned relative paths and declaration names can reach the model provider through normal prompt processing.
+
+## Ten-start rehearsal across working folders
+
+A conversation can start in an organizing folder that has no commits. The actual work may happen in another checkout. The optional rehearsal records possible Git revisions before the request, then uses existing file associations during offline review to identify which checkout was involved. Later file evidence is a label for review only. It must never route the assistant in a comparison.
+
+This is a separate local measurement. It changes no prompts, makes no model calls, does not alter the existing study and never counts a startup as a completed task. It supports Claude Code CLI and Codex on a POSIX host with Git and a compatible Python already installed.
+
+### Prepare and inspect
+
+Use a trusted source checkout. Choose one exact opening folder with a Git marker and one to eight permitted work checkouts. The opening folder can be an uncommitted repository. The paths and their filesystem identities belong to this specific selection. The check never discovers additional folders automatically.
+
+```sh
+umask 077
+.venv/bin/python lab/repo/handoff_starts.py prepare /absolute/start /absolute/project-a /absolute/project-b
+runner="$HOME/.claude-mem-lab/handoff-starts/handoff_starts.py"
+.venv/bin/python -I -B "$runner" check
+.venv/bin/python -I -B "$runner" status
+```
+
+Preparation creates a user-private directory, a fixed copy of the runner and scope helper, a private folder list with a random key, and an empty SQLite file. It neither installs a hook nor enables recording. The check reports how many candidate revisions are currently available and how long the Git checks took. It writes no startup record.
+
+### Opt in to the clients you use
+
+Only after reviewing the selection and the fixed local code, add a **SessionStart** command group with matcher `startup` and a two-second timeout in the desired host. Append the group without moving existing hooks. Use stable absolute paths to the Python interpreter and the private runner. Substitute the appropriate final argument for each client.
+
+```sh
+/absolute/python3 -I -B /absolute/path/to/handoff_starts.py hook claude
+/absolute/python3 -I -B /absolute/path/to/handoff_starts.py hook codex
+```
+
+See the [Claude Code hook reference](https://code.claude.com/docs/en/hooks#sessionstart) for user settings and [Codex hook review](https://developers.openai.com/codex/hooks/#review-and-trust-hooks) for the user hooks file and host trust. Review the exact Codex command in `/hooks`. A local enable flag cannot grant host trust. Then enable the reviewed copy and start a fresh session.
+
+```sh
+.venv/bin/python -I -B "$runner" enable
+.venv/bin/python -I -B "$runner" status
+# Run the following from the source checkout for a read-only assessment
+.venv/bin/python lab/repo/handoff_review.py
+```
+
+Recording stops at ten distinct starts **total** or 14 days after enablement, whichever comes first. The first launch at the exact opening folder can check all selected targets. A launch in an approved target checks that target alone. Other nested repositories, changed folder identities, excluded checkouts, resumes, forks, explicit subagents and a recall pause cannot supply a revision. An unmarked automated launch can still appear. Review identity and independence separately.
+
+The small start record contains a keyed session identifier, the client, folder number, two timestamps and candidate Git revisions or missing values. It contains no prompt, command, file contents, transcript or tool output. The Git time budget is 800 ms across candidates and 220 ms per invocation. A busy machine can miss a start. A nonempty Git status, an unresolved head, a timeout or a changed revision yields no candidate. Even a clean status cannot establish ignored files, dependencies, runtime state or subsequent edits. Verify the environment separately before replay.
+
+### Interpret or stop
+
+Read the two clients separately. The offline check uses existing session IDs, folder and file associations, event timing, prompt numbers and agent markers from the configured local store. It never selects prompt bodies. It requires a matched launch, a first main request recorded after the check within a day, no earlier recorded tool action and one eligible destination in the first turn within an hour. It requires absolute file associations, refuses mixed or unselected labels and checks that the corresponding earlier Git object remains locally available. A missing receipt, stale assignment, deleted path, different client, unsupported schema or missing observation can prevent a match.
+
+`with_base` is a count of leads for independent review. It says nothing about decision relevance, grading, token savings or success. Freeze the original request, earlier evidence, settings and acceptance rubric separately before an isolated comparison. Never combine these counts with the three-arm trial.
+
+```sh
+.venv/bin/python -I -B "$runner" disable
+```
+
+Remove only the command groups added for this rehearsal in the respective clients. Disablement and automatic expiry stop recording. They retain the private selection and metadata for review. Remove that dedicated directory separately to forget the rehearsal after removing its hooks. Installed copies remain fixed across source updates. Nothing in this workflow replays observer inputs.

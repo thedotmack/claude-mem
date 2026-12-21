@@ -1,0 +1,218 @@
+"""Offline first-turn attribution for the opt-in start receipts.
+
+Read times, identifiers and file associations. No prompt or tool bodies, no
+inference, no edits. Future file evidence is a label only, never a model input.
+"""
+
+import json
+import sqlite3
+import time
+from collections import defaultdict
+from contextlib import closing
+from pathlib import Path
+
+import handoff_starts as starts
+from attribution import evaluation
+from scope import denied, eligible, exclusions, recorded_path
+from signals import memory
+
+HOUR = 3600000
+
+
+def stamp(column):
+    # All column names passed here are literals in this module.
+    return f"(case when {column}<1000000000000 then {column}*1000 else {column} end)"
+
+
+def first_request(c, sid, captured, until):
+    rows = c.execute(
+        f"""select prompt_number,{stamp("created_at_epoch")},submitted_by_agent_id
+        from user_prompts where session_db_id=? order by 2,id limit 2""",
+        (sid,),
+    ).fetchall()
+    if not rows:
+        return
+    number, at, agent = rows[0]
+    if (
+        agent
+        or not number
+        or not at
+        or not captured <= at < min(until, captured + 24 * HOUR)
+    ):
+        return
+    stop = min(at + HOUR, until)
+    if len(rows) == 2:
+        if not rows[1][1] or rows[1][0] == number:
+            return
+        stop = min(stop, rows[1][1])
+    prior = c.execute(
+        f"""select 1 from tool_uses where session_db_id=?
+        and {stamp("created_at_epoch")}<? limit 1""",
+        (sid, at),
+    ).fetchone()
+    if not prior and stop > at:
+        return number, at, stop
+
+
+def target_index(plan, raw, patterns):
+    path = recorded_path(None, raw)
+    if not path or denied(path, patterns):
+        return
+    p = Path(path)
+    if not any(p.is_relative_to(r[0]) for r in plan["paths"][1:]):
+        return
+    try:
+        if p.is_symlink():
+            return
+        target = starts.root_index(plan, str(p.parent))
+    except (ValueError, OSError, RuntimeError):
+        return
+    if target and eligible(p.relative_to(plan["paths"][target][0])):
+        return target
+
+
+def actual_target(c, mid, turn, plan, patterns):
+    """A missing, excluded, ambiguous or out-of-scope association is inconclusive."""
+    if (
+        not mid
+        or c.execute(
+            "select count(*) from sdk_sessions where memory_session_id=?", (mid,)
+        ).fetchone()[0]
+        != 1
+    ):
+        return
+    number, begin, end = turn
+    when = stamp("o.created_at_epoch")
+    result = None
+    for position, (path, project) in enumerate(
+        c.execute(
+            f"""select f.path,o.project from observations o
+            join observation_files f on f.observation_id=o.id
+            where o.memory_session_id=? and o.prompt_number=?
+            and coalesce(o.agent_id,'')='' and coalesce(o.occurrence_count,1)=1
+            and {when}>? and {when}<? limit 257""",
+            (mid, number, begin, end),
+        )
+    ):
+        if position >= 256 or denied(project or "", patterns) or evaluation(project):
+            return
+        index = target_index(plan, path, patterns)
+        if not index or (result and result != index):
+            return
+        result = index
+    return result
+
+
+def sessions(c, plan, tickets, patterns):
+    matches = defaultdict(list)
+    if not tickets:
+        return matches
+    low = min(row[2] for row in tickets.values()) - HOUR
+    high = max(row[3] for row in tickets.values()) + 24 * HOUR
+    for sid, uid, mid, root, project, client in c.execute(
+        """select id,content_session_id,memory_session_id,cwd,project,coalesce(platform_source,'claude')
+        from sdk_sessions where (started_at_epoch>=? and started_at_epoch<?)
+            or (started_at_epoch>=? and started_at_epoch<?)""",
+        (low, high, low / 1000, high / 1000),
+    ):
+        if client not in starts.CLIENTS or not isinstance(uid, str) or not uid:
+            continue
+        ticket = starts.key(plan, client, uid)
+        if ticket not in tickets:
+            continue
+        if (
+            client != tickets[ticket][0]
+            or not root
+            or denied(project or "", patterns)
+            or evaluation(project, root)
+            or c.execute(
+                "select count(*) from sdk_sessions where content_session_id=? and coalesce(platform_source,'claude')=?",
+                (uid, client),
+            ).fetchone()[0]
+            != 1
+        ):
+            continue
+        try:
+            if starts.root_index(plan, root) == tickets[ticket][1]:
+                matches[ticket].append((sid, mid))
+        except (ValueError, OSError, RuntimeError):
+            continue
+    return matches
+
+
+def inspect(base=starts.BASE):
+    plan, version = starts.selection(base)
+    patterns = exclusions()
+    until = starts.now()
+    output = {
+        name: {
+            "starts": 0,
+            "matched_sessions": 0,
+            "first_requests": 0,
+            "one_target": 0,
+            "with_base": 0,
+        }
+        for name in starts.CLIENTS
+    }
+    with closing(
+        sqlite3.connect((base / starts.LEDGER).as_uri() + "?mode=ro", uri=True)
+    ) as c:
+        tickets = {
+            k: (client, idx, beg, cap, json.loads(raw))
+            for k, client, idx, beg, cap, raw in c.execute(
+                "select id,client,origin,started,captured,revisions from starts limit ?",
+                (starts.LIMIT,),
+            )
+        }
+    if not tickets:
+        return output
+    with closing(memory()) as c:
+        c.execute("begin")
+        matches = sessions(c, plan, tickets, patterns)
+        for ticket, (client, idx, beg, cap, revisions) in tickets.items():
+            if cap < beg or not starts.same(plan["paths"][idx]):
+                continue
+            totals = output[client]
+            totals["starts"] += 1
+            if len(matches[ticket]) != 1:
+                continue
+            sid, mid = matches[ticket][0]
+            totals["matched_sessions"] += 1
+            turn = first_request(c, sid, cap, until)
+            if not turn:
+                continue
+            totals["first_requests"] += 1
+            target = actual_target(c, mid, turn, plan, patterns)
+            if not target:
+                continue
+            totals["one_target"] += 1
+            oid = revisions[target - 1]
+            path = plan["paths"][target]
+            if (
+                isinstance(oid, str)
+                and starts.OID.fullmatch(oid.encode())
+                and starts.same(path)
+                and starts.git(path[0], time.monotonic() + 0.22, "cat-file", "-t", oid)
+                == b"commit\n"
+            ):
+                totals["with_base"] += 1
+    if starts.selection(base)[1] != version or exclusions() != patterns:
+        raise ValueError("Selection changed during review")
+    return output
+
+
+if __name__ == "__main__":
+    try:
+        print(json.dumps(inspect(), indent=2))
+    except (
+        OSError,
+        RuntimeError,
+        ValueError,
+        TypeError,
+        KeyError,
+        IndexError,
+        sqlite3.Error,
+    ):
+        raise SystemExit(
+            "Check the start receipts, selected folders and local history."
+        ) from None
