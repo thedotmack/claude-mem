@@ -452,9 +452,13 @@ Run `.venv/bin/python -m unittest discover -s lab/repo -p test_decisions.py` for
 
 ### Resume a task and correct the evidence
 
-Open **Resume** in the private dashboard to search one project and choose evidence for a fresh-session brief. The draft starts empty, accepts up to six items, and stays on the page. It can include private project names, paths, record IDs and filtered assertions. Review it before copying. The separate working-preference brief omits project details unless added to a personal note.
+Open **Memory → Profile → Resume**. Choose **Local workspace** if both profiles are available. Pick a project with file history. Under **“Continue where we left off.”**, select a record to see its file, date, role and source ID. Select **Inspect** for the evidence. Choosing an example leaves the draft and saved choices alone. The file list is a sample from the last scan. Live recall checks the current file and original source again. Separately approved titles or decisions can add context.
 
-In **Memory → Profile → Projects → Past work linked by file**, select a workspace record, choose **Pin for next session**, then **Save pin**. A future request to continue in this checkout can use the verified file if continuity is enabled. A portfolio cannot supply a pin. **Hide record** withholds that observation from personal recall after you save it. The current snapshot can contain earlier references until the next build. **Overview → Record choices** lists pending and saved actions. Choose **Reset** and save to remove one.
+Choose **Pin for next session** and **Save pin** to keep that record. With local preview only, the pin is available to the preview command and automatic recall stays off. When several pins are valid for a checkout, the most recently saved one takes priority. The portfolio can help you prepare a brief but cannot supply a pin.
+
+Use the topic search to choose evidence for a fresh-session brief. The draft starts empty, accepts up to six items, and stays on the page. It can include private project names, paths, record IDs and filtered assertions. Review it before copying. The separate working-preference brief omits project details unless added to a personal note.
+
+The same controls are in **Projects → Past work linked by file**. **Hide record** withholds that observation from personal recall after you save it. The current snapshot can contain earlier references until the next build. **Overview → Record choices** lists pending and saved actions. Choose **Reset** and save to remove one.
 
 For an offline copy, export the review in **Overview**, import it into the same local profile and refresh. The importer checks the profile identifier, observation time and any newer viewer correction. Browser drafts, downloaded files and original Claude-Mem rows remain separate.
 

@@ -71,6 +71,7 @@ function ProfileContent({ snapshot }: { snapshot: Snapshot }) {
       };
       return mountProfile(root, snapshot.profile, {
         integrated: true,
+        delivery: snapshot.progress?.mode,
         navigation: {
           current() {
             const route = parseViewRoute(window.location.hash);

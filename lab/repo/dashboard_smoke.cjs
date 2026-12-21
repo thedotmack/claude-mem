@@ -237,6 +237,26 @@ async function verify(browser, width, bundle) {
   await detail.locator("[data-start]").click();
   assert.equal(await page.locator(".resumeBox:checked").count(), 1);
   assert.match(await page.inputValue("#resumeOutput"), /duplicate entries/);
+  const beforePin = await page.inputValue("#resumeOutput");
+  await page.selectOption("#pinExample", "1");
+  assert.equal(await page.locator("#pinExamplePath").innerText(), "adapter.py");
+  assert.equal(await page.locator("#pinExampleData").isVisible(), false);
+  await page.locator("#pinFields summary").click();
+  assert.equal(await page.locator("#pinExampleData").isVisible(), true);
+  const pin = JSON.parse(await page.locator("#pinExampleData").textContent());
+  assert.deepEqual(pin, {
+    record: 1,
+    date: new Date(snapshot.profile.citations.o1.at).toISOString().slice(0, 10),
+    path: "adapter.py",
+    basis: "decision",
+  });
+  assert.equal(await page.inputValue("#resumeOutput"), beforePin);
+  if (bundle) {
+    await page.locator('#pinFields [data-state="pin"]').click();
+    await page.locator("#pinFields [data-cancel-record]").click();
+    assert.equal(edits.length, 2);
+    assert.equal(page.url(), address + "#/profile/resume");
+  }
   await fits();
   await page.fill("#resumeQuery", "unmatched_zzz");
   assert.equal(await page.inputValue("#resumeOutput"), "");

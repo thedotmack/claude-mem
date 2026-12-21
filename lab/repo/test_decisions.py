@@ -120,8 +120,8 @@ class DecisionEvidence(unittest.TestCase):
         self.assertEqual(row["later"]["sessions"], 1)
 
     def test_path_checks_do_not_validate_another_checkout_or_an_edited_file(self):
-        from pathlib import Path
         import tempfile
+        from pathlib import Path
 
         with (
             tempfile.TemporaryDirectory() as d,
@@ -154,15 +154,15 @@ class DecisionEvidence(unittest.TestCase):
 
     def test_distinct_worktree_roots_inside_one_project(self):
         def rows():
-            project = dict(
-                key="one",
-                sessions=0,
-                evidence=[],
-                observations=0,
-                direct=0,
-                prior=0,
-                recent=0,
-            )
+            project = {
+                "key": "one",
+                "sessions": 0,
+                "evidence": [],
+                "observations": 0,
+                "direct": 0,
+                "prior": 0,
+                "recent": 0,
+            }
             with patch("personal.time.time", return_value=NOW / 1000):
                 data = gather(
                     self.m,
@@ -273,7 +273,16 @@ class DecisionEvidence(unittest.TestCase):
             with closing(db(home / "reports")) as index:
                 scan(index, root)
             (home / "reports" / "workspace.json").write_text(
-                json.dumps({"folders": [str(root)]})
+                json.dumps(
+                    {
+                        "folders": [str(root)],
+                        "ranking": "continuity",
+                        "profile": True,
+                        "profile_history": True,
+                        "memory": False,
+                        "recall": False,
+                    }
+                )
             )
             mem = home / ".claude-mem"
             mem.mkdir()

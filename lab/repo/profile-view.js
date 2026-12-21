@@ -1051,7 +1051,10 @@ export function mountProfile(root, D, options = {}) {
         saving = false;
         if (!listener.signal.aborted) {
           updateRecord(id, message);
-          if (tab === "Resume" && action === "hide") populateResume();
+          if (tab === "Resume" && !edits[id]) {
+            if (action === "hide") populateResume();
+            showPinExample(Number(id), message);
+          }
         }
       }
     }
@@ -2568,8 +2571,131 @@ export function mountProfile(root, D, options = {}) {
               )
               .join("") +
             '</select></label><label class="resumeControl">Find a topic or path<input type="search" placeholder="Search this project’s evidence" id="resumeQuery"></label></div>',
-        ) + '<div id="resumeBody"></div>'
+        ) + '<div id="pinPanel"></div><div id="resumeBody"></div>'
       );
+    }
+    // A local explanation of the four fields in continuity.packet's resume
+    // row. It never runs a prompt or assumes the snapshot is still current.
+    function showPinExample(preferred, message = "") {
+      const target = $("#pinPanel"),
+        project = P[resumeIndex];
+      if (!target || !D.localOnly || !D.fileHistory || !project) return;
+      const all = (project.matchedFiles || []).filter(([id, , , , , at]) => {
+        const source = D.citations?.["o" + id];
+        return (
+          Number.isSafeInteger(id) &&
+          id > 0 &&
+          source?.editable &&
+          source.via &&
+          source.at === at &&
+          source.projects?.includes(resumeIndex) &&
+          !isHidden(id)
+        );
+      });
+      const title =
+        '<div class="tag">Fresh session · File pin</div><h2>“Continue where we left off.”</h2>';
+      const mode =
+        options.delivery === "preview"
+          ? "Local preview only. Automatic recall is off."
+          : options.delivery === "continuity"
+            ? "Continuity can use a saved pin in this checkout."
+            : "This snapshot cannot verify live delivery.";
+      if (!all.length) {
+        show(
+          target,
+          card(
+            title +
+              "<p>" +
+              mode +
+              " There is no file-linked example for this selection. Use a draft below if you want to choose other evidence.</p>",
+          ),
+        );
+        return;
+      }
+      const saved = all.filter(([id]) => savedChoice(id) === "pin");
+      const current =
+        all.find(([id]) => id === preferred) ||
+        (saved.length === 1 ? saved[0] : undefined);
+      const choose =
+        '<div class="row"><label class="resumeControl">Preview a file from this checkout<select id="pinExample">' +
+        '<option value="">Choose a record</option>' +
+        all
+          .map(
+            ([id, , path]) =>
+              '<option value="' +
+              id +
+              '"' +
+              (id === current?.[0] ? " selected" : "") +
+              ">" +
+              (savedChoice(id) === "pin" ? "Pinned · " : "") +
+              esc(path) +
+              " · #" +
+              id +
+              "</option>",
+          )
+          .join("") +
+        "</select></label></div>";
+      const status =
+        "<p>" +
+        mode +
+        " " +
+        (!Object.values(D.recordChoices || {}).some((v) => v.action === "pin")
+          ? "No pin is saved. The request alone supplies no file from this feature."
+          : "The most recently saved valid pin in this checkout takes priority. This list shows a sample.") +
+        "</p>";
+      show(
+        target,
+        card(
+          title +
+            status +
+            choose +
+            '<div id="pinFields" aria-live="polite"></div>',
+        ),
+      );
+      const update = () => {
+        const id = Number($("#pinExample").value);
+        const row = all.find(([ref]) => ref === id);
+        if (!row) {
+          show(
+            $("#pinFields"),
+            "<p><small>Choosing a record here makes no changes and sends nothing to a model.</small></p>",
+          );
+          return;
+        }
+        const [, date, path, role, via, at] = row;
+        const fields = { record: id, date, path, basis: role };
+        const kind =
+          {
+            reference: "File reference",
+            decision: "Decision",
+            edit: "File edit",
+          }[role] || role;
+        show(
+          $("#pinFields"),
+          '<div class="line"><b>' +
+            (savedChoice(id) === "pin" ? "Saved pin" : "If you save this pin") +
+            '</b><p><code id="pinExamplePath">' +
+            esc(path) +
+            "</code></p><small>" +
+            esc(kind) +
+            " · " +
+            esc(date) +
+            " · Record #" +
+            id +
+            "</small>" +
+            recordControls(id, at, true) +
+            '<details><summary>Show the four context fields</summary><code id="pinExampleData">' +
+            esc(JSON.stringify(fields)) +
+            "</code></details><small>" +
+            (via === "parent"
+              ? "The parent session title stays private. "
+              : "") +
+            "This preview uses a snapshot. A live request checks the current file and original source. Stale evidence can be skipped. Separately approved decisions or titles can add context.</small></div>",
+        );
+        if (preferred === id && message) updateRecord(id, message);
+      };
+      $("#pinExample").onchange = update;
+      update();
     }
     function resumeItems(p) {
       const items = [];
@@ -2854,10 +2980,9 @@ export function mountProfile(root, D, options = {}) {
           ? "There is no independently checked build or test outcome here. "
           : "") +
         "A recorded change or a similar file cannot establish that a task succeeded, shipped, or remains your priority.</p>" +
-        "<p>For automatic recall, pin a record under Past work linked by file in an enrolled workspace. " +
-        (options.saveRecord
-          ? "Choose Save pin beside that record. Continuity must also be enabled."
-          : "Then export and import the review from Overview.") + "</p>";
+        (D.localOnly && D.fileHistory
+          ? "<p>The draft and the file pin are independent. Pinning never sends draft text.</p>"
+          : "<p>To try automatic recall, use an enrolled local workspace with continuity and file-linked history.</p>");
       show($("#resumeBody"),grid(card(first), card(second)));
       const collect = () => {
         const chosen = [...root.querySelectorAll(".resumeBox:checked")].map(
@@ -3788,9 +3913,11 @@ export function mountProfile(root, D, options = {}) {
         $("#resumeIndex").onchange = (e) => {
           resumeIndex = Number(e.target.value);
           $("#resumeQuery").value = "";
+          showPinExample();
           populateResume();
         };
         $("#resumeQuery").oninput = populateResume;
+        showPinExample();
         populateResume();
       }
       if ($("#seePatterns"))
