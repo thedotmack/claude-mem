@@ -246,12 +246,12 @@ export async function startGeneratorWithProvider(
   let failureBooked = false;
   // Setup exits bypass ordinary error accounting. Count actual failed
   // starts without reporting any error text, paths or request details.
-  function recordSetupFailure(): void {
+  const recordSetupFailure = (): void => {
     if (disableResume) return;
     telemetryBuffer.record('session_compressed', session.sessionDbId, {
       provider, outcome: 'error', error_category: 'setup_required',
     });
-  }
+  };
   // Set when the catch decided this paused session resumes on its own: at
   // once on the Anthropic plan after a cmem fallback, or after a rate limit's
   // Retry-After. The finally schedules it.
