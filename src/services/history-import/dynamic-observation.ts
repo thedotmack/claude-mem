@@ -221,12 +221,15 @@ function supportedAmounts(item: Finding | MetaObservation, originals: Map<number
   return stated.every(n => Number.isSafeInteger(n) && item.sourceEventIds.some(id => originals.get(id)?.has(n)));
 }
 
-// Neither a partial word nor a phrase lifted from a positive quantity
-// can justify omitting it from a total. Require a nonnumeric finding.
+// Numbers can identify a source. Require the cited phrase itself to
+// establish exclusion, not just describe a subset of a positive result.
+// Fail closed on ambiguous wording, including a negated exclusion.
 function exclusionPhrase(text: string, phrase: string) {
-  if (amounts(text).length || (phrase.match(/\p{L}+/gu)?.length ?? 0) < 2) return false;
+  if (amounts(phrase).length || (phrase.match(/\p{L}+/gu)?.length ?? 0) < 2) return false;
   const at = text.indexOf(phrase);
-  return at >= 0 && !/\p{L}$/u.test(text.slice(0, at)) && !/^\p{L}/u.test(text.slice(at + phrase.length));
+  if (at < 0 || /\p{L}$/u.test(text.slice(0, at)) || /^\p{L}/u.test(text.slice(at + phrase.length))) return false;
+  if (/\b(?:not|never|no|without)\b|n['’]t\b/iu.test(text)) return false;
+  return /\b(?:(?:excluded|omitted|disqualified) from|(?:was|were|is|are|been) (?:excluded|omitted|skipped|disqualified)|out of scope|already counted|duplicate of|repeat of)\b/iu.test(phrase);
 }
 
 function sumBySource(reply: z.infer<typeof sumReply>, findings: Finding[], resultIds: number[], filtered: boolean) {

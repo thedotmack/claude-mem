@@ -715,3 +715,27 @@ it('allows a trailing pronoun in an action finding but never uses it as a verifi
   });
   expect(readArchivedTurn(store.db, scope()).metaObservations).toHaveLength(1);
 });
+
+it('accepts a numbered exclusion but not a negated exclusion or an adjective describing a counted group', async () => {
+  for (const [text, qualifier, count] of [
+    ['Attempt 2 was excluded from the run.', 'excluded from the run', 14],
+    ['Attempt 2 was not excluded from the run.', 'excluded from the run', null],
+    ['Attempt 2 processed 8 excluded jobs.', 'excluded jobs', null],
+  ] as const) {
+    saveArchivedTurn(store.db, { sessionDbId, promptNumber: 1, events: [
+      { role: 'tool_result', text: 'Atlas processed 14 jobs.' },
+      { role: 'tool_result', text },
+    ] });
+    const events = readArchivedTurn(store.db, scope()).events;
+    const findings = events.map(({ eventId, text }) => ({
+      text, evidence: [{ eventId, quote: text }], sourceObservationIds: [],
+    }));
+    observe.mockResolvedValueOnce(JSON.stringify({ ...plan, sumUnit: 'jobs' }))
+      .mockResolvedValueOnce(JSON.stringify({ findings }))
+      .mockResolvedValueOnce(JSON.stringify({ quantities: [
+        { eventId: events[0].eventId, quantity: 14, matched: [0] },
+        { eventId: events[1].eventId, quantity: null, matched: [1], qualifier },
+      ] }));
+    expect(await run('--dynamic', '--apply', '--question', 'How many jobs were processed?')).toMatchObject({ count });
+  }
+});
