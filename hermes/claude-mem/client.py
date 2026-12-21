@@ -5,7 +5,7 @@ Standard library only, so the plugin installs into any Hermes without pip.
 Settings resolve the way every claude-mem integration resolves them: an
 environment variable wins, then ``settings.json`` in the claude-mem data
 directory (``CLAUDE_MEM_DATA_DIR``, default ``~/.claude-mem``), then claude-mem's own
-default. With ``CLAUDE_MEM_RUNTIME=server`` and a server URL, API key and project
+default. Hosted credentials and routing come only from Hermes secret scope. With ``CLAUDE_MEM_RUNTIME=server`` and a server URL, API key and project
 id, notes go to the hosted server's ``/v1`` API; otherwise to the local worker.
 
 Nothing here raises to the caller. Every request has a timeout, and three
@@ -286,14 +286,19 @@ class Config:
         if runtime not in ("server", "server-beta"):
             return cls(worker_base, excluded_projects=excluded)
 
-        def pick(key: str) -> str:
-            return setting(settings, key, "", environ) or setting(
-                settings, key.replace("CLAUDE_MEM_SERVER_", "CLAUDE_MEM_SERVER_BETA_"), "", environ)
-
-        # Like the other integrations, a server selection missing any of its
-        # three settings falls back to the worker.
-        return cls(worker_base, pick("CLAUDE_MEM_SERVER_URL"), pick("CLAUDE_MEM_SERVER_API_KEY"),
-                   pick("CLAUDE_MEM_SERVER_PROJECT_ID"), excluded,
+        # Resolve this active Hermes profile before creating the sender thread.
+        # Never send a scoped key to an endpoint supplied by shared settings.
+        try:
+            from agent.secret_scope import get_secret
+        except ImportError:
+            return cls("", excluded_projects=excluded)
+        url, key, project = (
+            (get_secret("CLAUDE_MEM_SERVER_" + suffix) or "").strip()
+            for suffix in ("URL", "API_KEY", "PROJECT_ID")
+        )
+        if not (url and key and project):
+            return cls("", excluded_projects=excluded)
+        return cls(worker_base, url, key, project, excluded,
                    setting(settings, "CLAUDE_MEM_SKIP_TOOLS", "", environ))
 
 
@@ -485,7 +490,7 @@ class ClaudeMemClient:
     def _excluded(self, cwd: str) -> bool:
         # Checked here as well as by the worker, so nothing from an excluded
         # checkout leaves Hermes, whichever runtime is selected.
-        return is_project_excluded(cwd, self.config.excluded_projects)
+        return (not self.config.worker_base and not self.config.server) or is_project_excluded(cwd, self.config.excluded_projects)
 
     def _session(self, session_id: str) -> Session:
         session = self._sessions.get(session_id)

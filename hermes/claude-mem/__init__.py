@@ -25,6 +25,7 @@ from typing import Any, Dict, List, Optional
 from agent.memory_provider import MemoryProvider
 
 from .client import ClaudeMemClient
+from .removed import filter_context, suppress
 
 PROVIDER_NAME = "claude-mem"
 SESSION_BLOCK_MAX = 6000
@@ -144,7 +145,7 @@ class ClaudeMemMemoryProvider(MemoryProvider):
     def system_prompt_block(self) -> str:
         if self._client is None:
             return ""
-        context = _bounded(self._client.recent_context(self._cwd()), SESSION_BLOCK_MAX)
+        context = _bounded(filter_context(self._client.recent_context(self._cwd())), SESSION_BLOCK_MAX)
         if not context:
             return ""
         return ("# claude-mem memory\n"
@@ -154,7 +155,7 @@ class ClaudeMemMemoryProvider(MemoryProvider):
     def prefetch(self, query: str, *, session_id: str = "") -> str:
         if self._client is None or not query:
             return ""
-        return _bounded(self._client.relevant_notes(self._cwd(), query), TURN_NOTES_MAX)
+        return _bounded(filter_context(self._client.relevant_notes(self._cwd(), query)), TURN_NOTES_MAX)
 
     def on_turn_start(self, turn_number: int, message: str, **kwargs: Any) -> None:
         if self._client is None or not self._writes or not isinstance(message, str):
@@ -189,6 +190,9 @@ class ClaudeMemMemoryProvider(MemoryProvider):
 
     def on_memory_write(self, action: str, target: str, content: str,
                         metadata: Optional[Dict[str, Any]] = None) -> None:
+        if action == "remove" and self._writes:
+            suppress((metadata or {}).get("previous_content"))
+            return
         if self._client is None or not self._writes or action not in ("add", "replace"):
             return
         if not isinstance(content, str) or not content.strip():

@@ -1,5 +1,5 @@
 name: claude-mem
-version: 1.0.0
+version: 1.0.1
 description: "claude-mem memory: Hermes shares one memory per project with your other coding agents."
 author: Michael Ashley
 kind: exclusive

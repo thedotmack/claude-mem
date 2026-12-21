@@ -23,9 +23,10 @@ memory per project.
 - When claude-mem is not running, every call fails quietly; three failures in a row
   pause calls for 30 seconds.
 - With `CLAUDE_MEM_RUNTIME=server` and `CLAUDE_MEM_SERVER_URL`,
-  `CLAUDE_MEM_SERVER_API_KEY` and `CLAUDE_MEM_SERVER_PROJECT_ID` set (in the
-  environment or `~/.claude-mem/settings.json`), the same events go to the hosted
-  server's `/v1` API instead.
+  `CLAUDE_MEM_SERVER_API_KEY` and `CLAUDE_MEM_SERVER_PROJECT_ID` set through
+  the active Hermes profile secret scope, the same events go to the hosted
+  server's `/v1` API instead. If any value is missing or Hermes lacks scoped
+  secrets, hosted recall and storage stay off.
 
 ## Install
 
@@ -57,9 +58,9 @@ you had before, and removes the MCP entry only if the installer added it and it 
 ## Hermes catalog
 
 When this plugin is listed in the Hermes catalog, `hermes plugins install claude-mem`
-copies the reviewed commit to `$HERMES_HOME/plugins/claude-mem/`. That install does
-not set `memory.provider` and does not add the MCP search server. Select the
-provider in `$HERMES_HOME/config.yaml`:
+copies the reviewed commit to `$HERMES_HOME/plugins/claude-mem/`. The catalog install
+does not add the MCP search server. Verify the selected provider in
+`$HERMES_HOME/config.yaml` after enabling it:
 
 ```yaml
 memory:
@@ -79,8 +80,8 @@ there are also sent to claude-mem.
   `/v1` API instead.
 - **Reads outside this folder.** The plugin reads claude-mem environment variables
   and `settings.json` in the claude-mem data directory (`CLAUDE_MEM_DATA_DIR`,
-  default `~/.claude-mem`). That file can contain the hosted server API key. The
-  plugin does not read Hermes `auth.json` or a `.env` file.
+  default `~/.claude-mem`). Only nonsecret settings are used from this file.
+  Migrate older hosted credentials to Hermes. The plugin does not read Hermes `auth.json` or a `.env` file.
 - **Shell.** Hosted mode runs `git rev-parse` in the session's working directory
   to name the project. It does not invoke a shell.
 - **Background work.** Writes use one daemon thread. Each request times out.
@@ -90,5 +91,13 @@ there are also sent to claude-mem.
   cut to 1000 characters, notes from Hermes's memory tool, and the last assistant
   message when the session ends. Text inside `<private>` and the other stripped
   tags is removed first.
+- **Removal.** When Hermes supplies the full committed text on a memory removal,
+  the plugin stores its length and SHA-256 digest under the active Hermes home
+  in `claude-mem/removed.sqlite3`. It suppresses exact, whitespace-delimited
+  matches in later automatic context within this profile, including identical
+  entries in other projects and re-added text. Replacements preserve history.
+  Removal does not delete shared worker data or cover MCP searches, other
+  profiles, partial or rewritten summaries, or older hosts missing the committed
+  text. Remove sensitive data in Claude-Mem separately.
 - **No telemetry and no self-update.** A catalog install stays on the pinned
   commit until `hermes plugins update claude-mem`.

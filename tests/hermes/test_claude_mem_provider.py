@@ -627,6 +627,21 @@ class RegisterTest(unittest.TestCase):
         self.assertEqual(len(providers), 1)
 
 
+class RemovalTest(unittest.TestCase):
+    def test_only_committed_previous_text_suppresses_recall(self):
+        removed = importlib.import_module("claude_mem.removed")
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(
+                removed, "_path", return_value=__import__("pathlib").Path(folder) / "removed.db"):
+            p = claude_mem.ClaudeMemMemoryProvider()
+            text = "Maple uses port 7654."
+            notes = f"1 ○ {text}\n2 ○ Maple uses port 9876."
+            p.on_memory_write("remove", "memory", "", {"old_text": "Maple"})
+            self.assertEqual(removed.filter_context(notes), notes)
+            p.on_memory_write("remove", "memory", "", {"previous_content": text})
+            self.assertEqual(removed.filter_context(notes), "2 ○ Maple uses port 9876.")
+            self.assertNotIn(text, removed.filter_context(f"### {text} (today)\n{text}"))
+
+
 class SettingsTest(unittest.TestCase):
     def write_settings(self, doc, bom=False):
         directory = tempfile.mkdtemp(prefix="claude_mem-data-")
@@ -677,9 +692,17 @@ class SettingsTest(unittest.TestCase):
         self.assertFalse(client_module.Config.resolve({"CLAUDE_MEM_DATA_DIR": partial}).server)
         full = self.write_settings({"CLAUDE_MEM_RUNTIME": "server-beta", "CLAUDE_MEM_SERVER_BETA_URL": "https://m.example/",
                                     "CLAUDE_MEM_SERVER_API_KEY": "k", "CLAUDE_MEM_SERVER_PROJECT_ID": "p"})
-        config = client_module.Config.resolve({"CLAUDE_MEM_DATA_DIR": full})
+        scope = types.ModuleType("agent.secret_scope")
+        values = {}
+        scope.get_secret = values.get
+        with mock.patch.dict(sys.modules, {"agent.secret_scope": scope}):
+            self.assertFalse(client_module.Config.resolve({"CLAUDE_MEM_DATA_DIR": full}).worker_base)
+            values.update(CLAUDE_MEM_SERVER_URL="https://scoped.example/",
+                          CLAUDE_MEM_SERVER_API_KEY="scoped", CLAUDE_MEM_SERVER_PROJECT_ID="p")
+            config = client_module.Config.resolve({"CLAUDE_MEM_DATA_DIR": full})
+        self.assertEqual(config.api_key, "scoped")
         self.assertTrue(config.server)
-        self.assertEqual(config.server_url, "https://m.example")
+        self.assertEqual(config.server_url, "https://scoped.example")
 
     def test_a_missing_or_broken_settings_file_means_defaults(self):
         directory = tempfile.mkdtemp(prefix="claude_mem-data-")
