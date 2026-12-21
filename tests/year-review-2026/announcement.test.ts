@@ -137,15 +137,18 @@ test('real local counts, user-only output, shared Claude/Codex suppression and c
   writeFileSync(join(root, 'settings.json'), JSON.stringify({ env: { CLAUDE_MEM_ANNOUNCEMENTS: 'off' } }));
   expect((await hook('codex')).systemMessage).toBe('Original');
   writeFileSync(join(root, 'settings.json'), '{}');
-  let first = await hook('claude-code');
-  // A cold stats worker can finish after the hook's 180 ms wait.
-  for (let i = 0; i < 40 && first.systemMessage === 'Original'; i++) {
-    await Bun.sleep(50);
-    first = await hook('claude-code');
-  }
-  expect(claudeCodeAdapter.formatOutput(first).systemMessage).toContain('Original\n\n✳');
-  expect(first.systemMessage).toContain('/2026');
-  expect(first.systemMessage).toContain('12 memories');
+  // A cold text hook can legitimately invite on proof alone. Warm the real
+  // counts with a presenter that never displays or consumes the invitation.
+  delete process.env.CLAUDE_MEM_WRAPPED_PANEL;
+  const app = require(join(scripts, 'announcement.cjs'));
+  expect(await app.deliver(root, false, (_title: string, line: string) => line)).toBe('12 memories · 12 days');
+  process.env.CLAUDE_MEM_WRAPPED_PANEL = 'off';
+  const first = await hook('claude-code');
+  expect(claudeCodeAdapter.formatOutput(first)).toEqual({
+    systemMessage: 'Original\n\n✳ Your 2026 CMEM Wrapped is ready.\n12 memories · 12 days of building\n' +
+      'View recap → /2026 · Options → npx claude-mem@latest 2026 --menu',
+    hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: 'Only context' },
+  });
   expect(first.systemMessage).not.toContain('SENTINEL');
   expect((await hook('codex')).systemMessage).toBe('Original');
   setSystemTime(now + day);
