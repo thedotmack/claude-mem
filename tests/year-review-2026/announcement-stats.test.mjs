@@ -7,6 +7,8 @@ import { readYear } from '../../plugin/skills/2026/scripts/review.mjs';
 import { pathOf, schema, writer } from './fixture.mjs';
 import { pathToFileURL } from 'node:url';
 import { mkdir } from 'node:fs/promises';
+import { Database } from 'bun:sqlite';
+import stats from '../../plugin/skills/2026/scripts/stats-failures.json' with { type: 'json' };
 
 const now = Date.parse('2026-12-21T17:00:00Z');
 const day = 86400000;
@@ -413,6 +415,45 @@ test('an expired owner cannot publish or clear the replacement lease', async () 
     expect(rows()).toEqual([{ id: 1, stamp: later, total: 1, active: 1 }]);
   } finally { scan.release(now); scan.release(later); db.close(); }
 }, 12000);
+
+test('the final immutable snapshot check identifies a vanished history file', () => {
+  const { root } = profile();
+  const fs = require('node:fs');
+  const data = join(root, 'data'), profileDir = join(root, 'current');
+  const db = schema(data);
+  writer(db)();
+  db.close();
+  // Move a profile alias so the test works when an open SQLite file cannot be renamed.
+  fs.symlinkSync(data, profileDir, 'junction');
+  const file = pathOf(profileDir);
+  const failures = [];
+  // Force only the first open to fail. The immutable read and final path check are real.
+  const first = spyOn(Database.prototype, 'query').mockImplementationOnce(() => {
+    throw Object.assign(new Error('synthetic first open'), { code: 'SQLITE_CANTOPEN' });
+  });
+  const resolve = fs.realpathSync;
+  let checks = 0;
+  const race = spyOn(fs, 'realpathSync').mockImplementation((path, ...args) => {
+    if (path === file && ++checks === 2) renameSync(profileDir, profileDir + '.moved');
+    return resolve(path, ...args);
+  });
+  try {
+    expect(() => readYear(file, now, { onFailure: code => failures.push(code) }))
+      .toThrow('Claude-Mem could not verify a consistent local snapshot');
+  } finally { race.mockRestore(); first.mockRestore(); }
+  expect(checks).toBe(2);
+  expect(existsSync(file)).toBe(false);
+  expect(failures).toEqual([stats.history_missing]);
+});
+
+test('a missing query asset is not a missing history file', async () => {
+  const { root, scripts, check, rows, failures } = profile();
+  schema(root).close();
+  renameSync(join(scripts, 'records.sql'), join(scripts, 'records.saved'));
+  expect(await check()).toBe('stats_failed');
+  expect(failures).toEqual(['stats_unknown']);
+  expect(rows()).toEqual([]);
+});
 
 test('a file removed after reading the snapshot is missing and cannot publish counts', async () => {
   const { root, scripts, check, rows, failures } = profile();

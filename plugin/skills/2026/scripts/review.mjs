@@ -200,7 +200,10 @@ export function readYear(databasePath, endExclusive = Date.now(), { titles = fal
     };
   } catch (e) {
     if (e instanceof ReviewError) throw e;
-    onFailure?.(announcement.statsCode(e));
+    // The immutable checks touch both the profile path and its resolved file.
+    // A missing query asset can also raise ENOENT here.
+    const historyFile = typeof e?.path === 'string' && (e.path === databasePath || e.path === closedPath);
+    onFailure?.(announcement.statsCode(e, historyFile));
     throw new ReviewError(
       'Claude-Mem could not verify a consistent local snapshot. Check the active profile and try again in a moment.',
     );
