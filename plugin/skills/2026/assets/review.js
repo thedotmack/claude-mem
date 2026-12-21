@@ -102,7 +102,7 @@
       film = null;
       const message = data.closed
         ? 'Check that you’re using the profile you worked in during 2026.'
-        : 'Check the profile where you worked. Make sure Claude-Mem is saving new memories there, then try /2026 again.';
+        : 'Check the profile where you worked. Make sure Claude-Mem is saving new memories there, then run your recap again.';
       story.innerHTML = `<div class="label mono">Claude-Mem /2026</div>
       <h1>No memories to recap.</h1><p>${message}</p>`;
       return;

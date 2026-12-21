@@ -384,7 +384,7 @@ async function run(dir) {
           await narrow.setContent(report.replace(encoded, Buffer.from(JSON.stringify({ ...model, closed })).toString('base64')));
           const hint = narrow.locator('#story p');
           if (closed) assert.equal(await hint.innerText(), 'Check that you’re using the profile you worked in during 2026.');
-          else assert.match(await hint.innerText(), /profile where you worked.*saving new memories/);
+          else assert.match(await hint.innerText(), /profile where you worked.*saving new memories.*run your recap again/);
           assert.equal(await narrow.locator('[data-action=cloud],[data-action=export],.support-post').count(), 0);
           await layout(narrow);
           const box = await hint.boundingBox();
