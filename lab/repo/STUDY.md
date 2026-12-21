@@ -2,6 +2,20 @@
 
 This opt-in lab compares ordinary Claude-Mem with a current repository map and a map that learns from earlier conversations. It measures one first-prompt intervention per new Claude Code CLI session. It does not run generated tasks, enroll Codex conversations or initiate model calls.
 
+## Check coverage before enrollment
+
+Use the source checkout to see whether recent sessions actually started in the proposed folders.
+
+```sh
+.venv/bin/python lab/repo/studyctl.py coverage /absolute/path/to/repo /absolute/path/to/another
+# Omit paths to check an already enabled study
+.venv/bin/python lab/repo/studyctl.py coverage
+```
+
+This read-only check uses the configured local Claude-Mem database. It counts recorded starts and active checkouts by client over the last 14 days. It reads session metadata only, emits no identifiers, and leaves hooks and enrollment unchanged. It skips ambiguous session IDs within the window, known evaluation namespaces, excluded locations and unselected nested checkouts. The check requires permitted roots and respects the recall pause.
+
+Look at the Claude count before choosing a sample size. Codex activity can explain a busy project with zero enrollments. Even a recorded Claude start may be automated, resumed or otherwise ineligible. Missing capture can also produce a zero. These numbers measure potential coverage only. Keep a frozen trial intact when designing a study for a different client or set of folders.
+
 ## Enrollment and control
 
 Use a trusted POSIX checkout with the lab dependencies installed in the root .venv, an existing Claude Code setup under ~/.claude, Claude-Mem enabled, and the normal Claude Code transcript location. Use explicit checkout roots. Disable any other automatic DeepWiki context first.

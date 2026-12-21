@@ -3,7 +3,7 @@
 import argparse, json, os, shlex, shutil, sqlite3, tempfile, venv
 from pathlib import Path
 from contextlib import closing
-from study import BASE, EVENTS, checkout, ledger, paused
+from study import BASE, EVENTS, checkout, ledger, now, paused
 
 SETTINGS = Path.home() / ".claude/settings.json"
 
@@ -19,6 +19,80 @@ def command(base):
     return shlex.join(
         [str(base / "env/bin/python"), "-I", str(base / "runner/study.py"), "hook"]
     )
+
+
+def coverage(roots, *, base=BASE, until=None):
+    """Check where sessions started. No prompt reads, trial writes or hook changes."""
+    from attribution import evaluation
+    from scope import denied, exclusions, recall_paused, recorded_path
+    from signals import checkout_boundary, locate, memory
+
+    enabled = None
+    if not roots:
+        enabled = base / "enabled.json"
+        if enabled.resolve() != enabled or not enabled.is_file():
+            raise ValueError("Supply checkout roots or an enabled study")
+        selection = enabled.read_bytes()
+        roots = json.loads(selection)["roots"]
+    if recall_paused() or not isinstance(roots, list) or not roots:
+        raise ValueError("Expected active recall and permitted checkouts")
+    patterns = exclusions()
+    selected = set()
+    for value in roots:
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("Missing checkout root")
+        path = Path(value).absolute()
+        if (
+            path == Path.home()
+            or path.resolve(strict=True) != path
+            or checkout(path, {str(path)}) != str(path)
+        ):
+            raise ValueError("Expected permitted checkout roots")
+        selected.add(str(path))
+    end = now() if until is None else until
+    start = end - 14 * 86_400_000
+    nested = checkout_boundary()
+    totals = {"claude": 0, "codex": 0, "other": 0}
+    active = {key: set() for key in totals}
+    with closing(memory()) as c:
+        for cwd, project, client, copies in c.execute(
+            """select cwd,project,platform_source,
+                      count(*) over (partition by content_session_id)
+               from sdk_sessions where started_at_epoch>=? and started_at_epoch<?
+               and coalesce(content_session_id,'')<>''""",
+            (start, end),
+        ):
+            cwd = recorded_path(None, cwd)
+            root = locate(cwd, selected)
+            if (
+                copies != 1
+                or not root
+                or denied(cwd, patterns)
+                or denied(project or "", patterns)
+                or evaluation(project, cwd)
+                or nested(root, cwd)
+            ):
+                continue
+            key = client if client in totals else "other"
+            totals[key] += 1
+            active[key].add(root)
+    if (
+        recall_paused()
+        or exclusions() != patterns
+        or (
+            enabled
+            and (enabled.resolve() != enabled or enabled.read_bytes() != selection)
+        )
+    ):
+        raise ValueError("Selection changed during check")
+    return {
+        "since_ms": start,
+        "until_ms": end,
+        "roots": len(selected),
+        "recorded_starts": totals,
+        "active_roots": {k: len(v) for k, v in active.items()},
+        "note": "Only interactive Claude Code starts can enroll. Counts can include automation.",
+    }
 
 
 def hooks(settings, base, on):
@@ -107,7 +181,13 @@ def configure(on, roots, base=BASE, settings=SETTINGS):
 if __name__ == "__main__":
     os.umask(0o077)
     p = argparse.ArgumentParser()
-    p.add_argument("action", choices=["enable", "disable"])
+    p.add_argument("action", choices=["enable", "disable", "coverage"])
     p.add_argument("roots", nargs="*")
     args = p.parse_args()
-    configure(args.action == "enable", args.roots)
+    if args.action == "coverage":
+        try:
+            print(json.dumps(coverage(args.roots), indent=2))
+        except (KeyError, OSError, RuntimeError, TypeError, ValueError, sqlite3.Error):
+            p.error("Check selected roots, local history and recall settings")
+    else:
+        configure(args.action == "enable", args.roots)
