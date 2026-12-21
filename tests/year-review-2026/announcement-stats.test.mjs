@@ -7,6 +7,8 @@ import { appendWrappedAnnouncement } from '../../src/cli/wrapped-announcement.ts
 import { SessionStore } from '../../src/services/sqlite/SessionStore.ts';
 import { readYear } from '../../plugin/skills/2026/scripts/review.mjs';
 import { pathOf, schema, writer } from './fixture.mjs';
+import { pathToFileURL } from 'node:url';
+import { mkdir } from 'node:fs/promises';
 
 const now = Date.parse('2026-12-21T17:00:00Z');
 const day = 86400000;
@@ -26,9 +28,11 @@ function profile() {
   cpSync(join(import.meta.dir, '../../plugin/skills/2026/scripts'), scripts, { recursive: true });
   writeFileSync(join(scripts, 'launch.json'), '{"postUrl":"https://x.com/Claude_Memory/status/123456789"}');
   const app = require(join(scripts, 'announcement.cjs'));
-  const check = (compact = false) => app.deliver(root, compact, (_title, line) => line);
+  const failures = [];
+  const check = (compact = false) => app.deliver(root, compact, (_title, line) => line,
+    undefined, undefined, category => failures.push(category));
   const rows = () => app.ledger(root, db => db.query('SELECT id,stamp,total,active FROM stats ORDER BY id').all());
-  return { root, scripts, app, check, rows };
+  return { root, scripts, app, check, rows, failures };
 }
 
 afterEach(() => {
@@ -135,7 +139,7 @@ test('older cache rows and lease stamps cannot mask a valid first scan or delay 
 });
 
 test('a locked or incomplete database fails closed and releases the scan for the next check', async () => {
-  const { root, check, rows } = profile();
+  const { root, check, rows, failures } = profile();
   const db = schema(root);
   try {
     writer(db)();
@@ -147,8 +151,36 @@ test('a locked or incomplete database fails closed and releases the scan for the
     expect(rows()).toEqual([]);
     db.exec('ROLLBACK');
     expect(await check()).toContain('1 memory');
+    expect(failures).toEqual(['schema_unready', 'database_busy']);
   } finally { db.close(); }
 }, 8000);
+
+test('a missing or unavailable database, a failed spawn and an empty scan stay distinct', async () => {
+  const { root, scripts, check, failures } = profile();
+  // A native handoff can outlive the file checked by the hook.
+  const { showPanel } = await import(pathToFileURL(join(scripts, 'announcement-panel.mjs')).href);
+  expect(await showPanel(['Claude', '/2026', '', '', '', 'prepare'], () => false,
+    category => failures.push(category))).toBe('stats_failed');
+  await mkdir(pathOf(root));
+  expect(await check()).toBe('stats_failed');
+  rmSync(pathOf(root), { recursive: true });
+  schema(root).close();
+  const executable = process.execPath;
+  try {
+    process.execPath = join(root, 'missing-executable');
+    expect(await check()).toBe('stats_failed');
+  } finally { process.execPath = executable; }
+  const worker = join(scripts, 'announcement-stats.mjs');
+  renameSync(worker, worker + '.saved');
+  writeFileSync(worker, `
+    console.error('SQLITE_BUSY: PRIVATE /path');
+    throw new Error('schema_unready PRIVATE');
+  `);
+  expect(await check()).toBe('stats_failed');
+  renameSync(worker + '.saved', worker);
+  expect(await check()).toBe('empty');
+  expect(failures).toEqual(['history_missing', 'history_unavailable', 'stats_spawn', 'stats_unknown']);
+});
 
 test('the first local hour of the year changes eligibility when the time zone changes', async () => {
   const { root, check } = profile();
@@ -252,6 +284,35 @@ function slowText(start) {
     return result;
   } finally { timer.mockRestore(); }
 }
+
+test('text diagnostics respect consent and pass only the fixed category to the reporter', async () => {
+  const { root, scripts, app } = profile();
+  process.env.CLAUDE_MEM_WRAPPED_PANEL = 'off';
+  const runner = join(scripts, 'runner.cjs');
+  writeFileSync(runner, `
+    const fs = require('node:fs');
+    fs.writeFileSync('args.tmp', JSON.stringify(process.argv.slice(2)));
+    fs.renameSync('args.tmp', 'args.json');
+  `);
+  schema(root).close();
+  const fs = require('node:fs');
+  const original = fs.realpathSync;
+  const hook = spyOn(fs, 'realpathSync').mockImplementation((path, ...args) => {
+    if (path === pathOf(root)) throw Object.assign(new Error('PRIVATE /path SQLITE_BUSY'), { code: 'EACCES' });
+    return original(path, ...args);
+  });
+  try {
+    expect(await app.offer(root, false, true, runner, () => false)).toBe('');
+    expect(app.ledger(root, db => db.query("SELECT 1 FROM sqlite_master WHERE name='diagnostics'").get())).toBeNull();
+    expect(await app.offer(root, false, true, runner, () => true)).toBe('');
+  } finally { hook.mockRestore(); }
+  const file = join(root, 'args.json');
+  const until = performance.now() + 3000;
+  while (!existsSync(file) && performance.now() < until) await Bun.sleep(10);
+  expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual([
+    '--wrapped-check', '', '$claude-mem:2026', '', '', '', 'stats_failed', 'history_unavailable',
+  ]);
+});
 
 test('a slow verified text invitation omits counts and shares the reminder schedule', async () => {
   const { root, scripts, app, rows } = profile();
@@ -360,6 +421,22 @@ test('an expired owner cannot publish or clear the replacement lease', async () 
     expect(rows()).toEqual([{ id: 1, stamp: later, total: 1, active: 1 }]);
   } finally { scan.release(now); scan.release(later); db.close(); }
 }, 12000);
+
+test('a file removed after reading the snapshot is missing and cannot publish counts', async () => {
+  const { root, scripts, check, rows, failures } = profile();
+  const db = schema(root);
+  writer(db)();
+  db.close();
+  const scan = pauseScans(scripts);
+  const running = check();
+  try {
+    await scan.wait(now);
+    renameSync(pathOf(root), pathOf(root) + '.previous');
+  } finally { scan.release(now); }
+  expect(await running).toBe('stats_failed');
+  expect(failures).toEqual(['history_missing']);
+  expect(rows()).toEqual([]);
+}, 8000);
 
 test('a write during a scan cannot cache or display the previous snapshot', async () => {
   const { root, scripts, check, rows } = profile();

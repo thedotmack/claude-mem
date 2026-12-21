@@ -8,6 +8,7 @@ const { createHash, randomInt, randomUUID } = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { preferences } = require('./profile.cjs');
 const panelFailures = require('./panel-failures.json');
+const statsFailures = require('./stats-failures.json');
 const day = 86400000;
 const fallbackLifetime = 6 * 3600000;
 const beforeDisplay = new Set([
@@ -222,11 +223,33 @@ function currentProfile(root, key) {
   catch { return false; }
 }
 
+// Positive codes are private worker exits. Only the parent can observe a
+// failed spawn. Never interpret process output or exception messages.
+const statsReasons = new Map(Object.entries(statsFailures).map(([reason, code]) => [code, reason]));
+function statsCode(error, historyFile = false) {
+  // Missing packaged SQL or an absent launcher is not a missing profile.
+  if (historyFile && error?.code === 'ENOENT') return statsFailures.history_missing;
+  switch (error?.code) {
+    case 'SQLITE_BUSY': case 'SQLITE_LOCKED': return statsFailures.database_busy;
+    case 'SQLITE_CANTOPEN': case 'EACCES': case 'EPERM': return statsFailures.history_unavailable;
+    default: return statsFailures.stats_unknown;
+  }
+}
+class StatsFailure extends Error {
+  constructor(code) { super('Stats unavailable'); this.code = code; }
+}
+function statsReason(error) {
+  const code = error instanceof StatsFailure ? error.code : statsCode(error);
+  return statsReasons.get(code) ?? statsReasons.get(statsFailures.stats_unknown);
+}
+
 // The cache lookup and scan reservation share a transaction. Row 1 holds
 // the aggregate. Row 2 holds only the owner of a running scan, never a hit.
 function statsState(root, now, acquire = false) {
   return ledger(root, db => {
-    const key = statsKey(root);
+    let key;
+    try { key = statsKey(root); }
+    catch (error) { throw new StatsFailure(statsCode(error, true)); }
     db.exec('CREATE TABLE IF NOT EXISTS stats(id INTEGER PRIMARY KEY, stamp INTEGER, profile TEXT, total INTEGER, active INTEGER, style INTEGER)');
     // A capture stamped at or just after the exclusive cutoff becomes
     // eligible as the clock advances, even without another write.
@@ -266,9 +289,9 @@ async function statsFor(root, now, waitMs, text = false) {
     return current?.hit;
   }
   const { token, key } = state;
-  let eligible = false;
+  let eligible = false, child;
   try {
-    const child = spawn(process.execPath, ['--no-env-file', join(__dirname, 'announcement-stats.mjs'), String(now), token, key,
+    child = spawn(process.execPath, ['--no-env-file', join(__dirname, 'announcement-stats.mjs'), String(now), token, key,
       ...(text ? ['text'] : [])], {
       cwd: root, stdio: text ? ['ignore', 'pipe', 'ignore'] : 'ignore', detached: true, windowsHide: true,
       env: { ...process.env, CLAUDE_MEM_DATA_DIR: root },
@@ -277,19 +300,20 @@ async function statsFor(root, now, waitMs, text = false) {
     child.stdout?.on('error', () => {});
     await new Promise((resolve, reject) => {
       const timer = setTimeout(() => done(true), Math.max(0, until - performance.now()));
-      function done(ok) {
+      function done(ok, code) {
         clearTimeout(timer);
         child.stdout?.destroy();
         child.unref();
         if (ok) resolve();
-        else reject(new Error('Stats unavailable'));
+        else reject(new StatsFailure(code));
       }
-      child.once('error', () => done(false));
-      child.once('exit', code => done(code === 0));
+      child.once('error', () => done(false, child.pid ? statsFailures.stats_unknown : statsFailures.stats_spawn));
+      child.once('exit', code => done(code === 0, code > 0 ? code : statsFailures.stats_unknown));
     });
   } catch (error) {
     // The process may have failed before it could run its own cleanup.
     finishStats(root, now, token);
+    if (!child) throw new StatsFailure(statsFailures.stats_spawn);
     throw error;
   }
   const current = statsState(root, Date.now());
@@ -322,7 +346,7 @@ function panelHost(codex, env, platform = process.platform) {
   }
 }
 // The detached helper owns the reservation through the native result.
-async function deliver(root, compact, present, read = statsFor, handoff) {
+async function deliver(root, compact, present, read = statsFor, handoff, onFailure) {
   if (!handoff && (!campaign() || !preferences().panel)) return 'suppressed';
   const attempt = handoff || reserve(root, compact, Date.now());
   if (!attempt) return 'unavailable';
@@ -331,7 +355,8 @@ async function deliver(root, compact, present, read = statsFor, handoff) {
   try {
     if (handoff && (!campaign() || !preferences().panel ||
         !ledger(root, db => owns(db, attempt, Date.now())))) return 'suppressed';
-    try { stats = await read(root, Date.now(), 12000); } catch { return 'stats_failed'; }
+    try { stats = await read(root, Date.now(), 12000); }
+    catch (error) { onFailure?.(statsReason(error)); return 'stats_failed'; }
     if (!stats) return 'stats_pending';
     if (!stats.total || !stats.active) return 'empty';
     if (!campaign() || !preferences().panel ||
@@ -416,7 +441,7 @@ async function offer(root, compact, codex, runner, consent, allowText = true) {
     // Charge the gate and scan to the same text budget. Leave one 25 ms
     // ledger wait to validate the result and claim the invitation.
     try { stats = await statsFor(root, Date.now(), Math.max(0, textDeadline - performance.now() - ledgerWaitMs), true); }
-    catch { note('stats_failed'); return ''; }
+    catch (error) { note('stats_failed', statsReason(error)); return ''; }
     if (!campaign()) return '';
     if (!stats?.eligible && (!stats?.total || !stats.active)) { note(stats ? 'empty' : 'text_pending'); return ''; }
     claimed = claim(root, compact, Date.now(), stats.key, { ...attempt, panel: panelEnabled });
@@ -427,4 +452,4 @@ async function offer(root, compact, codex, runner, consent, allowText = true) {
     if (!claimed) release(root, attempt);
   }
 }
-module.exports = { layoutFor, panelHost, destination, campaign, stop, next, claim, message, offer, deliver, ledger, end, statsKey, finishStats, supportsTextBudget: true };
+module.exports = { layoutFor, panelHost, destination, campaign, stop, next, claim, message, offer, deliver, ledger, end, statsKey, statsCode, finishStats, supportsTextBudget: true };
