@@ -8,6 +8,7 @@ import { paths } from '../shared/paths.js';
 import { SettingsDefaultsManager } from '../shared/SettingsDefaultsManager.js';
 import { loadDocument } from '../shared/settings-document.js';
 import { isProjectExcluded } from '../utils/project-filter.js';
+import { stripMemoryTags } from '../utils/tag-stripping.js';
 import { isToolSkipped } from '../shared/is-tool-skipped.js';
 import { isTranscriptArchiveEnabled } from '../shared/archived-turn.js';
 import { assertSchemaWriterCompatible, LATEST_SCHEMA_VERSION, openReaderDatabase } from '../services/sqlite/connection.js';
@@ -15,6 +16,7 @@ import { localChatObserver } from '../services/history-import/local-observer.js'
 import type { ChatObserver } from '../services/history-import/replay.js';
 import { DreamError, runDynamicObservation, verify, type DynamicEmbeddings } from '../services/history-import/dynamic-observation.js';
 import { projectReadKeys, projectScopeSql } from '../services/sqlite/project-read-keys.js';
+import { metaForTurn, type MetaObservation } from '../services/sqlite/transcript-meta.js';
 import { readArchivedTurn, readArchiveSeries, saveMetaObservation, searchArchivedEvents, type ArchiveEvent } from '../services/sqlite/transcript-archive.js';
 
 export { DreamError };
@@ -23,11 +25,13 @@ const PAGE_EVENTS = 16;
 const MAX_TURNS = 16;
 const MAX_MATCHES = 4;
 const DYNAMIC_WINDOW_EVENTS = 4;
+const PRIOR_NOTE_CHARS = 8_000;
+const HINT_CHARS = 500; // At most eight hints share 4,000 characters in the planner.
 const HELP = `Usage: claude-mem observer dream --project NAME --question TEXT [--dynamic [--cursor EVENT_ID]] [--model NAME] [--apply [--save]]
   claude-mem observer dream --project NAME --session-db-id N --from TURN [--to TURN]
   [--cursor SEQUENCE] [--question TEXT [--dynamic]] [--model NAME] [--apply [--save]]
 Without a session, search the project's archive for up to ${MAX_MATCHES} matches and read nearby events in each turn.
---dynamic plans a fresh observation for the question and scans events without requiring a keyword match.
+--dynamic checks saved notes first and revisits missing evidence without requiring a keyword match.
 Use next.cursor to continue a project scan. Synthesis is skipped on partial or resumed pages.
 Preview one page of at most ${PAGE_EVENTS} events in up to ${MAX_TURNS} turns. JSON only.
 --apply re-observes locally using an installed Ollama model. Only --save writes linked meta observations.
@@ -41,7 +45,28 @@ const options = z.object({
   question: z.string().trim().min(1).max(512).optional(), model: z.string().trim().min(1).max(200).optional(),
   dynamic: z.boolean().default(false), apply: z.boolean().default(false), save: z.boolean().default(false),
 });
-interface ObservationTitle { id: number; promptNumber: number; title: string }
+interface ObservationRow { id: number; promptNumber: number; title: string | null; facts: string | null }
+
+// Planning hints only. Keep whole facts, never a prefix that could change meaning.
+function planningHint({ id, promptNumber, title, facts }: ObservationRow) {
+  const hint = { id, promptNumber, title: stripMemoryTags(title ?? '').slice(0, 160) };
+  if (JSON.stringify(hint).length > HINT_CHARS) hint.title = '';
+  const selected: string[] = [];
+  let remaining = HINT_CHARS - JSON.stringify({ ...hint, facts: [] }).length;
+  let values: unknown;
+  try { values = facts && JSON.parse(facts); }
+  catch { return hint; } // Malformed historical facts cannot prevent a fresh read.
+  if (!Array.isArray(values)) return hint;
+  for (const value of values) {
+    if (typeof value !== 'string') continue;
+    const fact = stripMemoryTags(value);
+    const size = JSON.stringify(fact).length + 1;
+    if (!fact || size > remaining) continue;
+    selected.push(fact);
+    remaining -= size;
+  }
+  return selected.length ? { ...hint, facts: selected } : hint;
+}
 
 function parse(args: string[]) {
   try {
@@ -96,6 +121,7 @@ function readPage(db: Database, input: ReturnType<typeof parse>, settingsPath: s
   const events = new Map<number, ArchiveEvent>();
   const incompleteTurns: { sessionDbId: number; promptNumber: number }[] = [];
   const observationSessions = new Map<number, number>();
+  const notes = new Map<number, MetaObservation>();
   let next: { from?: number; cursor?: number } | null = null;
   const scan = input.dynamic && !range;
   if (scan) {
@@ -104,6 +130,9 @@ function readPage(db: Database, input: ReturnType<typeof parse>, settingsPath: s
     for (const turn of series.turns) {
       if (turn.partial) incompleteTurns.push({ sessionDbId: turn.sessionDbId, promptNumber: turn.promptNumber });
       for (const id of turn.sourceObservationIds) observationSessions.set(id, turn.sessionDbId);
+      if (input.apply) {
+        for (const note of metaForTurn(db, turn.sessionDbId, turn.promptNumber)) notes.set(note.id, note);
+      }
     }
     if (series.nextCursor !== null) next = { cursor: series.nextCursor };
   }
@@ -114,6 +143,9 @@ function readPage(db: Database, input: ReturnType<typeof parse>, settingsPath: s
     if (!turn.events.length || turn.partial) incompleteTurns.push({ sessionDbId, promptNumber });
     for (const event of turn.events) events.set(event.eventId, event);
     if (turn.events.length) for (const id of turn.sourceObservationIds) observationSessions.set(id, sessionDbId);
+    if (input.dynamic && input.apply) {
+      for (const note of turn.metaObservations) notes.set(note.id, note);
+    }
     if (!range) continue;
     if (turn.nextCursor !== null) {
       next = { from: promptNumber, cursor: turn.nextCursor };
@@ -132,14 +164,29 @@ function readPage(db: Database, input: ReturnType<typeof parse>, settingsPath: s
     throw new DreamError('This archive page contains a tool now excluded from observation.');
   }
   const where = projectScopeSql('observations', projects, { includeMerged: false });
-  const observations = db.query<ObservationTitle, string[]>(
-    `SELECT id, prompt_number AS promptNumber, substr(title,1,160) AS title FROM observations
-     WHERE ${where.sql} AND id IN (SELECT value FROM json_each(?)) AND title IS NOT NULL ORDER BY id DESC LIMIT 8`,
-  ).all(...where.params, JSON.stringify([...observationSessions.keys()]))
-    .map(row => ({ ...row, sessionDbId: observationSessions.get(row.id) }));
+  const planning = input.dynamic && input.apply;
+  const observations = db.query<ObservationRow, (string | number)[]>(
+    `SELECT id, prompt_number AS promptNumber, CASE WHEN length(title) <= 4096 THEN title END AS title,
+            CASE WHEN ? AND length(facts) <= 8192 THEN facts END AS facts FROM observations
+     WHERE ${where.sql} AND id IN (SELECT value FROM json_each(?)) AND (title IS NOT NULL OR ?)
+     ORDER BY id DESC LIMIT 8`,
+  ).all(Number(planning), ...where.params, JSON.stringify([...observationSessions.keys()]), Number(planning))
+    .map(row => ({ ...planningHint(row), sessionDbId: observationSessions.get(row.id) }));
   if (!scan) ordered.sort((a, b) =>
     a.sessionDbId - b.sessionDbId || a.promptNumber - b.promptNumber || a.sequence - b.sequence);
-  return { projects, events: ordered, matches: range || scan ? undefined : matches, observations, incompleteTurns, next };
+  // A turn lookup also returns notes spanning other turns or cursor pages.
+  // Require every edge on this page, including on each assertCurrent recheck.
+  const prior: MetaObservation[] = [];
+  let remaining = PRIOR_NOTE_CHARS;
+  for (const note of [...notes.values()].sort((a, b) => b.id - a.id)) {
+    if (!note.sourceEventIds.length || !note.sourceEventIds.every(id => events.has(id)) ||
+        !note.sourceObservationIds.every(id => observationSessions.has(id))) continue;
+    const size = JSON.stringify(note).length + 1;
+    if (size > remaining) continue;
+    prior.push(note);
+    remaining -= size;
+  }
+  return { projects, events: ordered, matches: range || scan ? undefined : matches, observations, prior, incompleteTurns, next };
 }
 
 const INSTRUCTIONS = `Re-observe the supplied historical evidence for the requested question, or find durable insights if no question was given.
@@ -207,11 +254,11 @@ export async function dreamFromArchive(args: string[], deps: DreamDependencies =
     const batches = windows.map(events => {
       const observations = page.observations
         .filter(row => row.sessionDbId === events[0].sessionDbId && events.some(event => event.promptNumber === row.promptNumber))
-        .map(({ id, promptNumber, title }) => ({ id, promptNumber, title }));
+        .map(({ sessionDbId, ...hint }) => hint);
       return { events, observations };
     });
     const dynamic = input.dynamic ? await runDynamicObservation({
-      question: input.question!, windows: batches, observer, embeddings: deps.embeddings, assertCurrent, complete,
+      question: input.question!, windows: batches, prior: page.prior, observer, embeddings: deps.embeddings, assertCurrent, complete,
     }) : undefined;
     const unique = new Map<string, ReturnType<typeof verify>[number]>();
     if (!dynamic) {
@@ -233,7 +280,7 @@ export async function dreamFromArchive(args: string[], deps: DreamDependencies =
       if (input.save) assertSchemaWriterCompatible(db, LATEST_SCHEMA_VERSION);
       assertCurrent();
       return verified.map(item => {
-        if (!input.save) return item;
+        if (!input.save || ('id' in item && item.id !== undefined)) return item;
         const saved = saveMetaObservation(db, { projects: page.projects, question: input.question, text: item.text,
           sourceEventIds: item.sourceEventIds, sourceObservationIds: item.sourceObservationIds });
         return { ...item, id: saved.id };

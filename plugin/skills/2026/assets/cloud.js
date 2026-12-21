@@ -5,8 +5,6 @@ function cloudJourney(view, sample, tools, fromPanel = false) {
   const line = Object.hasOwn(JOURNEYS, view) ? JOURNEYS[view] : null;
   if (!line) return '';
   const [icon, heading, cta, note, details] = line;
-  // cmem.ai maps each plain path to a card-free default. Eligibility is checked after sign-in.
-  const plan = fromPanel ? 'https://cmem.ai/2026/sync/popup' : 'https://cmem.ai/2026/sync';
   const svg = (path) =>
     `<svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="${path}"/></svg>`;
   const icons = {
@@ -17,6 +15,10 @@ function cloudJourney(view, sample, tools, fromPanel = false) {
   const synced = view === 'synced';
   const offer = view === 'offer';
   const invite = offer || view === 'options';
+  // Only invitations use the trial paths. Existing setup and sync history
+  // lead to sign-in for the requested task, even if access has changed.
+  const trial = fromPanel ? 'https://cmem.ai/2026/sync/popup' : 'https://cmem.ai/2026/sync';
+  const destination = invite ? trial : view === 'connect' ? 'https://cmem.ai/connect' : 'https://cmem.ai/account';
   // Tool names come from the private local view, never the share projection.
   const named = tools.slice(0, 2).map(t => t.name);
   const escape = text => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
@@ -33,7 +35,7 @@ function cloudJourney(view, sample, tools, fromPanel = false) {
       ? `Bring what you learned in ${named.map(escape).join(' and ')} to your next connected agent.`
       : 'Give your next connected agent the context you already built.') : '';
   const link = sample ? '<span class="terms">Preview only</span>'
-    : `<a class="action ${synced ? 'quiet' : 'primary'}" href="${plan.replaceAll('&', '&amp;')}" target="_blank"
+    : `<a class="action ${synced ? 'quiet' : 'primary'}" href="${destination}" target="_blank"
         rel="noopener noreferrer" referrerpolicy="no-referrer" data-cloud="handoff" data-action="cloud">${cta} <span aria-hidden="true">↗</span></a>`;
   return `<section class="carry${invite && !sample ? ' trial-offer' : ''}" aria-labelledby="offer-title">
     <div class="label mono">${icons[icon]} Cloud Sync</div>
