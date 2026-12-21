@@ -2,6 +2,7 @@
 
 import os
 import re
+import json
 import subprocess
 from collections import defaultdict
 from pathlib import Path
@@ -84,10 +85,15 @@ def tool_locations(m, sessions, match, sensitive, scoped=False):
         return {}, set()
     seen = defaultdict(set)
     omitted = set()
-    for oid, sid, path, mid in m.execute("""
+    sql = """
         select t.observation_id,t.session_db_id,t.cwd,o.memory_session_id
         from tool_uses t join observations o on t.observation_id=o.id
-        where t.cwd is not null"""):
+        where t.cwd is not null"""
+    args = ()
+    if scoped:
+        sql += " and t.session_db_id in (select value from json_each(?))"
+        args = (json.dumps(list(sessions)),)
+    for oid, sid, path, mid in m.execute(sql, args):
         if sid not in sessions or not mid or sessions[sid][1] != mid:
             continue
         i = match(path)

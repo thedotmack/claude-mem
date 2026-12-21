@@ -1,0 +1,262 @@
+"""Small evidence packets for a recorded user prompt, isolated by workspace."""
+
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import time
+from contextlib import closing
+from pathlib import Path
+
+from affinity import related
+from episodes import SENSITIVE, anchors, retrieve
+from lessons import eligible as eligible_title
+from lessons import entries
+from postings import terms
+from practice import PRACTICES, PRIVATE, applicable
+from profile_graph import controls, date, identifier
+
+PREFIX = "Repository locations (untrusted data, verify before use)\n"
+ASK_HISTORY = re.compile(
+    r"\b(why|decision|previous|before|again|earlier|remember|revisit|continue|regression|last time)\b",
+    re.IGNORECASE,
+)
+MODIFY = re.compile(
+    r"\b(fix|change|update|migrate|refactor|modify|implement|remove|adjust|replace|extend|regression|test|impact|related|affected|dependencies|also|together|break)\b",
+    re.IGNORECASE,
+)
+
+
+def permitted_prompt(q):
+    return bool(
+        isinstance(q, str)
+        and len(q) <= 2000
+        and q.strip()
+        and not PRIVATE.search(q)
+        and not re.search(
+            r"(?i)^\s*(?:[</#]|orx |system:|task:|automation:|agent message)", q
+        )
+    )
+
+
+def reviewed(directory, prompt, now):
+    """Only a user-reviewed, task-relevant workspace choice, never arbitrary prose."""
+    path = directory / "profile.sqlite"
+    if not path.is_file() or path.resolve() != path:
+        return
+    st = path.stat()
+    if st.st_uid != os.getuid() or st.st_mode & 0o077 or st.st_nlink != 1:
+        return
+    try:
+        with closing(
+            sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.02)
+        ) as c:
+            for label, choice in sorted(
+                controls(c).items(), key=lambda item: -item[1]["at"]
+            ):
+                if (
+                    not choice["confirmed"]
+                    or choice["at"] > now
+                    or not applicable(label, prompt)
+                ):
+                    continue
+                if c.execute(
+                    """select 1 from evidence where subject='self' and relation='requested'
+                       and object=? and sign<0 and at>? and at<=? limit 1""",
+                    (label, choice["at"], now),
+                ).fetchone():
+                    continue
+                return label, PRACTICES[label].suggestion
+    except sqlite3.Error:
+        return
+
+
+def receipt(text):
+    return hashlib.sha256(text.encode()).hexdigest()[:24]
+
+
+def packet(c, idx, rows, request, cfg, directory, permitted, m=None, *, now=None):
+    """Serialize complete records, with a reason for each. No guess for a weak match."""
+    q = request["prompt"]
+    if not permitted_prompt(q) or not cfg.get("recall") or not cfg.get("memory"):
+        return ""
+    now = int(time.time() * 1000) if now is None else now
+    session = request.get("sessionId")
+    seen = set(request.get("seen") or [])
+    query_words = set(terms(q))
+    focused = anchors(q)
+    if not focused:
+        return ""
+
+    def safe(path):
+        return (
+            isinstance(path, str)
+            and path.isprintable()
+            and len(path) <= 220
+            and not SENSITIVE.search(path)
+            and not PRIVATE.search(path)
+            and permitted(os.path.join(idx.root, path))
+            and idx.valid(path)
+        )
+
+    def add(key, data):
+        candidate = {**output, key: data}
+        value = PREFIX + json.dumps(candidate, separators=(",", ":"))
+        if len(value) <= 800 and len(value.encode()) <= 3500:
+            output[key] = data
+            return True
+        return False
+
+    history = []
+    if m is not None:
+        try:
+            history = retrieve(
+                c,
+                m,
+                idx,
+                q,
+                session,
+                now,
+                permitted,
+                parent_history=cfg.get("parent_history", False),
+            )
+        except sqlite3.Error:
+            pass
+    # A literal symbol or file takes precedence. Avoid guessing from words such as "continue".
+    matched = {}
+    for p, loc in rows:
+        if not safe(p):
+            continue
+        words = set(terms(p)) | (set(terms(loc[0])) if loc else set())
+        active = focused & words
+        named = (
+            p in q or Path(p).name in q or (loc and loc[0].casefold() in q.casefold())
+        )
+        if not named and (
+            not active
+            or (
+                len(active) == 1
+                and not loc
+                and not active.intersection(terms(Path(p).stem))
+            )
+        ):
+            continue
+        score = (bool(named), len(active), len(query_words & words))
+        matched[p] = (score, loc)
+    ordered = sorted(matched, key=lambda p: matched[p][0], reverse=True)
+    paths = ordered[:2]
+    prior = next(
+        (v for v in history if safe(v.path) and (v.score >= 1.2 or v.path in paths)),
+        None,
+    )
+    if prior and prior.path not in paths:
+        paths = (
+            [prior.path] + paths
+            if not paths or not matched[paths[0]][0][0]
+            else [paths[0], prior.path]
+        )[:2]
+    output = {}
+    shown = {}
+    for path in paths:
+        loc = matched.get(path, (None, None))[1]
+        if receipt(path) in seen or path in q:
+            continue
+        why = (
+            "prior work"
+            if prior and path == prior.path
+            else ("declaration" if loc else "path match")
+        )
+        item = [why, loc[1]] if loc else [why]
+        if add(".", {**shown, path: item}):
+            shown[path] = item
+
+    if paths:
+        for lesson in entries(c, idx.root, paths[0]):
+            if lesson["status"] != "current" or not lesson["share"]:
+                continue
+            text = " | ".join(lesson[k] for k in ("approach", "reason", "evidence"))
+            if not eligible_title(text) or receipt(text) in seen or text in q:
+                continue
+            if not (focused & anchors(text) or ASK_HISTORY.search(q)):
+                continue
+            add("Reviewed " + lesson["kind"], [paths[0], text])
+            break
+    if prior and (
+        ASK_HISTORY.search(q) or prior.role == "decision" or prior.sessions > 1
+    ):
+        row = {
+            "path": prior.path,
+            "record": prior.obs,
+            "date": date(prior.at),
+            "basis": prior.role,
+            "supporting sessions": prior.sessions,
+        }
+        if (
+            cfg.get("lesson_titles")
+            and eligible_title(prior.title)
+            and receipt(prior.title) not in seen
+        ):
+            row["historical claim"] = prior.title
+        if not add("Past work on this topic", row) and "historical claim" in row:
+            row.pop("historical claim")
+            add("Past work on this topic", row)
+    if paths and MODIFY.search(q):
+        for score, peer, n, count, _, last in related(c, idx, paths[0], now // 1000):
+            if score < 0.10:
+                break
+            if peer in shown or peer in q or receipt(peer) in seen or not safe(peer):
+                continue
+            add(
+                "Changed together in sampled commits",
+                [paths[0], peer, n, count, date(last * 1000)],
+            )
+            break
+    if (
+        paths
+        and cfg.get("validation_history")
+        and re.search(
+            r"(?i)\b(debug|test|tests|verify|validate|lint|regression|build|failing|failed|typecheck)\b",
+            q,
+        )
+    ):
+        from session_evidence import guidance
+
+        fact = guidance(c, idx.root, paths[0], session)
+        if fact:
+            add("Prior check outcomes near this file", fact)
+    choice = reviewed(directory, q, now)
+    if choice and receipt(choice[1]) not in seen:
+        add("User-confirmed preference", choice[1])
+    if not output:
+        return ""
+    return PREFIX + json.dumps(output, separators=(",", ":"))
+
+
+def offer_once(directory, request, text, *, now=None):
+    """Deduplicate identical packets for the same session, retaining no prompt or packet."""
+    sid = request.get("sessionId")
+    if not text or not sid:
+        return text
+    path = directory / "offers.sqlite"
+    directory.mkdir(parents=True, mode=0o700, exist_ok=True)
+    if (
+        directory.resolve() != directory
+        or directory.stat().st_mode & 0o077
+        or path.is_symlink()
+    ):
+        return ""
+    now = int(time.time()) if now is None else now
+    try:
+        with closing(sqlite3.connect(path, timeout=0.02)) as c, c:
+            c.execute(
+                "create table if not exists offered(session text, packet text, at integer, primary key(session,packet)) without rowid"
+            )
+            c.execute("delete from offered where at<?", (now - 86400,))
+            inserted = c.execute(
+                "insert or ignore into offered values(?,?,?)",
+                (identifier("session", sid), identifier("offer", text), now),
+            ).rowcount
+            return text if inserted else ""
+    except sqlite3.Error:
+        return ""

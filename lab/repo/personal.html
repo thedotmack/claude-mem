@@ -320,6 +320,7 @@
     <nav>
       <b>✳ &nbsp; Claude-Mem</b><button data-tab="Overview">Overview</button
       ><button data-tab="Projects">Projects</button
+      ><button data-tab="History">History</button
       ><button data-tab="Workflow">Workflow</button
       ><button data-tab="Evidence">Evidence</button>
     </nav>
@@ -611,6 +612,201 @@
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 500);
     }
+    function projectStage(p) {
+      if (!p.latest || p.latest > D.created) return "Unknown";
+      let days = (D.created - p.latest) / 86400;
+      return days <= 30
+        ? "Recent commits"
+        : days > 180
+          ? "Dormant"
+          : "Earlier commits";
+    }
+    function sampled(p) {
+      const a = p.activity;
+      if (!a) return "";
+      return (
+        "<details><summary>Contributions in " +
+        n(a.sample) +
+        " sampled commits</summary><p>" +
+        n(a.contributors) +
+        " distinct " +
+        (p.scope === "remote"
+          ? "linked GitHub accounts"
+          : "author email addresses") +
+        " across " +
+        n(a.attributed) +
+        " attributable commits. The largest contributor accounts for " +
+        pct(a.largest, a.attributed) +
+        " of attributed commits.</p>" +
+        (a.account == null
+          ? ""
+          : "<p>" + n(a.account) + " linked to the signed-in account.</p>") +
+        "<small>Up to 50 commits at this revision, including merges. A person may have several identities. No author identities are stored.</small>" +
+        bars([...a.weeks].sort((a, b) => b[1] - a[1])) +
+        "</details>"
+      );
+    }
+    function claimList(p) {
+      return Object.entries(p.claims || {})
+        .map(
+          ([kind, rows]) =>
+            "<details><summary>" +
+            esc(kind) +
+            " · " +
+            n(rows.length) +
+            " records</summary>" +
+            rows
+              .map(
+                ([id, day, path, title]) =>
+                  '<div class="line"><small>#' +
+                  esc(id) +
+                  " · " +
+                  esc(day) +
+                  "</small><p>" +
+                  esc(title) +
+                  "</p><code>" +
+                  esc(path) +
+                  "</code></div>",
+              )
+              .join("") +
+            "<p>Local observation titles describe past reports. Check the source and current implementation before relying on them.</p></details>",
+        )
+        .join("");
+    }
+    function historyView() {
+      const samples = portfolio.filter((p) => p.activity),
+        total = sum(samples, (p) => p.activity.sample),
+        active = portfolio.filter((p) => projectStage(p) === "Recent commits"),
+        quiet = portfolio.filter((p) => projectStage(p) === "Dormant"),
+        claims = P.filter((p) => Object.keys(p.claims || {}).length),
+        timeline = claims
+          .flatMap((p) =>
+            Object.entries(p.claims).flatMap(([kind, rows]) =>
+              rows.map(([id, day, path, title]) => ({
+                p,
+                id,
+                day,
+                path,
+                title,
+                kind,
+              })),
+            ),
+          )
+          .sort((a, b) => b.day.localeCompare(a.day) || b.id - a.id);
+      const direct = sorted
+        .filter((p) => p.direct > 0)
+        .sort((a, b) => (b.recentFiles || 0) - (a.recentFiles || 0))
+        .slice(0, 8);
+      const changes = Object.entries(profiles)
+        .filter(([k, v]) => v.recent + v.prior > 1)
+        .sort(
+          (a, b) =>
+            Math.abs(b[1].recent - b[1].prior) -
+            Math.abs(a[1].recent - a[1].prior),
+        );
+      return (
+        metrics([
+          ["Recently committed", n(active.length), "Within 30 days"],
+          ["Dormant by commit date", n(quiet.length), "More than 180 days"],
+          ["Commit sample", n(total), n(samples.length) + " projects"],
+          [
+            "History to review",
+            n(timeline.length),
+            n(claims.length) + " projects with titles",
+          ],
+        ]) +
+        grid(
+          card(
+            '<div class="tag">Direct file references</div><h2>Where sessions point</h2><p>Earlier 14 days → latest 14 days. All indexed groups, including local worktrees. Directory-only matches are excluded.</p>' +
+              (direct
+                .map(
+                  (p) =>
+                    '<button class="entry line" data-project="' +
+                    P.indexOf(p) +
+                    '"><span>' +
+                    esc(p.name) +
+                    "</span><b>" +
+                    n(p.priorFiles || 0) +
+                    " → " +
+                    n(p.recentFiles || 0) +
+                    "</b></button>",
+                )
+                .join("") || "<p>No direct references in this history.</p>"),
+          ),
+          card(
+            '<div class="tag">User requests</div><h2>What changed in your requests</h2><p>Distinct sessions with short matching requests. Earlier 14 days → latest 14 days. Changes in capture volume can shift the counts.</p>' +
+              (changes
+                .map(
+                  ([k, v]) =>
+                    '<div class="row line"><b>' +
+                    esc(k) +
+                    "</b><span>" +
+                    n(v.prior) +
+                    " → " +
+                    n(v.recent) +
+                    "</span></div>",
+                )
+                .join("") || "<p>No repeated requests in this window.</p>") +
+              nav("Overview", "Review assumptions"),
+          ),
+        ) +
+        grid(
+          card(
+            '<div class="tag">Private history · Inspect evidence</div><h2>Decisions and reported outcomes</h2><p>Up to four recent examples of each type per project. Each record has a direct file reference. A reported fix can still regress.</p>' +
+              (timeline.length
+                ? '<label>Find a project, file or topic <input type="search" id="historyFilter"></label><div id="claims"></div>'
+                : "<p>To include a sample of filtered titles locally, rebuild with <code>--include-history --titles</code>. Anyone with that file can read the titles.</p>"),
+          ),
+          inventoryCard(),
+        )
+      );
+    }
+    function claimResults() {
+      if (!$("#historyFilter")) return;
+      const q = $("#historyFilter").value.toLowerCase();
+      const events = P.flatMap((p) =>
+        Object.entries(p.claims || {}).flatMap(([kind, rows]) =>
+          rows.map(([id, day, path, title]) => ({
+            p,
+            id,
+            day,
+            path,
+            title,
+            kind,
+          })),
+        ),
+      )
+        .filter((x) =>
+          [x.p.name, x.id, x.day, x.path, x.kind, x.title]
+            .join(" ")
+            .toLowerCase()
+            .includes(q),
+        )
+        .sort((a, b) => b.day.localeCompare(a.day) || b.id - a.id);
+      $("#claims").innerHTML =
+        "<p>" +
+        n(events.length) +
+        " matches · Showing up to 24</p>" +
+        events
+          .slice(0, 24)
+          .map(
+            (x) =>
+              "<details><summary>" +
+              esc(x.day) +
+              " · " +
+              esc(x.kind) +
+              " · #" +
+              esc(x.id) +
+              "</summary><p>" +
+              esc(x.title) +
+              "</p><code>" +
+              esc(x.path) +
+              "</code><p>" +
+              go(P.indexOf(x.p), x.p.name) +
+              "</p></details>",
+          )
+          .join("");
+    }
     function projectFacts(p) {
       return (
         (p.domains?.length
@@ -631,6 +827,52 @@
                   " imports<br><small>" +
                   esc(p.techSources[label] || "") +
                   "</small></div>",
+              )
+              .join("") +
+            "</details>"
+          : "") +
+        (p.linkedRecords
+          ? "<details><summary>Past work linked by file · " +
+            n(p.linkedRecords) +
+            "</summary><p>" +
+            n(p.parentRecords) +
+            " records came from parent folders. Each matched only this checkout. These records can overlap the history totals. Up to twelve recent file links are shown.</p>" +
+            p.matchedFiles
+              .map(
+                ([id, at, path, kind, via]) =>
+                  '<div class="line"><b>' +
+                  esc(path) +
+                  "</b><br><small>#" +
+                  esc(id) +
+                  " · " +
+                  esc(at) +
+                  " · " +
+                  esc(kind) +
+                  " · " +
+                  esc(via) +
+                  "</small></div>",
+              )
+              .join("") +
+            "</details>"
+          : "") +
+        (p.checks?.length
+          ? "<details><summary>Prior validation outcomes</summary><p>These results cover individual checks associated with files in a turn. A passing check cannot establish that a task was completed.</p>" +
+            p.checks
+              .map(
+                (row) =>
+                  '<div class="line"><b>' +
+                  esc(row.path) +
+                  " · " +
+                  esc(row.check) +
+                  "</b><br><small>" +
+                  n(row.sessions) +
+                  " sessions · " +
+                  n(row.sessions - row.failures) +
+                  " clean · " +
+                  n(row.recovered) +
+                  " failed then passed · " +
+                  n(row.failures - row.recovered) +
+                  " failures without a recorded recovery</small></div>",
               )
               .join("") +
             "</details>"
@@ -906,7 +1148,12 @@
             n(p.commits || 0) +
             " sampled non-merge commits from the newest indexed copy.</p>"
           : "") +
+        "<p><span class='pill'>" +
+        esc(projectStage(p)) +
+        "</span></p>" +
+        sampled(p) +
         projectFacts(p) +
+        claimList(p) +
         "<h3>Memory anchors</h3><p>" +
         n(p.observations) +
         " observations, including " +
@@ -950,6 +1197,10 @@
               "Local only",
               "With history",
               "Without files",
+              "Recent commits",
+              "Earlier commits",
+              "Dormant",
+              "Unknown",
             ]
               .map(
                 (k) =>
@@ -1004,6 +1255,7 @@
               "Local only": p.scope === "checkout",
               "With history": p.observations > 0,
               "Without files": !p.files,
+              [projectStage(p)]: true,
             }[filter]
           );
         })
@@ -1235,9 +1487,14 @@
         Overview: overview,
         Projects: projects,
         Workflow: workflow,
+        History: historyView,
         Evidence: sources,
       }[tab]();
       if ($("#export")) $("#export").onclick = download;
+      if (tab === "History" && $("#historyFilter")) {
+        claimResults();
+        $("#historyFilter").oninput = claimResults;
+      }
       if (tab === "Projects") {
         list();
         $("#query").oninput = (e) => {

@@ -9,7 +9,7 @@ function bundledLab(): string | undefined {
   try {
     const root = npmPackageRootDirectory();
     const script = join(root, 'lab', 'repo', 'run');
-    if (existsSync(script) && existsSync(join(root, '.venv', 'bin', 'python'))) return script;
+    if (existsSync(script) && existsSync(join(root, 'lab', 'repo', 'runtime.py'))) return script;
   } catch { /* Source tree or package without the optional pilot. */ }
 }
 
@@ -24,7 +24,7 @@ interface PilotOptions {
 
 // Local POSIX pilot. Never look up the executable on PATH or relative to cwd.
 export async function startRepositoryPilot(options: PilotOptions, env: NodeJS.ProcessEnv = process.env) {
-  const lab = env.CLAUDE_MEM_REPO_LAB;
+  const lab = env.CLAUDE_MEM_REPO_LAB || bundledLab();
   if (options.update || !options.workerAlive || !lab || process.platform === 'win32') return;
   try {
     if (!isAbsolute(lab) || !statSync(lab).isFile()) {
@@ -36,11 +36,13 @@ export async function startRepositoryPilot(options: PilotOptions, env: NodeJS.Pr
       options.info('Run claude-mem deepwiki setup to choose folders for repository discovery.');
       return;
     }
+    options.info('Choose local folders, history and privacy settings for the optional repository dashboard.');
     const setup = spawnSync(lab, ['deepwiki', 'setup'], { stdio: 'inherit' });
     if (setup.status !== 0) {
       options.warn('Workspace setup incomplete. You can retry with claude-mem deepwiki setup.');
       return;
     }
+    options.info('Run claude-mem deepwiki status for progress or claude-mem deepwiki dashboard --workspace to build your local report.');
   } catch {
     options.warn('Could not start local repository discovery.');
     return;
@@ -53,7 +55,9 @@ export async function startRepositoryPilot(options: PilotOptions, env: NodeJS.Pr
 }
 
 export function runDeepWiki(args: string[]): number {
-  const lab = process.env.CLAUDE_MEM_REPO_LAB || workspaceRunner() || bundledLab();
+  // Explicit setup may upgrade the private runtime. Other commands keep using the enrolled version.
+  const lab = process.env.CLAUDE_MEM_REPO_LAB ||
+    (args[0] === 'setup' ? bundledLab() || workspaceRunner() : workspaceRunner() || bundledLab());
   if (!lab || !isAbsolute(lab) || process.platform === 'win32') {
     console.error('The POSIX pilot needs CLAUDE_MEM_REPO_LAB set to the absolute lab/repo/run path. See lab/repo/README.md.');
     return 1;

@@ -54,7 +54,7 @@ def freeze(base):
             runner / mod.__name__,
             ignore=shutil.ignore_patterns("__pycache__"),
         )
-    for name in "study studyctl prospective policy main indexer knowledge context postings recall signals scope".split():
+    for name in "study studyctl prospective policy main indexer knowledge context postings recall signals scope affinity episodes practice attribution profile_graph".split():
         shutil.copyfile(Path(__file__).with_name(name + ".py"), runner / (name + ".py"))
 
 

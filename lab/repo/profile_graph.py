@@ -267,6 +267,7 @@ def forget(directory, *, reviews=False):
         raise ValueError("Expected private profile folder")
     for name in ("index.html", "snapshot.json", "preview.png", "small.png"):
         (directory / name).unlink(missing_ok=True)
+    (directory / "offers.sqlite").unlink(missing_ok=True)
     if (directory / "profile.sqlite").is_file():
         with database(directory) as c, c:
             c.execute("delete from evidence")

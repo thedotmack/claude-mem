@@ -22,7 +22,7 @@ Run project commands inside the desired checkout. The first positional directory
 
 ## Learn my workspace
 
-This pilot requires the trusted checkout and Python environment above. From the source tree, run the local CLI with Bun. From a local build, substitute `node dist/npx-cli/index.js`. The released npm package does not include this experiment.
+The draft package includes the POSIX runner. From a local build, run `node dist/npx-cli/index.js deepwiki setup`. Interactive setup asks before downloading binary wheels into a private versioned environment. The copy remains available if the package cache disappears. Rerun setup to enroll a newer version. From a trusted source checkout with the environment above, use the following commands. This remains an unreleased pilot.
 
 ```sh
 export CLAUDE_MEM_REPO_LAB="$PWD/lab/repo/run"
@@ -32,7 +32,7 @@ bun src/npx-cli/index.ts deepwiki refresh
 bun src/npx-cli/index.ts deepwiki disable
 ```
 
-The local installer offers setup after a fresh, interactive install when the worker is available and the absolute runner path is configured. A blank folder skips setup. Noninteractive installs and updates never initiate discovery. Setup asks for a folder, permission to include locations in prompts, local memory ranking, optional parent-folder routing, optional refresh of an existing GitHub selection and background maintenance. Each enrollment replaces the previous folder list and settings. Keep the runner in a trusted location. Enabled hooks execute it under your account.
+The local installer offers setup after a fresh, interactive install when the worker is available and a bundled or explicitly configured runner is available. A blank folder skips setup. Noninteractive installs and updates never initiate discovery. Setup asks for a folder, permission to include locations in prompts, local memory ranking, optional parent-folder routing, optional refresh of an existing GitHub selection and background maintenance. Each enrollment replaces the previous folder list and settings. Keep the runner in a trusted location. Enabled hooks execute it under your account.
 
 For explicit scope, run `"$RI" deepwiki enable "$HOME/Projects/example" --recall --memory`. Without a folder, enable selects the current directory. Without `--recall`, the workspace is index-only. Maintenance starts a detached process, watches edits and reconciles discovery about every 30 minutes. It can restart on a subsequent eligible hook. There is no login service. Use `--no-watch` for one scan, and refresh manually. Status includes the last scan, error count, process lock and database sizes. Disable removes enrollment and stops maintenance after its current operation. It retains existing indexes. Use forget in each checkout and GitHub disconnect to remove their respective data.
 
@@ -78,7 +78,7 @@ On hosts without mac-heavy, run the Python commands directly. The runner uses a 
 - Syntax support covers TS/TSX, JS/JSX and Python up to 512 KiB. Other eligible files contribute paths. Import edges are best effort. The overview is generated locally from evidence on request. It does not resolve all aliases, infer runtime data flow or generate a prose wiki.
 - The latest 500 non-merge commits supply weekly project activity. Counts include all contributors. The latest HEAD timestamp is separate. Repositories without commits have no history.
 - Links use paths, without reliable rename lineage or reused-path detection. Ignored files, malformed sessions, edits outside tracked roots and incomplete logs can distort coverage. The workflow sample excludes Codex, subagent streams and unmatched workspaces.
-- No resource quota, dashboard integration, installer-wide rollout or automatic background restart is included. This prototype needs privacy and scale testing before shipping.
+- The private dashboard and runtime are experimental. There is no system login service, general resource quota or release rollout. Measure on larger workspaces before shipping.
 
 Run `.venv/bin/python lab/repo/read_cost.py` to count raw JS, TS and Python source tokens in the pinned release. This is a reading-cost proxy. It does not run learn-codebase.
 
@@ -322,3 +322,26 @@ Omit `--workspace` from preference commands for the separate portfolio review. R
 `lab/repo/run deepwiki dashboard --workspace --forget` clears that generated report, derived graph and choices. With GitHub connected use `lab/repo/run deepwiki dashboard --forget` for the portfolio. Disconnect removes the managed portfolio report and its reviews. The original local memories and Git checkouts stay intact. Remove any saved copies, browser notes and downloaded reviews separately. A watched profile may be rebuilt while enabled.
 
 Keep files under `$CMEM_REPO_HOME/personal` (default `~/.claude-mem-lab/ri/personal`) private. The HTML includes repository and workspace names, relative paths, record IDs and activity. The graph can still reveal relationships. The report omits raw prompts, command text, source bodies and memory narratives. A copied snapshot cannot be revoked. See the [design review and research](INTELLIGENCE_DESIGN.md) for the rationale and limits.
+
+## Fresh sessions and personal continuity
+
+Start with `deepwiki setup`. Skip the folder to decline. Indexing is local, progressive and independent of a GitHub grant. Start with one folder, then enroll additional folders together. The first successful scan can produce an offline profile while slower repositories are still pending. Use the existing GitHub connection and repository picker for remote snapshots. Keep the optional portfolio report separate from prompt context.
+
+For example, from this checkout, with the above environment already prepared, use a local workspace you trust.
+
+```sh
+lab/repo/run deepwiki enable "$HOME/Projects" --profile --recall --memory --ranking continuity
+lab/repo/run deepwiki status
+lab/repo/run deepwiki dashboard --workspace
+```
+
+- `--profile` alone provides an offline view. No prompt sharing is required. With continuity, this view is maintained automatically. The settings in the last enrollment replace earlier options.
+- `--ranking continuity` requires explicit memory and recall permission. A scoped prompt can receive up to 800 characters of checked locations, session counts, local observation IDs, dates, reviewed lessons or preferences and sampled Git co-changes. Context can reach your model provider. Titles stay off unless `--lesson-titles` is selected. Titles are historical assertions from the original memory, which may be inaccurate. User-confirmed preferences can be superseded by a later conflicting request.
+- `--parent-history` can link records from sessions opened above a checkout. All referenced paths must resolve to one enrolled checkout. Parent headings stay local even with title sharing enabled. The status count of candidate records includes records without a usable file. Look for `with_indexed_files` and the separate project detail in the dashboard.
+- `--validation-history` reads top-level Claude logs for enrolled checkouts. Add `--codex-checks` to include local Codex threads started in a selected checkout. The index keeps session hashes, fixed check labels and observed results per file. On relevant prompts it can share counts from two or more other sessions. Count a failure followed by the same successful command separately. A check associated with an edit cannot establish causality or task completion.
+- For a reviewed GitHub portfolio use `lab/repo/run deepwiki dashboard --include-history --all-indexed --installed --commit-activity --titles`. The additional options include eligible local projects outside the portfolio, local skill and plugin labels, sampled commit activity and filtered observation headings. Commit sampling reads up to 50 commits per remote head through the authorized app. It keeps counts and time ranges. Local counts use Git author identities without assuming they are yours. Repeated heads use cached counts. No PR or review permission is requested.
+- Use `deepwiki preferences import ~/Downloads/cmem-review.json --workspace` to apply choices from a workspace report. Only the closed set of choices passes this boundary. Confirming a portfolio suggestion does not grant prompt access. Leave uncertain suggestions unconfirmed. Use `deepwiki preferences suppress 'Visual review' --workspace` to withdraw one. Browser notes and exported files stay separate.
+- The watcher handles changed files and local Git events, checks the memory store for updates about every two minutes, then reconciles the whole enrollment about every 30 minutes. `deepwiki refresh` requests an immediate pass. Missed events and check history can lag until reconciliation. Automatic refresh requires a running watcher.
+- Suspend delivery with **Settings → Privacy → Pause DeepWiki recall**. Use `deepwiki disable` to stop maintenance or `deepwiki disable --forget` to also clear the workspace report, choices, offered-packet hashes, check cache, co-change data and derived episode links. This preserves source memories, the portfolio, file indexes and explicit lessons. Remove exported copies separately.
+
+For a new user with no history, the evidence comes from folders, Git, checked source files, imports and project documentation. Empty memory panels are expected. Repeated requests can qualify for review as evidence accumulates. Repetition alone never authorizes personalized instructions.

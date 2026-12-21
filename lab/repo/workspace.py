@@ -13,6 +13,7 @@ from main import denied, exclusions, prior_paths, roots
 CONFIG = HOME / "workspace.json"
 RUN = Path(__file__).resolve().with_name("run")
 STATE = HOME / "progress.json"
+PROFILE = HOME / "personal/workspace"
 
 
 def save(file, data):
@@ -48,7 +49,11 @@ def context(c, cfg, request):
         return ""
     indexed = roots(c)
     previous, recent = None, []
-    if cfg.get("memory") and request.get("sessionId"):
+    if (
+        cfg.get("ranking") != "continuity"
+        and cfg.get("memory")
+        and request.get("sessionId")
+    ):
         try:
             with closing(memory()) as m:
                 previous, recent = recent_edits(
@@ -86,6 +91,30 @@ def context(c, cfg, request):
     idx = Index(c, target, query=q)
     prior = []
     ranking = cfg.get("ranking")
+    if ranking == "continuity" and target == root and not ref:
+        from continuity import packet, permitted_prompt
+
+        if (
+            not permitted_prompt(q)
+            or not request.get("sessionId")
+            or not cfg.get("memory")
+        ):
+            return ""
+        rows = candidates(idx, q, [])
+        arguments = (
+            c,
+            idx,
+            rows,
+            request,
+            cfg,
+            PROFILE,
+            lambda p: not denied(p, patterns),
+        )
+        try:
+            with closing(memory()) as m:
+                return packet(*arguments, m=m)
+        except sqlite3.Error:
+            return packet(*arguments)
     if ranking and target == root and not ref:
         from transfer import local_graph, linked_activity, render
 
@@ -190,7 +219,15 @@ def launch():
 def refresh_checkout(c, root, cfg):
     from lessons import sync_history
 
-    result = scan(c, root, fingerprints=cfg.get("ranking") in ("decisions", "lessons"))
+    result = scan(
+        c,
+        root,
+        fingerprints=cfg.get("ranking") in ("decisions", "lessons", "continuity"),
+    )
+    if cfg.get("ranking") == "continuity":
+        from affinity import refresh
+
+        refresh(c, str(root))
     if cfg.get("git_subjects"):
         sync_history(c, str(root))
     else:
@@ -199,10 +236,87 @@ def refresh_checkout(c, root, cfg):
     return result
 
 
+def publish_profile(cfg, *, history):
+    from personal import build
+
+    data = build(
+        True,
+        cfg["folders"],
+        PROFILE,
+        use_memory=history,
+        include_extra=False,
+        include_installed=False,
+        parent_history=cfg.get("parent_history", False),
+        validation_history=cfg.get("validation_history", False),
+        write=True,
+        active=lambda: cfg == settings(),
+    )
+    return {
+        "projects": len(data["projects"]),
+        "history": data["history"],
+        "updated": data["created"],
+        "evidence": data["graph"]["links"],
+        "path": str(PROFILE / "index.html"),
+    }
+
+
+def refresh_personal(c, cfg, selected, patterns):
+    from episodes import reconcile
+
+    if cfg.get("ranking") != "continuity" or not cfg.get("memory"):
+        return None
+    try:
+        with closing(memory()) as m:
+            m.execute("begin")
+            result = reconcile(
+                c,
+                m,
+                selected,
+                int(time.time() * 1000),
+                lambda path: not denied(path, patterns),
+                parent_history=cfg.get("parent_history", False),
+                active=lambda: cfg == settings() and patterns == exclusions(),
+            )
+            if result is not None:
+                result["with_indexed_files"] = c.execute("""select count(*) from (
+                    select distinct e.root,e.obs from episode_paths e join files using(root,path))""").fetchone()[0]
+            return result
+    except sqlite3.OperationalError as e:
+        if "unable to open database file" in str(e):
+            return {"state": "awaiting first memory"}
+        raise
+
+
+def prune_personal(c, selected):
+    """The test and episode indexes are derived. Preserve explicit lessons and source indexes."""
+    with c:
+        for table in (
+            "episodes",
+            "episode_paths",
+            "episode_terms",
+            "history_head",
+            "together",
+        ):
+            stale = [
+                (r,)
+                for (r,) in c.execute(f"select distinct root from {table}")
+                if r not in selected
+            ]
+            c.executemany(f"delete from {table} where root=?", stale)
+
+
+def clear_checks(c):
+    with c:
+        c.execute("delete from session_checks")
+        c.execute("delete from check_sources")
+
+
 def cycle(c, cfg):
     patterns = exclusions()
     count = errors = files = 0
     selected = set()
+    profile = episodes = None
+    started = time.monotonic()
     save(STATE, dict(state="discovering"))
     for p in discover(cfg["folders"], deny=lambda d: denied(d, patterns)):
         if settings() != cfg:
@@ -212,6 +326,13 @@ def cycle(c, cfg):
             files += n
             count += 1
             selected.add(str(p))
+            # Make the first successful checkout inspectable during discovery.
+            if (
+                cfg.get("profile")
+                and count == 1
+                and not (PROFILE / "index.html").exists()
+            ):
+                profile = publish_profile(cfg, history=False)
         except (
             OSError,
             ValueError,
@@ -220,8 +341,27 @@ def cycle(c, cfg):
             RuntimeError,
         ):
             errors += 1
-        save(STATE, dict(state="indexing", projects=count, files=files, errors=errors))
-    if cfg["memory"] and settings() == cfg:
+        save(
+            STATE,
+            dict(
+                state="indexing",
+                projects=count,
+                files=files,
+                errors=errors,
+                profile=profile,
+            ),
+        )
+    if settings() != cfg:
+        return
+    if patterns != exclusions():
+        return set()
+    prune_personal(c, selected if cfg.get("ranking") == "continuity" else set())
+    if cfg.get("ranking") == "continuity":
+        try:
+            episodes = refresh_personal(c, cfg, selected, patterns)
+        except (sqlite3.Error, OSError, ValueError):
+            errors += 1
+    elif cfg["memory"] and settings() == cfg:
         try:
             with closing(memory()) as m:
                 attach(c, m, selected)
@@ -232,7 +372,9 @@ def cycle(c, cfg):
         except sqlite3.Error:
             errors += 1
     if settings() == cfg:
-        if cfg.get("ranking") in ("automatic", "selective", "jit"):
+        if cfg.get("ranking") in ("automatic", "selective", "jit") or cfg.get(
+            "validation_history"
+        ):
             from session_evidence import codex_files, reconcile
 
             linked = (
@@ -240,10 +382,15 @@ def cycle(c, cfg):
                 if cfg.get("codex_checks")
                 else []
             )
-            reconcile(c, selected, Path.home() / ".claude/projects", linked)
+            reconcile(
+                c,
+                selected,
+                Path.home() / ".claude/projects",
+                linked,
+                active=lambda: cfg == settings() and patterns == exclusions(),
+            )
         else:
-            with c:
-                c.execute("delete from session_checks")
+            clear_checks(c)
     if cfg.get("citations") and settings() == cfg:
         from citations import reconcile
 
@@ -261,10 +408,20 @@ def cycle(c, cfg):
             )
         except Exception:
             errors += 1
+    if settings() != cfg:
+        return
+    if cfg.get("profile"):
+        try:
+            profile = publish_profile(cfg, history=cfg.get("memory", False))
+        except (sqlite3.Error, OSError, ValueError):
+            errors += 1
     save(
         STATE,
         dict(
             state="ready",
+            profile=profile,
+            episodes=episodes,
+            seconds=round(time.monotonic() - started, 3),
             projects=count,
             files=files,
             errors=errors,
@@ -272,6 +429,19 @@ def cycle(c, cfg):
         ),
     )
     return selected
+
+
+def memory_stamp():
+    """A cheap wake-up hint. Periodic reconciliation also covers a missed write."""
+    base = Path.home() / ".claude-mem"
+    stamps = []
+    for path in [base / "claude-mem.db", base / "claude-mem.db-wal"]:
+        try:
+            st = path.stat()
+            stamps.append((st.st_ino, st.st_mtime_ns, st.st_size))
+        except OSError:
+            stamps.append(None)
+    return stamps
 
 
 def maintain():
@@ -302,12 +472,34 @@ def maintain():
                 ):
                     save(STATE, dict(state="refresh failed", checked=int(time.time())))
 
+            markers = [memory_stamp()]
+
+            def refresh_changed():
+                stamp = memory_stamp()
+                if markers[0] == stamp or cfg != settings():
+                    return
+                try:
+                    patterns = exclusions()
+                    live = {r for r in selected if permitted(r, cfg, patterns)}
+                    episodes = refresh_personal(c, cfg, live, patterns)
+                    report = json.loads(STATE.read_text())
+                    save(
+                        STATE, dict(report, episodes=episodes, learned=int(time.time()))
+                    )
+                    markers[0] = stamp
+                except (sqlite3.Error, ValueError, OSError):
+                    save(
+                        STATE,
+                        dict(state="history refresh failed", checked=int(time.time())),
+                    )
+
             watch(
                 c,
                 selected,
                 active=lambda: settings() == cfg,
                 renew=True,
                 refresh_root=update,
+                tick=refresh_changed if cfg.get("ranking") == "continuity" else None,
             )
 
 
@@ -352,7 +544,27 @@ def cli(args):
         default=[],
         help="Explicit checkout allowed to participate in @repo:name requests",
     )
+    p.add_argument(
+        "--validation-history",
+        action="store_true",
+        help="Continuity only. Learn fixed check outcomes from local Claude transcripts in enrolled checkouts.",
+    )
+    p.add_argument(
+        "--forget",
+        action="store_true",
+        help="With disable, also remove derived continuity data, reviews and the workspace dashboard",
+    )
+    p.add_argument(
+        "--parent-history",
+        action="store_true",
+        help="Match earlier parent-folder sessions only when every file reference resolves to one enrolled checkout. Parent titles stay private.",
+    )
     p.add_argument("--no-watch", action="store_true")
+    p.add_argument(
+        "--profile",
+        action="store_true",
+        help="Maintain a local, inspectable workspace dashboard",
+    )
     p.add_argument(
         "--github",
         action="store_true",
@@ -389,6 +601,7 @@ def cli(args):
             "automatic",
             "selective",
             "jit",
+            "continuity",
         ],
         help="Experimental local path ranking. Portfolio and personal use only shared checkouts.",
     )
@@ -414,6 +627,8 @@ def cli(args):
         help="Also extract test outcomes from Codex threads started in enrolled checkouts",
     )
     a = p.parse_intermixed_args(args)
+    if a.forget and a.action != "disable":
+        p.error("Use disable --forget or dashboard --forget")
     cfg = settings()
     if a.action in (
         "explore",
@@ -510,6 +725,24 @@ def cli(args):
         return maintain()
     if a.action == "disable":
         CONFIG.unlink(missing_ok=True)
+        if a.forget:
+            from profile_graph import forget
+
+            # Wait for the workspace writer to release its lock before erasing its products.
+            with (HOME / "workspace.lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                if settings():
+                    p.error("Workspace changed during cleanup. Check status.")
+                if (HOME / "map.sqlite").is_file():
+                    with closing(db()) as c:
+                        prune_personal(c, set())
+                        clear_checks(c)
+                forget(PROFILE, reviews=True)
+                STATE.unlink(missing_ok=True)
+            print(
+                "Disabled. Workspace dashboard, review decisions and derived continuity history removed. Source memories, explicit lessons and file indexes retained."
+            )
+            return
         print(
             "Disabled. Existing indexes retained. Maintenance exits after its current operation."
         )
@@ -542,9 +775,15 @@ def cli(args):
                 timeout=0.05,
             )
         ) as c:
-            text = context(c, cfg, json.load(sys.stdin))
+            request = json.load(sys.stdin)
+            text = context(c, cfg, request)
             if text and cfg == settings():
-                print(text)
+                if cfg.get("ranking") == "continuity":
+                    from continuity import offer_once
+
+                    text = offer_once(PROFILE, request, text)
+                if text:
+                    print(text)
         return
     if a.action == "refresh":
         if not cfg:
@@ -578,8 +817,30 @@ def cli(args):
             a.recall
             and input("Use Claude-Mem history to rank locations? [y/N] ").lower() == "y"
         )
+        a.profile = (
+            input(
+                "Keep an offline dashboard of these folders, with review controls? [Y/n] "
+            ).lower()
+            != "n"
+        )
+        if (
+            a.profile
+            and a.memory
+            and input(
+                "Offer matching past work, co-changed paths and confirmed preferences on relevant prompts? [y/N] "
+            ).lower()
+            == "y"
+        ):
+            a.ranking = "continuity"
+            a.parent_history = (
+                input(
+                    "Include past work started in a parent directory when all paths identify one enrolled checkout? [y/N] "
+                ).lower()
+                == "y"
+            )
         a.learn = (
-            a.recall
+            not a.ranking
+            and a.recall
             and input(
                 "Learn file associations and include matching symbol names in context? [y/N] "
             ).lower()
@@ -593,7 +854,8 @@ def cli(args):
             == "y"
         )
         a.follow = (
-            a.memory
+            not a.ranking
+            and a.memory
             and input(
                 "When working in this parent folder, follow the last checkout edited in the same session? [y/N] "
             ).lower()
@@ -613,6 +875,9 @@ def cli(args):
     cfg = dict(
         runner=str(RUN),
         learn=a.learn,
+        profile=a.profile or a.ranking == "continuity",
+        parent_history=a.parent_history,
+        validation_history=a.validation_history,
         ranking=a.ranking,
         codex_checks=a.codex_checks,
         git_subjects=a.git_subjects,
@@ -628,11 +893,23 @@ def cli(args):
         share=sorted({str(Path(d).expanduser().resolve()) for d in a.share}),
         generation=time.time_ns(),
     )
+    if a.parent_history and a.ranking != "continuity":
+        p.error("--parent-history requires --ranking continuity")
     if a.ranking == "jit" and a.trial:
         p.error("The prompt-time trial cannot measure tool-time reminders")
-    if a.codex_checks and a.ranking not in ("automatic", "selective", "jit"):
-        p.error("--codex-checks requires --ranking automatic, selective or jit")
-    if (a.git_subjects or a.lesson_titles) and a.ranking not in (
+    if a.validation_history and a.ranking != "continuity":
+        p.error("--validation-history requires --ranking continuity")
+    if (
+        a.codex_checks
+        and not a.validation_history
+        and a.ranking not in ("automatic", "selective", "jit")
+    ):
+        p.error(
+            "--codex-checks requires --validation-history or --ranking automatic, selective or jit"
+        )
+    if a.lesson_titles and a.ranking == "continuity" and not a.git_subjects:
+        pass
+    elif (a.git_subjects or a.lesson_titles) and a.ranking not in (
         "decisions",
         "lessons",
     ):
@@ -643,7 +920,7 @@ def cli(args):
         p.error("--ranking requires --recall and replaces --learn and --follow")
     if a.ranking in ("portfolio", "personal") and len(cfg["share"]) < 2:
         p.error("Choose at least two distinct local checkouts with --share")
-    if a.ranking == "personal" and not a.memory:
+    if a.ranking in ("personal", "continuity") and not a.memory:
         p.error("Personal ranking requires --memory")
     if a.citations and not a.learn:
         p.error("--citations requires --learn")
@@ -655,6 +932,16 @@ def cli(args):
         p.error("Shared checkouts must be inside the selected folders")
     if a.github and not (HOME / "github/grant.json").exists():
         p.error("Connect GitHub and review the selection first")
+    old = settings()
     save(CONFIG, cfg)
+    if old and (
+        old.get("folders") != cfg["folders"]
+        or old.get("memory") != cfg["memory"]
+        or old.get("profile") != cfg["profile"]
+        or old.get("parent_history", False) != cfg["parent_history"]
+    ):
+        from profile_graph import forget
+
+        forget(PROFILE)
     launch()
     print("Workspace enabled. Run deepwiki status to inspect progress.")

@@ -1,0 +1,375 @@
+"""Real Git and SQLite fixtures with isolated homes. No user data or model calls."""
+
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import tempfile
+import time
+import unittest
+from contextlib import closing
+from pathlib import Path
+
+import affinity
+import continuity
+import episodes
+import profile_graph
+from context import candidates
+from indexer import db, scan
+from lessons import record
+from recall import Index
+
+DAY = profile_graph.DAY
+
+
+def source(m, root, now):
+    m.executescript("""
+        create table sdk_sessions(id,memory_session_id,content_session_id,project,cwd,platform_source,started_at_epoch);
+        create table observations(id,memory_session_id,project,type,title,created_at_epoch,files_read,files_modified);
+        create table observation_files(path,observation_id);
+        create table user_prompts(id,session_db_id,prompt_text,submitted_by_agent_id,created_at_epoch);
+        create table session_summaries(memory_session_id,project,request);
+        create table tool_uses(session_db_id,tool_name,tool_input,cwd,created_at_epoch,observation_id);
+    """)
+    for i in (1, 2, 3):
+        ref = "m" + str(i)
+        m.execute(
+            "insert into sdk_sessions values(?,?,?,?,?,?,?)",
+            (i, ref, "s" + str(i), "sample", root, "claude", now - i * DAY),
+        )
+        m.execute(
+            "insert into user_prompts values(?,?,?,null,?)",
+            (i, i, "show me the preview", now - i * DAY),
+        )
+        m.execute(
+            "insert into observations values(?,?,?,?,?,?,?,?)",
+            (
+                i,
+                ref,
+                "sample",
+                "decision" if i == 1 else "change",
+                "Preserve cursor pagination after restart",
+                now - i * DAY,
+                "[]",
+                '["adapter.py"]',
+            ),
+        )
+        m.execute("insert into observation_files values(?,?)", ("adapter.py", i))
+    m.commit()
+
+
+class Continuity(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.home = Path(folder.name).resolve()
+        self.repo = self.home / "demo"
+        self.repo.mkdir()
+        self.root = str(self.repo)
+        self.directory = self.home / "profile"
+        self.c = db(self.home / "db")
+        self.addCleanup(self.c.close)
+        self.m = sqlite3.connect(":memory:")
+        self.addCleanup(self.m.close)
+        self.now = int(time.time() * 1000)
+        source(self.m, self.root, self.now)
+        self.git("init", "-q")
+        for i in range(3):
+            (self.repo / "adapter.py").write_text(
+                f"def renderDashboard(): return {i}\n"
+            )
+            (self.repo / "test_adapter.py").write_text(f"assert {i} == {i}\n")
+            self.git("add", "adapter.py", "test_adapter.py")
+            self.git("commit", "-qm", "Fixture")
+        self.now = int(time.time() * 1000)
+        scan(self.c, self.repo, fingerprints=True)
+        affinity.refresh(self.c, self.root)
+        self.cfg = {
+            "folders": [self.root],
+            "recall": True,
+            "memory": True,
+            "ranking": "continuity",
+        }
+        self.refresh()
+
+    def git(self, *args):
+        return subprocess.check_output(
+            [
+                "git",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "user.name=Example",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "core.hooksPath=/dev/null",
+                *args,
+            ],
+            cwd=self.repo,
+            stderr=subprocess.PIPE,
+        )
+
+    def refresh(self):
+        return episodes.reconcile(self.c, self.m, {self.root}, self.now)
+
+    def packet(self, q="Why cursor pagination again?", session="fresh", seen=(), **cfg):
+        idx = Index(self.c, self.root, query=q)
+        text = continuity.packet(
+            self.c,
+            idx,
+            candidates(idx, q, []),
+            {"prompt": q, "sessionId": session, "seen": seen},
+            self.cfg | cfg,
+            self.directory,
+            lambda p: True,
+            self.m,
+            now=self.now,
+        )
+        self.assertLessEqual(len(text), 800)
+        if not text:
+            return {}
+        self.assertTrue(text.startswith(continuity.PREFIX))
+        self.assertNotIn(self.root, text)
+        return json.loads(text.splitlines()[1])
+
+    def test_live_provenance(self):
+        panel = self.packet()
+        self.assertEqual(panel["Past work on this topic"]["record"], 1)
+        self.assertEqual(panel["Past work on this topic"]["supporting sessions"], 3)
+        self.assertNotIn("Preserve", json.dumps(panel))
+        self.assertIn("Preserve", json.dumps(self.packet(lesson_titles=True)))
+        self.assertEqual(
+            self.packet(session="s1")["Past work on this topic"]["supporting sessions"],
+            2,
+        )
+        self.assertNotIn("Preserve", "\n".join(self.c.iterdump()))
+        self.assertFalse(self.packet("Please continue"))
+        self.assertFalse(self.packet("cursor pagination <private>"))
+        self.assertFalse(self.packet("Where is the password for cursor pagination?"))
+        self.assertFalse(self.packet(memory=False))
+
+    def test_withdraw_and_revise(self):
+        self.assertEqual(self.refresh()["updated"], 0)
+        self.m.execute("delete from observations where id=2")
+        self.m.execute("update observations set title='unrelated topic' where id=1")
+        self.m.execute(
+            "update observations set created_at_epoch=? where id=3", (self.now + 1,)
+        )
+        self.assertFalse(self.packet())
+        self.assertEqual(self.refresh(), {"rows": 1, "updated": 1, "pruned": 3})
+        self.assertFalse(self.packet())
+        self.assertFalse(episodes.reconcile(self.c, self.m, set(), self.now)["rows"])
+
+    def test_exclusion_and_cross_checkout(self):
+        self.m.execute(
+            "update observations set files_modified=?",
+            ('["adapter.py","../outside.py"]',),
+        )
+        self.assertFalse(self.packet())
+        self.m.execute("update observations set files_modified=?", ('["adapter.py"]',))
+        self.m.execute("update sdk_sessions set project='cmem-bench/fixture'")
+        self.assertFalse(self.packet())
+        self.assertFalse(self.refresh()["rows"])
+
+    def test_parent_history_requires_opt_in_and_unanimous_paths(self):
+        self.m.execute("update sdk_sessions set cwd=?", (str(self.home),))
+        self.m.execute(
+            "update observations set files_modified=?", ('["demo/adapter.py"]',)
+        )
+        self.m.execute("update observation_files set path='demo/adapter.py'")
+        self.assertEqual(self.refresh()["rows"], 0)
+        self.assertFalse(self.packet())
+        stats = episodes.reconcile(
+            self.c, self.m, {self.root}, self.now, parent_history=True
+        )
+        self.assertEqual(stats["rows"], 3)
+        self.assertFalse(self.packet())
+        evidence = self.packet(parent_history=True, lesson_titles=True)
+        self.assertEqual(evidence["Past work on this topic"]["supporting sessions"], 3)
+        self.assertNotIn("Preserve cursor", json.dumps(evidence))
+        self.m.execute("update observations set files_read=?", ('["outside.py"]',))
+        self.assertFalse(self.packet(parent_history=True))
+        self.assertEqual(
+            episodes.reconcile(
+                self.c, self.m, {self.root}, self.now, parent_history=True
+            )["rows"],
+            0,
+        )
+
+    def test_activity_and_ordinary_change(self):
+        data = self.packet("fix renderDashboard and identify affected tests")
+        self.assertEqual(
+            data["Changed together in sampled commits"][:4],
+            ["adapter.py", "test_adapter.py", 3, 3],
+        )
+        self.assertFalse(affinity.refresh(self.c, self.root))
+        (self.repo / "adapter.py").write_text("def renderDashboard(): return 4\n")
+        self.assertFalse(self.packet())
+        scan(self.c, self.repo, fingerprints=True)
+        self.assertTrue(self.packet())
+        self.assertIn(
+            "Changed together in sampled commits", self.packet("fix renderDashboard")
+        )
+        self.git("commit", "-qam", "Ordinary edit")
+        self.assertNotIn(
+            "Changed together in sampled commits", self.packet("fix renderDashboard")
+        )
+        self.git("checkout", "-q", "--detach", "HEAD~3")
+        scan(self.c, self.repo, fingerprints=True)
+        self.assertNotIn(
+            "Changed together in sampled commits", self.packet("fix renderDashboard")
+        )
+        self.assertTrue(affinity.refresh(self.c, self.root))
+        self.assertFalse(self.c.execute("select count(*) from together").fetchone()[0])
+
+    def test_validation_scope(self):
+        from session_evidence import session_key
+
+        key = "Prior check outcomes near this file"
+        query = "test renderDashboard"
+        for sid, status in (("s1", "pass"), ("s2", "recovered"), ("s3", "fail")):
+            sid = session_key(sid)
+            self.c.execute(
+                "insert into check_sources values(?,?,?)", (self.root, sid, "stamp")
+            )
+            self.c.execute(
+                "insert into session_checks values(?,?,?,?,?)",
+                (self.root, sid, "adapter.py", "Python tests", status),
+            )
+        self.assertNotIn(key, self.packet(query))
+        self.assertNotIn(
+            key, self.packet("Where is renderDashboard?", validation_history=True)
+        )
+        item = self.packet(query, validation_history=True, session="s3")[key]
+        self.assertEqual(item["sessions"], 2)
+        self.assertEqual(item["passed"], 1)
+        self.assertEqual(item["failed then passed"], 1)
+        self.assertEqual(item["failure recorded"], 0)
+        self.c.execute(
+            "delete from check_sources where session=?", (session_key("s1"),)
+        )
+        self.assertNotIn(key, self.packet(query, validation_history=True, session="s3"))
+
+    def test_review_and_visibility(self):
+        q = "Improve this dashboard design"
+        with profile_graph.database(self.directory) as c, c:
+            profile_graph.review(c, "Visual review", "confirm", self.now - 10)
+        self.assertIn("User-confirmed preference", self.packet(q))
+        self.assertNotIn(
+            "User-confirmed preference", self.packet(q + ", skip screenshots")
+        )
+        with profile_graph.database(self.directory) as c:
+            stage = profile_graph.Staging(c)
+            stage.add(
+                "prompt", 9, "self", "requested", "Visual review", 9, self.now - 2, -1
+            )
+            stage.finish(self.now)
+        self.assertNotIn("User-confirmed preference", self.packet(q))
+        with profile_graph.database(self.directory) as c, c:
+            profile_graph.review(c, "Visual review", "suppress", self.now - 1)
+        self.assertNotIn("User-confirmed preference", self.packet(q))
+        self.assertFalse(
+            self.packet("renderDashboard", seen=[continuity.receipt("adapter.py")])
+        )
+        entry = {
+            "approach": "Reuse one renderer",
+            "reason": "Preserve dashboard sizing",
+            "evidence": "Tested with narrow layout",
+        }
+        record(self.c, self.root, "adapter.py", "decision", entry)
+        self.assertNotIn("Reviewed decision", self.packet("Why renderDashboard?"))
+        record(self.c, self.root, "adapter.py", "decision", entry, True)
+        self.assertIn("Reviewed decision", self.packet("Why renderDashboard?"))
+
+    def test_dedup(self):
+        request = {"sessionId": "example"}
+        send = lambda n: continuity.offer_once(
+            self.directory, request, "example packet", now=n
+        )
+        self.assertTrue(send(1))
+        self.assertFalse(send(3))
+        self.assertTrue(send(86402))
+        with closing(sqlite3.connect(self.directory / "offers.sqlite")) as c:
+            self.assertNotIn("example", "\n".join(c.iterdump()))
+
+    def test_cli(self):
+        dest = self.home / ".claude-mem"
+        dest.mkdir()
+        with closing(sqlite3.connect(dest / "claude-mem.db")) as other:
+            self.m.backup(other)
+        env = {
+            **os.environ,
+            "HOME": str(self.home),
+            "CMEM_REPO_HOME": str(self.home / ".claude-mem-lab" / "ri"),
+        }
+
+        def run(*args):
+            return subprocess.check_output(
+                [str(Path(__file__).with_name("run").resolve()), "deepwiki", *args],
+                env=env,
+                input=json.dumps(
+                    {
+                        "cwd": self.root,
+                        "sessionId": "new",
+                        "prompt": "why cursor pagination?",
+                    }
+                ).encode(),
+                timeout=10,
+            )
+
+        run(
+            "enable",
+            self.root,
+            "--recall",
+            "--memory",
+            "--ranking",
+            "continuity",
+            "--no-watch",
+        )
+        self.addCleanup(run, "disable")
+        for _ in range(40):
+            state = json.loads(run("status"))
+            if state["last_scan"] and not state["running"]:
+                break
+            time.sleep(0.05)
+        status = state["last_scan"]
+        self.assertEqual(status["errors"], 0)
+        self.assertEqual(status["episodes"]["rows"], 3)
+        self.assertEqual(status["episodes"]["with_indexed_files"], 3)
+        path = Path(status["profile"]["path"])
+        self.assertIn("What Claude-Mem Knows About Me", path.read_text())
+        self.assertNotIn("Preserve cursor", path.read_text())
+        self.assertIn(b"adapter.py", run("recall"))
+        self.assertFalse(run("recall"))
+        if shutil.which("bun"):
+            out = subprocess.check_output(
+                ["bun", str(Path(__file__).with_name("check_hook.ts"))],
+                env={**env, "CLAUDE_MEM_INTERNAL": ""},
+                timeout=22,
+            )
+            self.assertIn(b"hook checks passed", out)
+        run("dashboard", "--workspace", "--forget")
+        self.assertFalse(path.exists())
+        run("dashboard", "--workspace")
+        self.assertTrue(path.exists())
+        run("disable", "--forget")
+        self.assertFalse(path.exists())
+        with closing(sqlite3.connect(Path(env["CMEM_REPO_HOME"]) / "map.sqlite")) as c:
+            self.assertFalse(c.execute("select * from episodes").fetchall())
+            self.assertFalse(c.execute("select * from together").fetchall())
+            self.assertTrue(c.execute("select * from files").fetchall())
+        with closing(sqlite3.connect(dest / "claude-mem.db")) as c:
+            self.assertEqual(
+                c.execute("select count(*) from observations").fetchone()[0], 3
+            )
+
+    def test_change_counts(self):
+        changes = affinity.Changes()
+        changes.observe(10, ["x.py", "x.py", "a.py"])
+        changes.observe(9, ["x.py", "a.py"])
+        changes.observe(8, ["x.py"])
+        changes.observe(3, [str(i) for i in range(20)])
+        self.assertIn(("x.py", "a.py", 2, 3, 9, 10), list(changes.rows()))
+        self.assertFalse(affinity.rank([("a.py", 2, 3, 9, 10)], 8))

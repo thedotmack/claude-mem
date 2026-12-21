@@ -1,5 +1,7 @@
 import argparse, os, json, sys, time, queue, fnmatch, subprocess
 from pathlib import Path
+if __name__=="__main__":
+    sys.path.insert(0,str(Path(__file__).resolve().parent))
 from indexer import HOME, db, scan, batch
 from scope import discover, eligible
 from signals import skill_graph, locate, profile, memory, attach, refresh
@@ -42,7 +44,13 @@ def forget(c, r):
             "lesson_history",
             "lesson_checks",
             "session_checks",
+            "check_sources",
             "architecture",
+            "episodes",
+            "episode_paths",
+            "episode_terms",
+            "history_head",
+            "together",
         ):
             c.execute(f"delete from {table} where root=?", (r,))
         c.execute("delete from names where path not in (select path from files)")
@@ -93,7 +101,7 @@ def install(c, dirs, signals):
             attach(c, memory(), roots(c))
 
 
-def watch(c, selected, active=lambda: True, renew=False, refresh_root=None):
+def watch(c, selected, active=lambda: True, renew=False, refresh_root=None, tick=None):
     from watchdog.events import FileSystemEventHandler
     from watchdog.observers import Observer
 
@@ -133,6 +141,7 @@ def watch(c, selected, active=lambda: True, renew=False, refresh_root=None):
     try:
         deadline = time.monotonic() + 1800
         pending = set() if renew else set(selected)
+        check_at = time.monotonic() + 120
         while active():
             if not pending:
                 try:
@@ -143,6 +152,9 @@ def watch(c, selected, active=lambda: True, renew=False, refresh_root=None):
                 time.sleep(0.4)
             while not events.empty():
                 pending.add(events.get())
+            if tick and time.monotonic() >= check_at:
+                tick()
+                check_at = time.monotonic() + 120
             if time.monotonic() > deadline:
                 if renew:
                     return
@@ -165,6 +177,8 @@ def prior_paths(c, root, q, project):
     if not query:
         return []
     script = Path(__file__).with_name("baseline.ts")
+    if not script.is_file():
+        return []
     payload = {
         "mode": "memory",
         "cases": [dict(project=project, q=query, end=int(time.time() * 1000))],

@@ -57,6 +57,26 @@ class Auto(unittest.TestCase):
         reconcile(self.c, {self.root}, self.logs)
         return summary(self.c, self.root)
 
+    def test_differential_check_history(self):
+        first = self.transcript(
+            "a", [("Edit", "jobs.ts", True), ("Bash", "bun test", True)]
+        )
+
+        def run(**kwargs):
+            return reconcile(self.c, {self.root}, self.logs, **kwargs)
+
+        self.assertEqual(run()["refreshed"], 1)
+        self.assertEqual(run()["refreshed"], 0)
+        self.transcript("a", [("Edit", "jobs.ts", True), ("Bash", "bun test", False)])
+        self.assertEqual(run()["refreshed"], 1)
+        self.assertEqual(summary(self.c, self.root)[0]["failures"], 1)
+        first.unlink()
+        run(active=lambda: False)
+        self.assertTrue(summary(self.c, self.root))
+        self.assertEqual(run()["withdrawn_or_replaced"], 1)
+        self.assertFalse(summary(self.c, self.root))
+        self.assertFalse(self.c.execute("select * from check_sources").fetchall())
+
     def test_recovery_and_repeated_sessions(self):
         steps = [
             ("Edit", "jobs.ts", True),

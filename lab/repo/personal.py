@@ -269,9 +269,19 @@ def date(t):
 
 
 def gather(
-    m, projects, roots, blocked, patterns, aliases=None, stage=None, scoped=False
+    m,
+    projects,
+    roots,
+    blocked,
+    patterns,
+    aliases=None,
+    stage=None,
+    scoped=False,
+    titles=False,
 ):
     from functools import lru_cache
+
+    from lessons import classify, eligible as eligible_title
 
     aliases = aliases or {}
     lookup = {**aliases, **roots}
@@ -345,11 +355,22 @@ def gather(
             projects[i]["sessions"] += 1
     mids = {mid: (i, cwd) for i, mid, cwd in sessions.values() if mid}
     ids = {mid: sid for sid, (_, mid, _) in sessions.items() if mid}
+
+    def select(sql, column, values, suffix=""):
+        if scoped:
+            # Limit the returned history before deserializing titles or tool arguments.
+            sql += f" where {column} in (select value from json_each(?))"
+            return m.execute(sql + suffix, (json.dumps(list(values)),))
+        return m.execute(sql + suffix)
+
     files = defaultdict(set)
     omit = set()
     absolute = defaultdict(set)
-    for oid, path, mid in m.execute(
-        "select f.observation_id,f.path,o.memory_session_id from observation_files f join observations o on f.observation_id=o.id"
+    examples = {}
+    for oid, path, mid in select(
+        "select f.observation_id,f.path,o.memory_session_id from observation_files f join observations o on f.observation_id=o.id",
+        "o.memory_session_id",
+        mids,
     ):
         is_absolute = bool(path and os.path.isabs(path))
         cwd = mids.get(mid, (None, None))[1]
@@ -365,6 +386,10 @@ def gather(
             omit.add(oid)
         elif os.path.isabs(path) and (i := match(path)) is not None:
             files[oid].add(i)
+            if titles:
+                file = os.path.relpath(path, locate(path, allowed))
+                if safe(file) and not PRIVATE.search(file):
+                    examples.setdefault((i, oid), file)
             if is_absolute:
                 absolute[oid].add(i)
             if locate(path, allowed) in roots:
@@ -381,8 +406,11 @@ def gather(
     timeline = Counter()
     corroboration = Counter()
     now = int(time.time() * 1000)
-    for oid, mid, proj, kind, title, ts in m.execute(
-        "select id,memory_session_id,project,type,title,created_at_epoch from observations order by created_at_epoch desc"
+    for oid, mid, proj, kind, title, ts in select(
+        "select id,memory_session_id,project,type,title,created_at_epoch from observations",
+        "memory_session_id",
+        mids,
+        " order by created_at_epoch desc",
     ):
         if mid in corpus or evaluation(proj):
             excluded_corpus += 1
@@ -495,8 +523,34 @@ def gather(
                         ],
                     ]
                 )
-            if oid in files:
+            if method == "file":
                 p["direct"] += 1
+                p.setdefault("lastDirect", day)
+                age = (now - ts) / 86400000
+                if 0 <= age < 28:
+                    name = "recentFiles" if age < 14 else "priorFiles"
+                    p[name] = p.get(name, 0) + 1
+                if (
+                    titles
+                    and eligible_title(title)
+                    and safe(title)
+                    and not PRIVATE.search(title)
+                    and len(targets) == 1
+                    and (i, oid) in examples
+                ):
+                    categories = p.setdefault("claims", {})
+                    label = "decision" if kind == "decision" else classify(title)
+                    if (
+                        label
+                        in (
+                            "decision",
+                            "failure signal",
+                            "reported fix",
+                            "reported pass",
+                        )
+                        and len(categories.setdefault(label, [])) < 4
+                    ):
+                        categories[label].append([oid, day, examples[i, oid], title])
             age = (now - ts) / 86400000
             if 0 <= age < 28:
                 p["recent" if age < 14 else "prior"] += 1
@@ -523,8 +577,12 @@ def gather(
         )
         else "null"
     )
-    for sid, pid, text, at in m.execute(
-        f"select session_db_id,id,substr(prompt_text,1,601),{timestamp} from user_prompts where submitted_by_agent_id is null order by id desc"
+    for sid, pid, text, at in select(
+        f"select session_db_id,id,substr(prompt_text,1,601),{timestamp} from user_prompts",
+        "session_db_id",
+        sessions,
+        (" and " if scoped else " where ")
+        + "submitted_by_agent_id is null order by id desc",
     ):
         if sid not in sessions or not short_request(text):
             continue
@@ -566,8 +624,10 @@ def gather(
                     )
                 if len(t["examples"]) < 5:
                     t["examples"].append(pid)
-    for mid, proj, request in m.execute(
-        "select memory_session_id,project,substr(request,1,800) from session_summaries"
+    for mid, proj, request in select(
+        "select memory_session_id,project,substr(request,1,800) from session_summaries",
+        "memory_session_id",
+        mids,
     ):
         if (
             (mid and (mid in skipped or mid in corpus))
@@ -591,8 +651,11 @@ def gather(
         "compilation": r"\b(?:tsc|(?:bun|npm|pnpm|cargo|go|swift) (?:run )?build)\b",
         "debugging": r"\b(?:lldb|gdb|pdb|debugpy|git bisect|git blame|log show)\b",
     }
-    for sid, name, cmd, cwd, ts in m.execute(
-        """select session_db_id,tool_name,case when json_valid(tool_input) then substr(json_extract(tool_input,'$.command'),1,1024) end,cwd,created_at_epoch from tool_uses order by created_at_epoch"""
+    for sid, name, cmd, cwd, ts in select(
+        """select session_db_id,tool_name,case when json_valid(tool_input) then substr(json_extract(tool_input,'$.command'),1,1024) end,cwd,created_at_epoch from tool_uses""",
+        "session_db_id",
+        sessions,
+        " order by created_at_epoch",
     ):
         if (
             sid not in sessions
@@ -691,6 +754,84 @@ SOURCES = (
 )
 
 
+def workspace_history(
+    c, m, stage, roots, projects, patterns, *, parents=False, checks=False
+):
+    """Show the scoped evidence used for recall separately from directory aggregates."""
+    import episodes
+    from session_evidence import summary
+
+    known = {r for (r,) in c.execute("select root from projects")}
+    permitted = lambda p: not denied(p, patterns) and not SENSITIVE.search(p)
+    seen = defaultdict(set)
+    linked = defaultdict(set)
+    nodes = {}
+    latest = int(time.time() * 1000)
+    for row in episodes.records(
+        m, latest, known, permitted, selected=set(roots), parent_history=parents
+    ):
+        r, oid, fp, session, at, _, _, cwd, *_ = row
+        if r not in roots:
+            continue
+        i = roots[r]
+        item = projects[i]
+        via = "checkout" if Path(cwd).is_relative_to(r) else "parent"
+        for path, role in episodes.links(row, known, permitted).items():
+            if not c.execute(
+                "select 1 from files where root=? and path=?", (r, path)
+            ).fetchone():
+                continue
+            seen[i].add(oid)
+            if via == "parent":
+                linked[i].add(oid)
+            file = identifier("file", item["key"] + "/" + path)
+            nodes[file] = item["key"]
+            stage.add("file event", oid, session, role, file, session, at, basis=via)
+            item.setdefault("matchedFiles", []).append(
+                [oid, date(at), path, role, via, at]
+            )
+    for file, key in nodes.items():
+        stage.add("index", file, file, "belongs to", key, basis="tracked path")
+    for i, rows in seen.items():
+        item = projects[i]
+        item["linkedRecords"] = len(rows)
+        item["parentRecords"] = len(linked[i])
+        item["matchedFiles"] = [
+            r[:5] for r in sorted(item["matchedFiles"], key=lambda x: -x[-1])[:12]
+        ]
+    if checks:
+        for root, i in roots.items():
+            project = projects[i]
+            for row in summary(c, root):
+                if not permitted(str(Path(root, row["path"]))):
+                    continue
+                findings = project.setdefault("checks", [])
+                if len(findings) < 12:
+                    findings.append(row)
+                file = identifier("file", project["key"] + "/" + row["path"])
+                stage.add(
+                    "index",
+                    file,
+                    file,
+                    "belongs to",
+                    project["key"],
+                    basis="tracked path",
+                )
+                for sid, status in c.execute(
+                    "select session,status from session_checks where root=? and path=? and label=?",
+                    (root, row["path"], row["check"]),
+                ):
+                    stage.add(
+                        "validation",
+                        sid,
+                        file,
+                        row["check"],
+                        status,
+                        sid,
+                        basis="command result",
+                    )
+
+
 def empty_history():
     return {
         "requests": {},
@@ -731,6 +872,10 @@ def build(
     use_memory=True,
     include_extra=True,
     include_installed=False,
+    commit_activity=False,
+    titles=False,
+    parent_history=False,
+    validation_history=False,
     write=False,
     active=lambda: True,
 ):
@@ -743,6 +888,7 @@ def build(
             c, patterns, local_only, folders, include_extra
         )
         projects = []
+        samples = []
         roots = {}
         skills = Counter()
         names = Counter(row["name"] for row in rows.values())
@@ -777,11 +923,27 @@ def build(
                 )
                 p["nested"] = len(nested)
                 describe(c, selected, p, nested)
+                if commit_activity:
+                    samples.append(
+                        (
+                            p,
+                            selected,
+                            c.execute(
+                                "select head from projects where root=?", (selected,)
+                            ).fetchone()[0],
+                        )
+                    )
             elif p["scope"] == "remote":
                 path = BASE / (key + ".sqlite")
                 if path.exists() and not path.is_symlink():
                     with closing(read(path)) as remote:
                         describe(remote, p["name"], p)
+                        if commit_activity:
+                            row = remote.execute(
+                                "select head from projects where root=?", (p["name"],)
+                            ).fetchone()
+                            if row:
+                                samples.append((p, None, row[0]))
             projects.append(p)
         for root, data in c.execute("select root,skills from events"):
             if use_memory and root in roots:
@@ -800,6 +962,13 @@ def build(
         )
         links = connect(projects)
         with database(directory) as graph:
+            import activity
+
+            activity_stats = (
+                activity.enrich(graph, samples, api_state) if commit_activity else {}
+            )
+            if not commit_activity:
+                graph.execute("delete from metadata where key like 'sample/%'")
             stage = Staging(graph)
             inventory_edges(stage, projects)
             catalog = (
@@ -840,7 +1009,23 @@ def build(
                             aliases,
                             stage,
                             scoped,
+                            titles,
                         )
+                        if (
+                            local_only
+                            and folders
+                            and (parent_history or validation_history)
+                        ):
+                            workspace_history(
+                                c,
+                                m,
+                                stage,
+                                roots,
+                                projects,
+                                patterns,
+                                parents=parent_history,
+                                checks=validation_history,
+                            )
                         stats["available"] = (
                             {
                                 t: m.execute("select count(*) from " + t).fetchone()[0]
@@ -868,6 +1053,8 @@ def build(
             visible=total,
             skills=skills,
             installed=catalog,
+            activitySamples=activity_stats,
+            titles=titles,
             localOnly=local_only,
             **stats,
         )
@@ -899,6 +1086,16 @@ def main(args=()):
         "--workspace",
         action="store_true",
         help="Use only enrolled local folders, without GitHub",
+    )
+    parser.add_argument(
+        "--commit-activity",
+        action="store_true",
+        help="Aggregate contributor counts from the last 50 commits per indexed project, using one GitHub request per changed remote revision",
+    )
+    parser.add_argument(
+        "--titles",
+        action="store_true",
+        help="Embed a filtered sample of local observation titles and file references in this private HTML",
     )
     parser.add_argument(
         "--installed",
@@ -951,6 +1148,10 @@ def main(args=()):
         use_memory=a.include_history or (local and cfg.get("memory", False)),
         include_extra=a.all_indexed,
         include_installed=a.installed,
+        commit_activity=a.commit_activity,
+        titles=a.titles,
+        parent_history=local and cfg.get("parent_history", False),
+        validation_history=local and cfg.get("validation_history", False),
         write=True,
         active=lambda: not local or cfg == settings(),
     )

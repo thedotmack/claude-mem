@@ -43,6 +43,9 @@ def db(directory=None):
     from knowledge import schema
 
     schema(c)
+    import affinity, episodes
+    affinity.schema(c)
+    episodes.schema(c)
     return c
 
 

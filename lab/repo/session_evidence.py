@@ -249,13 +249,42 @@ def session_key(sid):
     return hashlib.sha256(sid.encode()).hexdigest()
 
 
-def reconcile(c, selected, base, linked=()):
-    """Replace derived facts for enrolled roots on refresh, including deleted logs."""
+def source_stamp(path, parser, paths):
+    if path.resolve() != path or not path.is_file() or path.stat().st_nlink != 1:
+        return None
+    st = path.stat()
+    raw = (
+        parser.__name__,
+        str(path),
+        st.st_dev,
+        st.st_ino,
+        st.st_size,
+        st.st_mtime_ns,
+        st.st_ctime_ns,
+        paths,
+    )
+    return hashlib.sha256(repr(raw).encode()).hexdigest()
+
+
+def reconcile(c, selected, base, linked=(), *, active=lambda: True):
+    """Only parse changed transcripts. A file deletion or scope change withdraws its evidence."""
+    prior = {
+        (root, sid): stamp
+        for root, sid, stamp in c.execute(
+            "select root,session,stamp from check_sources"
+        )
+    }
+    removed = set(prior) | set(
+        c.execute("select distinct root,session from session_checks")
+    )
     rows = set()
-    for root in selected:
+    changed = []
+    duplicates = set()
+    for root in sorted(selected):
         paths = {
             p for (p,) in c.execute("select path from files where root=?", (root,))
         }
+        token = hashlib.sha256(json.dumps(sorted(paths)).encode()).hexdigest()
         folder = base / re.sub("[^a-zA-Z0-9]", "-", root)
         sources = (
             []
@@ -263,21 +292,74 @@ def reconcile(c, selected, base, linked=()):
             else [(p, p.stem, claude) for p in folder.glob("*.jsonl")]
         )
         sources.extend((p, sid, codex) for r, p, sid in linked if r == root)
+        seen = set()
         for p, sid, parser in sources:
-            if p.is_symlink() or not p.is_file():
+            key = (root, session_key(sid))
+            if key in seen:
+                duplicates.add(key)
                 continue
+            seen.add(key)
             try:
+                stamp = source_stamp(p, parser, token)
+                if not stamp:
+                    continue
+                if prior.get(key) == stamp:
+                    removed.discard(key)
+                    continue
                 with p.open("rb") as stream:
                     facts = outcomes(parser(stream, root), root, paths)
-            except OSError:
+                if source_stamp(p, parser, token) != stamp:
+                    continue
+            except (OSError, ValueError, RuntimeError):
                 continue
-            for (path, label), status in facts.items():
-                rows.add((root, session_key(sid), path, label, status))
+            changed.append((*key, stamp))
+            rows.update(
+                (*key, path, label, status) for (path, label), status in facts.items()
+            )
+    if not active():
+        return
     with c:
-        c.execute("delete from session_checks")
+        for table in ("session_checks", "check_sources"):
+            c.executemany(
+                f"delete from {table} where root=? and session=?", removed | duplicates
+            )
         c.executemany(
-            "insert or ignore into session_checks values(?,?,?,?,?)", sorted(rows)
+            "insert into check_sources values(?,?,?)",
+            (r for r in changed if r[:2] not in duplicates),
         )
+        c.executemany(
+            "insert or ignore into session_checks values(?,?,?,?,?)",
+            (r for r in sorted(rows) if r[:2] not in duplicates),
+        )
+    return {
+        "refreshed": len(changed),
+        "withdrawn_or_replaced": len(removed | duplicates),
+    }
+
+
+def guidance(c, root, path, session):
+    """A process result can support a validation choice. It cannot prove task success."""
+    if not session:
+        return
+    row = c.execute(
+        """
+        select label,count(*) as n,sum(status='pass'),sum(status='recovered'),sum(status='fail')
+        from session_checks join check_sources using(root,session)
+        where root=? and path=? and session<>? group by label
+        having n>=2 order by sum(status='recovered') desc,n desc,label limit 1
+        """,
+        (root, path, session_key(session)),
+    ).fetchone()
+    if row:
+        label, n, clean, recovered, failed = row
+        return {
+            "path": path,
+            "check": label,
+            "sessions": n,
+            "passed": clean,
+            "failed then passed": recovered,
+            "failure recorded": failed,
+        }
 
 
 def codex_files(selected, home):

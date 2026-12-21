@@ -504,6 +504,7 @@ const sessionInit = {
       const locations = await repositoryRecall(
         { cwd, project, sessionId, prompt: stripMemoryTags(prompt) },
         remainingSessionInitTimeoutMs(sessionInitStartedAt, sessionInitTimeoutMs),
+        undefined, additionalContext ?? '',
       );
       if (locations) additionalContext = [additionalContext, locations].filter(Boolean).join('\n\n');
     }
