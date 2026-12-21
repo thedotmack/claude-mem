@@ -1,6 +1,6 @@
 # Local repository intelligence pilot
 
-This pilot adds an opt-in local executable to the installer. It does not replace the installed worker. No remote model, embedding service, source upload or Git fetch is required. Local Git checkouts, including linked worktrees, remain separate. Use Python 3.12+ with SQLite and a POSIX host. The benchmark and hybrid mode also use Bun and the release's Node dependencies.
+This pilot ships an opt-in local command, `claude-mem deepwiki`. Installing or updating Claude-Mem never starts it, and it does not replace the installed worker. No remote model, embedding service, source upload or Git fetch is required. Local Git checkouts, including linked worktrees, remain separate. Use Python 3.12+ with SQLite and a POSIX host. The benchmark and hybrid mode also use Bun and the release's Node dependencies.
 
 ## Use
 
@@ -32,7 +32,7 @@ bun src/npx-cli/index.ts deepwiki refresh
 bun src/npx-cli/index.ts deepwiki disable
 ```
 
-The local installer offers setup after a fresh, interactive install when the worker is available and a bundled or explicitly configured runner is available. A blank folder skips setup. Noninteractive installs and updates never initiate discovery. Setup asks for a folder, permission to include locations in prompts, local memory ranking, optional parent-folder routing, optional refresh of an existing GitHub selection and background maintenance. Each enrollment replaces the previous folder list and settings. Keep the runner in a trusted location. Enabled hooks execute it under your account.
+Run `claude-mem deepwiki setup` to start. The installer never offers or starts discovery. A blank folder skips setup. Setup asks for a folder, permission to include locations in prompts, local memory ranking, optional parent-folder routing, optional refresh of an existing GitHub selection and background maintenance. Each enrollment replaces the previous folder list and settings. Keep the runner in a trusted location. Enabled hooks execute it under your account.
 
 For explicit scope, run `"$RI" deepwiki enable "$HOME/Projects/example" --recall --memory`. Without a folder, enable selects the current directory. Without `--recall`, the workspace is index-only. Maintenance starts a detached process, watches edits and reconciles discovery about every 30 minutes. It can restart on a subsequent eligible hook. There is no login service. Use `--no-watch` for one scan, and refresh manually. Status includes the last scan, error count, process lock and database sizes. Disable removes enrollment and stops maintenance after its current operation. It retains existing indexes. Use forget in each checkout and GitHub disconnect to remove their respective data.
 
@@ -84,7 +84,7 @@ Run `.venv/bin/python lab/repo/read_cost.py` to count raw JS, TS and Python sour
 
 ## GitHub onboarding pilot
 
-The optional connector uses a dedicated GitHub App. CMEM account sign-in, including Google sign-in, is independent. The repository connector does not use personal access tokens, gh credentials or the CMEM cloud login. An optional, separate dashboard command can request pull request metadata through a matching, signed-in GitHub CLI. Use a trusted app registered for device flow with expiring user access tokens, only read access to Contents and the default read access to Metadata. For an existing trusted public registration, run the local CLI with `deepwiki github connect` and enter its owner/slug when prompted. The pilot checks the app owner and read-only permissions. For installer integration, configure its public identifiers in the installer environment. Never supply a private key or client secret.
+The optional connector uses a dedicated GitHub App. CMEM account sign-in, including Google sign-in, is independent. The repository connector does not use personal access tokens, gh credentials or the CMEM cloud login. An optional, separate dashboard command can request pull request metadata through a matching, signed-in GitHub CLI. Use a trusted app registered for device flow with expiring user access tokens, only read access to Contents and the default read access to Metadata. For an existing trusted public registration, run the local CLI with `deepwiki github connect` and enter its owner/slug when prompted. The pilot checks the app owner and read-only permissions. To skip that prompt, set its public identifiers in the environment. Never supply a private key or client secret.
 
 ```sh
 export CLAUDE_MEM_REPO_LAB="$PWD/lab/repo/run"
@@ -93,7 +93,7 @@ export CMEM_GITHUB_APP_SLUG='<app URL slug>'
 "$CLAUDE_MEM_REPO_LAB" github connect
 ```
 
-Run the direct command to test without reinstalling. The branch's built installer also offers this step on an interactive fresh install when the worker is reachable and all three variables are set. Skipping GitHub does not change workspace enrollment. Without an app registration the installer does not offer GitHub. No public registration is bundled.
+This is a separate, explicit step. The installer never offers GitHub, and skipping it does not change workspace enrollment. No public registration is bundled.
 
 1. Follow the app installation link for each personal or organization account. If approval is required, request it from the organization owner and retry when granted. Authorize the CLI using the GitHub device code in your own browser.
 2. Review the signed-in identity, accessible repositories and estimated sizes. Select numeric IDs or type `all` to pin the current list. Verify the download count before confirming. GitHub repository sizes are approximate, not a guarantee of required disk space. A first local scan still in progress can miss duplicates. Re-run sync after discovery.
@@ -117,7 +117,7 @@ Revocation takes effect on the next online check. A missing or suspended install
 
 Run `.venv/bin/python -m unittest discover -s lab/repo` for offline tests. Run `.venv/bin/python lab/repo/public_smoke.py` for an optional network test of five known symbols in psf/requests with a temporary, unauthenticated cache. No private GitHub account is required for either check.
 
-For direct CLI connection, you can set CMEM_GITHUB_APP_OWNER and CMEM_GITHUB_APP_SLUG instead of copying a public client ID. With CMEM_GITHUB_CLIENT_ID unset, the CLI verifies the owner, slug and read-only permissions using GitHub's public app metadata before beginning device authorization. This requires the app to be discoverable through GitHub's app endpoint. The installer prompt still expects a configured client ID.
+For direct CLI connection, you can set CMEM_GITHUB_APP_OWNER and CMEM_GITHUB_APP_SLUG instead of copying a public client ID. With CMEM_GITHUB_CLIENT_ID unset, the CLI verifies the owner, slug and read-only permissions using GitHub's public app metadata before beginning device authorization. This requires the app to be discoverable through GitHub's app endpoint.
 
 If public lookup returns 404 in an interactive terminal, the connector can instead prompt for a public GitHub App Client ID from the registration's General settings. Confirm the app name and owner in GitHub before approving. The grant's permissions are checked during installation discovery.
 

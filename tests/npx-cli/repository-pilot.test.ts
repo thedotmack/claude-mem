@@ -1,45 +1,47 @@
 import { expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { startRepositoryPilot } from '../../src/npx-cli/install/repository-pilot';
+import { runDeepWiki } from '../../src/npx-cli/install/repository-pilot';
 
-test.skipIf(process.platform === 'win32')('repository discovery requires an explicit fresh install and a ready worker', async () => {
-  const events: string[] = [];
-  const options = {
-    workerAlive: true, interactive: true,
-    confirm: async () => { throw Error('Unexpected prompt'); },
-    warn: () => events.push('warn'), info: () => events.push('started'),
-  };
-  const env = { CLAUDE_MEM_REPO_LAB: '/missing/run' };
-  await startRepositoryPilot(options, {});
-  await startRepositoryPilot({ ...options, update: true }, env);
-  await startRepositoryPilot({ ...options, workerAlive: false }, env);
-  expect(events).toEqual([]);
-  await startRepositoryPilot(options, { CLAUDE_MEM_REPO_LAB: './run' });
-  await startRepositoryPilot(options, env);
-  expect(events).toEqual(['warn', 'warn']);
+const posix = test.skipIf(process.platform === 'win32');
+
+function withRunner(value: string | undefined, run: () => void) {
+  const previous = process.env.CLAUDE_MEM_REPO_LAB;
+  if (value === undefined) delete process.env.CLAUDE_MEM_REPO_LAB;
+  else process.env.CLAUDE_MEM_REPO_LAB = value;
+  try {
+    run();
+  } finally {
+    if (previous === undefined) delete process.env.CLAUDE_MEM_REPO_LAB;
+    else process.env.CLAUDE_MEM_REPO_LAB = previous;
+  }
+}
+
+test('installing Claude-Mem never starts repository discovery', () => {
+  const installer = readFileSync(new URL('../../src/npx-cli/commands/install.ts', import.meta.url), 'utf8');
+  expect(installer).not.toMatch(/repository-pilot|deepwiki|CLAUDE_MEM_REPO_LAB/i);
 });
 
-for (const [interactive, consent] of [[false, true], [true, false], [true, true]] as const) {
-  test.skipIf(process.platform === 'win32')(`GitHub opt-in interactive=${interactive} consent=${consent}`, async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'repository pilot '));
-    const lab = join(dir, 'stub');
-    try {
-      writeFileSync(lab, '#!/bin/sh\necho "$*" > "$0.$1"\n', { mode: 0o700 });
-      let prompts = 0;
-      await startRepositoryPilot({
-        workerAlive: true, interactive,
-        confirm: async () => { prompts++; return consent; },
-        warn: message => { throw Error(message); }, info: () => {},
-      }, { CLAUDE_MEM_REPO_LAB: lab, CMEM_GITHUB_CLIENT_ID: 'fixture', CMEM_GITHUB_APP_SLUG: 'fixture' });
-      expect(existsSync(lab + '.deepwiki')).toBe(interactive);
-      if (interactive) expect(readFileSync(lab + '.deepwiki', 'utf8').trim()).toBe('deepwiki setup');
-      expect(prompts).toBe(Number(interactive));
-      expect(existsSync(lab + '.github')).toBe(interactive && consent);
-      if (interactive && consent) expect(readFileSync(lab + '.github', 'utf8').trim()).toBe('github connect');
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-}
+posix('a relative runner path is refused', () => {
+  withRunner('./run', () => expect(runDeepWiki(['setup'])).toBe(1));
+});
+
+posix('deepwiki passes only the requested command to the chosen runner', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'repository pilot '));
+  const lab = join(dir, 'stub');
+  try {
+    writeFileSync(lab, '#!/bin/sh\necho "$*" >> "$0.calls"\ntest "$2" != refresh || exit 7\n', { mode: 0o700 });
+    withRunner(lab, () => {
+      expect(runDeepWiki(['setup'])).toBe(0);
+      expect(runDeepWiki([])).toBe(0);
+      expect(runDeepWiki(['github', 'connect'])).toBe(0);
+      expect(runDeepWiki(['refresh'])).toBe(7);
+    });
+    expect(readFileSync(lab + '.calls', 'utf8').trim().split('\n')).toEqual([
+      'deepwiki setup', 'deepwiki status', 'github connect', 'deepwiki refresh',
+    ]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
