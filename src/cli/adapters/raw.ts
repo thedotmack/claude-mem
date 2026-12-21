@@ -9,7 +9,7 @@ export const rawAdapter: PlatformAdapter = {
       throw new AdapterRejectedInput('invalid_cwd');
     }
     return {
-      sessionId: r.sessionId ?? r.session_id ?? 'unknown',
+      sessionId: r.sessionId ?? r.session_id ?? (() => { throw new AdapterRejectedInput('missing_session_id'); })(),
       cwd,
       prompt: r.prompt,
       toolName: r.toolName ?? r.tool_name,
