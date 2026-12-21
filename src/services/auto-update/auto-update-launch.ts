@@ -40,7 +40,10 @@ import path from 'path';
 import type { ChildProcess } from 'child_process';
 import { installedPluginsPath, marketplaceDirectory, pluginCacheDirectory } from '../../npx-cli/utils/paths.js';
 import { readUserScopeRegisteredCacheVersions } from '../../npx-cli/utils/prune-cache.js';
-import { INSTALL_RUN_BY_AUTO_UPDATE_ENV, INSTALL_RUN_BY_AUTO_UPDATE_VALUE } from '../../shared/auto-update-install-run.js';
+import { readInstallerFailure } from './installer-step.js';
+import {
+  AUTO_UPDATE_INSTALLER_FOLDER_NAME, STEP_RUN_ENV, INSTALL_RUN_BY_AUTO_UPDATE_ENV, INSTALL_RUN_BY_AUTO_UPDATE_VALUE,
+} from '../../shared/auto-update-install-run.js';
 import { killProcessTree } from '../../shared/kill-process-tree.js';
 import { DB_PATH, paths } from '../../shared/paths.js';
 import { commandInvocation, lookupWindowsCommand, spawnHidden, type CommandInvocation } from '../../shared/spawn.js';
@@ -816,9 +819,6 @@ export function withNpxOnPath(
   return folder === undefined ? env : { ...env, PATH: [folder, env.PATH].filter(Boolean).join(path.delimiter) };
 }
 
-/** The folder in the data dir that holds each installer run's own folder. */
-const AUTO_UPDATE_INSTALLER_FOLDER_NAME = 'auto-update-installer';
-
 /**
  * The installer folders' mode: read, write and search for their owner only,
  * so no other account but root can list them or put anything in them, nor
@@ -1121,7 +1121,7 @@ export async function runAutoUpdateInstaller(invocation: CommandInvocation, opti
       child = spawnImplementation(invocation.command, invocation.args, {
         cwd: workingDirectory,
         stdio: ['ignore', logFd, logFd],
-        env: withNpxOnPath(autoUpdateInstallerEnv(process.env)),
+        env: { ...withNpxOnPath(autoUpdateInstallerEnv(process.env)), [STEP_RUN_ENV]: options.runFolderName },
         windowsVerbatimArguments: invocation.windowsVerbatimArguments,
       });
     } catch (error: unknown) {
@@ -1153,7 +1153,9 @@ export async function runAutoUpdateInstaller(invocation: CommandInvocation, opti
     });
     child.once('exit', (exitCode, signal) => {
       if (deadlinePassed) return;
-      settle({ kind: 'exited', exitCode, signal }, `installer exited (code ${exitCode ?? 'none'}, signal ${signal ?? 'none'})`);
+      const failedStep = exitCode === 1 && !signal ? readInstallerFailure(workingDirectory) : undefined;
+      settle({ kind: 'exited', exitCode, signal, ...(failedStep && { failedStep }) },
+        `installer exited (code ${exitCode ?? 'none'}, signal ${signal ?? 'none'})`);
     });
 
     const killAtDeadline = async (): Promise<void> => {

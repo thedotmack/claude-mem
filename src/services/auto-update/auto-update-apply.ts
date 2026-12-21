@@ -72,6 +72,7 @@
 
 import { writeFileSync } from 'fs';
 import path from 'path';
+import { isInstallerStep, type InstallerStep } from '../../shared/auto-update-install-run.js';
 import { NODE_ENGINE_REFUSED_EXIT_CODE, SUPPORTED_NODE_ENGINE_RANGE } from '../../shared/node-engine.js';
 import { compareVersionsDescending } from '../../shared/worker-utils.js';
 import { logger } from '../../utils/logger.js';
@@ -151,7 +152,7 @@ export type AutoUpdateRestoreResult =
 
 /** One installer run (auto-update-launch.ts runAutoUpdateInstaller). */
 export type AutoUpdateInstallerRun =
-  | { kind: 'exited'; exitCode: number | null; signal: string | null }
+  | { kind: 'exited'; exitCode: number | null; signal: string | null; failedStep?: InstallerStep }
   | { kind: 'spawn-failed'; message: string }
   /** Windows only: npx is not on PATH (auto-update-launch.ts claudeMemUpdateInvocation). Nothing was started. */
   | { kind: 'npx-not-found'; message: string }
@@ -343,7 +344,7 @@ export async function applyAutoUpdate(attempt: AutoUpdateApplyAttempt, deps: Aut
     }, error instanceof Error ? error : new Error(String(error)));
     throw error;
   } finally {
-    sendOutcomeTelemetry(attempt, finished, deps);
+    sendOutcomeTelemetry(attempt, finished, deps, progress);
   }
   logOutcome(attempt, finished.outcome);
   return { kind: 'finished', outcome: finished.outcome, restoreResult: finished.restoreResult, recorded };
@@ -381,6 +382,9 @@ function claimInFlightAttempt(attempt: AutoUpdateApplyAttempt, deps: AutoUpdateA
 /** How far this supervisor has got, kept as it goes, so its error path knows it too (outcomeAfterUnexpectedError). */
 interface SupervisorProgress {
   phase: AutoUpdateSupervisorPhase;
+  // In memory only. These labels never influence recovery or persist in state.
+  targetStep?: InstallerStep;
+  restoreStep?: InstallerStep;
 }
 
 /**
@@ -452,6 +456,7 @@ async function installProveAndRestore(attempt: AutoUpdateApplyAttempt, deps: Aut
 
   const workerPidBeforeInstall = await deps.getCurrentWorkerPid();
   const install = await deps.runInstaller(targetVersion);
+  if (install.kind === 'exited') progress.targetStep = install.failedStep;
   if (install.kind === 'timed-out' && install.installerStillRunning) {
     // Nothing read now is settled while it runs, and a second installer would
     // write the same files: stop here.
@@ -782,6 +787,7 @@ async function restorePreviousVersion(
   progress.phase = 'restoring-previous-version';
   recordSupervisorPhase(attempt, progress.phase, deps);
   const restoreInstall = await deps.runInstaller(previousVersion);
+  if (restoreInstall.kind === 'exited') progress.restoreStep = restoreInstall.failedStep;
   if (restoreInstall.kind === 'timed-out' && restoreInstall.installerStillRunning) {
     return {
       outcome: restoreFailedOutcome(attempt, deps.now(), { stage: 'installer-still-running', message: failure.message },
@@ -1168,7 +1174,9 @@ function recordFinalOutcome(
   return 'recorded';
 }
 
-function sendOutcomeTelemetry(attempt: AutoUpdateApplyAttempt, finished: FinishedAttempt, deps: AutoUpdateApplyDeps): void {
+function sendOutcomeTelemetry(
+  attempt: AutoUpdateApplyAttempt, finished: FinishedAttempt, deps: AutoUpdateApplyDeps, progress: SupervisorProgress,
+): void {
   if (finished.outcome.result === 'applied') {
     deps.captureEvent('auto_update_applied', { from_version: attempt.previousVersion, to_version: attempt.targetVersion });
     return;
@@ -1178,6 +1186,10 @@ function sendOutcomeTelemetry(attempt: AutoUpdateApplyAttempt, finished: Finishe
     to_version: attempt.targetVersion,
     failure_stage: finished.outcome.failureStage,
     restore_result: finished.restoreResult ?? 'unknown',
+    ...(finished.outcome.failureStage === 'installer-exit' && isInstallerStep(progress.targetStep)
+      && { installer_step: progress.targetStep }),
+    ...(finished.restoreResult === 'restore-installer-failed' && isInstallerStep(progress.restoreStep)
+      && { restore_step: progress.restoreStep }),
   });
 }
 

@@ -1,3 +1,4 @@
+import { isInstallerStep } from '../../shared/auto-update-install-run.js';
 import { redactText } from './error-scrub.js';
 
 /**
@@ -265,6 +266,8 @@ export const ALLOWED_PROPERTY_KEYS: Set<string> = new Set([
   'to_version',
   'failure_stage',
   'restore_result',
+  'installer_step',
+  'restore_step',
   // corpus_used / feature_used / mcp_tool_used / cli_command / messages_*.
   // Closed enums, counts and booleans. Never a corpus name, question, answer,
   // project, path, phone number, contact name or message.
@@ -326,6 +329,7 @@ function copyAllowedProperties(
   for (const key of Object.keys(props)) {
     if (!ALLOWED_PROPERTY_KEYS.has(key)) continue;
     const value = props[key];
+    if ((key === 'installer_step' || key === 'restore_step') && !isInstallerStep(value)) continue;
     if (key === 'worker_failure_reason'
       && !(WORKER_FAILURE_REASONS as readonly unknown[]).includes(value)) continue;
     if (key === 'hostname' && typeof value === 'string' && /^[a-z0-9.-]{1,253}$/i.test(value)) {
