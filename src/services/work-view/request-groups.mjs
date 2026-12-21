@@ -918,12 +918,15 @@ function groundStoryPreferences(preferences, ledger, open, refused) {
     };
     const times = [...checks.values()].map(check => check.time).filter(time => time && !time.dayOnly);
     for (const { from, to } of times) {
-      // Each unit probed separately so the index still seeks the ms range; the seconds range holds only the few
-      // hundred legacy rows.
-      const rows = database.prepare(`SELECT u.id, u.prompt_text, ${asMs('u.created_at_epoch')} AS created_at_epoch, s.content_session_id, s.platform_source
+      // Each unit probed by its own statement so both ranges keep their index seeks — one mixed-unit OR would
+      // degenerate into a covering-index scan; the seconds range holds only the few hundred legacy rows. Its
+      // bounds are computed in JS so the seek covers every legacy row whose normalized value lands in the window.
+      const probe = database.prepare(`SELECT u.id, u.prompt_text, ${asMs('u.created_at_epoch')} AS created_at_epoch, s.content_session_id, s.platform_source
         FROM user_prompts u JOIN sdk_sessions s ON s.id = u.session_db_id
-        WHERE (u.created_at_epoch >= ? AND u.created_at_epoch < ?) OR (u.created_at_epoch * 1000 >= ? AND u.created_at_epoch * 1000 < ?)`).all(from, to, from, to);
-      for (const row of rows) read(row, [row]);
+        WHERE u.created_at_epoch >= ? AND u.created_at_epoch < ?`);
+      const rows = new Map();
+      for (const row of [...probe.all(from, to), ...probe.all(Math.ceil(from / 1000), Math.ceil(to / 1000))]) rows.set(row.id, row);
+      for (const row of rows.values()) read(row, [row]);
     }
     readProjects();
     if (preferences.some(item => item.quotes.some(quote => !isSaved(item, quote) && !spokenInScope(item, quote).length))) {
@@ -1876,9 +1879,11 @@ export function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now
       const amendSince = previous && reviewIsCurrent(previous, keys, 0) ? previous.reviewedThrough : null;
       const since = amendSince ? Date.parse(amendSince) : 0;
       // The conversations' own observations (only the new ones when amending), so a reviewer without memory tools has the evidence.
-      const observations = db().prepare(`SELECT o.id, o.type, o.title, o.subtitle, o.created_at_epoch FROM observations o
+      // Normalized in the SELECT, so a seconds-stored legacy observation renders at its real instant, not 1970;
+      // the WHERE stays on the raw column, so amending still excludes what the last review already checked.
+      const observations = db().prepare(`SELECT o.id, o.type, o.title, o.subtitle, ${asMs('o.created_at_epoch')} AS created_at_epoch FROM observations o
         JOIN sdk_sessions s ON o.memory_session_id = s.memory_session_id
-        WHERE s.platform_source = ? AND s.content_session_id = ? AND o.created_at_epoch > ? ORDER BY o.created_at_epoch, o.id`);
+        WHERE s.platform_source = ? AND s.content_session_id = ? AND o.created_at_epoch > ? ORDER BY created_at_epoch, o.id`);
       const conversations = details.conversations.map((conversation) => {
         const [, platform, sessionId] = JSON.parse(conversation.conversationKey);
         return {

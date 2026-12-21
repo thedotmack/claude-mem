@@ -923,6 +923,25 @@ describe('overall requests and progress reviews', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
+  it('show: renders a seconds-stored observation at its real instant, not 1970', () => {
+  const dir = ledgerDir();
+  try {
+    const database = fixtureDatabase();
+    let output: any;
+    const run = (argv: string[], now = NOW) => { runCli(argv, { dir, database, now, print: (value: unknown) => { output = value; }, localDeviceId: '' }); return output; };
+    const write = (name: string, value: unknown) => { const path = join(dir, name); writeFileSync(path, JSON.stringify(value)); return path; };
+    const group = groupIdFor(key('a'));
+    run(['apply', write('d.json', { groups: [{ title: 'Release cards', conversations: [key('a')] }] })]);
+    // The conversation's only observation came from a database that stored seconds; a first show is a full review.
+    const at = NOW - DAY;
+    database.prepare('INSERT INTO observations (memory_session_id, type, title, subtitle, created_at_epoch) VALUES (?, ?, ?, ?, ?)')
+      .run('m1', 'feature', 'Cards laid out', 'Grid agreed', Math.floor(at / 1000));
+    const shown = run(['show', group]);
+    expect(shown.mode).toBe('full');
+    expect(shown.conversations[0].observations).toMatchObject([{ title: 'Cards laid out', type: 'feature', at: new Date(at).toISOString() }]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
   it('keeps a true quote however its time, case or quote marks were written, and says what it leaves out', () => {
     const dir = ledgerDir();
     try {
