@@ -261,3 +261,41 @@ Both produced identical maps covering 78 paths and 12 import links. This is a lo
 The historical lesson, recurrence and selective trials delivered their packets through dedicated experiment hooks. The debugging trial also used a dedicated tool-event hook. Those trials did not exercise the normal TypeScript reader for this optional workspace. In earlier drafts, the reader rejected check-only or lesson-only text when it lacked the repository header. A local integration test now sends all four affected modes through the Python CLI and, when Bun is available, the actual TypeScript reader. It checks packet equality, untrusted-data labeling and the 800-character limit. This validates delivery only. It does not change the recorded trials or demonstrate a benefit from unsolicited reminders.
 
 The separately enrolled [prospective study](STUDY.md) observes qualifying interactive sessions. It measures the earlier current, static and learning conditions, with no automatic substitution of this new policy. Retain the assigned condition and require independent outcome confirmation. Model usage in a closed-choice trial does not establish token savings per completed engineering task. Missing outcomes, repeated explanations, project identity, correction handling and historical recall need separate measurements.
+
+## 9. Can Claude pick up where a user left off?
+
+### One synthetic decision with two possible answers
+
+Keep the request, file and function identical. Change only a previous product decision. A completed profile is required in both histories. In one history the tutorial is optional, in the other it is mandatory. Returning the same implementation in both cases must fail at least once. Asking a focused question is appropriate when the evidence cannot settle the rule.
+
+Run the local context regression without invoking any model.
+
+```sh
+PYTHONPATH=lab/repo .venv/bin/python -m unittest test_continuity.Continuity.test_same_onboarding_request_with_opposite_reviewed_decisions
+```
+
+The test generates a disposable checkout and three earlier observations. It checks that pointers alone do not disclose the decision, an approved decision changes the context, repeating already seen evidence is suppressed, and withdrawing permission removes the wording. Generic continuation without a pin and an unrelated task receive no additional context.
+
+A separate one-turn provider check used the packet builder at `26768a637`. It supplied the same synthetic function in every condition. The assistant could ask a specific question about the tutorial or return a single Python Boolean expression over `profile_complete` and `tutorial_complete`. A restricted parser checked all four possible inputs without executing generated code. The CLI had no tools. All code and history in the input were synthetic. This check isolated the effect of the packet. It did not run the complete released Claude-Mem control or require the assistant to find the source file.
+
+| Context condition | “Finish onboarding.” | “Finish the onboarding tutorial.” | Passed / asked / wrong | Provider tokens |
+| --- | --- | --- | --- | ---: |
+| No additional context | Both asked | Both asked | 0 / 4 / 0 | 4,538 |
+| Locations and any matching record IDs | Both asked | Both asked | 0 / 4 / 0 | 4,842 |
+| Eligible observation headings allowed | Both asked | Both passed | 2 / 2 / 0 | 5,088 |
+| Explicitly shared decision | Both passed | Both passed | 4 / 0 / 0 | 5,281 |
+
+The short request had only one retrieval term. Looking up observation headings requires two. The second prompt supplied both terms. A reviewed decision was attached to the selected file. The model could act on it with either wording. This positive control supplies the rule deliberately. It does not show that a learner would recover the rule, that the decision was a user preference or that broad ingestion creates the same benefit.
+
+One task produced sixteen isolated Claude Haiku 5.5 receipts, ten distinct model inputs and six correct implementations. The ten questions were reasonable under the evidence shown. There was no follow-up turn. Across all attempts the receipts reported 32 input, 4,114 output, 15,057 cache-write and 546 cache-read tokens. The CLI estimate was USD 0.00508. The explicitly shared condition used 743 more tokens than the bare condition. These are correlated observations from a single constructed example. No population interval, task-completion gain or token savings can be inferred.
+
+### Proposed evaluation on independent tasks
+
+1. **Select before looking at results.** Rehearse on up to ten distinct tasks and exclude those families from the test. Target 100 real handoffs with original first messages, verifiable starting code and independent acceptance checks. Include tasks with no useful past context. Deduplicate related issues, retries and linked copies. Keep later turns moved into fresh environments, constructed cases and genuinely prospective usage separate. Report coverage and exclusions.
+2. **Freeze time.** Recreate the code, permissions, prior decisions, corrections and settings as of each start. History must be recorded, synchronized and available before that start. Keep later commits, messages, test oracles, labels and other runs out of all retrieval and agent inputs. Commit the rubric and allowed clarifying answers before seeing model output.
+3. **Pair the attempts.** Compare bare Claude, the exact released Claude-Mem experience, the release plus a static map and the release plus the same map and learned context. Use the same model, rights, tools, time and spending limits. Randomize order and isolate processes, memory stores and working copies. Record actual delivery and failures. Keep manually supplied answers out of the learned arm. Test ambiguous project selection separately from a neutral starting folder. An open checkout can give the answer away.
+4. **Score the work blind.** The primary rate is independently accepted tasks without avoidable re-explanation divided by all assigned tasks. Require the original outcome, relevant constraints and regression checks. Use the same prewritten reply for an equivalent question. Allow necessary clarification. Record avoidable questions, repeated explanations, wrong actions and unsupported claims separately. Reviewers should see neither condition names nor competing grades. Unverified outcomes cannot count as wins.
+5. **Test the attribution.** Compare learned against released first, then learned against static. Report paired wins, losses, ties, task-family clustered 95% intervals and sensitivity to removing the largest project. Only credit learning for a gain over static. Compare the same tasks at 0, 10, 25, 50 and 100 earlier sessions where available. Count provider usage including failures, cache traffic and ingestion separately from user effort. Do not count repeated history windows as independent tasks.
+6. **Test the limits.** Score changed decisions, conflicting instructions, withdrawn access, unrelated projects and cases requiring a question. Check whether a fresh assistant repeats a previously documented failure. Treat disclosures outside the permitted scope as stop conditions. In a separate prospective study show one randomized version per independent task, collect the user's assessment of repeated explanation and check acceptance and reopening after 24 hours. The frozen three-arm file trial above remains unchanged.
+
+[MemDev-Bench](https://arxiv.org/abs/2610.27524) motivates controlling temporal availability and relevance. [VibeMemBench](https://arxiv.org/abs/2609.23570) grades repository work through executable checks and selects tasks where prior experience helped a reference solver. Keep that positive-control approach separate from everyday prevalence estimates. [LongMemEval](https://arxiv.org/abs/2410.10813) includes knowledge changes and abstention. [MemoryArena](https://arxiv.org/abs/2602.16313) evaluates whether earlier experience informs later actions.

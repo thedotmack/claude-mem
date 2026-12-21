@@ -155,6 +155,68 @@ class Continuity(unittest.TestCase):
         self.assertFalse(self.packet("Where is the password for cursor pagination?"))
         self.assertFalse(self.packet(memory=False))
 
+    def test_same_onboarding_request_with_opposite_reviewed_decisions(self):
+        # Hold the code and user request constant. A remembered file location
+        # alone cannot convey which product rule applies.
+        path = "onboarding.py"
+        (self.repo / path).write_text(
+            "def onboarding(profile_complete: bool, tutorial_complete: bool) -> bool:\n"
+            '    """Return whether this user can finish onboarding."""\n'
+            "    pass\n"
+        )
+        self.git("add", path)
+        self.git("commit", "-qm", "Add onboarding entry point")
+        scan(self.c, self.repo, fingerprints=True)
+        self.m.execute("update observation_files set path=?", (path,))
+        self.m.execute(
+            "update user_prompts set prompt_text='Review the new onboarding flow'"
+        )
+        prompts = ("Finish onboarding.", "Finish the onboarding tutorial.")
+        pointers = []
+        for rule in ("optional", "mandatory"):
+            note = {
+                "approach": f"Keep the onboarding tutorial {rule}.",
+                "reason": "Follow the reviewed onboarding policy.",
+                "evidence": "Confirmed during the design review.",
+            }
+            self.m.execute(
+                "update observations set files_modified=?,type='decision',title=?",
+                (json.dumps([path]), note["approach"]),
+            )
+            self.m.commit()
+            self.refresh()
+            pointers.append([self.packet(q) for q in prompts])
+            for result in pointers[-1]:
+                self.assertIn(path, result["."])
+                self.assertNotIn(rule, json.dumps(result))
+            self.assertEqual(
+                self.packet(prompts[0], lesson_titles=True), pointers[-1][0]
+            )
+            heading = self.packet(prompts[1], lesson_titles=True)
+            self.assertEqual(
+                heading["Past work on this topic"]["historical claim"], note["approach"]
+            )
+            record(self.c, self.root, path, "decision", note)
+            self.assertEqual([self.packet(q) for q in prompts], pointers[-1])
+            record(self.c, self.root, path, "decision", note, True)
+            for q in prompts:
+                shown = self.packet(q)
+                self.assertEqual(
+                    shown.pop("Reviewed decision"), [path, " | ".join(note.values())]
+                )
+                self.assertEqual(
+                    shown,
+                    self.packet(
+                        q, seen=[continuity.receipt(" | ".join(note.values()))]
+                    ),
+                )
+            self.assertFalse(self.packet("Continue."))
+            self.assertFalse(self.packet("Update the invoice renderer."))
+            # A newer local-only decision withdraws the previously shared text.
+            record(self.c, self.root, path, "decision", note)
+            self.assertEqual([self.packet(q) for q in prompts], pointers[-1])
+        self.assertEqual(pointers[0], pointers[1])
+
     def test_withdraw_and_revise(self):
         self.assertEqual(self.refresh()["updated"], 0)
         self.m.execute("delete from observations where id=2")
