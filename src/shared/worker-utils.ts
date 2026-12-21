@@ -2,7 +2,7 @@ import path from "path";
 import type { WorkerFailureReason } from "../services/telemetry/scrub.js";
 import { randomUUID } from "crypto";
 import { fileURLToPath } from "url";
-import { readFileSync, existsSync, writeFileSync, renameSync, mkdirSync, readdirSync, realpathSync, statSync, unlinkSync } from "fs";
+import { readFileSync, existsSync, writeFileSync, renameSync, mkdirSync, readdirSync, realpathSync, statSync, lstatSync, unlinkSync } from "fs";
 import { logger } from "../utils/logger.js";
 import { HOOK_TIMEOUTS, defaultSessionInitRequestTimeoutMs, getTimeout, maxSessionInitRequestTimeoutMs } from "./hook-constants.js";
 import { readSseEvents } from "./sse-reader.js";
@@ -2083,12 +2083,35 @@ function getHookFailuresLockPath(): string {
   return path.join(getStateDir(), 'hook-failures.lock');
 }
 
+function clearStaleHookFailureLock(lockPath: string, requireDeadOwner: boolean): boolean {
+  try {
+    const lock = lstatSync(lockPath);
+    if (!lock.isFile() || Date.now() - lock.mtimeMs <= HOOK_FAILURE_LOCK_STALE_MS) return false;
+    if (requireDeadOwner) {
+      // An interrupted prompt may still be processing. Leave a live or
+      // unrecognized owner alone and let the normal recovery path decide.
+      if (lock.size > 512) return false;
+      const { pid, token } = JSON.parse(readFileSync(lockPath, 'utf8'));
+      if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff || !token || typeof token !== 'string') return false;
+      if (isProcessAlive(pid)) return false;
+    }
+    const current = lstatSync(lockPath);
+    if (current.dev !== lock.dev || current.ino !== lock.ino || current.mtimeMs !== lock.mtimeMs) return false;
+    unlinkSync(lockPath);
+    return true;
+  } catch {
+    // A competing hook can replace or remove the lock during inspection.
+    return false;
+  }
+}
+
 async function acquireHookFailureLock(waitMs = HOOK_FAILURE_LOCK_WAIT_MS): Promise<string | null> {
   const stateDir = getStateDir();
   const lockPath = getHookFailuresLockPath();
   const token = randomUUID();
   const payload = JSON.stringify({ pid: process.pid, token });
   const deadline = Date.now() + waitMs;
+  let retryImmediately = false;
 
   do {
     try {
@@ -2105,36 +2128,19 @@ async function acquireHookFailureLock(waitMs = HOOK_FAILURE_LOCK_WAIT_MS): Promi
         }, err);
         return null;
       }
-      if (waitMs === 0) return null;
-
-      let mtimeMs: number;
-      try {
-        mtimeMs = statSync(lockPath).mtimeMs;
-      } catch {
+      // Bounded Codex hooks can consume notices without first recording a
+      // failure. Give them one immediate attempt after reclaiming a dead
+      // hook's lock. Never sleep or retry a second time in this path.
+      if (retryImmediately) return null;
+      if (clearStaleHookFailureLock(lockPath, waitMs === 0)) {
+        retryImmediately = waitMs === 0;
         continue;
       }
-
-      if (Date.now() - mtimeMs > HOOK_FAILURE_LOCK_STALE_MS) {
-        let recheckedMtimeMs: number;
-        try {
-          recheckedMtimeMs = statSync(lockPath).mtimeMs;
-        } catch {
-          continue;
-        }
-        if (recheckedMtimeMs === mtimeMs) {
-          try {
-            unlinkSync(lockPath);
-            continue;
-          } catch {
-            // Another stale-lock breaker won, or the filesystem refused the
-            // removal. Retry within the bounded wait instead of failing loud.
-          }
-        }
-      }
+      if (waitMs === 0) return null;
 
       await new Promise(resolve => setTimeout(resolve, HOOK_FAILURE_LOCK_RETRY_MS));
     }
-  } while (Date.now() <= deadline);
+  } while (retryImmediately || Date.now() <= deadline);
 
   logger.warn('SYSTEM', 'Timed out waiting for hook-failure lock; skipping failure-state update', {
     lockPath,

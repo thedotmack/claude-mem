@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
@@ -169,6 +169,34 @@ describe('synchronous session-init transport failure', () => {
     expect(notice).toEqual({ continue: true, systemMessage: expect.stringContaining('3 consecutive hooks') });
     expect(notice.systemMessage).not.toContain('restart');
     expect(codex().output).toEqual({ continue: true });
+  });
+
+  it('delivers a pending Codex diagnosis once when the previous hook died with the lock', () => {
+    const dataDir = createDataDir();
+    for (let i = 0; i < 3; i++) submitPrompt(dataDir, 'disconnect');
+    const lock = join(dataDir, 'state', 'hook-failures.lock');
+    const previous = Bun.spawnSync([process.execPath, '-e', 'process.stdout.write(String(process.pid))']);
+    const old = new Date(Date.now() - 10_000);
+    writeFileSync(lock, JSON.stringify({ pid: Number(previous.stdout.toString()), token: 'abandoned' }), { flag: 'wx' });
+    utimesSync(lock, old, old);
+    const submit = () => submitPrompt(dataDir, 'disconnect', {}, 'codex', 'new-session').output;
+    expect(submit()).toEqual({ continue: true, systemMessage: expect.stringContaining('npx claude-mem doctor') });
+    expect(existsSync(lock)).toBe(false);
+    expect(submit()).toEqual({ continue: true });
+  });
+
+  it.each([
+    ['live', JSON.stringify({ pid: process.pid, token: 'still-live' })],
+    ['unknown', '{'],
+  ] as const)('leaves an old lock with a %s owner alone during an interrupted prompt', (_, owner) => {
+    const dataDir = createDataDir();
+    for (let i = 0; i < 3; i++) submitPrompt(dataDir, 'disconnect');
+    const lock = join(dataDir, 'state', 'hook-failures.lock');
+    const old = new Date(Date.now() - 10_000);
+    writeFileSync(lock, owner, { flag: 'wx' });
+    utimesSync(lock, old, old);
+    expect(submitPrompt(dataDir, 'truncated', {}, 'codex', 'new-session').output).toEqual({ continue: true });
+    expect(readFileSync(lock, 'utf8')).toBe(owner);
   });
 
   it.each(['disconnect', 'truncated'] as const)('keeps Kimi model context and the pending notice clear after %s', response => {
