@@ -245,7 +245,8 @@ function exclusionPhrase(text: string, phrase: string) {
   const subject = prefix.replace(/^[^,.;!?\n]+, but /iu, '');
   if (/\bno\b/iu.test(subject)) return false;
   const predicate = subject + exclusion[0];
-  return /^(?:[\p{L}\p{N}_-]+ ){1,6}(?:was|were|is|are|has been|have been) (?:excluded|omitted|skipped|disqualified|out of scope|already counted|(?:a )?(?:duplicate|repeat) of)\b/iu.test(predicate);
+  // Anchor the passive predicate at the cited phrase. Source labels are opaque.
+  return /\S\s+(?:was|were|is|are|has been|have been)\s+(?:(?:excluded|omitted|skipped|disqualified)(?: from)?|out of scope|already counted|(?:a )?(?:duplicate|repeat) of)$/iu.test(predicate);
 }
 
 function sumBySource(reply: z.infer<typeof sumReply>, findings: Finding[], resultIds: number[], filtered: boolean) {

@@ -721,6 +721,13 @@ it('allows a trailing pronoun in an action finding but never uses it as a verifi
 it('accepts a numbered exclusion but not a negated exclusion or an adjective describing a counted group', async () => {
   for (const [text, qualifier, count] of [
     ['Attempt 2 was excluded from the run.', 'excluded from the run', 14],
+    ['api.prod was excluded from the run.', 'excluded from the run', 14],
+    ['"api.prod" was excluded from the run.', 'was excluded', 14],
+    ['apps/backend/production has been excluded from the run.', 'excluded from the run', 14],
+    ['The production build for the primary European tenant was excluded from the run.', 'excluded from the run', 14],
+    ['api.prod was not excluded from the run.', 'excluded from the run', null],
+    ['"api.prod" was never excluded from the run.', 'excluded from the run', null],
+    ['apps/backend/production might have been excluded from the run.', 'excluded from the run', null],
     ['Hera was excluded from the run because no workers were available.', 'excluded from the run', 14],
     ['Atlas had no failures, but Hera was excluded from the run.', 'excluded from the run', 14],
     ['Atlas reported no delayed jobs, but Hera was excluded from the run.', 'was excluded', 14],
