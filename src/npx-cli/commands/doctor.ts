@@ -1444,7 +1444,7 @@ function localCaptureCheck(dataDir: string, settings: ObserverCaptureSettings): 
   if (state.lastErrorProvider === 'claude') {
     action = 'Check `claude auth status` and the observer account’s access. If signed out, sign in again.';
     if (state.lastErrorCode === CLAUDE_KEYCHAIN_LOOKUP_FAILED_CODE) {
-      action = 'Check `claude auth status`. If signed in, restart the worker to restore Keychain access.';
+      action = 'Check `claude auth status` and confirm the worker can read your Claude login from the macOS Keychain.';
     } else if (state.lastErrorCode === CLAUDE_LOGIN_UNREADABLE_CODE) {
       action = 'Check `claude auth status` and confirm the worker uses the same Claude profile as your terminal.';
     }

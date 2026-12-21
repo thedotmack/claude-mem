@@ -1419,6 +1419,17 @@ describe('npx doctor Host model row', () => {
     expect(read).not.toHaveBeenCalled();
   });
 
+  it('does not prescribe a repeated restart for Keychain access failures', async () => {
+    const health = await import('../../src/shared/observer-health.js');
+    spyOn(health, 'readObserverHealth').mockReturnValue({
+      consecutiveFailures: 3, lastErrorAt: 300, failingSinceAt: 100, lastErrorProvider: 'claude',
+      lastErrorKind: 'auth_invalid', lastErrorCode: health.CLAUDE_KEYCHAIN_LOOKUP_FAILED_CODE,
+    } as ReturnType<typeof health.readObserverHealth>);
+    const row = (await doctorOutputLines()).find(line => line.includes('macOS Keychain'));
+    expect(row).toContain('claude auth status');
+    expect(row).not.toContain('restart');
+  });
+
   it('clears the local access warning after a newer successful save', async () => {
     const health = await import('../../src/shared/observer-health.js');
     spyOn(health, 'readObserverHealth').mockReturnValue({
