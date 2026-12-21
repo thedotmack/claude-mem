@@ -107,9 +107,16 @@ The small start record contains a keyed session identifier, the client, folder n
 
 ### Interpret or stop
 
-Read the two clients separately. The offline check uses existing session IDs, folder and file associations, event timing, prompt numbers and agent markers from the configured local store. It never selects prompt bodies. It requires a matched launch, a first main request recorded after the check within a day, no earlier recorded tool action and one eligible destination in the first turn within an hour. It requires absolute file associations, refuses mixed or unselected labels and checks that the corresponding earlier Git object remains locally available. A missing receipt, stale assignment, deleted path, different client, unsupported schema or missing observation can prevent a match.
+Read the two clients separately. The offline check uses existing session IDs, folder and file associations, event timing, prompt numbers and agent markers from the configured local store. It never selects prompt bodies. It requires a matched launch, request number one recorded strictly after the check within a day, no earlier recorded tool action and one eligible destination in the first turn within an hour. A missing receipt, stale assignment, deleted path, different client, unsupported schema or missing observation can prevent a match.
 
-`with_base` is a count of leads for independent review. It says nothing about decision relevance, grading, token savings or success. Freeze the original request, earlier evidence, settings and acceptance rubric separately before an isolated comparison. Never combine these counts with the three-arm trial.
+| Count | Required evidence |
+| --- | --- |
+| `one_target` | Absolute file associations identify a single selected checkout. |
+| `with_base` | Its earlier clean revision is still available locally as a commit. |
+| `relative_one_target` | A launch in the exact opening folder has only literal relative associations. Every linked observation has supporting tool metadata from the same client, session, project, turn and opening directory. All files exist in one selected checkout. |
+| `relative_with_base` | Its earlier clean revision is still available and lists at least one of those exact paths as a regular file. The check reads Git tree metadata only. |
+
+The relative counts are separate diagnostics. The check rejects mixed absolute and relative references, conflicting tool links for relative paths, traversal, unselected folders and ambiguous destinations. Never infer a checkout from a basename. Neither method establishes decision relevance, grading, token savings or success. Freeze the original request, earlier evidence, settings and acceptance rubric separately before an isolated comparison. Never combine these counts with the three-arm trial.
 
 ```sh
 .venv/bin/python -I -B "$runner" disable

@@ -253,6 +253,8 @@ class HandoffStarts(unittest.TestCase):
                 "first_requests": 1,
                 "one_target": 1,
                 "with_base": 1,
+                "relative_one_target": 0,
+                "relative_with_base": 0,
             },
         )
         self.assertEqual(sum(result["claude"].values()), 0)
@@ -310,6 +312,126 @@ class HandoffStarts(unittest.TestCase):
         with self.history as c:
             c.execute("insert into sdk_sessions select * from sdk_sessions")
         self.assertEqual(self.review()["codex"]["matched_sessions"], 0)
+
+    def relative_fixture(self):
+        self.history_fixture()
+        with self.history as c:
+            c.execute(
+                "update observation_files set path='repo/source.py' where observation_id=1"
+            )
+            for column in (
+                "observation_id",
+                "cwd",
+                "prompt_number",
+                "agent_id",
+                "content_session_id",
+                "memory_session_id",
+                "project",
+                "platform_source",
+            ):
+                c.execute(f"alter table tool_uses add column {column}")
+            c.execute(
+                """insert into tool_uses values(1,?,1,?,1,null,?,'memory','example','codex')""",
+                (self.when + 100, str(self.origin), self.event["session_id"]),
+            )
+
+    def test_relative_paths_separate_and_require_earlier_file(self):
+        self.relative_fixture()
+        result = self.review()["codex"]
+        self.assertEqual((result["one_target"], result["with_base"]), (0, 0))
+        self.assertEqual(
+            (result["relative_one_target"], result["relative_with_base"]), (1, 1)
+        )
+        (self.target / "added.py").write_text("later")
+        with self.history as c:
+            c.execute(
+                "update observation_files set path='repo/added.py' where observation_id=1"
+            )
+        result = self.review()["codex"]
+        self.assertEqual(
+            (result["relative_one_target"], result["relative_with_base"]), (1, 0)
+        )
+        self.assertNotIn("added.py", json.dumps(result))
+        self.assertNotIn(self.head, json.dumps(result))
+        self.assertFalse(
+            handoff_review.corroborated(str(self.target), self.head, {"*.py"})
+        )
+
+    def test_relative_paths_reject_conflicting_or_absent_tool_provenance(self):
+        self.relative_fixture()
+        for column, value in (
+            ("cwd", str(self.target)),
+            ("session_db_id", 3),
+            ("agent_id", "sub"),
+            ("project", "other"),
+            ("platform_source", "claude"),
+            ("created_at_epoch", self.when + 5000),
+            ("prompt_number", 2),
+            ("content_session_id", "other"),
+            ("memory_session_id", "other"),
+            ("cwd", None),
+        ):
+            with self.subTest(column=column), self.history as c:
+                c.execute("insert into tool_uses select * from tool_uses")
+                c.execute(f"update tool_uses set {column}=? where rowid=2", (value,))
+                c.commit()  # The reviewer opens a separate read-only connection.
+                self.assertEqual(self.review()["codex"]["relative_one_target"], 0)
+                c.execute("delete from tool_uses where rowid=2")
+        with self.history as c:
+            c.execute(
+                "insert into observations values(3,'memory','example',1,?,null,1)",
+                (self.when + 400,),
+            )
+            c.execute("insert into observation_files values(3,'repo/source.py')")
+        self.assertEqual(self.review()["codex"]["relative_one_target"], 0)
+        with self.history as c:
+            c.execute("delete from observation_files where observation_id=3")
+            c.execute("delete from tool_uses")
+        self.assertEqual(self.review()["codex"]["relative_one_target"], 0)
+
+    def test_relative_paths_reject_mixed_unsafe_and_unreviewed_destinations(self):
+        self.relative_fixture()
+        (self.target / "link.py").symlink_to(self.target / "source.py")
+        (self.target / ".env").write_text("fixture")
+        nested = self.target / "nested"
+        (nested / ".git").mkdir(parents=True)
+        (nested / "source.py").touch()
+        for path in (
+            str(self.target / "source.py"),
+            "source.py",
+            "repo/other.py",
+            "../repo/source.py",
+            "repo//source.py",
+            "./repo/source.py",
+            "repo/link.py",
+            "repo/nested/source.py",
+            "repo/.env",
+            "$HOME/repo/source.py",
+            "repo/../repo/source.py",
+        ):
+            with self.subTest(path=path), self.history as c:
+                c.execute("insert into observation_files values(1,?)", (path,))
+                c.commit()
+                r = self.review()["codex"]
+                self.assertEqual((r["one_target"], r["relative_one_target"]), (0, 0))
+                c.execute(
+                    "delete from observation_files where observation_id=1 and path=?",
+                    (path,),
+                )
+        with patch.dict(os.environ, {"CLAUDE_MEM_EXCLUDED_PROJECTS": "repo"}):
+            self.assertEqual(self.review()["codex"]["relative_one_target"], 0)
+
+    def test_rejects_nonfirst_request_and_equal_receipt_time(self):
+        self.history_fixture()
+        with self.history as c:
+            c.execute("update user_prompts set prompt_number=4 where id=1")
+        self.assertEqual(self.review()["codex"]["first_requests"], 0)
+        with self.history as c:
+            c.execute(
+                "update user_prompts set prompt_number=1, created_at_epoch=? where id=1",
+                (self.when - 1500,),
+            )
+        self.assertEqual(self.review()["codex"]["first_requests"], 0)
 
     def test_receipt_limit_expiry_and_changed_selection(self):
         starts.enable(self.base)

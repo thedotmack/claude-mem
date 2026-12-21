@@ -5,11 +5,13 @@ inference, no edits. Future file evidence is a label only, never a model input.
 """
 
 import json
+import os
 import sqlite3
 import time
 from collections import defaultdict
 from contextlib import closing
 from pathlib import Path
+from typing import NamedTuple
 
 import handoff_starts as starts
 from attribution import evaluation
@@ -35,9 +37,9 @@ def first_request(c, sid, captured, until):
     number, at, agent = rows[0]
     if (
         agent
-        or not number
+        or number != 1
         or not at
-        or not captured <= at < min(until, captured + 24 * HOUR)
+        or not captured < at < min(until, captured + 24 * HOUR)
     ):
         return
     stop = min(at + HOUR, until)
@@ -71,7 +73,39 @@ def target_index(plan, raw, patterns):
         return target
 
 
-def actual_target(c, mid, turn, plan, patterns):
+class Destination(NamedTuple):
+    index: int
+    relative_files: frozenset[str]
+
+
+def linked_tools(c, sid, workspace, turn, observations):
+    """Require every relative association to have an unambiguous working directory."""
+    number, begin, end = turn
+    when = stamp("t.created_at_epoch")
+    seen = set()
+    for position, (oid, same_turn) in enumerate(
+        c.execute(
+            f"""select t.observation_id,
+            (s.cwd=? and t.cwd=s.cwd and t.session_db_id=s.id
+             and t.content_session_id=s.content_session_id
+             and t.memory_session_id=s.memory_session_id
+             and t.project=s.project and o.project=s.project
+             and coalesce(t.platform_source,'claude')=coalesce(s.platform_source,'claude')
+             and coalesce(t.agent_id,'')='' and t.prompt_number=?
+             and {when}>? and {when}<?)
+            from tool_uses t join observations o on o.id=t.observation_id
+            join sdk_sessions s on s.id=?
+            where t.observation_id in (select value from json_each(?)) limit 513""",
+            (workspace, number, begin, end, sid, json.dumps(sorted(observations))),
+        )
+    ):
+        if position >= 512 or not same_turn:
+            return False
+        seen.add(oid)
+    return seen == observations
+
+
+def actual_target(c, mid, turn, plan, patterns, workspace_sid=None):
     """A missing, excluded, ambiguous or out-of-scope association is inconclusive."""
     if (
         not mid
@@ -84,9 +118,11 @@ def actual_target(c, mid, turn, plan, patterns):
     number, begin, end = turn
     when = stamp("o.created_at_epoch")
     result = None
-    for position, (path, project) in enumerate(
+    workspace = plan["paths"][0][0]
+    links, files = set(), set()
+    for position, (path, project, oid) in enumerate(
         c.execute(
-            f"""select f.path,o.project from observations o
+            f"""select f.path,o.project,o.id from observations o
             join observation_files f on f.observation_id=o.id
             where o.memory_session_id=? and o.prompt_number=?
             and coalesce(o.agent_id,'')='' and coalesce(o.occurrence_count,1)=1
@@ -96,11 +132,55 @@ def actual_target(c, mid, turn, plan, patterns):
     ):
         if position >= 256 or denied(project or "", patterns) or evaluation(project):
             return
+        if not isinstance(path, str) or not path:
+            return
+        relative = not os.path.isabs(path)
+        # Keep the absolute-only check unchanged and report relative leads apart.
+        if result and relative != bool(links):
+            return
+        if relative:
+            if workspace_sid is None or str(Path(path)) != path:
+                return
+            path = recorded_path(workspace, path)
         index = target_index(plan, path, patterns)
         if not index or (result and result != index):
             return
+        if relative:
+            if not Path(path).is_file():
+                return
+            links.add(oid)
+            files.add(str(Path(path).relative_to(plan["paths"][index][0])))
         result = index
-    return result
+    if not result or (
+        links and not linked_tools(c, workspace_sid, workspace, turn, links)
+    ):
+        return
+    return Destination(result, frozenset(files))
+
+
+def corroborated(root, revision, files):
+    """For a relative lead, look for a literal regular file in the earlier tree."""
+    raw = starts.git(
+        root,
+        time.monotonic() + 0.22,
+        "--literal-pathspecs",
+        "ls-tree",
+        "-z",
+        "--full-tree",
+        revision,
+        "--",
+        *sorted(files),
+    )
+    if not raw or not raw.endswith(b"\0"):
+        return False
+    for entry in raw[:-1].split(b"\0"):
+        meta, _, path = entry.partition(b"\t")
+        if (
+            meta.startswith((b"100644 blob ", b"100755 blob "))
+            and os.fsdecode(path) in files
+        ):
+            return True
+    return False
 
 
 def sessions(c, plan, tickets, patterns):
@@ -151,6 +231,8 @@ def inspect(base=starts.BASE):
             "first_requests": 0,
             "one_target": 0,
             "with_base": 0,
+            "relative_one_target": 0,
+            "relative_with_base": 0,
         }
         for name in starts.CLIENTS
     }
@@ -182,20 +264,28 @@ def inspect(base=starts.BASE):
             if not turn:
                 continue
             totals["first_requests"] += 1
-            target = actual_target(c, mid, turn, plan, patterns)
+            target = actual_target(
+                c, mid, turn, plan, patterns, sid if idx == 0 else None
+            )
             if not target:
                 continue
-            totals["one_target"] += 1
-            oid = revisions[target - 1]
-            path = plan["paths"][target]
+            prefix = "relative_" if target.relative_files else ""
+            totals[prefix + "one_target"] += 1
+            oid = revisions[target.index - 1]
+            path = plan["paths"][target.index]
             if (
                 isinstance(oid, str)
                 and starts.OID.fullmatch(oid.encode())
                 and starts.same(path)
                 and starts.git(path[0], time.monotonic() + 0.22, "cat-file", "-t", oid)
                 == b"commit\n"
+                and (
+                    not target.relative_files
+                    or corroborated(path[0], oid, target.relative_files)
+                )
+                and starts.same(path)
             ):
-                totals["with_base"] += 1
+                totals[prefix + "with_base"] += 1
     if starts.selection(base)[1] != version or exclusions() != patterns:
         raise ValueError("Selection changed during review")
     return output
