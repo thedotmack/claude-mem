@@ -38,17 +38,32 @@ def coverage(roots, *, base=BASE, until=None):
         raise ValueError("Expected active recall and permitted checkouts")
     patterns = exclusions()
     selected = set()
+    unavailable = set()
     for value in roots:
         if not isinstance(value, str) or not value.strip():
             raise ValueError("Missing checkout root")
+        if enabled and recorded_path(None, value) != value:
+            raise ValueError("Invalid saved checkout root")
         path = Path(value).absolute()
-        if (
-            path == Path.home()
-            or path.resolve(strict=True) != path
-            or checkout(path, {str(path)}) != str(path)
-        ):
+        try:
+            permitted = (
+                path != Path.home()
+                and path.resolve(strict=True) == path
+                and checkout(path, {str(path)}) == str(path)
+            )
+        except (OSError, RuntimeError):
+            permitted = False
+        if not permitted:
+            if enabled:
+                unavailable.add(str(path))
+                continue
             raise ValueError("Expected permitted checkout roots")
         selected.add(str(path))
+    if not selected:
+        raise ValueError("No permitted checkout is available")
+    # A removed nested checkout must still shield its historical sessions
+    # from attribution to an enrolled parent.
+    known = selected | unavailable
     end = now() if until is None else until
     start = end - 14 * 86_400_000
     nested = checkout_boundary()
@@ -67,10 +82,10 @@ def coverage(roots, *, base=BASE, until=None):
             (start, end, start / 1000, end / 1000),
         ):
             cwd = recorded_path(None, cwd)
-            root = locate(cwd, selected)
+            root = locate(cwd, known)
             if (
                 copies != 1
-                or not root
+                or root not in selected
                 or denied(cwd, patterns)
                 or denied(project or "", patterns)
                 or evaluation(project, cwd)
@@ -93,6 +108,7 @@ def coverage(roots, *, base=BASE, until=None):
         "since_ms": start,
         "until_ms": end,
         "roots": len(selected),
+        "unavailable_roots": len(unavailable),
         "recorded_starts": totals,
         "active_roots": {k: len(v) for k, v in active.items()},
         "note": "Only interactive Claude Code starts can enroll. Counts can include automation.",

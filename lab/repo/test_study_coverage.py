@@ -87,6 +87,34 @@ class StudyCoverage(unittest.TestCase):
         self.assertEqual(result["roots"], 2)
         self.assertEqual(result["active_roots"]["codex"], 2)
 
+    def test_an_unavailable_saved_checkout_does_not_hide_other_activity(self):
+        absent = self.home / "removed"
+        former = self.root / "nested"
+        (former / ".git").rmdir()
+        roots = [
+            str(p)
+            for p in (absent, self.root, self.second, self.root / "alias", former)
+        ]
+        self.enabled.write_text(json.dumps({"roots": roots}))
+        before = self.enabled.read_bytes()
+        with patch.dict(
+            os.environ, {"CLAUDE_MEM_EXCLUDED_PROJECTS": "another,skip,excluded-label"}
+        ):
+            result = coverage([], base=self.home, until=END)
+        self.assertEqual(result["roots"], 1)
+        self.assertEqual(result["unavailable_roots"], 4)
+        self.assertEqual(
+            result["recorded_starts"], {"claude": 2, "codex": 1, "other": 1}
+        )
+        self.assertNotIn("removed", json.dumps(result))
+        self.assertEqual(self.enabled.read_bytes(), before)
+        self.assertFalse(absent.exists())
+        with self.assertRaises(ValueError):
+            coverage([str(absent)], base=self.home)
+        self.enabled.write_text(json.dumps({"roots": [str(absent)]}))
+        with self.assertRaises(ValueError):
+            coverage([], base=self.home, until=END)
+
     def test_legacy_seconds_share_the_window_and_duplicate_check(self):
         end = END + 500
         start = end - 14 * DAY

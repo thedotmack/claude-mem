@@ -16,6 +16,8 @@ This read-only check uses the configured local Claude-Mem database. It counts re
 
 The check includes both seconds and milliseconds. Like the viewer, it groups records with a null platform under Claude. Look at the Claude count before choosing a sample size. Codex activity can explain a busy project with zero enrollments. Even a recorded Claude start may be automated, resumed or otherwise ineligible. Missing capture can also produce a zero. These numbers measure potential coverage only. Keep a frozen trial intact when designing a study for a different client or set of folders.
 
+For an enabled trial, `roots` counts checkouts still available and `unavailable_roots` counts missing, redirected or now excluded folders. The command leaves enrollment intact. A former nested checkout's activity cannot be credited to its parent. If every saved checkout is unavailable, the check stops without reporting an empty sample. A proposed list supplied on the command line must contain only valid, permitted folders.
+
 ## Enrollment and control
 
 Use a trusted POSIX checkout with the lab dependencies installed in the root .venv, an existing Claude Code setup under ~/.claude, Claude-Mem enabled, and the normal Claude Code transcript location. Use explicit checkout roots. Disable any other automatic DeepWiki context first.
