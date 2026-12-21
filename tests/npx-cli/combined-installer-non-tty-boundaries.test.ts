@@ -287,6 +287,9 @@ for (const provider of ['claude', 'openrouter']) {
   });
 }
 
+const failureStep = spyOn(await import('../../src/services/auto-update/installer-step.js'), 'noteInstallerFailure')
+  .mockImplementation(() => {});
+afterAll(() => { failureStep.mockRestore(); });
 const { readInstallVersions } = await import('../../src/services/auto-update/auto-update-launch.js');
 describe('automatic updates prepare the cache before changing the install', () => {
   const prior = '17.14.1';
@@ -317,6 +320,7 @@ describe('automatic updates prepare the cache before changing the install', () =
     renameSync(scratch, join(fixture, basename(scratch)));
   };
   beforeEach(() => {
+    failureStep.mockClear();
     allowInstall = true;
     process.env.CLAUDE_MEM_INSTALL_RUN_BY_AUTO_UPDATE = '1';
     packageVersion = target;
@@ -369,6 +373,7 @@ describe('automatic updates prepare the cache before changing the install', () =
         throw new Error(error);
       };
       await expect(runInstallCommand({ update: true })).rejects.toThrow(error);
+      expect(failureStep.mock.calls).toEqual([['plugin-dependencies']]);
       expect(taskBoundaryCalls).toBe(0);
       expect(read()).toEqual(before);
       expect(readFileSync(installedPluginsFile)).toEqual(registration);
@@ -390,6 +395,7 @@ describe('automatic updates prepare the cache before changing the install', () =
         return { code: failure === 'incomplete' ? 0 : 1, stdout: '', stderr: 'npm error code ' + failure, timedOut: failure === 'timeout' };
       };
       await expect(runInstallCommand({ update: true })).rejects.toThrow(failure === 'incomplete' ? 'missing dependencies' : 'EXIT_1');
+      expect(failureStep.mock.calls).toEqual([['marketplace-dependencies']]);
       expect(calls).toEqual(failure === 'ERESOLVE' ? [strict, [...strict, '--legacy-peer-deps']] : [strict]);
       expect(taskBoundaryCalls).toBe(0);
       expect(read()).toEqual(before);
@@ -414,6 +420,7 @@ describe('automatic updates prepare the cache before changing the install', () =
     writeFileSync(path, text);
     const live = readFileSync(join(marketplaceRoot, 'package.json'));
     await expect(runInstallCommand({ update: true })).rejects.toThrow('Invalid registration');
+    expect(failureStep.mock.calls).toEqual([['prepare-cache']]);
     expect(taskBoundaryCalls).toBe(0);
     expect(readFileSync(path, 'utf8')).toBe(text);
     expect(readFileSync(join(marketplaceRoot, 'package.json'))).toEqual(live);
@@ -447,6 +454,7 @@ describe('automatic updates prepare the cache before changing the install', () =
     });
     try {
       await expect(runInstallCommand({ update: true })).rejects.toThrow('EPERM: locked');
+      expect(failureStep.mock.calls).toEqual([['switch-cache']]);
       expect(read()).toEqual(before);
       expect(readFileSync(join(newRoot, '.orphaned_at'), 'utf8')).toBe('previously orphaned');
     } finally {
@@ -634,6 +642,7 @@ describe('automatic updates prepare the cache before changing the install', () =
     });
     try {
       await expect(runInstallCommand({ update: true })).rejects.toThrow('EPERM: marketplace file locked');
+      expect(failureStep.mock.calls).toEqual([['switch-marketplace']]);
       expect(hidden).toBe(true);
       expect(read()).toEqual(before);
       expect(contents()).toEqual(bytes);
@@ -662,6 +671,7 @@ describe('automatic updates prepare the cache before changing the install', () =
       return { code: 0, stdout: '', stderr: '', timedOut: false };
     };
     await runInstallCommand({ update: true, noAutoStart: true });
+    expect(failureStep).not.toHaveBeenCalled();
     expect(installs).toBe(1);
     expect(calls).toEqual([strict, [...strict, '--legacy-peer-deps']]);
     expect(runtimeTaskCalls).toBe(1);
@@ -694,6 +704,7 @@ describe('automatic updates prepare the cache before changing the install', () =
     });
     try {
       await expect(runInstallCommand({ update: true })).rejects.toThrow('registration denied');
+      expect(failureStep.mock.calls).toEqual([['plugin-registration']]);
       expect(read()).toEqual(before);
       expect(readFileSync(installedPluginsFile)).toEqual(registration);
       if (known) expect(readFileSync(installPaths.knownMarketplacesPath())).toEqual(known);
@@ -715,6 +726,7 @@ describe('automatic updates prepare the cache before changing the install', () =
     });
     try {
       await expect(runInstallCommand({ update: true })).rejects.toThrow('Recovery files remain');
+      expect(failureStep.mock.calls).toEqual([['undo']]);
       expect(read()).toEqual(before);
       expect(existsSync(join(newRoot, '.orphaned_at'))).toBe(true);
     } finally {
