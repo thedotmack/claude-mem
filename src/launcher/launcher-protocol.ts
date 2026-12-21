@@ -23,5 +23,6 @@
  *     embedded quotes) instead of shell:true (#6824).
  * 8 — scope the Claude Code plugin toggle to Claude hooks so installed
  *     launchers still dispatch other hosts' hooks and shared worker commands.
+ * 9 — skip retired or staged cache roots even when a host supplies a root hint.
  */
-export const LAUNCHER_PROTOCOL = 8;
+export const LAUNCHER_PROTOCOL = 9;
