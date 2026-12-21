@@ -296,6 +296,8 @@ describe('automatic updates prepare the cache before changing the install', () =
   const cacheRoot = installPaths.pluginCacheRootDirectory();
   const marketplaceRoot = installPaths.marketplaceDirectory();
   const installedPluginsFile = installPaths.installedPluginsPath();
+  let cacheStage = '';
+  let marketStage = '';
   const plugin = join(packageRoot, 'plugin');
   const read = () => readInstallVersions({ searchRoots: { cacheRoot, marketplaceRoot, cwd: fixture }, installedPluginsFile });
   const write = (root: string, name: string, text: string) => {
@@ -306,6 +308,13 @@ describe('automatic updates prepare the cache before changing the install', () =
   const addDependency = (root: string) => {
     write(root, 'node_modules/shell-quote/package.json', '{"name":"shell-quote","version":"1.9.0"}');
     write(root, 'node_modules/shell-quote/index.js', 'module.exports = {};');
+  };
+  // Keep deliberately retained test folders outside the install until the
+  // fixture is torn down. Other tests still require a completely clean tree.
+  const retain = (scratch: string) => {
+    expect([realpathSync(cacheRoot), realpathSync(dirname(marketplaceRoot))]).toContain(realpathSync(dirname(scratch)));
+    expect(basename(scratch)).toStartWith('.cm-');
+    renameSync(scratch, join(fixture, basename(scratch)));
   };
   beforeEach(() => {
     allowInstall = true;
@@ -325,8 +334,10 @@ describe('automatic updates prepare the cache before changing the install', () =
     addDependency(oldRoot);
     registerPlugin(prior);
     write(newRoot, '.orphaned_at', 'previously orphaned');
-    installDependencies = async dir => addDependency(dir);
+    cacheStage = marketStage = '';
+    installDependencies = async dir => { cacheStage = dir; addDependency(dir); };
     installMarketplaceDependencies = async dir => {
+      marketStage = dir;
       addDependency(dir);
       return { code: 0, stdout: '', stderr: '', timedOut: false };
     };
@@ -467,11 +478,9 @@ describe('automatic updates prepare the cache before changing the install', () =
       blocked.mockRestore();
       if (backup && existsSync(backup)) {
         rename(backup, destination);
-        rmSync(dirname(backup), { recursive: true, force: true });
+        retain(dirname(backup));
       }
-      for (const name of readdirSync(dirname(marketplaceRoot))) {
-        if (name.startsWith('.cm-')) rmSync(join(dirname(marketplaceRoot), name), { recursive: true, force: true });
-      }
+      retain(dirname(marketStage));
     }
   });
   for (const boundary of ['bun', 'npm', 'npm retry', 'npm plugin']) it('refuses a substituted junction during ' + boundary, async () => {
@@ -482,10 +491,12 @@ describe('automatic updates prepare the cache before changing the install', () =
     write(outside, 'package.json', 'do not read');
     const before = read();
     let installs = 0;
+    let replaced = '';
     const swap = (dir: string) => {
       installs++;
       renameSync(dir, dir + '-moved');
       symlinkSync(outside, dir, 'junction');
+      replaced = dir;
     };
     if (boundary === 'bun') installDependencies = async dir => swap(dir);
     else installMarketplaceDependencies = async dir => {
@@ -500,16 +511,105 @@ describe('automatic updates prepare the cache before changing the install', () =
     expect(readdirSync(outside).sort()).toEqual(['package.json', 'unrelated']);
     expect(readFileSync(join(outside, 'unrelated'), 'utf8')).toBe('keep');
     expect(readFileSync(join(outside, 'package.json'), 'utf8')).toBe('do not read');
+    expect(realpathSync(replaced)).toBe(realpathSync(outside));
+    retain(dirname(boundary === 'npm plugin' ? dirname(replaced) : replaced));
   });
-  it('rejects a different directory at the same canonical staging path before reading its manifest', async () => {
+  for (const boundary of ['bun', 'bun error', 'npm', 'npm plugin']) it('preserves a different directory at the same staging path during ' + boundary, async () => {
     const before = read();
-    installDependencies = async dir => {
+    const foreign = join(fixture, 'foreign-directory');
+    write(foreign, 'package.json', 'do not read');
+    write(foreign, 'unrelated', 'keep');
+    let replaced = '';
+    const swap = (dir: string) => {
       renameSync(dir, dir + '-moved');
-      write(dir, 'package.json', 'do not read');
+      renameSync(foreign, dir);
+      replaced = dir;
     };
-    await expect(runInstallCommand({ update: true })).rejects.toThrow('installation changed');
+    if (boundary.startsWith('bun')) installDependencies = async dir => {
+      swap(dir);
+      if (boundary === 'bun error') throw new Error('install interrupted');
+    };
+    else installMarketplaceDependencies = async dir => {
+      swap(boundary === 'npm plugin' ? join(dir, 'plugin') : dir);
+      return { code: 0, stdout: '', stderr: '', timedOut: false };
+    };
+    await expect(runInstallCommand({ update: true })).rejects.toThrow(boundary === 'bun error' ? 'install interrupted' : 'installation changed');
     expect(taskBoundaryCalls).toBe(0);
     expect(read()).toEqual(before);
+    expect(readFileSync(join(replaced, 'unrelated'), 'utf8')).toBe('keep');
+    expect(readFileSync(join(replaced, 'package.json'), 'utf8')).toBe('do not read');
+    retain(dirname(boundary === 'npm plugin' ? dirname(replaced) : replaced));
+  });
+  for (const changed of ['cache', 'plugin', 'old cache', 'old plugin', 'unrelated backup entry', 'plugin during cleanup']) it('leaves a foreign ' + changed + ' in place after publishing', async () => {
+    const fs = await import('node:fs');
+    const remove = fs.rmSync;
+    const marker = join(realpathSync(newRoot), '.orphaned_at');
+    let foreign = '';
+    const intercept = spyOn(fs, 'rmSync').mockImplementation((path, options) => {
+      // Both registration writes succeeded. The original cache stage and
+      // staged plugin are now live, and the old files are still in backup.
+      if (changed === 'plugin during cleanup') {
+        if (!foreign && marketStage && dirname(String(path)) === join(dirname(marketStage), 'old')) {
+          foreign = join(marketStage, 'plugin');
+          write(foreign, 'unrelated', 'keep');
+        }
+      } else if (path === marker) {
+        const scratch = dirname(changed.endsWith('cache') ? cacheStage : marketStage);
+        if (changed === 'cache') foreign = cacheStage;
+        else if (changed === 'plugin') foreign = join(marketStage, 'plugin');
+        else if (changed === 'unrelated backup entry') foreign = join(scratch, 'old', 'extra');
+        else {
+          foreign = changed === 'old cache' ? join(scratch, 'old') : join(scratch, 'old', 'plugin');
+          renameSync(foreign, join(fixture, changed));
+        }
+        write(foreign, 'unrelated', 'keep');
+      }
+      return remove(path, options);
+    });
+    try {
+      await runInstallCommand({ update: true, noAutoStart: true });
+      expect(read().resolved).toBe(target);
+      expect(readFileSync(join(foreign, 'unrelated'), 'utf8')).toBe('keep');
+      retain(dirname(changed.endsWith('cache') ? cacheStage : marketStage));
+    } finally { intercept.mockRestore(); }
+  });
+  it('stops cleanup when a backup parent becomes a junction to the same files', async () => {
+    const fs = await import('node:fs');
+    const remove = fs.rmSync;
+    const outside = join(fixture, 'moved-backup');
+    let remaining: string[] = [];
+    const intercept = spyOn(fs, 'rmSync').mockImplementation((path, options) => {
+      remove(path, options);
+      const backup = join(dirname(marketStage), 'old');
+      if (marketStage && !remaining.length && dirname(String(path)) === backup) {
+        renameSync(backup, outside);
+        symlinkSync(outside, backup, 'junction');
+        remaining = readdirSync(outside).sort();
+      }
+    });
+    try {
+      await runInstallCommand({ update: true, noAutoStart: true });
+      expect(read().resolved).toBe(target);
+      expect(remaining.length).toBeGreaterThan(0);
+      expect(readdirSync(outside).sort()).toEqual(remaining);
+      retain(dirname(marketStage));
+    } finally { intercept.mockRestore(); }
+  });
+  it('leaves other runs and unmarked recovery folders beside both destinations untouched', async () => {
+    const others = [cacheRoot, dirname(marketplaceRoot)].flatMap(root => {
+      const active = mkdtempSync(join(root, '.cm-'));
+      const recovery = mkdtempSync(join(root, '.cm-'));
+      write(active, 'new/node_modules/example', 'running');
+      write(recovery, 'old/plugin/example', 'recovery');
+      return [active, recovery];
+    });
+    await runInstallCommand({ update: true, noAutoStart: true });
+    expect(read().resolved).toBe(target);
+    for (const [index, dir] of others.entries()) {
+      if (index % 2) expect(readFileSync(join(dir, 'old/plugin/example'), 'utf8')).toBe('recovery');
+      else expect(readFileSync(join(dir, 'new/node_modules/example'), 'utf8')).toBe('running');
+      retain(dir);
+    }
   });
   it('restores both trees byte-for-byte when the second marketplace replacement is denied', async () => {
     const before = read();
@@ -619,11 +719,8 @@ describe('automatic updates prepare the cache before changing the install', () =
       expect(existsSync(join(newRoot, '.orphaned_at'))).toBe(true);
     } finally {
       blocked.mockRestore();
-      for (const parent of [cacheRoot, dirname(marketplaceRoot)]) {
-        for (const name of readdirSync(parent)) {
-          if (name.startsWith('.cm-')) rmSync(join(parent, name), { recursive: true, force: true });
-        }
-      }
+      retain(dirname(cacheStage));
+      retain(dirname(marketStage));
     }
   });
   it('restores both registrations if the final cache marker cannot be cleared', async () => {
