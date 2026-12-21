@@ -1,5 +1,5 @@
 import { afterEach, expect, test, setSystemTime } from 'bun:test';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -115,6 +115,8 @@ test('real local counts, user-only output, shared Claude/Codex suppression and c
   fill(root, 12);
   process.env.CLAUDE_MEM_DATA_DIR = root;
   process.env.CLAUDE_MEM_WRAPPED_PANEL = 'off';
+  // bun test defaults to UTC without exporting it to detached Bun processes.
+  process.env.TZ = Intl.DateTimeFormat().resolvedOptions().timeZone;
   for (const key of ['CI','SSH_CONNECTION','SSH_TTY','CLAUDE_MEM_ANNOUNCEMENTS','CLAUDE_MEM_INTERNAL']) delete process.env[key];
   setSystemTime(now);
   const hook = async (platform: string, event = 'context', extra = {}) => {
@@ -135,15 +137,18 @@ test('real local counts, user-only output, shared Claude/Codex suppression and c
   writeFileSync(join(root, 'settings.json'), JSON.stringify({ env: { CLAUDE_MEM_ANNOUNCEMENTS: 'off' } }));
   expect((await hook('codex')).systemMessage).toBe('Original');
   writeFileSync(join(root, 'settings.json'), '{}');
-  let first = await hook('claude-code');
-  // A cold stats worker can finish after the hook's 180 ms wait.
-  for (let i = 0; i < 40 && first.systemMessage === 'Original'; i++) {
-    await Bun.sleep(50);
-    first = await hook('claude-code');
-  }
-  expect(claudeCodeAdapter.formatOutput(first).systemMessage).toContain('Original\n\n✳');
-  expect(first.systemMessage).toContain('/2026');
-  expect(first.systemMessage).toContain('12 memories');
+  // A cold text hook can legitimately invite on proof alone. Warm the real
+  // counts with a presenter that never displays or consumes the invitation.
+  delete process.env.CLAUDE_MEM_WRAPPED_PANEL;
+  const app = require(join(scripts, 'announcement.cjs'));
+  expect(await app.deliver(root, false, (_title: string, line: string) => line)).toBe('12 memories · 12 days');
+  process.env.CLAUDE_MEM_WRAPPED_PANEL = 'off';
+  const first = await hook('claude-code');
+  expect(claudeCodeAdapter.formatOutput(first)).toEqual({
+    systemMessage: 'Original\n\n✳ Your 2026 CMEM Wrapped is ready.\n12 memories · 12 days of building\n' +
+      'View recap → /2026 · Options → npx claude-mem@latest 2026 --menu',
+    hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: 'Only context' },
+  });
   expect(first.systemMessage).not.toContain('SENTINEL');
   expect((await hook('codex')).systemMessage).toBe('Original');
   setSystemTime(now + day);
@@ -553,9 +558,8 @@ test('an invitation that never becomes visible does not repeat the hook line eve
   const scripts = join(root, 'skill', 'scripts');
   writeFileSync(join(scripts, 'launch.json'), JSON.stringify({ postUrl: post }));
   writeFileSync(join(scripts, 'announcement-panel.mjs'), '');
-  const { offer, ledger } = require(join(scripts, 'announcement.cjs'));
-  writeFileSync(join(root, 'claude-mem.db'), '');
-  const { dev, ino } = statSync(join(root, 'claude-mem.db'));
+  const { offer, ledger, statsKey } = require(join(scripts, 'announcement.cjs'));
+  fill(root, 42);
   const platform = process.platform;
   Object.defineProperty(process, 'platform', { value: 'darwin' });
   process.env.TERM_PROGRAM = 'ghostty';
@@ -567,7 +571,7 @@ test('an invitation that never becomes visible does not repeat the hook line eve
       setSystemTime(now + hour * 3600000);
       ledger(root, (db: any) => {
         db.exec('CREATE TABLE IF NOT EXISTS stats(id INTEGER PRIMARY KEY, stamp INTEGER, profile TEXT, total INTEGER, active INTEGER, style INTEGER)');
-        db.run('INSERT OR REPLACE INTO stats VALUES (1,?,?,42,3,0)', Date.now(), dev + ':' + ino);
+        db.run('INSERT OR REPLACE INTO stats VALUES (1,?,?,42,3,0)', Date.now(), statsKey(root));
       });
       const line = await offer(root, false, false);
       if (line) lines.push(hour + 'h ' + line);
@@ -597,14 +601,13 @@ test('a text invitation is counted as text in a desktop host, and a failed count
     writeFileSync(join(scripts, 'launch.json'), JSON.stringify({ postUrl: post }));
     const runner = join(root, 'runner.cjs');
     writeFileSync(runner, '');
-    const { offer, ledger } = require(join(scripts, 'announcement.cjs'));
-    writeFileSync(join(root, 'claude-mem.db'), '');
+    const { offer, ledger, statsKey } = require(join(scripts, 'announcement.cjs'));
+    fill(root, 42);
     if (broken) writeFileSync(join(scripts, 'announcement-stats.mjs'), 'process.exit(1)');
     else {
-      const { dev, ino } = statSync(join(root, 'claude-mem.db'));
       ledger(root, (db: any) => {
         db.exec('CREATE TABLE stats(id INTEGER PRIMARY KEY, stamp INTEGER, profile TEXT, total INTEGER, active INTEGER, style INTEGER)');
-        db.run('INSERT INTO stats VALUES (1,?,?,42,3,0)', now, dev + ':' + ino);
+        db.run('INSERT INTO stats VALUES (1,?,?,42,3,0)', now, statsKey(root));
       });
     }
     process.env.CLAUDE_MEM_WRAPPED_PANEL = 'off';

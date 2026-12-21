@@ -2,12 +2,14 @@
 // Shared by the Bun hook and the standalone review. Never consult a project's
 // files, a remote flag service or an arbitrary link from the environment.
 const fs = require('node:fs');
+const { tmpdir } = require('node:os');
 const { join } = require('node:path');
-const { randomInt, randomUUID } = require('node:crypto');
+const { createHash, randomInt, randomUUID } = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { preferences } = require('./profile.cjs');
 const panelFailures = require('./panel-failures.json');
 const day = 86400000;
+const ledgerWaitMs = 25;
 const end = Date.parse('2027-01-13T08:00:00Z');
 function destination(raw) {
   if (typeof raw !== 'string') return '';
@@ -35,7 +37,7 @@ function ledger(root, action) {
   const db = new Database(file, { create: true });
   try {
     // Allow a competing session one short write (25 ms), then skip instead of stalling startup.
-    db.exec('PRAGMA busy_timeout=25; CREATE TABLE IF NOT EXISTS events(kind TEXT PRIMARY KEY, at INTEGER NOT NULL)');
+    db.exec(`PRAGMA busy_timeout=${ledgerWaitMs}; CREATE TABLE IF NOT EXISTS events(kind TEXT PRIMARY KEY, at INTEGER NOT NULL)`);
     return db.transaction(() => action(db)).immediate();
   } finally { db.close(); }
 }
@@ -122,19 +124,20 @@ function confirm(root, attempt, choice, now) {
 }
 // The hook line beside a native panel follows the reminder schedule on its own.
 // A panel that never becomes visible must not repeat the line every session.
-function claimLine(root, compact, now) {
+function claimLine(root, compact, now, key) {
   return ledger(root, db => {
     db.exec('CREATE TABLE IF NOT EXISTS lines(kind TEXT PRIMARY KEY, at INTEGER NOT NULL)');
     const kind = next(db.query('SELECT kind, at FROM lines ORDER BY at').all(), compact, now);
+    if (!currentProfile(root, key)) return '';
     if (kind) db.run('INSERT INTO lines VALUES (?, ?)', kind, now);
     return kind;
   });
 }
 // A text-only host counts its own message, never a native impression.
-function claim(root, compact, now) {
+function claim(root, compact, now, key) {
   return ledger(root, db => {
     const kind = due(db, compact, now);
-    if (pending(db, now)) return '';
+    if (pending(db, now) || !currentProfile(root, key)) return '';
     if (kind) db.run('INSERT INTO events VALUES (?, ?)', kind, now);
     return kind;
   });
@@ -156,51 +159,109 @@ const menuCommand = 'npx claude-mem@latest 2026 --menu';
 function message(kind, stats, command, panel = false) {
   // The foreground window can change before a detached panel opens.
   if (panel) return '❄ Wrapped · ' + command + ' · ' + menuCommand;
+  if (stats.eligible && kind === 'compact') return '❄ Wrapped · Remember day one? → ' + command;
+  if (stats.eligible) return '🎁 Your 2026 Claude-Mem Wrapped is ready. · View recap → ' + command +
+    '\nOptions or hide permanently → ' + menuCommand;
   const { headline, summary } = copy(kind, stats);
   const options = 'Options → ' + menuCommand;
   if (kind === 'compact') return '❄ Wrapped · ' + summary + ' → ' + command;
   return ['✳ ' + headline.replace(/^🎁 /, ''), summary, 'View recap → ' + command + ' · ' + options].join('\n');
 }
 
-function cachedStats(root, now) {
-  const { dev, ino } = fs.statSync(join(root, 'claude-mem.db'));
-  const key = dev + ':' + ino;
+// A commit can change only the WAL. Both empty and positive results must
+// expire on a write, including a privacy marker or deletion. Keep only an
+// opaque key for the files and the local calendar and temp-folder rules.
+function statsKey(root) {
+  const path = fs.realpathSync(join(root, 'claude-mem.db'));
+  const stamp = st => [st.dev, st.ino, st.size, st.mtimeNs, st.ctimeNs].join(':');
+  const main = fs.statSync(path, { bigint: true });
+  const wal = fs.statSync(path + '-wal', { bigint: true, throwIfNoEntry: false });
+  return 'v2:' + createHash('sha256').update(JSON.stringify([
+    stamp(main), wal?.size ? stamp(wal) : '', Intl.DateTimeFormat().resolvedOptions().timeZone, tmpdir(),
+  ])).digest('hex');
+}
+// A privacy change can commit while waiting to acquire the ledger. Check
+// again inside the final claim, before displaying or spending a reminder.
+function currentProfile(root, key) {
+  try { return key === undefined || statsKey(root) === key; }
+  catch { return false; }
+}
+
+// The cache lookup and scan reservation share a transaction. Row 1 holds
+// the aggregate. Row 2 holds only the owner of a running scan, never a hit.
+function statsState(root, now, acquire = false) {
   return ledger(root, db => {
+    const key = statsKey(root);
     db.exec('CREATE TABLE IF NOT EXISTS stats(id INTEGER PRIMARY KEY, stamp INTEGER, profile TEXT, total INTEGER, active INTEGER, style INTEGER)');
-    return db.query('SELECT total, active, style FROM stats WHERE id=1 AND profile=? AND stamp BETWEEN ? AND ?')
-      .get(key, now - day, now);
+    // A capture stamped at or just after the exclusive cutoff becomes
+    // eligible as the clock advances, even without another write.
+    const hit = db.query(`SELECT total, active, style FROM stats WHERE id=1 AND profile=? AND stamp BETWEEN ? AND ?
+      AND (total>0 OR stamp>?)`).get(key, now - day, now, now - 5 * 60000);
+    if (hit) return { hit: { ...hit, key } };
+    // Older builds left a bare timestamp behind on completion. A missing
+    // owner, a crash or a backwards clock must not block this profile.
+    const scan = db.query('SELECT profile FROM stats WHERE id=2 AND profile IS NOT NULL AND stamp BETWEEN ? AND ?')
+      .get(now - 60000, now);
+    if (scan) return { pending: scan.profile, key };
+    if (!acquire) return;
+    const token = randomUUID();
+    db.run('INSERT OR REPLACE INTO stats(id,stamp,profile) VALUES (2,?,?)', now, token);
+    return { token, key };
+  });
+}
+function finishStats(root, now, token, key, view) {
+  ledger(root, db => {
+    // A superseded helper must neither publish nor release its successor.
+    if (!db.run('DELETE FROM stats WHERE id=2 AND stamp=? AND profile=?', now, token).changes || !view) return;
+    db.run('INSERT OR REPLACE INTO stats VALUES (1, ?, ?, ?, ?, ?)',
+      now, key, view.total, view.active, Number(!!view.style));
   });
 }
 // The native path runs entirely outside the hook. Only a text-only host
 // needs an immediate answer; its slow scan still warms the next call.
-async function statsFor(root, now, waitMs) {
-  const cached = () => cachedStats(root, now);
-  const hit = cached();
-  if (hit) return hit;
-  // A one-minute lease prevents a startup burst spawning duplicate scans but recovers after a crash.
-  const start = ledger(root, db => db.run("INSERT INTO stats(id,stamp) VALUES (2,?) ON CONFLICT(id) DO UPDATE SET stamp=excluded.stamp WHERE stamp < ?",
-    now, now - 60000).changes);
-  if (!start) {
-    // A preceding hook may still be warming this profile.
-    for (let elapsed = 0; elapsed < waitMs; elapsed += 100) {
-      await new Promise(resolve => setTimeout(resolve, 100));
-      const warmed = cached();
-      if (warmed) return warmed;
+async function statsFor(root, now, waitMs, text = false) {
+  const until = performance.now() + waitMs;
+  const state = statsState(root, now, true);
+  if (!state?.token) {
+    let current = state;
+    while (current?.pending && performance.now() < until) {
+      await new Promise(resolve => setTimeout(resolve, Math.min(100, until - performance.now())));
+      current = statsState(root, Date.now());
     }
-    return;
+    return current?.hit;
   }
-  const child = spawn(process.execPath, ['--no-env-file', join(__dirname, 'announcement-stats.mjs'), String(now)], {
-    cwd: __dirname, stdio: 'ignore', detached: true, windowsHide: true,
-    env: { ...process.env, CLAUDE_MEM_DATA_DIR: root },
-  });
-  await new Promise((resolve, reject) => {
-    const timer = setTimeout(done, waitMs);
-    function done() { clearTimeout(timer); child.unref(); resolve(); }
-    const failed = () => { clearTimeout(timer); child.unref(); reject(new Error('Stats unavailable')); };
-    child.once('error', failed);
-    child.once('exit', code => code === 0 ? done() : failed());
-  });
-  return cached();
+  const { token, key } = state;
+  let eligible = false;
+  try {
+    const child = spawn(process.execPath, ['--no-env-file', join(__dirname, 'announcement-stats.mjs'), String(now), token, key,
+      ...(text ? ['text'] : [])], {
+      cwd: root, stdio: text ? ['ignore', 'pipe', 'ignore'] : 'ignore', detached: true, windowsHide: true,
+      env: { ...process.env, CLAUDE_MEM_DATA_DIR: root },
+    });
+    child.stdout?.once('data', chunk => { eligible = chunk.toString() === '1'; });
+    child.stdout?.on('error', () => {});
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => done(true), Math.max(0, until - performance.now()));
+      function done(ok) {
+        clearTimeout(timer);
+        child.stdout?.destroy();
+        child.unref();
+        if (ok) resolve();
+        else reject(new Error('Stats unavailable'));
+      }
+      child.once('error', () => done(false));
+      child.once('exit', code => done(code === 0));
+    });
+  } catch (error) {
+    // The process may have failed before it could run its own cleanup.
+    finishStats(root, now, token);
+    throw error;
+  }
+  const current = statsState(root, Date.now());
+  // The scan can finish later. Never reuse a positive signal for another
+  // database generation, a failed scan or a superseded lease.
+  if (eligible && current?.pending === token && current.key === key) return { eligible: true, key };
+  return current?.hit;
 }
 // Only offer a native panel for known foreground hosts. Do not assume
 // integrated editors, multiplexers or remote sessions own the active window.
@@ -236,7 +297,8 @@ async function deliver(root, compact, present, read = statsFor) {
     try { stats = await read(root, Date.now(), 12000); } catch { return 'stats_failed'; }
     if (!stats) return 'stats_pending';
     if (!stats.total || !stats.active) return 'empty';
-    if (!campaign() || !preferences().panel || !ledger(root, db => owns(db, attempt, Date.now())))
+    if (!campaign() || !preferences().panel ||
+        !ledger(root, db => owns(db, attempt, Date.now()) && currentProfile(root, stats.key)))
       return 'suppressed';
     const { headline, summary } = copy(attempt.kind, stats);
     // A compact strip only has one line after the Wrapped label.
@@ -271,6 +333,7 @@ function noteOnce(root, host, command, compact, reason, runner, consent, categor
   } catch { /* Diagnostics never interfere with delivery. */ }
 }
 async function offer(root, compact, codex, runner, consent) {
+  const textDeadline = performance.now() + 180;
   if (!campaign()) return '';
   const command = codex ? '$claude-mem:2026' : '/2026';
   const host = preferences().panel ? panelHost(codex, process.env) : '';
@@ -304,17 +367,19 @@ async function offer(root, compact, codex, runner, consent) {
     panel?.on('error', failed);
     panel?.unref();
     // Only include the menu when we already know there is a recap.
-    const cached = cachedStats(root, Date.now());
-    return cached?.total && cached.active && claimLine(root, compact, Date.now())
+    const cached = statsState(root, Date.now())?.hit;
+    return cached?.total && cached.active && claimLine(root, compact, Date.now(), cached.key)
       ? message('welcome', cached, command, true) : '';
   }
   let stats;
-  try { stats = await statsFor(root, Date.now(), 180); }
+  // Charge the gate and scan to the same text budget. Leave one 25 ms
+  // ledger wait to validate the result and claim the invitation.
+  try { stats = await statsFor(root, Date.now(), Math.max(0, textDeadline - performance.now() - ledgerWaitMs), true); }
   catch { note('stats_failed'); return ''; }
   if (!campaign()) return '';
-  if (!stats?.total || !stats.active) { note(stats ? 'empty' : 'text_pending'); return ''; }
-  const kind = claim(root, compact, Date.now());
+  if (!stats?.eligible && (!stats?.total || !stats.active)) { note(stats ? 'empty' : 'text_pending'); return ''; }
+  const kind = claim(root, compact, Date.now(), stats.key);
   note(kind ? 'text_only' : 'suppressed');
   return kind ? message(kind, stats, command) : '';
 }
-module.exports = { layoutFor, panelHost, destination, campaign, stop, next, claim, message, offer, deliver, ledger, end };
+module.exports = { layoutFor, panelHost, destination, campaign, stop, next, claim, message, offer, deliver, ledger, end, statsKey, finishStats };

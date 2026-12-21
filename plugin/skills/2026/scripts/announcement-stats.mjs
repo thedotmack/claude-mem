@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { statSync } from 'node:fs';
+import { writeSync } from 'node:fs';
 import { dataDir, readYear } from './review.mjs';
 import announcement from './announcement.cjs';
 
@@ -7,10 +7,19 @@ import announcement from './announcement.cjs';
 // No titles, prompt text, project names, or account state leave the renderer.
 const root = dataDir();
 const path = join(root, 'claude-mem.db');
-const { dev, ino } = statSync(path);
 const now = Number(process.argv[2]);
-const view = readYear(path, now, { titles: false, cloud: 'none' }).views.standard;
-announcement.ledger(root, db => {
-  db.run('INSERT OR REPLACE INTO stats VALUES (1, ?, ?, ?, ?, ?)',
-    now, dev + ':' + ino, view.total, view.active, Number(!!view.style));
-});
+const [, , , token, key, mode] = process.argv;
+// Only the text hook has a pipe. Its deadline can close the reader first.
+const onEligible = mode === 'text' ? () => {
+  if (announcement.statsKey(root) === key) writeSync(1, '1');
+} : undefined;
+let view;
+try {
+  // Never attach an earlier snapshot to a changed file. A subsequent
+  // eligible hook can scan again without holding up this session.
+  const snapshot = readYear(path, now, { titles: false, cloud: 'none', onEligible }).views.standard;
+  if (announcement.statsKey(root) === key) view = snapshot;
+} finally {
+  // This helper can outlive the hook that launched it.
+  announcement.finishStats(root, now, token, key, view);
+}
