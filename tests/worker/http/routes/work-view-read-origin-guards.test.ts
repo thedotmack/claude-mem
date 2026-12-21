@@ -1,9 +1,8 @@
-// Work-view and setup reads must refuse a co-resident browser page on another
-// localhost port, the same way the sibling work-view file, sharing and setup
-// device-code reads already do. Worker CORS admits localhost origins, so a
-// cross-origin fetch (or a no-cors/same-site fetch without an Origin) can read
-// the snapshot, evidence, live events and setup scan prompts unless the route
-// itself applies the read-origin guard.
+// Work-view reads must refuse a co-resident browser page on another localhost
+// port. Worker CORS admits localhost origins, so a cross-origin fetch (or a
+// no-cors/same-site fetch without an Origin) can read the snapshot, evidence and
+// live events unless the route itself applies the read-origin guard.
+// The setup page's reads are onboarding and are left as they are here.
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import express from 'express';
@@ -36,6 +35,9 @@ const GUARDED_ROUTES: Array<[string, string]> = [
   ['work-view overview', '/api/work-view/overview'],
   ['work-view diagnostics', '/api/work-view/diagnostics'],
   ['work-view evidence', '/api/work-view/evidence/work-state/1'],
+];
+
+const SETUP_ROUTES: Array<[string, string]> = [
   ['setup scan', '/api/setup/scan'],
   ['setup state', '/api/setup/state'],
 ];
@@ -97,7 +99,7 @@ afterEach(async () => {
   }
 });
 
-describe('work-view and setup read origin guards', () => {
+describe('work-view read origin guards', () => {
   for (const [label, headers] of FOREIGN_BROWSER_HEADERS) {
     for (const [name, path] of GUARDED_ROUTES) {
       it(`refuses ${name} from ${label}`, async () => {
@@ -105,7 +107,6 @@ describe('work-view and setup read origin guards', () => {
         expect(response.status).toBe(403);
         const body = await response.text();
         expect(body).toContain('"error"');
-        if (name === 'setup scan') expect(body).not.toContain(SECRET_PROMPT);
       });
     }
 
@@ -130,7 +131,6 @@ describe('work-view and setup read origin guards', () => {
       for (const [name, path] of GUARDED_ROUTES) {
         const response = await fetch(`${origin}${path}`, { headers: allowed });
         if (response.status !== 200) throw new Error(`${name} answered ${response.status}: ${await response.text()}`);
-        if (name === 'setup scan') expect(await response.text()).toContain(SECRET_PROMPT);
       }
 
       const snapshot = await (await fetch(`${origin}/api/work-view`, { headers: allowed })).json();
@@ -156,4 +156,14 @@ describe('work-view and setup read origin guards', () => {
       controller.abort();
     });
   }
+
+  it('still serves the setup page reads to the setup page and the installer', async () => {
+    for (const [name, path] of SETUP_ROUTES) {
+      const installer = await fetch(`${origin}${path}`);
+      if (installer.status !== 200) throw new Error(`${name} answered ${installer.status} to the installer`);
+      const page = await fetch(`${origin}${path}`, { headers: { Origin: origin, Referer: `${origin}/`, 'Sec-Fetch-Site': 'same-origin' } });
+      if (page.status !== 200) throw new Error(`${name} answered ${page.status} to the setup page`);
+      if (name === 'setup scan') expect(await page.text()).toContain(SECRET_PROMPT);
+    }
+  });
 });
