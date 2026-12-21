@@ -338,6 +338,49 @@ class Continuity(unittest.TestCase):
             self.packet(parent_history=True)["Past work on this topic"]["record"], 1
         )
 
+    def test_exact_file_before_lexical_matches_or_history(self):
+        # Even if the top five lexical hits miss the file, stay on the named
+        # path. A suffix of a longer filename is a distinct companion.
+        with patch.object(
+            sys.modules[__name__], "candidates", return_value=[("adapter.py", None)]
+        ):
+            result = self.packet("Update `./test_adapter.py`")
+            self.assertEqual(
+                result["Changed together in sampled commits"][:2],
+                ["test_adapter.py", "adapter.py"],
+            )
+            self.assertNotIn(".", result)
+            (self.repo / "test_adapter.py").write_text("stale\n")
+            self.assertEqual(self.packet("Update test_adapter.py"), {})
+
+    def test_file_words_are_not_edit_intent(self):
+        (self.repo / "test").mkdir()
+        (self.repo / "test/adapter.py").write_text("pass\n")
+        scan(self.c, self.repo, fingerprints=True)
+        with patch.object(continuity, "related", return_value=[]) as related:
+            self.packet("Explain test/adapter.py")
+            related.assert_not_called()
+            self.packet("Fix test/adapter.py:12")
+            self.assertEqual(related.call_args.args[2], "test/adapter.py")
+
+    def test_exact_paths_respect_current_folder_and_scope(self):
+        idx = Index(self.c, self.root)
+        idx.stamps.update({"ui/adapter.py": 1, "ui/change log.py": 1})
+        names, intent = continuity.file_mentions(
+            idx, 'Explain adapter.py and "change log.py".', self.repo / "ui"
+        )
+        self.assertEqual(names, ["ui/adapter.py", "ui/change log.py"])
+        self.assertIsNone(continuity.MODIFY.search(intent))
+        ignored, _ = continuity.file_mentions(
+            idx,
+            "../adapter.py https://example.invalid/adapter.py ~/adapter.py $HOME/adapter.py",
+        )
+        self.assertEqual(ignored, [])
+        self.assertEqual(
+            continuity.file_mentions(idx, "Update adapter.py, then adapter.py")[0],
+            ["adapter.py"],
+        )
+
     def test_activity_and_ordinary_change(self):
         data = self.packet("fix renderDashboard and identify affected tests")
         self.assertEqual(

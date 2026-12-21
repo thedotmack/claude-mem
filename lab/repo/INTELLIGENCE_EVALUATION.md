@@ -113,6 +113,14 @@ Requiring a visible connection before accepting the historical suggestion, with 
 
 Keep the path explanation available in Files. Do not require it for recall or inject it into a session by default. Tests, documentation, conventions and parser gaps can all leave useful relationships outside the import graph. This replay measured companion files in historical Git changes. It supplies no new evidence about task completion or token savings.
 
+### Can a named file be confused with the action?
+
+We used a separate local correctness check with constructed prompts on real maps. In each enrolled checkout with repeated change pairs, take up to four distinct source paths in pair order. For each path, run the preview with “Update” and “Explain” followed by the same relative path. Inspect the first selected file before duplicate suppression. Check each companion against the directed counts, date and both file IDs in the selected project's map. The examples come from a map with known pairs, so this check cannot estimate precision on new tasks.
+
+Across 63 paths the original edit prompt selected the named file first in 60 cases. An exact path could fall outside the top five search results, and a shorter name could win a tie. Two explanation prompts triggered companion suggestions because an action word was part of the path. Looking up an explicit path in the current checkout and separating it from the request text gave 63/63 named files first and 0/63 explanation prompts with a companion. All 56 edit suggestions agreed with the selected file and its sampled evidence. The other seven supplied no companion. The viewer linked the matching evidence in 16 projects at both screen widths and withheld the link on a mismatched synthetic snapshot.
+
+The independent replay of 78 recorded threads below produced identical aggregates before and after this change. The new check ran locally without model calls and establishes behavior for explicit paths only.
+
 ## 4. Recorded coding prompts
 
 Run `python lab/repo/session_replay.py --before-ms EPOCH_MILLISECONDS --codex --test-parents`. The optional Codex source considers completed local editor turns with a user text item and completed file changes or successful read actions. It does not load generated explanations or command bodies. The base source uses Claude-Mem prompts and tool or observation paths within the same prompt number, strictly later, within one hour and before the next prompt. Exclude explicit agent submissions, recognized evaluation namespaces, inaccessible locations, sensitive records and long prompts. Keep one earliest qualifying turn per thread and deduplicate repeated instructions. A remaining thread can include automation. Only 35 of the 78 selected turns were recorded openings.

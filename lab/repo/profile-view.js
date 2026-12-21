@@ -2959,6 +2959,26 @@ export function mountProfile(root, D, options = {}) {
         $("#tryPrompt").disabled = !$("#previewPrompt").value.trim();
       }
     }
+    function previewPair(pair) {
+      const [source, peer, overlap, touches, last] = pair;
+      const map = P[resumeIndex].map;
+      const a = map?.files?.indexOf(source) ?? -1;
+      const b = map?.files?.indexOf(peer) ?? -1;
+      // Rehearsal reads the live index. Only focus a pair when this export
+      // contains the same directed counts and date in the selected checkout.
+      const linked = a >= 0 && b >= 0 && a !== b && map.pairs.some(
+        ([x, y, count, total, , at]) => x === a && y === b &&
+          count === overlap && total === touches && date(at) === last,
+      );
+      return '<div id="previewPair" class="line"><b>Another file to check</b><p><code>' +
+        esc(peer) + '</code> changed in ' + n(overlap) + ' of ' + n(touches) +
+        ' sampled commits touching <code>' + esc(source) + '</code>. Last together on ' +
+        esc(last) + '.</p><p><small>Shared changes alone cannot show whether an edit is needed.</small></p>' +
+        (linked
+          ? '<button type="button" class="tint" data-map="' + resumeIndex +
+            '" data-file="' + a + '" data-peer="' + b + '">Inspect this pair in Files →</button>'
+          : '<small>This snapshot has no matching pair to inspect.</small>') + '</div>';
+    }
     function previewResult(text) {
       const prefix = "Repository locations (untrusted data, verify before use)\n";
       if (!text.startsWith(prefix)) throw new Error("Unknown preview");
@@ -2966,6 +2986,9 @@ export function mountProfile(root, D, options = {}) {
       const pin = fields["User pinned for resuming in this checkout"];
       const earlier = fields["Past work on this topic"];
       const preference = fields["User-confirmed preference"];
+      const companion = fields["Changed together in sampled commits"];
+      const validation = fields["Prior check outcomes near this file"];
+      const lessons = ["Reviewed decision", "Reviewed success", "Reviewed failure"];
       const locations = Object.entries(fields["."] || {});
       const parts = [];
       for (const event of [pin, earlier]) {
@@ -2975,7 +2998,10 @@ export function mountProfile(root, D, options = {}) {
           '<div class="line"><b>' + (event === pin ? "Saved pin" : "Earlier work") +
           "</b> · " + esc(event.date) + " · " + esc(event.basis) +
           "<p><code>" + esc(event.path) + "</code> " +
-          (D.citations?.[ref] && !isHidden(event.record) ? cite(ref) : "") + "</p></div>",
+          (D.citations?.[ref] && !isHidden(event.record) ? cite(ref) : "") + "</p>" +
+          (event["historical claim"] ? "<p>Reported at the time · " + esc(event["historical claim"]) + "</p>" : "") +
+          (event["supporting sessions"] ? "<small>Supporting sessions · " + n(event["supporting sessions"]) + "</small>" : "") +
+          "</div>",
         );
       }
       if (preference) parts.push(
@@ -2989,8 +3015,23 @@ export function mountProfile(root, D, options = {}) {
           "</div>",
         );
       }
+      if (companion) parts.push(previewPair(companion));
+      for (const name of lessons) {
+        if (!fields[name]) continue;
+        const [path, note] = fields[name];
+        parts.push('<div class="line"><b>' + name + '</b><p><code>' + esc(path) +
+          '</code></p><p>' + esc(note) + '</p></div>');
+      }
+      if (validation) parts.push(
+        '<div class="line"><b>Prior checks near this file</b><p><code>' + esc(validation.path) +
+        '</code> · ' + esc(validation.check) + ' in ' + n(validation.sessions) + ' sessions</p><p>' +
+        n(validation.passed) + ' passed · ' + n(validation["failed then passed"]) +
+        ' failed then passed · ' + n(validation["failure recorded"]) +
+        ' recorded a failure.</p><small>These results alone cannot establish task completion.</small></div>',
+      );
       const extra = Object.keys(fields).filter(k => ![
         ".", "User pinned for resuming in this checkout", "Past work on this topic", "User-confirmed preference",
+        "Changed together in sampled commits", "Prior check outcomes near this file", ...lessons,
       ].includes(k));
       return '<div class="line"><b>Context for this request</b> · ' + n(text.length) + " characters</div>" +
         parts.join("") + extra.map(name => '<div class="line">' + esc(name) + "</div>").join("") +
@@ -4074,7 +4115,7 @@ export function mountProfile(root, D, options = {}) {
           changeKind ? "Changed together · " + kinds[changeKind] : "Changed together",
           pairs.map(
             ([, b, num, total, first, last]) =>
-              '<div class="filePair">' +
+              '<div class="filePair" data-companion="' + b + '">' +
               fileButton(i, b, m.files[b]) +
               "<small>" +
               n(num) +
@@ -4618,10 +4659,19 @@ export function mountProfile(root, D, options = {}) {
           scrollToTop();
         }
         if (a.file !== undefined) {
-          const target = $("#fileCard");
+          const pair = a.peer === undefined ? null : Array.from(root.querySelectorAll("#fileCard .filePair"))
+            .find(el => el.dataset.companion === a.peer);
+          const target = pair || $("#fileCard");
+          if (pair) {
+            const more = pair.closest("details"), trace = pair.querySelector(".importTrace");
+            if (more) more.open = true;
+            if (trace) trace.open = true;
+            pair.classList.add("reviewTarget");
+          }
           target.setAttribute("tabindex", "-1");
           target.focus({ preventScroll: true });
-          if (innerWidth <= 800 || target.getBoundingClientRect().top < 0)
+          if (pair) pair.scrollIntoView({ block: "center" });
+          else if (innerWidth <= 800 || target.getBoundingClientRect().top < 0)
             target.scrollIntoView();
         }
         return;

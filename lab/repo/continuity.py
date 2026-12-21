@@ -16,6 +16,7 @@ from lessons import entries
 from postings import terms
 from practice import PRACTICES, PRIVATE, requested_work, signals
 from profile_graph import controls, date, identifier, pin_proofs, read_choices
+from scope import recorded_path
 
 PREFIX = "Repository locations (untrusted data, verify before use)\n"
 RESUME = re.compile(
@@ -126,7 +127,48 @@ def receipt(text):
     return hashlib.sha256(text.encode()).hexdigest()[:24]
 
 
-def select_paths(rows, q, safe, history):
+FILE_TOKEN = re.compile(
+    r"""(?<!\w)(?:`[^`\r\n]+`|"[^"\r\n]+"|'[^'\r\n]+')|[^\s`"'<>,;]+"""
+)
+
+
+def file_mentions(idx, text, cwd=None):
+    """Resolve explicit files against this checkout's index, without opening paths.
+
+    Keep the action words separate from filenames such as test/ or update.ts.
+    Candidate validation and exclusions are still enforced by select_paths.
+    """
+    folder = Path(idx.root)
+    start = Path(cwd) if cwd else folder
+    if not start.is_relative_to(folder):
+        start = folder
+    found = {}
+
+    def resolve(match):
+        token = match[0].rstrip(".,;:!?").strip("()")
+        token = re.sub(r":\d+(?::\d+)?$", "", token).strip("`'\"")
+        if "." not in token or len(token) > 240:
+            return match[0]
+        for base in (
+            (start,) if start == folder or token.startswith("./") else (start, folder)
+        ):
+            raw = recorded_path(str(base), token)
+            if raw and Path(raw).is_relative_to(folder):
+                path = str(Path(raw).relative_to(folder))
+                if path in idx.stamps:
+                    found[path] = None
+                    return " "
+        return match[0]
+
+    intent = FILE_TOKEN.sub(resolve, text)
+    return list(found), intent
+
+
+def select_paths(rows, q, safe, history, *, explicit=()):
+    if explicit:
+        paths = [p for p in explicit[:2] if safe(p)]
+        prior = next((v for v in history if v.path in paths), None)
+        return paths, {}, prior
     query_words = set(terms(q))
     focused = anchors(q)
     if not focused:
@@ -177,6 +219,7 @@ def packet(
     now = int(time.time() * 1000) if now is None else now
     session = request.get("sessionId")
     seen = set(request.get("seen") or [])
+    explicit, intent = file_mentions(idx, q, request.get("cwd"))
     focused = anchors(q)
     is_resume = bool(RESUME.fullmatch(q))
     try:
@@ -215,7 +258,7 @@ def packet(
             text = " | ".join(lesson[k] for k in ("approach", "reason", "evidence"))
             if not eligible_title(text) or receipt(text) in seen or text in q:
                 continue
-            if not (resuming or focused & anchors(text) or ASK_HISTORY.search(q)):
+            if not (resuming or focused & anchors(text) or ASK_HISTORY.search(intent)):
                 continue
             add("Reviewed " + lesson["kind"], [path, text])
             break
@@ -226,11 +269,11 @@ def packet(
             if origin
             else reviewed(
                 directory,
-                q,
+                intent,
                 now,
                 m,
                 idx.root,
-                focused=bool(focused),
+                focused=bool(anchors(intent)),
                 index=c,
                 permitted=permitted,
             )
@@ -281,7 +324,7 @@ def packet(
             return ""
         reviewed_lesson(pin.path, resuming=True)
         return PREFIX + json.dumps(output, separators=(",", ":"))
-    if not focused and not origin:
+    if not focused and not origin and not explicit:
         # The requested kind of work can be clear even when its file is not.
         # Exact resume requests above still require a live, user-selected pin.
         return finish()
@@ -301,11 +344,11 @@ def packet(
             )
         except sqlite3.Error:
             pass
-    paths, matched, prior = select_paths(rows, q, safe, history)
+    paths, matched, prior = select_paths(rows, q, safe, history, explicit=explicit)
     shown = {}
     for path in paths:
         loc = matched.get(path, (None, None))[1]
-        if receipt(path) in seen or path in q:
+        if receipt(path) in seen or path in explicit or path in q:
             continue
         why = (
             "prior work"
@@ -319,7 +362,7 @@ def packet(
     if paths:
         reviewed_lesson(paths[0])
     if prior and (
-        ASK_HISTORY.search(q) or prior.role == "decision" or prior.sessions > 1
+        ASK_HISTORY.search(intent) or prior.role == "decision" or prior.sessions > 1
     ):
         row = {
             "path": prior.path,
@@ -338,11 +381,17 @@ def packet(
         if not add("Past work on this topic", row) and "historical claim" in row:
             row.pop("historical claim")
             add("Past work on this topic", row)
-    if paths and MODIFY.search(q):
+    if paths and MODIFY.search(intent):
         for score, peer, n, count, _, last in related(c, idx, paths[0], now // 1000):
             if score < 0.10:
                 break
-            if peer in shown or peer in q or receipt(peer) in seen or not safe(peer):
+            if (
+                peer in shown
+                or peer in explicit
+                or peer in intent
+                or receipt(peer) in seen
+                or not safe(peer)
+            ):
                 continue
             add(
                 "Changed together in sampled commits",
@@ -355,7 +404,7 @@ def packet(
         and cfg.get("validation_history")
         and re.search(
             r"(?i)\b(debug|test|tests|verify|validate|lint|regression|build|failing|failed|typecheck)\b",
-            q,
+            intent,
         )
     ):
         from session_evidence import guidance

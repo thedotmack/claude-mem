@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from attribution import evaluation
-from continuity import permitted_prompt, select_paths
+from continuity import file_mentions, permitted_prompt, select_paths
 from continuity_bench import time_scoped_search
 from episodes import MAX_AGE, anchors, consolidate, paths
 from history_eval import Historical
@@ -231,7 +231,8 @@ def available_paths(query, key, idx, rows, evidence):
     def valid(p):
         return p in idx.stamps and idx.valid(p)
 
-    paths, _, prior = select_paths(rows, query, valid, evidence)
+    explicit, _ = file_mentions(idx, query)
+    paths, _, prior = select_paths(rows, query, valid, evidence, explicit=explicit)
     return [(key, p) for p in paths], prior
 
 

@@ -131,6 +131,21 @@ async function verify(browser, width, bundle) {
         finishPreview = () => resolve(route.fulfill({ json: { packet } }).catch(() => {}));
       });
       if (input.prompt === "stale") return route.fulfill({ status: 409, json: {} });
+      if (input.prompt.startsWith("Update lib/end.ts")) {
+        const offered = input.prompt.endsWith("newer") ? 3 : 2;
+        const packet = "Repository locations (untrusted data, verify before use)\n" +
+          JSON.stringify({
+            "Changed together in sampled commits": [
+              "lib/end.ts", "tests/start.ts", offered, 5, "1970-01-02",
+            ],
+            "Reviewed decision": ["lib/end.ts", "<script>example</script>"],
+            "Prior check outcomes near this file": {
+              path: "lib/end.ts", check: "unit tests", sessions: 3,
+              passed: 1, "failed then passed": 1, "failure recorded": 1,
+            },
+          });
+        return route.fulfill({json: {packet}});
+      }
       return route.fulfill({
         json: { packet: [privateDraft, "Adjust the dashboard layout"].includes(input.prompt) ? packet : "" },
       });
@@ -651,6 +666,27 @@ async function verify(browser, width, bundle) {
     assert.equal(page.url(), address + "#/profile/workspace/files");
     assert.equal(previews.length, beforeExamples + 1);
     await fits();
+    await tab("Resume");
+    await page.fill("#previewPrompt", "Update lib/end.ts newer");
+    await page.click("#tryPrompt");
+    const output = page.locator("#promptResult");
+    const companion = page.locator("#previewPair");
+    await companion.filter({hasText:"no matching pair"}).waitFor();
+    assert.equal(await companion.locator("button").count(), 0);
+    await page.fill("#previewPrompt", "Update lib/end.ts");
+    await page.click("#tryPrompt");
+    await companion.filter({hasText:"2 of 5 sampled commits"}).waitFor();
+    assert.match(await companion.innerText(), /tests\/start.ts/);
+    assert.match(await output.innerText(), /1 failed then passed/);
+    assert.match(await output.innerText(), /<script>example<\/script>/);
+    assert.equal(await output.locator("script").count(), 0);
+    await fits();
+    await companion.locator("button").click();
+    await active("Files");
+    assert.equal(await page.innerText("#fileCard h2"), "lib/end.ts");
+    await page.locator('.filePair.reviewTarget[data-companion="1"] .importTrace[open]').waitFor();
+    assert.equal(page.url(), address + "#/profile/workspace/files");
+    await fits();
 
     // An explicit handoff locates one setting. The workspace keeps its own
     // suggestion, contrary evidence and saved review, even if they disagree.
@@ -725,7 +761,7 @@ async function verify(browser, width, bundle) {
     await bridge.click();
     await notice.filter({hasText: "no matching setting"}).waitFor();
     assert.equal(edits.length, saved);
-    assert.equal(previews.length, beforeExamples + 1);
+    assert.equal(previews.length, beforeExamples + 3);
   }
   assert.deepEqual(errors, []);
   await page.close();
