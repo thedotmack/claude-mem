@@ -346,6 +346,21 @@ lab/repo/run deepwiki dashboard --workspace
 
 For a new user with no history, the evidence comes from folders, Git, checked source files, imports and project documentation. Empty memory panels are expected. Repeated requests can qualify for review as evidence accumulates. Repetition alone never authorizes personalized instructions.
 
+### Choose only specific repositories
+
+For a fixed selection, pass the exact Git checkout roots. This example runs a single scan, waits for the result and leaves the watcher off. The workspace will be available for recall on the next matching prompt. Standard setup saves the selection in the default local pilot directory. Use an isolated `CMEM_REPO_HOME` for a separate preview that the installed hook cannot see.
+
+```sh
+export CMEM_REPO_HOME="$HOME/.claude-mem-lab/preview"
+lab/repo/run deepwiki enable "$HOME/work/one" "$HOME/work/two" --exact --no-watch --foreground --recall --memory --ranking continuity --parent-history
+lab/repo/run deepwiki status
+lab/repo/run deepwiki dashboard --workspace
+```
+
+Use `--exact` to skip discovery of nested repositories. Exclusions still apply. Omit `--no-watch --foreground` for background maintenance. Where a local workload coordinator is provided, run large foreground scans through it.
+
+A continuity workspace shows distinct file-linked records and contributing sessions over 180 days. It shows the busiest session's share, references, edits and decisions separately. The optional parent-folder analysis can add records even when no sessions started within a checkout. The general workflow analysis still uses sessions started within the selected checkouts. A record can touch multiple files. Each counts once in the headline total.
+
 ### Resume a task and correct the evidence
 
 Open **Resume** in the private dashboard to search one project and choose evidence for a fresh-session brief. The draft starts empty, accepts up to six items, and stays on the page. It can include private project names, paths, record IDs and filtered assertions. Review it before copying. The separate working-preference brief omits project details unless added to a personal note.
@@ -358,7 +373,7 @@ lab/repo/run deepwiki refresh
 lab/repo/run deepwiki evidence list --workspace
 ```
 
-From within an enrolled checkout, use `claude-mem deepwiki preview` and enter a prompt on standard input. Try “Continue where we left off.” It can reference a pinned record from that checkout, subject to the current file, source fingerprint, scope and 180-day history limit. Without an eligible pin the generic request abstains. The preview uses a fresh identity and the current continuity policy. It neither registers a trial session nor advances the live duplicate filter. The real hook also respects privacy, timeouts, its current session, visible paths and pause state.
+From within an enrolled checkout, use `claude-mem deepwiki preview` and enter a prompt on standard input. Try “Continue where we left off.” It can reference a pinned record from that checkout, subject to the current file, source fingerprint, scope and 180-day history limit. Without an eligible pin the generic request abstains. If a decision on that same file is still current and was explicitly saved with `--prompt-safe`, the packet can also include its rationale. Pinning never approves new text for sharing. The preview uses a fresh identity and the current continuity policy. It neither registers a trial session nor advances the live duplicate filter. The real hook also respects privacy, timeouts, its current session, visible paths and pause state.
 
 Use `deepwiki evidence hide ID --workspace`, `pin ID --workspace` or `reset ID --workspace` to change one choice. Use the numeric observation ID from the workspace report. Only a file-linked workspace record can be pinned. Hiding withholds the episode immediately from this retrieval path. A refresh prunes derived links and rebuilds the display. Resetting a hidden record can require a refresh to reindex its source. Other retrieval mechanisms and source history are unchanged. The portfolio profile has its own hide and reset choices without `--workspace`.
 

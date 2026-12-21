@@ -18,6 +18,7 @@ from pathlib import Path
 from attribution import evaluation, registered, tool_locations
 from gh_index import origins
 from indexer import HOME
+from scope import private_config
 from main import denied, exclusions
 from portfolio import BASE, PLAN, api_state, reason
 from portrait import architecture, infer_domains, installed, inventory_edges, timeline
@@ -96,7 +97,9 @@ def safe(s):
     )
 
 
-def inventory(c, patterns, local_only=False, folders=None, include_extra=True):
+def inventory(
+    c, patterns, local_only=False, folders=None, include_extra=True, *, exact=False
+):
     if local_only:
         plan = cat = {}
         login = ""
@@ -153,7 +156,14 @@ def inventory(c, patterns, local_only=False, folders=None, include_extra=True):
     def in_scope(root):
         path = Path(root)
         return (
-            (folders is None or any(path.is_relative_to(f) for f in folders))
+            (
+                folders is None
+                or (
+                    str(path) in folders
+                    if exact
+                    else any(path.is_relative_to(f) for f in folders)
+                )
+            )
             and not denied(root, patterns)
             and not SENSITIVE.search(root)
             and path.resolve() == path
@@ -221,7 +231,7 @@ def describe(c, root, p, nested=()):
         "select path,lang,files.digest,json_array_length(symbols) from files left join facts on files.digest=facts.digest where root=?",
         (root,),
     ):
-        if nested and path.startswith(nested):
+        if private_config(Path(path)) or (nested and path.startswith(nested)):
             continue
         paths.add(path)
         if lang in LANG:
@@ -386,6 +396,7 @@ def gather(
             continue
         if (
             SENSITIVE.search(path)
+            or private_config(Path(path))
             or match(path) == -1
             or (scoped and match(path) is None)
         ):
@@ -837,6 +848,10 @@ def workspace_history(
     permitted = lambda p: not denied(p, patterns) and not SENSITIVE.search(p)
     seen = defaultdict(set)
     linked = defaultdict(set)
+    per_project = defaultdict(set)
+    per_role = defaultdict(set)
+    per_session = defaultdict(set)
+    dates = defaultdict(set)
     nodes = {}
     latest = int(time.time() * 1000)
     for row in episodes.records(
@@ -854,6 +869,10 @@ def workspace_history(
             ).fetchone():
                 continue
             seen[i].add(oid)
+            per_project[i].add(session)
+            per_role[role].add(oid)
+            per_session[session].add(oid)
+            dates[date(at)].add(oid)
             if via == "parent":
                 linked[i].add(oid)
             file = identifier("file", item["key"] + "/" + path)
@@ -877,9 +896,23 @@ def workspace_history(
         item = projects[i]
         item["linkedRecords"] = len(rows)
         item["parentRecords"] = len(linked[i])
-        item["matchedFiles"] = [
-            r for r in sorted(item["matchedFiles"], key=lambda x: -x[-1])[:12]
-        ]
+        item["linkedSessions"] = len(per_project[i])
+        # Offer the same path as resume for a multi-file record. Keep a small
+        # selection of decisions and edits even when reads dominate the sample.
+        priority = {"decision": 0, "edit": 1, "reference": 2}
+        examples = {}
+        for row in sorted(item["matchedFiles"], key=lambda x: (priority[x[3]], x[2])):
+            examples.setdefault(row[0], row)
+        ordered = sorted(examples.values(), key=lambda x: (-x[-1], x[0]))
+        keep = {}
+        for role in ("decision", "edit"):
+            for row in [r for r in ordered if r[3] == role][:3]:
+                keep[row[0]] = row
+        for row in ordered:
+            if len(keep) >= 12:
+                break
+            keep[row[0]] = row
+        item["matchedFiles"] = sorted(keep.values(), key=lambda x: -x[-1])
     if checks:
         for root, i in roots.items():
             project = projects[i]
@@ -911,6 +944,16 @@ def workspace_history(
                         sid,
                         basis="command result",
                     )
+
+    return {
+        "records": len(set().union(*seen.values())),
+        "parent": len(set().union(*linked.values())),
+        "sessions": len(per_session),
+        "projects": len(seen),
+        "largestSession": max(map(len, per_session.values()), default=0),
+        "roles": {name: len(items) for name, items in per_role.items()},
+        "days": {day: len(dates[day]) for day in sorted(dates)},
+    }
 
 
 def empty_history():
@@ -951,6 +994,7 @@ def build(
     directory=DEST,
     *,
     use_memory=True,
+    exact=False,
     include_extra=True,
     include_installed=False,
     commit_activity=False,
@@ -967,7 +1011,7 @@ def build(
         fcntl.flock(lock, fcntl.LOCK_EX)
         c.execute("begin")
         rows, groups, blocked, total = inventory(
-            c, patterns, local_only, folders, include_extra
+            c, patterns, local_only, folders, include_extra, exact=exact
         )
         projects = []
         samples = []
@@ -1100,7 +1144,7 @@ def build(
                             and folders
                             and (link_history or parent_history or validation_history)
                         ):
-                            workspace_history(
+                            stats["fileHistory"] = workspace_history(
                                 c,
                                 m,
                                 stage,
@@ -1250,6 +1294,7 @@ def main(args=()):
         directory,
         use_memory=a.include_history or (local and cfg.get("memory", False)),
         include_extra=a.all_indexed,
+        exact=local and cfg.get("exact", False),
         include_installed=a.installed,
         commit_activity=a.commit_activity,
         titles=a.titles,
@@ -1267,6 +1312,11 @@ def main(args=()):
         "observations,",
         data["links"],
         "pairs",
+        *(
+            [data["fileHistory"]["records"], "file-linked records in the last 180 days"]
+            if data.get("fileHistory")
+            else []
+        ),
     )
 
 

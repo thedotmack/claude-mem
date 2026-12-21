@@ -409,7 +409,7 @@
     let tab = "Overview",
       search = "",
       filter = "All",
-      sort = "observations",
+      sort = D.fileHistory?.records ? "linkedRecords" : "observations",
       annotations = {},
       key = "cmem.feedback." + location.pathname;
     try {
@@ -428,7 +428,9 @@
           )
           .map(([j, v]) => [i, j, v]),
       ).sort((a, b) => b[2] - a[2]);
-    let selected = P.indexOf(sorted[0]),
+    let selected = P.indexOf(
+        [...P].sort((a, b) => (b[sort] || 0) - (a[sort] || 0))[0],
+      ),
       topics = Object.entries(D.topics).sort(
         (a, b) => b[1].requests - a[1].requests,
       );
@@ -801,6 +803,83 @@
         )
         .join("");
     }
+    function linkedActivity(detailed = false) {
+      const h = D.fileHistory;
+      if (!h?.records) return "";
+      const projects = [...P]
+        .filter((p) => p.linkedRecords)
+        .sort((a, b) => b.linkedRecords - a.linkedRecords);
+      const days = Object.entries(h.days);
+      const maximum = Math.max(...Object.values(h.days));
+      const spike = pct(h.largestSession, h.records);
+      return grid(
+        card(
+          '<div class="tag">Working history · Last 180 days</div><h2>' +
+            n(h.records) +
+            " records come from " +
+            n(h.sessions) +
+            " sessions</h2><p>One session accounts for " +
+            spike +
+            " of these records. A long session can produce many references to the same file. That alone is weak evidence of a lasting preference.</p>" +
+            "<p>" +
+            n(h.parent) +
+            " records came from a parent folder. Every file reference in each of those records identified one enrolled checkout. Parent prompts and titles stay outside this view.</p>" +
+            bars(
+              rank(h.roles).map(([k, v]) => [
+                {
+                  decision: "Decisions",
+                  edit: "Edits",
+                  reference: "File references",
+                }[k],
+                v,
+              ]),
+            ) +
+            "<small>Roles can overlap. A record can reference one file and edit another.</small><p>" +
+            nav(
+              detailed ? "Resume" : "History",
+              detailed ? "Draft a handoff" : "Inspect the timeline",
+            ) +
+            "</p>",
+        ),
+        card(
+          '<div class="tag">Current index · File evidence</div><h2>Where you can pick up prior work</h2><p>Records with a path in the index. Counts include automated work. The file may have changed since the event.</p>' +
+            projects
+              .slice(0, detailed ? 24 : 6)
+              .map(
+                (p) =>
+                  '<button class="entry line" data-project="' +
+                  P.indexOf(p) +
+                  '"><span>' +
+                  esc(p.name) +
+                  "<br><small>" +
+                  n(p.linkedSessions) +
+                  " sessions</small></span><b>" +
+                  n(p.linkedRecords) +
+                  "</b></button>",
+              )
+              .join("") +
+            (detailed
+              ? "<h3>Records by active day · UTC</h3><p>" +
+                esc(days[0][0]) +
+                " to " +
+                esc(days[days.length - 1][0]) +
+                "</p>" +
+                days
+                  .map(
+                    ([day, v]) =>
+                      '<div class="row"><span>' +
+                      esc(day) +
+                      "</span><b>" +
+                      n(v) +
+                      '</b></div><div class="bar"><i style="width:' +
+                      pct(v, maximum) +
+                      '"></i></div>',
+                  )
+                  .join("")
+              : ""),
+        ),
+      );
+    }
     function historyView() {
       const samples = portfolio.filter((p) => p.activity),
         total = sum(samples, (p) => p.activity.sample),
@@ -836,13 +915,26 @@
         metrics([
           ["Recently committed", n(active.length), "Within 30 days"],
           ["Dormant by commit date", n(quiet.length), "More than 180 days"],
-          ["Commit sample", n(total), n(samples.length) + " projects"],
-          [
-            "History to review",
-            n(timeline.length),
-            n(claims.length) + " projects with titles",
-          ],
+          D.fileHistory
+            ? [
+                "File-linked sessions",
+                n(D.fileHistory.sessions),
+                "Within 180 days",
+              ]
+            : ["Commit sample", n(total), n(samples.length) + " projects"],
+          D.fileHistory
+            ? [
+                "File-linked records",
+                n(D.fileHistory.records),
+                n(D.fileHistory.projects) + " projects",
+              ]
+            : [
+                "History to review",
+                n(timeline.length),
+                n(claims.length) + " projects with titles",
+              ],
         ]) +
+        linkedActivity(true) +
         grid(
           card(
             '<div class="tag">Direct file references</div><h2>Where sessions point</h2><p>Earlier 14 days → latest 14 days. All indexed groups, including local worktrees. Directory-only matches are excluded.</p>' +
@@ -964,7 +1056,9 @@
             n(p.linkedRecords) +
             "</summary><p>" +
             n(p.parentRecords) +
-            " records came from parent folders. Each matched only this checkout. These records can overlap the history totals. Up to twelve recent file links are shown.</p>" +
+            " records came from parent folders. Each matched only this checkout. These records span " +
+            n(p.linkedSessions || 0) +
+            " sessions and can overlap the checkout totals. Up to twelve examples include recent decisions, edits and references.</p>" +
             p.matchedFiles
               .map(
                 ([id, at, path, kind, via, observed]) =>
@@ -1372,10 +1466,17 @@
         '<div class="tag">File evidence</div><h2>' +
         esc(p.name) +
         "</h2><p>" +
-        n(p.direct) +
-        " directly linked observations · " +
-        n(files) +
-        " in the last 14 days" +
+        (p.linkedRecords
+          ? n(p.linkedRecords) +
+            " records with an indexed path in " +
+            n(p.linkedSessions) +
+            " sessions · " +
+            n(p.parentRecords) +
+            " from parent folders"
+          : n(p.direct) +
+            " directly linked observations · " +
+            n(files) +
+            " in the last 14 days") +
         (p.lastDirect ? " · Latest " + esc(p.lastDirect) : "") +
         "</p>" +
         (p.domains?.length
@@ -1462,14 +1563,27 @@
             n(portfolio.length),
             n(portfolio.filter((p) => p.files).length) + " with indexed files",
           ],
-          ["Sessions", n(D.sessions), n(D.recorded) + " with tool records"],
-          [
-            "Observations",
-            n(D.observations),
-            pct(D.attributed, D.observations) + " linked to a checkout",
-          ],
+          D.fileHistory
+            ? [
+                "File-linked sessions",
+                n(D.fileHistory.sessions),
+                n(D.sessions) + " started inside checkouts overall",
+              ]
+            : ["Sessions", n(D.sessions), n(D.recorded) + " with tool records"],
+          D.fileHistory
+            ? [
+                "File-linked records",
+                n(D.fileHistory.records),
+                n(D.fileHistory.parent) + " from parent folders",
+              ]
+            : [
+                "Observations",
+                n(D.observations),
+                pct(D.attributed, D.observations) + " linked to a checkout",
+              ],
           ["Code connections", n(D.links), "Pairs across all checkouts"],
         ]) +
+        linkedActivity() +
         grid(
           card(
             '<div class="tag">Repository overlap · Exact match</div>' +
@@ -1499,54 +1613,59 @@
               ),
         ) +
         breadth() +
-        grid(
-          patterns(),
-          D.recorded
-            ? recent()
-            : card(
-                "<h2>Start with the code</h2><p>Use Projects to explore indexed files, import hubs and change history. A lack of session data limits what I can infer about how you work.</p>" +
-                  nav("Projects", "Explore architecture"),
+        (D.fileHistory?.records && !D.sessions
+          ? card(
+              "<h2>What I still cannot infer</h2><p>The matched history came from parent folders. This view does not use the rest of those sessions to infer your workflow, goals or preferences. The Evidence tab shows those stricter checkout totals separately.</p>" +
+                nav("Resume", "Review a fresh-session brief"),
+            )
+          : grid(
+              patterns(),
+              D.recorded
+                ? recent()
+                : card(
+                    "<h2>Start with the code</h2><p>Use Projects to explore indexed files, import hubs and change history. A lack of session data limits what I can infer about how you work.</p>" +
+                      nav("Projects", "Explore architecture"),
+                  ),
+            ) +
+            grid(
+              card(
+                "<h2>Memory activity</h2><small>Observations per recorded day · Includes automated activity</small>" +
+                  chart() +
+                  feedback("activity"),
               ),
-        ) +
-        grid(
-          card(
-            "<h2>Memory activity</h2><small>Observations per recorded day · Includes automated activity</small>" +
-              chart() +
-              feedback("activity"),
-          ),
-          card(
-            "<h2>Recurring requests</h2><p>Topic matches in " +
-              n(D.prompts) +
-              " short prompts deduplicated per session. Categories can overlap.</p>" +
-              bars(topics.map(([k, t]) => [k, t.requests])) +
-              nav("Evidence", "Inspect evidence"),
-          ),
-        ) +
-        grid(
-          card(
-            "<h2>Where work is recorded</h2><p>Workspace labels can span several projects.</p>" +
-              bars(D.workspaces.slice(0, 6)),
-          ),
-          card(
-            "<h2>How much can I place?</h2><p>" +
-              n(D.linked) +
-              " observations cite files. Another " +
-              n(D.provenance.tool || 0) +
-              " link by a tool directory and " +
-              n(D.provenance.session || 0) +
-              " by a session directory. Directory links provide workspace context only. Git confirmed " +
-              n(D.aliases) +
-              " linked worktrees. Known evaluation collections excluded · " +
-              n(D.corpus) +
-              '.</p><div class="bar"><i style="width:' +
-              pct(D.attributed, D.observations) +
-              '"></i></div><p>' +
-              n(D.observations - D.attributed) +
-              " remain unassigned. A workspace label alone is too broad to identify a project.</p>" +
-              nav("Projects", "Explore projects") +
-              feedback("attribution"),
-          ),
-        )
+              card(
+                "<h2>Recurring requests</h2><p>Topic matches in " +
+                  n(D.prompts) +
+                  " short prompts deduplicated per session. Categories can overlap.</p>" +
+                  bars(topics.map(([k, t]) => [k, t.requests])) +
+                  nav("Evidence", "Inspect evidence"),
+              ),
+            ) +
+            grid(
+              card(
+                "<h2>Where work is recorded</h2><p>Workspace labels can span several projects.</p>" +
+                  bars(D.workspaces.slice(0, 6)),
+              ),
+              card(
+                "<h2>How much can I place?</h2><p>" +
+                  n(D.linked) +
+                  " observations cite files. Another " +
+                  n(D.provenance.tool || 0) +
+                  " link by a tool directory and " +
+                  n(D.provenance.session || 0) +
+                  " by a session directory. Directory links provide workspace context only. Git confirmed " +
+                  n(D.aliases) +
+                  " linked worktrees. Known evaluation collections excluded · " +
+                  n(D.corpus) +
+                  '.</p><div class="bar"><i style="width:' +
+                  pct(D.attributed, D.observations) +
+                  '"></i></div><p>' +
+                  n(D.observations - D.attributed) +
+                  " remain unassigned. A workspace label alone is too broad to identify a project.</p>" +
+                  nav("Projects", "Explore projects") +
+                  feedback("attribution"),
+              ),
+            ))
       );
     }
     function graph(i) {
@@ -1646,7 +1765,9 @@
         projectFacts(p) +
         neighborList(p) +
         claimList(p) +
-        "<h3>Memory anchors</h3><p>" +
+        (D.fileHistory
+          ? "<h3>Sessions started in this checkout</h3><p>"
+          : "<h3>Memory anchors</h3><p>") +
         n(p.observations) +
         " observations, including " +
         n(p.direct) +
@@ -1705,7 +1826,13 @@
               .join("") +
             '</select></div><div class="row"><small id="count"></small><select id="sort" aria-label="Order by">' +
             Object.entries({
-              observations: "Most memories",
+              ...(D.fileHistory
+                ? {
+                    linkedRecords: "File-linked records",
+                    linkedSessions: "File-linked sessions",
+                  }
+                : {}),
+              observations: "In-checkout observations",
               recent: "Last 14 days",
               latest: "Latest commit",
               files: "Most files",
@@ -1745,7 +1872,7 @@
               GitHub: p.scope != "checkout",
               Private: p.private,
               "Local only": p.scope === "checkout",
-              "With history": p.observations > 0,
+              "With history": p.observations > 0 || p.linkedRecords > 0,
               "Without files": !p.files,
               [projectStage(p)]: true,
             }[filter]
@@ -1772,7 +1899,7 @@
                   ? "Private"
                   : "Public") +
               "</small></span><b>" +
-              (sort === "latest" ? date(P[i].latest) : n(P[i][sort])) +
+              (sort === "latest" ? date(P[i].latest) : n(P[i][sort] || 0)) +
               "</b></button>",
           )
           .join("") || "<p>No matching projects.</p>";
@@ -1890,6 +2017,11 @@
                 .join("") +
               "<p>History · " +
               esc(D.history || "all") +
+              (D.fileHistory
+                ? ". These counts cover only sessions started in an enrolled checkout. The separate 180-day file view includes " +
+                  n(D.fileHistory.parent) +
+                  " records from parent folders"
+                : "") +
               ". Counts use included rows. Portfolio mode also shows available totals. Exclusions, sensitive categories, missing session links and prompt filters affect these counts. Synced history and automated runs may appear. No raw messages, command text or source bodies are embedded.</p>" +
               feedback("coverage"),
           ),

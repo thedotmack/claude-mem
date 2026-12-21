@@ -30,9 +30,14 @@ def permitted(root, cfg, patterns):
     p = Path(root)
     return (
         p.resolve() == p
+        and p != Path.home()
         and (p / ".git").exists()
         and not (p / ".git").is_symlink()
-        and any(p.is_relative_to(d) for d in cfg.get("folders", []))
+        and (
+            str(p) in cfg.get("folders", [])
+            if cfg.get("exact")
+            else any(p.is_relative_to(d) for d in cfg.get("folders", []))
+        )
         and not denied(root, patterns)
     )
 
@@ -244,6 +249,7 @@ def publish_profile(cfg, *, history):
         cfg["folders"],
         PROFILE,
         use_memory=history,
+        exact=cfg.get("exact", False),
         include_extra=False,
         include_installed=False,
         link_history=cfg.get("ranking") == "continuity",
@@ -314,6 +320,15 @@ def clear_checks(c):
         c.execute("delete from check_sources")
 
 
+def enrolled(cfg, patterns):
+    if cfg.get("exact"):
+        for root in dict.fromkeys(cfg["folders"]):
+            if permitted(root, cfg, patterns):
+                yield Path(root)
+        return
+    yield from discover(cfg["folders"], deny=lambda d: denied(d, patterns))
+
+
 def cycle(c, cfg):
     patterns = exclusions()
     count = errors = files = 0
@@ -321,7 +336,7 @@ def cycle(c, cfg):
     profile = episodes = None
     started = time.monotonic()
     save(STATE, dict(state="discovering"))
-    for p in discover(cfg["folders"], deny=lambda d: denied(d, patterns)):
+    for p in enrolled(cfg, patterns):
         if settings() != cfg:
             return
         try:
@@ -422,6 +437,7 @@ def cycle(c, cfg):
         STATE,
         dict(
             state="ready",
+            generation=cfg.get("generation"),
             profile=profile,
             episodes=episodes,
             seconds=round(time.monotonic() - started, 3),
@@ -535,6 +551,16 @@ def cli(args):
     )
     p.add_argument("folders", nargs="*")
     p.add_argument(
+        "--foreground",
+        action="store_true",
+        help="Wait for one scan to finish. Use with enable --no-watch.",
+    )
+    p.add_argument(
+        "--exact",
+        action="store_true",
+        help="Enroll only the listed Git checkout roots. Skip nested repository discovery.",
+    )
+    p.add_argument(
         "--recall",
         action="store_true",
         help="Allow matched file paths and line numbers in agent context, including your model provider",
@@ -631,6 +657,8 @@ def cli(args):
         help="Also extract test outcomes from Codex threads started in enrolled checkouts",
     )
     a = p.parse_intermixed_args(args)
+    if a.foreground and (a.action != "enable" or not a.no_watch or running()):
+        p.error("Use enable --foreground --no-watch when no other scan is running")
     if a.forget and a.action != "disable":
         p.error("Use disable --forget or dashboard --forget")
     cfg = settings()
@@ -929,6 +957,7 @@ def cli(args):
         citations=a.citations,
         trial=(cfg.get("trial") or os.urandom(16).hex()) if a.trial else None,
         folders=folders,
+        exact=a.exact,
         recall=a.recall,
         memory=a.memory,
         watch=not a.no_watch,
@@ -937,6 +966,8 @@ def cli(args):
         share=sorted({str(Path(d).expanduser().resolve()) for d in a.share}),
         generation=time.time_ns(),
     )
+    if a.exact and any(not permitted(root, cfg, exclusions()) for root in folders):
+        p.error("--exact requires existing Git checkout roots")
     if a.parent_history and a.ranking != "continuity":
         p.error("--parent-history requires --ranking continuity")
     if a.ranking == "jit" and a.trial:
@@ -980,6 +1011,7 @@ def cli(args):
     save(CONFIG, cfg)
     if old and (
         old.get("folders") != cfg["folders"]
+        or old.get("exact", False) != cfg["exact"]
         or old.get("memory") != cfg["memory"]
         or old.get("profile") != cfg["profile"]
         or old.get("parent_history", False) != cfg["parent_history"]
@@ -987,5 +1019,17 @@ def cli(args):
         from profile_graph import forget
 
         forget(PROFILE)
+    if a.foreground:
+        maintain()
+        report = json.loads(STATE.read_text()) if STATE.exists() else {}
+        if report.get("generation") != cfg["generation"] or cfg != settings():
+            p.error(
+                "Workspace changed or a different scan started. Check deepwiki status."
+            )
+        if report.get("errors") or not report.get("projects"):
+            p.error(
+                "Workspace enabled but the scan was incomplete. Check deepwiki status."
+            )
+        return print("Workspace enabled. The initial scan is complete.")
     launch()
     print("Workspace enabled. Run deepwiki status to inspect progress.")

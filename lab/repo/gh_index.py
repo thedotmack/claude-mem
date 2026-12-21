@@ -17,6 +17,8 @@ from scope import eligible
 _PARSE_LOCK = Lock()
 RESERVE = 512 * 1024 * 1024
 LIMIT = 512 * 1024 * 1024
+# Only applies to disposable, remote default-branch indexes.
+SNAPSHOT_POLICY = 1
 
 
 class Bounded:
@@ -92,6 +94,7 @@ def build(directory, repo, sha, latest, archive):
                     "insert into files values(?,?,?,?,?)",
                     (root, path, sha, lang, digest),
                 )
+        c.execute(f"pragma user_version={SNAPSHOT_POLICY}")
         rebuild_edges(c, root, paths)
         c.execute(
             "insert into projects values(?,?,?,?,?,?)",
@@ -125,7 +128,7 @@ def origins(local, include=None):
 
 class Snapshot(Index):
     def valid(self, path):
-        return path in self.stamps
+        return path in self.stamps and remote_eligible(Path(path))
 
 
 def purge(home, rid):
@@ -157,6 +160,15 @@ def verify(api, repo):
     )
 
 
+def snapshot_eligible(c):
+    """Old snapshots predate some path filters. Never serve their blocked rows."""
+    if c.execute("pragma user_version").fetchone()[0] == SNAPSHOT_POLICY:
+        return True
+    return all(
+        remote_eligible(Path(path)) for (path,) in c.execute("select path from files")
+    )
+
+
 def sync_one(home, api, repo):
     rid = str(int(repo["id"]))
     name = repo["full_name"]
@@ -173,6 +185,7 @@ def sync_one(home, api, repo):
             commit = api.get(f"/repos/{name}/commits/{branch}")
         except HTTPError as exc:
             if exc.code == 409 and b"Git Repository is empty" in exc.read(4096):
+                exc.close()
                 purge(home, rid)
                 return "empty"
             raise
@@ -183,7 +196,7 @@ def sync_one(home, api, repo):
             with closing(reader(dest)) as c:
                 if c.execute(
                     "select 1 from projects where root=? and head=?", (name, sha)
-                ).fetchone():
+                ).fetchone() and snapshot_eligible(c):
                     return "unchanged"
         if shutil.disk_usage(home).free < RESERVE + repo.get("size", 0) * 1024:
             raise Problem("Low disk space. No new snapshot downloaded.")
@@ -222,6 +235,8 @@ def show(home, api, repo, q):
         info = c.execute("select head from projects where root=?", (name,)).fetchone()
         if not info:
             raise Problem("Repository renamed. Sync again.")
+        if not snapshot_eligible(c):
+            raise Problem("Snapshot contains outdated paths. Run github sync.")
         print(
             "Remote default-branch snapshot",
             name,

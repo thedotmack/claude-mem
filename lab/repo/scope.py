@@ -18,9 +18,35 @@ def allowed(part):
     )
 
 
+PRIVATE_FILES = re.compile(
+    r"(?i)^(?:id_(?:rsa|dsa|ecdsa|ed25519)(?:\..*)?|kubeconfig(?:\..*)?|"
+    r"(?:api[-_]?keys?|auth|client[-_]?secrets?|service[-_]?account(?:[-_][\w.-]+)?|local[-_.]settings|appsettings(?:\.[\w-]+)?|(?:config|settings)\.local)\.(?:json|toml|ya?ml|ini)|"
+    r".*\.(?:pfx|p8|kdbx|keystore|keychain(?:-db)?|tfstate(?:\..*)?|tfvars(?:\.json)?))$"
+)
+
+
+def private_config(rel):
+    return bool(
+        PRIVATE_FILES.fullmatch(rel.name)
+        or (
+            any(p in {".claude", ".codex", ".agents"} for p in rel.parts)
+            and rel.name.casefold()
+            in {
+                "config.toml",
+                "settings.json",
+                "settings.local.json",
+                "auth.json",
+                "mcp.json",
+                "local.json",
+            }
+        )
+    )
+
+
 def eligible(rel):
     return (
         not rel.is_absolute()
+        and not private_config(rel)
         and all(
             allowed(p) or p in {".github", ".claude", ".agents", ".codex"}
             for p in rel.parts

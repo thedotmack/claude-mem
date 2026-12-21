@@ -156,6 +156,21 @@ def packet(c, idx, rows, request, cfg, directory, permitted, m=None, *, now=None
             return True
         return False
 
+    def reviewed_lesson(path, *, resuming=False):
+        # A pin selects a specific file. It never grants permission to share text.
+        for lesson in entries(c, idx.root, path):
+            if lesson["status"] != "current" or not lesson["share"]:
+                continue
+            if resuming and lesson["kind"] != "decision":
+                continue
+            text = " | ".join(lesson[k] for k in ("approach", "reason", "evidence"))
+            if not eligible_title(text) or receipt(text) in seen or text in q:
+                continue
+            if not (resuming or focused & anchors(text) or ASK_HISTORY.search(q)):
+                continue
+            add("Reviewed " + lesson["kind"], [path, text])
+            break
+
     output = {}
     if is_resume:
         if m is None or not choices:
@@ -191,6 +206,7 @@ def packet(c, idx, rows, request, cfg, directory, permitted, m=None, *, now=None
             row["historical claim"] = pin.title
         if not add("User pinned for resuming in this checkout", row):
             return ""
+        reviewed_lesson(pin.path, resuming=True)
         return PREFIX + json.dumps(output, separators=(",", ":"))
     history = []
     if m is not None:
@@ -224,16 +240,7 @@ def packet(c, idx, rows, request, cfg, directory, permitted, m=None, *, now=None
             shown[path] = item
 
     if paths:
-        for lesson in entries(c, idx.root, paths[0]):
-            if lesson["status"] != "current" or not lesson["share"]:
-                continue
-            text = " | ".join(lesson[k] for k in ("approach", "reason", "evidence"))
-            if not eligible_title(text) or receipt(text) in seen or text in q:
-                continue
-            if not (focused & anchors(text) or ASK_HISTORY.search(q)):
-                continue
-            add("Reviewed " + lesson["kind"], [paths[0], text])
-            break
+        reviewed_lesson(paths[0])
     if prior and (
         ASK_HISTORY.search(q) or prior.role == "decision" or prior.sessions > 1
     ):

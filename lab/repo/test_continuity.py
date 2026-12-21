@@ -189,6 +189,20 @@ class Continuity(unittest.TestCase):
         evidence = self.packet(parent_history=True, lesson_titles=True)
         self.assertEqual(evidence["Past work on this topic"]["supporting sessions"], 3)
         self.assertNotIn("Preserve cursor", json.dumps(evidence))
+        from personal import workspace_history
+
+        with profile_graph.database(self.directory) as g:
+            stage = profile_graph.Staging(g)
+            items = [{"key": "project"}]
+            summary = workspace_history(
+                self.c, self.m, stage, {self.root: 0}, items, [], parents=True
+            )
+            self.assertEqual(summary["records"], 3)
+            self.assertEqual(summary["sessions"], 3)
+            self.assertEqual(summary["parent"], 3)
+            self.assertEqual(summary["roles"], {"decision": 1, "edit": 2})
+            self.assertEqual(items[0]["linkedSessions"], 3)
+            self.assertNotIn("Preserve cursor", json.dumps(items))
         self.m.execute("update observations set files_read=?", ('["outside.py"]',))
         self.assertFalse(self.packet(parent_history=True))
         self.assertEqual(
@@ -326,6 +340,23 @@ class Continuity(unittest.TestCase):
             pin = found["User pinned for resuming in this checkout"]
             self.assertEqual(pin["path"], "adapter.py")
             self.assertNotIn("historical claim", pin)
+            decision = dict(
+                approach="Keep cursor state",
+                reason="Resume after restart",
+                evidence="Desktop tests passed",
+            )
+            record(self.c, self.root, "adapter.py", "decision", decision)
+            self.assertNotIn("Reviewed decision", self.packet(q))
+            record(self.c, self.root, "adapter.py", "decision", decision, True)
+            self.assertIn("Reviewed decision", self.packet(q))
+            self.assertNotIn(
+                "Reviewed decision",
+                self.packet(
+                    q, seen=[continuity.receipt(" | ".join(decision.values()))]
+                ),
+            )
+            record(self.c, self.root, "adapter.py", "decision", decision)
+            self.assertNotIn("Reviewed decision", self.packet(q))
             self.assertFalse(self.packet(q, session="s1"))
             self.assertFalse(self.packet(q, seen=[continuity.receipt("adapter.py")]))
             self.assertFalse(self.packet("Please continue with something else"))
@@ -420,14 +451,15 @@ class Continuity(unittest.TestCase):
             "--ranking",
             "continuity",
             "--no-watch",
+            "--foreground",
+            "--exact",
         )
         self.addCleanup(run, "disable")
-        for _ in range(40):
-            state = json.loads(run("status"))
-            if state["last_scan"] and not state["running"]:
-                break
-            time.sleep(0.05)
+        state = json.loads(run("status"))
+        self.assertFalse(state["running"])
+        self.assertTrue(state["settings"]["exact"])
         status = state["last_scan"]
+        self.assertEqual(status["generation"], state["settings"]["generation"])
         self.assertEqual(status["errors"], 0)
         self.assertEqual(status["episodes"]["rows"], 3)
         self.assertEqual(status["episodes"]["with_indexed_files"], 3)
@@ -466,6 +498,36 @@ class Continuity(unittest.TestCase):
             self.assertEqual(
                 c.execute("select count(*) from observations").fetchone()[0], 3
             )
+
+    def test_exact_selection_and_sensitive_files(self):
+        import workspace
+        from scope import eligible
+        from gh_index import remote_eligible
+
+        nested = self.repo / "nested"
+        nested.mkdir()
+        (nested / ".git").mkdir()
+        self.assertEqual(set(workspace.enrolled(self.cfg, [])), {self.repo, nested})
+        only = self.cfg | {"exact": True}
+        self.assertEqual(list(workspace.enrolled(only, [])), [self.repo])
+        self.assertFalse(workspace.permitted(nested, only, []))
+        self.assertFalse(list(workspace.enrolled(only, [self.root])))
+        for rel in (
+            "keys/local.settings.json",
+            ".claude/settings.json",
+            ".codex/config.toml",
+            "private/id_ed25519",
+            "appsettings.Production.json",
+            "api_keys.yaml",
+            "credentials.json",
+            "token.txt",
+            "dev.tfvars",
+            "key.pfx",
+        ):
+            self.assertFalse(eligible(Path(rel)), rel)
+            self.assertFalse(remote_eligible(Path(rel)), rel)
+        self.assertTrue(eligible(Path(".claude/skills/review/SKILL.md")))
+        self.assertTrue(eligible(Path("src/settings.ts")))
 
     def test_change_counts(self):
         changes = affinity.Changes()

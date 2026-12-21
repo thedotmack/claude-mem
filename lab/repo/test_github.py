@@ -94,6 +94,25 @@ class Pilot(unittest.TestCase):
         self.assertIn("main.ts", out.getvalue())
         self.assertIn("bbbbbbbbbbbb", out.getvalue())
 
+    def test_snapshot_rechecks_legacy_filters(self):
+        import sqlite3
+
+        self.sync()
+        with closing(sqlite3.connect(self.target)) as c, c:
+            c.execute("pragma user_version=0")
+            c.execute(
+                "insert into files values('acme/project','path/auth.json','x','json',null)"
+            )
+        with self.assertRaises(Problem):
+            show(self.home, self.api, self.repo, "")
+        self.assertNotEqual(self.sync(), "unchanged")
+        self.assertEqual(self.api.archive.call_count, 2)
+        self.assertEqual(self.sync(), "unchanged")
+        with closing(reader(self.target)) as c:
+            self.assertFalse(
+                c.execute("select 1 from files where path='path/auth.json'").fetchone()
+            )
+
     def test_empty_repository_clears_snapshot(self):
         from urllib.error import HTTPError
 
