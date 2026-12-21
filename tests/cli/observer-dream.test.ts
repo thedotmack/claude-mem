@@ -629,3 +629,89 @@ it('requests explicit plan fields and an object of cited findings only for dynam
   expect(observe.mock.calls.at(-1)?.[2]).toBeUndefined();
   expect(readArchivedTurn(store.db, scope()).metaObservations).toEqual([]);
 });
+
+it('derives sums and citations from one partition of sources, requiring support for every exclusion', async () => {
+  saveArchivedTurn(store.db, { sessionDbId, promptNumber: 1, events: [
+    { role: 'tool_result', text: 'Atlas processed 14 jobs.' },
+    { role: 'tool_result', text: 'Hera was excluded from the run.' },
+  ] });
+  const events = readArchivedTurn(store.db, scope()).events;
+  const findings = events.map(({ eventId, text }) => ({
+    text, evidence: [{ eventId, quote: text }], sourceObservationIds: [],
+  }));
+  args.push('--dynamic', '--apply', '--question', 'How many jobs were processed?');
+  const a = { eventId: events[0].eventId, quantity: 14, matched: [0] };
+  const b = { eventId: events[1].eventId, quantity: null, matched: [1], qualifier: 'excluded from the run' };
+  const ask = (response: object) => {
+    observe.mockResolvedValueOnce(JSON.stringify({ ...plan, sumUnit: 'jobs' }))
+      .mockResolvedValueOnce(JSON.stringify({ findings }))
+      .mockResolvedValueOnce(JSON.stringify(response));
+    return run();
+  };
+  expect(await ask({ quantities: [a, b] })).toMatchObject({
+    count: 14, answer: 'Total jobs = 14', quantities: [a, b], matched: [0, 1],
+  });
+  const schema = observe.mock.calls[2][2] as { properties: object };
+  expect(Object.keys(schema.properties)).toEqual(['quantities']);
+  for (const response of [
+    { quantities: [] },
+    { quantities: [a, a, b] },
+    { quantities: [a, { ...b, qualifier: 'invented' }] },
+    { quantities: [a, { ...b, matched: [0] }] },
+    { quantities: [a, { ...b, matched: [99] }] },
+    { quantities: [a, { ...b, eventId: 999 }] },
+    { quantities: [{ ...a, quantity: null, qualifier: 'Atlas' }, b] },
+    { quantities: [a, b], answer: null, matched: [], excludedEventIds: [a.eventId] },
+    { quantities: [a, b], answer: 'A total', matched: [0, 1], excludedEventIds: [a.eventId] },
+  ]) {
+    expect(await ask(response)).toMatchObject({ answer: null, count: null, matched: [] });
+  }
+  await expect(ask({ quantities: [a, b], extra: true })).rejects.toThrow('invalid observation plan or answer');
+});
+
+it('cannot exclude a positive quantity by quoting part or all of its own finding', async () => {
+  saveArchivedTurn(store.db, { sessionDbId, promptNumber: 1, events: [
+    { role: 'tool_result', text: '11 workers restarted.' },
+    { role: 'tool_result', text: '13 workers restarted.' },
+  ] });
+  const events = readArchivedTurn(store.db, scope()).events;
+  const findings = events.map(({ eventId, text }) => ({
+    text, evidence: [{ eventId, quote: text }], sourceObservationIds: [],
+  }));
+  for (const qualifier of ['w', '13', 'workers', 'workers restarted', '13 workers restarted.']) {
+    observe.mockResolvedValueOnce(JSON.stringify({ ...plan, sumUnit: 'workers' }))
+      .mockResolvedValueOnce(JSON.stringify({ findings }))
+      .mockResolvedValueOnce(JSON.stringify({ quantities: [
+        { eventId: events[0].eventId, quantity: 11, matched: [0] },
+        { eventId: events[1].eventId, quantity: null, matched: [1], qualifier },
+      ] }));
+    expect(await run('--dynamic', '--apply', '--question', 'How many workers restarted in total?'))
+      .toMatchObject({ answer: null, count: null, matched: [] });
+  }
+});
+
+it('allows a trailing pronoun in an action finding but never uses it as a verified quantity', async () => {
+  const quote = '2 candidate builds were available. No selection was recorded.';
+  saveArchivedTurn(store.db, { sessionDbId, promptNumber: 1, events: [{ role: 'tool_result', text: quote }] });
+  const { eventId } = readArchivedTurn(store.db, scope()).events[0];
+  const text = 'The log mentions builds without saying the operator selected one.';
+  args.push('--dynamic', '--apply', '--save', '--question');
+  const generate = (claim: string, sumUnit: string | null) => {
+    observe.mockResolvedValueOnce(JSON.stringify({ ...plan, sumUnit, revisitEventIds: [] }))
+      .mockResolvedValueOnce(JSON.stringify({ findings: [{
+        text: claim, evidence: [{ eventId, quote }], sourceObservationIds: [],
+      }] }));
+  };
+  for (const claim of ['Selected one build.', 'Selected 1.', 'Selected three.']) {
+    generate(claim, null);
+    expect(await run('What was selected?')).toMatchObject({ findings: [], coverageComplete: false });
+  }
+  generate(text, null);
+  observe.mockResolvedValueOnce(JSON.stringify({ answer: text, matched: [0] }));
+  expect(await run('What was selected?')).toMatchObject({ answer: text, coverageComplete: true });
+  generate(text, 'builds');
+  expect(await run('How many builds were selected?')).toMatchObject({
+    answer: null, count: null, reusedIds: [], revisitedEventIds: [eventId], findings: [],
+  });
+  expect(readArchivedTurn(store.db, scope()).metaObservations).toHaveLength(1);
+});
