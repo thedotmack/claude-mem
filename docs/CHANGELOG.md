@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **More reliable Windows startup.** The panel handles PowerShell's output formatting, checks that the original window can still show the reminder and distinguishes setup failures from a visible panel. (#7605, #7609)
 - **Fresh local counts.** Wrapped rechecks cached eligibility when the local database or its write-ahead log changes. A text invitation can use a short check for qualifying activity without waiting for a full count. The recap uses the same privacy filters. (#7607)
 - **Bring your memory everywhere.** Returning Cloud Sync users can connect an agent or check their account directly from the recap. New visitors can explore the trial. The service checks plan eligibility after sign-in. (#7611)
+- Small Mac windows now show a complete reminder when the full memory count would run off the edge. (#7614)
 - Run `/2026` in Claude Code, `$2026` in Codex with the shortcut installed or `npx claude-mem@latest 2026` in your terminal. Running the recap does not turn on Cloud Sync.
 
 ### Installations and session history
@@ -22,8 +23,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Privacy and measurement
 
-- Anonymous reporting distinguishes a fallback offered by a hook from a confirmed panel view. Helper diagnostics use fixed categories. (#7605, #7609)
-- With explicit telemetry consent, the automatically opened preview can report when recap content, cards and Cloud Sync offers enter view for up to three minutes. Popup launches can include their existing button layout. The feature sends no prompts, memory text or local paths. Saved reports still open offline. Set `DO_NOT_TRACK=1` to opt out. (#7610)
+- Anonymous reporting distinguishes a fallback offered by a hook from a confirmed panel view. Fixed categories distinguish helper startup and local history read failures, including an unfinished database or a temporary lock. (#7605, #7609)
+- With explicit telemetry consent, the automatically opened preview can report when recap content, cards and Cloud Sync offers enter view for up to three minutes. Popup launches can include their existing button layout. The feature sends no prompts, memory text or local paths. Saved reports still open offline. Set `DO_NOT_TRACK=1` to opt out. (#7610, #7613)
 
 ## [17.17.0] - 2026-12-20
 
