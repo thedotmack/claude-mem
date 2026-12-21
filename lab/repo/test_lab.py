@@ -5,7 +5,7 @@ import indexer
 from indexer import scan
 from signals import refresh, profile
 from recall import Index
-from scope import discover
+from scope import discover, exclusions, recall_paused
 from main import forget
 
 
@@ -29,9 +29,111 @@ class Repo(unittest.TestCase):
             'export function persist(){ writeFileSync("notes.db", data) }'
         )
 
+    def test_settings_follow_the_viewer_shape_and_environment(self):
+        directory = self.base / ".claude-mem"
+        directory.mkdir()
+        file = directory / "settings.json"
+        key = "CLAUDE_MEM_EXCLUDED_PROJECTS"
+        pause = "CLAUDE_MEM_REPO_RECALL_PAUSED"
+        with patch.dict(os.environ, {"HOME": str(self.base)}, clear=True):
+            file.write_text(json.dumps({key: "root", "env": {"EDITOR": "any"}}))
+            self.assertEqual(exclusions(), ["root"])
+            file.write_text(
+                json.dumps({key: "stale", "env": {key: "~/skip/**,old", pause: True}}),
+                encoding="utf-8-sig",
+            )
+            self.assertEqual(exclusions(), [str(self.base / "skip"), "old"])
+            self.assertTrue(recall_paused())
+            with patch.dict(os.environ, {key: "override", pause: "false"}):
+                self.assertEqual(exclusions(), ["override"])
+                self.assertFalse(recall_paused())
+            file.write_text(
+                json.dumps({key: "stale", "env": {"CLAUDE_MEM_DISABLED": "1"}})
+            )
+            self.assertEqual(exclusions(), [])
+            self.assertTrue(recall_paused())
+            file.write_text(json.dumps({"env": {"CLAUDE_MEM_DATA_DIR": "~/other"}}))
+            other = self.base / "other"
+            other.mkdir()
+            (other / "settings.json").write_text(json.dumps({"env": {key: "new"}}))
+            self.assertEqual(exclusions(), ["new"])
+            (other / "settings.json").write_text("{")
+            with self.assertRaises(ValueError):
+                exclusions()
+            self.assertTrue(recall_paused())
+
+    def test_priority_cannot_bypass_discovery(self):
+        import main
+
+        private = self.base / "Downloads" / "nested"
+        private.mkdir(parents=True)
+        (private / ".git").mkdir()
+        with (
+            patch.object(main, "HOME", self.base / "store"),
+            patch.object(Path, "cwd", return_value=private),
+            patch.object(main, "batch") as batch,
+        ):
+            main.install(self.c, [self.base], False)
+            self.assertEqual(
+                [list(call.args[1]) for call in batch.call_args_list], [[self.path]]
+            )
+
+    def test_saved_exclusion_with_unchanged_head(self):
+        import personal
+
+        sub = self.path / "internal"
+        sub.mkdir()
+        file = sub / "core.ts"
+        file.write_text('import React from "react"; export function renderCore(){}')
+        scan(self.c, self.path)
+        history = {"2026-W01": {"#commits": 1, "internal/core.ts": 2, "db.ts": 1}}
+        self.c.execute("update projects set history=?", (json.dumps(history),))
+        cfg = self.base / ".claude-mem"
+        cfg.mkdir()
+        settings = cfg / "settings.json"
+        settings.write_text(
+            json.dumps({"env": {"CLAUDE_MEM_EXCLUDED_PROJECTS": str(sub)}})
+        )
+        with patch.dict(os.environ, HOME=str(self.base)):
+            os.environ.pop("CLAUDE_MEM_EXCLUDED_PROJECTS", None)
+            os.environ.pop("CLAUDE_MEM_DATA_DIR", None)
+            self.assertFalse(Index(self.c, self.root).valid("internal/core.ts"))
+            project = {"scope": "checkout"}
+            personal.describe(self.c, self.root, project, patterns=exclusions())
+            self.assertEqual(project["files"], 2)
+            self.assertNotIn("internal", json.dumps(project))
+            self.assertNotIn("React", json.dumps(project))
+            self.assertEqual(scan(self.c, self.path)[0], 2)
+            self.assertIsNone(
+                self.c.execute(
+                    "select 1 from names where path='internal/core.ts'"
+                ).fetchone()
+            )
+            self.assertIsNone(
+                self.c.execute(
+                    "select 1 from symterms where name='renderCore'"
+                ).fetchone()
+            )
+            self.assertFalse(
+                self.c.execute(
+                    "select 1 from files where path like 'internal/%'"
+                ).fetchone()
+            )
+            self.assertNotIn(
+                "internal", self.c.execute("select history from projects").fetchone()[0]
+            )
+            settings.write_text("{}")
+            self.assertEqual(scan(self.c, self.path)[0], 3)
+            self.assertTrue(Index(self.c, self.root).valid("internal/core.ts"))
+
     def test_installer_and_context_hook(self):
         run = str(Path(__file__).with_name("run").resolve())
-        env = {**os.environ, "CMEM_REPO_HOME": str(self.base / "store")}
+        env = {
+            **os.environ,
+            "HOME": str(self.base),
+            "CLAUDE_MEM_DATA_DIR": str(self.base / ".claude-mem"),
+            "CMEM_REPO_HOME": str(self.base / "store"),
+        }
         subprocess.run(
             [run, "install", str(self.base)],
             cwd=self.path,

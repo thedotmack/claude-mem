@@ -3,7 +3,7 @@
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import fcntl, json, os, re, sys, time
-from gh_cli import save, disconnect
+from gh_cli import save, disconnect, invalidate_profile
 from gh_index import origins, sync_one, purge
 from gh_access import Github, Vault, Problem, Revoked
 from indexer import HOME, db
@@ -89,6 +89,12 @@ def plan(account):
 def run():
     rows = json.loads(PLAN.read_text())
     api, state, login = api_state()
+    if sys.argv[1] != "apply" and (
+        "selection" in state or (state["ids"] and "portfolio" not in state)
+    ):
+        raise Problem(
+            "Use github sync for a manual selection or apply a reviewed portfolio."
+        )
     cat = api.catalog()
     patterns = exclusions()
     with closing(db()) as c:
@@ -109,9 +115,20 @@ def run():
             continue
         remote[k] = r
     if sys.argv[1] != "apply":
-        remote = {k: v for k, v in remote.items() if k in state["downloads"]}
-    if not set(state["ids"]) <= remote.keys():
-        raise Problem("Review previous scope before changing selection.")
+        # Ordinary refresh can only narrow the reviewed set. A replacement
+        # plan, new repository or renamed identity requires explicit apply.
+        previous = state.get("portfolio", {})
+        remote = {
+            k: r
+            for k, r in remote.items()
+            if k in state["downloads"]
+            and k in state["ids"]
+            and previous.get(k) == r["full_name"]
+        }
+    if set(state["ids"]) != set(remote) or set(state["downloads"]) != set(remote):
+        invalidate_profile(BASE)
+    for k in set(state["downloads"]) - set(remote):
+        purge(BASE, k)
     state.pop("selection", None)
     state["portfolio"] = {k: r["full_name"] for k, r in remote.items()}
     state["ids"] = state["downloads"] = list(remote)

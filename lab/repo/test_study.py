@@ -135,6 +135,18 @@ class Study(unittest.TestCase):
         )
         self.assertEqual(status(self.base, self.t)["enrolled"], 1)
 
+    def test_wrapped_pause_keeps_the_hook_out_of_the_study(self):
+        folder = self.base / ".claude-mem"
+        folder.mkdir()
+        (folder / "settings.json").write_text(
+            json.dumps({"env": {"CLAUDE_MEM_REPO_RECALL_PAUSED": True}})
+        )
+        with patch.dict(os.environ):
+            os.environ.pop("CLAUDE_MEM_DATA_DIR", None)
+            os.environ.pop("CLAUDE_MEM_REPO_RECALL_PAUSED", None)
+            self.assertIsNone(self.start("wrapped", "Fix quarterly invoices"))
+            self.assertEqual(status(self.base, self.t)["enrolled"], 0)
+
     def test_registration(self):
         spec = {"hooks": [{"type": "command", "command": "existing"}]}
         settings = {"hooks": {"SessionEnd": [spec]}, "keep": True}

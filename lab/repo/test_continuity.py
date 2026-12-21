@@ -266,6 +266,36 @@ class Continuity(unittest.TestCase):
             self.assertEqual(stats["provenance"]["mixedPaths"], expected)
             self.assertEqual(stats["provenance"]["unplacedPaths"], 2 * expected)
 
+    def test_excluded_sources_retire_and_can_be_restored_without_an_edit(self):
+        rule = lambda path: path != str(self.repo / "adapter.py")
+        for _ in range(2):
+            self.assertFalse(
+                episodes.reconcile(self.c, self.m, {self.root}, self.now, rule)["rows"]
+            )
+            self.assertFalse(self.c.execute("select 1 from episode_terms").fetchone())
+            self.assertFalse(self.c.execute("select 1 from episode_paths").fetchone())
+            self.assertEqual(self.refresh()["updated"], 3)
+            self.assertEqual(self.refresh()["updated"], 0)
+            self.assertEqual(
+                self.c.execute("select count(*) from episode_paths").fetchone()[0], 3
+            )
+
+    def test_unenrolled_nested_git_cannot_supply_the_parent_prompt(self):
+        child = self.repo / "nested"
+        sub = child / "src"
+        sub.mkdir(parents=True)
+
+        def direct():
+            return episodes.prompt_checkout(self.c, lambda path: True)(
+                str(sub), "sample"
+            )
+
+        self.assertEqual(direct(), self.root)
+        (child / ".git").write_text("gitdir: elsewhere")
+        self.assertIsNone(direct())
+        self.m.execute("update sdk_sessions set cwd=?", (str(sub),))
+        self.assertEqual(self.refresh()["rows"], 0)
+
     def test_parent_history_requires_opt_in_and_unanimous_paths(self):
         self.m.execute("update sdk_sessions set cwd=?", (str(self.home),))
         self.m.execute(

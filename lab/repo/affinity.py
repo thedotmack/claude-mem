@@ -148,6 +148,8 @@ class Changes:
 
 
 def refresh(c, root):
+    from scope import denied, exclusions
+
     head = c.execute("select head from projects where root=?", (root,)).fetchone()
     if not head:
         return False
@@ -157,8 +159,11 @@ def refresh(c, root):
         return False
     changes = Changes()
     oldest = newest = 0
+    patterns = exclusions()
     try:
         for at, _, paths in history(root, head[0]):
+            if patterns:
+                paths = [p for p in paths if not denied(Path(root, p), patterns)]
             changes.observe(at, paths)
             oldest = min(at, oldest or at)
             newest = max(at, newest)

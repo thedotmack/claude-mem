@@ -108,12 +108,9 @@ def deliver(db, event, scope, keys, text):
 
 
 def paused():
-    path = Path.home() / ".claude-mem/settings.json"
-    cfg = json.loads(path.read_text()) if path.exists() else {}
-    return any(
-        str(os.getenv(k, cfg.get(k, ""))).lower() in ("true", "1")
-        for k in ("CLAUDE_MEM_REPO_RECALL_PAUSED", "CLAUDE_MEM_DISABLED")
-    )
+    from scope import recall_paused
+
+    return recall_paused()
 
 
 def handle(index, state, cfg, event):

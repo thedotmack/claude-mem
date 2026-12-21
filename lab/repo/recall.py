@@ -3,6 +3,7 @@ from pathlib import Path
 import json, math, time
 from indexer import safe
 from postings import terms, lookup
+from scope import denied, exclusions
 
 
 def current_file(root, path, stamp):
@@ -18,6 +19,7 @@ def current_file(root, path, stamp):
 class Index:
     def __init__(self, c, root, prefix="", query=None):
         self.root = root
+        self.exclusions = exclusions()
         self.c = c
         self.post = defaultdict(dict)
         self.lines = {}
@@ -52,7 +54,11 @@ class Index:
                 self.deps[b].add(a)
 
     def valid(self, path):
-        return path in self.stamps and current_file(self.root, path, self.stamps[path])
+        return (
+            path in self.stamps
+            and not (self.exclusions and denied(Path(self.root, path), self.exclusions))
+            and current_file(self.root, path, self.stamps[path])
+        )
 
     def rank(self, q, prior=(), expand=True):
         scores = Counter()

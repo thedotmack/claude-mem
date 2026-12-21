@@ -8,10 +8,10 @@ from pathlib import Path
 from urllib.parse import quote
 from urllib.error import HTTPError
 from gh_access import Problem, Missing
-from indexer import db, git, parse, EXT, PARSERS, rebuild_edges
+from indexer import db, git, parse, EXT, PARSERS, policy_key, rebuild_edges
 from postings import add_path, add_symbols
 from recall import Index, compact, overview
-from scope import eligible
+from scope import denied, eligible, exclusions
 
 # Tree-sitter parsers are shared by language across archive workers.
 _PARSE_LOCK = Lock()
@@ -43,6 +43,9 @@ def remote_eligible(p):
 
 def build(directory, repo, sha, latest, archive):
     root = repo["full_name"]
+    patterns = exclusions()
+    if denied(root, patterns):
+        raise Problem("Repository excluded.")
     paths = set()
     with closing(db(directory)) as c, c:
         with (
@@ -62,7 +65,11 @@ def build(directory, repo, sha, latest, archive):
                     continue
                 p = Path(*parts[1:])
                 path = str(p)
-                if not remote_eligible(p) or path in paths:
+                if (
+                    not remote_eligible(p)
+                    or path in paths
+                    or denied(Path(root, p), patterns)
+                ):
                     continue
                 if (
                     len(paths) % 500 == 0
@@ -94,6 +101,7 @@ def build(directory, repo, sha, latest, archive):
                     "insert into files values(?,?,?,?,?)",
                     (root, path, sha, lang, digest),
                 )
+        c.execute("insert into scan_scope values(?,?)", (root, policy_key(patterns)))
         c.execute(f"pragma user_version={SNAPSHOT_POLICY}")
         rebuild_edges(c, root, paths)
         c.execute(
@@ -128,7 +136,11 @@ def origins(local, include=None):
 
 class Snapshot(Index):
     def valid(self, path):
-        return path in self.stamps and remote_eligible(Path(path))
+        return (
+            path in self.stamps
+            and remote_eligible(Path(path))
+            and not denied(Path(self.root, path), self.exclusions)
+        )
 
 
 def purge(home, rid):
@@ -162,6 +174,16 @@ def verify(api, repo):
 
 def snapshot_eligible(c):
     """Old snapshots predate some path filters. Never serve their blocked rows."""
+    settings = exclusions()
+    policy = ""
+    if c.execute(
+        "select 1 from sqlite_master where type='table' and name='scan_scope'"
+    ).fetchone():
+        row = c.execute("select policy from scan_scope").fetchone()
+        if row:
+            policy = row[0]
+    if policy != policy_key(settings):
+        return False
     if c.execute("pragma user_version").fetchone()[0] == SNAPSHOT_POLICY:
         return True
     return all(

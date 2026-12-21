@@ -5,7 +5,7 @@ from pathlib import Path
 from collections import Counter
 from tree_sitter import Language, Parser
 import tree_sitter_typescript as ts, tree_sitter_python as py, tree_sitter_javascript as js
-from scope import eligible
+from scope import denied, eligible, exclusions
 from postings import add_path, add_symbols
 
 HOME = Path(os.environ.get("CMEM_REPO_HOME", Path.home() / ".claude-mem-lab/ri"))
@@ -29,6 +29,7 @@ def db(directory=None):
     c.executescript("""
     pragma journal_mode=WAL;
     create table if not exists projects(root primary key,family,head,latest,history,checked);
+    create table if not exists scan_scope(root primary key,policy not null);
     create table if not exists files(root,path,stamp,lang,digest,primary key(root,path)) without rowid;
     create table if not exists facts(digest primary key,symbols,imports,writes,errors);
     create table if not exists edges(root,source,target,primary key(root,source,target)) without rowid;
@@ -44,6 +45,7 @@ def db(directory=None):
 
     schema(c)
     import affinity, episodes
+
     affinity.schema(c)
     episodes.schema(c)
     return c
@@ -68,7 +70,22 @@ def git(root, *args):
     )
 
 
-def history(root):
+def policy_key(patterns):
+    # No raw exclusion patterns in the index. Old scans had no path exclusions.
+    return hashlib.sha256(json.dumps(patterns).encode()).hexdigest() if patterns else ""
+
+
+def prune_postings(c):
+    """Preserve shared names and symbols while another checkout uses them."""
+    c.execute("delete from names where path not in (select path from files)")
+    c.execute("delete from pathterms where ident not in (select rowid from names)")
+    c.execute(
+        "delete from facts where digest not in (select digest from files where digest is not null)"
+    )
+    c.execute("delete from symterms where ident not in (select rowid from facts)")
+
+
+def history(root, patterns=()):
     try:
         raw = git(
             root,
@@ -89,7 +106,7 @@ def history(root):
             week = time.strftime("%G-W%V", time.gmtime(int(s[2:])))
             bucket = weeks.setdefault(week, Counter())
             bucket["#commits"] += 1
-        elif s and weeks and eligible(Path(s)):
+        elif s and weeks and eligible(Path(s)) and not denied(Path(root, s), patterns):
             bucket["/".join(s.split("/")[:2])] += 1
     return {
         w: dict(b.most_common(12) + [("#commits", b["#commits"])])
@@ -235,8 +252,10 @@ def rebuild_edges(c, key, paths):
 
 def scan(c, root, *, fingerprints=False, on_change=None):
     root = Path(root).resolve()
+    patterns = exclusions()
     if (
         root == Path.home()
+        or denied(root, patterns)
         or (root / ".git").is_symlink()
         or not (root / ".git").exists()
     ):
@@ -254,7 +273,14 @@ def scan(c, root, *, fingerprints=False, on_change=None):
     prev = c.execute(
         "select head,history from projects where root=?", (key,)
     ).fetchone()
-    hist = prev[1] if prev and prev[0] == head else json.dumps(history(root))
+    policy = policy_key(patterns)
+    saved = c.execute("select policy from scan_scope where root=?", (key,)).fetchone()
+    rescope = (saved[0] if saved else "") != policy
+    hist = (
+        prev[1]
+        if prev and prev[0] == head and not rescope
+        else json.dumps(history(root, patterns))
+    )
     old = dict(c.execute("select path,stamp from files where root=?", (key,)))
     paths = set()
     count = 0
@@ -271,7 +297,7 @@ def scan(c, root, *, fingerprints=False, on_change=None):
             rel = Path(path)
             p = root / rel
             try:
-                if not eligible(rel):
+                if not eligible(rel) or denied(p, patterns):
                     continue
                 st = p.lstat()
                 if (
@@ -326,7 +352,21 @@ def scan(c, root, *, fingerprints=False, on_change=None):
         for path in old.keys() - paths:
             c.execute("delete from files where root=? and path=?", (key, path))
             c.execute("delete from memories where root=? and path=?", (key, path))
-        refresh = paths != old.keys() or changed or count or not prev or prev[0] != head
+        if rescope:
+            if old.keys() - paths:
+                prune_postings(c)
+            # Git-based caches may otherwise survive an exclusion at an unchanged HEAD.
+            for table in ("history_head", "together", "lesson_history"):
+                c.execute(f"delete from {table} where root=?", (key,))
+            c.execute("insert or replace into scan_scope values(?,?)", (key, policy))
+        refresh = (
+            rescope
+            or paths != old.keys()
+            or changed
+            or count
+            or not prev
+            or prev[0] != head
+        )
         if refresh:
             c.execute("delete from edges where root=?", (key,))
             rebuild_edges(c, key, paths)

@@ -7,10 +7,11 @@ import re
 import sqlite3
 import statistics
 from collections import Counter
+from functools import lru_cache
 from pathlib import Path
 
 from indexer import db
-from scope import eligible, recorded_path
+from scope import data_directory, eligible, recorded_path
 
 
 def locate(path, roots):
@@ -20,9 +21,27 @@ def locate(path, roots):
     return next((str(a) for a in (p, *p.parents) if str(a) in roots), None)
 
 
+def checkout_boundary():
+    """Cache within one pass. A new unselected checkout can appear between scans."""
+
+    @lru_cache(maxsize=8192)
+    def nested(root, folder):
+        # Only inspect descendants of the known checkout. Stop at links.
+        here = Path(root)
+        if not Path(folder).is_relative_to(here):
+            return True
+        for part in Path(folder).relative_to(here).parts:
+            here /= part
+            if here.is_symlink() or os.path.lexists(here / ".git"):
+                return True
+        return False
+
+    return nested
+
+
 def memory():
     return sqlite3.connect(
-        (Path.home() / ".claude-mem/claude-mem.db").as_uri() + "?mode=ro", uri=True
+        (data_directory() / "claude-mem.db").as_uri() + "?mode=ro", uri=True
     )
 
 

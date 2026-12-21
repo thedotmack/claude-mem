@@ -13,7 +13,7 @@ from postings import terms
 from practice import PRIVATE
 from profile_graph import DAY, identifier
 from scope import eligible, recorded_path
-from signals import locate
+from signals import checkout_boundary, locate
 
 MAX_AGE = 180 * DAY
 GENERAL = {
@@ -138,6 +138,7 @@ def prompt_checkout(c, permitted):
     from personal import SENSITIVE as private_source
 
     known = {r for (r,) in c.execute("select root from projects")}
+    nested = checkout_boundary()
 
     @lru_cache(maxsize=2048)
     def match(folder, project):
@@ -151,7 +152,8 @@ def prompt_checkout(c, permitted):
                 or not permitted(value)
             ):
                 return None
-        return locate(path, known)
+        root = locate(path, known)
+        return root if root and not nested(root, path) else None
 
     return match
 
@@ -186,6 +188,7 @@ def records(
     m, now, checkouts, permitted, *, obs=None, selected=None, parent_history=False
 ):
     """Filter sessions before reading linked source rows. Do not infer a cwd from a name."""
+    nested = checkout_boundary()
 
     @lru_cache(maxsize=2048)
     def match(path):
@@ -221,7 +224,8 @@ def records(
         seen_mid.add(mid)
         root = match(cwd)
         if (
-            (
+            (root and nested(root, os.path.normpath(cwd)))
+            or (
                 (not root or (selected is not None and root not in selected))
                 and cwd not in parents
             )
@@ -287,6 +291,13 @@ def records(
                 ):
                     continue
                 root = target
+            # Enforce policy before fingerprint reuse. Do not save a source-only
+            # cache entry for a temporarily excluded or newly nested reference.
+            if any(
+                match(full) != root or nested(root, Path(full).parent)
+                for full in resolved
+            ):
+                continue
             data = json.dumps(
                 (session, cwd, kind, at, title, reads, edits), ensure_ascii=False
             )

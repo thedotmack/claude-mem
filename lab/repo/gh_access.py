@@ -2,6 +2,7 @@
 
 import hashlib, json, os, re, time, urllib.request, urllib.parse, urllib.error
 from contextlib import contextmanager
+from threading import Lock
 
 
 class Problem(Exception):
@@ -99,6 +100,7 @@ class Github:
         self.client = client
         self.record = record
         self.save = save
+        self.refresh_lock = Lock()
 
     def rotate(self, response):
         if not response.get("access_token") or response.get("scope"):
@@ -126,17 +128,27 @@ class Github:
             raise Revoked("GitHub authorization revoked or expired.")
         self.rotate(result)
 
+    def current(self, rejected=None):
+        # Workers share a rotating grant. A late 401 for the previous record
+        # must not consume the replacement. Keep downloads outside the lock.
+        with self.refresh_lock:
+            if self.record is rejected or (
+                rejected is None and self.record["until"] < time.time() + 60
+            ):
+                self.renew()
+            return self.record
+
     def open(self, path):
-        if self.record["until"] < time.time() + 60:
-            self.renew()
+        record = self.current()
         for attempt in range(2):
             try:
-                return request("https://api.github.com" + path, self.record["token"])
+                return request("https://api.github.com" + path, record["token"])
             except urllib.error.HTTPError as e:
                 if e.code == 401:
+                    e.close()
                     if attempt:
                         raise Revoked("GitHub authorization lost.") from None
-                    self.renew()
+                    record = self.current(rejected=record)
                 elif e.code == 404:
                     raise Missing("Resource unavailable.") from None
                 elif e.code in (403, 429):

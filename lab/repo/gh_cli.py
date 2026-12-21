@@ -83,15 +83,15 @@ def disconnect(home, vault):
             shutil.rmtree(path)
     for path in home.glob("portfolio*.json"):
         path.unlink()
-    state = home / "grant.json"
-    if state.exists():
-        state.unlink()
-        try:
-            vault.clear()
-        except Exception:
-            raise Problem(
-                "Cache cleared. Check macOS Keychain for the Claude-Mem Repository Pilot entry."
-            )
+    (home / "grant.json").unlink(missing_ok=True)
+    # A prior disconnect may have stopped after revoking local access.
+    # Vault.clear is idempotent, including when the entry is already absent.
+    try:
+        vault.clear()
+    except Exception:
+        raise Problem(
+            "Local access disabled. Retry github disconnect when macOS Keychain is available."
+        ) from None
     print(
         "Local GitHub access disconnected. Manage the separate app grant at https://github.com/settings/installations"
     )
@@ -155,10 +155,14 @@ def operate(action, home, api, state, local, deny, args, write, active=lambda: T
     user = api.get("/user")
     if state["uid"] != user["id"]:
         raise Revoked("GitHub identity changed.")
-    catalog = api.catalog()
+    fresh = api.catalog()
+    catalog = fresh
     if state.get("selection"):
-        catalog = {k:r for k,r in catalog.items()
-                   if k not in state["selection"] or r["full_name"] == state["selection"][k]}
+        catalog = {
+            k: r
+            for k, r in catalog.items()
+            if k not in state["selection"] or r["full_name"] == state["selection"][k]
+        }
     if state.get("portfolio"):
         from portfolio import reason
 
@@ -181,6 +185,9 @@ def operate(action, home, api, state, local, deny, args, write, active=lambda: T
         write()
     if action in ("connect", "select"):
         print("Signed in as", user["login"])
+        # A renamed repository is ineligible under its old name until the
+        # user has reviewed the current catalog and chosen its new name.
+        catalog = fresh
         ids = choose(catalog, current, deny)
         if ids is None:
             return False
@@ -192,8 +199,8 @@ def operate(action, home, api, state, local, deny, args, write, active=lambda: T
             k for k in ids if catalog[k]["full_name"].lower() not in current
         ]
         state["ids"] = ids
-        state["selection"] = {k:catalog[k]["full_name"] for k in ids}
-        state.pop("portfolio",None)
+        state["selection"] = {k: catalog[k]["full_name"] for k in ids}
+        state.pop("portfolio", None)
         write()
         allowed = reconcile(home, ids, catalog, deny, current)
     if action == "list":

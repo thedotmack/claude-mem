@@ -36,6 +36,48 @@ class Workspace(unittest.TestCase):
             context(self.c, self.cfg, self.req | dict(prompt="<PRIVATE>findRecord"))
         )
 
+    def test_subdirectory_labels_resolve_from_the_session(self):
+        cwd = self.a / "lib" / "src"
+        cwd.mkdir(parents=True)
+        text = context(self.c, self.cfg, self.req | dict(cwd=str(cwd)))
+        result = json.loads(text.splitlines()[1])
+        self.assertIn("first.ts", result["../.."])
+
+    def test_watcher_buffers_changes_during_startup(self):
+        from main import watch
+        from watchdog.events import FileModifiedEvent
+
+        selected = set()
+        seen = []
+        with patch("watchdog.observers.Observer") as make:
+            observer = make.return_value
+
+            def prepare(observe):
+                observe(str(self.a))
+                observer.start.assert_called_once()
+                handler = observer.schedule.call_args.args[0]
+                handler.on_any_event(FileModifiedEvent(str(self.a / "first.ts")))
+                observe(str(self.b))
+                return {str(self.a), str(self.b)}
+
+            with patch("main.queue.SimpleQueue") as work:
+                import queue
+
+                events = queue.Queue()
+                work.return_value = events
+                watch(
+                    self.c,
+                    selected,
+                    active=lambda: not seen and not events.empty(),
+                    renew=True,
+                    prepare=prepare,
+                    refresh_root=seen.append,
+                )
+            self.assertEqual(seen, [str(self.a)])
+            self.assertEqual(selected, {str(self.a), str(self.b)})
+            observer.stop.assert_called_once()
+            observer.join.assert_called_once()
+
     def test_both_sides_must_opt_in(self):
         req = self.req | dict(prompt="@repo:second findRecord")
         for share in [[], [str(self.a)], [str(self.b)]]:

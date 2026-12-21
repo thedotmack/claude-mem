@@ -125,6 +125,8 @@ To exercise private snapshot ingestion independently of app authorization, run `
 
 ### Reviewed portfolio experiment
 
+Routine refresh can drop an excluded, renamed, newly local or withdrawn repository while updating the others. A changed name requires review before download. Run `github select` for a manual selection or review and apply the new portfolio plan. If macOS Keychain is temporarily unavailable during disconnect, retry `github disconnect` after it recovers. Local access remains disabled in the meantime.
+
 Connect the read-only app first. From the checkout root run `.venv/bin/python lab/repo/portfolio.py plan OWNER`. Review the local `github/portfolio.json` under the pilot data directory before applying. The plan uses repository metadata and local Git origins. It skips forks, archived repositories and suspected sensitive collections. These heuristics can miss sensitive content. Put any additional repository IDs in `github/portfolio-skip.json` as a JSON array of strings and regenerate the plan. Keep both files private.
 
 Run `.venv/bin/python lab/repo/portfolio.py apply` to select all reviewed remote entries, then `run` to refresh or `retry` for missing snapshots. Only apply expands selection. A newly visible repository requires a new plan and review. Changing the pilot selection does not change GitHub permissions. Use `lab/repo/run github disconnect` to clear the remote cache, inventory and grant. Account-level access can be removed separately on GitHub.

@@ -94,6 +94,23 @@ class Pilot(unittest.TestCase):
         self.assertIn("main.ts", out.getvalue())
         self.assertIn("bbbbbbbbbbbb", out.getvalue())
 
+    def test_remote_file_exclusions_invalidate_a_matching_sha(self):
+        self.sync()
+        with patch.dict(
+            "os.environ", CLAUDE_MEM_EXCLUDED_PROJECTS="acme/project/data.ts"
+        ):
+            with self.assertRaises(Problem):
+                show(self.home, self.api, self.repo, "store")
+            self.sync()
+            with closing(reader(self.target)) as c:
+                self.assertEqual(
+                    c.execute("select path from files").fetchall(), [("main.ts",)]
+                )
+            self.assertEqual(self.sync(), "unchanged")
+        self.sync()
+        with closing(reader(self.target)) as c:
+            self.assertEqual(c.execute("select count(*) from files").fetchone()[0], 2)
+
     def test_snapshot_rechecks_legacy_filters(self):
         import sqlite3
 
@@ -323,6 +340,119 @@ class Pilot(unittest.TestCase):
         )
         self.api.archive.assert_not_called()
 
+    def test_portfolio_refresh_drops_withdrawals_but_cannot_add_or_rename(self):
+        import json
+        import portfolio
+
+        def repo(k, name):
+            return dict(
+                self.repo,
+                name=name,
+                full_name="acme/" + name,
+                id=int(k),
+                owner={"login": "acme"},
+            )
+
+        names = {
+            "42": "project",
+            "43": "lost",
+            "44": "clone",
+            "45": "other",
+            "46": "old",
+            "47": "hidden",
+        }
+        state = dict(
+            self.state,
+            ids=list(names),
+            downloads=list(names),
+            portfolio={k: "acme/" + n for k, n in names.items()},
+        )
+        self.api.catalog.return_value = {
+            k: repo(k, n)
+            for k, n in (names | {"46": "renamed", "48": "new"}).items()
+            if k != "43"
+        }
+        for k in names:
+            (self.home / (k + ".sqlite")).touch()
+        plan = self.home / "portfolio.json"
+        plan.write_text(
+            json.dumps(
+                {
+                    k: {"scope": "remote", "name": r["full_name"]}
+                    for k, r in self.api.catalog.return_value.items()
+                }
+            )
+        )
+        with (
+            patch.object(portfolio, "BASE", self.home),
+            patch.object(portfolio, "PLAN", plan),
+            patch.object(
+                portfolio, "api_state", return_value=(self.api, state, "acme")
+            ),
+            patch.object(portfolio, "db", side_effect=lambda: db(self.home / "local")),
+            patch.object(portfolio, "origins", return_value={"acme/clone": ["clone"]}),
+            patch.object(portfolio, "exclusions", return_value=["acme/hidden"]),
+            patch.object(portfolio, "sync_one", return_value="unchanged") as sync,
+            patch("sys.argv", ["portfolio.py", "run"]),
+            redirect_stdout(io.StringIO()),
+        ):
+            portfolio.run()
+            self.assertEqual(
+                {call.args[2]["id"] for call in sync.call_args_list}, {42, 45}
+            )
+            self.assertEqual(
+                {path.stem for path in self.home.glob("*.sqlite")}, {"42", "45"}
+            )
+            saved = json.loads((self.home / "grant.json").read_text())
+            self.assertEqual(saved["downloads"], ["42", "45"])
+            self.assertEqual(
+                saved["portfolio"], {"42": "acme/project", "45": "acme/other"}
+            )
+            sync.reset_mock()
+            with patch("sys.argv", ["portfolio.py", "apply"]):
+                portfolio.run()
+            self.assertEqual(
+                {call.args[2]["id"] for call in sync.call_args_list}, {42, 45, 46, 48}
+            )
+
+    def test_manual_selection_can_reapprove_a_renamed_repository(self):
+        self.state["selection"] = {"42": "acme/old"}
+        self.target.touch()
+        with redirect_stdout(io.StringIO()), patch("gh_cli.sync_one") as sync:
+
+            def perform(action):
+                return operate(
+                    action,
+                    self.home,
+                    self.api,
+                    self.state,
+                    self.local,
+                    lambda _: False,
+                    [],
+                    lambda: None,
+                )
+
+            perform("sync")
+            self.assertEqual(self.state["ids"], [])
+            self.assertFalse(self.target.exists())
+            sync.assert_not_called()
+            with patch("builtins.input", side_effect=["42", "y"]):
+                perform("select")
+            self.assertEqual(self.state["selection"], {"42": "acme/project"})
+            sync.assert_called_once()
+
+    def test_disconnect_retries_keychain_after_local_revoke(self):
+        vault = Mock()
+        vault.clear.side_effect = [OSError(), None]
+        path = self.home / "grant.json"
+        path.write_text("{}")
+        with self.assertRaises(Problem):
+            disconnect(self.home, vault)
+        self.assertFalse(path.exists())
+        with redirect_stdout(io.StringIO()):
+            disconnect(self.home, vault)
+        self.assertEqual(vault.clear.call_count, 2)
+
     def test_disconnect_preserves_local(self):
         self.sync()
         vault = Mock()
@@ -363,6 +493,39 @@ class Pilot(unittest.TestCase):
         with patch("gh_access.oauth", return_value=dict(error="bad_refresh_token")):
             with self.assertRaises(Revoked):
                 api.renew()
+
+    def test_concurrent_requests_share_one_rotation(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        from urllib.error import HTTPError
+        from time import sleep
+
+        for expired in (True, False):
+            api = Github(
+                "app",
+                dict(token="first", refresh="fixture", until=0 if expired else 10**12),
+                Mock(),
+            )
+            ready = Barrier(3, timeout=3)
+
+            def respond(url, record):
+                if record == "first":
+                    ready.wait()
+                    raise HTTPError(url, 401, "expired", {}, None)
+                return "ok"
+
+            def rotate(*args):
+                sleep(0.03)
+                return {"access_token": "second", "refresh_token": "fixture2"}
+
+            with (
+                patch("gh_access.oauth", side_effect=rotate) as refresh,
+                patch("gh_access.request", side_effect=respond),
+                ThreadPoolExecutor(max_workers=3) as pool,
+            ):
+                self.assertEqual(list(pool.map(api.open, ["/user"] * 3)), ["ok"] * 3)
+            refresh.assert_called_once()
+            api.save.assert_called_once()
 
     def test_pagination_and_permissions(self):
         api = Github("app", {}, None)

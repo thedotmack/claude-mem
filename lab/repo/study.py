@@ -15,7 +15,7 @@ from main import denied, exclusions
 from policy import Policy, region, WEIGHT
 from prospective import Trial, COUNTS, OUTCOMES
 from recall import Index
-from scope import eligible
+from scope import eligible, recall_paused
 
 
 BASE = Path.home() / ".claude-mem-lab/study100"
@@ -56,13 +56,8 @@ def checkout(cwd, roots):
 
 
 def paused():
-    p = Path.home() / ".claude-mem/settings.json"
-    settings = json.loads(p.read_text()) if p.exists() else {}
     return (
-        any(
-            str(os.getenv(k, settings.get(k, ""))).lower() == "true"
-            for k in ("CLAUDE_MEM_REPO_RECALL_PAUSED", "CLAUDE_MEM_DISABLED")
-        )
+        recall_paused()
         or (Path.home() / ".claude-mem-lab/ri/workspace.json").exists()
         and json.loads(
             (Path.home() / ".claude-mem-lab/ri/workspace.json").read_text()

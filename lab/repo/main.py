@@ -1,39 +1,26 @@
-import argparse, os, json, sys, time, queue, fnmatch, subprocess
+import argparse, os, json, sys, time, queue, subprocess
 from pathlib import Path
-if __name__=="__main__":
-    sys.path.insert(0,str(Path(__file__).resolve().parent))
-from indexer import HOME, db, scan, batch
-from scope import discover, eligible
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+from indexer import HOME, db, scan, batch, prune_postings
+from scope import (
+    denied,
+    discover,
+    eligible,
+    exclusions,
+    priority_allowed,
+    recall_paused,
+)
 from signals import skill_graph, locate, profile, memory, attach, refresh
 from recall import Index, compact, overview, terms
-
-
-def exclusions():
-    cfg = Path.home() / ".claude-mem/settings.json"
-    settings = json.loads(cfg.read_text()) if cfg.exists() else {}
-    patterns = os.getenv(
-        "CLAUDE_MEM_EXCLUDED_PROJECTS", settings.get("CLAUDE_MEM_EXCLUDED_PROJECTS", "")
-    )
-    return [
-        os.path.expanduser(x.strip()).removesuffix("/**").rstrip("/")
-        for x in patterns.split(",")
-        if x.strip()
-    ]
-
-
-def denied(root, patterns):
-    return any(
-        fnmatch.fnmatch(str(p).lower(), pat.lower())
-        or fnmatch.fnmatch(p.name.lower(), pat.lower())
-        for p in (Path(root), *Path(root).parents)
-        for pat in patterns
-    )
 
 
 def forget(c, r):
     with c:
         for table in (
             "projects",
+            "scan_scope",
             "edges",
             "files",
             "events",
@@ -53,13 +40,7 @@ def forget(c, r):
             "together",
         ):
             c.execute(f"delete from {table} where root=?", (r,))
-        c.execute("delete from names where path not in (select path from files)")
-        c.execute("delete from pathterms where ident not in (select rowid from names)")
-        c.execute(
-            "delete from facts where digest not in (select digest from files where digest is not null)"
-        )
-
-        c.execute("delete from symterms where ident not in (select rowid from facts)")
+        prune_postings(c)
 
 
 def roots(c):
@@ -82,7 +63,7 @@ def install(c, dirs, signals):
         dirs = [Path(d).expanduser().resolve() for d in dirs] or [Path.home()]
         if (
             priority
-            and any(priority.is_relative_to(d) for d in dirs)
+            and priority_allowed(priority, dirs)
             and not denied(priority, patterns)
         ):
             batch(c, [priority])
@@ -101,15 +82,24 @@ def install(c, dirs, signals):
             attach(c, memory(), roots(c))
 
 
-def watch(c, selected, active=lambda: True, renew=False, refresh_root=None, tick=None):
+def watch(
+    c,
+    selected,
+    active=lambda: True,
+    renew=False,
+    refresh_root=None,
+    tick=None,
+    prepare=None,
+):
     from watchdog.events import FileSystemEventHandler
     from watchdog.observers import Observer
 
     events = queue.SimpleQueue()
+    observing = set()
 
     class Changed(FileSystemEventHandler):
         def on_any_event(self, e):
-            if e.is_directory or e.event_type not in (
+            if (e.is_directory and e.event_type == "modified") or e.event_type not in (
                 "created",
                 "deleted",
                 "modified",
@@ -119,7 +109,7 @@ def watch(c, selected, active=lambda: True, renew=False, refresh_root=None, tick
             for s in (e.src_path, e.dest_path):
                 if not s:
                     continue
-                root = locate(s, selected)
+                root = locate(s, observing)
                 if not root:
                     continue
                 rel = Path(s).relative_to(root)
@@ -132,15 +122,28 @@ def watch(c, selected, active=lambda: True, renew=False, refresh_root=None, tick
 
     observer = Observer()
     handler = Changed()
+
+    def observe(root):
+        if root in observing or not Path(root).is_dir():
+            return
+        observing.add(root)
+        try:
+            if not any(str(p) in observing for p in Path(root).parents):
+                observer.schedule(handler, root, recursive=True)
+        except Exception:
+            observing.discard(root)
+            raise
+
     for root in sorted(selected, key=len):
-        if Path(root).is_dir() and not any(
-            str(p) in selected for p in Path(root).parents
-        ):
-            observer.schedule(handler, root, recursive=True)
+        observe(root)
     observer.start()
     try:
+        if prepare:
+            # Subscribe before each checkout is scanned. Events that occur while
+            # other checkouts or GitHub are loading wait in the same queue.
+            selected.update(prepare(observe) or ())
         deadline = time.monotonic() + 1800
-        pending = set() if renew else set(selected)
+        pending = set() if prepare else set(selected)
         check_at = time.monotonic() + 120
         while active():
             if not pending:
@@ -162,7 +165,7 @@ def watch(c, selected, active=lambda: True, renew=False, refresh_root=None, tick
                 deadline = time.monotonic() + 1800
             if pending:
                 r = pending.pop()
-                if not denied(r, exclusions()):
+                if r in selected and not denied(r, exclusions()):
                     if refresh_root:
                         refresh_root(r)
                     else:
@@ -209,9 +212,10 @@ def prior_paths(c, root, q, project):
 
 def main():
     args = sys.argv[2:] if sys.argv[1:2] == ["deepwiki"] else sys.argv[1:]
-    if args[:1]==["evidence"]:
+    if args[:1] == ["evidence"]:
         from profile_graph import record_command
-        return record_command(HOME / "personal",args[1:])
+
+        return record_command(HOME / "personal", args[1:])
     if args[:1] == ["preferences"]:
         from profile_graph import command
 
@@ -288,7 +292,7 @@ def main():
         return
     if cmd == "forget":
         return forget(c, root)
-    if denied(root, exclusions()):
+    if denied(cwd, exclusions()) or (cmd == "hook" and recall_paused()):
         return
     if cmd == "scan":
         return print(scan(c, root))

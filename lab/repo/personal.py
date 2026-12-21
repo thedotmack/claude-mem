@@ -25,7 +25,7 @@ from portrait import architecture, infer_domains, installed, inventory_edges, ti
 from practice import PRIVATE, request_basis, signals
 from profile_graph import Staging, database, identifier, review_scope
 from scope import private_config, recorded_path
-from signals import RULES, locate, memory
+from signals import RULES, checkout_boundary, locate, memory
 
 DEST = HOME / "personal"
 SENSITIVE = re.compile(
@@ -248,7 +248,14 @@ def checkout_refs(roots):
     return sorted(refs) if len(refs) == len(roots) else []
 
 
-def describe(c, root, p, nested=()):
+def describe(c, root, p, nested=(), *, patterns=()):
+    def visible(path):
+        return not (
+            private_config(Path(path))
+            or (nested and path.startswith(nested))
+            or (patterns and denied(Path(root, path), patterns))
+        )
+
     row = c.execute(
         "select latest,checked,history from projects where root=?", (root,)
     ).fetchone()
@@ -270,7 +277,7 @@ def describe(c, root, p, nested=()):
         "select path,lang,files.digest,json_array_length(symbols) from files left join facts on files.digest=facts.digest where root=?",
         (root,),
     ):
-        if private_config(Path(path)) or (nested and path.startswith(nested)):
+        if not visible(path):
             continue
         paths.add(path)
         if lang in LANG:
@@ -289,7 +296,7 @@ def describe(c, root, p, nested=()):
         digests=digests,
     )
     architecture(c, root, p, paths, safe)
-    timeline(p, json.loads(row[2]), safe)
+    timeline(p, json.loads(row[2]), lambda path: visible(path) and safe(path))
 
 
 def connect(projects, shared=None):
@@ -400,6 +407,7 @@ def gather(
     aliases = aliases or {}
     lookup = {**aliases, **roots}
     allowed = set(lookup) | blocked
+    nested_checkout = checkout_boundary()
     maps = local_maps(projects, representatives) if stage else {}
     mapped = defaultdict(set)
     outside = set()
@@ -409,7 +417,9 @@ def gather(
         r = locate(path, allowed)
         return (
             -1
-            if r in blocked or (path and patterns and denied(path, patterns))
+            if r in blocked
+            or (path and patterns and denied(path, patterns))
+            or (r in roots and nested_checkout(r, os.path.normpath(path)))
             else lookup.get(r)
         )
 
@@ -1460,7 +1470,7 @@ def build(
                     if r.startswith(prefix)
                 )
                 p["nested"] = len(nested)
-                describe(c, selected, p, nested)
+                describe(c, selected, p, nested, patterns=patterns)
                 if file_map and (local_only or p["scope"] == "local"):
                     p["map"] = impact_map(
                         c,
@@ -1489,7 +1499,7 @@ def build(
                 path = BASE / (key + ".sqlite")
                 if path.exists() and not path.is_symlink():
                     with closing(read(path)) as remote:
-                        describe(remote, p["name"], p)
+                        describe(remote, p["name"], p, patterns=patterns)
                         if file_map:
                             p["map"] = impact_map(
                                 remote,

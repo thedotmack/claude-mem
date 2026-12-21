@@ -9,6 +9,7 @@ from recall import Index
 from context import candidates, payload, usable, recent_edits, route
 from signals import attach, memory
 from main import denied, exclusions, prior_paths, roots
+from scope import data_directory, recall_paused
 
 CONFIG = HOME / "workspace.json"
 RUN = Path(__file__).resolve().with_name("run")
@@ -205,7 +206,7 @@ def context(c, cfg, request):
     # A named lookup requires both endpoints to be in the explicitly shared set.
     peers = cfg.get("share", [])
     target = root
-    label = os.path.relpath(root, cwd) if Path(root).is_relative_to(cwd) else "."
+    label = os.path.relpath(root, cwd)
     ref = re.search(r"(?<!\S)@repo:([\w.-]+)", q)
     if ref:
         matches = [r for r in peers if Path(r).name == ref[1]]
@@ -515,7 +516,7 @@ def enrolled(cfg, patterns):
     yield from discover(cfg["folders"], deny=lambda d: denied(d, patterns))
 
 
-def cycle(c, cfg):
+def cycle(c, cfg, *, observe=None):
     patterns = exclusions()
     count = errors = files = 0
     selected = set()
@@ -530,9 +531,11 @@ def cycle(c, cfg):
         )
     save(STATE, dict(state="discovering", **visible))
     for p in enrolled(cfg, patterns):
-        if settings() != cfg:
+        if settings() != cfg or patterns != exclusions():
             return
         try:
+            if observe:
+                observe(str(p))
             n, _ = refresh_checkout(c, p, cfg)
             files += n
             count += 1
@@ -647,7 +650,7 @@ def cycle(c, cfg):
 
 def memory_stamp():
     """A cheap wake-up hint. Periodic reconciliation also covers a missed write."""
-    base = Path.home() / ".claude-mem"
+    base = data_directory()
     stamps = []
     for path in [base / "claude-mem.db", base / "claude-mem.db-wal"]:
         try:
@@ -658,7 +661,7 @@ def memory_stamp():
     return stamps
 
 
-def watch_workspace(c, cfg, selected, patterns, marker):
+def watch_workspace(c, cfg, selected, patterns, marker, *, prepare=None):
     from main import watch
 
     continuity = cfg.get("ranking") == "continuity"
@@ -746,6 +749,7 @@ def watch_workspace(c, cfg, selected, patterns, marker):
         renew=True,
         refresh_root=update,
         tick=tick if continuity or cfg.get("profile") else None,
+        prepare=prepare,
     )
 
 
@@ -759,12 +763,17 @@ def maintain():
             # Writes during a long initial scan must wake the first tick too.
             patterns = exclusions()
             marker = memory_stamp() if cfg.get("ranking") == "continuity" else None
-            selected = cycle(c, cfg)
-            if cfg != settings() or patterns != exclusions():
-                continue
             if not cfg["watch"]:
+                cycle(c, cfg)
                 return
-            watch_workspace(c, cfg, selected, patterns, marker)
+            watch_workspace(
+                c,
+                cfg,
+                set(),
+                patterns,
+                marker,
+                prepare=lambda observe: cycle(c, cfg, observe=observe),
+            )
 
 
 def can_preview(cfg):
@@ -1206,7 +1215,7 @@ def cli(args):
             return
         if cfg["watch"] and not running():
             launch()
-        if not cfg["recall"] or not (HOME / "map.sqlite").exists():
+        if not cfg["recall"] or recall_paused() or not (HOME / "map.sqlite").exists():
             return
         with closing(
             sqlite3.connect(
@@ -1217,7 +1226,7 @@ def cli(args):
         ) as c:
             request = json.load(sys.stdin)
             text = context(c, cfg, request)
-            if text and cfg == settings():
+            if text and cfg == settings() and not recall_paused():
                 if cfg.get("ranking") == "continuity":
                     from continuity import offer_once
 

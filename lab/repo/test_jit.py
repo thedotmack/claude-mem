@@ -80,6 +80,15 @@ class JustInTime(unittest.TestCase):
 
     def test_exclusions_pause_stale(self):
         self.fire(self.start)
+        with patch.dict(os.environ, HOME=str(self.base)):
+            os.environ.pop("CLAUDE_MEM_DATA_DIR", None)
+            os.environ.pop("CLAUDE_MEM_REPO_RECALL_PAUSED", None)
+            folder = self.base / ".claude-mem"
+            folder.mkdir()
+            (folder / "settings.json").write_text(
+                json.dumps({"env": {"CLAUDE_MEM_REPO_RECALL_PAUSED": "true"}})
+            )
+            self.assertFalse(self.fire(self.read))
         with patch.dict(os.environ, CLAUDE_MEM_REPO_RECALL_PAUSED="true"):
             self.assertFalse(self.fire(self.read))
         with patch.dict(os.environ, CLAUDE_MEM_EXCLUDED_PROJECTS="jobs.ts"):
