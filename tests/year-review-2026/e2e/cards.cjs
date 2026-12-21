@@ -374,6 +374,23 @@ async function run(dir) {
       if (name === 'replica') {
         assert.equal(await page.locator('[data-action=cloud],[data-action=export]').count(), 0);
         await page.screenshot({ path: join(screens, 'received-only.png'), fullPage: true });
+        // Exercise both sides of year-end regardless of when the fixture was generated.
+        const report = readFileSync(join(dir, 'replica.html'), 'utf8');
+        const encoded = await page.locator('#data').textContent();
+        const model = JSON.parse(Buffer.from(encoded, 'base64').toString());
+        for (const closed of [false, true]) {
+          const narrow = await context.newPage();
+          await narrow.setViewportSize({ width: 320, height: 568 });
+          await narrow.setContent(report.replace(encoded, Buffer.from(JSON.stringify({ ...model, closed })).toString('base64')));
+          const hint = narrow.locator('#story p');
+          if (closed) assert.equal(await hint.innerText(), 'Check that you’re using the profile you worked in during 2026.');
+          else assert.match(await hint.innerText(), /profile where you worked.*saving new memories/);
+          assert.equal(await narrow.locator('[data-action=cloud],[data-action=export],.support-post').count(), 0);
+          await layout(narrow);
+          const box = await hint.boundingBox();
+          assert(box && box.x >= 0 && box.x + box.width <= 320 && box.y >= 0 && box.y + box.height <= 568);
+          await narrow.close();
+        }
         continue;
       }
       if (name === 'titles' || name === 'free') {

@@ -4,6 +4,7 @@ import { nickname } from '../../plugin/skills/2026/scripts/summarize.mjs';
 import { schema, writer, now, pathOf, fill } from './fixture.mjs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import * as fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -496,6 +497,30 @@ test.skipIf(process.platform === 'win32')(
     expect(() => savePrivate('leak', h)).toThrow(ReviewError);
   },
 );
+test('the launcher gives the same profile guidance for absent and ineligible memories', () => {
+  const root = home();
+  const launcher = join(process.cwd(), 'plugin/skills/2026/scripts/open.cjs');
+  const file = join(root, 'year-in-review', 'Claude-Mem-2026.html');
+  const env = { PATH: process.env.PATH, HOME: root, CLAUDE_MEM_DATA_DIR: root, CMEM_REVIEW_NO_OPEN: '1' };
+  const db = schema(root);
+  const check = () => {
+    const result = spawnSync('node', [launcher], { cwd: root, env, encoding: 'utf8' });
+    expect(result.status).toBe(0);
+    expect(result.stderr).toBe('');
+    expect(result.stdout.trim().split(/\r?\n/)).toEqual([
+      'No memories are available for your 2026 recap in this profile. Check whether Claude-Mem saved memories in the profile where you worked.',
+      `[Claude-Mem 2026: Year in Review](<${pathToFileURL(file).href}>)`,
+    ]);
+  };
+  try {
+    check();
+    writer(db)({ origin: 'other-device', time: +new Date(2026, 0, 1) });
+    check();
+  } finally {
+    db.close();
+  }
+});
+
 test('node to bun handoff works in an isolated profile with spaces and never prints statistics', () => {
   const h = home(),
     dir = join(h, 'My Data');
