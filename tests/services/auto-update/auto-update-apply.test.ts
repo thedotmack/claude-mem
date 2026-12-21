@@ -5,6 +5,7 @@ import path from 'path';
 import {
   applyAutoUpdate,
   AUTO_UPDATE_FORWARD_FIX_COMMAND,
+  ORPHANED_MARKER_FILENAME,
   autoUpdateFixCommand,
   readInterruptedAttemptInstall,
   writeOrphanedMarker,
@@ -1723,7 +1724,12 @@ describe('readInterruptedAttemptInstall', () => {
 
   /** The supervisor's own reading of the scratch install; gate 3 names the fix itself, so nothing else is read. */
   function readingDeps(install: ScratchInstall): { deps: InterruptedAttemptReadingDeps } {
-    return { deps: { readInstallVersions: () => readScratchInstallVersions(install) } };
+    return {
+      deps: {
+        readInstallVersions: () => readScratchInstallVersions(install),
+        readInstallShape: () => readClaudeMemInstallShape({ installedPluginsPath: install.installedPluginsFile, marketplaceDirectory: install.marketplaceRoot }),
+      },
+    };
   }
 
   /** Cut off after "Registering plugin", before "Setting up runtime": the target registered, its folders without dependencies. */
@@ -1755,6 +1761,27 @@ describe('readInterruptedAttemptInstall', () => {
       kind: 'half-switched',
       where: expect.stringContaining('the marketplace copy is incomplete: its package.json is 15.12.0, its plugin manifest missing or versionless, and its worker script missing'),
     });
+  });
+
+  it('retains the repair at the next check when the marketplace masks an incomplete registered cache', async () => {
+    const install = createScratchInstall();
+    writeCompleteInstall(install, PREVIOUS);
+    const registered = path.join(install.cacheRoot, PREVIOUS);
+    const { deps } = readingDeps(install);
+
+    for (const defect of ['dependencies', 'retired', 'missing']) {
+      writeCacheVersion(install, PREVIOUS, defect === 'dependencies' ? 'missing' : 'installed');
+      if (defect === 'retired') writeFileSync(path.join(registered, ORPHANED_MARKER_FILENAME), String(NOW));
+      if (defect === 'missing') rmSync(registered, { recursive: true });
+      expect(deps.readInstallVersions()).toEqual({
+        resolved: PREVIOUS, registered: { kind: 'read', versions: [PREVIOUS] }, marketplace: intactMarketplaceCopy(PREVIOUS),
+      });
+      expect(await readInterruptedAttemptInstall(versions, deps)).toMatchObject({
+        kind: 'half-switched', where: expect.stringContaining('the folder Claude Code loads claude-mem from'),
+      });
+    }
+    writeCacheVersion(install, PREVIOUS, 'installed');
+    expect(await readInterruptedAttemptInstall(versions, deps)).toMatchObject({ kind: 'on-previous-version' });
   });
 
   it('everything at the previous version, with no marketplace copy or one intact at another older version (a Claude Code clone): on the previous version', async () => {

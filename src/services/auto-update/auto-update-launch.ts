@@ -572,7 +572,10 @@ export function productionAutoUpdateApplyDeps(options: { port: number; logPath: 
  * here reads the database or npm.
  */
 export function workerInterruptedAttemptReader(): (attempt: { targetVersion: string; previousVersion: string }) => Promise<InterruptedAttemptInstall> {
-  return (attempt) => readInterruptedAttemptInstall(attempt, { readInstallVersions: () => readInstallVersions() });
+  return (attempt) => readInterruptedAttemptInstall(attempt, {
+    readInstallVersions: () => readInstallVersions(),
+    readInstallShape: readCurrentInstallShape,
+  });
 }
 
 /**

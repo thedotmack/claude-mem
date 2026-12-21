@@ -942,12 +942,10 @@ export type InterruptedAttemptInstall =
   | { kind: 'on-previous-version'; where: string }
   /** A version newer than the target is in place: another update moved the install on, so nothing of this attempt is left to fix. */
   | { kind: 'moved-past-target'; where: string; newerVersion: string }
-  /** Anything else: part of the target is in place and nothing proved the install works. */
+  /** Anything else: the installation is incomplete or the version readings disagree. */
   | { kind: 'half-switched'; where: string };
 
-export interface InterruptedAttemptReadingDeps {
-  readInstallVersions: () => InstallVersionsRead;
-}
+export type InterruptedAttemptReadingDeps = Pick<AutoUpdateApplyDeps, 'readInstallVersions' | 'readInstallShape'>;
 
 /**
  * Gate 3's reading (auto-update-check.ts) of an attempt whose supervisor
@@ -977,6 +975,11 @@ export async function readInterruptedAttemptInstall(
   const newerVersion = firstVersionNewerThan(versionsRead, attempt.targetVersion);
   if (newerVersion !== undefined) return { kind: 'moved-past-target', where, newerVersion };
   if (resolvesAndIsRegisteredOnlyAt(read, attempt.previousVersion) && marketplaceCopyHoldsNoneOf(read.marketplace, attempt.targetVersion)) {
+    // The marketplace can start the same version that Claude Code has
+    // registered even when the registered cache itself cannot load. Keep
+    // the startup warning when this check records the interrupted attempt.
+    const shape = deps.readInstallShape();
+    if (shape.kind === 'looks-half-written') return { kind: 'half-switched', where: `${where} However, ${shape.what}.` };
     return { kind: 'on-previous-version', where };
   }
   return { kind: 'half-switched', where };
