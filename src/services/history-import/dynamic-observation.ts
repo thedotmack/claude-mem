@@ -172,27 +172,33 @@ function selectedEvents(sources: ReturnType<typeof groupSources>, prior: MetaObs
 // standalone integers and common English number words, never a substring
 // of a date, decimal or identifier. Unit and relation still require judgment.
 const cardinals = 'zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty'.split(' ');
-const numberTokens = new RegExp('(?<![\\p{L}\\p{N}.-]|\\d,)(?:\\d+|' + cardinals.join('|') + ')(?![\\p{L}\\p{N}-]|[.,]\\d)', 'giu');
+const numberTokens = new RegExp(
+  '(?<![\\p{L}\\p{N}_./#-]|\\d[,:])(?:\\d{1,3}(?:,\\d{3})+|\\d+|' + cardinals.join('|') +
+  ')(?![\\p{L}\\p{N}_/-]|[.,:]\\d)', 'giu',
+);
 function amounts(text: string) {
-  return (text.toLowerCase().match(numberTokens) ?? []).map(token => /^\d/.test(token) ? Number(token) : cardinals.indexOf(token));
+  // Partitives and reciprocal pronouns are not explicit source totals.
+  const normalized = text.toLowerCase().replace(/\bone\s+(?:of|another)\b/gu, ' ');
+  return (normalized.match(numberTokens) ?? [])
+    .map(token => /^\d/.test(token) ? Number(token.replaceAll(',', '')) : cardinals.indexOf(token));
 }
 function mentionsQuantity(text: string, quantity: number) {
   return amounts(text).includes(quantity);
 }
 
-function unsupportedAmount(item: Finding, unit: string) {
+// Check every value independently, even when the question isn't a total.
+// A short exact quote might be a substring of a version or a larger number.
+// Saved findings have no quotes, so check against the scoped events already
+// loaded for access validation without sending them to the model again.
+function supportedAmounts(item: Finding | MetaObservation, originals: Map<number, Set<number>>) {
   const stated = amounts(item.text);
-  if (!stated.length) return false;
-  const quoted = new Set(item.evidence.flatMap(e => amounts(e.quote)));
-  if (!stated.some(n => quoted.has(n))) return true;
-  // An incidental identifier may be absent from a short exact quote. Check
-  // explicit unit-bearing amounts here and every selected quantity in synthesis.
-  const text = item.text.toLowerCase();
-  for (const token of text.matchAll(numberTokens)) {
-    if (text.slice(token.index + token[0].length).trimStart().startsWith(unit.toLowerCase()) &&
-        !quoted.has(amounts(token[0])[0])) return true;
+  if (!stated.length) return true;
+  if ('evidence' in item) {
+    const quotes = item.evidence.map(({ eventId, quote }) => ({ eventId, values: amounts(quote) }));
+    return stated.every(n => Number.isSafeInteger(n) &&
+      quotes.some(q => q.values.includes(n) && originals.get(q.eventId)?.has(n)));
   }
-  return false;
+  return stated.every(n => Number.isSafeInteger(n) && item.sourceEventIds.some(id => originals.get(id)?.has(n)));
 }
 
 function sumBySource(rows: z.infer<typeof quantities>, cited: Set<number>, findings: Finding[], filtered: boolean) {
@@ -232,7 +238,9 @@ export async function runDynamicObservation(input: {
     return observer.observe(system, JSON.stringify(data), z.toJSONSchema(schema));
   };
   const sources = groupSources(windows);
-  const prior = input.prior ?? [];
+  const originals = new Map(windows.flatMap(window => window.events.map(event =>
+    [event.eventId, new Set(amounts(event.text))] as const)));
+  const prior = (input.prior ?? []).filter(note => supportedAmounts(note, originals));
   const plan = decode(planSchema, await observe(PLAN, { question, sources, prior }, planSchema));
   const selected = selectedEvents(sources, prior, plan);
   const unique = new Map<string, Finding>();
@@ -253,7 +261,7 @@ export async function runDynamicObservation(input: {
     const raw = await observe(EXTRACT, { question, lens: plan.lens, sumUnit: plan.sumUnit, observations, events }, findingsSchema);
     for (const item of verify(raw, events, observations)) {
       // Prevent an invented amount becoming a trusted saved note on the next pass.
-      if (plan.sumUnit && unsupportedAmount(item, plan.sumUnit)) {
+      if (!supportedAmounts(item, originals)) {
         unsupportedQuantity = true;
         continue;
       }

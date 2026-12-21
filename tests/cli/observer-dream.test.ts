@@ -487,7 +487,10 @@ it('keeps cross-turn notes out of a narrower question and refuses out-of-range e
 });
 
 it('revisits an unrecorded turn for a total and withholds incomplete, duplicated or foreign quantities', async () => {
-  const first = readArchivedTurn(store.db, scope()).events[2].eventId;
+  saveArchivedTurn(store.db, { sessionDbId, promptNumber: 1, events: [
+    { role: 'tool_result', toolName: 'Connect', text: '1 connection failure' },
+  ] });
+  const first = readArchivedTurn(store.db, scope()).events[0].eventId;
   const prior = saveMetaObservation(store.db, { projects: ['builds'], text: '1 connection failure',
     sourceEventIds: [first], sourceObservationIds: [] });
   saveArchivedTurn(store.db, { sessionDbId, promptNumber: 2, events: [
@@ -550,4 +553,55 @@ it('withholds a total when a second tool result in the same turn has no finding'
     }));
   expect(await run('--dynamic', '--question', 'How many failures across all regions?', '--apply'))
     .toMatchObject({ answer: null, count: null });
+});
+
+it('checks every claimed amount before saving or reusing a finding, including non-count passes', async () => {
+  const quote = 'Attempt 1 saw 3 timeouts';
+  const text = 'Attempt 1 saw 19 timeouts';
+  saveArchivedTurn(store.db, { sessionDbId, promptNumber: 1, events: [{ role: 'tool_result', text: quote }] });
+  const { eventId } = readArchivedTurn(store.db, scope()).events[0];
+  args.push('--dynamic', '--apply', '--save', '--question');
+  for (const sumUnit of ['failures', null]) {
+    observe.mockResolvedValueOnce(JSON.stringify({ ...plan, sumUnit }))
+      .mockResolvedValueOnce(JSON.stringify([{ text, evidence: [{ eventId, quote }], sourceObservationIds: [] }]));
+    expect(await run(sumUnit ? 'How many failures?' : 'What happened?')).toMatchObject({
+      calls: 2, answer: null, count: null, findings: [], coverageComplete: false,
+    });
+    expect(readArchivedTurn(store.db, scope()).metaObservations).toEqual([]);
+  }
+
+  // An older note remains in storage but cannot stand in for the source.
+  const prior = saveMetaObservation(store.db, { projects: ['builds'], text, sourceEventIds: [eventId], sourceObservationIds: [] });
+  observe.mockImplementationOnce(async (_, json) => {
+    expect(JSON.parse(json).prior).toEqual([]);
+    return JSON.stringify({ ...plan, sumUnit: 'timeouts', revisitEventIds: [] });
+  }).mockResolvedValueOnce(JSON.stringify([{ text: quote, evidence: [{ eventId, quote }], sourceObservationIds: [] }]))
+    .mockResolvedValueOnce(JSON.stringify({ answer: 'Recovered', matched: [0], quantities: [{ eventId, quantity: 3, matched: [0] }] }));
+  expect(await run('How many timeouts?')).toMatchObject({ reusedIds: [], revisitedEventIds: [eventId], count: 3 });
+  expect(readArchivedTurn(store.db, scope()).metaObservations).toContainEqual(prior);
+});
+
+it('normalizes grouped integers while rejecting pieces of dates, decimals and identifiers', async () => {
+  const text = 'Build v0.7.9 processed 1,000 requests on 2026-03-19. Took 14.25 min. Queue JOB_23.';
+  saveArchivedTurn(store.db, { sessionDbId, promptNumber: 1, events: [{ role: 'tool_result', text }] });
+  const { eventId } = readArchivedTurn(store.db, scope()).events[0];
+  args.push('--dynamic', '--apply', '--save', '--question', 'How many requests?');
+  const generate = (quantity: number, quote: string) => {
+    observe.mockResolvedValueOnce(JSON.stringify({ ...plan, sumUnit: 'requests' }))
+      .mockResolvedValueOnce(JSON.stringify([{
+        text: 'Processed ' + quantity + ' requests', evidence: [{ eventId, quote }], sourceObservationIds: [],
+      }]));
+  };
+  for (const n of [7, 1, 19, 14, 25, 23]) {
+    generate(n, text);
+    expect(await run()).toMatchObject({ findings: [], count: null, coverageComplete: false });
+  }
+  generate(19, '19');
+  expect(await run()).toMatchObject({ findings: [], count: null, coverageComplete: false });
+  generate(1000, text);
+  observe.mockResolvedValueOnce(JSON.stringify({
+    answer: 'Processed', matched: [0], quantities: [{ eventId, quantity: 1000, matched: [0] }],
+  }));
+  expect(await run()).toMatchObject({ count: 1000, coverageComplete: true });
+  expect(readArchivedTurn(store.db, scope()).metaObservations).toHaveLength(1);
 });
