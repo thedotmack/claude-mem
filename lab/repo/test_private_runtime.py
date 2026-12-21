@@ -73,6 +73,7 @@ class PrivateRuntime(unittest.TestCase):
             (2 * DAY, 2, "add screenshots", {"Visual review": 1}),
         ]
         self.assertEqual(available([session], 2 * DAY, 1), {})
+        self.assertEqual(available([session], 3 * DAY, 1, {2: 3 * DAY}), {})
         self.assertEqual(available([session], 3 * DAY, 0), {})
         self.assertEqual(reevaluate(session, {"Visual review"}), {"Visual review"})
         self.assertFalse(reevaluate(list(reversed(session)), {"Visual review"}))

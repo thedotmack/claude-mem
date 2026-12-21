@@ -51,17 +51,24 @@ def episodes(m, patterns, all_roots, allowed_roots, until=2**62):
     return sorted(groups.values(), key=lambda rows: rows[0][:2])
 
 
-def available(sessions, at, limit):
+def available(sessions, at, limit, received=None):
     """Only earlier prompts from different sessions, including partially observed sessions."""
     rows = defaultdict(list)
     if not limit:
         return rows
-    valid = [s for s in sessions if s[0][0] < at][-limit:]
+    received = received or {}
+    valid = [
+        s
+        for s in sessions
+        if s[0][0] < at and any(max(t, received.get(pid, 0)) < at for t, pid, _, _ in s)
+    ][-limit:]
     for session in valid:
         sid = session[0][1]
         for t, pid, _, signals_in_turn in session:
             if t >= at:
                 break
+            if received.get(pid, 0) >= at:
+                continue
             for label, sign in signals_in_turn.items():
                 rows[label].append((sid, t, pid, sign))
     return rows
@@ -79,7 +86,7 @@ def reevaluate(rows, history):
     return issued
 
 
-def evaluate(sessions):
+def evaluate(sessions, received=None):
     """One initial eligible request per session. Later requests label that session only."""
     results = {k: Counter() for k in WINDOWS}
     seen = set()
@@ -103,7 +110,7 @@ def evaluate(sessions):
             score["followups"] += 1
             score["later_requests"] += len(positive)
             score["later_contrary"] += len(contrary)
-            history = available(sessions[:i], at, limit)
+            history = available(sessions[:i], at, limit, received)
             supported = {
                 k
                 for k, v in preference_summary(history, {}, at).items()
@@ -124,10 +131,17 @@ def evaluate(sessions):
             score["later_same"] += len(candidate & positive)
             score["later_opposite"] += len(candidate & contrary)
             score["unresolved"] += len(candidate - positive - contrary)
-            earlier = [s for s in sessions[:i] if s[-1][0] < at]
+            earlier = [
+                s
+                for s in sessions[:i]
+                if s[-1][0] < at
+                and (
+                    not received or all(received.get(pid, 0) < at for _, pid, _, _ in s)
+                )
+            ]
             if len(earlier) >= 100:
                 cohort = earlier[-100:][:limit]
-                cumulative = available(cohort, at, limit)
+                cumulative = available(cohort, at, limit, received)
                 valid = {
                     k
                     for k, v in preference_summary(cumulative, {}, at).items()
@@ -160,7 +174,20 @@ def run(until):
     with closing(memory()) as m:
         m.execute("begin")
         sessions = episodes(m, patterns, allowed | blocked, allowed, until)
-        print(json.dumps({"sessions": len(sessions), "windows": evaluate(sessions)}))
+        received = dict(
+            m.execute(
+                "select id,synced_at from user_prompts where synced_at>created_at_epoch"
+            )
+        )
+        print(
+            json.dumps(
+                {
+                    "sessions": len(sessions),
+                    "windows": evaluate(sessions),
+                    "sync_sensitivity": evaluate(sessions, received),
+                }
+            )
+        )
 
 
 if __name__ == "__main__":
