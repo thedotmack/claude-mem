@@ -200,6 +200,8 @@ import { OpenAICompatProvider } from './worker/OpenAICompatProvider.js';
 import { getSelectedProvider } from './worker/provider-dispatch.js';
 import { CodexProvider } from './worker/CodexProvider.js';
 import { ClassifiedProviderError, isClassified, type ProviderErrorClass } from './worker/provider-errors.js';
+import { canAttemptClaudeCliSelfHeal, recordClaudeCliSelfHealAttempt, claudeCliSelfHealAttemptsInWindow, SELF_HEAL_MAX_ATTEMPTS } from './worker/stale-spawn-recovery.js';
+import { isClaudeExecutableUnspawnable } from '../shared/find-claude-executable.js';
 import { PaginationHelper } from './worker/PaginationHelper.js';
 import { SettingsManager } from './worker/SettingsManager.js';
 import { SearchManager } from './worker/SearchManager.js';
@@ -388,6 +390,7 @@ export class WorkerService implements WorkerRef {
   /** Boot progress streamed on GET /api/ready (starting → db_ready → routes_ready → ready | failed). */
   readonly initPhaseTracker = new InitPhaseTracker();
   private isShuttingDown: boolean = false;
+  private claudeSelfHealTriggered: boolean = false;
   private bootWatchdog: ReturnType<typeof setTimeout> | null = null;
   private initWatchdogTimer: ReturnType<typeof setInterval> | null = null;
   private initWatchdogStartedAt: number = 0;
@@ -1624,7 +1627,7 @@ export class WorkerService implements WorkerRef {
           completionHandler: this.completionHandler,
           ensureGeneratorRunning: (sessionDbId, source) =>
             this.sessionRoutes ? this.sessionRoutes.ensureGeneratorRunning(sessionDbId, source) : Promise.resolve(),
-          maybeSelfHealStaleClaudeSpawn: () => false,
+          maybeSelfHealStaleClaudeSpawn: (error, source, id) => this.maybeSelfHealStaleClaudeSpawn(error, source, id),
         },
       });
       // SessionStore has finished its Layer 3 migrations. Freeze only the
@@ -1942,6 +1945,40 @@ export class WorkerService implements WorkerRef {
     await this.completionHandler.finalizeSession(sessionDbId);
 
     this.sessionManager.removeSessionImmediate(sessionDbId);
+  }
+
+  /** Mirrors SessionRoutes.maybeSelfHealStaleClaudeSpawn for observer-recovery sessions. */
+  maybeSelfHealStaleClaudeSpawn(error: unknown, source: string, sessionDbId: number): boolean {
+    const cause = isClassified(error) ? (error as ClassifiedProviderError).cause : undefined;
+    const unspawnable = isClaudeExecutableUnspawnable(error) || isClaudeExecutableUnspawnable(cause);
+    if (!unspawnable) return false;
+
+    // Restart already scheduled by an earlier session in this process — the
+    // successor will re-resolve the CLI; do not record another attempt.
+    if (this.claudeSelfHealTriggered) return true;
+
+    if (!canAttemptClaudeCliSelfHeal()) {
+      logger.warn('OBSERVER-RECOVERY', 'Claude CLI present but unspawnable; self-heal restart budget exhausted — leaving in setup_required', {
+        sessionId: sessionDbId,
+        source,
+        attemptsInWindow: claudeCliSelfHealAttemptsInWindow(),
+        maxAttempts: SELF_HEAL_MAX_ATTEMPTS,
+      });
+      return false;
+    }
+
+    const attempt = recordClaudeCliSelfHealAttempt();
+    logger.warn('OBSERVER-RECOVERY', 'Claude CLI present on disk but unspawnable from this worker (stale process after CLI auto-update) — self-restarting to recover', {
+      sessionId: sessionDbId,
+      source,
+      selfHealAttempt: attempt,
+      maxAttempts: SELF_HEAL_MAX_ATTEMPTS,
+    });
+    this.claudeSelfHealTriggered = true;
+    // A shutdown already in flight owns the exit: ending the process here would cut its drain and successor spawn.
+    if (this.shutdownInProgress) return true;
+    void runThenExitWorkerProcess(() => this.shutdown('restart'));
+    return true;
   }
 
   /** True once a shutdown sequence has started; its caller owns the process exit. */
