@@ -250,6 +250,7 @@ def context(c, cfg, request):
         )
         try:
             with closing(memory()) as m:
+                m.execute("begin")
                 return packet(*arguments, m=m, origin=origin)
         except sqlite3.Error:
             return packet(*arguments, origin=origin)
@@ -419,7 +420,7 @@ def preview_only(cfg):
 
 
 def refresh_personal(c, cfg, selected, patterns):
-    from episodes import reconcile
+    from episodes import reconcile, request_revision
     from profile_graph import read_choices
 
     if cfg.get("ranking") != "continuity" or not (
@@ -429,17 +430,22 @@ def refresh_personal(c, cfg, selected, patterns):
     try:
         with closing(memory()) as m:
             m.execute("begin")
+            now = int(time.time() * 1000)
             result = reconcile(
                 c,
                 m,
                 selected,
-                int(time.time() * 1000),
+                now,
                 lambda path: not denied(path, patterns),
                 choices=read_choices(PROFILE),
                 parent_history=cfg.get("parent_history", False),
                 active=lambda: cfg == settings() and patterns == exclusions(),
             )
             if result is not None:
+                if cfg.get("watch") and cfg.get("profile"):
+                    result["request_revision"] = request_revision(
+                        c, m, selected, lambda path: not denied(path, patterns), now
+                    )
                 result["with_indexed_files"] = c.execute("""select count(*) from (
                     select distinct e.root,e.obs from episode_paths e join files using(root,path))""").fetchone()[0]
             return result
@@ -711,6 +717,8 @@ def watch_workspace(c, cfg, selected, patterns, marker):
                     if (
                         episodes.get("updated")
                         or episodes.get("pruned")
+                        or episodes.get("request_revision")
+                        != prior.get("request_revision")
                         or episodes.get("state") != prior.get("state")
                     ):
                         changed()

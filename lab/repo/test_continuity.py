@@ -546,6 +546,21 @@ class Continuity(unittest.TestCase):
         )
         self.assertNotIn(key, self.packet(q))
 
+    def test_pending_correction_from_same_checkout_subdirectory(self):
+        with profile_graph.database(self.directory) as c, c:
+            profile_graph.review(c, "Visual review", "confirm", self.now - 100)
+        self.m.execute(
+            "insert into sdk_sessions values(8,'other','s8','demo',?,'claude',?)",
+            (str(self.repo / "src"), self.now - 80),
+        )
+        self.m.execute(
+            "insert into user_prompts values(8,8,'skip screenshots','',?)",
+            (self.now - 50,),
+        )
+        self.assertNotIn(
+            "User-confirmed preference", self.packet("Improve the dashboard design")
+        )
+
     def test_suggested_prompts_each_match_one_saved_preference(self):
         key = "User-confirmed preference"
         from practice import PRACTICES, requested_work
@@ -813,6 +828,48 @@ workspace.cli(["setup"])
             self.assertFalse(callbacks["active"]())
             tick()
         self.assertEqual(json.loads(view.read_text())["profile"], updated)
+
+    def test_watcher_rechecks_corrections_without_an_observation(self):
+        tick = self.watcher(parent_history=True)["tick"]
+        view = workspace.PROFILE / "viewer.json"
+        before = json.loads(view.read_text())["profile"]
+        stamp = before["asOf"]
+        with profile_graph.database(workspace.PROFILE) as g, g:
+            profile_graph.review(g, "Visual review", "confirm", stamp)
+        # Parent history allows unambiguous file records only, never its prompts.
+        with self.writer:
+            self.writer.execute(
+                "insert into sdk_sessions values(9,'parent','s9','demo',?,'claude',?)",
+                (str(self.home), stamp),
+            )
+            self.writer.executemany(
+                "insert into user_prompts values(?,?,?,?,?)",
+                [
+                    (4, 9, "skip screenshots", None, stamp),
+                    (5, 1, "skip screenshots", "agent", stamp),
+                ],
+            )
+        tick()
+        self.assertEqual(json.loads(view.read_text())["profile"], before)
+        time.sleep(0.005)
+        with self.writer:
+            self.writer.execute(
+                "insert into user_prompts values(6,1,'skip screenshots','',?)",
+                (stamp + 1,),
+            )
+        tick()
+        updated = json.loads(view.read_text())["profile"]
+        choice = updated["graph"]["preferences"]["Visual review"]
+        self.assertTrue(choice["paused"])
+        self.assertEqual(choice["conflicts"], ["6"])
+        self.assertEqual(updated["fileHistory"], before["fileHistory"])
+        self.assertNotIn("skip screenshots", workspace.STATE.read_text())
+        with self.writer:
+            self.writer.execute("delete from user_prompts where id=6")
+        tick()
+        reset = json.loads(view.read_text())["profile"]
+        self.assertEqual(reset["graph"]["preferences"]["Visual review"]["counter"], 0)
+        self.assertNotIn("p6", reset["citations"])
 
     def test_watcher_batches_edits_and_detects_cached_paths_deletions_and_commits(self):
         callbacks = self.watcher(ranking="paths", profile_history=False, file_map=True)

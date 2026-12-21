@@ -10,7 +10,7 @@ from contextlib import closing
 from pathlib import Path
 
 from affinity import related
-from episodes import SENSITIVE, anchors, resume, retrieve
+from episodes import SENSITIVE, anchors, prompt_checkout, resume, retrieve
 from lessons import eligible as eligible_title
 from lessons import entries
 from postings import terms
@@ -43,7 +43,7 @@ def permitted_prompt(q):
     )
 
 
-def pending_conflict(m, label, root, after, now):
+def pending_conflict(m, label, root, after, now, *, index, permitted):
     """Veto only. Never learn a new preference on a blocking prompt path.
 
     Inspect bounded recent requests from the active checkout while waiting for
@@ -51,31 +51,38 @@ def pending_conflict(m, label, root, after, now):
     """
     if m is None:
         return True
-    from attribution import evaluation
-    from personal import SENSITIVE, short_request
+    from personal import short_request
 
+    # Start with the short time window. Never enumerate the entire checkout
+    # history on the prompt path. Read text only for verified session folders.
+    checkout = prompt_checkout(index, permitted)
+    ids = []
     rows = m.execute(
-        """select substr(p.prompt_text,1,601),s.project from user_prompts p
-            join sdk_sessions s on s.id=p.session_db_id
+        """select p.id,s.cwd,s.project from user_prompts p
+            cross join sdk_sessions s on s.id=p.session_db_id
             where p.created_at_epoch>? and p.created_at_epoch<=?
-            and coalesce(p.submitted_by_agent_id,'')='' and s.cwd=?
-            order by p.created_at_epoch desc limit 33""",
-        (after, now, root),
+            and coalesce(p.submitted_by_agent_id,'')=''
+            and (s.cwd=? or (s.cwd>=? and s.cwd<?))
+            order by p.created_at_epoch desc limit 65""",
+        (after, now, root, root + "/", root + "0"),
     )
-    for i, (text, project) in enumerate(rows):
-        if i == 32:
+    for i, (pid, folder, project) in enumerate(rows):
+        if checkout(folder, project) == root:
+            ids.append(pid)
+        if i == 64 or len(ids) > 32:
             return True
-        if (
-            not evaluation(project, root)
-            and not SENSITIVE.search(project or "")
-            and short_request(text)
-            and signals(text).get(label) == -1
-        ):
+    if not ids:
+        return False
+    for (text,) in m.execute(
+        "select substr(prompt_text,1,601) from user_prompts where id in (select value from json_each(?))",
+        (json.dumps(ids),),
+    ):
+        if short_request(text) and signals(text).get(label) == -1:
             return True
     return False
 
 
-def reviewed(directory, prompt, now, m, root, *, focused):
+def reviewed(directory, prompt, now, m, root, *, focused, index, permitted):
     """Only a user-reviewed, task-relevant workspace choice, never arbitrary prose."""
     path = directory / "profile.sqlite"
     if not path.is_file() or path.resolve() != path:
@@ -106,7 +113,9 @@ def reviewed(directory, prompt, now, m, root, *, focused):
                     "select value from metadata where key='refresh'"
                 ).fetchone()
                 since = max(choice["at"], int(last[0]) if last else 0)
-                if since > now or pending_conflict(m, label, root, since, now):
+                if since > now or pending_conflict(
+                    m, label, root, since, now, index=index, permitted=permitted
+                ):
                     continue
                 return label, PRACTICES[label].suggestion
     except (ValueError, sqlite3.Error):
@@ -215,7 +224,16 @@ def packet(
         choice = (
             None
             if origin
-            else reviewed(directory, q, now, m, idx.root, focused=bool(focused))
+            else reviewed(
+                directory,
+                q,
+                now,
+                m,
+                idx.root,
+                focused=bool(focused),
+                index=c,
+                permitted=permitted,
+            )
         )
         if choice and receipt(choice[1]) not in seen:
             add("User-confirmed preference", choice[1])

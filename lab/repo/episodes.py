@@ -133,6 +133,55 @@ def candidates(m, allowed, selected, parents, obs):
         yield "id", oids[i : i + 350]
 
 
+def prompt_checkout(c, permitted):
+    """Direct checkout sessions only. Parent observations grant no prompt access."""
+    from personal import SENSITIVE as private_source
+
+    known = {r for (r,) in c.execute("select root from projects")}
+
+    @lru_cache(maxsize=2048)
+    def match(folder, project):
+        path = recorded_path(None, folder)
+        if not path or evaluation(project, path):
+            return None
+        for value in (path, project or ""):
+            if (
+                SENSITIVE.search(value)
+                or private_source.search(value)
+                or not permitted(value)
+            ):
+                return None
+        return locate(path, known)
+
+    return match
+
+
+def request_revision(c, m, selected, permitted, now):
+    """Cheap watcher hint over local row metadata. Never fingerprint prompt text."""
+    checkout = prompt_checkout(c, permitted)
+    ids = set()
+    for root in selected:
+        # Use the cwd index to include subdirectories, then check the nearest
+        # known checkout. A sibling with a common prefix is never a descendant.
+        for sid, folder, project in m.execute(
+            """select id,cwd,project from sdk_sessions
+               where cwd=? or (cwd>=? and cwd<?)""",
+            (root, root + "/", root + "0"),
+        ):
+            if checkout(folder, project) == root:
+                ids.add(sid)
+    columns = {r[1] for r in m.execute("pragma table_info(user_prompts)")}
+    sync = "max(sync_rev)" if "sync_rev" in columns else "null"
+    revision = m.execute(
+        f"""select session_db_id,count(*),max(id),max(created_at_epoch),{sync}
+            from user_prompts where session_db_id in (select value from json_each(?))
+              and coalesce(submitted_by_agent_id,'')='' and created_at_epoch<=?
+            group by session_db_id order by session_db_id""",
+        (json.dumps(sorted(ids)), now),
+    )
+    return identifier("request-state", list(revision))
+
+
 def records(
     m, now, checkouts, permitted, *, obs=None, selected=None, parent_history=False
 ):
