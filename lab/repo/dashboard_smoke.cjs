@@ -386,7 +386,16 @@ async function verify(browser, width, bundle) {
     await page.waitForSelector("nav [data-tab=Resume][aria-current=page]");
     assert.deepEqual(explicit, ["portfolio", "portfolio", "workspace"]);
     assert.equal(reads, 9);
+    // A stale record is still inspectable, without a misleading pin action.
     const [fixture] = snapshot.profile.projects;
+    fixture.pendingFiles = fixture.matchedFiles.map(([id]) => id);
+    for (const id of fixture.pendingFiles) snapshot.profile.citations["o"+id].pending = true;
+    await page.click(".mem-toolbar button");
+    await page.locator("#pinPanel").filter({hasText:"waiting for the recall index"}).waitFor();
+    assert.equal(await page.locator("#pinExample").count(), 0);
+    await tab("Projects");
+    assert.equal(await page.locator('[data-state="pin"]').count(), 0);
+    assert.ok(await page.locator('#detail [data-state="hide"]').count() > 0);
     const linked = { ...fixture, private: true, scope: "local", requestSessions: 2 };
     portfolio = {
       ...snapshot.profile,
@@ -438,7 +447,7 @@ async function verify(browser, width, bundle) {
     await tab("Files");
     await page.locator("#fileMatches button").first().click();
     assert.equal(await page.locator('#fileCard [data-cite="o1"]').count(), 0);
-    assert.equal(reads, 10);
+    assert.equal(reads, 11);
     assert.equal(edits.length, 4);
   }
   assert.deepEqual(errors, []);

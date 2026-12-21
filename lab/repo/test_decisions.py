@@ -308,6 +308,7 @@ class DecisionEvidence(unittest.TestCase):
             build(decision_notes=True, titles=True, use_memory=False)
 
     def test_report_flag_and_cli_retraction(self):
+        import fcntl
         import os
         import subprocess
         import sys
@@ -399,7 +400,29 @@ class DecisionEvidence(unittest.TestCase):
             ]
             with self.assertRaises(subprocess.CalledProcessError):
                 run("dashboard", "--workspace", "--decision-notes")
+            # A concurrent watcher owns the index. Keep the record inspectable
+            # but reject a pin until a refresh has brought that source across.
+            with (home / "reports" / "workspace.lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                run(*dashboard)
+                stale = json.loads(report.with_name("viewer.json").read_text())[
+                    "profile"
+                ]
+                self.assertEqual(stale["fileHistory"]["pending"], 3)
+                self.assertTrue(stale["citations"]["o1"]["pending"])
+                with self.assertRaises(subprocess.CalledProcessError):
+                    run("evidence", "pin", "1", "--workspace")
+            config = home / "reports" / "workspace.json"
+            before = config.read_bytes()
             run(*dashboard)
+            caught_up = json.loads(report.with_name("viewer.json").read_text())[
+                "profile"
+            ]
+            self.assertEqual(caught_up["fileHistory"]["pending"], 0)
+            self.assertNotIn("pending", caught_up["citations"]["o1"])
+            run("evidence", "pin", "1", "--workspace")
+            run("evidence", "reset", "1", "--workspace")
+            self.assertEqual(config.read_bytes(), before)
             self.assertNotIn(WHY, report.read_text())
             dashboard.append("--decision-notes")
             run(*dashboard)
@@ -420,6 +443,7 @@ class DecisionEvidence(unittest.TestCase):
                 )
             run("evidence", "hide", "1", "--workspace")
             run(*dashboard)
+            self.assertEqual(config.read_bytes(), before)
             self.assertNotIn(WHY, report.read_text())
             self.assertNotIn(TITLE, report.read_text())
             run("dashboard", "--forget", "--workspace")

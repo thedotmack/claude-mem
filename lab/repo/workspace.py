@@ -442,6 +442,33 @@ def refresh_personal(c, cfg, selected, patterns):
         raise
 
 
+def prepare_dashboard(cfg):
+    """Catch up local history before an explicit rebuild when no watcher owns it."""
+    if cfg.get("ranking") != "continuity" or not (
+        preview_only(cfg) or (cfg.get("memory") and cfg.get("recall"))
+    ):
+        return
+    with (HOME / "workspace.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return  # The profile will label any source still awaiting the watcher.
+        if cfg != settings():
+            raise ValueError("Workspace changed before profile refresh")
+        patterns = exclusions()
+        with closing(db()) as c:
+            selected = {
+                root
+                for (root,) in c.execute("select root from projects")
+                if permitted(root, cfg, patterns)
+            }
+            result = refresh_personal(c, cfg, selected, patterns)
+        if result is not None and cfg == settings() and STATE.is_file():
+            report = json.loads(STATE.read_text())
+            if report.get("generation") == cfg.get("generation"):
+                save(STATE, dict(report, episodes=result, learned=int(time.time())))
+
+
 def prune_personal(c, selected):
     """The test and episode indexes are derived. Preserve explicit lessons and source indexes."""
     with c:

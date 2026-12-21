@@ -396,6 +396,8 @@ def citations(c, projects, stats, routes=None):
         for ref, _, path, role, via, at in p.get("matchedFiles", []):
             item = entry("o", ref)
             item.update(file=path, role=role, via=via, at=at, editable=True)
+            if ref in p.get("pendingFiles", ()):
+                item["pending"] = True
             connect(item, "projects", i)
         for _, _, _, ref, *_ in p.get("sharedHistory", []):
             entry("o", ref)

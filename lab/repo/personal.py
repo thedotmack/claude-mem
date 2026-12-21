@@ -1134,6 +1134,7 @@ def workspace_history(
     dates = defaultdict(set)
     nodes = {}
     maps = local_maps(projects, representatives)
+    waiting = set()
     latest = int(time.time() * 1000)
     for row in episodes.records(
         m, latest, known, permitted, selected=set(roots), parent_history=parents
@@ -1144,11 +1145,19 @@ def workspace_history(
         i = roots[r]
         item = projects[i]
         via = "checkout" if Path(cwd).is_relative_to(r) else "parent"
+        # A profile and the prompt index are separate snapshots. Keep an
+        # unindexed source readable, but do not issue a pin proof for it.
+        ready = c.execute(
+            "select 1 from episodes where root=? and obs=? and fingerprint=? and at=? and session=?",
+            (r, oid, fp, at, session),
+        ).fetchone()
         for path, role in episodes.links(row, known, permitted).items():
             if not c.execute(
                 "select 1 from files where root=? and path=?", (r, path)
             ).fetchone():
                 continue
+            if not ready:
+                waiting.add(oid)
             seen[i].add(oid)
             per_project[i].add(session)
             per_role[role].add(oid)
@@ -1168,7 +1177,7 @@ def workspace_history(
                 file,
                 session,
                 at,
-                basis=via + "/" + fp,
+                basis=via + "/" + (fp if ready else "pending"),
             )
             item.setdefault("matchedFiles", []).append(
                 [oid, date(at), path, role, via, at]
@@ -1196,6 +1205,9 @@ def workspace_history(
                 break
             keep[row[0]] = row
         item["matchedFiles"] = sorted(keep.values(), key=lambda x: -x[-1])
+        pending = sorted(waiting.intersection(keep))
+        if pending:
+            item["pendingFiles"] = pending
     if checks:
         for root, i in roots.items():
             project = projects[i]
@@ -1230,6 +1242,7 @@ def workspace_history(
 
     return {
         "records": len(set().union(*seen.values())),
+        "pending": len(waiting),
         "parent": len(set().union(*linked.values())),
         "sessions": len(per_session),
         "projects": len(seen),
@@ -1766,6 +1779,10 @@ def main(args=()):
     if not (HOME / "map.sqlite").is_file():
         parser.error("Wait for the first local index")
     directory = DEST / "workspace" if local else DEST
+    if local:
+        from workspace import prepare_dashboard
+
+        prepare_dashboard(cfg)
     data = build(
         local,
         folders if local else None,

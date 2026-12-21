@@ -472,6 +472,8 @@ lab/repo/run deepwiki evidence list --workspace
 
 From within an enrolled checkout, use `claude-mem deepwiki preview` and enter a prompt on standard input. Try “Continue where we left off.” It can reference a pinned record from that checkout, subject to the current file, source fingerprint, scope and 180-day history limit. Without an eligible pin the generic request abstains. If a decision on that same file is still current and was explicitly saved with `--prompt-safe`, the packet can also include its rationale. Pinning never approves new text for sharing. The preview uses a fresh identity and the current continuity policy. It neither registers a trial session nor advances the live duplicate filter. The real hook also respects privacy, timeouts, its current session, visible paths and pause state.
 
+When you rebuild a local profile in continuity mode, the index catches up with authorized history first. If a background scan is still running, you can inspect new records while they wait for the recall index. Pin becomes available after the next successful update and profile rebuild. Automatic recall stays off in preview mode.
+
 Use `deepwiki evidence hide ID --workspace`, `pin ID --workspace` or `reset ID --workspace` to change one choice. Use the numeric observation ID from the workspace report. Only a file-linked workspace record can be pinned. Hiding withholds the episode immediately from this retrieval path. A refresh prunes derived links and rebuilds the display. Resetting a hidden record can require a refresh to reindex its source. Other retrieval mechanisms and source history are unchanged. The portfolio profile has its own hide and reset choices without `--workspace`.
 
 ### What wider indexing adds

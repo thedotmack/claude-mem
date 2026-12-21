@@ -1111,7 +1111,11 @@ export function mountProfile(root, D, options = {}) {
         (inspectable && D.citations?.["o" + id]
           ? cite("o" + id, "Inspect #" + id)
           : "") +
-        (pinnable && D.localOnly && editable ? button("pin", "Pin for next session") : "") +
+        (pinnable && D.localOnly && editable
+          ? D.citations?.["o" + id]?.pending
+            ? "<small>Waiting for the recall index. Rebuild the local profile after the next update to pin this record.</small>"
+            : button("pin", "Pin for next session")
+          : "") +
         (editable ? button("hide", "Hide record") : "") +
         button("reset", "Reset") +
         '<p data-choice="' + id + '" aria-live="polite">' +
@@ -2672,7 +2676,7 @@ export function mountProfile(root, D, options = {}) {
         return (
           Number.isSafeInteger(id) &&
           id > 0 &&
-          source?.editable &&
+          source?.editable && !source.pending &&
           source.via &&
           source.at === at &&
           source.projects?.includes(resumeIndex) &&
@@ -2681,6 +2685,9 @@ export function mountProfile(root, D, options = {}) {
       });
       const title =
         '<div class="tag">Fresh session · File pin</div><h2>“Continue where we left off.”</h2>';
+      const pending = project.pendingFiles?.length
+        ? " Some records are waiting for the recall index and cannot be pinned yet."
+        : "";
       const mode =
         options.delivery === "preview"
           ? "Local preview only. Automatic recall is off."
@@ -2694,7 +2701,8 @@ export function mountProfile(root, D, options = {}) {
             title +
               "<p>" +
               mode +
-              " There is no file-linked example for this selection. Use a draft below if you want to choose other evidence.</p>",
+              (pending || " There is no file-linked example for this selection.") +
+              " Use a draft below if you want to choose other evidence.</p>",
           ),
         );
         return;
@@ -2724,7 +2732,7 @@ export function mountProfile(root, D, options = {}) {
         "</select></label></div>";
       const status =
         "<p>" +
-        mode +
+        mode + pending +
         " " +
         (!Object.values(D.recordChoices || {}).some((v) => v.action === "pin")
           ? "No pin is saved. The request alone supplies no file from this feature."
