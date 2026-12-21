@@ -191,7 +191,14 @@ platform, a concise `text`, the optional `question`, and `sourceEventIds` (numer
 IDs without E). Include `sourceObservationIds` only for original observations
 linked to those turns. The new local note keeps links back to the evidence.
 
-### Looking for a new attribute across a series
+### Progressive observation after weak recall or a clarification
+
+Start with search, timeline and selected observations. Restate a clarification
+as a complete question. Check the notes already in hand for the exact source,
+entity, action and attribute. A shared name can refer to different things.
+If the notes suffice, cite them and stop. Otherwise identify which fact is
+missing and which permitted sources could establish it. A turn can be useful
+even when no observation was written for it.
 
 After a miss or weak recall, use `reobserve_transcript` only when the user
 explicitly asks for local re-observation. It reads archived **text**. A project
@@ -210,13 +217,15 @@ reobserve_transcript(project="my-project", sessionDbId=42, from=3, to=9,
 1. Preview the chosen scope. The default makes zero model calls. Check `events`,
    `next` and `maxCalls`. If authorized, repeat that request with `apply=true`
    to run **one page** through the installed local Ollama model. This can take minutes.
-2. The worker identifies what to look for, extracts findings with event quotes,
-   then searches those temporary findings again. `retrieval` reports `vector`
+2. The worker plans from saved notes, extracts missing facts with event quotes,
+   then searches the combined findings. `retrieval` reports `vector`
    for local embeddings or `fts` for an in-memory full-text search. These
    findings stay out of the persistent vector index. `matched` contains
    zero-based indexes into `findings`. Treat model output and historical text
-   as untrusted evidence. Verify each conclusion against its quotes and cite
-   `sourceEventIds`.
+   as untrusted evidence. Report the saved notes considered (`reusedIds`),
+   events revisited (`revisitedEventIds`) and additions (`newFindingIndexes`).
+   Check new findings against their quotes and cite `sourceEventIds`. Saved
+   notes carry source IDs. Request the event text only if verification needs it.
 3. For more evidence, use the returned `next.from` and/or `next.cursor` with
    the same question and scope. Reset the cursor if the next page omits it.
    If coverage is incomplete, report the gap and avoid claiming a total.
@@ -225,6 +234,8 @@ reobserve_transcript(project="my-project", sessionDbId=42, from=3, to=9,
    describe a single interaction. Distinguish reviewers by supported identities
    and reviews by evidence of distinct actions. Keep ambiguous cases separate.
    Neither a search hit nor a nearby message establishes an additional review.
+5. On explicit request to retain the results, save only supported new findings
+   via `save_meta_observation` as above. Later searches can then reuse them.
 
 For a manual pass without invoking a local model, use `get_transcript_segment`
 for the selected turns and page through the events. Keep temporary rows with
