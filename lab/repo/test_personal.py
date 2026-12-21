@@ -53,7 +53,9 @@ class Profile(unittest.TestCase):
             {"digests": {"too_common": "c", **({"x": "a"} if i < 2 else {})}}
             for i in range(9)
         ]
-        self.assertEqual(p.connect(ps), 1)
+        matches = {}
+        self.assertEqual(p.connect(ps, matches), 1)
+        self.assertEqual(matches, {(0, "a"): [(1, "a")], (1, "a"): [(0, "a")]})
         self.assertEqual(ps[0]["links"], [[1, 1, [("a", "a")]]])
         self.assertEqual(ps[1]["links"][0][0], 0)
         self.assertTrue(all("digests" not in x for x in ps))
@@ -92,7 +94,19 @@ insert into tool_uses values(1,'Bash','{"command":"bun test PRIVATE_TEXT"}','/co
             }
             for _ in range(2)
         ]
-        d = p.gather(m, projects, {"/code": 0, "/code/child": 1}, {"/code/blocked"}, [])
+        d = p.gather(
+            m,
+            projects,
+            {"/code": 0, "/code/child": 1},
+            {"/code/blocked"},
+            [],
+            shared={(1, "code"): [(0, "peer.py")], (0, "data"): [(1, "private.py")]},
+        )
+        self.assertEqual(projects[0]["sharedHistoryCount"], 1)
+        self.assertEqual(
+            projects[0]["sharedHistory"][0][0:4], [1, "code", "peer.py", 1]
+        )
+        self.assertNotIn("sharedHistory", projects[1])
         self.assertEqual((d["observations"], d["attributed"], d["linked"]), (2, 2, 1))
         self.assertEqual(projects[0]["observations"], 1)
         self.assertEqual(projects[1]["direct"], 1)

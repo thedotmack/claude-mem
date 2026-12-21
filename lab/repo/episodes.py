@@ -160,14 +160,16 @@ def records(
         )
     allowed = {}
     duplicates = set()
+    seen_mid = set()
     parents = set()
     if parent_history and selected:
         # Never attribute a session by its ancestor folder alone. An observation
         # must identify an enrolled child with every one of its file references.
         parents = {str(p) for r in selected for p in Path(r).parents if p.parent != p}
     for mid, sid, cwd, project in sessions:
-        if mid in allowed:
+        if mid in seen_mid:
             duplicates.add(mid)
+        seen_mid.add(mid)
         root = match(cwd)
         if (
             (
@@ -218,7 +220,7 @@ def records(
                 or SENSITIVE.search(title)
             ):
                 continue
-            if cwd in parents and root not in selected:
+            if cwd in parents:
                 references = paths(reads) + paths(edits)
                 if (
                     not references
@@ -282,6 +284,7 @@ def reconcile(
     now,
     permitted=lambda path: True,
     *,
+    choices=None,
     active=lambda: True,
     parent_history=False,
 ):
@@ -297,7 +300,7 @@ def reconcile(
         m, now, known, permitted, selected=selected, parent_history=parent_history
     ):
         r, oid, fp, sid, at, title, *_ = row
-        if r not in selected:
+        if r not in selected or (choices and choices.get((oid, at)) == "hide"):
             continue
         if existing.get((r, oid)) == fp:
             removed.discard((r, oid))
@@ -350,7 +353,16 @@ class Evidence:
 
 
 def retrieve(
-    c, m, idx, query, session, now, permitted=lambda path: True, *, parent_history=False
+    c,
+    m,
+    idx,
+    query,
+    session,
+    now,
+    permitted=lambda path: True,
+    *,
+    parent_history=False,
+    choices=None,
 ):
     """At most one vote per session and path. Read back live evidence before offering it."""
     words = tokens(query)
@@ -366,9 +378,11 @@ def retrieve(
        group by e.obs having count(*)>=2 order by count(*) desc,e.at desc,e.obs desc limit 24""",
         params,
     )
-    votes = defaultdict(dict)
+    supported = []
     checkouts = {r for (r,) in c.execute("select root from projects")}
     for oid, fp, sid, at, hits in candidates:
+        if choices and choices.get((oid, at)) == "hide":
+            continue
         source = next(
             records(
                 m,
@@ -388,11 +402,21 @@ def retrieve(
         for path, role in links(source, checkouts, permitted).items():
             if not idx.valid(path):
                 continue
-            weight = {"reference": 0.5, "edit": 1.4, "decision": 1.8}[role]
-            score = weight * min(5, hits) / (1 + (now - at) / (45 * DAY))
-            value = (score, at, oid, role, hits, title)
-            if value > votes[path].get(sid, ()):
-                votes[path][sid] = value
+            supported.append((path, role, hits, at, oid, sid, title))
+    return consolidate(supported, now)
+
+
+def consolidate(supported, now):
+    """Score verified historical candidates. Share the policy with retrospective evaluation."""
+    votes = defaultdict(dict)
+    for path, role, hits, at, oid, sid, title in supported:
+        if hits < 2 or not now - MAX_AGE < at < now:
+            continue
+        weight = {"reference": 0.5, "edit": 1.4, "decision": 1.8}[role]
+        score = weight * min(5, hits) / (1 + (now - at) / (45 * DAY))
+        value = (score, at, oid, role, hits, title)
+        if value > votes[path].get(sid, ()):
+            votes[path][sid] = value
     result = []
     for path, rows in votes.items():
         ordered = sorted(rows.values(), reverse=True)
@@ -402,3 +426,44 @@ def retrieve(
             continue
         result.append(Evidence(path, role, at, oid, len(rows), hits, score, title))
     return sorted(result, key=lambda v: (-v.score, -v.at, v.path))
+
+
+def resume(
+    c, m, idx, session, now, permitted, choices, proofs, *, parent_history=False
+):
+    """Resume an explicit user bookmark only if the underlying link still exists."""
+    if not session:
+        return
+    current = identifier("session", session)
+    known = {r for (r,) in c.execute("select root from projects")}
+    for (oid, at), action in list(choices.items()):
+        if action != "pin" or not now - MAX_AGE < at < now:
+            continue
+        saved = c.execute(
+            "select fingerprint from episodes where root=? and obs=? and session<>? and at=?",
+            (idx.root, oid, current, at),
+        ).fetchone()
+        if not saved or proofs.get(oid) != saved[0]:
+            continue
+        row = next(
+            records(
+                m,
+                now,
+                known,
+                permitted,
+                obs=oid,
+                selected={idx.root},
+                parent_history=parent_history,
+            ),
+            None,
+        )
+        if not row or row[:3] != (idx.root, oid, saved[0]) or row[4] != at:
+            continue
+        verified = links(row, known, permitted)
+        priority = {"decision": 0, "edit": 1, "reference": 2}
+        for path, role in sorted(
+            verified.items(), key=lambda item: (priority[item[1]], item[0])
+        ):
+            if idx.valid(path):
+                title = row[5] if Path(row[7]).is_relative_to(idx.root) else ""
+                return Evidence(path, role, at, oid, 1, 0, 0, title)

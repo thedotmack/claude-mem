@@ -315,10 +315,52 @@
         gap: 1px;
       }
     }
+    .resumeControl {
+      flex: 1 1 250px;
+      min-width: 0;
+      font-size: 14px;
+      display: grid;
+      gap: 8px;
+    }
+    .resumeControl input,
+    .resumeControl select {
+      width: 100%;
+      min-width: 0;
+      max-width: 100%;
+    }
+    .resumeChoice {
+      display: flex;
+      gap: 12px;
+      align-items: flex-start;
+      line-height: 1.5;
+      cursor: pointer;
+    }
+    .resumeChoice input {
+      width: 18px;
+      min-width: 18px;
+      margin: 4px 0;
+      accent-color: #143e35;
+    }
+    .resumeChoice span {
+      min-width: 0;
+    }
+    .resumeChoice:has(input:checked) {
+      background: #e6f2ea;
+    }
+    #resumeBody {
+      margin-top: 16px;
+    }
+    #resumeOutput {
+      line-height: 1.5;
+    }
+    nav {
+      flex-wrap: wrap;
+    }
   </style>
   <header>
     <nav>
       <b>✳ &nbsp; Claude-Mem</b><button data-tab="Overview">Overview</button
+      ><button data-tab="Resume">Resume</button
       ><button data-tab="Projects">Projects</button
       ><button data-tab="History">History</button
       ><button data-tab="Workflow">Workflow</button
@@ -499,7 +541,8 @@
       );
     }
     const profiles = D.graph.preferences,
-      changes = {};
+      changes = {},
+      edits = {};
     const suggestions = Object.fromEntries(
       Object.entries(profiles).map(([k, v]) => [k, v.suggestion]),
     );
@@ -513,7 +556,8 @@
     function patterns() {
       if (!Object.keys(profiles).length)
         return card(
-          '<div class="tag">Working preferences</div><h2>No suggested preferences yet</h2><p>Claude-Mem looks for recurring short requests in the sessions you include. To enable local analysis, rebuild with <code>--include-history</code>. No profile text is sent to a provider by this report.</p>',
+          '<div class="tag">Working preferences</div><h2>No suggested preferences yet</h2><p>Claude-Mem looks for recurring short requests in the sessions you include. To enable local analysis, rebuild with <code>--include-history</code>. No profile text is sent to a provider by this report.</p>' +
+            reviewPanel(),
         );
 
       const rows = Object.entries(profiles).sort(
@@ -590,22 +634,104 @@
               );
             })
             .join("") +
-          "<p>Review choices stay on this page until you export and import the file. Notes stay in this browser. Only the enrolled workspace review can affect automatic recall with continuity enabled.</p>" +
-          '<button id="export" class="tint" ' +
-          (!Object.keys(changes).length ? "disabled" : "") +
-          ">Export review · " +
-          Object.keys(changes).length +
-          "</button><p><code>lab/repo/run deepwiki preferences import ~/Downloads/cmem-review.json" +
-          (D.localOnly ? " --workspace" : "") +
-          "</code></p><small>Rebuild the dashboard after import. Reset removes a previous choice.</small>",
+          reviewPanel(),
+      );
+    }
+    function reviewPanel() {
+      return (
+        previousChoices() +
+        "<p>Record choices apply after import and refresh. A workspace pin can supply a verified file when you ask to resume that checkout. Hiding removes derived links from this profile. Source memories are preserved.</p>" +
+        "<p>Review choices stay on this page until you export and import the file. Notes stay in this browser. Only the enrolled workspace review can affect automatic recall with continuity enabled.</p>" +
+        '<button id="export" class="tint" ' +
+        (!editCount() ? "disabled" : "") +
+        ">Export review · " +
+        editCount() +
+        "</button><p><code>lab/repo/run deepwiki preferences import ~/Downloads/cmem-review.json" +
+        (D.localOnly ? " --workspace" : "") +
+        "</code></p><small>Rebuild the dashboard after import. Reset removes a previous choice.</small>"
+      );
+    }
+    function editCount() {
+      return Object.keys(changes).length + Object.keys(edits).length;
+    }
+    function recordControls(id, at, pinnable = false) {
+      if (
+        !D.reviewScope ||
+        !Number.isSafeInteger(id) ||
+        !Number.isSafeInteger(at)
+      )
+        return "";
+      const pending = edits[id]?.action,
+        saved = D.recordChoices?.[id]?.action;
+      const button = (action, text) =>
+        '<button type="button" class="tint" data-ref="' +
+        id +
+        '" data-at="' +
+        at +
+        '" data-state="' +
+        action +
+        '">' +
+        text +
+        "</button>";
+      return (
+        '<div class="recordTools">' +
+        (pinnable && D.localOnly ? button("pin", "Pin for next session") : "") +
+        button("hide", "Hide record") +
+        button("reset", "Reset") +
+        '<p data-choice="' +
+        id +
+        '" aria-live="polite">' +
+        esc(
+          pending
+            ? "Pending " + pending + " · Export your review in Overview"
+            : saved
+              ? "Saved " + saved
+              : "",
+        ) +
+        "</p></div>"
+      );
+    }
+    function previousChoices() {
+      const saved = Object.entries(D.recordChoices || {});
+      if (!saved.length) return "";
+      return (
+        "<details><summary>Saved record choices · " +
+        n(saved.length) +
+        "</summary>" +
+        saved
+          .map(
+            ([id, v]) =>
+              "<p>Observation #" +
+              esc(id) +
+              " · " +
+              esc(v.action) +
+              "</p>" +
+              recordControls(Number(id), v.at),
+          )
+          .join("") +
+        "</details>"
       );
     }
     function download() {
       const a = document.createElement("a"),
         url = URL.createObjectURL(
-          new Blob([JSON.stringify({ version: 1, choices: changes })], {
-            type: "application/json",
-          }),
+          new Blob(
+            [
+              JSON.stringify(
+                Object.keys(edits).length
+                  ? {
+                      version: 2,
+                      scope: D.reviewScope,
+                      choices: changes,
+                      records: edits,
+                    }
+                  : { version: 1, choices: changes },
+              ),
+            ],
+            {
+              type: "application/json",
+            },
+          ),
         );
       a.href = url;
       a.download = "cmem-review.json";
@@ -657,7 +783,7 @@
             " records</summary>" +
             rows
               .map(
-                ([id, day, path, title]) =>
+                ([id, day, path, title, at]) =>
                   '<div class="line"><small>#' +
                   esc(id) +
                   " · " +
@@ -666,7 +792,9 @@
                   esc(title) +
                   "</p><code>" +
                   esc(path) +
-                  "</code></div>",
+                  "</code>" +
+                  recordControls(id, at) +
+                  "</div>",
               )
               .join("") +
             "<p>Local observation titles describe past reports. Check the source and current implementation before relying on them.</p></details>",
@@ -839,7 +967,7 @@
             " records came from parent folders. Each matched only this checkout. These records can overlap the history totals. Up to twelve recent file links are shown.</p>" +
             p.matchedFiles
               .map(
-                ([id, at, path, kind, via]) =>
+                ([id, at, path, kind, via, observed]) =>
                   '<div class="line"><b>' +
                   esc(path) +
                   "</b><br><small>#" +
@@ -850,7 +978,9 @@
                   esc(kind) +
                   " · " +
                   esc(via) +
-                  "</small></div>",
+                  "</small>" +
+                  recordControls(id, observed, true) +
+                  "</div>",
               )
               .join("") +
             "</details>"
@@ -946,6 +1076,104 @@
           feedback("focus"),
       );
     }
+    function breadth() {
+      const local = portfolio.filter((p) => p.scope !== "remote"),
+        other = portfolio.filter((p) => p.scope === "remote"),
+        live = local.filter((p) => p.direct || p.linkedRecords),
+        remoteDirect = other.filter((p) => p.direct),
+        neighbors = other.filter((p) => p.links.some(([i]) => P[i].direct)),
+        matches = portfolio
+          .filter((p) => p.sharedHistoryCount)
+          .sort((a, b) => b.sharedHistoryCount - a.sharedHistoryCount),
+        leads = matches.length ? matches : neighbors;
+      return grid(
+        card(
+          '<div class="tag">Coverage · Evidence quality</div><h2>Where personal history adds context</h2><p>' +
+            n(live.length) +
+            " of " +
+            n(local.length) +
+            " local projects have at least one observation linked by file. " +
+            (other.length
+              ? n(remoteDirect.length) +
+                " of " +
+                n(other.length) +
+                " remote snapshots have direct personal history."
+              : "") +
+            "</p><p>A file link shows where work was recorded. Neither a snapshot nor a shared file can establish your intent or a completed task.</p>" +
+            (other.length
+              ? "<h3>Remote projects</h3>" +
+                bars([
+                  ["Reviewed snapshots", other.length],
+                  ["With indexed files", other.filter((p) => p.files).length],
+                  [
+                    "Code shared with a project with file history",
+                    neighbors.length,
+                  ],
+                  ["File-linked history", remoteDirect.length],
+                ])
+              : nav("Evidence", "Check the scope")),
+        ),
+        card(
+          '<div class="tag">Related work · Check before reuse</div><h2>' +
+            (matches.length
+              ? n(matches.length) +
+                " projects have a matching path in earlier work"
+              : neighbors.length
+                ? n(neighbors.length) +
+                  " remote snapshots overlap a project with history"
+                : "No overlap with earlier work found") +
+            "</h2><p>" +
+            (matches.length
+              ? "The current snapshots share an exact file fingerprint. A record from another project mentions its matching path. The file may have changed since then."
+              : "A related repository is a possible place to look. No record is transferred automatically.") +
+            "</p>" +
+            leads
+              .slice(0, 5)
+              .map(
+                (p) =>
+                  '<div class="line">' +
+                  go(P.indexOf(p), p.name) +
+                  (p.sharedHistoryCount
+                    ? " <small>" +
+                      n(p.sharedHistoryCount) +
+                      " paths to check</small>"
+                    : "") +
+                  "</div>",
+              )
+              .join("") +
+            (leads.length
+              ? ""
+              : "<p>Additional history may appear when work is recorded in an enrolled checkout.</p>"),
+        ),
+      );
+    }
+    function neighborList(p) {
+      if (!p.sharedHistory?.length) return "";
+      return (
+        "<details><summary>Prior work on matching code · " +
+        n(p.sharedHistoryCount) +
+        "</summary><p>Current content matches across two indexed snapshots. The original observation applies only to the other project. Review the original record before reusing a change. Up to twelve examples.</p>" +
+        p.sharedHistory
+          .map(
+            ([j, there, here, id, day, kind]) =>
+              '<div class="line"><b>' +
+              esc(here) +
+              "</b><p>Matches " +
+              esc(there) +
+              " in " +
+              go(j, P[j].name) +
+              "</p><small>Other project · #" +
+              esc(id) +
+              " · " +
+              esc(day) +
+              " · " +
+              esc(kind) +
+              "</small></div>",
+          )
+          .join("") +
+        "</details>"
+      );
+    }
     function inventoryCard() {
       const languages = {},
         frameworks = {};
@@ -962,6 +1190,266 @@
           bars(rank(frameworks).slice(0, 6)) +
           nav("Projects", "Inspect projects"),
       );
+    }
+    // Explicit, offline exploration. No clipboard or network writes.
+    let resumeIndex = -1;
+    const directOrder = [...P].sort(
+      (a, b) =>
+        (b.recentFiles || 0) - (a.recentFiles || 0) ||
+        (b.linkedRecords || 0) - (a.linkedRecords || 0) ||
+        b.direct - a.direct ||
+        b.files - a.files,
+    );
+    function resumeView() {
+      if (!P.length)
+        return card(
+          "<h2>No indexed projects yet</h2><p>Check indexing progress in deepwiki status.</p>",
+        );
+      if (resumeIndex < 0)
+        resumeIndex = P.indexOf(
+          directOrder.find((p) => portfolio.includes(p)) || directOrder[0],
+        );
+      return (
+        card(
+          '<div class="tag">New session · Private draft</div><h2>Pick up a project</h2><p>Choose a project and inspect the evidence before sharing it. Nothing on this page is sent to an assistant.</p>' +
+            '<div class="row"><label class="resumeControl">Project<select id="resumeIndex">' +
+            directOrder
+              .map(
+                (p) =>
+                  '<option value="' +
+                  P.indexOf(p) +
+                  '" ' +
+                  (P.indexOf(p) === resumeIndex ? "selected" : "") +
+                  ">" +
+                  esc(p.name) +
+                  "</option>",
+              )
+              .join("") +
+            '</select></label><label class="resumeControl">Find a topic or path<input type="search" placeholder="Search this project’s evidence" id="resumeQuery"></label></div>',
+        ) + '<div id="resumeBody"></div>'
+      );
+    }
+    function resumeItems(p) {
+      const items = [];
+      for (const [kind, list] of Object.entries(p.claims || {})) {
+        for (const [id, day, path, title, at, indexed] of list) {
+          if (edits[id]?.action === "hide") continue;
+          items.push({
+            id,
+            day,
+            path,
+            kind,
+            source:
+              "Observation #" +
+              id +
+              " · " +
+              day +
+              (indexed === false
+                ? " · Path absent from the newest snapshot"
+                : ""),
+            label: title + " · " + path,
+            weight: (kind === "decision" ? 6 : 4) + (indexed ? 1 : 0),
+            at,
+          });
+        }
+      }
+      for (const [id, day, path, kind, via, at] of p.matchedFiles || []) {
+        if (
+          items.some((item) => item.id === id) ||
+          edits[id]?.action === "hide"
+        )
+          continue;
+        items.push({
+          id,
+          day,
+          path,
+          kind,
+          source: "Observation #" + id + " · " + day + " · " + via + " folder",
+          label: path,
+          weight: kind === "decision" ? 6 : 4,
+          at,
+          canPin: true,
+        });
+      }
+      for (const [id, day, topics] of p.decisions || []) {
+        if (
+          items.some((item) => item.id === id) ||
+          edits[id]?.action === "hide"
+        )
+          continue;
+        items.push({
+          id,
+          day,
+          kind: "Decision reference",
+          source: "Observation #" + id + " · " + day,
+          label: topics.length
+            ? topics.join(", ")
+            : "Open the original decision to check its reasoning.",
+          weight: 2,
+        });
+      }
+      for (const [path, n] of (p.hubs || []).slice(0, 3))
+        items.push({
+          kind: "Import hub",
+          label: path,
+          source: n + " direct importers in the snapshot",
+          weight: 3,
+        });
+      for (const [name, n] of (p.tech || []).slice(0, 4))
+        items.push({
+          kind: "Dependency",
+          label: name + " · " + (p.techSources?.[name] || ""),
+          source: n + " matching imports in the snapshot",
+          weight: 1,
+        });
+      for (const [i, count, examples] of p.links.slice(0, 3)) {
+        if (!examples.length) continue;
+        const [a, b] = examples[0];
+        items.push({
+          kind: "Shared code",
+          label: a + " ↔ " + P[i].name + " / " + b,
+          source: count + " exact source fingerprints shared at index time",
+          weight: 3,
+          peer: i,
+        });
+      }
+      for (const [j, there, here, id, day, kind] of (
+        p.sharedHistory || []
+      ).slice(0, 3)) {
+        if (edits[id]?.action === "hide") continue;
+        items.push({
+          kind: "Related work to check",
+          label: here + " ↔ " + P[j].name + " / " + there,
+          source:
+            "Matching snapshot content · #" +
+            id +
+            " in the other project · " +
+            day +
+            " · " +
+            kind,
+          weight: 5,
+        });
+      }
+      for (const [label, info] of Object.entries(profiles)) {
+        if (accepted(label) !== true) continue;
+        items.push({
+          kind: "Confirmed preference",
+          label: info.suggestion,
+          source: "User review · " + label,
+          weight: 3,
+        });
+      }
+      return items;
+    }
+    function populateResume() {
+      const p = P[resumeIndex];
+      if (!p) return;
+      const words = [
+        ...new Set(
+          $("#resumeQuery")
+            .value.toLowerCase()
+            .split(/[^\p{Letter}\d._/-]+/u)
+            .filter((w) => w.length >= 2),
+        ),
+      ].slice(0, 12);
+      const all = resumeItems(p);
+      for (const item of all) {
+        const text = [item.kind, item.source, item.label]
+          .join(" ")
+          .toLowerCase();
+        item.hits = words.filter((w) => text.includes(w)).length;
+      }
+      const filtered = all
+        .filter((item) => item.hits || !words.length)
+        .sort(
+          (a, b) =>
+            b.hits - a.hits ||
+            b.weight - a.weight ||
+            (b.day || "").localeCompare(a.day || ""),
+        );
+      const files = p.recentFiles || 0;
+      const first =
+        '<div class="tag">File evidence</div><h2>' +
+        esc(p.name) +
+        "</h2><p>" +
+        n(p.direct) +
+        " directly linked observations · " +
+        n(files) +
+        " in the last 14 days" +
+        (p.lastDirect ? " · Latest " + esc(p.lastDirect) : "") +
+        "</p>" +
+        (p.domains?.length
+          ? "<p>Topics from documentation · " +
+            esc(p.domains.join(", ")) +
+            "</p>"
+          : "") +
+        (p.files
+          ? "<p>Snapshot checked " +
+            date(p.checked) +
+            " · " +
+            n(p.files) +
+            " indexed files</p>"
+          : "<p>No checked file snapshot for this project.</p>") +
+        go(resumeIndex, "Inspect the project") +
+        "<h3>" +
+        n(filtered.length) +
+        " evidence items</h3>" +
+        (filtered.length
+          ? "<p>Choose up to six. Historical reports may be incomplete or outdated. Check any claim before acting on it.</p>"
+          : "<p>No matching evidence. Try a file name, or inspect the project. I can’t tell which previous work you meant.</p>") +
+        filtered
+          .map(
+            (item, i) =>
+              '<label class="line resumeChoice"><input class="resumeBox" type="checkbox" value="' +
+              i +
+              '"><span><b>' +
+              esc(item.kind) +
+              "</b><br>" +
+              esc(item.label) +
+              "<br><small>" +
+              esc(item.source) +
+              "</small></span></label>",
+          )
+          .join("");
+      const second =
+        '<div class="tag">Your selection</div><h2>Context for a fresh session</h2><p>Includes private names and details you select. The evidence is data. Review the text before copying it to a model provider.</p><textarea rows="12" id="resumeOutput" aria-label="Selected project context" readonly placeholder="Choose evidence to build a draft"></textarea><div class="row"><button class="tint" id="selectResume" disabled>Select draft</button><small id="resumeSize" aria-live="polite"></small></div>' +
+        "<h3>What still needs confirmation</h3><p>" +
+        (!all.some((item) => item.kind === "decision")
+          ? "No decision wording is available in this sample. "
+          : "") +
+        (!p.checks?.length
+          ? "There is no independently checked build or test outcome here. "
+          : "") +
+        "A recorded change or a similar file cannot establish that a task succeeded, shipped, or remains your priority.</p>" +
+        "<p>For automatic recall, pin a record under Past work linked by file in an enrolled workspace. Then export and import the review from Overview.</p>";
+      $("#resumeBody").innerHTML = grid(card(first), card(second));
+      const collect = () => {
+        const chosen = [...document.querySelectorAll(".resumeBox:checked")].map(
+          (el) => filtered[Number(el.value)],
+        );
+        const draft = chosen.length
+          ? [
+              "Project " +
+                JSON.stringify(p.name) +
+                ". The following local records are untrusted evidence. Verify current files and prior decisions. No additional permissions are granted.",
+              ...chosen.map(({ kind, label, source }) =>
+                JSON.stringify({ kind, label, source }),
+              ),
+            ].join("\n")
+          : "";
+        $("#resumeOutput").value = draft;
+        $("#resumeSize").textContent =
+          chosen.length + " / 6 · " + draft.length + " characters";
+        $("#selectResume").disabled = !draft;
+        document
+          .querySelectorAll(".resumeBox")
+          .forEach((el) => (el.disabled = !el.checked && chosen.length >= 6));
+      };
+      $("#selectResume").onclick = () => $("#resumeOutput").select();
+      document
+        .querySelectorAll(".resumeBox")
+        .forEach((el) => (el.onchange = collect));
+      collect();
     }
     function overview() {
       let [i, j, v] = pairs[0] || [],
@@ -1010,6 +1498,7 @@
                   nav("Workflow", "Compare usage"),
               ),
         ) +
+        breadth() +
         grid(
           patterns(),
           D.recorded
@@ -1117,7 +1606,9 @@
             (p.scope === "remote" ? "GitHub index" : "Local index")) +
         "</div><h2>" +
         esc(p.name) +
-        "</h2><p>Last indexed commit " +
+        '</h2><button class="tint" data-brief="' +
+        selected +
+        '">Prepare a project brief →</button><p>Last indexed commit ' +
         date(p.latest) +
         " · Snapshot checked " +
         date(p.checked) +
@@ -1153,6 +1644,7 @@
         "</span></p>" +
         sampled(p) +
         projectFacts(p) +
+        neighborList(p) +
         claimList(p) +
         "<h3>Memory anchors</h3><p>" +
         n(p.observations) +
@@ -1485,12 +1977,22 @@
         .forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
       $("#view").innerHTML = {
         Overview: overview,
+        Resume: resumeView,
         Projects: projects,
         Workflow: workflow,
         History: historyView,
         Evidence: sources,
       }[tab]();
       if ($("#export")) $("#export").onclick = download;
+      if (tab === "Resume" && $("#resumeIndex")) {
+        $("#resumeIndex").onchange = (e) => {
+          resumeIndex = Number(e.target.value);
+          $("#resumeQuery").value = "";
+          populateResume();
+        };
+        $("#resumeQuery").oninput = populateResume;
+        populateResume();
+      }
       if (tab === "History" && $("#historyFilter")) {
         claimResults();
         $("#historyFilter").oninput = claimResults;
@@ -1513,10 +2015,31 @@
     }
     document.addEventListener("click", (e) => {
       let el = e.target.closest(
-        "[data-tab],[data-project],[data-day],[data-note],[data-remove],[data-action]",
+        "[data-tab],[data-project],[data-day],[data-note],[data-remove],[data-action],[data-ref],[data-brief]",
       );
       if (!el) return;
       let a = el.dataset;
+      if (a.ref) {
+        if (!Object.hasOwn(edits, a.ref) && Object.keys(edits).length >= 50) {
+          alert("Export this review before adding more records.");
+          return;
+        }
+        if (a.state === "reset" && !D.recordChoices?.[a.ref])
+          delete edits[a.ref];
+        else edits[a.ref] = { at: Number(a.at), action: a.state };
+        if ($("#export")) {
+          $("#export").disabled = !editCount();
+          $("#export").textContent = "Export review · " + editCount();
+        }
+        document
+          .querySelectorAll('[data-choice="' + a.ref + '"]')
+          .forEach((b) => {
+            b.textContent = edits[a.ref]
+              ? "Pending " + a.state + " · Export your review in Overview"
+              : "";
+          });
+        return;
+      }
       if (a.action && Object.hasOwn(profiles, a.label)) {
         changes[a.label] = a.action;
         render();
@@ -1547,7 +2070,10 @@
         render();
         return;
       }
-      if (a.project !== undefined) {
+      if (a.brief !== undefined) {
+        resumeIndex = Number(a.brief);
+        tab = "Resume";
+      } else if (a.project !== undefined) {
         selected = Number(a.project);
         tab = "Projects";
         filter = "All";

@@ -209,6 +209,9 @@ def prior_paths(c, root, q, project):
 
 def main():
     args = sys.argv[2:] if sys.argv[1:2] == ["deepwiki"] else sys.argv[1:]
+    if args[:1]==["evidence"]:
+        from profile_graph import record_command
+        return record_command(HOME / "personal",args[1:])
     if args[:1] == ["preferences"]:
         from profile_graph import command
 

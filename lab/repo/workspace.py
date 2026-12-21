@@ -246,6 +246,7 @@ def publish_profile(cfg, *, history):
         use_memory=history,
         include_extra=False,
         include_installed=False,
+        link_history=cfg.get("ranking") == "continuity",
         parent_history=cfg.get("parent_history", False),
         validation_history=cfg.get("validation_history", False),
         write=True,
@@ -262,6 +263,7 @@ def publish_profile(cfg, *, history):
 
 def refresh_personal(c, cfg, selected, patterns):
     from episodes import reconcile
+    from profile_graph import read_choices
 
     if cfg.get("ranking") != "continuity" or not cfg.get("memory"):
         return None
@@ -274,6 +276,7 @@ def refresh_personal(c, cfg, selected, patterns):
                 selected,
                 int(time.time() * 1000),
                 lambda path: not denied(path, patterns),
+                choices=read_choices(PROFILE),
                 parent_history=cfg.get("parent_history", False),
                 active=lambda: cfg == settings() and patterns == exclusions(),
             )
@@ -526,6 +529,7 @@ def cli(args):
             "disable",
             "maintain",
             "recall",
+            "preview",
             "refresh",
         ],
     )
@@ -760,6 +764,46 @@ def cli(args):
                 indent=2,
             )
         )
+        return
+    if a.action == "preview":
+        if not cfg or not cfg.get("recall") or cfg.get("ranking") != "continuity":
+            p.error(
+                "Preview requires an enrolled workspace with continuity recall enabled"
+            )
+        if not (HOME / "map.sqlite").exists():
+            p.error("Wait for the first local scan")
+        if a.folders:
+            p.error("Enter a private prompt at the input prompt or on standard input")
+        query = (
+            input("Local prompt preview › ")
+            if sys.stdin.isatty()
+            else sys.stdin.read(2001)
+        )
+        with closing(
+            sqlite3.connect(
+                (HOME / "map.sqlite").resolve().as_uri() + "?mode=ro",
+                uri=True,
+                timeout=0.05,
+            )
+        ) as c:
+            sample = {
+                "sessionId": "preview-" + os.urandom(16).hex(),
+                "cwd": os.getcwd(),
+                "prompt": query,
+            }
+            # Preview does not enroll a trial participant, start maintenance or suppress future delivery.
+            out = context(c, dict(cfg, trial=None), sample)
+            if cfg != settings():
+                p.error("Workspace changed during preview")
+            if not out:
+                print(
+                    "No additional context. Check the enrolled checkout, current files, evidence and privacy settings."
+                )
+            else:
+                print(
+                    "Local preview only. The live hook can suppress duplicate or paused context."
+                )
+                print(out)
         return
     if a.action == "recall":
         if not cfg:

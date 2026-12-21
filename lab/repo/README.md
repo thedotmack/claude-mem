@@ -345,3 +345,25 @@ lab/repo/run deepwiki dashboard --workspace
 - Suspend delivery with **Settings → Privacy → Pause DeepWiki recall**. Use `deepwiki disable` to stop maintenance or `deepwiki disable --forget` to also clear the workspace report, choices, offered-packet hashes, check cache, co-change data and derived episode links. This preserves source memories, the portfolio, file indexes and explicit lessons. Remove exported copies separately.
 
 For a new user with no history, the evidence comes from folders, Git, checked source files, imports and project documentation. Empty memory panels are expected. Repeated requests can qualify for review as evidence accumulates. Repetition alone never authorizes personalized instructions.
+
+### Resume a task and correct the evidence
+
+Open **Resume** in the private dashboard to search one project and choose evidence for a fresh-session brief. The draft starts empty, accepts up to six items, and stays on the page. It can include private project names, paths, record IDs and filtered assertions. Review it before copying. The separate working-preference brief omits project details unless added to a personal note.
+
+Under **Projects → Past work linked by file**, select a workspace record and choose **Pin for next session**. Use **Hide record** to withhold a record from this profile. Export the review in **Overview**, import it into the same local profile and refresh. The importer checks the profile identifier and observation time. Browser drafts, downloaded files and the original Claude-Mem rows remain separate.
+
+```sh
+lab/repo/run deepwiki preferences import ~/Downloads/cmem-review.json --workspace
+lab/repo/run deepwiki refresh
+lab/repo/run deepwiki evidence list --workspace
+```
+
+From within an enrolled checkout, use `claude-mem deepwiki preview` and enter a prompt on standard input. Try “Continue where we left off.” It can reference a pinned record from that checkout, subject to the current file, source fingerprint, scope and 180-day history limit. Without an eligible pin the generic request abstains. The preview uses a fresh identity and the current continuity policy. It neither registers a trial session nor advances the live duplicate filter. The real hook also respects privacy, timeouts, its current session, visible paths and pause state.
+
+Use `deepwiki evidence hide ID --workspace`, `pin ID --workspace` or `reset ID --workspace` to change one choice. Use the numeric observation ID from the workspace report. Only a file-linked workspace record can be pinned. Hiding withholds the episode immediately from this retrieval path. A refresh prunes derived links and rebuilds the display. Resetting a hidden record can require a refresh to reindex its source. Other retrieval mechanisms and source history are unchanged. The portfolio profile has its own hide and reset choices without `--workspace`.
+
+### What wider indexing adds
+
+The coverage panel separates projects with observed work from repositories known through code alone. A shared fingerprint suggests a place to investigate. In **Prior work on matching code**, an earlier record mentioned the matching path in another repository. Neither current fingerprint establishes what the historical bytes were. The original observation stays attributed to the original repository. Cross-project examples belong to the private dashboard. They are excluded from automatic personal prompts.
+
+See the [evaluation protocol and results](INTELLIGENCE_EVALUATION.md) for the controlled study and its limits.

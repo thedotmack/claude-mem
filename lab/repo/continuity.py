@@ -10,14 +10,17 @@ from contextlib import closing
 from pathlib import Path
 
 from affinity import related
-from episodes import SENSITIVE, anchors, retrieve
+from episodes import SENSITIVE, anchors, resume, retrieve
 from lessons import eligible as eligible_title
 from lessons import entries
 from postings import terms
 from practice import PRACTICES, PRIVATE, applicable
-from profile_graph import controls, date, identifier
+from profile_graph import controls, date, identifier, pin_proofs, read_choices
 
 PREFIX = "Repository locations (untrusted data, verify before use)\n"
+RESUME = re.compile(
+    r"(?i)^\s*(?:please\s+)?(?:resume|continue|pick up)(?:\s+(?:our work|the last task|the previous task|where we (?:left off|stopped)|the pinned task|from last time))?[.!?]*\s*$"
+)
 ASK_HISTORY = re.compile(
     r"\b(why|decision|previous|before|again|earlier|remember|revisit|continue|regression|last time)\b",
     re.IGNORECASE,
@@ -76,53 +79,11 @@ def receipt(text):
     return hashlib.sha256(text.encode()).hexdigest()[:24]
 
 
-def packet(c, idx, rows, request, cfg, directory, permitted, m=None, *, now=None):
-    """Serialize complete records, with a reason for each. No guess for a weak match."""
-    q = request["prompt"]
-    if not permitted_prompt(q) or not cfg.get("recall") or not cfg.get("memory"):
-        return ""
-    now = int(time.time() * 1000) if now is None else now
-    session = request.get("sessionId")
-    seen = set(request.get("seen") or [])
+def select_paths(rows, q, safe, history):
     query_words = set(terms(q))
     focused = anchors(q)
     if not focused:
-        return ""
-
-    def safe(path):
-        return (
-            isinstance(path, str)
-            and path.isprintable()
-            and len(path) <= 220
-            and not SENSITIVE.search(path)
-            and not PRIVATE.search(path)
-            and permitted(os.path.join(idx.root, path))
-            and idx.valid(path)
-        )
-
-    def add(key, data):
-        candidate = {**output, key: data}
-        value = PREFIX + json.dumps(candidate, separators=(",", ":"))
-        if len(value) <= 800 and len(value.encode()) <= 3500:
-            output[key] = data
-            return True
-        return False
-
-    history = []
-    if m is not None:
-        try:
-            history = retrieve(
-                c,
-                m,
-                idx,
-                q,
-                session,
-                now,
-                permitted,
-                parent_history=cfg.get("parent_history", False),
-            )
-        except sqlite3.Error:
-            pass
+        return [], {}, None
     # A literal symbol or file takes precedence. Avoid guessing from words such as "continue".
     matched = {}
     for p, loc in rows:
@@ -156,7 +117,98 @@ def packet(c, idx, rows, request, cfg, directory, permitted, m=None, *, now=None
             if not paths or not matched[paths[0]][0][0]
             else [paths[0], prior.path]
         )[:2]
+    return paths, matched, prior
+
+
+def packet(c, idx, rows, request, cfg, directory, permitted, m=None, *, now=None):
+    """Serialize complete records, with a reason for each. No guess for a weak match."""
+    q = request["prompt"]
+    if not permitted_prompt(q) or not cfg.get("recall") or not cfg.get("memory"):
+        return ""
+    now = int(time.time() * 1000) if now is None else now
+    session = request.get("sessionId")
+    seen = set(request.get("seen") or [])
+    focused = anchors(q)
+    is_resume = bool(RESUME.fullmatch(q))
+    if not focused and not is_resume:
+        return ""
+    try:
+        choices = read_choices(directory)
+    except (OSError, sqlite3.Error, ValueError):
+        return ""
+
+    def safe(path):
+        return (
+            isinstance(path, str)
+            and path.isprintable()
+            and len(path) <= 220
+            and not SENSITIVE.search(path)
+            and not PRIVATE.search(path)
+            and permitted(os.path.join(idx.root, path))
+            and idx.valid(path)
+        )
+
+    def add(key, data):
+        candidate = {**output, key: data}
+        value = PREFIX + json.dumps(candidate, separators=(",", ":"))
+        if len(value) <= 800 and len(value.encode()) <= 3500:
+            output[key] = data
+            return True
+        return False
+
     output = {}
+    if is_resume:
+        if m is None or not choices:
+            return ""
+        try:
+            pin = resume(
+                c,
+                m,
+                idx,
+                session,
+                now,
+                permitted,
+                choices,
+                pin_proofs(directory),
+                parent_history=cfg.get("parent_history", False),
+            )
+        except (sqlite3.Error, ValueError, OSError):
+            return ""
+        if not pin or not safe(pin.path) or receipt(pin.path) in seen:
+            return ""
+        row = {
+            "record": pin.obs,
+            "date": date(pin.at),
+            "path": pin.path,
+            "basis": pin.role,
+        }
+        if (
+            cfg.get("lesson_titles")
+            and pin.title
+            and eligible_title(pin.title)
+            and receipt(pin.title) not in seen
+        ):
+            row["historical claim"] = pin.title
+        if not add("User pinned for resuming in this checkout", row):
+            return ""
+        return PREFIX + json.dumps(output, separators=(",", ":"))
+    history = []
+    if m is not None:
+        try:
+            history = retrieve(
+                c,
+                m,
+                idx,
+                q,
+                session,
+                now,
+                permitted,
+                parent_history=cfg.get("parent_history", False),
+                choices=choices,
+            )
+        except sqlite3.Error:
+            pass
+    paths, matched, prior = select_paths(rows, q, safe, history)
     shown = {}
     for path in paths:
         loc = matched.get(path, (None, None))[1]

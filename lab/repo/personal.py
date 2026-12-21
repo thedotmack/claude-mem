@@ -22,7 +22,7 @@ from main import denied, exclusions
 from portfolio import BASE, PLAN, api_state, reason
 from portrait import architecture, infer_domains, installed, inventory_edges, timeline
 from practice import PRIVATE, signals
-from profile_graph import Staging, database, identifier
+from profile_graph import Staging, database, identifier, review_scope
 from signals import RULES, locate, memory
 
 DEST = HOME / "personal"
@@ -243,7 +243,7 @@ def describe(c, root, p, nested=()):
     timeline(p, json.loads(row[2]), safe)
 
 
-def connect(projects):
+def connect(projects, shared=None):
     by = defaultdict(list)
     pairs = defaultdict(list)
     for i, p in enumerate(projects):
@@ -254,6 +254,9 @@ def connect(projects):
         if 2 <= len(group) <= 8:
             for (i, a), (j, b) in combinations(group, 2):
                 pairs[i, j].append((a, b))
+                if shared is not None:
+                    shared.setdefault((i, a), []).append((j, b))
+                    shared.setdefault((j, b), []).append((i, a))
     for (i, j), examples in pairs.items():
         projects[i]["links"].append([j, len(examples), examples[:3]])
         projects[j]["links"].append(
@@ -278,10 +281,12 @@ def gather(
     stage=None,
     scoped=False,
     titles=False,
+    shared=None,
 ):
     from functools import lru_cache
 
-    from lessons import classify, eligible as eligible_title
+    from lessons import classify
+    from lessons import eligible as eligible_title
 
     aliases = aliases or {}
     lookup = {**aliases, **roots}
@@ -367,6 +372,7 @@ def gather(
     omit = set()
     absolute = defaultdict(set)
     examples = {}
+    possible = defaultdict(set)
     for oid, path, mid in select(
         "select f.observation_id,f.path,o.memory_session_id from observation_files f join observations o on f.observation_id=o.id",
         "o.memory_session_id",
@@ -386,10 +392,13 @@ def gather(
             omit.add(oid)
         elif os.path.isabs(path) and (i := match(path)) is not None:
             files[oid].add(i)
-            if titles:
+            if titles or shared:
                 file = os.path.relpath(path, locate(path, allowed))
                 if safe(file) and not PRIVATE.search(file):
-                    examples.setdefault((i, oid), file)
+                    if titles:
+                        examples.setdefault((i, oid), file)
+                    if shared and (i, file) in shared:
+                        possible[oid].add((i, file))
             if is_absolute:
                 absolute[oid].add(i)
             if locate(path, allowed) in roots:
@@ -406,6 +415,7 @@ def gather(
     timeline = Counter()
     corroboration = Counter()
     now = int(time.time() * 1000)
+    connected = set()
     for oid, mid, proj, kind, title, ts in select(
         "select id,memory_session_id,project,type,title,created_at_epoch from observations",
         "memory_session_id",
@@ -417,6 +427,7 @@ def gather(
             continue
         if (
             oid in omit
+            or (stage and stage.choices.get((oid, ts)) == "hide")
             or (scoped and mid not in mids)
             or (mid and mid in skipped)
             or excluded(proj)
@@ -526,6 +537,65 @@ def gather(
             if method == "file":
                 p["direct"] += 1
                 p.setdefault("lastDirect", day)
+                if (
+                    shared
+                    and len(targets) == 1
+                    and kind in ("decision", "bugfix", "feature", "refactor", "change")
+                    and mid in ids
+                    and ts <= now
+                    and len(possible.get(oid, ())) <= 12
+                ):
+                    for index, file in sorted(possible.get(oid, ())):
+                        if index != i:
+                            continue
+                        for j, peer in shared[i, file]:
+                            if (
+                                (i, j, file) in connected
+                                or not safe(peer)
+                                or PRIVATE.search(peer)
+                            ):
+                                continue
+                            connected.add((i, j, file))
+                            dest = projects[j]
+                            dest["sharedHistoryCount"] = (
+                                dest.get("sharedHistoryCount", 0) + 1
+                            )
+                            items = dest.setdefault("sharedHistory", [])
+                            if len(items) < 12:
+                                items.append([i, file, peer, oid, day, kind])
+                            if stage:
+                                local = identifier("file", p["key"] + "/" + file)
+                                other = identifier("file", dest["key"] + "/" + peer)
+                                stage.add(
+                                    "observation",
+                                    oid,
+                                    p["key"],
+                                    "file mention",
+                                    local,
+                                    ids[mid],
+                                    ts,
+                                    basis="file",
+                                )
+                                stage.add(
+                                    "index",
+                                    local,
+                                    local,
+                                    "same snapshot content",
+                                    other,
+                                    at=1000
+                                    * min(
+                                        p.get("checked") or 0, dest.get("checked") or 0
+                                    ),
+                                    basis="exact fingerprint",
+                                )
+                                stage.add(
+                                    "index",
+                                    other,
+                                    other,
+                                    "belongs to",
+                                    dest["key"],
+                                    basis="tracked path",
+                                )
                 age = (now - ts) / 86400000
                 if 0 <= age < 28:
                     name = "recentFiles" if age < 14 else "priorFiles"
@@ -550,7 +620,9 @@ def gather(
                         )
                         and len(categories.setdefault(label, [])) < 4
                     ):
-                        categories[label].append([oid, day, examples[i, oid], title])
+                        categories[label].append(
+                            [oid, day, examples[i, oid], title, ts]
+                        )
             age = (now - ts) / 86400000
             if 0 <= age < 28:
                 p["recent" if age < 14 else "prior"] += 1
@@ -771,7 +843,7 @@ def workspace_history(
         m, latest, known, permitted, selected=set(roots), parent_history=parents
     ):
         r, oid, fp, session, at, _, _, cwd, *_ = row
-        if r not in roots:
+        if r not in roots or stage.choices.get((oid, at)) == "hide":
             continue
         i = roots[r]
         item = projects[i]
@@ -786,7 +858,16 @@ def workspace_history(
                 linked[i].add(oid)
             file = identifier("file", item["key"] + "/" + path)
             nodes[file] = item["key"]
-            stage.add("file event", oid, session, role, file, session, at, basis=via)
+            stage.add(
+                "file event",
+                oid,
+                session,
+                role,
+                file,
+                session,
+                at,
+                basis=via + "/" + fp,
+            )
             item.setdefault("matchedFiles", []).append(
                 [oid, date(at), path, role, via, at]
             )
@@ -797,7 +878,7 @@ def workspace_history(
         item["linkedRecords"] = len(rows)
         item["parentRecords"] = len(linked[i])
         item["matchedFiles"] = [
-            r[:5] for r in sorted(item["matchedFiles"], key=lambda x: -x[-1])[:12]
+            r for r in sorted(item["matchedFiles"], key=lambda x: -x[-1])[:12]
         ]
     if checks:
         for root, i in roots.items():
@@ -874,6 +955,7 @@ def build(
     include_installed=False,
     commit_activity=False,
     titles=False,
+    link_history=False,
     parent_history=False,
     validation_history=False,
     write=False,
@@ -960,7 +1042,8 @@ def build(
                 lambda path: denied(path, patterns) or SENSITIVE.search(path),
             )
         )
-        links = connect(projects)
+        shared = {} if use_memory else None
+        links = connect(projects, shared)
         with database(directory) as graph:
             import activity
 
@@ -1010,11 +1093,12 @@ def build(
                             stage,
                             scoped,
                             titles,
+                            shared,
                         )
                         if (
                             local_only
                             and folders
-                            and (parent_history or validation_history)
+                            and (link_history or parent_history or validation_history)
                         ):
                             workspace_history(
                                 c,
@@ -1043,6 +1127,25 @@ def build(
                     status = "unavailable"
             if not active() or patterns != exclusions():
                 raise ValueError("Scope changed during refresh")
+            if titles:
+                representatives = {
+                    i: max(groups[k])[2] for i, k in enumerate(rows) if groups[k]
+                }
+                for i, p in enumerate(projects):
+                    if i not in representatives:
+                        continue
+                    for items in p.get("claims", {}).values():
+                        for claim in items:
+                            exists = c.execute(
+                                "select 1 from files where root=? and path=?",
+                                (representatives[i], claim[2]),
+                            ).fetchone()
+                            claim.append(bool(exists))
+            stats["reviewScope"] = review_scope(graph)
+            stats["recordChoices"] = {
+                str(ref): {"action": state, "at": at}
+                for (ref, at), state in stage.choices.items()
+            }
             stats["graph"] = stage.finish(int(time.time() * 1000))
             stats["profileBytes"] = (directory / "profile.sqlite").stat().st_size
             stats["history"] = status
@@ -1150,6 +1253,7 @@ def main(args=()):
         include_installed=a.installed,
         commit_activity=a.commit_activity,
         titles=a.titles,
+        link_history=local and cfg.get("ranking") == "continuity",
         parent_history=local and cfg.get("parent_history", False),
         validation_history=local and cfg.get("validation_history", False),
         write=True,

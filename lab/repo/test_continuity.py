@@ -198,6 +198,31 @@ class Continuity(unittest.TestCase):
             0,
         )
 
+    def test_enrolled_parent_and_child_keep_separate_evidence(self):
+        outer = str(self.home)
+        self.c.execute("insert into projects(root) values(?)", (outer,))
+        self.m.execute("update sdk_sessions set cwd=?", (outer,))
+        self.m.execute(
+            "update observations set files_modified=?", ('["demo/adapter.py"]',)
+        )
+        self.m.execute("update observation_files set path='demo/adapter.py'")
+        episodes.reconcile(
+            self.c, self.m, {outer, self.root}, self.now, parent_history=True
+        )
+        self.assertEqual(
+            self.c.execute("select distinct root from episode_paths").fetchall(),
+            [(self.root,)],
+        )
+        self.assertNotIn(
+            "Preserve", json.dumps(self.packet(parent_history=True, lesson_titles=True))
+        )
+        self.m.execute(
+            "insert into sdk_sessions select 8,memory_session_id,'other','bad','/unselected','claude',started_at_epoch from sdk_sessions where id=1"
+        )
+        self.assertNotEqual(
+            self.packet(parent_history=True)["Past work on this topic"]["record"], 1
+        )
+
     def test_activity_and_ordinary_change(self):
         data = self.packet("fix renderDashboard and identify affected tests")
         self.assertEqual(
@@ -251,6 +276,74 @@ class Continuity(unittest.TestCase):
             "delete from check_sources where session=?", (session_key("s1"),)
         )
         self.assertNotIn(key, self.packet(query, validation_history=True, session="s3"))
+
+    def test_pin_hide_and_source_recheck(self):
+        q = "Continue where we left off."
+        self.assertFalse(self.packet(q))
+        with profile_graph.database(self.directory) as g:
+            stage = profile_graph.Staging(g)
+            observed = self.m.execute(
+                "select created_at_epoch from observations where id=1"
+            ).fetchone()[0]
+            fp = self.c.execute(
+                "select fingerprint from episodes where obs=1"
+            ).fetchone()[0]
+            stage.add(
+                "file event",
+                1,
+                "session",
+                "decision",
+                "file",
+                "session",
+                observed,
+                basis="checkout/" + fp,
+            )
+            scope = profile_graph.review_scope(g)
+            stage.finish(self.now)
+            review = {
+                "version": 2,
+                "choices": {},
+                "scope": scope,
+                "records": {"1": {"at": observed, "action": "pin"}},
+            }
+            with self.assertRaises(ValueError):
+                profile_graph.apply(g, review)
+            with self.assertRaises(ValueError):
+                profile_graph.apply(g, review | {"scope": "other"}, workspace=True)
+            with self.assertRaises(ValueError):
+                profile_graph.apply(
+                    g,
+                    review
+                    | {
+                        "choices": {"Visual review": "confirm"},
+                        "records": {"1": {"at": observed - 1, "action": "pin"}},
+                    },
+                    workspace=True,
+                )
+            self.assertFalse(profile_graph.controls(g))
+            profile_graph.apply(g, review, workspace=True)
+            found = self.packet(q)
+            pin = found["User pinned for resuming in this checkout"]
+            self.assertEqual(pin["path"], "adapter.py")
+            self.assertNotIn("historical claim", pin)
+            self.assertFalse(self.packet(q, session="s1"))
+            self.assertFalse(self.packet(q, seen=[continuity.receipt("adapter.py")]))
+            self.assertFalse(self.packet("Please continue with something else"))
+            with g:
+                profile_graph.choose_record(g, 1, "hide")
+            self.assertFalse(self.packet(q))
+            self.assertNotEqual(self.packet()["Past work on this topic"]["record"], 1)
+            with g:
+                profile_graph.choose_record(g, 1, "reset")
+            profile_graph.apply(g, review, workspace=True)
+            self.assertTrue(self.packet(q))
+            self.m.execute(
+                "update observations set title='Superseding change for pagination' where id=1"
+            )
+            self.refresh()
+            self.assertFalse(self.packet(q))
+            self.m.execute("delete from observations where id=1")
+            self.assertFalse(self.packet(q))
 
     def test_review_and_visibility(self):
         q = "Improve this dashboard design"
@@ -341,6 +434,15 @@ class Continuity(unittest.TestCase):
         path = Path(status["profile"]["path"])
         self.assertIn("What Claude-Mem Knows About Me", path.read_text())
         self.assertNotIn("Preserve cursor", path.read_text())
+        for _ in range(2):
+            example = subprocess.check_output(
+                [str(Path(__file__).with_name("run").resolve()), "deepwiki", "preview"],
+                env=env,
+                cwd=self.repo,
+                input=b"Why cursor pagination again?",
+            )
+            self.assertIn(b"adapter.py", example)
+        self.assertFalse((path.parent / "offers.sqlite").exists())
         self.assertIn(b"adapter.py", run("recall"))
         self.assertFalse(run("recall"))
         if shutil.which("bun"):

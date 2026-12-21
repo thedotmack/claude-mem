@@ -37,6 +37,9 @@ def initialize(c):
       primary key(source,ref,subject,relation,object)) without rowid;
     create index if not exists by_subject on evidence(subject,relation,at);
     create index if not exists by_object on evidence(object,relation,at);
+    create table if not exists pin_proof(ref integer primary key, fingerprint text not null);
+    create table if not exists record_choices(
+      ref integer primary key, at integer not null, action text not null, chosen integer not null);
     create table if not exists preferences(
       label text primary key, accepted integer not null, at integer not null);
     create table if not exists metadata(key text primary key, value text);
@@ -55,19 +58,57 @@ def review(c, label, action, now=None):
         )
 
 
-def apply(c, data):
-    """Only an enumerated local choice can cross the offline dashboard boundary."""
+def review_scope(c):
+    c.execute(
+        "insert or ignore into metadata values('review_scope',?)",
+        (os.urandom(16).hex(),),
+    )
+    return c.execute("select value from metadata where key='review_scope'").fetchone()[
+        0
+    ]
+
+
+def apply(c, data, *, workspace=False):
+    """Accept only enumerated actions. Bind record IDs to their original scope and date."""
+    if not isinstance(data, dict) or type(data.get("version")) is not int:
+        raise ValueError("Expected a Claude-Mem review")
+    version = data["version"]
+    expected = {"version", "choices"}
+    if version == 2:
+        expected |= {"records", "scope"}
     if (
-        not isinstance(data, dict)
-        or set(data) != {"version", "choices"}
-        or type(data["version"]) is not int
-        or data["version"] != 1
+        version not in (1, 2)
+        or set(data) != expected
         or not isinstance(data["choices"], dict)
     ):
-        raise ValueError("Expected a Claude-Mem preference review")
+        raise ValueError("Expected a Claude-Mem review")
     with c:
         for label, action in data["choices"].items():
             review(c, label, action)
+        if version == 1:
+            return
+        records = data["records"]
+        if (
+            not isinstance(records, dict)
+            or len(records) > 50
+            or data["scope"] != review_scope(c)
+        ):
+            raise ValueError(
+                "Choose a review from this dashboard with up to 50 record choices"
+            )
+        for ref, item in records.items():
+            if (
+                not isinstance(ref, str)
+                or not ref.isascii()
+                or not ref.isdecimal()
+                or len(ref) > 18
+                or not isinstance(item, dict)
+                or set(item) != {"action", "at"}
+                or type(item["at"]) != int
+                or (item["action"] == "pin" and not workspace)
+            ):
+                raise ValueError("Invalid record action for this profile")
+            choose_record(c, int(ref), item["action"], expected_at=item["at"])
 
 
 def controls(c):
@@ -139,6 +180,7 @@ def summary(c, now):
 class Staging:
     def __init__(self, c):
         self.c = c
+        self.choices = record_choices(c)
         c.execute("drop table if exists temp.incoming")
         c.execute("create temp table incoming as select * from evidence where 0")
         c.execute(
@@ -251,7 +293,7 @@ def command(directory, args):
                 or Path(a.target).stat().st_size > 8192
             ):
                 parser.error("Choose a review JSON file below 8 KB")
-            apply(c, json.loads(Path(a.target).read_text()))
+            apply(c, json.loads(Path(a.target).read_text()), workspace=a.workspace)
         elif a.action != "list":
             with c:
                 review(c, a.target, a.action)
@@ -265,12 +307,143 @@ def forget(directory, *, reviews=False):
         return
     if directory.is_symlink() or directory.stat().st_uid != os.getuid():
         raise ValueError("Expected private profile folder")
-    for name in ("index.html", "snapshot.json", "preview.png", "small.png"):
+    for name in (
+        "index.html",
+        "snapshot.json",
+        "preview.png",
+        "small.png",
+        "resume.png",
+    ):
         (directory / name).unlink(missing_ok=True)
     (directory / "offers.sqlite").unlink(missing_ok=True)
     if (directory / "profile.sqlite").is_file():
         with database(directory) as c, c:
             c.execute("delete from evidence")
             c.execute("delete from metadata")
+            c.execute("delete from record_choices")
+            c.execute("delete from pin_proof")
             if reviews:
                 c.execute("delete from preferences")
+
+
+def pin_proofs(directory):
+    path = directory / "profile.sqlite"
+    if path.resolve() != path:
+        raise ValueError("Expected owned profile")
+    with closing(
+        sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.025)
+    ) as c:
+        return dict(c.execute("select ref,fingerprint from pin_proof"))
+
+
+def record_choices(c):
+    return {
+        (int(ref), at): action
+        for ref, at, action in c.execute(
+            "select ref,at,action from record_choices order by chosen desc,ref desc"
+        )
+    }
+
+
+def read_choices(directory):
+    """Read an optional local review. Treat an unreadable existing review as a reason to abstain."""
+    path = directory / "profile.sqlite"
+    if not path.exists() and not path.is_symlink():
+        return {}
+    if not path.is_file() or path.resolve() != path:
+        raise ValueError("Expected private profile database")
+    st = path.stat()
+    if st.st_uid != os.getuid() or st.st_mode & 0o077 or st.st_nlink != 1:
+        raise ValueError("Expected private profile database")
+    with closing(
+        sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.025)
+    ) as c:
+        if not c.execute(
+            "select 1 from sqlite_master where type='table' and name='record_choices'"
+        ).fetchone():
+            return {}
+        return record_choices(c)
+
+
+def choose_record(c, ref, action, *, expected_at=None):
+    """Apply only to the scoped record previously shown by this profile."""
+    if (
+        type(ref) != int
+        or ref <= 0
+        or ref >= 2**63
+        or action not in ("hide", "pin", "reset")
+    ):
+        raise ValueError("Expected one observation ID and hide, pin or reset")
+    if action == "reset":
+        if (
+            expected_at is not None
+            and c.execute(
+                "select 1 from record_choices where ref=? and at!=?", (ref, expected_at)
+            ).fetchone()
+        ):
+            raise ValueError("Review no longer matches this record")
+        c.execute("delete from record_choices where ref=?", (ref,))
+        c.execute("delete from pin_proof where ref=?", (ref,))
+        return
+    rows = c.execute(
+        """select distinct at from evidence where
+       ref=? and at>0 and (source='file event' or
+       (?='hide' and source='observation' and relation='recorded'))""",
+        (str(ref), action),
+    ).fetchall()
+    if len(rows) != 1 or (expected_at is not None and rows[0][0] != expected_at):
+        raise ValueError(
+            "Choose one record shown in the current profile. Pinning requires a verified workspace file link."
+        )
+    if action == "pin":
+        fingerprints = {
+            basis.partition("/")[2]
+            for (basis,) in c.execute(
+                "select distinct basis from evidence where source='file event' and ref=?",
+                (str(ref),),
+            )
+        }
+        if len(fingerprints) != 1 or len(next(iter(fingerprints))) != 32:
+            raise ValueError(
+                "Rebuild this workspace dashboard to verify the current evidence"
+            )
+        c.execute(
+            "insert or replace into pin_proof values(?,?)",
+            (ref, next(iter(fingerprints))),
+        )
+    else:
+        c.execute("delete from pin_proof where ref=?", (ref,))
+    c.execute(
+        "insert or replace into record_choices values(?,?,?,?)",
+        (ref, rows[0][0], action, time.time_ns()),
+    )
+
+
+def record_command(directory, args):
+    import argparse
+
+    parser = argparse.ArgumentParser(prog="deepwiki evidence")
+    parser.add_argument("action", choices=["list", "hide", "pin", "reset"])
+    parser.add_argument("record", type=int, nargs="?")
+    parser.add_argument("--workspace", action="store_true")
+    a = parser.parse_args(args)
+    if a.workspace:
+        directory = directory / "workspace"
+    if a.action == "pin" and not a.workspace:
+        parser.error("Pinning requires a workspace file link. Use --workspace.")
+    with database(directory) as c:
+        if a.action != "list":
+            try:
+                with c:
+                    choose_record(c, a.record, a.action)
+            except ValueError as e:
+                parser.error(str(e))
+        print(
+            json.dumps(
+                [
+                    {"record": ref, "observed": date(at), "action": state}
+                    for (ref, at), state in record_choices(c).items()
+                ],
+                indent=2,
+            )
+        )
