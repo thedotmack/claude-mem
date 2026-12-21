@@ -416,6 +416,48 @@ test('an expired owner cannot publish or clear the replacement lease', async () 
   } finally { scan.release(now); scan.release(later); db.close(); }
 }, 12000);
 
+// Force only the first open to fail. The immutable read and all file checks are real.
+function failFirstOpen() {
+  return spyOn(Database.prototype, 'query').mockImplementationOnce(() => {
+    throw Object.assign(new Error('synthetic first open'), { code: 'SQLITE_CANTOPEN' });
+  });
+}
+
+test('a closed profile with URL punctuation reads the same through the immutable fallback', () => {
+  const { root } = profile();
+  const dir = join(root, process.platform === 'win32' ? 'Mémoire #1 %3F' : 'Mémoire #1 %3F ?mode=rw');
+  const db = schema(dir);
+  const add = writer(db);
+  add();
+  add({ origin: 'other' });
+  db.close();
+  const file = pathOf(dir);
+  const expected = readYear(file, now, { titles: true });
+  expect(expected.views.standard.total).toBe(1);
+  const first = failFirstOpen();
+  try {
+    expect(readYear(file, now, { titles: true })).toEqual(expected);
+  } finally { first.mockRestore(); }
+});
+
+for (const mode of ['WAL', 'DELETE']) {
+  test(`a live ${mode} journal prevents the immutable retry`, () => {
+    const { root } = profile();
+    const db = schema(root);
+    try {
+      db.exec('PRAGMA journal_mode=' + mode + '; BEGIN IMMEDIATE');
+      writer(db)();
+      const file = pathOf(root);
+      expect(existsSync(file + (mode === 'WAL' ? '-wal' : '-journal'))).toBe(true);
+      const first = failFirstOpen();
+      try {
+        expect(() => readYear(file, now)).toThrow('could not verify a consistent local snapshot');
+        expect(first).toHaveBeenCalledTimes(1);
+      } finally { first.mockRestore(); }
+    } finally { db.close(); }
+  });
+}
+
 test('the final immutable snapshot check identifies a vanished history file', () => {
   const { root } = profile();
   const fs = require('node:fs');
@@ -427,10 +469,7 @@ test('the final immutable snapshot check identifies a vanished history file', ()
   fs.symlinkSync(data, profileDir, 'junction');
   const file = pathOf(profileDir);
   const failures = [];
-  // Force only the first open to fail. The immutable read and final path check are real.
-  const first = spyOn(Database.prototype, 'query').mockImplementationOnce(() => {
-    throw Object.assign(new Error('synthetic first open'), { code: 'SQLITE_CANTOPEN' });
-  });
+  const first = failFirstOpen();
   const resolve = fs.realpathSync;
   let checks = 0;
   const race = spyOn(fs, 'realpathSync').mockImplementation((path, ...args) => {
