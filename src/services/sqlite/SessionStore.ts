@@ -3487,7 +3487,7 @@ export class SessionStore {
         COALESCE(platform_source, '${DEFAULT_PLATFORM_SOURCE}') as platform_source,
         project,
         ${includeCheckoutPaths ? 'cwd,' : ''}
-        MAX(started_at_epoch) as latest_epoch
+        MAX(${asMs('started_at_epoch')}) as latest_epoch
       FROM sdk_sessions
       WHERE project IS NOT NULL AND project != ''
         AND project != ?
