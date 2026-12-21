@@ -3,54 +3,87 @@ import { join } from 'node:path';
 import { dataDir } from './review.mjs';
 import profile from './profile.cjs';
 import announcement from './announcement.cjs';
+import failure from './panel-failures.json' with { type: 'json' };
 
 // Detached from the hook. The panel can request just three fixed actions.
 // No argument becomes a command, path, or URL.
-export function showPanel(argv, onResult = () => false) {
+export function showPanel(argv, onResult = () => false, onFailure) {
   // Older launchers have already reserved their slot and pass the display text.
   if (argv[5] !== 'prepare') return present(argv, onResult, choice => {
     if (choice === 'dismiss') announcement.stop(dataDir());
     return true;
   });
   return announcement.deliver(dataDir(), argv[4] === 'compact', (heading, summary, confirm, renew) =>
-    present([argv[0], argv[1], heading, summary, argv[4]], onResult, confirm, renew));
+    present([argv[0], argv[1], heading, summary, argv[4]], onResult, confirm, renew, onFailure));
 }
+
+// These are the only nonzero replies with a known pre-show stage. An unsigned
+// script denied before execution, for example, cannot identify its own cause.
+const startupFailures = new Map([
+  ['failed load', failure.wpfLoad],
+  ['failed layout', failure.wpfLayout],
+  ['failed window', failure.wpfWindow],
+]);
+const actions = new Set(['open', 'dismiss', 'thread', 'shown']);
 
 // Only startup has a watchdog. Once visible, the same native window can
 // hide and return for the owner's lifetime, including across long sleeps.
-function waitForPanel(executable, args, alive, displayed) {
+export function waitForPanel(start, alive, displayed, timeoutMs = 20000) {
   return new Promise(resolve => {
-    const child = spawn(executable, args, {
-      // Never sit in the plugin folder: Windows cannot delete a working
-      // directory in use, so an open panel would fail every update.
-      cwd: dataDir(), windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
-    });
-    let text = '', visible = false;
-    const watchdog = setTimeout(() => { if (!visible) child.kill(); }, 20000);
+    let child;
+    try { child = start(); }
+    catch { resolve({ category: failure.nativeSpawn }); return; }
+    let text = '', first = true, visible = false, done = false;
+    const watchdog = setTimeout(() => stop({ category: failure.startupTimeout }), timeoutMs);
     const timer = setInterval(() => {
-      try { if (!alive()) child.kill(); }
+      try { if (!alive()) stop({ choice: 'superseded' }); }
       catch { /* Transient ledger contention is retried on the next tick. */ }
     }, 2000);
+    function finish(result) {
+      if (done) return;
+      done = true;
+      clearInterval(timer);
+      clearTimeout(watchdog);
+      // A broken stream after the first frame closes that impression. It
+      // can neither authorize a button action nor erase evidence of display.
+      resolve(visible && !actions.has(result.choice) ? { choice: 'shown' } : result);
+    }
+    function stop(result) {
+      if (done) return;
+      finish(result);
+      try { child.kill(); } catch { /* Already exited. */ }
+    }
+    child.on('error', () => finish({ category: failure.nativeSpawn }));
+    child.once('close', code => {
+      if (done) return;
+      const choice = text.replace(/^visible\r?\n/, '').replace(/\r?\n$/, '');
+      if (code !== 0) {
+        const category = code === 1 && startupFailures.get(choice);
+        return finish({ category: category || failure.earlyExit });
+      }
+      if (actions.has(choice) || ['not_foreground', 'no_window', 'skip'].includes(choice)) return finish({ choice });
+      finish({ category: choice ? failure.invalidReply : failure.emptyReply });
+    });
+    if (!child.stdout) return stop({ category: failure.nativeSpawn });
+    child.stdout.on('error', () => stop({ category: failure.invalidReply }));
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', chunk => {
-      text += chunk;
+      if (done) return;
+      // Accept one leading UTF-8 BOM and split CRLF markers. Bound the
+      // buffer even if the child writes an arbitrarily large chunk.
+      const from = first && chunk.startsWith('\uFEFF') ? 1 : 0;
+      first = false;
+      text += chunk.slice(from, from + 257 - text.length);
       if (!visible && /^visible\r?\n/.test(text)) {
         visible = true;
         clearTimeout(watchdog);
         try { displayed(); } catch { /* Analytics are optional. */ }
       }
-      if (text.length > 256) child.kill();
+      if (text.length > 256) stop({ category: failure.invalidReply });
     });
-    function finish(code) {
-      clearInterval(timer);
-      clearTimeout(watchdog);
-      resolve(code === 0 ? text.replace(/^visible\r?\n/, '').trim() : '');
-    }
-    child.on('error', () => finish(-1));
-    child.once('close', finish);
   });
 }
-async function present(argv, onResult, confirm, renew) {
+async function present(argv, onResult, confirm, renew, onFailure) {
   const post = announcement.campaign();
   const windows = process.platform === 'win32';
   if (!post || (process.platform !== 'darwin' && !windows)) return 'suppressed';
@@ -74,7 +107,11 @@ async function present(argv, onResult, confirm, renew) {
   const alive = () => announcement.campaign() === post && profile.preferences().panel &&
     (renew ? renew() : active());
   let visible = false;
-  const result = await waitForPanel(executable, args, alive, () => {
+  const { choice, category } = await waitForPanel(() => spawn(executable, args, {
+    // Never sit in the plugin folder: Windows cannot delete a working
+    // directory in use, so an open panel would fail every update.
+    cwd: root, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
+  }), alive, () => {
     visible = true;
     // The panel can stay open for days. Use up the reminder now, so a restart
     // that ends the helper early cannot bring the same invitation back.
@@ -91,10 +128,12 @@ async function present(argv, onResult, confirm, renew) {
     return 'visible';
   };
   if (!active() || announcement.campaign() !== post) return retire('suppressed');
-  const choice = result || (visible ? 'shown' : '');
-  if (choice === 'not_foreground' || choice === 'no_window') return choice;
+  if (category) {
+    onFailure?.(category);
+    return 'helper_failed';
+  }
   if (choice === 'skip') return 'not_visible';
-  if (!['open', 'dismiss', 'thread', 'shown'].includes(choice)) return 'helper_failed';
+  if (!actions.has(choice)) return choice;
   if (!confirm(choice)) return retire('superseded');
   // A failed telemetry handoff cannot block any of the three actions.
   let attributed = false;

@@ -130,6 +130,19 @@ Checks exclude filtered projects and opt-outs. A check alone does not
 establish eligibility. Installer completions use a different ID from
 worker updates and popups. Keep those counts separate.
 
+For `outcome=helper_failed`, newer clients can include a fixed `error_category`.
+`runner_spawn` means the hook could not start the detached helper.
+`native_spawn` means the helper could not start the native process.
+On Windows, `wpf_load`, `wpf_layout` and `wpf_window` identify a failure while
+loading WPF, constructing the layout or preparing the window before display.
+`startup_timeout` means the 20-second startup timer expired. `early_exit`
+means the process exited unsuccessfully without identifying a stage.
+`empty_reply` and `invalid_reply` describe missing or malformed replies.
+A category alone cannot establish that a policy blocked the script.
+No process output, exception text, paths, exit codes or process IDs are sent.
+A malformed final reply after a confirmed visible frame counts as a closure
+and cannot trigger a button action.
+
 When telemetry is explicitly enabled, the automatically opened local preview
 can report `wrapped_2026_action` once per action for up to three minutes.
 `film_finished` means the story reached its end. Skipping straight to the

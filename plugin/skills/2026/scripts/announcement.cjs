@@ -6,6 +6,7 @@ const { join } = require('node:path');
 const { randomInt, randomUUID } = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { preferences } = require('./profile.cjs');
+const panelFailures = require('./panel-failures.json');
 const day = 86400000;
 const end = Date.parse('2027-01-13T08:00:00Z');
 function destination(raw) {
@@ -250,7 +251,7 @@ async function deliver(root, compact, present, read = statsFor) {
 
 // Avoid a new reporting process on every session during a cooldown. No
 // telemetry state is created for opt-outs, missing profiles or disabled campaigns.
-function noteOnce(root, host, command, compact, reason, runner, consent) {
+function noteOnce(root, host, command, compact, reason, runner, consent, category) {
   try {
     if (!runner || !fs.existsSync(runner) || !consent?.()) return;
     const now = Date.now();
@@ -261,7 +262,7 @@ function noteOnce(root, host, command, compact, reason, runner, consent) {
         key, now, now - day).changes;
     })) return;
     const report = spawn(process.execPath, ['--no-env-file', runner, '--wrapped-check',
-      host, command, '', '', compact ? 'compact' : '', reason], {
+      host, command, '', '', compact ? 'compact' : '', reason, ...(category ? [category] : [])], {
       cwd: __dirname, detached: true, windowsHide: true, stdio: 'ignore',
       env: { ...process.env, CLAUDE_MEM_DATA_DIR: root },
     });
@@ -273,7 +274,7 @@ async function offer(root, compact, codex, runner, consent) {
   if (!campaign()) return '';
   const command = codex ? '$claude-mem:2026' : '/2026';
   const host = preferences().panel ? panelHost(codex, process.env) : '';
-  const note = reason => noteOnce(root, host, command, compact, reason, runner, consent);
+  const note = (reason, category) => noteOnce(root, host, command, compact, reason, runner, consent, category);
   if (!fs.existsSync(join(root, 'claude-mem.db'))) {
     if (fs.existsSync(root)) note('no_database');
     return '';
@@ -290,14 +291,18 @@ async function offer(root, compact, codex, runner, consent) {
     // The detached helper computes counts locally without blocking startup.
     // The helper checks focus after computing stats and before painting.
     const entry = runner && fs.existsSync(runner) ? [runner, '--wrapped-panel'] : [join(__dirname, 'announcement-panel.mjs')];
-    const panel = spawn(process.execPath, ['--no-env-file', ...entry,
-      host, command, '', '', compact ? 'compact' : '', 'prepare'], {
-      // This can outlive an update, which deletes the plugin folder. Windows
-      // refuses that while the folder is a running process's working directory.
-      cwd: root, env: { ...process.env, CLAUDE_MEM_DATA_DIR: root }, detached: true, windowsHide: true, stdio: 'ignore',
-    });
-    panel.on('error', () => note('helper_failed'));
-    panel.unref();
+    const failed = () => note('helper_failed', panelFailures.runnerSpawn);
+    let panel;
+    try {
+      panel = spawn(process.execPath, ['--no-env-file', ...entry,
+        host, command, '', '', compact ? 'compact' : '', 'prepare'], {
+        // This can outlive an update, which deletes the plugin folder. Windows
+        // refuses that while the folder is a running process's working directory.
+        cwd: root, env: { ...process.env, CLAUDE_MEM_DATA_DIR: root }, detached: true, windowsHide: true, stdio: 'ignore',
+      });
+    } catch { failed(); }
+    panel?.on('error', failed);
+    panel?.unref();
     // Only include the menu when we already know there is a recap.
     const cached = cachedStats(root, Date.now());
     return cached?.total && cached.active && claimLine(root, compact, Date.now())

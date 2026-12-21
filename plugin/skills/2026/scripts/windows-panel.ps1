@@ -8,6 +8,15 @@ param(
     [switch]$CheckLayout
 )
 $ErrorActionPreference = 'Stop'
+# Only report failures known to precede Show(). Never copy exception details,
+# policy text or paths into the helper protocol. CheckLayout keeps test errors.
+$startupPhase = 'load'
+trap {
+    if ($CheckLayout -or !$startupPhase) { break }
+    [Console]::WriteLine("failed $startupPhase")
+    [Console]::Out.Flush()
+    exit 1
+}
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms
 Add-Type -TypeDefinition @'
 using System;
@@ -21,9 +30,11 @@ $ownerWindow = [WrappedWindow]::GetForegroundWindow()
 if (!$CheckLayout) {
     [uint32]$ownerId = 0
     [void][WrappedWindow]::GetWindowThreadProcessId($ownerWindow, [ref]$ownerId)
-    if (!$ownerId -or (Get-Process -Id $ownerId).ProcessName -ne $Client) { return 'not_foreground' }
+    # The owner can exit between the window lookup and Get-Process.
+    if (!$ownerId -or !$Client -or (Get-Process -Id $ownerId -ErrorAction SilentlyContinue).ProcessName -ne $Client) { return 'not_foreground' }
 }
 # Only static packaged markup is loaded. User counts are assigned as plain text.
+$startupPhase = 'layout'
 $window = [Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'windows-panel.xaml')))
 $ui = @{}
 foreach ($name in 'Card','Heading','Art','Stats','Count','Keys','Thread','Recap','Dismiss') {
@@ -128,10 +139,19 @@ function Update-WrappedWindow([bool]$exists, [bool]$foreground) {
     if (!$foreground -and $window.IsVisible) { $window.Hide() }
     elseif ($foreground -and !$window.IsVisible) { $window.Show() }
 }
+$display = @{ Shown = $false }
+function Confirm-WrappedRender([bool]$foreground) {
+    if (!$display.Shown -and $window.IsVisible -and $foreground) {
+        $display.Shown = $true
+        [Console]::WriteLine('visible')
+        [Console]::Out.Flush()
+    }
+}
 if ($CheckLayout) {
     $window.Content.Measure([Windows.Size]::new(738,$ui.Card.Height))
     return "ready $($ui.Card.Height)"
 }
+$startupPhase = 'window'
 $bounds = [Windows.Forms.Screen]::FromHandle($ownerWindow).WorkingArea
 $helper = [Windows.Interop.WindowInteropHelper]::new($window)
 $handle = $helper.EnsureHandle()
@@ -154,15 +174,11 @@ $timer.Add_Tick({
 $loop = [Windows.Threading.DispatcherFrame]::new()
 $window.Add_Closed({ $timer.Stop(); $loop.Continue = $false })
 if ([WrappedWindow]::GetForegroundWindow() -ne $ownerWindow) { return 'not_foreground' }
-$display = @{ Shown = $false }
 $window.Add_ContentRendered({
     $front = [WrappedWindow]::GetForegroundWindow()
-    if (!$display.Shown -and $window.IsVisible -and ($front -eq $ownerWindow -or $front -eq $handle)) {
-        $display.Shown = $true
-        [Console]::WriteLine('visible')
-        [Console]::Out.Flush()
-    }
+    Confirm-WrappedRender ($front -eq $ownerWindow -or $front -eq $handle)
 })
+$startupPhase = $null
 $window.Show()
 $timer.Start()
 [Windows.Threading.Dispatcher]::PushFrame($loop)
