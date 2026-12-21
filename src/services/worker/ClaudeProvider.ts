@@ -924,7 +924,7 @@ export class ClaudeProvider {
             /^Invalid API key(?: · (?:Fix external API key|Please run \/login))?$/.test(textContent.trim())
           ) {
             throw new ClassifiedProviderError('Invalid API key for the Claude observer', {
-              kind: 'auth_invalid',
+              kind: 'auth_invalid', cause: null,
               action: 'Check the API key configured for the Claude observer before starting new work.',
             });
           }
@@ -1189,7 +1189,7 @@ export class ClaudeProvider {
           ? error.kind === 'auth_invalid' ? error : null
           : error instanceof Error && 'status' in error && error.status === 401
             ? new ClassifiedProviderError('Claude observer access refused (HTTP 401)', {
-                kind: 'auth_invalid',
+                kind: 'auth_invalid', cause: error,
                 action: 'Check the observer login or API key before starting new work.',
               })
             : null;
