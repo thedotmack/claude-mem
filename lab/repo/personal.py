@@ -1248,7 +1248,6 @@ def workspace_history(
         "pending": len(waiting),
         "returns": file_returns(visits, roots, projects),
         "parent": len(set().union(*linked.values())),
-        "parentHistory": parents,
         "sessions": len(per_session),
         "projects": len(seen),
         "largestSession": max(map(len, per_session.values()), default=0),
@@ -1592,6 +1591,10 @@ def build(
                     if "unable to open database file" not in str(error):
                         raise
                     status = "unavailable"
+                if local_only and link_history:
+                    # The first index can precede creation of the memory DB.
+                    # A permission choice still exists when no records do.
+                    stats["parentHistory"] = parent_history
             if (
                 not active()
                 or patterns != exclusions()

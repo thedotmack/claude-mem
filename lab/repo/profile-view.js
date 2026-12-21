@@ -1939,13 +1939,15 @@ export function mountProfile(root, D, options = {}) {
     function linkedActivity(detailed = false) {
       const h = D.fileHistory;
       if (!h?.records) {
-        if (!D.localOnly || !h || detailed) return "";
+        if (!D.localOnly || typeof D.parentHistory !== "boolean" || detailed) return "";
         return card(
-          "<h2>No file history matched these checkouts yet</h2><p>" +
-          (h.parentHistory
+          (D.history === "unavailable"
+            ? "<h2>Waiting for local history</h2><p>The repository index is available. The memory database was unavailable during this scan. "
+            : "<h2>No file history matched these checkouts yet</h2><p>") +
+          (D.parentHistory
             ? "History from parent folders is enabled. Each file record must point to one selected checkout."
             : "Only sessions started inside the selected checkouts are included. If you usually open Claude one folder higher, setup offers a separate option to include parent-folder file history.") +
-          "</p><p>New work can appear after the next scan. Existing session history stays in Memory.</p>",
+          "</p><p>After your first coding session, check the next scan or run <code>claude-mem deepwiki refresh</code>.</p>",
         );
       }
       const projects = [...P]
@@ -1963,7 +1965,7 @@ export function mountProfile(root, D, options = {}) {
             " sessions</h2><p>One session accounts for " +
             spike +
             " of these records. A long session can produce many references to the same file. That alone is weak evidence of a lasting preference.</p>" +
-            (h.parentHistory === false
+            (D.parentHistory === false
               ? "<p>Parent-folder history is off. Only sessions opened in these checkouts contribute file records.</p>"
               : "<p>" + n(h.parent) +
                 " records came from a parent folder. Every file reference in each of those records identified one enrolled checkout. Parent prompts and titles stay outside this view.</p>") +
@@ -3287,7 +3289,9 @@ export function mountProfile(root, D, options = {}) {
     function overview() {
       let [i, j, v] = pairs[0] || [],
         [topic, t] = topics[0] || [],
-        mean = D.calls / Math.max(1, D.recorded);
+        mean = D.calls / Math.max(1, D.recorded),
+        missing = D.history === "unavailable" ? "History unavailable at scan time"
+          : D.history === "off" ? "History was off for this scan" : "";
       return (
         metrics([
           [
@@ -3301,14 +3305,14 @@ export function mountProfile(root, D, options = {}) {
                 n(D.fileHistory.sessions),
                 n(D.sessions) + " started inside checkouts overall",
               ]
-            : ["Sessions", n(D.sessions), n(D.recorded) + " with tool records"],
+            : missing ? ["Sessions", "—", missing] : ["Sessions", n(D.sessions), n(D.recorded) + " with tool records"],
           D.fileHistory
             ? [
                 "File-linked records",
                 n(D.fileHistory.records),
                 n(D.fileHistory.parent) + " from parent folders",
               ]
-            : [
+            : missing ? ["Observations", "—", missing] : [
                 "Observations",
                 n(D.observations),
                 pct(D.attributed, D.observations) + " linked to a checkout",

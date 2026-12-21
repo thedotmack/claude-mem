@@ -539,6 +539,21 @@ async function verify(browser, width, bundle) {
     await page.locator("#fileMatches button").first().click();
     assert.equal(await page.locator('#fileCard [data-cite="o1"]').count(), 0);
     assert.equal(reads, 11);
+    snapshot.profile.history = "unavailable";
+    snapshot.profile.parentHistory = true;
+    delete snapshot.profile.fileHistory;
+    await page.goto(address + "#/profile/workspace");
+    await page.locator("#view").filter({ hasText: "Waiting for local history" }).waitFor();
+    assert.match(await page.locator("#view").innerText(), /History from parent folders is enabled/);
+    assert.equal(await page.getByText("History unavailable at scan time", {exact:true}).count(), 2);
+    snapshot.profile.history = "scoped";
+    snapshot.profile.parentHistory = false;
+    snapshot.profile.fileHistory = {records: 0, parent: 0, sessions: 0};
+    await page.click(".mem-toolbar button");
+    await page.locator("#view").filter({ hasText: "No file history matched" }).waitFor();
+    assert.match(await page.locator("#view").innerText(), /Only sessions started inside/);
+    assert.equal(reads, 13);
+    await fits();
     assert.equal(edits.length, 4);
   }
   assert.deepEqual(errors, []);

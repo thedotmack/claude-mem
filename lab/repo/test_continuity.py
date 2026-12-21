@@ -587,7 +587,7 @@ class Continuity(unittest.TestCase):
     def test_local_setup_asks_separately_before_reading_parent_file_records(self):
         dest = self.home / ".claude-mem"
         dest.mkdir()
-        with closing(sqlite3.connect(dest / "claude-mem.db")) as other:
+        with closing(sqlite3.connect(dest / "seed.db")) as other:
             self.m.backup(other)
             other.execute("update sdk_sessions set cwd=? where id>1", (str(self.home),))
             other.execute(
@@ -642,8 +642,14 @@ workspace.cli(["setup"])
             self.assertEqual(cfg["parent_history"], include == "y")
             return json.loads(view.read_bytes())["profile"]
 
+        fresh = setup("y")
+        self.assertTrue(fresh["parentHistory"])
+        self.assertEqual(fresh["history"], "unavailable")
+        self.assertNotIn("fileHistory", fresh)
+        self.assertEqual(len(fresh["projects"]), 1)
+        (dest / "seed.db").rename(dest / "claude-mem.db")
         initial = setup("")
-        self.assertFalse(initial["fileHistory"]["parentHistory"])
+        self.assertFalse(initial["parentHistory"])
         self.assertEqual(initial["fileHistory"]["records"], 1)
         self.assertEqual(initial["fileHistory"]["parent"], 0)
         subprocess.check_output(
@@ -654,7 +660,7 @@ workspace.cli(["setup"])
         )
         expanded = setup("y")
         self.assertEqual(expanded["recordChoices"]["1"]["action"], "hide")
-        self.assertTrue(expanded["fileHistory"]["parentHistory"])
+        self.assertTrue(expanded["parentHistory"])
         self.assertEqual(expanded["fileHistory"]["records"], 1)
         self.assertEqual(expanded["fileHistory"]["parent"], 1)
         self.assertEqual(expanded["citations"]["o2"]["via"], "parent")
