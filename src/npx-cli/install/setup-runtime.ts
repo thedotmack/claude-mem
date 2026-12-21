@@ -11,6 +11,7 @@ import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { bunCommonPaths, findBunExecutablePath, getToolPath, spawnVersionProbe } from './tool-path.js';
 import { IS_WINDOWS } from '../utils/paths.js';
 import { readJsonFileWithBom } from '../../shared/atomic-json.js';
+import { findMissingPluginDependencies } from '../../shared/plugin-dependency-closure.js';
 import { settingsTarget } from '../../shared/settings-document.js';
 import { getUvxBinDirs } from '../../shared/uvx-bin-dirs.js';
 import { MINIMUM_BUN_VERSION_FOR_BUN_BE_BUN, bunVersionHonoursBunBeBun } from '../../launcher/bun-be-bun-support.js';
@@ -538,9 +539,14 @@ async function installUv(): Promise<void> {
  */
 const ZOD_REQUIRED_SUBPATHS = ['zod/v3', 'zod/v4', 'zod/v4-mini'] as const;
 
-export function verifyCriticalModules(targetDir: string): void {
+export function verifyCriticalModules(targetDir: string, options: { staged?: boolean } = {}): void {
   const pkg = JSON.parse(readFileSync(join(targetDir, 'package.json'), 'utf-8'));
   const dependencies = Object.keys(pkg.dependencies || {});
+  // Never load a native module from a parent folder during preparation.
+  if (options.staged) {
+    const missing = findMissingPluginDependencies(targetDir);
+    if (missing.length) throw new Error('Prepared plugin is missing dependencies: ' + missing.join(', '));
+  }
 
   const nodeModulesPath = join(targetDir, 'node_modules');
   // A require anchored inside the install tree so require.resolve honors the
@@ -593,7 +599,16 @@ export function verifyCriticalModules(targetDir: string): void {
   // rather than silently disabling image capture in an otherwise healthy worker.
   if (dependencies.includes('sharp')) {
     try {
-      requireFromTarget('sharp');
+      if (options.staged) {
+        // A native module loaded into this installer can keep a DLL open
+        // on Windows. Let the verifier exit before moving the staged cache.
+        const probe = spawnSync(process.execPath, ['-e', 'require(process.argv[1])', requireFromTarget.resolve('sharp')], {
+          cwd: targetDir, stdio: 'ignore', windowsHide: true, timeout: 30_000, killSignal: 'SIGKILL',
+        });
+        if (probe.status !== 0) unresolvable.push('sharp (native decoder)');
+      } else {
+        requireFromTarget('sharp');
+      }
     } catch {
       unresolvable.push('sharp (native decoder)');
     }
@@ -825,7 +840,7 @@ function runBunShimInstall(invocation: CommandInvocation, cwd: string): Promise<
 export async function installPluginDependencies(
   targetDir: string,
   bunPath: string,
-  options: { optional?: boolean } = {},
+  options: { optional?: boolean; staged?: boolean } = {},
 ): Promise<void> {
   if (!existsSync(join(targetDir, 'package.json'))) {
     throw new Error(`installPluginDependencies: no package.json at ${targetDir}`);
@@ -860,7 +875,7 @@ export async function installPluginDependencies(
     throw new Error(`bun install failed in ${targetDir}\n${describeExecError(err)}`);
   }
 
-  verifyCriticalModules(targetDir);
+  verifyCriticalModules(targetDir, options);
 }
 
 export function hasServerEmbedder(pluginRoot: string): boolean {
