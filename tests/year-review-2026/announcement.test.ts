@@ -91,13 +91,14 @@ test('compact fallback fits an 80-column Codex hook line', () => {
   expect(('↳ Hook · ' + line).length).toBeLessThan(80);
 });
 
-test('a skipped native panel still leaves the menu and recap commands visible', () => {
+test('text offered after a failed launch includes the host command and a way to hide it', () => {
   for (const command of ['/2026', '$claude-mem:2026']) {
     for (const kind of ['welcome', 'compact']) {
       const line = campaign.message(kind, { total: 123456, active: 123 }, command, true);
       expect(line).toContain(command);
       expect(line).toContain('npx claude-mem@latest 2026 --menu');
-      expect(('↳ Hook · ' + line).length).toBeLessThan(80);
+      expect(line.toLowerCase()).toContain('hide');
+      if (kind === 'compact') expect(('↳ Hook · ' + line).length).toBeLessThan(80);
     }
   }
 });
@@ -451,6 +452,7 @@ test('an open panel retains its slot across app switches and reminder boundaries
   const root = nativeProfile();
   expect(campaign.claim(root, false, now - 2 * day + 1000)).toBe('welcome');
   const outcome = await campaign.deliver(root, true, (_h:string, _s:string, confirm: (s:string)=>boolean, renew:()=>boolean) => {
+    expect(confirm('shown')).toBe(true);
     setSystemTime(now + 90000);
     expect(renew()).toBe(true);
     expect(campaign.claim(root, false, now + 91000)).toBe('');
@@ -551,7 +553,7 @@ test.skipIf(process.platform !== 'darwin')('an open panel never works from the p
   expect(realpathSync(readFileSync(join(root, 'native-folder'), 'utf8'))).toBe(folder);
 }, 8000);
 
-test('an invitation that never becomes visible does not repeat the hook line every session', async () => {
+test('a warm native launch never spends a separate hook line, even after an unreported exit', async () => {
   const root = nativeProfile();
   // A throwaway skill whose panel helper never reports a display.
   cpSync(base, join(root, 'skill'), { recursive: true });
@@ -567,7 +569,7 @@ test('an invitation that never becomes visible does not repeat the hook line eve
   delete process.env.STY;
   try {
     const lines: string[] = [];
-    for (let hour = 0; hour < 12 * 24; hour += 6) {
+    for (const hour of [0, 1, 48, 144]) {
       setSystemTime(now + hour * 3600000);
       ledger(root, (db: any) => {
         db.exec('CREATE TABLE IF NOT EXISTS stats(id INTEGER PRIMARY KEY, stamp INTEGER, profile TEXT, total INTEGER, active INTEGER, style INTEGER)');
@@ -576,8 +578,8 @@ test('an invitation that never becomes visible does not repeat the hook line eve
       const line = await offer(root, false, false);
       if (line) lines.push(hour + 'h ' + line);
     }
-    // Welcome, day two or later, then day six or later. Never once per session.
-    expect(lines.map(line => parseInt(line))).toEqual([0, 48, 144]);
+    expect(lines).toEqual([]);
+    expect(ledger(root, (db: any) => db.query('SELECT * FROM events').all())).toEqual([]);
   } finally {
     Object.defineProperty(process, 'platform', { value: platform });
   }

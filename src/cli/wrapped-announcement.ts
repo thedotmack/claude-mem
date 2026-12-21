@@ -20,15 +20,18 @@ export async function appendWrappedAnnouncement(
   const compact = codex && event === 'post-compact';
   if (!compact && (event !== 'context' || !['startup', 'compact'].includes(input.sessionSource ?? ''))) return;
   try {
-    // Reserve 512 bytes for the longest UTF-8 invitation, JSON escaping and separators.
-    if (result.decision === 'block' || !shouldTrackProject(input.cwd) ||
-        Buffer.byteLength(JSON.stringify(result)) > CONTEXT_OUTPUT_LIMIT - 512) return;
+    if (result.decision === 'block' || !shouldTrackProject(input.cwd)) return;
+    // Reserve 512 bytes for the longest UTF-8 invitation, JSON escaping and
+    // separators. A detached panel needs no space in the hook response.
+    const allowText = Buffer.byteLength(JSON.stringify(result)) <= CONTEXT_OUTPUT_LIMIT - 512;
     // The hook-service and worker bundles live in plugin/scripts. Resolve
     // only their sibling skill, never an input path or the user's workspace.
-    const { offer } = require(join(scripts, 'announcement.cjs'));
+    const { offer, supportsTextBudget } = require(join(scripts, 'announcement.cjs'));
+    // An older sibling skill would ignore allowText and spend an unseen reminder.
+    if (!allowText && !supportsTextBudget) return;
     const text = await offer(resolveDataDir(), compact || input.sessionSource === 'compact', codex,
-      join(__dirname, 'hook-service.cjs'), wrappedTelemetryPermitted);
-    if (text) result.systemMessage = [result.systemMessage, text].filter(Boolean).join('\n\n');
+      join(__dirname, 'hook-service.cjs'), wrappedTelemetryPermitted, allowText);
+    if (allowText && text) result.systemMessage = [result.systemMessage, text].filter(Boolean).join('\n\n');
   } catch {
     // Missing skill, locked profile or older installation: preserve the hook.
   }

@@ -13,8 +13,13 @@ export function showPanel(argv, onResult = () => false, onFailure) {
     if (choice === 'dismiss') announcement.stop(dataDir());
     return true;
   });
-  return announcement.deliver(dataDir(), argv[4] === 'compact', (heading, summary, confirm, renew) =>
-    present([argv[0], argv[1], heading, summary, argv[4]], onResult, confirm, renew, onFailure));
+  const compact = argv[4] === 'compact';
+  const handoff = argv[6] ? { compact, token: argv[6], kind: argv[7] } : undefined;
+  return announcement.deliver(dataDir(), compact, (heading, summary, confirm, renew, failed) =>
+    present([argv[0], argv[1], heading, summary, argv[4]], onResult, confirm, renew, category => {
+      failed(category);
+      onFailure?.(category);
+    }), undefined, handoff);
 }
 
 // These are the only nonzero replies with a known pre-show stage. An unsigned
@@ -28,12 +33,12 @@ const actions = new Set(['open', 'dismiss', 'thread', 'shown']);
 
 // Only startup has a watchdog. Once visible, the same native window can
 // hide and return for the owner's lifetime, including across long sleeps.
-export function waitForPanel(start, alive, displayed, timeoutMs = 20000) {
+export function waitForPanel(start, alive, displayed, timeoutMs = 20000, requireStart = false) {
   return new Promise(resolve => {
     let child;
     try { child = start(); }
     catch { resolve({ category: failure.nativeSpawn }); return; }
-    let text = '', first = true, visible = false, done = false;
+    let text = '', first = true, visible = false, done = false, started = !requireStart, remaining = 257;
     const watchdog = setTimeout(() => stop({ category: failure.startupTimeout }), timeoutMs);
     const timer = setInterval(() => {
       try { if (!alive()) stop({ choice: 'superseded' }); }
@@ -53,9 +58,16 @@ export function waitForPanel(start, alive, displayed, timeoutMs = 20000) {
       finish(result);
       try { child.kill(); } catch { /* Already exited. */ }
     }
-    child.on('error', () => finish({ category: failure.nativeSpawn }));
+    child.on('error', () => {
+      if (!child.pid && first) finish({ category: failure.nativeSpawn });
+      else stop({ category: failure.invalidReply });
+    });
     child.once('close', code => {
       if (done) return;
+      // The packaged Windows script cannot reach Show before receiving
+      // permission on this pipe. A silent exit 1 before that point tells
+      // us it never started rendering, without guessing why.
+      if (!started) return finish({ category: code === 1 && first ? failure.wpfStart : failure.invalidReply });
       const choice = text.replace(/^visible\r?\n/, '').replace(/\r?\n$/, '');
       if (code !== 0) {
         const category = code === 1 && startupFailures.get(choice);
@@ -64,7 +76,8 @@ export function waitForPanel(start, alive, displayed, timeoutMs = 20000) {
       if (actions.has(choice) || ['not_foreground', 'no_window', 'skip'].includes(choice)) return finish({ choice });
       finish({ category: choice ? failure.invalidReply : failure.emptyReply });
     });
-    if (!child.stdout) return stop({ category: failure.nativeSpawn });
+    if (!child.stdout || (requireStart && !child.stdin)) return stop({ category: failure.invalidReply });
+    if (requireStart) child.stdin.on('error', () => stop({ category: failure.invalidReply }));
     child.stdout.on('error', () => stop({ category: failure.invalidReply }));
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', chunk => {
@@ -73,13 +86,27 @@ export function waitForPanel(start, alive, displayed, timeoutMs = 20000) {
       // buffer even if the child writes an arbitrarily large chunk.
       const from = first && chunk.startsWith('\uFEFF') ? 1 : 0;
       first = false;
-      text += chunk.slice(from, from + 257 - text.length);
+      const part = chunk.slice(from, from + remaining);
+      remaining -= part.length;
+      text += part;
+      if (!started) {
+        if (/^ready\r?\n$/.test(text)) {
+          // A stop or preference change can precede the first heartbeat.
+          try { if (!alive()) return stop({ choice: 'superseded' }); }
+          catch { return stop({ choice: 'superseded' }); }
+          started = true;
+          text = '';
+          try { child.stdin.end('proceed\n'); }
+          catch { stop({ category: failure.invalidReply }); }
+        } else if (text.length > 7) stop({ category: failure.invalidReply });
+        return;
+      }
       if (!visible && /^visible\r?\n/.test(text)) {
         visible = true;
         clearTimeout(watchdog);
         try { displayed(); } catch { /* Analytics are optional. */ }
       }
-      if (text.length > 256) stop({ category: failure.invalidReply });
+      if (!remaining) stop({ category: failure.invalidReply });
     });
   });
 }
@@ -100,7 +127,7 @@ async function present(argv, onResult, confirm, renew, onFailure) {
   const system = join(process.env.SystemRoot || 'C:\\Windows', 'System32');
   const executable = windows ? join(system, 'WindowsPowerShell', 'v1.0', 'powershell.exe') : '/usr/bin/osascript';
   const args = windows
-    ? ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-File', join(import.meta.dir, 'windows-panel.ps1'),
+    ? ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-File', join(import.meta.dir, 'windows-panel.ps1'), '-ConfirmStart',
       '-ParentId', String(process.pid), '-Client', host, '-Headline', headline, '-Summary', summary, '-Layout', compact ? 'compact' : 'startup', ...(layout === 'single' ? ['-FocusRecap'] : [])]
     : ['-l', 'JavaScript', join(import.meta.dir, 'desktop-panel.js'), host, command, headline, summary, compact, '',
       join(import.meta.dir, '..', 'assets', 'winter-mark.json'), layout || 'dual', String(process.pid)];
@@ -110,14 +137,14 @@ async function present(argv, onResult, confirm, renew, onFailure) {
   const { choice, category } = await waitForPanel(() => spawn(executable, args, {
     // Never sit in the plugin folder: Windows cannot delete a working
     // directory in use, so an open panel would fail every update.
-    cwd: root, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
+    cwd: root, windowsHide: true, stdio: [windows ? 'pipe' : 'ignore', 'pipe', 'ignore'],
   }), alive, () => {
     visible = true;
     // The panel can stay open for days. Use up the reminder now, so a restart
     // that ends the helper early cannot bring the same invitation back.
     try { confirm('shown'); } catch { /* the final result records it */ }
     onResult('visible', layout);
-  });
+  }, 20000, windows);
   // A competing recap, campaign expiry or a replaced reservation can
   // retire the window without native output. Finalize a visible panel
   // once, without reopening anything or overriding a newer profile stop.
