@@ -545,6 +545,7 @@ async function verify(browser, width, bundle) {
     await page.selectOption("#projectEvidence", "unmatched");
     assert.equal(await page.locator("#results button").count(), 1);
     assert.equal(await page.locator("#detail h2").first().innerText(), "Archive");
+    assert.equal(await page.locator("[data-find-checkout]").count(), 0);
     await page.selectOption("#projectEvidence", "repeated");
     assert.equal(await page.locator("#results button").count(), 1);
     await page.locator("#results button").click();
@@ -809,6 +810,44 @@ async function verify(browser, width, bundle) {
     delete snapshot.profile.graph.preferenceOptions["Visual review"];
     await bridge.click();
     await notice.filter({hasText: "no matching setting"}).waitFor();
+    assert.equal(edits.length, saved);
+    assert.equal(previews.length, beforeExamples + 3);
+    // Project names and ranking order cannot identify a working copy.
+    const ref = "e".repeat(32);
+    linked.copies = 2;
+    linked.checkoutRefs = [ref, "f".repeat(32)];
+    fixture.scope = "checkout";
+    fixture.name = "Local name";
+    fixture.copies = 1;
+    fixture.checkoutRefs = [ref];
+    const other = { ...fixture, name: linked.name, checkoutRefs: ["a".repeat(32)], direct: 500 };
+    snapshot.profile.projects = [other, fixture];
+    const findCopy = async () => {
+      await page.goto(address + "#/profile/portfolio/projects");
+      await page.locator('#results [data-project="0"]').click();
+      const button = page.locator("#detail [data-find-checkout]");
+      await button.click();
+      await page.locator("#checkoutNotice").waitFor();
+      assert.equal(page.url(), address + "#/profile/workspace/resume");
+      assert.ok(!await page.locator("#view").evaluate((el, value) => el.innerHTML.includes(value), ref));
+      await fits();
+    };
+    await findCopy();
+    assert.equal(await page.inputValue("#resumeIndex"), "1");
+    assert.equal(await page.inputValue("#previewPrompt"), "");
+    await page.selectOption("#resumeIndex", "0");
+    assert.equal(await page.locator("#checkoutNotice").count(), 0);
+    other.checkoutRefs = ["f".repeat(32)];
+    await findCopy();
+    assert.match(await page.locator("#checkoutNotice").innerText(), /No unique checkout match/);
+    assert.equal(await page.locator("#resumeIndex").count(), 0);
+    assert.equal(await page.locator("#previewPrompt").count(), 0);
+    await page.click("#chooseLocal");
+    await page.locator("#resumeIndex").waitFor();
+    other.checkoutRefs = ["a".repeat(32)];
+    delete fixture.checkoutRefs;
+    await findCopy();
+    assert.equal(await page.locator("#resumeIndex").count(), 0);
     assert.equal(edits.length, saved);
     assert.equal(previews.length, beforeExamples + 3);
   }

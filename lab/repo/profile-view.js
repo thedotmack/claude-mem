@@ -1389,7 +1389,7 @@ export function mountProfile(root, D, options = {}) {
       );
     }
     function updateRecord(id, message) {
-      root.querySelectorAll("[data-review-workspace]").forEach(node => {
+      root.querySelectorAll("[data-review-workspace], [data-find-checkout]").forEach(node => {
         node.disabled = Boolean(editCount() || saving);
       });
       if ($("#export")) {
@@ -3027,6 +3027,25 @@ export function mountProfile(root, D, options = {}) {
     }
     // Drafts stay in this view. Only a deliberate preview reaches the local worker.
     let resumeIndex = -1;
+    let checkoutMatch;
+    function localCopies(p) {
+      const refs = p?.checkoutRefs;
+      return Array.isArray(refs) && refs.length > 0 && refs.length <= 128 &&
+        refs.length === p.copies && new Set(refs).size === refs.length &&
+        refs.every(id => typeof id === "string" && /^[a-f0-9]{32}$/.test(id))
+        ? refs : null;
+    }
+    function findCheckout(p) {
+      return !D.localOnly && p.scope === "local" && options.navigation?.findCheckout && localCopies(p);
+    }
+    function matchWorkspace(refs) {
+      const wanted = new Set(refs);
+      const matches = P.filter(p =>
+        p.scope === "checkout" && localCopies(p)?.some(id => wanted.has(id)));
+      // Do not assume that equally named projects or another copy of the
+      // same repository describe the checkout that supplied the evidence.
+      return matches.length === 1 && matches[0].copies === 1 ? P.indexOf(matches[0]) : -1;
+    }
     const directOrder = [...P].sort(
       (a, b) =>
         (b.recentFiles || 0) - (a.recentFiles || 0) ||
@@ -3039,6 +3058,12 @@ export function mountProfile(root, D, options = {}) {
         return card(
           "<h2>No indexed projects yet</h2><p>Check indexing progress in deepwiki status.</p>",
         );
+      if (checkoutMatch === -1)
+        return card(
+          '<h2 id="checkoutNotice" tabindex="-1">No unique checkout match</h2>' +
+          "<p>The two profiles need a single shared working folder. The workspace may have a different selection or several copies. No project was selected.</p>" +
+          '<button class="tint" id="chooseLocal">Browse workspace projects →</button>',
+        );
       if (resumeIndex < 0)
         resumeIndex = P.indexOf(
           directOrder.find((p) => portfolio.includes(p)) || directOrder[0],
@@ -3046,6 +3071,9 @@ export function mountProfile(root, D, options = {}) {
       return (
         card(
           '<div class="tag">New session · Private draft</div><h2>Pick up a project</h2><p>Choose a project and inspect the evidence before sharing it. Nothing on this page is sent to an assistant.</p>' +
+            (checkoutMatch === resumeIndex
+              ? '<p id="checkoutNotice" class="note" tabindex="-1">One checkout matched both profiles. You are viewing the local workspace’s own evidence and choices.</p>'
+              : "") +
             '<div class="row"><label class="resumeControl">Project<select id="resumeIndex">' +
             directOrder
               .map(
@@ -3853,7 +3881,16 @@ export function mountProfile(root, D, options = {}) {
         esc(p.name) +
         '</h2><button class="tint" data-brief="' +
         selected +
-        '">Prepare a project brief →</button><p>Last indexed commit ' +
+        '">Prepare a project brief →</button>' +
+        (findCheckout(p)
+          ? '<p><button class="tint" data-find-checkout="' + selected + '"' +
+            (editCount() || saving ? " disabled" : "") +
+            '>Find in local workspace →</button><br><small>' +
+            (editCount() ? "Finish your pending review before switching profiles."
+              : "Open Resume if the workspace has one matching checkout. Your portfolio evidence stays here.") +
+            "</small></p>"
+          : "") +
+        "<p>Last indexed commit " +
         date(p.latest) +
         " · Snapshot checked " +
         date(p.checked) +
@@ -4630,6 +4667,11 @@ export function mountProfile(root, D, options = {}) {
         Evidence: sources,
       }[tab]());
       if ($("#export")) $("#export").onclick = download;
+      if ($("#chooseLocal")) $("#chooseLocal").onclick = () => {
+        checkoutMatch = undefined;
+        render();
+        $("#resumeIndex")?.focus();
+      };
       const compare = $("[data-compare-practice]");
       if (compare) compare.onclick = () => {
         const row = Array.from(root.querySelectorAll("[data-profile-choice]"))
@@ -4646,6 +4688,8 @@ export function mountProfile(root, D, options = {}) {
       root.querySelectorAll("[data-save-preferences]").forEach(b => b.onclick = savePreferences);
       if (tab === "Resume" && $("#resumeIndex")) {
         $("#resumeIndex").onchange = (e) => {
+          checkoutMatch = undefined;
+          $("#checkoutNotice")?.remove();
           resumeIndex = Number(e.target.value);
           $("#resumeQuery").value = "";
           promptPanel();
@@ -4725,6 +4769,14 @@ export function mountProfile(root, D, options = {}) {
     }
     $("#closeReceipt").onclick = () => $("#receipt").close();
     root.addEventListener("click", (e) => {
+      const locate = e.target.closest("[data-find-checkout]");
+      if (locate) {
+        if (tab !== "Projects" || saving || editCount() || locate.disabled ||
+            locate.dataset.findCheckout !== String(selected)) return;
+        const refs = findCheckout(P[selected]);
+        if (refs) options.navigation.findCheckout(refs);
+        return;
+      }
       let el = e.target.closest(
         "[data-save-record],[data-cancel-record],[data-decision],[data-map],[data-cite],[data-tab],[data-project],[data-day],[data-note],[data-remove],[data-action],[data-ref],[data-brief]",
       );
@@ -4848,6 +4900,7 @@ export function mountProfile(root, D, options = {}) {
           decisionResults();
           return;
         }
+        checkoutMatch = undefined;
         startWith = a.start ? Number(a.start) : undefined;
         resumeIndex = Number(a.brief);
         tab = "Resume";
@@ -4884,6 +4937,10 @@ export function mountProfile(root, D, options = {}) {
         return visible ? requested : "Overview";
       };
       tab = section() || tab;
+      if (tab === "Resume" && D.localOnly && options.navigation.checkoutRefs) {
+        checkoutMatch = matchWorkspace(options.navigation.checkoutRefs);
+        resumeIndex = checkoutMatch;
+      }
       window.addEventListener("hashchange", () => {
         const next = section();
         if (!next || next === tab) return;
@@ -4895,5 +4952,6 @@ export function mountProfile(root, D, options = {}) {
     }
     render();
     focusWorkspaceChoice();
+    $("#checkoutNotice")?.focus({ preventScroll: true });
     return () => { clearPreview(); listener.abort(); root.replaceChildren(); };
 }

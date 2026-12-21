@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import statistics
 import tempfile
 import time
@@ -220,6 +221,31 @@ def inventory(
             }
         groups[key].append((latest or 0, checked, root))
     return approved, groups, blocked, len(cat)
+
+
+def checkout_refs(roots):
+    """Opaque local navigation hints. Never authorize a read or a preview."""
+    if not roots or len(roots) > 128:
+        return []
+    refs = set()
+    for raw in roots:
+        root = Path(raw)
+        try:
+            if not root.is_absolute() or root.resolve() != root:
+                return []
+            folder = root.lstat()
+            git = (root / ".git").lstat()
+        except (OSError, RuntimeError):
+            return []
+        if not stat.S_ISDIR(folder.st_mode) or not (
+            stat.S_ISREG(git.st_mode) or stat.S_ISDIR(git.st_mode)
+        ):
+            return []
+        # The path distinguishes copies. The directory and Git metadata
+        # identities also change when a different checkout replaces one.
+        parts = [str(root), folder.st_dev, folder.st_ino, git.st_dev, git.st_ino]
+        refs.add(identifier("profile-checkout-v1", json.dumps(parts)))
+    return sorted(refs) if len(refs) == len(roots) else []
 
 
 def describe(c, root, p, nested=()):
@@ -1419,6 +1445,10 @@ def build(
                 roots[r] = len(projects)
             if group:
                 selected = group[0][-1]
+                if (local_only or (viewer_port and p["scope"] == "local")) and (
+                    refs := checkout_refs([root for _, _, root in group])
+                ):
+                    p["checkoutRefs"] = refs
                 # The worker resolves the selection from a reviewed snapshot.
                 # The browser never chooses a directory or a runtime path.
                 if local_only and link_history and use_memory and len(group) == 1:
@@ -1685,6 +1715,16 @@ def publish(data, directory=DEST):
         write_private(viewer, '{"version":1,"profile":' + value + "}")
     else:
         viewer.unlink(missing_ok=True)
+    # Only the native viewer can navigate between authorized snapshots.
+    # Omit the local identity hints from the portable copy.
+    if any("checkoutRefs" in p for p in data.get("projects", ())):
+        portable = [
+            {k: v for k, v in p.items() if k != "checkoutRefs"}
+            for p in data["projects"]
+        ]
+        value = json.dumps(
+            dict(data, projects=portable), separators=(",", ":")
+        ).replace("<", r"\u003c")
     html = (
         """<!doctype html>
 <html lang="en"><meta charset="utf-8">

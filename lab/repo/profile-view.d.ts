@@ -23,6 +23,8 @@ export function mountProfile(root: ShadowRoot, profile: object, options: {
     select(name: string): void;
     reviewWorkspace?: (label: string) => void;
     focusPreference?: string;
+    findCheckout?: (refs: string[]) => void;
+    checkoutRefs?: readonly string[];
   };
   preview?: (project: number, prompt: string, signal: AbortSignal) => Promise<string>;
   savePreferences?: (choices: Record<string, 'confirm' | 'suppress' | 'reset'>) => Promise<

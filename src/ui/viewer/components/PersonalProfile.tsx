@@ -49,10 +49,11 @@ function profileSanitizer() {
 // The profile shares the viewer's page, theme, navigation and local-token fetch.
 // A shadow root keeps profile selectors and delegated events inside this tab.
 // Never load executable content from the user's report directory.
-type PreferenceLink = { current: number | null };
+type Focus = { preference: number } | { checkouts: readonly string[] };
+type ProfileLink = { current: Focus | null };
 
 function ProfileContent({ snapshot, scope, link, focus }: {
-  snapshot: Snapshot; scope?: Scope; link: PreferenceLink; focus?: string;
+  snapshot: Snapshot; scope?: Scope; link: ProfileLink; focus?: Focus;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const [failed, setFailed] = useState(false);
@@ -96,10 +97,19 @@ function ProfileContent({ snapshot, scope, link, focus }: {
             ? (name: string) => {
                 const index = PROFILE_PREFERENCES.indexOf(name);
                 if (index < 0) return;
-                link.current = index;
+                link.current = { preference: index };
                 window.location.hash = profileHash('Overview', 'workspace');
               } : undefined,
-          focusPreference: scope === 'workspace' ? focus : undefined,
+          findCheckout: snapshot.scope === 'portfolio' && snapshot.available.includes('workspace')
+            ? (refs: string[]) => {
+                if (!refs.length || refs.length > 128 || !refs.every(v => /^[a-f0-9]{32}$/.test(v))) return;
+                link.current = { checkouts: refs.slice() };
+                window.location.hash = profileHash('Resume', 'workspace');
+              } : undefined,
+          focusPreference: scope === 'workspace' && focus && 'preference' in focus
+            ? PROFILE_PREFERENCES[focus.preference] : undefined,
+          checkoutRefs: scope === 'workspace' && focus && 'checkouts' in focus
+            ? focus.checkouts : undefined,
           current() {
             const route = parseViewRoute(window.location.hash);
             return route.view === 'profile' ? route.section ?? 'Overview' : null;
@@ -156,16 +166,15 @@ function IndexProgress({ progress, profile }: { progress: Progress; profile?: Sn
 type ProfileProps = { header: React.ReactNode; scope?: Scope };
 
 export function PersonalProfile(props: ProfileProps) {
-  // Only a setting's position may survive a deliberate scope switch. Remount
-  // the whole reader, including all local state, drafts and fetch handlers.
-  const link = useRef<number | null>(null);
+  // Carry only a setting position or opaque checkout references for one
+  // deliberate navigation. Remount all drafts and request handlers.
+  const link = useRef<Focus | null>(null);
   return <ScopedProfile key={props.scope} {...props} link={link} />;
 }
 
-function ScopedProfile({ header, scope, link }: ProfileProps & { link: PreferenceLink }) {
+function ScopedProfile({ header, scope, link }: ProfileProps & { link: ProfileLink }) {
   const { t } = useI18n();
-  const [focus] = useState(() => scope === 'workspace' && link.current !== null
-    ? PROFILE_PREFERENCES[link.current] : undefined);
+  const [focus] = useState(() => scope === 'workspace' ? link.current ?? undefined : undefined);
   useEffect(() => { link.current = null; }, [link]);
   const [revision, setRevision] = useState(0);
   const [state, setState] = useState<State>('loading');

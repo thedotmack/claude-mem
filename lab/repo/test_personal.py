@@ -77,6 +77,38 @@ class Profile(unittest.TestCase):
             self.assertNotIn("__PERSONAL_SNAPSHOT__", f.read_text())
             self.assertEqual(f.stat().st_mode & 0o777, 0o600)
 
+    def test_checkout_links_are_local_to_the_native_viewer(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d).resolve()
+            first = home / "work" / "sample"
+            second = home / "other" / "sample"
+            (first / ".git").mkdir(parents=True)
+            second.mkdir(parents=True)
+            (second / ".git").write_text("gitdir: test")
+            refs = p.checkout_refs([first, second])
+            self.assertEqual(len(refs), 2)
+            self.assertEqual(refs, p.checkout_refs([second, first]))
+            self.assertTrue(all(len(ref) == 32 for ref in refs))
+            self.assertFalse(p.checkout_refs([first, first]))
+            self.assertFalse(p.checkout_refs([home]))
+            self.assertFalse(p.checkout_refs([first] * 129))
+            saved = p.checkout_refs([first])
+            (first / "example").write_text("change")
+            self.assertEqual(saved, p.checkout_refs([first]))
+            (first / ".git").rename(first / "old")
+            (first / ".git").mkdir()
+            self.assertNotEqual(saved, p.checkout_refs([first]))
+            (second / ".git").unlink()
+            (second / ".git").symlink_to(first / ".git")
+            self.assertFalse(p.checkout_refs([second]))
+            profile = {"localOnly": True, "projects": [{"checkoutRefs": refs}]}
+            html = p.publish(profile, home).read_text()
+            viewed = (home / "viewer.json").read_text()
+            for token in refs:
+                self.assertNotIn(token, html)
+                self.assertIn(token, viewed)
+            self.assertNotIn(str(first), viewed)
+
     def test_viewer_data_requires_workspace_or_explicit_portfolio_opt_in(self):
         with tempfile.TemporaryDirectory() as d:
             home = Path(d)
