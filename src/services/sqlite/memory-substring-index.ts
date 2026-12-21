@@ -324,6 +324,28 @@ export function pageMemorySubstringMatches<T>(
 export function indexedMemorySubstringClause(db: Database, table: IndexedTable, alias: string, query: string, viewerSearch = false): MemorySubstringMatch {
   const schema = INDEXES[table];
   const match = memorySubstringMatch(query, schema.columns(alias, viewerSearch), viewerSearch);
+  if (!viewerSearch && table === 'observations') {
+    const anchors = substringTerms(query).filter(term => /^[a-z0-9]{3,}$/i.test(term))
+      .sort((a, b) => b.length - a.length).slice(0, 3);
+    if (anchors.length === 0 || !indexIsComplete(db, schema)) return match;
+    const candidates = anchors.map(term => substringIndexMatch([term.toLowerCase()])).join(' AND ');
+
+    // The index covers the plain text fields. It stores decoded lists, but
+    // this search also matches the raw facts and concepts (e.g. JSON escapes).
+    // Even one raw list hit can account for a trigram miss. Include those
+    // rows as candidates and let the original clause verify every term.
+    const { index } = schema;
+    const rawListMatches = anchors.map(() => 'facts LIKE ? OR concepts LIKE ?').join(' OR ');
+    return {
+      ...match,
+      clause: `${alias}.id IN (
+        SELECT rowid FROM ${index} WHERE ${index} MATCH ?
+        UNION ALL
+        SELECT id FROM observations WHERE ${rawListMatches}
+      ) AND (${match.clause})`,
+      params: [candidates, ...anchors.flatMap(term => [`%${term}%`, `%${term}%`]), ...match.params],
+    };
+  }
   const candidates = viewerSearch && substringIndexMatch(match.recheck?.terms ?? substringTerms(foldSubstring(query)));
   if (!candidates || !indexIsComplete(db, schema)) return match;
   const { index } = schema;
