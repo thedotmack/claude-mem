@@ -90,9 +90,25 @@ function startRead(path) {
   }
 }
 
+// A text-only hook can run out of time before we finish counting. Narrow
+// the inputs to the same selector, never its exclusions. Include *every*
+// prompt version for these turns so duplicates still disqualify a memory.
+// A miss says nothing about the rest of the year.
+function recentRecords(sql) {
+  return `WITH observations AS (
+      SELECT ${required.observations.join(',')} FROM main.observations ORDER BY id DESC LIMIT 16
+    ), user_prompts AS (
+      SELECT ${required.user_prompts.join(',')} FROM main.user_prompts
+      WHERE (session_db_id, prompt_number) IN (
+        SELECT s.id, o.prompt_number FROM observations o
+        JOIN main.sdk_sessions s ON s.memory_session_id = o.memory_session_id
+      )
+    ) SELECT * FROM (${sql})`;
+}
+
 // All times are measured in this device's calendar. endExclusive is a ceiling on event
 // timestamps, not a time-travel copy of data that may have been deleted or backfilled.
-export function readYear(databasePath, endExclusive = Date.now(), { titles = false, cloud = 'none' } = {}) {
+export function readYear(databasePath, endExclusive = Date.now(), { titles = false, cloud = 'none', onEligible } = {}) {
   if (!Number.isSafeInteger(endExclusive)) throw new ReviewError('Check the clock on this device.');
   const start = +new Date(YEAR, 0, 1),
     limit = +new Date(YEAR + 1, 0, 1),
@@ -139,16 +155,20 @@ export function readYear(databasePath, endExclusive = Date.now(), { titles = fal
           'This database lacks the fields needed to verify local records. Update Claude-Mem and start a new session, then retry /2026.',
         );
     }
-    const q = db.query(fs.readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'records.sql'), 'utf8'));
+    const sql = fs.readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'records.sql'), 'utf8');
+    const args = [start, stop, tempRoot(tmpdir()), Number(process.platform === 'win32')];
+    // The immutable fallback cannot be validated until the end of the read.
+    if (onEligible && !closedPath) {
+      try {
+        if (aggregate(db.query(recentRecords(sql)).iterate(...args), null, stop).views.standard.total)
+          onEligible();
+      } catch { /* A failed preview must never prevent a full count. */ }
+    }
     const selectTitle = titles
       ? db.query('SELECT title FROM observations WHERE id=? AND origin_device_id IS NULL')
       : null;
     const getTitle = titles ? (id) => toTitle(selectTitle.get(id)?.title) : null;
-    const result = aggregate(
-      q.iterate(start, stop, tempRoot(tmpdir()), Number(process.platform === 'win32')),
-      getTitle,
-      stop,
-    );
+    const result = aggregate(db.query(sql).iterate(...args), getTitle, stop);
     const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     let next = CLOUD_VIEWS.includes(cloud) ? cloud : 'none';
     if (!result.views.standard.total) next = 'none';
