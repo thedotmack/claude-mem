@@ -20,6 +20,7 @@ export const FIRST_PARTY_SKILL_IDS = [
   'childhood',
   'cloud-sync',
   'codex-setup',
+  'deepwiki-trace',
   'design-is',
   'do',
   'gbrain',
