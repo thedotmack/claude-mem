@@ -177,10 +177,6 @@ CRITICAL OUTPUT RULES:
       systemPrompt: `You are an expert technical translator specializing in software documentation.
 You translate README files while preserving Markdown formatting and technical accuracy.
 Always output only the translated content without any surrounding explanation.`,
-      permissionMode: "bypassPermissions",
-      allowDangerouslySkipPermissions: true,
-      // The README is interpolated into the prompt verbatim — with
-      // bypassPermissions a hostile document could drive arbitrary tool use.
       // Translation needs no tools. `tools: []` is the true disable
       // (`allowedTools` only auto-approves; see src/sdk/hardened-options.ts),
       // with the deny-list as suspenders.

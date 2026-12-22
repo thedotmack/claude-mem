@@ -15,7 +15,7 @@ import { TimelineService } from '../../../../src/services/worker/TimelineService
 async function serve(store: () => SessionStore, search = false) {
   const app = express();
   app.use(express.json());
-  const facade = { getSessionStore: store, getChromaSync: () => null } as any;
+  const facade = { getSessionStore: store } as any;
   new DataRoutes(new PaginationHelper(facade), facade, {} as any, {} as any, {} as any, Date.now()).setupRoutes(app);
   if (search) new SearchRoutes(new SearchManager(new SessionSearch(store().db), store(), null,
     new FormattingService(), new TimelineService())).setupRoutes(app);

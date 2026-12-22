@@ -164,6 +164,20 @@ describe('optional raw-tool content index (#4060)', () => {
     expect(h.find('src/missing.ts').toolUses).toEqual([]);
   });
 
+  it('finds punctuation-only queries literally instead of matching an empty FTS phrase', () => {
+    const h = fixture(); h.enable();
+    const id = h.write('arrows', 'retry path: a -> b && c => d, pool drained');
+    h.write('plain', 'nothing to see here');
+    for (const query of ['->', '&&', '=>']) {
+      const hit = h.find(query);
+      expect(hit.deep.status).toBe('ok');
+      expect(hit.toolUses.map(r => r.id)).toEqual([id!]);
+      expect(hit.toolUses[0].snippet).toContain(query);
+    }
+    expect(h.find('-> missing').toolUses).toEqual([]);
+    expect(h.find('retry').toolUses.map(r => r.id)).toEqual([id!]);
+  });
+
   it('shares CJK and mixed-script AND matching, including escaped LIKE wildcards', () => {
     const h = fixture(); h.enable(); h.write('cjk', '数据库连接池 worker 配置已修复');
     expect(h.find('数据').toolUses).toHaveLength(1);

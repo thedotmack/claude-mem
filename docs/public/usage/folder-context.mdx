@@ -209,8 +209,10 @@ bun scripts/regenerate-claude-md.ts --dry-run
 # Regenerate all folders
 bun scripts/regenerate-claude-md.ts
 
-# Regenerate for a specific project only
-bun scripts/regenerate-claude-md.ts --project=my-project
+# Regenerate another project: run the script from that project's root
+# (the project is named after the current directory)
+cd /path/to/my-project
+bun /path/to/claude-mem/scripts/regenerate-claude-md.ts
 ```
 
 This is useful after:

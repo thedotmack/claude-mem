@@ -100,6 +100,7 @@ describe('GET /restart with a local API token', () => {
       },
     };
     new Function(...Object.keys(fakeWindow), script)(...Object.values(fakeWindow));
+    expect(calls).toEqual([]);
     await onClick!();
     return { calls, addressBar, storage, status: status.textContent };
   }
@@ -107,7 +108,7 @@ describe('GET /restart with a local API token', () => {
   const tokenOf = (init: RequestInit) => (init.headers as Record<string, string> | undefined)?.['X-Claude-Mem-Token'];
 
   it("sends the page URL's ?token= on the restart POST and both checks, then drops it from the address bar", async () => {
-    const run = await clickRestart('http://localhost:37777/restart?token=restart-secret');
+    const run = await clickRestart('https://viewer.example.test/restart?token=restart-secret');
     expect(run.calls.map(call => call.url)).toEqual(['/api/admin/restart', '/health', '/api/readiness']);
     for (const call of run.calls) expect(tokenOf(call.init)).toBe('restart-secret');
     expect(run.addressBar).toBe('/restart');

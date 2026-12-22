@@ -3,6 +3,10 @@ import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
 import { classifyPair } from '../../src/services/dedup/nearDuplicate.js';
 
 const pairs = [
+  ['Worker exited with -1', 'Worker exited with 1'],
+  ['Set offset to -12ms', 'Set offset to 12ms'],
+  ['Run build --watch', 'Run build watch'],
+  ['Run build --dry-run', 'Run build dry run'],
   ['Fixed C++ parser', 'Fixed C parser'],
   ['Fixed C++ parser', 'Fixed C# parser'],
   ['Read src/config.ts', 'Read src config ts'],
@@ -28,6 +32,14 @@ const pairs = [
   ['Updated foo::bar::baz', 'Updated foo bar baz'],
   ['Called __init__', 'Called init'],
   ['__Updated user_name field__', 'Updated user name field'],
+  ['Cache enabled when retries > 0', 'Cache enabled when retries < 0'],
+  ['Retry when status >= 500', 'Retry when status <= 500'],
+  ['Retry when status > 500', 'Retry when status >= 500'],
+  ['Use value = expected', 'Use value != expected'],
+  ['Use value == expected', 'Use value === expected'],
+  ['Use value != expected', 'Use value !== expected'],
+  ['Use value!=expected', 'Use value==expected'],
+  ['Use value!==expected', 'Use value!=expected'],
 ] as const;
 const thresholds = { cosineThreshold: 0.9, vetoThetaIdf: 1 };
 
@@ -79,6 +91,15 @@ describe('exact-title dedup preserves code identifiers', () => {
     expect(repeat.mergedIntoExisting).toBe(true);
   });
 
+  it('finds the matching condition after an opposite comparison sharing the title key', () => {
+    const negative = save('Cache enabled when retries < 0');
+    const positive = save('Cache enabled when retries > 0');
+    const repeat = save('CACHE ENABLED WHEN RETRIES > 0!');
+    expect(positive.id).not.toBe(negative.id);
+    expect(repeat.id).toBe(positive.id);
+    expect(repeat.mergedIntoExisting).toBe(true);
+  });
+
   it('still merges case, surrounding punctuation and prose hyphenation variants', () => {
     const first = save('On-Demand Checkpoint.');
     expect(save('on demand checkpoint').id).toBe(first.id);
@@ -87,7 +108,7 @@ describe('exact-title dedup preserves code identifiers', () => {
     expect(classifyPair('On-Demand Checkpoint.', 'on demand checkpoint', () => 1, thresholds).tier).toBe('exact');
   });
 
-  for (const title of ['Read src/config.ts', 'Fixed C++', 'Read .env', 'Pinned v1.2']) {
+  for (const title of ['Read src/config.ts', 'Fixed C++', 'Read .env', 'Pinned v1.2', 'Exit -1', 'Run --watch']) {
     it(`ignores sentence punctuation following ${JSON.stringify(title)}`, () => {
       const first = save(title);
       const repeat = save(`${title}.`);

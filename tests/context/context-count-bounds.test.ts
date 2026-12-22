@@ -1,6 +1,6 @@
 import { expect, it } from 'bun:test';
 import { parseContextCountValue } from '../../src/shared/context-count.js';
-import { SettingsRoutes } from '../../src/services/worker/http/routes/SettingsRoutes.js';
+import { validateSettings } from '../../src/services/worker/http/routes/settings-validation.js';
 
 it.each([
   ['NaN', undefined], ['Infinity', undefined], ['-1', undefined],
@@ -12,14 +12,11 @@ it.each([
   expect(parseContextCountValue(raw)).toBe(expected);
 });
 
-const routes = new SettingsRoutes({} as any) as unknown as {
-  validateSettings(settings: Record<string, unknown>): { valid: boolean; error?: string };
-};
 
 it.each(['1e3', '1.5', '1trailing'])('rejects prefix-like count %s at the settings validator', value => {
-  expect(routes.validateSettings({ CLAUDE_MEM_CONTEXT_FULL_COUNT: value }).valid).toBe(false);
+  expect(validateSettings({ CLAUDE_MEM_CONTEXT_FULL_COUNT: value }).valid).toBe(false);
 });
 
 it('accepts a numeric JSON count at the settings validator', () => {
-  expect(routes.validateSettings({ CLAUDE_MEM_CONTEXT_FULL_COUNT: 5 }).valid).toBe(true);
+  expect(validateSettings({ CLAUDE_MEM_CONTEXT_FULL_COUNT: 5 }).valid).toBe(true);
 });

@@ -30,7 +30,7 @@ export function reviewAreaOptions(cards: ReviewStackCard[]) {
 /** Browse includes the whole area. A Work pass may revisit the skips that existed when the pass began. */
 export function reviewDeck(snapshot: ReviewStackSnapshot, focus: string, revisit: ReadonlySet<string>) {
   const areaKey = reviewStackFocusKey(focus)
-  const cards = snapshot.cards.filter(card => !focus || reviewAreaKey(card) === areaKey)
+  const cards = snapshot.cards.filter(card => !card.historical && (!focus || reviewAreaKey(card) === areaKey))
   const reviews = new Map(snapshot.reviews.map(review => [review.cardId, review]))
   const bookmarks = new Map(snapshot.bookmarks.map(bookmark => [bookmark.cardId, bookmark]))
   const pending: ReviewStackCard[] = []

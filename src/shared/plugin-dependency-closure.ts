@@ -12,9 +12,8 @@ import path from 'path';
  * Presence is checked by statting `<root>/node_modules/<dep>/package.json`,
  * never by require.resolve: Node's lookup walks every ancestor directory and
  * the global folders, so a copy above the plugin root would report a gutted
- * tree as complete (gh #3872 review). zod's subpaths are `exports`-map entries,
- * so those alone are resolved, anchored inside the tree and checked to land in
- * this root's own zod (gh #2730, #3755).
+ * tree as complete (gh #3872 review). Also resolve runtime entry points and
+ * zod exports inside the package, excluding CLI-only and grammar packages.
  */
 const ZOD_REQUIRED_SUBPATHS = ['zod/v3', 'zod/v4', 'zod/v4-mini'] as const;
 
@@ -49,16 +48,19 @@ export function findMissingPluginDependencies(pluginRoot: string): string[] {
   const nodeModulesPath = path.join(pluginRoot, 'node_modules');
   const missing = declared.filter(dep => !existsSync(path.join(nodeModulesPath, ...dep.split('/'), 'package.json')));
 
-  if (declared.includes('zod') && !missing.includes('zod')) {
-    const requireFromPlugin = createRequire(path.join(nodeModulesPath, 'noop.js'));
-    const zodDir = realpathOrSelf(path.join(nodeModulesPath, 'zod'));
-    for (const subpath of ZOD_REQUIRED_SUBPATHS) {
-      try {
-        const resolved = requireFromPlugin.resolve(subpath, { paths: [nodeModulesPath] });
-        if (!isInsideDir(realpathOrSelf(resolved), zodDir)) missing.push(subpath);
-      } catch {
-        missing.push(subpath);
-      }
+  // Reject partial JS packages and ancestor fallbacks. Compare real paths
+  // on both sides for Bun's linked store. Bin-only and grammar packages
+  // do not necessarily expose a JS entry point.
+  const requireFromPlugin = createRequire(path.join(nodeModulesPath, 'noop.js'));
+  for (const specifier of [...ZOD_REQUIRED_SUBPATHS, 'sharp', 'better-auth', '@better-auth/api-key', 'shell-quote']) {
+    const name = specifier.startsWith('zod/') ? 'zod' : specifier;
+    if (!declared.includes(name) || missing.includes(name)) continue;
+    const packageDir = realpathOrSelf(path.join(nodeModulesPath, ...name.split('/')));
+    try {
+      const resolved = requireFromPlugin.resolve(specifier, { paths: [nodeModulesPath] });
+      if (!isInsideDir(realpathOrSelf(resolved), packageDir)) missing.push(specifier);
+    } catch {
+      missing.push(specifier);
     }
   }
   return missing;

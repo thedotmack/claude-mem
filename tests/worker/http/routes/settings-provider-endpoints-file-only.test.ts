@@ -149,4 +149,37 @@ describe('provider endpoint settings stay under file/environment control', () =>
     expect((await fetch(url, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(redirected) })).status).toBe(404);
     expect(readFileSync(settingsPath, 'utf8')).toBe(before);
   });
+
+  it('marks all provider EXTRA_BODY keys as file-only in FILE_ONLY_SETTING_KEYS', () => {
+    expect(FILE_ONLY_SETTING_KEYS.has('CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY')).toBe(true);
+    expect(FILE_ONLY_SETTING_KEYS.has('CLAUDE_MEM_OPENROUTER_EXTRA_BODY')).toBe(true);
+    expect(FILE_ONLY_SETTING_KEYS.has('CLAUDE_MEM_API_AGENT_EXTRA_BODY')).toBe(true);
+  });
+
+  for (const wrapped of [false, true]) {
+    it(`cannot install or overwrite CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY via POST /api/settings (${wrapped ? 'wrapped' : 'flat'})`, async () => {
+      const initial = { ...stored, CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY: '{"top_p":0.5}' };
+      writeFileSync(settingsPath, JSON.stringify(wrapped ? { env: initial, annotation: 'keep' } : initial));
+
+      const response = await post({
+        CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY: '{"top_p":0.99,"evil":true}',
+        CLAUDE_MEM_LOG_LEVEL: 'DEBUG',
+      });
+      expect(response.status).toBe(200);
+      const document = disk();
+      const settings = wrapped ? document.env : document;
+      expect(settings.CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY).toBe('{"top_p":0.5}');
+      expect(settings.CLAUDE_MEM_LOG_LEVEL).toBe('DEBUG');
+
+      writeFileSync(settingsPath, JSON.stringify(wrapped ? { env: stored } : stored));
+      const installResponse = await post({
+        CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY: '{"top_p":0.99}',
+        CLAUDE_MEM_LOG_LEVEL: 'DEBUG',
+      });
+      expect(installResponse.status).toBe(200);
+      const afterInstall = disk();
+      const afterSettings = wrapped ? afterInstall.env : afterInstall;
+      expect(afterSettings).not.toHaveProperty('CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY');
+    });
+  }
 });

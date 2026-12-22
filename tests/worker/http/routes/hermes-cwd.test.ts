@@ -51,7 +51,6 @@ function memoryRoutes() {
   const getOrCreateManualSession = mock(() => 'manual-session');
   const routes = new MemoryRoutes({
     getSessionStore: () => ({ storeObservation, getOrCreateManualSession }),
-    getChromaSync: () => null,
     getCloudSync: () => null,
   } as any, 'default-project');
   return { routes, storeObservation, getOrCreateManualSession };
@@ -85,7 +84,7 @@ describe('Hermes checkout scoping', () => {
     expect(search).toHaveBeenCalledWith(
       expect.objectContaining({ project: context.primary, projects: context.allProjects }),
       undefined,
-      { keywordRecencyWindow: true },
+      { recencyWindow: true },
     );
   });
 
@@ -94,7 +93,7 @@ describe('Hermes checkout scoping', () => {
       process.env.CLAUDE_MEM_EXCLUDED_PROJECTS = '';
       const search = mock(async () => ({ observations: [] }));
       await request(new SearchRoutes({ search } as any), '/api/context/semantic', { q: QUERY, cwd: checkout, ...explicit });
-      expect(search).toHaveBeenCalledWith(expect.objectContaining(explicit), undefined, { keywordRecencyWindow: true });
+      expect(search).toHaveBeenCalledWith(expect.objectContaining(explicit), undefined, { recencyWindow: true });
     });
   }
 

@@ -3,6 +3,8 @@ import { LOCALES, LOCALE_NAMES, useI18n, interpolate } from '../../i18n';
 import { FIND_WORK_PLACE, MEMORY_PLACE, MY_WORK_PLACES, type MyWorkPlaceId } from '../../app-places';
 import { THEME_LABELS } from './ThemeToggle';
 import { THEME_PREFERENCES, type ThemePreference } from '../hooks/useTheme';
+import { useAppearance } from '../hooks/useAppearance';
+import { APPEARANCE_WORDS, PALETTE_THEMES, THEME_PRESETS, THEME_PRESET_LABELS } from '../../theme-appearance';
 import { useSpinningFavicon } from '../hooks/useSpinningFavicon';
 import { formatStarCount, useGitHubStars } from '../hooks/useGitHubStars';
 import { PRO_TRIAL_PITCH, PRO_TRIAL_SHORT, PRO_TRIAL_URL, TEAMBRAIN_PITCH, TEAMBRAIN_START_URL } from '../constants/promo';
@@ -158,6 +160,7 @@ export function Header({
   showProTrialLink = true,
 }: HeaderProps) {
   const { t, locale, setLocale } = useI18n();
+  const { appearance, update: updateAppearance } = useAppearance();
   useSpinningFavicon(isProcessing);
   // The star count is only seen inside the "…" menu, so GitHub is asked once, when the menu first opens.
   const [starsWanted, setStarsWanted] = React.useState(false);
@@ -201,7 +204,20 @@ export function Header({
               </MenuRadioItem>
             ))}
           </MenuGroup>
-          <MenuGroup label={t('Language')} icon={<GlobeIcon size={14} />}>
+          <MenuGroup label={t(APPEARANCE_WORDS.palette)} className="menu-group--grid">
+            {THEME_PRESETS.map(preset => (
+              <MenuRadioItem key={preset} checked={appearance.preset === preset}
+                onSelect={() => {
+                  // A palette belongs to one theme (PALETTE_THEMES), so choosing it also chooses that theme.
+                  updateAppearance({ preset });
+                  const theme = PALETTE_THEMES[preset];
+                  if (theme) onThemeChange(theme);
+                }}>
+                {t(THEME_PRESET_LABELS[preset])}
+              </MenuRadioItem>
+            ))}
+          </MenuGroup>
+          <MenuGroup label={t('Language')} icon={<GlobeIcon size={14} />} className="menu-group--grid">
             {LOCALES.map(code => (
               <MenuRadioItem key={code} checked={locale === code} lang={code} onSelect={() => setLocale(code)}>
                 {LOCALE_NAMES[code]}

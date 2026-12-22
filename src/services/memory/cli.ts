@@ -5,10 +5,14 @@ import {
   claudeProjectsDir,
   type MemoryIngestReport,
 } from './ingest.js';
-import { resolve } from 'path';
+import { spawnSync } from 'child_process';
+import { realpathSync } from 'fs';
+import { basename, dirname, isAbsolute, join, resolve } from 'path';
 import { ensureWorkerRunning, workerHttpRequest } from '../../shared/worker-utils.js';
 import { expandHome } from '../../shared/expand-home.js';
 import { cliFlagValue } from '../../shared/cli-flag-value.js';
+import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
+import { getPlatformTimeout } from '../infrastructure/ProcessManager.js';
 
 function getArgValue(args: string[], name: string): string | undefined {
   const value = cliFlagValue(args, name);
@@ -27,6 +31,69 @@ const USAGE =
   '  --dry-run:     zero-spend scan + count (do this first)\n' +
   '  --require-cwd: skip orphaned dirs whose cwd cannot be resolved';
 
+/** Resolve symlinks so git's relative --git-common-dir is joined to the real dir. */
+function physicalCwd(cwd: string): string {
+  try {
+    return realpathSync(cwd);
+  } catch {
+    return cwd;
+  }
+}
+
+/**
+ * The main checkout for a repository, worktree, or subdirectory. Hooks can
+ * carry an inherited GIT_DIR that names another repository, so the lookup runs
+ * without the git environment overrides. A bare repository has no checkout.
+ */
+export function mainCheckoutForCwd(cwd: string): string | undefined {
+  const physical = physicalCwd(cwd);
+  const env = sanitizeEnv({ ...process.env });
+  for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE']) {
+    delete env[key];
+  }
+  const result = spawnSync('git', ['rev-parse', '--git-common-dir'], {
+    cwd: physical,
+    env,
+    encoding: 'utf8',
+    // A hung git must not hang the CLI. Same budget as ProcessManager's
+    // gitQuery (5s), doubled on Windows where process start is slower.
+    timeout: getPlatformTimeout(5000),
+    windowsHide: true,
+  });
+  if (result.status !== 0 || typeof result.stdout !== 'string') return undefined;
+  const raw = result.stdout.trim();
+  if (!raw) return undefined;
+  try {
+    const common = realpathSync(isAbsolute(raw) ? raw : resolve(physical, raw));
+    // Only a normal repository/worktree has a checkout beside .git; a bare
+    // repository named .git has no working tree to encode.
+    if (basename(common) !== '.git') return undefined;
+    return dirname(common);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Claude Code's documented override: <config dir>/projects/<name>. A custom
+ * autoMemoryDirectory is not read here: ingest only reads inside
+ * claudeProjectsDir(), so such a directory needs --source.
+ */
+function explicitMemorySource(): string | undefined {
+  const projectName = process.env.CLAUDE_CODE_PROJECT_DIR_NAME;
+  return projectName ? join(claudeProjectsDir(), projectName, 'memory') : undefined;
+}
+
+/** The memory dir Claude Code uses for this checkout, not just this subdirectory. */
+export function memorySourceForCwd(cwd: string): string {
+  const explicit = explicitMemorySource();
+  if (explicit) return explicit;
+  // In a repo the key is the main checkout's real path. With no repo, keep the
+  // caller's spelling: Claude Code encodes the path it was given, and resolving
+  // a symlinked cwd would change the key.
+  return memoryDirForCwd(mainCheckoutForCwd(cwd) ?? cwd);
+}
+
 /**
  * Resolve the effective source dir from flags (default = the caller's repo
  * memory). The npx CLI runs this from the plugin root and passes the directory
@@ -40,7 +107,7 @@ function resolveSource(args: string[]): { source: string; all: boolean } {
   if (all) return { source: claudeProjectsDir(), all: true };
   const callerCwd = resolve(cwd ?? process.cwd());
   if (explicit) return { source: resolve(callerCwd, expandHome(explicit)), all: false };
-  return { source: memoryDirForCwd(callerCwd), all: false };
+  return { source: memorySourceForCwd(callerCwd), all: false };
 }
 
 export async function runMemoryCommand(subcommand: string | undefined, args: string[]): Promise<number> {

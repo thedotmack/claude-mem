@@ -4,6 +4,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import * as realInfrastructure from '../../src/services/infrastructure/index.js';
 import * as realSupervisor from '../../src/supervisor/index.js';
+import * as processTree from '../../src/shared/kill-process-tree.js';
 import * as realProcessManager from '../../src/services/infrastructure/ProcessManager.js';
 import * as realHealthMonitor from '../../src/services/infrastructure/HealthMonitor.js';
 
@@ -41,6 +42,7 @@ let ownedPidInfo: { pid: number; port: number; startedAt: string } | null = null
 let staleWorkerAlive = true;
 let successorUp = false;
 let successorVersion: string | null = null;
+let incumbentReadiness: 'ready' | 'failed' = 'ready';
 
 // Records every spawn attempt (lazy-spawn seam: spawnDetachedWorkerDaemon).
 const spawnCalls: Array<{ command: string; args: string[] }> = [];
@@ -118,6 +120,11 @@ function installFetchMock(): void {
         version: staleWorkerAlive ? versionMatchResult.workerVersion : (successorVersion ?? versionMatchResult.pluginVersion),
       });
     }
+    if (u.endsWith('/api/ready') && staleWorkerAlive && incumbentReadiness === 'failed') {
+      return Promise.resolve(new Response('event: phase\ndata: {"phase":"failed"}\n\n', {
+        headers: { 'content-type': 'text/event-stream' },
+      }));
+    }
     return okResponse({});
   }) as unknown as typeof fetch;
 }
@@ -129,6 +136,7 @@ describe('ensureWorkerRunning — stale-worker recycle on version mismatch', () 
   let scriptPath: string;
   let tempDataDir: string;
   let killSpy: ReturnType<typeof spyOn>;
+  let killTreeSpy: ReturnType<typeof spyOn>;
   let killCalls: Array<{ pid: number; signal: string | number | undefined }>;
   let killError: NodeJS.ErrnoException | null;
 
@@ -147,6 +155,7 @@ describe('ensureWorkerRunning — stale-worker recycle on version mismatch', () 
     staleWorkerAlive = true;
     successorUp = false;
     successorVersion = null;
+    incumbentReadiness = 'ready';
     ownedPidInfo = null;
     killCalls = [];
     killError = null;
@@ -157,9 +166,19 @@ describe('ensureWorkerRunning — stale-worker recycle on version mismatch', () 
       if (killError !== null) throw killError;
       return true;
     }) as typeof process.kill);
+    // STALE_PID is a fixture, not a process this test owns. The real tree kill
+    // runs `taskkill /T /F` on Windows, which the process.kill spy cannot see.
+    killTreeSpy = spyOn(processTree, 'killProcessTree').mockImplementation(async (pid, options) => {
+      try {
+        process.kill(pid, options?.signalMode === 'immediate' ? 'SIGKILL' : 'SIGTERM');
+      } catch {
+        // Like the real one, treat an already exited process as killed.
+      }
+    });
   });
 
   afterEach(() => {
+    killTreeSpy.mockRestore();
     killSpy.mockRestore();
     global.fetch = originalFetch;
     if (originalDataDir === undefined) {
@@ -193,6 +212,40 @@ describe('ensureWorkerRunning — stale-worker recycle on version mismatch', () 
     expect(spawnCalls[0].args).toContain('--daemon');
     const restartCalls = fetchLog.filter(c => c.url.includes('/api/admin/restart'));
     expect(restartCalls.length).toBe(0);
+  });
+
+  it.each([
+    ['17.2.1', '17.2.2'],
+    ['17.2.9', '17.2.10'],
+  ])('keeps a ready worker at %s → %s instead of downgrading it', async (pluginVersion, workerVersion) => {
+    versionMatchResult = { matches: false, pluginVersion, workerVersion };
+    const workerUtils = await importWorkerUtilsFresh();
+    ownedPidInfo = { pid: STALE_PID, port: workerUtils.getWorkerPort(), startedAt: new Date().toISOString() };
+
+    expect(await workerUtils.ensureWorkerRunning()).toBe(true);
+    expect(killCalls).toEqual([]);
+    expect(spawnCalls).toEqual([]);
+  });
+
+  it('does not launch an older bundle if the newer worker reports failed readiness', async () => {
+    versionMatchResult = { matches: false, pluginVersion: '17.2.1', workerVersion: '17.2.2' };
+    const workerUtils = await importWorkerUtilsFresh();
+    ownedPidInfo = { pid: STALE_PID, port: workerUtils.getWorkerPort(), startedAt: new Date().toISOString() };
+    incumbentReadiness = 'failed';
+
+    expect(await workerUtils.ensureWorkerRunning()).toBe(false);
+    expect(killCalls).toEqual([]);
+    expect(spawnCalls).toEqual([]);
+  });
+
+  it('keeps existing recycle behavior for a prerelease mismatch', async () => {
+    versionMatchResult = { matches: false, pluginVersion: '17.2.2', workerVersion: '17.2.2-beta.10' };
+    const workerUtils = await importWorkerUtilsFresh();
+    ownedPidInfo = { pid: STALE_PID, port: workerUtils.getWorkerPort(), startedAt: new Date().toISOString() };
+
+    expect(await workerUtils.ensureWorkerRunning()).toBe(true);
+    expect(killCalls).toEqual([{ pid: STALE_PID, signal: 'SIGKILL' }]);
+    expect(spawnCalls.length).toBe(1);
   });
 
   it('does not recycle the same stale bundle again in a later hook, but retries after the bundle changes', async () => {
@@ -256,6 +309,26 @@ describe('ensureWorkerRunning — stale-worker recycle on version mismatch', () 
 
     expect(result).toBe(true);
     expect(spawnCalls.length).toBe(1);
+  });
+
+  it('sends session init once when a redundant post-ready health read would exhaust the hook budget', async () => {
+    versionMatchResult = { matches: true, pluginVersion: PLUGIN_VERSION, workerVersion: PLUGIN_VERSION };
+    const workerUtils = await importWorkerUtilsFresh();
+    const serve = global.fetch;
+    let healthReads = 0;
+    global.fetch = mock((url: string | URL | Request, init?: RequestInit) => {
+      if (String(url).endsWith('/api/health') && ++healthReads > 1) {
+        return new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('late diagnostic')));
+        });
+      }
+      return serve(url, init);
+    }) as unknown as typeof fetch;
+    const result = await workerUtils.executeWithWorkerFallback('/api/sessions/init', 'POST', {}, { timeoutMs: 400 });
+    expect(workerUtils.isWorkerFallback(result)).toBe(false);
+    expect(fetchLog.filter(r => r.url.endsWith('/api/sessions/init') && r.method === 'POST')).toHaveLength(1);
+    expect(versionMatchCalls).toHaveLength(1);
+    expect(spawnCalls).toHaveLength(0);
   });
 
   it('spends the caller budget on the version probe, not the standalone health timeout (#3434)', async () => {

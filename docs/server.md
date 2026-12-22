@@ -58,7 +58,7 @@ the following are missing or invalid in Docker:
 | `CLAUDE_MEM_AUTH_MODE`            | Always   | Must NOT be `local-dev` in Docker.                           |
 | `CLAUDE_MEM_ALLOW_LOCAL_DEV_BYPASS` | Docker | Must NOT be `1`/`true` in Docker.                            |
 | `CLAUDE_MEM_GENERATION_DISABLED`  | Optional | Set to `true` on the HTTP service when running a separate worker. |
-| `CLAUDE_MEM_SERVER_PROVIDER`      | Worker   | One of `claude`, `gemini`, `openrouter`, `custom`. Worker only. |
+| `CLAUDE_MEM_SERVER_PROVIDER`      | Worker   | One of `claude`, `gemini`, `openrouter`, `openai-compatible`, `custom`. Worker only. |
 | `CLAUDE_MEM_CUSTOM_PROVIDER_MODULE` | custom | Absolute path to a module exporting `createProvider(helpers)`. It runs with the worker's credentials; see the hosted-server docs. |
 | `ANTHROPIC_API_KEY` (or alt)      | Worker   | Required by the chosen provider.                             |
 | `CLAUDE_MEM_SERVER_GENERATION_CONCURRENCY` | Optional | Jobs per lane in parallel (default 1, max 64). Applies to both the `event` and `summary` lanes, so N means up to 2N provider calls in flight. |
@@ -154,12 +154,12 @@ viewer.example.internal {
 }
 ```
 
-**New rows appear on reload.** The server has no in-process event bus, so
-`/stream` sends its two opening events (`initial_load`, `processing_status`)
-and then only keepalives; it carries no `data_changed` or `new_*` events.
-The feed and the session list show what existed when the page loaded or
-the stream last reconnected. Only the processing badge refreshes on its
-own, by polling `/api/processing-status`.
+**New rows appear on reload.** The server stream sends opening events
+(`initial_load`, `processing_status`) and pushes scoped processing status
+changes after database commits. Keepalives do not query the database. The
+feed and session list still show what existed when the page loaded or the
+stream last reconnected; the stream does not yet carry `data_changed` or
+`new_*` events.
 
 ## Compose stack
 

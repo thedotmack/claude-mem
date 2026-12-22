@@ -40,6 +40,8 @@ export interface CorpusFile {
   updated_at: string;
   filter: CorpusFilter;
   stats: CorpusStats;
+  /** The configured semantic lookup returned no matches and the build used keyword matching. */
+  keywordFallback?: boolean;
   system_prompt: string;
   session_id: string | null;
   observations: CorpusObservation[];

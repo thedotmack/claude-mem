@@ -1,0 +1,34 @@
+{
+  "tool_name": "mcp__codex_apps__github_create_pull_request",
+  "input": {
+    "repository_full_name": "thedotmack/claude-mem",
+    "head": "Afloat16:perf/work-view-agent-lookups-20261209",
+    "base": "main",
+    "title": "perf(work-view): index agent ownership for request projections",
+    "draft": false,
+    "maintainer_can_modify": true
+  },
+  "response": {
+    "content": [
+      {
+        "type": "text",
+        "text": "Action completed."
+      }
+    ],
+    "structuredContent": {
+      "url": "https://github.com/thedotmack/claude-mem/pull/6968",
+      "number": 6968,
+      "state": "open",
+      "merged": false,
+      "draft": false,
+      "title": "perf(work-view): index agent ownership for request projections",
+      "base": "main",
+      "base_sha": "f8e3fb995fdd542a69e7fb08fee809a3ae575a10",
+      "head": "perf/work-view-agent-lookups-20261209",
+      "head_sha": "26657ad621eb65df8058add8f93d6e15b584a407",
+      "head_repo_full_name": "Afloat16/claude-mem",
+      "created_at": "2026-12-09T13:33:14Z"
+    },
+    "isError": false
+  }
+}

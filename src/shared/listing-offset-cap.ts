@@ -1,13 +1,15 @@
+import { MAX_LISTING_OFFSET } from '../ui/listing-offset-limit.js';
+
 /**
  * The deepest `offset` a listing route serves, on both planes: the worker's
  * SQLite feeds (DataRoutes), the server's viewer feeds (ServerViewerRoutes)
  * and the /v1 jobs listings (ServerV1PostgresRoutes). OFFSET is parameterized,
  * so a large value is not injection; it is one read-scoped request making the
  * database scan and discard that many rows on a shared connection. Rows past
- * it are reachable only through a filter that narrows the listing; a keyset
- * cursor would lift the cap, and none exists yet.
+ * it are reachable only through a filter that narrows the listing, or, on the
+ * worker feeds, through the `?cursor=` keyset paging that does not scan.
  */
-export const MAX_LISTING_OFFSET = 10_000;
+export { MAX_LISTING_OFFSET };
 
 /** The 400 message for an `offset` above MAX_LISTING_OFFSET. */
 export const LISTING_OFFSET_CAP_MESSAGE =

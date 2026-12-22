@@ -4,8 +4,15 @@ export function normalizePath(p: string): string {
 }
 
 export function isDirectChild(filePath: string, folderPath: string): boolean {
-  const normFile = normalizePath(filePath);
-  const normFolder = normalizePath(folderPath);
+  let normFile = normalizePath(filePath);
+  let normFolder = normalizePath(folderPath);
+
+  // A drive on either side identifies Windows evidence even when the other path is relative.
+  const drive = /^[A-Za-z]:(?:\/|$)/;
+  if (drive.test(normFile) || drive.test(normFolder)) {
+    normFile = normFile.toLowerCase();
+    normFolder = normFolder.toLowerCase();
+  }
 
   if (normFile.startsWith(normFolder + '/')) {
     const remainder = normFile.slice(normFolder.length + 1);

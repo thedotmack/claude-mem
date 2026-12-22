@@ -14,6 +14,7 @@
 .stack-excerpt { margin-block: .45rem; max-height: 15rem; overflow-y: auto; white-space: pre-wrap; border-left: 3px solid var(--primary); background: var(--muted); padding: .8rem 1rem; border-radius: 0 .5rem .5rem 0; font-size: .9rem; }
 .stack-source { display: inline-flex; align-items: center; gap: .25rem; min-height: 2.75rem; color: var(--accent-foreground); text-decoration: underline; text-underline-offset: .2em; font-size: .875rem; }
 .stack-copy { display: grid; gap: .55rem; padding-block: .6rem .9rem; }
+.stack-decision { display: grid; gap: .5rem; padding: 1rem; border-inline-start: 3px solid var(--primary); border-radius: .45rem; background: var(--accent); color: var(--accent-foreground); }
 .stack-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; padding-top: .7rem; border-top: 1px solid var(--border); }
 .stack-actions button { min-width: 0; }
 .stack-empty { display: grid; justify-items: center; gap: .85rem; text-align: center; padding: 2.4rem 1rem; border: 1px solid var(--control-edge); border-radius: 1rem; background: var(--card); }

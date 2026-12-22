@@ -14,7 +14,7 @@ for (const transport of ['http', 'direct'] as const) {
         import express from 'express';
         const directory = mkdtempSync(join(tmpdir(), 'merge-literal-'));
         process.env.CLAUDE_MEM_DATA_DIR = directory;
-        writeFileSync(join(directory, 'settings.json'), JSON.stringify({ CLAUDE_MEM_CHROMA_ENABLED: 'false' }));
+        writeFileSync(join(directory, 'settings.json'), JSON.stringify({ CLAUDE_MEM_SEARCH_BY_MEANING: 'false' }));
         const { SessionStore } = await import('./src/services/sqlite/SessionStore.ts');
         const { mergeProjectInto } = await import('./src/services/infrastructure/ProjectMerge.ts');
         const { DataRoutes } = await import('./src/services/worker/http/routes/DataRoutes.ts');

@@ -22,7 +22,7 @@ async function withDeletedSession(run: (store: SessionStore, directory: string) 
     completed_at: null, completed_at_epoch: null, status: 'completed' }).id;
   store.saveUserPrompt(SESSION, 1, 'Deleted old ask', original, undefined, undefined, BEFORE);
   const routes = new DataRoutes({} as any,
-    { getSessionStore: () => store, getCloudSync: () => null, getChromaSync: () => null } as any,
+    { getSessionStore: () => store, getCloudSync: () => null } as any,
     { getSession: () => undefined } as any, { broadcast() {} } as any, {} as any, Date.now());
   const app = express();
   routes.setupRoutes(app);

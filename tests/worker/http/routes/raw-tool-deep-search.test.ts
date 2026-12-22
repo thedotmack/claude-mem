@@ -37,7 +37,7 @@ await search.configureToolUseIndex(true);
 const manager = new SearchManager(search, store, null, new FormattingService(), {}, undefined, reader, deepReader);
 const app = express(); app.use(express.json());
 new SearchRoutes(manager).setupRoutes(app);
-new DataRoutes({}, {getSessionStore: () => store, getCloudSync: () => null, getChromaSync: () => null}, {getSession: () => undefined}, {broadcast: () => {}}, {}, Date.now()).setupRoutes(app);
+new DataRoutes({}, {getSessionStore: () => store, getCloudSync: () => null}, {getSession: () => undefined}, {broadcast: () => {}}, {}, Date.now()).setupRoutes(app);
 const server = app.listen(0, '127.0.0.1'); await new Promise(resolve => server.once('listening', resolve));
 const url = 'http://127.0.0.1:' + server.address().port;
 const get = async params => {
@@ -78,7 +78,7 @@ it('keeps HTTP search, worker reads and selected raw bodies in the same project/
   try {
     const result = Bun.spawnSync([process.execPath, '-e', fixture], {
       cwd: join(import.meta.dir, '../../../..'),
-      env: { ...process.env, CLAUDE_MEM_DATA_DIR: dir, CLAUDE_CONFIG_DIR: dir, CLAUDE_MEM_CHROMA_ENABLED: 'false' },
+      env: { ...process.env, CLAUDE_MEM_DATA_DIR: dir, CLAUDE_CONFIG_DIR: dir, CLAUDE_MEM_SEARCH_BY_MEANING: 'false' },
       stdout: 'pipe', stderr: 'pipe',
     });
     if (result.exitCode !== 0) throw new Error(new TextDecoder().decode(result.stderr));

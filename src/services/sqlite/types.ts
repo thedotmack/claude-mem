@@ -1,5 +1,8 @@
+import type { BranchScope } from '../git/branch-visibility.js';
 
 export interface ObservationRow {
+  /** Branch-scoped memory: the branch it was learned on, when stamped. */
+  branch?: string | null;
   id: number;
   memory_session_id: string;
   project: string;
@@ -19,6 +22,8 @@ export interface ObservationRow {
 }
 
 export interface SessionSummaryRow {
+  /** Branch-scoped memory: the branch it was learned on, when stamped. */
+  branch?: string | null;
   id: number;
   memory_session_id: string;
   project: string;
@@ -52,6 +57,8 @@ export interface DateRange {
 }
 
 export interface SearchFilters {
+  recordId?: number;
+  viewerSearch?: boolean;
   project?: string;
   /** Every key a checkout reads; when set, it scopes the search instead of `project` (gate P2-5). */
   projects?: string[];
@@ -60,6 +67,9 @@ export interface SearchFilters {
   concepts?: string | string[];
   files?: string | string[];
   dateRange?: DateRange;
+  hasToolError?: boolean;
+  /** Leave out observations and summaries made on another branch's unmerged commits. */
+  branchScope?: BranchScope | null;
 }
 
 export interface SearchOptions extends SearchFilters {
@@ -72,6 +82,8 @@ export interface SearchOptions extends SearchFilters {
 export interface ObservationSearchResult extends ObservationRow {
   rank?: number; 
   score?: number; 
+  hasToolError?: boolean;
+  validationIssueCount?: number;
 }
 
 export interface SessionSummarySearchResult extends SessionSummaryRow {

@@ -4,6 +4,8 @@
 // module's (src/shared/conversation-continuation.ts); nothing here types them again.
 import {
   CONVERSATION_CONTINUATION_STATES,
+  CONVERSATION_CONTINUATION_UNAVAILABLE,
+  CONVERSATION_SEND_SCOPE_PATTERN,
   CONVERSATION_SESSION_UUID_PATTERN,
   isContinuablePlatform,
   resumeCommandFor,
@@ -515,7 +517,7 @@ function isConversationContinuation(value: unknown): value is ConversationContin
     && typeof value.conversationSessionId === 'string' && isConversationContinuationState(value.state)
     && typeof value.ownerMessage === 'string' && typeof value.startedAtEpochMs === 'number' && typeof value.ranInFolder === 'string'
     && isAbsentOr(value.endedAtEpochMs, 'number') && isAbsentOr(value.replyText, 'string') && isAbsentOr(value.failureText, 'string')
-    && isAbsentOr(value.deniedToolCallCount, 'number')
+    && isAbsentOr(value.deniedToolCallCount, 'number') && isAbsentOr(value.sendId, 'string')
 }
 
 function isConversationContinuationTarget(value: unknown): value is ConversationContinuationTarget {
@@ -531,9 +533,11 @@ function isConversationContinuationTarget(value: unknown): value is Conversation
 /** The guarded read's answer about one conversation, or null when the body is not one. */
 export function readConversationContinuationAnswer(body: unknown): ConversationContinuationRead | null {
   if (!isRecord(body)) return null
-  const { target, exchanges } = body
+  const { target, exchanges, sendScope } = body
   if (!isConversationContinuationTarget(target) || !Array.isArray(exchanges) || !exchanges.every(isConversationContinuation)) return null
-  return { target, exchanges }
+  if (sendScope === undefined) return { target, exchanges }
+  if (typeof sendScope !== 'string' || !CONVERSATION_SEND_SCOPE_PATTERN.test(sendScope)) return null
+  return { target, exchanges, sendScope }
 }
 
 /** The exchange a continue or stop answers with, or null when the body carries none. */
@@ -594,6 +598,15 @@ export function conversationRouteFailureSentence(
     }
   }
   return `Could not ${attemptedAction}: the worker answered ${answer.status}${answer.statusText ? ` ${answer.statusText}` : ''}.`
+}
+
+// Only these responses establish that this request started no turn. A disconnect, unreadable success
+// or generic server error can happen after the worker has accepted the message.
+export class ConversationSendRefusedError extends Error {}
+
+export function isConversationSendRefusal(status: number, body: unknown): boolean {
+  return [400, 401, 403, 409, 413].includes(status)
+    || (status === 503 && isRecord(body) && body.error === CONVERSATION_CONTINUATION_UNAVAILABLE)
 }
 
 /** A call that never got an answer: the worker is not running, or the connection broke. */

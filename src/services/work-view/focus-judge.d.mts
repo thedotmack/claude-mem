@@ -13,6 +13,8 @@ export interface FocusJudge { name: string; pick(request: ConversationContext & 
 
 export function askFocusArea(client: JevClient, request: unknown, areas: FocusAreaChoice[]): Promise<FocusPick>;
 export function jevFocusJudge(client: JevClient): FocusJudge;
+/** The focus judge on any decision client (Jev or Drex), named after it. */
+export function decisionFocusJudge(client: JevClient): FocusJudge;
 export function configuredFocusJudge(settingsPath?: string): FocusJudge | null;
 export function requestContexts(database: LedgerDatabase, ledger: Record<string, any>, requests: Array<Pick<FocusRequestRecord, 'anchor' | 'title'>>): Map<string, ConversationContext & { title: string }>;
 export function judgeFocusBatch(options: { judge: FocusJudge; input: FocusInput; database: LedgerDatabase; ledger: Record<string, any> }): Promise<FocusJudgement[]>;

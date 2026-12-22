@@ -21,6 +21,11 @@ import { RowMark, RowWords } from '@/components/page-controls'
 import { interpolate, LOCALE_NAMES, LOCALES, useI18n } from '@/lib/i18n'
 import { placeLinkPress, usePageHref } from '@/lib/place-link'
 import { isThemeChoice, THEME_CHOICES, type ThemeChoice } from '@/lib/theme'
+import { useAppearance } from '@/lib/use-appearance'
+import {
+  APPEARANCE_WORDS, FONT_CHOICES, FONT_CHOICE_LABELS, PALETTE_THEMES, READING_CHOICES, READING_CHOICE_LABELS,
+  THEME_PRESETS, THEME_PRESET_LABELS, type FontChoice, type ReadingChoice, type ThemePreset,
+} from '../../../theme-appearance'
 import { cn } from '@/lib/utils'
 import { Req } from '@/spec/req'
 import { isServedFromCloud } from '@/live/served-from'
@@ -106,10 +111,12 @@ export function Workspace() {
   const feedLabel = useStore((state) => state.work.connection?.label ?? null)
   const sample = useStore((state) => state.work.sourceKind === 'sample')
   const theme = useStore((state) => themeChoiceInUse(state.view))
+  const { appearance, update: updateAppearance } = useAppearance()
   const showSpec = useStore((state) => state.view.showSpec)
   const artwork = useStore((state) => state.view.focusArtwork)
   const { setTheme, setShowSpec, setWorkspace, setFocusArtwork, goToPage } = useStore.getState()
   const machineHref = usePageHref('machine')
+  const teamSharingHref = usePageHref('teambrain')
   const [open, setOpen] = useState<WorkspaceChoice | null>(null)
   const toggle = (choice: WorkspaceChoice) => () => setOpen((current) => current === choice ? null : choice)
   const cloud = isServedFromCloud(window.location.hostname)
@@ -117,6 +124,12 @@ export function Workspace() {
     if (!value) return
     if (!isThemeChoice(value)) throw new Error(`Unknown theme choice ${value}`)
     setTheme(value)
+  }
+  /** A palette belongs to one theme (PALETTE_THEMES), so choosing it also chooses that theme. */
+  const choosePalette = (preset: ThemePreset) => {
+    updateAppearance({ preset })
+    const paletteTheme = PALETTE_THEMES[preset]
+    if (paletteTheme) setTheme(paletteTheme)
   }
   const chooseLocale = (value: string) => {
     if (!value) return
@@ -139,12 +152,34 @@ export function Workspace() {
       <PanelPair>
         <Panel title={t('Appearance')}>
           <ChoiceRow icon={SunMoonIcon} title={t('Theme')} value={THEME_CHOICE_LOOK[theme].words(t)} open={open === 'theme'} onToggle={toggle('theme')}>
-            <ToggleGroup type="single" variant="outline" size="sm" spacing={1} value={theme} onValueChange={chooseTheme} aria-label={t('Theme')}>
-              {THEME_CHOICES.map((choice) => {
-                const { words, icon: Icon } = THEME_CHOICE_LOOK[choice]
-                return <ToggleGroupItem key={choice} value={choice} data-theme-choice={choice} className="gap-1.5 px-3"><Icon aria-hidden="true" />{words(t)}</ToggleGroupItem>
-              })}
-            </ToggleGroup>
+            <div className="space-y-4">
+              <ToggleGroup type="single" variant="outline" size="sm" spacing={1} value={theme} onValueChange={chooseTheme} aria-label={t('Theme')}>
+                {THEME_CHOICES.map((choice) => {
+                  const { words, icon: Icon } = THEME_CHOICE_LOOK[choice]
+                  return <ToggleGroupItem key={choice} value={choice} data-theme-choice={choice} className="gap-1.5 px-3"><Icon aria-hidden="true" />{words(t)}</ToggleGroupItem>
+                })}
+              </ToggleGroup>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="grid gap-1 text-sm font-medium">{t(APPEARANCE_WORDS.palette)}
+                  <select className="min-h-10 rounded-md border border-control-edge bg-card px-2 text-sm font-normal" value={appearance.preset}
+                    onChange={(event) => choosePalette(event.target.value as ThemePreset)}>
+                    {THEME_PRESETS.map((preset) => <option key={preset} value={preset}>{t(THEME_PRESET_LABELS[preset])}</option>)}
+                  </select>
+                </label>
+                <label className="grid gap-1 text-sm font-medium">{t(APPEARANCE_WORDS.font)}
+                  <select className="min-h-10 rounded-md border border-control-edge bg-card px-2 text-sm font-normal" value={appearance.font}
+                    onChange={(event) => updateAppearance({ font: event.target.value as FontChoice })}>
+                    {FONT_CHOICES.map((font) => <option key={font} value={font}>{t(FONT_CHOICE_LABELS[font])}</option>)}
+                  </select>
+                </label>
+                <label className="grid gap-1 text-sm font-medium">{t(APPEARANCE_WORDS.reading)}
+                  <select className="min-h-10 rounded-md border border-control-edge bg-card px-2 text-sm font-normal" value={appearance.reading}
+                    onChange={(event) => updateAppearance({ reading: event.target.value as ReadingChoice })}>
+                    {READING_CHOICES.map((reading) => <option key={reading} value={reading}>{t(READING_CHOICE_LABELS[reading])}</option>)}
+                  </select>
+                </label>
+              </div>
+            </div>
           </ChoiceRow>
           <ChoiceRow icon={LanguagesIcon} title={t('Language')} value={LOCALE_NAMES[locale]} open={open === 'language'} onToggle={toggle('language')}>
             <ToggleGroup type="single" variant="outline" size="sm" spacing={1} value={locale} onValueChange={chooseLocale} aria-label={t('Language')}>
@@ -161,6 +196,7 @@ export function Workspace() {
         {/* Named as Machine and sync names the same panel: the cloud viewer reads no computer of the person's. */}
         <Panel title={cloud ? t('Cloud viewer') : t('This computer')}>
           <LinkRow icon={MonitorIcon} title={pageHeading('machine', t)} meta={machineMeta} href={machineHref} onPress={() => goToPage('machine')} />
+          {!cloud && <LinkRow icon={UsersIcon} title={pageHeading('teambrain', t)} meta={t('What your team sees from this computer')} href={teamSharingHref} onPress={() => goToPage('teambrain')} />}
           <LinkRow icon={LibraryIcon} title={t('Memory viewer')} meta={t('Timeline and sessions')} href={MEMORY_PLACE.address} />
           <LinkRow icon={SettingsIcon} title={t('Memory settings')} href={MEMORY_SETTINGS_ADDRESS} />
         </Panel>

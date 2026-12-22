@@ -1,0 +1,177 @@
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { mcpAppFromServer, mcpAppFromTool } from '../../src/shared/mcp-app.js';
+import {
+  clearTeamApps,
+  readTeamApps,
+  recordTeamAppAsk,
+  takeTeamAppAsks,
+  teamAppHold,
+  heldSince,
+  withMemberships,
+  writeTeamApps,
+  type TeamApps,
+} from '../../src/shared/team-apps.js';
+
+const UUID = '079af4b6-e7ac-4b50-ad43-f74c59bcca56';
+const membership = (id: string, broadcasting: boolean, projects: string[] | null) =>
+  ({ id, name: id, role: 'member', broadcasting, projects, seatsUsed: null, seatLimit: null });
+
+let dir: string;
+let file: string;
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'cmem-team-apps-'));
+  file = join(dir, 'teambrain-apps.json');
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+const saved = (change: Partial<TeamApps> = {}): TeamApps => ({
+  version: 1,
+  teams: ['team_1'],
+  projects: ['acme-web'],
+  checkedAt: 1_000,
+  apps: { linear: { label: 'Linear', included: true }, slack: { label: 'Slack', included: false } },
+  asks: {},
+  ...change,
+});
+
+describe('which app a tool belongs to', () => {
+  it('gives one app for the same service however it was connected', () => {
+    const slack = { key: 'slack', label: 'Slack' };
+    expect(mcpAppFromTool('mcp__claude_ai_Slack__send_message')).toEqual(slack);
+    expect(mcpAppFromServer('claude.ai Slack')).toEqual(slack);
+    expect(mcpAppFromTool(`mcp__${UUID}__slack_send`, { connectors: new Map([[UUID, 'Slack']]), servers: [] })).toEqual(slack);
+    expect(mcpAppFromTool('mcp__slack__post')?.key).toBe('slack');
+    expect(mcpAppFromTool('mcp__claude_ai_Google_Drive__read')).toEqual({ key: 'google-drive', label: 'Google Drive' });
+  });
+
+  it('names the app behind the Codex connector gateway, not the gateway', () => {
+    expect(mcpAppFromTool('mcp__codex_apps__gmail__search_emails')).toEqual({ key: 'gmail', label: 'gmail' });
+  });
+
+  it('keeps a connector whose name is unknown apart, without inventing one', () => {
+    expect(mcpAppFromTool(`mcp__${UUID}__slack_send`)).toEqual({ key: 'connector-079af4b6', label: 'Unnamed connector (079af4b6)' });
+  });
+
+  it('is not an app: built-in tools, the host\'s own servers, and claude-mem', () => {
+    for (const tool of ['Bash', 'mcp__ccd_session__mark_chapter', 'mcp__Claude_Browser__navigate', 'mcp__claude-in-chrome__navigate',
+      'mcp__codex_app__read_thread', 'mcp__plugin_claude-mem_mcp-search__search', 'mcp__cmem__save_memory', 'mcp__broken']) {
+      expect(mcpAppFromTool(tool)).toBeNull();
+    }
+  });
+
+  it('keeps names in other scripts distinct', () => {
+    expect(mcpAppFromServer('日程')?.key).toBe('日程');
+    expect(mcpAppFromServer('---')).toBeNull();
+  });
+});
+
+describe('what stays out of a connected folder', () => {
+  const linear = { key: 'linear', label: 'Linear' };
+  const slack = { key: 'slack', label: 'Slack' };
+  const granola = { key: 'granola', label: 'Granola' };
+
+  it('holds nothing until a choice was saved', () => {
+    expect(readTeamApps(file)).toBeNull();
+    expect(teamAppHold(null, 'acme-web', slack)).toBeNull();
+  });
+
+  it('saves an included app, holds a left-out one and one never asked about', () => {
+    expect(teamAppHold(saved(), 'acme-web', linear)).toBeNull();
+    expect(teamAppHold(saved(), 'acme-web', slack)).toBe('left_out');
+    expect(teamAppHold(saved(), 'acme-web', granola)).toBe('undecided');
+  });
+
+  it('matches a connected folder as cmem.ai does: any case, and its worktrees', () => {
+    expect(teamAppHold(saved(), 'Acme-Web/feature-x', slack)).toBe('left_out');
+    expect(teamAppHold(saved({ projects: null }), 'anything', slack)).toBe('left_out');
+  });
+
+  it('leaves folders that are not connected alone', () => {
+    expect(teamAppHold(saved(), 'personal-site', slack)).toBeNull();
+    expect(teamAppHold(saved({ projects: [] }), 'acme-web', slack)).toBeNull();
+  });
+
+  it('holds every app when the saved choice cannot be read', () => {
+    for (const broken of ['{', '[]', '{"version":1,"projects":"all"}', '{"version":2}']) {
+      writeFileSync(file, broken);
+      expect(teamAppHold(readTeamApps(file), 'acme-web', linear)).toBe('undecided');
+    }
+  });
+});
+
+describe('following what cmem.ai says is shared', () => {
+  it('takes every sharing team\'s folders together', () => {
+    const apps = saved({ teams: ['team_1', 'team_2'] });
+    expect(withMemberships(apps, [membership('team_1', true, ['a']), membership('team_2', true, ['b'])], 5))
+      .toMatchObject({ projects: ['a', 'b'], checkedAt: 5, apps: apps.apps });
+    expect(withMemberships(apps, [membership('team_1', true, ['a']), membership('team_2', true, null)], 5).projects).toBeNull();
+    expect(withMemberships(apps, [membership('team_1', false, null)], 5).projects).toEqual([]);
+  });
+
+  it('never carries an included app over to a team it was not chosen for', () => {
+    const asked = saved({ asks: { granola: { label: 'Granola', project: 'a', told: true } } });
+    expect(withMemberships(asked, [membership('team_9', true, ['a'])], 5)).toEqual(saved({ teams: ['team_9'], projects: ['a'], checkedAt: 5, apps: {}, heldSince: 5 }));
+  });
+});
+
+describe('since when left-out apps were held back everywhere they are now', () => {
+  const held = saved({ projects: ['a', 'b'], heldSince: 100 });
+  const since = (before: TeamApps | null, change: Partial<TeamApps>) => heldSince(before, { ...held, ...change }, 900);
+
+  it('stays when the same or fewer things are held back', () => {
+    expect(since(held, {})).toBe(100);
+    expect(since(held, { projects: ['a'] })).toBe(100);
+    expect(since(held, { projects: ['A/some-branch'] })).toBe(100);
+    expect(since(held, { apps: { linear: { label: 'Linear', included: true }, slack: { label: 'Slack', included: true } } })).toBe(100);
+    expect(since({ ...held, projects: null }, {})).toBe(100);
+  });
+
+  it('starts again when a folder or an app is newly held back, or when it is not known', () => {
+    expect(since(held, { projects: ['a', 'c'] })).toBe(900);
+    expect(since(held, { projects: null })).toBe(900);
+    expect(since(held, { apps: { linear: { label: 'Linear', included: false } } })).toBe(900);
+    expect(since(held, { apps: {} })).toBe(900);
+    expect(since(null, {})).toBe(900);
+    expect(since({ ...held, heldSince: undefined }, {})).toBe(900);
+  });
+
+  it('starts again when cmem.ai says another folder is shared', () => {
+    expect(withMemberships(held, [membership('team_1', true, ['a'])], 900).heldSince).toBe(100);
+    expect(withMemberships(held, [membership('team_1', true, ['a', 'c'])], 900).heldSince).toBe(900);
+  });
+});
+
+describe('asking about a new app', () => {
+  it('asks once per app and only in the folder where it was used', () => {
+    writeTeamApps(saved(), file);
+    const granola = { key: 'granola', label: 'Granola' };
+    recordTeamAppAsk(granola, 'acme-web', file);
+    recordTeamAppAsk(granola, 'acme-web', file);
+    expect(takeTeamAppAsks('personal-site', file)).toEqual([]);
+    expect(takeTeamAppAsks('acme-web/branch', file)).toEqual(['Granola']);
+    expect(takeTeamAppAsks('acme-web', file)).toEqual([]);
+    recordTeamAppAsk(granola, 'acme-web', file);
+    expect(takeTeamAppAsks('acme-web', file)).toEqual([]);
+  });
+
+  it('does not ask about an app that was decided meanwhile', () => {
+    writeTeamApps(saved(), file);
+    recordTeamAppAsk({ key: 'granola', label: 'Granola' }, 'acme-web', file);
+    const apps = readTeamApps(file)!;
+    writeTeamApps({ ...apps, apps: { ...apps.apps, granola: { label: 'Granola', included: false } } }, file);
+    expect(takeTeamAppAsks('acme-web', file)).toEqual([]);
+  });
+
+  it('writes nothing for someone who never saved a choice, and clears on leaving', () => {
+    recordTeamAppAsk({ key: 'granola', label: 'Granola' }, 'acme-web', file);
+    expect(existsSync(file)).toBe(false);
+    writeTeamApps(saved(), file);
+    expect(JSON.parse(readFileSync(file, 'utf8')).version).toBe(1);
+    clearTeamApps(file);
+    clearTeamApps(file);
+    expect(existsSync(file)).toBe(false);
+  });
+});

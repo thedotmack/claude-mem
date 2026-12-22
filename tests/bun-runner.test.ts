@@ -7,13 +7,20 @@ import { delimiter, dirname, join, win32 } from 'path';
 const BUN_RUNNER_PATH = join(import.meta.dir, '..', 'plugin', 'scripts', 'bun-runner.js');
 const source = readFileSync(BUN_RUNNER_PATH, 'utf-8');
 const findBunSource = source.slice(
-  source.indexOf('function findBun() {'),
+  source.indexOf('function bunPathCacheFile() {'),
   source.indexOf('\nfunction isPluginDisabledInClaudeSettings() {')
 );
 type FindBun = () => string | null;
 const createFindBun = new Function(
   'deps',
-  `const { IS_WINDOWS, dirname, existsSync, homedir, join, spawnSync, process = globalThis.process } = deps;\n${findBunSource}\nreturn findBun;`
+  `const {
+    IS_WINDOWS, dirname, existsSync, homedir, join, spawnSync,
+    readFileSync = () => { throw new Error('ENOENT'); },
+    writeFileSync = () => {},
+    mkdirSync = () => {},
+    expandHome = (path) => path,
+    process = globalThis.process,
+  } = deps;\n${findBunSource}\nreturn findBun;`
 ) as (deps: {
   IS_WINDOWS: boolean;
   dirname: typeof win32.dirname;
@@ -21,6 +28,10 @@ const createFindBun = new Function(
   homedir: () => string;
   join: typeof join;
   spawnSync: typeof spawnSync;
+  readFileSync?: (path: string, encoding: string) => string;
+  writeFileSync?: (path: string, data: string, options?: { mode?: number }) => void;
+  mkdirSync?: (path: string, options?: { recursive?: boolean; mode?: number }) => void;
+  expandHome?: (path: string) => string;
   process?: { env: NodeJS.ProcessEnv; cwd: () => string };
 }) => FindBun;
 
@@ -142,6 +153,39 @@ describe('bun-runner.js Windows known paths before where (#4934)', () => {
       }) as unknown as typeof spawnSync,
     })();
     expect(result).toBe('C:\\scoop\\shims\\bun.exe');
+    expect(whereCalls).toBe(1);
+  });
+});
+
+describe('bun-runner.js Windows Bun path cache (#6761)', () => {
+  it('reuses a cached where.exe hit on the next hook process', () => {
+    let cachedPath = '';
+    let whereCalls = 0;
+    const bunPath = 'C:\\scoop\\shims\\bun.exe';
+    const findBun = createFindBun({
+      IS_WINDOWS: true,
+      dirname: win32.dirname,
+      existsSync: (p: string) => p === bunPath,
+      homedir: () => 'C:\\Users\\fixture',
+      join: win32.join,
+      readFileSync: (path: string) => {
+        if (path !== win32.join('C:\\Users\\fixture', '.claude-mem', 'run', 'bun-path')) throw new Error('ENOENT');
+        if (!cachedPath) throw new Error('ENOENT');
+        return cachedPath;
+      },
+      writeFileSync: (_path: string, data: string) => { cachedPath = data.trim(); },
+      mkdirSync: () => {},
+      expandHome: (path: string) => path,
+      process: { env: { SystemRoot: 'C:\\Windows' }, cwd: () => 'C:\\project' },
+      spawnSync: (() => {
+        whereCalls += 1;
+        return { status: 0, stdout: `${bunPath}\r\n`, stderr: '' };
+      }) as unknown as typeof spawnSync,
+    });
+
+    expect(findBun()).toBe(bunPath);
+    expect(whereCalls).toBe(1);
+    expect(findBun()).toBe(bunPath);
     expect(whereCalls).toBe(1);
   });
 });

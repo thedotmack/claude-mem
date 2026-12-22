@@ -15,6 +15,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
 import { DATA_DIR } from '../../shared/paths.js';
+import { commandInvocation, lookupWindowsCommand, type CommandInvocation } from '../../shared/spawn.js';
 import type { PhotonModule } from '../../integrations/imessage-observer/photon-source.js';
 import { emitter, workerStatus } from './imessage-output.js';
 import { recordMessageWindow, recordMessages, recordMessagesChecked } from './imessage-telemetry.js';
@@ -95,11 +96,22 @@ function writePrivate(path: string, value: unknown): void {
   }
 }
 
+/** How to start npm or npx. Both are .cmd shims on Windows, which Node refuses to start directly. */
+export function npmToolInvocation(
+  tool: 'npm' | 'npx',
+  args: string[],
+  platform: NodeJS.Platform = process.platform,
+): CommandInvocation {
+  const command = platform === 'win32' ? lookupWindowsCommand(tool) ?? `${tool}.cmd` : tool;
+  return commandInvocation(command, args, platform);
+}
+
 /** Runs Photon's own command-line tool through npx. */
 function runPhotonCli(args: string[], options: { interactive: boolean }): { status: number | null; stdout: string } {
-  const npx = process.platform === 'win32' ? 'npx.cmd' : 'npx';
   // PHOTON_CLI is a fixed package name, never user input.
-  const result = spawnSync(npx, ['--yes', PHOTON_CLI, ...args], {
+  const npx = npmToolInvocation('npx', ['--yes', PHOTON_CLI, ...args]);
+  const result = spawnSync(npx.command, npx.args, {
+    windowsVerbatimArguments: npx.windowsVerbatimArguments,
     stdio: options.interactive ? 'inherit' : ['inherit', 'pipe', 'inherit'],
     encoding: 'utf8',
   });
@@ -242,8 +254,8 @@ async function setup(args: string[]): Promise<number> {
     writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'claude-mem-imessage-observer', private: true, type: 'module' }, null, 2) + '\n');
   }
   console.log('Installing the Photon iMessage SDK into ' + dir + ' ...');
-  const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  const result = spawnSync(npm, ['install', '--no-audit', '--no-fund', '--prefix', dir, ...PHOTON_PACKAGES], { stdio: 'inherit' });
+  const npm = npmToolInvocation('npm', ['install', '--no-audit', '--no-fund', '--prefix', dir, ...PHOTON_PACKAGES]);
+  const result = spawnSync(npm.command, npm.args, { stdio: 'inherit', windowsVerbatimArguments: npm.windowsVerbatimArguments });
   if (result.status !== 0) {
     console.error('Installing the Photon SDK failed. Your Photon details are saved; run setup again to retry the install.');
     return 1;

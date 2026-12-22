@@ -14,6 +14,7 @@ import {
   createPostgresStorageRepositories,
   type PostgresStorageRepositories,
 } from '../../src/storage/postgres/index.js';
+import { restoreEnv } from '../helpers/restore-env.js';
 import { createIsolatedSchema, poolForSchema, quoteIdentifier } from '../sdk/pg-isolation.js';
 
 // Phase 12 — `claude-mem server jobs` operator console. Uses the
@@ -70,7 +71,7 @@ describe('Phase 12 — server jobs CLI', () => {
     consoleLogSpy.mockRestore();
     consoleErrSpy.mockRestore();
     exitSpy.mockRestore();
-    process.env = { ...originalEnv };
+    restoreEnv(originalEnv);
     mock.restore();
   });
 
@@ -154,6 +155,21 @@ describe('Phase 12 — server jobs CLI', () => {
     expect(printed).toMatch(/"id": "gj_1"/);
     expect(printed).toMatch(/"lastError": "provider timeout"/);
     expect(printed).toMatch(/"attempts": 3/);
+  });
+
+  it('failed: refuses a --limit that is not a whole positive number instead of using another one', async () => {
+    const mockData = buildMockPool(() => []);
+    __setServerJobsTestSeams({
+      openPool: async () => ({ pool: mockData.pool as never, releasePool: async () => {} }),
+    });
+    for (const bad of ['5x', 'abc', '0', '-3']) {
+      exitCalls = [];
+      await expect(runServerJobsCommand(['failed', `--limit=${bad}`])).rejects.toThrow(/__exit_1__/);
+      expect(exitCalls).toEqual([1]);
+    }
+    expect(mockData.calls).toHaveLength(0);
+    await runServerJobsCommand(['failed', '--limit', '5']);
+    expect(mockData.calls.at(-1)?.params.at(-1)).toBe(5);
   });
 
   it('retry: idempotent on already-queued jobs (no UPDATE issued)', async () => {
@@ -351,7 +367,7 @@ describe('server jobs CLI — state changed after the status check', () => {
   afterEach(async () => {
     __clearServerJobsTestSeams();
     spies.forEach(spy => spy.mockRestore());
-    process.env = { ...originalEnv };
+    restoreEnv(originalEnv);
     try { await pool.query(`DROP SCHEMA IF EXISTS ${quoteIdentifier(schema)} CASCADE`); }
     finally { await pool.end(); }
   });

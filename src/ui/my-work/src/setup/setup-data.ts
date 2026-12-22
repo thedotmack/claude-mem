@@ -1,3 +1,4 @@
+import { isMemorySaveRefusalReason, type MemorySaveRefusalReason } from '../../../../shared/memory-save-refusal.ts'
 import { SETUP_TOOLS, type SetupTool } from './agent-connections'
 // What the funnel screens show. Every screen reads it through props; nothing here is made up.
 // The live source fills it from the worker (prompt scan, extraction, setup state); `?source=sample` loads
@@ -6,7 +7,7 @@ import { choiceLocked } from './setup-flow'
 import { revealFromSnapshot, type SnapshotWithSetup, type WorkerExtraction } from './setup-reveal'
 import { noteFor, searchUrl, toMemoryResults, type MemoryResult, type WorkerSearchResult } from './setup-search'
 import { applySseFrame } from '../live/parse-sse-frame'
-import { CLOUD_SYNC_OFFER_TERMS, HISTORY_IMPORT_RUN_STATES, INTENT_MAX_UPLOAD_BYTES, type HistoryImportRunState, type SetupBranch, type SetupCheckoutState, type SetupCloudSyncOffer, type SetupEvent, type SetupMemoryBilling, type SetupScanPhase, type SetupStatus } from '../../../../shared/setup-funnel.ts'
+import { HISTORY_IMPORT_RUN_STATES, INTENT_MAX_UPLOAD_BYTES, type HistoryImportRunState, type SetupBranch, type SetupCheckoutFailure, type SetupCheckoutState, type SetupCloudSyncOffer, type SetupEvent, type SetupMemoryBilling, type SetupScanPhase, type SetupStatus } from '../../../../shared/setup-funnel.ts'
 import { hasPendingInstallSetup, type SetupInstallSelection, type SetupInstallState } from '../../../../shared/setup-install.ts'
 
 /** Mirrors the worker's SetupScanState (src/services/prompt-import/setup-scan.ts), trimmed to what the screen shows. */
@@ -47,12 +48,12 @@ export interface SetupRecentPrompt { agent: string; at: string; text: string }
  * device code cmem.ai asks for while the checkout waits: a resumed installer runs hidden, so the page shows it.
  * `expiresAt` (ISO, or null without one) is when that code stops working; the page hides the code from then on.
  */
-export interface SetupCheckoutView { state: SetupCheckoutState; error: string | null; userCode?: string | null; expiresAt?: string | null }
+export interface SetupCheckoutView { state: SetupCheckoutState; error: string | null; failure?: SetupCheckoutFailure; userCode?: string | null; expiresAt?: string | null }
 /** What the installer did with the choice. A failed handoff can be retried from the setup page. */
 export interface SetupInstallerView { stage: InstallerStage; error: string | null }
 export type SetupExtraction = Pick<WorkerExtraction, 'state' | 'step'>
 
-export type { RevealSets } from './setup-reveal'
+export type { RevealGoal, RevealRule, RevealSets, RevealWork } from './setup-reveal'
 import type { RevealSets } from './setup-reveal'
 import type { InstallerStage, SetupStep } from './setup-flow'
 
@@ -85,6 +86,7 @@ export class SetupRequestError extends Error {
   kind: SetupFailureKind
   /** The worker's HTTP status when it answered and refused. */
   status?: number
+  noteRefusal?: MemorySaveRefusalReason
   constructor(kind: SetupFailureKind, message: string, status?: number) {
     super(message)
     this.name = 'SetupRequestError'
@@ -94,14 +96,15 @@ export class SetupRequestError extends Error {
 }
 
 /** A failure as a screen shows it: plain words chosen by `kind`, and the raw `detail` folded under Details. */
-export interface SetupFailure { kind: SetupFailureKind; detail: string }
+export interface SetupFailure { kind: SetupFailureKind; detail: string; noteRefusal?: MemorySaveRefusalReason }
 
 /**
  * Anything thrown while talking to the worker. Only a request that says so is "unreachable" or "refused"; any other
  * error came from the page itself, so its words never claim that claude-mem answered.
  */
 export function toSetupFailure(error: unknown): SetupFailure {
-  return { kind: error instanceof SetupRequestError ? error.kind : 'page', detail: error instanceof Error ? error.message : String(error) }
+  if (error instanceof SetupRequestError) return { kind: error.kind, detail: error.message, noteRefusal: error.noteRefusal }
+  return { kind: 'page', detail: error instanceof Error ? error.message : String(error) }
 }
 
 export type { MemoryResult } from './setup-search'
@@ -142,6 +145,8 @@ export interface SetupSource {
   configureInstall(selection: SetupInstallSelection): Promise<void>
   /** Starts another scan only after the user chooses to retry a failure. */
   retryScan(): Promise<void>
+  /** Ends the 98% wait at once so setup can go on; the owner's own AI keeps refreshing (POST /api/setup/scan/continue). */
+  continueScan(): Promise<void>
   /** Changes the hosted setup results preference without pausing the scan or upload. */
   setImproveProduct(improveProduct: boolean): Promise<void>
   /** Answers the upload question: true sends the scanned prompts to cmem.ai, false keeps them on this machine. */
@@ -157,6 +162,8 @@ export interface SetupSource {
   /** Ends the upload at once; what reached the account stays (POST /api/setup/import/stop). Only the person's Stop calls it. */
   stopHistoryImport(): Promise<void>
   search(query: string): Promise<MemoryResult[]>
+  /** Live workers can write a new handoff without a search result. Sample data never calls the worker. */
+  saveHandoff?: (note: ReturnType<typeof noteFor>) => Promise<number>
   /** Keep as note: saves `text` as a new memory (POST /api/memory/save) and answers its observation id. */
   keepNote(record: MemoryResult, text: string): Promise<number>
   /** Removes a note this page saved, once its edited copy is saved (DELETE /api/observation/:id). */
@@ -169,7 +176,7 @@ export const EMPTY_SETUP_DATA: SetupData = {
   choice: null,
   install: undefined,
   scan: { agents: [], percent: 0, phase: 'idle', done: false, error: null, improveProduct: true, uploadedAgents: null },
-  reveal: { goalCount: null, workCount: null, ruleCount: null, focusAreas: null, requests: [], requestReadErrorCount: 0 },
+  reveal: { goals: null, work: null, rules: null, focusAreas: null, requests: [], requestReadErrorCount: 0 },
   extraction: null,
   recentPrompts: [],
   checkout: null,
@@ -213,7 +220,7 @@ interface WorkerSetupState {
   install?: SetupInstallState | null
   status: SetupStatus; alreadyPro: boolean
   /** `deviceCodeWaiting`: the code itself is read from the origin-guarded route (readDeviceCode). */
-  checkout?: { state: SetupCheckoutState; error: string | null; deviceCodeWaiting?: true } | null
+  checkout?: { state: SetupCheckoutState; error: string | null; failure?: SetupCheckoutFailure; deviceCodeWaiting?: true } | null
   installer?: SetupInstallerView | null
   history?: SetupHistory | null; historyImport?: WorkerHistoryImport | null
 }
@@ -254,7 +261,7 @@ async function workerJson<T>(url: string, init?: RequestInit): Promise<T> {
   }
   return answer as T
 }
-const postJson = <T>(url: string, body: unknown) => workerJson<T>(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+const postJson = <T>(url: string, body: unknown, signal?: AbortSignal) => workerJson<T>(url, { signal, method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
 
 /** Whether this machine still has the funnel to go through. A worker without the endpoint (older) has nothing to show. */
 export async function setupPending(): Promise<boolean> {
@@ -279,10 +286,25 @@ let desiredImproveProduct: boolean | undefined
 let appliedImproveProduct: boolean | undefined
 let preferenceReady: Promise<void> = Promise.resolve()
 let retryLocalScan: (() => Promise<void>) | null = null
+/** Ends the 98% wait at once, set while the page is subscribed; the refresh keeps running. */
+let continueLocalScan: (() => Promise<void>) | null = null
 let acknowledgeInstallConnection: (() => void) | null = null
 /** Sends an import start or stop and shows the worker's answer (set while the page is subscribed). */
 let sendImportRequest: ((url: string) => Promise<void>) | null = null
 const askImport = async (url: string) => { if (sendImportRequest) await sendImportRequest(url); else await postJson(url, {}) }
+
+async function saveNote(note: ReturnType<typeof noteFor>, handoff = false): Promise<number> {
+  const url = handoff ? '/api/memory/save?setupHandoff=true' : '/api/memory/save'
+  const signal = handoff ? AbortSignal.timeout(15_000) : undefined
+  const saved = await postJson<{ success?: boolean; id?: unknown; reason?: unknown }>(url, note, signal)
+  // A project exclusion can return HTTP 200. Only a local observation receipt confirms a save.
+  if (saved.success !== true || typeof saved.id !== 'number' || !Number.isSafeInteger(saved.id) || saved.id <= 0) {
+    const error = new SetupRequestError('refused', `The note was not saved${typeof saved.reason === 'string' ? `: ${saved.reason}` : '.'}`)
+    if (handoff && isMemorySaveRefusalReason(saved.reason)) error.noteRefusal = saved.reason
+    throw error
+  }
+  return saved.id
+}
 
 /**
  * The local worker: the prompt scan (started here when it has not run, then followed on the work view's event
@@ -348,7 +370,7 @@ export const localSetupSource: SetupSource = {
       choice: state.choice ?? null,
       install: state.install ?? null,
       alreadyPro: state.alreadyPro,
-      checkout: state.checkout ? { state: state.checkout.state, error: state.checkout.error, userCode, expiresAt } : null,
+      checkout: state.checkout ? { state: state.checkout.state, error: state.checkout.error, ...(state.checkout.failure ? { failure: state.checkout.failure } : {}), userCode, expiresAt } : null,
       installer: state.installer ? { stage: state.installer.stage, error: state.installer.error } : null,
       // Nothing to bring along on a new install: the import offer stays hidden.
       history: state.history && state.history.observations > 0 ? state.history : null,
@@ -394,6 +416,14 @@ export const localSetupSource: SetupSource = {
       const started = await postJson<WorkerScanState>('/api/setup/scan', desiredImproveProduct === undefined ? {} : { improveProduct: desiredImproveProduct })
       if (!closed && scanRevision === revision) applyScan(started)
     }
+    // The page's Continue at 98%: the worker finishes the wait and answers the finished scan, which the page shows
+    // before it moves on. The refresh itself keeps running in the background.
+    const continueScan = async () => {
+      const continued = await postJson<WorkerScanState>('/api/setup/scan/continue', {})
+      // Unlike a start, this answer is newer than every frame before it: the worker only answers after it finished
+      // the wait, so applying it unconditionally is what lets the page leave the scan on the same click.
+      if (!closed) applyScan(continued)
+    }
     let initialScanLoaded = false
     let startingScan = false
     const ensureScanStarted = async () => {
@@ -415,6 +445,7 @@ export const localSetupSource: SetupSource = {
     acknowledgeInstallConnection = acknowledgeConnection
     // Retrying may repeat hosted extraction, so only the page's explicit action invokes this.
     retryLocalScan = startScan
+    continueLocalScan = continueScan
     // The answer is the run as the worker held it when it took the request, so the page knows at once that the upload
     // runs or stopped, whichever of the answer and the event stream arrives first. An upload frame after the request is
     // at least as new (above).
@@ -457,6 +488,7 @@ export const localSetupSource: SetupSource = {
     return () => {
       closed = true
       if (retryLocalScan === startScan) retryLocalScan = null
+      if (continueLocalScan === continueScan) continueLocalScan = null
       if (acknowledgeInstallConnection === acknowledgeConnection) acknowledgeInstallConnection = null
       if (sendImportRequest === importRequest) sendImportRequest = null
       stream.close()
@@ -469,6 +501,10 @@ export const localSetupSource: SetupSource = {
     // Nothing was sent: the page has no connection to start from, so its words are the page's own (reload).
     if (!retryLocalScan) throw new SetupRequestError('page', 'The setup page is not connected to the worker. Reload it to try again.')
     await retryLocalScan()
+  },
+  async continueScan() {
+    if (!continueLocalScan) throw new SetupRequestError('page', 'The setup page is not connected to the worker. Reload it to try again.')
+    await continueLocalScan()
   },
   async setImproveProduct(improveProduct) {
     desiredImproveProduct = improveProduct
@@ -493,22 +529,14 @@ export const localSetupSource: SetupSource = {
   async startHistoryImport() { await askImport('/api/setup/import') },
   async stopHistoryImport() { await askImport('/api/setup/import/stop') },
   async search(query) { return toMemoryResults(await workerJson<WorkerSearchResult>(searchUrl(query))) },
-  async keepNote(record, text) {
-    const saved = await postJson<{ success?: boolean; id?: unknown; reason?: unknown }>('/api/memory/save', noteFor(record, text))
-    // The worker answered, but without a saved note: a refusal in the page's words.
-    if (saved.success !== true || typeof saved.id !== 'number') throw new SetupRequestError('refused', `The note was not saved${typeof saved.reason === 'string' ? `: ${saved.reason}` : '.'}`)
-    return saved.id
-  },
+  // The handoff waits for a receipt before leaving setup. A stalled worker must release navigation and keep the draft.
+  saveHandoff: note => saveNote(note, true),
+  keepNote: (record, text) => saveNote(noteFor(record, text)),
   async forgetNote(id) { await workerJson(`/api/observation/${id}`, { method: 'DELETE' }) },
 }
 
-/**
- * The hosted bundle a choice saved before Cloud Sync was sold on its own still checks out with (checkout-screen.tsx
- * `legacyHosted`): CMEM Pro's monthly price in cents and its trial's length in days, and Cloud Sync's monthly price,
- * which is the monthly Cloud Sync offer's from the one price definition (CLOUD_SYNC_OFFER_TERMS). The screen words every
- * line with these values, none typed into its words. Plan prices only, never per-run spend.
- */
-export const LEGACY_HOSTED_PLAN = { monthlyCents: 3000, trialDays: 30, cloudSyncCents: CLOUD_SYNC_OFFER_TERMS.cloud_sync_monthly.cents } as const
+/** D6 plan prices, in cents. Plan prices only, never per-run spend. */
+export const PLAN = { name: 'CMEM Pro', monthlyCents: 3000, cloudSyncCents: 1200 } as const
 
 export { CMEM_MCP_URL, SETUP_TOOLS, type SetupTool } from './agent-connections'
 

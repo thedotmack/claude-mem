@@ -1,6 +1,6 @@
 import { test } from 'bun:test';
 import assert from 'node:assert/strict';
-import { buildHumanRequests, humanRequestTitle, isHumanActionRequest, REQUEST_MEDIA_PREVIEW_LIMIT, requestText } from '../../../src/services/work-view/request-projection.mjs';
+import { buildHumanRequests, conversationKey, humanRequestTitle, isHumanActionRequest, REQUEST_MEDIA_PREVIEW_LIMIT, requestText } from '../../../src/services/work-view/request-projection.mjs';
 
 const session = { id: 7, platform_source: 'codex', content_session_id: 'native-seven', user_prompt: 'Build a live tracker of my work.', started_at_epoch: 1 };
 const prompts = [
@@ -191,4 +191,39 @@ test('an image several observations link counts once, and an image-free request 
   assert.equal(buildHumanRequests({ agents: [actor] }, { sessions: [session], prompts }).humanRequests[0].media.count, 2);
   actor.activity = [imageActivity(2, 2), imageActivity(3, 3)];
   assert.equal(Object.hasOwn(buildHumanRequests({ agents: [actor] }, { sessions: [session], prompts }).humanRequests[0], 'media'), false);
+});
+
+test('derive missing project roots from loaded sessions without enumerating the conversation ledger', () => {
+  const sessions = [], groups = {}, membership = {};
+  const add = (id, project) => {
+    const row = { ...session, id: sessions.length + 1, content_session_id: `session-${sessions.length}`, project };
+    sessions.push(row);
+    const key = conversationKey(row);
+    membership[key] = id;
+    return key;
+  };
+  for (let i = 0; i < 40; ++i) {
+    const id = `group-${i}`;
+    groups[id] = { anchor: add(id, ''), projectRoot: '' };
+    add(id, `repo-${i}`);
+  }
+  // Two different roots leave the group with the unassigned anchor only.
+  const other = add('group-0', 'another-repo');
+  // A known anchor decides the root even when another member disagrees.
+  groups.anchored = { anchor: add('anchored', 'first'), projectRoot: '' };
+  const outside = add('anchored', 'second');
+  membership[JSON.stringify(['conversation', 'codex', 'not-loaded'])] = 'group-1';
+  let scans = 0;
+  const conversations = new Proxy(membership, {
+    ownKeys(target) { scans++; return Reflect.ownKeys(target); },
+  });
+  const ledger = { groups: { groups, conversations } };
+  const { humanRequests } = buildHumanRequests({}, { sessions }, { ledger });
+  assert.equal(scans, 0);
+  const grouped = new Map(humanRequests.filter(r => r.groupId).map(r => [r.groupId, r.conversationKeys]));
+  assert.deepEqual(grouped.get('group-0'), [groups['group-0'].anchor]);
+  assert.deepEqual(grouped.get('anchored'), [groups.anchored.anchor]);
+  for (let i = 1; i < 40; ++i) assert.equal(grouped.get(`group-${i}`).length, 2);
+  const separate = humanRequests.filter(r => !r.groupId).map(r => r.id);
+  assert.deepEqual(separate.sort(), [conversationKey(sessions[1]), other, outside].sort());
 });

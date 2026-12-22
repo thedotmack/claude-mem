@@ -6,6 +6,7 @@
 // - the LiveState, stage and next.who columns the wireframe needs.
 // One normalized status drives state, stage and whose move is next, so those fields agree by construction.
 import type { LiveState, Stage } from '../data.ts'
+import type { WorkViewLifecycle, WorkViewProgress } from './work-view-api-types.ts'
 
 export const STALE_AFTER_MS = 6 * 60 * 60 * 1000
 
@@ -15,6 +16,7 @@ export type NormalizedStatus =
 
 const NEEDS_YOU_VALUES = ['needs-you', 'needs-input', 'waiting-on-user', 'awaiting-approval', 'needs-approval']
 const NEEDS_REVIEW_VALUES = ['needs-review', 'review', 'in-review', 'awaiting-review', 'ready-for-review']
+const DONE_ITEM_VALUES = ['done', 'completed']
 const COMPLETE_LIFECYCLE_VALUES = ['done', 'completed', 'complete']
 const SHIPPED_LIFECYCLE_VALUES = ['shipped', 'delivered']
 
@@ -24,6 +26,11 @@ export function normalizeRecordedStatus(value: unknown): string {
   if (NEEDS_YOU_VALUES.includes(status)) return 'needs-you'
   if (NEEDS_REVIEW_VALUES.includes(status)) return 'needs-review'
   return status
+}
+
+/** True when a recorded work-state item status counts as done (`done` or `completed`, normalized). */
+export function isCompletedItemStatus(value: unknown): boolean {
+  return DONE_ITEM_VALUES.includes(normalizeRecordedStatus(value))
 }
 
 /** `judgedStatus`: the recorded status Jev's label stands for (work-state-labels.mjs), shown instead of `status`. */
@@ -36,8 +43,8 @@ export function statusFor(rawItems: StatusItem[], now: number): NormalizedStatus
   if (states.includes('needs-you')) return 'needs-you'
   if (states.includes('needs-review')) return 'needs-review'
   if (states.some((state) => ['blocked', 'failed'].includes(state))) return 'blocked'
-  if (items.length && items.every((item) => item.kind === 'work-state' && ['done', 'completed'].includes(item.status))) return 'done'
-  if (items.length && items.every((item) => item.kind === 'work-state' && item.status === 'dropped')) return 'closed'
+  if (items.length && items.every((item, index) => item.kind === 'work-state' && DONE_ITEM_VALUES.includes(states[index]))) return 'done'
+  if (items.length && items.every((item, index) => item.kind === 'work-state' && states[index] === 'dropped')) return 'closed'
   const updated = Math.max(0, ...items.map((item) => item.lastUpdateEpoch || 0))
   if (now - updated > STALE_AFTER_MS) return 'quiet'
   if (states.some((state) => ['doing', 'in-progress', 'active', 'running', 'open'].includes(state))) return 'in-progress'
@@ -71,6 +78,18 @@ export interface RequestStatusInput {
   /** The latest review recorded a move the owner has to make (its `ownerMove`) and nothing was recorded after it. The
    * caller decides that (to-work-model.ts); this rule only reads it. */
   ownerMoveRecorded?: boolean
+}
+
+/** An explicit lifecycle change after a review supersedes that review. */
+export function reviewIsNewerThanLifecycle(review: Pick<WorkViewProgress, 'checkedAt'>, lifecycle?: Partial<WorkViewLifecycle> | null): boolean {
+  if (!lifecycle?.explicit || !lifecycle.atEpoch) return true
+  const reviewedAt = Date.parse(review.checkedAt ?? '')
+  return Number.isFinite(reviewedAt) && reviewedAt >= lifecycle.atEpoch
+}
+
+/** A recorded owner move remains current only until new evidence arrives. Call with a review that counts. */
+export function currentOwnerMove(review: WorkViewProgress | null, updatedAt: number) {
+  return review?.ownerMove && Date.parse(review.reviewedThrough ?? '') >= updatedAt ? review.ownerMove : null
 }
 
 /** What recorded items leave open: a review that counts decides these (done at 100%, or the owner's move). */

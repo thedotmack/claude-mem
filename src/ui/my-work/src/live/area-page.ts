@@ -4,7 +4,7 @@
 // the column and the heading) and the store (store/slices/view-slice.ts, to rewrite an address that names what the page
 // does not show) all ask it. Pure, with .ts imports, so the store's and node's tests load it. It reads recorded
 // placements only (each request's area and sub focus, as the worker serves them); it never groups by words.
-import { isWorkingNow, needsYou, OTHER_FOCUS_AREA_ID, startedTimestamp, type FocusArea, type FocusAsk, type Request, type SubFocus } from '../data.ts'
+import { isWorkingNow, needsYou, OTHER_FOCUS_AREA_ID, quoteTimeKey, startedTimestamp, type FocusArea, type FocusAsk, type Request, type SubFocus } from '../data.ts'
 import { createFocusAreaResolver } from './to-focus-model.ts'
 import { SUB_FOCUS_MIN_CARDS, SUB_FOCUS_MIN_REQUESTS } from '../../../../services/work-view/sub-focus-rules.mjs'
 
@@ -135,9 +135,9 @@ export const areaSubId = (sub: AreaShown['sub']): string | null => sub === null 
 
 /**
  * What "Copy prompt" copies for an ask nobody has started (Codex D05): the owner's own words, its newest quote, when it
- * has one, else its title. Prompt stamps (`MM-DD HH:MM`, to-focus-model.ts) sort in time order as strings.
+ * has one, else its title. Use the full recorded date: a goals window can span December and January.
  */
 export function askWords(ask: Pick<FocusAsk, 'title' | 'quotes'>): string {
-  const newest = [...ask.quotes].sort((a, b) => b.at.localeCompare(a.at))[0]
+  const newest = [...ask.quotes].sort((a, b) => quoteTimeKey(b).localeCompare(quoteTimeKey(a)))[0]
   return newest?.quote.trim() || ask.title
 }

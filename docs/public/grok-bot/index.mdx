@@ -166,6 +166,26 @@ Writes from this host stamp `platformSource=grok-bot`. When reading, do not drop
 
 ## Verify it worked
 
+Send a test turn from the bot, then run:
+
+```bash
+npx claude-mem grok bot-status
+npx claude-mem grok bot-status --agent <bot-id>
+```
+
+The first command lists the configured transcript locations, each detected bot ID,
+the latest transcript write, and watcher checkpoints. The second also checks for
+a saved tool event for that bot and project. A checkpoint may have been created
+at the end of an existing file on startup, so it alone does not confirm capture.
+A plain chat turn may have no tool event. For the tool-event check, ask the bot to
+make a harmless read from its workspace and look for a new receipt after the turn.
+
+If the latest transcript write does not change, verify that the bot exports its
+JSONL to the configured `agent-transcripts/<bot-id>/` directory. If your host
+exposes an agent-data root at a different location, use its supported export and
+set `GROK_BOT_AGENT_DATA` to that root at installation. When the host does not
+provide a transcript, use on-demand MCP recall where the client supports it.
+
 1. Worker health: open `http://127.0.0.1:<worker-port>/api/health` (port is in `~/.claude-mem/.worker.port` or settings).
 2. Memory viewer: open the worker URL printed at install.
 3. Do a small unit of work in Grok Bot, then search. New observations should show `platformSource=grok-bot`.

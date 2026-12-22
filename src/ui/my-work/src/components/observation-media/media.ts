@@ -41,6 +41,14 @@ export const THUMBNAIL_LIMIT = 4;
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
+/** The durable attachment locator used by automatic review cards; the viewer opens it on its own media surface. */
+export function reviewAttachmentId(preview: string | undefined): string | undefined {
+  const prefix = 'https://cmem.ai/api/work-view/media/'
+  if (!preview?.startsWith(prefix) || !preview.endsWith('/llm')) return undefined
+  const id = preview.slice(prefix.length, -4)
+  return UUID_V4.test(id) ? id : undefined
+}
+
 function assertAttachmentId(id: string): string {
   if (!UUID_V4.test(id)) throw new Error('invalid attachment id');
   return id;
@@ -226,6 +234,13 @@ export function provenanceDetails(descriptor: unknown): ProvenanceDetails | null
 
 export function formatBytes(byteLength: number): string {
   if (byteLength >= 1024 * 1024) return `${(byteLength / (1024 * 1024)).toFixed(1)} MiB`;
-  if (byteLength >= 1024) return `${Math.round(byteLength / 1024)} KiB`;
+  if (byteLength >= 1024) {
+    // The unit is picked before the figure is rounded, so the last half KiB below a mebibyte reads
+    // "1024 KiB" — a unit nobody writes, and one that contradicts the "1.0 MiB" the next byte gets.
+    // Step up when the rounded figure reaches the next unit, as formatTokenCount does.
+    const kib = Math.round(byteLength / 1024);
+    if (kib < 1024) return `${kib} KiB`;
+    return `${(byteLength / (1024 * 1024)).toFixed(1)} MiB`;
+  }
   return `${byteLength} B`;
 }

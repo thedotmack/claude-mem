@@ -37,3 +37,12 @@ changing a status, phase, stage or mode that a person or an agent can see.
 
 Run relevant behavioral tests, the root TypeScript check, and the bundle build.
 Never call a source-only change shipped: installed clients execute the bundles.
+
+## Plain links people see (owner request, December 19, 2026)
+
+Links the plugin shows people (session banner, status line, installer, viewer) carry
+no visible tracking tags: no `?from=`, `utm_*`, `renewal_source=`, Google tag or
+sign-in codes. Tagged links read as ads and people don't click them. Use a plain
+cmem.ai path (for example `https://cmem.ai/try-sync`); cmem.ai redirects it and
+records the source on its side.
+

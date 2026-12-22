@@ -14,6 +14,19 @@ export function privateReviewThumbnail(cardId: string, candidate: string | undef
   return revision.length === 64 && !/[^a-f0-9]/u.test(revision) ? candidate : undefined
 }
 
+/** An origin worker may resolve its own recorded file. Only its two guarded file routes can open here. */
+export function localReviewOriginal(value: string | undefined): string | undefined {
+  if (!value || /[?#\\\s]/u.test(value)) return undefined
+  if (/^\/api\/work-view\/file\/(?:work-state|observation)\/[1-9]\d*\/(?:0|[1-9]\d*)$/u.test(value)) return value
+  const match = /^\/api\/deliverables\/[1-9]\d*\/([^/]+)$/u.exec(value)
+  if (!match) return undefined
+  try {
+    const name = decodeURIComponent(match[1])
+    if (name === '.' || name === '..' || /[\x00-\x1f\x7f/\\]/u.test(name)) return undefined
+    return encodeURIComponent(name) === match[1] ? value : undefined
+  } catch { return undefined }
+}
+
 export class ReviewStackHttpError extends Error {
   readonly status: number
   constructor(status: number, message: string) { super(message); this.status = status }

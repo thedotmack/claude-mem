@@ -69,7 +69,6 @@ function makeDbManager(storeObservations = mock(() => ({
       db: sessionDbWithoutMedia(), ensureMemorySessionIdRegistered: () => {},
       storeObservations,
     }),
-    getChromaSync: () => ({ syncObservation: mock(() => Promise.resolve()) }),
     getCloudSync: () => null,
   } as unknown as DatabaseManager;
 }

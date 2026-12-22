@@ -13,12 +13,13 @@
  * (`updatedInput`) and approve calls; see #5085 for what a stray PreToolUse
  * registration did on Antigravity.
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync } from 'fs';
 import { homedir } from 'os';
 import path from 'path';
 import { parseJsonWithBom, writeJsonFileAtomic } from '../../shared/atomic-json.js';
 import { getBunAbsolutePath, getMcpServerAbsolutePath, getWorkerServiceAbsolutePath } from './install-paths.js';
 import { buildMcpServerEntry } from './McpIntegrations.js';
+import { backupOnce } from './config-backup.js';
 
 interface DevinHookCommand {
   type: string;
@@ -133,16 +134,6 @@ function readDevinConfig(configPath: string): DevinConfig {
 // rename it over the original, so an interrupted write never leaves it truncated.
 function writeDevinConfig(configPath: string, config: DevinConfig): void {
   writeJsonFileAtomic(configPath, config);
-}
-
-function backupOnce(configPath: string): void {
-  const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-  const backupPath = `${configPath}.bak-${stamp}`;
-  if (existsSync(configPath) && !existsSync(backupPath)) {
-    // Owner-only: the backup holds every Devin setting, and the default umask
-    // would make it world-readable even when config.json is not.
-    writeFileSync(backupPath, readFileSync(configPath, 'utf-8'), { mode: 0o600 });
-  }
 }
 
 export function installDevinHooks(configPath: string = devinConfigPath()): number {

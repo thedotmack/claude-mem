@@ -8,6 +8,7 @@ import { isWorkProductField, productsFromFields, readProductRecords } from './wo
 import { agentStopFor, readAgentStops } from './agent-lifecycle.mjs';
 import { withDerivedProjects } from './session-project.mjs';
 import { observationMediaFromMetadata } from '../media/feed.js';
+import { asMs } from '../telemetry/common.js';
 import { appliedLabel, workStateItems } from './work-state-labels.mjs';
 import { GROK_BUILD_PLATFORM_SOURCE } from '../../shared/platform-source.js';
 const PROJECT_KEY = (value) => String(value ?? '').replace(/[A-Z]/g, (c) => c.toLowerCase());
@@ -63,7 +64,11 @@ function safeRead(database, sql, params = []) {
 
 export function activitySignature(database) {
   const heads = ['observations', 'session_summaries', 'tool_uses', 'user_prompts'].map((table) => {
-    const row = safeRead(database, `SELECT MAX(id) AS id, COUNT(*) AS count FROM ${table}`)[0];
+    // Separate aggregates let SQLite seek the last rowid and count b-tree
+    // entries. Combining them walks every row on each activity check.
+    const row = safeRead(database, `SELECT
+      (SELECT MAX(id) FROM ${table}) AS id,
+      (SELECT COUNT(*) FROM ${table}) AS count`)[0];
     return `${table}:${row?.id ?? 0}:${row?.count ?? 0}`;
   });
   const sessions = safeRead(database, `SELECT MAX(id) AS id, COUNT(*) AS count, MAX(completed_at_epoch) AS completed,
@@ -92,7 +97,9 @@ export function readAgentRecords(database, { observationLimit = 300, summaryLimi
   // same as a row whose column is empty.
   const observationContentSession = safeRead(database, 'PRAGMA table_info(observations)').some((column) => column.name === 'content_session_id')
     ? 'content_session_id' : 'NULL AS content_session_id';
-  const observations = safeRead(database, `SELECT id, project, memory_session_id, ${observationContentSession}, agent_id, agent_type, prompt_number, title, subtitle, type, created_at_epoch
+  // Match the viewer's created_ms indexes before limiting either history.
+  const createdMs = asMs('created_at_epoch');
+  const observations = safeRead(database, `SELECT id, project, memory_session_id, ${observationContentSession}, agent_id, agent_type, prompt_number, title, subtitle, type, ${createdMs} AS created_at_epoch
     FROM observations ORDER BY created_at_epoch DESC, id DESC LIMIT ?`, [observationLimit]);
   // Image refs come from their own read: safeRead turns a missing column into no rows, so a database without
   // `metadata` then loses only its images, never its observations. Only the validated refs are kept on the row;
@@ -101,7 +108,7 @@ export function readAgentRecords(database, { observationLimit = 300, summaryLimi
     WHERE metadata IS NOT NULL AND id IN (${observations.map(() => '?')})`, observations.map((row) => row.id)) : [];
   const mediaById = new Map(withMetadata.map((row) => [row.id, observationMediaFromMetadata(row.metadata)]).filter(([, media]) => media));
   for (const observation of observations) if (mediaById.has(observation.id)) observation.media = mediaById.get(observation.id);
-  const summaries = safeRead(database, `SELECT id, project, memory_session_id, prompt_number, request, completed, next_steps, created_at_epoch
+  const summaries = safeRead(database, `SELECT id, project, memory_session_id, prompt_number, request, completed, next_steps, ${createdMs} AS created_at_epoch
     FROM session_summaries ORDER BY created_at_epoch DESC, id DESC LIMIT ?`, [summaryLimit]);
   const { productCalls, productObservations, productDeliverables } = readProductRecords((sql, params) => safeRead(database, sql, params), workSinceEpoch, 2000, { database });
   const ids = [...new Set([...calls, ...productCalls].map((call) => call.session_db_id).filter((id) => id != null))];
@@ -109,19 +116,25 @@ export function readAgentRecords(database, { observationLimit = 300, summaryLimi
   const predicates = [], args = [];
   if (ids.length) { predicates.push(`id IN (${ids.map(() => '?')})`); args.push(...ids); }
   if (memoryIds.length) { predicates.push(`memory_session_id IN (${memoryIds.map(() => '?')})`); args.push(...memoryIds); }
-  const columns = 'id, project, platform_source, content_session_id, memory_session_id, user_prompt, custom_title, status, started_at_epoch, completed_at_epoch';
+  const hasCwd = safeRead(database, 'PRAGMA table_info(sdk_sessions)').some(column => column.name === 'cwd');
+  const columns = 'id, project, platform_source, content_session_id, memory_session_id, user_prompt, custom_title, status, started_at_epoch, completed_at_epoch' + (hasCwd ? ', cwd' : '');
   const loaded = new Map((predicates.length ? safeRead(database, `SELECT ${columns} FROM sdk_sessions WHERE ${predicates.join(' OR ')}`, args) : []).map((session) => [session.id, session]));
   const recentAsks = safeRead(database, `SELECT ${columns} FROM sdk_sessions WHERE id IN (
     SELECT session_db_id FROM user_prompts WHERE created_at_epoch >= ? GROUP BY session_db_id ORDER BY MAX(created_at_epoch) DESC LIMIT ?)`, [now - REQUEST_WINDOW_MS, requestSessionLimit]);
   const grouped = Object.keys(ledger?.groups?.conversations ?? {}).flatMap((key) => {
     try { const parsed = JSON.parse(key); return parsed?.[0] === 'conversation' && parsed.length === 3 ? [[parsed[1], parsed[2]]] : []; } catch { return []; }
   });
-  const groupedSessions = [];
-  for (let index = 0; index < grouped.length; index += 400) {
-    const chunk = grouped.slice(index, index + 400);
-    groupedSessions.push(...safeRead(database, `SELECT ${columns} FROM sdk_sessions WHERE (platform_source, content_session_id) IN (VALUES ${chunk.map(() => '(?, ?)').join(',')})`, chunk.flat()));
+  // A saved bucket copy is evidence for its request even when the owner's
+  // prompts fall outside the recent-ask window. Load its native session just
+  // as tool/observation products do, retaining the platform in the identity.
+  const linked = [...new Map([...grouped, ...productDeliverables.map(row => [row.platform_source, row.content_session_id])]
+    .map(pair => [JSON.stringify(pair), pair])).values()];
+  const linkedSessions = [];
+  for (let index = 0; index < linked.length; index += 400) {
+    const chunk = linked.slice(index, index + 400);
+    linkedSessions.push(...safeRead(database, `SELECT ${columns} FROM sdk_sessions WHERE (platform_source, content_session_id) IN (VALUES ${chunk.map(() => '(?, ?)').join(',')})`, chunk.flat()));
   }
-  for (const session of [...recentAsks, ...groupedSessions]) if (!loaded.has(session.id)) loaded.set(session.id, session);
+  for (const session of [...recentAsks, ...linkedSessions]) if (!loaded.has(session.id)) loaded.set(session.id, session);
   // A session started from an agent scratch folder takes the repo its tool calls touched.
   const sessions = withDerivedProjects(database, [...loaded.values()]);
   const sessionIds = sessions.map((session) => session.id);

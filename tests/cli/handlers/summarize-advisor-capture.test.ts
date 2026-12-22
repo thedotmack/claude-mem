@@ -134,6 +134,8 @@ afterAll(() => {
   mock.module('../../../src/shared/hook-settings.js', () => realHookSettingsSnapshot);
   mock.module('../../../src/shared/observed-billing.js', () => realObservedBillingSnapshot);
   mock.module('../../../src/shared/worker-utils.js', () => realWorkerUtilsSnapshot);
+  // It cached settings read through the partial stub above.
+  realWorkerUtilsSnapshot.clearPortCache();
   mock.module('../../../src/services/hooks/runtime-selector.js', () => realRuntimeSelectorSnapshot);
 });
 

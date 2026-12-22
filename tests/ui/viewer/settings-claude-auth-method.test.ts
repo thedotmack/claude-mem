@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'bun:test';
-import { DEFAULT_SETTINGS } from '../../../src/ui/viewer/constants/settings.js';
 import { claudeProviderOptionLabel } from '../../../src/ui/viewer/utils/claude-auth-method.js';
 import { SettingsDefaultsManager } from '../../../src/shared/SettingsDefaultsManager.js';
 
@@ -23,10 +22,9 @@ describe('claudeProviderOptionLabel', () => {
   });
 });
 
-describe('viewer claude auth method defaults', () => {
+describe('worker Claude auth method default', () => {
   it('matches the worker default of subscription', () => {
     const sharedDefaults = SettingsDefaultsManager.getAllDefaults() as Record<string, string>;
     expect(sharedDefaults.CLAUDE_MEM_CLAUDE_AUTH_METHOD).toBe('subscription');
-    expect((DEFAULT_SETTINGS as Record<string, string>).CLAUDE_MEM_CLAUDE_AUTH_METHOD).toBe('subscription');
   });
 });

@@ -45,6 +45,8 @@ export function useContextPreview(settings: Settings): UseContextPreviewResult {
   // and until its preview arrives the old one's counts must not stand beside the new choice's name.
   const [shownFor, setShownFor] = useState<string | null>(null);
   const currentSelection = selectionKey(selectedSource, selectedProject);
+  // Re-read after saved settings change, even if the selection stays the same.
+  const savedSettings = JSON.stringify(settings);
 
   useEffect(() => {
     async function fetchProjects() {
@@ -153,7 +155,7 @@ export function useContextPreview(settings: Settings): UseContextPreviewResult {
       current = false;
       clearTimeout(timeout);
     };
-  }, [settings, refresh]);
+  }, [savedSettings, refresh]);
 
   const stale = shownFor !== currentSelection;
   return {

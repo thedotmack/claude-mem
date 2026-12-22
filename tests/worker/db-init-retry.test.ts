@@ -158,13 +158,16 @@ describe('initializeDatabaseWithBusyRetry', () => {
 // tests/preload.ts points CLAUDE_MEM_DATA_DIR at a disposable directory, so this
 // real DatabaseManager never opens user data.
 describe('DatabaseManager after a busy-retry close', () => {
-  it('gives the next initialize() a live tool-use index signal', async () => {
+  it('gives both search indexes a live shutdown signal after reinitializing', async () => {
     spyOn(SettingsDefaultsManager, 'loadFromFile').mockReturnValue({
       ...SettingsDefaultsManager.getAllDefaults(),
-      CLAUDE_MEM_CHROMA_ENABLED: 'false',
+      CLAUDE_MEM_SEARCH_BY_MEANING: 'false',
     });
     const signals: (AbortSignal | undefined)[] = [];
     spyOn(SessionSearch.prototype, 'configureToolUseIndex').mockImplementation(async (_enabled, signal) => {
+      signals.push(signal);
+    });
+    spyOn(SessionSearch.prototype, 'initializeMemorySubstringIndexes').mockImplementation(async signal => {
       signals.push(signal);
     });
     const manager = new DatabaseManager();
@@ -172,11 +175,14 @@ describe('DatabaseManager after a busy-retry close', () => {
       await manager.initialize();
       await manager.close();
       await manager.initialize();
-      await manager.initializeToolUseSearch();
-      expect(signals).toHaveLength(1);
+      expect(signals).toEqual([]);
+      await manager.initializeSearchIndexes();
+      expect(signals).toHaveLength(2);
       expect(signals[0]?.aborted).toBe(false);
+      expect(signals[1]).toBe(signals[0]);
     } finally {
       await manager.close();
     }
+    expect(signals[0]?.aborted).toBe(true);
   });
 });

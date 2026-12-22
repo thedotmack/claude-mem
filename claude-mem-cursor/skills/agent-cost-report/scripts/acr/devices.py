@@ -31,7 +31,8 @@ def export(label, usage_doc, outdir, window_block, live_db=None):
         ids = sorted({r["session"] for r in rows if r["session"]})
         q = "select memory_session_id, content_session_id, project, started_at_epoch from sdk_sessions where "
         if window_block.get("start_epoch_ms") is not None:
-            cur = db.execute(q + "started_at_epoch >= ? and started_at_epoch < ?", (window_block["start_epoch_ms"], window_block["end_epoch_ms"]))
+            cur = db.execute(q + "(started_at_epoch >= ? and started_at_epoch < ?) or content_session_id in (select value from json_each(?))",
+                             (window_block["start_epoch_ms"], window_block["end_epoch_ms"], json.dumps(ids)))
         else:
             cur = db.execute(q + f"content_session_id in ({','.join('?' * len(ids))})", ids) if ids else []
         sessions = {r[0]: dict(content_session_id=r[1], project=r[2], started_at_epoch=r[3]) for r in cur if r[0]}

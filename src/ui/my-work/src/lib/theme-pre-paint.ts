@@ -8,6 +8,9 @@
 // this file outside the app.
 import { THEME_CHOICE_STORAGE_KEY, THEME_CHOICES, type ResolvedTheme, type ThemeChoice } from './theme.ts'
 import { OLDEST_MIGRATED_PREFERENCES_VERSION, PREFERENCES_STORAGE_KEY, PREFERENCES_VERSION } from '../store/preferences.ts'
+import {
+  DEFAULT_THEME_APPEARANCE, FONT_CHOICES, READING_CHOICES, THEME_APPEARANCE_STORAGE_KEY, THEME_PRESETS,
+} from '../../../theme-appearance.ts'
 
 /** The choice that follows the operating system, and the one resolved theme that puts `.dark` on <html>. */
 const FOLLOWS_SYSTEM: ThemeChoice = 'system'
@@ -25,7 +28,7 @@ export const THEME_PRE_PAINT_MARK = '<!-- theme-pre-paint -->'
  * be read (blocked storage, broken JSON) leave the system's theme and say why in the console; the store then starts
  * from the same defaults.
  */
-export const THEME_PRE_PAINT_SCRIPT = `(function (choices, followsSystem, dark, themeKey, preferencesKey, oldest, version) {
+export const THEME_PRE_PAINT_SCRIPT = `(function (choices, followsSystem, dark, themeKey, preferencesKey, oldest, version, appearanceKey, presets, fonts, readings, defaultAppearance) {
   var params = new URLSearchParams(location.search)
   var choice = params.get('theme')
   if (choices.indexOf(choice) < 0) {
@@ -43,7 +46,24 @@ export const THEME_PRE_PAINT_SCRIPT = `(function (choices, followsSystem, dark, 
   }
   var resolved = choice === followsSystem ? (matchMedia('(prefers-color-scheme: dark)').matches ? dark : null) : choice
   if (resolved === dark) document.documentElement.classList.add('dark')
-})(${JSON.stringify(THEME_CHOICES)}, ${JSON.stringify(FOLLOWS_SYSTEM)}, ${JSON.stringify(DARK)}, ${JSON.stringify(THEME_CHOICE_STORAGE_KEY)}, ${JSON.stringify(PREFERENCES_STORAGE_KEY)}, ${JSON.stringify(OLDEST_MIGRATED_PREFERENCES_VERSION)}, ${JSON.stringify(PREFERENCES_VERSION)})`
+  var root = document.documentElement
+  var look = defaultAppearance
+  try {
+    var stored = JSON.parse(localStorage.getItem(appearanceKey) || 'null')
+    if (stored) look = {
+      preset: presets.indexOf(stored.preset) >= 0 ? stored.preset : defaultAppearance.preset,
+      font: fonts.indexOf(stored.font) >= 0 ? stored.font : defaultAppearance.font,
+      reading: readings.indexOf(stored.reading) >= 0 ? stored.reading : defaultAppearance.reading
+    }
+  } catch (error) {
+    console.warn('[my-work] The saved reading appearance could not be read, so the default is used:', error)
+  }
+  root.setAttribute('data-palette', look.preset)
+  root.setAttribute('data-font', look.font)
+  root.setAttribute('data-reading', look.reading)
+})(${[THEME_CHOICES, FOLLOWS_SYSTEM, DARK, THEME_CHOICE_STORAGE_KEY, PREFERENCES_STORAGE_KEY, OLDEST_MIGRATED_PREFERENCES_VERSION, PREFERENCES_VERSION,
+  THEME_APPEARANCE_STORAGE_KEY, THEME_PRESETS, FONT_CHOICES, READING_CHOICES, DEFAULT_THEME_APPEARANCE]
+  .map(value => JSON.stringify(value)).join(', ')})`
 
 /** index.html with the script where its mark is. Fails loudly when the mark is missing, so a build never ships without it. */
 export function withThemePrePaintScript(html: string): string {

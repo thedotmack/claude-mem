@@ -3,7 +3,7 @@
 // reads every key the checkout reads. These are what the work_state_write and
 // work_state_read MCP tools call with the session's cwd.
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -141,6 +141,7 @@ describe('native work-state write guard', () => {
     const otherCheckout = join(checkout, 'other-project');
     mkdirSync(otherCheckout);
     for (const [cwd, list] of [[checkout, 'unguarded'], [otherCheckout, 'guarded']]) {
+      expect((await write({ cwd, list, fields: { task: 'finish', status: 'doing' } })).status).toBe(200);
       expect((await write({ cwd, list, fields: { task: 'finish', status: 'done' } })).status).toBe(200);
     }
     expect(store.getWorkStateEntries([project], 'guarded')).toEqual([]);
@@ -151,14 +152,20 @@ describe('native work-state write guard', () => {
       if (configured) guard('process.exit(1);');
       const original = store.appendWorkStateEntry.bind(store);
       const reads = spyOn(store, 'getWorkStateEntries');
-      let readsBeforeAppend = -1;
+      let readsBeforeClosingWrite = -1;
+      let readsAtClosingAppend = -1;
       const append = spyOn(store, 'appendWorkStateEntry').mockImplementation(entry => {
-        readsBeforeAppend = reads.mock.calls.length;
+        readsAtClosingAppend = reads.mock.calls.length;
         return original(entry);
       });
       try {
+        // A plain update needs no history: the cheap path stays read-free.
+        expect((await write({ cwd: checkout, list: 'ordinary', fields: { task: 'finish', status: 'doing' } })).status).toBe(200);
+        expect(readsAtClosingAppend).toBe(0);
+        // A close consults the list's history once, to resolve an exact, paraphrased or id close.
+        readsBeforeClosingWrite = reads.mock.calls.length;
         expect((await write({ cwd: checkout, list: 'ordinary', fields: { task: 'finish', status: 'done' } })).status).toBe(200);
-        expect(readsBeforeAppend).toBe(0);
+        expect(readsAtClosingAppend - readsBeforeClosingWrite).toBe(1);
       } finally {
         append.mockRestore();
         reads.mockRestore();
@@ -207,6 +214,9 @@ describe('native work-state write guard', () => {
   });
 
   it('fails closed for crashed, malformed, empty and oversized command output without exposing it', async () => {
+    // The seeded task is what the close targets, so every refusal below comes from the
+    // guard itself rather than the unknown-name refusal that never reaches the guard.
+    store.appendWorkStateEntry({ project, listName: 'guarded', fields: { task: 'finish', status: 'doing' } });
     for (const script of [
       'console.log(JSON.stringify({ allowed: true })); process.stderr.write("private diagnostic"); process.exit(1);',
       'process.stdout.write("private diagnostic");',
@@ -217,17 +227,22 @@ describe('native work-state write guard', () => {
     ]) {
       guard(script);
       const refused = await write({ cwd: checkout, list: 'guarded', fields: { task: 'finish', status: 'done' } });
+      const refusalText = await refused.text();
       expect(refused.status).toBe(409);
-      expect(await refused.text()).not.toContain('private diagnostic');
+      expect(refusalText).toContain('The work-state write check did not complete.');
+      expect(refusalText).not.toContain('private diagnostic');
     }
-    expect(store.getWorkStateEntries([project], 'guarded')).toEqual([]);
+    expect(store.getWorkStateEntries([project], 'guarded')).toHaveLength(1);
   });
 
   it('bounds a check that does not finish, even after it prints an approval', async () => {
     guard('console.log(JSON.stringify({ allowed: true })); setInterval(() => {}, 1000);');
+    // Seeded so the timeout refusal comes from the guard, not the unknown-name check.
+    store.appendWorkStateEntry({ project, listName: 'guarded', fields: { task: 'finish', status: 'doing' } });
     const refused = await write({ cwd: checkout, list: 'guarded', fields: { task: 'finish', status: 'done' } });
     expect(refused.status).toBe(409);
-    expect(store.getWorkStateEntries([project], 'guarded')).toEqual([]);
+    expect(await refused.text()).toContain('The work-state write check did not complete.');
+    expect(store.getWorkStateEntries([project], 'guarded')).toHaveLength(1);
   });
 
   it('does not approve when the child exits before accepting its complete input', async () => {
@@ -240,8 +255,11 @@ describe('native work-state write guard', () => {
 
   it.skipIf(process.platform === 'win32')('does not silently disable a configured check when its symlink target disappears', async () => {
     symlinkSync(join(checkout, 'missing-config.json'), join(checkout, 'write-guard.json'));
-    expect((await write({ cwd: checkout, list: 'guarded', fields: { task: 'finish', status: 'done' } })).status).toBe(409);
-    expect(store.getWorkStateEntries([project], 'guarded')).toEqual([]);
+    store.appendWorkStateEntry({ project, listName: 'guarded', fields: { task: 'finish', status: 'doing' } });
+    const unlinked = await write({ cwd: checkout, list: 'guarded', fields: { task: 'finish', status: 'done' } });
+    expect(unlinked.status).toBe(409);
+    expect(await unlinked.text()).toContain('Repair the local work-state write guard configuration');
+    expect(store.getWorkStateEntries([project], 'guarded')).toHaveLength(1);
   });
 
   it('checks configured project names with the same ASCII case folding as storage', async () => {
@@ -250,8 +268,11 @@ describe('native work-state write guard', () => {
     writeFileSync(join(checkout, 'write-guard.json'), JSON.stringify({
       version: 1, scopes: [{ project: project.toUpperCase(), list: 'guarded' }], command: [process.execPath, command],
     }));
-    expect((await write({ cwd: checkout, list: 'guarded', fields: { task: 'finish', status: 'done' } })).status).toBe(409);
-    expect(store.getWorkStateEntries([project], 'guarded')).toEqual([]);
+    store.appendWorkStateEntry({ project, listName: 'guarded', fields: { task: 'finish', status: 'doing' } });
+    const folded = await write({ cwd: checkout, list: 'guarded', fields: { task: 'finish', status: 'done' } });
+    expect(folded.status).toBe(409);
+    expect(await folded.text()).toContain('Missing proof.');
+    expect(store.getWorkStateEntries([project], 'guarded')).toHaveLength(1);
   });
 
   for (const sameTask of [true, false]) {
@@ -286,16 +307,43 @@ describe('native work-state write guard', () => {
     writeFileSync(join(checkout, 'write-guard.json'), JSON.stringify({
       version: 1, scopes: [{ project, list: 'guarded' }], command: [join(checkout, 'missing')],
     }));
-    expect((await write({ cwd: checkout, list: 'guarded', fields: { task: 'finish', status: 'done' } })).status).toBe(409);
-    expect(store.getWorkStateEntries([project], 'guarded')).toEqual([]);
+    store.appendWorkStateEntry({ project, listName: 'guarded', fields: { task: 'finish', status: 'doing' } });
+    const missingExe = await write({ cwd: checkout, list: 'guarded', fields: { task: 'finish', status: 'done' } });
+    expect(missingExe.status).toBe(409);
+    expect(await missingExe.text()).toContain('The work-state write check did not complete.');
+    expect(store.getWorkStateEntries([project], 'guarded')).toHaveLength(1);
   });
 
   it('refuses writes when an installed guard configuration is unreadable as a valid contract', async () => {
+    store.appendWorkStateEntry({ project, listName: 'guarded', fields: { task: 'finish', status: 'doing' } });
     for (const value of ['not JSON', '{}', '{"version":1,"scopes":[],"command":["relative-command"]}']) {
       writeFileSync(join(checkout, 'write-guard.json'), value);
-      expect((await write({ cwd: checkout, list: 'guarded', fields: { task: 'finish', status: 'done' } })).status).toBe(409);
+      const invalid = await write({ cwd: checkout, list: 'guarded', fields: { task: 'finish', status: 'done' } });
+      expect(invalid.status).toBe(409);
+      expect(await invalid.text()).toContain('Repair the local work-state write guard configuration');
     }
-    expect(store.getWorkStateEntries([project], 'guarded')).toEqual([]);
+    expect(store.getWorkStateEntries([project], 'guarded')).toHaveLength(1);
+  });
+
+  it('runs a configured guard on an id-based close with the resolved fields before saving', async () => {
+    const seen = join(checkout, 'seen.json');
+    guard(`
+      (async () => {
+        const fs = require('node:fs');
+        const input = JSON.parse(fs.readFileSync(0, 'utf8'));
+        fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ closing: input.closing, fields: input.fields }));
+        console.log(JSON.stringify({ allowed: false, reason: "Denied on purpose." }));
+      })();
+    `);
+    store.appendWorkStateEntry({ project, listName: 'guarded', fields: { task: 'finish', status: 'doing' } });
+    const id = store.getWorkStateEntries([project], 'guarded')[0].id;
+    const refused = await write({ cwd: checkout, list: 'guarded', fields: { close_task_id: id } });
+    expect(refused.status).toBe(409);
+    expect(await refused.text()).toContain('Denied on purpose.');
+    const seenInput = JSON.parse(readFileSync(seen, 'utf8')) as { closing: boolean; fields: Record<string, unknown> };
+    expect(seenInput.closing).toBe(true);
+    expect(seenInput.fields).toEqual({ task: 'finish', status: 'done' });
+    expect(store.getWorkStateEntries([project], 'guarded')).toHaveLength(1);
   });
 });
 
@@ -429,18 +477,19 @@ describe('WorkStateRoutes', () => {
 
   it("saves an entry under the checkout's project and answers with what is still open in the list", async () => {
     await write({ cwd: checkout, list: 'release', fields: { version: '13.25.2', blocked_on: 'npm token' } });
-    await write({ cwd: checkout, list: 'release', fields: { task: 'tag', status: 'done' } });
+    await write({ cwd: checkout, list: 'release', fields: { task: 'tag', status: 'todo' } });
     const response = await write({ cwd: checkout, list: 'release', fields: { task: 'publish', status: 'todo' } });
 
     expect(response.status).toBe(200);
     expect(await response.text()).toBe([
       `Saved to "release" in ${project}. Still open in it:`,
       '- release: version=13.25.2, blocked_on=npm token, updated 1 minute ago',
+      '  - [todo] tag, updated 1 minute ago',
       '  - [todo] publish, updated 1 minute ago',
     ].join('\n'));
     expect(store.getWorkStateEntries([project]).map(entry => entry.fields)).toEqual([
       { version: '13.25.2', blocked_on: 'npm token' },
-      { task: 'tag', status: 'done' },
+      { task: 'tag', status: 'todo' },
       { task: 'publish', status: 'todo' },
     ]);
   });
@@ -450,6 +499,68 @@ describe('WorkStateRoutes', () => {
     const response = await write({ cwd: checkout, list: 'release', fields: { task: 'publish', status: 'done' } });
 
     expect(await response.text()).toBe(`Saved to "release" in ${project}. Nothing in it is open now.`);
+  });
+
+  it('closes a task by its id from work_state_read, storing the canonical task string', async () => {
+    await write({ cwd: checkout, list: 'release', fields: { task: 'Fix login bug', status: 'doing' } });
+    expect(await (await read({ cwd: checkout, list: 'release' })).text())
+      .toContain('  - [doing] Fix login bug (id=1), updated 1 minute ago');
+
+    const response = await write({ cwd: checkout, list: 'release', fields: { close_task_id: 1 } });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe(`Saved to "release" in ${project}. Nothing in it is open now.`);
+    expect(store.getWorkStateEntries([project]).map(entry => entry.fields)).toEqual([
+      { task: 'Fix login bug', status: 'doing' },
+      { task: 'Fix login bug', status: 'done' },
+    ]);
+  });
+
+  it('refuses a close of a task name the list has never had and saves nothing', async () => {
+    await write({ cwd: checkout, list: 'release', fields: { task: 'Fix login bug', status: 'doing' } });
+
+    const response = await write({ cwd: checkout, list: 'release', fields: { task: 'fixed the login bug', status: 'done', note: 'shipped' } });
+    expect(response.status).toBe(409);
+    const refusalText = await response.text();
+    expect(refusalText)
+      .toContain('Not saved: "fixed the login bug" has never been a task in "release"');
+    expect(refusalText).toContain('"Fix login bug" (id=1)');
+    expect(store.getWorkStateEntries([project])).toHaveLength(1);
+  });
+
+  it('saves a past month of owner goals, whose items are all written already done', async () => {
+    // What save_goals.py posts for a finished month: new names, status done, then the list state.
+    for (const task of ['Focus: Ship', 'Ask: Faster search', 'Ask: Fewer prompts']) {
+      const saved = await write({ cwd: checkout, list: 'owner-goals-2026-11', fields: { task, status: 'done', goal_kind: task.startsWith('Focus') ? 'focus-area' : 'ask', title: task } });
+      expect(saved.status).toBe(200);
+    }
+    expect((await write({ cwd: checkout, list: 'owner-goals-2026-11', fields: { status: 'done', generated_at: 'now' } })).status).toBe(200);
+  });
+
+  it('refuses a wrong close_task_id and an unknown close, saving nothing', async () => {
+    await write({ cwd: checkout, list: 'release', fields: { task: 'Fix login bug', status: 'doing' } });
+
+    const malformed = await write({ cwd: checkout, list: 'release', fields: { close_task_id: 'one' } });
+    expect(malformed.status).toBe(400);
+    const unknown = await write({ cwd: checkout, list: 'release', fields: { close_task_id: 99 } });
+    expect(unknown.status).toBe(409);
+    expect(await unknown.text()).toContain('Not saved: no task item with id 99 in "release"');
+    const conflict = await write({ cwd: checkout, list: 'release', fields: { close_task_id: 1, task: 'publish', status: 'done' } });
+    expect(conflict.status).toBe(409);
+    expect(await conflict.text()).toContain('close_task_id 1 is "Fix login bug"');
+    const unknownClose = await write({ cwd: checkout, list: 'release', fields: { task: 'close out the whole thing', status: 'done' } });
+    expect(unknownClose.status).toBe(409);
+    expect(await unknownClose.text()).toContain('Not saved: "close out the whole thing" has never been a task in "release"');
+    expect(store.getWorkStateEntries([project])).toHaveLength(1);
+  });
+
+  it('holds an id-resolved write to the same saved-fields limit as the incoming map', async () => {
+    store.appendWorkStateEntry({ project, listName: 'release', fields: { task: 'x'.repeat(1900), status: 'todo' } });
+    const id = store.getWorkStateEntries([project], 'release')[0].id;
+    // The incoming map passes the schema check, but resolution adds the 1900-character task name.
+    const response = await write({ cwd: checkout, list: 'release', fields: { close_task_id: id, note: 'y'.repeat(1800) } });
+    expect(response.status).toBe(400);
+    expect(await response.text()).toContain(`at most ${MAX_WORK_STATE_FIELDS_JSON_CHARS} characters`);
+    expect(store.getWorkStateEntries([project], 'release')).toHaveLength(1);
   });
 
   it('keeps the answer to a write within the SessionStart section limit', async () => {
@@ -501,12 +612,12 @@ describe('WorkStateRoutes', () => {
 
     expect(await (await read({ cwd: checkout })).text()).toBe([
       '- todo',
-      '  - [doing] update-docs, updated 1 minute ago',
+      '  - [doing] update-docs (id=4), updated 1 minute ago',
       '- release: version=13.25.3, updated 1 minute ago',
     ].join('\n'));
     expect(await (await read({ cwd: checkout, list: 'release', includeClosed: 'true' })).text()).toBe([
       '- release: version=13.25.3, updated 1 minute ago',
-      '  - [dropped] publish (reason=superseded), updated 1 minute ago',
+      '  - [dropped] publish (id=2, reason=superseded), updated 1 minute ago',
     ].join('\n'));
   });
 
@@ -523,15 +634,17 @@ describe('WorkStateRoutes', () => {
     const context = buildWorkStateContextSection(entries, Date.now());
     const response = await (await read({ cwd: checkout, list: 'release' })).text();
     for (const text of [context, response]) {
-      expect(text).toContain('[todo] ship (owner=active)');
       expect(text).toContain('[doing] pack');
       expect(text).not.toContain('[done] ship');
       expect(text).toContain(`release [${project}]`);
       expect(text).toContain(`release [${oldProject}]`);
     }
+    // The SessionStart section stays shape-stable; the read shows each item's id for close_task_id.
+    expect(context).toContain('[todo] ship (owner=active)');
+    expect(response).toContain('[todo] ship (id=1, owner=active)');
+    expect(response).toContain('[doing] pack (id=3)');
     const closed = await (await read({ cwd: checkout, list: 'release', includeClosed: 'true' })).text();
-    expect(closed).toContain('[todo] ship (owner=active)');
-    expect(closed).toContain('[done] ship (owner=adopted)');
+    expect(closed).toContain('[done] ship (id=2, owner=adopted)');
   });
 
   it('closes the same checkout task after its configured project key changes', async () => {

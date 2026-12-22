@@ -12,6 +12,7 @@ import { SettingsDefaultsManager } from '../../src/shared/SettingsDefaultsManage
 import { summarizeRequestBody } from '../../src/services/worker/http/middleware.js';
 import { observationHandler } from '../../src/cli/handlers/observation.js';
 import { logger } from '../../src/utils/logger.js';
+import { logSafeToolSummary } from '../../src/utils/tag-stripping.js';
 
 const OPENAI_KEY = 'sk-ABCDEFGHIJ1234567890abcdef';
 const MARKER = "<redacted type='openai_key'/>";
@@ -41,8 +42,8 @@ describe('an unreadable settings.json does not silently turn redaction off', () 
     expect(config.disabledBuiltinPatterns).toEqual([]);
   });
 
-  it('stays off when the broken file never asked for it', () => {
-    expect(getRedactionConfig(settingsFile('{"CLAUDE_MEM_LOG_LEVEL": "INFO",, }')).enabled).toBe(false);
+  it('falls back to the shipped default, which redacts, when the broken file never asked for it', () => {
+    expect(getRedactionConfig(settingsFile('{"CLAUDE_MEM_LOG_LEVEL": "INFO",, }')).enabled).toBe(true);
   });
 
   it('keeps the last configuration that loaded, custom patterns included, when the file breaks later', () => {
@@ -61,8 +62,29 @@ describe('an unreadable settings.json does not silently turn redaction off', () 
     expect(config.customPatterns).toEqual(customPatterns);
   });
 
-  it('still honors a readable file that leaves redaction off', () => {
-    expect(getRedactionConfig(settingsFile(JSON.stringify({ CLAUDE_MEM_REDACT_ENABLED: 'false' }))).enabled).toBe(false);
+  it('still honors a readable file that turns redaction off after the one-time move', () => {
+    setSystemTime(new Date('2026-10-01T00:00:00.000Z'));
+    // The first load moves the seeded 'false' to the new default once.
+    const path = settingsFile(JSON.stringify({ CLAUDE_MEM_REDACT_ENABLED: 'false' }));
+    expect(getRedactionConfig(path).enabled).toBe(true);
+
+    writeFileSync(path, JSON.stringify({ CLAUDE_MEM_REDACT_ENABLED: 'false' }));
+    setSystemTime(new Date('2026-10-01T00:00:10.000Z')); // past the 5 s config cache
+    expect(getRedactionConfig(path).enabled).toBe(false);
+  });
+});
+
+describe('custom patterns saved in settings.json', () => {
+  beforeEach(() => _resetRedactionConfigCache());
+  afterEach(() => _resetRedactionConfigCache());
+
+  it('reads them when saved as a JSON array', () => {
+    const customPatterns = [{ name: 'internal', regex: 'INTERNAL-[0-9]{4}' }];
+    const config = getRedactionConfig(settingsFile(JSON.stringify({
+      CLAUDE_MEM_REDACT_ENABLED: 'true',
+      CLAUDE_MEM_REDACT_CUSTOM_PATTERNS: customPatterns,
+    })));
+    expect(config.customPatterns).toEqual(customPatterns);
   });
 });
 
@@ -112,6 +134,24 @@ describe('tool summaries in logs are redacted while redaction is on', () => {
       tool_input: { command: `export OPENAI_API_KEY=${OPENAI_KEY}` },
     });
     expect(summary).toBe(`tool=Bash(export OPENAI_API_KEY=${MARKER})`);
+  });
+
+  // #6902 fixed the PostToolUse hook line; the worker request log and the queue
+  // line carried the same tool input through redaction alone, so a <private>
+  // block reached the log, the viewer and a bug-report bundle from both.
+  it('the worker request log keeps a <private> block out of the tool summary', () => {
+    const summary = summarizeRequestBody('POST', '/api/sessions/observations', {
+      tool_name: 'Bash',
+      tool_input: { command: 'echo <private>canary</private>' },
+    });
+    expect(summary).not.toContain('canary');
+    expect(summary).toBe('tool=Bash(echo )');
+  });
+
+  it('logSafeToolSummary strips memory tags, still redacts a secret, and keeps plain input', () => {
+    expect(logSafeToolSummary('Bash', { command: 'echo <private>canary</private>' })).toBe('Bash(echo )');
+    expect(logSafeToolSummary('Bash', { command: `curl -H "Authorization: Bearer ${OPENAI_KEY}"` })).toContain(MARKER);
+    expect(logSafeToolSummary('Bash', { command: 'npm test' })).toBe('Bash(npm test)');
   });
 
   it('the PostToolUse hook logs the Bash command without its secret', async () => {

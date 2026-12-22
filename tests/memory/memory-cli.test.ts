@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it, spyOn } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'fs';
+import { spawnSync } from 'child_process';
 import { tmpdir } from 'os';
 import { join, resolve } from 'path';
 import * as workerUtils from '../../src/shared/worker-utils.js';
 import { cwdToDashed } from '../../src/services/context/ObservationCompiler.js';
-import { runMemoryCommand } from '../../src/services/memory/cli.js';
-import { memoryDirForCwd, type MemoryIngestReport } from '../../src/services/memory/ingest.js';
+import { memorySourceForCwd, runMemoryCommand } from '../../src/services/memory/cli.js';
+import { claudeProjectsDir, memoryDirForCwd, type MemoryIngestReport } from '../../src/services/memory/ingest.js';
 
 describe('memory ingest CLI', () => {
   const spies: Array<{ mockRestore(): void }> = [];
@@ -32,6 +33,41 @@ describe('memory ingest CLI', () => {
     expect(await runMemoryCommand('ingest', ['--dry-run', '--cwd', callerCheckout])).toBe(1);
 
     expect(errors).toEqual([`memory ingest source not found: ${memoryDirForCwd(callerCheckout)}`]);
+  });
+
+  it('uses the main checkout from a repository subdirectory or linked worktree', () => {
+    const repo = mkdtempSync(join(tmpdir(), 'claude-mem-git-'));
+    const worktree = join(repo, 'wt');
+    const git = (cwd: string, args: string[]) => spawnSync('git', args, { cwd, encoding: 'utf8' });
+    try {
+      expect(git(repo, ['init', '-q']).status).toBe(0);
+      git(repo, ['config', 'user.email', 'test@example.com']);
+      git(repo, ['config', 'user.name', 'Test']);
+      writeFileSync(join(repo, 'f.txt'), 'x');
+      expect(git(repo, ['add', 'f.txt']).status).toBe(0);
+      expect(git(repo, ['commit', '-qm', 'init']).status).toBe(0);
+      mkdirSync(join(repo, 'src'));
+      expect(git(repo, ['worktree', 'add', '-q', worktree]).status).toBe(0);
+
+      const expected = memoryDirForCwd(realpathSync(repo));
+      expect(memorySourceForCwd(join(repo, 'src'))).toBe(expected);
+      expect(memorySourceForCwd(worktree)).toBe(expected);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it('honors CLAUDE_CODE_PROJECT_DIR_NAME before any repository lookup', () => {
+    const saved = process.env.CLAUDE_CODE_PROJECT_DIR_NAME;
+    const anyDir = mkdtempSync(join(tmpdir(), 'claude-mem-anydir-'));
+    process.env.CLAUDE_CODE_PROJECT_DIR_NAME = 'foo';
+    try {
+      expect(memorySourceForCwd(anyDir)).toBe(join(claudeProjectsDir(), 'foo', 'memory'));
+    } finally {
+      if (saved === undefined) delete process.env.CLAUDE_CODE_PROJECT_DIR_NAME;
+      else process.env.CLAUDE_CODE_PROJECT_DIR_NAME = saved;
+      rmSync(anyDir, { recursive: true, force: true });
+    }
   });
 
   it("resolves a relative --source against the caller's --cwd (R5-5)", async () => {

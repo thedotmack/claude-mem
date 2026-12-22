@@ -1,6 +1,6 @@
 import React from 'react';
 import { useI18n, interpolate } from '../../i18n';
-import type { Category } from '../utils/category';
+import { CATEGORY_ORDER, type Category } from '../utils/category';
 import { kindsByCount } from '../utils/feed-display';
 import { formatCount } from '../utils/formatters';
 import { MenuButton } from './MenuButton';
@@ -16,16 +16,17 @@ interface CategoryFilterProps {
   filteredCount: number;
   totalCount: number;
   totalIsPartial: boolean;
+  wholeMemory?: boolean;
 }
 
 /** One kind in the menu: checked while chosen; choosing it keeps the menu open, so several can be chosen. */
-function KindItem({ checked, onSelect, label, count }: { checked: boolean; onSelect: () => void; label: string; count: string }) {
+function KindItem({ checked, onSelect, label, count }: { checked: boolean; onSelect: () => void; label: string; count?: string }) {
   return (
     <button type="button" role="menuitemcheckbox" aria-checked={checked} tabIndex={-1}
       className={`menu-item mem-types-item${checked ? ' menu-item--checked' : ''}`} onClick={onSelect}>
       <span className="menu-item-icon" aria-hidden="true">{checked && <CheckIcon size={16} />}</span>
       <span className="menu-item-label">{label}</span>
-      <span className="menu-item-hint">{count}</span>
+      {count !== undefined && <span className="menu-item-hint">{count}</span>}
     </button>
   );
 }
@@ -43,10 +44,11 @@ export function CategoryFilter({
   filteredCount,
   totalCount,
   totalIsPartial,
+  wholeMemory,
 }: CategoryFilterProps) {
   const { t } = useI18n();
   // Drawn before the first page arrives too (with only "All types" in it), so the toolbar does not move when it does.
-  const presentCategories = kindsByCount(categoryCounts, activeCategories);
+  const presentCategories = wholeMemory ? CATEGORY_ORDER : kindsByCount(categoryCounts, activeCategories);
   const clear = onClear ?? (() => { for (const category of activeCategories) onToggle(category); });
   const total = Object.values(categoryCounts).reduce((sum, count) => sum + (count ?? 0), 0);
   const chosen = [...activeCategories];
@@ -66,17 +68,17 @@ export function CategoryFilter({
     >
       {() => (
         <>
-          <p className="mem-types-count" role="presentation">
+          {!wholeMemory && <p className="mem-types-count" role="presentation">
             {interpolate(t('{filtered} of {total}{suffix}'), {
               filtered: formatCount(filteredCount),
               total: formatCount(totalCount),
               suffix: totalIsPartial ? '+' : '',
             })}
-          </p>
-          <KindItem checked={chosen.length === 0} onSelect={clear} label={t('All types')} count={formatCount(total)} />
+          </p>}
+          <KindItem checked={chosen.length === 0} onSelect={clear} label={t('All types')} count={wholeMemory ? undefined : formatCount(total)} />
           {presentCategories.map(category => (
             <KindItem key={category} checked={activeCategories.has(category)} onSelect={() => onToggle(category)}
-              label={KIND_LOOK[category].words(t)} count={formatCount(categoryCounts[category] ?? 0)} />
+              label={KIND_LOOK[category].words(t)} count={wholeMemory ? undefined : formatCount(categoryCounts[category] ?? 0)} />
           ))}
         </>
       )}

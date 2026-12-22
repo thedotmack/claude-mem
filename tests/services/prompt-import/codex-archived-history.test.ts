@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from 'bun:test';
 import { basename, dirname, join } from 'node:path';
-import { mkdtempSync, mkdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createCodexReader } from '../../../src/services/prompt-import/readers.js';
 import { scanOwnerPrompts } from '../../../src/services/prompt-import/index.js';
@@ -37,6 +37,15 @@ function rollout(folder: string, id: string, at = NOW - 1000, tokens = 25) {
   utimesSync(path, new Date(at), new Date(at));
   return path;
 }
+
+test('a UTF-8 BOM before session_meta keeps the archived prompt readable', async () => {
+  const f = fixture();
+  const path = rollout(f.archive, 'recent');
+  writeFileSync(path, '\uFEFF' + readFileSync(path, 'utf8'));
+
+  const prompts = await scanOwnerPrompts(f.options);
+  expect(prompts.ownerPrompts.map(prompt => prompt.nativePromptId)).toEqual(['prompt-recent']);
+});
 
 test('a native archive rename retains setup prompts without importing them twice', async () => {
   const f = fixture();

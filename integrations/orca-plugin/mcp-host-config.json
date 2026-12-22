@@ -1,0 +1,21 @@
+{
+  "$comment": "Companion Orca host MCP server settings for the claude-mem plugin entry (applied via Settings -> MCP Servers or Orca host MCP config). Orca keeps sharedProcess and workspace scoping on the host entry rather than inside orca-plugin.json's strict contributes.mcpServers schema (see src/main/mcp-servers/mcp-host-list-launch.ts and src/shared/mcp-servers/mcp-servers.ts).",
+  "serverName": "claude-mem",
+  "command": "npx",
+  "args": ["-y", "claude-mem", "mcp"],
+  "sharedProcess": true,
+  "workspaces": {
+    "later": false,
+    "on": [
+      "<replace-with-repo-id>",
+      "folder:<replace-with-folder-id>"
+    ],
+    "off": []
+  },
+  "agentsOff": [],
+  "optInPolicy": {
+    "defaultForNewWorkspaces": "off",
+    "scopingGranularity": "repo or folder:<id> (never per-worktree <repo>::<path>, so all worktrees of a repo share one memory index)",
+    "processModel": "One shared stdio child process per host (sharedProcess: true) via SharedMcpProcesses, preventing SQLite write contention across parallel worktree panes."
+  }
+}

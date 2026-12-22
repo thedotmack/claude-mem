@@ -12,7 +12,23 @@ const projectRoot = path.resolve(__dirname, '../..');
 // TypeScript imports the TypeScript 6 API through the `typescript-compiler-api`
 // alias in package.json instead (#6188). A plain import of the `typescript`
 // package still resolves, but every AST call on it throws at runtime.
-const SCANNED_DIRECTORIES = ['scripts', 'src', 'tests'];
+//
+// Every shipped source root, not only the three the root tsconfig runs over:
+// the integrations, services and examples build and run on their own, so a
+// direct `typescript` import there reaches runtime unguarded.
+const SCANNED_DIRECTORIES = [
+  'scripts',
+  'src',
+  'tests',
+  'integrations',
+  'services',
+  'examples',
+  'openclaw',
+  'cowork',
+  'dsh',
+  'omp',
+  'ods',
+];
 const SKIPPED_DIRECTORY_NAMES = new Set(['node_modules', 'dist', 'build']);
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.mjs', '.cjs']);
 const TYPESCRIPT_PACKAGE_IMPORT = /\bfrom\s+['"]typescript['"]|\b(?:require|import)\(\s*['"]typescript['"]\s*\)/;

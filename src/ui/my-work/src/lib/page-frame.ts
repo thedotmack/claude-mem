@@ -33,6 +33,7 @@ export const PAGE_FRAME: Record<Section, PageFrame> = {
   find: { column: 'compact' },
   workspace: { column: 'compact' },
   machine: { column: 'compact', crumb: 'workspace' },
+  teambrain: { column: 'compact', crumb: 'workspace' },
 }
 
 /** The crumb over a page's title: its own, or while it is grouped its grouped one; none on most pages. */

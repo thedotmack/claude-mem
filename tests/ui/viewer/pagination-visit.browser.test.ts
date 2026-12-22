@@ -8,7 +8,8 @@ import {
 failOnCiWithoutChrome('CI requires Chrome or Chromium for feed visit regressions.');
 
 for (const scope of ['project', 'session']) {
-  (chromeExecutablePath ? it : it.skip)(`ignores an earlier ${scope} visit after A to B to A`, async () => {
+  const mergedPromptCheck = scope === 'project' ? ' and shows the merged prompt under B' : '';
+  (chromeExecutablePath ? it : it.skip)(`ignores an earlier ${scope} visit after A to B to A${mergedPromptCheck}`, async () => {
     const bundle = compileBrowserFixture(`
       import React from 'react';
       import { createRoot } from 'react-dom/client';
@@ -120,7 +121,8 @@ for (const scope of ['project', 'session']) {
           ...common, id: common.id + i, type: 'discovery', title: next ? 'A_NEXT_PAGE' : prefix + 'OBSERVATION_' + i,
           narrative: 'Owned ABA fixture', facts: '[]', concepts: '[]', files_read: '[]', files_modified: '[]',
         })) : url.pathname === '/api/summaries' ? [{ ...common, request: prefix + 'SUMMARY', learned: 'Owned fixture', investigated: null, completed: null, next_steps: null }]
-          : [{ ...common, prompt_text: prefix + 'PROMPT', prompt_number: 1 }];
+          : [{ ...common, project: scope === 'project' && selected === 'B' ? 'A' : selected,
+            prompt_text: prefix + 'PROMPT', prompt_number: 1 }];
         const data = { items, hasMore: selected === 'A' && !old && !next && url.pathname === '/api/observations' };
         if (old) {
           // Flush uncached headers, holding the real JSON body while another

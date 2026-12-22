@@ -1,8 +1,9 @@
 import { spawn, spawnSync, type ChildProcess } from 'child_process';
-import { existsSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { homedir } from 'os';
 import { dirname, join } from 'path';
 import { isCurrentDirectoryCandidate } from '../shared/spawn.js';
+import { expandHome } from '../shared/expand-home.js';
 
 export const BUN_PATH_LOOKUP_TIMEOUT_MS = 1500;
 
@@ -15,6 +16,11 @@ interface BunLookupOptions {
   timeoutMs?: number;
   /** Working directory where.exe results are filtered against. */
   cwd?: string;
+  /**
+   * Where to remember a Bun path found through where.exe. Defaults to
+   * `<data dir>/run/bun-path` on Windows; null disables the cache.
+   */
+  cacheFilePath?: string | null;
 }
 
 interface PathLookupResult {
@@ -25,6 +31,45 @@ interface PathLookupResult {
 function windowsSystem32Executable(executableName: string, env: NodeJS.ProcessEnv): string {
   const systemRoot = env.SystemRoot || env.SYSTEMROOT || env.windir || env.WINDIR || 'C:\\Windows';
   return join(systemRoot, 'System32', executableName);
+}
+
+/**
+ * Every hook is a separate process, so a Bun path discovered through where.exe
+ * is remembered on disk. The next hook reads it back instead of paying another
+ * synchronous PATH scan (#6761). The file lives under the owner-controlled
+ * data directory, never the project cwd.
+ */
+function defaultBunPathCacheFilePath(env: NodeJS.ProcessEnv, homeDirectory: string): string {
+  const configuredDataDir = typeof env.CLAUDE_MEM_DATA_DIR === 'string' ? env.CLAUDE_MEM_DATA_DIR.trim() : '';
+  const dataDirectory = configuredDataDir
+    ? expandHome(configuredDataDir, 'win32', homeDirectory)
+    : join(homeDirectory, '.claude-mem');
+  return join(dataDirectory, 'run', 'bun-path');
+}
+
+function readCachedBunPath(
+  cacheFilePath: string | null,
+  exists: (path: string) => boolean,
+  cwd: string
+): string | null {
+  if (!cacheFilePath) return null;
+  try {
+    const cachedPath = readFileSync(cacheFilePath, 'utf-8').trim();
+    if (!cachedPath || isCurrentDirectoryCandidate(cachedPath, cwd)) return null;
+    return exists(cachedPath) ? cachedPath : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedBunPath(cacheFilePath: string | null, bunPath: string): void {
+  if (!cacheFilePath) return;
+  try {
+    mkdirSync(dirname(cacheFilePath), { recursive: true, mode: 0o700 });
+    writeFileSync(cacheFilePath, `${bunPath}\n`, { mode: 0o600 });
+  } catch {
+    // A read-only or unwritable data directory only costs the next where.exe.
+  }
 }
 
 function knownBunPaths(platform: NodeJS.Platform, env: NodeJS.ProcessEnv, homeDirectory: string): string[] {
@@ -104,6 +149,7 @@ export async function findBun(options: BunLookupOptions = {}): Promise<string | 
   const homeDirectory = options.homeDirectory ?? homedir();
   const exists = options.exists ?? existsSync;
   const knownPaths = knownBunPaths(platform, env, homeDirectory);
+  const cwd = options.cwd ?? process.cwd();
 
   // The Windows launcher runs inside every hook. Check explicit locations first
   // so the usual ~/.bun installation does not synchronously invoke where.exe.
@@ -111,6 +157,12 @@ export async function findBun(options: BunLookupOptions = {}): Promise<string | 
     for (const bunPath of knownPaths) {
       if (bunPath && exists(bunPath)) return bunPath;
     }
+
+    const cacheFilePath = options.cacheFilePath === undefined
+      ? defaultBunPathCacheFilePath(env, homeDirectory)
+      : options.cacheFilePath;
+    const cachedBunPath = readCachedBunPath(cacheFilePath, exists, cwd);
+    if (cachedBunPath) return cachedBunPath;
 
     const pathCheck = await runPathLookup(
       windowsSystem32Executable('where.exe', env),
@@ -124,7 +176,6 @@ export async function findBun(options: BunLookupOptions = {}): Promise<string | 
       // can arrive garbled; keep only lines that exist on disk (#4694). It
       // also searches the current directory first: hooks run inside the user's
       // project, so a bun.exe planted there must never be returned.
-      const cwd = options.cwd ?? process.cwd();
       const bunPaths = pathCheck.stdout
         .split(/\r?\n/)
         .map((line) => line.trim())
@@ -140,13 +191,22 @@ export async function findBun(options: BunLookupOptions = {}): Promise<string | 
         ? bunPaths.filter((line) => dirname(line).toLowerCase() === firstBunDir)
         : [];
       const bunExePath = firstInstallPaths.find((line) => line.toLowerCase().endsWith('bun.exe'));
-      if (bunExePath) return bunExePath;
+      if (bunExePath) {
+        writeCachedBunPath(cacheFilePath, bunExePath);
+        return bunExePath;
+      }
       const bunCmdPath = firstInstallPaths.find((line) => line.toLowerCase().endsWith('bun.cmd'));
-      if (bunCmdPath) return bunCmdPath;
+      if (bunCmdPath) {
+        writeCachedBunPath(cacheFilePath, bunCmdPath);
+        return bunCmdPath;
+      }
       // The official installer ships bun.exe only (no bun.cmd shim). Return
       // the resolved absolute path instead of relying on the child's PATH.
       const firstWherePath = bunPaths.find(Boolean);
-      if (firstWherePath) return firstWherePath;
+      if (firstWherePath) {
+        writeCachedBunPath(cacheFilePath, firstWherePath);
+        return firstWherePath;
+      }
     }
     return null;
   }

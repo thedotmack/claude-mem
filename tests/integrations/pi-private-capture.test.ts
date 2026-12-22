@@ -16,7 +16,6 @@ async function capturePiResult(content: unknown, isError = false) {
     getSessionStore: () => store,
     getSessionById: (id: number) => store.getSessionById(id),
     getCloudSync: () => undefined,
-    getChromaSync: () => undefined,
   };
   const manager = new SessionManager(dbManager as any);
   const broadcaster = {

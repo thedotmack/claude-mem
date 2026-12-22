@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'bun:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { RecordRow, observationText } from '../../src/ui/viewer/components/RecordRow';
+import { RecordRow, observationText, recordTitle } from '../../src/ui/viewer/components/RecordRow';
+import { matchesSearch } from '../../src/ui/viewer/utils/feed-display';
 import { KIND_LOOK } from '../../src/ui/viewer/components/RecordKind';
 import type { FeedItem, Observation, UserPrompt } from '../../src/ui/viewer/types';
 
@@ -42,6 +43,21 @@ describe('Copy text on an observation (G4, PR #6229 review)', () => {
     ].join('\n\n'));
   });
 
+  it('shows, copies and finds the body of a text-only observation', () => {
+    const item = { ...observation, itemType: 'observation' as const, title: null, subtitle: null, narrative: null,
+      text: 'Orchid & violet', facts: null, concepts: null, files_read: null, files_modified: null };
+    const html = renderToStaticMarkup(<RecordRow item={item} open onToggle={() => {}} />);
+    expect(html).toContain('Orchid &amp; violet');
+    expect(observationText(item, english => english)).toBe('Orchid & violet');
+    expect(matchesSearch(item, 'violet')).toBe(true);
+  });
+
+  it('keeps distinct observation text without repeating the narrative', () => {
+    const copy = (text: string | null) => observationText({ ...observation, text }, english => english);
+    expect(copy('Other words')).toContain('Narrative words\n\nOther words');
+    expect(copy(observation.narrative)).toBe(copy(null));
+  });
+
   it('leaves out what the observation does not have', () => {
     const bare = { ...observation, subtitle: null, narrative: null, facts: '[]', concepts: null, files_read: '[]', files_modified: null } as unknown as Observation;
     expect(observationText(bare, english => english)).toBe('Observation title words');
@@ -65,5 +81,23 @@ describe('a record row says its kind under its title', () => {
     const html = meta(renderToStaticMarkup(<RecordRow item={observation('pattern')} open={false} onToggle={() => {}} />));
     expect(html).toContain('>pattern<');
     expect(html).not.toContain(`>${KIND_LOOK.other.words(english => english)}<`);
+  });
+});
+
+describe('recordTitle unwraps an echoed title label (#3907 follow-up)', () => {
+  const observationItem = (title: string | null) => ({
+    id: 7, project: 'p', platform_source: 'claude', type: 'discovery', title, subtitle: null, narrative: null, text: null,
+    facts: '[]', concepts: '[]', files_read: '[]', files_modified: '[]', prompt_number: 1, memory_session_id: 'm',
+    content_session_id: 's', created_at: '', created_at_epoch: 1, itemType: 'observation' as const,
+  }) as unknown as FeedItem;
+  const english = (words: string): string => words;
+
+  it('falls back to Untitled for a null title', () => {
+    expect(recordTitle(observationItem(null), english)).toBe('Untitled');
+  });
+
+  it('strips partial and complete echoed labels from stored titles', () => {
+    expect(recordTitle(observationItem('**title**: Legacy'), english)).toBe('Legacy');
+    expect(recordTitle(observationItem('[**title**: Legacy]'), english)).toBe('Legacy');
   });
 });

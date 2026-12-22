@@ -11,7 +11,7 @@ import {
 import { groupIdFor, groupingInput, openSuggestions, readLedger, runCli } from '../../src/services/work-view/request-groups.mjs';
 import { buildRefreshTask } from '../../src/services/work-view/refresh-task.js';
 
-const DAY = 86400000, NOW = 100 * DAY;
+const DAY = 86400000, NOW = Date.UTC(2026, 11, 9, 12);
 const key = (session: string, platform = 'claude') => JSON.stringify(['conversation', platform, session]);
 const ledgerDir = () => mkdtempSync(join(tmpdir(), 'request-judge-test-'));
 const PLUGIN_ROOT = join(import.meta.dir, '..', '..', 'plugin');
@@ -312,6 +312,34 @@ describe('the request judge', () => {
     // A pool-only install (no primary key) uses the first pool key off the gateway; never on it.
     expect((jevClientFromSettings({ CLAUDE_MEM_PROVIDER: 'openrouter', CLAUDE_MEM_OPENROUTER_API_KEYS: 'sk-or-pool-1, sk-or-pool-2' }, { credential: none, fetchImpl: undefined }) as any)?.url).toBe(OPENROUTER_DECISIONS_URL);
     expect(jevClientFromSettings({ CLAUDE_MEM_PROVIDER: 'openrouter', CLAUDE_MEM_OPENROUTER_BASE_URL: 'https://cmem.ai/api/inference/v1', CLAUDE_MEM_OPENROUTER_API_KEYS: 'sk-or-pool-1' }, { credential: none })).toBeNull();
+    // Persisted cmem gateway stays locked against OPENROUTER_BASE_URL fallback.
+    expect(jevClientFromSettings(
+      { CLAUDE_MEM_PROVIDER: 'openrouter', CLAUDE_MEM_OPENROUTER_BASE_URL: 'https://api.deepseek.com', CLAUDE_MEM_OPENROUTER_API_KEY: `cm_pro_${'b'.repeat(24)}` },
+      { credential: none, persistedBaseUrl: 'https://cmem.ai/api/inference/v1', env: { OPENROUTER_BASE_URL: 'https://api.deepseek.com' } },
+    )?.url).toBe('https://cmem.ai/api/inference/v1/decisions');
+    // Explicit CLAUDE_MEM_OPENROUTER_BASE_URL='' detaches persisted cmem gateway to openrouter.ai.
+    expect(jevClientFromSettings(
+      { CLAUDE_MEM_PROVIDER: 'openrouter', CLAUDE_MEM_OPENROUTER_BASE_URL: '', CLAUDE_MEM_OPENROUTER_API_KEY: 'sk-or-1' },
+      { credential: none, persistedBaseUrl: 'https://cmem.ai/api/inference/v1', env: { CLAUDE_MEM_OPENROUTER_BASE_URL: '' } },
+    )?.url).toBe(OPENROUTER_DECISIONS_URL);
+    expect(jevClientFromSettings(
+      { CLAUDE_MEM_PROVIDER: 'openrouter', CLAUDE_MEM_OPENROUTER_BASE_URL: '', CLAUDE_MEM_OPENROUTER_API_KEY: `cm_pro_${'b'.repeat(24)}` },
+      { credential: none, persistedBaseUrl: 'https://cmem.ai/api/inference/v1', env: { CLAUDE_MEM_OPENROUTER_BASE_URL: '' } },
+    )).toBeNull();
+    // OPENROUTER_BASE_URL fallback applies when neither persisted cmem nor CLAUDE_MEM_OPENROUTER_BASE_URL is set.
+    expect(jevClientFromSettings(
+      { CLAUDE_MEM_PROVIDER: 'openrouter', CLAUDE_MEM_OPENROUTER_API_KEY: `cm_pro_${'b'.repeat(24)}` },
+      { credential: none, persistedBaseUrl: '', env: { OPENROUTER_BASE_URL: 'https://cmem.ai/api/inference/v1' } },
+    )?.url).toBe('https://cmem.ai/api/inference/v1/decisions');
+    expect(jevClientFromSettings(
+      { CLAUDE_MEM_PROVIDER: 'openrouter', CLAUDE_MEM_OPENROUTER_API_KEY: 'sk-1' },
+      { credential: none, persistedBaseUrl: '', env: { OPENROUTER_BASE_URL: 'https://api.deepseek.com' } },
+    )).toBeNull();
+    // Non-string CLAUDE_MEM_OPENROUTER_BASE_URL is treated as blank without throwing.
+    expect(jevClientFromSettings(
+      { CLAUDE_MEM_PROVIDER: 'openrouter', CLAUDE_MEM_OPENROUTER_BASE_URL: 123, CLAUDE_MEM_OPENROUTER_API_KEY: 'sk-or-1' },
+      { credential: none, persistedBaseUrl: '', env: {} },
+    )?.url).toBe(OPENROUTER_DECISIONS_URL);
   });
 
   it('the refresh runs the judge before any agent batch: a placed conversation never reaches the grouping prompt', async () => {

@@ -269,6 +269,51 @@ describe('Zed MCP config', () => {
     });
   });
 
+  it('merges into JSONC settings when a literal or number is followed by an inline comment containing punctuation', () => {
+    const original = [
+      '{',
+      '  "tab_size": 2 /* 2 spaces, not 4 */,',
+      '  "vim_mode": true // enable vim, keep } inside comment',
+      '}',
+      '',
+    ].join('\n');
+    mkdirSync(path.dirname(configPath), { recursive: true });
+    writeFileSync(configPath, original);
+
+    const result = install();
+    expect(result.exitCode).toBe(0);
+    const afterInstall = readFileSync(configPath, 'utf-8');
+    expect(afterInstall).toContain('"tab_size": 2 /* 2 spaces, not 4 */,');
+    expect(afterInstall).toContain('"vim_mode": true, // enable vim, keep } inside comment\n  "context_servers":');
+    const parsed = parseJsonc(afterInstall) as Record<string, any>;
+    expect(parsed.tab_size).toBe(2);
+    expect(parsed.vim_mode).toBe(true);
+    expect(parsed.context_servers['claude-mem'].args).toEqual([serverPath]);
+  });
+
+  it('keeps an inline comment on the previous context_servers entry across install and uninstall', () => {
+    const original = [
+      '{',
+      '  "context_servers": {',
+      `    "filesystem": ${JSON.stringify(filesystem)}, // local notes, read-only`,
+      '  },',
+      '}',
+      '',
+    ].join('\n');
+    mkdirSync(path.dirname(configPath), { recursive: true });
+    writeFileSync(configPath, original);
+
+    expect(install().exitCode).toBe(0);
+    const afterInstall = readFileSync(configPath, 'utf-8');
+    expect(afterInstall).toContain(', // local notes, read-only\n    "claude-mem":');
+    const parsed = parseJsonc(afterInstall) as Record<string, any>;
+    expect(parsed.context_servers.filesystem).toEqual(filesystem);
+    expect(parsed.context_servers['claude-mem'].args).toEqual([serverPath]);
+
+    expect(uninstall().exitCode).toBe(0);
+    expect(readFileSync(configPath, 'utf-8')).toBe(original);
+  });
+
   it('install refuses JSONC that is still malformed and leaves it untouched', () => {
     const original = '{\n  // hi\n  "theme": "One Dark",\n  /* unclosed comment';
     mkdirSync(path.dirname(configPath), { recursive: true });

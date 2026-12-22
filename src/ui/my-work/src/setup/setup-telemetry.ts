@@ -1,4 +1,4 @@
-import { SETUP_FUNNEL_VERSION, SETUP_STEPS, isSetupId, type SetupAction, type SetupCloudSyncOffer, type SetupError, type SetupEvent, type SetupStep, type SetupTelemetryContext } from '../../../../shared/setup-funnel.ts'
+import { SETUP_FUNNEL_VERSION, SETUP_STEPS, isSetupId, type SetupAction, type SetupCheckoutFailure, type SetupCloudSyncOffer, type SetupError, type SetupEvent, type SetupStep, type SetupTelemetryContext } from '../../../../shared/setup-funnel.ts'
 import { setTimeoutThenWaitUntilCloudPageVisible } from '../live/served-from.ts'
 
 export interface VisitState { branch: 'home' | 'go'; branch_confirmed: boolean; importComplete?: boolean }
@@ -28,10 +28,10 @@ export function createSetupTracker(send: (event: SetupEvent) => Promise<void>, o
     event: name, event_id: uuid(), setup_funnel_version: SETUP_FUNNEL_VERSION, visit_id: origin.id, step: origin.step,
     branch: origin.state.branch, branch_confirmed: origin.state.branch_confirmed, occurred_at: now(), ...extra,
   }) : null
-  const recordError = (error_code: SetupError, origin = visit) => {
+  const recordError = (error_code: SetupError, checkout_failure?: SetupCheckoutFailure, origin = visit) => {
     const key = `${origin?.id}:${error_code}`
     if (errors.has(key)) return
-    const item = event('setup_step_error', { error_code }, origin)
+    const item = event('setup_step_error', { error_code, ...(checkout_failure ? { checkout_failure } : {}) }, origin)
     if (item) { errors.add(key); deliver(item) }
   }
   return {
@@ -57,7 +57,7 @@ export function createSetupTracker(send: (event: SetupEvent) => Promise<void>, o
     },
     error: recordError,
     /** An async request may fail after navigation; keep the visit that launched it. */
-    failure(error_code: SetupError) { const origin = visit; return () => recordError(error_code, origin) },
+    failure(error_code: SetupError) { const origin = visit; return () => recordError(error_code, undefined, origin) },
     visibility(visible: boolean) {
       if (visible) { hidden = false; return }
       if (hidden || completed) return

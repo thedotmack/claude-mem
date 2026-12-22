@@ -53,6 +53,42 @@ async function drag(page: DevToolsPage, offset: number, hold: 'complete' | 'aban
   await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: x + offset, y, button: 'left', buttons: 0, clickCount: 1 });
 }
 
+/** A real touch starts on a child that Chrome implicitly captures, unlike the mouse gesture above. */
+async function touchCard(page: DevToolsPage, selector: string, travel = 0, hold = false) {
+  const { x, y } = await page.evaluate(`(() => {
+    const child = document.querySelector(${JSON.stringify(selector)});
+    child.scrollIntoView({ block: 'center' });
+    const box = child.getBoundingClientRect();
+    return {x: box.left + Math.min(box.width / 2, 30), y: box.top + box.height / 2};
+  })()`);
+  expect(await page.evaluate(`document.elementFromPoint(${x}, ${y}).matches(${JSON.stringify(selector)})`)).toBe(true);
+  const checkingSwipe = travel > 0 && !hold;
+  // A mouse may still be over the card after opening an image. Its departure must not cancel this touch.
+  if (checkingSwipe) await page.send('Input.dispatchMouseEvent', { type:'mouseMoved', x, y });
+  if (checkingSwipe) await page.evaluate(`(() => {
+    const child = document.elementFromPoint(${x}, ${y});
+    window.childLostDuringSwipe = false;
+    window.mouseLeftDuringSwipe = false;
+    child.closest('article').addEventListener('pointerleave', e => {
+      if (e.pointerType === 'mouse') window.mouseLeftDuringSwipe = true;
+    }, { once:true });
+    const captureLost = () => { window.childLostDuringSwipe = true };
+    child.addEventListener('lostpointercapture', captureLost);
+    document.addEventListener('pointerup', () => child.removeEventListener('lostpointercapture', captureLost), { once: true, capture: true });
+  })()`);
+  await page.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+  for (let step = 1; step <= 5 && travel; step++) {
+    await page.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + step * travel / 5, y }] });
+    if (checkingSwipe && step === 1) await page.send('Input.dispatchMouseEvent', { type:'mouseMoved', x:1, y:1 });
+  }
+  if (hold) await waitFor(page, `document.querySelector('.stack-feedback')?.textContent.includes('marked seen in Illustrations')`);
+  await page.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  if (checkingSwipe) {
+    expect(await page.evaluate('window.childLostDuringSwipe')).toBe(false);
+    expect(await page.evaluate('window.mouseLeftDuringSwipe')).toBe(true);
+  }
+}
+
 browserTest('the built phone and desktop reviewer reads private thumbnails and keeps Work actions out of Browse', async () => {
   const bundle = process.env.CMEM_TEST_WORK_VIEW_BUNDLE || join(REPOSITORY_ROOT, 'plugin/ui/work-view');
   const overview = await Bun.file(join(REPOSITORY_ROOT, 'src/ui/my-work/test-fixtures/work-view-snapshot.trimmed.json')).json();
@@ -132,14 +168,20 @@ browserTest('the built phone and desktop reviewer reads private thumbnails and k
     await waitFor(page, `document.querySelector('.stack-card h2')?.textContent === ${JSON.stringify(first)}`);
     await click(page, 'Work', '.stack-modes');
     await drag(page, 90, 'abandon');
-    await drag(page, 90, 'complete');
+    await page.send('Emulation.setTouchEmulationEnabled', { enabled: true });
+    await touchCard(page, '.stack-preview img');
+    await waitFor(page, `!!document.querySelector('[role=dialog] img')`);
+    await page.send('Input.dispatchKeyEvent', { type:'keyDown', key:'Escape', code:'Escape', windowsVirtualKeyCode:27 });
+    await page.send('Input.dispatchKeyEvent', { type:'keyUp', key:'Escape', code:'Escape', windowsVirtualKeyCode:27 });
+    await waitFor(page, `!document.querySelector('[role=dialog]')`);
+    await touchCard(page, '.stack-card h2', 130, true);
     expect(groupAnchors).toEqual([projected.cards.find((item: {title:string}) => item.title === first).id]);
     await waitFor(page, `!!document.querySelector('.stack-empty') && document.querySelector('.stack-toolbar') && document.querySelector('.review-stack').innerText.includes('20 XP')`);
     await click(page, 'Undo group', '.stack-feedback');
     await waitFor(page, `document.querySelector('.stack-card h2')?.textContent === ${JSON.stringify(first)} && document.querySelector('.review-stack').innerText.includes('0 XP')`);
     await click(page, 'Skip for now', '.stack-actions');
     await waitFor(page, `document.querySelector('.stack-card h2')?.textContent !== ${JSON.stringify(first)}`);
-    await click(page, 'Seen', '.stack-actions');
+    await touchCard(page, '.stack-card h2', 130);
     await click(page, 'Revisit 1 skipped', '.stack-empty');
     await waitFor(page, `document.querySelector('.stack-card h2')?.textContent === ${JSON.stringify(first)}`);
     await click(page, 'History');
@@ -280,5 +322,86 @@ browserTest('Back to Review Stack lands where the person left it scrolled, once 
     holdReads = false;
     for (const answer of heldReads.splice(0)) answer();
     page?.close(); await chrome.close(); server.closeAllConnections(); server.close();
+  }
+}, 30_000);
+
+browserTest('past decisions and withdrawn links retain personal history only while their request is visible', async () => {
+  const bundle = process.env.CMEM_TEST_WORK_VIEW_BUNDLE || join(REPOSITORY_ROOT, 'plugin/ui/work-view');
+  const overview = await Bun.file(join(REPOSITORY_ROOT, 'src/ui/my-work/test-fixtures/work-view-snapshot.trimmed.json')).json();
+  const store = new SessionStore(':memory:');
+  const owner = 'history-browser-test';
+  store.setLocalSyncDeviceId(owner);
+  const request = { id: 'history-request', title: 'Choose a cover', titleSource: 'request-group',
+    projects: ['Illustrations'], updatedAtEpoch: 10_000, lifecycle: { explicit: true, status: 'awaiting-approval' },
+    workProduct: [{ kind: 'deck', title: 'Cover drafts', url: 'https://design.example/withdrawn', atEpoch: 1 }] };
+  const source = { revision: 1, source: { connected: true }, humanRequests: [request] };
+  const app = express();
+  app.use(express.json());
+  new ReviewStackRoutes(store.db, owner, () => {}, async () => source).setupRoutes(app);
+  app.get('/api/work-view/overview', (_req, res) => res.json(overview));
+  app.get('/api/work-view/session', (_req, res) => res.json({ ok:true }));
+  app.get('/api/cloud-sync/renewal-status', (_req, res) => res.json({ trialEndsAt:null, onboarding:null }));
+  app.get('/api/work-view/events', (_req, res) => { res.type('text/event-stream'); res.write(': connected\n\n'); });
+  app.use('/api', (_req, res) => res.sendStatus(404));
+  app.use('/work-view', express.static(bundle));
+  const html = await Bun.file(join(bundle, 'index.html')).text();
+  app.get('/work', (_req, res) => res.type('html').send(html.replace('<head>', '<head><meta name="cmem-work-owner" content="fixture-owner">')));
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>(resolve => server.once('listening', resolve));
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const url = origin + '/work?view=review-stack';
+  const chrome = launchChrome(url, { remoteDebugging: true, extraFlags: ['--no-proxy-server', '--disable-dev-shm-usage'] });
+  const history = 'section[aria-label="Review history"]';
+  let page: DevToolsPage | undefined;
+  try {
+    page = await connectToPage(chrome, url);
+    await waitFor(page, "document.querySelector('.stack-card h2')?.textContent === 'Choose a cover'");
+    await click(page, 'Save', '.stack-actions');
+    await waitFor(page, `!!(${button('Saved', '.stack-actions')})`);
+    await click(page, 'Seen', '.stack-actions');
+    await waitFor(page, "document.querySelector('.stack-card h2')?.textContent === 'Cover drafts'");
+    await click(page, 'Follow up', '.stack-actions');
+    await waitFor(page, "!!document.querySelector('[role=dialog] textarea')");
+    await page.evaluate(`(() => { const field = document.querySelector('textarea');
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(field, 'Ask for the print proof.');
+      field.dispatchEvent(new Event('input', {bubbles:true})); })()`);
+    await click(page, 'Save follow-up', '[role=dialog]');
+    await waitFor(page, "!document.querySelector('[role=dialog]')");
+    request.lifecycle = {explicit:true, status:'in-progress'};
+    request.workProduct = [];
+    request.title = 'Published cover';
+    source.revision++;
+    await page.evaluate("window.dispatchEvent(new Event('focus'))");
+    await waitFor(page, "!!document.querySelector('.stack-empty')");
+    expect(await (await fetch(origin + stack + '?summary=1')).json()).toMatchObject({itemCount:0});
+    await click(page, 'Browse');
+    expect(await page.evaluate("document.querySelector('.stack-card')")).toBeNull();
+    expect(await page.evaluate(`!!(${button('Browse all cards')})`)).toBe(false);
+    await click(page, 'History');
+    await waitFor(page, `document.querySelector('${history}')?.innerText.includes('This decision is no longer waiting for review.')`);
+    const historyText = await page.evaluate(`document.querySelector('${history}').innerText`);
+    expect(historyText).toContain('This link is no longer listed on the request.');
+    expect(historyText).toContain('Ask for the print proof.');
+    expect(historyText).toContain('Published cover');
+    expect(historyText).not.toContain('Cover drafts');
+    expect(historyText).not.toContain('Return to deck');
+    expect(await page.evaluate(`[...document.querySelectorAll('${history} a')].map(a => a.getAttribute('href'))`))
+      .toEqual(Array(2).fill('?view=requests&request=history-request'));
+    await page.evaluate(`document.querySelector('${history} input[type=checkbox]').click()`);
+    await waitFor(page, `document.querySelectorAll('${history} li').length === 1`);
+    await click(page, 'Undo review', history);
+    await waitFor(page, `!(${button('Undo review', history)})`);
+    await click(page, 'Unsave', history);
+    await waitFor(page, `document.querySelectorAll('${history} li').length === 0`);
+    await page.evaluate(`document.querySelector('${history} input[type=checkbox]').click()`);
+    await click(page, 'Complete follow-up', history);
+    await waitFor(page, `!!(${button('Reopen follow-up', history)})`);
+    source.humanRequests = [];
+    source.revision++;
+    await page.evaluate("window.dispatchEvent(new Event('focus'))");
+    await waitFor(page, `document.querySelectorAll('${history} li').length === 0`);
+    expect(await page.evaluate("document.querySelector('.review-stack').innerText")).not.toContain('Ask for the print proof.');
+  } finally {
+    page?.close(); await chrome.close(); server.closeAllConnections(); server.close(); store.close();
   }
 }, 30_000);

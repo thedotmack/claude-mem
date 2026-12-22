@@ -74,7 +74,6 @@ function createHarness(session: ActiveSession) {
       getSessionById: () => ({ memory_session_id: MEMORY_SESSION_ID }),
       storeObservations: () => ({ observationIds: [], summaryId: null, createdAtEpoch: 0 }),
     }),
-    getChromaSync: () => null,
     getCloudSync: () => null,
   };
   return {
@@ -101,12 +100,20 @@ describe('ClaudeProvider thinking-param rejection (#4732)', () => {
 
   it('strips the param and releases the batch when a result frame carries the rejection', async () => {
     const session = createSession();
+    session.modelOverride = 'haiku';
     const harness = createHarness(session);
     sdkFixture.messages = [thinkingRejectedResultFrame()];
 
     await harness.provider.startSession(session);
 
     expect(capturedSdkOptions[0].thinking).toEqual({ type: 'disabled' });
+    expect(capturedSdkOptions[0].settings).toBe(JSON.stringify({
+      env: {
+        CLAUDE_CODE_DISABLE_THINKING: '1',
+        CLAUDE_CODE_EXTRA_BODY: '{"thinking":{"type":"disabled"}}',
+      },
+    }));
+    expect(capturedSdkOptions[0].env.DISABLE_PROMPT_CACHING).toBeUndefined();
     expect(session.observerThinkingStripped).toBe(true);
     expect(session.abortReason).toBe('transport:thinking_rejected');
     expect(harness.resetProcessingToPending).toHaveBeenCalledTimes(1);
@@ -114,6 +121,7 @@ describe('ClaudeProvider thinking-param rejection (#4732)', () => {
 
     const nextOptions = await runNextGeneration(harness.provider, session);
     expect('thinking' in nextOptions).toBe(false);
+    expect(nextOptions.settings).toBeUndefined();
   });
 
   it('strips the param when the rejection is thrown with a structured HTTP status', async () => {

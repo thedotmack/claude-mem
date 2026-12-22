@@ -21,6 +21,10 @@ import { viewerRu } from './viewer-ru';
 import { myworkRu } from './mywork-ru';
 import { setupRu } from './setup-ru';
 import { settingsRu } from './settings-ru';
+import { viewerJa } from './viewer-ja';
+import { myworkJa } from './mywork-ja';
+import { setupJa } from './setup-ja';
+import { settingsJa } from './settings-ja';
 import { LANGUAGE_STORAGE_KEY, parseLocale, type Locale } from './locale';
 
 export type { Locale } from './locale';
@@ -32,6 +36,7 @@ const catalogs: Partial<Record<Locale, Record<string, string>>> = {
   'pt-BR': { ...viewerPtBr, ...myworkPtBr, ...setupPtBr, ...settingsPtBr },
   fr: { ...viewerFr, ...myworkFr, ...setupFr, ...settingsFr },
   ru: { ...viewerRu, ...myworkRu, ...setupRu, ...settingsRu },
+  ja: { ...viewerJa, ...myworkJa, ...setupJa, ...settingsJa },
 };
 const listeners = new Set<() => void>();
 let sessionLocale: Locale = 'en';

@@ -35,13 +35,17 @@ export function ReviewHistory({ snapshot, focus, disabled, onAction, onNote, onO
     <ul className="divide-y">{cards.slice(0, limit).map(card => {
       const review = reviews.get(card.id), bookmark = bookmarks.get(card.id)
       return <li key={card.id} className="space-y-2 py-3">
-        <div className="flex flex-wrap items-baseline justify-between gap-2"><Button variant="link" className="h-auto whitespace-normal p-0 text-left" onClick={() => onOpen(card)}>{card.title}</Button>
+        <div className="flex flex-wrap items-baseline justify-between gap-2">{card.historical
+          ? <span className="font-medium" dir="auto">{card.title}</span>
+          : <Button variant="link" className="h-auto whitespace-normal p-0 text-left" onClick={() => onOpen(card)}>{card.title}</Button>}
           <span className="text-xs text-muted-foreground">{[review && t(REVIEW_STACK_VERDICT_LABELS[review.action]), bookmark?.saved && t('Saved')].filter(Boolean).join(' · ')}</span></div>
+        {card.historical && <div className="space-y-1 text-sm"><p>{t(card.what)}</p>
+          {card.requestId && <a className="stack-source" href={`?view=requests&request=${encodeURIComponent(card.requestId)}`}>{t('Open request')}</a>}</div>}
         {notes.get(card.id)?.map(note => <div key={note.id} className="space-y-1 border-l-2 pl-3"><p className="whitespace-pre-wrap break-words" dir="auto">{note.body}</p>
           <Button size="sm" variant="outline" disabled={disabled} onClick={() => onAction({ action: 'set-follow-up', cardId: card.id, followUpId: note.id, closed: note.closedAt === null, revision: note.revision })}>{note.closedAt === null ? t('Complete follow-up') : t('Reopen follow-up')}</Button></div>)}
         <div className="flex flex-wrap gap-2"><Button variant="outline" size="sm" disabled={disabled} onClick={() => onAction({ action: 'bookmark', cardId: card.id, revision: bookmark?.revision ?? 0, saved: !bookmark?.saved })}>{bookmark?.saved ? t('Unsave') : t('Save')}</Button>
           <Button variant="outline" size="sm" disabled={disabled} onClick={() => onNote(card)}>{t('Follow up')}</Button>
-          {review && <Button variant="outline" size="sm" disabled={disabled} onClick={() => onAction({ action: 'undo', cardId: card.id, reviewId: review.id })}>{t('Return to deck')}</Button>}
+          {review && <Button variant="outline" size="sm" disabled={disabled} onClick={() => onAction({ action: 'undo', cardId: card.id, reviewId: review.id })}>{card.historical ? t('Undo review') : t('Return to deck')}</Button>}
         </div>
       </li>
     })}</ul>

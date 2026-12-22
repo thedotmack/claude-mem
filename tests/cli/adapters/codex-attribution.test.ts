@@ -75,3 +75,23 @@ describe('codexAdapter native attribution', () => {
     })).agentType).toBe('explorer');
   });
 });
+
+describe('Codex hook contract', () => {
+  it.each(['SessionEnd', 'SubagentStop', 'PostCompact'])('keeps %s metadata and emits no context', hookEventName => {
+    const input = codexAdapter.normalizeInput(hookInput({ hook_event_name: hookEventName, reason: 'other', agent_id: 'child' }));
+    expect(input).toMatchObject({ hookEventName, reason: 'other', agentId: 'child' });
+    expect(codexAdapter.formatOutput({ continue: true, hookSpecificOutput: { hookEventName, additionalContext: 'unused' } }))
+      .toEqual({ continue: true });
+  });
+
+  it('only returns updatedInput with an explicit allow and never changes a deny', () => {
+    const updatedInput = { command: 'cat README.md' };
+    const hookEventName = 'PreToolUse';
+    const format = (permissionDecision?: 'allow' | 'deny') => codexAdapter.formatOutput({
+      hookSpecificOutput: { hookEventName, permissionDecision, updatedInput },
+    });
+    expect(format('allow')).toEqual({ hookSpecificOutput: { hookEventName, permissionDecision: 'allow', updatedInput } });
+    expect(format('deny')).toEqual({ hookSpecificOutput: { hookEventName, permissionDecision: 'deny' } });
+    expect(format()).toEqual({ hookSpecificOutput: { hookEventName } });
+  });
+});

@@ -20,7 +20,7 @@ services:
       CLAUDE_MEM_OPENAI_COMPAT_BASE_URL: http://claude-mem-gateway:4000/v1
       CLAUDE_MEM_OPENAI_COMPAT_MODEL: ods/current
       CLAUDE_MEM_OPENAI_COMPAT_API_KEY: ${LITELLM_KEY:?ODS LiteLLM must be configured}
-      CLAUDE_MEM_CHROMA_ENABLED: "false"
+      CLAUDE_MEM_SEARCH_BY_MEANING: "false"
       CLAUDE_MEM_WELCOME_HINT_ENABLED: "false"
       CLAUDE_MEM_WORK_STATE_ENABLED: "false"
       CLAUDE_MEM_TELEMETRY: "false"

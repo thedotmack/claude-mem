@@ -69,7 +69,6 @@ describe('MemoryRoutes — POST /api/memory/save (#2116)', () => {
         storeObservation: mockStoreObservation,
         getOrCreateManualSession: mockGetOrCreateManualSession,
       }),
-      getChromaSync: () => null,
       getCloudSync: () => null,
     };
 

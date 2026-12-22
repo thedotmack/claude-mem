@@ -14,7 +14,7 @@
     "xml_summary_investigated_placeholder": "[Đã khám phá những gì cho đến nay? Đã kiểm tra những gì?]",
     "xml_summary_learned_placeholder": "[Bạn đã học được gì về cách mọi thứ hoạt động?]",
     "xml_summary_completed_placeholder": "[Công việc nào đã được hoàn thành cho đến nay? Những gì đã được chuyển giao hoặc thay đổi?]",
-    "xml_summary_next_steps_placeholder": "[Bạn đang tích cực làm việc hoặc lên kế hoạch làm việc tiếp theo trong phiên này là gì?]",
+    "xml_summary_next_steps_placeholder": "[Những việc đã ghi nhận nào vẫn chưa hoàn thành? Để trống nếu không còn việc nào.]",
     "xml_summary_notes_placeholder": "[Thông tin chi tiết bổ sung hoặc quan sát về tiến độ hiện tại]",
 
     "continuation_instruction": "IMPORTANT: Continue generating observations from tool use messages using the XML structure above.\n\nLANGUAGE REQUIREMENTS: Please write the observation data in tiếng Việt",

@@ -3,6 +3,7 @@ import { MotionConfig } from 'motion/react'
 import { FlaskConicalIcon } from 'lucide-react'
 import { useI18n } from '@/lib/i18n'
 import { useAppliedTheme } from '@/lib/use-applied-theme'
+import { useAppearance } from '@/lib/use-appearance'
 import { crumbOf, PAGE_FRAME, type PageColumn } from '@/lib/page-frame'
 import { areaShown } from '@/live/area-page'
 import { requestsHeading } from '@/lib/requests-heading'
@@ -48,6 +49,7 @@ const BuildStory = lazy(() => import('@/pages/build-story').then(module => ({ de
 const FindWork = lazy(() => import('@/pages/find-work').then(module => ({ default: module.FindWork })))
 const Workspace = lazy(() => import('@/pages/workspace').then(module => ({ default: module.Workspace })))
 const MachineAndSync = lazy(() => import('@/pages/machine-sync').then(module => ({ default: module.MachineAndSync })))
+const TeamSharingPage = lazy(() => import('@/pages/team-sharing').then(module => ({ default: module.TeamSharingPage })))
 const RequestPage = lazy(() => import('@/pages/request').then(module => ({ default: module.RequestPage })))
 
 /** The shell remains usable while a secondary page's code arrives. */
@@ -117,6 +119,8 @@ export default function App() {
   const finishSetup = useStore.use.finishSetup()
   // G8: one theme for every screen, the loading and failed ones and setup included.
   useAppliedTheme(theme)
+  // The shared reading palette, face and size, on every screen as the theme is.
+  useAppearance()
   // Once per mount, read from the store at effect time. Depending on the action
   // identity re-posted an open whenever that function was replaced.
   useEffect(() => { useStore.getState().reportOpen() }, [])
@@ -240,6 +244,7 @@ function LoadedApp({ focusMainOnMount = false }: { focusMainOnMount?: boolean })
     workspace: () => <Workspace />,
     machine: () => <MachineAndSync />,
     find: () => <FindWork />,
+    teambrain: () => <TeamSharingPage />,
     suggested: () => <FocusAreas tab="suggested" />,
     'past-focus': () => <FocusAreas tab="past-focus" />,
     rules: () => <MyRules />,
@@ -250,7 +255,7 @@ function LoadedApp({ focusMainOnMount = false }: { focusMainOnMount?: boolean })
 
   const above = (
     <>
-      {owner && trial.trialEndsAt && <CloudTrialBanner owner={owner} trialEndsAt={trial.trialEndsAt} />}
+      {owner && trial.trialEndsAt && <CloudTrialBanner owner={owner} trialEndsAt={trial.trialEndsAt} annualUpgradeAvailable={trial.annualUpgradeAvailable === true} />}
       {workViewOffer.offer && <WorkViewOfferBanner offer={workViewOffer.offer} onDismiss={workViewOffer.dismiss} onViewPlans={workViewOffer.viewPlans} />}
       {/* The demonstration strip and its At home / On the go switch belong to the sample workspace. */}
       {sample && (

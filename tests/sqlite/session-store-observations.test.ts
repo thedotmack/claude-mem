@@ -98,6 +98,18 @@ describe('SessionStore.storeObservation', () => {
     expect(row?.agent_id).toBe(agentId);
   });
 
+  it('reports the earliest observation when a later record uses epoch seconds', () => {
+    const mem = session('mem-a');
+    const first = Date.parse('2026-04-14T10:00:00Z');
+    const second = Date.parse('2026-04-15T10:00:00Z');
+    const later = store.storeObservation(mem, 'project', obs({ title: 'Later', narrative: 'b' }), 1, 0, second);
+    store.db.run('UPDATE observations SET created_at_epoch = ? WHERE id = ?', [second / 1000, later.id]);
+    expect(getFirstObservationCreatedAt(store.db)).toBe(new Date(second).toISOString());
+
+    store.storeObservation(mem, 'project', obs({ title: 'Earlier', narrative: 'a' }), 1, 0, first);
+    expect(getFirstObservationCreatedAt(store.db)).toBe(new Date(first).toISOString());
+  });
+
   it('getFirstObservationCreatedAt returns null when empty and the earliest ISO otherwise', () => {
     expect(getFirstObservationCreatedAt(store.db)).toBeNull();
 

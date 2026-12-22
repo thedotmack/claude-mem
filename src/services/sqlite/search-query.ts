@@ -1,28 +1,28 @@
-/**
- * Code-point ranges of the scripts FTS5's unicode61 tokenizer cannot segment: Thai and Lao,
- * Myanmar, Khmer, Hiragana/Katakana, Bopomofo and Hangul compatibility jamo, the CJK
- * ideograph blocks, and Hangul syllables. Shared by distilled-memory and raw-tool search.
- */
-const UNSEGMENTED_SCRIPT_RANGES =
-  '\\p{Script=Han}\\u31F0-\\u31FF\\uFF66-\\uFF9F\\u0E00-\\u0EFF\\u1000-\\u109F\\u1780-\\u17FF\\u3040-\\u30FF\\u3100-\\u318F\\u3400-\\u4DBF\\u4E00-\\u9FFF\\uAC00-\\uD7AF\\uF900-\\uFAFF';
+import { substringTerms } from '../../shared/search-terms.js';
+import { viewerRecordIdText } from '../../shared/viewer-record-id.js';
+export { MAX_SUBSTRING_TERMS, substringTerms, UNSEGMENTED_SCRIPT } from '../../shared/search-terms.js';
+export { viewerRecordIdText };
 
-export const UNSEGMENTED_SCRIPT = new RegExp(`[${UNSEGMENTED_SCRIPT_RANGES}]`, 'u');
-const UNSEGMENTED_RUN = new RegExp(`[${UNSEGMENTED_SCRIPT_RANGES}]+|[^\\s${UNSEGMENTED_SCRIPT_RANGES}]+`, 'gu');
-export const MAX_SUBSTRING_TERMS = 500;
-export function substringTerms(query: string, limit = MAX_SUBSTRING_TERMS): string[] {
-  const terms = new Set<string>();
-  for (const match of query.matchAll(UNSEGMENTED_RUN)) {
-    terms.add(match[0]);
-    if (limit >= 0 && terms.size >= limit) break;
+export function buildSubstringClause(query: string, columns: string[], viewerSearch = false): { clause: string; params: string[] } {
+  const id = viewerSearch ? viewerRecordIdText(query) : undefined;
+  if (id !== undefined) {
+    // GLOB stops at NUL. JSON quoting escapes it and supplies a closing
+    // non-digit for references at the end. Check for the marker in bytes
+    // first so misses need no JSON encoding.
+    const marker = `#${id}`;
+    const clause = columns.map(column =>
+      `CASE WHEN instr(CAST(${column} AS BLOB), CAST(? AS BLOB))
+       THEN json_quote(CAST(${column} AS TEXT)) GLOB ? ELSE 0 END`);
+    return { clause: `(${clause.join(' OR ')})`, params: columns.flatMap(() => [marker, `*${marker}[^0-9]*`]) };
   }
-  return [...terms].slice(0, limit);
-}
-
-export function buildSubstringClause(query: string, columns: string[]): { clause: string; params: string[] } {
   const terms = substringTerms(query);
   if (terms.length === 0) {
     terms.push(query);
   }
+  // SQLite tests the terms in this order and leaves a row at its first miss. In
+  // prompt order, opening words that most long rows hold made it read each row's
+  // full text once per word (#7399). Longer words are rarer, so they go first.
+  terms.sort((a, b) => b.length - a.length);
   const params: string[] = [];
   const groups = terms.map(term => {
     const pattern = `%${term.replace(/[\\%_]/g, '\\$&')}%`;

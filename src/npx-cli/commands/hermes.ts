@@ -2,7 +2,7 @@ import { statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { parseArgs } from 'node:util';
 
-const USAGE = 'Usage: claude-mem hermes install --mcp-only --project-cwd <absolute-directory> | hermes uninstall';
+const USAGE = 'Usage: claude-mem hermes status | hermes install --mcp-only --project-cwd <absolute-directory> | hermes uninstall';
 
 /** Connect a selected Hermes home without changing its memory provider. */
 export async function runHermesCommand(action: string | undefined, args: string[]): Promise<number> {
@@ -10,7 +10,7 @@ export async function runHermesCommand(action: string | undefined, args: string[
     console.log(USAGE);
     return 0;
   }
-  if (action !== 'install' && action !== 'uninstall') {
+  if (action !== 'install' && action !== 'uninstall' && action !== 'status') {
     console.error(USAGE);
     return 1;
   }
@@ -26,6 +26,10 @@ export async function runHermesCommand(action: string | undefined, args: string[
       allowPositionals: false,
     });
 
+    if (action === 'status') {
+      const { reportHermesIntegrationStatus } = await import('../../services/integrations/HermesInstaller.js');
+      return reportHermesIntegrationStatus();
+    }
     if (action === 'uninstall') {
       const { uninstallHermesIntegration } = await import('../../services/integrations/HermesInstaller.js');
       return uninstallHermesIntegration();

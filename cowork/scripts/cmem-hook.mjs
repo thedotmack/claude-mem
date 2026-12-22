@@ -33,7 +33,8 @@ const PLUGIN_HEADER = 'cmem-pro/0.2.2';
 // per-user, 0600 — never a shared world-readable temp dir (payloads may hold tool output).
 // $HOME first, so the spool sits in the same ~/.claude-mem that loadConfig below reads
 // settings from whenever a host overrides HOME; homedir() covers a host that does not.
-const SPOOL_DIR = join(process.env.HOME || homedir(), '.claude-mem');
+const HOME_DIR = process.env.HOME || homedir();
+const SPOOL_DIR = join(HOME_DIR, '.claude-mem');
 const SPOOL = join(SPOOL_DIR, 'cowork-spool.jsonl');
 const SPOOL_MAX = 200;           // max metadata events sent per flush
 const METADATA_EVENTS = new Set(['session-start', 'session-end', 'subagent-stop']);
@@ -46,7 +47,9 @@ const HTTP_TIMEOUT_MS = { fast: 4000, normal: 8000, context: 12000 };
 function loadConfig() {
   let file = {};
   try {
-    file = JSON.parse(readFileSync(join(PLUGIN_ROOT, 'config.json'), 'utf8'));
+    // Strip a UTF-8 BOM first: an editor that writes one (common on Windows)
+    // otherwise makes JSON.parse throw here and silently drops every setting.
+    file = JSON.parse(readFileSync(join(PLUGIN_ROOT, 'config.json'), 'utf8').replace(/^\uFEFF/, ''));
   } catch { /* no config.json — other sources may still carry it */ }
   // compat fallback: a local claude-mem install's settings. The cloud-sync pairing
   // writes CLAUDE_MEM_CLOUD_SYNC_TOKEN / _USER_ID / _HUB_URL there (see
@@ -56,7 +59,7 @@ function loadConfig() {
   try {
     // Strip a UTF-8 BOM first: an editor that writes one (common on Windows)
     // otherwise makes JSON.parse throw here and silently drops the pairing.
-    local = JSON.parse(readFileSync(join(process.env.HOME || '', '.claude-mem', 'settings.json'), 'utf8').replace(/^\uFEFF/, ''));
+    local = JSON.parse(readFileSync(join(HOME_DIR, '.claude-mem', 'settings.json'), 'utf8').replace(/^\uFEFF/, ''));
   } catch { /* not a claude-mem host — fine */ }
   const pick = (...vals) => vals.find(v => typeof v === 'string' && v.trim()) || '';
   const cfg = {

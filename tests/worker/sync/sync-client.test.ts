@@ -13,6 +13,7 @@ import { join } from 'path';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { SyncApply } from '../../../src/services/sync/SyncApply.js';
 import { SyncClient, type SyncClientOptions } from '../../../src/services/sync/SyncClient.js';
+import { MAX_SYNC_RESPONSE_BYTES } from '../../../src/services/sync/http-body.js';
 import { observationChange, type TestHubChange } from './content-v2-helpers.js';
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -159,6 +160,48 @@ describe('SyncClient', () => {
     expect(count('observations')).toBe(5);
     expect(apply.getCursor()).toBe('5');
   });
+
+  it('splits a legal page over the response cap until it fits, and applies every op in order', async () => {
+    // 150 ops near the 256,000-byte body limit: one legal page of about 36 MB.
+    const narrative = 'n'.repeat(240_000);
+    const ops = Array.from({ length: 150 }, (_, index) =>
+      observationChange(index + 1, String(1_001 + index), REMOTE, { narrative }));
+    const { state, impl } = makeHub({ epoch: '1', ops });
+    expect(JSON.stringify(ops).length).toBeGreaterThan(MAX_SYNC_RESPONSE_BYTES);
+    const client = makeClient(impl);
+
+    await client.pullOnce({ timeoutMs: 30_000 });
+
+    // The same cursor is asked for until a page fits, the next page starts
+    // exactly where the applied one ended, and the full page size is back.
+    expect(state.requests.map(({ since, limit }) => [since, limit]))
+      .toEqual([[0, 500], [0, 250], [0, 125], [125, 500]]);
+    expect(apply.getCursor()).toBe('150');
+    const applied = db.prepare('SELECT origin_local_id AS id FROM observations ORDER BY id').all() as Array<{ id: unknown }>;
+    expect(applied.map(row => String(row.id))).toEqual(ops.map((_, index) => String(1_001 + index)));
+    expect(client.status()).toMatchObject({ lastError: null, caughtUp: true });
+  }, 30_000);
+
+  it('stops shrinking at one op and reports a hub that never sends a page under the cap', async () => {
+    const limits: number[] = [];
+    const chunk = new Uint8Array(1024 * 1024).fill(0x20);
+    const client = makeClient((async (input: unknown) => {
+      limits.push(Number(new URL(String(input)).searchParams.get('limit')));
+      let sent = 0;
+      return new Response(new ReadableStream({
+        pull(controller) {
+          if (sent++ * chunk.byteLength > MAX_SYNC_RESPONSE_BYTES) controller.close();
+          else controller.enqueue(chunk);
+        },
+      }));
+    }) as typeof fetch);
+
+    await client.pullOnce({ timeoutMs: 30_000 });
+
+    expect(limits).toEqual([500, 250, 125, 62, 31, 15, 7, 3, 1]);
+    expect(apply.getCursor()).toBe('0');
+    expect(client.status().lastError).toContain(`exceeds the ${MAX_SYNC_RESPONSE_BYTES} byte cap`);
+  }, 30_000);
 
   it('handles an epoch reset by re-pulling from 0 in the same cycle', async () => {
     const { state, impl } = makeHub({ epoch: '1', ops: [hubOp(1, '11')] });

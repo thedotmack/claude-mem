@@ -11,14 +11,18 @@
  */
 
 import { join } from "node:path";
+import { canonicalCaptureToolName } from "../../shared/capture-tool-names.js";
 import { SettingsDefaultsManager } from "../../shared/SettingsDefaultsManager.js";
 import { formatWorkerMcpResponse } from '../../servers/mcp-text-format.js';
 import { parseSearchResponse } from "./contract.js";
+import { MEMORY_SEARCH_CALLER_TIMEOUT_MS } from "../../ui/memory-search-contract.js";
 import { normalizePlatformSource } from "../../shared/platform-source.js";
 import { isConnectionRefusedError } from "../../shared/connection-errors.js";
 import { formatHostForUrl, normalizeWorkerBaseUrl } from "../../shared/worker-url.js";
 import { localApiTokenHeadersFor } from "../../shared/local-api-token.js";
+import { isWorkStateEnabled } from "../../shared/work-state-setting.js";
 import { stripMemoryTags } from "../../utils/tag-stripping.js";
+import { retainTextHeadTail } from "../../shared/text-truncation.js";
 import { deliverLiveObserverHandoff } from "../../shared/live-observer-handoff.js";
 import {
   SEMANTIC_CONTEXT_MAX_LIMIT,
@@ -110,20 +114,20 @@ function includeAllSources(): boolean {
   return settings.CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES === "true";
 }
 
+/** CLAUDE_MEM_WORK_STATE_ENABLED, read per request like the other user switches. */
+export function workStateEnabled(): boolean {
+  const settingsPath = join(
+    SettingsDefaultsManager.get("CLAUDE_MEM_DATA_DIR"),
+    "settings.json",
+  );
+  const settings = SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true });
+  return isWorkStateEnabled(settings.CLAUDE_MEM_WORK_STATE_ENABLED);
+}
+
 // Identifies these POSTs as coming from OpenCode. Without it the worker
 // attributes OpenCode sessions to its default platform source ("claude"), so
 // viewer badges and source-scoped session lookups are wrong (#3678).
 const PLATFORM_SOURCE = "opencode";
-
-// Built-in OpenCode names differ from the shared file-evidence vocabulary.
-// The worker's shell filter reads commands from `Bash`, so a lowercase `bash`
-// left CLAUDE_MEM_SKIP_BASH_PATTERNS with nothing to match (#5666).
-const CAPTURE_TOOL_NAMES = new Map([
-  ["read", "Read"],
-  ["write", "Write"],
-  ["edit", "Edit"],
-  ["bash", "Bash"],
-]);
 
 // Local API token mode (#5141): the worker refuses a request without the token. Read once, like the
 // worker URL, and only for the worker this plugin talks to: another host is not ours to hand the
@@ -149,6 +153,8 @@ const JSON_HEADERS: Record<string, string> = { "Content-Type": "application/json
 // Every worker request is bounded, so a hung worker can neither hold a hook
 // open nor pile up pending requests inside OpenCode's process (plan-23 step 2).
 const WORKER_REQUEST_TIMEOUT_MS = 5_000;
+// An explicit observation search waits as long as the MCP search tool does.
+const WORKER_SEARCH_TIMEOUT_MS = MEMORY_SEARCH_CALLER_TIMEOUT_MS;
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -159,6 +165,7 @@ async function postToWorker(fetchImpl: typeof fetch, path: string, payload: stri
   try {
     const response = await fetchImpl(`${WORKER_BASE_URL}${path}`, {
       method: "POST",
+      keepalive: false, // Bun before 1.4 can resend a POST when a reused socket closes before the reply.
       headers: JSON_HEADERS,
       body: payload,
       signal: AbortSignal.timeout(WORKER_REQUEST_TIMEOUT_MS),
@@ -183,7 +190,8 @@ async function workerPost(path: string, body: Record<string, unknown>): Promise<
   if (path === '/api/sessions/observations' || path === '/api/sessions/summarize') {
     try {
       await deliverLiveObserverHandoff(timeoutMs => fetchImpl(`${WORKER_BASE_URL}${path}`, {
-        method: 'POST', headers: JSON_HEADERS, body: payload,
+        // Bun before 1.4 can resend a POST when a reused socket closes before the reply.
+        method: 'POST', keepalive: false, headers: JSON_HEADERS, body: payload,
         signal: AbortSignal.timeout(timeoutMs),
       }));
     } catch (error) {
@@ -197,11 +205,11 @@ async function workerPost(path: string, body: Record<string, unknown>): Promise<
   await postToWorker(fetchImpl, path, payload);
 }
 
-async function workerGetText(path: string): Promise<string | null> {
+async function workerGetText(path: string, timeoutMs = WORKER_REQUEST_TIMEOUT_MS): Promise<string | null> {
   try {
     const response = await fetch(`${WORKER_BASE_URL}${path}`, {
       headers: JSON_HEADERS,
-      signal: AbortSignal.timeout(WORKER_REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (!response.ok) {
       console.warn(`[claude-mem] Worker GET ${path} returned ${response.status}`);
@@ -333,7 +341,7 @@ function truncate(text: string): string {
   // then keeps the (now unbalanced) remainder verbatim.
   const stripped = stripMemoryTags(text);
   return stripped.length > MAX_TOOL_RESPONSE_LENGTH
-    ? stripped.slice(0, MAX_TOOL_RESPONSE_LENGTH)
+    ? retainTextHeadTail(stripped, MAX_TOOL_RESPONSE_LENGTH, 0).head
     : stripped;
 }
 
@@ -456,10 +464,14 @@ export function createCore(ctx: CoreContext): ClaudeMemCore {
     options: { lastAssistantMessage?: string } = {},
   ): Promise<void> {
     const contentSessionId = resolveContentSessionId(sessionID);
+    const provided = options.lastAssistantMessage?.trim()
+      ? options.lastAssistantMessage
+      : "";
+    const lastAssistantMessage =
+      provided || await latestAssistantText(ctx.client, sessionID, ctx.directory);
     await workerPost("/api/sessions/summarize", {
       contentSessionId,
-      last_assistant_message:
-        options.lastAssistantMessage ?? await latestAssistantText(ctx.client, sessionID, ctx.directory),
+      ...(lastAssistantMessage ? { last_assistant_message: lastAssistantMessage } : {}),
       // The worker skips an excluded checkout; the plugin cannot check it.
       cwd: ctx.directory,
       platform_source: PLATFORM_SOURCE,
@@ -480,7 +492,7 @@ export function createCore(ctx: CoreContext): ClaudeMemCore {
       }
       await workerPost("/api/sessions/observations", {
         contentSessionId,
-        tool_name: CAPTURE_TOOL_NAMES.get(tool) ?? tool,
+        tool_name: canonicalCaptureToolName(tool),
         ...(nativeToolName ? { native_tool_name: nativeToolName } : {}),
         // Reading output.args instead shipped an empty tool_input for every
         // observation, and the compressor dismissed them all — the "loads but
@@ -601,9 +613,10 @@ export function createCore(ctx: CoreContext): ClaudeMemCore {
       if (!query) return "Please provide a search query.";
       const text = await workerGetText(
         `/api/search/observations?query=${encodeURIComponent(query)}&limit=10`,
+        WORKER_SEARCH_TIMEOUT_MS,
       );
       if (!text) {
-        return "claude-mem worker is not running. Start it with: npx claude-mem start";
+        return "Memory search did not complete. Check the worker with: npx claude-mem status";
       }
       return parseSearchResponse(text, query);
     },

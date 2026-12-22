@@ -1,7 +1,8 @@
-import { afterEach, describe, test, expect, jest } from 'bun:test';
+import { afterEach, describe, test, expect, jest, spyOn } from 'bun:test';
 import { SessionMessageBuffer } from '../../../src/services/worker/SessionMessageBuffer.js';
 import type { PendingMessage, PendingMessageWithId } from '../../../src/services/worker-types.js';
 import { LIVE_OBSERVER_MAX_SESSION_MESSAGES, LIVE_OBSERVER_MAX_TOTAL_MESSAGES } from '../../../src/shared/observer-work-policy.js';
+import { logger } from '../../../src/utils/logger.js';
 
 function obs(toolName: string, toolUseId?: string): PendingMessage {
   return { type: 'observation', tool_name: toolName, tool_input: {}, tool_response: {}, toolUseId };
@@ -140,6 +141,77 @@ describe('SessionMessageBuffer (in-RAM observation buffer)', () => {
     expect(buffer.park(1, firstSessionIds, 'spent-budget')).toHaveLength(LIVE_OBSERVER_MAX_SESSION_MESSAGES);
     expect(buffer.getTotalDepth()).toBe(LIVE_OBSERVER_MAX_TOTAL_MESSAGES - LIVE_OBSERVER_MAX_SESSION_MESSAGES);
     expect(buffer.enqueue(sessions + 1, obs('Bash'))).toBeGreaterThan(0);
+  });
+
+  test('a drop at the per-session cap warns, naming the session limit (#7320)', () => {
+    const warnSpy = spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      const buffer = new SessionMessageBuffer();
+      for (let i = 0; i < LIVE_OBSERVER_MAX_SESSION_MESSAGES; i++) {
+        expect(buffer.enqueue(1, obs('Read'))).toBeGreaterThan(0);
+      }
+      expect(buffer.enqueue(1, obs('Read', 'over-session-cap'))).toBe(0);
+      expect(warnSpy).toHaveBeenCalledWith(
+        'QUEUE',
+        'Live observer buffer full; dropping events until it drains',
+        expect.objectContaining({ sessionId: 1, limit: 'session' })
+      );
+      // Rate-limited: further drops at the same cap stay quiet in the window.
+      const callsAfterFirstWarn = warnSpy.mock.calls.length;
+      expect(buffer.enqueue(1, obs('Read', 'still-over-session-cap'))).toBe(0);
+      expect(warnSpy.mock.calls.length).toBe(callsAfterFirstWarn);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  test('a drop at the total cap warns, naming the total limit (#7320)', () => {
+    const warnSpy = spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      const buffer = new SessionMessageBuffer();
+      const sessions = Math.ceil(LIVE_OBSERVER_MAX_TOTAL_MESSAGES / LIVE_OBSERVER_MAX_SESSION_MESSAGES);
+      for (let sessionDbId = 1; sessionDbId <= sessions; sessionDbId++) {
+        for (let i = 0; i < LIVE_OBSERVER_MAX_SESSION_MESSAGES; i++) {
+          buffer.enqueue(sessionDbId, obs('Read'));
+        }
+      }
+      expect(buffer.enqueue(sessions + 1, obs('Read'))).toBe(0);
+      expect(warnSpy).toHaveBeenCalledWith(
+        'QUEUE',
+        'Live observer buffer full; dropping events until it drains',
+        expect.objectContaining({
+          sessionId: sessions + 1,
+          limit: 'total',
+          totalBuffered: LIVE_OBSERVER_MAX_TOTAL_MESSAGES,
+        })
+      );
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  test('alternating caps under overload still warn at most once per cap per interval (#7320)', () => {
+    const warnSpy = spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      const buffer = new SessionMessageBuffer();
+      const sessions = Math.ceil(LIVE_OBSERVER_MAX_TOTAL_MESSAGES / LIVE_OBSERVER_MAX_SESSION_MESSAGES);
+      for (let sessionDbId = 1; sessionDbId <= sessions; sessionDbId++) {
+        for (let i = 0; i < LIVE_OBSERVER_MAX_SESSION_MESSAGES; i++) {
+          buffer.enqueue(sessionDbId, obs('Read'));
+        }
+      }
+      // Session 1 is itself full ("session+total"); session 99 is not ("total").
+      for (let i = 0; i < 10; i++) {
+        expect(buffer.enqueue(1, obs('Read', `full-session-${i}`))).toBe(0);
+        expect(buffer.enqueue(99, obs('Read', `other-session-${i}`))).toBe(0);
+      }
+      const fullBufferWarnings = warnSpy.mock.calls
+        .filter(call => call[1] === 'Live observer buffer full; dropping events until it drains')
+        .map(call => (call[2] as { limit: string }).limit);
+      expect(fullBufferWarnings.sort()).toEqual(['session+total', 'total']);
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 
   /** Every entry held in RAM for a session, parked ones included. */
@@ -377,5 +449,77 @@ describe('SessionMessageBuffer (in-RAM observation buffer)', () => {
       expect(buffer.getPendingCount(1)).toBe(2);
       expect(buffer.getExpiredInputCount()).toBe(0);
     });
+  });
+
+  test('counts a full-buffer skip separately from a duplicate', () => {
+    const buffer = new SessionMessageBuffer();
+    for (let i = 0; i < LIVE_OBSERVER_MAX_SESSION_MESSAGES; i++) {
+      expect(buffer.enqueue(1, obs('Read', `full-${i}`))).toBeGreaterThan(0);
+    }
+
+    expect(buffer.enqueue(1, obs('Read', 'full-0'))).toBe(0);
+    expect(buffer.getSkippedFullBufferInputCount()).toBe(0);
+
+    expect(buffer.enqueue(1, obs('Read', 'over-cap'))).toBe(0);
+    expect(buffer.getSkippedFullBufferInputCount()).toBe(1);
+    expect(buffer.getInputLossSnapshot().last).toEqual({ kind: 'full_buffer', at: expect.any(Number) });
+  });
+
+  test('counts explicit discards and disposes as live losses', () => {
+    const buffer = new SessionMessageBuffer();
+    buffer.enqueue(1, obs('Read', 'a'));
+    buffer.enqueue(1, obs('Write', 'b'));
+
+    expect(buffer.discardKeepingDedup(1)).toBe(2);
+    expect(buffer.getDiscardedInputCount()).toBe(2);
+    expect(buffer.getInputLossSnapshot().last?.kind).toBe('discarded');
+  });
+
+  test('counts a dispose after pending work as a discard', () => {
+    const buffer = new SessionMessageBuffer();
+    buffer.enqueue(2, obs('Read', 'a'));
+    buffer.dispose(2);
+
+    expect(buffer.getDiscardedInputCount()).toBe(1);
+  });
+
+  test('counts clear and clearUnclaimed as discards', () => {
+    const buffer = new SessionMessageBuffer();
+    buffer.enqueue(1, obs('Read', 'a'));
+    buffer.enqueue(1, obs('Write', 'b'));
+    expect(buffer.claimNextMatching(1, () => true)).toBeTruthy();
+
+    expect(buffer.clearUnclaimed(1)).toBe(1);
+    expect(buffer.getDiscardedInputCount()).toBe(1);
+
+    expect(buffer.clear(1)).toBe(1);
+    expect(buffer.getDiscardedInputCount()).toBe(2);
+  });
+
+  test('discards only unclaimed live work and leaves claimed and parked', () => {
+    const buffer = new SessionMessageBuffer();
+    const claimed = buffer.enqueue(1, obs('Read', 'claimed'));
+    const parked = buffer.enqueue(1, obs('Write', 'parked'));
+    buffer.enqueue(1, obs('Edit', 'unclaimed'));
+    expect(buffer.claimNextMatching(1, message => message.toolUseId === 'claimed')).toBeTruthy();
+    expect(buffer.park(1, [parked], 'spent-budget')).toHaveLength(1);
+
+    expect(buffer.discardUnclaimedLiveKeepingDedup(1)).toBe(1);
+    expect(buffer.getDiscardedInputCount()).toBe(1);
+    expect(buffer.getPendingCount(1)).toBe(1);
+    expect(buffer.getParkedMessages(1)).toHaveLength(1);
+    expect(buffer.confirm(claimed)).toBe(1);
+  });
+
+  test('keeps the last loss kind and timestamp at the loss point', () => {
+    const now = jest.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+    const buffer = new SessionMessageBuffer();
+    buffer.enqueue(1, obs('Read', 'a'));
+
+    now.mockReturnValue(1_700_000_005_000);
+    buffer.discardKeepingDedup(1);
+
+    expect(buffer.getLastInputLoss()).toEqual({ kind: 'discarded', at: 1_700_000_005_000 });
+    now.mockRestore();
   });
 });

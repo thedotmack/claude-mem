@@ -44,7 +44,10 @@ fi
 TTY_ARGS=()
 [[ -t 0 && -t 1 ]] && TTY_ARGS=(-it)
 
+# The image defaults to server mode for docker-compose; this launcher is for an
+# interactive shell, and only shell mode runs "$@" (entrypoint.sh).
 docker run --rm ${TTY_ARGS[@]+"${TTY_ARGS[@]}"} \
+  -e CLAUDE_MEM_CONTAINER_MODE="${CLAUDE_MEM_CONTAINER_MODE:-shell}" \
   "${CREDS_MOUNT_ARGS[@]}" \
   -v "$HOST_MEM_DIR:/home/node/.claude-mem" \
   "$TAG" \

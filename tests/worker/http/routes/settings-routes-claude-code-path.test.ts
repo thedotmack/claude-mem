@@ -88,7 +88,7 @@ describe('SettingsRoutes — CLAUDE_CODE_PATH is not HTTP-writable', () => {
     }
   });
 
-  it('rejects a browser POST from a different localhost origin', () => {
+  it.each(['http://localhost:3000', 'http://worker.example.test:37777'])('rejects a browser POST from %s', origin => {
     writeFileSync(settingsPath, JSON.stringify({
       CLAUDE_MEM_MODEL: 'claude-haiku-4-5-20251001',
     }));
@@ -99,12 +99,27 @@ describe('SettingsRoutes — CLAUDE_CODE_PATH is not HTTP-writable', () => {
       path: '/api/settings',
       params: {},
       query: {},
-      headers: { origin: 'http://localhost:3000', host: '127.0.0.1:37777' },
+      headers: { origin, host: '127.0.0.1:37777' },
     } as unknown as Request, res as Response);
 
     expect(statusSpy).toHaveBeenCalledWith(403);
     expect(jsonSpy).toHaveBeenCalledWith(expect.objectContaining({ success: false }));
     const persisted = JSON.parse(readFileSync(settingsPath, 'utf-8'));
     expect(persisted.CLAUDE_MEM_MODEL).toBe('claude-haiku-4-5-20251001');
+  });
+
+  it('accepts a forwarded client POST without a browser Origin', () => {
+    writeFileSync(settingsPath, '{}');
+    const { res, statusSpy, jsonSpy } = createMockRes();
+    const body = { CLAUDE_MEM_CONTEXT_OBSERVATIONS: '37' };
+    handler({
+      body,
+      headers: { host: 'worker.example.test:37777', 'x-forwarded-for': '192.0.2.10' },
+      socket: { remoteAddress: '192.0.2.20' },
+    } as unknown as Request, res as Response);
+
+    expect(statusSpy).not.toHaveBeenCalled();
+    expect(jsonSpy).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
+    expect(JSON.parse(readFileSync(settingsPath, 'utf-8'))).toMatchObject(body);
   });
 });

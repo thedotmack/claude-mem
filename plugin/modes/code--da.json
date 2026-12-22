@@ -14,7 +14,7 @@
     "xml_summary_investigated_placeholder": "[Hvad er der blevet udforsket indtil videre? Hvad er blevet gennemgået?]",
     "xml_summary_learned_placeholder": "[Hvad har du lært om, hvordan tingene fungerer?]",
     "xml_summary_completed_placeholder": "[Hvilket arbejde er blevet afsluttet indtil videre? Hvad er blevet leveret eller ændret?]",
-    "xml_summary_next_steps_placeholder": "[Hvad arbejder du aktivt på eller planlægger at arbejde på næste i denne session?]",
+    "xml_summary_next_steps_placeholder": "[Hvilke registrerede handlinger udestår stadig? Lad feltet være tomt, hvis der ikke er nogen.]",
     "xml_summary_notes_placeholder": "[Yderligere indsigter eller observationer om den aktuelle fremgang]",
 
     "continuation_instruction": "IMPORTANT: Continue generating observations from tool use messages using the XML structure above.\n\nLANGUAGE REQUIREMENTS: Please write the observation data in dansk",

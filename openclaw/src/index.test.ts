@@ -4,7 +4,7 @@ import { createServer, type Server, type IncomingMessage, type ServerResponse } 
 import { mkdtemp, readFile, rm } from "fs/promises";
 import { join } from "path";
 import { tmpdir } from "os";
-import claudeMemPlugin, { defaultWorkerPort } from "./index.js";
+import claudeMemPlugin, { defaultWorkerPort, escapeDynamicTextForChannel, formatObservationMessage } from "./index.js";
 
 async function waitFor(condition: () => boolean): Promise<void> {
   const deadline = performance.now() + 2000;
@@ -997,6 +997,57 @@ describe("SSE stream integration", () => {
 
   });
 
+  function observationFrame(id: number, title: string, narrative: string): string {
+    return `data: ${JSON.stringify({
+      type: "new_observation",
+      observation: { id, title, subtitle: null, type: "discovery", project: "test", prompt_number: 1, narrative, facts: "[]", concepts: "[]", created_at_epoch: Date.now() },
+      timestamp: Date.now(),
+    })}\n\n`;
+  }
+  const SSE_BUFFER_LIMIT = 1024 * 1024;
+
+  it("delivers complete frames when one read pushes the buffer past the limit", async () => {
+    const { api, sentMessages, getService } = createMockApi({
+      workerPort: serverPort,
+      observationFeed: { enabled: true, channel: "telegram", to: "12345" },
+    });
+    claudeMemPlugin(api);
+    services.push(getService());
+    await getService().start({});
+    await waitFor(() => serverResponses.length === 1);
+
+    const large = observationFrame(1, "Large observation", "x".repeat(SSE_BUFFER_LIMIT - 2000));
+    assert.ok(large.length < SSE_BUFFER_LIMIT);
+    const next = observationFrame(2, "Next observation", "y".repeat(4000));
+    // The end of the large frame and all of the next one arrive together, so
+    // the buffer passes the limit while it holds only complete frames.
+    serverResponses[0].write(large.slice(0, -100));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    serverResponses[0].write(large.slice(-100) + next);
+
+    await waitFor(() => sentMessages.length === 2);
+    assert.ok(sentMessages[0].text.includes("Large observation"));
+    assert.ok(sentMessages[1].text.includes("Next observation"));
+  });
+
+  it("drops an unfinished frame past the limit and keeps reading the stream", async () => {
+    const { api, logs, sentMessages, getService } = createMockApi({
+      workerPort: serverPort,
+      observationFeed: { enabled: true, channel: "telegram", to: "12345" },
+    });
+    claudeMemPlugin(api);
+    services.push(getService());
+    await getService().start({});
+    await waitFor(() => serverResponses.length === 1);
+
+    serverResponses[0].write(`data: ${"x".repeat(SSE_BUFFER_LIMIT + 1)}`);
+    await waitFor(() => logs.some((l) => l.includes("SSE buffer overflow")));
+    serverResponses[0].write(`\n\n${observationFrame(3, "After overflow", "z")}`);
+
+    await waitFor(() => sentMessages.length === 1);
+    assert.ok(sentMessages[0].text.includes("After overflow"));
+  });
+
   it("keeps important feed messages more complete", async () => {
     const { api, sentMessages, getService } = createMockApi({
       workerPort: serverPort,
@@ -1221,5 +1272,51 @@ describe("default worker port", () => {
       logs.some((line) => line.includes(`(worker: 127.0.0.1:${defaultWorkerPort()})`)),
       logs.join("\n"),
     );
+  });
+});
+
+describe("observation message escaping", () => {
+  const observation = {
+    memory_session_id: "s",
+    session_id: "s",
+    type: "discovery",
+    title: "evil [click](https://example.test) in snake_case",
+    subtitle: "a *bold* claim about C:\\Users\\me and a stray ] bracket",
+    text: null,
+    narrative: null,
+    facts: null,
+    concepts: null,
+    files_read: null,
+    files_modified: null,
+    project: "proj",
+  } as any;
+  const sourceLabel = () => "src";
+  const messageFor = (channel: string) =>
+    formatObservationMessage(observation, sourceLabel, escapeDynamicTextForChannel(channel));
+
+  it("escapes Telegram's legacy Markdown characters and nothing else", () => {
+    const message = messageFor("telegram");
+    assert.ok(message.includes("\\[click](https://example.test)"), message);
+    assert.ok(message.includes("snake\\_case"), message);
+    assert.ok(message.includes("\\*bold\\*"), message);
+    assert.ok(message.includes("C:\\Users\\me"), message);
+    assert.ok(message.includes("stray ] bracket"), message);
+  });
+
+  it("escapes Discord's markdown characters, backslashes included", () => {
+    const message = messageFor("discord");
+    assert.ok(message.includes("\\[click\\](https://example.test)"), message);
+    assert.ok(message.includes("snake\\_case"), message);
+    assert.ok(message.includes("\\*bold\\*"), message);
+    assert.ok(message.includes("C:\\\\Users\\\\me"), message);
+    assert.ok(message.includes("stray \\] bracket"), message);
+  });
+
+  it("leaves channels that show backslashes as text unchanged", () => {
+    const unescaped = formatObservationMessage(observation, sourceLabel);
+    for (const channel of ["slack", "whatsapp", "signal", "imessage", "line"]) {
+      assert.equal(messageFor(channel), unescaped, channel);
+    }
+    assert.ok(unescaped.includes("evil [click](https://example.test) in snake_case"), unescaped);
   });
 });

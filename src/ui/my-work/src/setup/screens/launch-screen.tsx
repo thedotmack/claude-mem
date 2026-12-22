@@ -4,7 +4,7 @@ import { useI18n } from '@/lib/i18n'
 import type { SetupTool } from '../setup-data'
 import { launchLengthMs } from '../setup-flow'
 import { prefersReducedMotion } from '../format'
-import { SETUP_TITLE_CLASS, SetupActions, SetupButton, ToolMark, type SetupBack } from './shared'
+import { SetupActions, SetupButton, ToolMark, type SetupBack } from './shared'
 
 /**
  * Step 7 (PROTO finish-setup.js `animateLaunch`): the picked tools, joined to the brain, move into it, then the
@@ -46,7 +46,7 @@ export function LaunchScreen({ tools, back, onDone }: { tools: SetupTool[]; back
         <span ref={brainRef} className="launch-brain"><CmemMark className="size-full" /></span>
       </div>
       <div className="page-heading">
-        <h1 id="launch-title" tabIndex={-1} className={SETUP_TITLE_CLASS}>{t('Opening your memory workspace')}</h1>
+        <h1 id="launch-title" tabIndex={-1}>{t('Opening your memory workspace')}</h1>
         <p className="lead" role="status" aria-live="polite">{t('Bringing your tools and memory together.')}</p>
       </div>
       <SetupActions back={back}>

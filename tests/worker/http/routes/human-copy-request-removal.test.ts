@@ -57,7 +57,7 @@ for (const mode of ['queued', 'paused', 'late-success', 'late-failure'] as const
       setupStatePath: join(directory, 'setup-state.json'), humanCopy: copy,
       focusShares: null, autoRefresh: null, pollIntervalMs: 100000,
     });
-    const manager = { getSessionStore: () => store, getConnection: () => store.db, getCloudSync: () => null, getChromaSync: () => null };
+    const manager = { getSessionStore: () => store, getConnection: () => store.db, getCloudSync: () => null };
     new DataRoutes({} as any, manager as any, { getSession: () => undefined } as any,
       { broadcast() {} } as any, {} as any, Date.now()).setupRoutes(app);
     viewRoutes.setupRoutes(app);

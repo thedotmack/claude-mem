@@ -9,6 +9,7 @@ import {
   PLUGIN_CACHE_PRUNE_FIRST_DELAY_MS,
   PLUGIN_CACHE_PRUNE_INTERVAL_MS,
 } from '../../src/npx-cli/utils/prune-cache.js';
+import * as branchVisibility from '../../src/services/git/branch-visibility.js';
 import { logger } from '../../src/utils/logger.js';
 
 // A scratch config, so a sweep that escapes the mock cannot touch a real
@@ -75,9 +76,10 @@ function workerWithFakeTimers() {
   spyOn(globalThis, 'clearTimeout').mockImplementation((() => { cleared.timeouts += 1; }) as unknown as typeof clearTimeout);
   spyOn(globalThis, 'clearInterval').mockImplementation((() => { cleared.intervals += 1; }) as unknown as typeof clearInterval);
   const prune = spyOn(pruneCache, 'pruneSupersededPluginCache').mockResolvedValue(emptyPrune);
+  const mergeFolders = spyOn(branchVisibility, 'sweepStaleMergeTreeScratch').mockResolvedValue(0);
   const info = spyOn(logger, 'info').mockImplementation(() => {});
   spyOn(logger, 'warn').mockImplementation(() => {});
-  return { worker, timeouts, intervals, unrefs, cleared, prune, info };
+  return { worker, timeouts, intervals, unrefs, cleared, prune, mergeFolders, info };
 }
 
 describe('WorkerService plugin cache prune', () => {
@@ -92,6 +94,7 @@ describe('WorkerService plugin cache prune', () => {
     expect(fixture.intervals.map(timer => timer.delayMs)).toEqual([PLUGIN_CACHE_PRUNE_INTERVAL_MS]);
     expect(PLUGIN_CACHE_PRUNE_INTERVAL_MS).toBe(60 * 60 * 1000);
     expect(fixture.unrefs).toEqual(['first sweep', 'hourly sweep']);
+    expect(fixture.mergeFolders).toHaveBeenCalledTimes(1);
 
     fixture.worker.startPluginCachePrune();
     expect(fixture.timeouts).toHaveLength(1);

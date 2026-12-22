@@ -181,7 +181,7 @@ your selected project and deduplicates across repeated demo runs.
 
 Run this Bash block from a source checkout with built bundles, Python 3, Git and
 Bun on `PATH`, and the example dependencies already installed. The subshell clears inherited `CLAUDE_MEM_*` variables and explicitly disables
-capture, Chroma and auto-update before choosing a fresh
+capture, search by meaning and auto-update before choosing a fresh
 data directory and free local port. It checks that cloud sync is unconfigured
 before sending any verification notes. Existing worker settings and the parent
 shell stay unchanged; the temporary worker exits when the block finishes.
@@ -195,7 +195,7 @@ daemon wrapper that migrates existing Antigravity hooks.
   for memory_test_setting in "${!CLAUDE_MEM_@}"; do
     unset "$memory_test_setting"
   done
-  export CLAUDE_MEM_CHROMA_ENABLED=false CLAUDE_MEM_TRANSCRIPTS_ENABLED=false
+  export CLAUDE_MEM_SEARCH_BY_MEANING=false CLAUDE_MEM_TRANSCRIPTS_ENABLED=false
   export CLAUDE_MEM_WORK_VIEW_AUTO_REFRESH=false CLAUDE_MEM_AUTO_UPDATE=false
   export CLAUDE_MEM_MEDIA_CAPTURE_ENABLED=false CLAUDE_MEM_MEMORY_WATCH_ROOTS=""
   export CLAUDE_MEM_DATA_DIR="$(mktemp -d)"
@@ -208,7 +208,7 @@ daemon wrapper that migrates existing Antigravity hooks.
 import json, os
 from pathlib import Path
 settings = {key: "false" for key in (
-    "CLAUDE_MEM_CHROMA_ENABLED", "CLAUDE_MEM_TRANSCRIPTS_ENABLED",
+    "CLAUDE_MEM_SEARCH_BY_MEANING", "CLAUDE_MEM_TRANSCRIPTS_ENABLED",
     "CLAUDE_MEM_WORK_VIEW_AUTO_REFRESH", "CLAUDE_MEM_AUTO_UPDATE",
     "CLAUDE_MEM_MEDIA_CAPTURE_ENABLED",
 )}

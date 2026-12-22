@@ -1,3 +1,5 @@
+import { SETTING_ISSUE_CODES, isSettingKey, type SettingIssue } from '../../../shared/settings-schema';
+
 export const SAVE_ERROR_MAX_CHARS = 240;
 const SAVE_ERROR_MAX_BODY_BYTES = 64 * 1024;
 const SAVE_ERROR_BODY_READ_TIMEOUT_MS = 1000;
@@ -97,7 +99,7 @@ function extractTruncatedStringField(raw: string, field: 'error' | 'message'): s
  * so the Fly host's gate (services/viewer-host/src/gate.ts, `{ error }` with no reason phrase) is said by its body.
  * Cut to SAVE_ERROR_MAX_CHARS with an ellipsis, so the cut shows.
  */
-export async function describeRefusedResponse(response: SaveErrorResponse): Promise<string> {
+async function readRefusedResponse(response: SaveErrorResponse): Promise<{ reason: string; parsed: Record<string, unknown> | null }> {
   let raw = '';
   try {
     raw = await readResponseText(response);
@@ -180,7 +182,31 @@ export async function describeRefusedResponse(response: SaveErrorResponse): Prom
     normalized = [...normalized].slice(0, SAVE_ERROR_MAX_CHARS - 1).join('') + '\u2026';
   }
 
-  return normalized;
+  return { reason: normalized, parsed };
+}
+
+export async function describeRefusedResponse(response: SaveErrorResponse): Promise<string> {
+  return (await readRefusedResponse(response)).reason;
+}
+
+export async function readSettingsSaveFailure(response: SaveErrorResponse): Promise<{ reason: string; issues: SettingIssue[] }> {
+  const { reason, parsed } = await readRefusedResponse(response);
+  const issues: SettingIssue[] = [];
+  if (Array.isArray(parsed?.issues)) {
+    for (const issue of parsed.issues as unknown[]) {
+      if (!issue || typeof issue !== 'object' || !('key' in issue) || typeof issue.key !== 'string'
+        || !isSettingKey(issue.key) || !('code' in issue) || !('params' in issue)
+        || !issue.params || typeof issue.params !== 'object' || Array.isArray(issue.params)) continue;
+      const code = SETTING_ISSUE_CODES.find(value => value === issue.code);
+      if (!code) continue;
+      const params: SettingIssue['params'] = {};
+      for (const [key, value] of Object.entries(issue.params)) {
+        if ((key === 'min' || key === 'max') && typeof value === 'number' && Number.isFinite(value)) params[key] = value;
+      }
+      issues.push({ key: issue.key, code, params });
+    }
+  }
+  return { reason: `✗ Error: ${reason}`, issues };
 }
 
 export async function describeSaveFailure(response: SaveErrorResponse): Promise<string> {

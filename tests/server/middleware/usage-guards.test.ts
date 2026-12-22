@@ -84,6 +84,19 @@ describe('serverUsageGuards', () => {
     expect(rows.filter(row => row.kind === 'request')).toHaveLength(2);
   });
 
+  // Guards gate paid work admission. A storage outage must refuse the request
+  // (503) instead of admitting it unchecked — fail-open turns a Postgres blip
+  // into uncapped inference spend, against AGENTS.md's paid-send budget rule.
+  it.each(['CLAUDE_MEM_RATE_LIMIT_PER_MIN', 'CLAUDE_MEM_MONTHLY_REQUEST_CAP'])(
+    'refuses with 503 instead of admitting when usage storage fails (%s set)',
+    async (key) => {
+      process.env[key] = '5';
+      const broken = { async query() { throw new Error('postgres is down'); } } as unknown as PostgresPool;
+
+      expect(await send(broken)).toBe(503);
+    },
+  );
+
   it('records nothing and refuses nothing when no variable is set', async () => {
     const rows: UsageRow[] = [];
     const pool = usageEventsPool(rows);

@@ -1,7 +1,7 @@
-import { spawnHidden } from '../../shared/spawn.js';
+import { commandInvocation, spawnHidden } from '../../shared/spawn.js';
 import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
 import { existsSync } from 'fs';
-import { join } from 'path';
+import { isAbsolute, join, resolve } from 'path';
 import { styleText } from 'node:util';
 import { ensureServerEmbedder, getBunPath, hasServerEmbedder } from '../install/setup-runtime.js';
 import { npmPackageRootDirectory } from '../utils/paths.js';
@@ -9,6 +9,7 @@ import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js
 import { resolvePluginRoot, buildWorkerUrl, withWorkerAuth } from '../../shared/worker-utils.js';
 import { isConnectionRefusedError } from '../../shared/connection-errors.js';
 import { BUN_NO_AUTO_INSTALL_FLAG } from '../../shared/bun-auto-install.js';
+import { expandHome } from '../../shared/expand-home.js';
 
 /**
  * The plugin root the worker spawns from — the shared resolveWorkerScript()
@@ -66,10 +67,17 @@ function packagePluginScriptPath(scriptName: string): string {
  * first decode (#5601).
  */
 function spawnPlugin(bunPath: string, args: string[], cwd: string, startFailureLabel = 'Bun'): void {
-  const child = spawnHidden(bunPath, [BUN_NO_AUTO_INSTALL_FLAG, ...args], {
+  const env = sanitizeEnv(process.env);
+  // Only the ingest client needs Claude Code's directory override to locate the caller's notes.
+  if (args[1] === 'memory' && process.env.CLAUDE_CODE_PROJECT_DIR_NAME) {
+    env.CLAUDE_CODE_PROJECT_DIR_NAME = process.env.CLAUDE_CODE_PROJECT_DIR_NAME;
+  }
+  const invocation = commandInvocation(bunPath, [BUN_NO_AUTO_INSTALL_FLAG, ...args]);
+  const child = spawnHidden(invocation.command, invocation.args, {
     stdio: 'inherit',
+    windowsVerbatimArguments: invocation.windowsVerbatimArguments,
     cwd,
-    env: sanitizeEnv(process.env),
+    env,
   });
 
   child.on('error', (error) => {
@@ -85,6 +93,11 @@ function spawnPlugin(bunPath: string, args: string[], cwd: string, startFailureL
 /** Use this CLI's matching worker bundle so a PR can be tested alongside an older installation. */
 export function runHistoricalChatImportCommand(args: string[]): void {
   spawnPlugin(resolveBunOrExit(), [packagePluginScriptPath('worker-service.cjs'), 'import-chats', ...args], process.cwd());
+}
+
+/** Use this CLI's matching worker bundle for explicit local work-state recovery. */
+export function runWorkStateRecoverCommand(args: string[]): void {
+  spawnPlugin(resolveBunOrExit(), [packagePluginScriptPath('worker-service.cjs'), 'work-state-recover', ...args], process.cwd());
 }
 
 function spawnBunWorkerCommand(command: string, extraArgs: string[] = []): void {
@@ -245,8 +258,10 @@ export function runHookCommand(extraArgs: string[] = []): void {
   }
 
   const bunPath = resolveBunOrExit();
-  const child = spawnHidden(bunPath, [workerScript, 'hook', ...extraArgs], {
+  const invocation = commandInvocation(bunPath, [workerScript, 'hook', ...extraArgs]);
+  const child = spawnHidden(invocation.command, invocation.args, {
     stdio: 'inherit',
+    windowsVerbatimArguments: invocation.windowsVerbatimArguments,
     cwd: process.cwd(),
     env: sanitizeEnv(process.env),
   });
@@ -320,18 +335,53 @@ export async function runSearchCommand(queryParts: string[]): Promise<void> {
   }
 }
 
-export function runTranscriptWatchCommand(): void {
+function isRelativeTranscriptConfigPath(value: string): boolean {
+  if (value.trim().length === 0 || isAbsolute(value)) return false;
+  // Leave home expansion to the watcher. Literal names like ~team.json need the caller's cwd.
+  return !value.startsWith('~') || expandHome(value) === value;
+}
+
+function resolveRelativeTranscriptConfigArgs(extraArgs: string[]): string[] {
+  const forwarded: string[] = [];
+  for (let index = 0; index < extraArgs.length; index++) {
+    const arg = extraArgs[index];
+    if (arg === '--config') {
+      const next = extraArgs[index + 1];
+      if (next && !next.startsWith('--') && isRelativeTranscriptConfigPath(next)) {
+        forwarded.push(arg, resolve(process.cwd(), next));
+        index += 1;
+        continue;
+      }
+      forwarded.push(arg);
+      continue;
+    }
+    if (arg.startsWith('--config=')) {
+      const value = arg.slice('--config='.length);
+      if (isRelativeTranscriptConfigPath(value)) {
+        forwarded.push(`--config=${resolve(process.cwd(), value)}`);
+        continue;
+      }
+      forwarded.push(arg);
+      continue;
+    }
+    forwarded.push(arg);
+  }
+  return forwarded;
+}
+
+export function runTranscriptWatchCommand(extraArgs: string[] = []): void {
   const pluginRoot = pluginRootOrExit();
   const bunPath = resolveBunOrExit();
+  const watchArgs = ['watch', ...resolveRelativeTranscriptConfigArgs(extraArgs)];
 
   const transcriptWatcherPath = join(pluginRoot, 'scripts', 'transcript-watcher.cjs');
 
   if (!existsSync(transcriptWatcherPath)) {
-    spawnBunWorkerCommand('transcript', ['watch']);
+    spawnBunWorkerCommand('transcript', watchArgs);
     return;
   }
 
-  spawnPlugin(bunPath, [transcriptWatcherPath, 'watch'], pluginRoot, 'transcript watcher');
+  spawnPlugin(bunPath, [transcriptWatcherPath, ...watchArgs], pluginRoot, 'transcript watcher');
 }
 
 // The worker script runs from the plugin root, so the directory the user ran
@@ -339,4 +389,16 @@ export function runTranscriptWatchCommand(): void {
 // with --source, which resolves against this directory.
 export function runMemoryIngestCommand(extraArgs: string[] = []): void {
   spawnBunWorkerCommand('memory', ['ingest', '--cwd', process.cwd(), ...extraArgs]);
+}
+
+export function runObserverGapsCommand(extraArgs: string[] = []): void {
+  spawnBunWorkerCommand('observer', ['gaps', ...extraArgs]);
+}
+
+export function runObserverSubcommand(subcommand: 'gaps' | 'recover' | 'dream' | 'backfill-titans', extraArgs: string[] = []): void {
+  if (subcommand === 'dream' || subcommand === 'backfill-titans') {
+    // Like import chats, use the matching CLI bundle and preserve the checkout's exclusion scope.
+    return spawnPlugin(resolveBunOrExit(), [packagePluginScriptPath('worker-service.cjs'), 'observer', subcommand, ...extraArgs], process.cwd());
+  }
+  spawnBunWorkerCommand('observer', [subcommand, ...extraArgs]);
 }

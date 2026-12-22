@@ -1,6 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it, setSystemTime } from 'bun:test';
-import { setLocale } from '../src/ui/i18n/core';
-import { clockTime, displayTime, todayWords } from '../src/ui/my-work/src/lib/display-time';
+import { setLocale, type Locale } from '../src/ui/i18n/core';
+import { clockTime, displayRecordedDate, displayTime, todayWords } from '../src/ui/my-work/src/lib/display-time';
+import { datedHeading, storyHeadingInReaderClock } from '../src/ui/my-work/src/live/build-story';
+import { joinNames } from '../src/ui/my-work/src/setup/format';
+import { formatDayLabel } from '../src/ui/viewer/utils/formatters';
 
 /**
  * The instant this process's clock reads while displayTime words a fixed instant (it takes no `now`; it reads
@@ -87,6 +90,104 @@ describe('displayTime', () => {
     expect(displayTime(date.toISOString())).toBe('3 нояб., 15:45');
     expect(displayTime(date.toISOString())).toBe(clockTime(date.toISOString())!.short);
   });
+
+  it('words relative days and times in Japanese', () => {
+    setLocale('ja');
+    expect(displayTime('Today 3:05 pm')).toBe('今日 15:05');
+    expect(displayTime('Yesterday 9:05am')).toBe('昨日 09:05');
+    expect(displayTime('12:00 am')).toBe('00:00');
+    expect(displayTime('Nov 3, 3:05 pm')).toBe('11月3日 15:05');
+  });
+
+  const rangeLocales = ['ja', 'zh-CN', 'ko', 'fr', 'pt-BR', 'ru', 'tr'] as const;
+  const rangeInputs = ['Nov 9-10', 'Nov 9–10', 'Nov 9 - 10', 'Nov 9 – 10'];
+  const nov9 = new Date(2024, 10, 9);
+  const nov10 = new Date(2024, 10, 10);
+
+  function expectLocalizedRange(actual: string, locale: Locale, month: string, start: Date, end: Date) {
+    const dates = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric' });
+    expect(actual).toBe(dates.formatRange(start, end));
+
+    // An interval can use padded days and a different month form or order from a single date.
+    const parts = dates.formatRangeToParts(start, end);
+    expect(actual).toBe(parts.map(part => part.value).join(''));
+    const days = parts.filter(part => part.type === 'day');
+    expect(days).toHaveLength(2);
+    expect(Number(days.find(part => part.source === 'startRange')?.value)).toBe(start.getDate());
+    expect(Number(days.find(part => part.source === 'endRange')?.value)).toBe(end.getDate());
+
+    expect(actual).not.toContain(month);
+    const single = dates.format(start);
+    for (const separator of ['-', '–', ' - ', ' – ']) {
+      expect(actual).not.toBe(`${single}${separator}${end.getDate()}`);
+    }
+  }
+
+  it('localizes entire same-month day ranges across locales without mixed-language fragments', () => {
+    for (const locale of rangeLocales) {
+      setLocale(locale);
+      for (const input of rangeInputs) {
+        expectLocalizedRange(displayTime(input), locale, 'Nov', nov9, nov10);
+      }
+    }
+
+    setLocale('ja');
+    expectLocalizedRange(displayTime('Feb 28-29'), 'ja', 'Feb', new Date(2024, 1, 28), new Date(2024, 1, 29));
+  });
+
+  it('keeps English ranges as written, including the Build story page’s first entry', () => {
+    setLocale('en');
+    for (const input of rangeInputs) expect(displayTime(input)).toBe(input);
+    const { date } = datedHeading('Nov 13-14: first entry');
+    expect(displayRecordedDate(date!, '2026-11-17T02:12:00Z')).toBe('Nov 13-14');
+  });
+
+  it('localizes same-month build story heading ranges through displayRecordedDate', () => {
+    const writtenAtIso = '2026-11-17T02:12:00Z';
+    for (const input of rangeInputs) {
+      const { date, title } = datedHeading(`${input}: ponytail test-suite review`);
+      expect(date).toBe(input);
+      expect(title).toBe('ponytail test-suite review');
+      setLocale('en');
+      expect(displayRecordedDate(date!, writtenAtIso)).toBe(input);
+      for (const locale of rangeLocales) {
+        setLocale(locale);
+        expectLocalizedRange(displayRecordedDate(date!, writtenAtIso), locale, 'Nov', nov9, nov10);
+      }
+    }
+  });
+
+  it('preserves unrelated headings, cross-month ranges, clock separators, and invalid ranges', () => {
+    const writtenAtIso = '2026-11-17T02:12:00Z';
+    const pinnedNow = Date.parse(PINNED_NOW);
+    const instant = new Date('2026-11-17T01:13:00Z');
+    const utcHeading = storyHeadingInReaderClock('Nov 17 01:13', writtenAtIso, pinnedNow);
+    expect(utcHeading).not.toBeNull();
+
+    for (const [locale, join] of [['ja', ' '], ['fr', ', ']] as const) {
+      setLocale(locale);
+      const day = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric' });
+      const clock = new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit', hour12: false });
+      const expected = `${day.format(instant)}${join}${clock.format(instant)}`;
+      expect(displayTime(utcHeading!)).toBe(expected);
+      const recorded = displayRecordedDate('Nov 17 01:13', writtenAtIso, pinnedNow);
+      expect(recorded).toBe(expected);
+      expect(recorded).toMatch(/\d{2}:\d{2}/);
+      expect(displayRecordedDate('Nov 15', writtenAtIso, pinnedNow)).toBe(day.format(new Date(2024, 10, 15)));
+      expect(displayRecordedDate('Oct 5-Nov 9', writtenAtIso, pinnedNow)).toBe(`${day.format(new Date(2024, 9, 5))}-${day.format(nov9)}`);
+      expect(displayTime('Nov 9 - 10:05 pm')).toBe(`${day.format(nov9)} - 22:05`);
+
+      // Reversed or impossible calendar ranges never throw and are never half-translated.
+      for (const invalid of ['Nov 10-9', 'Nov 9-31', 'Nov 0-10', 'Feb 28-30', 'Nov 9-2026']) {
+        expect(displayTime(invalid)).toBe(invalid);
+      }
+      expect(displayTime('')).toBe('');
+      expect(displayTime('not yet confirmed')).toBe('not yet confirmed');
+    }
+
+    setLocale('en');
+    expect(displayRecordedDate('Oct 5-Nov 9', writtenAtIso, pinnedNow)).toBe('Oct 5-Nov 9');
+  });
 });
 
 // G9 and plan rule 9: a recorded instant reads in the person's own clock, short, with the full stamp for its tooltip.
@@ -125,6 +226,16 @@ describe('clockTime', () => {
     setLocale('ko');
     expect(clockTime(iso, evening.getTime())?.short).toBe(new Intl.DateTimeFormat('ko', { hour: 'numeric', minute: '2-digit', hour12: true }).format(evening));
     expect(clockTime(iso, evening.getTime())?.short.startsWith('오후')).toBe(true);
+  });
+
+  it('reads recorded instants with a Japanese day label and a 24-hour clock', () => {
+    setLocale('ja');
+    const date = new Date(2026, 11, 6, 15, 5);
+    const tomorrow = new Date(2026, 11, 7, 9, 0);
+    expect(clockTime(date.toISOString(), date.getTime())?.short).toBe('15:05');
+    expect(clockTime(date.toISOString(), tomorrow.getTime())?.short).toBe('12月6日 15:05');
+    expect(formatDayLabel(date.getTime(), date.getTime())).toBe('今日 · 12月6日');
+    expect(formatDayLabel(date.getTime(), tomorrow.getTime())).toBe('昨日 · 12月6日');
   });
 
   it('adds the year to a day that is not this year’s, so last year’s time never reads as this year’s', () => {
@@ -182,4 +293,15 @@ describe('todayWords', () => {
     expect(french.short).not.toContain('Sat');
     expect(french.iso).toBe('2026-11-28');
   });
+
+  it('puts the Japanese weekday in full-width parentheses', () => {
+    setLocale('ja');
+    expect(todayWords(lateSaturday)).toEqual({ short: '11月28日（土）', iso: '2026-11-28' });
+  });
+});
+
+it('joins Japanese agent names with ideographic commas', () => {
+  expect(joinNames(['Claude Code', 'Codex', 'Gemini CLI'], 'ja')).toBe('Claude Code、Codex、Gemini CLI');
+  expect(joinNames(['Claude Code'], 'ja')).toBe('Claude Code');
+  expect(joinNames([], 'ja')).toBe('');
 });

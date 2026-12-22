@@ -9,6 +9,7 @@ import {
   migrateServerApiKeyScopes,
   revokeServerApiKey,
   verifyServerApiKey,
+  verifyServerApiKeyAsync,
   DEFAULT_LOCAL_API_KEY_SCOPES,
 } from '../../src/server/auth/sqlite-api-key-service.js';
 import { requireServerAuth } from '../../src/server/middleware/auth.js';
@@ -81,6 +82,13 @@ describe('server API key auth', () => {
     expect(verifyServerApiKey(db, rawKey, ['memories:read'])?.record.id).toBe(record.id);
   });
 
+  it('accepts a legacy digest computed outside this code, and only for its own key', () => {
+    // printf '%s' 'cmem_key-saved-before-2541' | shasum -a 256
+    const savedByAnOlderInstall = '8afb25f742f4706107a46021311eb00a3a7d6dfc9ec40d01b199b0b1e4611535';
+    expect(verifyRawKeyAgainstStoredHash('cmem_key-saved-before-2541', savedByAnOlderInstall)).toBe(true);
+    expect(verifyRawKeyAgainstStoredHash('cmem_key-saved-before-2542', savedByAnOlderInstall)).toBe(false);
+  });
+
   it('defaults new keys to read+write scopes matching the v1 routes (#2428)', () => {
     const created = createServerApiKey(db, { name: 'default-scope-key' });
     expect(created.record.scopes).toEqual([...DEFAULT_LOCAL_API_KEY_SCOPES]);
@@ -108,6 +116,18 @@ describe('server API key auth', () => {
     // Now it works.
     expect(verifyServerApiKey(db, rawKey, ['memories:read'])).not.toBeNull();
     expect(verifyServerApiKey(db, rawKey, ['memories:write'])).not.toBeNull();
+  });
+
+  it('a scopes column that is not a JSON array grants nothing, on both verify paths (#7200)', async () => {
+    const created = createServerApiKey(db, { name: 'damaged', scopes: ['memories:write'] });
+    const store = (scopes: string) => db.prepare('UPDATE api_keys SET scopes = ? WHERE id = ?').run(scopes, created.record.id);
+    for (const scopes of ['*', '"*"', 'memories:write', '"memories:write"', '{"0":"*"}', '["memories:write"']) {
+      store(scopes);
+      expect(verifyServerApiKey(db, created.rawKey, ['memories:write'])).toBeNull();
+      expect(await verifyServerApiKeyAsync(db, created.rawKey, ['memories:write'])).toBeNull();
+    }
+    store('["memories:write"]');
+    expect(verifyServerApiKey(db, created.rawKey, ['memories:write'])?.scopes).toEqual(['memories:write']);
   });
 
   it('verifies required scopes and rejects revoked keys', () => {
@@ -147,6 +167,28 @@ describe('server API key auth', () => {
     expect(result.ctx).toMatchObject({ mode: 'local-dev', scopes: ['local-dev'] });
   });
 
+  // The bypass is a dev-mode identity (mode: 'local-dev', team-pinned by
+  // downstream checks), gated by mode + opt-in + loopback peer/Host — it is
+  // not a scope and satisfies route requirements by design. What must never
+  // pass is the omission hole in the other direction: an unscoped *key*.
+  it('middleware still honors the loopback bypass on a scoped route in local-dev mode', async () => {
+    const result = await runAuth(
+      { authMode: 'local-dev', allowLocalDevBypass: true, requiredScopes: ['memories:read'] },
+      { headers: { host: '127.0.0.1:37777' } },
+    );
+    expect(result.nexted).toBe(true);
+    expect(result.ctx).toMatchObject({ mode: 'local-dev', scopes: ['local-dev'] });
+  });
+
+  it('middleware refuses a bearer key with no required scopes satisfied', async () => {
+    const created = createServerApiKey(db, { name: 'Unscoped key', scopes: [] });
+    const result = await runAuth({ authMode: 'api-key' }, {
+      ip: '10.0.0.5', headers: { authorization: `Bearer ${created.rawKey}` },
+    });
+    expect(result.nexted).toBe(false);
+    expect(result.status).toBe(403);
+  });
+
   it('middleware requires explicit opt-in before local-dev bypass is honored', async () => {
     const result = await runAuth({ authMode: 'local-dev' }, { headers: { host: 'localhost:37777' } });
     expect(result.nexted).toBe(false);
@@ -159,6 +201,33 @@ describe('server API key auth', () => {
     });
     expect(result.nexted).toBe(false);
     expect(result.status).toBe(401);
+  });
+
+  it('middleware blocks local-dev bypass for a non-loopback peer, whatever Host it sends', async () => {
+    const result = await runAuth({ authMode: 'local-dev', allowLocalDevBypass: true }, {
+      ip: '10.0.0.5', headers: { host: 'localhost:37777' },
+    });
+    expect(result.nexted).toBe(false);
+    expect(result.status).toBe(401);
+  });
+
+  it('middleware blocks local-dev bypass when only the Host header is not loopback', async () => {
+    const result = await runAuth({ authMode: 'local-dev', allowLocalDevBypass: true }, {
+      headers: { host: 'claude-mem.example.com' },
+    });
+    expect(result.nexted).toBe(false);
+    expect(result.status).toBe(401);
+  });
+
+  it.each([
+    ['Authorization', { authorization: 'Bearer cmem_wrong-key' }],
+    ['X-Api-Key', { 'x-api-key': 'cmem_wrong-key' }],
+  ])('middleware checks a key sent in %s instead of granting the local-dev bypass', async (_header, keyHeader) => {
+    const result = await runAuth({ authMode: 'local-dev', allowLocalDevBypass: true }, {
+      headers: { host: 'localhost:37777', ...keyHeader },
+    });
+    expect(result.nexted).toBe(false);
+    expect(result.status).toBe(403);
   });
 
   it('middleware accepts bracketed IPv6 loopback host headers in explicit local-dev mode', async () => {

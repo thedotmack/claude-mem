@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { createServer, type Server } from 'node:http';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ChatWindowBatcher, type BatcherAction } from '../../src/integrations/imessage-observer/batcher';
-import { GroupChatObserver, projectNameFor, slugify } from '../../src/integrations/imessage-observer/observer';
+import { GroupChatObserver, projectNameFor, readState, slugify } from '../../src/integrations/imessage-observer/observer';
 import type { WindowUsage } from '../../src/integrations/imessage-observer/worker-sink';
 import { ReplaySource } from '../../src/integrations/imessage-observer/replay-source';
 import { cleanMessageText, formatTranscript, normalizeNames, personLabel } from '../../src/integrations/imessage-observer/transcript';
@@ -98,6 +98,15 @@ describe('ChatWindowBatcher', () => {
       'my code is <private>4821</private> ok',
       'liked "my code is ok"',
     ]);
+  });
+
+  it('keeps whole characters when a tapback quote is shortened', () => {
+    const batcher = new ChatWindowBatcher();
+    // 76 letters, then an emoji whose two UTF-16 halves straddle the 77-unit cut.
+    batcher.add(message('a', t0, `${'a'.repeat(76)}😀 and the rest of a long message`));
+    batcher.add({ type: 'reaction', chatGuid: 'any;+;g', messageGuid: 'a', sender: '+15551230002', isFromMe: false, reaction: 'like', occurredAt: new Date(t0 + 1000) });
+    const [window] = windows(batcher.tick(t0 + 20 * MIN));
+    expect(window!.entries[1]!.text).toBe(`liked "${'a'.repeat(76)}..."`);
   });
 
   it('starts the window clock again when an unsend empties the window', () => {
@@ -592,5 +601,46 @@ describe('imessage setup', () => {
     expect(pickSetupMode({ ...none, envProject: true })).toBe('project');
     expect(pickSetupMode({ ...none, envLine: true })).toBe('line');
     expect(pickSetupMode(none)).toBeNull();
+  });
+});
+
+describe('observer state', () => {
+  it('quarantines a corrupt state file instead of dropping the chat map silently', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'imessage-state-'));
+    try {
+      const statePath = join(dir, 'state.json');
+      writeFileSync(statePath, '{not json');
+      const warnings: string[] = [];
+      const state = readState(statePath, { info: () => {}, warn: (message: string) => { warnings.push(message); } });
+      expect(state).toEqual({ chats: {} });
+      expect(readdirSync(dir).filter(name => name.startsWith('state.json.corrupt-'))).toHaveLength(1);
+      expect(warnings).toHaveLength(1);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('quarantines valid JSON that is not a chat map', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'imessage-state-'));
+    try {
+      const statePath = join(dir, 'state.json');
+      writeFileSync(statePath, '[]');
+      const warnings: string[] = [];
+      const state = readState(statePath, { info: () => {}, warn: (message: string) => { warnings.push(message); } });
+      expect(state).toEqual({ chats: {} });
+      expect(readdirSync(dir).filter(name => name.startsWith('state.json.corrupt-'))).toHaveLength(1);
+      expect(warnings).toHaveLength(1);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('reads a valid chat map without quarantining it', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'imessage-state-'));
+    try {
+      const statePath = join(dir, 'state.json');
+      const chats = { 'chat-guid': { project: 'imessage-friends-abc123', name: 'Friends' } };
+      writeFileSync(statePath, JSON.stringify({ chats }));
+      const warnings: string[] = [];
+      expect(readState(statePath, { info: () => {}, warn: (message: string) => { warnings.push(message); } })).toEqual({ chats });
+      expect(readdirSync(dir)).toEqual(['state.json']);
+      expect(warnings).toHaveLength(0);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

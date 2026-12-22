@@ -1,7 +1,13 @@
 import { EventEmitter } from 'events';
 import type { PendingMessage, PendingMessageWithId } from '../worker-types.js';
 import { logger } from '../../utils/logger.js';
-import { LIVE_OBSERVER_MAX_AGE_MS, LIVE_OBSERVER_MAX_SESSION_MESSAGES, LIVE_OBSERVER_MAX_TOTAL_MESSAGES } from '../../shared/observer-work-policy.js';
+import {
+  LIVE_OBSERVER_MAX_AGE_MS,
+  LIVE_OBSERVER_MAX_SESSION_MESSAGES,
+  LIVE_OBSERVER_MAX_TOTAL_MESSAGES,
+  type LiveObserverInputLossSnapshot,
+  type ObserverInputLossKind,
+} from '../../shared/observer-work-policy.js';
 
 export const IDLE_TIMEOUT_MS = 3 * 60 * 1000;
 
@@ -11,6 +17,13 @@ export const IDLE_TIMEOUT_MS = 3 * 60 * 1000;
  * cadence instead of only after the full idle timeout (#5376).
  */
 const IDLE_WAIT_SLICE_MS = 1_000;
+
+/**
+ * A full buffer drops events by design, and the drop log is the only trace
+ * at the moment of loss (#7320): warn, naming which cap filled, at most once
+ * per interval per binding cap so a saturated buffer cannot flood the log.
+ */
+const FULL_BUFFER_WARN_INTERVAL_MS = 60_000;
 
 interface BufferedMessage {
   id: number;
@@ -28,6 +41,10 @@ interface BufferedMessage {
   parkedClientAttemptId?: string;
   enqueuedAt: number;
   bufferedAt: number;
+}
+
+function isLiveMessage(message: BufferedMessage, cutoff: number): boolean {
+  return message.claimed || message.bufferedAt > cutoff;
 }
 
 export interface DrainOptions {
@@ -70,21 +87,51 @@ export class SessionMessageBuffer {
   private readonly events = new Map<number, EventEmitter>();
   private readonly seenToolUseIds = new Map<number, Set<string>>();
   private nextId = 1;
-  /** Inputs discarded by expiry over this worker's lifetime (#6391). */
-  private expiredInputCount = 0;
-  /** Parked inputs evicted to make room for live ones over this worker's lifetime. */
-  private evictedParkedInputCount = 0;
+  /** Live-input losses over this worker's lifetime, by kind. */
+  private inputLossCounts: Record<ObserverInputLossKind, number> = {
+    expired: 0,
+    evicted_parked: 0,
+    full_buffer: 0,
+    discarded: 0,
+  };
+  /** The kind and instant of the most recent loss, not of the last flush. */
+  private lastInputLoss: { kind: ObserverInputLossKind; at: number } | null = null;
+  /** When each binding cap last warned about a full-buffer drop (#7320). */
+  private readonly lastFullBufferWarnAtByLimit = new Map<'session' | 'total' | 'session+total', number>();
 
   constructor(private readonly onMutate?: () => void) {}
 
   /** Total live inputs discarded by expiry, for the worker's status output. */
   getExpiredInputCount(): number {
-    return this.expiredInputCount;
+    return this.inputLossCounts.expired;
   }
 
   /** Total parked inputs evicted to make room for live ones, for the worker's status output. */
   getEvictedParkedInputCount(): number {
-    return this.evictedParkedInputCount;
+    return this.inputLossCounts.evicted_parked;
+  }
+
+  /** Live inputs rejected because the buffer was full over this worker's lifetime. */
+  getSkippedFullBufferInputCount(): number {
+    return this.inputLossCounts.full_buffer;
+  }
+
+  /** Live inputs explicitly discarded over this worker's lifetime. */
+  getDiscardedInputCount(): number {
+    return this.inputLossCounts.discarded;
+  }
+
+  /** The most recent loss kind and instant, or null when nothing was lost. */
+  getLastInputLoss(): { kind: ObserverInputLossKind; at: number } | null {
+    return this.lastInputLoss ? { ...this.lastInputLoss } : null;
+  }
+
+  /** A copy of every loss counter and the last loss, taken without a prune. */
+  getInputLossSnapshot(): LiveObserverInputLossSnapshot {
+    return {
+      counts: { ...this.inputLossCounts },
+      last: this.lastInputLoss ? { ...this.lastInputLoss } : null,
+    };
   }
 
   /**
@@ -112,9 +159,12 @@ export class SessionMessageBuffer {
     // up their slots (oldest first) to a live input that has room.
     const sessionLiveCount = (this.buffers.get(sessionDbId) ?? [])
       .filter(message => !message.parked).length;
+    const totalLiveCount = this.liveBufferedCount();
     if (sessionLiveCount >= LIVE_OBSERVER_MAX_SESSION_MESSAGES
-      || this.liveBufferedCount() >= LIVE_OBSERVER_MAX_TOTAL_MESSAGES) {
-      logger.debug('QUEUE', 'Live observer buffer full; skipping event', { sessionId: sessionDbId });
+      || totalLiveCount >= LIVE_OBSERVER_MAX_TOTAL_MESSAGES) {
+      this.warnFullBufferDrop(sessionDbId, sessionLiveCount, totalLiveCount);
+      this.recordInputLoss('full_buffer', 1);
+      this.onMutate?.();
       return 0;
     }
     this.evictParkedForRoom(sessionDbId);
@@ -125,6 +175,32 @@ export class SessionMessageBuffer {
     this.onMutate?.();
     this.signal(sessionDbId);
     return id;
+  }
+
+  /**
+   * Warn that a live input was dropped at a hard cap, naming which cap
+   * filled (per-session, total, or both) with the current depths (#7320).
+   * Rate-limited to one line per binding cap per interval, tracked per cap so
+   * drops that alternate between caps cannot bypass the limit, so sustained
+   * loss stays visible without one log line per dropped event. The drop itself is still counted per event
+   * via recordInputLoss for the status API.
+   */
+  private warnFullBufferDrop(sessionDbId: number, sessionLiveCount: number, totalLiveCount: number): void {
+    const sessionFull = sessionLiveCount >= LIVE_OBSERVER_MAX_SESSION_MESSAGES;
+    const totalFull = totalLiveCount >= LIVE_OBSERVER_MAX_TOTAL_MESSAGES;
+    const limit = sessionFull && totalFull ? 'session+total' : sessionFull ? 'session' : 'total';
+    const now = Date.now();
+    const lastWarnAt = this.lastFullBufferWarnAtByLimit.get(limit);
+    if (lastWarnAt !== undefined && now - lastWarnAt < FULL_BUFFER_WARN_INTERVAL_MS) return;
+    this.lastFullBufferWarnAtByLimit.set(limit, now);
+    logger.warn('QUEUE', 'Live observer buffer full; dropping events until it drains', {
+      sessionId: sessionDbId,
+      limit,
+      sessionBuffered: sessionLiveCount,
+      totalBuffered: totalLiveCount,
+      sessionCap: LIVE_OBSERVER_MAX_SESSION_MESSAGES,
+      totalCap: LIVE_OBSERVER_MAX_TOTAL_MESSAGES,
+    });
   }
 
   /** Remove a stored message by id. Returns 1 if found, 0 otherwise. */
@@ -186,12 +262,14 @@ export class SessionMessageBuffer {
 
   /** Drop everything buffered for a session. */
   clear(sessionDbId: number): number {
+    const live = this.getPendingCount(sessionDbId);
     const cleared = this.buffers.get(sessionDbId)?.length ?? 0;
     this.buffers.delete(sessionDbId);
     // Mirror dispose(): drop the dedup set too. Otherwise a clear() not followed
     // by dispose() leaves seenToolUseIds intact, so a later enqueue carrying a
     // previously-seen toolUseId is silently suppressed (returns 0) and lost.
     this.seenToolUseIds.delete(sessionDbId);
+    this.recordInputLoss('discarded', live);
     if (cleared > 0) {
       this.onMutate?.();
     }
@@ -204,8 +282,10 @@ export class SessionMessageBuffer {
    * again by a later hook or transcript replay (#5405).
    */
   discardKeepingDedup(sessionDbId: number): number {
+    const live = this.getPendingCount(sessionDbId);
     const discarded = this.buffers.get(sessionDbId)?.length ?? 0;
     this.buffers.delete(sessionDbId);
+    this.recordInputLoss('discarded', live);
     if (discarded > 0) this.onMutate?.();
     return discarded;
   }
@@ -216,6 +296,8 @@ export class SessionMessageBuffer {
    * authorize another send of a completed, parked, or discarded event.
    */
   clearUnclaimed(sessionDbId: number): number {
+    if (!this.buffers.has(sessionDbId)) return 0;
+    const before = this.getPendingCount(sessionDbId);
     const list = this.buffers.get(sessionDbId);
     if (!list) return 0;
     const kept = list.filter(message => message.claimed);
@@ -228,22 +310,57 @@ export class SessionMessageBuffer {
     } else {
       this.buffers.set(sessionDbId, kept);
     }
+    const after = this.getPendingCount(sessionDbId);
+    this.recordInputLoss('discarded', before - after);
     this.onMutate?.();
     return cleared;
   }
 
+  /**
+   * Drop only live inputs that no generator has claimed, keeping the dedup set,
+   * the claimed in-flight work, and parked batches. Used on shutdown timeout so
+   * the generator can still confirm or store what it already holds and
+   * deleteSession can still log the parked batches.
+   */
+  discardUnclaimedLiveKeepingDedup(sessionDbId: number): number {
+    this.pruneExpired();
+    const list = this.buffers.get(sessionDbId);
+    if (!list) return 0;
+    const kept = list.filter(message => message.claimed || message.parked);
+    const removed = list.length - kept.length;
+    if (removed === 0) return 0;
+    if (kept.length === 0) {
+      this.buffers.delete(sessionDbId);
+    } else {
+      this.buffers.set(sessionDbId, kept);
+    }
+    this.recordInputLoss('discarded', removed);
+    this.onMutate?.();
+    return removed;
+  }
+
   /** Forget a session entirely (buffer, dedup set, event emitter). */
   dispose(sessionDbId: number): void {
+    const live = this.getPendingCount(sessionDbId);
     this.buffers.delete(sessionDbId);
     this.seenToolUseIds.delete(sessionDbId);
     this.events.get(sessionDbId)?.removeAllListeners();
     this.events.delete(sessionDbId);
+    this.recordInputLoss('discarded', live);
+    if (live > 0) this.onMutate?.();
   }
 
   /** Messages still to be sent: parked ones are excluded, nothing will send them. */
   getPendingCount(sessionDbId: number): number {
     this.pruneExpired();
     return (this.buffers.get(sessionDbId) ?? []).filter(m => !m.parked).length;
+  }
+
+  /** Read connection evidence without pruning or mutating live work. */
+  peekPendingCount(sessionDbId: number): number {
+    const cutoff = Date.now() - LIVE_OBSERVER_MAX_AGE_MS;
+    return (this.buffers.get(sessionDbId) ?? [])
+      .filter(message => !message.parked && isLiveMessage(message, cutoff)).length;
   }
 
   getTotalDepth(): number {
@@ -393,11 +510,11 @@ export class SessionMessageBuffer {
       const kept = list.filter(message => !evicted.has(message));
       if (kept.length !== list.length) this.buffers.set(id, kept);
     }
-    this.evictedParkedInputCount += evicted.size;
+    this.recordInputLoss('evicted_parked', evicted.size);
     logger.warn('QUEUE', 'Evicted parked observer inputs to make room for live input; they were never resent', {
       sessionId: sessionDbId,
       evicted: evicted.size,
-      total: this.evictedParkedInputCount,
+      total: this.inputLossCounts.evicted_parked,
     });
     this.onMutate?.();
   }
@@ -418,20 +535,26 @@ export class SessionMessageBuffer {
     const cutoff = Date.now() - LIVE_OBSERVER_MAX_AGE_MS;
     let skipped = 0;
     for (const [sessionDbId, list] of this.buffers) {
-      const live = list.filter(message => message.claimed || message.bufferedAt > cutoff);
+      const live = list.filter(message => isLiveMessage(message, cutoff));
       skipped += list.length - live.length;
       if (live.length !== list.length) this.buffers.set(sessionDbId, live);
     }
     if (skipped > 0) {
       // No replay is scheduled: the input is gone, so the only thing this can
       // still do is make the loss visible (#6391).
-      this.expiredInputCount += skipped;
+      this.recordInputLoss('expired', skipped);
       logger.warn('QUEUE', 'Skipped expired live observer inputs; no replay scheduled', {
         skipped,
-        total: this.expiredInputCount,
+        total: this.inputLossCounts.expired,
       });
       this.onMutate?.();
     }
+  }
+
+  private recordInputLoss(kind: ObserverInputLossKind, count: number): void {
+    if (count <= 0) return;
+    this.inputLossCounts[kind] += count;
+    this.lastInputLoss = { kind, at: Date.now() };
   }
 
   private waitForMessage(sessionDbId: number, signal: AbortSignal, timeoutMs: number): Promise<boolean> {

@@ -13,3 +13,9 @@ export function viewerBaseUrl(port: number | string, configuredPublicUrl: string
   const publicUrl = (process.env.CLAUDE_MEM_PUBLIC_URL ?? configuredPublicUrl ?? '').trim();
   return publicUrl ? publicUrl.replace(/\/+$/, '') : `http://localhost:${port}`;
 }
+
+const LOOPBACK_VIEWER_HOSTS: readonly string[] = ['localhost', '127.0.0.1', '[::1]'];
+
+export function isLoopbackHttpOrigin({ protocol, hostname }: Pick<URL, 'protocol' | 'hostname'>): boolean {
+  return protocol === 'http:' && LOOPBACK_VIEWER_HOSTS.includes(hostname);
+}

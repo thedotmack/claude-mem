@@ -1,7 +1,7 @@
 import { describe, it, expect, mock, afterEach, afterAll, beforeEach } from 'bun:test';
 import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync, symlinkSync } from 'fs';
 import path, { join } from 'path';
-import { tmpdir } from 'os';
+import { homedir, tmpdir } from 'os';
 
 // Snapshot the real modules BEFORE mock.module mutates the live namespace, then
 // re-register them in afterAll. bun's mock.module is process-global and
@@ -56,6 +56,7 @@ import {
   updateFolderClaudeMdFiles,
   getTargetFilename
 } from '../../src/utils/claude-md-utils.js';
+import { USER_SETTINGS_PATH } from '../../src/shared/paths.js';
 
 let tempDir: string;
 const originalFetch = global.fetch;
@@ -227,13 +228,27 @@ describe('formatTimelineForClaudeMd', () => {
     // `|` inside the title is part of the cell, not a column separator.
     const input = `| #7 | 3:00 PM | 🔵 | Parse a | b union types | ~120 | - |
 | #8 | ″ | 🔵 | Default with a || b fallback | ~90 | - |
-| #S9 | 3:05 PM | 🎯 | run ls | grep foo | - | - |`;
+| #S9 | 3:05 PM | 🎯 | run ls | grep foo | - | - |
+| #S13 | 3:05 PM | 🎯 | Show name | ~25 | - |
+
+| ID | Time | T | Title | Read | Work |
+|-----|------|---|-------|------|------|
+| #10 | 3:06 PM | 🔵 | Compare old | ~25 | new | ~130 | 🔍 350 |
+| #S11 | 3:08 PM | 🎯 | Show name | - | value | - | - |
+
+| ID | Time | T | Title | Read |
+|----|------|---|-------|------|
+| #S12 | 3:09 PM | 🎯 | Estimate | ~25 | - |`;
 
     const result = formatTimelineForClaudeMd(input);
 
     expect(result).toContain('| #7 | 3:00 PM | 🔵 | Parse a | b union types | ~120 |');
     expect(result).toContain('| #8 | " | 🔵 | Default with a || b fallback | ~90 |');
     expect(result).toContain('| #S9 | 3:05 PM | 🎯 | run ls | grep foo | - |');
+    expect(result).toContain('| #S13 | " | 🎯 | Show name | ~25 | - |');
+    expect(result).toContain('| #10 | 3:06 PM | 🔵 | Compare old | ~25 | new | ~130 |');
+    expect(result).toContain('| #S11 | 3:08 PM | 🎯 | Show name | - | value | - |');
+    expect(result).toContain('| #S12 | 3:09 PM | 🎯 | Estimate | ~25 | - |');
   });
 });
 
@@ -893,6 +908,61 @@ describe('skeleton CLAUDE.md deny-list (#2400)', () => {
   });
 });
 
+describe('folder list settings saved in settings.json', () => {
+  const KEYS = ['CLAUDE_MEM_FOLDER_MD_EXCLUDE', 'CLAUDE_MEM_FOLDER_MD_SKELETON_DENYLIST'] as const;
+  let savedSettings: string | null;
+  const savedEnv: Record<string, string | undefined> = {};
+
+  beforeEach(() => {
+    savedSettings = existsSync(USER_SETTINGS_PATH) ? readFileSync(USER_SETTINGS_PATH, 'utf-8') : null;
+    for (const key of KEYS) {
+      savedEnv[key] = process.env[key];
+      delete process.env[key];
+    }
+  });
+
+  afterEach(() => {
+    if (savedSettings === null) rmSync(USER_SETTINGS_PATH, { force: true });
+    else writeFileSync(USER_SETTINGS_PATH, savedSettings, 'utf-8');
+    for (const key of KEYS) {
+      if (savedEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = savedEnv[key];
+    }
+  });
+
+  // settings.json is hand-edited JSON, so a list may be saved as a list or as its JSON text.
+  it.each<[string, (folder: string) => unknown]>([
+    ['a JSON list', folder => [folder]],
+    ['the JSON text of a list', folder => JSON.stringify([folder])],
+  ])('CLAUDE_MEM_FOLDER_MD_EXCLUDE written as %s excludes the folder', async (_form, value) => {
+    const folderPath = join(tempDir, 'XcodeApp');
+    writeFileSync(USER_SETTINGS_PATH, JSON.stringify({ CLAUDE_MEM_FOLDER_MD_EXCLUDE: value(folderPath) }), 'utf-8');
+    const fetchMock = mock(() => Promise.resolve({ ok: true } as Response));
+    global.fetch = fetchMock;
+
+    await updateFolderClaudeMdFiles([join(folderPath, 'ContentView.swift')], 'test-project', tempDir);
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(existsSync(join(folderPath, 'CLAUDE.md'))).toBe(false);
+  });
+
+  it('CLAUDE_MEM_FOLDER_MD_SKELETON_DENYLIST written as a JSON list keeps a skeleton out', async () => {
+    writeFileSync(USER_SETTINGS_PATH, JSON.stringify({ CLAUDE_MEM_FOLDER_MD_SKELETON_DENYLIST: ['**/transient'] }), 'utf-8');
+    const folderPath = join(tempDir, 'transient');
+    mkdirSync(folderPath, { recursive: true });
+    const claudeMdPath = join(folderPath, 'CLAUDE.md');
+    writeFileSync(claudeMdPath, 'USER CONTENT');
+    global.fetch = mock(() => Promise.resolve({
+      ok: true,
+      json: () => Promise.resolve({ content: [{ text: 'no observation rows here' }] }),
+    } as Response));
+
+    await updateFolderClaudeMdFiles([join(folderPath, 'file.ts')], 'test-project', tempDir);
+
+    expect(readFileSync(claudeMdPath, 'utf-8')).toBe('USER CONTENT');
+  });
+});
+
 describe('observation count setting in updateFolderClaudeMdFiles (#5507)', () => {
   const ENV_KEY = 'CLAUDE_MEM_CONTEXT_OBSERVATIONS';
   let savedEnv: string | undefined;
@@ -1069,5 +1139,208 @@ describe('updateFolderClaudeMdFiles failure visibility and retry (#6182 follow-u
     expect(retryLogsFor(folders[folderCount - 1]).length).toBe(1);
     expect(existsSync(join(folders[0], 'CLAUDE.md'))).toBe(true);
     expect(existsSync(join(folders[folderCount - 1], 'CLAUDE.md'))).toBe(true);
+  });
+});
+
+describe('Windows path normalization, root guards, and tilde excludes in updateFolderClaudeMdFiles', () => {
+  const ENV_EXCLUDE = 'CLAUDE_MEM_FOLDER_MD_EXCLUDE';
+  let savedExclude: string | undefined;
+
+  const okResponse = () => Promise.resolve({
+    ok: true,
+    json: () => Promise.resolve({ content: [{ text: '| #123 | 4:30 PM | 🔵 | Test observation | ~100 |' }] }),
+  } as Response);
+
+  beforeEach(() => {
+    savedExclude = process.env[ENV_EXCLUDE];
+    process.env[ENV_EXCLUDE] = '[]';
+  });
+
+  afterEach(() => {
+    if (savedExclude === undefined) {
+      delete process.env[ENV_EXCLUDE];
+    } else {
+      process.env[ENV_EXCLUDE] = savedExclude;
+    }
+  });
+
+  it('accepts Windows drive-letter and folder-case differences against projectRoot and deduplicates the folder', async () => {
+    const fetchMock = mock(() => okResponse());
+    global.fetch = fetchMock;
+
+    await updateFolderClaudeMdFiles(
+      ['c:\\cmem-win-repo\\src\\a.ts', 'C:\\Cmem-Win-Repo\\SRC\\b.ts'],
+      'test-project',
+      'C:\\cmem-win-repo'
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const callUrl = (fetchMock.mock.calls[0] as unknown[])[0] as string;
+    expect(new URL(callUrl).searchParams.get('filePath')?.toLowerCase()).toBe('c:\\cmem-win-repo\\src');
+
+    fetchMock.mockClear();
+    await updateFolderClaudeMdFiles(
+      ['D:\\cmem-win-repo\\src\\a.ts', 'c:\\cmem-win-repo-other\\src\\a.ts'],
+      'test-project',
+      'C:\\cmem-win-repo'
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    if (process.platform !== 'win32') {
+      fetchMock.mockClear();
+      await updateFolderClaudeMdFiles(['/Cmem-Posix-Repo/src/a.ts'], 'test-project', '/cmem-posix-repo');
+      expect(fetchMock).not.toHaveBeenCalled();
+    }
+  });
+
+  it('skips a folder when an active CLAUDE.md or CLAUDE.local.md differs in drive, folder, or filename casing on Windows', async () => {
+    const fetchMock = mock(() => okResponse());
+    global.fetch = fetchMock;
+
+    await updateFolderClaudeMdFiles(
+      ['c:\\cmem-win-repo\\src\\CLAUDE.md', 'C:\\cmem-win-repo\\src\\a.ts'],
+      'test-project',
+      'C:\\cmem-win-repo'
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await updateFolderClaudeMdFiles(
+      ['C:\\Cmem-Win-Repo\\SRC\\claude.md', 'c:/cmem-win-repo/src/a.ts'],
+      'test-project',
+      'C:\\cmem-win-repo'
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await updateFolderClaudeMdFiles(
+      ['c:\\cmem-win-repo\\src\\Claude.Local.md', 'C:\\cmem-win-repo\\src\\a.ts'],
+      'test-project',
+      'C:\\cmem-win-repo'
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    if (process.platform !== 'win32') {
+      await updateFolderClaudeMdFiles(
+        ['/cmem-posix-repo/src/claude.md', '/cmem-posix-repo/src/a.ts'],
+        'test-project',
+        '/cmem-posix-repo'
+      );
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const callUrl = (fetchMock.mock.calls[0] as unknown[])[0] as string;
+      expect(new URL(callUrl).searchParams.get('filePath')).toBe('/cmem-posix-repo/src');
+    }
+  });
+
+  it('matches CLAUDE_MEM_FOLDER_MD_EXCLUDE case-insensitively on Windows and expands tilde home paths', async () => {
+    const fetchMock = mock(() => okResponse());
+    global.fetch = fetchMock;
+
+    process.env[ENV_EXCLUDE] = JSON.stringify(['C:\\cmem-win-repo\\secret']);
+    await updateFolderClaudeMdFiles(
+      ['c:\\cmem-win-repo\\secret\\a.ts', 'c:\\cmem-win-repo\\SECRET\\nested\\b.ts'],
+      'test-project',
+      'C:\\cmem-win-repo'
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await updateFolderClaudeMdFiles(
+      ['c:\\cmem-win-repo\\secret-other\\a.ts'],
+      'test-project',
+      'C:\\cmem-win-repo'
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    fetchMock.mockClear();
+    const home = homedir();
+    process.env[ENV_EXCLUDE] = JSON.stringify(['~/cmem-tilde-exclude-fixture']);
+    await updateFolderClaudeMdFiles(
+      ['cmem-tilde-exclude-fixture/a.ts', 'cmem-tilde-exclude-fixture/sub/b.ts'],
+      'test-project',
+      home
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await updateFolderClaudeMdFiles(
+      ['cmem-tilde-exclude-other/a.ts'],
+      'test-project',
+      home
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    fetchMock.mockClear();
+    process.env[ENV_EXCLUDE] = JSON.stringify(['C:\\']);
+    await updateFolderClaudeMdFiles(
+      ['c:\\cmem-win-repo\\src\\a.ts'],
+      'test-project',
+      'C:\\cmem-win-repo'
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await updateFolderClaudeMdFiles(
+      ['D:\\cmem-win-repo\\src\\a.ts'],
+      'test-project',
+      'D:\\cmem-win-repo'
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    if (process.platform !== 'win32') {
+      fetchMock.mockClear();
+      process.env[ENV_EXCLUDE] = JSON.stringify(['/cmem-posix-repo/secret']);
+      await updateFolderClaudeMdFiles(
+        ['/cmem-posix-repo/Secret/a.ts'],
+        'test-project',
+        '/cmem-posix-repo'
+      );
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('treats Windows drive roots like POSIX root without rejecting children under drive-root projects', async () => {
+    const fetchMock = mock(() => okResponse());
+    global.fetch = fetchMock;
+
+    await updateFolderClaudeMdFiles(['C:\\file.ts'], 'test-project', 'C:\\');
+    await updateFolderClaudeMdFiles(['C:\\file.ts'], 'test-project');
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await updateFolderClaudeMdFiles(['c:\\cmem-win-src\\a.ts'], 'test-project', 'C:\\');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const callUrl = (fetchMock.mock.calls[0] as unknown[])[0] as string;
+    expect(new URL(callUrl).searchParams.get('filePath')?.toLowerCase()).toBe('c:\\cmem-win-src');
+
+    fetchMock.mockClear();
+    await updateFolderClaudeMdFiles(['D:\\cmem-win-src\\a.ts'], 'test-project', 'C:\\');
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    if (process.platform !== 'win32') {
+      fetchMock.mockClear();
+      await updateFolderClaudeMdFiles(['/file.ts'], 'test-project', '/');
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      await updateFolderClaudeMdFiles(['/cmem-posix-src/a.ts'], 'test-project', '/');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const posixUrl = (fetchMock.mock.calls[0] as unknown[])[0] as string;
+      expect(new URL(posixUrl).searchParams.get('filePath')).toBe('/cmem-posix-src');
+    }
+  });
+
+  it('handles case-variant unsafe directories on Windows while allowing projects checked out under them', async () => {
+    const fetchMock = mock(() => okResponse());
+    global.fetch = fetchMock;
+
+    await updateFolderClaudeMdFiles(
+      ['c:\\cmem-win-repo\\Node_Modules\\pkg\\index.js'],
+      'test-project',
+      'C:\\cmem-win-repo'
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await updateFolderClaudeMdFiles(
+      ['c:\\build\\cmem-win-app\\src\\a.ts'],
+      'test-project',
+      'C:\\build\\cmem-win-app'
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const callUrl = (fetchMock.mock.calls[0] as unknown[])[0] as string;
+    expect(new URL(callUrl).searchParams.get('filePath')?.toLowerCase()).toBe('c:\\build\\cmem-win-app\\src');
   });
 });

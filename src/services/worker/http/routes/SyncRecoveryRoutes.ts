@@ -3,7 +3,7 @@ import type { Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import type { DatabaseManager } from '../../DatabaseManager.js';
 import { hasForwardedClientHeaders, hasLoopbackHostHeader, isLocalhost } from '../../../../server/middleware/request-auth-helpers.js';
-import { isForeignLoopbackBrowserWrite } from './SettingsRoutes.js';
+import { isForeignBrowserRead } from './SettingsRoutes.js';
 import { SyncRecoveryError } from '../../../sync/SyncConflictRecovery.js';
 import { RecoveryError } from '../../../sync/SyncRecovery.js';
 import { logger } from '../../../../utils/logger.js';
@@ -25,7 +25,7 @@ const jobId = z.string().uuid();
 /** Recovery owns sensitive scope/authority controls, even when the viewer is broadcast remotely. */
 export function requireRecoveryLocal(req: Request, res: Response, next: NextFunction): void {
   if (!isLocalhost(req) || !hasLoopbackHostHeader(req) || hasForwardedClientHeaders(req)
-    || req.get('sec-fetch-site') === 'cross-site' || isForeignLoopbackBrowserWrite(req)
+    || req.get('sec-fetch-site') === 'cross-site' || isForeignBrowserRead(req)
     || (req.method === 'POST' && !req.is('application/json'))) {
     res.status(403).json({ code: 'recovery_local_only' }); return;
   }

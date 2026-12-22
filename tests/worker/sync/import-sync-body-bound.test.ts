@@ -22,7 +22,7 @@ const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
 
 function openStore() {
   const store = new SessionStore(':memory:');
-  const manager = { getConnection: () => store.db, getSessionStore: () => store, getCloudSync: () => null, getChromaSync: () => null };
+  const manager = { getConnection: () => store.db, getSessionStore: () => store, getCloudSync: () => null };
   return { store, save: (note: Pick<ImportNote, 'text' | 'title' | 'project' | 'metadata'>) => saveMemory(manager as any, 'default-project', note) };
 }
 

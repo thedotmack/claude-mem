@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'bun:test';
 import {
+  bySessionStartDesc,
   deleteSession,
   describeSessionDeleteFailure,
   emptyCatalogJournal,
@@ -80,7 +81,17 @@ describe('view routes (design pass Phase 11: every Memory page has its own addre
   it('puts right only the address of a settings category this version does not have', () => {
     for (const hash of ['#/settings/no-such-category', '#/settings/']) expect(correctedSettingsHash(hash)).toBe(settingsHash(SETTINGS_SECTIONS[0]));
     // A known category, settings with no category (My Work's link) and every other page read right as they are.
+    for (const [old, group] of [
+      ['loading', 'next-session'], ['display', 'next-session'], ['context', 'next-session'],
+      ['provider', 'record-and-summarize'], ['fallbacks', 'record-and-summarize'], ['images', 'privacy'],
+    ] as const) {
+      expect(parseViewRoute(`#/settings/${old}`)).toEqual({ view: 'settings', section: group });
+      expect(correctedSettingsHash(`#/settings/${old}`)).toBe(settingsHash(group));
+    }
     for (const section of SETTINGS_SECTIONS) expect(correctedSettingsHash(settingsHash(section))).toBeNull();
+    expect(correctedSettingsHash(settingsHash('record-and-summarize', 'CLAUDE_MEM_PROVIDER'))).toBeNull();
+    // An older category keeps the field it names.
+    expect(correctedSettingsHash('#/settings/provider?setting=CLAUDE_MEM_PROVIDER')).toBe(settingsHash('record-and-summarize', 'CLAUDE_MEM_PROVIDER'));
     for (const hash of [settingsHash(), timelineHash(), sessionsHash(), contextPreviewHash(), logsHash()]) expect(correctedSettingsHash(hash)).toBeNull();
   });
 
@@ -88,6 +99,7 @@ describe('view routes (design pass Phase 11: every Memory page has its own addre
     const routes: ViewRoute[] = [
       { view: 'timeline', find: null }, { view: 'timeline', find: 'a/b & c' }, { view: 'sessions' },
       { view: 'session', session: { platformSource: 'codex', contentSessionId: 'x y' } },
+      { view: 'settings', section: 'record-and-summarize', setting: 'CLAUDE_MEM_PROVIDER' },
       ...SETTINGS_SECTIONS.map(section => ({ view: 'settings', section }) as const), { view: 'context-preview' }, { view: 'logs' },
     ];
     for (const route of routes) expect(parseViewRoute(routeHash(route))).toEqual(route);
@@ -168,6 +180,17 @@ describe('catalog pages merge with live changes made while they loaded', () => {
     ...overrides,
   });
   const ids = (entries: SessionCatalogEntry[]) => entries.map(e => e.content_session_id);
+
+  it('orders mixed-unit session starts by instant and preserves catalog order for ties', () => {
+    const noon = Date.UTC(2026, 6, 3, 12);
+    const rows = [
+      entry('legacy', { started_at_epoch: noon / 1000 }),
+      entry('same-instant', { started_at_epoch: noon }),
+      entry('older', { started_at_epoch: noon - 1 }),
+      entry('newer', { started_at_epoch: noon + 1 }),
+    ];
+    expect(ids(rows.sort(bySessionStartDesc))).toEqual(['newer', 'legacy', 'same-instant', 'older']);
+  });
 
   it('a refresh keeps a session first seen live mid-request, preferring the page row when it has one', () => {
     const journal = emptyCatalogJournal();
@@ -284,6 +307,9 @@ describe('what a session is called (one rule for the list and the session page)'
     expect(matchesSessionSearch(row, 'acme 66055a58')).toBe(true);
     expect(matchesSessionSearch(row, 'claude')).toBe(true);
     expect(matchesSessionSearch(row, 'ship missing')).toBe(false);
+    const accented = entry({ project: 'Cafe\u0301', summary_title: 'Résumé' });
+    expect(matchesSessionSearch(accented, 'CAFÉ re\u0301sume\u0301')).toBe(true);
+    expect(matchesSessionSearch(accented, 'resume')).toBe(false);
     expect(matchesSessionSearch(row, '   ')).toBe(true);
   });
 });

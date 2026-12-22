@@ -9,7 +9,7 @@ import type { SessionRef } from './sessions';
  *
  * - `#/` (or no hash): the timeline; `#/?find=<words>` opens it with those words in "Find in loaded memories".
  * - `#/sessions`: the Sessions list; `#/sessions/<platform>/<id>`: one session.
- * - `#/settings`: Memory settings on its first category; `#/settings/<category>` on that one.
+ * - `#/settings`: Memory settings on its first category; `#/settings/<category>` on that one, with an optional `?setting=<key>` to focus a field.
  * - `#/context-preview`: the saved context preview, one action from the settings.
  * - `#/logs`: Memory logs.
  *
@@ -19,8 +19,9 @@ export type ViewRoute =
   | { view: 'timeline'; find: string | null }
   | { view: 'sessions' }
   | { view: 'session'; session: SessionRef }
-  | { view: 'settings'; section: SettingsSection }
+  | { view: 'settings'; section: SettingsSection; setting?: string }
   | { view: 'context-preview' }
+  | { view: 'repo-index' }
   | { view: 'logs' };
 
 /** Memory's pages, by the route that names them. */
@@ -41,6 +42,7 @@ const FIND_PARAMETER = 'find';
 const SESSIONS_HASH = '#/sessions';
 const SETTINGS_HASH = '#/settings';
 const CONTEXT_PREVIEW_HASH = '#/context-preview';
+const REPO_INDEX_HASH = '#/repo-index';
 const LOGS_HASH = '#/logs';
 
 /** The timeline's address, with words in its find box when there are any. */
@@ -58,12 +60,18 @@ export function sessionHash(ref: SessionRef): string {
 }
 
 /** Memory settings, on one category when it is given. */
-export function settingsHash(section: SettingsSection | null = null): string {
-  return section ? `${SETTINGS_HASH}/${section}` : SETTINGS_HASH;
+export function settingsHash(section: SettingsSection | null = null, setting?: string): string {
+  if (!section) return SETTINGS_HASH;
+  const hash = `${SETTINGS_HASH}/${section}`;
+  return setting ? `${hash}?setting=${encodeURIComponent(setting)}` : hash;
 }
 
 export function contextPreviewHash(): string {
   return CONTEXT_PREVIEW_HASH;
+}
+
+export function repoIndexHash(): string {
+  return REPO_INDEX_HASH;
 }
 
 export function logsHash(): string {
@@ -75,6 +83,11 @@ export function tabHash(tab: MemoryTab): string {
   return tab === 'sessions' ? sessionsHash() : timelineHash();
 }
 
+const LEGACY_SETTINGS_SECTIONS: Readonly<Record<string, SettingsSection>> = {
+  loading: 'next-session', display: 'next-session', context: 'next-session', images: 'privacy',
+  provider: 'record-and-summarize', fallbacks: 'record-and-summarize',
+};
+
 const isSettingsSection = (value: string): value is SettingsSection => (SETTINGS_SECTIONS as readonly string[]).includes(value);
 
 /**
@@ -82,8 +95,17 @@ const isSettingsSection = (value: string): value is SettingsSection => (SETTINGS
  * a typo): the category that opened instead, so a reload or a copied link says what is shown. Null when it reads right.
  */
 export function correctedSettingsHash(hash: string): string | null {
-  if (!hash.startsWith(`${SETTINGS_HASH}/`)) return null;
-  return isSettingsSection(hash.slice(SETTINGS_HASH.length + 1)) ? null : settingsHash(SETTINGS_SECTIONS[0]);
+  const [address, query] = hash.split('?', 2);
+  if (!address.startsWith(`${SETTINGS_HASH}/`)) return null;
+  const name = address.slice(SETTINGS_HASH.length + 1);
+  if (isSettingsSection(name)) return null;
+  const setting = new URLSearchParams(query).get('setting') ?? undefined;
+  return settingsHash(resolveSettingsSection(name), setting);
+}
+
+function resolveSettingsSection(name: string): SettingsSection {
+  if (isSettingsSection(name)) return name;
+  return Object.hasOwn(LEGACY_SETTINGS_SECTIONS, name) ? LEGACY_SETTINGS_SECTIONS[name] : SETTINGS_SECTIONS[0];
 }
 
 /** The words of `#/?find=<words>`, or null when there are none. */
@@ -110,11 +132,14 @@ export function parseViewRoute(hash: string): ViewRoute {
     }
   }
   if (hash === SETTINGS_HASH || hash.startsWith(`${SETTINGS_HASH}/`)) {
-    const asked = hash.slice(SETTINGS_HASH.length + 1);
+    const [address, query] = hash.split('?', 2);
+    const asked = address.slice(SETTINGS_HASH.length + 1);
     // An unknown category (an older link, a typo) opens the first one rather than an empty page.
-    return { view: 'settings', section: isSettingsSection(asked) ? asked : SETTINGS_SECTIONS[0] };
+    const setting = new URLSearchParams(query).get('setting');
+    return { view: 'settings', section: resolveSettingsSection(asked), ...(setting ? { setting } : {}) };
   }
   if (hash === CONTEXT_PREVIEW_HASH) return { view: 'context-preview' };
+  if (hash === REPO_INDEX_HASH) return { view: 'repo-index' };
   if (hash === LOGS_HASH) return { view: 'logs' };
   return { view: 'timeline', find: findWords(hash) };
 }
@@ -125,8 +150,9 @@ export function routeHash(route: ViewRoute): string {
     case 'timeline': return timelineHash(route.find);
     case 'sessions': return sessionsHash();
     case 'session': return sessionHash(route.session);
-    case 'settings': return settingsHash(route.section);
+    case 'settings': return settingsHash(route.section, route.setting);
     case 'context-preview': return contextPreviewHash();
+    case 'repo-index': return repoIndexHash();
     case 'logs': return logsHash();
   }
 }

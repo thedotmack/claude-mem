@@ -34,6 +34,33 @@ describe('historical export file selection', () => {
     ]);
   });
 
+  it.each([true, false])('ignores macOS root metadata when detecting a wrapper (metadata first: %s)', async first => {
+    const archive = join(root, 'export.zip');
+    const metadata = { '.DS_Store': Buffer.from('metadata') };
+    const contents = { 'export/conversations.json': Buffer.from('[]') };
+    await writeFile(archive, zipOf(first ? { ...metadata, ...contents } : { ...contents, ...metadata }));
+    expect(await read(archive)).toEqual([{ name: 'conversations.json', value: [] }]);
+  });
+
+  it('ignores any stray root file when detecting a wrapper', async () => {
+    const archive = join(root, 'export.zip');
+    await writeFile(archive, zipOf({
+      'Thumbs.db': Buffer.from('thumbnails'),
+      'README.txt': Buffer.from('readme'),
+      'export/conversations.json': Buffer.from('[]'),
+    }));
+    expect(await read(archive)).toEqual([{ name: 'conversations.json', value: [] }]);
+  });
+
+  it('does not treat one of two top-level folders as the wrapper', async () => {
+    const archive = join(root, 'export.zip');
+    await writeFile(archive, zipOf({
+      'export/conversations.json': Buffer.from('[]'),
+      'other/notes.txt': Buffer.from('notes'),
+    }));
+    await expect(read(archive)).rejects.toThrow('No conversations JSON');
+  });
+
   it.each(['', 'work/'])('reads native JSONL from the archive root or one wrapper (%s)', async prefix => {
     const archive = join(root, 'native.zip');
     await writeFile(archive, zipOf({
@@ -71,6 +98,38 @@ describe('historical export file selection', () => {
   it('keeps the complete lines of a JSONL transcript whose last line was cut off, and counts the cut line', async () => {
     await writeFile(join(root, 'live.jsonl'), '{"n":1}\n{"n":2}\n{"n":3,"te');
     expect(await read(join(root, 'live.jsonl'))).toEqual([{name: 'live.jsonl', value: [{n: 1}, {n: 2}], skippedLines: 1}]);
+  });
+
+  it.each([1, 2, 3])('keeps UTF-8 crossing a read window after %s bytes, from files and deflated entries', async offset => {
+    const prefix = '\uFEFF{"text":"';
+    const text = 'x'.repeat(64 * 1024 - Buffer.byteLength(prefix) - offset) + '😀末尾';
+    const bytes = Buffer.from(prefix + text + '"}\r\n{"n":1,\r"kept":true}\r\n\n{"torn":');
+    const expected = [{name: 'session.jsonl', value: [{text}, {n: 1, kept: true}], skippedLines: 1}];
+    const file = join(root, 'session.jsonl');
+    await writeFile(file, bytes);
+    expect(await read(file)).toEqual(expected);
+    const archive = join(root, 'native.zip');
+    await writeFile(archive, zipOf({'session.jsonl': bytes}, ['session.jsonl']));
+    expect(await read(archive)).toEqual(expected);
+  });
+
+  it('assembles a multi-window JSONL record and an unterminated final record without dropping content', async () => {
+    const rows = [{text: 'begin ' + 'large record '.repeat(180000) + ' 終わり'}, null, {n: 2}];
+    const file = join(root, 'long.jsonl');
+    await writeFile(file, rows.map(row => JSON.stringify(row)).join('\r\n'));
+    expect(await read(file)).toEqual([{name: 'long.jsonl', value: rows}]);
+  });
+
+  it.each(['', '\uFEFF', '\uFEFF\r\n\n \r\n'])('retains empty JSONL behavior for %j', async body => {
+    const file = join(root, 'empty.jsonl');
+    await writeFile(file, body);
+    expect(await read(file)).toEqual([{name: 'empty.jsonl', value: []}]);
+  });
+
+  it('only removes a BOM at the beginning of the input and counts malformed interior lines', async () => {
+    const file = join(root, 'interior.jsonl');
+    await writeFile(file, '\n\uFEFF{"n":1}\r\nprivate invalid line\n{"n":2}');
+    expect(await read(file)).toEqual([{name: 'interior.jsonl', value: [{n: 2}], skippedLines: 2}]);
   });
 
   it('still refuses a JSONL file with no parseable line', async () => {

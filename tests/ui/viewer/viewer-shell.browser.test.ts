@@ -217,7 +217,7 @@ const BAR_FACTS = `(() => {
     await page.evaluate(`document.querySelector('.header-more').focus()`);
     await key(page, 'ArrowDown', 'ArrowDown', 40);
     expect(await page.evaluate(`({ first: document.activeElement.textContent,
-      trial: !!document.querySelector('.header-menu [role="menuitem"][href="https://cmem.ai/pro?from=viewer"]') })`))
+      trial: !!document.querySelector('.header-menu [role="menuitem"][href="https://cmem.ai/cloud-sync?from=viewer"]') })`))
       .toEqual({ first: 'Settings', trial: false });
   } finally { opened?.page.close(); await opened?.chrome.close(); opened?.server.stop(true); }
 }, 60_000);

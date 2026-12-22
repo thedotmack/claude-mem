@@ -83,6 +83,8 @@ dumb_search(query="authentication token expiry", project="my-project")
 ```
 
 Dumb search is a one-call lookup that chooses records by matching words in titles.
+For example, a search for `用户 登录` counts both terms in `修复用户登录失败`
+even though the title has no spaces. A title such as `用户` matches only one.
 Different Unicode spellings of the same accented word match each other. Titles
 are displayed as saved, and different accents remain distinct.
 It can miss relevant records and does not reconcile conflicting evidence.
@@ -107,9 +109,11 @@ Search your memory and get a compact index with IDs.
 - `type` - Record category: `observations`, `sessions` or `prompts` (default: all). Any other value is treated as an observation type, like `obs_type`
 - `obs_type` - Filter observations by type (bugfix, feature, decision, discovery, refactor, change); comma-separated for several
 - `project` - Filter by project name
-- `dateStart` - Filter by start date (YYYY-MM-DD)
-- `dateEnd` - Filter by end date (YYYY-MM-DD)
+- `dateStart` - Include results from the start of this day (YYYY-MM-DD)
+- `dateEnd` - Include results through the end of this day (YYYY-MM-DD)
 - `orderBy` - Sort order (date_desc, date_asc, relevance)
+
+On a direct loopback connection, dates use the worker's local calendar, matching the viewer in the same time zone. Remote and forwarded requests use UTC days. For exact instants, pass ISO timestamps with an offset or `Z`, or epoch milliseconds.
 
 **Returns:** Compact index table with IDs, titles, dates, types
 
@@ -263,7 +267,7 @@ Step 3: get_observations(ids=[<critical_observations>])
 
 ## How the query is matched
 
-When the vector index (Chroma) is running, `search` first matches your query **by meaning**, so describe what you are looking for in plain words: `query="why the worker failed to start after the upgrade"`. Keyword matching fills any record category the semantic pass left empty, and answers on its own when the vector index is off or unavailable.
+When search by meaning is available, `search` combines semantic and keyword matches. Describe what you are looking for in plain words, for example `query="why the worker failed to start after the upgrade"`. Keyword matching works on its own when search by meaning is off or unavailable.
 
 Keyword matching of observations and session summaries reads the query as plain words. It has no operators:
 
@@ -464,7 +468,7 @@ If searches seem slow:
 
 ## Technical Details
 
-**Architecture:** MCP tools are a thin wrapper over the local Worker HTTP API. The MCP server translates tool calls into HTTP requests to the worker service, which handles all business logic, database queries, and Chroma vector search.
+**Architecture:** MCP tools are a thin wrapper over the local Worker HTTP API. The MCP server translates tool calls into HTTP requests to the worker service, which handles all business logic, database queries, and local vector search.
 
 **MCP Server:** Located at `~/.claude/plugins/marketplaces/thedotmack/plugin/scripts/mcp-server.cjs`
 
@@ -472,7 +476,7 @@ If searches seem slow:
 
 **Database:** SQLite FTS5 full-text search on `~/.claude-mem/claude-mem.db`
 
-**Vector Search:** Chroma embeddings for semantic search (underlying implementation)
+**Vector Search:** Local embeddings stored in SQLite (underlying implementation)
 
 ## Next Steps
 

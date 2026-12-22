@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import {
+  MAX_MODEL_ID_LENGTH,
   MAX_SESSION_ENDPOINTS,
   MAX_SESSION_MODEL_MAP_ENTRIES,
   parseOpenAICompatSessionEndpoints,
@@ -107,6 +108,29 @@ describe('CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS', () => {
     expect(parsed.warning).toContain('provider ids: provider-zeta');
   });
 
+  it('rejects model-map values with whitespace, controls or an oversized id', () => {
+    const parsed = parseOpenAICompatSessionEndpoints(JSON.stringify({
+      'provider-zeta': {
+        baseUrl: 'https://p.example/v1',
+        modelMap: {
+          'good-key': 'good-value',
+          'space-key': 'bad value',
+          'tab-key': 'bad\tvalue',
+          'long-key': 'x'.repeat(MAX_MODEL_ID_LENGTH + 1),
+          ['k'.repeat(MAX_MODEL_ID_LENGTH + 1)]: 'value',
+          'long-key-name': 'short',
+        },
+      },
+    }));
+    expect(parsed.endpoints.get('provider-zeta')!.modelMap).toEqual({
+      'good-key': 'good-value',
+      'long-key-name': 'short',
+    });
+    expect(parsed.warning).toContain('provider ids: provider-zeta');
+    // The warning names the provider only, never a rejected value.
+    expect(parsed.warning).not.toContain('bad value');
+  });
+
   it('masks userinfo when a URL is used as a provider id', () => {
     const parsed = parseOpenAICompatSessionEndpoints(JSON.stringify({
       'https://user:pass@example.com/v1': {},
@@ -189,6 +213,16 @@ describe('CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS', () => {
       p: { baseUrl: 'https://p.example/v1', modelMap: manyMap },
     })).endpoints.get('p')!.modelMap!;
     expect(Object.keys(capped)).toHaveLength(MAX_SESSION_MODEL_MAP_ENTRIES);
+  });
+
+  it('treats an empty baseUrl as absent when a profile is named', () => {
+    const parsed = parseOpenAICompatSessionEndpoints(JSON.stringify({
+      vendor: { baseUrl: '', profile: 'vendor-profile' },
+      empty: { baseUrl: '' },
+    }));
+    expect(parsed.endpoints.get('vendor')).toEqual({ profile: 'vendor-profile' });
+    expect(parsed.endpoints.has('empty')).toBe(false);
+    expect(parsed.warning).toBeDefined();
   });
 
   it.each([

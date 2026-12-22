@@ -19,10 +19,15 @@ import { MAX_POOL_KEYS } from './api-key-pool.js';
 
 export const MAX_SESSION_ENDPOINTS = 32;
 export const MAX_SESSION_MODEL_MAP_ENTRIES = 64;
+/** Same ceiling as the session-init model and provider ids these translate. */
+export const MAX_MODEL_ID_LENGTH = 200;
+const MAX_SESSION_PROFILE_NAME_LENGTH = 64; // Matches MAX_PROFILE_NAME_LENGTH; caps referenced named profile id length in session entries.
 const SESSION_ENDPOINTS_SETTING = 'CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS';
 
 export interface OpenAICompatSessionEndpoint {
-  baseUrl: string;
+  baseUrl?: string;
+  /** Optional named profile from CLAUDE_MEM_OPENAI_COMPAT_PROFILES. */
+  profile?: string;
   modelMap?: Readonly<Record<string, string>>;
   /**
    * 0-based positions in the configured key pool that this endpoint may
@@ -39,7 +44,12 @@ export interface ParsedOpenAICompatSessionEndpoints {
   warning?: string;
 }
 
-/** Provider ids and model ids name a key, not a payload: no spaces or controls. */
+/**
+ * Provider ids and model ids name a key, not a payload: no spaces or controls,
+ * and no longer than the session-init schema accepts. The rule applies to both
+ * sides of a model-map pair; a value is sent verbatim, so it cannot be looser
+ * than the key that selects it.
+ */
 const KEY_WITH_SPACE_OR_CONTROL = /[\s\x00-\x1f\x7f]/;
 /** Hard cap on provider ids named in the aggregated warning; the rest are counted. */
 const MAX_REPORTED_PROVIDER_IDS = 20;
@@ -165,31 +175,69 @@ export function parseOpenAICompatSessionEndpoints(raw: unknown): ParsedOpenAICom
     }
 
     const entry = value as Record<string, unknown>;
-    const rawBaseUrl = Object.hasOwn(entry, 'baseUrl') ? entry.baseUrl : undefined;
-    if (typeof rawBaseUrl !== 'string') {
-      report(providerID, 'ignored');
-      continue;
-    }
-    const baseUrl = rawBaseUrl.trim();
-    let url: URL;
-    try {
-      url = new URL(baseUrl);
-    } catch {
-      report(providerID, 'ignored');
-      continue;
-    }
-    if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username !== '' || url.password !== '') {
+    const hasBaseUrl = Object.hasOwn(entry, 'baseUrl');
+    const hasProfile = Object.hasOwn(entry, 'profile');
+    if (!hasBaseUrl && !hasProfile) {
       report(providerID, 'ignored');
       continue;
     }
 
-    if (Object.keys(entry).some((field) => field !== 'baseUrl' && field !== 'modelMap' && field !== 'keyIndexes')) {
+    let baseUrl: string | undefined;
+    if (hasBaseUrl) {
+      if (typeof entry.baseUrl !== 'string') {
+        report(providerID, 'ignored');
+        continue;
+      }
+      const trimmedBaseUrl = entry.baseUrl.trim();
+      if (trimmedBaseUrl !== '') {
+        let url: URL;
+        try {
+          url = new URL(trimmedBaseUrl);
+        } catch {
+          report(providerID, 'ignored');
+          continue;
+        }
+        if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username !== '' || url.password !== '') {
+          report(providerID, 'ignored');
+          continue;
+        }
+        baseUrl = trimmedBaseUrl;
+      }
+    }
+
+    let profile: string | undefined;
+    if (hasProfile) {
+      if (typeof entry.profile !== 'string') {
+        report(providerID, 'ignored');
+        continue;
+      }
+      const trimmedProfile = entry.profile.trim();
+      if (
+        trimmedProfile === ''
+        || KEY_WITH_SPACE_OR_CONTROL.test(trimmedProfile)
+        || trimmedProfile.length > MAX_SESSION_PROFILE_NAME_LENGTH
+      ) {
+        report(providerID, 'ignored');
+        continue;
+      }
+      profile = trimmedProfile;
+    }
+
+    if (!baseUrl && !profile) {
+      report(providerID, 'ignored');
+      continue;
+    }
+
+    if (Object.keys(entry).some((field) => field !== 'baseUrl' && field !== 'profile' && field !== 'modelMap' && field !== 'keyIndexes')) {
       // A field this map does not define, typically an `apiKey`: ignored, and
       // the provider id is named without recopying the field name or its value.
       report(providerID, 'fields');
     }
 
-    const endpoint: { baseUrl: string; modelMap?: Record<string, string>; keyIndexes?: number[] } = { baseUrl };
+    const endpoint: { baseUrl?: string; profile?: string; modelMap?: Record<string, string>; keyIndexes?: number[] } = {
+      ...(baseUrl ? { baseUrl } : {}),
+      ...(profile ? { profile } : {}),
+    };
     if (Object.hasOwn(entry, 'keyIndexes')) {
       // The list decides which secrets leave for this host, so a malformed one
       // drops the whole entry rather than falling back to "every key".
@@ -216,7 +264,9 @@ export function parseOpenAICompatSessionEndpoints(raw: unknown): ParsedOpenAICom
         }
         const modelID = rawModelID.trim();
         const endpointModelID = typeof rawEndpointModelID === 'string' ? rawEndpointModelID.trim() : '';
-        if (modelID === '' || KEY_WITH_SPACE_OR_CONTROL.test(modelID) || endpointModelID === '') {
+        if (modelID === '' || KEY_WITH_SPACE_OR_CONTROL.test(modelID) || modelID.length > MAX_MODEL_ID_LENGTH
+          || endpointModelID === '' || KEY_WITH_SPACE_OR_CONTROL.test(endpointModelID)
+          || endpointModelID.length > MAX_MODEL_ID_LENGTH) {
           report(providerID, 'fields');
           continue;
         }

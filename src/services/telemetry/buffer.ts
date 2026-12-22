@@ -145,7 +145,7 @@ function createSessionTotals() {
   return {
     totalTokensInput: 0, totalTokensOutput: 0, totalCostUsd: 0,
     durationSum: 0, durationCount: 0, compressionSum: 0, compressionCount: 0,
-    outcomesOk: 0, outcomesError: 0, outcomesAborted: 0,
+    outcomesOk: 0, outcomesError: 0, outcomesSetupRequired: 0, outcomesAborted: 0,
     outcomesAbortedDeadlineExceeded: 0, outcomesInvalidOutput: 0,
     observationsCreated: 0, obsTypeBugfix: 0, obsTypeDiscovery: 0,
     obsTypeDecision: 0, obsTypeRefactor: 0, obsTypeOther: 0,
@@ -179,8 +179,10 @@ function addSessionCompressedRecord(bucket: SessionCompressedBucket, r: SessionC
     totals.compressionCount++;
   }
   if (r.outcome === 'ok') totals.outcomesOk++;
-  else if (r.outcome === 'error') totals.outcomesError++;
-  else if (r.outcome === 'aborted') {
+  else if (r.outcome === 'error') {
+    totals.outcomesError++;
+    if (r.error_category === 'setup_required') totals.outcomesSetupRequired++;
+  } else if (r.outcome === 'aborted') {
     totals.outcomesAborted++;
     if (r.abort_reason === 'deadline_exceeded') totals.outcomesAbortedDeadlineExceeded++;
   } else if (r.outcome === 'invalid_output') totals.outcomesInvalidOutput++;
@@ -245,6 +247,7 @@ function computeSessionCompressedRollup(
     avg_compression_ms: compressionCount > 0 ? compressionSum / compressionCount : 0,
     outcomes_ok: outcomesOk,
     outcomes_error: outcomesError,
+    ...(bucket.totals.outcomesSetupRequired > 0 && { outcomes_setup_required: bucket.totals.outcomesSetupRequired }),
     outcomes_aborted: outcomesAborted,
     // Subset of outcomes_aborted: requests abandoned at the LLM deadline
     // (CLAUDE_MEM_LLM_TIMEOUT_MS). Per-turn abort_reason does not survive the

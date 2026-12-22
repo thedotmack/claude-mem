@@ -600,19 +600,38 @@ describe('media upload state is independent of text sync', () => {
     expect(pro.tombstones.has(doomed.ref.id)).toBe(true);
   });
 
-  it('auth refusal (402) backs off without consuming a budget', async () => {
+  it('a subscription refusal pauses every pending image instead of resending each one', async () => {
     const pro = makeFakePro();
     const device = makeDevice('a');
-    const capture = await captureImage(device, 'lapsed');
+    const first = await captureImage(device, 'lapsed');
+    const second = await captureImage(device, 'lapsed-2', otherPng);
     const sync = mediaCloud(device, pro);
-    for (let attempt = 0; attempt < 12; attempt++) {
-      pro.state.failNextUploadStatus = { status: 402, error: 'subscription_inactive' };
-      await sync.drain();
-      clock += 60 * 60 * 1000;
-    }
-    expect(device.db.prepare('SELECT upload_state, upload_attempts FROM media_attachments WHERE id=?').get(capture.ref.id)).toEqual({ upload_state: 'pending', upload_attempts: 12 });
+    pro.state.failNextUploadStatus = { status: 402, error: 'subscription_inactive' };
     await sync.drain();
+    expect(pro.uploads()).toHaveLength(1);
+    const row = (id: string) => device.db.prepare('SELECT upload_state, upload_error FROM media_attachments WHERE id=?').get(id) as { upload_state: string; upload_error: string | null };
+    expect(row(first.ref.id)).toMatchObject({ upload_state: 'pending', upload_error: 'retry_limit' });
+    expect(row(second.ref.id)).toMatchObject({ upload_state: 'pending', upload_error: 'retry_limit' });
+
+    clock += 60 * 60 * 1000;
+    await sync.drain();
+    expect(pro.uploads()).toHaveLength(1);
+
+    clock += 6 * 60 * 60 * 1000;
+    await sync.drain();
+    expect(pro.uploads()).toHaveLength(3);
+    expect(row(first.ref.id).upload_state).toBe('uploaded');
+    expect(row(second.ref.id).upload_state).toBe('uploaded');
+  });
+
+  it('puts back images an older worker parked after the server told it to stop', async () => {
+    const pro = makeFakePro();
+    const device = makeDevice('a');
+    const capture = await captureImage(device, 'parked');
+    device.db.prepare("UPDATE media_attachments SET upload_state='failed', upload_error='retry_limit' WHERE id=?").run(capture.ref.id);
+    await mediaCloud(device, pro).drain();
     expect(device.db.prepare('SELECT upload_state FROM media_attachments WHERE id=?').get(capture.ref.id)).toEqual({ upload_state: 'uploaded' });
+    expect(pro.uploads()).toHaveLength(1);
   });
 
   it('transient server failures retry; checksum mismatch and a cloud tombstone are final', async () => {

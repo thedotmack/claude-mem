@@ -272,6 +272,9 @@ function checkPackageCompleteness(failures) {
   // npm installs the package root's direct Sharp dependency. The worker under
   // plugin/scripts resolves that same installed runtime from its parent.
   const installedPlugin = path.join(pkgRoot, 'plugin');
+  if (!fs.existsSync(path.join(installedPlugin, 'scripts', 'codex-capture.cjs'))) {
+    failures.push('npm package is missing the built Codex capture checker');
+  }
   checkMediaRuntime(installedPlugin, failures);
   const installedPkg = JSON.parse(
     fs.readFileSync(path.join(pkgRoot, 'package.json'), 'utf8')

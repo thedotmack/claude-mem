@@ -1,0 +1,47 @@
+---
+title: Dify
+description: Recall a Claude-Mem project observation and explicitly save a handoff in a Dify workflow.
+icon: diagram-project
+---
+
+Import the [Dify workflow](https://github.com/thedotmack/claude-mem/blob/main/examples/dify/memory.workflow.yml) to recall a saved project observation and leave a handoff for your next session. The workflow searches for the observation you selected and then saves the note you entered. It uses Dify's built-in [HTTP Request nodes](https://docs.dify.ai/en/self-host/use-dify/nodes/http-request) and the [Claude-Mem Server API](/hosted-server). No model or model credentials are needed.
+
+This example makes one explicit save. It does not capture Dify conversations or add memory to prompts automatically. Dify runs the requests on its backend, so the Claude-Mem server must be reachable from there. Use authenticated HTTPS in a shared deployment. The server's remote MCP endpoint provides read-only recall. This workflow uses the REST API for both operations so it can confirm the save.
+
+## Connect
+
+Use a self-hosted Dify workspace where you can import workflows, and a Claude-Mem Server project with a known saved observation. This workflow needs Claude-Mem Server (the PostgreSQL runtime). The local worker answers `/v1/search` in a different shape, so the workflow stops at the recall step. Create a server key scoped to that project with `memories:read` and `memories:write`. You need access to both deployments and the project. A CMEM Pro account is optional and is not used by this example.
+
+In Dify Studio, select **Import DSL File** and import `examples/dify/memory.workflow.yml`. Open the workflow's environment variables and enter:
+
+| Variable | Value |
+| --- | --- |
+| `CLAUDE_MEM_BASE_URL` | Server origin with no trailing slash, such as `https://memory.example.com` |
+| `CLAUDE_MEM_PROJECT_ID` | Server project ID, not its display name |
+| `CLAUDE_MEM_API_KEY` | The project key, kept as a Secret variable |
+
+Keep the key out of workflow inputs, exported DSL files, and URLs. Reuse the same imported workflow when changing these values. Importing again creates another app. If Dify cannot reach a private server, ask the deployment administrator to allow that specific destination under its existing network policy.
+
+Verified with self-hosted Dify 1.20.0 in Docker Desktop on Windows and Claude-Mem Server 17.3.0 backed by PostgreSQL 16. The example was imported and run through Dify's console API. Dify Cloud and other operating systems were not tested.
+
+## Run a handoff
+
+Open **Test Run** in the workflow editor. Enter a search term from your saved observation, the observation ID, a handoff note, and a unique request ID for this note. Search returns up to five observations. Use a specific term so the selected observation appears in that set.
+
+For a smoke test, use a disposable project. Save a note such as `The quokkaharbor scheduler always writes dates in UTC.` through your existing Claude-Mem setup, then pass `quokkaharbor` and the saved observation ID to the workflow. Check that the recalled text matches and that the result includes a saved ID for your handoff. Run it again with the same inputs to verify that the saved ID stays the same.
+
+The output shows the recalled text and the saved memory ID. If the selected ID is absent or belongs to a different project, the workflow stops before saving. The save is attached to the configured Claude-Mem project, with no linked agent session. The workflow never uses text from the recalled observation to choose what to save.
+
+If a run times out while saving, check the run details before trying again. Reuse the **same request ID and note** for a retry. Claude-Mem returns the original save receipt when that ID was already used, and the workflow sets `reused_save` to true. Use a fresh request ID for a different note. Requests have short timeouts, and the workflow has no scheduled trigger or automatic write retry.
+
+## Troubleshooting
+
+- **HTTP 401 or 403.** Check that the key is active, its project ID matches the workflow setting, and it has both required scopes.
+- **The selected observation was not returned.** Use an ID from the configured project's search results and a query that matches that observation.
+- **Dify cannot connect.** Check the server origin from the Dify backend. In a container, `localhost` points to that container. Check the deployment's network policy and TLS configuration for the server address.
+
+## Data and disconnect
+
+The Claude-Mem server receives the project ID, search query, and note. The recalled text and save receipt are visible in Dify run history. Review the workspace's access and retention settings before running it with real memory. The workflow has no model node and sends no text to a model provider.
+
+To disconnect, remove the Secret value or delete the imported workflow, and revoke its Claude-Mem server key. The saved observations stay in Claude-Mem.

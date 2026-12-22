@@ -1,24 +1,8 @@
-/**
- * Shared process-tree teardown.
- *
- * Extracted verbatim from ChromaMcpManager.killProcessTree /
- * .collectDescendantPids so every teardown path gets the same behavior. The
- * algorithm is unchanged from the Chroma implementation (PR #2282) — only the
- * log category moved from 'CHROMA_MCP' to 'PROCESS' now that the module is
- * shared.
- *
- * Why this matters beyond Chroma: Windows has no process groups, and Node's
- * `process.kill(pid, signal)` force-terminates exactly one PID. Any spawn
- * chain deeper than one level (uvx -> uv -> python -> chroma-mcp, or a `.cmd`
- * shim wrapping a real binary) leaves descendants running — they inherit
- * listening sockets and wedge the worker port.
- */
-
 import { execFile } from 'child_process';
 import { readdirSync, readFileSync } from 'fs';
 import { promisify } from 'util';
 import { logger } from '../utils/logger.js';
-import { captureProcessStartToken, isSameProcess, startTokenProbeEnv, withUtcStartTokenPrefix } from './process-identity.js';
+import { captureProcessStartToken, hasMatchingProcessStartToken, isSameProcess, startTokenProbeEnv, withUtcStartTokenPrefix } from './process-identity.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -130,8 +114,7 @@ export interface KillProcessTreeOptions {
    *     function's awaits — descendant enumeration and the graceful settle.
    *   - caller-supplied: additionally detects reuse that happened BEFORE
    *     entry, which self-capture cannot see because by then it would be
-   *     reading the replacement's token. ChromaMcpManager needs this: its PID
-   *     is captured before `await transport.close()`.
+   *     reading the replacement's token.
    *
    * On mismatch this function does nothing at all — it does not signal the
    * root, and it does not enumerate descendants from it either (they would be
@@ -143,6 +126,8 @@ export interface KillProcessTreeOptions {
    * root's identity is not.
    */
   expectedStartToken?: string | null;
+  /** Secondary ownership evidence needs a positive birth-token check before each signal. */
+  requireStartToken?: boolean;
 }
 
 /**
@@ -213,7 +198,10 @@ export async function killProcessTree(
     : captureProcessStartToken(pid);
 
   /** Re-read before every signal: each await below reopens the reuse window. */
-  const rootIsIntact = (): boolean => isSameProcess(pid, rootStartToken);
+  const matches = (target: number, token: string | null): boolean => options.requireStartToken
+    ? !!token && hasMatchingProcessStartToken(target, token)
+    : isSameProcess(target, token);
+  const rootIsIntact = (): boolean => matches(pid, rootStartToken);
 
   if (!rootIsIntact()) {
     logger.warn('PROCESS', 'Skipping tree-kill: root PID was reused since it was captured', { pid });
@@ -235,14 +223,13 @@ export async function killProcessTree(
   }
 
   // POSIX: walk descendants recursively (bottom-up) and signal each.
-  // `pkill -P <pid>` only reaches direct children, so `python` /
-  // `chroma-mcp` under `uv` (grandchildren) get re-parented to init and
-  // survive. We collect the full descendant set via `pgrep -P` walks before
+  // `pkill -P <pid>` only reaches direct children. Snapshot all descendants before
   // signaling, so the SIGTERM phase reaches every layer
   // (CodeRabbit review on PR #2282).
   try {
     const firstSignal: NodeJS.Signals = immediate ? 'SIGKILL' : 'SIGTERM';
     const descendantsBeforeTerm = await collectDescendantIdentities(pid);
+    if (options.requireStartToken && !rootIsIntact()) return;
     // Signal leaves first, then the root.
     //
     // Revalidated even though the tokens were captured moments ago: capturing
@@ -252,7 +239,7 @@ export async function killProcessTree(
     // for that PID to exit and be reissued — after which this loop would
     // SIGTERM, or in immediate mode SIGKILL, an unrelated process.
     for (const child of descendantsBeforeTerm) {
-      if (!isSameProcess(child.pid, child.startToken)) {
+      if (!matches(child.pid, child.startToken)) {
         logger.debug('PROCESS', `Skipping ${firstSignal}: descendant PID was reused since enumeration`, {
           pid: child.pid,
           rootPid: pid,
@@ -324,7 +311,7 @@ export async function killProcessTree(
     for (const child of descendantsBeforeKill) killTargets.set(child.pid, child.startToken);
 
     for (const [childPid, startToken] of killTargets) {
-      if (!isSameProcess(childPid, startToken)) {
+      if (!matches(childPid, startToken)) {
         logger.debug('PROCESS', 'Skipping SIGKILL: descendant PID was reused since the scan', {
           pid: childPid,
           rootPid: pid,
@@ -384,6 +371,12 @@ interface ProcessTableRow {
   pid: number;
   ppid: number;
   startToken: string | null;
+  /**
+   * Creation time in UTC, as 100 ns ticks, to order a process against its parent. Read on Windows only, where a
+   * parent link can be stale (see isStaleParentLink); null elsewhere. The start token cannot stand in for it: it is
+   * local time, which runs backwards when daylight saving time ends.
+   */
+  createdAtUtcTicks: bigint | null;
   /** The process group it is in: on macOS and Linux. Windows has no process groups, so there it is null. */
   processGroupId: number | null;
   /**
@@ -456,6 +449,7 @@ function readProcessTableLinux(): ProcessTableRow[] {
       pid: Number.parseInt(entry, 10),
       ppid,
       startToken: starttime && /^\d+$/.test(starttime) ? starttime : null,
+      createdAtUtcTicks: null,
       processGroupId: Number.isFinite(processGroupId) ? processGroupId : null,
       // proc(5): Z zombie, X dead; x is X on kernels 2.6.33 to 3.13.
       hasExited: /^[ZXx]$/.test(fields[0] ?? ''),
@@ -506,6 +500,7 @@ export function parsePosixProcessTable(stdout: string): ProcessTableRow[] {
       pid: Number.parseInt(match[1]!, 10),
       ppid: Number.parseInt(match[2]!, 10),
       startToken: startToken.length > 0 ? withUtcStartTokenPrefix(startToken) : null,
+      createdAtUtcTicks: null,
       processGroupId: Number.parseInt(match[3]!, 10),
       hasExited: match[4]!.startsWith('Z'),
     });
@@ -530,7 +525,7 @@ async function readProcessTableWindows(): Promise<ProcessTableRow[]> {
         '-NoProfile',
         '-NonInteractive',
         '-Command',
-        "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,@{Name='StartToken';Expression={$_.CreationDate.ToString('yyyyMMddHHmmss.ffffff')}} | ConvertTo-Csv -NoTypeInformation",
+        "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,@{Name='StartToken';Expression={$_.CreationDate.ToString('yyyyMMddHHmmss.ffffff')}},@{Name='CreatedAtUtcTicks';Expression={$_.CreationDate.ToFileTimeUtc()}} | ConvertTo-Csv -NoTypeInformation",
       ],
       { timeout: 30_000, windowsHide: true, maxBuffer: 32 * 1024 * 1024 }
     );
@@ -541,16 +536,21 @@ async function readProcessTableWindows(): Promise<ProcessTableRow[]> {
     });
     return [];
   }
+  return parseWindowsProcessTable(stdout);
+}
 
+/** Rows from the CSV that readProcessTableWindows() asks for. Pure and exported for tests. */
+export function parseWindowsProcessTable(stdout: string): ProcessTableRow[] {
   const rows: ProcessTableRow[] = [];
   for (const line of stdout.split(/\r?\n/).slice(1)) {
-    const match = line.match(/^"(\d+)","(\d+)","(.*)"$/);
+    const match = line.match(/^"(\d+)","(\d+)","([^"]*)","(\d*)"$/);
     if (!match) continue;
     const startToken = match[3]!.trim();
     rows.push({
       pid: Number.parseInt(match[1]!, 10),
       ppid: Number.parseInt(match[2]!, 10),
       startToken: startToken.length > 0 ? startToken : null,
+      createdAtUtcTicks: match[4] ? BigInt(match[4]) : null,
       processGroupId: null,
       hasExited: false,
     });
@@ -559,21 +559,35 @@ async function readProcessTableWindows(): Promise<ProcessTableRow[]> {
 }
 
 /**
+ * Whether `child` only looks like a child of `parent`. Windows never clears a process's ParentProcessId when the
+ * parent exits, and it reuses PIDs. So when a new process gets a dead parent's PID, the dead parent's children seem to
+ * be its own. They are older than it, which a real child never is. Their start tokens are genuine, so the identity
+ * checks before each kill do not catch this. A creation time that could not be read proves nothing, and the link stands.
+ */
+function isStaleParentLink(parent: ProcessTableRow | undefined, child: ProcessTableRow): boolean {
+  if (parent?.createdAtUtcTicks == null || child.createdAtUtcTicks === null) return false;
+  return child.createdAtUtcTicks < parent.createdAtUtcTicks;
+}
+
+/**
  * Every transitive descendant of `rootPid`, each carrying the identity it had
  * in the same table read that discovered it. Bottom-up (leaves first) so
  * callers can signal leaves before their ancestors.
  *
- * Works on Windows as well as POSIX. That is load-bearing, not a nicety: the
- * chroma teardown snapshots descendants BEFORE closing the transport, because
- * once the root exits its children re-parent and become unreachable from it.
+ * Works on Windows and POSIX. Snapshot before the root exits, when its
+ * descendants can still be found from it.
  *
  * Returns [] both when the tree genuinely has no descendants and when the
  * table could not be read; the latter logs a warning first, because it
  * silently degrades tree-kill to a single-PID kill.
  */
 export async function collectDescendantIdentities(rootPid: number): Promise<DescendantIdentity[]> {
-  const rows = await readProcessTable();
+  return findDescendants(await readProcessTable(), rootPid);
+}
 
+/** The walk behind collectDescendantIdentities(). Pure and exported for tests. */
+export function findDescendants(rows: ProcessTableRow[], rootPid: number): DescendantIdentity[] {
+  const rowByPid = new Map(rows.map(row => [row.pid, row]));
   const childrenByParent = new Map<number, ProcessTableRow[]>();
   for (const row of rows) {
     const siblings = childrenByParent.get(row.ppid);
@@ -586,7 +600,7 @@ export async function collectDescendantIdentities(rootPid: number): Promise<Desc
 
   const walk = (pid: number): void => {
     for (const child of childrenByParent.get(pid) ?? []) {
-      if (seen.has(child.pid)) continue;
+      if (seen.has(child.pid) || isStaleParentLink(rowByPid.get(pid), child)) continue;
       seen.add(child.pid);
       walk(child.pid);
       // Push after recursion so leaves come first.

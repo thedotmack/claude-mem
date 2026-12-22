@@ -3,7 +3,13 @@ export const API_ENDPOINTS = {
   SUMMARIES: '/api/summaries',
   PROMPTS: '/api/prompts',
   SETTINGS: '/api/settings',
+  OBSERVER_USAGE: '/api/observer/usage',
+  SETTINGS_METADATA: '/api/settings/metadata',
   SESSIONS: '/api/sessions',
   BACKUP_STATUS: '/api/backup/status',
+  REPO_INDEX_STATE: '/api/repo-index/state',
+  REPO_INDEX_DECISIONS: '/api/repo-index/decisions',
+  REPO_INDEX_PREVIEW: '/api/repo-index/preview',
+  SEARCH_STATUS: '/api/search/status',
   STREAM: '/stream',
 } as const;

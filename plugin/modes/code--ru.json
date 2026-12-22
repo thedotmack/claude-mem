@@ -14,7 +14,7 @@
     "xml_summary_investigated_placeholder": "[Что было исследовано до сих пор? Что было рассмотрено?]",
     "xml_summary_learned_placeholder": "[Что вы узнали о том, как все работает?]",
     "xml_summary_completed_placeholder": "[Какая работа была выполнена до сих пор? Что было отправлено или изменено?]",
-    "xml_summary_next_steps_placeholder": "[Над чем вы активно работаете или планируете работать дальше в этой сессии?]",
+    "xml_summary_next_steps_placeholder": "[Какие зафиксированные действия ещё не выполнены? Оставьте пустым, если таких нет.]",
     "xml_summary_notes_placeholder": "[Дополнительные наблюдения или замечания о текущем прогрессе]",
 
     "continuation_instruction": "IMPORTANT: Continue generating observations from tool use messages using the XML structure above.\n\nLANGUAGE REQUIREMENTS: Please write the observation data in русский",

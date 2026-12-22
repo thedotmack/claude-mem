@@ -2207,9 +2207,9 @@ export function parseGenericJobListingQuery(req: Request): {
   since: Date | null;
 } {
   const statusRaw = typeof req.query.status === 'string' ? req.query.status.trim() : '';
-  const status = statusRaw && JOB_LIST_STATUS_VALUES.has(statusRaw) ? statusRaw : null;
+  const status = parseJobListFilter('status', statusRaw, JOB_LIST_STATUS_VALUES);
   const sourceTypeRaw = typeof req.query.source_type === 'string' ? req.query.source_type.trim() : '';
-  const sourceType = sourceTypeRaw && SOURCE_TYPE_VALUES.has(sourceTypeRaw) ? sourceTypeRaw : null;
+  const sourceType = parseJobListFilter('source_type', sourceTypeRaw, SOURCE_TYPE_VALUES);
   const limit = clampInt(req.query.limit, JOB_LIST_DEFAULT_LIMIT, 1, JOB_LIST_MAX_LIMIT);
   const offset = parseJobListOffset(req.query.offset);
   const sinceRaw = typeof req.query.since === 'string' ? req.query.since.trim() : '';
@@ -2232,10 +2232,19 @@ export function parseJobListingQuery(req: Request): {
   offset: number;
 } {
   const statusRaw = typeof req.query.status === 'string' ? req.query.status.trim() : '';
-  const status = statusRaw && JOB_LIST_STATUS_VALUES.has(statusRaw) ? statusRaw : null;
+  const status = parseJobListFilter('status', statusRaw, JOB_LIST_STATUS_VALUES);
   const limit = clampInt(req.query.limit, JOB_LIST_DEFAULT_LIMIT, 1, JOB_LIST_MAX_LIMIT);
   const offset = parseJobListOffset(req.query.offset);
   return { status, limit, offset };
+}
+
+// An unknown value answers 400. Read as "no filter" it listed every job.
+function parseJobListFilter(name: string, raw: string, allowed: Set<string>): string | null {
+  if (!raw) return null;
+  if (!allowed.has(raw)) {
+    throw new AppError(`${name} must be one of ${[...allowed].join(', ')}`, 400, 'INVALID_FILTER');
+  }
+  return raw;
 }
 
 function parseJobListOffset(value: unknown): number {

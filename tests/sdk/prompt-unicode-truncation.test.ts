@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import { buildObservationPromptParts } from '../../src/sdk/prompts.js';
-import { boundObservationPrompt } from '../../src/services/worker/codex-observation-batch.js';
+import { boundObservationPrompt } from '../../src/services/worker/codex-observation-prompt.js';
 
 const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 

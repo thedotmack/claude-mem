@@ -120,7 +120,7 @@ describe('selected historical recovery', () => {
   });
   it('reports malformed selected content as a safe terminal failure without uploading it', async () => {
     const id = historical(); const job = create(); resume(job.id);
-    db.prepare("UPDATE observations SET facts = 'private malformed details' WHERE id = ?").run(id);
+    db.prepare("UPDATE observations SET files_read = 'private malformed details' WHERE id = ?").run(id);
     await sync.flush(); expect(pages.length).toBe(0);
     expect(state(job.id).status).toBe('complete'); expect(state(job.id).items[0].status).toBe('failed');
     expect(JSON.stringify(state(job.id))).not.toContain('private malformed');

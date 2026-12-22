@@ -93,7 +93,7 @@ describe('userMessageHandler excluded-project gate', () => {
 
   it('keeps the viewer link and offers the trial only to installs with no plan (#5540)', async () => {
     const { userMessageHandler } = await import('../../../src/cli/handlers/user-message.js');
-    for (const plan of ['', 'none', 'trial', 'pro', 'teambrain_seat']) {
+    for (const plan of ['', 'none', 'trial', 'pro', 'cloud_sync', 'teambrain_seat']) {
       installProPlan = plan;
       const result = await userMessageHandler.execute({
         sessionId: `session-plan-${plan || 'empty'}`,
@@ -102,7 +102,7 @@ describe('userMessageHandler excluded-project gate', () => {
       });
 
       expect(result.systemMessage).toContain('Watch live in browser http://localhost:37777/');
-      expect(result.systemMessage!.includes('cmem.ai/pro?from=context-banner')).toBe(plan === '' || plan === 'none');
+      expect(result.systemMessage!.includes('cmem.ai/cloud-sync?from=context-banner')).toBe(plan === '' || plan === 'none');
     }
     installProPlan = '';
   });

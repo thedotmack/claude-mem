@@ -3,9 +3,10 @@
  * one process makes: the worker's check, the supervisor, the worker once it
  * is ready, the doctor row and the SessionStart launcher.
  *
- * It imports nothing at runtime but node's fs and the BOM-aware JSON parser,
- * so the SessionStart launcher (src/launcher/ensure-launcher.ts) can bundle
- * it: that script runs under plain node, and its bundle must stay small.
+ * It imports nothing at runtime but node's fs, the BOM-aware JSON parser and
+ * one pure constants module (auto-update-retry.ts, which has no import and no
+ * I/O), so the SessionStart launcher (src/launcher/ensure-launcher.ts) can
+ * bundle it: that script runs under plain node, and its bundle must stay small.
  * Where the file lives (DATA_DIR), logging what is wrong with it, and writing
  * it are auto-update-state.ts's, which re-exports everything here.
  *
@@ -23,12 +24,16 @@
 import { readFileSync } from 'fs';
 import { parseJsonWithBom } from '../../shared/atomic-json.js';
 import type { ClaudeMemInstallShape } from './auto-update-install-shape.js';
+import { AUTO_UPDATE_TRANSIENT_RETRY_DELAYS_MS } from './auto-update-retry.js';
 
 /**
  * One network check a day. Releases land on about 17 of every 30 days (28
  * releases on 17 days in the 30 days to 2026-11-06), so one check a day picks
  * up each release day's promoted version. A failed fetch counts as a check, so
- * a broken network never turns into hourly retries. Here, not in
+ * a broken network never turns into hourly retries. The exception is a
+ * transient resolver failure while the network is still associating after
+ * wake: up to three short retries (1, 5 and 15 minutes) run before that rule
+ * applies. Here, not in
  * auto-update-check.ts, which re-exports it, because the live-supervisor
  * ceiling below is defined by it and the launcher reads that ceiling.
  */
@@ -198,6 +203,18 @@ export interface AutoUpdateState {
   versionsThatFailedToApply: string[];
   lastCheckError: { at: number; message: string } | null;
   /**
+   * Epoch ms of the next retry after a transient promoted-file fetch failure
+   * (auto-update-retry.ts), null when no retry is pending. Gate 4 treats this
+   * time as a due check even though lastNetworkCheckAt is recent.
+   */
+  networkRetryAt: number | null;
+  /**
+   * Retries already scheduled in the current transient-failure streak, 0 to 3.
+   * Reset by a successful promoted-file read, a non-transient failure or the
+   * third retry, so a persistent outage falls back to the daily check.
+   */
+  networkRetryCount: number;
+  /**
    * Epoch ms of the last tick that turned off Claude Code's background update
    * of the thedotmack marketplace (autoUpdate true → false in Claude Code's
    * known_marketplaces.json, auto-update-check.ts
@@ -236,6 +253,8 @@ export function defaultAutoUpdateState(): AutoUpdateState {
     lastAttemptOutcome: null,
     versionsThatFailedToApply: [],
     lastCheckError: null,
+    networkRetryAt: null,
+    networkRetryCount: 0,
     claudeCodeBackgroundUpdateTurnedOffAt: null,
     promotedFileAndNpmMetadataReadAt: null,
     claudeCodeBackgroundUpdateLeftOnReason: null,
@@ -325,10 +344,32 @@ export function validateAutoUpdateState(parsed: unknown): { state: AutoUpdateSta
   take('inFlightAttempt', (value) => value === null || isInFlightAttempt(value));
   take('lastAttemptOutcome', (value) => value === null || isAttemptOutcome(value));
   take('lastCheckError', (value) => value === null || (isPlainObject(value) && isNonNegativeMilliseconds(value.at) && typeof value.message === 'string'));
+  take('networkRetryAt', (value) => value === null || isNonNegativeMilliseconds(value));
+  take('networkRetryCount', isRetryCount);
   take('claudeCodeBackgroundUpdateTurnedOffAt', (value) => value === null || isNonNegativeMilliseconds(value));
   take('promotedFileAndNpmMetadataReadAt', (value) => value === null || isNonNegativeMilliseconds(value));
   take('claudeCodeBackgroundUpdateLeftOnReason', (value) => value === null || isNonEmptyString(value));
   take('lastDecision', (value) => value === null || isDecisionRecord(value));
+
+  // A count without a retry time is not a streak: without this, a file that
+  // lost the time would keep the count at the cap, and every later transient
+  // failure would reset it without retrying.
+  if (state.networkRetryAt === null && state.networkRetryCount !== 0) {
+    state.networkRetryCount = 0;
+    invalidFields.push('networkRetryCount');
+  }
+
+  // A retry time with no network check behind it is not a streak either:
+  // gate 4 would otherwise ignore the future retry and fetch at once.
+  if (state.networkRetryAt !== null && state.lastNetworkCheckAt === null) {
+    state.networkRetryAt = null;
+    if (state.networkRetryCount !== 0) {
+      state.networkRetryCount = 0;
+      invalidFields.push('networkRetryAt', 'networkRetryCount');
+    } else {
+      invalidFields.push('networkRetryAt');
+    }
+  }
 
   // Entries are filtered, not the list reset: dropping a valid entry would let
   // a version that already failed be tried again.
@@ -509,7 +550,8 @@ export interface AutoUpdateFailuresResolved {
 /**
  * The worker's step once it has finished starting (worker-service.ts, right
  * after initialization completes): when its own version is the version the
- * install resolves to, the install works, however it was fixed (the fix
+ * install resolves to, and a return to the previous worker passes the
+ * launcher's partial-install check, the repair can be acknowledged (the fix
  * command, Claude Code's /plugin update, `npx claude-mem repair`, an older
  * installer, or a previous worker that came up after the supervisor gave up).
  * So it marks resolved, in `state`, with the time and its version, an
@@ -530,6 +572,7 @@ export function markAutoUpdateFailuresResolvedByReadyWorker(
     workerVersion: string;
     /** The version the install resolves to now (worker-utils.ts resolvePluginRoot), null when nothing resolves. */
     resolvedVersion: string | null;
+    readInstallShape: () => ClaudeMemInstallShape;
     isProcessAlive: (pid: number) => boolean;
   },
 ): AutoUpdateFailuresResolved {
@@ -537,17 +580,23 @@ export function markAutoUpdateFailuresResolvedByReadyWorker(
   const { now, workerVersion, resolvedVersion, isProcessAlive } = readyWorker;
   if (resolvedVersion === null || workerVersion !== resolvedVersion) return resolved;
   const attempt = state.inFlightAttempt;
-  if (attempt !== null) {
-    const reading = readInFlightAttempt(attempt, now, isProcessAlive);
-    if (reading === 'running') return resolved;
-    if (reading === 'interrupted') {
-      attempt.resolvedAt = now;
-      attempt.resolvedWithWorkerVersion = workerVersion;
-      resolved.interruptedAttempt = attempt;
-    }
-  }
+  const reading = attempt === null ? null : readInFlightAttempt(attempt, now, isProcessAlive);
+  if (reading === 'running') return resolved;
   const outcome = state.lastAttemptOutcome;
-  if (outcome !== null && isUnresolvedRestoreFailure(outcome)) {
+  const needsRepair = outcome !== null && isUnresolvedRestoreFailure(outcome);
+  if (reading !== 'interrupted' && !needsRepair) return resolved;
+  // A fallback worker can start while Claude still loads a retired cache.
+  // Never keep an old repair command alive across a new version. No extra
+  // disk reads on normal startup or while another supervisor is working.
+  const fallbackAttempt = reading === 'interrupted' && attempt?.previousVersion === workerVersion;
+  const fallbackOutcome = needsRepair && outcome.previousVersion === workerVersion;
+  const partial = (fallbackAttempt || fallbackOutcome) && readyWorker.readInstallShape().kind === 'looks-half-written';
+  if (attempt !== null && reading === 'interrupted' && !(partial && fallbackAttempt)) {
+    attempt.resolvedAt = now;
+    attempt.resolvedWithWorkerVersion = workerVersion;
+    resolved.interruptedAttempt = attempt;
+  }
+  if (needsRepair && !(partial && fallbackOutcome)) {
     outcome.resolvedAt = now;
     outcome.resolvedWithWorkerVersion = workerVersion;
     resolved.outcome = outcome;
@@ -597,6 +646,12 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 /** An epoch-ms instant or a duration in ms: both are finite and never negative. */
 function isNonNegativeMilliseconds(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+/** A scheduled retry index: 0 to one past the last delay, so a streak can never exceed its policy. */
+function isRetryCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0
+    && value <= AUTO_UPDATE_TRANSIENT_RETRY_DELAYS_MS.length;
 }
 
 function isPid(value: unknown): value is number {

@@ -1,31 +1,45 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe, expect, it } from 'bun:test';
-import { SettingsRoutes } from '../../src/services/worker/http/routes/SettingsRoutes.js';
-import type { SettingsManager } from '../../src/services/worker/SettingsManager.js';
+import { validateSettings } from '../../src/services/worker/http/routes/settings-validation.js';
+import { SETTINGS_SCHEMA } from '../../src/shared/settings-schema.js';
+import { CLAUDE_AUTH_METHODS, SELECTABLE_PROVIDERS } from '../../src/ui/provider-options.js';
 
-type SettingsValidator = {
-  validateSettings(settings: Record<string, string>): { valid: boolean; error?: string };
-};
+it.each([
+  ['CLAUDE_MEM_PROVIDER', SELECTABLE_PROVIDERS],
+  ['CLAUDE_MEM_CLAUDE_AUTH_METHOD', CLAUDE_AUTH_METHODS],
+] as const)('lists the options of %s in validation errors', (key, values) => {
+  const schema = SETTINGS_SCHEMA[key];
+  expect(schema.kind).toBe('select');
+  if (schema.kind !== 'select') throw new Error('Expected a select setting');
+  expect(schema.options.map(option => option.value)).toEqual([...values]);
+  for (const value of values) expect(validateSettings({ [key]: value }).valid).toBe(true);
+  const result = validateSettings({ [key]: 'unlisted' });
+  expect(result).toMatchObject({
+    valid: false,
+    error: `${key} must be ${values.slice(0, -1).map(value => `"${value}"`).join(', ')}, or "${values.at(-1)}"`,
+    issues: [{ key, code: 'option', params: { options: values.join(', ') } }],
+  });
+});
 
 describe('SettingsRoutes observer capture validation', () => {
-  const routes = () => new SettingsRoutes({} as SettingsManager) as unknown as SettingsValidator;
-
   it('accepts only explicit string booleans', () => {
-    expect(routes().validateSettings({ CLAUDE_MEM_OBSERVER_ENABLED: 'true' }).valid).toBe(true);
-    expect(routes().validateSettings({ CLAUDE_MEM_OBSERVER_ENABLED: 'false' }).valid).toBe(true);
-    expect(routes().validateSettings({ CLAUDE_MEM_OBSERVER_ENABLED: 'False' })).toEqual({
+    expect(validateSettings({ CLAUDE_MEM_OBSERVER_ENABLED: 'true' }).valid).toBe(true);
+    expect(validateSettings({ CLAUDE_MEM_OBSERVER_ENABLED: 'false' }).valid).toBe(true);
+    expect(validateSettings({ CLAUDE_MEM_OBSERVER_ENABLED: 'False' })).toEqual({
       valid: false,
       error: 'CLAUDE_MEM_OBSERVER_ENABLED must be "true" or "false"',
+      issues: [{ key: 'CLAUDE_MEM_OBSERVER_ENABLED', code: 'boolean', params: {} }],
     });
   });
 
   it('accepts only explicit string booleans for the "Keep images" switch', () => {
-    expect(routes().validateSettings({ CLAUDE_MEM_MEDIA_CAPTURE_ENABLED: 'true' }).valid).toBe(true);
-    expect(routes().validateSettings({ CLAUDE_MEM_MEDIA_CAPTURE_ENABLED: 'false' }).valid).toBe(true);
-    expect(routes().validateSettings({ CLAUDE_MEM_MEDIA_CAPTURE_ENABLED: 'off' })).toEqual({
+    expect(validateSettings({ CLAUDE_MEM_MEDIA_CAPTURE_ENABLED: 'true' }).valid).toBe(true);
+    expect(validateSettings({ CLAUDE_MEM_MEDIA_CAPTURE_ENABLED: 'false' }).valid).toBe(true);
+    expect(validateSettings({ CLAUDE_MEM_MEDIA_CAPTURE_ENABLED: 'off' })).toEqual({
       valid: false,
       error: 'CLAUDE_MEM_MEDIA_CAPTURE_ENABLED must be "true" or "false"',
+      issues: [{ key: 'CLAUDE_MEM_MEDIA_CAPTURE_ENABLED', code: 'boolean', params: {} }],
     });
   });
 });

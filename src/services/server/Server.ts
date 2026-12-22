@@ -3,6 +3,7 @@ import express, { Request, Response, Application } from 'express';
 import http from 'http';
 import * as fs from 'fs';
 import path from 'path';
+import type { MeaningSearchStatus } from '../../ui/meaning-search-state.js';
 import { ALLOWED_OPERATIONS, ALLOWED_TOPICS } from './allowed-constants.js';
 import { logger } from '../../utils/logger.js';
 import {
@@ -24,10 +25,10 @@ import { getUptimeSeconds } from '../../shared/uptime.js';
 import { dependencyStatusLabels, snapshotDependencyHealth, type DependencyHealthSnapshot, type DependencyStatus } from '../../shared/dependency-health.js';
 import { globalRateLimitStore } from '../worker/RateLimitStore.js';
 import type { ObservationQueueHealth, ObservationQueueHealthLaneSnapshot } from '../../server/queue/queue-health-types.js';
-import type { ChromaCrashState } from '../sync/ChromaMcpManager.js';
 import { clearWindowsListenSocketInherit } from '../../shared/windows-listen-socket.js';
 import { TERMINAL_INIT_PHASES, type InitPhaseSource, type InitPhaseState } from './init-phase.js';
 import { RUNTIME_SKILLS } from '../../shared/runtime-skills.js';
+import { MEMORY_SEARCH_CAPABILITY } from '../../ui/memory-search-contract.js';
 
 /**
  * Keep-alive comment cadence on GET /api/ready. Clients treat 5 s of silence
@@ -132,9 +133,10 @@ export interface ServerOptions {
   onRestart: () => Promise<void>;
   workerPath: string;
   runtime?: string;
+  memorySearch?: true;
   getAiStatus: () => AiStatus;
   getDependencyHealth?: () => DependencyHealthSnapshot;
-  getChromaCrashState?: () => ChromaCrashState | undefined;
+  getMeaningSearchStatus?: () => Promise<MeaningSearchStatus> | undefined;
   preBodyParserRoutes?: RouteHandler[];
   getQueueHealth?: () => ObservationQueueHealth | null | Promise<ObservationQueueHealth | null>;
   // #2572 — when true, install a minimal set of hardening response headers
@@ -451,6 +453,13 @@ export class Server {
    * response after `ready` or `failed`. A client that reads silence or a close
    * without a terminal phase must treat the worker as wedged, never as ready.
    */
+  private currentInitPhase(): InitPhaseState {
+    const source = this.options.initPhaseSource;
+    return source
+      ? source.getInitPhase()
+      : { phase: this.options.getInitializationComplete() ? 'ready' : 'starting' };
+  }
+
   private handleReadyStream(req: Request, res: Response): void {
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
@@ -458,9 +467,7 @@ export class Server {
     res.flushHeaders();
 
     const source = this.options.initPhaseSource;
-    const readPhase = (): InitPhaseState => source
-      ? source.getInitPhase()
-      : { phase: this.options.getInitializationComplete() ? 'ready' : 'starting' };
+    const readPhase = (): InitPhaseState => this.currentInitPhase();
 
     let finished = false;
     let lastSentPhase: string | null = null;
@@ -542,6 +549,7 @@ export class Server {
       res.status(queueDegraded ? 503 : 200).json({
         status: queueDegraded ? 'degraded' : 'ok',
         ...(this.options.runtime ? { runtime: this.options.runtime } : {}),
+        ...(this.options.memorySearch ? { capabilities: MEMORY_SEARCH_CAPABILITY } : {}),
         version: BUILT_IN_VERSION,
         uptime: getUptimeSeconds(this.startTime),
         managed: process.env.CLAUDE_MEM_MANAGED === 'true',
@@ -549,6 +557,7 @@ export class Server {
         platform: process.platform,
         pid: process.pid,
         initialized: this.options.getInitializationComplete(),
+        initPhase: this.currentInitPhase(),
         mcpReady: this.options.getMcpReady(),
         // The provider's name is probe state; the auth method says whether
         // authentication is configured at all, so it stays off this route.
@@ -667,7 +676,7 @@ export class Server {
       const hours = Math.floor(uptimeSeconds / 3600);
       const minutes = Math.floor((uptimeSeconds % 3600) / 60);
       const formattedUptime = hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`;
-      const chromaCrashState = this.options.getChromaCrashState?.();
+      const meaningSearch = await this.options.getMeaningSearchStatus?.();
       const queueHealth = this.options.getQueueHealth
         ? await this.options.getQueueHealth()
         : null;
@@ -690,9 +699,7 @@ export class Server {
           // here without publishing it to every peer on the network.
           ...(this.options.workerPath ? { workerPath: this.options.workerPath } : {}),
           ...(queueHealth ? { queue: queueHealth } : {}),
-          ...(chromaCrashState
-            ? { chroma: chromaCrashState }
-            : {}),
+          ...(meaningSearch ? { meaningSearch } : {}),
         },
       });
     });

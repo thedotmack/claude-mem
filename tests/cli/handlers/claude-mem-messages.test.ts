@@ -58,6 +58,13 @@ describe('Messages from Claude-Mem', () => {
     expect(nextClaudeMemMessage(startup, settings, dataDir, env)?.id).toBe(id);
   });
 
+  it('accepts the welcome hint setting regardless of case', () => {
+    existingInstall();
+    for (const value of ['TRUE', 'TrUe']) {
+      expect(nextClaudeMemMessage(startup, { ...settings, CLAUDE_MEM_WELCOME_HINT_ENABLED: value }, dataDir, env)?.id).toBe(id);
+    }
+  });
+
   it('honors opt-outs, cloud connection settings, paid plans and trials', () => {
     existingInstall();
     for (const override of [

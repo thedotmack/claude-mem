@@ -11,8 +11,9 @@ import { projectRoot } from './session-project.mjs';
 import { observationMediaFromMetadata } from '../media/feed.js';
 import { applySharedProjection, decorateSharedView, isSharedProjectionValue, sharedPublishedUrl } from './shared-projection.mjs';
 import { foldPortableSharedRows } from './shared-record-store.mjs';
-import { sharedRecordKey } from './shared-records.mjs';
+import { sharedRecordKey, sharedKindResolvesConflict } from './shared-records.mjs';
 import { isReviewStackKind } from '../../shared/review-stack.js';
+import { automaticReviewCards, automaticReviewSources } from './automatic-review-cards.js';
 import { requestEvidenceRefs } from './request-evidence-refs.mjs';
 import { sharedReviewDescriptor, readSharedReview, sharedSuggestionDescriptor, sharedConflictSuggestions } from './shared-reviews.mjs';
 import { createHumanCopyInput, humanCopyFingerprint, validateHumanCopy } from './human-copy.mjs';
@@ -43,7 +44,7 @@ function sharedState(heads, diagnostics, revision) {
     const competing = group.filter(row => row.revision === winner.revision);
     records.set(key, winner);
     byKey.set(key, competing);
-    if (new Set(competing.map(row => row.hash)).size > 1) conflicts.push({
+    if (new Set(competing.map(row => row.hash)).size > 1 && !sharedKindResolvesConflict(winner.kind)) conflicts.push({
       kind: winner.kind, key: winner.key, revision: winner.revision, writers: [...new Set(competing.map(row => row.writer))].sort(),
     });
   }
@@ -227,7 +228,8 @@ export function renderCloudWorkView({ now, revision, documents = [], sessions = 
       stale: false, lastUpdatedAt: state.lastUpdatedAt, lastCheckedAt: new Date(now).toISOString(), error: null } };
   // Use the same ownership row grouping as the clients, including an empty first visit.
   const project = state.events.find(e => e.listName === 'my-focus' || e.listName === 'my-rules')?.project ?? 'My Work';
-  const editContext = { revision: String(revision), project, requests, focusAreas: view.focusAreas, savedRules: view.rules, agents: view.agents.map(
+  const editContext = { revision: String(revision), project, requests, automaticReviewCards: automaticReviewCards(snapshot), automaticReviewSources: automaticReviewSources(snapshot),
+    focusAreas: view.focusAreas, savedRules: view.rules, agents: view.agents.map(
     ({ id, isSubagent, canMarkFinished, agentId, agentType, platformSource, contentSessionId, project }) =>
       ({ id, isSubagent, canMarkFinished, agentId, agentType, platformSource, contentSessionId, project })),
     groupRecords: [...shared.records.values()].filter(r => r.kind === 'group' || r.kind === 'ignored'), suggestionDescriptors };

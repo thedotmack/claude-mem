@@ -364,6 +364,25 @@ describe('Telegram wrap-up notifier', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it('retries a flood-control refusal without reformatting or releasing the delivery claim', async () => {
+    const { sessionDbId, memorySessionId } = createSession('project-a', 'content-rate-limited');
+    storeSummary(memorySessionId, 'project-a');
+    let calls = 0;
+    const bodies: string[] = [];
+    const fetchMock = (async (_url, init) => {
+      bodies.push(String(init?.body));
+      if (++calls === 1) return Response.json({ ok: false, parameters: { retry_after: 0 } }, { status: 429 });
+      expect(await deliver(sessionDbId, fetchMock)).toBe('already_sent');
+      return new Response(null, { status: 200 });
+    }) as typeof fetch;
+
+    await expect(deliver(sessionDbId, fetchMock)).resolves.toBe('sent');
+    await expect(deliver(sessionDbId, fetchMock)).resolves.toBe('already_sent');
+    expect(calls).toBe(2);
+    expect(bodies[1]).toBe(bodies[0]);
+    expect(formatSummary).toHaveBeenCalledTimes(1);
+  });
+
   it('reclaims an expired interrupted claim and sends the deferred wrap-up', async () => {
     const { sessionDbId, memorySessionId } = createSession('project-a', 'content-interrupted');
     storeSummary(memorySessionId, 'project-a');

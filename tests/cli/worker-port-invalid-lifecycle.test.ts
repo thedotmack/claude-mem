@@ -1,8 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { getDefaultWorkerPort } from '../../src/shared/install-port.js';
 
 /**
  * An invalid CLAUDE_MEM_WORKER_PORT end to end through the real worker-service
@@ -75,8 +74,11 @@ describe('an invalid CLAUDE_MEM_WORKER_PORT', () => {
     const { exitCode } = await runWorkerService(['--daemon']);
     expect(exitCode).toBe(WORKER_BOOT_FAILED_EXIT_CODE);
     expectNoLocalWorkerLaunched();
-    const fallback = await fetch(`http://127.0.0.1:${getDefaultWorkerPort(dataDirectory)}/api/health`).catch(() => null);
-    expect(fallback).toBeNull();
+    const logsDir = join(dataDirectory, 'logs');
+    const logs = readdirSync(logsDir)
+      .map(name => readFileSync(join(logsDir, name), 'utf8'))
+      .join('\n');
+    expect(logs).toContain(VALIDATION_MESSAGE);
   }, 30_000);
 
   it('status exits nonzero with the validation message', async () => {

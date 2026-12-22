@@ -51,7 +51,7 @@ function runInstaller(missingKey: boolean) {
       mock.module('@clack/prompts', () => ({ password: async () => { console.log('PASSWORD_CALLED'); throw new Error('Unexpected password prompt'); } }));
       mock.module(at('npx-cli/install/setup-runtime.js'), () => ({
         ensureBun: async () => ({ bunPath: process.execPath, version: '1-test' }),
-        ensureUv: async () => ({ version: '2-test' }), getBunPath: () => process.execPath,
+        runtimeFailureStage: () => undefined, ensureUv: async () => { throw new Error('uv is unavailable; core installation must not require it'); }, getBunPath: () => process.execPath,
         isInstallCurrent: () => false,
         installPluginDependencies: async () => { console.log('DEPENDENCIES_READY'); },
         provisionTreeSitterCli: async () => {},

@@ -98,6 +98,23 @@ describe('FTS5 any-term fallback for queries no row fully matches', () => {
     expect(search.searchObservations(question, { project: 'proj', limit: 1, offset: 5 })).toEqual([]);
   });
 
+  it.each(['observations', 'summaries'] as const)('pages equally ranked %s by descending id in the viewer fallback', kind => {
+    for (const session of ['tie-first', 'tie-second']) {
+      if (kind === 'observations') {
+        seedObservation(session, 'backpressure', 'Limit pending work');
+      } else {
+        seedSummary(`${session}-mem`, 'Limit backpressure');
+      }
+    }
+
+    const page = (offset: number) => {
+      const query = 'explain backpressure controls';
+      const options = { viewerSearch: true, limit: 1, offset };
+      return kind === 'observations' ? search.searchObservations(query, options) : search.searchSessions(query, options);
+    };
+    expect([...page(0), ...page(1)].map(row => row.memory_session_id)).toEqual(['tie-second-mem', 'tie-first-mem']);
+  });
+
   it('respects the project filter when widening', () => {
     expect(search.searchObservations('when did we change the payment retry limit', { project: 'other' })).toEqual([]);
   });

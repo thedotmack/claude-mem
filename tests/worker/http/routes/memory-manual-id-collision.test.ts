@@ -30,7 +30,7 @@ for (const legacy of [false, true]) {
     app.use(express.json());
     new MemoryRoutes({
       getSessionStore: () => store, getConnection: () => store.db,
-      getCloudSync: () => null, getChromaSync: () => null,
+      getCloudSync: () => null, 
     } as any, 'default-project').setupRoutes(app);
     const server = app.listen(0, '127.0.0.1');
     await once(server, 'listening');

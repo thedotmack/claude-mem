@@ -14,6 +14,7 @@ import {
   type MemorySource,
   type MemorySourceType
 } from '../../core/schemas/memory-item.js';
+import { LIKE_METACHARACTER, serverSearchTokens, UNSEGMENTED_SCRIPT } from '../../shared/search-terms.js';
 import { ensureServerStorageSchema } from './schema.js';
 import { parseJsonArray, parseJsonObject, stringifyJson } from './serde.js';
 import { stripMemoryTagsFromJsonStrings } from '../../utils/tag-stripping.js';
@@ -101,20 +102,17 @@ function mapMemorySourceRow(row: MemorySourceRow): MemorySource {
   });
 }
 
-// unicode61 indexes these unsegmented runs as a single token. A user term
-// inside a run needs a literal substring predicate, as in worker-local search.
-const UNSEGMENTED_SCRIPT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}\p{Script=Lao}\p{Script=Myanmar}\p{Script=Khmer}\p{Script=Bopomofo}]/u;
 export const MAX_MEMORY_SEARCH_TERMS = 64;
 
-function searchTokens(query: string): string[] {
-  return [...new Set(query.match(/[\p{L}\p{N}\p{S}_][\p{L}\p{N}\p{M}\p{S}_]*/gu) ?? [])];
+function searchTokens(query: string) {
+  return serverSearchTokens(query, MAX_MEMORY_SEARCH_TERMS + 1);
 }
 
 export function isMemorySearchQueryWithinLimit(query: string): boolean {
   return searchTokens(query).length <= MAX_MEMORY_SEARCH_TERMS;
 }
 
-function buildSearchQuery(query: string): { words: string; symbols: Array<{ literal: string; expanded: string }>; substrings: Array<{ literal: string; words: string }> } {
+function buildSearchQuery(query: string) {
   const tokenQuery = (text: string): string => text
     .trim()
     .split(/\s+/)
@@ -134,15 +132,21 @@ function buildSearchQuery(query: string): { words: string; symbols: Array<{ lite
       ? `(${forms.map(text => `(${text})`).join(' OR ')})`
       : forms[0] ?? '';
   };
-  const unsegmented = (token: string): boolean =>
-    UNSEGMENTED_SCRIPT.test(token) || UNSEGMENTED_SCRIPT.test(token.normalize('NFKC'));
-  const words = tokens.filter(token => tokenQuery(token) && !unsegmented(token))
-    .map(alternatives).filter(Boolean).join(' AND ');
-  const symbols = tokens.filter(token => !tokenQuery(token))
-    .map(literal => ({ literal, expanded: tokenQuery(literal.normalize('NFKC')) }))
-    .filter(symbol => symbol.expanded);
-  return { words, symbols, substrings: tokens.filter(unsegmented)
-    .map(literal => ({ literal, words: alternatives(literal) })) };
+  const words: string[] = [];
+  const symbols: Array<{ literal: string; expanded: string }> = [];
+  const substrings: Array<{ literal: string; words: string }> = [];
+  for (const { literal, substring } of tokens) {
+    const normalized = literal.normalize('NFKC');
+    if (substring || UNSEGMENTED_SCRIPT.test(normalized)) {
+      substrings.push({ literal, words: LIKE_METACHARACTER.test(literal) ? '' : alternatives(literal) });
+    } else if (tokenQuery(literal)) {
+      words.push(alternatives(literal));
+    } else {
+      const expanded = tokenQuery(normalized);
+      if (expanded) symbols.push({ literal, expanded });
+    }
+  }
+  return { words: words.join(' AND '), symbols, substrings };
 }
 
 export class MemoryItemsRepository {

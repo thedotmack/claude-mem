@@ -24,6 +24,23 @@ describe('bun-runner hook stdin framing', () => {
     input.destroy();
   });
 
+  it('only parses chunks that can end the hook object', async () => {
+    const input = new PassThrough();
+    const realParse = JSON.parse;
+    let parses = 0;
+    JSON.parse = ((...args: Parameters<typeof JSON.parse>) => { parses++; return realParse(...args); }) as typeof JSON.parse;
+    try {
+      const result = collectStdin(input, { json: true, timeoutMs: 5000 });
+      const payload = Buffer.from(JSON.stringify({ tool_response: 'x'.repeat(1024 * 1024) }));
+      for (let i = 0; i < payload.length; i += 64 * 1024) input.write(payload.subarray(i, i + 64 * 1024));
+      expect(await result).toEqual(payload);
+      expect(parses).toBe(1);
+    } finally {
+      JSON.parse = realParse;
+      input.destroy();
+    }
+  });
+
   it('waits for fragmented JSON, preserving UTF-8 bytes', async () => {
     const input = new PassThrough();
     const payload = Buffer.from('{"prompt":"Gr\u00fc\u00dfe"}');

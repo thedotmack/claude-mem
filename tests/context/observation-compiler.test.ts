@@ -1,14 +1,21 @@
 import { describe, it, expect } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
+import { saveMemory } from '../../src/services/memory/save-memory.js';
+import type { DatabaseManager } from '../../src/services/worker/DatabaseManager.js';
+import { withDefaultPlatformSource } from '../../src/shared/platform-source.js';
 import {
   buildTimeline,
-  countObservationsByProjects,
+  hasContextMemory,
+  prepareSummariesForTimeline,
   queryObservationsMulti,
   queryObservationsNewest,
   querySummariesMulti,
 } from '../../src/services/context/ObservationCompiler.js';
 import type { ContextConfig, Observation, SummaryTimelineItem } from '../../src/services/context/types.js';
+import { renderContextFromRows } from '../../src/services/context/ContextBuilder.js';
+import { loadContextConfig } from '../../src/services/context/ContextConfigLoader.js';
+import { ModeManager } from '../../src/services/domain/ModeManager.js';
 
 function createTestObservation(overrides: Partial<Observation> = {}): Observation {
   return {
@@ -63,6 +70,150 @@ function config(concept: string): ContextConfig {
   };
 }
 
+describe('manual notes at SessionStart', () => {
+  it('fills the window past private-only notes newer than a public observation', () => {
+    const mode = ModeManager.getInstance();
+    const oldMode = Reflect.get(mode, 'activeMode');
+    const oldId = Reflect.get(mode, 'activeModeId');
+    const store = new SessionStore(':memory:');
+    const manager = { getSessionStore: () => store, getCloudSync: () => null } as unknown as DatabaseManager;
+    try {
+      mode.loadMode('code');
+      const window = 3;
+      const cfg = { ...loadContextConfig(), totalObservationCount: window, reinforcementAlpha: 0 };
+      const visible = saveMemory(manager, 'notes', { text: 'A public note about the storage layout.' });
+      store.db.run('UPDATE observations SET created_at_epoch = created_at_epoch - 60000 WHERE id = ?', [visible.id]);
+      for (let index = 0; index <= window; index++) saveMemory(manager, 'notes', { text: `<private>secret ${index}</private>` });
+      expect(queryObservationsMulti(store, ['notes'], cfg).map(row => row.id)).toEqual([visible.id]);
+    } finally {
+      store.close();
+      Reflect.set(mode, 'activeMode', oldMode);
+      Reflect.set(mode, 'activeModeId', oldId);
+    }
+  });
+
+  it('strips before deriving the index title and keeps private content out of full narratives without rewriting saves', () => {
+    const mode = ModeManager.getInstance();
+    const oldMode = Reflect.get(mode, 'activeMode');
+    const oldId = Reflect.get(mode, 'activeModeId');
+    const store = new SessionStore(':memory:');
+    const manager = { getSessionStore: () => store, getCloudSync: () => null } as unknown as DatabaseManager;
+    try {
+      mode.loadMode('code');
+      const defaults = loadContextConfig();
+      expect(defaults.fullObservationCount).toBe(0);
+      const hidden = `<private>${'hidden'.repeat(15)}</private>`;
+      const publicText = 'Public decision about storage. ' + 'Visible details. '.repeat(4) + 'End of narrative.';
+      const derived = saveMemory(manager, 'notes', { text: hidden + publicText });
+      const explicit = saveMemory(manager, 'notes', {
+        title: `Explicit title ${hidden}`, text: `Visible narrative ${hidden}with a public ending.`,
+      });
+      const privateNote = saveMemory(manager, 'notes', { text: hidden });
+      saveMemory(manager, 'notes', { title: 'Private body only', text: `<private>hidden body</private>` });
+      saveMemory(manager, 'notes', { title: hidden, text: 'Use the public body as the title.' });
+
+      for (const fullObservationCount of [defaults.fullObservationCount, 5]) {
+        const cfg = { ...defaults, fullObservationCount };
+        const observations = queryObservationsMulti(store, ['notes'], cfg);
+        expect(observations).toHaveLength(3);
+        expect(observations.find(row => row.id === derived.id)?.title).toBe(publicText.slice(0, 60).trim() + '...');
+        expect(observations.find(row => row.id === explicit.id)?.title).toBe('Explicit title');
+        expect(JSON.stringify(observations)).not.toContain('hidden');
+        for (const forHuman of [false, true]) {
+          const { text } = renderContextFromRows({ observations, summaries: [] }, undefined, forHuman,
+            { config: cfg, cwd: '/notes' });
+          expect(text).toContain('Public decision');
+          expect(text).toContain('Explicit title');
+          expect(text).toContain('Use the public body');
+          expect(text).not.toContain('hidden');
+          expect(text).not.toContain('<private>');
+          expect(text).not.toContain('Private body only');
+          if (fullObservationCount) {
+            expect(text).toContain('End of narrative.');
+            expect(text).toContain('with a public ending.');
+          }
+        }
+      }
+      const raw = store.db.query('SELECT title, narrative FROM observations WHERE id = ?');
+      expect(raw.get(derived.id)).toMatchObject({ title: hidden.slice(0, 60) + '...', narrative: hidden + publicText });
+      expect(raw.get(explicit.id)).toMatchObject({ title: `Explicit title ${hidden}` });
+      expect(raw.get(privateNote.id)).toMatchObject({ narrative: hidden });
+    } finally {
+      store.close();
+      Reflect.set(mode, 'activeMode', oldMode);
+      Reflect.set(mode, 'activeModeId', oldId);
+    }
+  });
+
+  it('applies the type filter and gives only manual notes without concepts a concept exception', () => {
+    const store = new SessionStore(':memory:');
+    const manager = { getSessionStore: () => store, getCloudSync: () => null } as unknown as DatabaseManager;
+    try {
+      saveMemory(manager, 'notes', { text: 'Explicit note' });
+      const session = store.getOrCreateManualSession('notes');
+      store.storeObservation(session, 'notes', {
+        type: 'discovery', title: 'Imported', subtitle: 'Imported memory (topic)', narrative: 'Bulk import',
+        facts: [], concepts: ['memory-import', 'memory-type:topic'], files_read: [], files_modified: [],
+      }, 0);
+      const cfg = config('how-it-works');
+      const titles = (settings: ContextConfig) => queryObservationsMulti(store, ['notes'], settings).map(row => row.title).sort();
+      expect(titles({ ...cfg, observationTypes: new Set(['decision']) })).toEqual([]);
+      expect(titles(cfg)).toEqual(['Explicit note']);
+      expect(titles(config('memory-import'))).toEqual(['Explicit note', 'Imported']);
+    } finally {
+      store.close();
+    }
+  });
+
+  it('renders notes under their source and project, respecting branch visibility and caller provenance', () => {
+    const mode = ModeManager.getInstance();
+    const oldMode = Reflect.get(mode, 'activeMode');
+    const oldId = Reflect.get(mode, 'activeModeId');
+    const store = new SessionStore(':memory:');
+    const manager = { getSessionStore: () => store, getCloudSync: () => null } as unknown as DatabaseManager;
+    const cfg = config('how-it-works');
+    try {
+      mode.loadMode('code');
+      const save = (title: string, host?: string, metadata?: Record<string, unknown>, project = 'notes') =>
+        saveMemory(manager, project, { title, text: `Decision for ${title}`, metadata: withDefaultPlatformSource(metadata, host) });
+      const note = save('Codex note', ' Codex CLI ', { origin: 'review' });
+      expect(hasContextMemory(store, ['notes'], 'codex')).toBe(true);
+      expect(hasContextMemory(store, ['notes'], 'claude')).toBe(false);
+      const observations = queryObservationsMulti(store, ['notes'], cfg, 'codex');
+      expect(observations.map(row => row.id)).toEqual([note.id]);
+      const rendered = renderContextFromRows({ observations, summaries: [] }, { platformSource: 'codex' },
+        false, { config: cfg, cwd: '/notes' });
+      expect(rendered.text).toContain('Codex note');
+      expect(rendered.stats?.observation_count).toBe(1);
+
+      save('Claude note');
+      save('Antigravity note', 'agy');
+      save('Overridden note', 'codex', { platformSource: 'Cursor CLI' });
+      save('Other project', 'codex', undefined, 'elsewhere');
+      const titles = (source?: string) => queryObservationsMulti(store, ['notes'], cfg, source).map(row => row.title).sort();
+      expect(titles('codex')).toEqual(['Codex note']);
+      expect(titles('claude')).toEqual(['Claude note']);
+      expect(titles('antigravity-cli')).toEqual(['Antigravity note']);
+      expect(titles('cursor')).toEqual(['Overridden note']);
+      expect(titles()).toEqual(['Antigravity note', 'Claude note', 'Codex note', 'Overridden note']);
+      const metadataFor = (title: string) => JSON.parse((store.db.query('SELECT metadata FROM observations WHERE title = ?')
+        .get(title) as { metadata: string }).metadata);
+      expect(metadataFor('Codex note')).toEqual({ origin: 'review', platformSource: 'codex' });
+      expect(metadataFor('Overridden note')).toEqual({ platformSource: 'Cursor CLI' });
+
+      const hidden = 'a'.repeat(40);
+      store.db.run('UPDATE observations SET commit_sha = ? WHERE id = ?', [hidden, note.id]);
+      expect(queryObservationsMulti(store, ['notes'], cfg, 'codex', {
+        repoRoot: '/notes', branch: 'main', headSha: 'b'.repeat(40), hiddenCommitShas: [hidden],
+      })).toEqual([]);
+    } finally {
+      store.close();
+      Reflect.set(mode, 'activeMode', oldMode);
+      Reflect.set(mode, 'activeModeId', oldId);
+    }
+  });
+});
+
 describe('buildTimeline', () => {
   it.each([
     ['combines both kinds', [{ id: 1, created_at_epoch: 1000 }], [{ id: 1, displayEpoch: 2000 }], ['observation:1', 'summary:1']],
@@ -80,6 +231,74 @@ describe('buildTimeline', () => {
     expect(timeline.map(item => `${item.type}:${item.data.id}`)).toEqual(expected);
     for (const item of timeline) {
       expect(item.data).toHaveProperty(item.type === 'observation' ? 'narrative' : 'request');
+    }
+  });
+});
+
+describe('timeline of every summary a project has', () => {
+  // Newest first, as querySummariesMulti returns them; fewer than the session
+  // count, so the oldest has no older summary to borrow a display time from.
+  const summaries = [3, 2, 1].map(id => createTestSummaryTimelineItem({
+    id, created_at_epoch: id * 1000, created_at: new Date(id * 1000).toISOString(),
+  }));
+
+  it('lists the oldest two summaries oldest first', () => {
+    const timeline = buildTimeline([], prepareSummariesForTimeline(summaries, summaries));
+    expect(timeline.map(item => `${item.type}:${item.data.id}`)).toEqual(['summary:1', 'summary:2', 'summary:3']);
+  });
+
+  it('places an observation of the oldest session before the summary that follows it', () => {
+    const timeline = buildTimeline(
+      [createTestObservation({ id: 7, created_at_epoch: 1500 })],
+      prepareSummariesForTimeline(summaries.slice(0, 2), summaries),
+    );
+    expect(timeline.map(item => `${item.type}:${item.data.id}`)).toEqual(['summary:2', 'observation:7', 'summary:3']);
+  });
+
+  it('keeps an observation at the shared display time ahead of both summaries', () => {
+    const timeline = buildTimeline(
+      [createTestObservation({ id: 7, created_at_epoch: 1000 })],
+      prepareSummariesForTimeline(summaries, summaries),
+    );
+    expect(timeline.map(item => `${item.type}:${item.data.id}`))
+      .toEqual(['observation:7', 'summary:1', 'summary:2', 'summary:3']);
+  });
+
+  it('ends on the newest of two summaries stored at one time, with its details after it', () => {
+    const mode = ModeManager.getInstance();
+    const oldMode = Reflect.get(mode, 'activeMode');
+    const oldId = Reflect.get(mode, 'activeModeId');
+    const store = new SessionStore(':memory:');
+    try {
+      mode.loadMode('code');
+      const sessionDbId = store.createSDKSession('content-same-time', 'same-time', 'prompt');
+      store.ensureMemorySessionIdRegistered(sessionDbId, 'memory-same-time');
+      const summary = (request: string, learned: string) => ({
+        request, investigated: '', learned, completed: '', next_steps: '', notes: null,
+      });
+      store.storeSummary('memory-same-time', 'same-time', summary('OLDER_REQUEST', 'OLDER_DETAIL'), 1, 0, 1_700_000_000_000);
+      store.storeSummary('memory-same-time', 'same-time', summary('NEWER_REQUEST', 'NEWER_DETAIL'), 2, 0, 1_700_000_000_000);
+      const sessionConfig = { ...config('same-time'), sessionCount: 3, showLastSummary: true };
+      const rows = querySummariesMulti(store, ['same-time'], sessionConfig);
+      expect(rows.map(row => row.request)).toEqual(['NEWER_REQUEST', 'OLDER_REQUEST']);
+
+      const timeline = buildTimeline([], prepareSummariesForTimeline(rows, rows));
+      expect(timeline.map(item => (item.data as SummaryTimelineItem).request)).toEqual(['OLDER_REQUEST', 'NEWER_REQUEST']);
+
+      for (const forHuman of [false, true]) {
+        const { text } = renderContextFromRows({ observations: [], summaries: rows }, undefined, forHuman,
+          { config: sessionConfig, cwd: '/same-time-fixture' });
+        const older = text.indexOf('OLDER_REQUEST');
+        const newer = text.indexOf('NEWER_REQUEST');
+        const detail = text.indexOf('NEWER_DETAIL');
+        expect({ forHuman, older: older >= 0, ordered: older < newer && newer < detail })
+          .toEqual({ forHuman, older: true, ordered: true });
+        expect(text).not.toContain('OLDER_DETAIL');
+      }
+    } finally {
+      store.close();
+      Reflect.set(mode, 'activeMode', oldMode);
+      Reflect.set(mode, 'activeModeId', oldId);
     }
   });
 });
@@ -228,9 +447,9 @@ describe('context compiler platform scoping', () => {
       expect(codexSummaries.map(summary => summary.request)).toEqual(['CODEX_CONTEXT_SUMMARY']);
       expect(codexSummaries[0].platform_source).toBe('codex');
 
-      expect(countObservationsByProjects(store, ['context-platform-project'], 'codex')).toBe(1);
-      expect(countObservationsByProjects(store, ['context-platform-project'], 'claude')).toBe(1);
-      expect(countObservationsByProjects(store, ['context-platform-project'])).toBe(2);
+      expect(hasContextMemory(store, ['context-platform-project'], 'codex')).toBe(true);
+      expect(hasContextMemory(store, ['context-platform-project'], 'claude')).toBe(true);
+      expect(hasContextMemory(store, ['context-platform-project'])).toBe(true);
     } finally {
       store.close();
     }
@@ -328,7 +547,7 @@ describe('case-insensitive project retrieval (#3531)', () => {
 
       expect(queryObservationsMulti(store, ['pasteypal'], contextConfig).map(o => o.title)).toEqual(['CASE_OBS']);
       expect(querySummariesMulti(store, ['pasteypal'], contextConfig).map(s => s.request)).toEqual(['CASE_SUMMARY']);
-      expect(countObservationsByProjects(store, ['pasteypal'])).toBe(1);
+      expect(hasContextMemory(store, ['pasteypal'])).toBe(true);
     } finally {
       store.close();
     }
@@ -556,7 +775,7 @@ describe('context compiler main-agent-only injection filtering', () => {
     }
   });
 
-  it('includes subagent observations when mainAgentOnly is false (backward compat) and leaves the count query unfiltered', () => {
+  it('includes subagent observations when mainAgentOnly is false (backward compat) and recognizes a subagent-only project as nonempty', () => {
     const store = new SessionStore(':memory:');
     try {
       seedMix(store, 'agent-scope-project');
@@ -568,9 +787,9 @@ describe('context compiler main-agent-only injection filtering', () => {
       );
       expect(observations.map(obs => obs.title).sort()).toEqual(['MAIN_OBS', 'SUB_OBS']);
 
-      // Guard the "don't over-filter" constraint: the count query has no
-      // agent_id filter, so it still sees both main and subagent rows.
-      expect(countObservationsByProjects(store, ['agent-scope-project'])).toBe(2);
+      // The welcome hint checks whether anything was stored in the project.
+      store.db.run("DELETE FROM observations WHERE title = 'MAIN_OBS'");
+      expect(hasContextMemory(store, ['agent-scope-project'])).toBe(true);
     } finally {
       store.close();
     }
