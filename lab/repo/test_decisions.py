@@ -591,3 +591,195 @@ class DecisionEvidence(unittest.TestCase):
                     ).fetchone()[0],
                     WHY,
                 )
+
+    def test_reviewed_lessons_export_status_scope_and_resume_view(self):
+        import os
+        import subprocess
+        import sys
+        import tempfile
+        from pathlib import Path
+
+        from indexer import db as open_index
+        from indexer import scan
+        from lessons import record
+        from personal import publish, reviewed_lessons
+
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d).resolve()
+            repo = home / "sample"
+            nested = repo / "nested"
+            (repo / "excluded").mkdir(parents=True)
+            nested.mkdir()
+            (repo / "app.py").write_text("def run(): return 1\n")
+            (repo / "stale.py").write_text("def old(): return 1\n")
+            (repo / "excluded" / "hidden.py").write_text("def skip(): return 1\n")
+            (nested / "inner.py").write_text("def inner(): return 1\n")
+            git_env = {
+                **os.environ,
+                "GIT_AUTHOR_NAME": "Test",
+                "GIT_AUTHOR_EMAIL": "t@example.com",
+                "GIT_COMMITTER_NAME": "Test",
+                "GIT_COMMITTER_EMAIL": "t@example.com",
+            }
+            for args in (
+                ["init", "-b", "main"],
+                ["add", "."],
+                ["commit", "-m", "init"],
+            ):
+                subprocess.run(
+                    ["git", *args],
+                    cwd=repo,
+                    env=git_env,
+                    check=True,
+                    stdout=subprocess.DEVNULL,
+                )
+            reports = home / "reports"
+            reports.mkdir(mode=0o700)
+            with closing(open_index(reports)) as c:
+                scan(c, str(repo), fingerprints=True)
+                record(
+                    c,
+                    str(repo),
+                    "app.py",
+                    "decision",
+                    {
+                        "approach": "Keep tutorial optional for returning users",
+                        "reason": "Returning users already completed setup",
+                        "evidence": "Product onboarding checklist v2",
+                    },
+                    share=True,
+                )
+                record(
+                    c,
+                    str(repo),
+                    "app.py",
+                    "success",
+                    {
+                        "approach": "Local verification note stays private",
+                        "reason": "Keep unshared notes visible locally only",
+                        "evidence": "Local smoke passed without recall",
+                    },
+                    share=False,
+                )
+                record(
+                    c,
+                    str(repo),
+                    "stale.py",
+                    "decision",
+                    {
+                        "approach": "Require tutorial before dashboard access",
+                        "reason": "Previous onboarding rule before edit",
+                        "evidence": "Prior sprint review note",
+                    },
+                    share=True,
+                )
+                record(
+                    c,
+                    str(repo),
+                    "excluded/hidden.py",
+                    "decision",
+                    {
+                        "approach": "Never export excluded directory rules",
+                        "reason": "Exclusion patterns must filter notes",
+                        "evidence": "Consent boundary test",
+                    },
+                    share=True,
+                )
+                # Mutate stale.py fingerprint so status becomes 'changed'
+                c.execute(
+                    "update files set digest='deadbeef' where root=? and path='stale.py'",
+                    (str(repo),),
+                )
+                c.commit()
+                notes = reviewed_lessons(
+                    c,
+                    str(repo),
+                    nested=("nested/",),
+                    patterns=[str(repo / "excluded")],
+                )
+            by_path = {(n["path"], n["kind"]): n for n in notes}
+            self.assertEqual(len(notes), 3)
+            self.assertEqual(by_path[("app.py", "decision")]["status"], "current")
+            self.assertTrue(by_path[("app.py", "decision")]["share"])
+            self.assertEqual(by_path[("app.py", "success")]["status"], "current")
+            self.assertFalse(by_path[("app.py", "success")]["share"])
+            self.assertEqual(by_path[("stale.py", "decision")]["status"], "changed")
+            self.assertNotIn(("excluded/hidden.py", "decision"), by_path)
+
+            (reports / "workspace.json").write_text(
+                json.dumps(
+                    {
+                        "folders": [str(repo)],
+                        "ranking": "continuity",
+                        "profile": True,
+                        "profile_history": False,
+                        "memory": False,
+                        "recall": False,
+                    }
+                )
+            )
+            mem = home / ".claude-mem"
+            mem.mkdir()
+            (mem / "settings.json").write_text(
+                json.dumps({"CLAUDE_MEM_EXCLUDED_PROJECTS": str(repo / "excluded")})
+            )
+            env = {
+                **os.environ,
+                "HOME": str(home),
+                "CMEM_REPO_HOME": str(reports),
+                "CLAUDE_MEM_DATA_DIR": str(mem),
+            }
+            subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    str(Path(__file__).with_name("main.py").resolve()),
+                    "deepwiki",
+                    "dashboard",
+                    "--workspace",
+                    "--file-map",
+                ],
+                env=env,
+                cwd=repo,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            local_html = reports / "personal" / "workspace" / "index.html"
+            viewer = json.loads(local_html.with_name("viewer.json").read_text())["profile"]
+            self.assertEqual(len(viewer["projects"][0]["reviewedLessons"]), 3)
+            if os.environ.get("CMEM_TEST_PLAYWRIGHT"):
+                portfolio_html = publish(
+                    {**viewer, "localOnly": False}, home / "portfolio-out"
+                )
+                check_js = """
+const { chromium } = require(process.env.CMEM_TEST_PLAYWRIGHT);
+const { pathToFileURL } = require('node:url');
+const assert = require('node:assert/strict');
+(async () => {
+  const b = await chromium.launch({ executablePath: process.env.CMEM_TEST_CHROME });
+  try {
+    const p = await b.newPage({ viewport: { width: 1040, height: 800 } });
+    const errors = [];
+    p.on('pageerror', e => errors.push(e.message));
+    await p.goto(pathToFileURL(process.argv[1]).href, { waitUntil: 'domcontentloaded' });
+    await p.click('nav [data-tab=Resume]');
+    await p.locator('#reviewedPanel').getByText('Approved decisions and outcomes').waitFor({ timeout: 5000 });
+    const txt = await p.locator('#reviewedPanel').innerText();
+    assert.ok(txt.includes('1 current and shared · 1 local only · 1 stale or superseded.'));
+    assert.ok(txt.includes('Keep tutorial optional for returning users'));
+    assert.ok(txt.includes('Stale · file changed'));
+    await p.locator('#reviewedPanel button[data-map]').first().click();
+    await p.waitForSelector('nav [data-tab=Files][aria-current=page]');
+    await p.goto(pathToFileURL(process.argv[2]).href, { waitUntil: 'domcontentloaded' });
+    await p.click('nav [data-tab=Resume]');
+    assert.equal((await p.locator('#reviewedPanel').innerText()).trim(), '');
+    assert.deepEqual(errors, []);
+  } finally { await b.close(); }
+})().catch(e => { console.error(e); process.exitCode = 1; });
+"""
+                subprocess.run(
+                    ["node", "-e", check_js, str(local_html), str(portfolio_html)],
+                    check=True,
+                    timeout=30,
+                )

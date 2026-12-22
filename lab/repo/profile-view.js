@@ -3279,7 +3279,7 @@ export function mountProfile(root, D, options = {}) {
               )
               .join("") +
             '</select></label><label class="resumeControl">Find a topic or path<input type="search" placeholder="Search this project’s evidence" id="resumeQuery"></label></div>',
-        ) + '<div id="promptPanel"></div><div id="pinPanel"></div><div id="resumeBody"></div>'
+        ) + '<div id="promptPanel"></div><div id="pinPanel"></div><div id="reviewedPanel"></div><div id="resumeBody"></div>'
       );
     }
     let previewRequest;
@@ -3352,8 +3352,10 @@ export function mountProfile(root, D, options = {}) {
       for (const name of lessons) {
         if (!fields[name]) continue;
         const [path, note] = fields[name];
-        parts.push('<div class="line"><b>' + name + '</b><p><code>' + esc(path) +
-          '</code></p><p>' + esc(note) + '</p></div>');
+        const pos = P[resumeIndex].map?.files?.indexOf(path) ?? -1;
+        parts.push('<div class="line"><b>' + name + '</b>' +
+          (pos < 0 ? '<p><code>' + esc(path) + '</code></p>' : fileButton(resumeIndex, pos, path)) +
+          '<p>' + esc(note) + '</p></div>');
       }
       if (validation) parts.push(
         '<div class="line"><b>Prior checks near this file</b><p><code>' + esc(validation.path) +
@@ -3569,6 +3571,81 @@ export function mountProfile(root, D, options = {}) {
       };
       $("#pinExample").onchange = update;
       update();
+    }
+    function reviewedPanel() {
+      const target = $("#reviewedPanel"),
+        project = P[resumeIndex];
+      if (!target) return;
+      const notes =
+        D.localOnly && project && Array.isArray(project.reviewedLessons)
+          ? project.reviewedLessons
+          : [];
+      if (!notes.length) {
+        target.replaceChildren();
+        return;
+      }
+      const kindLabel = {
+        decision: "Decision",
+        success: "Success",
+        failure: "Failure",
+      };
+      const statusLabel = {
+        current: "Current",
+        changed: "Stale · file changed",
+        removed: "Stale · file removed",
+        superseded: "Superseded",
+      };
+      const activeShared = notes.filter((v) => v.status === "current" && v.share).length;
+      const stale = notes.filter((v) => v.status !== "current").length;
+      const summary =
+        n(activeShared) + " current and shared · " +
+        n(notes.length - activeShared - stale) + " local only · " +
+        n(stale) + " stale or superseded.";
+      const canTry = Boolean(options.preview && project.previewCheckout);
+      show(
+        target,
+        card(
+          '<div class="tag">Reviewed notes · Checkout rules</div><h2>Approved decisions and outcomes</h2>' +
+            "<p>" + summary + " Stale notes are skipped automatically until re-recorded with <code>claude-mem deepwiki decision</code>.</p>" +
+            notes
+              .map((v, idx) => {
+                const pos = project.map?.files?.indexOf(v.path) ?? -1;
+                const delivery =
+                  v.status !== "current"
+                    ? "Skipped until refreshed"
+                    : v.share
+                      ? "Shared on matching prompts"
+                      : "Local only";
+                return (
+                  '<div class="line" data-reviewed-note="' + esc(String(v.id)) + '"><b>' +
+                  esc(kindLabel[v.kind] || v.kind) + " · " +
+                  esc(statusLabel[v.status] || v.status) + "</b> · <small>" +
+                  esc(delivery) + "</small>" +
+                  (pos < 0
+                    ? "<p><code>" + esc(v.path) + "</code></p>"
+                    : fileButton(resumeIndex, pos, v.path)) +
+                  "<p>" + esc(v.approach) + "</p>" +
+                  "<p><small>Reason: " + esc(v.reason) + " · Evidence: " + esc(v.evidence) + "</small></p>" +
+                  (canTry && v.status === "current" && v.share
+                    ? '<button type="button" data-try-note="' + idx + '">Fill preview prompt</button>'
+                    : "") +
+                  "</div>"
+                );
+              })
+              .join(""),
+        ),
+      );
+      target.querySelectorAll("button[data-try-note]").forEach((btn) => {
+        btn.onclick = () => {
+          const item = notes[Number(btn.dataset.tryNote)];
+          const field = $("#previewPrompt");
+          if (!item || !field) return;
+          field.value = "Why " + item.path + "?";
+          clearPreview();
+          field.focus();
+          field.scrollIntoView({ block: "center" });
+        };
+      });
     }
     function resumeItems(p) {
       const items = [];
@@ -4920,11 +4997,13 @@ export function mountProfile(root, D, options = {}) {
           $("#resumeQuery").value = "";
           promptPanel();
           showPinExample();
+          reviewedPanel();
           populateResume();
         };
         $("#resumeQuery").oninput = populateResume;
         promptPanel();
         showPinExample();
+        reviewedPanel();
         populateResume();
       }
       if ($("#seePatterns"))

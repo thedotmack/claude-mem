@@ -250,6 +250,56 @@ def checkout_refs(roots):
     return sorted(refs) if len(refs) == len(roots) else []
 
 
+def reviewed_lessons(c, root, *, nested=(), patterns=()):
+    """Bounded local-workspace reviewed notes with current/stale validity."""
+    from lessons import eligible as eligible_note
+    from lessons import entries
+
+    items = []
+    try:
+        rows = list(entries(c, root))
+    except sqlite3.OperationalError:
+        return items
+    for row in rows:
+        path = row.get("path")
+        if (
+            not isinstance(path, str)
+            or not path
+            or not path.isprintable()
+            or len(path) > 220
+            or path.startswith(nested)
+            or private_config(Path(path))
+            or SENSITIVE.search(path)
+            or PRIVATE.search(path)
+            or (patterns and denied(Path(root, path), patterns))
+        ):
+            continue
+        if row.get("kind") not in ("decision", "success", "failure") or row.get(
+            "status"
+        ) not in ("current", "changed", "removed", "superseded"):
+            continue
+        fields = [row.get(k) for k in ("approach", "reason", "evidence")]
+        if not all(eligible_note(v) for v in fields) or not eligible_note(
+            " | ".join(fields)
+        ):
+            continue
+        items.append(
+            {
+                "id": int(row["id"]),
+                "path": path,
+                "kind": row["kind"],
+                "approach": row["approach"],
+                "reason": row["reason"],
+                "evidence": row["evidence"],
+                "share": bool(row["share"]),
+                "status": row["status"],
+            }
+        )
+        if len(items) >= 24:
+            break
+    return items
+
+
 def describe(c, root, p, nested=(), *, patterns=()):
     def visible(path):
         return not (
@@ -1570,6 +1620,16 @@ def build(
                 )
                 p["nested"] = len(nested)
                 describe(c, selected, p, nested, patterns=patterns)
+                if (
+                    local_only
+                    and len(group) == 1
+                    and (
+                        notes := reviewed_lessons(
+                            c, selected, nested=nested, patterns=patterns
+                        )
+                    )
+                ):
+                    p["reviewedLessons"] = notes
                 if include_local_maps and p["scope"] == "checkout":
                     extra_maps[len(projects)] = nested
                     view = impact_map(
