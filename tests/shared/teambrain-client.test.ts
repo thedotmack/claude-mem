@@ -51,6 +51,7 @@ beforeEach(() => {
   mock.state.membership = {};
   mock.state.leave = {};
   mock.state.backfill = {};
+  mock.state.status = null;
 });
 
 describe('teamBrainConnection', () => {
