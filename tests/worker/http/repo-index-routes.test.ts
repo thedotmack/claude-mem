@@ -8,12 +8,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DatabaseManager } from '../../../src/services/worker/DatabaseManager.js';
 import {
-  buildDecisionCandidates,
   combinedDecisionLength,
   MAX_COMBINED_DECISION_CHARS,
   RepoIndexRoutes,
-  type RepoIndexDecisionCandidate,
 } from '../../../src/services/worker/http/routes/RepoIndexRoutes.js';
+import type { RepoIndexFilteredCandidate } from '../../../src/shared/repository-recall.js';
 import {
   canApproveCandidateForCheckout,
   canUpdateAsDecision,
@@ -252,7 +251,7 @@ describe.skipIf(process.platform === 'win32')('RepoIndexRoutes', () => {
   });
 
   it('binds candidates to their checkout root and reloads candidates when refreshing the same checkout', () => {
-    const sampleCandidate: RepoIndexDecisionCandidate = {
+    const sampleCandidate: RepoIndexFilteredCandidate = {
       observationId: 101,
       path: 'src/ledger.ts',
       title: 'Store ledger amounts in cents',
@@ -466,7 +465,7 @@ describe.skipIf(process.platform === 'win32')('RepoIndexRoutes', () => {
         });
         expect(res.status).toBe(200);
         expect(res.headers.get('cache-control')).toBe('no-store');
-        const body = await res.json() as { candidates: RepoIndexDecisionCandidate[]; upgradeRequired?: boolean };
+        const body = await res.json() as { candidates: RepoIndexFilteredCandidate[]; upgradeRequired?: boolean };
         expect(body.upgradeRequired).toBe(false);
         expect(body.candidates).toHaveLength(1);
         const [item] = body.candidates;
@@ -488,7 +487,7 @@ describe.skipIf(process.platform === 'win32')('RepoIndexRoutes', () => {
           headers: { Origin: base },
         });
         expect(legacyRes.status).toBe(200);
-        const legacyBody = await legacyRes.json() as { candidates: RepoIndexDecisionCandidate[]; upgradeRequired?: boolean };
+        const legacyBody = await legacyRes.json() as { candidates: RepoIndexFilteredCandidate[]; upgradeRequired?: boolean };
         expect(legacyBody.candidates).toEqual([]);
         expect(legacyBody.upgradeRequired).toBe(true);
         writeFileSync(wsPath, JSON.stringify({
@@ -510,40 +509,6 @@ describe.skipIf(process.platform === 'win32')('RepoIndexRoutes', () => {
         });
         expect(excludedByName.status).toBe(400);
       });
-
-      // Findings 3 & 4: pure helper skips unindexed dist/output.js to pick later indexed file,
-      // rejects pure CJK titles with no ASCII lesson terms, and bounds long text inside 220 chars
-      const indexedSet = new Set(['src/ledger.ts', 'src/retry.ts']);
-      const filteredPure = buildDecisionCandidates(
-        repo,
-        [
-          {
-            id: 998,
-            title: 'データベース接続のタイムアウト設定を統一する',
-            subtitle: 'Avoids random timeout failures',
-            facts: null,
-            files_modified: JSON.stringify(['src/ledger.ts']),
-            files_read: null,
-            created_at_epoch: 1766300000,
-          },
-          {
-            id: 999,
-            title: 'Use deterministic serialization across every single ledger settlement worker path and audit report pipeline without exception',
-            subtitle: 'Ensures bit-for-bit reproducible checksums across macOS and Linux runners during nightly reconciliation checks and compliance audits',
-            facts: null,
-            files_modified: JSON.stringify(['dist/output.js', 'src/ledger.ts']),
-            files_read: null,
-            created_at_epoch: 1766300000,
-          },
-        ],
-        [],
-        '',
-        indexedSet,
-      );
-      expect(filteredPure).toHaveLength(1);
-      expect(filteredPure[0].observationId).toBe(999);
-      expect(filteredPure[0].path).toBe('src/ledger.ts');
-      expect(combinedDecisionLength(filteredPure[0])).toBeLessThanOrEqual(MAX_COMBINED_DECISION_CHARS);
     } finally {
       if (prevExcluded === undefined) delete process.env.CLAUDE_MEM_EXCLUDED_PROJECTS;
       else process.env.CLAUDE_MEM_EXCLUDED_PROJECTS = prevExcluded;

@@ -769,6 +769,25 @@ class CorpusTraceDecisionTests(unittest.TestCase):
         )
         self.assertTrue(saved["ok"])
 
+        # A long title and subtitle are trimmed to fit the 220-character decision limit
+        long_res = workspace.filter_candidates_request(
+            {
+                "root": str(repo),
+                "observations": [
+                    {
+                        "id": 206,
+                        "title": "Use deterministic serialization across every single ledger settlement worker path and audit report pipeline without exception",
+                        "subtitle": "Ensures bit-for-bit reproducible checksums across macOS and Linux runners during nightly reconciliation checks and compliance audits",
+                        "files_modified": json.dumps(["dist/output.js", "src/ledger.ts"]),
+                    }
+                ],
+            }
+        )
+        self.assertEqual([c["observationId"] for c in long_res["candidates"]], [206])
+        lc = long_res["candidates"][0]
+        self.assertEqual(lc["path"], "src/ledger.ts")
+        self.assertLessEqual(len(f"{lc['approach']} | {lc['reason']} | {lc['evidence']}"), 220)
+
         # Emoji/astral characters count as 2 UTF-16 code units in JS; bounded candidates stay <= 220 UTF-16 units
         emoji_res = workspace.filter_candidates_request(
             {
