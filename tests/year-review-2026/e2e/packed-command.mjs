@@ -149,3 +149,11 @@ try {
 } finally {
   await removeTempDir(root);
 }
+
+// Keep the network fetch for the pinned public predecessor confined to hosted
+// Windows QA. The standalone script takes the same archive from disk locally.
+if (process.platform === 'win32' && process.env.GITHUB_ACTIONS === 'true') {
+  execFileSync(node, [join(import.meta.dir, 'packed-update.mjs'), archive, process.execPath], {
+    timeout: 240000, windowsHide: true, stdio: 'inherit',
+  });
+}
