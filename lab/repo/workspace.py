@@ -986,6 +986,8 @@ def cli(args):
         "action",
         choices=[
             "setup",
+            "census",
+            "trace",
             "report",
             "explore",
             "document",
@@ -1129,7 +1131,27 @@ def cli(args):
         action="store_true",
         help="Also extract test outcomes from Codex threads started in enrolled checkouts",
     )
+    p.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit structured JSON output for trace or census",
+    )
+    p.add_argument(
+        "--depth",
+        type=int,
+        default=2,
+        help="Maximum BFS graph depth for trace (1-3, default 2)",
+    )
     a = p.parse_intermixed_args(args)
+    if a.action == "census":
+        from corpus import census_repo
+
+        target = Path(a.folders[0] if a.folders else os.getcwd()).expanduser().resolve()
+        patterns = exclusions()
+        if not target.is_dir() or denied(target, patterns):
+            p.error("Choose an existing, non-excluded directory")
+        report = census_repo(target, patterns=patterns)
+        return print(json.dumps(report, indent=2))
     if a.foreground and (a.action != "enable" or not a.no_watch or running()):
         p.error("Use enable --foreground --no-watch when no other scan is running")
     if a.forget and a.action != "disable":
@@ -1139,6 +1161,7 @@ def cli(args):
     cfg = settings()
     if a.action in (
         "explore",
+        "trace",
         "document",
         "impact",
         "decision",
@@ -1178,6 +1201,17 @@ def cli(args):
                 return print(json.dumps(related(c, root, shared), indent=2))
             if a.action == "document":
                 return print(json.dumps(document(c, root), indent=2))
+            if a.action == "trace":
+                from graph_trace import format_trace_markdown, trace
+
+                query = " ".join(a.folders).strip()
+                if not query:
+                    p.error("Supply a symbol or question to trace")
+                depth = max(1, min(3, a.depth))
+                result = trace(c, root, query, max_depth=depth, patterns=patterns)
+                if a.json:
+                    return print(json.dumps(result, indent=2))
+                return print(format_trace_markdown(result), end="")
             if len(a.folders) != 1:
                 p.error("Supply a single indexed path")
             if a.action == "impact":

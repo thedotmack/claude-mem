@@ -1,11 +1,23 @@
-"""Shared word indexes for identical paths and source blobs across worktrees."""
+"""Shared word indexes for identical paths and source blobs across worktrees.
 
+Query stem-variant rules adapted from Google LLC's SpannerCG
+(cloudspannerecosystem/spannercg, src/search/query-utils.ts, MIT License).
+"""
+
+import json
+import re
 from pathlib import Path
-import json, re
 
-STOP = set(
-    "all and are but can this that for from your you please how what does would like just need was the our they where want could with have into will work about here make now there some more out get see use which when should has these let using also going then one don why know not look find change code file files ts js src".split()
-)
+STOP = {
+    "all", "and", "are", "but", "can", "this", "that", "for", "from", "your",
+    "you", "please", "how", "what", "does", "would", "like", "just", "need",
+    "was", "the", "our", "they", "where", "want", "could", "with", "have",
+    "into", "will", "work", "about", "here", "make", "now", "there", "some",
+    "more", "out", "get", "see", "use", "which", "when", "should", "has",
+    "these", "let", "using", "also", "going", "then", "one", "don", "why",
+    "know", "not", "look", "find", "change", "code", "file", "files", "ts",
+    "js", "src",
+}
 
 
 def terms(text):
@@ -16,6 +28,38 @@ def terms(text):
         )
         if t not in STOP
     ]
+
+
+def stem_variants(term):
+    """Lightweight suffix stems so queries like caching/eviction/retries match base symbols."""
+    t = term.lower()
+    variants = set()
+    if t.endswith("ing") and len(t) > 5:
+        base = t[:-3]
+        variants.add(base)
+        variants.add(base + "e")
+        if len(base) >= 2 and base[-1] == base[-2]:
+            variants.add(base[:-1])
+    if t.endswith(("tion", "sion")) and len(t) > 5:
+        variants.add(t[:-3])
+        variants.add(t[:-3] + "e")
+    if t.endswith("ment") and len(t) > 6:
+        variants.add(t[:-4])
+    if t.endswith("ies") and len(t) > 4:
+        variants.add(t[:-3] + "y")
+    elif t.endswith("ed") and len(t) > 4:
+        base = t[:-2]
+        variants.add(base)
+        variants.add(base + "e")
+        if len(base) >= 2 and base[-1] == base[-2]:
+            variants.add(base[:-1])
+    elif t.endswith("es") and len(t) > 4:
+        variants.add(t[:-2])
+        variants.add(t[:-1])
+    elif t.endswith("s") and not t.endswith("ss") and len(t) > 4:
+        variants.add(t[:-1])
+    variants.discard(t)
+    return sorted(v for v in variants if len(v) >= 3 and v not in STOP)
 
 
 def add_path(c, path):
@@ -54,7 +98,9 @@ def rebuild(c):
 
 def lookup(idx, q):
     c = idx.c
-    for t in sorted(set(terms(q)) | {"=" + q.strip().lower()}):
+    base_terms = set(terms(q))
+    expanded = {v for t in base_terms for v in stem_variants(t)}
+    for t in sorted(base_terms | expanded | {"=" + q.strip().lower()}):
         for p, w in c.execute(
             "select path,weight from pathterms join names on names.rowid=pathterms.ident join files using(path) where term=? and root=?",
             (t, idx.root),
