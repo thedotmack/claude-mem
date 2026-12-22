@@ -131,6 +131,23 @@ export function tokenizeTopicTerms(text: string): string[] {
   return terms;
 }
 
+/**
+ * The query's topic terms. An identifier or hyphenated word (DB_CONN_1042, rate-limit) stays one term, which FTS5
+ * matches as a phrase: its pieces alone would match unrelated notes.
+ */
+export function queryTopicTerms(query: string): string[] {
+  const terms = new Set<string>();
+  for (const raw of query.toLowerCase().match(/\S+/g) ?? []) {
+    const token = raw.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}\p{M}]+$/gu, '').replace(/['’]\p{L}{1,2}$/u, '');
+    const isCompound = (token.match(/[\p{L}\p{N}\p{M}]+/gu) ?? []).length > 1;
+    for (const term of isCompound ? [token] : tokenizeTopicTerms(token)) terms.add(term);
+  }
+  for (const [pattern, alias] of PHRASE_ALIASES) {
+    if (pattern.test(query)) terms.add(alias);
+  }
+  return [...terms];
+}
+
 export function computeWorkspaceCommonTokens(
   projectKeys: readonly string[],
   scopedDocs: ReadonlyArray<{ title?: string | null; narrative?: string | null; text?: string | null }>,

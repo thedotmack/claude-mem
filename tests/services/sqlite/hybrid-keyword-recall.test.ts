@@ -351,6 +351,21 @@ describe('hybrid keyword recall fallback (PR 1: stopwords, stems & concept clust
     }
   });
 
+  it('never splits an identifier or hyphenated word into loose matches', () => {
+    const { store, search } = createFixture();
+    try {
+      seedNote(store, 'ws-ident', 's-1', 'Pool', 'Raised the db connection pool and its rate limit.', 1_700_000_001_000);
+      seedNote(store, 'ws-ident', 's-2', 'Limiter', 'The rate-limit is per user.', 1_700_000_002_000);
+      const titles = (query: string) => search.searchObservations(query, { project: 'ws-ident', orderBy: 'relevance', limit: 5 }).map(row => row.title);
+      expect(titles('DB_CONN_1042')).toEqual([]);
+      expect(titles('what is DB_CONN_1042 for')).toEqual([]);
+      expect(titles('rate-limit dashboards')).toEqual([]);
+      expect(titles('datastore')).toEqual([]);
+    } finally {
+      store.close();
+    }
+  });
+
   it('keeps the any-term fallback for a question made only of stopwords', () => {
     const { store, search } = createFixture();
     try {

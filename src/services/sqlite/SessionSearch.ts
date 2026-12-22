@@ -1,7 +1,7 @@
 import { configureToolUseIndex, configureToolUseIndexAsync, searchToolUses, emptyDeepResult, toolUseIndexStatus, type ToolUseIndexStatus, type DeepSearchResult } from './tool-use-search.js';
 import { UNSEGMENTED_SCRIPT, MAX_SUBSTRING_TERMS, buildFTSMatchQuery, buildSubstringClause, substringTerms, viewerRecordIdText } from './search-query.js';
 import {
-  SEARCH_STOP_WORDS, computeWorkspaceCommonTokens, conceptSiblings, foldDiacritics, stemLookupPrefix, stemToken, tokenizeTopicTerms,
+  SEARCH_STOP_WORDS, computeWorkspaceCommonTokens, conceptSiblings, foldDiacritics, queryTopicTerms, stemLookupPrefix, stemToken, tokenizeTopicTerms,
 } from './hybrid-keyword-recall.js';
 import {
   ensureMemorySubstringIndex, indexedMemorySubstringClause, memorySubstringMatch,
@@ -1203,7 +1203,7 @@ export class SessionSearch {
    * those are left, they are the topic. Empty when every word is a stopword.
    */
   private queryTopicTokens(query: string, filters: SearchFilters): string[] {
-    const contentTokens = tokenizeTopicTerms(query);
+    const contentTokens = queryTopicTerms(query);
     const projectKeys = scopedProjects(filters);
     if (contentTokens.length === 0 || projectKeys.length === 0) return contentTokens;
     const scopeParams: any[] = [];
@@ -1213,13 +1213,16 @@ export class SessionSearch {
       .prepare(`SELECT o.title, o.narrative, o.text FROM observations o ${scopeClause ? 'WHERE ' + scopeClause : ''} LIMIT 200`)
       .all(...scopeParams) as Array<{ title: string | null; narrative: string | null; text: string | null }>;
     const workspaceWords = computeWorkspaceCommonTokens(projectKeys, sample);
-    const topics = contentTokens.filter(token => !workspaceWords.has(token));
+    const topics = contentTokens.filter(token => {
+      const words = tokenizeTopicTerms(token);
+      return words.length === 0 || words.some(word => !workspaceWords.has(word));
+    });
     return topics.length > 0 ? topics : contentTokens;
   }
 
   /**
    * Widen a query that matched nothing to its topic words and the indexed words sharing their stem; when none of
-   * those is in any note, to related engineering terms. Every term is a whole indexed word, never a prefix, so
+   * those is in any note and the query reads as a question, to related engineering terms. Every term is a whole indexed word, never a prefix, so
    * SQLite ranks, filters and pages the exact matches and no note is read to be rejected. Two topic words stay a
    * keyword query (#4130). Null when nothing matches.
    */
@@ -1235,7 +1238,7 @@ export class SessionSearch {
     // A long prompt keeps main's rare words as they are: a stem family can be far more common than its rare member.
     const isLongPrompt = [...query].length >= SessionSearch.ANY_TERM_MEDIUM_PROMPT_CHARS;
     const families = isLongPrompt || !docFrequency ? [] : picked.flatMap(token => this.indexedStemFamily(token));
-    const related = conceptSiblings(picked);
+    const related = queryTokens.length < SessionSearch.MIN_ANY_TERM_TOKENS ? [] : conceptSiblings(picked);
 
     for (const terms of [[...picked, ...families], related]) {
       const kept = SessionSearch.dedupeTokens(terms)
