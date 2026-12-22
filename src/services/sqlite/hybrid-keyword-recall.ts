@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
+import { epochMs } from '../../shared/epoch-ms.js';
+
 /**
- * Pure SQLite/FTS5 stopword, workspace-boilerplate, morphological stem, and
- * vendor-free engineering concept fallback helpers for natural-language queries
- * that return zero exact/substring matches.
+ * Pure SQLite/FTS5 stopword, workspace-boilerplate, morphological stem,
+ * vendor-free engineering concept fallback, and non-destructive per-project
+ * decision-chain ordering helpers.
  */
 
 export const SEARCH_STOP_WORDS = new Set([
@@ -202,4 +204,415 @@ export function conceptSiblings(topicTokens: readonly string[]): string[] {
 export function stemLookupPrefix(stem: string): string | null {
   const prefix = stem.replace(/y$/, '');
   return prefix.length >= 3 && /^[a-z0-9]+$/.test(prefix) ? prefix : null;
+}
+
+export interface KeywordCandidateRow {
+  id: number;
+  project?: string;
+  title?: string | null;
+  subtitle?: string | null;
+  narrative?: string | null;
+  text?: string | null;
+  created_at_epoch: number;
+}
+
+const REV_PATTERNS: readonly RegExp[] = [
+  /^(?<det>our|the|my)\s+(?<subj>[a-z0-9][a-z0-9 _.-]{1,60}?)\s+is\s+(?:(?<hasNow>now)\s+)?(?<val>.+?)\.?$/i,
+  /^for\s+(?<subj>[a-z0-9][a-z0-9 _.-]{1,60}?),\s+we\s+(?:chose|switched to|migrated to|picked|selected|use|moved to|went with|standardized on)\s+(?<val>.+?)\.?$/i,
+  /^(?<subj>[a-z0-9][a-z0-9 _.-]{1,60}?)\s+(?:now uses|was changed to|has changed to|switched to|has switched to|migrated to|has migrated to|is now set to|was set to|moved to)\s+(?<val>.+?)\.?$/i,
+];
+
+const DESCRIPTIVE_VALUE_PREFIX_RE =
+  /^(?:a|an|not|no|never|still|already|currently|very|too|quite|just|only|able|unable|ready|available|unavailable|enabled|disabled|configured|installed|mounted|bound|connected|located|hosted|served|written|implemented|used|needed|required|expected|supposed|broken|down|up|slow|fast|warm|cold|empty|full|open|closed|healthy|unhealthy|deprecated|active|inactive)\b/i;
+
+const DESCRIPTIVE_PROSE_LINK_RE =
+  /\b(?:on|in|at|to|from|for|with|by|into|under|over|through|because|when|while|where|that|which|and|or|but|if|as|of|than)\b/i;
+
+const PRIOR_QUERY_RE =
+  /\b(previous|previously|prior|prior to|before|earlier|former|formerly|replaced|original|originally|first|initial|initially|history|timeline|sequence|reverting)\b/i;
+
+const FIRST_DECISION_QUERY_RE =
+  /\b(original|originally|first|initial|initially)\b/i;
+
+const HISTORY_DECISION_QUERY_RE =
+  /\b(history|timeline|sequence)\b/i;
+
+const BEFORE_ANCHOR_RE =
+  /\b(?:before|prior to|reverting to)\s+(?:(?:switching|reverting|migrating|moving|changing|updating|falling back)\s+to\s+)?([a-z0-9._-]+(?:\s+[a-z0-9._-]+){0,2})/i;
+
+const GENERIC_ANCHORS = new Set([
+  'that', 'this', 'the', 'latest', 'last', 'recent', 'current',
+  'switching', 'migrating', 'moving', 'changing', 'updating', 'reverting', 'falling',
+]);
+
+const CHAIN_QUERY_MODIFIERS = new Set([
+  'history', 'timeline', 'sequence', 'initial', 'initially', 'replaced', 'decision', 'decisions',
+]);
+
+function isValidDecisionValue(val: string, det?: string, hasNow?: string): boolean {
+  const trimmed = val.trim();
+  if (!trimmed) return false;
+  const words = trimmed.split(/\s+/);
+  if (words.length > 3) return false;
+  if (/^[a-z]{3,}ing\b/.test(trimmed)) return false;
+  if (DESCRIPTIVE_VALUE_PREFIX_RE.test(trimmed)) return false;
+  if (DESCRIPTIVE_PROSE_LINK_RE.test(trimmed)) return false;
+  if (det?.toLowerCase() === 'the' && !hasNow && words.length > 1) return false;
+  return true;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function anchorMatchesText(anchor: string, text: string): boolean {
+  const pat = new RegExp(
+    `(?<![a-z0-9_-])(?<!\\d\\.)${escapeRegExp(anchor)}(?![a-z0-9_-])(?!\\.[a-z0-9])`,
+    'i',
+  );
+  return pat.test(text);
+}
+
+export function observationPrimaryText(row: {
+  narrative?: string | null;
+  text?: string | null;
+  title?: string | null;
+}): string {
+  const narrative = typeof row.narrative === 'string' ? row.narrative.trim() : '';
+  if (narrative) return narrative;
+  const text = typeof row.text === 'string' ? row.text.trim() : '';
+  if (text) return text;
+  return typeof row.title === 'string' ? row.title.trim() : '';
+}
+
+export function extractDecisionParts(text: string): { subject: string; value: string } | null {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  for (const pat of REV_PATTERNS) {
+    const match = pat.exec(trimmed);
+    if (match?.groups?.subj) {
+      const value = (match.groups.val ?? '').trim();
+      if (match.groups.det && !isValidDecisionValue(value, match.groups.det, match.groups.hasNow)) {
+        continue;
+      }
+      const subject = match.groups.subj
+        .trim()
+        .toLowerCase()
+        .replace(/^(?:the|our|my)\s+/, '')
+        .replace(/\s+/g, ' ');
+      if (subject) return { subject, value };
+    }
+  }
+  return null;
+}
+
+export function extractDecisionSubject(text: string): string | null {
+  return extractDecisionParts(text)?.subject ?? null;
+}
+
+export function isPriorDecisionQuery(query: string): boolean {
+  return PRIOR_QUERY_RE.test(query);
+}
+
+function compareRowEpochAsc(
+  a: { created_at_epoch: number; id: number },
+  b: { created_at_epoch: number; id: number },
+): number {
+  const diff = epochMs(a.created_at_epoch) - epochMs(b.created_at_epoch);
+  if (diff !== 0) return diff;
+  return a.id - b.id;
+}
+
+function orderChainNonDestructively<T extends { text: string; value: string }>(
+  chronological: readonly T[],
+  query: string,
+): T[] {
+  if (chronological.length <= 1) return [...chronological];
+
+  if (!isPriorDecisionQuery(query)) {
+    return [...chronological].reverse();
+  }
+
+  const match = BEFORE_ANCHOR_RE.exec(query.toLowerCase());
+  if (match?.[1]) {
+    const rawWords = match[1]
+      .split(/\s+/)
+      .map(w => w.replace(/[?.!,]+$/, ''))
+      .filter(Boolean);
+    if (rawWords.length > 0 && !GENERIC_ANCHORS.has(rawWords[0]!)) {
+      const candidates: string[] = [];
+      for (let len = rawWords.length; len >= 1; len--) {
+        candidates.push(rawWords.slice(0, len).join(' '));
+      }
+      const valueTexts = chronological.map(entry => entry.value || entry.text);
+      for (const anchor of candidates) {
+        for (let idx = chronological.length - 1; idx >= 1; idx--) {
+          if (anchorMatchesText(anchor, valueTexts[idx]!)) {
+            let priorIdx = idx - 1;
+            while (priorIdx > 0 && valueTexts[priorIdx] === valueTexts[idx]) {
+              priorIdx--;
+            }
+            if (valueTexts[priorIdx] !== valueTexts[idx]) {
+              const priority = [chronological[priorIdx]!, chronological[idx]!];
+              const prioritySet = new Set(priority);
+              const rest = chronological.filter(item => !prioritySet.has(item)).reverse();
+              return [...priority, ...rest];
+            }
+          }
+        }
+        if (anchorMatchesText(anchor, valueTexts[0]!)) {
+          return [...chronological];
+        }
+      }
+    }
+  }
+
+  if (HISTORY_DECISION_QUERY_RE.test(query) || FIRST_DECISION_QUERY_RE.test(query)) {
+    return [...chronological];
+  }
+
+  const last = chronological[chronological.length - 1]!;
+  let prevIdx = chronological.length - 2;
+  while (prevIdx > 0 && chronological[prevIdx]!.value === last.value) {
+    prevIdx--;
+  }
+  const prev = chronological[prevIdx]!;
+  const priority = prev === last ? [last] : [prev, last];
+  const prioritySet = new Set(priority);
+  const rest = chronological.filter(item => !prioritySet.has(item)).reverse();
+  return [...priority, ...rest];
+}
+
+function isExactSubjectChainQuery(
+  query: string,
+  subject: string,
+): boolean {
+  const subjectTerms = new Set(tokenizeTopicTerms(subject));
+  if (subjectTerms.size === 0) return false;
+  const subjectStems = new Set([...subjectTerms].map(stemToken));
+  const anchorTerms = new Set<string>();
+  if (isPriorDecisionQuery(query)) {
+    const match = BEFORE_ANCHOR_RE.exec(query.toLowerCase());
+    if (match?.[1]) {
+      for (const w of tokenizeTopicTerms(match[1])) {
+        anchorTerms.add(w);
+      }
+    }
+  }
+
+  // Reject any literal/value lookup (e.g. "cache Redis-7.2") so exact matches stay untouched.
+  // Never exempt project-slug tokens so a project like "redis-service" cannot mask a literal value.
+  const rawTokens = query.toLowerCase().match(/[\p{L}\p{N}\p{M}]+/gu) ?? [];
+  for (const tok of rawTokens) {
+    if (SEARCH_STOP_WORDS.has(tok) || CHAIN_QUERY_MODIFIERS.has(tok)) continue;
+    if (subjectTerms.has(tok) || subjectStems.has(stemToken(tok))) continue;
+    if (anchorTerms.has(tok)) continue;
+    if (tok.length === 1 && !/\d/.test(tok)) continue;
+    return false;
+  }
+  return true;
+}
+
+function noteMentionsSubject(
+  row: KeywordCandidateRow,
+  subject: string,
+  wsCommon: ReadonlySet<string>,
+): boolean {
+  const allSubjTokens = tokenizeTopicTerms(subject);
+  if (allSubjTokens.length === 0) return false;
+  const filtered = allSubjTokens.filter(t => !wsCommon.has(t));
+  const requiredTokens = filtered.length > 0 ? filtered : allSubjTokens;
+
+  const haystack = [row.title, row.subtitle, row.narrative, row.text]
+    .filter((v): v is string => typeof v === 'string' && v.length > 0)
+    .join(' ');
+  const noteTokens = tokenizeTopicTerms(haystack);
+  if (noteTokens.length === 0) return false;
+  const noteFolded = new Set(noteTokens.map(foldDiacritics));
+  const noteStems = new Set(noteTokens.map(t => stemToken(foldDiacritics(t))));
+
+  return requiredTokens.every(st => {
+    const folded = foldDiacritics(st);
+    return noteFolded.has(folded) || noteStems.has(stemToken(folded));
+  });
+}
+
+export function countMatchedTopicTerms(
+  row: KeywordCandidateRow,
+  topicTokens: readonly string[],
+): number {
+  if (topicTokens.length === 0) return 0;
+  const haystack = [row.title, row.subtitle, row.narrative, row.text]
+    .filter((v): v is string => typeof v === 'string' && v.length > 0)
+    .join(' ');
+  const noteTokens = tokenizeTopicTerms(haystack);
+  if (noteTokens.length === 0) return 0;
+  const noteFolded = new Set(noteTokens.map(foldDiacritics));
+  const noteStems = new Set(noteTokens.map(t => stemToken(foldDiacritics(t))));
+
+  let matched = 0;
+  for (const qt of topicTokens) {
+    const words = tokenizeTopicTerms(qt);
+    const checkWords = words.length > 0 ? words : [qt.toLowerCase()];
+    const hit = checkWords.every(w => {
+      const folded = foldDiacritics(w);
+      const stem = stemToken(folded);
+      if (noteFolded.has(folded) || noteStems.has(stem)) return true;
+      const siblings = CLUSTER_TERMS_BY_KEY.get(folded) ?? CLUSTER_TERMS_BY_KEY.get(stem);
+      if (!siblings) return false;
+      for (const s of siblings) {
+        if (noteFolded.has(s) || noteStems.has(stemToken(s))) return true;
+      }
+      return false;
+    });
+    if (hit) matched++;
+  }
+  return matched;
+}
+
+export function subjectMatchesQueryTopic(
+  subject: string,
+  qTopicToks: readonly string[],
+  wsCommon: ReadonlySet<string>,
+): boolean {
+  const subjTokens = tokenizeTopicTerms(subject).filter(t => !wsCommon.has(t));
+  if (subjTokens.length === 0) return false;
+  const qSet = new Set(qTopicToks);
+  const qStems = new Set(qTopicToks.map(stemToken));
+  for (const st of subjTokens) {
+    const sStem = stemToken(st);
+    if (qSet.has(st) || qStems.has(sStem)) return true;
+    const siblings = CLUSTER_TERMS_BY_KEY.get(st) ?? CLUSTER_TERMS_BY_KEY.get(sStem);
+    if (siblings && qTopicToks.some(qt => siblings.has(qt) || siblings.has(stemToken(qt)))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export interface ScoredCandidateEntry<T extends KeywordCandidateRow> {
+  row: T;
+  score: number;
+}
+
+/**
+ * Reorder matching decision-chain revisions in-place across their occupied slots
+ * without ever dropping a matching note, merging across projects, altering exact
+ * literal lookups, or promoting older regex revisions above newer non-regex matches
+ * in the same project.
+ */
+export function reorderDecisionChains<T extends KeywordCandidateRow>(
+  entries: readonly ScoredCandidateEntry<T>[],
+  query: string,
+  options: {
+    isExactMatch: boolean;
+    qTopicToks?: readonly string[];
+    wsCommon?: ReadonlySet<string>;
+  },
+): ScoredCandidateEntry<T>[] {
+  if (entries.length <= 1) return [...entries];
+
+  interface AnnotatedEntry {
+    index: number;
+    entry: ScoredCandidateEntry<T>;
+    project: string;
+    text: string;
+    parts: { subject: string; value: string } | null;
+  }
+
+  const annotated: AnnotatedEntry[] = entries.map((entry, index) => {
+    const text = observationPrimaryText(entry.row);
+    const parts = extractDecisionParts(text);
+    const project = typeof entry.row.project === 'string' ? entry.row.project : '';
+    return { index, entry, project, text, parts };
+  });
+
+  // Group strictly per logical row.project + normalized decision subject.
+  const groups = new Map<string, AnnotatedEntry[]>();
+  for (const item of annotated) {
+    if (!item.parts) continue;
+    const key = `${item.project}\0${item.parts.subject}`;
+    let bucket = groups.get(key);
+    if (!bucket) {
+      bucket = [];
+      groups.set(key, bucket);
+    }
+    bucket.push(item);
+  }
+
+  if (groups.size === 0) return [...entries];
+
+  const nonRegexByProject = new Map<string, AnnotatedEntry[]>();
+  for (const item of annotated) {
+    if (item.parts !== null) continue;
+    let bucket = nonRegexByProject.get(item.project);
+    if (!bucket) {
+      bucket = [];
+      nonRegexByProject.set(item.project, bucket);
+    }
+    bucket.push(item);
+  }
+
+  const priorQuery = isPriorDecisionQuery(query);
+  const wsCommon = options.wsCommon ?? new Set<string>();
+  const qTopicToks = options.qTopicToks ?? [];
+  const result: ScoredCandidateEntry<T>[] = [...entries];
+  const claimed = new Set<number>();
+
+  for (const group of groups.values()) {
+    const sample = group[0]!;
+    const project = sample.project;
+    const subject = sample.parts!.subject;
+
+    if (options.isExactMatch) {
+      if (!isExactSubjectChainQuery(query, subject)) {
+        continue;
+      }
+    } else if (qTopicToks.length > 0 && !subjectMatchesQueryTopic(subject, qTopicToks, wsCommon)) {
+      continue;
+    }
+
+    if (group.some(item => claimed.has(item.index))) continue;
+
+    const chronological = [...group].sort((a, b) => compareRowEpochAsc(a.entry.row, b.entry.row));
+    const newestChain = chronological[chronological.length - 1]!;
+    const maxChainScore = Math.max(...group.map(item => item.entry.score));
+
+    // For current-state queries, never promote an older regex-extracted revision above
+    // a newer matching non-regex observation on the same subject in the same project,
+    // unless that non-regex note has a strictly lower relevance score than the chain head.
+    const newerNonRegex = !priorQuery
+      ? (nonRegexByProject.get(project) ?? [])
+        .filter(item =>
+          !claimed.has(item.index)
+          && item.entry.score >= maxChainScore
+          && compareRowEpochAsc(item.entry.row, newestChain.entry.row) > 0
+          && noteMentionsSubject(item.entry.row, subject, wsCommon),
+        )
+        .sort((a, b) => compareRowEpochAsc(b.entry.row, a.entry.row))
+      : [];
+
+    // Skip single-row regex items unless a newer same-project non-regex match needs protection.
+    if (chronological.length < 2 && newerNonRegex.length === 0) {
+      continue;
+    }
+
+    const orderedChain = orderChainNonDestructively(
+      chronological.map(item => ({
+        ...item,
+        value: item.parts!.value,
+      })),
+      query,
+    );
+
+    const replacement = [...newerNonRegex, ...orderedChain];
+    const slots = replacement.map(item => item.index).sort((a, b) => a - b);
+    for (let i = 0; i < slots.length; i++) {
+      const slot = slots[i]!;
+      result[slot] = replacement[i]!.entry;
+      claimed.add(slot);
+    }
+  }
+
+  return result;
 }
