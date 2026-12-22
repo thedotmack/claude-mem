@@ -1618,7 +1618,7 @@ export class SessionSearch {
    * lower() fold ASCII only, so SQL narrows the scope to prompts that may hold
    * a term (a case-blind superset) and the exact match, document frequencies
    * and term counts come from the Unicode fold in JS, the way the substring
-   * recheck folds. Scores equal the SQL path's for the same matches.
+   * recheck folds. The order equals the SQL path's for the same matches.
    */
   private searchUserPromptsByFoldedRelevance(
     terms: string[],
@@ -1630,21 +1630,19 @@ export class SessionSearch {
     const foldedTerms = terms.map(foldSubstring);
     const matches = terms.map(term => foldedSubstringMatch(term, ['up.prompt_text']));
     const where = scopeConditions.length > 0 ? `WHERE ${scopeConditions.join(' AND ')}` : '';
-    const { n, avgLen } = this.db.prepare(`
+    const scopeStats = this.db.prepare(`
       SELECT COUNT(*) AS n, AVG(length(up.prompt_text)) AS avgLen
       FROM user_prompts up JOIN sdk_sessions s ON up.session_db_id = s.id ${where}
-    `).get(...scopeParams) as { n: number; avgLen: number | null };
+    `);
     const candidates = this.db.prepare(`
       SELECT up.id, up.created_at_epoch, length(up.prompt_text) AS len, CAST(up.prompt_text AS TEXT) AS text
       FROM user_prompts up JOIN sdk_sessions s ON up.session_db_id = s.id
       WHERE ${[...scopeConditions, `(${matches.map(match => match.clause).join(' OR ')})`].join(' AND ')}
     `);
 
-    const documentFrequency = terms.map(() => 0);
-    type Hit = { id: number; createdAt: number; len: number; counts: number[] };
-    const hits: Hit[] = [];
-    try {
-      for (const row of streamRows(candidates, ...scopeParams, ...matches.flatMap(match => match.params)) as Iterable<{
+    const candidateParams = [...scopeParams, ...matches.flatMap(match => match.params)];
+    const countedCandidates = function* () {
+      for (const row of streamRows(candidates, ...candidateParams) as Iterable<{
         id: number; created_at_epoch: number; len: number; text: string | null;
       }>) {
         const text = foldSubstring(row.text ?? '');
@@ -1653,28 +1651,50 @@ export class SessionSearch {
           for (let at = text.indexOf(term); at !== -1; at = text.indexOf(term, at + term.length)) count += 1;
           return count;
         });
-        counts.forEach((count, i) => { if (count > 0) documentFrequency[i] += 1; });
-        if (counts.every(count => count > 0)) {
-          hits.push({ id: row.id, createdAt: epochMs(row.created_at_epoch), len: row.len, counts });
-        }
+        yield { row, counts };
       }
-    } finally {
-      candidates.finalize();
-    }
-    if (hits.length === 0) return [];
+    };
 
     const k1 = 1.2;
     const b = 0.75;
-    const avgLength = avgLen || 1;
-    const idf = documentFrequency.map(df => Math.log(1 + (n - df + 0.5) / (df + 0.5)));
-    const ranked = hits.map(hit => {
-      const norm = k1 * (1 - b + b * hit.len / avgLength);
-      const score = hit.counts.reduce((sum, tf, i) => sum + idf[i] * tf * (k1 + 1) / (tf + norm), 0);
-      return { id: hit.id, createdAt: hit.createdAt, score };
-    }).sort((x, y) => y.score - x.score || y.createdAt - x.createdAt || y.id - x.id).slice(offset, offset + limit);
-    if (ranked.length === 0) return [];
-
-    return this.hydrateRankedPrompts(ranked);
+    type RankedPrompt = { id: number; createdAt: number; score: number };
+    const compare = (x: RankedPrompt, y: RankedPrompt) =>
+      y.score - x.score || y.createdAt - x.createdAt || y.id - x.id;
+    // As in the SQL path: retain only the prefix through the requested page.
+    const keep = Number.isSafeInteger(offset) && offset >= 0 && Number.isSafeInteger(limit) && limit > 0
+      ? offset + limit : Infinity;
+    // Both reads share one snapshot, so the frequencies describe the ranked rows.
+    const ranked = this.db.transaction(() => {
+      const { n, avgLen } = scopeStats.get(...scopeParams) as { n: number; avgLen: number | null };
+      const avgLength = avgLen || 1;
+      const documentFrequency = terms.map(() => 0);
+      // With one term, idf scales every score alike and cannot change the order.
+      if (terms.length > 1) {
+        for (const { counts } of countedCandidates()) {
+          counts.forEach((count, i) => { if (count > 0) documentFrequency[i] += 1; });
+        }
+      }
+      const idf = documentFrequency.map(df => Math.log(1 + (n - df + 0.5) / (df + 0.5)));
+      const kept: RankedPrompt[] = [];
+      for (const { row, counts } of countedCandidates()) {
+        if (counts.some(count => count === 0)) continue;
+        const norm = k1 * (1 - b + b * row.len / avgLength);
+        const score = counts.reduce((sum, tf, i) => sum + idf[i] * tf * (k1 + 1) / (tf + norm), 0);
+        kept.push({ id: row.id, createdAt: epochMs(row.created_at_epoch), score });
+        if (kept.length >= keep * 2) {
+          kept.sort(compare);
+          kept.length = keep;
+        }
+      }
+      return kept.sort(compare).slice(offset, offset + limit);
+    });
+    try {
+      const page = ranked();
+      return page.length === 0 ? [] : this.hydrateRankedPrompts(page);
+    } finally {
+      scopeStats.finalize();
+      candidates.finalize();
+    }
   }
 
   private hydrateRankedPrompts(ranked: { id: number }[]): UserPromptSearchResult[] {

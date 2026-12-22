@@ -71,6 +71,32 @@ describe('search folds case for non-ASCII letters', () => {
     expect(passing).toStartWith('привет мир');
   });
 
+  // Same corpus twice, with an ASCII letter in place of the accented one, so
+  // the SQL ranking is the reference for the folded one.
+  const corpus = Array.from({ length: 60 }, (_, i) =>
+    `${'ÉTÉ '.repeat(i % 7)}${'port '.repeat(i % 3)}${'filler '.repeat((i * 5) % 11)}n${i}`);
+
+  for (const query of ['été', 'été port']) {
+    it(`ranks "${query}" as the ASCII search ranks the same corpus`, () => {
+      prompts([...corpus, ...corpus.map(text => text.replaceAll('É', 'Q'))]);
+      const top = (text: string) => search.searchUserPrompts(text, { project: 'proj', limit: 60 }).map(row => row.prompt_text);
+      const folded = top(query);
+      expect(folded.length).toBeGreaterThan(30);
+      expect(folded.map(text => text.replaceAll('É', 'Q'))).toEqual(top(query.replaceAll('é', 'q')));
+    });
+
+    it(`pages through "${query}" without gaps or repeats`, () => {
+      prompts(corpus);
+      const page = (limit: number, offset: number) =>
+        search.searchUserPrompts(query, { project: 'proj', limit, offset }).map(row => row.prompt_text);
+      const all = page(60, 0);
+      const paged: string[] = [];
+      for (let offset = 0; offset < all.length; offset += 4) paged.push(...page(4, offset));
+      expect(paged).toEqual(all);
+      expect(page(4, all.length)).toEqual([]);
+    });
+  }
+
   it('orders date_desc newest first', () => {
     prompts(['Привет раз', 'привет два']);
     expect(found('ПРИВЕТ', 'date_desc')).toEqual(['привет два', 'Привет раз']);
