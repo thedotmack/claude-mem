@@ -112,6 +112,14 @@ describe('POST /api/observations/batch', () => {
     expect(accessOf(ids[1]).relevance_count).toBe(0);
   });
 
+  it('leaves the count alone when the caller opts out (note export)', async () => {
+    const res = await open({ ids: [ids[0]], countAccess: false });
+    expect(res.status).toBe(200);
+    expect((await res.json()).map((o: { id: number }) => o.id)).toEqual([ids[0]]);
+    await Bun.sleep(30);
+    expect(accessOf(ids[0])).toEqual({ relevance_count: 0, last_accessed_at_epoch: null });
+  });
+
   it('still answers when the count cannot be written', async () => {
     const original = store.recordObservationAccess.bind(store);
     store.recordObservationAccess = () => { throw new Error('database is locked'); };

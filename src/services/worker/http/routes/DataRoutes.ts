@@ -92,6 +92,9 @@ const observationsBatchSchema = z.object({
   projects: stringArrayLike.optional(),
   platformSource: z.string().optional(),
   platform_source: z.string().optional(),
+  // false for reads that aren't an agent opening notes (the Markdown note
+  // export); those leave relevance_count and last_accessed_at_epoch alone.
+  countAccess: z.boolean().optional(),
 }).passthrough();
 
 // Layer 3 of progressive disclosure: the conversation behind one observation.
@@ -359,7 +362,7 @@ export class DataRoutes extends BaseRouteHandler {
   });
 
   private handleGetObservationsByIds = this.wrapHandler((req: Request, res: Response): void => {
-    const { ids, orderBy, limit, project, projects } = req.body as z.infer<typeof observationsBatchSchema>;
+    const { ids, orderBy, limit, project, projects, countAccess } = req.body as z.infer<typeof observationsBatchSchema>;
 
     if (ids.length === 0) {
       res.json([]);
@@ -374,10 +377,12 @@ export class DataRoutes extends BaseRouteHandler {
     res.json(observations.map(observation => withObservationMedia(observation, true)));
 
     // Agents open full observations here (MCP get_observations and the agent
-    // plugins); the viewer doesn't call this route. Count each returned
+    // plugins); the viewer doesn't call this route, and the Markdown note
+    // export opts out with countAccess: false. Count each returned
     // observation once, on the next turn of the event loop so the answer goes
     // out first. The write never waits for a lock (recordObservationAccess);
     // a failed count is logged and dropped, never failing the read.
+    if (countAccess === false) return;
     const openedIds = observations.map(observation => observation.id);
     setImmediate(() => {
       try {

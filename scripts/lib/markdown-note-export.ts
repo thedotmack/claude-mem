@@ -62,7 +62,8 @@ export async function exportMarkdownNotes(
 
   const response = await workerHttpRequest('/api/observations/batch', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ids, project, projects: [project] }), timeoutMs: 10_000,
+    // An export isn't an agent opening notes, so it doesn't add to their open counts.
+    body: JSON.stringify({ ids, project, projects: [project], countAccess: false }), timeoutMs: 10_000,
   });
   if (!response.ok) throw new Error(`The worker could not export the selected notes (HTTP ${response.status}).`);
   const checked = z.array(observationSchema).safeParse(await response.json());
