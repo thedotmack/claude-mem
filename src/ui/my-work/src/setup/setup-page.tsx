@@ -7,7 +7,7 @@ import { LOCALES, LOCALE_NAMES, useI18n, type Locale } from '@/lib/i18n'
 import { EMPTY_SETUP_DATA, connectionFailureAbove, localSetupSource, setupToolsForInstall, toSetupFailure, uploadTooLarge, type SetupChoice, type SetupData, type SetupFailure, type SetupSource } from './setup-data'
 import { backWaitsFor, choiceLocked, guardStep, hydrateSetupChoice, initialFlowState, nextAfterChoice, previousStep, scanMovesOn, type RoutedSetupStep, type SetupFlowState, type SetupStep } from './setup-flow'
 import type { SampleFailure, SampleScanStop } from './setup-sample'
-import { CheckoutScreen } from './screens/checkout-screen'
+import { CheckoutScreen, TRIAL_DEVICE_APPROVED } from './screens/checkout-screen'
 import { ChoiceScreen } from './screens/choice-screen'
 import { FinishSetupScreen } from './screens/finish-setup-screen'
 import { useHandoffDraft } from './screens/handoff-note'
@@ -377,7 +377,9 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
     checkout: () => <CheckoutScreen checkout={data.checkout} cloudSyncOffer={flow.cloudSyncOffer} legacyHosted={flow.memoryBilling === 'hosted'} setupFlowId={setupFlowId} asked={checkoutAsked} installerStopped={installerFailed} back={back}
       onOpen={() => void openCheckout()} onContinue={() => setRequested('finish-setup')} />,
     'finish-setup': () => (
-      <FinishSetupScreen branch={flow.branch} tools={tools} selected={flow.finishTools} onSelect={(finishTools) => update({ finishTools })}
+      <FinishSetupScreen branch={flow.branch}
+        approvalMessage={data.checkout?.state === 'paid' && setupCloudSyncOffer(flow) === 'cloud_sync_monthly' ? t(TRIAL_DEVICE_APPROVED) : undefined}
+        tools={tools} selected={flow.finishTools} onSelect={(finishTools) => update({ finishTools })}
         history={flow.branch === 'go' && historyAvailable ? data.history : null} importStatus={flow.importStatus}
         importResult={data.historyImport} back={back}
         stoppingImport={stoppingImport} onStopImport={() => void stopImport()}

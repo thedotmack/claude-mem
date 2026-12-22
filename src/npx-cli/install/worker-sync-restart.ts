@@ -64,8 +64,13 @@ async function workerHealth(): Promise<WorkerHealth> {
   return { state: 'running', pid: typeof body.value.pid === 'number' ? body.value.pid : null };
 }
 
-/** The worker's own sync report: whether it runs with a sync connection, and why the hub did not answer. Null while it cannot say. */
-export async function workerSyncStatus(): Promise<{ configured: boolean; hubError: string | null } | null> {
+/** Loaded settings and an authenticated hub response are separate. Neither proves a memory arrived. */
+interface WorkerSyncStatus {
+  configured: boolean;
+  hubReachable: boolean | null;
+}
+
+export async function workerSyncStatus(): Promise<WorkerSyncStatus | null> {
   let response: Response;
   try {
     response = await workerHttpRequest('/api/sync/status', { timeoutMs: WORKER_REQUEST_TIMEOUT_MS });
@@ -77,11 +82,25 @@ export async function workerSyncStatus(): Promise<{ configured: boolean; hubErro
   if (!response.ok) return null;
   const body = await readWorkerJson(response, 'sync status');
   if (!body.ok || typeof body.value.configured !== 'boolean') return null;
-  const hub = body.value.hub as { reachable?: unknown; error?: unknown } | undefined;
-  const hubError = hub && hub.reachable === false
-    ? (typeof hub.error === 'string' && hub.error ? relayedLine(hub.error) : 'unreachable')
-    : null;
-  return { configured: body.value.configured, hubError };
+  const hub = body.value.hub as { reachable?: unknown } | null | undefined;
+  return {
+    configured: body.value.configured,
+    hubReachable: typeof hub?.reachable === 'boolean' ? hub.reachable : null,
+  };
+}
+
+/** Report only the existing status probe. An old worker may omit the probe entirely. */
+export function reportWorkerSyncConnection(sync: WorkerSyncStatus | null, log: WorkerRestartLog): void {
+  if (sync?.configured && sync.hubReachable === true) {
+    log.success('Cloud sync is on. The worker reached Cloud Sync.');
+    return;
+  }
+  const reason = !sync?.configured
+    ? 'Could not read Cloud Sync status from the worker.'
+    : sync.hubReachable === false
+      ? 'The worker loaded your settings but could not reach Cloud Sync.'
+      : 'The worker loaded your settings. A connection to Cloud Sync is still unconfirmed.';
+  log.warn(`${reason} Ask your agent to check Cloud Sync status.`);
 }
 
 async function requestWorkerRestart(): Promise<string | null> {
@@ -106,8 +125,8 @@ async function requestWorkerRestart(): Promise<string | null> {
  * Callers that may have extraction or a history import running wait for it
  * first (`waitForBackgroundWorkToFinish`), so the restart cannot kill it.
  *
- * Resolves true when a restarted worker reports the wanted sync state, false
- * otherwise; every outcome is already worded through `log`.
+ * True means the restarted worker loaded the requested settings. Hub reachability
+ * is reported separately so a slow or unavailable hub never causes another restart.
  */
 export async function restartWorkerForSyncChange(
   syncOn: boolean,
@@ -140,8 +159,7 @@ export async function restartWorkerForSyncChange(
     const sync = await workerSyncStatus();
     if (!sync || sync.configured !== syncOn) continue;
     if (!syncOn) log.success('The worker restarted without cloud sync.');
-    else if (sync.hubError) log.warn(`Cloud sync is set up, but the sync hub did not answer yet: ${sync.hubError}`);
-    else log.success('Cloud sync is on: this install syncs to your account.');
+    else reportWorkerSyncConnection(sync, log);
     return true;
   }
   log.warn(`The worker restart could not be confirmed within ${waitMs / 1000}s. Check it with: npx claude-mem doctor`);
