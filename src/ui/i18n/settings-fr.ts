@@ -1,6 +1,8 @@
 import { MEANING_SEARCH_STATE_WORDS, type MeaningSearchTranslations } from '../meaning-search-state';
 
 export const settingsFr: Record<string, string> & MeaningSearchTranslations = {
+  'Pause DeepWiki recall': 'Suspendre le rappel DeepWiki',
+  'Stop adding local paths and symbols to model prompts. Indexing continues. Enroll folders with claude-mem deepwiki setup or stop maintenance with claude-mem deepwiki disable.': 'Ne plus ajouter les chemins et symboles locaux aux requêtes envoyées au modèle. L’indexation continue. Ajoutez des dossiers avec claude-mem deepwiki setup ou arrêtez la maintenance avec claude-mem deepwiki disable.',
   'never': 'Jamais',
   'Loading backup status...': 'Chargement de l’état des sauvegardes…',
   'Backups are not running. Turn on automatic snapshots, save, and restart the worker.': 'Les sauvegardes ne sont pas actives. Activez les instantanés automatiques, enregistrez les paramètres, puis redémarrez le processus en arrière-plan.',

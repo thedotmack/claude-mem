@@ -35,6 +35,7 @@ ${styleText('bold', 'claude-mem')} v${version} — your coding agent remembers b
 ${styleText('bold', 'Install Commands')} (no Bun required):
   ${styleText('cyan', 'npx claude-mem')}                     Interactive install
   ${styleText('cyan', 'npx claude-mem install')}              Interactive install (also puts the claude-mem hook launcher on PATH)
+  ${styleText('cyan', 'npx claude-mem deepwiki setup')}       Choose workspace folders for the local repository pilot
   Installing for a user who is available? Run npx claude-mem install --setup browser and keep it running.
   User unavailable? Use --setup defer to leave their choices for the first visit to the web GUI.
   ${styleText('cyan', 'npx claude-mem install --setup browser|defer')}   Open web setup now, or save it for later (works from agent shells)
@@ -255,6 +256,11 @@ async function runCommand(): Promise<void> {
   }
 
   switch (command) {
+    case 'deepwiki': {
+      const { runDeepWiki } = await import('./install/repository-pilot.js');
+      process.exitCode = runDeepWiki(args.slice(1));
+      break;
+    }
     case 'messages': {
       const { runMessagesCommand } = await import('../cli/messages-command.js');
       process.exitCode = runMessagesCommand(args.slice(1));
