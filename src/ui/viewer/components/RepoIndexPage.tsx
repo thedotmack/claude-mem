@@ -308,7 +308,7 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
 
   const handleSaveDecision = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!activeCheckout || saving) return;
+    if (!activeCheckout || saving || approvingId !== null) return;
     if (overCombinedLimit) {
       setSaveMessage({
         ok: false,
@@ -652,7 +652,7 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
                       <span>{t('Share with model in recall and trace')}</span>
                     </label>
                     <div className="repo-index-actions">
-                      <button type="submit" className="mem-btn" disabled={saving || overCombinedLimit}>
+                      <button type="submit" className="mem-btn" disabled={saving || approvingId !== null || overCombinedLimit}>
                         {saving ? t('Saving…') : t('Save decision')}
                       </button>
                       {saveMessage && (
