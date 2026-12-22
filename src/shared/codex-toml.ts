@@ -107,14 +107,14 @@ function* tomlEntries(lines: string[]) {
     if (/^\s*\[/.test(line)) {
       const currentTable = tomlTableKey(line);
       tablePath = currentTable === null ? null : JSON.parse(currentTable);
-      if (tablePath) yield { path: tablePath, assignment: null };
+      if (tablePath) yield { path: tablePath, tableDepth: tablePath.length, assignment: null };
       continue;
     }
     if (tablePath === null) continue;
     const parsed = tomlKeyPath(line);
     if (!parsed?.rest.startsWith('=')) continue;
     const assignment = { index, keyEnd: line.length - parsed.rest.length, value: parsed.rest.slice(1).trim() };
-    yield { path: [...tablePath, ...parsed.keys], assignment };
+    yield { path: [...tablePath, ...parsed.keys], tableDepth: tablePath.length, assignment };
   }
 }
 
@@ -138,7 +138,11 @@ function* inlineFields(value: string) {
     else if (depth && (char === '}' || char === ']')) depth--;
     else if (!depth && (char === ',' || char === '}')) {
       const field = tomlKeyPath(value.slice(start, index));
-      if (field?.rest.startsWith('=')) yield { keys: field.keys, value: field.rest.slice(1).trim() };
+      if (field?.rest.startsWith('=')) {
+        const fieldValue = field.rest.slice(1);
+        const valueStart = index - fieldValue.trimStart().length;
+        yield { keys: field.keys, value: fieldValue.trim(), valueStart };
+      }
       start = index + 1;
     }
   }
@@ -165,6 +169,62 @@ export function findTomlAssignmentInTable(lines: string[], header: string, key: 
   const wantedPath = JSON.stringify([...JSON.parse(tableKey), key]);
   for (const { path, assignment } of tomlEntries(lines)) {
     if (assignment && JSON.stringify(path) === wantedPath) return assignment;
+  }
+  return null;
+}
+
+/** Whether `path` starts with every key of `prefix`. */
+function startsWithKeys(path: string[], prefix: string[]): boolean {
+  return prefix.length <= path.length && prefix.every((key, index) => key === path[index]);
+}
+
+function spellTomlKeys(keys: string[]): string {
+  return keys.map(key => (/^[A-Za-z0-9_-]+$/.test(key) ? key : JSON.stringify(key))).join('.');
+}
+
+/** Set `keys` inside an inline table such as `{ web = true }`, keeping its other fields as written. */
+function setInlineTomlValue(table: string, keys: string[], literal: string): string {
+  for (const field of inlineFields(table)) {
+    if (!startsWithKeys(keys, field.keys)) continue;
+    const rest = keys.slice(field.keys.length);
+    if (rest.length > 0 && !field.value.startsWith('{')) continue;
+    const next = rest.length > 0 ? setInlineTomlValue(field.value, rest, literal) : literal;
+    return table.slice(0, field.valueStart) + next + table.slice(field.valueStart + field.value.length);
+  }
+  const separator = /^\{\s*\}$/.test(table) ? ' }' : `, ${table.slice(1).trimStart()}`;
+  return `{ ${spellTomlKeys(keys)} = ${literal}${separator}`;
+}
+
+/**
+ * Set a key of a table that has no `[header]` of its own because the document
+ * spells it as dotted keys (`features.web = true`) or as an inline table
+ * (`features = { web = true }`). TOML forbids adding a `[features]` header to
+ * either, so the key has to go where the table already is. Returns null when
+ * the document does not spell the table in one of these ways.
+ */
+export function setTomlValueInImplicitTable(content: string, header: string, key: string, literal: string): string | null {
+  const tableKey = tomlTableKey(header);
+  if (tableKey === null) return null;
+  const table: string[] = JSON.parse(tableKey);
+  const lines = content.split('\n');
+  const structuralLines = tomlStructuralLines(lines);
+
+  for (const { path, tableDepth, assignment } of tomlEntries(structuralLines)) {
+    if (!assignment) continue;
+    const { index, keyEnd, value } = assignment;
+    if (value.startsWith('{') && value.endsWith('}') && startsWithKeys(table, path)) {
+      const valueStart = structuralLines[index].indexOf('{', keyEnd);
+      lines[index] = lines[index].slice(0, valueStart)
+        + setInlineTomlValue(value, [...table.slice(path.length), key], literal)
+        + lines[index].slice(valueStart + value.length);
+      return lines.join('\n');
+    }
+    if (path.length > table.length && tableDepth < table.length && startsWithKeys(path, table)) {
+      // Before the line, not after it: the value may continue on the next lines.
+      const eol = lines[index].endsWith('\r') ? '\r' : '';
+      lines.splice(index, 0, `${spellTomlKeys([...table.slice(tableDepth), key])} = ${literal}${eol}`);
+      return lines.join('\n');
+    }
   }
   return null;
 }
