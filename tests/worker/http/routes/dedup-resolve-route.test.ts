@@ -155,3 +155,22 @@ describe('GET /api/dedup/candidates limit', () => {
     }
   });
 });
+
+describe('DedupRoutes scanInProgress is instance-scoped', () => {
+  it('does not share the in-progress flag between instances', () => {
+    const store1 = new SessionStore(':memory:');
+    const store2 = new SessionStore(':memory:');
+    try {
+      const routes1 = new DedupRoutes({ getSessionStore: () => store1 } as unknown as DatabaseManager);
+      const routes2 = new DedupRoutes({ getSessionStore: () => store2 } as unknown as DatabaseManager);
+      // With a static flag, setting it on one instance affects all.
+      // With instance-scoped, only routes1 is affected.
+      (routes1 as any).scanInProgress = true;
+      expect((routes1 as any).scanInProgress).toBe(true);
+      expect((routes2 as any).scanInProgress).toBe(false);
+    } finally {
+      store1.close();
+      store2.close();
+    }
+  });
+});

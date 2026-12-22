@@ -29,7 +29,9 @@ const resolveCandidateSchema = z.object({ status: z.enum(DEDUP_CANDIDATE_VERDICT
 export class DedupRoutes extends BaseRouteHandler {
   // Single-flight guard: the scan is an expensive full-corpus, event-loop-blocking
   // operation; reject overlapping runs instead of compounding CPU/memory pressure.
-  private static scanInProgress = false;
+  // Instance-scoped so two WorkerService instances (or tests) never block each
+  // other's scans through a shared static flag.
+  private scanInProgress = false;
 
   constructor(private dbManager: DatabaseManager) {
     super();
@@ -100,11 +102,11 @@ export class DedupRoutes extends BaseRouteHandler {
       res.status(409).json({ error: 'dedup_disabled', message: 'Set CLAUDE_MEM_DEDUP_ENABLED=true before running a dedup scan.' });
       return;
     }
-    if (DedupRoutes.scanInProgress) {
+    if (this.scanInProgress) {
       res.status(409).json({ error: 'scan_in_progress', message: 'A dedup scan is already running.' });
       return;
     }
-    DedupRoutes.scanInProgress = true;
+    this.scanInProgress = true;
     try {
       const startedAt = Date.now();
       const scanned = this.dbManager.getSessionStore().runDedupScan();
@@ -115,7 +117,7 @@ export class DedupRoutes extends BaseRouteHandler {
       });
       res.json({ scanned });
     } finally {
-      DedupRoutes.scanInProgress = false;
+      this.scanInProgress = false;
     }
   });
 }
