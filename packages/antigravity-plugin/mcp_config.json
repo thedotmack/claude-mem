@@ -1,0 +1,27 @@
+{
+  "mcpServers": {
+    "cmem": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/scripts/mcp-server.cjs"
+      ],
+      "env": {
+        "CLAUDE_MEM_PLATFORM_SOURCE": "antigravity"
+      },
+      "tools": {
+        "search": {
+          "eager": true
+        },
+        "timeline": {
+          "eager": true
+        },
+        "get_observations": {
+          "eager": true
+        },
+        "save_memory": {
+          "eager": true
+        }
+      }
+    }
+  }
+}

@@ -762,3 +762,86 @@ describe('Antigravity Stop', () => {
     } finally { live.restore(); }
   });
 });
+
+describe('WS-1: subagent & workspace-less handler suppression', () => {
+  it('suppresses duplicate SessionStart timeline injection and PreInvocation prompt init for Antigravity subagents', async () => {
+    const { contextHandler } = await import('../../src/cli/handlers/index.js');
+    const initSpy = spyOn(sessionInitHandler, 'execute').mockResolvedValue({ continue: true });
+    const fetchSpy = spyOn(worker, 'workerHttpRequest').mockResolvedValue(new Response('should not be called'));
+    try {
+      const subStart = {
+        ...antigravityCliAdapter.normalizeInput({
+          conversationId: 'sub-99',
+          rootConversationId: 'root-1',
+          workspacePaths: [workspace],
+          hookEventName: 'SessionStart',
+        }),
+        platform: 'antigravity-cli',
+      };
+      const ctx = await contextHandler.execute(subStart);
+      expect(ctx.hookSpecificOutput?.additionalContext).toBe('');
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      const subPre = {
+        ...antigravityCliAdapter.normalizeInput({
+          conversationId: 'sub-99',
+          rootConversationId: 'root-1',
+          workspacePaths: [workspace],
+          hookEventName: 'PreInvocation',
+          invocationNum: 0,
+          lastUserInput: 'Subagent task prompt',
+        }),
+        platform: 'antigravity-cli',
+      };
+      const pre = await runAntigravityPreInvocation(subPre);
+      expect(pre.continue).toBe(true);
+      expect(initSpy).not.toHaveBeenCalled();
+    } finally {
+      initSpy.mockRestore();
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('suppresses raw SessionStart timeline dump on workspace-less scratch chats', async () => {
+    const { contextHandler } = await import('../../src/cli/handlers/index.js');
+    const fetchSpy = spyOn(worker, 'workerHttpRequest').mockResolvedValue(new Response('should not be called'));
+    try {
+      const scratchStart = {
+        ...antigravityCliAdapter.normalizeInput({
+          conversationId: 'adhoc-1',
+          workspacePaths: [],
+          cwd: '/Users/dev/.gemini/antigravity/brain/e4e71eec-6c00-4f86-9731-b66c19e213aa/scratch',
+          hookEventName: 'SessionStart',
+        }),
+        platform: 'antigravity-cli',
+      };
+      const ctx = await contextHandler.execute(scratchStart);
+      expect(ctx.hookSpecificOutput?.additionalContext).toBe('');
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('drops UI-noise tools in observationHandler with zero worker requests', async () => {
+    const sendSpy = spyOn(worker, 'workerHttpRequest').mockResolvedValue(new Response('{}'));
+    try {
+      const noise = {
+        ...antigravityCliAdapter.normalizeInput({
+          conversationId: 'conv-ui',
+          workspacePaths: [workspace],
+          toolCall: { name: 'update_focus', args: { focus: 'panel' } },
+          stepIdx: 1,
+          result: 'ok',
+        }),
+        platform: 'antigravity-cli',
+      };
+      const res = await observationHandler.execute(noise);
+      await settleLiveObserverEvents();
+      expect(res.continue).toBe(true);
+      expect(sendSpy).not.toHaveBeenCalled();
+    } finally {
+      sendSpy.mockRestore();
+    }
+  });
+});

@@ -1,0 +1,12 @@
+{
+  "display_name": "CMEM Memory Worker",
+  "description": "Runs the local CMEM memory capture worker and SQLite/vector index in the background.",
+  "command": "node",
+  "args": [
+    "./run-worker.cjs"
+  ],
+  "restart_policy": "on-failure",
+  "env": {
+    "CLAUDE_MEM_SUPERVISED_BY": "antigravity-sidecar"
+  }
+}

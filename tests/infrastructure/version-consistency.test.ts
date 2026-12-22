@@ -12,6 +12,7 @@ const nonNpmVersionManifests = [
   'claude-mem-cloud/.cursor-plugin/plugin.json',
   'claude-mem-cursor/.cursor-plugin/plugin.json',
   'claude-mem-grok-bot/.cursor-plugin/plugin.json',
+  'packages/antigravity-plugin/plugin.json',
 ];
 const independentVersionManifests = new Set([
   'openclaw/package.json',

@@ -20,6 +20,7 @@ const grokPluginPath = path.join(rootDir, '.grok-plugin', 'plugin.json');
 const dshPackagePath = path.join(rootDir, 'dsh', 'package.json');
 const openClawPluginPath = path.join(rootDir, 'openclaw', 'openclaw.plugin.json');
 const mcpRegistryPath = path.join(rootDir, 'server.json');
+const antigravityPluginPath = path.join(rootDir, 'packages', 'antigravity-plugin', 'plugin.json');
 const cursorPluginPaths = [
   path.join(rootDir, 'claude-mem-cursor', '.cursor-plugin', 'plugin.json'),
   path.join(rootDir, 'claude-mem-cloud', '.cursor-plugin', 'plugin.json'),
@@ -146,6 +147,7 @@ function main() {
     dshPackagePath,
     openClawPluginPath,
     mcpRegistryPath,
+    antigravityPluginPath,
     ...cursorPluginPaths,
   ]) {
     if (!fs.existsSync(filePath)) {
@@ -167,6 +169,7 @@ function main() {
   const dshPackage = readJson(dshPackagePath);
   const openClawPlugin = readJson(openClawPluginPath);
   const mcpRegistryEntry = readJson(mcpRegistryPath);
+  const antigravityPlugin = readJson(antigravityPluginPath);
   const cursorPlugins = cursorPluginPaths.map(readJson);
 
   writeJson(codexPluginPath, syncCodexPlugin(codexPlugin, pkg));
@@ -181,6 +184,7 @@ function main() {
   writeJson(dshPackagePath, syncVersionOnly(dshPackage, pkg));
   writeJson(openClawPluginPath, syncVersionOnly(openClawPlugin, pkg));
   writeJson(mcpRegistryPath, syncMcpRegistryEntry(mcpRegistryEntry, pkg));
+  writeJson(antigravityPluginPath, syncVersionOnly(antigravityPlugin, pkg));
   cursorPluginPaths.forEach((filePath, index) => writeJson(filePath, syncCursorPlugin(cursorPlugins[index], pkg)));
 
   console.log('✓ Synced plugin manifests from package.json');

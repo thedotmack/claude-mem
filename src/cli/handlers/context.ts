@@ -622,6 +622,19 @@ export const contextHandler: EventHandler = {
       return emptyResult;
     }
 
+    // Antigravity subagents inherit context from their parent conversation;
+    // re-injecting the full startup timeline into every child subagent bloats
+    // context and duplicates the parent's SessionStart payload.
+    if (input.platform && normalizePlatformSource(input.platform) === 'antigravity-cli' && input.agentId) {
+      return emptyResult;
+    }
+
+    // Workspace-less Antigravity chats (empty workspacePaths + brain scratch)
+    // should not dump unrelated raw timelines from prior ad-hoc chats.
+    if (input.workspaceLess && process.env.CLAUDE_MEM_ANTIGRAVITY_WORKSPACELESS_CONTEXT !== 'full') {
+      return emptyResult;
+    }
+
     const cwd = input.cwd ?? process.cwd();
 
     // Honor CLAUDE_MEM_EXCLUDED_PROJECTS on the inject/read path too. The
