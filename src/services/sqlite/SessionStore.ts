@@ -65,7 +65,7 @@ import { findRecentDuplicateUserPrompt as findRecentDuplicateUserPromptRecord, g
 import { normalizeStoredPromptText, MEDIA_PROMPT_PLACEHOLDER } from './prompt-storage.js';
 import { sessionFirstPrompt } from '../../shared/session-first-prompt.js';
 import { stripMemoryTags } from '../../utils/tag-stripping.js';
-import { applySqliteConnectionPragmas, assertSchemaWriterCompatible, claimSchemaWriter, LATEST_SCHEMA_VERSION } from './connection.js';
+import { applySqliteConnectionPragmas, assertSchemaWriterCompatible, claimSchemaWriter, LATEST_SCHEMA_VERSION, SQLITE_BUSY_TIMEOUT_MS } from './connection.js';
 import { streamRows } from './stream-rows.js';
 import { ensureObserverUsageSchema } from './observer-usage-store.js';
 import { ensureMediaSchema } from './media.js';
@@ -401,10 +401,25 @@ export class SessionStore {
     this.ensurePrivatePromptTurnsTable();
     this.ensureHistoryReplayProjects();
     this.ensureBranchScopeColumns();
+    this.ensureObservationAccessColumn();
     ensureMediaSchema(this.db);
     ensureObserverUsageSchema(this.db, Date.now());
     this.ensureSearchVectors();
     this.ensureTranscriptSegments();
+  }
+
+  /**
+   * When an agent last opened each observation (epoch ms), next to the
+   * relevance_count that counts those opens. Device-local like relevance_count:
+   * the sync body is an allowlist (SyncApply.ts), so neither column travels.
+   * Additive and nullable like the search vectors: no schema_versions stamp, so
+   * rolling back to an older worker still opens the database. NULL = never opened.
+   */
+  private ensureObservationAccessColumn(): void {
+    const columns = this.db.query('PRAGMA table_info(observations)').all() as TableColumnInfo[];
+    if (!columns.some(col => col.name === 'last_accessed_at_epoch')) {
+      this.db.run('ALTER TABLE observations ADD COLUMN last_accessed_at_epoch INTEGER');
+    }
   }
 
   /** Layer 3 transcript storage (transcript-segments.ts). Additive like the
@@ -3843,6 +3858,35 @@ export class SessionStore {
 
   countToolUses(filters: ToolUseQueryFilters = {}): Array<{ tool_name: string; uses: number }> {
     return countToolUsesRows(this.db, filters);
+  }
+
+  /**
+   * Record that an agent opened these observations: add 1 to each one's
+   * relevance_count and stamp last_accessed_at_epoch. Only the data point, no
+   * scoring. Touches no indexed column, so no search trigger fires, and no
+   * synced column, so nothing is queued for sync. Returns rows updated.
+   *
+   * Never waits for a lock: while another connection holds the write lock this
+   * throws SQLITE_BUSY at once instead of blocking the worker for the busy
+   * timeout, and the caller drops that one count. The connection's busy
+   * timeout is restored before returning.
+   */
+  recordObservationAccess(ids: readonly number[], atEpochMs: number = Date.now()): number {
+    const unique = [...new Set(ids.filter(id => Number.isSafeInteger(id) && id > 0))];
+    if (unique.length === 0) return 0;
+    const previous = (this.db.query('PRAGMA busy_timeout').get() as { timeout: number } | null)?.timeout ?? SQLITE_BUSY_TIMEOUT_MS;
+    this.db.run('PRAGMA busy_timeout = 0');
+    try {
+      const result = this.db.prepare(`
+        UPDATE observations
+        SET relevance_count = COALESCE(relevance_count, 0) + 1,
+            last_accessed_at_epoch = ?
+        WHERE id IN (SELECT value FROM json_each(?))
+      `).run(atEpochMs, JSON.stringify(unique));
+      return result.changes;
+    } finally {
+      this.db.run(`PRAGMA busy_timeout = ${Number.isSafeInteger(previous) && previous >= 0 ? previous : SQLITE_BUSY_TIMEOUT_MS}`);
+    }
   }
 
   getObservationsByIds(
