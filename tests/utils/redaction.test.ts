@@ -1,5 +1,5 @@
 import { describe, it, expect, spyOn } from 'bun:test';
-import { redactSensitive, redactJsonStrings, loadRedactionConfig, hasRedactionMarker, OVERSIZE_MARKER, _resetRedactionConfigCache, BUILTIN_REDACTION_PATTERNS, GENERIC_REDACTION_PATTERNS } from '../../src/utils/redaction.js';
+import { redactSensitive, redactJsonStrings, loadRedactionConfig, hasRedactionMarker, _resetRedactionConfigCache, BUILTIN_REDACTION_PATTERNS, GENERIC_REDACTION_PATTERNS } from '../../src/utils/redaction.js';
 import { logger } from '../../src/utils/logger.js';
 
 describe('redactSensitive', () => {
@@ -1031,13 +1031,74 @@ describe('redactSensitive custom patterns', () => {
 });
 
 describe('redactSensitive robustness', () => {
-  it('fails closed on an input over the 1M-char cap: the whole field becomes an oversize marker', () => {
-    const huge = 'a'.repeat(1024 * 1024 + 1);
-    const result = redactSensitive(huge + ' AKIAIOSFODNN7EXAMPLE', { enabled: true });
-    expect(result.redacted).toBe(OVERSIZE_MARKER);
-    expect(result.redacted).not.toContain('AKIAIOSFODNN7EXAMPLE');
-    expect(result.oversize).toBe(true);
-    expect(result.counts).toEqual({ oversize: 1 });
+  describe('fields over the 1M-char cap', () => {
+    const CAP = 1024 * 1024;
+    const KEY = 'AKIAIOSFODNN7EXAMPLE';
+    const AWS_MARKER = "<redacted type='aws_access_key'/>";
+    const PEM = `-----BEGIN RSA PRIVATE KEY-----\n${'MIIEsecretbody\n'.repeat(20)}-----END RSA PRIVATE KEY-----`;
+    const PEM_MARKER = "<redacted type='private_key_pem'/>";
+
+    it('redacts keys near both ends of a 5 MB single line, keeps the rest and sums the counts', () => {
+      const filler = ' x'.repeat(2.5 * CAP);
+      const result = redactSensitive(`${KEY}${filler} ${KEY}`, { enabled: true });
+      expect(result.redacted === `${AWS_MARKER}${filler} ${AWS_MARKER}`).toBe(true);
+      expect(result.counts).toEqual({ aws_access_key: 2 });
+      expect(result.oversize).toBe(true);
+    });
+
+    it('redacts a key wherever a window edge falls in it, once', () => {
+      for (const edge of [CAP, CAP - 64 * 1024]) {
+        for (const shift of [0, 1, 10, 19, 20]) {
+          const head = ' '.repeat(edge - shift);
+          const tail = ' '.repeat(CAP);
+          const result = redactSensitive(head + KEY + tail, { enabled: true });
+          expect(result.redacted === head + AWS_MARKER + tail).toBe(true);
+          expect(result.counts).toEqual({ aws_access_key: 1 });
+        }
+      }
+    });
+
+    it('redacts a multi-line private key whole, across a window edge too', () => {
+      for (const at of [100, CAP - 50, CAP - 64 * 1024 - 50]) {
+        const head = '\n'.repeat(at);
+        const tail = '\n'.repeat(2 * CAP);
+        const result = redactSensitive(head + PEM + tail, { enabled: true });
+        expect(result.redacted === head + PEM_MARKER + tail).toBe(true);
+        expect(result.counts).toEqual({ private_key_pem: 1 });
+      }
+    });
+
+    it('redacts a private-key block longer than a window', () => {
+      const block = `-----BEGIN PRIVATE KEY-----${'A'.repeat(2 * CAP)}-----END PRIVATE KEY-----`;
+      expect(redactSensitive(`a ${block} b`, { enabled: true }).redacted).toBe(`a ${PEM_MARKER} b`);
+    });
+
+    it('redacts to the end of the field when a private key never closes', () => {
+      const result = redactSensitive(`a -----BEGIN PRIVATE KEY-----${'A'.repeat(CAP)}`, { enabled: true });
+      expect(result.redacted).toBe(`a ${PEM_MARKER}`);
+    });
+
+    it('leaves private keys alone when private_key_pem is disabled', () => {
+      const input = PEM + ' '.repeat(CAP);
+      expect(redactSensitive(input, { enabled: true, disabledBuiltinPatterns: ['private_key_pem'] }).redacted === input).toBe(true);
+    });
+
+    it('redacts the rest of a cookie header longer than the window overlap', () => {
+      const result = redactSensitive(`Cookie: ${'sid=abc; '.repeat(CAP / 4)}\nnext line`, { enabled: true });
+      expect(result.redacted).toBe("Cookie: <redacted type='cookie_header'/>\nnext line");
+    });
+
+    it('keeps the custom name when a custom pattern and a built-in match the same text', () => {
+      const customPatterns = [{ name: 'my_aws', regex: 'AKIA[A-Z0-9]{16}' }];
+      const result = redactSensitive(KEY + ' '.repeat(CAP), { enabled: true, customPatterns });
+      expect(result.counts).toEqual({ my_aws: 1 });
+    });
+
+    it('finishes when a custom pattern matches the empty string', () => {
+      const input = ' '.repeat(CAP + 1);
+      const result = redactSensitive(input, { enabled: true, customPatterns: [{ name: 'empty', regex: '(?=INTERNAL-)|z*' }] });
+      expect(result.redacted === input).toBe(true);
+    });
   });
 
   it('redacts every match, with no cap that would let the tail through', () => {
