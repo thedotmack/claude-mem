@@ -3,6 +3,10 @@ import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
 import { classifyPair } from '../../src/services/dedup/nearDuplicate.js';
 
 const pairs = [
+  ['Worker exited with -1', 'Worker exited with 1'],
+  ['Set offset to -12ms', 'Set offset to 12ms'],
+  ['Run build --watch', 'Run build watch'],
+  ['Run build --dry-run', 'Run build dry run'],
   ['Fixed C++ parser', 'Fixed C parser'],
   ['Fixed C++ parser', 'Fixed C# parser'],
   ['Read src/config.ts', 'Read src config ts'],
@@ -104,7 +108,7 @@ describe('exact-title dedup preserves code identifiers', () => {
     expect(classifyPair('On-Demand Checkpoint.', 'on demand checkpoint', () => 1, thresholds).tier).toBe('exact');
   });
 
-  for (const title of ['Read src/config.ts', 'Fixed C++', 'Read .env', 'Pinned v1.2']) {
+  for (const title of ['Read src/config.ts', 'Fixed C++', 'Read .env', 'Pinned v1.2', 'Exit -1', 'Run --watch']) {
     it(`ignores sentence punctuation following ${JSON.stringify(title)}`, () => {
       const first = save(title);
       const repeat = save(`${title}.`);
