@@ -7,7 +7,6 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, write
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const prior = '17.17.0';
@@ -15,7 +14,6 @@ const digest = '8b46e48f8800c1ac6434ac661d200de03436f3f72b8ff3ecb00b8a52e103333c
 const [, , file, bun, previous] = process.argv;
 assert.ok(file && bun && existsSync(bun));
 const win = process.platform === 'win32';
-const deps = fileURLToPath(new URL('../../../plugin/node_modules/', import.meta.url));
 const root = mkdtempSync(join(tmpdir(), 'cm-stage-'));
 const home = join(root, 'Test User');
 const config = join(home, '.claude');
@@ -77,11 +75,28 @@ try {
   for (const dir of [data, bin, market, cache, join(root, 'tmp')]) mkdirSync(dir, { recursive: true });
   for (const name of ['plugin', '.claude-plugin', 'package.json']) copy(join(origin, name), join(market, name));
   copy(join(origin, 'plugin'), old);
-  assert.ok(
-    existsSync(join(deps, 'sharp', 'package.json')),
-    'Run the plugin dependency install for this platform first',
-  );
-  copy(deps, join(old, 'node_modules'));
+  // The hosted build may resolve native dependencies from the repository
+  // root. Prepare the prior plugin using its own frozen dependency graph.
+  const lock = readFileSync(join(old, 'bun.lock'));
+  execFileSync(bun, ['install', '--frozen-lockfile', '--ignore-scripts', '--no-env-file'], {
+    cwd: old,
+    timeout: 120000,
+    windowsHide: true,
+    env: {
+      HOME: home,
+      USERPROFILE: home,
+      PATH: process.env.PATH,
+      TMPDIR: join(root, 'tmp'),
+      TEMP: join(root, 'tmp'),
+      TMP: join(root, 'tmp'),
+      BUN_INSTALL_CACHE_DIR: join(root, 'deps'),
+      DO_NOT_TRACK: '1',
+      CI: 'true',
+      ...(win ? { SystemRoot: process.env.SystemRoot, ComSpec: process.env.ComSpec } : {}),
+    },
+  });
+  assert.ok(existsSync(join(old, 'node_modules', 'sharp', 'package.json')));
+  assert.deepEqual(readFileSync(join(old, 'bun.lock')), lock);
   const stamp = '2026-12-10T00:00:00Z';
   json(installed, {
     version: 2,
