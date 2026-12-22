@@ -188,7 +188,7 @@ const MASKED_LIKE_CHARACTER = /[ik]|(?=[^\x00-\x7f])\p{Cased}/u;
 const SUBSTRING_BREAK = /[\0\u0307]/u;
 const NON_ASCII = /[^\x00-\x7f]/u;
 
-function foldSubstring(value: string): string {
+export function foldSubstring(value: string): string {
   return value.toLowerCase().replace(/ς/gu, 'σ');
 }
 
@@ -196,10 +196,21 @@ function escapeLike(value: string): string {
   return value.replace(/[\\%_]/g, '\\$&');
 }
 
+const CASED_NON_ASCII = /(?=[^\x00-\x7f])\p{Cased}/u;
+
+/** True when SQLite's ASCII-only LIKE cannot decide the case of a letter in the query. */
+export function hasUnicodeCase(text: string): boolean {
+  return CASED_NON_ASCII.test(text);
+}
+
 export function memorySubstringMatch(query: string, columns: string[], viewerSearch: boolean): MemorySubstringMatch {
-  if (!viewerSearch || viewerRecordIdText(query) !== undefined) {
-    return buildSubstringClause(query, columns, viewerSearch);
-  }
+  // Plain ASCII queries keep the cheap LIKE. A non-ASCII letter needs the
+  // Unicode fold, which LIKE and lower() lack, for viewer and agent searches alike.
+  const plain = viewerSearch ? viewerRecordIdText(query) !== undefined : !hasUnicodeCase(query);
+  return plain ? buildSubstringClause(query, columns, viewerSearch) : foldedSubstringMatch(query, columns);
+}
+
+export function foldedSubstringMatch(query: string, columns: string[]): MemorySubstringMatch {
   const folded = foldSubstring(query);
   const terms = substringTerms(folded);
   if (terms.length === 0) terms.push(folded);
