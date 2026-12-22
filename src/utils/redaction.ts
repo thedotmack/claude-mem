@@ -407,10 +407,13 @@ const CREDENTIAL_READER_COMMANDS: RegExp[] = [
 
 /** True when the shell command prints a credential that no text pattern can recognize. */
 export function isCredentialReaderCommand(command: string): boolean {
-  // A continued line (`\` in Bash, a backtick in PowerShell, `^` in cmd) is one
-  // command, and quotes around a program path or an argument don't change it.
-  const text = command.replace(/[\\`^]\r?\n/g, ' ').replace(/["']/g, '');
-  return CREDENTIAL_READER_COMMANDS.some((pattern) => pattern.test(text));
+  // A continued line (`\` in Bash, a backtick in PowerShell, `^` in cmd) is one command.
+  const line = command.replace(/[\\`^]\r?\n/g, ' ');
+  // Quotes can hold a command (`sh -c "gh auth token"`) or one value with
+  // spaces (`op --account "My Team" read`), so both readings are checked.
+  const quotedAsCommand = line.replace(/["']/g, '');
+  const quotedAsValue = line.replace(/"([^"]*)"|'([^']*)'/g, (_, a, b) => (a ?? b).replace(/[\s|;&]/g, '_'));
+  return CREDENTIAL_READER_COMMANDS.some((pattern) => pattern.test(quotedAsCommand) || pattern.test(quotedAsValue));
 }
 
 /**
