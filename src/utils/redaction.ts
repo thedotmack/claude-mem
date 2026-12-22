@@ -26,7 +26,7 @@ export interface RedactionConfig {
 export interface RedactionResult {
   redacted: string;
   counts: Record<string, number>;
-  /** The input was over the size cap and was replaced whole by an oversize marker. */
+  /** The input was over the size cap and was scanned in overlapping windows instead of stored whole. */
   oversize: boolean;
 }
 
@@ -376,11 +376,25 @@ const GENERIC_COMPILED_PATTERNS: CompiledRedactionPattern[] = GENERIC_REDACTION_
 }));
 
 // Measured in UTF-16 code units (string.length). Bounds the regex work per
-// field. Redaction fails closed: a field over the cap is replaced whole by an
-// oversize marker rather than stored unscanned (see the "Limits" section of
-// docs/public/usage/auto-redaction.mdx).
+// window. Oversize fields are scanned in overlapping windows so secrets near
+// window edges are still caught, instead of being replaced whole by an
+// oversize marker (see the "Limits" section of docs/public/usage/auto-redaction.mdx).
 const MAX_INPUT_CHARS = 1024 * 1024;
+
+// Overlap between consecutive windows when scanning an oversize field. Far
+// longer than any bounded built-in match plus its lookbehind (the longest is
+// the ~300-character Vault batch token), so every match is fully contained in
+// at least one window.
+const OVERLAP_CHARS = 64 * 1024;
+
 export const OVERSIZE_MARKER = "<redacted type='oversize'/>";
+
+/** A redacted region: start/end positions in the source text and the pattern name. */
+interface MatchSpan {
+  start: number;
+  end: number;
+  name: string;
+}
 
 // redactSensitive runs once per captured field (the tag-stripping choke
 // point) and once per string in a structured payload, so custom patterns are
@@ -418,44 +432,46 @@ export function redactSensitive(input: string, config: RedactionConfig): Redacti
     return { redacted: input, counts: {}, oversize: false };
   }
 
-  if (input.length > MAX_INPUT_CHARS) {
-    // Split oversize input into pieces at line breaks, redact each piece,
-    // and reassemble. Field size bounding is left to clipOversizedValue
-    // (which applies the <elided reason="oversize" /> marker). Redaction must
-    // still run across the whole field so no secret survives in the head or
-    // tail that clipping keeps. Never cut inside a PEM block so key material
-    // stays intact for the PEM pattern.
-    const lines = input.split('\n');
-    const parts: string[] = [];
-    for (const line of lines) {
-      if (line.length <= MAX_INPUT_CHARS) {
-        parts.push(redactSensitive(line, config).redacted);
-      } else {
-        parts.push(redactOversizeLine(line, config));
-      }
-    }
-    return { redacted: parts.join('\n'), counts: {}, oversize: true };
-  }
-
   const disabled = config.disabledBuiltinPatterns && config.disabledBuiltinPatterns.length > 0
     ? new Set(config.disabledBuiltinPatterns)
     : null;
-  const counts: Record<string, number> = {};
-  let working = input;
 
-  const applyPatterns = (patterns: readonly CompiledRedactionPattern[]): void => {
-    for (let i = 0; i < patterns.length; i++) {
-      const pattern = patterns[i];
+  if (input.length > MAX_INPUT_CHARS) {
+    return redactOversize(input, config, disabled);
+  }
+
+  const spans = collectSpans(input, config, disabled);
+  const merged = mergeSpans(spans);
+  const redacted = applySpans(input, merged);
+  const counts = countSpans(merged);
+
+  if (config.logMatches && Object.keys(counts).length > 0) {
+    logger.debug('REDACT', 'patterns matched', undefined, { counts });
+  }
+
+  return { redacted, counts, oversize: false };
+}
+
+/** Collect every pattern match in `text` as { start, end, name } spans. */
+function collectSpans(text: string, config: RedactionConfig, disabled: Set<string> | null): MatchSpan[] {
+  const spans: MatchSpan[] = [];
+
+  const addPatternSpans = (patterns: readonly CompiledRedactionPattern[]): void => {
+    for (const pattern of patterns) {
       if (disabled?.has(pattern.name)) continue;
-      if (pattern.prefilter && !pattern.prefilter(working)) continue;
+      if (pattern.prefilter && !pattern.prefilter(text)) continue;
       pattern.regex.lastIndex = 0;
-      working = working.replace(pattern.regex, () => {
-        counts[pattern.name] = (counts[pattern.name] ?? 0) + 1;
-        return `<redacted type='${pattern.name}'/>`;
-      });
+      let match: RegExpExecArray | null;
+      while ((match = pattern.regex.exec(text)) !== null) {
+        spans.push({ start: match.index, end: match.index + match[0].length, name: pattern.name });
+      }
     }
   };
 
+  addPatternSpans(BUILTIN_COMPILED_PATTERNS);
+  if (config.genericEnabled) {
+    addPatternSpans(GENERIC_COMPILED_PATTERNS);
+  }
   if (config.customPatterns && config.customPatterns.length > 0) {
     for (const cp of config.customPatterns) {
       if (!cp.name || cp.name.length === 0) {
@@ -466,79 +482,122 @@ export function redactSensitive(input: string, config: RedactionConfig): Redacti
       const regex = compileCustomPattern(cp.name, cp.regex);
       if (!regex || disabled?.has(cp.name)) continue;
       regex.lastIndex = 0;
-      working = working.replace(regex, () => {
-        counts[cp.name] = (counts[cp.name] ?? 0) + 1;
-        return `<redacted type='${cp.name}'/>`;
-      });
+      let match: RegExpExecArray | null;
+      while ((match = regex.exec(text)) !== null) {
+        spans.push({ start: match.index, end: match.index + match[0].length, name: cp.name });
+      }
     }
   }
 
-  // Every match is redacted: there is no match cap, so a field with many
-  // secrets never lets the tail through.
-  applyPatterns(BUILTIN_COMPILED_PATTERNS);
-  if (config.genericEnabled) {
-    applyPatterns(GENERIC_COMPILED_PATTERNS);
+  return spans;
+}
+
+/** Merge overlapping or adjacent spans into disjoint spans. */
+function mergeSpans(spans: MatchSpan[]): MatchSpan[] {
+  if (spans.length === 0) return [];
+  spans.sort((a, b) => a.start - b.start);
+  const merged: MatchSpan[] = [{ ...spans[0] }];
+  for (let i = 1; i < spans.length; i++) {
+    const last = merged[merged.length - 1];
+    const cur = spans[i];
+    if (cur.start <= last.end) {
+      if (cur.end > last.end) last.end = cur.end;
+    } else {
+      merged.push({ ...cur });
+    }
+  }
+  return merged;
+}
+
+/** Write redaction markers over `spans` in `input`, keeping text between spans. */
+function applySpans(input: string, spans: MatchSpan[]): string {
+  if (spans.length === 0) return input;
+  let result = '';
+  let cursor = 0;
+  for (const span of spans) {
+    if (span.start > cursor) {
+      result += input.slice(cursor, span.start);
+    }
+    result += `<redacted type='${span.name}'/>`;
+    cursor = span.end;
+  }
+  if (cursor < input.length) {
+    result += input.slice(cursor);
+  }
+  return result;
+}
+
+/** Count matches per pattern name from merged spans. */
+function countSpans(spans: MatchSpan[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const span of spans) {
+    counts[span.name] = (counts[span.name] ?? 0) + 1;
+  }
+  return counts;
+}
+
+/** Find all PEM private-key blocks in `input`, including unclosed ones (BEGIN without END → end of field). */
+function findPemSpans(input: string): MatchSpan[] {
+  const spans: MatchSpan[] = [];
+  const BEGIN = '-----BEGIN ';
+  let pos = 0;
+
+  while (true) {
+    const beginIdx = input.indexOf(BEGIN, pos);
+    if (beginIdx === -1) break;
+
+    const afterBegin = input.slice(beginIdx + BEGIN.length);
+    if (!/^(?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----/.test(afterBegin)) {
+      pos = beginIdx + BEGIN.length;
+      continue;
+    }
+
+    const endMatch = input.slice(beginIdx).match(/-----END (?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----/);
+    if (!endMatch) {
+      // BEGIN without END - redact to end of field (fail closed)
+      spans.push({ start: beginIdx, end: input.length, name: 'private_key_pem' });
+      break;
+    }
+
+    const absEndStart = beginIdx + endMatch.index!;
+    const absEndEnd = absEndStart + endMatch[0].length;
+
+    spans.push({ start: beginIdx, end: absEndEnd, name: 'private_key_pem' });
+    pos = absEndEnd;
   }
 
+  return spans;
+}
+
+/** Collect spans from an oversize field using overlapping windows plus whole-field PEM fail-closed. */
+function redactOversize(input: string, config: RedactionConfig, disabled: Set<string> | null): RedactionResult {
+  const spans: MatchSpan[] = [];
+
+  // Fail-closed PEM: find whole-field PEM blocks (including unclosed BEGIN without END)
+  spans.push(...findPemSpans(input));
+
+  // Scan overlapping windows for all patterns. Complete PEM blocks found by
+  // the regex merge with findPemSpans spans; unclosed PEM blocks already handled above.
+  let offset = 0;
+  while (offset < input.length) {
+    const windowEnd = Math.min(offset + MAX_INPUT_CHARS, input.length);
+    const windowSpans = collectSpans(input.slice(offset, windowEnd), config, disabled);
+    for (const span of windowSpans) {
+      spans.push({ start: offset + span.start, end: offset + span.end, name: span.name });
+    }
+    if (windowEnd >= input.length) break;
+    offset = windowEnd - OVERLAP_CHARS;
+  }
+
+  const merged = mergeSpans(spans);
+  const redacted = applySpans(input, merged);
+  const counts = countSpans(merged);
 
   if (config.logMatches && Object.keys(counts).length > 0) {
     logger.debug('REDACT', 'patterns matched', undefined, { counts });
   }
 
-  return { redacted: working, counts, oversize: false };
-}
-
-/**
- * Redact a single line that is over MAX_INPUT_CHARS with no line breaks.
- * Splits into chunks under the cap, redacts each, and reassembles. Never
- * cuts inside a PEM block so key material stays intact for the PEM pattern.
- * Field size bounding is left to clipOversizedValue.
- */
-function redactOversizeLine(line: string, config: RedactionConfig): string {
-  // Find PEM block ranges so we never cut inside one.
-  const PEM_BEGIN = '-----BEGIN ';
-  const PEM_END = '-----END ';
-  const pemRanges: [number, number][] = [];
-  let searchFrom = 0;
-  while (true) {
-    const beginIdx = line.indexOf(PEM_BEGIN, searchFrom);
-    if (beginIdx === -1) break;
-    const endIdx = line.indexOf(PEM_END, beginIdx);
-    if (endIdx === -1) break;
-    const endTagEnd = endIdx + PEM_END.length;
-    const lineEnd = line.indexOf('\n', endTagEnd);
-    const pemEnd = lineEnd === -1 ? line.length : lineEnd + 1;
-    pemRanges.push([beginIdx, pemEnd]);
-    searchFrom = pemEnd;
-  }
-
-  if (pemRanges.length === 0) {
-    // No PEM blocks - split into chunks and redact each.
-    const parts: string[] = [];
-    let offset = 0;
-    while (offset < line.length) {
-      parts.push(redactSensitive(line.slice(offset, offset + MAX_INPUT_CHARS), config).redacted);
-      offset += MAX_INPUT_CHARS;
-    }
-    return parts.join('');
-  }
-
-  // Has PEM blocks - redact around them, scan PEM block content too.
-  let result = '';
-  let cursor = 0;
-  for (const [start, end] of pemRanges) {
-    const before = line.slice(cursor, start);
-    if (before.length > 0) {
-      result += redactOversizeLine(before, config);
-    }
-    result += redactSensitive(line.slice(start, end), config).redacted;
-    cursor = end;
-  }
-  const after = line.slice(cursor);
-  if (after.length > 0) {
-    result += redactOversizeLine(after, config);
-  }
-  return result;
+  return { redacted, counts, oversize: true };
 }
 
 /**
