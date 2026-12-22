@@ -1397,6 +1397,14 @@ describe('credential-reader commands', () => {
     '/usr/bin/security find-generic-password -s x -w',
     'pass show email/work',
     'gh.exe auth token',
+    'GH.EXE Auth Token',
+    '& "C:\\Program Files\\GitHub CLI\\gh.exe" auth token',
+    'op --account work read op://vault/item/password',
+    'op --debug read op://vault/item/password',
+    'vault -address=https://vault.example.com kv get secret/app',
+    'security -q find-generic-password -s x -w',
+    'aws secretsmanager \\\n  get-secret-value --secret-id prod/db',
+    'aws ssm get-parameter --name /prod/key `\r\n  --with-decryption',
     'kubectl get secret/db-creds -o yaml',
     'kubectl get pods,secrets -o yaml',
   ];
@@ -1409,6 +1417,8 @@ describe('credential-reader commands', () => {
     'aws ssm get-parameter --name /prod/key',
     'aws s3 ls',
     'op item list',
+    'op --version; read answer',
+    'op item list | read answer',
     'kubectl get pods -n prod',
     'kubectl describe secret db-creds',
     'kubectl get pods -n secret-store',
@@ -1435,6 +1445,8 @@ describe('credential-reader commands', () => {
     const start = performance.now();
     isCredentialReaderCommand(`kubectl ${'x '.repeat(5000)}`);
     isCredentialReaderCommand('kubectl get '.repeat(1000));
+    isCredentialReaderCommand(`op ${'-a x '.repeat(20000)}`);
+    isCredentialReaderCommand('op -a '.repeat(20000));
     expect(performance.now() - start).toBeLessThan(200);
   });
 });
