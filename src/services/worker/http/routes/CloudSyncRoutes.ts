@@ -15,6 +15,34 @@ import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import type { DatabaseManager } from '../../DatabaseManager.js';
 import type { ViewerSyncService } from '../../../sync/ViewerSyncService.js';
 
+/** Per-client rate limit for verifyConnection: brute-force guard on account-ID probing. */
+const VERIFY_CONNECTION_MAX_ATTEMPTS = 30;
+const VERIFY_CONNECTION_WINDOW_MS = 60 * 60 * 1000; // 1 hour
+
+interface VerifyConnectionAttempt {
+  count: number;
+  firstAttempt: number;
+}
+const verifyConnectionAttempts = new Map<string, VerifyConnectionAttempt>();
+
+export function verifyConnectionRateLimit(clientIp: string): { allowed: boolean; retryAfterMs?: number } {
+  const now = Date.now();
+  const record = verifyConnectionAttempts.get(clientIp);
+  if (!record) {
+    verifyConnectionAttempts.set(clientIp, { count: 1, firstAttempt: now });
+    return { allowed: true };
+  }
+  if (now - record.firstAttempt > VERIFY_CONNECTION_WINDOW_MS) {
+    verifyConnectionAttempts.set(clientIp, { count: 1, firstAttempt: now });
+    return { allowed: true };
+  }
+  if (record.count >= VERIFY_CONNECTION_MAX_ATTEMPTS) {
+    return { allowed: false, retryAfterMs: VERIFY_CONNECTION_WINDOW_MS - (now - record.firstAttempt) };
+  }
+  record.count++;
+  return { allowed: true };
+}
+
 /**
  * Cloud sync status endpoint (cmem.ai Pro).
  *
@@ -44,6 +72,16 @@ export class CloudSyncRoutes extends BaseRouteHandler {
 
   private verifyConnection = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
     res.setHeader('Cache-Control', 'no-store');
+    const clientIp = req.ip ?? req.socket?.remoteAddress ?? 'unknown';
+    const limit = verifyConnectionRateLimit(clientIp);
+    if (!limit.allowed) {
+      res.status(429).json({
+        error: 'Too many requests',
+        message: 'verifyConnection rate limit exceeded. Try again later.',
+        ...(limit.retryAfterMs !== undefined ? { retryAfterMs: limit.retryAfterMs } : {}),
+      });
+      return;
+    }
     const input = z.object({ expectedAccount: z.string().uuid() }).strict().safeParse(req.body);
     if (!input.success) {
       this.badRequest(res, 'The approved Cloud Sync account ID is required.');

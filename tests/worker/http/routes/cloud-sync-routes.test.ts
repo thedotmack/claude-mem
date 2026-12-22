@@ -93,6 +93,19 @@ describe('CloudSyncRoutes — POST /api/sync/setup/verify', () => {
     expect(probe).not.toHaveBeenCalled();
   });
 
+  it('guards browser origin, forwarded address, request shape and owner before probing', async () => {
+    for (const headers of [{ origin: 'https://untrusted.example' }, { 'x-forwarded-for': '192.0.2.1' }]) {
+      expect((await verify(() => connection, body, headers)).statusSpy).toHaveBeenCalledWith(403);
+    }
+    for (const invalid of [{}, { expectedAccount: 'invalid' }, { ...body, workspace: '/tmp' }]) {
+      expect((await verify(() => connection, invalid)).statusSpy).toHaveBeenCalledWith(400);
+    }
+    const wrong = await verify(() => connection, { expectedAccount: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' });
+    expect(wrong.statusSpy).toHaveBeenCalledWith(409);
+    expect(JSON.stringify(wrong.jsonSpy.mock.calls)).not.toContain(owner);
+    expect(probe).not.toHaveBeenCalled();
+  });
+
   it('does not approve a connection that changed during verification', async () => {
     const pending = [connection, null];
     expect((await verify(() => pending.shift())).statusSpy).toHaveBeenCalledWith(409);
@@ -199,5 +212,29 @@ describe('CloudSyncRoutes — GET /api/sync/bar', () => {
   it('refuses browser pages, which could read a signed add-a-card link', async () => {
     const { statusSpy } = await bar(() => ({}), { origin: 'http://localhost:3000' });
     expect(statusSpy).toHaveBeenCalledWith(403);
+  });
+});
+
+describe('CloudSyncRoutes — verifyConnection rate limiter', () => {
+  it('allows requests under the per-IP window limit', () => {
+    const { verifyConnectionRateLimit } = require('../../../../src/services/worker/http/routes/CloudSyncRoutes.js');
+    const ip = '127.0.0.1';
+    for (let i = 0; i < 5; i++) {
+      expect(verifyConnectionRateLimit(ip).allowed).toBe(true);
+    }
+  });
+
+  it('refuses requests over the per-IP window limit', () => {
+    const { verifyConnectionRateLimit } = require('../../../../src/services/worker/http/routes/CloudSyncRoutes.js');
+    const ip = '127.0.0.1';
+    for (let i = 0; i < 30; i++) verifyConnectionRateLimit(ip);
+    expect(verifyConnectionRateLimit(ip).allowed).toBe(false);
+  });
+
+  it('different IPs are tracked independently', () => {
+    const { verifyConnectionRateLimit } = require('../../../../src/services/worker/http/routes/CloudSyncRoutes.js');
+    for (let i = 0; i < 30; i++) verifyConnectionRateLimit('127.0.0.1');
+    expect(verifyConnectionRateLimit('127.0.0.1').allowed).toBe(false);
+    expect(verifyConnectionRateLimit('127.0.0.2').allowed).toBe(true);
   });
 });
