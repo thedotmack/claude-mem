@@ -47,7 +47,15 @@ function enrollment(home: string) {
       const caps = Array.isArray(capabilities) ? capabilities : [];
       const traceSupported = caps.includes('trace');
       const uiSupported = caps.includes('ui');
-      return { runner, recall: recall === true, watch: watch === true, traceSupported, uiSupported };
+      const candidatesSupported = caps.includes('candidates');
+      return {
+        runner,
+        recall: recall === true,
+        watch: watch === true,
+        traceSupported,
+        uiSupported,
+        candidatesSupported,
+      };
     }
   } catch { /* No enrolled workspace. */ }
 }
@@ -203,6 +211,64 @@ export async function saveRepoIndexDecision(
           const parsed = JSON.parse(stdout);
           if (parsed && parsed.ok === true && typeof parsed.id === 'number') {
             return resolve(parsed);
+          }
+          if (parsed && typeof parsed.error === 'string') {
+            return resolve({ ok: false, error: parsed.error });
+          }
+        } catch { /* fall through */ }
+        resolve(fallback);
+      });
+      child.stdin?.on('error', () => resolve(fallback));
+      child.stdin?.end(JSON.stringify(request));
+    } catch {
+      resolve(fallback);
+    }
+  });
+}
+
+export type RepoIndexFilteredCandidate = {
+  observationId: number;
+  path: string;
+  title: string;
+  approach: string;
+  reason: string;
+  evidence: string;
+  date: string | null;
+};
+
+export type FilterRepoIndexCandidatesResult =
+  | { ok: true; candidates: RepoIndexFilteredCandidate[]; unsupported?: boolean }
+  | { ok: false; error: string };
+
+export async function filterRepoIndexCandidates(
+  request: { root: string; observations: readonly unknown[] },
+  home = homedir(),
+): Promise<FilterRepoIndexCandidatesResult> {
+  const cfg = enrollment(home);
+  if (!cfg) return { ok: false, error: 'No local repository index is enrolled yet.' };
+  if (!cfg.candidatesSupported) {
+    return { ok: true, candidates: [], unsupported: true };
+  }
+  return new Promise((resolve) => {
+    const fallback = { ok: false as const, error: 'Could not filter repository decision candidates right now.' };
+    try {
+      const child = execFile(cfg.runner, ['repo-index', 'filter-candidates', '--json-request'], {
+        cwd: home,
+        timeout: 4000,
+        maxBuffer: 256 * 1024,
+        killSignal: 'SIGKILL',
+        env: sanitizeEnv({
+          ...process.env,
+          HOME: home,
+          CMEM_REPO_HOME: join(home, '.claude-mem-lab', 'ri'),
+          CLAUDE_MEM_DATA_DIR: paths.dataDir(),
+        }),
+      }, (err, stdout) => {
+        if (err) return resolve(fallback);
+        try {
+          const parsed = JSON.parse(stdout);
+          if (parsed && parsed.ok === true && Array.isArray(parsed.candidates)) {
+            return resolve({ ok: true, candidates: parsed.candidates });
           }
           if (parsed && typeof parsed.error === 'string') {
             return resolve({ ok: false, error: parsed.error });

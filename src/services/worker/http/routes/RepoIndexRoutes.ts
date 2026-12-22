@@ -2,16 +2,23 @@ import express, { Request, Response } from 'express';
 import { z } from 'zod';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { validateBody } from '../middleware/validateBody.js';
+import type { DatabaseManager } from '../../DatabaseManager.js';
 import { isForeignBrowserRead, isForeignLoopbackBrowserWrite, isOwnViewerOrigin } from './SettingsRoutes.js';
 import {
+  filterRepoIndexCandidates,
   previewRepoIndexRecall,
   readRepoIndexState,
   saveRepoIndexDecision,
 } from '../../../../shared/repository-recall.js';
+import { getProjectContext } from '../../../../utils/project-name.js';
+import { isProjectExcluded } from '../../../../utils/project-filter.js';
+import { SettingsDefaultsManager } from '../../../../shared/SettingsDefaultsManager.js';
+import { USER_SETTINGS_PATH } from '../../../../shared/paths.js';
 
-/** Test seam: home directory defaults to the process owner's home. */
+/** Test seam: home directory and database manager default to process/worker instances. */
 export interface RepoIndexRoutesOptions {
   homeDir?: string;
+  dbManager?: DatabaseManager;
 }
 
 /** Matches lab/repo/lessons.py `eligible(" | ".join([approach, reason, evidence]))` (max 220 chars including two " | " separators). */
@@ -45,9 +52,9 @@ const previewSchema = z.object({
 /**
  * Local repository index and reviewed-decision endpoints for the localhost viewer.
  *
- * Read-only state refuses foreign browser origins (`isForeignBrowserRead`) so
- * other localhost pages cannot read repository paths or local-only notes, and
- * surfaces runner failures as HTTP 503 instead of pretending the workspace is empty.
+ * Read-only state and candidates refuse foreign browser origins (`isForeignBrowserRead`)
+ * so other localhost pages cannot read repository paths or private notes, and surface
+ * runner failures as HTTP 503 instead of pretending the workspace is empty.
  */
 export class RepoIndexRoutes extends BaseRouteHandler {
   constructor(private options: RepoIndexRoutesOptions = {}) {
@@ -56,6 +63,7 @@ export class RepoIndexRoutes extends BaseRouteHandler {
 
   setupRoutes(app: express.Application): void {
     app.get('/api/repo-index/state', this.handleGetState.bind(this));
+    app.get('/api/repo-index/candidates', this.handleGetCandidates.bind(this));
     app.post(
       '/api/repo-index/decisions',
       validateBody(saveDecisionSchema),
@@ -80,6 +88,72 @@ export class RepoIndexRoutes extends BaseRouteHandler {
       return;
     }
     res.json(result.state);
+  });
+
+  private handleGetCandidates = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
+    res.set('Cache-Control', 'no-store');
+    if (isForeignBrowserRead(req, origin => isOwnViewerOrigin(req, origin, ''))) {
+      res.status(403).json({ error: "Repository decision candidates are only available to the worker's own viewer" });
+      return;
+    }
+    const rawRoot = typeof req.query.root === 'string' ? req.query.root.trim() : '';
+    if (!rawRoot || rawRoot.length > 1024) {
+      res.status(400).json({ error: 'Choose an enrolled checkout root' });
+      return;
+    }
+    const stateResult = await readRepoIndexState(this.options.homeDir);
+    if (!stateResult.ok) {
+      res.status(503).json({ error: stateResult.error });
+      return;
+    }
+    const checkout = stateResult.state.checkouts.find(c => c.root === rawRoot);
+    if (!checkout) {
+      res.status(400).json({ error: 'Checkout is not enrolled or is excluded' });
+      return;
+    }
+    const excluded = process.env.CLAUDE_MEM_EXCLUDED_PROJECTS
+      ?? SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH).CLAUDE_MEM_EXCLUDED_PROJECTS
+      ?? '';
+    if (excluded && isProjectExcluded(checkout.root, excluded)) {
+      res.status(400).json({ error: 'Checkout is not enrolled or is excluded' });
+      return;
+    }
+    if (!this.options.dbManager) {
+      res.json({ candidates: [] });
+      return;
+    }
+    const ctx = getProjectContext(checkout.root);
+    if (excluded && ctx.primary && isProjectExcluded(ctx.primary, excluded)) {
+      res.status(400).json({ error: 'Checkout is not enrolled or is excluded' });
+      return;
+    }
+    const projects = [...new Set([ctx.primary, ...ctx.allProjects].filter(Boolean))]
+      .filter(project => !(excluded && isProjectExcluded(project, excluded)));
+    if (projects.length === 0) {
+      res.status(400).json({ error: 'Checkout is not enrolled or is excluded' });
+      return;
+    }
+    const placeholders = projects.map(() => '?').join(', ');
+    const db = this.options.dbManager.getSessionStore().db;
+    const rows = db.prepare(`
+      SELECT id, title, subtitle, facts, files_modified, files_read, created_at_epoch
+      FROM observations
+      WHERE type = 'decision' AND project IN (${placeholders})
+      ORDER BY created_at_epoch DESC, id DESC
+      LIMIT 40
+    `).all(...projects);
+    const filtered = await filterRepoIndexCandidates(
+      { root: checkout.root, observations: rows },
+      this.options.homeDir,
+    );
+    if (!filtered.ok) {
+      res.status(503).json({ error: filtered.error });
+      return;
+    }
+    res.json({
+      candidates: filtered.candidates,
+      upgradeRequired: Boolean(filtered.unsupported),
+    });
   });
 
   private handleSaveDecision = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {

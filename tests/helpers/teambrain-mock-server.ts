@@ -1,7 +1,7 @@
 /**
  * A stand-in for the TeamBrain server contract the client is built to:
  * the installer pairing (POST /api/installer/oauth/start, POST /api/pro/trial/poll),
- * the TeamBrain API (cli/status, cli/membership, cli/leave, brief, search), and
+ * the TeamBrain API (cli/status, cli/membership, cli/leave, cli/backfill, brief, search), and
  * the local worker endpoints `teambrain join` talks to (health, admin restart,
  * sync status, projects). One Bun.serve on an ephemeral loopback port serves
  * all of it, records every request, and checks the sync bearer on TeamBrain calls.
@@ -61,6 +61,7 @@ export interface TeamBrainMockState {
   memories: MockReply;
   membership: MockReply;
   leave: MockReply;
+  backfill: MockReply;
   projects: string[];
   workerPid: number;
   /** The worker's GET and POST /api/teambrain/sharing; null answers 404 (a worker without the route). */
@@ -171,6 +172,16 @@ export async function startTeamBrainMock(overrides: Partial<TeamBrainMockState> 
           if (!state.leave.status) state.teams = state.teams.filter(team => team.id !== leftTeamId);
           return reply(state.leave, { ok: true });
         }
+        if (route === 'POST /api/teambrain/cli/backfill') {
+          return reply(state.backfill, {
+            ok: true,
+            run_id: 1,
+            copied: 0,
+            truncated: false,
+            since: '2026-11-01T00:00:00.000Z',
+            until: '2026-12-01T00:00:00.000Z',
+          });
+        }
         if (route === 'GET /api/teambrain/brief') {
           return reply(state.brief, { team: MOCK_TEAM, text: `Brief for ${url.searchParams.get('project')}` });
         }
@@ -231,6 +242,7 @@ export async function startTeamBrainMock(overrides: Partial<TeamBrainMockState> 
     memories: {},
     membership: {},
     leave: {},
+    backfill: {},
     projects: ['proj-a', 'proj-b'],
     workerPid: 100,
     sharing: null,

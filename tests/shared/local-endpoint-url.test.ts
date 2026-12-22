@@ -53,4 +53,22 @@ describe('stripLeadingThinkBlock', () => {
     expect(stripLeadingThinkBlock('<think>still thinking'))
       .toBe('<think>still thinking');
   });
+
+  it('removes reasoning that has only its closing tag, draft observations included', () => {
+    expect(stripLeadingThinkBlock(
+      'Draft: <observation>guess</observation>\nNo, it was the cache.\n</think>\n\n<observation>x</observation>',
+    )).toBe('<observation>x</observation>');
+    expect(stripLeadingThinkBlock('weighing options\r\n</think>\r\n\r\n<summary>y</summary>'))
+      .toBe('<summary>y</summary>');
+    expect(stripLeadingThinkBlock('</think>\n\n<summary>y</summary>')).toBe('<summary>y</summary>');
+    expect(stripLeadingThinkBlock('The edit strips the <think> block.\n</think>\n\n<observation>x</observation>'))
+      .toBe('<observation>x</observation>');
+  });
+
+  it('leaves an answer that mentions the closing tag or quotes a whole block untouched', () => {
+    const inlineMention = '<observation>the reply ended with </think> and no opening tag</observation>';
+    expect(stripLeadingThinkBlock(inlineMention)).toBe(inlineMention);
+    const quotedBlock = '<observation>Sample reply:\n<think>\nplan\n</think>\nanswer</observation>';
+    expect(stripLeadingThinkBlock(quotedBlock)).toBe(quotedBlock);
+  });
 });

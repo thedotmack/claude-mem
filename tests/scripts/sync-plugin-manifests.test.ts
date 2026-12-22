@@ -14,6 +14,7 @@ const rootVersionManifests = [
   '.grok-plugin/plugin.json',
   'dsh/package.json',
   'openclaw/openclaw.plugin.json',
+  'server.json',
   'plugin/.claude-plugin/plugin.json',
   'plugin/.codex-plugin/plugin.json',
   'plugin/.qoder-plugin/plugin.json',
@@ -69,6 +70,10 @@ describe('sync-plugin-manifests', () => {
         const manifest = JSON.parse(readFileSync(join(fixtureRoot, manifestPath), 'utf8'));
         expect(manifest.version, manifestPath).toBe('9.9.9');
       }
+
+      const registryEntry = JSON.parse(readFileSync(join(fixtureRoot, 'server.json'), 'utf8'));
+      expect(registryEntry.name).toBe(packageJson.mcpName);
+      expect(registryEntry.packages.map((registryPackage: any) => registryPackage.version)).toEqual(['9.9.9']);
 
       const marketplace = JSON.parse(
         readFileSync(join(fixtureRoot, marketplacePath), 'utf8'),
