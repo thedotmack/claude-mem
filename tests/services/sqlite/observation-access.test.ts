@@ -96,6 +96,21 @@ describe('recordObservationAccess', () => {
     expect(accessOf(ids[0])).toEqual({ relevance_count: 2, last_accessed_at_epoch: 2000 });
   });
 
+  it('rolls back the rows and the totals together when a write fails partway', () => {
+    const before = (store.db.query('PRAGMA busy_timeout').get() as { timeout: number }).timeout;
+    store.db.run(`CREATE TEMP TRIGGER fail_second_open AFTER INSERT ON observation_opens
+      WHEN NEW.position = 1 BEGIN SELECT RAISE(ABORT, 'forced failure'); END`);
+    try {
+      expect(() => store.recordObservationAccess([ids[0], ids[1]], { atEpochMs: 1000 })).toThrow();
+    } finally {
+      store.db.run('DROP TRIGGER fail_second_open');
+    }
+    expect(opensOf()).toEqual([]);
+    expect(accessOf(ids[0])).toEqual({ relevance_count: 0, last_accessed_at_epoch: null });
+    expect(accessOf(ids[1])).toEqual({ relevance_count: 0, last_accessed_at_epoch: null });
+    expect((store.db.query('PRAGMA busy_timeout').get() as { timeout: number }).timeout).toBe(before);
+  });
+
   it('writes no row for an id that does not exist', () => {
     store.recordObservationAccess([999_999, ids[0]], { readId: 'read-c' });
     expect(opensOf().map(row => [row.observation_id, row.position])).toEqual([[ids[0], 0]]);
