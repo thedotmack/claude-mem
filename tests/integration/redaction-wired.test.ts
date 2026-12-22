@@ -53,7 +53,7 @@ describe('redaction at the tag-stripping choke point', () => {
     expect(parsed.url).toBe('https://api.example.com');
   });
 
-  it('is a no-op while CLAUDE_MEM_REDACT_ENABLED is false (the default)', () => {
+  it('is a no-op while CLAUDE_MEM_REDACT_ENABLED is false', () => {
     useRedactionSetting(false);
     expect(stripMemoryTags(`token ${OPENAI_KEY}`)).toBe(`token ${OPENAI_KEY}`);
   });

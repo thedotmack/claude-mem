@@ -42,8 +42,8 @@ describe('an unreadable settings.json does not silently turn redaction off', () 
     expect(config.disabledBuiltinPatterns).toEqual([]);
   });
 
-  it('stays off when the broken file never asked for it', () => {
-    expect(getRedactionConfig(settingsFile('{"CLAUDE_MEM_LOG_LEVEL": "INFO",, }')).enabled).toBe(false);
+  it('falls back to the shipped default, which redacts, when the broken file never asked for it', () => {
+    expect(getRedactionConfig(settingsFile('{"CLAUDE_MEM_LOG_LEVEL": "INFO",, }')).enabled).toBe(true);
   });
 
   it('keeps the last configuration that loaded, custom patterns included, when the file breaks later', () => {
@@ -62,8 +62,15 @@ describe('an unreadable settings.json does not silently turn redaction off', () 
     expect(config.customPatterns).toEqual(customPatterns);
   });
 
-  it('still honors a readable file that leaves redaction off', () => {
-    expect(getRedactionConfig(settingsFile(JSON.stringify({ CLAUDE_MEM_REDACT_ENABLED: 'false' }))).enabled).toBe(false);
+  it('still honors a readable file that turns redaction off after the one-time move', () => {
+    setSystemTime(new Date('2026-10-01T00:00:00.000Z'));
+    // The first load moves the seeded 'false' to the new default once.
+    const path = settingsFile(JSON.stringify({ CLAUDE_MEM_REDACT_ENABLED: 'false' }));
+    expect(getRedactionConfig(path).enabled).toBe(true);
+
+    writeFileSync(path, JSON.stringify({ CLAUDE_MEM_REDACT_ENABLED: 'false' }));
+    setSystemTime(new Date('2026-10-01T00:00:10.000Z')); // past the 5 s config cache
+    expect(getRedactionConfig(path).enabled).toBe(false);
   });
 });
 

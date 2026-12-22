@@ -29,15 +29,14 @@ export function saveMemory(dbManager: DatabaseManager, defaultProject: string, i
   // Redaction runs here, before the transaction and before storage, so every
   // channel that consumes the stored row or the in-memory observation (cloud
   // sync, GrokBot index, search index, Notion, gbrain) only ever sees the cleaned copy.
-  // Disabled (the default) is the identity: redactSensitive/redactJsonStrings
-  // return their input untouched.
+  // While redaction is off, redactSensitive/redactJsonStrings return their
+  // input untouched.
   const config = getRedactionConfig();
   const text = redactSensitive(input.text, config);
   // An oversize note is refused below, after the replay lookup: a note that
   // was already saved while redaction was off must stay replayable (returning
   // its id stores nothing new), while a new oversize note is refused before
-  // storage instead of being silently replaced by the oversize marker and
-  // reported as saved.
+  // storage.
   const refuseOversize = text.oversize;
   const cleanTitle = input.title === undefined ? undefined : redactSensitive(input.title, config).redacted;
   const cleanMetadata = (() => {
