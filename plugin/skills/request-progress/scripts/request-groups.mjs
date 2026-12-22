@@ -3713,30 +3713,23 @@ function findMarkerProjectRoot(dir) {
   }
   return null;
 }
-function isWindowsPath(value) {
-  return WINDOWS_DRIVE_PREFIX_PATTERN.test(value) || WINDOWS_UNC_PREFIX_PATTERN.test(value);
-}
-function windowsPathProjectName(value) {
-  const basename8 = path2.win32.basename(value);
-  if (basename8) return basename8;
-  const driveMatch = value.match(WINDOWS_DRIVE_ROOT_PATTERN);
-  return driveMatch ? `drive-${driveMatch[1].toUpperCase()}` : null;
-}
 function projectNameFromSource(cwd, nameSource) {
-  if (isWindowsPath(nameSource)) {
-    const projectName = windowsPathProjectName(nameSource);
-    if (projectName) {
-      if (!path2.win32.basename(nameSource)) {
+  const basename8 = path2.basename(nameSource);
+  if (basename8 === "") {
+    const isWindows = process.platform === "win32";
+    if (isWindows) {
+      const driveMatch = cwd.match(/^([A-Z]):[\\/]/i);
+      if (driveMatch) {
+        const driveLetter = driveMatch[1].toUpperCase();
+        const projectName = `drive-${driveLetter}`;
         logger.info("PROJECT_NAME", "Drive root detected", { cwd, projectName });
+        return projectName;
       }
-      return projectName;
     }
-  } else {
-    const basename8 = path2.basename(nameSource);
-    if (basename8) return basename8;
+    logger.warn("PROJECT_NAME", "Root directory detected, using fallback", { cwd });
+    return UNKNOWN_PROJECT_NAME;
   }
-  logger.warn("PROJECT_NAME", "Root directory detected, using fallback", { cwd });
-  return UNKNOWN_PROJECT_NAME;
+  return basename8;
 }
 function settingsFileMtimeMs() {
   try {
@@ -3910,7 +3903,7 @@ function getPathProjectContext(cwd, expandedCwd, repoRoot) {
   }
   return { primary: cwdProjectName, parent: null, isWorktree: false, isSubmodule: false, allProjects: [cwdProjectName], keySource: "path" };
 }
-var UNKNOWN_PROJECT_NAME, GIT_TIMEOUT_FALLBACK_MS, MAX_GIT_TIMEOUT_ENTRIES, gitTimeouts, PROJECT_ROOT_MARKERS, MAX_MARKER_WALK_DEPTH, WINDOWS_DRIVE_PREFIX_PATTERN, WINDOWS_UNC_PREFIX_PATTERN, WINDOWS_DRIVE_ROOT_PATTERN, PROJECT_NAME_SOURCE_SETTING, identitySettingsCache, PROJECT_ENVIRONMENTS_SETTING, environmentsCache, remoteKeysByRepoRoot;
+var UNKNOWN_PROJECT_NAME, GIT_TIMEOUT_FALLBACK_MS, MAX_GIT_TIMEOUT_ENTRIES, gitTimeouts, PROJECT_ROOT_MARKERS, MAX_MARKER_WALK_DEPTH, PROJECT_NAME_SOURCE_SETTING, identitySettingsCache, PROJECT_ENVIRONMENTS_SETTING, environmentsCache, remoteKeysByRepoRoot;
 var init_project_name = __esm({
   "src/utils/project-name.ts"() {
     "use strict";
@@ -3928,9 +3921,6 @@ var init_project_name = __esm({
     gitTimeouts = /* @__PURE__ */ new Map();
     PROJECT_ROOT_MARKERS = [".claude-mem-project", ".claude-mem.json"];
     MAX_MARKER_WALK_DEPTH = 64;
-    WINDOWS_DRIVE_PREFIX_PATTERN = /^[A-Za-z]:[\\/]/;
-    WINDOWS_UNC_PREFIX_PATTERN = /^\\\\/;
-    WINDOWS_DRIVE_ROOT_PATTERN = /^([A-Za-z]):/;
     PROJECT_NAME_SOURCE_SETTING = "CLAUDE_MEM_PROJECT_NAME_SOURCE";
     identitySettingsCache = null;
     PROJECT_ENVIRONMENTS_SETTING = "CLAUDE_MEM_PROJECT_ENVIRONMENTS";
@@ -7587,10 +7577,9 @@ function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now(), pri
       const previous = details.previousReview;
       const amendSince = previous && reviewIsCurrent(previous, keys, 0) ? previous.reviewedThrough : null;
       const since2 = amendSince ? Date.parse(amendSince) : 0;
-      const observationTime = asMs("o.created_at_epoch");
-      const observations = db().prepare(`SELECT o.id, o.type, o.title, o.subtitle, ${observationTime} AS created_at_epoch FROM observations o
+      const observations = db().prepare(`SELECT o.id, o.type, o.title, o.subtitle, ${asMs("o.created_at_epoch")} AS created_at_epoch FROM observations o
         JOIN sdk_sessions s ON o.memory_session_id = s.memory_session_id
-        WHERE s.platform_source = ? AND s.content_session_id = ? AND ${observationTime} > ? ORDER BY created_at_epoch, o.id`);
+        WHERE s.platform_source = ? AND s.content_session_id = ? AND o.created_at_epoch > ? ORDER BY created_at_epoch, o.id`);
       const conversations = details.conversations.map((conversation2) => {
         const [, platform, sessionId] = JSON.parse(conversation2.conversationKey);
         return {
