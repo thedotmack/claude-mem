@@ -13,7 +13,12 @@ from contextlib import closing
 from pathlib import Path
 
 from context import candidates, checkout_for, payload, usable
+from corpus import census_repo
+from graph_trace import format_trace_markdown
+from graph_trace import trace as run_trace
 from indexer import HOME, db, scan
+from lessons import entries as lesson_entries
+from lessons import record as record_lesson
 from main import forget, roots, watch
 from recall import Index
 from scope import denied, discover, exclusions, priority_allowed, recall_paused
@@ -210,7 +215,7 @@ def sync_workspace(cfg):
                 if denied(repo, patterns):
                     continue
                 try:
-                    scan(c, repo)
+                    scan(c, repo, fingerprints=True)
                     scanned += 1
                 except (OSError, subprocess.SubprocessError, ValueError):
                     errors += 1
@@ -240,6 +245,78 @@ def build_packet(request, *, require_opt_in=True):
         if not matches:
             return ""
         return payload([(".", matches)], limit=800)
+
+
+def trace_mcp(request):
+    """Run an opt-in one-shot structural trace for the MCP server (never raises)."""
+    cfg = settings()
+    if not cfg or not cfg.get("folders") or not cfg.get("recall") or recall_paused():
+        return {
+            "status": "disabled",
+            "text": (
+                "Local repository trace is opt-in and currently disabled or paused. "
+                "Run `npx claude-mem repo-index setup` with recall enabled to turn it on, "
+                "or use built-in Read/Grep/Glob tools."
+            ),
+        }
+    cwd = request.get("cwd", "")
+    query = request.get("query", "")
+    if not isinstance(cwd, str) or not cwd or not usable(query):
+        return {
+            "status": "not_enrolled",
+            "text": "Supply a non-private query of 1-2000 characters, or fall back to built-in file tools.",
+        }
+    patterns = exclusions()
+    if denied(cwd, patterns):
+        return {
+            "status": "not_enrolled",
+            "text": (
+                "Current directory is excluded from local repository indexing. "
+                "Skip repo_index_trace for this repo and use built-in Read/Grep/Glob tools."
+            ),
+        }
+    depth = request.get("depth", 2)
+    depth = max(1, min(3, depth)) if isinstance(depth, int) else 2
+    include_code = request.get("include_code", True) is not False
+    with closing(db()) as c:
+        allowed = enrolled_roots(c, cfg, patterns)
+        root = checkout_for(cwd, allowed)
+        if not root or denied(root, patterns):
+            return {
+                "status": "not_enrolled",
+                "text": (
+                    "Current directory is not in an enrolled local repository checkout. "
+                    "Skip repo_index_trace for this repo and use built-in Read/Grep/Glob tools."
+                ),
+            }
+        result = run_trace(
+            c,
+            root,
+            query.strip(),
+            max_depth=depth,
+            include_code=include_code,
+            patterns=patterns,
+            shared_only=True,
+        )
+    if not result["entry_points"]:
+        return {
+            "status": "no_match",
+            "text": (
+                f"No indexed code matches for '{query.strip()}' in this checkout. "
+                "Use built-in Read/Grep/Glob tools directly."
+            ),
+        }
+    return {"status": "ok", "text": format_trace_markdown(result)}
+
+
+def _current_checkout(c, cfg, patterns):
+    allowed = enrolled_roots(c, cfg, patterns)
+    root = checkout_for(os.getcwd(), allowed)
+    if not root or denied(root, patterns):
+        raise SystemExit(
+            "Current directory is not in an enrolled checkout. Run claude-mem repo-index setup first."
+        )
+    return root
 
 
 def run_watch():
@@ -274,6 +351,7 @@ def run_watch():
                     selected,
                     active=lambda: settings().get("generation") == cfg.get("generation")
                     and settings().get("watch") is True,
+                    refresh_root=lambda root: scan(c, root, fingerprints=True),
                     tick=refresh_tick,
                 )
         finally:
@@ -284,7 +362,20 @@ def cli(args=None):
     parser = argparse.ArgumentParser(prog="claude-mem repo-index")
     parser.add_argument(
         "action",
-        choices=["setup", "enable", "disable", "status", "refresh", "recall", "preview", "watch"],
+        choices=[
+            "setup",
+            "enable",
+            "disable",
+            "status",
+            "refresh",
+            "recall",
+            "preview",
+            "census",
+            "trace",
+            "decision",
+            "decisions",
+            "watch",
+        ],
     )
     parser.add_argument("folders", nargs="*")
     parser.add_argument(
@@ -302,10 +393,128 @@ def cli(args=None):
         action="store_true",
         help="With disable, also delete the local repository index database",
     )
+    parser.add_argument(
+        "--mcp",
+        action="store_true",
+        help="With trace, read a JSON request from stdin and emit a JSON envelope for MCP",
+    )
+    parser.add_argument(
+        "--depth",
+        type=int,
+        default=2,
+        help="With trace, import graph traversal depth (1-3)",
+    )
+    parser.add_argument(
+        "--no-code",
+        action="store_true",
+        help="With trace, omit verbatim code snippets",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="With trace, print structured JSON instead of Markdown",
+    )
+    parser.add_argument("--approach", help="With decision, the chosen rule or approach")
+    parser.add_argument("--reason", help="With decision, why this approach was chosen")
+    parser.add_argument("--evidence", help="With decision, supporting test or review evidence")
+    parser.add_argument(
+        "--kind",
+        choices=["decision", "success", "failure"],
+        default="decision",
+        help="With decision, record kind (default: decision)",
+    )
+    parser.add_argument(
+        "--local-only",
+        action="store_true",
+        help="With decision, keep the record local without marking share=1",
+    )
     a = parser.parse_args(args)
 
     if a.action == "watch":
         return run_watch()
+
+    if a.action == "census":
+        target = Path(a.folders[0]).expanduser().resolve() if a.folders else Path.cwd().resolve()
+        patterns = exclusions()
+        if not target.is_dir() or denied(target, patterns):
+            parser.error("Choose an existing, non-excluded repository folder")
+        print(json.dumps(census_repo(target, patterns), indent=2))
+        return
+
+    if a.action == "trace":
+        if a.mcp:
+            raw = sys.stdin.read().strip()
+            try:
+                req = json.loads(raw) if raw else {}
+            except ValueError:
+                req = {}
+            print(json.dumps(trace_mcp(req if isinstance(req, dict) else {})))
+            return
+        query = " ".join(a.folders).strip() or sys.stdin.read().strip()
+        if not usable(query):
+            parser.error("Supply a non-private trace query")
+        cfg = settings()
+        patterns = exclusions()
+        with closing(db()) as c:
+            root = _current_checkout(c, cfg, patterns)
+            result = run_trace(
+                c,
+                root,
+                query,
+                max_depth=max(1, min(3, a.depth)),
+                include_code=not a.no_code,
+                patterns=patterns,
+            )
+        if a.json:
+            print(json.dumps(result, indent=2))
+        else:
+            print(format_trace_markdown(result), end="")
+        return
+
+    if a.action == "decision":
+        if not a.folders:
+            parser.error("Specify a repo-relative file path for decision")
+        cfg = settings()
+        patterns = exclusions()
+        if a.approach or a.reason or a.evidence:
+            entry = {
+                "approach": a.approach or "",
+                "reason": a.reason or "",
+                "evidence": a.evidence or "",
+            }
+        else:
+            raw = sys.stdin.read().strip()
+            try:
+                entry = json.loads(raw)
+            except ValueError as err:
+                parser.error(f"Expected JSON on stdin or --approach/--reason/--evidence: {err}")
+        with closing(db()) as c:
+            root = _current_checkout(c, cfg, patterns)
+            rel = a.folders[0]
+            p = Path(rel)
+            if p.is_absolute():
+                try:
+                    rel = p.resolve().relative_to(Path(root)).as_posix()
+                except ValueError:
+                    parser.error("File path must be inside the current checkout")
+            try:
+                row_id = record_lesson(
+                    c, root, rel, a.kind, entry, share=not a.local_only
+                )
+            except ValueError as err:
+                parser.error(str(err))
+        print(json.dumps({"id": row_id, "path": rel, "kind": a.kind, "status": "current"}))
+        return
+
+    if a.action == "decisions":
+        cfg = settings()
+        patterns = exclusions()
+        target_path = a.folders[0] if a.folders else None
+        with closing(db()) as c:
+            root = _current_checkout(c, cfg, patterns)
+            rows = list(lesson_entries(c, root, target_path))
+        print(json.dumps(rows, indent=2))
+        return
 
     if a.action == "recall":
         raw = sys.stdin.read().strip()
@@ -401,6 +610,7 @@ def cli(args=None):
         "folders": folders,
         "recall": bool(a.recall),
         "watch": not a.no_watch,
+        "capabilities": ["recall", "trace"],
         "generation": time.time_ns(),
     }
     stop_watcher()

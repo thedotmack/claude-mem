@@ -34,6 +34,7 @@ export const FIRST_PARTY_SKILL_IDS = [
   'owner-goals',
   'pathfinder',
   'release',
+  'repo-index-trace',
   'request-progress',
   'screenpipe',
   'set-mode',

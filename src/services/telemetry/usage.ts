@@ -156,7 +156,7 @@ export const MCP_TOOL_FEATURES = [
   'team_brief', 'team_search', 'session_start_context', 'observation_add', 'observation_record_event',
   'observation_search', 'observation_context', 'observation_generation_status', 'smart_search',
   'smart_unfold', 'smart_outline', 'build_corpus', 'list_corpora', 'prime_corpus', 'query_corpus',
-  'rebuild_corpus', 'reprime_corpus',
+  'rebuild_corpus', 'reprime_corpus', 'repo_index_trace',
 ] as const;
 
 const MCP_TOOL_FEATURE_SET = new Set<string>(MCP_TOOL_FEATURES);
