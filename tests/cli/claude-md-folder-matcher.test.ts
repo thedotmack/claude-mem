@@ -21,6 +21,20 @@ describe('folder CLAUDE.md evidence matcher (Windows paths)', () => {
     expect(isChild('C:\\repo\\packages\\widget\\src\\Auth\\button.ts')).toBe(false);
     expect(isChild('C:\\repo\\src\\Auth\\nested\\deep.ts')).toBe(false);
   });
+
+  // On Windows `C:` means the current directory on C:, not the drive root.
+  it.if(process.platform === 'win32')('accepts a missing clone on the same drive when run from inside the checkout', () => {
+    const checkout = realpathSync(mkdtempSync(join(tmpdir(), 'claude-mem-folder-drive-')));
+    const previous = process.cwd();
+    try {
+      process.chdir(checkout);
+      const clone = `${checkout.slice(0, 2)}\\no-such-claude-mem-clone\\src\\auth\\login.ts`;
+      expect(makeFolderChildMatcher('src/auth', checkout)(clone)).toBe(true);
+    } finally {
+      process.chdir(previous);
+      rmSync(checkout, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('folder CLAUDE.md evidence matcher (checkout reached through a symlink)', () => {
