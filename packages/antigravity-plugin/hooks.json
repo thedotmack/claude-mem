@@ -1,0 +1,44 @@
+{
+  "cmem": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node ./scripts/hook-runner.cjs antigravity context",
+        "timeout": 30
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./scripts/hook-runner.cjs antigravity session-init",
+        "timeout": 30
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./scripts/hook-runner.cjs antigravity observation",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PostInvocation": [
+      {
+        "type": "command",
+        "command": "node ./scripts/hook-runner.cjs antigravity observation",
+        "timeout": 30
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ./scripts/hook-runner.cjs antigravity summarize",
+        "timeout": 30
+      }
+    ]
+  }
+}

@@ -603,3 +603,202 @@ describe('Antigravity active hooks and strict envelopes', () => {
     } finally { rmSync(home, { recursive: true, force: true }); }
   });
 });
+
+describe('WS-1: Antigravity adapter & capture hygiene', () => {
+  it('maps subagent rootConversationId to parent sessionId and sets agentId without colliding toolUseId', () => {
+    const child = antigravityCliAdapter.normalizeInput({
+      conversationId: 'sub-conv-42',
+      rootConversationId: 'root-conv-1',
+      workspacePaths: ['/tmp/repo'],
+      toolCall: { name: 'read_file', args: { Path: '/tmp/repo/index.ts' } },
+      stepIdx: 2,
+    });
+    expect(child.sessionId).toBe('root-conv-1');
+    expect(child.agentId).toBe('sub-conv-42');
+    expect(child.agentType).toBe('subagent');
+    expect(child.toolUseId).toBe('sub-conv-42-step-2');
+
+    const root = antigravityCliAdapter.normalizeInput({
+      conversationId: 'root-conv-1',
+      rootConversationId: 'root-conv-1',
+      workspacePaths: ['/tmp/repo'],
+      toolCall: { name: 'read_file', args: { Path: '/tmp/repo/index.ts' } },
+      stepIdx: 2,
+    });
+    expect(root.sessionId).toBe('root-conv-1');
+    expect(root.agentId).toBeUndefined();
+    expect(root.agentType).toBeUndefined();
+    expect(root.toolUseId).toBe('root-conv-1-step-2');
+  });
+
+  it('filters Antigravity UI-noise tools and read-only manage_task actions while keeping mutating manage_task', () => {
+    for (const noiseTool of ['update_focus', 'update_steps', 'ask_question', 'list_plugin_accounts']) {
+      const result = antigravityCliAdapter.normalizeInput({
+        conversationId: 'c',
+        workspacePaths: ['/tmp'],
+        toolCall: { name: noiseTool, args: {} },
+        stepIdx: 1,
+        result: 'ok',
+      });
+      expect(result.toolName).toBeUndefined();
+      expect(result.toolResponse).toBeUndefined();
+      expect(result.toolUseId).toBeUndefined();
+    }
+
+    for (const action of ['list', 'status', 'LIST', 'Status']) {
+      const skipped = antigravityCliAdapter.normalizeInput({
+        conversationId: 'c',
+        workspacePaths: ['/tmp'],
+        toolCall: { name: 'manage_task', args: { Action: action } },
+        stepIdx: 2,
+        result: '[]',
+      });
+      expect(skipped.toolName).toBeUndefined();
+    }
+
+    for (const action of ['kill', 'send_input']) {
+      const kept = antigravityCliAdapter.normalizeInput({
+        conversationId: 'c',
+        workspacePaths: ['/tmp'],
+        toolCall: { name: 'manage_task', args: { Action: action, TaskId: 't-1' } },
+        stepIdx: 3,
+        result: 'done',
+      });
+      expect(kept.toolName).toBe('manage_task');
+      expect(kept.toolResponse).toBe('done');
+    }
+  });
+
+  it('normalizes cmem plugin-namespaced eager MCP tools and classifies recursive reads vs save_memory', () => {
+    for (const name of ['mcp_cmem_search', 'mcp_cmem_cmem_search', 'mcp_cmem_cmem_timeline', 'mcp_cmem_cmem_get_observations', 'mcp_cmem_smart_outline']) {
+      const res = antigravityCliAdapter.normalizeInput({
+        conversationId: 'c',
+        workspacePaths: ['/tmp'],
+        toolCall: { name, args: { query: 'auth' } },
+      });
+      expect(isRecursiveMemoryTool(res.toolName!)).toBe(true);
+    }
+    const save = antigravityCliAdapter.normalizeInput({
+      conversationId: 'c',
+      workspacePaths: ['/tmp'],
+      toolCall: { name: 'mcp_cmem_cmem_save_memory', args: { text: 'Use bun test' } },
+    });
+    expect(save.toolName).toBe('mcp__cmem_cmem__save_memory');
+    expect(isExplicitMemoryWrite(save.toolName!)).toBe(true);
+    expect(isRecursiveMemoryTool(save.toolName!)).toBe(false);
+  });
+
+  it('falls back from missing transcript_full.jsonl to sibling transcript.jsonl', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agy-transcript-fallback-'));
+    try {
+      const compact = join(dir, 'transcript.jsonl');
+      const full = join(dir, 'transcript_full.jsonl');
+      writeFileSync(compact, JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: 'hello' }) + '\n');
+
+      const fallback = antigravityCliAdapter.normalizeInput({
+        conversationId: 'c',
+        workspacePaths: [dir],
+        transcriptPath: full,
+      });
+      expect(fallback.transcriptPath).toBe(compact);
+
+      writeFileSync(full, JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: 'full' }) + '\n');
+      const preferred = antigravityCliAdapter.normalizeInput({
+        conversationId: 'c',
+        workspacePaths: [dir],
+        transcriptPath: full,
+      });
+      expect(preferred.transcriptPath).toBe(full);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('detects workspace-less brain scratch chats and scopes them to antigravity-general', async () => {
+    const { getProjectContext, isAntigravityBrainScratchPath } = await import('../src/utils/project-name.js');
+    const scratchCwd = '/Users/dev/.gemini/antigravity/brain/e4e71eec-6c00-4f86-9731-b66c19e213aa/scratch';
+    expect(isAntigravityBrainScratchPath(scratchCwd)).toBe(true);
+    expect(isAntigravityBrainScratchPath('/Users/dev/repos/scratch')).toBe(false);
+    expect(getProjectContext(scratchCwd).primary).toBe('antigravity-general');
+
+    const workspaceLess = antigravityCliAdapter.normalizeInput({
+      conversationId: 'c-adhoc',
+      workspacePaths: [],
+      cwd: scratchCwd,
+      hookEventName: 'SessionStart',
+    });
+    expect(workspaceLess.workspaceLess).toBe(true);
+
+    const withWorkspace = antigravityCliAdapter.normalizeInput({
+      conversationId: 'c-proj',
+      workspacePaths: ['/tmp/my-repo'],
+      cwd: scratchCwd,
+      hookEventName: 'SessionStart',
+    });
+    expect(withWorkspace.workspaceLess).toBeUndefined();
+  });
+
+  it('redacts secrets, strips <private>, and deterministically caps >8KB PostToolUse results pre-spool', () => {
+    const fakeGh = 'ghp_1234567890abcdef1234567890abcdef1234';
+    const fakeOpenAi = 'sk-proj1234567890abcdefghijklmnop';
+    const large = `HEAD_MARKER ${fakeGh} <private>SECRET_BLOCK_CONTENT</private> ${'x'.repeat(16_000)} ${fakeOpenAi} TAIL_MARKER`;
+    const res = antigravityCliAdapter.normalizeInput({
+      conversationId: 'c-redact',
+      workspacePaths: ['/tmp'],
+      toolCall: { name: 'run_command', args: { CommandLine: 'printenv' } },
+      stepIdx: 5,
+      result: large,
+    });
+    const out = String(res.toolResponse);
+    expect(out).toContain('HEAD_MARKER');
+    expect(out).toContain('TAIL_MARKER');
+    expect(out).toContain('<elided reason="oversize" />');
+    expect(out).not.toContain(fakeGh);
+    expect(out).not.toContain(fakeOpenAi);
+    expect(out).not.toContain('SECRET_BLOCK_CONTENT');
+    expect(out.length).toBeLessThan(9_000);
+  });
+
+  it('supports optional metadata.user_markdown behind CLAUDE_MEM_ANTIGRAVITY_USER_MARKDOWN', () => {
+    const prev = process.env.CLAUDE_MEM_ANTIGRAVITY_USER_MARKDOWN;
+    try {
+      delete process.env.CLAUDE_MEM_ANTIGRAVITY_USER_MARKDOWN;
+      const plain = antigravityCliAdapter.formatOutput({
+        hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: '# Memory\nLine two' },
+      }, 'context') as any;
+      expect(plain).toEqual({ injectSteps: [{ systemMessage: { systemMessage: '# Memory\nLine two' } }] });
+
+      process.env.CLAUDE_MEM_ANTIGRAVITY_USER_MARKDOWN = 'true';
+      const rich = antigravityCliAdapter.formatOutput({
+        hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: '# Memory\nLine two' },
+      }, 'context') as any;
+      expect(rich.injectSteps[0].systemMessage.systemMessage).toBe('# Memory\nLine two');
+      expect(rich.injectSteps[0].systemMessage.metadata.user_markdown).toContain('CMEM Memory Context');
+    } finally {
+      if (prev === undefined) delete process.env.CLAUDE_MEM_ANTIGRAVITY_USER_MARKDOWN;
+      else process.env.CLAUDE_MEM_ANTIGRAVITY_USER_MARKDOWN = prev;
+    }
+  });
+
+  it('prefers workspacePaths[0] over brain scratch cwd, wires detected surface into platform, and sanitizes direct tool_response', () => {
+    const fakeSecret = 'ghp_abcdef1234567890abcdef1234567890abcd';
+    const normalized = antigravityCliAdapter.normalizeInput({
+      conversationId: 'conv-surface',
+      workspacePaths: ['/tmp/real-workspace'],
+      cwd: '/Users/dev/.gemini/antigravity/brain/e4e71eec-6c00-4f86-9731-b66c19e213aa/scratch',
+      transcriptPath: '/Users/dev/.gemini/antigravity/brain/e4e71eec-6c00-4f86-9731-b66c19e213aa/transcript.jsonl',
+      toolCall: { name: 'run_command', args: { CommandLine: 'env' } },
+      stepIdx: 4,
+      tool_response: `BEGIN ${fakeSecret} <private>SECRET_NOTES</private> ${'B'.repeat(10_000)} TAIL`,
+    });
+    expect(normalized.cwd).toBe('/tmp/real-workspace');
+    expect(normalized.workspaceLess).toBeUndefined();
+    expect(normalized.platform).toBe('antigravity-app');
+    const resp = normalized.toolResponse as string;
+    expect(resp).toContain('BEGIN');
+    expect(resp).toContain('TAIL');
+    expect(resp).toContain('<elided reason="oversize" />');
+    expect(resp).not.toContain(fakeSecret);
+    expect(resp).not.toContain('SECRET_NOTES');
+  });
+});

@@ -29,9 +29,20 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
   CallToolRequestSchema,
+  ErrorCode,
+  ListResourcesRequestSchema,
   ListToolsRequestSchema,
+  McpError,
+  ReadResourceRequestSchema,
   RootsListChangedNotificationSchema,
 } from '@modelcontextprotocol/sdk/types.js';
+import {
+  ANTIGRAVITY_UI_RESOURCES,
+  ANTIGRAVITY_UI_TOOL_DEFS,
+  clientSupportsAntigravityUi,
+  getAntigravityUiHtml,
+  MCP_APP_MIME_TYPE,
+} from '../ui/antigravity-mcp-app/index.js';
 import { getWorkerBaseUrl, getWorkerPort, workerHttpRequest, resolveWorkerScriptPath } from '../shared/worker-utils.js';
 import { isLoopbackHostname } from '../shared/worker-url.js';
 import { ensureWorkerStarted } from '../services/worker-spawner.js';
@@ -147,9 +158,11 @@ function errorIfWorkerScriptMissing(): void {
 }
 
 interface WorkerCallOptions {
+  method?: 'GET' | 'POST' | 'DELETE';
   query?: Record<string, any>;
   body?: Record<string, any>;
   text?: boolean;
+  rawJson?: boolean;
   idempotencyKey?: string;
   /** Long corpus work: read the worker's SSE heartbeat stream instead of one JSON reply. */
   streamCorpusProgress?: boolean;
@@ -195,8 +208,9 @@ async function requestWorker(endpoint: string, opts: WorkerCallOptions): Promise
     return formatWorkerMcpResponse(workerResultPurpose(endpoint, true), corpusResult);
   }
 
+  const method = opts.method ?? (opts.body ? 'POST' : 'GET');
   let response: Response;
-  if (opts.body) {
+  if (method === 'POST' || (method === 'DELETE' && opts.body)) {
     // A remote worker cannot enforce this client's local-only policy before
     // receiving a question or note. Check the destination before sending.
     const reobserve = endpoint === '/api/transcript/reobserve';
@@ -205,12 +219,12 @@ async function requestWorker(endpoint: string, opts: WorkerCallOptions): Promise
       return mcpTextResult('Transcript archives require a local worker. No request was sent.', true);
     }
     response = await workerHttpRequest(endpoint, {
-      method: 'POST',
+      method,
       ...(archive && { redirect: 'error' as const }),
       // Explicit local inference can take several minutes. Preview keeps the normal deadline.
-      ...(reobserve && opts.body.apply === true && { timeoutMs: 10 * 60_000 }),
+      ...(reobserve && opts.body?.apply === true && { timeoutMs: 10 * 60_000 }),
       headers: { 'Content-Type': 'application/json', ...(opts.idempotencyKey ? { 'Idempotency-Key': opts.idempotencyKey } : {}) },
-      body: JSON.stringify(opts.body)
+      ...(opts.body ? { body: JSON.stringify(opts.body) } : {}),
     });
   } else {
     const searchParams = new URLSearchParams();
@@ -224,7 +238,9 @@ async function requestWorker(endpoint: string, opts: WorkerCallOptions): Promise
     if (endpoint === '/api/search' && !isLoopbackHostname(new URL(getWorkerBaseUrl()).hostname)) {
       searchParams.set('includeTranscripts', 'false');
     }
-    response = await workerHttpRequest(`${endpoint}?${searchParams}`);
+    const qs = searchParams.toString();
+    const requestPath = qs ? `${endpoint}?${qs}` : endpoint;
+    response = await workerHttpRequest(requestPath, method === 'DELETE' ? { method: 'DELETE' } : undefined);
   }
 
   if (!response.ok) {
@@ -233,6 +249,23 @@ async function requestWorker(endpoint: string, opts: WorkerCallOptions): Promise
   }
 
   logger.debug('SYSTEM', '← Worker API success', undefined, { endpoint });
+
+  if (opts.rawJson) {
+    const rawText = await response.text();
+    let parsed: unknown = {};
+    try {
+      parsed = rawText ? JSON.parse(rawText) : {};
+    } catch {
+      parsed = { text: rawText };
+    }
+    const structuredContent = parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : { items: parsed };
+    return {
+      content: [{ type: 'text' as const, text: typeof parsed === 'string' ? parsed : JSON.stringify(parsed) }],
+      structuredContent,
+    };
+  }
 
   if (opts.text) {
     const text = await response.text();
@@ -574,6 +607,7 @@ interface McpToolDefinition {
   description: string;
   inputSchema: any;
   annotations?: any;
+  _meta?: Record<string, unknown>;
   handler: (args: any) => any;
 }
 
@@ -1482,6 +1516,473 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
   }
 ];
 
+async function callWorkerRaw(
+  endpoint: string,
+  opts: Omit<WorkerCallOptions, 'rawJson'> = {},
+): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; error: string }> {
+  const res = await callWorker(endpoint, { ...opts, rawJson: true });
+  if (res.isError) {
+    return { ok: false, error: res.content.map(item => item.text).join('\n').trim() || 'Worker request failed' };
+  }
+  return { ok: true, data: res.structuredContent ?? {} };
+}
+
+function summarizeObservationsMarkdown(heading: string, observations: readonly unknown[]): string {
+  if (!observations.length) return `${heading}\n\nNo observations found.`;
+  const lines = observations.slice(0, 15).map((entry) => {
+    const row = (entry && typeof entry === 'object' ? entry : {}) as Record<string, unknown>;
+    const meta = (row.metadata && typeof row.metadata === 'object' ? row.metadata : {}) as Record<string, unknown>;
+    const id = row.id ?? '?';
+    const title = String(row.title ?? meta.title ?? row.request ?? 'Untitled');
+    const project = row.project ?? row.projectId;
+    const platform = row.platformSource ?? row.platform_source;
+    const tags = [project ? String(project) : '', platform ? `via ${String(platform)}` : ''].filter(Boolean).join(', ');
+    return `- #${id}: ${title}${tags ? ` (${tags})` : ''}`;
+  });
+  return `${heading}\n\n${lines.join('\n')}`;
+}
+
+async function handlePanelState(args: any): Promise<McpTextResult> {
+  const limit = typeof args?.limit === 'number' && Number.isFinite(args.limit) && args.limit > 0
+    ? Math.min(Math.floor(args.limit), 100)
+    : 20;
+  const offset = typeof args?.offset === 'number' && Number.isFinite(args.offset) && args.offset >= 0
+    ? Math.floor(args.offset)
+    : 0;
+  const query = typeof args?.query === 'string' ? args.query.trim() : '';
+  const project = typeof args?.project === 'string' && args.project.trim() ? args.project.trim() : '';
+  const filePath = typeof args?.filePath === 'string' && args.filePath.trim() ? args.filePath.trim() : '';
+
+  if (selectRuntime() === 'server') {
+    const resolution = resolveServerToolContext();
+    if (!resolution || !resolution.available) {
+      const reason = resolution?.reason ?? 'Server runtime configuration is incomplete.';
+      return {
+        ...mcpTextResult(`# CMEM Memory Panel\n\nServer runtime unavailable: ${reason}`),
+        structuredContent: {
+          mode: 'server',
+          status: 'unavailable',
+          available: false,
+          reason,
+          project: project || null,
+          observations: [],
+          fileMatches: [],
+          health: { status: 'unavailable', mode: 'server', reason },
+          stats: null,
+          sync: null,
+          canForget: false,
+        },
+      };
+    }
+
+    const projectId = project || resolution.projectId;
+    try {
+      const resp = query
+        ? await resolution.client.searchObservations({ projectId, query, limit })
+        : await resolution.client.contextObservations({ projectId, limit });
+      const observations = Array.isArray(resp.observations) ? resp.observations : [];
+      return {
+        ...mcpTextResult(summarizeObservationsMarkdown(`# CMEM Memory Panel (${projectId})`, observations)),
+        structuredContent: {
+          mode: 'server',
+          status: 'ok',
+          available: true,
+          project: projectId,
+          observations,
+          fileMatches: [],
+          health: { status: 'ok', mode: 'server', projectId },
+          stats: { database: { observations: observations.length } },
+          sync: { configured: true, mode: 'server' },
+          canForget: false,
+        },
+      };
+    } catch (error: unknown) {
+      const reason = error instanceof Error ? error.message : String(error);
+      return {
+        ...mcpTextResult(`# CMEM Memory Panel (${projectId})\n\nServer error: ${reason}`),
+        structuredContent: {
+          mode: 'server',
+          status: 'unavailable',
+          available: false,
+          reason,
+          project: projectId,
+          observations: [],
+          fileMatches: [],
+          health: { status: 'unavailable', mode: 'server', error: reason },
+          stats: null,
+          sync: null,
+          canForget: false,
+        },
+      };
+    }
+  }
+
+  const effectiveProject = project || currentCheckout().primary;
+  const primary = query
+    ? await callWorkerRaw('/api/search', {
+      query: { query, project: effectiveProject, limit, offset, format: 'json', viewer: 'true', ...branchHeadQuery() },
+    })
+    : await callWorkerRaw('/api/observations', {
+      query: { project: effectiveProject, limit, offset },
+    });
+
+  if (!primary.ok) {
+    return {
+      ...mcpTextResult(`# CMEM Memory Panel (${effectiveProject})\n\nLocal worker unavailable: ${primary.error}`),
+      structuredContent: {
+        mode: 'worker',
+        status: 'unavailable',
+        reason: primary.error,
+        project: effectiveProject,
+        observations: [],
+        fileMatches: [],
+        health: { status: 'unreachable', mode: 'worker', error: primary.error },
+        stats: null,
+        sync: null,
+        canForget: true,
+      },
+    };
+  }
+
+  const [healthRes, statsRes, syncRes, fileRes] = await Promise.all([
+    callWorkerRaw('/api/health'),
+    callWorkerRaw('/api/stats'),
+    callWorkerRaw('/api/sync/status'),
+    filePath
+      ? callWorkerRaw('/api/observations/by-file', { query: { path: filePath, projects: effectiveProject, limit: 10 } })
+      : Promise.resolve(null),
+  ]);
+
+  const observations = Array.isArray(primary.data.observations)
+    ? primary.data.observations
+    : Array.isArray(primary.data.items)
+      ? primary.data.items
+      : [];
+  const fileMatches = fileRes && fileRes.ok && Array.isArray(fileRes.data.observations)
+    ? fileRes.data.observations
+    : [];
+  const health = healthRes.ok ? healthRes.data : { status: 'ok', mode: 'worker' };
+  const stats = statsRes.ok ? statsRes.data : null;
+  const sync = syncRes.ok ? syncRes.data : null;
+
+  return {
+    ...mcpTextResult(summarizeObservationsMarkdown(`# CMEM Memory Panel (${effectiveProject})`, observations)),
+    structuredContent: {
+      mode: 'worker',
+      status: 'ok',
+      project: effectiveProject,
+      observations,
+      fileMatches,
+      health,
+      stats,
+      sync,
+      canForget: true,
+    },
+  };
+}
+
+async function handleHubSearch(args: any): Promise<McpTextResult> {
+  const limit = typeof args?.limit === 'number' && Number.isFinite(args.limit) && args.limit > 0
+    ? Math.min(Math.floor(args.limit), 100)
+    : 30;
+  const offset = typeof args?.offset === 'number' && Number.isFinite(args.offset) && args.offset >= 0
+    ? Math.floor(args.offset)
+    : 0;
+  const query = typeof args?.query === 'string' ? args.query.trim() : '';
+  const project = typeof args?.project === 'string' && args.project.trim() ? args.project.trim() : '';
+  const platformRaw = typeof args?.platformSource === 'string' && args.platformSource.trim() && args.platformSource !== 'all'
+    ? args.platformSource.trim()
+    : '';
+  const type = typeof args?.type === 'string' && args.type.trim() && args.type !== 'all'
+    ? args.type.trim()
+    : '';
+  const anchor = args?.anchor !== undefined && args?.anchor !== null && String(args.anchor).trim() !== ''
+    ? args.anchor
+    : undefined;
+
+  if (selectRuntime() === 'server') {
+    const resolution = resolveServerToolContext();
+    if (!resolution || !resolution.available) {
+      const reason = resolution?.reason ?? 'Server runtime configuration is incomplete.';
+      return {
+        ...mcpTextResult(`# CMEM Memory Hub\n\nServer runtime unavailable: ${reason}`),
+        structuredContent: {
+          mode: 'server',
+          status: 'unavailable',
+          available: false,
+          reason,
+          observations: [],
+          sessions: [],
+          prompts: [],
+          projects: [],
+          timeline: null,
+          anchor: anchor ?? null,
+          workState: null,
+          teamBrain: null,
+          health: { status: 'unavailable', mode: 'server', reason },
+          stats: null,
+          sync: null,
+          canForget: false,
+        },
+      };
+    }
+
+    const projectId = project || resolution.projectId;
+    const platformSource = platformRaw ? normalizeMcpPlatformSource(platformRaw) : undefined;
+    try {
+      const resp = anchor !== undefined
+        ? await resolution.client.timelineObservations({
+          projectId,
+          anchorId: String(anchor),
+          ...(typeof args?.depth_before === 'number' ? { depthBefore: args.depth_before } : {}),
+          ...(typeof args?.depth_after === 'number' ? { depthAfter: args.depth_after } : {}),
+        })
+        : query
+          ? await resolution.client.searchObservations({
+            projectId,
+            query,
+            limit,
+            ...(platformSource !== undefined ? { platformSource } : {}),
+          })
+          : await resolution.client.contextObservations({
+            projectId,
+            limit,
+            ...(platformSource !== undefined ? { platformSource } : {}),
+          });
+      const observations = Array.isArray(resp.observations) ? resp.observations : [];
+      const timeline = anchor !== undefined ? formatMcpPayload('server-timeline', resp).content[0].text : null;
+      return {
+        ...mcpTextResult(timeline ?? summarizeObservationsMarkdown(`# CMEM Memory Hub (${projectId})`, observations)),
+        structuredContent: {
+          mode: 'server',
+          status: 'ok',
+          available: true,
+          project: projectId,
+          observations,
+          sessions: [],
+          prompts: [],
+          projects: [projectId],
+          timeline,
+          anchor: anchor ?? null,
+          workState: null,
+          teamBrain: null,
+          health: { status: 'ok', mode: 'server', projectId },
+          stats: { database: { observations: observations.length } },
+          sync: { configured: true, mode: 'server' },
+          canForget: false,
+        },
+      };
+    } catch (error: unknown) {
+      const reason = error instanceof Error ? error.message : String(error);
+      return {
+        ...mcpTextResult(`# CMEM Memory Hub (${projectId})\n\nServer error: ${reason}`),
+        structuredContent: {
+          mode: 'server',
+          status: 'unavailable',
+          available: false,
+          reason,
+          project: projectId,
+          observations: [],
+          sessions: [],
+          prompts: [],
+          projects: [projectId],
+          timeline: null,
+          anchor: anchor ?? null,
+          workState: null,
+          teamBrain: null,
+          health: { status: 'unavailable', mode: 'server', error: reason },
+          stats: null,
+          sync: null,
+          canForget: false,
+        },
+      };
+    }
+  }
+
+  const hasSearchFilter = Boolean(query || project || platformRaw || type);
+  const primary = anchor !== undefined
+    ? await callWorkerRaw('/api/timeline', {
+      query: {
+        anchor,
+        depth_before: typeof args?.depth_before === 'number' ? args.depth_before : 5,
+        depth_after: typeof args?.depth_after === 'number' ? args.depth_after : 5,
+        ...(project ? { project } : {}),
+        ...(platformRaw ? { platformSource: platformRaw } : {}),
+        ...branchHeadQuery(),
+      },
+    })
+    : hasSearchFilter
+      ? await callWorkerRaw('/api/search', {
+        query: {
+          format: 'json',
+          viewer: 'true',
+          ...(query ? { query } : {}),
+          ...(project ? { project } : {}),
+          ...(platformRaw ? { platformSource: platformRaw } : {}),
+          ...(type ? { type } : {}),
+          limit,
+          offset,
+          ...branchHeadQuery(),
+        },
+      })
+      : await callWorkerRaw('/api/observations', { query: { limit, offset } });
+
+  if (!primary.ok) {
+    return {
+      ...mcpTextResult(`# CMEM Memory Hub\n\nLocal worker unavailable: ${primary.error}`),
+      structuredContent: {
+        mode: 'worker',
+        status: 'unavailable',
+        reason: primary.error,
+        observations: [],
+        sessions: [],
+        prompts: [],
+        projects: [],
+        timeline: null,
+        anchor: anchor ?? null,
+        workState: null,
+        teamBrain: null,
+        health: { status: 'unreachable', mode: 'worker', error: primary.error },
+        stats: null,
+        sync: null,
+        canForget: true,
+      },
+    };
+  }
+
+  const [projectsRes, healthRes, statsRes, syncRes, workStateRes, teamStatusRes] = await Promise.all([
+    callWorkerRaw('/api/projects'),
+    callWorkerRaw('/api/health'),
+    callWorkerRaw('/api/stats'),
+    callWorkerRaw('/api/sync/status'),
+    workStateEnabled() ? callWorkerRaw('/api/work-state', { query: { cwd: getRequestCwd() } }) : Promise.resolve(null),
+    teamBrainJoined() ? callWorkerRaw('/api/teambrain/status') : Promise.resolve(null),
+  ]);
+
+  let teamBrain: Record<string, unknown> | null = null;
+  if (teamStatusRes && teamStatusRes.ok) {
+    const tb = teamStatusRes.data;
+    if (tb.configured === true && typeof tb.selectedTeamId === 'string') {
+      const memoriesRes = await callWorkerRaw('/api/teambrain/memories', {
+        query: {
+          team_id: tb.selectedTeamId,
+          ...(project ? { project } : {}),
+          ...(query ? { query } : {}),
+        },
+      });
+      teamBrain = {
+        ...tb,
+        memories: memoriesRes.ok && Array.isArray(memoriesRes.data.memories)
+          ? memoriesRes.data.memories
+          : memoriesRes.ok && Array.isArray(memoriesRes.data.items)
+            ? memoriesRes.data.items
+            : [],
+      };
+    } else {
+      teamBrain = tb;
+    }
+  } else if (teamBrainJoined()) {
+    teamBrain = { configured: false, message: 'TeamBrain status unavailable.' };
+  }
+
+  let timeline: string | null = null;
+  let observations: unknown[] = [];
+  let sessions: unknown[] = [];
+  let prompts: unknown[] = [];
+  if (anchor !== undefined) {
+    timeline = Array.isArray(primary.data.content)
+      ? (primary.data.content as Array<{ text?: string }>).map(c => c.text || '').join('\n')
+      : typeof primary.data.text === 'string'
+        ? primary.data.text
+        : JSON.stringify(primary.data, null, 2);
+  } else if (hasSearchFilter) {
+    observations = Array.isArray(primary.data.observations) ? primary.data.observations : [];
+    sessions = Array.isArray(primary.data.sessions) ? primary.data.sessions : [];
+    prompts = Array.isArray(primary.data.prompts) ? primary.data.prompts : [];
+  } else {
+    observations = Array.isArray(primary.data.items)
+      ? primary.data.items
+      : Array.isArray(primary.data.observations)
+        ? primary.data.observations
+        : [];
+  }
+
+  const projects = projectsRes.ok && Array.isArray(projectsRes.data.projects) ? projectsRes.data.projects : [];
+  const health = healthRes.ok ? healthRes.data : { status: 'ok', mode: 'worker' };
+  const stats = statsRes.ok ? statsRes.data : null;
+  const sync = syncRes.ok ? syncRes.data : null;
+  const workState = workStateRes && workStateRes.ok ? (workStateRes.data.text ?? workStateRes.data) : null;
+
+  return {
+    ...mcpTextResult(timeline ?? summarizeObservationsMarkdown('# CMEM Memory Hub', observations)),
+    structuredContent: {
+      mode: 'worker',
+      status: 'ok',
+      project: project || null,
+      observations,
+      sessions,
+      prompts,
+      projects,
+      timeline,
+      anchor: anchor ?? null,
+      workState,
+      teamBrain,
+      health,
+      stats,
+      sync,
+      canForget: true,
+    },
+  };
+}
+
+async function handleForgetObservation(args: any): Promise<McpTextResult> {
+  const rawId = args?.id;
+  const idStr = rawId === undefined || rawId === null ? '' : String(rawId).trim();
+  if (!/^[1-9]\d*$/.test(idStr)) {
+    return {
+      ...mcpTextResult('Invalid observation id: must be a positive integer.', true),
+      structuredContent: { success: false, deleted: false, id: idStr, error: 'Invalid observation id: must be a positive integer.' },
+    };
+  }
+  if (selectRuntime() === 'server') {
+    const error = 'Deleting observations from the UI is only supported in local worker mode; server/cloud-only mode does not allow remote delete.';
+    return {
+      ...mcpTextResult(error, true),
+      structuredContent: { success: false, deleted: false, mode: 'server', id: idStr, error },
+    };
+  }
+  const result = await callWorker(`/api/observation/${encodeURIComponent(idStr)}`, { method: 'DELETE', rawJson: true });
+  if (result.isError) {
+    const error = result.content.map(c => c.text).join('\n').trim() || `Failed to delete observation #${idStr}.`;
+    return {
+      ...mcpTextResult(error, true),
+      structuredContent: { success: false, deleted: false, id: idStr, error },
+    };
+  }
+  return {
+    ...mcpTextResult(`Deleted observation #${idStr}.`),
+    structuredContent: {
+      success: true,
+      deleted: true,
+      id: idStr,
+      ...(result.structuredContent ?? {}),
+    },
+  };
+}
+
+const antigravityUiHandlers: Record<string, (args: any) => Promise<McpTextResult>> = {
+  memory_panel: handlePanelState,
+  memory_hub: handleHubSearch,
+  cmem_ui_panel_state: handlePanelState,
+  cmem_ui_hub_search: handleHubSearch,
+  cmem_ui_forget_observation: handleForgetObservation,
+};
+
+const antigravityUiTools: McpToolDefinition[] = ANTIGRAVITY_UI_TOOL_DEFS.map((def) => ({
+  ...def,
+  handler: antigravityUiHandlers[def.name],
+}));
+
 function workStateEnabled(): boolean {
   return isWorkStateEnabled(loadFromFileOnce().CLAUDE_MEM_WORK_STATE_ENABLED);
 }
@@ -1523,6 +2024,7 @@ function createMcpServer(getCwd?: CwdResolver): Server {
     {
       capabilities: {
         tools: {},  // Exposes tools capability (handled by ListToolsRequestSchema and CallToolRequestSchema)
+        resources: {},  // Dynamically gated in ListResourcesRequestSchema and ReadResourceRequestSchema on com.google.antigravity/ui
       },
       ...(instructions ? { instructions } : {}),
     }
@@ -1532,8 +2034,37 @@ function createMcpServer(getCwd?: CwdResolver): Server {
   const stdioCwd = getCwd ? null : createStdioCwdResolver({ peer: server, pluginRoot: MCP_PLUGIN_ROOT });
   if (stdioCwd) server.setNotificationHandler(RootsListChangedNotificationSchema, async () => stdioCwd.markRootsStale());
 
+  server.setRequestHandler(ListResourcesRequestSchema, async () => {
+    if (!clientSupportsAntigravityUi(server.getClientCapabilities())) {
+      return { resources: [] };
+    }
+    return { resources: [...ANTIGRAVITY_UI_RESOURCES] };
+  });
+
+  server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
+    const uri = request.params.uri;
+    if (!clientSupportsAntigravityUi(server.getClientCapabilities())) {
+      throw new McpError(
+        ErrorCode.InvalidParams,
+        `UI resource ${uri} is not available without the com.google.antigravity/ui client capability.`,
+      );
+    }
+    const html = getAntigravityUiHtml(uri);
+    if (html === null) {
+      throw new McpError(ErrorCode.InvalidParams, `Unknown resource URI: ${uri}`);
+    }
+    return {
+      contents: [{
+        uri,
+        mimeType: MCP_APP_MIME_TYPE,
+        text: html,
+      }],
+    };
+  });
+
   server.setRequestHandler(ListToolsRequestSchema, async () => {
     const runtime = selectRuntime();
+    const supportsUi = clientSupportsAntigravityUi(server.getClientCapabilities());
     const advertisedTools = withoutUnenrolledRepoIndexTools(
       withoutUnjoinedTeamBrainTools(
         withoutDisabledWorkStateTools(
@@ -1544,14 +2075,16 @@ function createMcpServer(getCwd?: CwdResolver): Server {
       ),
       repoIndexTraceEnabled(),
     );
+    const visibleTools = supportsUi ? [...advertisedTools, ...antigravityUiTools] : advertisedTools;
     return {
-      tools: advertisedTools.map(advertised => {
+      tools: visibleTools.map(advertised => {
         const tool = advertised.name === 'work_state_write' ? workStateWriteForm : advertised;
         return {
           name: tool.name,
           description: tool.description,
           inputSchema: tool.inputSchema,
-          annotations: tool.annotations
+          annotations: tool.annotations,
+          ...(supportsUi && tool._meta ? { _meta: tool._meta } : {}),
         };
       })
     };
@@ -1567,9 +2100,16 @@ function createMcpServer(getCwd?: CwdResolver): Server {
         duration_ms: Date.now() - startedAt,
       });
     };
+    if (toolName.startsWith('cmem_ui_') && !clientSupportsAntigravityUi(server.getClientCapabilities())) {
+      recordTool('error');
+      return mcpTextResult(
+        `${toolName} is an app-only UI tool and requires the com.google.antigravity/ui client capability.`,
+        true,
+      );
+    }
     const tool = toolName === 'work_state_write'
       ? workStateWriteForm
-      : tools.find(t => t.name === toolName);
+      : tools.find(t => t.name === toolName) ?? antigravityUiTools.find(t => t.name === toolName);
 
     if (!tool) {
       recordTool('error');

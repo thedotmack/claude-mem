@@ -55,6 +55,8 @@ export interface NormalizedHookInput {
   initialNumSteps?: number;
   terminationReason?: string;
   continuationActive?: boolean;
+  /** True when Antigravity opens a workspace-less chat under brain/<uuid>/scratch. */
+  workspaceLess?: boolean;
   /** Individual reads and commands from the previous Antigravity planner step. */
   toolOperations?: { toolName: string; toolInput: Record<string, unknown> }[];
   filePath?: string;

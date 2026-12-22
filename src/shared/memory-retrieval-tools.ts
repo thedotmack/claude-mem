@@ -2,7 +2,7 @@
 const RETRIEVAL_TOOLS = new Set([
   'dumb_search', 'claude_mem_search', 'claude_mem_timeline', 'claude_mem_get_observations', 'mem_search', 'search', 'timeline', 'get_observations', 'get_summaries',
   'get_tool_uses', 'get_transcript_segment', 'reobserve_transcript', 'save_meta_observation', 'session_start_context', 'observation_search', 'observation_context',
-  'memory_search', 'memory_context', 'get_review_stack', 'import_review_cards',
+  'memory_search', 'memory_context', 'get_review_stack', 'import_review_cards', 'smart_outline',
 ]);
 
 // Match complete slugs inside plugin namespaces and suffixed aliases (e.g.
