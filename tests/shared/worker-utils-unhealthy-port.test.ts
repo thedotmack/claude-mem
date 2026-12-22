@@ -5,6 +5,7 @@ import { tmpdir } from 'os';
 import * as realInfrastructure from '../../src/services/infrastructure/index.js';
 import * as realHealthMonitor from '../../src/services/infrastructure/HealthMonitor.js';
 import * as realSupervisor from '../../src/supervisor/index.js';
+import * as processTree from '../../src/shared/kill-process-tree.js';
 import * as realProcessManager from '../../src/services/infrastructure/ProcessManager.js';
 import * as realPortReclaim from '../../src/shared/port-reclaim.js';
 import * as realSpawnGate from '../../src/shared/worker-spawn-gate.js';
@@ -203,11 +204,11 @@ describe('ensureWorkerRunning — unhealthy port guard', () => {
       nowCalls += 1;
       return nowCalls <= 2 ? 1000 : 7000;
     });
-    const killSpy = spyOn(process, 'kill').mockImplementation(((pid: number, signal?: string | number) => {
-      expect(pid).toBe(4242);
-      expect(signal).toBe('SIGKILL');
-      return true;
-    }) as typeof process.kill);
+    // Stub the tree kill itself: on Windows it runs a real `taskkill /T /F` on
+    // this fixture PID, which the test does not own.
+    const killSpy = spyOn(processTree, 'killProcessTree').mockImplementation(async () => {});
+    // Safety net: a direct process.kill call must not send a real signal either.
+    const signalSpy = spyOn(process, 'kill').mockImplementation(((_pid: number, _signal?: string | number) => true) as typeof process.kill);
     let healthCalls = 0;
     global.fetch = mock((url: string) => {
       if (url.includes('/api/health')) {
@@ -236,9 +237,11 @@ describe('ensureWorkerRunning — unhealthy port guard', () => {
     expect(result).toBe(true);
     expect(versionCheckCalls).toBe(1);
     expect(killSpy).toHaveBeenCalledTimes(1);
+    expect(killSpy).toHaveBeenCalledWith(4242, { signalMode: 'immediate' });
     expect(spawnCalls).toHaveLength(1);
     nowSpy.mockRestore();
     killSpy.mockRestore();
+    signalSpy.mockRestore();
   });
 
   it('indeterminate bind does not spawn, and does not try to reclaim either', async () => {
