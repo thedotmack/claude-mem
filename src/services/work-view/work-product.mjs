@@ -233,7 +233,7 @@ function pushTargets(command) {
   const redirection = String.raw`(?:\d*(?:>>?|<{1,3})&?|&>>?)`;
   // Consume a comment to end of line, including separators or command text. A
   // lone } closes the block the push ran in, so its arguments end there.
-  const pattern = gitPattern(String.raw`push\b((?:[ \t]+(?:#[^\n]*)?|${redirection}|(?!\})${word})*)`, 'g');
+  const pattern = gitPattern(String.raw`push\b((?:[ \t]+(?:#[^\n]*)?|${redirection}|(?!\}(?:[\s;)]|$))${word})*)`, 'g');
   const redirect = new RegExp(`^${redirection}$`);
   return [...command.matchAll(pattern)].map(({ 1: args, index: start }) => {
     const before = command.slice(0, start + 1);

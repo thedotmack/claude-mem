@@ -68,6 +68,7 @@ test('a push in a block counts only when Git reports it', () => {
   expect(branches('if (Test-Path .git) { git fetch }; git push -q -u origin fix/login')).toEqual(['fix/login']);
   // The } ends the push: what follows belongs to the next one.
   expect(branches('if ($new) { git push -u origin fix/login } else { git push --delete origin old }', PUSHED)).toEqual(['fix/login']);
+  expect(branches('git push origin }topic --dry-run', PUSHED)).toEqual([]);
   // A dry run reports the same, so one report can't tell which of the two ran.
   expect(branches('if ($publish) { git push origin fix/login } else { git push --dry-run origin fix/login }', PUSHED)).toEqual([]);
 });
