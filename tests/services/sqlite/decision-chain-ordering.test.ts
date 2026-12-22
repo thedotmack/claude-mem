@@ -16,6 +16,7 @@ function seedNote(
   title: string,
   narrative: string,
   epochMs: number,
+  extra: { facts?: string[]; concepts?: string[] } = {},
 ): number {
   const sdkId = store.createSDKSession(sessionKey, project, 'seed');
   const memId = store.ensureMemorySessionIdRegistered(sdkId, `${sessionKey}-mem`);
@@ -26,9 +27,9 @@ function seedNote(
       type: 'discovery',
       title,
       subtitle: '',
-      facts: [],
+      facts: extra.facts ?? [],
       narrative,
-      concepts: [],
+      concepts: extra.concepts ?? [],
       files_read: [],
       files_modified: [],
     },
@@ -353,6 +354,140 @@ describe('decision-chain ordering (PR 2: non-destructive, per-project)', () => {
       expect(rows).toHaveLength(2);
       expect(rows[0]!.narrative).toBe('Our cache is Redis.');
       expect(rows[1]!.narrative).toBe('Our cache is now Dragonfly after Redis.');
+    } finally {
+      store.close();
+    }
+  });
+
+  // Regression 9: paging past 200 matches returns all distinct notes with zero duplicates/drops (exact & widened).
+  it('pages past 200 matches without dropping or repeating notes across page sizes (exact and widened)', () => {
+    const { store, search } = createFixture();
+    try {
+      const expectedIds = new Set<number>();
+      for (let i = 1; i <= 230; i++) {
+        const title = i > 190
+          ? `Long cache architectural migration note number ${i} with extra descriptive details`
+          : `Cache ${i}`;
+        const id = seedNote(
+          store,
+          'ws-paging',
+          `sp-${i}`,
+          title,
+          `Our cache is Value${i}.`,
+          1_700_000_000_000 + i * 1_000,
+        );
+        expectedIds.add(id);
+      }
+
+      for (const query of ['cache', 'What is our current cache?']) {
+        for (const pageSize of [200, 100, 150]) {
+          const collected: number[] = [];
+          for (let offset = 0; ; offset += pageSize) {
+            const page = search.searchObservations(query, {
+              project: 'ws-paging',
+              orderBy: 'relevance',
+              limit: pageSize,
+              offset,
+            });
+            if (page.length === 0) break;
+            collected.push(...page.map(r => r.id));
+          }
+          expect(collected).toHaveLength(230);
+          expect(new Set(collected).size).toBe(230);
+          expect(new Set(collected)).toEqual(expectedIds);
+        }
+      }
+    } finally {
+      store.close();
+    }
+  });
+
+  // Regression 10: chain ordering still works when the subject is also a project word (e.g. cache-service).
+  it('reorders decision chains when the subject matches a project name word (cache-service)', () => {
+    const { store, search } = createFixture();
+    try {
+      seedNote(store, 'cache-service', 'cs-1', 'v1', 'Our cache is Redis-7.2.', 1_700_000_001_000);
+      seedNote(store, 'cache-service', 'cs-2', 'v2', 'Our cache is now Memcached.', 1_700_000_002_000);
+      seedNote(store, 'cache-service', 'cs-3', 'v3', 'Our cache is now Dragonfly.', 1_700_000_003_000);
+
+      const prev = search.searchObservations('What was our previous cache?', {
+        project: 'cache-service',
+        orderBy: 'relevance',
+        limit: 5,
+      });
+      expect(prev.map(r => r.narrative)).toEqual([
+        'Our cache is now Memcached.',
+        'Our cache is now Dragonfly.',
+        'Our cache is Redis-7.2.',
+      ]);
+    } finally {
+      store.close();
+    }
+  });
+
+  // Regression 11: a high score on an older revision cannot disable the newer-note guard against a lower-scoring promoted head.
+  it('compares the newer-note guard against the promoted chain head score, not an older revision score', () => {
+    const direct = reorderDecisionChains(
+      [
+        { row: { id: 1, project: 'ws-z', title: 'Cache architecture', narrative: 'Our cache is Redis.', created_at_epoch: 1000 }, score: 2 },
+        { row: { id: 2, project: 'ws-z', title: 'Cache update', narrative: 'Our cache is now Dragonfly.', created_at_epoch: 2000 }, score: 1 },
+        { row: { id: 3, project: 'ws-z', title: 'Cache change', narrative: 'We updated the cache to Memcached.', created_at_epoch: 3000 }, score: 1 },
+      ],
+      'What is our current cache architecture?',
+      { isExactMatch: false, qTopicToks: ['cache', 'architecture'] },
+    );
+    expect(direct.map(e => e.row.id)).toEqual([3, 2, 1]);
+
+    const { store, search } = createFixture();
+    try {
+      for (let i = 0; i < 8; i++) {
+        seedNote(store, 'ws-z', `bg-${i}`, `Standup ${i}`, `Routine standup note ${i}.`, 1_700_000_000_000 + i * 100);
+      }
+      seedNote(store, 'ws-z', 'sz-1', 'Cache architecture', 'Our cache is Redis.', 1_700_000_001_000);
+      seedNote(store, 'ws-z', 'sz-2', 'Cache update', 'Our cache is now Dragonfly.', 1_700_000_002_000);
+      seedNote(store, 'ws-z', 'sz-3', 'Cache change', 'We updated the cache to Memcached.', 1_700_000_003_000);
+
+      const rows = search.searchObservations('What is our current cache architecture?', {
+        project: 'ws-z',
+        orderBy: 'relevance',
+        limit: 5,
+      });
+      expect(rows).toHaveLength(3);
+      expect(rows[0]!.narrative).toBe('We updated the cache to Memcached.');
+      expect(rows[1]!.narrative).toBe('Our cache is now Dragonfly.');
+      expect(rows[2]!.narrative).toBe('Our cache is Redis.');
+    } finally {
+      store.close();
+    }
+  });
+
+  // Regression 12: newer non-regex update whose subject only appears in facts/concepts still triggers the newer-note guard.
+  it('protects a newer non-regex update whose subject appears only in facts', () => {
+    const { store, search } = createFixture();
+    try {
+      seedNote(store, 'ws-facts', 'sf-1', 'Note 1', 'Our cache is Redis-7.2.', 1_700_000_001_000);
+      seedNote(store, 'ws-facts', 'sf-2', 'Note 2', 'Our cache is now Dragonfly.', 1_700_000_002_000);
+      seedNote(
+        store,
+        'ws-facts',
+        'sf-3',
+        'Ops note',
+        'Completed the infrastructure rollout cleanly.',
+        1_700_000_003_000,
+        { facts: ['Switched the cache to Memcached for production workloads.'] },
+      );
+
+      for (const query of ['cache', 'What is our current cache?']) {
+        const rows = search.searchObservations(query, {
+          project: 'ws-facts',
+          orderBy: 'relevance',
+          limit: 5,
+        });
+        expect(rows).toHaveLength(3);
+        expect(rows[0]!.title).toBe('Ops note');
+        expect(rows[1]!.narrative).toBe('Our cache is now Dragonfly.');
+        expect(rows[2]!.narrative).toBe('Our cache is Redis-7.2.');
+      }
     } finally {
       store.close();
     }

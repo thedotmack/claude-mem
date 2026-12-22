@@ -213,6 +213,8 @@ export interface KeywordCandidateRow {
   subtitle?: string | null;
   narrative?: string | null;
   text?: string | null;
+  facts?: string | null;
+  concepts?: string | null;
   created_at_epoch: number;
 }
 
@@ -413,6 +415,29 @@ function isExactSubjectChainQuery(
   return true;
 }
 
+function observationSearchableText(row: KeywordCandidateRow): string {
+  const parts: string[] = [];
+  for (const field of [row.title, row.subtitle, row.narrative, row.text]) {
+    if (typeof field === 'string' && field.length > 0) parts.push(field);
+  }
+  for (const field of [row.facts, row.concepts]) {
+    if (typeof field !== 'string' || field.length === 0) continue;
+    try {
+      const parsed = JSON.parse(field);
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (typeof item === 'string' && item.length > 0) parts.push(item);
+        }
+        continue;
+      }
+    } catch {
+      // Fall back to raw text when field is not a JSON array.
+    }
+    parts.push(field);
+  }
+  return parts.join(' ');
+}
+
 function noteMentionsSubject(
   row: KeywordCandidateRow,
   subject: string,
@@ -423,9 +448,7 @@ function noteMentionsSubject(
   const filtered = allSubjTokens.filter(t => !wsCommon.has(t));
   const requiredTokens = filtered.length > 0 ? filtered : allSubjTokens;
 
-  const haystack = [row.title, row.subtitle, row.narrative, row.text]
-    .filter((v): v is string => typeof v === 'string' && v.length > 0)
-    .join(' ');
+  const haystack = observationSearchableText(row);
   const noteTokens = tokenizeTopicTerms(haystack);
   if (noteTokens.length === 0) return false;
   const noteFolded = new Set(noteTokens.map(foldDiacritics));
@@ -442,9 +465,7 @@ export function countMatchedTopicTerms(
   topicTokens: readonly string[],
 ): number {
   if (topicTokens.length === 0) return 0;
-  const haystack = [row.title, row.subtitle, row.narrative, row.text]
-    .filter((v): v is string => typeof v === 'string' && v.length > 0)
-    .join(' ');
+  const haystack = observationSearchableText(row);
   const noteTokens = tokenizeTopicTerms(haystack);
   if (noteTokens.length === 0) return 0;
   const noteFolded = new Set(noteTokens.map(foldDiacritics));
@@ -475,8 +496,10 @@ export function subjectMatchesQueryTopic(
   qTopicToks: readonly string[],
   wsCommon: ReadonlySet<string>,
 ): boolean {
-  const subjTokens = tokenizeTopicTerms(subject).filter(t => !wsCommon.has(t));
-  if (subjTokens.length === 0) return false;
+  const allSubjTokens = tokenizeTopicTerms(subject);
+  if (allSubjTokens.length === 0) return false;
+  const filtered = allSubjTokens.filter(t => !wsCommon.has(t));
+  const subjTokens = filtered.length > 0 ? filtered : allSubjTokens;
   const qSet = new Set(qTopicToks);
   const qStems = new Set(qTopicToks.map(stemToken));
   for (const st of subjTokens) {
@@ -576,16 +599,16 @@ export function reorderDecisionChains<T extends KeywordCandidateRow>(
 
     const chronological = [...group].sort((a, b) => compareRowEpochAsc(a.entry.row, b.entry.row));
     const newestChain = chronological[chronological.length - 1]!;
-    const maxChainScore = Math.max(...group.map(item => item.entry.score));
+    const headScore = newestChain.entry.score;
 
     // For current-state queries, never promote an older regex-extracted revision above
     // a newer matching non-regex observation on the same subject in the same project,
-    // unless that non-regex note has a strictly lower relevance score than the chain head.
+    // unless that non-regex note has a strictly lower relevance score than the promoted chain head.
     const newerNonRegex = !priorQuery
       ? (nonRegexByProject.get(project) ?? [])
         .filter(item =>
           !claimed.has(item.index)
-          && item.entry.score >= maxChainScore
+          && item.entry.score >= headScore
           && compareRowEpochAsc(item.entry.row, newestChain.entry.row) > 0
           && noteMentionsSubject(item.entry.row, subject, wsCommon),
         )

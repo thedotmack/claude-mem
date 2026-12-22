@@ -999,38 +999,34 @@ export class SessionSearch {
       }
 
       const isRelevance = orderBy === 'relevance';
-      const ftsLimit = isRelevance ? Math.max(200, offset + limit) : limit;
-      const ftsOffset = isRelevance ? 0 : offset;
 
-      let rows: Array<ObservationSearchResult & { metadata?: unknown }>;
+      let exactRows: Array<ObservationSearchResult & { metadata?: unknown }> | null;
       try {
-        rows = this.db.prepare(sql).all(...params, ftsLimit, ftsOffset) as Array<ObservationSearchResult & { metadata?: unknown }>;
+        if (isRelevance) {
+          exactRows = this.queryWithDecisionChainOrdering<ObservationSearchResult & { metadata?: unknown }>(
+            sql,
+            params,
+            limit,
+            offset,
+            headRows => reorderDecisionChains(
+              headRows.map(row => ({ row, score: 1 })),
+              query,
+              { isExactMatch: true },
+            ).map(entry => entry.row),
+          );
+        } else {
+          const rows = this.db.prepare(sql).all(...params, limit, offset) as Array<ObservationSearchResult & { metadata?: unknown }>;
+          exactRows = (rows.length > 0 || (offset > 0 && this.db.prepare(sql).all(...params, 1, 0).length > 0))
+            ? rows
+            : null;
+        }
       } catch (error) {
         logger.warn('DB', 'FTS5 observation search failed', {}, error instanceof Error ? error : undefined);
         throw error;
       }
       // An empty page past the end of real FTS matches stays empty.
-      if (rows.length > 0) {
-        if (!isRelevance) {
-          return { rows: rows.map(row => SessionSearch.projectObservationRow(row)), widened: false };
-        }
-        const ordered = rows.length > 1
-          ? reorderDecisionChains(
-              rows.map(row => ({ row, score: 1 })),
-              query,
-              { isExactMatch: true },
-            ).map(entry => entry.row)
-          : rows;
-        const start = Math.max(0, offset);
-        return {
-          rows: ordered
-            .slice(start, start + Math.max(0, limit))
-            .map(row => SessionSearch.projectObservationRow(row)),
-          widened: false,
-        };
-      }
-      if (!isRelevance && offset > 0 && this.db.prepare(sql).all(...params, 1, 0).length > 0) {
-        return { rows: [], widened: false };
+      if (exactRows !== null) {
+        return { rows: exactRows.map(row => SessionSearch.projectObservationRow(row)), widened: false };
       }
       // No FTS match at all. unicode61 folds a Latin run glued to ideographs (`payload优先使用LLM`)
       // into one token that no FTS term can reach, so answer by substring, the same way queries in
@@ -1252,6 +1248,48 @@ export class SessionSearch {
     return { topicTokens: topics.length > 0 ? topics : contentTokens, workspaceWords };
   }
 
+  private static readonly DECISION_CHAIN_REORDER_WINDOW = 200;
+
+  /**
+   * Run an FTS relevance query using a fixed DECISION_CHAIN_REORDER_WINDOW head window so
+   * pagination across any page size (including pages crossing or past row 200) is deterministic
+   * with zero missed or duplicated rows. Returns null when the query matches nothing.
+   */
+  private queryWithDecisionChainOrdering<T extends ObservationSearchResult & { metadata?: unknown }>(
+    sql: string,
+    queryParams: readonly any[],
+    limit: number,
+    offset: number,
+    reorder: (rows: T[]) => T[],
+  ): T[] | null {
+    const start = Math.max(0, offset);
+    const take = Math.max(0, limit);
+    const windowSize = SessionSearch.DECISION_CHAIN_REORDER_WINDOW;
+
+    if (start >= windowSize) {
+      const tailRows = this.db.prepare(sql).all(...queryParams, take, start) as T[];
+      if (tailRows.length > 0 || this.db.prepare(sql).all(...queryParams, 1, 0).length > 0) {
+        return tailRows;
+      }
+      return null;
+    }
+
+    const headRows = this.db.prepare(sql).all(...queryParams, windowSize, 0) as T[];
+    if (headRows.length === 0) return null;
+
+    const orderedHead = headRows.length > 1 ? reorder(headRows) : headRows;
+    const end = start + take;
+    const headSlice = orderedHead.slice(start, Math.min(orderedHead.length, end));
+
+    if (end <= windowSize || headRows.length < windowSize) {
+      return headSlice;
+    }
+
+    const tailLimit = end - windowSize;
+    const tailRows = this.db.prepare(sql).all(...queryParams, tailLimit, windowSize) as T[];
+    return [...headSlice, ...tailRows];
+  }
+
   /**
    * Widen a query that matched nothing to its topic words and the indexed words sharing their stem; when none of
    * those is in any note and the query reads as a question, to related engineering terms. Every term is a whole indexed word, never a prefix, so
@@ -1279,30 +1317,30 @@ export class SessionSearch {
     const families = isLongPrompt || !docFrequency ? [] : picked.flatMap(token => this.indexedStemFamily(token));
     const related = queryTokens.length < SessionSearch.MIN_ANY_TERM_TOKENS ? [] : conceptSiblings(picked);
 
-    const ftsLimit = isRelevance ? Math.max(200, offset + limit) : limit;
-    const ftsOffset = isRelevance ? 0 : offset;
-
     for (const terms of [[...picked, ...families], related]) {
       const kept = SessionSearch.dedupeTokens(terms)
         .filter(term => picked.includes(term) || !docFrequency || SessionSearch.isAffordableTerm(term, docFrequency))
         .slice(0, SessionSearch.ANY_TERM_MEDIUM_PROMPT_CAP);
       if (kept.length === 0) continue;
       const topicParams = [kept.map(term => `"${term.replace(/"/g, '""')}"`).join(' OR '), ...params.slice(1)];
-      const rows = this.db.prepare(sql).all(...topicParams, ftsLimit, ftsOffset) as T[];
-      if (rows.length > 0) {
-        if (!isRelevance) return rows;
-        const reordered = rows.length > 1
-          ? reorderDecisionChains(
-              rows.map(row => ({ row, score: countMatchedTopicTerms(row, topicTokens) })),
-              query,
-              { isExactMatch: false, qTopicToks: topicTokens, wsCommon: workspaceWords },
-            ).map(entry => entry.row)
-          : rows;
-        const start = Math.max(0, offset);
-        return reordered.slice(start, start + Math.max(0, limit));
+      if (isRelevance) {
+        const reordered = this.queryWithDecisionChainOrdering<T>(
+          sql,
+          topicParams,
+          limit,
+          offset,
+          headRows => reorderDecisionChains(
+            headRows.map(row => ({ row, score: countMatchedTopicTerms(row, topicTokens) })),
+            query,
+            { isExactMatch: false, qTopicToks: topicTokens, wsCommon: workspaceWords },
+          ).map(entry => entry.row),
+        );
+        if (reordered !== null) return reordered;
+        continue;
       }
-      if (!isRelevance && offset > 0 && this.db.prepare(sql).all(...topicParams, 1, 0).length > 0) {
-        return [];
+      const rows = this.db.prepare(sql).all(...topicParams, limit, offset) as T[];
+      if (rows.length > 0 || (offset > 0 && this.db.prepare(sql).all(...topicParams, 1, 0).length > 0)) {
+        return rows;
       }
     }
     return null;
