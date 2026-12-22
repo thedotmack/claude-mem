@@ -508,6 +508,18 @@ describe('reordering stays out of the way of exact answers', () => {
     }
   });
 
+  it('still orders a subject that has a one-letter word in its name', () => {
+    const { store, search } = createFixture();
+    try {
+      seedNote(store, 'ws', 's-1', 'C compiler', 'Our C compiler is GCC.', 1_700_000_001_000);
+      seedNote(store, 'ws', 's-2', 'Note', 'Our C compiler is now Clang.', 1_700_000_002_000);
+      const rows = search.searchObservations('C compiler', { project: 'ws', orderBy: 'relevance', limit: 5 });
+      expect(rows.map(row => row.narrative)).toEqual(['Our C compiler is now Clang.', 'Our C compiler is GCC.']);
+    } finally {
+      store.close();
+    }
+  });
+
   it('keeps a newer update that covers two subjects above both of their older revisions', () => {
     const row = (id: number, narrative: string, score: number) => ({ row: { id, project: 'ws', narrative, created_at_epoch: 1_700_000_000_000 + id * 1000 }, score });
     const entries = [

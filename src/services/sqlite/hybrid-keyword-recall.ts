@@ -392,6 +392,8 @@ function isExactSubjectChainQuery(
   const subjectTerms = new Set(tokenizeTopicTerms(subject));
   if (subjectTerms.size === 0) return false;
   const subjectStems = new Set([...subjectTerms].map(stemToken));
+  // Topic terms drop single letters, but one in the subject's own name ("C compiler") is not a value.
+  for (const tok of subject.toLowerCase().match(/[\p{L}\p{N}\p{M}]+/gu) ?? []) subjectTerms.add(tok);
   const anchorTerms = new Set<string>();
   if (isPriorDecisionQuery(query)) {
     const match = BEFORE_ANCHOR_RE.exec(query.toLowerCase());
