@@ -370,6 +370,64 @@ class LocalRepositoryPilotTests(unittest.TestCase):
             ),
         )
 
+    def test_scan_does_not_execute_repo_gpg_program_on_signed_commits(self):
+        repo = self.root / "work" / "signed-repo"
+        init_git(repo, {"src/app.py": "def signed_demo(): return 1\n"})
+
+        # Build a commit carrying a gpgsig header without requiring a real GPG key
+        raw_commit = subprocess.check_output(
+            ["git", "-C", str(repo), "cat-file", "commit", "HEAD"], text=True
+        )
+        headers, body = raw_commit.split("\n\n", 1)
+        signed_commit = (
+            headers
+            + "\ngpgsig -----BEGIN PGP SIGNATURE-----\n"
+            + " \n"
+            + " iQEzBAABCAAdFiEEAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n"
+            + " -----END PGP SIGNATURE-----\n\n"
+            + body
+        )
+        signed_sha = subprocess.check_output(
+            ["git", "-C", str(repo), "hash-object", "-t", "commit", "-w", "--stdin"],
+            input=signed_commit,
+            text=True,
+        ).strip()
+        subprocess.run(
+            ["git", "-C", str(repo), "update-ref", "refs/heads/main", signed_sha],
+            check=True,
+        )
+
+        marker = self.root / "gpg-ran"
+        fake_gpg = self.root / "fake-gpg.sh"
+        fake_gpg.write_text(
+            f"#!/bin/sh\necho ran > {marker}\nexit 0\n", encoding="utf-8"
+        )
+        fake_gpg.chmod(0o700)
+        subprocess.run(
+            ["git", "-C", str(repo), "config", "log.showSignature", "true"],
+            check=True,
+        )
+        subprocess.run(
+            ["git", "-C", str(repo), "config", "gpg.program", str(fake_gpg)],
+            check=True,
+        )
+
+        # Confirm an unprotected git log really triggers gpg.program on this fixture
+        subprocess.run(
+            ["git", "-C", str(repo), "log", "-1"],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        self.assertTrue(marker.exists())
+        marker.unlink()
+
+        # Scanning the checkout must never invoke gpg.program
+        with closing(indexer.db()) as c:
+            file_count, _ = indexer.scan(c, repo)
+        self.assertGreater(file_count, 0)
+        self.assertFalse(marker.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
