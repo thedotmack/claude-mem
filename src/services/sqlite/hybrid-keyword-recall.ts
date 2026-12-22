@@ -240,7 +240,7 @@ const HISTORY_DECISION_QUERY_RE =
   /\b(history|timeline|sequence)\b/i;
 
 const BEFORE_ANCHOR_RE =
-  /\b(?:before|prior to|reverting to)\s+(?:(?:switching|reverting|migrating|moving|changing|updating|falling back)\s+to\s+)?([a-z0-9._-]+(?:\s+[a-z0-9._-]+){0,2})/i;
+  /\b(?:before|prior to|reverting to)\s+(?:(?:switching|reverting|migrating|moving|changing|updating|falling back)\s+to\s+)?([a-z0-9._+#-]+(?:\s+[a-z0-9._+#-]+){0,2})/i;
 
 const GENERIC_ANCHORS = new Set([
   'that', 'this', 'the', 'latest', 'last', 'recent', 'current',
@@ -269,7 +269,7 @@ function escapeRegExp(value: string): string {
 
 function anchorMatchesText(anchor: string, text: string): boolean {
   const pat = new RegExp(
-    `(?<![a-z0-9_-])(?<!\\d\\.)${escapeRegExp(anchor)}(?![a-z0-9_-])(?!\\.[a-z0-9])`,
+    `(?<![a-z0-9_-])(?<!\\d\\.)${escapeRegExp(anchor)}(?![a-z0-9_-]|\\+\\+|#)(?!\\.[a-z0-9])`,
     'i',
   );
   return pat.test(text);
@@ -398,9 +398,7 @@ function isExactSubjectChainQuery(
   if (isPriorDecisionQuery(query)) {
     const match = BEFORE_ANCHOR_RE.exec(query.toLowerCase());
     if (match?.[1]) {
-      for (const w of tokenizeTopicTerms(match[1])) {
-        anchorTerms.add(w);
-      }
+      for (const w of match[1].match(/[\p{L}\p{N}\p{M}]+/gu) ?? []) anchorTerms.add(w);
     }
   }
 

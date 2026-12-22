@@ -520,6 +520,20 @@ describe('reordering stays out of the way of exact answers', () => {
     }
   });
 
+  it('tells C from C++ when asked what came before it', () => {
+    const { store, search } = createFixture();
+    try {
+      seedNote(store, 'ws', 's-1', 'Note', 'Our language is Go.', 1_700_000_001_000);
+      seedNote(store, 'ws', 's-2', 'Note', 'Our language is now C.', 1_700_000_002_000);
+      seedNote(store, 'ws', 's-3', 'Note', 'Our language is now C++.', 1_700_000_003_000);
+      const first = (query: string) => search.searchObservations(query, { project: 'ws', orderBy: 'relevance', limit: 5 })[0]?.narrative;
+      expect(first('What was our language before switching to C?')).toBe('Our language is Go.');
+      expect(first('What was our language before switching to C++?')).toBe('Our language is now C.');
+    } finally {
+      store.close();
+    }
+  });
+
   it('keeps a newer update that covers two subjects above both of their older revisions', () => {
     const row = (id: number, narrative: string, score: number) => ({ row: { id, project: 'ws', narrative, created_at_epoch: 1_700_000_000_000 + id * 1000 }, score });
     const entries = [
