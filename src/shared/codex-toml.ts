@@ -100,6 +100,13 @@ export function tomlTableKey(line: string): string | null {
   return parsed && !parsed.rest ? JSON.stringify(parsed.keys) : null;
 }
 
+/** The key path of a `[table]` or `[[array table]]` header line, or null when the line is neither. */
+export function tomlHeaderPath(line: string): string[] | null {
+  const header = /^\s*(?:\[\[(.*)\]\]|\[(?!\[)(.*)\])\s*$/.exec(line);
+  const parsed = header ? tomlKeyPath(header[1] ?? header[2]) : null;
+  return parsed && !parsed.rest ? parsed.keys : null;
+}
+
 /** Structural lines as absolute paths, including implicit tables in dotted assignments. */
 function* tomlEntries(lines: string[]) {
   let tablePath: string[] | null = [];
