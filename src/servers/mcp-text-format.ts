@@ -412,6 +412,9 @@ export function formatWorkerMcpResponse(purpose: McpTextPurpose, payload: unknow
   return formatMcpPayload(purpose, payload);
 }
 
+/** Fits a whole close refusal, and a write guard's reason, which the worker caps at 1,000 characters. */
+const MAX_NOT_SAVED_REASON_CHARS = 1_000;
+
 /** Keep actionable HTTP advice, without copying error objects, filters or response metadata.
  *  The one exception is a plain-text `Not saved: ` refusal: one bounded line carries its reason. */
 export function workerFailureText(message: string): string {
@@ -421,7 +424,7 @@ export function workerFailureText(message: string): string {
   // prefix's first line, bounded: no error object, filter or response metadata.
   if (match[2].startsWith('Not saved: ')) {
     const refusal = match[2].split(/[\r\n]/, 1)[0];
-    return `Worker request failed (HTTP ${match[1]}).\n${line(refusal, '', 200)}`;
+    return `Worker request failed (HTTP ${match[1]}).\n${line(refusal, '', 'Not saved: '.length + MAX_NOT_SAVED_REASON_CHARS)}`;
   }
   const payload = record(parseStored(match[2]));
   const details = [payload.error, payload.fix].filter((value): value is string => typeof value === 'string')
