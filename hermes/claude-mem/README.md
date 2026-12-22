@@ -16,8 +16,12 @@ memory per project.
 
 - **Profile isolation by default.** Each Hermes profile is scoped under its own
   project namespace (`<project>::hermes:<profile>` derived from the active
-  Hermes home path), so two profiles working in the same folder do not see each
-  other's prompts, tool results, or recalled notes. To opt in to sharing memory
+  Hermes home path), so automatic recall in one profile never brings in another
+  profile's notes from the same folder. This scopes recall, not storage: every
+  profile uses the same worker database, the worker files raw tool results under
+  the plain project name, and its MCP search tools can read every project. For
+  full separation, give each profile its own `CLAUDE_MEM_DATA_DIR` and worker.
+  To opt in to sharing memory
   across Hermes profiles and with other coding agents in the same checkout, set
   `CLAUDE_MEM_HERMES_SHARE_PROFILES=1` in the environment or
   `~/.claude-mem/settings.json`.
