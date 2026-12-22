@@ -120,6 +120,7 @@ export const ANTIGRAVITY_UI_TOOL_DEFS: readonly AntigravityUiToolMetadata[] = [
         depth_before: { type: 'number', description: 'Timeline entries before anchor' },
         depth_after: { type: 'number', description: 'Timeline entries after anchor' },
         tab: { type: 'string', description: 'Active hub tab (timeline | workstate | teambrain | health)' },
+        includeClosed: { type: 'boolean', description: 'Include closed work-state lists on the workstate tab' },
       },
     },
     annotations: { readOnlyHint: true, openWorldHint: false },

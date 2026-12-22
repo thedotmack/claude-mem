@@ -232,11 +232,89 @@ export const MCP_APP_BRIDGE_SCRIPT = `
     };
   }
 
+  function parseJsonArrayField(val) {
+    if (Array.isArray(val)) return val.map(function (x) { return String(x); }).filter(Boolean);
+    if (typeof val === 'string' && val.trim().indexOf('[') === 0) {
+      var parsed = safeParseJson(val);
+      if (Array.isArray(parsed)) return parsed.map(function (x) { return String(x); }).filter(Boolean);
+    }
+    return [];
+  }
+
+  function renderObservationDetailHtml(res) {
+    var raw = (res && res.data) || safeParseJson(res && res.text ? res.text : '');
+    var rec = Array.isArray(raw) ? raw[0] : (raw && Array.isArray(raw.observations) ? raw.observations[0] : raw);
+    if (!rec || typeof rec !== 'object' || (!rec.narrative && !rec.facts && !rec.text && !rec.files_read && !rec.files_modified)) {
+      var fallback = (res && res.text) || (raw ? JSON.stringify(raw, null, 2) : 'No additional details.');
+      return '<div class="detail-box">' + escapeHtml(fallback) + '</div>';
+    }
+    var parts = [];
+    var narrative = rec.narrative || rec.text || rec.content || '';
+    if (narrative) {
+      parts.push('<div style="margin-bottom:8px;">' + escapeHtml(narrative) + '</div>');
+    }
+    var facts = parseJsonArrayField(rec.facts);
+    if (facts.length > 0) {
+      parts.push(
+        '<div style="font-size:11px;font-weight:600;color:var(--cmem-muted);text-transform:uppercase;letter-spacing:0.04em;margin:6px 0 4px;">Key Facts</div>' +
+        '<ul style="margin:0 0 8px 16px;padding:0;display:flex;flex-direction:column;gap:3px;">' +
+          facts.map(function (f) { return '<li>' + escapeHtml(f) + '</li>'; }).join('') +
+        '</ul>'
+      );
+    }
+    var filesRead = parseJsonArrayField(rec.files_read);
+    var filesMod = parseJsonArrayField(rec.files_modified);
+    if (filesMod.length > 0 || filesRead.length > 0) {
+      var chips = filesMod.map(function (f) {
+        return '<span class="pill type-change mono" title="Modified: ' + escapeHtml(f) + '">✎ ' + escapeHtml(f.split('/').slice(-2).join('/')) + '</span>';
+      }).concat(filesRead.slice(0, 8).map(function (f) {
+        return '<span class="pill mono" title="Read: ' + escapeHtml(f) + '">' + escapeHtml(f.split('/').slice(-2).join('/')) + '</span>';
+      }));
+      parts.push('<div class="chip-bar" style="margin-top:4px;"><span class="chip-group-label">Files</span>' + chips.join('') + '</div>');
+    }
+    return '<div class="detail-box">' + parts.join('') + '</div>';
+  }
+
+  function parseMarkdownTimeline(text, anchorId) {
+    if (typeof text !== 'string' || !text.trim()) return [];
+    var lines = text.split('\\n');
+    var items = [];
+    var currentDate = '';
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i].trim();
+      if (!line) continue;
+      if (line.indexOf('### ') === 0) {
+        currentDate = line.slice(4).trim();
+        continue;
+      }
+      if (line.indexOf('| #') === 0) {
+        var cols = line.split('|').map(function (c) { return c.trim(); }).filter(Boolean);
+        if (cols.length >= 4) {
+          var idStr = cols[0].replace(/^#/, '');
+          var timeStr = cols[1] === '"' ? '' : cols[1];
+          var rawTitle = cols[3];
+          var isAnchor = rawTitle.indexOf('ANCHOR') >= 0 || (anchorId !== undefined && String(idStr) === String(anchorId));
+          var cleanTitle = rawTitle.replace(/\\s*<-\\s*\\*\\*ANCHOR\\*\\*\\s*/g, '').trim();
+          items.push({ id: idStr, time: timeStr || currentDate, badge: cols[2] || 'note', title: cleanTitle, isAnchor: isAnchor });
+        }
+        continue;
+      }
+      if (line.indexOf('**💬') === 0 || line.indexOf('**🎯') === 0) {
+        var cleanHead = line.replace(/\\*\\*/g, '').trim();
+        var quote = (i + 1 < lines.length && lines[i + 1].trim().indexOf('> ') === 0) ? lines[++i].trim().slice(2).trim() : '';
+        items.push({ id: '', time: currentDate, badge: line.indexOf('💬') >= 0 ? 'prompt' : 'session', title: quote || cleanHead, subtitle: quote ? cleanHead : '', isAnchor: false });
+      }
+    }
+    return items;
+  }
+
   window.CMEM_APP = {
     escapeHtml: escapeHtml,
     safeParseJson: safeParseJson,
     formatEpoch: formatEpoch,
     extractResultPayload: extractResultPayload,
+    renderObservationDetailHtml: renderObservationDetailHtml,
+    parseMarkdownTimeline: parseMarkdownTimeline,
     createMcpAppClient: createMcpAppClient
   };
 })();

@@ -643,15 +643,26 @@ async function executeToolCall(name, args = {}, options = {}) {
     }
 
     const cwd = options.cwd || process.cwd();
+    const activeTab = typeof args.tab === 'string' ? args.tab : '';
+    const isIncrementalTimeline = name === 'cmem_ui_hub_search' && activeTab === 'timeline';
+    const needProjects = !isIncrementalTimeline;
+    const needStats = !isIncrementalTimeline || activeTab === 'health';
+    const needWorkState = !isIncrementalTimeline && (name === 'memory_hub' || activeTab === 'workstate');
+    const needTeamBrain = !isIncrementalTimeline && (name === 'memory_hub' || activeTab === 'teambrain');
+
+    const wsQs = new URLSearchParams({ cwd });
+    if (project) wsQs.set('project', project);
+    if (args.includeClosed === true) wsQs.set('includeClosed', 'true');
+
     const [projectsRes, health, stats, sync, workStateRes, teamStatusRes] = await Promise.all([
-      probeLocalOptional(config, '/api/projects'),
+      needProjects ? probeLocalOptional(config, '/api/projects') : Promise.resolve(null),
       probeLocalOptional(config, '/api/health'),
-      probeLocalOptional(config, '/api/stats'),
-      probeLocalOptional(config, '/api/sync/status'),
-      config.settings && config.settings.CLAUDE_MEM_WORK_STATE_ENABLED === 'false'
-        ? Promise.resolve(null)
-        : probeLocalOptional(config, `/api/work-state?${new URLSearchParams({ cwd }).toString()}`),
-      probeLocalOptional(config, '/api/teambrain/status'),
+      needStats ? probeLocalOptional(config, '/api/stats') : Promise.resolve(null),
+      needStats ? probeLocalOptional(config, '/api/sync/status') : Promise.resolve(null),
+      needWorkState && !(config.settings && config.settings.CLAUDE_MEM_WORK_STATE_ENABLED === 'false')
+        ? probeLocalOptional(config, `/api/work-state?${wsQs.toString()}`)
+        : Promise.resolve(null),
+      needTeamBrain ? probeLocalOptional(config, '/api/teambrain/status') : Promise.resolve(null),
     ]);
 
     let teamBrain = null;

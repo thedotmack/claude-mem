@@ -78,7 +78,8 @@ export function renderPanelHtml(): string {
     stats: null,
     sync: null,
     canForget: true,
-    detailsById: {}
+    detailsById: {},
+    detailTextById: {}
   };
 
   var healthBadge = document.getElementById('health-badge');
@@ -149,26 +150,29 @@ export function renderPanelHtml(): string {
       var detail = state.detailsById[key];
       var snippet = item.body.length > 260 ? item.body.slice(0, 260) + '…' : item.body;
       var forgetBtn = state.canForget && item.id !== undefined
-        ? '<button type="button" class="danger" data-action="forget" data-id="' + esc(key) + '">Forget</button>'
+        ? '<button type="button" class="ghost danger" data-action="forget" data-id="' + esc(key) + '">Forget</button>'
         : '';
       return (
-        '<article class="card" data-obs-id="' + esc(key) + '">' +
+        '<article class="card obs-card" data-obs-id="' + esc(key) + '">' +
           '<div class="card-head">' +
-            '<div class="card-title">#' + esc(key) + ' · ' + esc(item.title) + '</div>' +
+            '<div class="card-title">' + esc(item.title) + '</div>' +
             '<span class="pill">' + esc(item.type) + '</span>' +
           '</div>' +
           '<div class="card-meta">' +
-            (item.project ? '<span>' + esc(item.project) + '</span>' : '') +
-            (item.platform ? '<span class="pill">' + esc(item.platform) + '</span>' : '') +
+            (item.project ? '<span class="pill">' + esc(item.project) + '</span>' : '') +
+            (item.platform ? '<span class="pill platform">' + esc(item.platform) + '</span>' : '') +
             (item.createdAt ? '<span>' + esc(item.createdAt) + '</span>' : '') +
+            '<span class="obs-id">#' + esc(key) + '</span>' +
           '</div>' +
-          (snippet ? '<div class="card-body">' + esc(snippet) + '</div>' : '') +
-          (detail ? '<div class="detail-box">' + esc(detail) + '</div>' : '') +
+          (snippet && !detail ? '<div class="card-body">' + esc(snippet) + '</div>' : '') +
+          (detail ? detail : '') +
           '<div class="card-actions">' +
-            '<button type="button" data-action="inspect" data-id="' + esc(key) + '">' + (detail ? 'Hide' : 'Inspect') + '</button>' +
-            '<button type="button" data-action="attach" data-id="' + esc(key) + '">Attach to Prompt</button>' +
-            '<button type="button" data-action="pin" data-id="' + esc(key) + '">Pin</button>' +
-            forgetBtn +
+            '<div class="card-actions-left">' +
+              '<button type="button" class="ghost" data-action="inspect" data-id="' + esc(key) + '">' + (detail ? 'Hide Details' : 'Inspect') + '</button>' +
+              '<button type="button" class="ghost" data-action="attach" data-id="' + esc(key) + '">Attach</button>' +
+              '<button type="button" class="ghost" data-action="pin" data-id="' + esc(key) + '">Pin</button>' +
+            '</div>' +
+            '<div class="card-actions-right">' + forgetBtn + '</div>' +
           '</div>' +
         '</article>'
       );
@@ -274,7 +278,8 @@ export function renderPanelHtml(): string {
         else obsArgs.project = projectInput.value.trim();
       }
       client.callServerTool('get_observations', obsArgs).then(function (res) {
-        state.detailsById[id] = res.text || JSON.stringify(res.data || {}, null, 2);
+        state.detailsById[id] = app.renderObservationDetailHtml(res);
+        state.detailTextById[id] = res.text || JSON.stringify(res.data || {}, null, 2);
         renderObservations();
       }).catch(function (err) {
         showBanner(err.message, 'err');
@@ -284,7 +289,7 @@ export function renderPanelHtml(): string {
 
     if (action === 'attach') {
       var item = findItemById(id);
-      var detailText = state.detailsById[id] || (item ? item.body : '');
+      var detailText = state.detailTextById[id] || (item ? item.body : '');
       var block = '[CMEM #' + id + '] ' + (item ? item.title : '') + (detailText ? '\\n' + detailText : '');
       client.updateModelContext(block).then(function () {
         showBanner('Attached observation #' + id + ' to prompt context.', 'ok');
