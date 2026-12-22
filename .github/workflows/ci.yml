@@ -23,10 +23,9 @@ jobs:
   build:
     name: typecheck · build · test · bundle-size
     runs-on: ubuntu-latest
-    # 35 minutes: the slowest full run measured, plus a quarter for a slower runner. PR #6210's run on 8816dd441
-    # (2026-11-17) took 27.6 minutes (npm install 4.2, fast lane 7.6, integration lane 14.2); My Work's browser
-    # tests add about 5 minutes to the integration lane. At 25 the run before it was cancelled with 32 files left.
-    # The deadline only stops a hung run.
+    # The slowest steps measured on 2026-12-22 add up to about 22 minutes without the integration lane, which has
+    # its own job below: npm install 4.2, apt 3.4, fast lane 13.2, the rest 1. With both lanes in this job, main's
+    # run on 7d7df56a7 hit this deadline. The deadline only stops a hung run.
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -91,7 +90,8 @@ jobs:
       # The root suite runs as two lanes (scripts/test-lanes.ts): the fast unit
       # lane is `npm test`; the integration lane holds real Chrome, tree-sitter
       # grammar builds and end-to-end installs. Together they cover every file
-      # `bun test tests` finds, which the lane check proves on every PR.
+      # `bun test tests` finds, which the lane check proves on every PR. The
+      # integration lane runs in its own job, next to this one.
       - name: Test lanes cover every test file
         run: bun scripts/test-lanes.ts check
 
@@ -107,39 +107,6 @@ jobs:
 
       - name: Test (fast lane)
         run: bun scripts/test-lanes.ts fast
-
-      # tests/integration/hooks-module-engine.test.ts runs the hooks module on
-      # two Claude Codes. 2.1.326 is the first that runs every mod's engine
-      # checks: the session-start card's need `$.process.hookEnv`, which came in
-      # it. 2.1.287 is the first with mods at all: the same bundle must load
-      # there, and the card must leave SessionStart alone. Its test kit has no
-      # `mock.session`, so auto-clear's checks are not run on it.
-      - name: Install Claude Code for the hooks module engine test
-        if: ${{ !cancelled() }}
-        run: |
-          npm install --global @anthropic-ai/claude-code@2.1.326 --no-audit --no-fund
-          claude --version
-          npm install --prefix "$RUNNER_TEMP/claude-code-2.1.287" @anthropic-ai/claude-code@2.1.287 --no-audit --no-fund
-          "$RUNNER_TEMP/claude-code-2.1.287/node_modules/.bin/claude" --version
-
-      # connectToPage allows a browser 10 s to start, and the runner's first
-      # Chrome launch takes about that long (a measured 10.9 s, almost all of
-      # it waiting, not CPU). The lane's first remote-debugging test
-      # (tests/helpers/chrome-devtools.browser.test.ts) used to pay that cold
-      # start inside its own deadline and failed with "Owned browser did not
-      # start". Launch Chrome once here, outside any test's deadline, and
-      # record how long it takes. Later launches start in under a second.
-      - name: Warm Chrome
-        if: ${{ !cancelled() }}
-        run: time google-chrome --headless --no-sandbox --disable-gpu --dump-dom about:blank
-
-      - name: Test (integration lane)
-        if: ${{ !cancelled() }}
-        env:
-          CLAUDE_MEM_TEST_PGVECTOR: '1'
-          CLAUDE_MEM_TEST_HOOKS_MODULE_ENGINE: '1'
-          CLAUDE_MEM_TEST_HOOKS_MODULE_OLDER_CLAUDE: ${{ runner.temp }}/claude-code-2.1.287/node_modules/.bin/claude
-        run: bun scripts/test-lanes.ts integration
 
       # openclaw's suite lives outside tests/ (openclaw/src/index.test.ts), so
       # the scoped step above no longer reaches it — run it explicitly.
@@ -163,6 +130,73 @@ jobs:
 
       - name: Test (Goose plugin, Python)
         run: python3 -B -m unittest discover -s integrations/goose-plugin/tests -v
+
+  integration:
+    name: integration lane (real Chrome · grammar builds · installs)
+    runs-on: ubuntu-latest
+    # The slowest steps measured on 2026-12-22 add up to about 23 minutes (npm install 4.2, apt 3.4, build 0.5,
+    # the lane 14.6), plus a quarter for a slower runner. The deadline only stops a hung run.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '20'
+
+      - name: Install Bun (worker runtime + test runner)
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.4
+
+      # The repo intentionally gitignores package-lock.json (.gitignore), so
+      # `cache: 'npm'` and `npm ci` (both require a committed lockfile) cannot
+      # be used here — matches windows.yml / npm-publish.yml, which install the
+      # same way.
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Install Fish and ripgrep for regression tests
+        run: |
+          sudo apt-get update && sudo apt-get install -y fish ripgrep
+          fish --version
+          rg --version
+
+      # Some of these tests load the built bundles.
+      - name: Build
+        run: npm run build
+
+      # tests/integration/hooks-module-engine.test.ts runs the hooks module on
+      # two Claude Codes. 2.1.326 is the first that runs every mod's engine
+      # checks: the session-start card's need `$.process.hookEnv`, which came in
+      # it. 2.1.287 is the first with mods at all: the same bundle must load
+      # there, and the card must leave SessionStart alone. Its test kit has no
+      # `mock.session`, so auto-clear's checks are not run on it.
+      - name: Install Claude Code for the hooks module engine test
+        run: |
+          npm install --global @anthropic-ai/claude-code@2.1.326 --no-audit --no-fund
+          claude --version
+          npm install --prefix "$RUNNER_TEMP/claude-code-2.1.287" @anthropic-ai/claude-code@2.1.287 --no-audit --no-fund
+          "$RUNNER_TEMP/claude-code-2.1.287/node_modules/.bin/claude" --version
+
+      # connectToPage allows a browser 10 s to start, and the runner's first
+      # Chrome launch takes about that long (a measured 10.9 s, almost all of
+      # it waiting, not CPU). The lane's first remote-debugging test
+      # (tests/helpers/chrome-devtools.browser.test.ts) used to pay that cold
+      # start inside its own deadline and failed with "Owned browser did not
+      # start". Launch Chrome once here, outside any test's deadline, and
+      # record how long it takes. Later launches start in under a second.
+      - name: Warm Chrome
+        run: time google-chrome --headless --no-sandbox --disable-gpu --dump-dom about:blank
+
+      - name: Test (integration lane)
+        env:
+          CLAUDE_MEM_TEST_PGVECTOR: '1'
+          CLAUDE_MEM_TEST_HOOKS_MODULE_ENGINE: '1'
+          CLAUDE_MEM_TEST_HOOKS_MODULE_OLDER_CLAUDE: ${{ runner.temp }}/claude-code-2.1.287/node_modules/.bin/claude
+        run: bun scripts/test-lanes.ts integration
 
   sync-hub:
     name: sync-hub worker (DO anti-pattern grep · vitest · WS suite)
