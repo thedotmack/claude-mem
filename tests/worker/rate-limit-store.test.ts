@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, spyOn } from 'bun:test';
+import { join } from 'path';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import {
   RateLimitStore,
@@ -1319,5 +1320,57 @@ describe('extractRateLimitInfo', () => {
   it('ignores a rate_limit_event with no payload', () => {
     expect(extractRateLimitInfo({ type: 'rate_limit_event' })).toBeUndefined();
     expect(extractRateLimitInfo({ type: 'rate_limit_event', rate_limit_info: null })).toBeUndefined();
+  });
+});
+
+// Persistence across worker restarts (#4076 follow-up).
+// RateLimitStore was in-memory only: a restart cleared every quota snapshot,
+// so a subscription observer could resume full-speed sends immediately after
+// restart and burn through the remaining allowance.
+describe('RateLimitStore persistence', () => {
+  const tmpDir = (process.env.TMPDIR || require('os').tmpdir());
+  function tmpPath(suffix: string): string {
+    return join(tmpDir, `rate-limit-persist-test-${suffix}.json`);
+  }
+
+  it('persists entries to disk and loads them on reconstruction', () => {
+    const path = tmpPath('persist');
+    try {
+      const store1 = new RateLimitStore({ persistencePath: path });
+      store1.set({ rateLimitType: 'five_hour', utilization: 0.5, status: 'allowed' });
+      store1.set({ rateLimitType: 'seven_day', status: 'rejected', resetsAt: FIXED_NOW + 60_000 });
+
+      const store2 = new RateLimitStore({ persistencePath: path });
+      expect(store2.get('five_hour')?.utilization).toBe(0.5);
+      expect(store2.get('five_hour')?.status).toBe('allowed');
+      expect(store2.get('seven_day')?.status).toBe('rejected');
+      expect(store2.get('seven_day')?.resetsAt).toBe(FIXED_NOW + 60_000);
+    } finally {
+      rmSync(path, { force: true });
+    }
+  });
+
+  it('starts empty when no persistence file exists yet', () => {
+    const path = tmpPath('empty');
+    try {
+      rmSync(path, { force: true });
+      const store = new RateLimitStore({ persistencePath: path });
+      expect(store.size).toBe(0);
+      expect(store.get('five_hour')).toBeUndefined();
+    } finally {
+      rmSync(path, { force: true });
+    }
+  });
+
+  it('ignores a corrupt persistence file instead of crashing', () => {
+    const path = tmpPath('corrupt');
+    try {
+      writeFileSync(path, '{ not valid json ', 'utf-8');
+      const store = new RateLimitStore({ persistencePath: path });
+      expect(store.size).toBe(0);
+      expect(store.get('five_hour')).toBeUndefined();
+    } finally {
+      rmSync(path, { force: true });
+    }
   });
 });

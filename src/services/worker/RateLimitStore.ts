@@ -37,9 +37,12 @@
  * users are exempt because they authorized per-call spend.
  */
 
+import { existsSync, readFileSync } from 'fs';
+import { join } from 'path';
 import { SettingsDefaultsManager, type SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
-import { USER_SETTINGS_PATH } from '../../shared/paths.js';
+import { paths, USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { logger } from '../../utils/logger.js';
+import { readJsonFileWithBom, writeJsonFileAtomic } from '../../shared/atomic-json.js';
 import type { ObserverQuotaReason } from '../../shared/observer-health.js';
 
 export type RateLimitWindow =
@@ -115,6 +118,11 @@ export interface RateLimitHealthEntry extends RateLimitEntry {
 
 export type RateLimitBucketKey = RateLimitWindow | 'default';
 
+export interface RateLimitStoreOptions {
+  /** When set, entries are persisted to this file so quota state survives worker restarts. */
+  persistencePath?: string;
+}
+
 export class RateLimitStore {
   private entries = new Map<RateLimitBucketKey, RateLimitEntry>();
   // Telemetry deduplication survives display-only unified-window refreshes.
@@ -123,6 +131,47 @@ export class RateLimitStore {
   // events in the same millisecond would look simultaneous; this keeps them ordered.
   private writeOrder = new Map<RateLimitBucketKey, number>();
   private writeCount = 0;
+  private readonly persistencePath?: string;
+
+  constructor(options: RateLimitStoreOptions = {}) {
+    this.persistencePath = options.persistencePath;
+    if (this.persistencePath && existsSync(this.persistencePath)) {
+      this.loadFromDisk();
+    }
+  }
+
+  private loadFromDisk(): void {
+    try {
+      const raw = readJsonFileWithBom<{
+        entries: Record<string, RateLimitEntry>;
+        rejections: Record<string, RateLimitInfo>;
+      }>(this.persistencePath!);
+      for (const [key, entry] of Object.entries(raw.entries ?? {})) {
+        this.entries.set(key as RateLimitBucketKey, entry);
+        if (entry.status === 'rejected') {
+          this.rejections.set(key as RateLimitBucketKey, entry);
+        }
+      }
+      for (const [key, info] of Object.entries(raw.rejections ?? {})) {
+        this.rejections.set(key as RateLimitBucketKey, info);
+      }
+    } catch {
+      // Best-effort: a corrupt or unreadable persistence file starts empty.
+    }
+  }
+
+  private persistToDisk(): void {
+    if (!this.persistencePath) return;
+    try {
+      const serializable = {
+        entries: Object.fromEntries(this.entries),
+        rejections: Object.fromEntries(this.rejections),
+      };
+      writeJsonFileAtomic(this.persistencePath, serializable);
+    } catch {
+      // Best-effort: persistence failure must not break the worker.
+    }
+  }
 
   /**
    * Record a rate-limit info snapshot. Last-write-wins per bucket key.
@@ -207,6 +256,7 @@ export class RateLimitStore {
     ) {
       this.rejections.delete(key);
     }
+    this.persistToDisk();
     return newRejection;
   }
 
@@ -319,7 +369,9 @@ function isAbsentOrFiniteNumber(value: unknown): boolean {
 }
 
 /** Process-wide singleton. */
-export const globalRateLimitStore = new RateLimitStore();
+export const globalRateLimitStore = new RateLimitStore({
+  persistencePath: join(paths.dataDir(), 'rate-limit-state.json'),
+});
 
 /**
  * Pull the `rate_limit_info` payload out of an SDK stream message, or
