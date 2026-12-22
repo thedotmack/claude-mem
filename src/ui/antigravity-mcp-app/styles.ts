@@ -19,10 +19,13 @@ export const SHARED_APP_CSS = `
   --cmem-accent-fg: #ffffff;
   --cmem-ok: var(--color-text-success, #15803d);
   --cmem-ok-bg: var(--color-background-success, rgba(21, 128, 61, 0.10));
+  --cmem-ok-solid: #ecfdf5;
   --cmem-warn: var(--color-text-warning, #b45309);
   --cmem-warn-bg: var(--color-background-warning, rgba(180, 83, 9, 0.11));
+  --cmem-warn-solid: #fffbeb;
   --cmem-danger: var(--color-text-danger, #dc2626);
   --cmem-danger-bg: var(--color-background-danger, rgba(220, 38, 38, 0.10));
+  --cmem-danger-solid: #fef2f2;
   --cmem-info: var(--color-text-info, #1d4ed8);
   --cmem-info-bg: var(--color-background-info, rgba(29, 78, 216, 0.10));
   --cmem-purple: #7c3aed;
@@ -53,10 +56,13 @@ export const SHARED_APP_CSS = `
     --cmem-accent-fg: #0b1120;
     --cmem-ok: var(--color-text-success, #4ade80);
     --cmem-ok-bg: var(--color-background-success, rgba(74, 222, 128, 0.13));
+    --cmem-ok-solid: #11281d;
     --cmem-warn: var(--color-text-warning, #fbbf24);
     --cmem-warn-bg: var(--color-background-warning, rgba(251, 191, 36, 0.14));
+    --cmem-warn-solid: #2c200b;
     --cmem-danger: var(--color-text-danger, #f87171);
     --cmem-danger-bg: var(--color-background-danger, rgba(248, 113, 113, 0.14));
+    --cmem-danger-solid: #2d1417;
     --cmem-info: var(--color-text-info, #60a5fa);
     --cmem-info-bg: var(--color-background-info, rgba(96, 165, 250, 0.14));
     --cmem-purple: #a78bfa;
@@ -82,10 +88,13 @@ export const SHARED_APP_CSS = `
   --cmem-accent-fg: #0b1120;
   --cmem-ok: var(--color-text-success, #4ade80);
   --cmem-ok-bg: var(--color-background-success, rgba(74, 222, 128, 0.13));
+  --cmem-ok-solid: #11281d;
   --cmem-warn: var(--color-text-warning, #fbbf24);
   --cmem-warn-bg: var(--color-background-warning, rgba(251, 191, 36, 0.14));
+  --cmem-warn-solid: #2c200b;
   --cmem-danger: var(--color-text-danger, #f87171);
   --cmem-danger-bg: var(--color-background-danger, rgba(248, 113, 113, 0.14));
+  --cmem-danger-solid: #2d1417;
   --cmem-info: var(--color-text-info, #60a5fa);
   --cmem-info-bg: var(--color-background-info, rgba(96, 165, 250, 0.14));
   --cmem-purple: #a78bfa;
@@ -724,9 +733,9 @@ input:focus, select:focus, textarea:focus {
   box-shadow: var(--cmem-shadow-hover);
 }
 
-.banner.ok { background: var(--cmem-ok-bg); border-color: transparent; color: var(--cmem-ok); }
-.banner.warn { background: var(--cmem-warn-bg); border-color: transparent; color: var(--cmem-warn); }
-.banner.err { background: var(--cmem-danger-bg); border-color: transparent; color: var(--cmem-danger); }
+.banner.ok { background: var(--cmem-ok-solid); border-color: var(--cmem-ok); color: var(--cmem-ok); }
+.banner.warn { background: var(--cmem-warn-solid); border-color: var(--cmem-warn); color: var(--cmem-warn); }
+.banner.err { background: var(--cmem-danger-solid); border-color: var(--cmem-danger); color: var(--cmem-danger); }
 
 .stat-grid {
   display: grid;
@@ -849,6 +858,161 @@ details.raw-json pre {
   font-weight: 600;
   color: var(--cmem-fg);
   margin-bottom: 4px;
+}
+
+.continuity-hero {
+  background: linear-gradient(135deg, var(--cmem-accent-soft) 0%, var(--cmem-surface) 65%);
+  border: 1px solid var(--cmem-border);
+  border-radius: var(--cmem-radius-lg);
+  padding: 16px 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.continuity-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 680px;
+}
+
+.continuity-title {
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+}
+
+.continuity-desc {
+  font-size: 12.5px;
+  color: var(--cmem-fg-secondary);
+}
+
+.continuity-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.tool-dot-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--cmem-bg);
+  border: 1px solid var(--cmem-border);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--cmem-fg);
+}
+
+.section-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.section-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.section-title {
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.section-sub {
+  font-size: 12px;
+  color: var(--cmem-muted);
+}
+
+.resume-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(380px, 1fr));
+  gap: 12px;
+  align-items: stretch;
+}
+
+.resume-card {
+  background: var(--cmem-surface);
+  border: 1px solid var(--cmem-border-subtle);
+  border-radius: var(--cmem-radius);
+  padding: 13px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: 100%;
+  box-shadow: var(--cmem-shadow);
+}
+
+.resume-card .card-actions,
+.decision-grid .card .card-actions {
+  margin-top: auto;
+}
+
+.resume-card:hover {
+  border-color: var(--cmem-border);
+  box-shadow: var(--cmem-shadow-hover);
+}
+
+.next-step-callout {
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--cmem-bg);
+  border-left: 3px solid var(--cmem-accent);
+  font-size: 12px;
+  color: var(--cmem-fg-secondary);
+  line-height: 1.45;
+}
+
+.next-step-label {
+  font-size: 10.5px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--cmem-accent);
+  display: block;
+  margin-bottom: 2px;
+}
+
+.decision-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(380px, 1fr));
+  gap: 12px;
+  align-items: stretch;
+}
+
+.panel-pulse {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--cmem-surface);
+  border: 1px solid var(--cmem-border-subtle);
+  font-size: 11.5px;
+  color: var(--cmem-fg-secondary);
+}
+
+.file-warning-section {
+  background: var(--cmem-warn-bg);
+  border: 1px solid var(--cmem-border);
+  border-radius: var(--cmem-radius);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .hidden {

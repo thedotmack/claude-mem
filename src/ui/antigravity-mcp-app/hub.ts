@@ -3,6 +3,8 @@ import { SHARED_APP_CSS } from './styles.js';
 
 /**
  * Renders the single-file self-contained HTML for ui://cmem/hub.html (global).
+ * Action-first Briefing Home (Pick up where you left off, Decisions & Preferences,
+ * Cross-Agent Continuity) + full Search & Feed, Work State, TeamBrain, and Worker/Sync tabs.
  */
 export function renderHubHtml(): string {
   return `<!DOCTYPE html>
@@ -26,12 +28,12 @@ export function renderHubHtml(): string {
         </span>
         <div class="brand-text">
           <span class="brand-title">CMEM Memory Hub</span>
-          <span class="brand-subtitle">Cross-agent memory across Antigravity, Claude Code, Codex &amp; Cursor</span>
+          <span class="brand-subtitle">What your agents remember across Antigravity, Claude Code, Codex &amp; Cursor</span>
         </div>
         <span id="hub-health-badge" class="badge"><span class="badge-dot"></span>Connecting…</span>
       </div>
       <div class="toolbar-actions">
-        <button id="hub-save-toggle-btn" class="primary" type="button">+ Save Memory</button>
+        <button id="hub-save-toggle-btn" class="primary" type="button">+ Teach CMEM</button>
         <button id="hub-refresh-btn" type="button">Refresh</button>
       </div>
     </div>
@@ -39,7 +41,8 @@ export function renderHubHtml(): string {
 
   <div class="tabs-wrap">
     <nav class="tabs" role="tablist">
-      <button class="tab-btn active" type="button" data-tab="timeline">Memory Feed <span id="tab-count-timeline" class="tab-count">—</span></button>
+      <button class="tab-btn active" type="button" data-tab="overview">Briefing</button>
+      <button class="tab-btn" type="button" data-tab="timeline">Search &amp; Feed <span id="tab-count-timeline" class="tab-count">—</span></button>
       <button class="tab-btn" type="button" data-tab="workstate">Work State</button>
       <button class="tab-btn" type="button" data-tab="teambrain">TeamBrain <span id="tab-count-teambrain" class="tab-count hidden"></span></button>
       <button class="tab-btn" type="button" data-tab="health">Worker &amp; Sync</button>
@@ -51,23 +54,80 @@ export function renderHubHtml(): string {
 
     <section id="hub-save-drawer" class="save-drawer hidden">
       <div class="card-head">
-        <div class="card-title">Save Durable Memory</div>
+        <div>
+          <div id="hub-save-heading" class="card-title">Teach CMEM Something Durable</div>
+          <div class="brand-subtitle">Saved decisions and preferences carry automatically into future Antigravity, Claude Code &amp; Codex chats</div>
+        </div>
         <button id="hub-save-close-btn" class="ghost" type="button">Close</button>
       </div>
       <div class="controls-grid">
-        <input id="hub-save-title" type="text" placeholder="Short title (e.g., Auth token refresh policy)" />
+        <input id="hub-save-title" type="text" placeholder="Short title (e.g., Always use pnpm and vitest --pool=forks)" />
         <input id="hub-save-project" type="text" placeholder="Project name (optional)" />
       </div>
-      <textarea id="hub-save-text" rows="3" placeholder="Write the decision, preference, or verified fix to remember across future sessions…"></textarea>
+      <textarea id="hub-save-text" rows="3" placeholder="Write the decision, preference, correction, or verified fix you want your agents to remember…"></textarea>
       <div style="display:flex;justify-content:flex-end;gap:8px;">
         <button id="hub-save-cancel-btn" type="button">Cancel</button>
-        <button id="hub-save-submit-btn" class="primary" type="button">Save to CMEM</button>
+        <button id="hub-save-submit-btn" class="primary" type="button">Save Memory</button>
       </div>
     </section>
 
-    <section id="tab-timeline" style="display:flex;flex-direction:column;gap:14px;">
-      <div id="hub-kpi-strip" class="kpi-strip"></div>
+    <!-- TAB 1: ACTIONABLE BRIEFING HOME -->
+    <section id="tab-overview" style="display:flex;flex-direction:column;gap:18px;">
+      <div id="hub-continuity-hero" class="continuity-hero">
+        <div class="continuity-copy">
+          <div class="continuity-title">Your memory follows you across every AI tool</div>
+          <div id="continuity-desc" class="continuity-desc">Loading active cross-agent context…</div>
+          <div id="continuity-tools" class="continuity-tools"></div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button id="hero-search-btn" type="button">Search All Memory</button>
+          <button id="hero-teach-btn" class="primary" type="button">+ Save a Preference</button>
+        </div>
+      </div>
 
+      <div class="section-block">
+        <div class="section-head">
+          <div>
+            <div class="section-title">Pick up where you left off</div>
+            <div class="section-sub">Recent sessions across Antigravity, Claude Code, and Codex with next steps ready to resume</div>
+          </div>
+        </div>
+        <div id="overview-sessions" class="resume-grid">
+          <div class="skeleton"></div>
+          <div class="skeleton"></div>
+        </div>
+      </div>
+
+      <div class="section-block">
+        <div class="section-head">
+          <div>
+            <div class="section-title">Decisions &amp; preferences your agents follow</div>
+            <div class="section-sub">Review what's settled, correct anything outdated, or copy into a permanent project rule</div>
+          </div>
+          <button id="overview-all-decisions-btn" class="ghost" type="button">View all decisions →</button>
+        </div>
+        <div id="overview-decisions" class="decision-grid">
+          <div class="skeleton"></div>
+          <div class="skeleton"></div>
+        </div>
+      </div>
+
+      <div class="section-block">
+        <div class="section-head">
+          <div>
+            <div class="section-title">Recent fixes &amp; discoveries</div>
+            <div class="section-sub">Latest learnings captured automatically so you don't repeat solved bugs</div>
+          </div>
+          <button id="overview-browse-all-btn" class="ghost" type="button">Browse full feed →</button>
+        </div>
+        <div id="overview-recent" class="feed-list">
+          <div class="skeleton"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: FULL SEARCH & MEMORY FEED -->
+    <section id="tab-timeline" class="hidden" style="display:flex;flex-direction:column;gap:14px;">
       <div class="search-panel">
         <div class="search-row">
           <div class="search-input-wrap">
@@ -119,10 +179,10 @@ export function renderHubHtml(): string {
       <div id="hub-results" class="feed-list">
         <div class="skeleton"></div>
         <div class="skeleton"></div>
-        <div class="skeleton"></div>
       </div>
     </section>
 
+    <!-- TAB 3: WORK STATE -->
     <section id="tab-workstate" class="hidden" style="display:flex;flex-direction:column;gap:12px;">
       <div class="card">
         <div class="card-head">
@@ -138,6 +198,7 @@ export function renderHubHtml(): string {
       </div>
     </section>
 
+    <!-- TAB 4: TEAMBRAIN -->
     <section id="tab-teambrain" class="hidden" style="display:flex;flex-direction:column;gap:12px;">
       <div id="teambrain-summary" class="card">
         <div class="card-title">TeamBrain Shared Memory</div>
@@ -147,6 +208,7 @@ export function renderHubHtml(): string {
       <div id="teambrain-list" class="feed-list"></div>
     </section>
 
+    <!-- TAB 5: WORKER & SYNC DIAGNOSTICS -->
     <section id="tab-health" class="hidden" style="display:flex;flex-direction:column;gap:12px;">
       <div id="health-stats-grid" class="stat-grid"></div>
       <div class="card">
@@ -169,7 +231,7 @@ export function renderHubHtml(): string {
   var app = window.CMEM_APP;
   var esc = app.escapeHtml;
   var state = {
-    tab: 'timeline',
+    tab: 'overview',
     loading: true,
     mode: 'worker',
     status: 'connecting',
@@ -178,6 +240,8 @@ export function renderHubHtml(): string {
     observations: [],
     sessions: [],
     prompts: [],
+    recentSessions: [],
+    recentDecisions: [],
     projects: [],
     timeline: null,
     anchor: null,
@@ -194,7 +258,11 @@ export function renderHubHtml(): string {
 
   var badge = document.getElementById('hub-health-badge');
   var banner = document.getElementById('hub-banner');
-  var kpiStrip = document.getElementById('hub-kpi-strip');
+  var continuityDesc = document.getElementById('continuity-desc');
+  var continuityTools = document.getElementById('continuity-tools');
+  var overviewSessionsEl = document.getElementById('overview-sessions');
+  var overviewDecisionsEl = document.getElementById('overview-decisions');
+  var overviewRecentEl = document.getElementById('overview-recent');
   var queryInput = document.getElementById('hub-query');
   var projectSelect = document.getElementById('hub-project');
   var resultsEl = document.getElementById('hub-results');
@@ -213,6 +281,7 @@ export function renderHubHtml(): string {
   var tabCountTimeline = document.getElementById('tab-count-timeline');
   var tabCountTeamBrain = document.getElementById('tab-count-teambrain');
   var saveDrawer = document.getElementById('hub-save-drawer');
+  var saveHeading = document.getElementById('hub-save-heading');
   var saveTitle = document.getElementById('hub-save-title');
   var saveProject = document.getElementById('hub-save-project');
   var saveText = document.getElementById('hub-save-text');
@@ -240,49 +309,6 @@ export function renderHubHtml(): string {
     return m + 'm';
   }
 
-  function formatPlatform(raw) {
-    var p = String(raw || '').toLowerCase();
-    if (!p) return '';
-    if (p.indexOf('antigravity') === 0 || p === 'agy') return 'Antigravity';
-    if (p === 'claude' || p === 'claude-code') return 'Claude Code';
-    if (p === 'codex' || p === 'codex-cli') return 'Codex';
-    if (p === 'cursor') return 'Cursor';
-    if (p === 'opencode') return 'OpenCode';
-    return raw;
-  }
-
-  function typeClass(rawType) {
-    var t = String(rawType || '').toLowerCase();
-    if (t.indexOf('decision') >= 0) return 'type-decision';
-    if (t.indexOf('bug') >= 0 || t.indexOf('fix') >= 0) return 'type-bugfix';
-    if (t.indexOf('change') >= 0) return 'type-change';
-    if (t.indexOf('feature') >= 0) return 'type-feature';
-    if (t.indexOf('refactor') >= 0) return 'type-refactor';
-    if (t.indexOf('warn') >= 0 || t.indexOf('overconf') >= 0 || t.indexOf('alert') >= 0 || t.indexOf('security') >= 0) return 'type-warning';
-    return 'type-discovery';
-  }
-
-  function formatRelativeTime(createdAt, epoch) {
-    var ms = 0;
-    if (typeof epoch === 'number' && isFinite(epoch)) {
-      ms = epoch < 1000000000000 ? epoch * 1000 : epoch;
-    } else if (createdAt) {
-      var parsed = Date.parse(createdAt);
-      if (isFinite(parsed)) ms = parsed;
-    }
-    if (!ms) return createdAt ? String(createdAt) : '';
-    var diffSec = Math.floor((Date.now() - ms) / 1000);
-    if (diffSec < 60) return 'Just now';
-    if (diffSec < 3600) return Math.floor(diffSec / 60) + 'm ago';
-    if (diffSec < 86400) return Math.floor(diffSec / 3600) + 'h ago';
-    if (diffSec < 604800) return Math.floor(diffSec / 86400) + 'd ago';
-    try {
-      return new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-    } catch (_err) {
-      return app.formatEpoch(ms);
-    }
-  }
-
   function showBanner(msg, kind) {
     if (!msg) {
       banner.className = 'banner hidden';
@@ -291,6 +317,30 @@ export function renderHubHtml(): string {
     }
     banner.className = 'banner ' + (kind || '');
     banner.textContent = String(msg);
+  }
+
+  function switchTab(target, skipFetch) {
+    state.tab = target;
+    showBanner('', '');
+    document.querySelectorAll('.tab-btn[data-tab]').forEach(function (b) {
+      b.classList.toggle('active', b.getAttribute('data-tab') === target);
+    });
+    ['overview', 'timeline', 'workstate', 'teambrain', 'health'].forEach(function (id) {
+      document.getElementById('tab-' + id).classList.toggle('hidden', id !== target);
+    });
+    if (!skipFetch && client.hasHost() && (target === 'workstate' || target === 'teambrain' || target === 'health')) {
+      runSearch();
+    }
+  }
+
+  function openTeachDrawer(prefill) {
+    saveHeading.textContent = (prefill && prefill.heading) || 'Teach CMEM Something Durable';
+    saveTitle.value = (prefill && prefill.title) || '';
+    saveProject.value = (prefill && prefill.project) || projectSelect.value || '';
+    saveText.value = (prefill && prefill.text) || '';
+    saveDrawer.classList.remove('hidden');
+    if (prefill && prefill.focusText) saveText.focus();
+    else saveTitle.focus();
   }
 
   function normalizeRow(raw, kind) {
@@ -312,7 +362,7 @@ export function renderHubHtml(): string {
       project: String(raw.project || raw.projectId || ''),
       platform: String(raw.platformSource || raw.platform_source || ''),
       createdAt: createdIso,
-      relativeTime: formatRelativeTime(createdIso, epoch)
+      relativeTime: app.formatRelativeTime(createdIso, epoch)
     };
   }
 
@@ -322,7 +372,7 @@ export function renderHubHtml(): string {
     var dot = '<span class="badge-dot"></span>';
     if (st === 'ok' || st === 'healthy') {
       badge.className = 'badge ok';
-      badge.innerHTML = dot + esc(state.mode === 'server' ? 'Server Connected' : (state.mode === 'cloud' ? 'Cloud Sync Active' : 'Worker Live'));
+      badge.innerHTML = dot + esc(state.sync && state.sync.configured ? 'Synced & Live' : (state.mode === 'cloud' ? 'Cloud Active' : 'Memory Active'));
     } else if (st === 'unavailable' || st === 'unreachable' || st === 'degraded') {
       badge.className = 'badge err';
       badge.innerHTML = dot + esc(st === 'degraded' ? 'Degraded' : 'Offline');
@@ -332,24 +382,134 @@ export function renderHubHtml(): string {
     }
   }
 
-  function renderKpis() {
-    var db = (state.stats && state.stats.database) || {};
-    var wk = (state.stats && state.stats.worker) || {};
+  function renderOverview() {
     var sync = state.sync || {};
-    var obsTotal = db.observations !== undefined ? formatNumber(db.observations) : formatNumber((state.observations || []).length);
-    var sessionsTotal = db.sessions !== undefined ? formatNumber(db.sessions) : '—';
-    var activeSub = wk.activeSessions !== undefined ? wk.activeSessions + ' active right now' : 'Local SQLite store';
-    var dbSize = db.size !== undefined ? formatBytes(db.size) : '—';
-    var uptimeSub = wk.uptime !== undefined ? 'Uptime ' + formatUptime(wk.uptime) : (wk.version ? 'v' + wk.version : 'Ready');
-    var syncVal = sync.configured ? 'Connected' : 'Local Only';
-    var pendingCount = sync.pending && typeof sync.pending.observations === 'number' ? sync.pending.observations : 0;
-    var syncSub = sync.configured ? (pendingCount === 0 ? 'All synced' : pendingCount + ' pending') : 'Opt-in via CMEM Pro';
+    var db = (state.stats && state.stats.database) || {};
+    var platformsSeen = {};
+    []
+      .concat(state.observations || [])
+      .concat(state.recentSessions || [])
+      .concat(state.recentDecisions || [])
+      .forEach(function (r) {
+        var label = app.formatPlatform(r && (r.platform_source || r.platformSource));
+        if (label) platformsSeen[label] = true;
+      });
+    var toolNames = Object.keys(platformsSeen);
+    if (toolNames.length === 0) toolNames = ['Antigravity'];
 
-    kpiStrip.innerHTML =
-      '<div class="kpi-card"><div class="kpi-label">Memories</div><div class="kpi-value">' + esc(obsTotal) + '</div><div class="kpi-sub">Indexed observations</div></div>' +
-      '<div class="kpi-card"><div class="kpi-label">Sessions</div><div class="kpi-value">' + esc(sessionsTotal) + '</div><div class="kpi-sub">' + esc(activeSub) + '</div></div>' +
-      '<div class="kpi-card"><div class="kpi-label">Database</div><div class="kpi-value">' + esc(dbSize) + '</div><div class="kpi-sub">' + esc(uptimeSub) + '</div></div>' +
-      '<div class="kpi-card"><div class="kpi-label">Cloud Sync</div><div class="kpi-value">' + esc(syncVal) + '</div><div class="kpi-sub">' + esc(syncSub) + '</div></div>';
+    var obsCountText = db.observations ? formatNumber(db.observations) + ' memories' : 'Live memory';
+    continuityDesc.textContent = sync.configured
+      ? obsCountText + ' synced automatically across your tools — decisions and fixes carry straight into new Antigravity chats.'
+      : obsCountText + ' stored locally on this machine — enable Cloud Sync anytime to carry context across devices.';
+
+    continuityTools.innerHTML = toolNames.map(function (name) {
+      return '<span class="tool-dot-pill"><span class="badge-dot" style="color:var(--cmem-ok);"></span>' + esc(name) + '</span>';
+    }).concat([
+      '<span class="tool-dot-pill">' + esc(sync.configured ? 'Cloud Sync On' : 'Local-First SQLite') + '</span>'
+    ]).join('');
+
+    if (state.loading) return;
+
+    // 1. Pick up where you left off (Recent Sessions)
+    var sessions = (state.recentSessions || []).slice(0, 4);
+    var canMessage = Boolean(client.getHostCapabilities().message);
+    if (sessions.length === 0) {
+      overviewSessionsEl.innerHTML =
+        '<div class="empty-state"><div class="empty-title">No recent sessions yet</div><div>Start chatting in Antigravity, Claude Code, or Codex — session summaries with next steps will appear here automatically.</div></div>';
+    } else {
+      overviewSessionsEl.innerHTML = sessions.map(function (s, idx) {
+        var req = String(s.request || 'Recent session').trim();
+        var title = req.length > 110 ? req.slice(0, 110).trim() + '…' : req;
+        var completed = s.completed ? String(s.completed).trim() : '';
+        var nextSteps = s.next_steps ? String(s.next_steps).trim() : '';
+        var plat = app.formatPlatform(s.platform_source || s.platformSource);
+        var rel = app.formatRelativeTime(s.created_at, s.created_at_epoch);
+        var proj = s.project || '';
+        return (
+          '<article class="resume-card">' +
+            '<div class="card-meta">' +
+              (plat ? '<span class="pill platform">' + esc(plat) + '</span>' : '') +
+              (proj ? '<button type="button" class="pill clickable" data-filter-project="' + esc(proj) + '">' + esc(proj) + '</button>' : '') +
+              (rel ? '<span>' + esc(rel) + '</span>' : '') +
+            '</div>' +
+            '<div class="card-title">' + esc(title) + '</div>' +
+            (completed ? '<div class="card-subtitle">' + esc(completed.length > 180 ? completed.slice(0, 180).trim() + '…' : completed) + '</div>' : '') +
+            (nextSteps
+              ? '<div class="next-step-callout"><span class="next-step-label">Suggested Next Step</span>' + esc(nextSteps.length > 180 ? nextSteps.slice(0, 180).trim() + '…' : nextSteps) + '</div>'
+              : '') +
+            '<div class="card-actions">' +
+              '<div class="card-actions-left">' +
+                '<button type="button" class="primary" data-resume-idx="' + idx + '">' + (canMessage ? 'Continue in Antigravity' : 'Copy Resume Brief') + '</button>' +
+              '</div>' +
+              '<div class="card-actions-right">' +
+                (proj ? '<button type="button" class="ghost" data-filter-project="' + esc(proj) + '">Project Feed</button>' : '') +
+              '</div>' +
+            '</div>' +
+          '</article>'
+        );
+      }).join('');
+    }
+
+    // 2. Decisions & Preferences your agents follow
+    var decisions = (state.recentDecisions || []).map(function (r) { return normalizeRow(r, 'observation'); }).filter(Boolean).slice(0, 6);
+    if (decisions.length === 0) {
+      overviewDecisionsEl.innerHTML =
+        '<div class="empty-state"><div class="empty-title">No standing decisions captured yet</div><div>Use <strong>+ Teach CMEM</strong> or <code>/remember</code> to save coding conventions and architectural choices.</div></div>';
+    } else {
+      overviewDecisionsEl.innerHTML = decisions.map(function (d) {
+        var plat = app.formatPlatform(d.platform);
+        var desc = d.subtitle || (d.body.length > 180 ? d.body.slice(0, 180).trim() + '…' : d.body);
+        return (
+          '<article class="card obs-card type-decision">' +
+            '<div class="card-head">' +
+              '<div class="card-title">' + esc(d.title) + '</div>' +
+              '<span class="pill type-decision">decision</span>' +
+            '</div>' +
+            (desc ? '<div class="card-subtitle">' + esc(desc) + '</div>' : '') +
+            '<div class="card-meta">' +
+              (plat ? '<span class="pill platform">' + esc(plat) + '</span>' : '') +
+              (d.project ? '<button type="button" class="pill clickable" data-filter-project="' + esc(d.project) + '">' + esc(d.project) + '</button>' : '') +
+              (d.relativeTime ? '<span>' + esc(d.relativeTime) + '</span>' : '') +
+            '</div>' +
+            '<div class="card-actions">' +
+              '<div class="card-actions-left">' +
+                '<button type="button" class="ghost" data-teach-update="' + esc(d.id) + '" data-title="' + esc(d.title) + '" data-project="' + esc(d.project) + '">Correct / Update</button>' +
+                '<button type="button" class="ghost" data-copy-rule="' + esc(d.id) + '" data-title="' + esc(d.title) + '" data-body="' + esc(desc) + '">Copy as Rule</button>' +
+              '</div>' +
+              '<div class="card-actions-right">' +
+                '<button type="button" class="ghost" data-open-in-feed="' + esc(d.id) + '">Timeline</button>' +
+              '</div>' +
+            '</div>' +
+          '</article>'
+        );
+      }).join('');
+    }
+
+    // 3. Recent fixes & discoveries (compact preview of top 4)
+    var recent = (state.observations || []).map(function (r) { return normalizeRow(r, 'observation'); }).filter(Boolean).slice(0, 4);
+    if (recent.length === 0) {
+      overviewRecentEl.innerHTML = '<div class="empty-state">No recent activity yet.</div>';
+    } else {
+      overviewRecentEl.innerHTML = recent.map(function (row) {
+        var tClass = app.typeClass(row.type);
+        var plat = app.formatPlatform(row.platform);
+        return (
+          '<article class="card obs-card ' + tClass + '">' +
+            '<div class="card-head">' +
+              '<div class="card-title">' + esc(row.title) + '</div>' +
+              '<span class="pill ' + tClass + '">' + esc(row.type) + '</span>' +
+            '</div>' +
+            (row.subtitle ? '<div class="card-subtitle">' + esc(row.subtitle) + '</div>' : '') +
+            '<div class="card-meta">' +
+              (plat ? '<span class="pill platform">' + esc(plat) + '</span>' : '') +
+              (row.project ? '<button type="button" class="pill clickable" data-filter-project="' + esc(row.project) + '">' + esc(row.project) + '</button>' : '') +
+              (row.relativeTime ? '<span>' + esc(row.relativeTime) + '</span>' : '') +
+              '<span class="obs-id">#' + esc(row.id) + '</span>' +
+            '</div>' +
+          '</article>'
+        );
+      }).join('');
+    }
   }
 
   function renderProjects() {
@@ -393,7 +553,7 @@ export function renderHubHtml(): string {
           '<div class="timeline-node' + (isAnchor ? ' anchor' : '') + '">' +
             '<div style="display:flex;justify-content:space-between;gap:8px;align-items:center;">' +
               '<strong>' + esc(r.title) + '</strong>' +
-              '<span class="pill ' + typeClass(r.type) + '">' + esc(r.type) + '</span>' +
+              '<span class="pill ' + app.typeClass(r.type) + '">' + esc(r.type) + '</span>' +
             '</div>' +
             '<div class="card-meta" style="margin-top:3px;">' +
               '<span class="obs-id">#' + esc(r.id) + '</span>' +
@@ -435,7 +595,7 @@ export function renderHubHtml(): string {
 
     if (state.loading) {
       resultsSummary.textContent = 'Loading memories…';
-      resultsEl.innerHTML = '<div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>';
+      resultsEl.innerHTML = '<div class="skeleton"></div><div class="skeleton"></div>';
       return;
     }
 
@@ -445,39 +605,31 @@ export function renderHubHtml(): string {
       .concat((state.prompts || []).map(function (r) { return normalizeRow(r, 'prompt'); }))
       .filter(Boolean);
 
-    var filtered = rows.filter(function (row) {
-      if (state.typeFilter !== 'all') {
-        var t = row.type.toLowerCase();
-        if (t.indexOf(state.typeFilter) < 0) return false;
-      }
-      return true;
-    });
-
-    tabCountTimeline.textContent = String(filtered.length);
-    resultsSummary.textContent = 'Showing ' + filtered.length + ' ' + (filtered.length === 1 ? 'memory' : 'memories') + (queryInput.value.trim() ? ' for "' + queryInput.value.trim() + '"' : '');
+    tabCountTimeline.textContent = String(rows.length);
+    resultsSummary.textContent = 'Showing ' + rows.length + ' ' + (rows.length === 1 ? 'memory' : 'memories') + (queryInput.value.trim() ? ' for "' + queryInput.value.trim() + '"' : '');
 
     var activeParts = [];
-    if (state.platformFilter !== 'all') activeParts.push(formatPlatform(state.platformFilter));
+    if (state.platformFilter !== 'all') activeParts.push(app.formatPlatform(state.platformFilter));
     if (state.typeFilter !== 'all') activeParts.push(state.typeFilter);
     if (projectSelect.value) activeParts.push(projectSelect.value);
     activeFiltersEl.textContent = activeParts.length ? 'Filtered by: ' + activeParts.join(' · ') : '';
 
-    if (filtered.length === 0) {
+    if (rows.length === 0) {
       resultsEl.innerHTML =
         '<div class="empty-state">' +
           '<div class="empty-title">No matching memories</div>' +
-          '<div>Try broadening your search query, clearing a filter chip, or saving a new durable memory.</div>' +
+          '<div>Try broadening your search query, clearing a filter chip, or clicking + Teach CMEM.</div>' +
         '</div>';
       return;
     }
 
     var canAttach = Boolean(client.getHostCapabilities().updateModelContext);
 
-    resultsEl.innerHTML = filtered.map(function (row) {
+    resultsEl.innerHTML = rows.map(function (row) {
       var key = row.kind + ':' + String(row.id);
       var detail = state.detailsById[key];
-      var tClass = typeClass(row.type);
-      var platformLabel = formatPlatform(row.platform);
+      var tClass = app.typeClass(row.type);
+      var platformLabel = app.formatPlatform(row.platform);
       var snippet = row.body && row.body !== row.subtitle
         ? (row.body.length > 260 ? row.body.slice(0, 260).trim() + '…' : row.body)
         : '';
@@ -487,8 +639,9 @@ export function renderHubHtml(): string {
       if (row.kind === 'observation' && row.id !== undefined) {
         leftActions.push('<button type="button" class="ghost" data-action="inspect" data-id="' + esc(row.id) + '" data-kind="' + esc(row.kind) + '">' + (detail ? 'Hide Details' : 'Inspect') + '</button>');
         leftActions.push('<button type="button" class="ghost" data-action="timeline" data-id="' + esc(row.id) + '">Timeline</button>');
+        leftActions.push('<button type="button" class="ghost" data-teach-update="' + esc(row.id) + '" data-title="' + esc(row.title) + '" data-project="' + esc(row.project) + '">Correct</button>');
         if (canAttach) {
-          leftActions.push('<button type="button" class="ghost" data-action="attach" data-id="' + esc(row.id) + '" data-kind="' + esc(row.kind) + '">Attach to Chat</button>');
+          leftActions.push('<button type="button" class="ghost" data-action="attach" data-id="' + esc(row.id) + '" data-kind="' + esc(row.kind) + '">Attach</button>');
         }
         if (state.canForget) {
           if (state.confirmForgetId === String(row.id)) {
@@ -644,6 +797,12 @@ export function renderHubHtml(): string {
       if (Array.isArray(payload.sessions)) state.sessions = payload.sessions;
       if (Array.isArray(payload.prompts)) state.prompts = payload.prompts;
     }
+    if (Array.isArray(payload.recentSessions) && payload.recentSessions.length > 0) {
+      state.recentSessions = payload.recentSessions;
+    }
+    if (Array.isArray(payload.recentDecisions) && payload.recentDecisions.length > 0) {
+      state.recentDecisions = payload.recentDecisions;
+    }
     if (payload.timeline !== undefined) state.timeline = payload.timeline;
     if (payload.anchor !== undefined) state.anchor = payload.anchor;
     if (payload.workState !== undefined && payload.workState !== null) state.workState = payload.workState;
@@ -656,7 +815,7 @@ export function renderHubHtml(): string {
     if (payload.reason && payload.status === 'unavailable') showBanner(payload.reason, 'warn');
 
     renderBadge();
-    renderKpis();
+    renderOverview();
     renderProjects();
     renderTimeline();
     renderWorkState();
@@ -674,6 +833,7 @@ export function renderHubHtml(): string {
       else if (res && res.isError && res.text) {
         state.loading = false;
         showBanner(res.text, 'err');
+        renderOverview();
         renderTimeline();
       }
     }
@@ -720,18 +880,46 @@ export function renderHubHtml(): string {
     });
   }
 
+  function filterByProjectAndOpenFeed(proj) {
+    if (!proj) return;
+    var found = false;
+    for (var i = 0; i < projectSelect.options.length; i++) {
+      if (projectSelect.options[i].value === proj) { found = true; break; }
+    }
+    if (!found) {
+      var opt = document.createElement('option');
+      opt.value = proj;
+      opt.textContent = proj;
+      projectSelect.appendChild(opt);
+    }
+    projectSelect.value = proj;
+    switchTab('timeline', true);
+    runSearch();
+  }
+
   document.querySelectorAll('.tab-btn[data-tab]').forEach(function (btn) {
     btn.addEventListener('click', function () {
-      var target = btn.getAttribute('data-tab');
-      state.tab = target;
-      document.querySelectorAll('.tab-btn[data-tab]').forEach(function (b) {
-        b.classList.toggle('active', b.getAttribute('data-tab') === target);
-      });
-      ['timeline', 'workstate', 'teambrain', 'health'].forEach(function (id) {
-        document.getElementById('tab-' + id).classList.toggle('hidden', id !== target);
-      });
-      if (client.hasHost()) runSearch();
+      switchTab(btn.getAttribute('data-tab'));
     });
+  });
+
+  document.getElementById('hero-search-btn').addEventListener('click', function () {
+    switchTab('timeline', true);
+    queryInput.focus();
+  });
+  document.getElementById('hero-teach-btn').addEventListener('click', function () {
+    openTeachDrawer();
+  });
+  document.getElementById('overview-all-decisions-btn').addEventListener('click', function () {
+    state.typeFilter = 'decision';
+    document.querySelectorAll('.chip[data-type]').forEach(function (c) {
+      c.classList.toggle('active', c.getAttribute('data-type') === 'decision');
+    });
+    switchTab('timeline', true);
+    runSearch();
+  });
+  document.getElementById('overview-browse-all-btn').addEventListener('click', function () {
+    switchTab('timeline', true);
   });
 
   document.querySelectorAll('.chip[data-platform]').forEach(function (chip) {
@@ -754,24 +942,76 @@ export function renderHubHtml(): string {
     });
   });
 
-  resultsEl.addEventListener('click', function (ev) {
+  document.querySelector('main.content').addEventListener('click', function (ev) {
+    var openFileBtn = ev.target && ev.target.closest ? ev.target.closest('button[data-open-file]') : null;
+    if (openFileBtn) {
+      var fp = openFileBtn.getAttribute('data-open-file');
+      client.openFile(fp).catch(function () {
+        app.copyText(fp).then(function () { showBanner('Copied file path: ' + fp, 'ok'); });
+      });
+      return;
+    }
+
+    var resumeBtn = ev.target && ev.target.closest ? ev.target.closest('button[data-resume-idx]') : null;
+    if (resumeBtn) {
+      var idx = Number(resumeBtn.getAttribute('data-resume-idx'));
+      var s = (state.recentSessions || [])[idx];
+      if (!s) return;
+      var plat = app.formatPlatform(s.platform_source || s.platformSource) || 'a prior session';
+      var promptText = 'Continue where we left off from ' + plat +
+        (s.project ? ' on project "' + s.project + '"' : '') + ':\\n\\n' +
+        'Goal: ' + (s.request || '') + '\\n' +
+        (s.completed ? 'Already done: ' + s.completed + '\\n' : '') +
+        (s.next_steps ? 'Next step: ' + s.next_steps + '\\n' : '') +
+        '\\nUse CMEM search if you need additional details from session #' + (s.id || '') + '.';
+      if (client.getHostCapabilities().message) {
+        client.sendMessage(promptText, { target: 'new' }).then(function () {
+          showBanner('Started a new Antigravity chat briefed with session #' + (s.id || '') + '.', 'ok');
+        }).catch(function () {
+          app.copyText(promptText).then(function () { showBanner('Copied resume brief — paste it into any Antigravity chat.', 'ok'); });
+        });
+      } else {
+        app.copyText(promptText).then(function () {
+          showBanner('Copied resume brief — paste it into any Antigravity chat to pick up right where you left off.', 'ok');
+        });
+      }
+      return;
+    }
+
+    var teachBtn = ev.target && ev.target.closest ? ev.target.closest('button[data-teach-update]') : null;
+    if (teachBtn) {
+      var tid = teachBtn.getAttribute('data-teach-update');
+      openTeachDrawer({
+        heading: 'Correct or Update Memory #' + tid,
+        title: 'Update: ' + (teachBtn.getAttribute('data-title') || ''),
+        project: teachBtn.getAttribute('data-project') || '',
+        text: 'Supersedes #' + tid + ': ',
+        focusText: true
+      });
+      return;
+    }
+
+    var ruleBtn = ev.target && ev.target.closest ? ev.target.closest('button[data-copy-rule]') : null;
+    if (ruleBtn) {
+      var ruleText = '/learn ' + (ruleBtn.getAttribute('data-title') || '') + (ruleBtn.getAttribute('data-body') ? ' — ' + ruleBtn.getAttribute('data-body') : '');
+      app.copyText(ruleText).then(function () {
+        showBanner('Copied /learn rule command — paste into chat to make this a permanent workspace rule.', 'ok');
+      });
+      return;
+    }
+
+    var openFeedBtn = ev.target && ev.target.closest ? ev.target.closest('button[data-open-in-feed]') : null;
+    if (openFeedBtn) {
+      var oid = openFeedBtn.getAttribute('data-open-in-feed');
+      state.anchor = oid;
+      switchTab('timeline', true);
+      runSearch({ anchor: /^[1-9]\\d*$/.test(oid) ? Number(oid) : oid });
+      return;
+    }
+
     var projChip = ev.target && ev.target.closest ? ev.target.closest('button[data-filter-project]') : null;
     if (projChip) {
-      var proj = projChip.getAttribute('data-filter-project') || '';
-      if (proj) {
-        var found = false;
-        for (var i = 0; i < projectSelect.options.length; i++) {
-          if (projectSelect.options[i].value === proj) { found = true; break; }
-        }
-        if (!found) {
-          var opt = document.createElement('option');
-          opt.value = proj;
-          opt.textContent = proj;
-          projectSelect.appendChild(opt);
-        }
-        projectSelect.value = proj;
-        runSearch();
-      }
+      filterByProjectAndOpenFeed(projChip.getAttribute('data-filter-project') || '');
       return;
     }
 
@@ -807,7 +1047,7 @@ export function renderHubHtml(): string {
 
     if (action === 'attach') {
       var text = state.detailTextById[key] || ('[CMEM #' + id + ']');
-      client.updateModelContext(text).then(function () {
+      client.updateModelContext(text, 'CMEM #' + id).then(function () {
         showBanner('Attached record #' + id + ' to prompt context.', 'ok');
       }).catch(function (err) {
         showBanner(err.message, 'err');
@@ -854,11 +1094,8 @@ export function renderHubHtml(): string {
     saveDrawer.classList.add('hidden');
   }
   document.getElementById('hub-save-toggle-btn').addEventListener('click', function () {
-    saveDrawer.classList.toggle('hidden');
-    if (!saveDrawer.classList.contains('hidden')) {
-      if (!saveProject.value && projectSelect.value) saveProject.value = projectSelect.value;
-      saveTitle.focus();
-    }
+    if (saveDrawer.classList.contains('hidden')) openTeachDrawer();
+    else closeSaveDrawer();
   });
   document.getElementById('hub-save-close-btn').addEventListener('click', closeSaveDrawer);
   document.getElementById('hub-save-cancel-btn').addEventListener('click', closeSaveDrawer);
@@ -867,7 +1104,7 @@ export function renderHubHtml(): string {
     var title = saveTitle.value.trim();
     var proj = saveProject.value.trim();
     if (!text) {
-      showBanner('Enter memory text before saving.', 'warn');
+      showBanner('Enter what you want CMEM to remember before saving.', 'warn');
       return;
     }
     client.callServerTool('save_memory', {
@@ -882,7 +1119,7 @@ export function renderHubHtml(): string {
       saveTitle.value = '';
       saveText.value = '';
       closeSaveDrawer();
-      showBanner('Saved durable memory to CMEM.', 'ok');
+      showBanner('Saved — your agents will remember this across future chats.', 'ok');
       runSearch();
     }).catch(function (err) {
       showBanner(err.message, 'err');
@@ -912,7 +1149,7 @@ export function renderHubHtml(): string {
     state.loading = false;
     state.status = 'unavailable';
     renderBadge();
-    renderKpis();
+    renderOverview();
     renderTimeline();
     showBanner((err && err.message) || 'Unable to connect to Antigravity MCP App host', 'err');
   });

@@ -3,6 +3,8 @@ import { SHARED_APP_CSS } from './styles.js';
 
 /**
  * Renders the single-file self-contained HTML for ui://cmem/panel.html (aux_pane).
+ * Designed as a focused in-chat co-pilot: active context for this conversation,
+ * file warnings, one-click labeled Add to Chat pills, clickable File chips, and fast Teach/Correct.
  */
 export function renderPanelHtml(): string {
   return `<!DOCTYPE html>
@@ -17,46 +19,57 @@ export function renderPanelHtml(): string {
 <div class="app-shell">
   <header class="topbar">
     <div class="brand">
-      <span class="brand-title">CMEM Panel</span>
-      <span id="health-badge" class="badge">Connecting…</span>
+      <span class="brand-mark" aria-hidden="true">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 2a7 7 0 0 0-7 7c0 2.6 1.4 4.8 3.5 6v2.5A2.5 2.5 0 0 0 11 20h2a2.5 2.5 0 0 0 2.5-2.5V15c2.1-1.2 3.5-3.4 3.5-6a7 7 0 0 0-7-7z"/>
+          <path d="M9.5 22h5"/>
+        </svg>
+      </span>
+      <div class="brand-text">
+        <span class="brand-title">CMEM Co-Pilot</span>
+      </div>
+      <span id="health-badge" class="badge"><span class="badge-dot"></span>Connecting…</span>
     </div>
     <div class="toolbar-actions">
-      <button id="pin-toggle-btn" type="button" title="Save durable memory">+ Save</button>
-      <button id="refresh-btn" type="button" title="Refresh observations">Refresh</button>
-      <button id="pane-toggle-btn" type="button" title="Toggle auxiliary pane">Pane</button>
+      <button id="pin-toggle-btn" class="primary" type="button">+ Teach</button>
+      <button id="refresh-btn" type="button" title="Refresh active memories">Refresh</button>
     </div>
   </header>
 
-  <main class="content">
-    <section class="controls-grid">
-      <input id="project-input" type="text" placeholder="Project filter…" aria-label="Project filter" />
-      <input id="query-input" type="search" placeholder="Filter observations…" aria-label="Query filter" />
-    </section>
-
-    <section id="save-drawer" class="card hidden">
-      <div class="card-title">Save Durable Memory</div>
-      <input id="save-title" type="text" placeholder="Concise title (optional)" />
-      <textarea id="save-text" rows="3" placeholder="Preference, architectural decision, or verified fix (no secrets)…"></textarea>
-      <div class="card-actions">
-        <button id="save-submit-btn" class="primary" type="button">Save Memory</button>
-        <button id="save-cancel-btn" type="button">Cancel</button>
-      </div>
-    </section>
-
+  <main class="content" style="padding:12px;">
     <div id="status-banner" class="banner hidden"></div>
 
-    <section id="file-triggers-section" class="hidden">
-      <div class="card-meta" style="margin-bottom:4px;"><strong>File-Context Triggers</strong></div>
-      <div id="file-triggers-list" style="display:flex;flex-direction:column;gap:6px;"></div>
+    <section id="save-drawer" class="save-drawer hidden">
+      <div class="card-head">
+        <div id="save-drawer-title" class="card-title">Teach CMEM for Future Chats</div>
+        <button id="save-cancel-btn" class="ghost" type="button">Close</button>
+      </div>
+      <input id="save-title" type="text" placeholder="Short title (e.g., Preferred test command)" />
+      <textarea id="save-text" rows="3" placeholder="Write the decision, preference, or fix to remember…"></textarea>
+      <div style="display:flex;justify-content:flex-end;gap:6px;">
+        <button id="save-submit-btn" class="primary" type="button">Save Memory</button>
+      </div>
     </section>
 
-    <section>
-      <div class="card-meta" style="margin-bottom:6px;justify-content:space-between;">
-        <span><strong>Session &amp; Project Observations</strong></span>
-        <span id="obs-count" class="mono">0</span>
-      </div>
-      <div id="observations-list" style="display:flex;flex-direction:column;gap:8px;"></div>
+    <div id="panel-pulse" class="panel-pulse">
+      <span id="panel-pulse-text">Loading active memories for this chat…</span>
+      <span id="obs-count" class="tab-count">0</span>
+    </div>
+
+    <div class="controls-grid">
+      <input id="query-input" type="search" placeholder="Filter memories…" aria-label="Search memories" />
+      <input id="project-input" type="text" placeholder="Project scope" aria-label="Project filter" />
+    </div>
+
+    <section id="file-triggers-section" class="file-warning-section hidden">
+      <div class="card-title" style="color:var(--cmem-warn);">Prior History on Active File</div>
+      <div id="file-triggers-list" class="feed-list"></div>
     </section>
+
+    <div id="observations-list" class="feed-list">
+      <div class="skeleton"></div>
+      <div class="skeleton"></div>
+    </div>
   </main>
 </div>
 
@@ -68,7 +81,9 @@ export function renderPanelHtml(): string {
   var app = window.CMEM_APP;
   var esc = app.escapeHtml;
   var state = {
+    loading: true,
     mode: 'worker',
+    status: 'connecting',
     project: '',
     query: '',
     filePath: '',
@@ -79,100 +94,144 @@ export function renderPanelHtml(): string {
     sync: null,
     canForget: true,
     detailsById: {},
-    detailTextById: {}
+    detailTextById: {},
+    confirmForgetId: null
   };
 
   var healthBadge = document.getElementById('health-badge');
+  var statusBanner = document.getElementById('status-banner');
+  var pulseText = document.getElementById('panel-pulse-text');
   var projectInput = document.getElementById('project-input');
   var queryInput = document.getElementById('query-input');
-  var statusBanner = document.getElementById('status-banner');
   var obsList = document.getElementById('observations-list');
   var obsCount = document.getElementById('obs-count');
   var fileSection = document.getElementById('file-triggers-section');
   var fileList = document.getElementById('file-triggers-list');
   var saveDrawer = document.getElementById('save-drawer');
+  var saveDrawerTitle = document.getElementById('save-drawer-title');
   var saveTitle = document.getElementById('save-title');
   var saveText = document.getElementById('save-text');
 
-  function showBanner(msg, kind) {
-    if (!msg) {
+  function showBanner(message, kind) {
+    if (!message) {
       statusBanner.className = 'banner hidden';
       statusBanner.textContent = '';
       return;
     }
     statusBanner.className = 'banner ' + (kind || '');
-    statusBanner.textContent = String(msg);
+    statusBanner.textContent = String(message);
   }
 
   function normalizeItem(raw) {
     if (!raw || typeof raw !== 'object') return null;
     var meta = raw.metadata && typeof raw.metadata === 'object' ? raw.metadata : {};
-    var id = raw.id !== undefined ? raw.id : raw.observation_id;
+    var id = raw.id !== undefined ? raw.id : (raw.observation_id !== undefined ? raw.observation_id : raw.memoryId);
     var title = raw.title || meta.title || raw.request || ('Observation #' + (id !== undefined ? id : '?'));
-    var body = raw.narrative || raw.text || raw.content || raw.subtitle || '';
+    var subtitle = raw.subtitle || meta.subtitle || '';
+    var body = raw.narrative || raw.text || raw.content || '';
+    var type = raw.type || raw.kind || meta.type || 'observation';
+    var project = raw.project || raw.projectId || meta.project || '';
+    var platform = raw.platformSource || raw.platform_source || meta.platformSource || '';
+    var epoch = raw.created_at_epoch || raw.createdAtEpoch;
+    var createdAt = raw.created_at ? String(raw.created_at) : app.formatEpoch(epoch);
     return {
       id: id,
       title: String(title),
+      subtitle: subtitle ? String(subtitle) : '',
       body: String(body),
-      type: String(raw.type || raw.kind || 'observation'),
-      project: String(raw.project || raw.projectId || ''),
-      platform: String(raw.platformSource || raw.platform_source || ''),
-      createdAt: raw.created_at ? String(raw.created_at) : app.formatEpoch(raw.created_at_epoch || raw.createdAtEpoch),
-      files: raw.files_modified || raw.files_read || null
+      type: String(type),
+      project: String(project),
+      platform: String(platform),
+      createdAt: createdAt,
+      relativeTime: app.formatRelativeTime(createdAt, epoch)
     };
   }
 
   function renderHealth() {
     var h = state.health || {};
-    var status = h.status || state.status || 'unknown';
-    if (status === 'ok' || status === 'healthy') {
-      var label = state.mode === 'server' ? 'Server OK' : (state.mode === 'cloud' ? 'Cloud OK' : 'Worker OK');
+    var st = h.status || state.status || 'unknown';
+    var dot = '<span class="badge-dot"></span>';
+    if (st === 'ok' || st === 'healthy') {
       healthBadge.className = 'badge ok';
-      healthBadge.textContent = label;
-    } else if (status === 'unavailable' || status === 'unreachable' || status === 'degraded') {
+      healthBadge.innerHTML = dot + esc(state.sync && state.sync.configured ? 'Synced' : 'Live');
+    } else if (st === 'unavailable' || st === 'unreachable' || st === 'degraded') {
       healthBadge.className = 'badge err';
-      healthBadge.textContent = status === 'degraded' ? 'Degraded' : 'Offline';
+      healthBadge.innerHTML = dot + esc(st === 'degraded' ? 'Degraded' : 'Offline');
     } else {
       healthBadge.className = 'badge warn';
-      healthBadge.textContent = String(status);
+      healthBadge.innerHTML = dot + esc(String(st));
     }
   }
 
   function renderObservations() {
-    var items = (state.observations || []).map(normalizeItem).filter(Boolean);
-    obsCount.textContent = String(items.length);
-    if (items.length === 0) {
-      obsList.innerHTML = '<div class="empty-state">No observations found for this scope yet.</div>';
+    if (state.loading) {
+      obsList.innerHTML = '<div class="skeleton"></div><div class="skeleton"></div>';
       return;
     }
+    var items = (state.observations || []).map(normalizeItem).filter(Boolean);
+    obsCount.textContent = String(items.length);
+
+    var platforms = {};
+    items.forEach(function (it) {
+      var p = app.formatPlatform(it.platform);
+      if (p) platforms[p] = true;
+    });
+    var pList = Object.keys(platforms);
+    pulseText.textContent = items.length > 0
+      ? ('Ready to attach · ' + (pList.length ? pList.join(' + ') : 'Active session'))
+      : 'No matching memories for this filter';
+
+    if (items.length === 0) {
+      obsList.innerHTML =
+        '<div class="empty-state">' +
+          '<div class="empty-title">Nothing matched</div>' +
+          '<div>Clear your filter or click <strong>+ Teach</strong> to save a note for future chats.</div>' +
+        '</div>';
+      return;
+    }
+
     obsList.innerHTML = items.map(function (item) {
-      var key = String(item.id);
+      var key = String(item.id !== undefined ? item.id : item.title);
       var detail = state.detailsById[key];
-      var snippet = item.body.length > 260 ? item.body.slice(0, 260) + '…' : item.body;
-      var forgetBtn = state.canForget && item.id !== undefined
-        ? '<button type="button" class="ghost danger" data-action="forget" data-id="' + esc(key) + '">Forget</button>'
+      var tClass = app.typeClass(item.type);
+      var plat = app.formatPlatform(item.platform);
+      var snippet = item.body && item.body !== item.subtitle
+        ? (item.body.length > 180 ? item.body.slice(0, 180).trim() + '…' : item.body)
         : '';
+
+      var rightActions = '';
+      if (state.canForget && item.id !== undefined) {
+        if (state.confirmForgetId === key) {
+          rightActions =
+            '<button type="button" class="danger" data-action="forget-confirm" data-id="' + esc(key) + '">Delete</button>' +
+            '<button type="button" class="ghost" data-action="forget-cancel" data-id="' + esc(key) + '">Cancel</button>';
+        } else {
+          rightActions = '<button type="button" class="ghost danger" data-action="forget" data-id="' + esc(key) + '">Forget</button>';
+        }
+      }
+
       return (
-        '<article class="card obs-card" data-obs-id="' + esc(key) + '">' +
+        '<article class="card obs-card ' + tClass + '" data-obs-id="' + esc(key) + '">' +
           '<div class="card-head">' +
             '<div class="card-title">' + esc(item.title) + '</div>' +
-            '<span class="pill">' + esc(item.type) + '</span>' +
+            '<span class="pill ' + tClass + '">' + esc(item.type) + '</span>' +
           '</div>' +
+          (item.subtitle ? '<div class="card-subtitle">' + esc(item.subtitle) + '</div>' : '') +
           '<div class="card-meta">' +
+            (plat ? '<span class="pill platform">' + esc(plat) + '</span>' : '') +
             (item.project ? '<span class="pill">' + esc(item.project) + '</span>' : '') +
-            (item.platform ? '<span class="pill platform">' + esc(item.platform) + '</span>' : '') +
-            (item.createdAt ? '<span>' + esc(item.createdAt) + '</span>' : '') +
+            (item.relativeTime ? '<span title="' + esc(item.createdAt) + '">' + esc(item.relativeTime) + '</span>' : '') +
             '<span class="obs-id">#' + esc(key) + '</span>' +
           '</div>' +
           (snippet && !detail ? '<div class="card-body">' + esc(snippet) + '</div>' : '') +
           (detail ? detail : '') +
           '<div class="card-actions">' +
             '<div class="card-actions-left">' +
-              '<button type="button" class="ghost" data-action="inspect" data-id="' + esc(key) + '">' + (detail ? 'Hide Details' : 'Inspect') + '</button>' +
-              '<button type="button" class="ghost" data-action="attach" data-id="' + esc(key) + '">Attach</button>' +
-              '<button type="button" class="ghost" data-action="pin" data-id="' + esc(key) + '">Pin</button>' +
+              '<button type="button" class="primary" style="padding:4px 9px;font-size:11.5px;" data-action="attach" data-id="' + esc(key) + '">+ Add to Chat</button>' +
+              '<button type="button" class="ghost" data-action="inspect" data-id="' + esc(key) + '">' + (detail ? 'Hide' : 'Inspect') + '</button>' +
+              '<button type="button" class="ghost" data-action="pin" data-id="' + esc(key) + '">Correct</button>' +
             '</div>' +
-            '<div class="card-actions-right">' + forgetBtn + '</div>' +
+            '<div class="card-actions-right">' + rightActions + '</div>' +
           '</div>' +
         '</article>'
       );
@@ -182,16 +241,16 @@ export function renderPanelHtml(): string {
   function renderFileTriggers() {
     var matches = (state.fileMatches || []).map(normalizeItem).filter(Boolean);
     if (matches.length === 0) {
-      fileSection.className = 'hidden';
+      fileSection.classList.add('hidden');
       fileList.innerHTML = '';
       return;
     }
-    fileSection.className = '';
+    fileSection.classList.remove('hidden');
     fileList.innerHTML = matches.map(function (m) {
       return (
         '<div class="card">' +
-          '<div class="card-title">#' + esc(m.id) + ' · ' + esc(m.title) + '</div>' +
-          (m.body ? '<div class="card-body">' + esc(m.body.slice(0, 180)) + '</div>' : '') +
+          '<div class="card-title">' + esc(m.title) + '</div>' +
+          (m.subtitle || m.body ? '<div class="card-subtitle">' + esc((m.subtitle || m.body).slice(0, 160)) + '</div>' : '') +
         '</div>'
       );
     }).join('');
@@ -199,6 +258,7 @@ export function renderPanelHtml(): string {
 
   function applyStatePayload(payload) {
     if (!payload || typeof payload !== 'object') return;
+    state.loading = false;
     if (payload.mode) state.mode = payload.mode;
     if (payload.status) state.status = payload.status;
     if (typeof payload.project === 'string' && !projectInput.value) {
@@ -227,7 +287,11 @@ export function renderPanelHtml(): string {
     onToolResult: function (res) {
       receivedToolResult = true;
       if (res && res.data) applyStatePayload(res.data);
-      else if (res && res.isError && res.text) showBanner(res.text, 'err');
+      else if (res && res.isError && res.text) {
+        state.loading = false;
+        showBanner(res.text, 'err');
+        renderObservations();
+      }
     }
   });
 
@@ -241,12 +305,16 @@ export function renderPanelHtml(): string {
     showBanner('', '');
     return client.callServerTool('cmem_ui_panel_state', args).then(function (res) {
       if (res.isError) {
+        state.loading = false;
         showBanner(res.text || 'Failed to load panel state', 'err');
+        renderObservations();
         return;
       }
       if (res.data) applyStatePayload(res.data);
     }).catch(function (err) {
-      showBanner(err.message || 'Unable to reach CMEM MCP server', 'err');
+      state.loading = false;
+      showBanner((err && err.message) || 'Unable to reach CMEM MCP server', 'err');
+      renderObservations();
     });
   }
 
@@ -259,6 +327,17 @@ export function renderPanelHtml(): string {
   }
 
   obsList.addEventListener('click', function (ev) {
+    var openFileBtn = ev.target && ev.target.closest ? ev.target.closest('button[data-open-file]') : null;
+    if (openFileBtn) {
+      var fp = openFileBtn.getAttribute('data-open-file');
+      client.openFile(fp).then(function () {
+        showBanner('Opened ' + fp.split('/').slice(-1)[0] + ' in side pane.', 'ok');
+      }).catch(function () {
+        app.copyText(fp).then(function () { showBanner('Copied path: ' + fp, 'ok'); });
+      });
+      return;
+    }
+
     var btn = ev.target && ev.target.closest ? ev.target.closest('button[data-action]') : null;
     if (!btn) return;
     var action = btn.getAttribute('data-action');
@@ -289,10 +368,12 @@ export function renderPanelHtml(): string {
 
     if (action === 'attach') {
       var item = findItemById(id);
-      var detailText = state.detailTextById[id] || (item ? item.body : '');
+      var detailText = state.detailTextById[id] || (item ? (item.subtitle || item.body) : '');
       var block = '[CMEM #' + id + '] ' + (item ? item.title : '') + (detailText ? '\\n' + detailText : '');
-      client.updateModelContext(block).then(function () {
-        showBanner('Attached observation #' + id + ' to prompt context.', 'ok');
+      var pillLabel = 'CMEM: ' + (item ? item.title : '#' + id);
+      var shortTitle = item ? (item.title.length > 48 ? item.title.slice(0, 48).trim() + '…' : item.title) : ('#' + id);
+      client.updateModelContext(block, pillLabel, item ? item.subtitle : '').then(function () {
+        showBanner('Added "' + shortTitle + '" to your next chat message.', 'ok');
       }).catch(function (err) {
         showBanner(err.message, 'err');
       });
@@ -301,19 +382,33 @@ export function renderPanelHtml(): string {
 
     if (action === 'pin') {
       var pinItem = findItemById(id);
+      saveDrawerTitle.textContent = 'Correct or Update #' + id;
       saveDrawer.classList.remove('hidden');
-      saveTitle.value = pinItem ? pinItem.title : '';
-      saveText.value = pinItem ? (state.detailsById[id] || pinItem.body) : '';
+      saveTitle.value = pinItem ? ('Update: ' + pinItem.title) : '';
+      saveText.value = 'Supersedes #' + id + ': ';
       saveText.focus();
       return;
     }
 
     if (action === 'forget') {
+      state.confirmForgetId = String(id);
+      renderObservations();
+      return;
+    }
+
+    if (action === 'forget-cancel') {
+      state.confirmForgetId = null;
+      renderObservations();
+      return;
+    }
+
+    if (action === 'forget-confirm') {
       btn.disabled = true;
       client.callServerTool('cmem_ui_forget_observation', { id: id }).then(function (res) {
+        state.confirmForgetId = null;
         if (res.isError || (res.data && res.data.deleted === false)) {
           showBanner((res.data && res.data.error) || res.text || 'Could not forget observation', 'err');
-          btn.disabled = false;
+          renderObservations();
           return;
         }
         state.observations = (state.observations || []).filter(function (o) {
@@ -323,18 +418,18 @@ export function renderPanelHtml(): string {
         renderObservations();
         showBanner('Deleted observation #' + id + '.', 'ok');
       }).catch(function (err) {
+        state.confirmForgetId = null;
         showBanner(err.message, 'err');
-        btn.disabled = false;
+        renderObservations();
       });
     }
   });
 
   document.getElementById('refresh-btn').addEventListener('click', refresh);
-  document.getElementById('pane-toggle-btn').addEventListener('click', function () {
-    client.toggleAuxPane().catch(function () {});
-  });
   document.getElementById('pin-toggle-btn').addEventListener('click', function () {
+    saveDrawerTitle.textContent = 'Teach CMEM for Future Chats';
     saveDrawer.classList.toggle('hidden');
+    if (!saveDrawer.classList.contains('hidden')) saveTitle.focus();
   });
   document.getElementById('save-cancel-btn').addEventListener('click', function () {
     saveDrawer.classList.add('hidden');
@@ -343,7 +438,7 @@ export function renderPanelHtml(): string {
     var text = saveText.value.trim();
     var title = saveTitle.value.trim();
     if (!text) {
-      showBanner('Enter memory text before saving.', 'warn');
+      showBanner('Enter what you want CMEM to remember before saving.', 'warn');
       return;
     }
     var p = projectInput.value.trim();
@@ -358,7 +453,7 @@ export function renderPanelHtml(): string {
       saveTitle.value = '';
       saveText.value = '';
       saveDrawer.classList.add('hidden');
-      showBanner('Saved durable memory.', 'ok');
+      showBanner('Saved — your agents will remember this across future chats.', 'ok');
       refresh();
     }).catch(function (err) {
       showBanner(err.message, 'err');
@@ -379,6 +474,7 @@ export function renderPanelHtml(): string {
       if (!receivedToolResult) refresh();
     }, 350);
   }).catch(function (err) {
+    state.loading = false;
     state.status = 'unavailable';
     renderHealth();
     renderObservations();
