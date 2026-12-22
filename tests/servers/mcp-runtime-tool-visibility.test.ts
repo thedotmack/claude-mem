@@ -2,6 +2,7 @@ import { describe, it, expect } from 'bun:test';
 import {
   getAdvertisedMcpToolsForRuntime,
   SERVER_BETA_ONLY_TOOL_NAMES,
+  withoutUnenrolledDeepwikiTools,
   WORKER_ONLY_TOOL_NAMES,
 } from '../../src/servers/mcp-tool-visibility.js';
 
@@ -30,6 +31,7 @@ const allTools = [
   { name: 'work_state_read', description: '', inputSchema: {} },
   { name: 'team_brief', description: '', inputSchema: {} },
   { name: 'team_search', description: '', inputSchema: {} },
+  { name: 'deepwiki_trace', description: '', inputSchema: {} },
 ];
 
 describe('MCP runtime-aware tool visibility', () => {
@@ -79,6 +81,13 @@ describe('MCP runtime-aware tool visibility', () => {
     expect(names.has('timeline')).toBe(true);
     expect(names.has('get_observations')).toBe(true);
     expect(names.has('smart_search')).toBe(true);
+  });
+
+  it('hides deepwiki_trace until the user explicitly opts in', () => {
+    const hidden = new Set(withoutUnenrolledDeepwikiTools(allTools, false).map(tool => tool.name));
+    expect(hidden.has('deepwiki_trace')).toBe(false);
+    const shown = new Set(withoutUnenrolledDeepwikiTools(allTools, true).map(tool => tool.name));
+    expect(shown.has('deepwiki_trace')).toBe(true);
   });
 
 });

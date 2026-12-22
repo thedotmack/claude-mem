@@ -63,13 +63,16 @@ import {
 } from '../services/hooks/runtime-selector.js';
 import { normalizePlatformSource, withDefaultPlatformSource } from '../shared/platform-source.js';
 import {
+  DEEPWIKI_TOOL_NAMES,
   getAdvertisedMcpToolsForRuntime,
   TEAMBRAIN_TOOL_NAMES,
   withoutDisabledWorkStateTools,
+  withoutUnenrolledDeepwikiTools,
   withoutUnjoinedTeamBrainTools,
   withRuntimeRecallSchemas,
   WORK_STATE_TOOL_NAMES,
 } from './mcp-tool-visibility.js';
+import { deepwikiTraceEnabled, repositoryTrace } from '../shared/repository-recall.js';
 import { loadFromFileOnce, readLocalApiToken } from '../shared/hook-settings.js';
 import { teamBrainConnection } from '../shared/teambrain.js';
 import { isWorkStateBatchEnabled, isWorkStateEnabled } from '../shared/work-state-setting.js';
@@ -1339,6 +1342,46 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
     }
   },
   {
+    name: 'deepwiki_trace',
+    description: 'Trace a symbol, file, or architectural question in an enrolled local checkout before running Grep, Glob, or Read. One call returns current reviewed checkout decisions (which supersede older notes), ranked entry points, BFS blast radius (dependents and dependencies), per-file staleness flags, and line-numbered source snippets. Skip and use built-in file tools if the current repository is not enrolled.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: {
+          type: 'string',
+          description: 'Symbol name, file name, or short question about how something works in this repository',
+        },
+        depth: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 3,
+          description: 'Maximum BFS import/dependent hop depth (1-3, default 2)',
+        },
+        include_code: {
+          type: 'boolean',
+          description: 'Include line-numbered source snippets for top current entry points (default true)',
+        },
+      },
+      required: ['query'],
+      additionalProperties: false,
+    },
+    annotations: READ_ONLY_TOOL_ANNOTATIONS,
+    handler: async (args: any) => {
+      const result = await repositoryTrace({
+        cwd: getRequestCwd(),
+        query: typeof args?.query === 'string' ? args.query : '',
+        depth: typeof args?.depth === 'number' ? args.depth : undefined,
+        include_code: typeof args?.include_code === 'boolean' ? args.include_code : undefined,
+      });
+      // Non-enrolled / no-match / disabled responses stay success-shaped (no isError)
+      // so the agent falls back to built-in file tools instead of treating the server as broken.
+      return {
+        content: [{ type: 'text' as const, text: result.text }],
+        ...(result.status === 'error' ? { isError: true } : {}),
+      };
+    },
+  },
+  {
     name: 'build_corpus',
     description: 'Build a knowledge corpus from filtered observations. Creates a queryable knowledge agent. Params: name (required), description, project, types (comma-separated), concepts (comma-separated), files (comma-separated), query, dateStart, dateEnd, limit',
     inputSchema: {
@@ -1476,6 +1519,7 @@ function createMcpServer(getCwd?: CwdResolver): Server {
     runtime: selectRuntime(),
     workStateEnabled: workStateRuleIncluded,
     memoryInstructionsEnabled: loadFromFileOnce().CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED !== 'false',
+    deepwikiEnabled: selectRuntime() === 'worker' && deepwikiTraceEnabled(),
   });
   const instructions = claudeCodeAlreadyLoadsInstructions(toolInstructions) ? '' : toolInstructions;
   const server = new Server(
@@ -1497,12 +1541,15 @@ function createMcpServer(getCwd?: CwdResolver): Server {
 
   server.setRequestHandler(ListToolsRequestSchema, async () => {
     const runtime = selectRuntime();
-    const advertisedTools = withoutUnjoinedTeamBrainTools(
-      withoutDisabledWorkStateTools(
-        withRuntimeRecallSchemas(getAdvertisedMcpToolsForRuntime(tools, runtime), runtime),
-        workStateEnabled(),
+    const advertisedTools = withoutUnenrolledDeepwikiTools(
+      withoutUnjoinedTeamBrainTools(
+        withoutDisabledWorkStateTools(
+          withRuntimeRecallSchemas(getAdvertisedMcpToolsForRuntime(tools, runtime), runtime),
+          workStateEnabled(),
+        ),
+        teamBrainJoined(),
       ),
-      teamBrainJoined(),
+      deepwikiTraceEnabled(),
     );
     return {
       tools: advertisedTools.map(advertised => {
@@ -1554,6 +1601,16 @@ function createMcpServer(getCwd?: CwdResolver): Server {
           text: 'TeamBrain is not set up on this install. Join a team with `npx claude-mem teambrain join <invite-link>`, or start one with `npx claude-mem teambrain start`.',
         }],
         isError: true
+      };
+    }
+
+    if ((DEEPWIKI_TOOL_NAMES as readonly string[]).includes(tool.name) && !deepwikiTraceEnabled()) {
+      recordTool('ok');
+      return {
+        content: [{
+          type: 'text' as const,
+          text: 'DeepWiki trace is opt-in and currently disabled. Run `npx claude-mem deepwiki setup` with recall enabled to turn it on, or use built-in Read/Grep/Glob tools.',
+        }],
       };
     }
 

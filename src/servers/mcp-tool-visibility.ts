@@ -18,7 +18,7 @@ const serverBetaOnlyToolNameSet = new Set<string>(SERVER_BETA_ONLY_TOOL_NAMES);
  * Tools whose handlers require worker runtime (local search, note writes and raw tool I/O). Advertising them there only invites a call
  * that always fails with unsupported_runtime.
  */
-export const WORKER_ONLY_TOOL_NAMES = ['dumb_search', 'save_memory', 'get_tool_uses', 'get_transcript_segment', 'reobserve_transcript', 'save_meta_observation', 'get_review_stack', 'import_review_cards'] as const;
+export const WORKER_ONLY_TOOL_NAMES = ['dumb_search', 'save_memory', 'get_tool_uses', 'get_transcript_segment', 'reobserve_transcript', 'save_meta_observation', 'get_review_stack', 'import_review_cards', 'deepwiki_trace'] as const;
 
 const workerOnlyToolNameSet = new Set<string>(WORKER_ONLY_TOOL_NAMES);
 
@@ -110,4 +110,22 @@ export function withoutUnjoinedTeamBrainTools<T extends { name: string }>(
     return [...advertisedTools];
   }
   return advertisedTools.filter((tool) => !teamBrainToolNameSet.has(tool.name));
+}
+
+export const DEEPWIKI_TOOL_NAMES = ['deepwiki_trace'] as const;
+
+const deepwikiToolNameSet = new Set<string>(DEEPWIKI_TOOL_NAMES);
+
+/**
+ * The deepwiki_trace tool is advertised only once the user has explicitly
+ * enrolled a local workspace with recall enabled.
+ */
+export function withoutUnenrolledDeepwikiTools<T extends { name: string }>(
+  advertisedTools: readonly T[],
+  deepwikiEnabled: boolean
+): T[] {
+  if (deepwikiEnabled) {
+    return [...advertisedTools];
+  }
+  return advertisedTools.filter((tool) => !deepwikiToolNameSet.has(tool.name));
 }

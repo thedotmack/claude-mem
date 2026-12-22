@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process';
 import { lstatSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
+import { paths } from './paths.js';
 
 function enrollment(home: string) {
   if (process.platform === 'win32') return;
@@ -17,6 +18,84 @@ function enrollment(home: string) {
 
 export function workspaceRunner(home = homedir()): string | undefined {
   return enrollment(home)?.runner;
+}
+
+export function deepwikiTraceEnabled(home = homedir()): boolean {
+  const cfg = enrollment(home);
+  return Boolean(cfg?.runner && cfg.recall);
+}
+
+export type RepositoryTraceResult = {
+  status: 'ok' | 'not_enrolled' | 'no_match' | 'disabled' | 'error';
+  text: string;
+};
+
+export async function repositoryTrace(
+  request: { cwd: string; query: string; depth?: number; include_code?: boolean },
+  home = homedir(),
+): Promise<RepositoryTraceResult> {
+  const cfg = enrollment(home);
+  if (!cfg || !cfg.recall) {
+    return {
+      status: 'disabled',
+      text: 'DeepWiki trace is opt-in and currently disabled. Run `npx claude-mem deepwiki setup` with recall enabled to turn it on, or use built-in Read/Grep/Glob tools.',
+    };
+  }
+  const query = typeof request.query === 'string' ? request.query.trim() : '';
+  if (!query || query.length > 2000 || /<(?:private|system|claude-mem-context)\b/i.test(query)) {
+    return {
+      status: 'not_enrolled',
+      text: 'Supply a non-private query of 1–2000 characters, or fall back to built-in file tools.',
+    };
+  }
+  const depth = typeof request.depth === 'number' && Number.isInteger(request.depth)
+    ? Math.max(1, Math.min(3, request.depth))
+    : 2;
+  const includeCode = request.include_code !== false;
+  const env: NodeJS.ProcessEnv = {
+    HOME: home,
+    PATH: '/usr/bin:/bin',
+    CMEM_REPO_HOME: join(home, '.claude-mem-lab', 'ri'),
+    CLAUDE_MEM_DATA_DIR: paths.dataDir(),
+  };
+  if (process.env.CLAUDE_MEM_EXCLUDED_PROJECTS !== undefined) {
+    env.CLAUDE_MEM_EXCLUDED_PROJECTS = process.env.CLAUDE_MEM_EXCLUDED_PROJECTS;
+  }
+  if (process.env.CLAUDE_MEM_REPO_RECALL_PAUSED !== undefined) {
+    env.CLAUDE_MEM_REPO_RECALL_PAUSED = process.env.CLAUDE_MEM_REPO_RECALL_PAUSED;
+  }
+  return new Promise((resolve) => {
+    const fallback: RepositoryTraceResult = {
+      status: 'error',
+      text: 'DeepWiki trace could not inspect the local index right now. Fall back to built-in Read/Grep/Glob tools.',
+    };
+    try {
+      const child = execFile(cfg.runner, ['deepwiki', 'trace', '--mcp'], {
+        cwd: home,
+        timeout: 4000,
+        maxBuffer: 65536,
+        killSignal: 'SIGKILL',
+        env,
+      }, (err, stdout) => {
+        if (err) return resolve(fallback);
+        try {
+          const parsed = JSON.parse(stdout);
+          if (
+            parsed
+            && typeof parsed.text === 'string'
+            && ['ok', 'not_enrolled', 'no_match', 'disabled'].includes(parsed.status)
+          ) {
+            return resolve({ status: parsed.status, text: parsed.text.slice(0, 15000) });
+          }
+        } catch { /* fall through */ }
+        resolve(fallback);
+      });
+      child.stdin?.on('error', () => resolve(fallback));
+      child.stdin?.end(JSON.stringify({ cwd: request.cwd, query, depth, include_code: includeCode }));
+    } catch {
+      resolve(fallback);
+    }
+  });
 }
 
 /** Share a short duplicate filter with the local runner, never the worker's context. */

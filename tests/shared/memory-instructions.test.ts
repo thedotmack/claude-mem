@@ -3,6 +3,7 @@ import { join } from 'path';
 import { describe, expect, it } from 'bun:test';
 import {
   CLAUDE_CODE_MCP_INSTRUCTIONS_MAX_CHARS,
+  DEEPWIKI_TRACE_RULE,
   MEMORY_PLUGIN_INSTRUCTIONS,
   WORK_STATE_RULE,
   mcpServerInstructions,
@@ -66,6 +67,23 @@ describe('MCP server instructions', () => {
     expect(workStateOnly).toBe(WORK_STATE_RULE);
 
     expect(mcpServerInstructions({ runtime: 'worker', workStateEnabled: false, memoryInstructionsEnabled: false })).toBe('');
+
+    const withDeepwiki = mcpServerInstructions({
+      runtime: 'worker',
+      workStateEnabled: true,
+      memoryInstructionsEnabled: true,
+      deepwikiEnabled: true,
+    });
+    expect(withDeepwiki).toContain(DEEPWIKI_TRACE_RULE);
+    expect(withDeepwiki.length).toBeLessThanOrEqual(CLAUDE_CODE_MCP_INSTRUCTIONS_MAX_CHARS);
+    expect(
+      mcpServerInstructions({
+        runtime: 'server',
+        workStateEnabled: true,
+        memoryInstructionsEnabled: true,
+        deepwikiEnabled: true,
+      }),
+    ).not.toContain('deepwiki_trace');
   });
 
   it('tells agents in both runtimes to carry out a restart a claude-mem notice asks for', () => {

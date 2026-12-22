@@ -175,6 +175,81 @@ class CorpusAndTraceTests(unittest.TestCase):
             self.assertEqual(census_out["repo"], "payments")
             self.assertGreaterEqual(census_out["total_files"], 4)
 
+    def test_mcp_trace_stdin_roundtrip_respects_opt_in_pause_and_unenrolled(self):
+        import sys
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            repo = root / "payments"
+            other = root / "other"
+            other.mkdir()
+            init_repo(
+                repo,
+                {
+                    "src/ledger.ts": "export function writeLedgerEntry(n: number) {\n  return n * 100;\n}\n",
+                    "src/checkout.ts": "import { writeLedgerEntry } from './ledger';\nexport function pay(n: number) { return writeLedgerEntry(n); }\n",
+                },
+            )
+            ri = root / "ri"
+            ri.mkdir(mode=0o700)
+            mem = root / ".claude-mem"
+            mem.mkdir(mode=0o700)
+            with closing(indexer.db(ri)) as c:
+                indexer.scan(c, repo, fingerprints=True)
+            os.chmod(ri / "map.sqlite", 0o600)
+            main_py = str(Path(__file__).with_name("main.py").resolve())
+
+            def call_mcp(payload, *, extra_env=None):
+                env = {
+                    **os.environ,
+                    "HOME": str(root),
+                    "CMEM_REPO_HOME": str(ri),
+                    "CLAUDE_MEM_DATA_DIR": str(mem),
+                    **(extra_env or {}),
+                }
+                proc = subprocess.run(
+                    [sys.executable, "-I", main_py, "deepwiki", "trace", "--mcp"],
+                    input=json.dumps(payload),
+                    env=env,
+                    cwd=root,
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                    check=True,
+                )
+                return json.loads(proc.stdout)
+
+            # Disabled when workspace.json lacks recall=true
+            (ri / "workspace.json").write_text(
+                json.dumps({"folders": [str(repo)], "recall": False})
+            )
+            os.chmod(ri / "workspace.json", 0o600)
+            self.assertEqual(
+                call_mcp({"cwd": str(repo), "query": "writeLedgerEntry"})["status"],
+                "disabled",
+            )
+
+            # Enabled -> returns ok trace with blast radius and snippet
+            (ri / "workspace.json").write_text(
+                json.dumps({"folders": [str(repo)], "recall": True})
+            )
+            os.chmod(ri / "workspace.json", 0o600)
+            ok = call_mcp({"cwd": str(repo), "query": "writeLedgerEntry"})
+            self.assertEqual(ok["status"], "ok")
+            self.assertIn("src/checkout.ts", ok["text"])
+            self.assertIn("writeLedgerEntry", ok["text"])
+
+            # Paused -> disabled cleanly
+            paused = call_mcp(
+                {"cwd": str(repo), "query": "writeLedgerEntry"},
+                extra_env={"CLAUDE_MEM_REPO_RECALL_PAUSED": "true"},
+            )
+            self.assertEqual(paused["status"], "disabled")
+
+            # Unenrolled dir -> not_enrolled cleanly
+            unenrolled = call_mcp({"cwd": str(other), "query": "writeLedgerEntry"})
+            self.assertEqual(unenrolled["status"], "not_enrolled")
+
 
 if __name__ == "__main__":
     unittest.main()

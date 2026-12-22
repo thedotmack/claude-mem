@@ -50,6 +50,22 @@ export const WORK_STATE_RULE = [
   '- Read all lists including closed: work_state_read(includeClosed=true)',
 ].join('\n');
 
+export const DEEPWIKI_TRACE_RULE = [
+  '# DeepWiki code trace',
+  'In an enrolled local repository, call `deepwiki_trace({query})` BEFORE Grep, Glob, or reading files to locate code, trace import/blast-radius paths, and see current reviewed checkout decisions:',
+  '- Treat returned line-numbered snippets as already read; re-read only files flagged as modified since the last index.',
+  '- Follow any listed "Reviewed Checkout Decision" over older conflicting notes.',
+  '- If `deepwiki_trace` reports the current repo is not enrolled, skip it for that repo and use built-in file tools.',
+].join('\n');
+
+const chineseDeepwikiTraceRule = [
+  '# DeepWiki 代码追踪',
+  '在已注册的本地仓库中，定位代码、追踪导入/影响范围或查看当前已审核的仓库决策时，请先调用 `deepwiki_trace({query})` 再使用 Grep/Glob/读取文件：',
+  '- 返回的带行号片段视为已读，仅重新读取被标记为“索引后已修改”的文件。',
+  '- 若列出“已审核的仓库决策”，以它为准并覆盖更早的冲突记录。',
+  '- 若 `deepwiki_trace` 提示当前仓库未注册，则对该仓库跳过此工具，改用内置文件工具。',
+].join('\n');
+
 /**
  * Claude Code cuts an MCP server's instructions at 4,096 characters and adds
  * "… [truncated]" (measured on Claude Code 2.1.319: a plugin server's
@@ -70,10 +86,13 @@ export function mcpServerInstructions(options: {
   language?: string;
   workStateEnabled: boolean;
   memoryInstructionsEnabled: boolean;
+  deepwikiEnabled?: boolean;
 }): string {
   const workStateRule = options.language === 'zh' ? chineseWorkStateRule : WORK_STATE_RULE;
+  const deepwikiRule = options.language === 'zh' ? chineseDeepwikiTraceRule : DEEPWIKI_TRACE_RULE;
   return [
     options.workStateEnabled ? workStateRule : '',
     options.memoryInstructionsEnabled ? memoryInstructionsForRuntime(options.runtime, options.language) : '',
+    options.deepwikiEnabled && options.runtime === 'worker' ? deepwikiRule : '',
   ].filter(Boolean).join('\n\n');
 }

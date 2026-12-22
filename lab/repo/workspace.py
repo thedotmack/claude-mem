@@ -974,12 +974,127 @@ def viewer_decision():
         raise SystemExit(1) from None
 
 
+def mcp_trace():
+    """Run one-shot structural trace for the opt-in MCP tool over stdin JSON."""
+    from graph_trace import format_trace_markdown, trace
+    from signals import locate
+
+    try:
+        request = json.loads(sys.stdin.buffer.read(32769))
+        if not isinstance(request, dict):
+            raise ValueError()
+        cwd = request.get("cwd")
+        query = request.get("query")
+        depth = request.get("depth", 2)
+        include_code = request.get("include_code", True)
+        if (
+            not isinstance(cwd, str)
+            or not cwd.strip()
+            or not isinstance(query, str)
+            or not query.strip()
+            or len(query) > 2000
+            or not isinstance(include_code, bool)
+            or not isinstance(depth, int)
+            or isinstance(depth, bool)
+        ):
+            raise ValueError()
+        if re.search(r"<(?:private|system|claude-mem-context)\b", query, re.IGNORECASE):
+            print(
+                json.dumps(
+                    {
+                        "status": "not_enrolled",
+                        "text": "Private or system-tagged queries are skipped by deepwiki_trace.",
+                    }
+                )
+            )
+            return
+        cfg = settings()
+        if not cfg or cfg.get("recall") is not True or recall_paused():
+            print(
+                json.dumps(
+                    {
+                        "status": "disabled",
+                        "text": "DeepWiki trace is opt-in and currently disabled or paused. Use built-in Read/Grep/Glob tools.",
+                    }
+                )
+            )
+            return
+        patterns = exclusions()
+        resolved_cwd = str(Path(cwd).expanduser().resolve())
+        if denied(resolved_cwd, patterns):
+            print(
+                json.dumps(
+                    {
+                        "status": "not_enrolled",
+                        "text": "Current directory is excluded from DeepWiki indexing. Skip deepwiki_trace here and use built-in Read/Grep/Glob tools.",
+                    }
+                )
+            )
+            return
+        map_path = HOME / "map.sqlite"
+        if not map_path.is_file() or map_path.is_symlink():
+            print(
+                json.dumps(
+                    {
+                        "status": "not_enrolled",
+                        "text": "No local DeepWiki index is built yet. Skip deepwiki_trace and use built-in Read/Grep/Glob tools.",
+                    }
+                )
+            )
+            return
+        with closing(
+            sqlite3.connect(
+                map_path.resolve().as_uri() + "?mode=ro",
+                uri=True,
+                timeout=0.05,
+            )
+        ) as c:
+            selected = {r for r in roots(c) if permitted(r, cfg, patterns)}
+            root = locate(resolved_cwd, selected)
+            if not root:
+                print(
+                    json.dumps(
+                        {
+                            "status": "not_enrolled",
+                            "text": "Current directory is not in an enrolled DeepWiki checkout. Skip deepwiki_trace for this repo and use built-in Read/Grep/Glob tools.",
+                        }
+                    )
+                )
+                return
+            result = trace(
+                c,
+                root,
+                query.strip(),
+                max_depth=max(1, min(3, depth)),
+                include_code=include_code,
+                patterns=patterns,
+            )
+        if not result["entry_points"] and not result["reviewed_decisions"]:
+            print(
+                json.dumps(
+                    {
+                        "status": "no_match",
+                        "text": "No indexed symbols or paths matched that query in this checkout. Fall back to Read/Grep/Glob or try concrete symbol or file names.",
+                    }
+                )
+            )
+            return
+        text = format_trace_markdown(result)
+        if len(text) > 15000:
+            text = text[:14970].rstrip() + "\n\n... (truncated)\n"
+        print(json.dumps({"status": "ok", "text": text}, ensure_ascii=False))
+    except (ValueError, OSError, sqlite3.Error, TypeError, KeyError):
+        raise SystemExit(1) from None
+
+
 def cli(args):
     os.umask(0o077)
     if args == ["preview", "--viewer"]:
         return viewer_preview()
     if args == ["decision", "--viewer"]:
         return viewer_decision()
+    if args == ["trace", "--mcp"]:
+        return mcp_trace()
     HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
     p = argparse.ArgumentParser(prog="deepwiki")
     p.add_argument(

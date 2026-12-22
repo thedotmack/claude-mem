@@ -155,7 +155,7 @@ export const MCP_TOOL_FEATURES = [
   'get_observations', 'get_tool_uses', 'get_review_stack', 'import_review_cards', 'work_state_read',
   'team_brief', 'team_search', 'session_start_context', 'observation_add', 'observation_record_event',
   'observation_search', 'observation_context', 'observation_generation_status', 'smart_search',
-  'smart_unfold', 'smart_outline', 'build_corpus', 'list_corpora', 'prime_corpus', 'query_corpus',
+  'smart_unfold', 'smart_outline', 'deepwiki_trace', 'build_corpus', 'list_corpora', 'prime_corpus', 'query_corpus',
   'rebuild_corpus', 'reprime_corpus',
 ] as const;
 
