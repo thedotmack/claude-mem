@@ -363,4 +363,9 @@ export const viewerZh: Record<string, string> = {
   'Failure': '失败',
   'Showing the latest 50 entries for this checkout.': '仅显示此仓库最近的 50 条记录。',
   'Combined approach, reason, and evidence must fit within 220 characters.': '方案、原因和依据合并后（含分隔符）不得超过 220 个字符。',
+  'Promote from recent Memory decisions': '从近期记忆决策中快速采纳',
+  'No recent decision observations match indexed files in this checkout yet.': '此仓库中暂无与已索引文件匹配的近期决策记录。',
+  'Approve as decision': '采纳为决策',
+  'Edit before saving': '保存前编辑',
+  'Could not load recent Memory decisions.': '无法加载近期记忆决策。',
 };

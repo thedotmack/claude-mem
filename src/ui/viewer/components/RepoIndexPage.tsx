@@ -19,6 +19,16 @@ export interface RepoIndexDecision {
   status: 'current' | 'changed' | 'superseded' | 'removed';
 }
 
+export interface RepoIndexDecisionCandidate {
+  observationId: number;
+  path: string;
+  title: string;
+  approach: string;
+  reason: string;
+  evidence: string;
+  date: string | null;
+}
+
 interface RepoIndexCheckout {
   root: string;
   name: string;
@@ -71,8 +81,9 @@ const KIND_LABELS: Record<RepoIndexDecision['kind'], string> = {
 };
 
 /**
- * Local repository index, reviewed checkout decisions, and local recall preview (#/repo-index).
- * Only talks to the local worker on loopback origins and never triggers AI model calls.
+ * Local repository index, reviewed checkout decisions, 1-click promotion from Memory,
+ * and local recall preview (#/repo-index). Only talks to the local worker on loopback
+ * origins and never triggers AI model calls.
  */
 export function RepoIndexPage({ draft }: RepoIndexPageProps) {
   const { t } = useI18n();
@@ -82,6 +93,13 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
   const [isLoading, setIsLoading] = useState(isLocal);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [selectedRoot, setSelectedRoot] = useState('');
+
+  // Recent Memory decision candidates (token drops stale replies after switching checkouts)
+  const candidatesRequestIdRef = useRef(0);
+  const [candidates, setCandidates] = useState<RepoIndexDecisionCandidate[]>([]);
+  const [candidatesError, setCandidatesError] = useState<string | null>(null);
+  const [approvingId, setApprovingId] = useState<number | null>(null);
+  const [candidateMessage, setCandidateMessage] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Decision form state
   const [filePath, setFilePath] = useState('');
@@ -131,6 +149,88 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
     () => state?.checkouts.find(c => c.root === selectedRoot) ?? state?.checkouts[0] ?? null,
     [state, selectedRoot],
   );
+  const activeRootRef = useRef('');
+  activeRootRef.current = activeCheckout?.root ?? '';
+
+  const loadCandidates = useCallback(async (root: string) => {
+    if (!isLocal || !root) {
+      setCandidates([]);
+      setCandidatesError(null);
+      return;
+    }
+    const requestId = ++candidatesRequestIdRef.current;
+    setCandidatesError(null);
+    try {
+      const res = await fetch(`${API_ENDPOINTS.REPO_INDEX_CANDIDATES}?root=${encodeURIComponent(root)}`);
+      if (candidatesRequestIdRef.current !== requestId) return;
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json() as { candidates?: RepoIndexDecisionCandidate[] };
+      if (candidatesRequestIdRef.current !== requestId) return;
+      setCandidates(Array.isArray(data.candidates) ? data.candidates : []);
+    } catch {
+      if (candidatesRequestIdRef.current !== requestId) return;
+      setCandidates([]);
+      setCandidatesError('Could not load recent Memory decisions.');
+    }
+  }, [isLocal]);
+
+  useEffect(() => {
+    if (activeCheckout?.root) {
+      void loadCandidates(activeCheckout.root);
+    } else {
+      setCandidates([]);
+      setCandidatesError(null);
+    }
+  }, [activeCheckout?.root, loadCandidates]);
+
+  const handleApproveCandidate = async (candidate: RepoIndexDecisionCandidate) => {
+    if (!activeCheckout || approvingId !== null || saving) return;
+    const targetRoot = activeCheckout.root;
+    setApprovingId(candidate.observationId);
+    setCandidateMessage(null);
+    try {
+      const res = await fetch(API_ENDPOINTS.REPO_INDEX_DECISIONS, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          root: targetRoot,
+          path: candidate.path,
+          approach: candidate.approach,
+          reason: candidate.reason,
+          evidence: candidate.evidence,
+          kind: 'decision',
+          share: true,
+        }),
+      });
+      const data = await res.json().catch(() => ({})) as { ok?: boolean; error?: string };
+      if (activeRootRef.current !== targetRoot) return;
+      if (!res.ok || !data.ok) {
+        setCandidateMessage({ ok: false, text: data.error || `HTTP ${res.status}` });
+      } else {
+        setCandidateMessage({ ok: true, text: t('Decision saved.') });
+        await loadState();
+        if (activeRootRef.current === targetRoot) {
+          await loadCandidates(targetRoot);
+        }
+      }
+    } catch {
+      if (activeRootRef.current === targetRoot) {
+        setCandidateMessage({ ok: false, text: t('Could not load repository index state.') });
+      }
+    } finally {
+      setApprovingId(null);
+    }
+  };
+
+  const prefillCandidate = (candidate: RepoIndexDecisionCandidate) => {
+    setFilePath(candidate.path);
+    setApproach(candidate.approach);
+    setReason(candidate.reason);
+    setEvidence(candidate.evidence);
+    setShareWithModel(true);
+    setSaveMessage(null);
+    setCandidateMessage(null);
+  };
 
   const handleSaveDecision = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -142,6 +242,7 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
       });
       return;
     }
+    const targetRoot = activeCheckout.root;
     setSaving(true);
     setSaveMessage(null);
     try {
@@ -149,7 +250,7 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          root: activeCheckout.root,
+          root: targetRoot,
           path: filePath.trim(),
           approach: approach.trim(),
           reason: reason.trim(),
@@ -159,6 +260,7 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
         }),
       });
       const data = await res.json().catch(() => ({})) as { ok?: boolean; error?: string };
+      if (activeRootRef.current !== targetRoot) return;
       if (!res.ok || !data.ok) {
         setSaveMessage({ ok: false, text: data.error || `HTTP ${res.status}` });
       } else {
@@ -167,9 +269,14 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
         setReason('');
         setEvidence('');
         await loadState();
+        if (activeRootRef.current === targetRoot) {
+          await loadCandidates(targetRoot);
+        }
       }
     } catch {
-      setSaveMessage({ ok: false, text: t('Could not load repository index state.') });
+      if (activeRootRef.current === targetRoot) {
+        setSaveMessage({ ok: false, text: t('Could not load repository index state.') });
+      }
     } finally {
       setSaving(false);
     }
@@ -277,9 +384,13 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
                   value={activeCheckout?.root ?? ''}
                   onChange={event => {
                     previewRequestIdRef.current += 1;
+                    candidatesRequestIdRef.current += 1;
                     setSelectedRoot(event.target.value);
                     setFilePath('');
                     setSaveMessage(null);
+                    setCandidateMessage(null);
+                    setCandidates([]);
+                    setCandidatesError(null);
                     setPreviewOutput(null);
                     setPreviewError(null);
                     setPreviewLoading(false);
@@ -296,6 +407,59 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
 
             {activeCheckout && (
               <>
+                <section className="repo-index-card" aria-labelledby={`${idPrefix}-candidates-heading`}>
+                  <h2 id={`${idPrefix}-candidates-heading`}>
+                    {t('Promote from recent Memory decisions')}
+                  </h2>
+                  {candidatesError ? (
+                    <p className="error" role="alert">{t(candidatesError)}</p>
+                  ) : candidates.length === 0 ? (
+                    <p className="mem-meta">
+                      {t('No recent decision observations match indexed files in this checkout yet.')}
+                    </p>
+                  ) : (
+                    <ul className="repo-index-list">
+                      {candidates.map(candidate => (
+                        <li key={`${candidate.observationId}:${candidate.path}`} className="repo-index-item">
+                          <div className="repo-index-item-head">
+                            <div className="repo-index-item-meta">
+                              <code>{candidate.path}</code>
+                              {candidate.date && <span className="mem-meta">{candidate.date}</span>}
+                            </div>
+                            <div className="repo-index-item-actions">
+                              <button
+                                type="button"
+                                className="mem-btn"
+                                disabled={approvingId !== null || saving}
+                                onClick={() => { void handleApproveCandidate(candidate); }}
+                              >
+                                {approvingId === candidate.observationId ? t('Saving…') : t('Approve as decision')}
+                              </button>
+                              <button
+                                type="button"
+                                className="mem-textbtn"
+                                disabled={approvingId !== null || saving}
+                                onClick={() => prefillCandidate(candidate)}
+                              >
+                                {t('Edit before saving')}
+                              </button>
+                            </div>
+                          </div>
+                          <div className="repo-index-item-body">
+                            <div><strong>{t('Approach')}:</strong> {candidate.approach}</div>
+                            <div><strong>{t('Reason')}:</strong> {candidate.reason}</div>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {candidateMessage && (
+                    <p role={candidateMessage.ok ? 'status' : 'alert'} className={candidateMessage.ok ? 'success' : 'error'}>
+                      {candidateMessage.text}
+                    </p>
+                  )}
+                </section>
+
                 <section className="repo-index-card" aria-labelledby={`${idPrefix}-decisions-heading`}>
                   <h2 id={`${idPrefix}-decisions-heading`}>
                     {t('Reviewed checkout decisions')}
@@ -343,8 +507,9 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
                       <label htmlFor={`${idPrefix}-file`}>{t('File path')}</label>
                       <input
                         id={`${idPrefix}-file`}
+                        type="text"
                         list={`${idPrefix}-file-list`}
-                        className="mem-select"
+                        className="repo-index-input"
                         value={filePath}
                         onChange={event => setFilePath(event.target.value)}
                         placeholder="src/example.ts"
@@ -358,7 +523,8 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
                       <label htmlFor={`${idPrefix}-approach`}>{t('Approach')}</label>
                       <input
                         id={`${idPrefix}-approach`}
-                        className="mem-select"
+                        type="text"
+                        className="repo-index-input"
                         value={approach}
                         onChange={event => setApproach(event.target.value)}
                         required
@@ -370,7 +536,8 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
                       <label htmlFor={`${idPrefix}-reason`}>{t('Reason')}</label>
                       <input
                         id={`${idPrefix}-reason`}
-                        className="mem-select"
+                        type="text"
+                        className="repo-index-input"
                         value={reason}
                         onChange={event => setReason(event.target.value)}
                         required
@@ -382,7 +549,8 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
                       <label htmlFor={`${idPrefix}-evidence`}>{t('Evidence')}</label>
                       <input
                         id={`${idPrefix}-evidence`}
-                        className="mem-select"
+                        type="text"
+                        className="repo-index-input"
                         value={evidence}
                         onChange={event => setEvidence(event.target.value)}
                         required
@@ -424,7 +592,8 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
                       <label htmlFor={`${idPrefix}-prompt`}>{t('Test prompt')}</label>
                       <input
                         id={`${idPrefix}-prompt`}
-                        className="mem-select"
+                        type="text"
+                        className="repo-index-input"
                         value={previewPrompt}
                         onChange={event => setPreviewPrompt(event.target.value)}
                         required

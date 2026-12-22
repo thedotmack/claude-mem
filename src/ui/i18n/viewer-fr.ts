@@ -361,4 +361,9 @@ export const viewerFr: Record<string, string> = {
   'Failure': 'Échec',
   'Showing the latest 50 entries for this checkout.': 'Affichage des 50 entrées les plus récentes pour cette copie.',
   'Combined approach, reason, and evidence must fit within 220 characters.': 'L’approche, la raison et la preuve réunies doivent tenir en 220 caractères maximum.',
+  'Promote from recent Memory decisions': 'Promouvoir depuis les décisions récentes de Mémoire',
+  'No recent decision observations match indexed files in this checkout yet.': 'Aucune décision récente ne correspond encore aux fichiers indexés de cette copie.',
+  'Approve as decision': 'Approuver comme décision',
+  'Edit before saving': 'Modifier avant d’enregistrer',
+  'Could not load recent Memory decisions.': 'Impossible de charger les décisions récentes de Mémoire.',
 };

@@ -1,25 +1,193 @@
 import express, { Request, Response } from 'express';
+import { lstatSync, realpathSync } from 'node:fs';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { z } from 'zod';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { validateBody } from '../middleware/validateBody.js';
+import type { DatabaseManager } from '../../DatabaseManager.js';
 import { isForeignBrowserRead, isForeignLoopbackBrowserWrite, isOwnViewerOrigin } from './SettingsRoutes.js';
 import {
   previewRepoIndexRecall,
   readRepoIndexState,
   saveRepoIndexDecision,
+  type RepoIndexDecision,
 } from '../../../../shared/repository-recall.js';
+import { getProjectContext } from '../../../../utils/project-name.js';
+import { isProjectExcluded } from '../../../../utils/project-filter.js';
+import { SettingsDefaultsManager } from '../../../../shared/SettingsDefaultsManager.js';
+import { USER_SETTINGS_PATH } from '../../../../shared/paths.js';
 
-/** Test seam: home directory defaults to the process owner's home. */
+/** Test seam: home directory and database manager default to process/worker instances. */
 export interface RepoIndexRoutesOptions {
   homeDir?: string;
+  dbManager?: DatabaseManager;
 }
 
 /** Matches lab/repo/lessons.py `eligible(" | ".join([approach, reason, evidence]))` (max 220 chars including two " | " separators). */
 export const MAX_COMBINED_DECISION_CHARS = 220;
 const SEPARATOR_CHARS = 6; // two " | " separators
+const MAX_CANDIDATES = 12;
+
+const PRIVATE_TEXT_RE = /https?:\/\/|@|(?:\/Users\/|\/home\/)|[<>]|\b(?:credential|secret|authorization|password|private key|bearer|api.?key|token)\b|[\w-]{32,}|\b[0-9a-f]{10,}\b/i;
+const SENSITIVE_PATH_RE = /(?:^|\/)\.(?:env|npmrc|netrc|pypirc|aws|ssh|gnupg|kube)(?:$|[/.])|(?:^|\/)(?:secrets?|credentials?|password|id_rsa|id_ed25519)(?:\.|$)|\.(?:pem|key|p12|jks|pfx|kdbx)$/i;
 
 export function combinedDecisionLength(fields: { approach: string; reason: string; evidence: string }): number {
   return fields.approach.length + fields.reason.length + fields.evidence.length + SEPARATOR_CHARS;
+}
+
+export interface RepoIndexDecisionCandidate {
+  observationId: number;
+  path: string;
+  title: string;
+  approach: string;
+  reason: string;
+  evidence: string;
+  date: string | null;
+}
+
+export interface RawDecisionObservation {
+  id: number;
+  title: string | null;
+  subtitle: string | null;
+  facts: string | null;
+  files_modified: string | null;
+  files_read: string | null;
+  created_at_epoch: number | null;
+}
+
+function parseJsonStringArray(raw: string | null): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string' && v.trim().length > 0) : [];
+  } catch {
+    return [];
+  }
+}
+
+function cleanSnippet(raw: string | null | undefined, maxLen: number): string {
+  if (!raw) return '';
+  const collapsed = raw.replace(/\s+/g, ' ').trim();
+  if (collapsed.length <= maxLen) return collapsed;
+  return collapsed.slice(0, Math.max(8, maxLen - 1)).trimEnd() + '…';
+}
+
+function isEligibleText(value: string): boolean {
+  return value.length >= 8
+    && value.length <= MAX_COMBINED_DECISION_CHARS
+    && /^[\x20-\x7E\u00A0-\uFFFF]+$/.test(value)
+    && !PRIVATE_TEXT_RE.test(value);
+}
+
+function formatEpochDate(epoch: number | null): string | null {
+  if (typeof epoch !== 'number' || !Number.isFinite(epoch) || epoch <= 0) return null;
+  const ms = epoch > 1e11 ? epoch : epoch * 1000;
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+function resolveCandidateRepoPath(rootReal: string, rawPath: string, excludedPatterns: string): string | null {
+  const trimmed = rawPath.trim().replace(/\\/g, '/');
+  if (!trimmed || trimmed.length > 240) return null;
+  let rel: string;
+  if (isAbsolute(trimmed)) {
+    const computed = relative(rootReal, resolve(trimmed)).replace(/\\/g, '/');
+    if (!computed || computed.startsWith('..') || isAbsolute(computed)) return null;
+    rel = computed;
+  } else {
+    rel = trimmed.replace(/^\.\//, '');
+    if (!rel || rel.split('/').includes('..')) return null;
+  }
+  if (SENSITIVE_PATH_RE.test(rel)) return null;
+  const fullPath = join(rootReal, rel);
+  if (excludedPatterns && isProjectExcluded(fullPath, excludedPatterns)) return null;
+  try {
+    const st = lstatSync(fullPath);
+    if (!st.isFile() || st.isSymbolicLink()) return null;
+    const real = realpathSync(fullPath);
+    const verifiedRel = relative(rootReal, real).replace(/\\/g, '/');
+    if (!verifiedRel || verifiedRel.startsWith('..') || isAbsolute(verifiedRel)) return null;
+    return verifiedRel;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Convert recent `decision` observations for an enrolled checkout into clean,
+ * ready-to-approve candidate decisions bounded to the 220-character lesson limit.
+ */
+export function buildDecisionCandidates(
+  checkoutRoot: string,
+  rows: readonly RawDecisionObservation[],
+  existingDecisions: readonly Pick<RepoIndexDecision, 'path' | 'kind' | 'status' | 'approach'>[],
+  excludedPatterns = '',
+): RepoIndexDecisionCandidate[] {
+  let rootReal: string;
+  try {
+    rootReal = realpathSync(checkoutRoot);
+  } catch {
+    return [];
+  }
+  const currentByKey = new Set(
+    existingDecisions
+      .filter(d => d.kind === 'decision' && d.status === 'current')
+      .map(d => `${d.path}\0${d.approach.trim().toLowerCase()}`),
+  );
+  const seen = new Set<string>();
+  const results: RepoIndexDecisionCandidate[] = [];
+
+  for (const row of rows) {
+    if (results.length >= MAX_CANDIDATES) break;
+    const rawFiles = [
+      ...parseJsonStringArray(row.files_modified),
+      ...parseJsonStringArray(row.files_read),
+    ];
+    if (rawFiles.length === 0) continue;
+
+    let matchedPath: string | null = null;
+    for (const rawFile of rawFiles) {
+      const candidate = resolveCandidateRepoPath(rootReal, rawFile, excludedPatterns);
+      if (candidate) {
+        matchedPath = candidate;
+        break;
+      }
+    }
+    if (!matchedPath) continue;
+
+    const evidence = `Memory observation #${row.id}`;
+    const maxApproach = 96;
+    const approach = cleanSnippet(row.title, maxApproach);
+    if (!isEligibleText(approach)) continue;
+
+    const remainingForReason = MAX_COMBINED_DECISION_CHARS - SEPARATOR_CHARS - evidence.length - approach.length;
+    if (remainingForReason < 8) continue;
+
+    const facts = parseJsonStringArray(row.facts);
+    const reasonSource = [row.subtitle, facts[0], 'Recorded during session work']
+      .map(v => cleanSnippet(v, remainingForReason))
+      .find(v => isEligibleText(v));
+    if (!reasonSource) continue;
+
+    const combined = `${approach} | ${reasonSource} | ${evidence}`;
+    if (!isEligibleText(combined) || combinedDecisionLength({ approach, reason: reasonSource, evidence }) > MAX_COMBINED_DECISION_CHARS) {
+      continue;
+    }
+
+    const dedupKey = `${matchedPath}\0${approach.toLowerCase()}`;
+    if (currentByKey.has(dedupKey) || seen.has(dedupKey)) continue;
+    seen.add(dedupKey);
+
+    results.push({
+      observationId: row.id,
+      path: matchedPath,
+      title: approach,
+      approach,
+      reason: reasonSource,
+      evidence,
+      date: formatEpochDate(row.created_at_epoch),
+    });
+  }
+  return results;
 }
 
 const saveDecisionSchema = z.object({
@@ -45,9 +213,9 @@ const previewSchema = z.object({
 /**
  * Local repository index and reviewed-decision endpoints for the localhost viewer.
  *
- * Read-only state refuses foreign browser origins (`isForeignBrowserRead`) so
- * other localhost pages cannot read repository paths or local-only notes, and
- * surfaces runner failures as HTTP 503 instead of pretending the workspace is empty.
+ * Read-only state and candidates refuse foreign browser origins (`isForeignBrowserRead`)
+ * so other localhost pages cannot read repository paths or private notes, and surface
+ * runner failures as HTTP 503 instead of pretending the workspace is empty.
  */
 export class RepoIndexRoutes extends BaseRouteHandler {
   constructor(private options: RepoIndexRoutesOptions = {}) {
@@ -56,6 +224,7 @@ export class RepoIndexRoutes extends BaseRouteHandler {
 
   setupRoutes(app: express.Application): void {
     app.get('/api/repo-index/state', this.handleGetState.bind(this));
+    app.get('/api/repo-index/candidates', this.handleGetCandidates.bind(this));
     app.post(
       '/api/repo-index/decisions',
       validateBody(saveDecisionSchema),
@@ -80,6 +249,57 @@ export class RepoIndexRoutes extends BaseRouteHandler {
       return;
     }
     res.json(result.state);
+  });
+
+  private handleGetCandidates = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
+    res.set('Cache-Control', 'no-store');
+    if (isForeignBrowserRead(req, origin => isOwnViewerOrigin(req, origin, ''))) {
+      res.status(403).json({ error: "Repository decision candidates are only available to the worker's own viewer" });
+      return;
+    }
+    const rawRoot = typeof req.query.root === 'string' ? req.query.root.trim() : '';
+    if (!rawRoot || rawRoot.length > 1024) {
+      res.status(400).json({ error: 'Choose an enrolled checkout root' });
+      return;
+    }
+    const stateResult = await readRepoIndexState(this.options.homeDir);
+    if (!stateResult.ok) {
+      res.status(503).json({ error: stateResult.error });
+      return;
+    }
+    const checkout = stateResult.state.checkouts.find(c => c.root === rawRoot);
+    if (!checkout) {
+      res.status(400).json({ error: 'Checkout is not enrolled or is excluded' });
+      return;
+    }
+    const excluded = process.env.CLAUDE_MEM_EXCLUDED_PROJECTS
+      ?? SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH).CLAUDE_MEM_EXCLUDED_PROJECTS
+      ?? '';
+    if (excluded && isProjectExcluded(checkout.root, excluded)) {
+      res.status(400).json({ error: 'Checkout is not enrolled or is excluded' });
+      return;
+    }
+    if (!this.options.dbManager) {
+      res.json({ candidates: [] });
+      return;
+    }
+    const ctx = getProjectContext(checkout.root);
+    const projects = [...new Set([ctx.primary, ...ctx.allProjects].filter(Boolean))];
+    if (projects.length === 0) {
+      res.json({ candidates: [] });
+      return;
+    }
+    const placeholders = projects.map(() => '?').join(', ');
+    const db = this.options.dbManager.getSessionStore().db;
+    const rows = db.prepare(`
+      SELECT id, title, subtitle, facts, files_modified, files_read, created_at_epoch
+      FROM observations
+      WHERE type = 'decision' AND project IN (${placeholders})
+      ORDER BY created_at_epoch DESC, id DESC
+      LIMIT 40
+    `).all(...projects) as RawDecisionObservation[];
+    const candidates = buildDecisionCandidates(checkout.root, rows, checkout.decisions, excluded);
+    res.json({ candidates });
   });
 
   private handleSaveDecision = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {

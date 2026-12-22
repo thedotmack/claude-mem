@@ -358,4 +358,9 @@ export const viewerPtBr: Record<string, string> = {
   'Failure': 'Falha',
   'Showing the latest 50 entries for this checkout.': 'Exibindo as 50 entradas mais recentes deste repositório.',
   'Combined approach, reason, and evidence must fit within 220 characters.': 'Abordagem, motivo e evidência juntos devem caber em até 220 caracteres.',
+  'Promote from recent Memory decisions': 'Promover a partir de decisões recentes da Memória',
+  'No recent decision observations match indexed files in this checkout yet.': 'Nenhuma decisão recente corresponde aos arquivos indexados deste repositório ainda.',
+  'Approve as decision': 'Aprovar como decisão',
+  'Edit before saving': 'Editar antes de salvar',
+  'Could not load recent Memory decisions.': 'Não foi possível carregar as decisões recentes da Memória.',
 };
