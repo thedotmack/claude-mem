@@ -1,6 +1,8 @@
 import { MEANING_SEARCH_STATE_WORDS, type MeaningSearchTranslations } from '../meaning-search-state';
 
 export const settingsFr: Record<string, string> & MeaningSearchTranslations = {
+  'Pause repository recall': 'Suspendre le rappel de dépôt',
+  'Stop adding local paths and symbols to model prompts. Indexing continues. Enroll folders with claude-mem repo-index setup or stop maintenance with claude-mem repo-index disable.': 'Ne plus ajouter les chemins et symboles locaux aux requêtes envoyées au modèle. L’indexation continue. Ajoutez des dossiers avec claude-mem repo-index setup ou arrêtez la maintenance avec claude-mem repo-index disable.',
   'never': 'Jamais',
   'Loading backup status...': 'Chargement de l’état des sauvegardes…',
   'Backups are not running. Turn on automatic snapshots, save, and restart the worker.': 'Les sauvegardes ne sont pas actives. Activez les instantanés automatiques, enregistrez les paramètres, puis redémarrez le processus en arrière-plan.',

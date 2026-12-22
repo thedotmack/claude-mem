@@ -26,6 +26,7 @@ import { logger } from '../../utils/logger.js';
 import { loadFromFileOnce } from '../../shared/hook-settings.js';
 import { isCompactionNoteEnabled } from '../../shared/compaction-note.js';
 import { shouldTrackProject } from '../../shared/should-track-project.js';
+import { ensureRepositoryWatcher } from '../../shared/repository-recall.js';
 import { isProjectExcluded } from '../../utils/project-filter.js';
 import { readStaleMarker } from '../../shared/oauth-token.js';
 import { clipUtf16 } from '../../shared/relayed-text.js';
@@ -629,6 +630,10 @@ export const contextHandler: EventHandler = {
     if (!shouldTrackProject(cwd)) {
       return emptyResult;
     }
+
+    // Restart the optional local repository watcher once per session if enabled
+    // (detached, non-blocking; exits immediately if already running).
+    ensureRepositoryWatcher();
 
     const context = getProjectContext(cwd);
     const port = getWorkerPort();

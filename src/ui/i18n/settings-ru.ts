@@ -1,6 +1,8 @@
 import { MEANING_SEARCH_STATE_WORDS, type MeaningSearchTranslations } from '../meaning-search-state';
 
 export const settingsRu: Record<string, string> & MeaningSearchTranslations = {
+  'Pause repository recall': 'Приостановить подсказки по репозиторию',
+  'Stop adding local paths and symbols to model prompts. Indexing continues. Enroll folders with claude-mem repo-index setup or stop maintenance with claude-mem repo-index disable.': 'Не добавлять локальные пути и символы в запросы к модели. Индексация продолжится. Добавьте папки командой claude-mem repo-index setup или остановите обновление командой claude-mem repo-index disable.',
   'never': 'никогда',
   'Loading backup status...': 'Загрузка статуса резервной копии…',
   'Backups are not running. Turn on automatic snapshots, save, and restart the worker.': 'Резервное копирование не запущено. Включите автоматические снапшоты, сохраните и перезапустите воркер.',
