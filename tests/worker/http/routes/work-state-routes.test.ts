@@ -141,6 +141,7 @@ describe('native work-state write guard', () => {
     const otherCheckout = join(checkout, 'other-project');
     mkdirSync(otherCheckout);
     for (const [cwd, list] of [[checkout, 'unguarded'], [otherCheckout, 'guarded']]) {
+      expect((await write({ cwd, list, fields: { task: 'finish', status: 'doing' } })).status).toBe(200);
       expect((await write({ cwd, list, fields: { task: 'finish', status: 'done' } })).status).toBe(200);
     }
     expect(store.getWorkStateEntries([project], 'guarded')).toEqual([]);
@@ -151,14 +152,20 @@ describe('native work-state write guard', () => {
       if (configured) guard('process.exit(1);');
       const original = store.appendWorkStateEntry.bind(store);
       const reads = spyOn(store, 'getWorkStateEntries');
-      let readsBeforeAppend = -1;
+      let readsBeforeClosingWrite = -1;
+      let readsAtClosingAppend = -1;
       const append = spyOn(store, 'appendWorkStateEntry').mockImplementation(entry => {
-        readsBeforeAppend = reads.mock.calls.length;
+        readsAtClosingAppend = reads.mock.calls.length;
         return original(entry);
       });
       try {
+        // A plain update needs no history: the cheap path stays read-free.
+        expect((await write({ cwd: checkout, list: 'ordinary', fields: { task: 'finish', status: 'doing' } })).status).toBe(200);
+        expect(readsAtClosingAppend).toBe(0);
+        // A close consults the list's history once, to resolve an exact, paraphrased or id close.
+        readsBeforeClosingWrite = reads.mock.calls.length;
         expect((await write({ cwd: checkout, list: 'ordinary', fields: { task: 'finish', status: 'done' } })).status).toBe(200);
-        expect(readsBeforeAppend).toBe(0);
+        expect(readsAtClosingAppend - readsBeforeClosingWrite).toBe(1);
       } finally {
         append.mockRestore();
         reads.mockRestore();
@@ -429,18 +436,19 @@ describe('WorkStateRoutes', () => {
 
   it("saves an entry under the checkout's project and answers with what is still open in the list", async () => {
     await write({ cwd: checkout, list: 'release', fields: { version: '13.25.2', blocked_on: 'npm token' } });
-    await write({ cwd: checkout, list: 'release', fields: { task: 'tag', status: 'done' } });
+    await write({ cwd: checkout, list: 'release', fields: { task: 'tag', status: 'todo' } });
     const response = await write({ cwd: checkout, list: 'release', fields: { task: 'publish', status: 'todo' } });
 
     expect(response.status).toBe(200);
     expect(await response.text()).toBe([
       `Saved to "release" in ${project}. Still open in it:`,
       '- release: version=13.25.2, blocked_on=npm token, updated 1 minute ago',
+      '  - [todo] tag, updated 1 minute ago',
       '  - [todo] publish, updated 1 minute ago',
     ].join('\n'));
     expect(store.getWorkStateEntries([project]).map(entry => entry.fields)).toEqual([
       { version: '13.25.2', blocked_on: 'npm token' },
-      { task: 'tag', status: 'done' },
+      { task: 'tag', status: 'todo' },
       { task: 'publish', status: 'todo' },
     ]);
   });
@@ -450,6 +458,49 @@ describe('WorkStateRoutes', () => {
     const response = await write({ cwd: checkout, list: 'release', fields: { task: 'publish', status: 'done' } });
 
     expect(await response.text()).toBe(`Saved to "release" in ${project}. Nothing in it is open now.`);
+  });
+
+  it('closes a task by its id from work_state_read, storing the canonical task string', async () => {
+    await write({ cwd: checkout, list: 'release', fields: { task: 'Fix login bug', status: 'doing' } });
+    expect(await (await read({ cwd: checkout, list: 'release' })).text())
+      .toContain('  - [doing] Fix login bug (id=1), updated 1 minute ago');
+
+    const response = await write({ cwd: checkout, list: 'release', fields: { close_task_id: 1 } });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe(`Saved to "release" in ${project}. Nothing in it is open now.`);
+    expect(store.getWorkStateEntries([project]).map(entry => entry.fields)).toEqual([
+      { task: 'Fix login bug', status: 'doing' },
+      { task: 'Fix login bug', status: 'done' },
+    ]);
+  });
+
+  it('refuses a close of a task name the list has never had and saves nothing', async () => {
+    await write({ cwd: checkout, list: 'release', fields: { task: 'Fix login bug', status: 'doing' } });
+
+    const response = await write({ cwd: checkout, list: 'release', fields: { task: 'fixed the login bug', status: 'done', note: 'shipped' } });
+    expect(response.status).toBe(409);
+    const refusalText = await response.text();
+    expect(refusalText)
+      .toContain('Not saved: "fixed the login bug" has never been a task in "release"');
+    expect(refusalText).toContain('"Fix login bug" (id=1)');
+    expect(store.getWorkStateEntries([project])).toHaveLength(1);
+  });
+
+  it('refuses a wrong close_task_id and an unknown close, saving nothing', async () => {
+    await write({ cwd: checkout, list: 'release', fields: { task: 'Fix login bug', status: 'doing' } });
+
+    const malformed = await write({ cwd: checkout, list: 'release', fields: { close_task_id: 'one' } });
+    expect(malformed.status).toBe(400);
+    const unknown = await write({ cwd: checkout, list: 'release', fields: { close_task_id: 99 } });
+    expect(unknown.status).toBe(409);
+    expect(await unknown.text()).toContain('Not saved: no task item with id 99 in "release"');
+    const conflict = await write({ cwd: checkout, list: 'release', fields: { close_task_id: 1, task: 'publish', status: 'done' } });
+    expect(conflict.status).toBe(409);
+    expect(await conflict.text()).toContain('close_task_id 1 is "Fix login bug"');
+    const unknownClose = await write({ cwd: checkout, list: 'release', fields: { task: 'close out the whole thing', status: 'done' } });
+    expect(unknownClose.status).toBe(409);
+    expect(await unknownClose.text()).toContain('Not saved: "close out the whole thing" has never been a task in "release"');
+    expect(store.getWorkStateEntries([project])).toHaveLength(1);
   });
 
   it('keeps the answer to a write within the SessionStart section limit', async () => {
@@ -501,12 +552,12 @@ describe('WorkStateRoutes', () => {
 
     expect(await (await read({ cwd: checkout })).text()).toBe([
       '- todo',
-      '  - [doing] update-docs, updated 1 minute ago',
+      '  - [doing] update-docs (id=4), updated 1 minute ago',
       '- release: version=13.25.3, updated 1 minute ago',
     ].join('\n'));
     expect(await (await read({ cwd: checkout, list: 'release', includeClosed: 'true' })).text()).toBe([
       '- release: version=13.25.3, updated 1 minute ago',
-      '  - [dropped] publish (reason=superseded), updated 1 minute ago',
+      '  - [dropped] publish (id=2, reason=superseded), updated 1 minute ago',
     ].join('\n'));
   });
 
@@ -523,15 +574,17 @@ describe('WorkStateRoutes', () => {
     const context = buildWorkStateContextSection(entries, Date.now());
     const response = await (await read({ cwd: checkout, list: 'release' })).text();
     for (const text of [context, response]) {
-      expect(text).toContain('[todo] ship (owner=active)');
       expect(text).toContain('[doing] pack');
       expect(text).not.toContain('[done] ship');
       expect(text).toContain(`release [${project}]`);
       expect(text).toContain(`release [${oldProject}]`);
     }
+    // The SessionStart section stays shape-stable; the read shows each item's id for close_task_id.
+    expect(context).toContain('[todo] ship (owner=active)');
+    expect(response).toContain('[todo] ship (id=1, owner=active)');
+    expect(response).toContain('[doing] pack (id=3)');
     const closed = await (await read({ cwd: checkout, list: 'release', includeClosed: 'true' })).text();
-    expect(closed).toContain('[todo] ship (owner=active)');
-    expect(closed).toContain('[done] ship (owner=adopted)');
+    expect(closed).toContain('[done] ship (id=2, owner=adopted)');
   });
 
   it('closes the same checkout task after its configured project key changes', async () => {
