@@ -1,5 +1,6 @@
 import { configureToolUseIndex, configureToolUseIndexAsync, searchToolUses, emptyDeepResult, toolUseIndexStatus, type ToolUseIndexStatus, type DeepSearchResult } from './tool-use-search.js';
 import { UNSEGMENTED_SCRIPT, MAX_SUBSTRING_TERMS, buildFTSMatchQuery, buildSubstringClause, substringTerms, viewerRecordIdText } from './search-query.js';
+import { foldSearchText } from '../../shared/search-terms.js';
 import {
   ensureMemorySubstringIndex, indexedMemorySubstringClause, memorySubstringMatch,
   pageMemorySubstringMatches, type MemorySubstringMatch,
@@ -25,6 +26,7 @@ import { epochMs } from '../../shared/epoch-ms.js';
 import {
   applySqliteConnectionPragmas,
   assertSchemaWriterCompatible,
+  registerUnicodeSearchFunction,
   checkAndRaiseSchemaWriterStampInTransaction,
   LATEST_SCHEMA_VERSION,
   SchemaNewerThanBinaryError,
@@ -177,6 +179,7 @@ export class SessionSearch {
       ensurePrivateDir(DATA_DIR);
       this.db = new Database(dbPathOrDb);
     }
+    registerUnicodeSearchFunction(this.db);
 
     // Refuse before any DDL when the database's schema is newer than this
     // binary's chain (#3609 step 2); a refused open touches nothing.
@@ -1543,16 +1546,16 @@ export class SessionSearch {
     offset: number
   ): UserPromptSearchResult[] {
     if (limit === 0) return [];
-    let terms = substringTerms(query);
-    if (terms.length === 0) terms = [query];
+    const foldedQuery = foldSearchText(query);
+    let terms = substringTerms(foldedQuery);
+    if (terms.length === 0) terms = [foldedQuery];
     const patterns = terms.map(term => `%${term.replace(/[\\%_]/g, '\\$&')}%`);
     const where = scopeConditions.length > 0 ? `WHERE ${scopeConditions.join(' AND ')}` : '';
     const index = terms.map((_, i) => i);
-    // SQLite's lower() on both sides: LIKE folds ASCII case only.
     const statement = this.db.prepare(`
       WITH scope AS MATERIALIZED (
-        SELECT up.id, up.created_at_epoch, length(up.prompt_text) AS len,
-          ${index.map(i => `(up.prompt_text LIKE ? ESCAPE '\\') AS m${i}`).join(', ')}
+        SELECT up.id, up.created_at_epoch, length(casefold(up.prompt_text)) AS len,
+          ${index.map(i => `(casefold(up.prompt_text) LIKE ? ESCAPE '\\') AS m${i}`).join(', ')}
         FROM user_prompts up
         JOIN sdk_sessions s ON up.session_db_id = s.id
         ${where}
@@ -1562,7 +1565,7 @@ export class SessionSearch {
         FROM scope
       )
       SELECT scope.id, scope.created_at_epoch, scope.len, stats.*,
-        ${index.map(i => `length(up.prompt_text) - length(replace(lower(up.prompt_text), lower(?), '')) AS c${i}`).join(', ')}
+        ${index.map(i => `scope.len - length(replace(casefold(up.prompt_text), casefold(?), '')) AS c${i}`).join(', ')}
       FROM scope
       CROSS JOIN stats
       JOIN user_prompts up ON up.id = scope.id

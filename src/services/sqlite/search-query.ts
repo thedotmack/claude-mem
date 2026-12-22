@@ -1,4 +1,4 @@
-import { substringTerms } from '../../shared/search-terms.js';
+import { foldSearchText, substringTerms } from '../../shared/search-terms.js';
 import { viewerRecordIdText } from '../../shared/viewer-record-id.js';
 export { MAX_SUBSTRING_TERMS, substringTerms, UNSEGMENTED_SCRIPT } from '../../shared/search-terms.js';
 export { viewerRecordIdText };
@@ -15,9 +15,10 @@ export function buildSubstringClause(query: string, columns: string[], viewerSea
        THEN json_quote(CAST(${column} AS TEXT)) GLOB ? ELSE 0 END`);
     return { clause: `(${clause.join(' OR ')})`, params: columns.flatMap(() => [marker, `*${marker}[^0-9]*`]) };
   }
-  const terms = substringTerms(query);
+  const foldedQuery = foldSearchText(query);
+  const terms = substringTerms(foldedQuery);
   if (terms.length === 0) {
-    terms.push(query);
+    terms.push(foldedQuery);
   }
   // SQLite tests the terms in this order and leaves a row at its first miss. In
   // prompt order, opening words that most long rows hold made it read each row's
@@ -29,7 +30,7 @@ export function buildSubstringClause(query: string, columns: string[], viewerSea
     for (let i = 0; i < columns.length; i += 1) {
       params.push(pattern);
     }
-    return `(${columns.map(column => `${column} LIKE ? ESCAPE '\\'`).join(' OR ')})`;
+    return `(${columns.map(column => `casefold(${column}) LIKE ? ESCAPE '\\'`).join(' OR ')})`;
   });
   return { clause: `(${groups.join(' AND ')})`, params };
 }

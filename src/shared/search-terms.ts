@@ -54,6 +54,9 @@ export function serverSearchTokens(query: string, limit = Infinity) {
 }
 
 export const MAX_SUBSTRING_TERMS = 500;
+export function foldSearchText(value: string): string {
+  return value.toLowerCase().replace(/ς/gu, 'σ');
+}
 export function substringTerms(query: string, limit = MAX_SUBSTRING_TERMS): string[] {
   return distinctTerms(query, UNSEGMENTED_RUN, limit);
 }

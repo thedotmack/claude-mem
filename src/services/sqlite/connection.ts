@@ -1,5 +1,6 @@
 import { Database } from 'bun:sqlite';
 import { logger } from '../../utils/logger.js';
+import { foldSearchText } from '../../shared/search-terms.js';
 
 export const SQLITE_BUSY_TIMEOUT_MS = 5000;
 export const SQLITE_JOURNAL_SIZE_LIMIT_BYTES = 4194304;
@@ -121,6 +122,10 @@ function runRequiredPragma(db: Database, sql: string, name: string): void {
   }
 }
 
+export function registerUnicodeSearchFunction(db: Database): void {
+  db.function('casefold', (value) => value == null ? null : foldSearchText(String(value)));
+}
+
 export function applySqliteConnectionPragmas(
   db: Database,
   options: SqlitePragmaOptions = {},
@@ -130,6 +135,7 @@ export function applySqliteConnectionPragmas(
     enableIncrementalAutoVacuum = true,
   } = options;
 
+  registerUnicodeSearchFunction(db);
   runRequiredPragma(db, `PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}`, 'busy_timeout');
   runRequiredPragma(db, 'PRAGMA foreign_keys = ON', 'foreign_keys');
   runRequiredPragma(db, 'PRAGMA synchronous = NORMAL', 'synchronous');
