@@ -1,6 +1,8 @@
 import { MEANING_SEARCH_STATE_WORDS, type MeaningSearchTranslations } from '../meaning-search-state';
 
 export const settingsFr: Record<string, string> & MeaningSearchTranslations = {
+  'Pause repository recall': 'Suspendre le rappel de dépôt',
+  'Stop adding local paths and symbols to model prompts. Indexing continues. Enroll folders with claude-mem repo-index setup or stop maintenance with claude-mem repo-index disable.': 'Ne plus ajouter les chemins et symboles locaux aux requêtes envoyées au modèle. L’indexation continue. Ajoutez des dossiers avec claude-mem repo-index setup ou arrêtez la maintenance avec claude-mem repo-index disable.',
   'never': 'Jamais',
   'Loading backup status...': 'Chargement de l’état des sauvegardes…',
   'Backups are not running. Turn on automatic snapshots, save, and restart the worker.': 'Les sauvegardes ne sont pas actives. Activez les instantanés automatiques, enregistrez les paramètres, puis redémarrez le processus en arrière-plan.',
@@ -32,6 +34,7 @@ export const settingsFr: Record<string, string> & MeaningSearchTranslations = {
   'Restore from a snapshot:': 'Restaurer depuis un instantané :',
   'Advanced': 'Avancé',
   'Search by meaning': 'Recherche par le sens',
+  'Hybrid fusion': 'Fusion hybride',
   '{indexed} of {total} records indexed': '{indexed} entrées indexées sur {total}',
   'Search status could not be loaded': 'Impossible de charger l’état de la recherche',
   'Search by meaning is off': 'La recherche par le sens est désactivée',
@@ -283,7 +286,8 @@ export const settingsFr: Record<string, string> & MeaningSearchTranslations = {
   "Age limit in days for search by meaning and the keyword results that supplement it. Keyword-only fallback has no default age limit. Leave blank for the default window or enter 0 to remove the age limit.": "Limite d’ancienneté en jours pour la recherche sémantique et les résultats par mots-clés qui la complètent. La recherche de secours par mots-clés seuls n’a pas de limite d’ancienneté par défaut. Laissez le champ vide pour utiliser la période par défaut ou saisissez 0 pour lever la limite.",
   "Maximum search distance": "Distance de recherche maximale",
   "Filter matches by meaning by cosine distance, from 0 to 2. Leave blank to disable the cutoff.": "Filtre les correspondances par le sens selon leur distance cosinus, de 0 à 2. Laissez vide pour désactiver ce filtre.",
-  "Find memories by what they mean as well as by their words. The search model runs on this computer. Turn this off to search by keyword only.": "Retrouve les souvenirs par leur sens en plus de leurs mots. Le modèle de recherche fonctionne sur cet ordinateur. Désactivez cette option pour ne rechercher que par mots-clés.",
+  "Find memories by meaning. The model runs locally unless you opt in to sending memories and queries to an embedding provider. Turn this off for keyword search only.": "Retrouve les souvenirs par leur sens. Le modèle fonctionne en local sauf si vous choisissez d’envoyer les souvenirs et les requêtes à un service de vectorisation. Désactivez cette option pour limiter la recherche aux mots-clés.",
+  "Combine keyword matches with search by meaning in relevance order. Turn this off to rank relevance-ordered search by meaning alone, so weak keyword matches cannot outrank the top semantic hits. Keyword-only search, empty categories and a meaning search that matched nothing still answer from keywords.": "Combine les correspondances de mots-clés avec la recherche par le sens dans l’ordre de pertinence. Désactivez cette option pour que la recherche triée par pertinence ne suive que le sens : les mots-clés faibles ne peuvent plus dépasser les meilleurs résultats sémantiques. La recherche par mots-clés seule, les catégories vides et une recherche par le sens sans aucun résultat restent complétées par les mots-clés.",
   "Redact sensitive text": "Masquer le texte sensible",
   "Redact secrets in new eligible content.": "Masque les secrets dans les nouveaux contenus concernés.",
   "Redact common secret patterns": "Masquer les formats de secrets courants",
@@ -373,6 +377,8 @@ export const settingsFr: Record<string, string> & MeaningSearchTranslations = {
   "For providers that summarize long tool outputs, turning this off skips the extra call and cuts those outputs, losing some details.": "Si le fournisseur résume les sorties longues des outils, désactiver cette option évite l’appel supplémentaire et tronque ces sorties, ce qui fait perdre des détails.",
   "Keep conversation transcripts": "Conserver les transcriptions",
   "Keep the words of each turn on this computer so search can show the conversation behind a memory. Turning this off stops keeping new turns.": "Conserve les mots de chaque échange sur cet ordinateur pour que la recherche puisse afficher la conversation à l’origine d’un souvenir. La désactiver arrête la conservation des nouveaux échanges.",
+  "Archive transcript events": "Archiver les événements de la conversation",
+  "Requires Memory capture and Keep conversation transcripts. Save messages, tool inputs and results locally with gzip and a SQLite text index. Archiving does not sync data or call a model. Search can return excerpts to your agent.": "Nécessite « Capture des mémoires » et « Conserver les transcriptions ». Enregistre les messages, les entrées et les résultats des outils en local avec gzip et un index de texte SQLite. L’archivage ne synchronise aucune donnée et ne sollicite aucun modèle. La recherche peut transmettre des extraits à votre agent.",
   "Conversation signals": "Signaux de conversation",
   "After each turn, make one extra observer call to note corrections, commitments, frustration and overconfident claims. Turning this off skips that call.": "Après chaque échange, effectue un appel supplémentaire à l’observateur pour noter les corrections, les engagements, la frustration et les affirmations trop assurées. La désactiver supprime cet appel.",
   "Tools excluded from recording": "Outils exclus de l’enregistrement",

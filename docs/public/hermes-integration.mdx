@@ -39,6 +39,8 @@ The installer:
 
 The installer keeps unrelated settings and comments. It refuses YAML shapes it cannot safely edit. Start a new Hermes session to load the provider.
 
+When the plugin is listed in the Hermes catalog, `hermes plugins install claude-mem` copies the reviewed commit into the Hermes plugin directory. That install does not select `memory.provider` and does not add the MCP search server. Until the listing is merged, use the installer above.
+
 <Info>
 Hermes runs one external memory provider at a time. If another one was selected, the installer says so and `npx claude-mem uninstall` puts it back. Hermes's built-in memory (`MEMORY.md` / `USER.md`) stays on; what it saves is also filed in claude-mem.
 </Info>
@@ -92,3 +94,7 @@ npx claude-mem uninstall
 ```
 
 Removes the provider files, puts back the `memory.provider` you had before (unless you changed it since), and removes `mcp_servers.claude-mem` only if the installer added it and it has not been edited since.
+
+## Disclosure
+
+The provider talks HTTP to the local claude-mem worker, or to the hosted server when those settings are set. It reads claude-mem environment variables and `settings.json` in the claude-mem data directory, which can hold the hosted API key. Hosted mode runs `git rev-parse` in the session directory to name the project. Writes use one background thread. The provider records prompts, tool calls, Hermes memory notes, and the session's last answer. It does not send telemetry and it does not update its own files.

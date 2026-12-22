@@ -1,0 +1,44 @@
+---
+title: Vapi
+description: Recall one approved public project note from a Vapi function tool.
+---
+
+Give a test voice assistant a single public briefing topic through a [Vapi function tool](https://docs.vapi.ai/tools/custom-tools). You need a Vapi dashboard account with custom tools and credentials, plus an HTTPS reverse proxy under your control. Every caller able to use this tool may hear the same note. Never use it for personal or caller-specific memory.
+
+## Prepare a disposable note
+
+The [example](https://github.com/thedotmack/claude-mem/tree/main/examples/vapi) uses Node.js 22 with no extra packages. Local verification used Windows, Node.js 22.18.0 and Claude-Mem 17.16.1. The commands below use Bash (Git Bash on Windows).
+
+Start your own loopback worker. Use `save_memory` to store the exact text `Node.js release schedule` in project `demo`. Replace the sample port and ID with your worker port and the returned observation ID. Supply `CLAUDE_MEM_LOCAL_API_TOKEN` privately if required. Keep credentials out of command history and screenshots.
+
+```bash
+node --test examples/vapi/workflow.test.mjs
+export CLAUDE_MEM_WORKER_PORT=37777
+export CM_PROJECT=demo
+export CM_NOTE_ID=7
+```
+
+Use one worker account and project per process. The example requires a single matching ID and project and rejects blank, private-tagged or oversized notes (over 500 characters). If recall fails, check the worker port, local token and selection.
+
+## Connect a test assistant
+
+1. Generate a dedicated random secret (for example 32 random bytes encoded as hex). Set it privately as `VAPI_SECRET`. Create a matching [Bearer credential](https://docs.vapi.ai/server-url/server-authentication) in Vapi with the Authorization header and Bearer prefix enabled.
+2. Review the public note locally and approve its exact text. Start the listener.
+
+```bash
+export APPROVED_TEXT='Node.js release schedule'
+node examples/vapi/workflow.mjs
+```
+
+3. Forward only HTTPS POST requests for `/recall` to `http://127.0.0.1:8787/recall`. Keep authorization headers intact. Disable body and credential logging, bound request sizes and rate limit the route. Never expose the worker port.
+4. In Vapi create a synchronous function tool named `recall_handoff` with no parameters. Set its server URL to the proxy's HTTPS route, attach the credential and allow more than four seconds for the worker. Attach the tool only to the test assistant. Ask it to call the tool and read the briefing topic as data. Check that the tool result matches the sample phrase.
+
+## Verify and disconnect
+
+The listener accepts [tool-calls messages](https://docs.vapi.ai/server-url/events) with a `toolCallList`. It reads once per batch and returns a result or error per call ID. Replays only repeat reads. It ignores transcript fields and stores no transcripts or call IDs. Review provider recording and retention settings separately. There is no automatic capture, session mapping or write access.
+
+**Verification limit.** A local HTTP request to the listener returned the sample phrase under the supplied call ID. No hosted Vapi call completed, so the HTTPS proxy and end-to-end voice response remain unverified.
+
+Check the credential for HTTP 401, payload format for 400 and exact note selection for an unavailable result.
+
+Detach the tool, remove the proxy route, revoke the credential, stop the listener and clear `VAPI_SECRET` and the variables above. Existing memory remains intact.

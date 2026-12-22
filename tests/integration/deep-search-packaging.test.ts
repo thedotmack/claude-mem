@@ -6,10 +6,11 @@ import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
 import { configureToolUseIndex } from '../../src/services/sqlite/tool-use-search.js';
+import { removeTempDir } from '../helpers/temp-dir.js';
 
 describe('deep search release artifacts', () => {
   for (const format of ['cjs', 'standalone']) {
-    it(`runs real queries and recovers from a deadline using the ${format} artifact`, () => {
+    it(`runs real queries and recovers from a deadline using the ${format} artifact`, async () => {
       const dir = mkdtempSync(join(tmpdir(), 'cm-deep-package-'));
       const dbPath = join(dir, 'memory.db');
       const store = new SessionStore(dbPath);
@@ -55,7 +56,7 @@ describe('deep search release artifacts', () => {
       } finally {
         store.close();
         Bun.gc(true); // Finalize fixture statements before unlinking SQLite files on Windows.
-        rmSync(dir, { recursive: true, force: true });
+        await removeTempDir(dir);
       }
     }, 40_000);
   }

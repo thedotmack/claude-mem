@@ -11,8 +11,8 @@ import { homedir } from 'os';
 import { tomlConfigPaths } from '../../shared/codex-toml.js';
 import { registerCodexUserHooks } from '../../services/integrations/codex-user-hooks.js';
 import { styleText } from 'node:util';
-import { IS_WINDOWS, installedPluginsPath, marketplaceDirectory, readPluginVersion } from '../utils/paths.js';
-import { getWorkerBaseUrl, resolvePluginRoot, withWorkerAuth, type PluginRootResolution } from '../../shared/worker-utils.js';
+import { IS_WINDOWS, installedPluginsPath, marketplaceDirectory, pluginCacheRootDirectory, readPluginVersion } from '../utils/paths.js';
+import { getWorkerBaseUrl, resolvePluginRoot, withWorkerAuth, compareVersionsDescending, type PluginRootResolution } from '../../shared/worker-utils.js';
 import {
   AUTO_UPDATE_OFF_DECISIONS,
   AUTO_UPDATE_SUPERVISOR_NEVER_STARTED_STAGE,
@@ -47,6 +47,9 @@ import { InvalidWorkerPortError } from '../../shared/install-port.js';
 import { DEPENDENCY_STATUS_LABELS, dependencyStatusLabels } from '../../shared/dependency-health.js';
 import { inspectLegacyChroma } from './chroma-cleanup.js';
 import { readableBytes } from '../utils/format-bytes.js';
+import { isVersionDirectoryName, readCacheVersionDirectories } from '../utils/prune-cache.js';
+import { DEFAULT_SIZE_BUDGET_MS, measureDirectoryBytes } from '../utils/directory-size.js';
+import { DEFAULT_NPX_KEEP_VERSIONS, readNpxCacheEntries, resolveNpmCacheRoot } from '../utils/npx-cache.js';
 import { isMeaningSearchState, meaningSearchNotice, type MeaningSearchStatus } from '../../ui/meaning-search-state.js';
 import { getBunVersion, isInstallCurrent } from '../install/setup-runtime.js';
 import { findCodexExecutablePath, isCodexOnPath } from '../install/tool-path.js';
@@ -69,6 +72,11 @@ import { diagnoseHostModel, HOST_MODEL_STATUS_WORDS } from '../../shared/openai-
 import { findLegacyClaudeMemAlias, type LegacyClaudeMemAliasFile } from './uninstall.js';
 import { treeSitterCliBinaryPath } from '../../services/smart-file-read/tree-sitter-cli-provision.js';
 import { checkTreeSitterCliLoadable, resolveTreeSitterBinPathFor, TREE_SITTER_CLI_PATH_WORKAROUND } from '../../services/smart-file-read/tree-sitter-bin-path.js';
+import {
+  CLAUDE_KEYCHAIN_LOOKUP_FAILED_CODE, CLAUDE_LOGIN_UNREADABLE_CODE,
+  isAuthFailure, isObserverUnhealthy, OBSERVER_HEALTH_FILENAME, readObserverHealth,
+} from '../../shared/observer-health.js';
+import { isObserverCaptureEnabled, type ObserverCaptureSettings } from '../../shared/observer-capture.js';
 import { DB_FILENAME, resolveDataDir } from '../../shared/paths.js';
 import { paths } from '../../shared/paths.js';
 import { isPidAlive } from '../../supervisor/process-registry.js';
@@ -1349,6 +1357,106 @@ function meaningSearchChecks(status: Partial<MeaningSearchStatus> | undefined): 
   }];
 }
 
+export function packagesCheck(options: { npmCacheRoot?: string; pluginCacheRoot?: string; measure?: (root: string) => number | null } = {}): CheckResult {
+  try {
+    const npmCacheRoot = options.npmCacheRoot ?? resolveNpmCacheRoot();
+    const npxRoot = join(npmCacheRoot, '_npx');
+    const entries = readNpxCacheEntries(npxRoot);
+    const pluginRoot = options.pluginCacheRoot ?? pluginCacheRootDirectory();
+    const pluginVersions = readCacheVersionDirectories(pluginRoot)
+      .filter(isVersionDirectoryName)
+      .sort(compareVersionsDescending);
+
+    const deadline = Date.now() + DEFAULT_SIZE_BUDGET_MS;
+    const measureOne = (root: string): number | null => {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return null;
+      try {
+        return options.measure
+          ? options.measure(root)
+          : measureDirectoryBytes(root, { timeoutMs: Math.max(1, remaining) });
+      } catch {
+        return null;
+      }
+    };
+
+    let npxSize: number | null = null;
+    if (entries.length > 0) {
+      let total = 0;
+      npxSize = 0;
+      for (const entry of entries) {
+        const measured = measureOne(entry.path);
+        if (measured === null) {
+          npxSize = null;
+          break;
+        }
+        total += measured;
+      }
+      if (npxSize !== null) npxSize = total;
+    }
+    const pluginSize = pluginVersions.length === 0 ? null : measureOne(pluginRoot);
+
+    const lines: string[] = [];
+    if (entries.length === 0) {
+      lines.push(`npx cache: no claude-mem entries (${npxRoot})`);
+    } else {
+      const counts = new Map<string, number>();
+      for (const entry of entries) counts.set(entry.version, (counts.get(entry.version) ?? 0) + 1);
+      const versionSummary = [...counts.keys()]
+        .sort(compareVersionsDescending)
+        .map(version => (counts.get(version)! > 1 ? `${version} ×${counts.get(version)}` : version))
+        .join(', ');
+      const sizeLabel = npxSize === null ? 'size unavailable' : readableBytes(npxSize);
+      lines.push(`npx cache: ${entries.length} claude-mem ${entries.length === 1 ? 'entry' : 'entries'} (${versionSummary}, ${sizeLabel})`);
+    }
+    if (pluginVersions.length === 0) {
+      lines.push('plugin cache: no versions');
+    } else {
+      const sizeLabel = pluginSize === null ? 'size unavailable' : readableBytes(pluginSize);
+      const noun = pluginVersions.length === 1 ? 'version' : 'versions';
+      lines.push(`plugin cache: ${pluginVersions.length} ${noun} (${pluginVersions.join(', ')}, ${sizeLabel})`);
+    }
+    if (new Set(entries.map(entry => entry.version)).size > DEFAULT_NPX_KEEP_VERSIONS) {
+      lines.push('multiple claude-mem versions in the npx cache: run `npx claude-mem prune --npx --dry-run` to preview cleanup.');
+    }
+    return { name: 'Packages', status: 'ok', detail: lines.join('\n'), required: false };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { name: 'Packages', status: 'ok', detail: `unavailable (${message})`, required: false };
+  }
+}
+
+// A successful HTTP probe and an installed CLI do not establish that the
+// local observer can save memory. Never relay the ledger's provider output.
+function localCaptureCheck(dataDir: string, settings: ObserverCaptureSettings): CheckResult | null {
+  if (!isObserverCaptureEnabled(settings)) {
+    return {
+      name: 'Local memory capture',
+      status: 'warn',
+      required: false,
+      detail: 'CLAUDE_MEM_OBSERVER_ENABLED=false disables new observations and session summaries. Leave it off if intentional.',
+    };
+  }
+  const state = readObserverHealth(join(dataDir, OBSERVER_HEALTH_FILENAME));
+  if (!isObserverUnhealthy(state) || !isAuthFailure(state)) return null;
+
+  let action = 'Check account access for the configured observer provider.';
+  if (state.lastErrorProvider === 'claude') {
+    action = 'Check `claude auth status` and the observer account’s access. If signed out, sign in again.';
+    if (state.lastErrorCode === CLAUDE_KEYCHAIN_LOOKUP_FAILED_CODE) {
+      action = 'Check `claude auth status` and confirm the worker can read your Claude login from the macOS Keychain.';
+    } else if (state.lastErrorCode === CLAUDE_LOGIN_UNREADABLE_CODE) {
+      action = 'Check `claude auth status` and confirm the worker uses the same Claude profile as your terminal.';
+    }
+  }
+  return {
+    name: 'Local memory capture',
+    status: 'warn',
+    required: false,
+    detail: 'Last observer failure was an access refusal. ' + action + ' Verify a new observation after repair. Missed inputs will not replay.',
+  };
+}
+
 export async function runDoctorCommand(): Promise<void> {
   const checks: CheckResult[] = [];
   const dataDir = resolveDataDir();
@@ -1412,6 +1520,7 @@ export async function runDoctorCommand(): Promise<void> {
   // 3d. claude-mem's own updater: on or off, what it last did, and the fix
   // when an automatic update may have left the install not working.
   checks.push(autoUpdateCheck(autoUpdateDoctorSources(pluginRoot)));
+  checks.push(packagesCheck());
 
   // 3e. The host's OpenCode model, as the observer would resolve it. Read-only
   // and warn-only: the shared helper supplies both the line and the word's
@@ -1512,6 +1621,8 @@ export async function runDoctorCommand(): Promise<void> {
   });
   checks.push(...searchChecks);
   checks.push(...dependencyChecks);
+  const captureCheck = localCaptureCheck(dataDir, doctorSettings);
+  if (captureCheck) checks.push(captureCheck);
 
   // 5b. Observer provider and CLI reachability (#5359).
   const openRouterState = resolveDoctorOpenRouterCheckState(persistedDoctorSettings, doctorSettings);

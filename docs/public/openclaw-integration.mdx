@@ -6,6 +6,8 @@ icon: dragon
 
 ## Overview
 
+The supported OpenClaw plugin lives in `openclaw/` and sends capture to the local Claude-Mem worker. Memories saved there are the same memories other agents search.
+
 The OpenClaw plugin gives claude-mem persistent memory to agents running on the [OpenClaw](https://openclaw.ai) gateway. It handles three things:
 
 1. **Observation recording** — Captures tool usage from OpenClaw's embedded runner and sends it to the claude-mem worker for AI processing

@@ -32,6 +32,12 @@ export interface BrowserCheckout {
   reopen: (showCode: ShowDeviceCode) => void | Promise<void>;
   /** Why the latest run ended unpaid, for setup telemetry. */
   failureReason?: () => SetupCheckoutFailure | null;
+  /**
+   * Runs the moment the settings are saved, before anything else. The worker reads Cloud Sync's settings only when it
+   * starts, so install.ts restarts it here: a person who closes the page or terminal from then on still syncs. The
+   * page hears it is paid afterwards, so it cannot have started a history import, which the restart would kill.
+   */
+  onPaid?: () => Promise<void>;
 }
 
 /** What the checkout needs of a pairing (install.ts InstallerOAuthPairing). `expiresAt` is epoch ms. */
@@ -373,6 +379,10 @@ export async function runBrowserSetup(deps: BrowserSetupDeps): Promise<BrowserSe
     try { checkoutPaid = await deps.checkout!.run(showCode); }
     catch (error: unknown) { failure = error instanceof Error ? error.message : String(error); }
     settled = true;
+    if (checkoutPaid && deps.checkout!.onPaid) {
+      await deps.checkout!.onPaid();
+      await waitFor(() => true); // It may have restarted the worker, which can still be coming back.
+    }
     const watcherOutcome = await watchForRepeats;
     if (checkoutPaid) await report(stage, null, 'paid');
     else await report(stage, failure ?? 'Checkout did not finish. Continue to open it again.', 'failed', null, deps.checkout!.failureReason?.() ?? 'unknown');

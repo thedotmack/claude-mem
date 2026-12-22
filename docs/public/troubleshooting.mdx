@@ -421,6 +421,26 @@ If recovery fails or buffered work still does not move:
 
 `pending_messages` is a **legacy** table. The live observer keeps its buffer in memory, and the Claude Code transcript JSONL is the durable source of truth. Do not write to `pending_messages` to unstick a session; use `/api/processing-status` and `/api/processing` instead.
 
+### Disk usage from old npx copies
+
+Each update run through `npx` leaves its version in npm's npx cache. To see
+how much disk claude-mem keeps there and in the plugin cache, check the
+**Packages** row of `npx claude-mem doctor`. To preview removing superseded
+claude-mem copies from the npx cache, run `npx claude-mem prune --npx --dry-run`;
+without `--dry-run` the same command removes them. `--npx` leaves the plugin
+cache alone.
+
+### Auto-update fails on an older Node.js
+
+If auto-update fails at `installer-node-unsupported`, or at `installer-exit`
+with code 78 and a Node.js range message in the attempt log, the worker's own
+PATH resolved an older Node.js than your terminal does. Fix the PATH of the
+service or shell that starts the worker, then restart it. To update
+immediately from a shell where `node --version` is supported, run
+`npx claude-mem@latest update`, then restart the worker. A worker installed
+before this check keeps recording `installer-exit` until you fix its PATH or
+update it that way.
+
 ## Hook Issues
 
 ### Older Codex plugin hooks remain installed

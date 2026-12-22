@@ -1,4 +1,5 @@
 import type { ContextConfig } from '../types.js';
+import { ModeManager } from '../../domain/ModeManager.js';
 import { colors } from '../types.js';
 import { ensureRulesAndToolsFile, modeLegendLine, rulesAndToolsPointerLine } from '../RulesAndToolsFile.js';
 
@@ -9,6 +10,7 @@ import { ensureRulesAndToolsFile, modeLegendLine, rulesAndToolsPointerLine } fro
  */
 export function renderHeader(config: Pick<ContextConfig, 'fetchByIdSupported'>, forHuman: boolean): string[] {
   ensureRulesAndToolsFile(config.fetchByIdSupported !== false);
-  const lines = [rulesAndToolsPointerLine(), modeLegendLine()].filter((line): line is string => line !== null);
+  const language = forHuman ? undefined : ModeManager.getInstance().getActiveMode().language;
+  const lines = [rulesAndToolsPointerLine(undefined, language), modeLegendLine(language)].filter((line): line is string => line !== null);
   return [...lines.map(line => (forHuman ? `${colors.dim}${line}${colors.reset}` : line)), ''];
 }

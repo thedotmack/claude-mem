@@ -6,12 +6,13 @@ import type {
   SummaryTimelineItem,
 } from '../types.js';
 import { createTimelineDateFormatters, extractFirstFile, groupByDate, parseJsonArray } from '../../../shared/timeline-formatting.js';
+import { activeContextStrings } from '../context-modes.js';
 import { renderSummaryFields } from './SummaryRenderer.js';
 import * as Agent from '../formatters/AgentFormatter.js';
 import * as Human from '../formatters/HumanFormatter.js';
 
-export function groupTimelineByDay(timeline: TimelineItem[]): Map<string, TimelineItem[]> {
-  return groupByDate(timeline, item => item.type === 'observation' ? item.data.created_at : item.data.displayTime);
+export function groupTimelineByDay(timeline: TimelineItem[], formatDate?: (value: string | number) => string): Map<string, TimelineItem[]> {
+  return groupByDate(timeline, item => item.type === 'observation' ? item.data.created_at : item.data.displayTime, { formatDate });
 }
 
 function getDetailField(obs: Observation, config: ContextConfig): string | null {
@@ -37,6 +38,7 @@ function renderDayTimelineAgent(
 
   for (const item of dayItems) {
     if (item.type === 'summary') {
+      lastTime = '';
       const summary = item.data as SummaryTimelineItem;
       const formattedTime = formatDateTime(summary.displayTime);
       output.push(...Agent.renderAgentSummaryItem(summary, formattedTime, config));
@@ -69,8 +71,8 @@ export function renderAgentTimeline(
   expandedSummaryId?: SummaryTimelineItem['id'],
 ): string[] {
   const output: string[] = [];
-  const dates = createTimelineDateFormatters();
-  for (const [day, dayItems] of groupTimelineByDay(timeline)) {
+  const dates = createTimelineDateFormatters(activeContextStrings().locale);
+  for (const [day, dayItems] of groupTimelineByDay(timeline, dates.formatDate)) {
     output.push(...renderDayTimelineAgent(day, dayItems, fullObservationIds, config, dates, expandedSummaryId));
   }
   return output;

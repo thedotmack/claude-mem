@@ -26,6 +26,7 @@ import { DATA_DIR, DB_PATH, USER_SETTINGS_PATH, ensurePrivateDir, paths } from '
 import { HookSpool, migrateLegacySessionEndReplay } from '../shared/hook-spool.js';
 import { HookSpoolDrainer, hookSpoolConsumedMarkers } from './worker/hook-spool-drain.js';
 import { pruneOldLogs } from './worker/log-retention.js';
+import { sweepStaleMergeTreeScratch } from './git/branch-visibility.js';
 import { initializeDatabaseWithBusyRetry } from './worker/db-init-retry.js';
 import {
   PLUGIN_CACHE_PRUNE_FIRST_DELAY_MS,
@@ -62,6 +63,7 @@ import { runWorkerDependencyPreflight } from './worker/dependency-preflight.js';
 import { provisionTreeSitterCliForPluginRoot } from './worker/tree-sitter-cli-provisioning.js';
 import { IdleExitMonitor, idleExitWindowMs, parseIdleExitMs } from './worker/idle-exit-monitor.js';
 import { isWorkerAutostartDisabled } from '../shared/worker-autostart.js';
+import { runThenExitWorkerProcess } from './server/exitWorkerProcess.js';
 import {
   AUTO_UPDATE_FIRST_TICK_DELAY_MS,
   AUTO_UPDATE_TICK_INTERVAL_MS,
@@ -83,6 +85,7 @@ import {
   findNpxForTheInstaller,
   launchAutoUpdateSupervisor,
   productionAutoUpdateLaunchDeps,
+  readCurrentInstallShape,
   runAutoUpdateApplyCli,
   workerInterruptedAttemptReader,
 } from './auto-update/auto-update-launch.js';
@@ -252,12 +255,14 @@ import { CloudSyncRoutes } from './worker/http/routes/CloudSyncRoutes.js';
 import { SyncRecoveryRoutes } from './worker/http/routes/SyncRecoveryRoutes.js';
 import { ObserverCoverageRoutes } from './worker/http/routes/ObserverCoverageRoutes.js';
 import { ObserverRecoveryRunner } from './worker/observer-recovery.js';
+import { TitansBackfill } from './history-import/titans-backfill.js';
 import { runObserverCommand } from '../cli/observer-gaps.js';
 import { ViewerSyncService, ViewerActivity } from './sync/ViewerSyncService.js';
 import { TeamBrainRoutes } from './worker/http/routes/TeamBrainRoutes.js';
 import { TeamSharingRoutes } from './worker/http/routes/TeamSharingRoutes.js';
 import { readLocalTeamWork } from './teambrain/connected-apps.js';
 import { BackupRoutes } from './worker/http/routes/BackupRoutes.js';
+import { RepoIndexRoutes } from './worker/http/routes/RepoIndexRoutes.js';
 import { applyPendingRestore } from './backup/restore-swap.js';
 import { restoreCatchUpScope } from './sync/restore-catch-up.js';
 
@@ -419,6 +424,7 @@ export class WorkerService implements WorkerRef {
   private corpusRoutes: CorpusRoutes | null = null;
   private workViewRoutes: WorkViewRoutes | null = null;
   private logsRoutes: LogsRoutes | null = null;
+  private titansBackfill?: TitansBackfill;
   private observerRecoveryRunner: ObserverRecoveryRunner | null = null;
   private sessionRoutes: SessionRoutes | null = null;
   /**
@@ -479,6 +485,7 @@ export class WorkerService implements WorkerRef {
       this.sessionManager,
       this.sessionEventBroadcaster,
       this.dbManager,
+      () => this.titansBackfill?.onSessionCompleted(),
     );
     this.sessionManager.setCompletionHandler(this.completionHandler);
     this.corpusStore = new CorpusStore();
@@ -622,10 +629,7 @@ export class WorkerService implements WorkerRef {
         // The sequence never exits the process for non-restart reasons —
         // the route path exits via flushResponseThen and the signal path via
         // the supervisor's signal handler — so the idle path owns its exit.
-        void this.shutdown('idle').then(
-          () => process.exit(0),
-          () => process.exit(0),
-        );
+        void runThenExitWorkerProcess(() => this.shutdown('idle'));
       },
     });
     this.idleExitMonitor.start();
@@ -728,12 +732,17 @@ export class WorkerService implements WorkerRef {
    * worker that stays up never goes through that copy. Sweep once boot has
    * settled, then hourly. The folder this process is running from is kept,
    * and so is any folder an open Claude Code session is still loaded from
-   * (#5970).
+   * (#5970). The same sweep deletes merge folders left in the temp directory
+   * (#7531).
    */
   private startPluginCachePrune(): void {
     if (this.pluginCachePruneTimer != null || this.isShuttingDown) return;
     const sweep = (): void => {
-      if (this.pluginCachePruneInFlight || this.isShuttingDown) return;
+      if (this.isShuttingDown) return;
+      void sweepStaleMergeTreeScratch().then(count => {
+        if (count > 0) logger.info('SYSTEM', 'Deleted leftover temporary merge folders', { count });
+      });
+      if (this.pluginCachePruneInFlight) return;
       this.pluginCachePruneInFlight = true;
       void pruneSupersededPluginCache({
         runningScriptPath: __dirname,
@@ -975,7 +984,8 @@ export class WorkerService implements WorkerRef {
   /**
    * Run once initialization has completed, the moment GET /api/ready reports
    * ready: a worker that finished starting on the version the install
-   * resolves to proves the install works, however it was fixed (the fix
+   * resolves to can clear the warning unless the previous worker started
+   * from a visibly partial install. This applies however it was fixed (the fix
    * command, Claude Code's /plugin update, `npx claude-mem repair`, an older
    * installer, or this worker on the previous version coming up after the
    * supervisor gave up). So an unresolved restore_failed outcome, and an
@@ -992,6 +1002,7 @@ export class WorkerService implements WorkerRef {
         now: Date.now(),
         workerVersion: packageVersion,
         resolvedVersion: resolvePluginRoot()?.version ?? null,
+        readInstallShape: readCurrentInstallShape,
         isProcessAlive: isPidAlive,
       });
       if (resolved.outcome !== null) {
@@ -1559,7 +1570,9 @@ export class WorkerService implements WorkerRef {
         searchRecencyWindowMs,
         contextReader,
         this.deepSearchClient,
-        parsedMaxDistance ?? Infinity
+        parsedMaxDistance ?? Infinity,
+        // Hybrid fusion off (#7538): relevance order ranks by meaning alone.
+        settings.CLAUDE_MEM_SEARCH_HYBRID_FUSION !== 'false'
       );
       // Precomputed SessionStart context (liveness plan, Phase 6): the route
       // records each live render, the service re-renders on writes.
@@ -1615,7 +1628,21 @@ export class WorkerService implements WorkerRef {
           maybeSelfHealStaleClaudeSpawn: () => false,
         },
       });
-      this.server.registerRoutes(new ObserverCoverageRoutes(this.dbManager, this.sessionManager, this.observerRecoveryRunner));
+      // SessionStore has finished its Layer 3 migrations. Freeze only the
+      // prompt boundary here. Fresh live turns are outside the automatic pass.
+      this.titansBackfill = new TitansBackfill({
+        store: this.dbManager.getSessionStore(),
+        configured: () => this.sessionManager.getConversationObserver(),
+        workspaceAccount: () => this.dbManager.getCloudSync()?.workspaceSyncAccount(),
+        active: id => this.sessionManager.hasActiveOrPendingWork(id) || this.sessionManager.isSessionDeleting(id)
+          || !!this.sessionRoutes?.hasPendingGeneratorStart(id),
+        shutdown: () => this.isShuttingDown,
+      });
+      try { this.titansBackfill.prepare(); }
+      catch { logger.warn('WORKER', 'Could not prepare TITANS history. Live capture remains available.'); }
+      this.server.registerRoutes(new ObserverCoverageRoutes(
+        this.dbManager, this.sessionManager, this.observerRecoveryRunner, this.titansBackfill,
+      ));
       logger.info('WORKER', 'CloudSyncRoutes registered');
       this.viewerSync.start();
       // TeamBrain proxy for the team_* MCP tools, beside cloud sync because it
@@ -1638,6 +1665,9 @@ export class WorkerService implements WorkerRef {
       // disabled, and list/restore work against snapshots already on disk.
       this.server.registerRoutes(new BackupRoutes(this.dbManager));
       logger.info('WORKER', 'BackupRoutes registered');
+
+      this.server.registerRoutes(new RepoIndexRoutes({ dbManager: this.dbManager }));
+      logger.info('WORKER', 'RepoIndexRoutes registered');
 
       // Install the terminal 404 and error handlers after the last route.
       // Without them the worker keeps Express's default handler, which answers a
@@ -1918,12 +1948,17 @@ export class WorkerService implements WorkerRef {
     this.sessionManager.removeSessionImmediate(sessionDbId);
   }
 
+  /** True once a shutdown sequence has started; its caller owns the process exit. */
+  get shutdownInProgress(): boolean {
+    return this.isShuttingDown;
+  }
+
   async shutdown(reason: WorkerShutdownReason = 'stop'): Promise<void> {
     // Full sequence (re-entrancy guard, graceful-shutdown deadline, restart
     // successor handoff) lives in worker-shutdown.ts so tests can exercise it
     // without importing this module's bootstrap. When reason === 'restart'
     // this runs inside flushResponseThen's flushed action, so the successor
-    // spawn completes before that helper's process.exit(0).
+    // spawn completes before that helper's exitWorkerProcess(0).
     const gracefulDeadlineMs = getPlatformTimeout(WORKER_GRACEFUL_SHUTDOWN_DEADLINE_BASE_MS);
     await runShutdownSequence({
       reason,

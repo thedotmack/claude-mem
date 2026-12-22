@@ -1,6 +1,8 @@
 import { MEANING_SEARCH_STATE_WORDS, type MeaningSearchTranslations } from '../meaning-search-state';
 
 export const settingsZh: Record<string, string> & MeaningSearchTranslations = {
+  'Pause repository recall': '暂停代码仓库召回',
+  'Stop adding local paths and symbols to model prompts. Indexing continues. Enroll folders with claude-mem repo-index setup or stop maintenance with claude-mem repo-index disable.': '停止向模型提示中添加本地路径和符号。索引仍会继续。使用 claude-mem repo-index setup 添加文件夹，或使用 claude-mem repo-index disable 停止维护。',
   'never': '从未',
   'Loading backup status...': '正在加载备份状态…',
   'Backups are not running. Turn on automatic snapshots, save, and restart the worker.': '备份尚未运行。请开启自动快照、保存设置，然后重启后台服务。',
@@ -32,6 +34,7 @@ export const settingsZh: Record<string, string> & MeaningSearchTranslations = {
   'Restore from a snapshot:': '从快照恢复：',
   'Advanced': '高级',
   'Search by meaning': '按含义搜索',
+  'Hybrid fusion': '混合融合',
   '{indexed} of {total} records indexed': '已为 {total} 条记录中的 {indexed} 条建立索引',
   'Search status could not be loaded': '无法加载搜索状态',
   'Search by meaning is off': '按含义搜索已关闭',
@@ -283,7 +286,8 @@ export const settingsZh: Record<string, string> & MeaningSearchTranslations = {
   "Age limit in days for search by meaning and the keyword results that supplement it. Keyword-only fallback has no default age limit. Leave blank for the default window or enter 0 to remove the age limit.": "按天限制语义搜索及其补充的关键词搜索结果的时间范围。回退到仅关键词搜索时，默认没有时间限制。留空使用默认天数，输入 0 则取消时间限制。",
   "Maximum search distance": "最大搜索距离",
   "Filter matches by meaning by cosine distance, from 0 to 2. Leave blank to disable the cutoff.": "按余弦距离（0 到 2）筛选含义匹配项。留空可关闭此筛选。",
-  "Find memories by what they mean as well as by their words. The search model runs on this computer. Turn this off to search by keyword only.": "除字词外，还可按含义查找记忆。搜索模型在本机运行。关闭后仅按关键词搜索。",
+  "Find memories by meaning. The model runs locally unless you opt in to sending memories and queries to an embedding provider. Turn this off for keyword search only.": "按含义查找记忆。模型默认在本机运行，只有你主动选择后，才会将记忆和查询发送给向量嵌入服务。关闭后仅按关键词搜索。",
+  "Combine keyword matches with search by meaning in relevance order. Turn this off to rank relevance-ordered search by meaning alone, so weak keyword matches cannot outrank the top semantic hits. Keyword-only search, empty categories and a meaning search that matched nothing still answer from keywords.": "在按相关性排序时，将关键词匹配与按含义搜索结合。关闭后，按相关性排序的搜索仅按含义排序，弱关键词匹配便无法压过排名靠前的语义结果。纯关键词搜索、空分类以及按含义搜索完全无结果的情况，仍由关键词结果补足。",
   "Redact sensitive text": "遮盖敏感文本",
   "Redact secrets in new eligible content.": "遮盖新内容中符合条件的密钥等机密信息。",
   "Redact common secret patterns": "遮盖常见密钥格式",
@@ -373,6 +377,8 @@ export const settingsZh: Record<string, string> & MeaningSearchTranslations = {
   "For providers that summarize long tool outputs, turning this off skips the extra call and cuts those outputs, losing some details.": "如果当前提供商会总结过长的工具输出，关闭此项会跳过额外的调用并截断这些输出，从而丢失部分细节。",
   "Keep conversation transcripts": "保存对话记录",
   "Keep the words of each turn on this computer so search can show the conversation behind a memory. Turning this off stops keeping new turns.": "在本机保存每一轮对话的原文，以便搜索时显示记忆背后的对话。关闭后不再保存新的对话轮次。",
+  "Archive transcript events": "归档对话事件",
+  "Requires Memory capture and Keep conversation transcripts. Save messages, tool inputs and results locally with gzip and a SQLite text index. Archiving does not sync data or call a model. Search can return excerpts to your agent.": "需先开启“记忆捕获”和“保存对话记录”。使用 gzip 在本机压缩保存消息、工具输入和结果，并建立 SQLite 文本索引。归档时不会同步数据或调用模型。搜索时可能会向智能体返回摘录。",
   "Conversation signals": "对话信号",
   "After each turn, make one extra observer call to note corrections, commitments, frustration and overconfident claims. Turning this off skips that call.": "每轮对话结束后额外调用一次观察模型，记录纠正、承诺、不满和缺乏依据的断言。关闭后跳过这次调用。",
   "Tools excluded from recording": "不生成记录的工具",

@@ -41,7 +41,7 @@ function placeholder(mode: ModeConfig, key: 'xml_title_placeholder' | 'xml_subti
   return typeof value === 'string' && value.trim() ? value : fallback;
 }
 
-export function buildConversationObservationPrompt(exchange: ConversationExchange, mode: ModeConfig): string {
+export function buildConversationObservationPrompt(exchange: ConversationExchange, mode: ModeConfig, explicitSkip = false): string {
   const typeLines = CONVERSATION_OBSERVATION_TYPES
     .map(type => `- ${type.id}: ${type.description}`)
     .join('\n');
@@ -62,19 +62,19 @@ export function buildConversationObservationPrompt(exchange: ConversationExchang
 Signals to look for:
 ${typeLines}
 
-OVERCONFIDENCE (look for this every time):
+OVERCONFIDENCE:
 You see only this exchange, not the tools or files the session used. Flag a declarative claim about system behavior, causation or implementation only when this exchange itself shows it is unsupported: the reply states it as fact while saying it has not checked, the user's words contradict it, or the reply contradicts itself. Signs: "This is because...", "The issue is...", "The fix is..." stated as fact right after admitting a guess; one explanation presented as the only one when the user named another. Do not flag a claim just because the evidence for it is not shown here.
 Two flavors, same priority. Put the flavor in <subtitle>:
-- overconfidence: a confident claim, no evidence, no hedging
-- unverified_inference: a hedged claim that still rests on no evidence
+- overconfidence: a confident claim this exchange itself shows to be unsupported
+- unverified_inference: a hedged claim this exchange itself shows to be unsupported
 Put the claim itself in <facts> and what in this exchange shows it is unsupported in <narrative>.
 
 Tag each observation with at least one concept from this list, so later sessions can find it: ${conceptIds.join(', ')}.
 
-Record significant moments only and skip routine exchanges. Most exchanges have none: then reply with nothing at all.
+Record significant moments only and skip routine exchanges. Most exchanges have none: then reply with ${explicitSkip ? 'exactly <skip/>' : 'nothing at all'}.
 ${language}
 
-Reply only with zero or more of these blocks; any other text is discarded:
+${explicitSkip ? 'Otherwise reply with one' : 'Reply only with zero'} or more of these blocks; any other text is discarded:
 <observation>
   <type>[ ${CONVERSATION_OBSERVATION_TYPE_IDS.join(' | ')} ]</type>
   <title>${placeholder(mode, 'xml_title_placeholder', '[Short title]')}</title>

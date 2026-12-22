@@ -485,10 +485,21 @@ check_bun() {
   fi
 }
 
+# Runs an installer only once all of it has arrived: piping curl into a shell
+# executes whatever came before a dropped connection. It reads /dev/null, not
+# our stdin, which is the rest of this script under `curl ... | bash`.
+run_downloaded_installer() {
+  local url="$1" shell_command="$2" download_dir
+  download_dir="$(mktemp -d)" || return 1
+  register_cleanup_dir "$download_dir"
+  curl -fsSL "$url" -o "$download_dir/install.sh" || return 1
+  "$shell_command" "$download_dir/install.sh" < /dev/null
+}
+
 install_bun() {
   info "Installing Bun runtime..."
 
-  if ! curl -fsSL https://bun.sh/install | bash; then
+  if ! run_downloaded_installer https://bun.sh/install bash; then
     error "Failed to install Bun automatically"
     error "Please install manually:"
     error "  curl -fsSL https://bun.sh/install | bash"
@@ -548,7 +559,7 @@ check_uv() {
 install_uv() {
   info "Installing uv (Python package manager for Chroma support)..."
 
-  if ! curl -LsSf https://astral.sh/uv/install.sh | sh; then
+  if ! run_downloaded_installer https://astral.sh/uv/install.sh sh; then
     error "Failed to install uv automatically"
     error "Please install manually:"
     error "  curl -LsSf https://astral.sh/uv/install.sh | sh"
@@ -1243,7 +1254,7 @@ write_settings() {
       CLAUDE_MEM_GEMINI_MODEL: 'gemini-flash-latest',
       CLAUDE_MEM_GEMINI_RATE_LIMITING_ENABLED: 'true',
       CLAUDE_MEM_OPENROUTER_API_KEY: '',
-      CLAUDE_MEM_OPENROUTER_MODEL: 'meta/muse-ember-1.1:free',
+      CLAUDE_MEM_OPENROUTER_MODEL: 'nvidia/nemotron-3.5-super-vl:free',
       CLAUDE_MEM_OPENROUTER_SITE_URL: '',
       CLAUDE_MEM_OPENROUTER_APP_NAME: 'claude-mem',
       CLAUDE_MEM_DATA_DIR: path.join(homedir, '.claude-mem'),
@@ -1274,7 +1285,7 @@ write_settings() {
       overrides.CLAUDE_MEM_GEMINI_MODEL = 'gemini-flash-latest';
     } else if (provider === 'openrouter') {
       overrides.CLAUDE_MEM_OPENROUTER_API_KEY = apiKey;
-      overrides.CLAUDE_MEM_OPENROUTER_MODEL = 'meta/muse-ember-1.1:free';
+      overrides.CLAUDE_MEM_OPENROUTER_MODEL = 'nvidia/nemotron-3.5-super-vl:free';
     }
 
     const settings = Object.assign(defaults, overrides);
@@ -1693,7 +1704,7 @@ print_completion_summary() {
   case "$AI_PROVIDER" in
     claude)    provider_display="Claude Max Plan (CLI authentication)" ;;
     gemini)    provider_display="Gemini (gemini-flash-latest)" ;;
-    openrouter) provider_display="OpenRouter (meta/muse-ember-1.1:free)" ;;
+    openrouter) provider_display="OpenRouter (nvidia/nemotron-3.5-super-vl:free)" ;;
     *)         provider_display="$AI_PROVIDER" ;;
   esac
 

@@ -5,25 +5,10 @@ import type { SessionStore } from '../../sqlite/SessionStore.js';
 import type { SearchOrchestrator } from '../search/SearchOrchestrator.js';
 import { parseStringListField } from '../../sync/string-list-field.js';
 import { epochMs } from '../../../shared/epoch-ms.js';
+import { parseJsonArray } from '../../../shared/timeline-formatting.js';
 import { CorpusRenderer } from './CorpusRenderer.js';
 import { CorpusStore } from './CorpusStore.js';
 import type { CorpusFile, CorpusFilter, CorpusObservation, CorpusStats } from './types.js';
-
-function safeParseJsonArray(value: unknown): string[] {
-  if (Array.isArray(value)) return value.filter((v): v is string => typeof v === 'string');
-  if (typeof value !== 'string') return [];
-  try {
-    const parsed = JSON.parse(value);
-    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];
-  } catch (error) {
-    if (error instanceof Error) {
-      logger.warn('WORKER', 'Failed to parse JSON array field', {}, error);
-    } else {
-      logger.warn('WORKER', 'Failed to parse JSON array field (non-Error thrown)', { thrownValue: String(error) });
-    }
-    return [];
-  }
-}
 
 export class CorpusBuilder {
   private renderer: CorpusRenderer;
@@ -122,8 +107,8 @@ export class CorpusBuilder {
       narrative: row.narrative || row.text || null,
       facts: parseStringListField(row.facts, 'facts', row.id),
       concepts: parseStringListField(row.concepts, 'concepts', row.id),
-      files_read: safeParseJsonArray(row.files_read),
-      files_modified: safeParseJsonArray(row.files_modified),
+      files_read: parseJsonArray(row.files_read),
+      files_modified: parseJsonArray(row.files_modified),
       project: row.project,
       created_at: row.created_at,
       created_at_epoch: row.created_at_epoch,

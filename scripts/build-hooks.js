@@ -698,7 +698,7 @@ async function buildHooks() {
       // the CI guard.
       allowScripts: allowScriptsMap(),
       engines: {
-        node: '>=20.12.0',
+        node: packageJson.engines.node,
         bun: packageJson.engines.bun
       }
     };
@@ -1291,10 +1291,10 @@ async function buildHooks() {
       platform: 'node',
       target: 'node18',
       format: 'esm',
-      outfile: `${npxCliOutDir}/index.js`,
+      outfile: `${npxCliOutDir}/cli.js`,
       // Bundled CommonJS dependencies (such as YAML) still load Node built-ins.
       // Keep them bundled so the npm package needs no extra runtime install.
-      banner: { js: '#!/usr/bin/env node\nimport { createRequire } from "node:module"; const require = createRequire(import.meta.url);' },
+      banner: { js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);' },
       minify: true,
       logLevel: 'error',
       external: [
@@ -1308,9 +1308,23 @@ async function buildHooks() {
       },
     });
 
+    await build({
+      entryPoints: ['src/npx-cli/guard-entry.ts'],
+      bundle: true,
+      platform: 'node',
+      target: 'node18',
+      format: 'esm',
+      outfile: `${npxCliOutDir}/index.js`,
+      minify: true,
+      logLevel: 'error',
+      banner: { js: '#!/usr/bin/env node\n' },
+      external: ['./cli.js'],
+    });
+
     fs.chmodSync(`${npxCliOutDir}/index.js`, 0o755);
     const npxCliStats = fs.statSync(`${npxCliOutDir}/index.js`);
-    console.log(`✓ npx-cli built (${(npxCliStats.size / 1024).toFixed(2)} KB)`);
+    const npxCliBundleStats = fs.statSync(`${npxCliOutDir}/cli.js`);
+    console.log(`✓ npx-cli built (guard ${(npxCliStats.size / 1024).toFixed(2)} KB, CLI ${(npxCliBundleStats.size / 1024).toFixed(2)} KB)`);
 
     await build({
       entryPoints: ['src/npx-cli/codex-capture.ts'],

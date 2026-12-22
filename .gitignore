@@ -37,6 +37,8 @@ src/ui/viewer.html
 .mcp.json
 # the cmem-pro plugin ships its connector reference (a URL, no credentials)
 !cowork/.mcp.json
+# goose Open Plugins registers the memory MCP server from this file
+!integrations/goose-plugin/.mcp.json
 .cursor/
 
 .idea/

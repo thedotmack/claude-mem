@@ -1,0 +1,44 @@
+---
+title: Perplexity
+description: Search for sources using a reviewed project note with the Perplexity Search API.
+---
+
+Use a public research topic saved in Claude-Mem as a query for the [Perplexity Search API](https://docs.perplexity.ai/api-reference/search-post). This requires a Perplexity API account with a key and available billing credit. A consumer chat subscription alone is insufficient. This workflow runs outside the chat application and has no access to chat history.
+
+## Prepare a disposable note
+
+The [example](https://github.com/thedotmack/claude-mem/tree/main/examples/perplexity) uses Node.js 22 with no extra packages. Local verification used Windows, Node.js 22.18.0 and Claude-Mem 17.16.1. The commands below use Bash (Git Bash on Windows).
+
+Start your own loopback worker. Use `save_memory` to store the exact text `Node.js release schedule` in project `demo`. Replace the sample port and ID with your worker port and the returned observation ID. Supply `CLAUDE_MEM_LOCAL_API_TOKEN` privately if required. Keep credentials out of command history and screenshots.
+
+```bash
+node --test examples/perplexity/workflow.test.mjs
+export CLAUDE_MEM_WORKER_PORT=37777
+export CM_PROJECT=demo
+export CM_NOTE_ID=7
+```
+
+Use one worker account and project per process. The example requires a single matching ID and project and rejects blank, private-tagged or oversized notes (over 500 characters). If recall fails, check the worker port, local token and selection.
+
+## Find sources
+
+```bash
+node examples/perplexity/workflow.mjs preview
+```
+
+Review the text locally. Stop here to keep it local. Only use a short, public search phrase. For a billable request, set `PERPLEXITY_API_KEY` privately and approve the exact narrative.
+
+```bash
+export APPROVED_TEXT='Node.js release schedule'
+node examples/perplexity/workflow.mjs search
+```
+
+The command reads the note again. A mismatch stops the request. Only the approved text and result limit go in the search body. Check the returned titles and URLs before opening any untrusted links. An empty array means no matches. No memory writes, automatic injection, background capture or session hooks occur.
+
+## Verify and disconnect
+
+**Verification limit.** The local preview returned the sample phrase from the worker. Tests simulated both successful and failed Search API responses. No live Perplexity search was performed because the API request is billable.
+
+Check the exact phrase, key, credits and network if search fails. Requests time out after four seconds without automatic retries. A timeout can still incur a charge.
+
+Unset the variables above and `PERPLEXITY_API_KEY`. Revoke a dedicated test key in the provider dashboard. Local observations remain unchanged.

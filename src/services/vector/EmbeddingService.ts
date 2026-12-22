@@ -9,6 +9,7 @@ import { getSupervisor } from '../../supervisor/index.js';
 import type { MeaningSearchState } from '../../ui/meaning-search-state.js';
 import { logger } from '../../utils/logger.js';
 import { defaultEmbeddingThreads } from './LocalEmbedder.js';
+import type { RemoteEmbedder } from './RemoteEmbedder.js';
 import type { EmbeddingHostDocumentOutcome, EmbeddingHostInput, EmbeddingHostReply, EmbeddingHostRequest } from './embedding-host.js';
 import { LOAD_RETRY_MS, type EmbeddingModelName } from './models.js';
 import { ensureVectorRuntime, isStandaloneVectorRuntime } from './runtime.js';
@@ -16,6 +17,7 @@ import { ensureVectorRuntime, isStandaloneVectorRuntime } from './runtime.js';
 type HostProcess = Pick<Bun.Subprocess, 'pid' | 'send' | 'kill' | 'exited'>;
 type ReceiveReply = (reply: EmbeddingHostReply, host: HostProcess) => void;
 type HostResult = Extract<EmbeddingHostReply, { type: 'result' }>;
+export type ReplayEmbeddings = Pick<EmbeddingService, 'embedQuery' | 'embedDocuments'>;
 
 export const DEFAULT_EMBEDDING_PROCESS_NICE = 10;
 export const EMBEDDING_PROCESS_NICE_BOUNDS = { min: 0, max: 19, integer: true } as const;
@@ -132,6 +134,7 @@ export class EmbeddingService {
 
   constructor(private readonly options: {
     model: EmbeddingModelName;
+    remote?: RemoteEmbedder;
     idleMs?: number;
     requestTimeoutMs?: number;
     niceness?: number;
@@ -165,7 +168,7 @@ export class EmbeddingService {
   }
 
   private expireFailure(): EmbeddingHostError | undefined {
-    if (!this.disposed && this.failure && Date.now() - this.failure.at >= LOAD_RETRY_MS) {
+    if (!this.options.remote && !this.disposed && this.failure && Date.now() - this.failure.at >= LOAD_RETRY_MS) {
       this.failure = undefined;
       this.setState('standby');
     }
@@ -183,6 +186,32 @@ export class EmbeddingService {
     for (const listener of this.listeners) listener(state);
   }
 
+  private idleHost(): HostProcess | null {
+    return this.currentState === 'ready' && !this.activeRequests.embedQuery && !this.activeRequests.embedDocuments
+      ? this.host : null;
+  }
+
+  /** Borrow an idle host for a query followed by its candidates. Never wake it for replay. */
+  getReplayEmbeddings(): ReplayEmbeddings | undefined {
+    const host = this.idleHost();
+    if (!host) return undefined;
+    const check = () => {
+      if (this.idleHost() !== host) throw new Error('Search model is no longer idle');
+    };
+    return {
+      embedQuery: async text => {
+        check();
+        return this.embedQuery(text);
+      },
+      embedDocuments: async texts => {
+        check();
+        // Reranking is query work. Leave the indexer's single document slot
+        // available if backfill begins while this request is in flight.
+        return this.documentVectors(texts, 'embedQuery');
+      },
+    };
+  }
+
   async embedQuery(text: string): Promise<Float32Array> {
     const reply = await this.request({ type: 'embedQuery', text });
     const [vector] = reply.vectors ?? [];
@@ -191,8 +220,12 @@ export class EmbeddingService {
   }
 
   async embedDocumentBatch(texts: string[]): Promise<EmbeddingHostDocumentOutcome[]> {
+    return this.documentBatch(texts, 'embedDocuments');
+  }
+
+  private async documentBatch(texts: string[], slot: EmbeddingHostInput['type']): Promise<EmbeddingHostDocumentOutcome[]> {
     if (texts.length === 0) return [];
-    const reply = await this.request({ type: 'embedDocuments', texts });
+    const reply = await this.request({ type: 'embedDocuments', texts }, slot);
     if (Array.isArray(reply.outcomes)) {
       if (reply.outcomes.length !== texts.length) {
         throw new Error('The search model returned an incomplete document batch');
@@ -207,21 +240,42 @@ export class EmbeddingService {
   }
 
   async embedDocuments(texts: string[]): Promise<Float32Array[][]> {
-    const outcomes = await this.embedDocumentBatch(texts);
+    return this.documentVectors(texts, 'embedDocuments');
+  }
+
+  private async documentVectors(texts: string[], slot: EmbeddingHostInput['type']): Promise<Float32Array[][]> {
+    const outcomes = await this.documentBatch(texts, slot);
     return outcomes.map(outcome => {
       if ('error' in outcome) throw new Error(outcome.error);
       return outcome.vectors;
     });
   }
 
-  private async request(input: EmbeddingHostInput): Promise<HostResult> {
+  private async request(input: EmbeddingHostInput, slot = input.type): Promise<HostResult> {
     if (this.disposed) throw new Error('Embedding service was disposed');
     const failure = this.expireFailure();
     if (failure) throw failure;
-    if (this.activeRequests[input.type] >= REQUEST_LIMITS[input.type]) throw new Error('Search model is busy');
-    this.activeRequests[input.type]++;
+    if (this.activeRequests[slot] >= REQUEST_LIMITS[slot]) throw new Error('Search model is busy');
+    this.activeRequests[slot]++;
     clearTimeout(this.idleTimer);
     try {
+      const remote = this.options.remote;
+      if (remote) {
+        try {
+          const query = input.type === 'embedQuery';
+          const groups = await remote.embed(query ? [input.text] : input.texts, query, this.options.requestTimeoutMs);
+          if (this.disposed || this.failure) throw new Error('Remote embedding stopped');
+          this.setState('ready');
+          return { type: 'result', id: ++this.nextId, vectors: query ? groups[0] : groups };
+        } catch {
+          // A slow query falls back to keywords for this search only. It must
+          // not cancel a paid indexing request that is already in flight.
+          if (input.type === 'embedQuery') throw new EmbeddingHostError('Remote embedding failed');
+          // Never propagate provider text, retry paid work or quarantine a document.
+          remote.dispose();
+          throw this.fail(new Error('Remote embedding failed; check provider and restart worker'));
+        }
+      }
       const host = await this.getHost();
       if (this.host !== host) throw this.failure?.error ?? new Error('Embedding service was disposed');
       const request: EmbeddingHostRequest = { ...input, id: ++this.nextId };
@@ -236,7 +290,7 @@ export class EmbeddingService {
         }
       });
     } finally {
-      this.activeRequests[input.type]--;
+      this.activeRequests[slot]--;
     }
   }
 
@@ -431,6 +485,7 @@ export class EmbeddingService {
 
   async dispose(): Promise<void> {
     this.disposed = true;
+    this.options.remote?.dispose();
     const error = new Error('Embedding service was disposed');
     this.cancelStart?.(error);
     this.rejectPending(error);

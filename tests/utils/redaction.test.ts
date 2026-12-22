@@ -1,5 +1,5 @@
 import { describe, it, expect, spyOn } from 'bun:test';
-import { redactSensitive, redactJsonStrings, loadRedactionConfig, hasRedactionMarker, OVERSIZE_MARKER, _resetRedactionConfigCache, BUILTIN_REDACTION_PATTERNS, GENERIC_REDACTION_PATTERNS } from '../../src/utils/redaction.js';
+import { redactSensitive, redactJsonStrings, loadRedactionConfig, hasRedactionMarker, isCredentialReaderCommand, redactCredentialReaderResponse, CREDENTIAL_READER_MARKER, _resetRedactionConfigCache, BUILTIN_REDACTION_PATTERNS, GENERIC_REDACTION_PATTERNS } from '../../src/utils/redaction.js';
 import { logger } from '../../src/utils/logger.js';
 
 describe('redactSensitive', () => {
@@ -1031,13 +1031,74 @@ describe('redactSensitive custom patterns', () => {
 });
 
 describe('redactSensitive robustness', () => {
-  it('fails closed on an input over the 1M-char cap: the whole field becomes an oversize marker', () => {
-    const huge = 'a'.repeat(1024 * 1024 + 1);
-    const result = redactSensitive(huge + ' AKIAIOSFODNN7EXAMPLE', { enabled: true });
-    expect(result.redacted).toBe(OVERSIZE_MARKER);
-    expect(result.redacted).not.toContain('AKIAIOSFODNN7EXAMPLE');
-    expect(result.oversize).toBe(true);
-    expect(result.counts).toEqual({ oversize: 1 });
+  describe('fields over the 1M-char cap', () => {
+    const CAP = 1024 * 1024;
+    const KEY = 'AKIAIOSFODNN7EXAMPLE';
+    const AWS_MARKER = "<redacted type='aws_access_key'/>";
+    const PEM = `-----BEGIN RSA PRIVATE KEY-----\n${'MIIEsecretbody\n'.repeat(20)}-----END RSA PRIVATE KEY-----`;
+    const PEM_MARKER = "<redacted type='private_key_pem'/>";
+
+    it('redacts keys near both ends of a 5 MB single line, keeps the rest and sums the counts', () => {
+      const filler = ' x'.repeat(2.5 * CAP);
+      const result = redactSensitive(`${KEY}${filler} ${KEY}`, { enabled: true });
+      expect(result.redacted === `${AWS_MARKER}${filler} ${AWS_MARKER}`).toBe(true);
+      expect(result.counts).toEqual({ aws_access_key: 2 });
+      expect(result.oversize).toBe(true);
+    });
+
+    it('redacts a key wherever a window edge falls in it, once', () => {
+      for (const edge of [CAP, CAP - 64 * 1024]) {
+        for (const shift of [0, 1, 10, 19, 20]) {
+          const head = ' '.repeat(edge - shift);
+          const tail = ' '.repeat(CAP);
+          const result = redactSensitive(head + KEY + tail, { enabled: true });
+          expect(result.redacted === head + AWS_MARKER + tail).toBe(true);
+          expect(result.counts).toEqual({ aws_access_key: 1 });
+        }
+      }
+    });
+
+    it('redacts a multi-line private key whole, across a window edge too', () => {
+      for (const at of [100, CAP - 50, CAP - 64 * 1024 - 50]) {
+        const head = '\n'.repeat(at);
+        const tail = '\n'.repeat(2 * CAP);
+        const result = redactSensitive(head + PEM + tail, { enabled: true });
+        expect(result.redacted === head + PEM_MARKER + tail).toBe(true);
+        expect(result.counts).toEqual({ private_key_pem: 1 });
+      }
+    });
+
+    it('redacts a private-key block longer than a window', () => {
+      const block = `-----BEGIN PRIVATE KEY-----${'A'.repeat(2 * CAP)}-----END PRIVATE KEY-----`;
+      expect(redactSensitive(`a ${block} b`, { enabled: true }).redacted).toBe(`a ${PEM_MARKER} b`);
+    });
+
+    it('redacts to the end of the field when a private key never closes', () => {
+      const result = redactSensitive(`a -----BEGIN PRIVATE KEY-----${'A'.repeat(CAP)}`, { enabled: true });
+      expect(result.redacted).toBe(`a ${PEM_MARKER}`);
+    });
+
+    it('leaves private keys alone when private_key_pem is disabled', () => {
+      const input = PEM + ' '.repeat(CAP);
+      expect(redactSensitive(input, { enabled: true, disabledBuiltinPatterns: ['private_key_pem'] }).redacted === input).toBe(true);
+    });
+
+    it('redacts the rest of a cookie header longer than the window overlap', () => {
+      const result = redactSensitive(`Cookie: ${'sid=abc; '.repeat(CAP / 4)}\nnext line`, { enabled: true });
+      expect(result.redacted).toBe("Cookie: <redacted type='cookie_header'/>\nnext line");
+    });
+
+    it('keeps the custom name when a custom pattern and a built-in match the same text', () => {
+      const customPatterns = [{ name: 'my_aws', regex: 'AKIA[A-Z0-9]{16}' }];
+      const result = redactSensitive(KEY + ' '.repeat(CAP), { enabled: true, customPatterns });
+      expect(result.counts).toEqual({ my_aws: 1 });
+    });
+
+    it('finishes when a custom pattern matches the empty string', () => {
+      const input = ' '.repeat(CAP + 1);
+      const result = redactSensitive(input, { enabled: true, customPatterns: [{ name: 'empty', regex: '(?=INTERNAL-)|z*' }] });
+      expect(result.redacted === input).toBe(true);
+    });
   });
 
   it('redacts every match, with no cap that would let the tail through', () => {
@@ -1315,5 +1376,80 @@ describe('prefilter parity with unconditional pattern execution', () => {
       expect(actual.counts).toEqual(expected.counts);
       expect(actual.counts[sample.name]).toBeGreaterThan(0);
     }
+  });
+});
+
+describe('credential-reader commands', () => {
+  const readers = [
+    'security find-generic-password -s my-service -w',
+    'security find-internet-password -a me -s example.com -g',
+    'gh auth token',
+    'cd repo && gh auth token | pbcopy',
+    'aws secretsmanager get-secret-value --secret-id prod/db',
+    'aws --profile dev secretsmanager get-secret-value --secret-id x',
+    'aws ssm get-parameter --name /prod/key --with-decryption',
+    'aws ssm get-parameters-by-path --path /prod --recursive --with-decryption',
+    'op read op://vault/item/password',
+    'vault read secret/data/app',
+    'vault kv get -field=token secret/app',
+    'kubectl get secret db-creds -o jsonpath={.data.password}',
+    'kubectl -n prod get secrets -o yaml',
+    '/usr/bin/security find-generic-password -s x -w',
+    'pass show email/work',
+    'gh.exe auth token',
+    'GH.EXE Auth Token',
+    '& "C:\\Program Files\\GitHub CLI\\gh.exe" auth token',
+    'op --account work read op://vault/item/password',
+    'op --account "My Team; EU" read op://vault/item/password',
+    `op --account 'My Team' read op://vault/item/password`,
+    'sh -c "gh auth token"',
+    'op --debug read op://vault/item/password',
+    'vault -address=https://vault.example.com kv get secret/app',
+    'security -q find-generic-password -s x -w',
+    'aws secretsmanager \\\n  get-secret-value --secret-id prod/db',
+    'aws ssm get-parameter --name /prod/key `\r\n  --with-decryption',
+    'kubectl get secret/db-creds -o yaml',
+    'kubectl get pods,secrets -o yaml',
+  ];
+  const ordinary = [
+    'ls -la',
+    'git status',
+    'security find-generic-password -s my-service',
+    'gh auth status',
+    'gh pr list',
+    'aws ssm get-parameter --name /prod/key',
+    'aws s3 ls',
+    'op item list',
+    'op --version; read answer',
+    'op item list | read answer',
+    'kubectl get pods -n prod',
+    'kubectl describe secret db-creds',
+    'kubectl get pods -n secret-store',
+    'bypass show me',
+    'vault status',
+  ];
+
+  it.each(readers)('matches %s', (command) => {
+    expect(isCredentialReaderCommand(command)).toBe(true);
+  });
+
+  it.each(ordinary)('leaves %s alone', (command) => {
+    expect(isCredentialReaderCommand(command)).toBe(false);
+  });
+
+  it('returns the marker only while redaction is on and the built-in is not disabled', () => {
+    expect(redactCredentialReaderResponse('gh auth token', { enabled: true })).toBe(CREDENTIAL_READER_MARKER);
+    expect(redactCredentialReaderResponse('gh auth token', { enabled: false })).toBeNull();
+    expect(redactCredentialReaderResponse('gh auth token', { enabled: true, disabledBuiltinPatterns: ['credential_reader_output'] })).toBeNull();
+    expect(redactCredentialReaderResponse('git status', { enabled: true })).toBeNull();
+  });
+
+  it('stays fast on a long chained command line', () => {
+    const start = performance.now();
+    isCredentialReaderCommand(`kubectl ${'x '.repeat(5000)}`);
+    isCredentialReaderCommand('kubectl get '.repeat(1000));
+    isCredentialReaderCommand(`op ${'-a x '.repeat(20000)}`);
+    isCredentialReaderCommand('op -a '.repeat(20000));
+    expect(performance.now() - start).toBeLessThan(200);
   });
 });

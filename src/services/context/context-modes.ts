@@ -1,3 +1,4 @@
+import { contextStrings } from '../../shared/context-language.js';
 import { ModeManager } from '../domain/ModeManager.js';
 import type { ModeConfig } from '../domain/types.js';
 import { GSTACK_MODE_ID, isGstackModeId } from '../../shared/gstack-detection.js';
@@ -40,4 +41,8 @@ export function withGstackTypes(global: ModeConfig): ModeConfig {
   const mode = gstack.id === GSTACK_MODE_ID ? withTypesOf(global, gstack) : global;
   widened.set(global, mode);
   return mode;
+}
+
+export function activeContextStrings() {
+  return contextStrings(ModeManager.getInstance().getActiveMode().language);
 }

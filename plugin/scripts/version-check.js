@@ -290,10 +290,17 @@ function ensurePluginDependencies(pluginRoot) {
 // verifyCriticalModules (src/npx-cli/install/setup-runtime.ts). A warning only:
 // the Setup hook must never block Claude Code startup.
 function warnIfImageDecoderCannotLoad(pluginRoot) {
+  const manifestPath = join(pluginRoot, 'package.json');
+  let pkg;
   try {
-    const pkg = JSON.parse(readFileSync(join(pluginRoot, 'package.json'), 'utf-8'));
-    if (!pkg || !pkg.dependencies || !pkg.dependencies.sharp) return;
-    createRequire(join(pluginRoot, 'package.json'))('sharp');
+    pkg = JSON.parse(readFileSync(manifestPath, 'utf-8'));
+  } catch {
+    // The version/marker check reports unreadable manifests separately.
+    return;
+  }
+  if (!pkg?.dependencies?.sharp) return;
+  try {
+    createRequire(manifestPath)('sharp');
   } catch (err) {
     const reason = err && err.message ? String(err.message).split('\n')[0] : String(err);
     console.error(`${VERSION_CHECK_LOG_PREFIX} sharp's native image decoder could not load (${reason}); image observations will be skipped - run: npx claude-mem@latest repair`);
@@ -412,7 +419,12 @@ function claimInstaller(root) {
 
 function repairDependencies(root, automatic) {
   const missing = findMissingDependencies(root);
-  if (!missing.length) return { missing, status: 'ready' };
+  if (!missing.length) {
+    // Setup can diagnose a missing native binary even when Sharp's JS entry
+    // resolves. Keep the automatic fast path free of native module loads.
+    if (!automatic) warnIfImageDecoderCannotLoad(root);
+    return { missing, status: 'ready' };
+  }
   let release;
   try {
     release = claimInstaller(root);

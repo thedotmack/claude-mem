@@ -390,8 +390,10 @@ export function getPriorSessionMessages(
 
   // This reader resolves Claude Code's project JSONL layout. Other platforms'
   // host IDs are a different namespace, even in a mixed-source memory timeline.
+  // Manual saves also default to Claude, but their synthetic sessions have no transcript.
   const priorSessionObs = observations.find(obs =>
     normalizePlatformSource(obs.platform_source) === 'claude' &&
+    !obs.memory_session_id?.startsWith('manual-') &&
     obs.memory_session_id !== currentSessionId && obs.content_session_id !== currentSessionId);
   if (!priorSessionObs) {
     return { assistantMessage: '' };

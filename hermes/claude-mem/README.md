@@ -53,3 +53,42 @@ entry you wrote yourself is left alone.
 
 `npx claude-mem uninstall` removes the plugin files, puts back the memory provider
 you had before, and removes the MCP entry only if the installer added it and it has not been edited since.
+
+## Hermes catalog
+
+When this plugin is listed in the Hermes catalog, `hermes plugins install claude-mem`
+copies the reviewed commit to `$HERMES_HOME/plugins/claude-mem/`. That install does
+not set `memory.provider` and does not add the MCP search server. Select the
+provider in `$HERMES_HOME/config.yaml`:
+
+```yaml
+memory:
+  provider: claude-mem
+```
+
+Until the listing is merged, install with `npx claude-mem install --ide hermes`.
+Hermes's built-in `MEMORY.md` and `USER.md` stay on either way. Notes Hermes saves
+there are also sent to claude-mem.
+
+## Disclosure
+
+- **Network.** By default the plugin sends session events over HTTP to the local
+  claude-mem worker on `127.0.0.1`. The port comes from settings, or from the
+  worker's own default when none is set. With `CLAUDE_MEM_RUNTIME=server` and a
+  server URL, API key, and project id, the same events go to that hosted server's
+  `/v1` API instead.
+- **Reads outside this folder.** The plugin reads claude-mem environment variables
+  and `settings.json` in the claude-mem data directory (`CLAUDE_MEM_DATA_DIR`,
+  default `~/.claude-mem`). That file can contain the hosted server API key. The
+  plugin does not read Hermes `auth.json` or a `.env` file.
+- **Shell.** Hosted mode runs `git rev-parse` in the session's working directory
+  to name the project. It does not invoke a shell.
+- **Background work.** Writes use one daemon thread. Each request times out.
+  Three failures in a row pause calls for 30 seconds. The plugin does not start
+  the worker. If claude-mem is not running, Hermes continues without these notes.
+- **What is recorded.** User prompts, tool names, tool arguments, a tool result
+  cut to 1000 characters, notes from Hermes's memory tool, and the last assistant
+  message when the session ends. Text inside `<private>` and the other stripped
+  tags is removed first.
+- **No telemetry and no self-update.** A catalog install stays on the pinned
+  commit until `hermes plugins update claude-mem`.

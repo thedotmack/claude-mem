@@ -9,12 +9,16 @@ import { isProjectExcluded } from '../../../utils/project-filter.js';
 import { shouldSkipAgentObservation } from '../../../shared/should-skip-agent-observation.js';
 import { isToolSkipped } from '../../../shared/is-tool-skipped.js';
 import { teamAppGate } from '../../teambrain/team-app-gate.js';
-import { isShellCommandSkipped } from '../../../shared/shell-command-skip.js';
+import { isShellCommandSkipped, shellCommandOf } from '../../../shared/shell-command-skip.js';
+import { getRedactionConfig, redactCredentialReaderResponse } from '../../../utils/redaction.js';
 import { GSTACK_MODE_ID, isGstackCommand, isGstackModeId } from '../../../shared/gstack-detection.js';
 import { ModeManager } from '../../domain/ModeManager.js';
 import { resolveSessionMode } from '../session/session-mode.js';
 import { SettingsDefaultsManager } from '../../../shared/SettingsDefaultsManager.js';
 import { isObserverCaptureEnabled } from '../../../shared/observer-capture.js';
+import { archiveTool, archiveReply } from '../archive-capture.js';
+import { isSessionMemoryFileCall } from '../../../shared/session-memory-file.js';
+import type { TranscriptTurn } from '../../../shared/archived-turn.js';
 import { keepTurnTranscript } from '../transcript-capture.js';
 import { observeConversationTurn, shouldObserveConversation } from '../conversation-observation.js';
 import { USER_SETTINGS_PATH } from '../../../shared/paths.js';
@@ -254,15 +258,8 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
     return { ok: true, status: 'skipped', reason: `team_app_${teamAppHold}` };
   }
 
-  const fileOperationTools = new Set(['Edit', 'Write', 'Read', 'NotebookEdit']);
-  if (fileOperationTools.has(filterToolName) && payload.toolInput && typeof payload.toolInput === 'object') {
-    const input = payload.toolInput as { file_path?: string; notebook_path?: string; path?: unknown };
-    const filePath = input.file_path || input.notebook_path
-      || (platformSource === 'hermes' && typeof input.path === 'string' ? input.path : '');
-    if (filePath && filePath.includes('session-memory')
-      && (typeof filePath !== 'string' || /(?:^|[/\\])session-memory[/\\]/.test(filePath))) {
-      return { ok: true, status: 'skipped', reason: 'session_memory_meta' };
-    }
+  if (isSessionMemoryFileCall(filterToolName, payload.toolInput, platformSource)) {
+    return { ok: true, status: 'skipped', reason: 'session_memory_meta' };
   }
 
   const store = dbManager.getSessionStore();
@@ -333,9 +330,16 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
   const cleanedToolInput = media.toolInput !== undefined
     ? stripMemoryTags(JSON.stringify(media.toolInput))
     : '{}';
-  const cleanedToolResponse = media.toolResponse !== undefined
-    ? stripMemoryTags(JSON.stringify(media.toolResponse))
-    : '{}';
+  // A credential reader (`gh auth token`, `security find-generic-password -w`,
+  // ...) prints a bare value no text pattern can recognize, so its response is
+  // dropped whole. Before the tool_uses write and the observer queue below.
+  const credentialReaderMarker = redactCredentialReaderResponse(
+    shellCommandOf(filterToolName, payload.toolInput), getRedactionConfig());
+  const cleanedToolResponse = credentialReaderMarker !== null
+    ? JSON.stringify(credentialReaderMarker)
+    : media.toolResponse !== undefined
+      ? stripMemoryTags(JSON.stringify(media.toolResponse))
+      : '{}';
 
   // Dual-write: the durable `tool_uses` side index (v51) alongside — never
   // instead of — the pending_messages → generator queue below. This is the one
@@ -388,6 +392,11 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
     return { ok: true, status: 'skipped', reason: 'explicit_memory_write' };
   }
 
+  if (privacy.prompt.trim()) {
+    archiveTool(store.db, settings, { sessionDbId, promptNumber }, payload.toolName, payload.toolUseId,
+      cleanedToolInput, cleanedToolResponse, payload.eventOccurredAtEpochMs);
+  }
+
   // Keep the raw side-index upsert above even on a replay: it may add a late
   // tool response. A terminal result marker, unlike that pre-commit raw row,
   // proves the observer result was stored before the worker buffer disappeared.
@@ -437,6 +446,7 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
     tool_input: cleanedToolInput,
     tool_response: cleanedToolResponse,
     prompt_number: promptNumber,
+    userRequest: privacy.prompt,
     cwd: cwd || (() => {
       // A host with no checkout (ODS, other HTTP hosts) names its project at
       // session init and never sends a cwd; that is expected. Without a
@@ -487,6 +497,7 @@ export type SessionIngestOutcome =
   | { status: 'unknown_session' };
 
 export interface SummarizePayload {
+  transcriptTurn?: TranscriptTurn;
   contentSessionId: string;
   /** Already normalized (normalizePlatformSource). */
   platformSource: string;
@@ -587,6 +598,9 @@ export async function ingestSummarize(
   keepTurnTranscript(store.db, settings, {
     sessionDbId, promptNumber, role: 'assistant', text: cleanedLastAssistantMessage,
   });
+  if (privacy.prompt.trim() && cleanedLastAssistantMessage) {
+    archiveReply(store.db, settings, { sessionDbId, promptNumber }, cleanedLastAssistantMessage, payload.transcriptTurn);
+  }
   if (payload.enqueuedAtEpochMs !== undefined && isExpiredObserverEvent(payload.enqueuedAtEpochMs)) {
     return { status: 'skipped', reason: 'expired_live_capture' };
   }
@@ -597,7 +611,7 @@ export async function ingestSummarize(
     }
   }
   const queuedMessageId = sessionManager.queueSummarize(sessionDbId, cleanedLastAssistantMessage, promptNumber, payload.enqueuedAtEpochMs, payload.cwd,
-    sanitizeGitHeadFields(payload.branch, payload.commitSha));
+    sanitizeGitHeadFields(payload.branch, payload.commitSha), privacy.prompt);
   if (queuedMessageId === 0) return { status: 'skipped', reason: 'live_buffer_limit' };
   // Enqueued: the hand-off point. Synchronously, before the generator kick.
   handoff.markHandedOff?.();

@@ -151,6 +151,18 @@ describe('Notion exporter', () => {
       expect(properties.Project.select.name).toBe('a b');
     });
 
+    it('counts case variants once before applying the 100-concept limit', () => {
+      const topics = Array.from({ length: 98 }, (_, i) => `topic-${i}`);
+      const concepts = ['API', ' api ', ...topics, 'retry'];
+      const properties = buildNotionProperties(
+        record({ observation: { ...observation, concepts } }),
+        'Name',
+        SOURCE_ID,
+      ) as Record<string, any>;
+
+      expect(properties.Concepts.multi_select).toEqual(['API', ...topics, 'retry'].map(name => ({ name })));
+    });
+
     it('falls back to a generated title when the observation has none', () => {
       const properties = buildNotionProperties(
         record({ observation: { ...observation, title: null, subtitle: null } }),

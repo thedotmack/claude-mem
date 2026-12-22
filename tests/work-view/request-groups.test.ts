@@ -16,7 +16,7 @@ import { scratchDir } from '../helpers/scratch-dir.js';
 
 const ledgerDir = () => scratchDir('request-groups-test');
 const key = (session: string) => JSON.stringify(['conversation', 'claude', session]);
-const DAY = 86400000, NOW = 100 * DAY;
+const DAY = 86400000, NOW = Date.UTC(2026, 11, 9, 12);
 
 function fixtureDatabase() {
   const db = new Database(':memory:');
@@ -52,6 +52,22 @@ describe('overall requests and progress reviews', () => {
   expect(linked.conversations).toEqual([key('a'), key('b')]);
   expect(linked.links[0].evidence).toBe('work list "release-cards" in repo/tree');
   expect(proposedGroups.length).toBe(2);
+});
+
+  it('reads one conversation across seconds and milliseconds', () => {
+  const database = fixtureDatabase();
+  // The newer prompt of conversation a came from a database that stored seconds.
+  const at = NOW - 2 * DAY;
+  database.prepare('INSERT INTO user_prompts (id, session_db_id, prompt_number, prompt_text, created_at_epoch) VALUES (10, 1, 2, ?, ?)')
+    .run('Now ship the cards', Math.floor(at / 1000));
+  const candidates = readCandidates(database, { conversationKeys: [key('a')] });
+  expect(candidates).toHaveLength(1);
+  const candidate = candidates[0];
+  // The seconds-stored newer prompt sorts after the ms prompt, at its real instant, not as a 1970 date.
+  expect(candidate.asks.map((ask: { promptId: number }) => ask.promptId)).toEqual([1, 10]);
+  expect(candidate.lastActivityEpoch).toBe(at);
+  expect(candidate.lastActivityAt).toBe(new Date(at).toISOString());
+  expect(candidate.asks[1].at).toBe(new Date(at).toISOString());
 });
 
   it('group decisions need evidence and keep a stable anchor id', () => {
@@ -246,6 +262,75 @@ describe('overall requests and progress reviews', () => {
   expect(review.preferences).toEqual([quoted]);
   // A drop is not a trim: nothing was shortened.
   expect([...droppedPreferences]).toEqual(['preferences[1]', 'preferences[2]', 'preferences[3]']);
+  expect([...coercedFields]).toEqual([]);
+  });
+
+  it('a preference whose scope cannot be saved is dropped on the retry, and the rest of the review is kept', () => {
+  const groups = { g_000000000001: { title: 'Cards' } };
+  const base = { groupId: 'g_000000000001', state: 'in-progress', percent: 50, summary: 'Under way.', reviewBasis: { checkedThrough: '2026-10-04T00:00:00Z', conversations: [key('a')] } };
+  const quoted = { kind: 'directive', preference: 'Short replies.', quote: 'keep it short', at: null };
+  const scoped = { kind: 'directive', preference: 'Run checks.', quote: 'always run checks', scopeTier: 'project', scopeName: 'org/repo', at: null };
+  const preferences = [quoted,
+    { kind: 'directive', preference: 'Ask first.', quote: 'ask me first', scopeTier: 'everywhere', scopeName: 'org/repo', at: null },
+    scoped,
+    { kind: 'correction', preference: 'Tests first.', quote: 'tests first', scopeTier: 'everywhere', scopeName: 'org/repo', at: null }];
+  const coercedFields = new Set<string>(), droppedPreferences = new Set<string>();
+  const review = validateProgress({ ...base, preferences }, groups, { coerce: true, coercedFields, droppedPreferences }) as any;
+  expect(review.state).toBe('in-progress');
+  expect(review.summary).toBe('Under way.');
+  expect(review.preferences).toEqual([quoted, scoped]);
+  // Each drop is named in droppedPreferences; a drop is not a trimmed field.
+  expect([...droppedPreferences]).toEqual(['preferences[1]', 'preferences[3]']);
+  expect([...coercedFields]).toEqual([]);
+  });
+
+  it('a preference with a when pattern outside project scope is dropped on the retry, and the rest of the review is kept', () => {
+  const groups = { g_000000000001: { title: 'Cards' } };
+  const base = { groupId: 'g_000000000001', state: 'in-progress', percent: 50, summary: 'Under way.', reviewBasis: { checkedThrough: '2026-10-04T00:00:00Z', conversations: [key('a')] } };
+  const quoted = { kind: 'directive', preference: 'Short replies.', quote: 'keep it short', at: null };
+  const scoped = { kind: 'directive', preference: 'Run checks.', quote: 'always run checks', scopeTier: 'project', scopeName: 'org/repo', when: 'files: src/**', at: null };
+  const preferences = [quoted,
+    { kind: 'directive', preference: 'Only UI files.', quote: 'only ui', scopeTier: 'everywhere', when: 'files: src/ui/**', at: null },
+    scoped];
+  const coercedFields = new Set<string>(), droppedPreferences = new Set<string>();
+  const review = validateProgress({ ...base, preferences }, groups, { coerce: true, coercedFields, droppedPreferences }) as any;
+  expect(review.state).toBe('in-progress');
+  expect(review.summary).toBe('Under way.');
+  expect(review.preferences).toEqual([quoted, scoped]);
+  expect([...droppedPreferences]).toEqual(['preferences[1]']);
+  expect([...coercedFields]).toEqual([]);
+  });
+
+  it('a preference with a scopeName but no scopeTier is dropped on the retry', () => {
+  const groups = { g_000000000001: { title: 'Cards' } };
+  const base = { groupId: 'g_000000000001', state: 'in-progress', percent: 50, summary: 'Under way.', reviewBasis: { checkedThrough: '2026-10-04T00:00:00Z', conversations: [key('a')] } };
+  const quoted = { kind: 'directive', preference: 'Short replies.', quote: 'keep it short', at: null };
+  const preferences = [quoted, { kind: 'directive', preference: 'Ask first.', quote: 'ask me first', scopeName: 'org/repo', at: null }];
+  const coercedFields = new Set<string>(), droppedPreferences = new Set<string>();
+  const review = validateProgress({ ...base, preferences }, groups, { coerce: true, coercedFields, droppedPreferences }) as any;
+  expect(review.preferences).toEqual([quoted]);
+  expect(review.summary).toBe('Under way.');
+  expect([...droppedPreferences]).toEqual(['preferences[1]']);
+  expect([...coercedFields]).toEqual([]);
+  });
+
+  it('without the retry, a preference whose scope cannot be saved still throws', () => {
+  const groups = { g_000000000001: { title: 'Cards' } };
+  const base = { groupId: 'g_000000000001', state: 'in-progress', percent: 50, summary: 'Under way.', reviewBasis: { checkedThrough: '2026-10-04T00:00:00Z', conversations: [key('a')] } };
+  const quoted = { kind: 'directive', preference: 'Short replies.', quote: 'keep it short', at: null };
+  const preference = (scope: Record<string, unknown>) => [quoted, { kind: 'directive', preference: 'Ask first.', quote: 'ask me first', at: null, ...scope }];
+  expect(() => validateProgress({ ...base, preferences: preference({ scopeTier: 'everywhere', scopeName: 'org/repo' }) }, groups)).toThrow('preferences[1].scopeName requires project or situation scopeTier.');
+  expect(() => validateProgress({ ...base, preferences: preference({ scopeName: 'org/repo' }) }, groups)).toThrow('preferences[1].scopeName requires project or situation scopeTier.');
+  });
+
+  it('a valid project-scoped preference is kept unchanged on the retry', () => {
+  const groups = { g_000000000001: { title: 'Cards' } };
+  const base = { groupId: 'g_000000000001', state: 'in-progress', percent: 50, summary: 'Under way.', reviewBasis: { checkedThrough: '2026-10-04T00:00:00Z', conversations: [key('a')] } };
+  const scoped = { kind: 'directive', preference: 'Run checks.', quote: 'always run checks', scopeTier: 'project', scopeName: 'org/repo', when: 'files: src/**', at: null };
+  const coercedFields = new Set<string>(), droppedPreferences = new Set<string>();
+  const review = validateProgress({ ...base, preferences: [scoped] }, groups, { coerce: true, coercedFields, droppedPreferences }) as any;
+  expect(review.preferences).toEqual([scoped]);
+  expect([...droppedPreferences]).toEqual([]);
   expect([...coercedFields]).toEqual([]);
   });
 
@@ -795,6 +880,33 @@ describe('overall requests and progress reviews', () => {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+  it('amends a review with only newer observations across seconds and milliseconds', () => {
+    const dir = ledgerDir(), database = fixtureDatabase();
+    try {
+      const { run, write } = cliRunner(dir, database, focusFixture(database).save);
+      const group = groupIdFor(key('a'));
+      run(['apply', write('d.json', { groups: [{ title: 'Release cards', conversations: [key('a')] }] })]);
+      const { reviewBasis } = run(['show', group]);
+      run(['record-progress', write('r.json', { groupId: group, state: 'in-progress', percent: 40, summary: 'Under way.', reviewBasis })]);
+      const add = database.prepare("INSERT INTO observations (memory_session_id, title, created_at_epoch) VALUES ('m1', ?, ?)");
+      add.run('Already reviewed', NOW / 1000);
+      const due = () => run(['pending', '--days', '14'], NOW + DAY).groups.map((g: { groupId: string }) => g.groupId);
+      expect(due()).not.toContain(group);
+      add.run('Later in seconds', NOW / 1000 + 1);
+      expect(due()).toContain(group);
+      add.run('Earlier in milliseconds', NOW + 1);
+      const amendment = run(['show', group], NOW + DAY);
+      expect(amendment.mode).toBe('amend');
+      expect(amendment.conversations[0].observations).toMatchObject([
+        { title: 'Earlier in milliseconds', at: new Date(NOW + 1).toISOString() },
+        { title: 'Later in seconds', at: new Date(NOW + 1000).toISOString() },
+      ]);
+    } finally {
+      database.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('checks new story quotes against the original prompt and bounds support by reviewed requests', () => {
     const dir = ledgerDir();
     try {
@@ -815,6 +927,70 @@ describe('overall requests and progress reviews', () => {
       expect(readLedger(dir).story.preferences).toMatchObject([{ ...preference, scopeTier: 'project', scopeName: 'repo/tree', supportCount: 1 }]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
+
+  it('grounds a story quote at its exact time across seconds and milliseconds', () => {
+    const dir = ledgerDir();
+    try {
+      const database = fixtureDatabase();
+      const said = NOW - 2 * DAY + 123000;
+      // The quoted prompt came from a database that stored seconds.
+      database.prepare('INSERT INTO user_prompts (id, session_db_id, prompt_number, prompt_text, created_at_epoch) VALUES (10, 1, 2, ?, ?)')
+        .run('Just ship the release cards today.', Math.floor(said / 1000));
+      const run = (args: string[], value: unknown) => {
+        const file = join(dir, 'input.json');
+        writeFileSync(file, JSON.stringify(value));
+        runCli([...args, file], { dir, database, now: NOW, print: () => {}, localDeviceId: '' });
+      };
+      run(['apply'], { groups: [{ title: 'Release cards', conversations: [key('a')] }] });
+      run(['record-progress'], { groupId: groupIdFor(key('a')), state: 'in-progress', percent: 45,
+        summary: 'Writing.', reviewBasis: { checkedThrough: new Date(NOW).toISOString(), conversations: [key('a')] } });
+      const exact = new Date(said).toISOString();
+      run(['record-story'], { narrative: 'Working.', preferences: [{ preference: 'Ship the release cards.', supportCount: 1, quotes: [{ quote: 'ship the release cards', at: exact }] }] });
+      expect(readLedger(dir).story.preferences).toMatchObject([{ quotes: [{ quote: 'ship the release cards', at: exact }] }]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('grounds a seconds-stored quote only the exact-time query can settle, not the reviewed-prompt fallback', () => {
+    const dir = ledgerDir();
+    try {
+      const database = fixtureDatabase();
+      const said = NOW - 2 * DAY + 123000;
+      // The quoted prompt sits in a conversation the review never read, so the reviewed-prompt fallback
+      // cannot find it: only the exact-time query reaches it, and only through its seconds arm.
+      database.prepare('INSERT INTO user_prompts (session_db_id, prompt_number, prompt_text, created_at_epoch) VALUES (?, ?, ?, ?)')
+        .run(3, 1, 'Just ship the release cards today.', Math.floor(said / 1000));
+      const run = (args: string[], value: unknown) => {
+        const file = join(dir, 'input.json');
+        writeFileSync(file, JSON.stringify(value));
+        runCli([...args, file], { dir, database, now: NOW, print: () => {}, localDeviceId: '' });
+      };
+      run(['apply'], { groups: [{ title: 'Release cards', conversations: [key('a')] }] });
+      run(['record-progress'], { groupId: groupIdFor(key('a')), state: 'in-progress', percent: 45,
+        summary: 'Writing.', reviewBasis: { checkedThrough: new Date(NOW).toISOString(), conversations: [key('a')] } });
+      const exact = new Date(said).toISOString();
+      run(['record-story'], { narrative: 'Working.', preferences: [{ preference: 'Ship the release cards.', supportCount: 1, quotes: [{ quote: 'ship the release cards', at: exact }] }] });
+      expect(readLedger(dir).story.preferences).toMatchObject([{ preference: 'Ship the release cards.', scopeTier: 'project', scopeName: 'repo/other', supportCount: 1, quotes: [{ quote: 'ship the release cards', at: exact }] }]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('show: renders a seconds-stored observation at its real instant, not 1970', () => {
+  const dir = ledgerDir();
+  try {
+    const database = fixtureDatabase();
+    let output: any;
+    const run = (argv: string[], now = NOW) => { runCli(argv, { dir, database, now, print: (value: unknown) => { output = value; }, localDeviceId: '' }); return output; };
+    const write = (name: string, value: unknown) => { const path = join(dir, name); writeFileSync(path, JSON.stringify(value)); return path; };
+    const group = groupIdFor(key('a'));
+    run(['apply', write('d.json', { groups: [{ title: 'Release cards', conversations: [key('a')] }] })]);
+    // The conversation's only observation came from a database that stored seconds; a first show is a full review.
+    const at = NOW - DAY;
+    database.prepare('INSERT INTO observations (memory_session_id, type, title, subtitle, created_at_epoch) VALUES (?, ?, ?, ?, ?)')
+      .run('m1', 'feature', 'Cards laid out', 'Grid agreed', Math.floor(at / 1000));
+    const shown = run(['show', group]);
+    expect(shown.mode).toBe('full');
+    expect(shown.conversations[0].observations).toMatchObject([{ title: 'Cards laid out', type: 'feature', at: new Date(at).toISOString() }]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
 
   it('keeps a true quote however its time, case or quote marks were written, and says what it leaves out', () => {
     const dir = ledgerDir();

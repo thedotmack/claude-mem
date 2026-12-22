@@ -69,7 +69,8 @@ try {
   await sample(); // warm normal context without deep search
   const baseline = await sample();
   let finished = false;
-  const pending = get('一 ' + terms + ' absent').then(result => { finished = true; return result; });
+  // Terms are tested longest first: a one-character miss comes last, so every row costs a full pass.
+  const pending = get('一 ' + terms + ' 二').then(result => { finished = true; return result; });
   await waitForReadSnapshot(snapshotPinned, () => finished, 4000);
   // Probe writes can briefly be SQLITE_BUSY while the same raw SELECT remains
   // active. Retry asynchronously at every boundary, not only at scan startup.
@@ -93,12 +94,14 @@ try {
   const ordinary = await get('ORDINARY_CONTEXT_RECORD', 'app', false);
   await confirmOverlap();
   const timeout = await pending;
-  // The slot can remain busy briefly while SIGKILL is reaped.
-  let recovery;
-  for (let attempt = 0; attempt < 20; attempt++) {
-    recovery = await get('RECOVERY_MARKER', 'app');
-    if (recovery.deep.status !== 'busy') break;
+  // The slot stays busy until the OS confirms the killed child exited, which a loaded machine can
+  // delay. 10 s is far past any real exit and well inside the caller's 60 s limit, so a slot that
+  // never frees still fails the test.
+  const recoveryExpires = performance.now() + 10_000;
+  let recovery = await get('RECOVERY_MARKER', 'app');
+  while (recovery.deep.status === 'busy' && performance.now() < recoveryExpires) {
     await Bun.sleep(10);
+    recovery = await get('RECOVERY_MARKER', 'app');
   }
   console.log(JSON.stringify({ baseline, underLoad, busy, timeout, recovery, health, ordinary }));
 } finally {

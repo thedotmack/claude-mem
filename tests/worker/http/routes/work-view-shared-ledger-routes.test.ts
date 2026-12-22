@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from 'bun:test';
 import express from 'express';
 import type { Server } from 'node:http';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { SessionStore } from '../../../../src/services/sqlite/SessionStore.js';
@@ -9,13 +9,18 @@ import { WorkViewRoutes } from '../../../../src/services/worker/http/routes/Work
 import { SharedLedgerAdapter } from '../../../../src/services/work-view/shared-ledger-adapter.mjs';
 import { readSharedRecords } from '../../../../src/services/work-view/shared-record-store.mjs';
 import { sharedRecordKey } from '../../../../src/services/work-view/shared-records.mjs';
+import { removeTempDir } from '../../../helpers/temp-dir.js';
 
 const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => { for (const dispose of cleanup.splice(0).reverse()) await dispose(); });
 
 async function fixture({ enabled = false, failCommit = false } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'shared-ledger-route-'));
-  cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
+  cleanup.push(async () => {
+    // Unfinalized SQLite statements keep the files open on Windows until GC.
+    Bun.gc(true);
+    await removeTempDir(directory);
+  });
   const databasePath = join(directory, 'source.db'), ledgerDir = join(directory, 'work-view');
   const store = new SessionStore(databasePath); mkdirSync(ledgerDir);
   cleanup.push(() => store.close());

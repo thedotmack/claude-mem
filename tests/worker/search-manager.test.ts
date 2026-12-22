@@ -926,6 +926,56 @@ describe('SearchManager dates survive a host whose date formatter cannot initial
   });
 });
 
+describe('SearchManager recent context file lists', () => {
+  // #3423: a summary's file list can hold one path as a JSON string or as
+  // plain text. The timeline shows that path either way (parseJsonArray).
+  function recentContext(filesRead: string | null, filesEdited: string | null): Promise<string> {
+    const manager = makeSearchManager({
+      store: {
+        getRecentSessionsWithStatus: () => [
+          { memory_session_id: 'summarized', has_summary: true, status: 'completed', started_at: '2025-01-04T21:34:56.000Z', user_prompt: 'one' },
+        ],
+        getSummaryForSession: () => ({
+          request: 'Fix the worker', files_read: filesRead, files_edited: filesEdited,
+          created_at: '2025-01-04T21:34:56.000Z', prompt_number: 1,
+        }),
+      },
+    });
+    return manager.getRecentContext({ project: 'files-project', limit: 1 })
+      .then((rendered: { content: Array<{ text: string }> }) => rendered.content[0].text);
+  }
+
+  it('lists a path stored as a JSON string', async () => {
+    const text = await recentContext('"docs/notes.md"', '"src/worker.ts"');
+
+    expect(text).toContain('**Files Read:** docs/notes.md');
+    expect(text).toContain('**Files Edited:** src/worker.ts');
+  });
+
+  it('lists a JSON array and a plain-text path as before', async () => {
+    const text = await recentContext('["docs/notes.md","README.md"]', 'src/worker.ts');
+
+    expect(text).toContain('**Files Read:** docs/notes.md, README.md');
+    expect(text).toContain('**Files Edited:** src/worker.ts');
+  });
+
+  it('leaves out blank entries, as the timeline does', async () => {
+    const text = await recentContext('["docs/notes.md",""]', '["  ","src/worker.ts"]');
+
+    expect(text).toContain('**Files Read:** docs/notes.md\n');
+    expect(text).toContain('**Files Edited:** src/worker.ts\n');
+  });
+
+  it('prints no file line for an empty list or a value that is not a path', async () => {
+    for (const stored of [null, '', '   ', '[]', '{"path":"src/worker.ts"}', '7', 'null']) {
+      const text = await recentContext(stored, stored);
+
+      expect(text).not.toContain('**Files Read:**');
+      expect(text).not.toContain('**Files Edited:**');
+    }
+  });
+});
+
 describe('SearchManager recency window wiring (#4770)', () => {
   const DAY_MS = 24 * 60 * 60 * 1000;
 

@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, expect, it } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import express from 'express';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Server } from 'node:http';
 import { WorkViewRoutes } from '../../../../src/services/worker/http/routes/WorkViewRoutes.js';
 import { composeViewerSyncStatus } from '../../../../src/shared/viewer-sync-status.js';
+import { removeTempDir } from '../../../helpers/temp-dir.js';
 
 let directory: string, db: Database, routes: WorkViewRoutes, server: Server, origin: string;
 let activity: unknown[][];
@@ -31,7 +32,10 @@ beforeEach(async () => {
 afterEach(async () => {
   routes.close();
   await new Promise<void>(resolve => server.close(() => resolve()));
-  db.close(); rmSync(directory, { recursive: true, force: true });
+  db.close();
+  // Unfinalized SQLite statements keep the files open on Windows until GC.
+  Bun.gc(true);
+  await removeTempDir(directory);
 });
 
 it('includes sync evidence in compact and legacy views without changing content identity', async () => {

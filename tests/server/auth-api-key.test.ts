@@ -82,6 +82,13 @@ describe('server API key auth', () => {
     expect(verifyServerApiKey(db, rawKey, ['memories:read'])?.record.id).toBe(record.id);
   });
 
+  it('accepts a legacy digest computed outside this code, and only for its own key', () => {
+    // printf '%s' 'cmem_key-saved-before-2541' | shasum -a 256
+    const savedByAnOlderInstall = '8afb25f742f4706107a46021311eb00a3a7d6dfc9ec40d01b199b0b1e4611535';
+    expect(verifyRawKeyAgainstStoredHash('cmem_key-saved-before-2541', savedByAnOlderInstall)).toBe(true);
+    expect(verifyRawKeyAgainstStoredHash('cmem_key-saved-before-2542', savedByAnOlderInstall)).toBe(false);
+  });
+
   it('defaults new keys to read+write scopes matching the v1 routes (#2428)', () => {
     const created = createServerApiKey(db, { name: 'default-scope-key' });
     expect(created.record.scopes).toEqual([...DEFAULT_LOCAL_API_KEY_SCOPES]);
@@ -194,6 +201,33 @@ describe('server API key auth', () => {
     });
     expect(result.nexted).toBe(false);
     expect(result.status).toBe(401);
+  });
+
+  it('middleware blocks local-dev bypass for a non-loopback peer, whatever Host it sends', async () => {
+    const result = await runAuth({ authMode: 'local-dev', allowLocalDevBypass: true }, {
+      ip: '10.0.0.5', headers: { host: 'localhost:37777' },
+    });
+    expect(result.nexted).toBe(false);
+    expect(result.status).toBe(401);
+  });
+
+  it('middleware blocks local-dev bypass when only the Host header is not loopback', async () => {
+    const result = await runAuth({ authMode: 'local-dev', allowLocalDevBypass: true }, {
+      headers: { host: 'claude-mem.example.com' },
+    });
+    expect(result.nexted).toBe(false);
+    expect(result.status).toBe(401);
+  });
+
+  it.each([
+    ['Authorization', { authorization: 'Bearer cmem_wrong-key' }],
+    ['X-Api-Key', { 'x-api-key': 'cmem_wrong-key' }],
+  ])('middleware checks a key sent in %s instead of granting the local-dev bypass', async (_header, keyHeader) => {
+    const result = await runAuth({ authMode: 'local-dev', allowLocalDevBypass: true }, {
+      headers: { host: 'localhost:37777', ...keyHeader },
+    });
+    expect(result.nexted).toBe(false);
+    expect(result.status).toBe(403);
   });
 
   it('middleware accepts bracketed IPv6 loopback host headers in explicit local-dev mode', async () => {

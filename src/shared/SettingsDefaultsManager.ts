@@ -49,6 +49,8 @@ const RETIRED_OPENROUTER_DEFAULT_MODELS: ReadonlySet<string> = new Set([
   'xiaomi/mimo-v2-flash:free',
   // OpenRouter lists no endpoint for it any more: every observer call 404s (#7179).
   'cohere/north-mini-code:free',
+  // Its endpoint list emptied around 2026-12-16 (#7440).
+  'meta/muse-ember-1.1:free',
 ]);
 
 /**
@@ -169,7 +171,8 @@ interface ChangedShippedDefault {
     | 'CLAUDE_MEM_LLM_TIMEOUT_MS'
     | 'CLAUDE_MEM_FIELD_OPTIMIZE_TIMEOUT_MS'
     | 'CLAUDE_MEM_MEDIA_CAPTURE_ENABLED'
-    | 'CLAUDE_MEM_OBSERVER_MAX_CONVERSATION_CHARS';
+    | 'CLAUDE_MEM_OBSERVER_MAX_CONVERSATION_CHARS'
+    | 'CLAUDE_MEM_REDACT_ENABLED';
   /** The exact string the seeders wrote while it was the default. */
   legacy: string;
   /** Names this key's marker, so each move gets its own one chance. */
@@ -202,6 +205,13 @@ const CHANGED_SHIPPED_DEFAULTS: readonly ChangedShippedDefault[] = [
   // too long only costs tokens, so a failed rewrite may use the new default in
   // memory, like the deadlines.
   { key: 'CLAUDE_MEM_OBSERVER_MAX_CONVERSATION_CHARS', legacy: '400000', markerTag: 'observer-max-conversation-chars-v1', unit: ' chars', applyOnlyWhenSaved: false },
+  // Seeded 'false' until secret redaction became on by default. Turning off a
+  // switch that was already off changed nothing, so a saved 'false' is almost
+  // always the seeded value and moves to 'true' once. After this one move, a
+  // 'false' saved by the "Redact sensitive text" switch or by hand stays. A
+  // read-only load or a failed rewrite keeps the saved 'false', so the file
+  // always says what the worker does.
+  { key: 'CLAUDE_MEM_REDACT_ENABLED', legacy: 'false', markerTag: 'redaction-default-on-v1', unit: '', applyOnlyWhenSaved: true },
 ];
 
 // Present ⇔ this settings file has had its one chance at the move for that key.
@@ -297,6 +307,7 @@ export interface SettingsDefaults {
   CLAUDE_MEM_OBSERVER_ENABLED: string;
   /** 'session' bills each observed session to its own CLAUDE_CONFIG_DIR account; '' keeps one worker-wide account. */
   CLAUDE_MEM_OBSERVER_ACCOUNT: string;
+  CLAUDE_MEM_REPO_RECALL_PAUSED: string;
   CLAUDE_MEM_REVIEW_STACK_IMAGE_PREVIEWS: string;
   CLAUDE_MEM_MEDIA_CAPTURE_ENABLED: string;
   CLAUDE_MEM_MEDIA_INFERENCE_ENABLED: string;
@@ -434,6 +445,7 @@ export interface SettingsDefaults {
   CLAUDE_MEM_SEARCH_RECENCY_DAYS: string;        // Implicit 90-day recency window on date-less semantic searches (#4770); 0 = no window
   CLAUDE_MEM_SEARCH_MAX_DISTANCE: string;
   CLAUDE_MEM_SEARCH_BY_MEANING: string;
+  CLAUDE_MEM_SEARCH_HYBRID_FUSION: string;   // false = relevance order ranks by meaning alone, no keyword vote (#7538)
   // Worker-native cloud sync. Active ⇔ TOKEN, USER_ID, and HUB_URL are all
   // non-empty — there is no separate enabled flag. HUB_URL points at the
   // two-lane sync hub (services/sync-hub); while it is empty, sync is OFF
@@ -458,6 +470,7 @@ export interface SettingsDefaults {
   CLAUDE_MEM_FIELD_OPTIMIZE_TIMEOUT_MS: string;
   CLAUDE_MEM_FIELD_CONDENSE_ENABLED: string;
   CLAUDE_MEM_TRANSCRIPT_SEGMENTS_ENABLED: string;   // 'false' stops keeping each turn's words on this device (Layer 3 transcripts)
+  CLAUDE_MEM_TRANSCRIPT_ARCHIVE_ENABLED: string;    // 'false' disables local gzip storage of transcript events, including tool inputs and results
   CLAUDE_MEM_CONVERSATION_OBSERVER_ENABLED: string; // 'false' skips the per-turn conversation-signal observer call (TITANS)
   CLAUDE_MEM_FIELD_CONDENSE_MAX_THINKING_TOKENS: string;
   CLAUDE_MEM_FIELD_CONDENSE_MAX_REPLY_CHARS: string;
@@ -674,6 +687,7 @@ export class SettingsDefaultsManager {
     // transcripts have no total cap either. Images stay until their event is
     // deleted. Installs seeded with 'false' move once (CHANGED_SHIPPED_DEFAULTS).
     CLAUDE_MEM_MEDIA_CAPTURE_ENABLED: 'true',
+    CLAUDE_MEM_REPO_RECALL_PAUSED: 'false',
     CLAUDE_MEM_REVIEW_STACK_IMAGE_PREVIEWS: 'false',
     // Stays off: sending images to the observer model is separate and paid.
     CLAUDE_MEM_MEDIA_INFERENCE_ENABLED: 'false',
@@ -698,9 +712,9 @@ export class SettingsDefaultsManager {
     // OpenRouterObservationProvider when CLAUDE_MEM_SERVER_MODEL is unset.
     // Changing it strands installs that were seeded with the old id: add that
     // id to RETIRED_OPENROUTER_DEFAULT_MODELS.
-    // Picked 2026-12-13: 97.9% of 38,177 observer turns succeeded on it in the
-    // week before, and two providers serve it.
-    CLAUDE_MEM_OPENROUTER_MODEL: 'meta/muse-ember-1.1:free',
+    // Picked 2026-12-18: 0.2% of 71,102 observer turns on it ended in an error
+    // in the week before, the lowest rate of the widely used free models.
+    CLAUDE_MEM_OPENROUTER_MODEL: 'nvidia/nemotron-3.5-super-vl:free',
     CLAUDE_MEM_OPENROUTER_BASE_URL: '',  // #2382/#2590/#2622/#2393 — optional OpenAI-compatible base URL (e.g. https://api.deepseek.com, http://localhost:1234/v1). Empty = default OpenRouter endpoint.
     CLAUDE_MEM_OPENROUTER_TEMPERATURE: '',
     CLAUDE_MEM_OPENROUTER_SITE_URL: '',  // Optional: for OpenRouter analytics
@@ -791,7 +805,7 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_OBSERVER_MAX_OUTPUT_TOKENS: '4096',  // max_tokens / max_completion_tokens / Gemini maxOutputTokens on every HTTP observer request (#3868)
     CLAUDE_MEM_OBSERVE_BARE_PROMPTS: 'false',  // 'true' restores one observer call per user prompt; 'false' carries the prompt on the next tool event's call
     CLAUDE_MEM_HOOK_FAIL_LOUD_THRESHOLD: '3',  // After N consecutive worker-unreachable hook invocations, show the worker-outage notice once per session (never blocks; plan-17)
-    CLAUDE_MEM_REDACT_ENABLED: 'false',                   // Opt-in auto-redaction of common secret patterns (see docs/public/usage/auto-redaction.mdx)
+    CLAUDE_MEM_REDACT_ENABLED: 'true',                    // Opt-out auto-redaction of common secret patterns (see docs/public/usage/auto-redaction.mdx)
     CLAUDE_MEM_REDACT_DISABLED_BUILTINS: '',              // CSV of built-in pattern names to disable, e.g. 'jwt,slack_token'
     CLAUDE_MEM_REDACT_CUSTOM_PATTERNS: '[]',              // JSON array of { name, regex } objects
     CLAUDE_MEM_REDACT_LOG_MATCHES: 'false',               // Log pattern,count per invocation (no payload)
@@ -800,7 +814,7 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_PROJECT_ENVIRONMENTS: '[]',  // JSON array of {"name","patterns","inherit"?}: directories matching an environment's globs share one project named after it; an explicit inherit list replaces the derived read keys ([] reads only the environment)
     CLAUDE_MEM_FOLDER_MD_EXCLUDE: '[]',  // JSON array of folder paths to exclude from CLAUDE.md generation
     CLAUDE_MEM_FOLDER_MD_SKELETON_DENYLIST: '[]',  // #2400 — JSON array of glob patterns; when a folder matches AND its generated CLAUDE.md would be empty/skeleton, skip injection (avoids polluting non-content dirs with empty skeletons). Default [] preserves existing behavior.
-    CLAUDE_MEM_SEMANTIC_INJECT: 'false',             // Inject relevant past observations on every UserPromptSubmit (experimental, disabled by default)
+    CLAUDE_MEM_SEMANTIC_INJECT: 'false',             // Inject relevant past observations into prompts: 'true' = every prompt, 'auto' = only prompts that refer to earlier work, 'false' = none
     CLAUDE_MEM_SEMANTIC_INJECT_LIMIT: '5',           // Top-N most relevant observations to inject per prompt
     CLAUDE_MEM_SEMANTIC_INJECT_MAX_PER_SESSION: '0',
     CLAUDE_MEM_SEMANTIC_INJECT_FORMAT: 'narrative',  // 'narrative' = title + full narrative per match; 'index' = id + title + subtitle, expanded via get_observations
@@ -839,6 +853,7 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_SEARCH_RECENCY_DAYS: '90',      // Per-prompt injection, date-ordered search and the timeline only rank matches from the last N days (#4770); relevance-ordered search reads any age. 0 = no window (every match eligible); an explicit dateStart/dateEnd always wins. Restart the worker after changing it
     CLAUDE_MEM_SEARCH_MAX_DISTANCE: '',       // Empty disables the semantic cutoff; keyword matches are unaffected. Restart after changing it.
     CLAUDE_MEM_SEARCH_BY_MEANING: 'true',
+    CLAUDE_MEM_SEARCH_HYBRID_FUSION: 'true',   // false = relevance order ignores keyword votes (#7538); keyword-only search and empty-category refill still apply. Restart after changing it.
     // Worker-native cloud sync: credentials come from cmem.ai → Connect.
     CLAUDE_MEM_CLOUD_SYNC_TOKEN: '',
     CLAUDE_MEM_CLOUD_SYNC_USER_ID: '',
@@ -855,6 +870,7 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_FIELD_OPTIMIZE_TIMEOUT_MS: String(DEFAULT_LLM_TIMEOUT_MS),  // Oversized-field condensation deadline (field-optimizer.ts); a request to the same backend, so the same deadline
     CLAUDE_MEM_FIELD_CONDENSE_ENABLED: 'true',  // 'false' skips the oversized-field condense model call; the field is cut by head/tail elision instead (#6503)
     CLAUDE_MEM_TRANSCRIPT_SEGMENTS_ENABLED: 'true',    // keep each turn's user and assistant words locally so search can show the conversation behind a memory
+    CLAUDE_MEM_TRANSCRIPT_ARCHIVE_ENABLED: 'true',
     CLAUDE_MEM_CONVERSATION_OBSERVER_ENABLED: 'true',  // one extra observer call per turn for conversation signals (corrections, commitments, frustration, overconfidence)
     CLAUDE_MEM_FIELD_CONDENSE_MAX_THINKING_TOKENS: '',  // Optional streaming thinking-token cap (estimated_tokens) for Claude condense calls; empty = uncapped (#6503)
     CLAUDE_MEM_FIELD_CONDENSE_MAX_REPLY_CHARS: '',  // Optional streaming reply-character cap (text_delta) for Claude condense calls; empty = uncapped (#6503)

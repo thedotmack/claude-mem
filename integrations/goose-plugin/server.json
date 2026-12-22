@@ -1,0 +1,36 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.thedotmack/claude-mem",
+  "title": "Claude-Mem",
+  "description": "Automatic cross-session memory MCP server with project-scoped FTS5/semantic search, timeline context, and fact superseding.",
+  "version": "1.0.0",
+  "repository": {
+    "url": "https://github.com/thedotmack/claude-mem",
+    "source": "github"
+  },
+  "websiteUrl": "https://github.com/thedotmack/claude-mem",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "claude-mem",
+      "version": "1.0.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ],
+      "environmentVariables": [
+        {
+          "name": "CLAUDE_MEM_WORKER_URL",
+          "description": "Local Claude-Mem worker HTTP endpoint. When unset, the client uses the worker port from settings or the per-user default.",
+          "isRequired": false,
+          "isSecret": false
+        }
+      ]
+    }
+  ]
+}

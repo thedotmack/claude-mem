@@ -18,12 +18,12 @@
  * `pooled` (all 5,882 prompts in one project, the history of a heavy user),
  * and `perf`.
  *
- * Rankings compared, each read to KEYWORD_LEG_CANDIDATES / CHROMA_BATCH_SIZE:
+ * Rankings compared, each read to KEYWORD_LEG_CANDIDATES / SEMANTIC_LEG_CANDIDATES:
  * - "keyword, date": newest match first, what relevance order returned before;
  * - "keyword, bm25": searchUserPrompts in relevance order;
  * - "fused, date" and "fused, bm25": fuseByReciprocalRank of the vector leg
- *   (LocalEmbedder, all-MiniLM-L6-v2) and that keyword leg, as the worker
- *   ranks prompts with Chroma on.
+ *   (LocalEmbedder, all-MiniLM-L6-v2) and that keyword leg, using the
+ *   worker's voting windows.
  *
  * `perf` times both orders on a synthetic store of 100,000 prompts.
  */
@@ -195,14 +195,17 @@ async function quality(dataDir: string, pooled: boolean) {
 
     const vector = (indexesByProject.get(query.project) ?? [])
       .map(i => ({ id: idByKey.get(prompts[i].key)!, created_at_epoch: prompts[i].createdAt, sim: dot(promptVectors[i], queryVectors[qi]) }))
-      .sort((a, b) => b.sim - a.sim).slice(0, SEARCH_CONSTANTS.CHROMA_BATCH_SIZE);
+      .sort((a, b) => b.sim - a.sim).slice(0, SEARCH_CONSTANTS.SEMANTIC_LEG_CANDIDATES);
+    const fuse = (keyword: typeof byScore) => fuseByReciprocalRank<{ id: number; created_at_epoch: number }>(
+      [vector, keyword], RRF_K,
+    );
     const ids = (rows: Array<{ id: number }>) => rows.map(row => keyById.get(row.id)!);
     const ranked: Record<(typeof policies)[number], string[]> = {
       'keyword, date': ids(byDate),
       'keyword, bm25': ids(byScore),
       vector: ids(vector),
-      'fused, date': ids(fuseByReciprocalRank([vector, byDate], RRF_K)),
-      'fused, bm25': ids(fuseByReciprocalRank([vector, byScore], RRF_K)),
+      'fused, date': ids(fuse(byDate)),
+      'fused, bm25': ids(fuse(byScore)),
     };
     for (const group of [query.group, `${query.group}, match set > 10`]) {
       if (group.endsWith('> 10') && all.length <= 10) continue;

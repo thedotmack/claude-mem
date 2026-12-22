@@ -47,8 +47,8 @@
 //
 // Excluded from every row body: id (rides as op.origin_id), synced_at
 // (device-local push state), origin_device_id/origin_local_id/sync_rev (ride
-// as op.origin_device/op.origin_id/op.rev), relevance_count (device-local
-// usage counter), occurrence_count and title_norm_key (device-local #3038
+// as op.origin_device/op.origin_id/op.rev), relevance_count and
+// last_accessed_at_epoch (device-local count and time of agent opens), occurrence_count and title_norm_key (device-local #3038
 // dedup bookkeeping; a Tier-0 merge bumps the count without re-dirtying the
 // row, and the key is recomputed locally by the dedup scan), and
 // reinforcement_dates and last_reinforced (device-local ACT-R reinforcement
@@ -173,6 +173,7 @@ import type { Database } from 'bun:sqlite';
 import { logger } from '../../utils/logger.js';
 import { DEFAULT_PLATFORM_SOURCE, normalizePlatformSource } from '../../shared/platform-source.js';
 import { replaceObservationFileIndex } from '../sqlite/observations/files.js';
+import { hasTranscriptArchive } from '../sqlite/transcript-archive.js';
 import { DOC_KINDS } from '../vector/doc-kind.js';
 import {
   assertCanonicalDecimal,
@@ -1281,6 +1282,15 @@ export class SyncApply {
       if (hasTranscripts) {
         this.db.prepare('UPDATE OR IGNORE transcript_segments SET session_db_id = ? WHERE session_db_id = ?')
           .run(targetId, other.id);
+      }
+      if (hasTranscriptArchive(this.db)) {
+        // Keep a whole turn together, including its event IDs and citations.
+        // Never attach a local transcript to a different project's stub.
+        this.db.prepare(`UPDATE transcript_events SET session_db_id = ?
+          WHERE session_db_id = ?
+            AND prompt_number NOT IN (SELECT prompt_number FROM transcript_events WHERE session_db_id = ?)
+            AND EXISTS (SELECT 1 FROM sdk_sessions l JOIN sdk_sessions r ON l.project = r.project COLLATE NOCASE
+              WHERE l.id = ? AND r.id = ?)`).run(targetId, other.id, targetId, other.id, targetId);
       }
       // Delete first: the target cannot take the content id while the other row
       // still holds it under the (platform_source, content_session_id) index.

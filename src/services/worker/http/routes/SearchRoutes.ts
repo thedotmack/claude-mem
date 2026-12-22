@@ -10,10 +10,20 @@ import { parseSearchRecencyWindowMs, SEARCH_CATEGORIES, SEARCH_CONSTANTS } from 
 import { KNOWN_OBSERVATION_TYPES } from '../../../../ui/memory-search-contract.js';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { AppError } from '../../../server/ErrorHandler.js';
+import { hasForwardedClientHeaders, hasLoopbackHostHeader, isLocalhost } from '../../../../server/middleware/request-auth-helpers.js';
+import { DATE_ONLY_PATTERN } from '../../../../shared/local-date-bound.js';
 import { resolveDateBound } from '../../../../shared/date-bounds.js';
+import { epochMs } from '../../../../shared/epoch-ms.js';
 import { MAX_LISTING_OFFSET } from '../../../../shared/listing-offset-cap.js';
 import { scopedProjects } from '../../../sqlite/project-read-keys.js';
 import { validateBody } from '../middleware/validateBody.js';
+import { requireLocalhost } from '../middleware.js';
+import { isTrustedMediaRead } from './MediaRoutes.js';
+import { isTranscriptArchiveEnabled } from '../../../../shared/archived-turn.js';
+import { projectReadKeysFor } from '../../search/project-where-filter.js';
+import { readArchivedTurn, searchArchivedEvents } from '../../../sqlite/transcript-archive.js';
+import { otherBranchesOutsideHistory } from '../../../git/branch-visibility.js';
+import { formatTranscriptMatches } from '../../../../shared/transcript-archive-format.js';
 import { isForeignBrowserRead, isForeignLoopbackBrowserWrite, isOwnViewerOrigin } from './SettingsRoutes.js';
 import { logger } from '../../../../utils/logger.js';
 import { stripMemoryTags } from '../../../../utils/tag-stripping.js';
@@ -21,7 +31,9 @@ import { HOOK_TIMEOUTS } from '../../../../shared/hook-constants.js';
 import { createTimelineDateFormatters } from '../../../../shared/timeline-formatting.js';
 import {
   SEMANTIC_CONTEXT_MAX_LIMIT,
+  SEMANTIC_CONTEXT_MAX_QUERY_CHARS,
   SEMANTIC_CONTEXT_MIN_QUERY_CHARS,
+  prepareSemanticInjectQuery,
   renderSemanticContext,
   unwrapLeadingFieldLabel,
 } from '../../../../shared/semantic-context.js';
@@ -41,7 +53,7 @@ import {
   type ContextCacheKeys,
 } from '../../../../shared/context-cache.js';
 import type { ContextCacheService, ContextVariantRender } from '../../ContextCacheService.js';
-import { ContextReadTimeoutError, type ContextReadWorkerClient } from '../../../context/ContextReadWorkerClient.js';
+import { ContextReadPausedError, ContextReadTimeoutError, slowContextReadFields, type ContextReadWorkerClient } from '../../../context/ContextReadWorkerClient.js';
 import type { WorkStateEntry } from '../../../sqlite/work-state.js';
 
 interface ContextInjectRequest {
@@ -183,6 +195,35 @@ const SEMANTIC_CONTEXT_FALLBACK_RESERVE_MS = 500;
 // Drex retrieval's budget when the caller names none. The prompt hook always
 // sends budgetMs; this keeps another caller inside the hook's default 10 s.
 const DREX_RETRIEVAL_DEFAULT_BUDGET_MS = 8_000;
+
+const archiveTurnSchema = z.object({
+  project: z.string().trim().min(1).max(512),
+  sessionDbId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  promptNumber: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  cursor: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+  question: z.string().trim().min(1).max(2_000),
+  platformSource: z.string().trim().min(1).max(128).optional(),
+  headRepo: z.string().optional(),
+  headBranch: z.string().optional(),
+  headSha: z.string().optional(),
+  headRefs: z.string().optional(),
+}).strict();
+
+const reobserveSchema = archiveTurnSchema.omit({ promptNumber: true, platformSource: true }).extend({
+  question: z.string().trim().min(1).max(512),
+  sessionDbId: archiveTurnSchema.shape.sessionDbId.optional(),
+  from: archiveTurnSchema.shape.promptNumber.optional(),
+  to: archiveTurnSchema.shape.promptNumber.optional(),
+  apply: z.boolean().optional(),
+}).strict();
+
+// Fail closed for observation-only filters and new filters until the archive
+// can honor them. Never add source material to exports, hooks or the viewer.
+const archiveSearchKeys = new Set([
+  'query', 'project', 'projects', 'platformSource', 'platform_source', 'includeTranscripts',
+  'type', 'format', 'deep', 'offset', 'limit', 'orderBy', 'headRepo', 'headBranch', 'headSha', 'headRefs',
+  'dateStart', 'dateEnd', 'date_start', 'date_end', 'date_from', 'date_to',
+]);
 
 const semanticContextSchema = z.object({
   q: z.string().optional(),
@@ -423,6 +464,8 @@ export class SearchRoutes extends BaseRouteHandler {
     // carry the depth/economics stats computed during generation.
 
     app.get('/api/search', this.handleUnifiedSearch.bind(this));
+    app.post('/api/transcript/reobserve', requireLocalhost, validateBody(reobserveSchema), this.handleReobserve.bind(this));
+    app.post('/api/transcript/turn', requireLocalhost, validateBody(archiveTurnSchema), this.handleArchivedTurn.bind(this));
     app.post('/api/dumb-search', this.handleDumbSearch.bind(this));
     app.get('/api/timeline', this.handleUnifiedTimeline.bind(this));
 
@@ -447,6 +490,9 @@ export class SearchRoutes extends BaseRouteHandler {
     const searchTelemetry: SearchTelemetryEnvelope = {};
     res.locals.searchTelemetry = searchTelemetry;
     const args = this.searchArgsFromRequest(req);
+    if (args.includeTranscripts !== undefined && !['true', 'false'].includes(args.includeTranscripts)) {
+      throw new AppError('includeTranscripts must be true or false', 400, 'INVALID_SEARCH_REQUEST');
+    }
     const viewer = args.format === 'json' && args.viewer === 'true';
     if (viewer) {
       args.limit ??= SEARCH_CONSTANTS.DEFAULT_LIMIT;
@@ -484,7 +530,114 @@ export class SearchRoutes extends BaseRouteHandler {
     const content = notice && first?.type === 'text'
       ? [{ ...first, text: `${notice}\n${first.text}` }, ...remaining]
       : result.content;
+    const transcriptEvents = result.isError ? [] : await this.archiveMatches(req, args, searchTelemetry.result_count);
+    if (transcriptEvents.length) {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ...result, meaningSearch, transcriptEvents,
+        ...(content && { content: [...content, { type: 'text', text: formatTranscriptMatches(transcriptEvents) }] }),
+      });
+      return;
+    }
     res.json({ ...result, content, meaningSearch });
+  });
+
+  private async archiveProjects(req: Request, args: Record<string, any>): Promise<string[]> {
+    if (!req.socket || !isTrustedMediaRead(req) || typeof args.project !== 'string' || !args.project.trim()) return [];
+    const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
+    if (!isTranscriptArchiveEnabled(settings)) return [];
+    const head = parseBranchHead(args.headRepo, args.headBranch, args.headSha, args.headRefs);
+    // Transcript events do not carry commit stamps. Never widen a scoped read:
+    // any other branch outside HEAD's history closes it, even one whose
+    // changes already landed, since that judgment compares content only.
+    if (!head && (args.headRepo || args.headBranch || args.headSha)) return [];
+    if (head && await otherBranchesOutsideHistory(head, settings.CLAUDE_MEM_BRANCH_SCOPED_MEMORY)) return [];
+    // Resolve aliases of the single named project, never an arbitrary projects list.
+    const projects = projectReadKeysFor(this.searchManager.getSessionStore(), args.project.trim(), undefined);
+    if (projects.some(key => isProjectExcluded(key, settings.CLAUDE_MEM_EXCLUDED_PROJECTS))) return [];
+    return projects;
+  }
+
+  private async archiveMatches(req: Request, args: Record<string, any>, count?: number) {
+    if (args.includeTranscripts === 'false' || (count !== 0 && args.includeTranscripts !== 'true')
+      || typeof args.query !== 'string' || !/[\p{L}\p{N}]/u.test(args.query)
+      || args.offset || args.deep === 'true' || args.format === 'export'
+      || (args.type !== undefined && args.type !== 'all')
+      || Object.keys(args).some(key => !archiveSearchKeys.has(key))) return [];
+    const projects = await this.archiveProjects(req, args);
+    if (!projects.length) return [];
+    const start = args.dateStart ?? args.date_start ?? args.date_from;
+    const end = args.dateEnd ?? args.date_end ?? args.date_to;
+    try {
+      return searchArchivedEvents(this.searchManager.getSessionStore().db, {
+        projects, query: args.query, platformSource: args.platformSource,
+        limit: Math.min(args.limit ?? 5, 5),
+        dateStart: start ? resolveDateBound(start, 'start') : undefined,
+        dateEnd: end ? resolveDateBound(end, 'end') : undefined,
+      });
+    } catch {
+      // A missing or damaged optional archive must not break ordinary recall.
+      logger.warn('SEARCH', 'Could not search the local transcript archive');
+      return [];
+    }
+  }
+
+  // An explicitly requested pass uses the local model. Never queue or save.
+  private reobserving = false;
+  private handleReobserve = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!req.is('application/json') || Object.keys(req.query).length || !(await this.archiveProjects(req, req.body)).length) {
+      return this.notFound(res, 'Transcript evidence unavailable for this scope.');
+    }
+    const { project, question, sessionDbId, from, to, cursor, apply } = req.body as z.infer<typeof reobserveSchema>;
+    if ((sessionDbId == null) !== (from == null) || (to != null && (from == null || to < from || to - from >= 16))) {
+      return this.badRequest(res, 'Select a project or a session with up to 16 turns.');
+    }
+    const args = ['--dynamic', '--project=' + project, '--question=' + question];
+    if (sessionDbId != null) args.push('--session-db-id=' + sessionDbId, '--from=' + from);
+    if (to != null) args.push('--to=' + to);
+    if (cursor != null) args.push('--cursor=' + cursor);
+    if (apply) args.push('--apply');
+    const { dreamFromArchive, DreamError } = await import('../../../../cli/observer-dream.js');
+    if (apply && this.reobserving) {
+      res.status(409).json({ error: 'A local observation is already running.' });
+      return;
+    }
+    if (apply) this.reobserving = true;
+    try {
+      const result = await dreamFromArchive(args, {
+        dbPath: this.searchManager.getSessionStore().db.filename,
+        settingsPath: USER_SETTINGS_PATH,
+        embeddings: apply ? this.searchManager.getReplayEmbeddings() : undefined,
+        isCancelled: () => res.destroyed,
+      });
+      res.json(result);
+    } catch (error) {
+      if (error instanceof DreamError) return this.badRequest(res, error.message);
+      res.status(503).json({ error: 'Local re-observation unavailable. Check the archive and installed Ollama model.' });
+    } finally {
+      if (apply) this.reobserving = false;
+    }
+  });
+
+  private handleArchivedTurn = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!req.is('application/json') || Object.keys(req.query).length) return this.badRequest(res, 'Pass transcript arguments in a JSON request body.');
+    const projects = await this.archiveProjects(req, req.body);
+    if (!projects.length) return this.notFound(res, 'Transcript turn unavailable for this scope.');
+    const { sessionDbId, promptNumber, cursor, question } = req.body;
+    let page: ReturnType<typeof readArchivedTurn>;
+    try {
+      page = readArchivedTurn(this.searchManager.getSessionStore().db, {
+        projects, sessionDbId, promptNumber, cursor, limit: 3,
+        platformSource: this.getOptionalPlatformSourceFromRequest(req),
+      });
+    } catch {
+      // A decompressor or JSON parser error can include historical text.
+      res.status(503).json({ error: 'Could not read the archived turn.' });
+      return;
+    }
+    if (!page.events.length) return this.notFound(res, 'Transcript turn unavailable for this scope.');
+    res.json({ ...page, question });
   });
 
   private handleDumbSearch = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
@@ -542,13 +695,13 @@ export class SearchRoutes extends BaseRouteHandler {
       ...observations.map((obs: ObservationSearchResult) => ({
         type: 'observation' as const,
         data: obs,
-        epoch: obs.created_at_epoch,
+        epoch: epochMs(obs.created_at_epoch),
         created_at: obs.created_at
       })),
       ...sessions.map((sess: SessionSummarySearchResult) => ({
         type: 'session' as const,
         data: sess,
-        epoch: sess.created_at_epoch,
+        epoch: epochMs(sess.created_at_epoch),
         created_at: sess.created_at
       }))
     ];
@@ -628,9 +781,15 @@ export class SearchRoutes extends BaseRouteHandler {
   /**
    * The reader deadline (#5374) is expected on a slow database, and the client
    * already opened a new reader: answer 500 with a warning, not an
-   * error-tracking exception. Returns false for any other error.
+   * error-tracking exception. A read paused behind earlier ones that are
+   * still stuck (#7399) is a warning too, with 503. Returns false for any other error.
    */
   private answerContextReadTimeout(res: Response, error: unknown, context: Record<string, unknown>): boolean {
+    if (error instanceof ContextReadPausedError) {
+      logger.warn('HTTP', 'Context injection failed: this context read is paused', context, error);
+      res.status(503).json({ error: error.message });
+      return true;
+    }
     if (!(error instanceof ContextReadTimeoutError)) return false;
     const { method, queuedMs, runningMs } = error;
     logger.warn('HTTP', 'Context injection failed: a context read ran past the deadline',
@@ -977,7 +1136,13 @@ export class SearchRoutes extends BaseRouteHandler {
 
   private handleSemanticContext = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
     const receivedAt = Date.now();
-    const query = stripMemoryTags(SearchRoutes.firstString(req.body?.q) ?? SearchRoutes.firstString(req.query.q) ?? '');
+    // Subagent hand-backs arrive as multi-kilobyte <agent-message> reports; the
+    // reader searches the report, capped (#7399).
+    const prompt = stripMemoryTags(SearchRoutes.firstString(req.body?.q) ?? SearchRoutes.firstString(req.query.q) ?? '');
+    const query = prepareSemanticInjectQuery(prompt);
+    if (query.length === SEMANTIC_CONTEXT_MAX_QUERY_CHARS && prompt.length > query.length) {
+      logger.debug('HTTP', 'Semantic context searched only the start of a long prompt', { promptChars: prompt.length, searchedChars: query.length });
+    }
     let project = SearchRoutes.firstString(req.body?.project) ?? SearchRoutes.firstString(req.query.project);
     let projects = SearchRoutes.parseProjectsParam(req.body?.projects ?? req.query.projects);
     const limit = Math.min(Math.max(parseInt(String(req.body?.limit || req.query.limit || '5'), 10) || 5, 1), SEMANTIC_CONTEXT_MAX_LIMIT);
@@ -1073,7 +1238,14 @@ export class SearchRoutes extends BaseRouteHandler {
       }
     } catch (error) {
       const normalizedError = error instanceof Error ? error : new Error(String(error));
-      logger.error('HTTP', 'Semantic context query failed', { project, platformSource }, normalizedError);
+      // Keyword search wraps the reader's error and keeps it as the cause. A
+      // slow store fails many prompts this way (#7399).
+      const slowRead = slowContextReadFields(normalizedError.cause ?? normalizedError);
+      if (slowRead) {
+        logger.warn('HTTP', 'Semantic context query failed: a context read was too slow', { project, platformSource, ...slowRead }, normalizedError);
+      } else {
+        logger.error('HTTP', 'Semantic context query failed', { project, platformSource }, normalizedError);
+      }
       res.json({ context: '', count: 0 });
       return;
     }
@@ -1312,7 +1484,7 @@ export class SearchRoutes extends BaseRouteHandler {
     // that sends no Origin. Its search still answers, with no branch scope;
     // hooks, the CLI and the MCP tool send no browser headers.
     if (isForeignBrowserRead(req)) SearchRoutes.dropBranchHead(searchArgs);
-    SearchRoutes.assertValidDateBounds(searchArgs);
+    SearchRoutes.normalizeDateBounds(req, searchArgs);
     const platformSource = this.getOptionalPlatformSourceFromRequest(req);
     if (platformSource) {
       searchArgs.platformSource = platformSource;
@@ -1336,7 +1508,7 @@ export class SearchRoutes extends BaseRouteHandler {
    * Reject an unparseable date bound up front. Left alone it reaches the search
    * strategies, where it looks like a search with no matches.
    */
-  private static assertValidDateBounds(searchArgs: Record<string, any>): void {
+  private static normalizeDateBounds(req: Request, searchArgs: Record<string, any>): void {
     for (const [keys, boundary] of [
       [['dateStart', 'date_start', 'date_from'], 'start'],
       [['dateEnd', 'date_end', 'date_to'], 'end'],
@@ -1347,7 +1519,12 @@ export class SearchRoutes extends BaseRouteHandler {
         if (typeof value !== 'string') {
           throw new AppError(`${key} must be a single date string`, 400, 'INVALID_DATE');
         }
-        resolveDateBound(value, boundary);
+        // Only assume a shared calendar on direct loopback requests.
+        const localDay = DATE_ONLY_PATTERN.test(value.trim()) && req.socket && isLocalhost(req)
+          && hasLoopbackHostHeader(req) && !hasForwardedClientHeaders(req);
+        const epoch = resolveDateBound(value, boundary, localDay ? 'local' : 'utc');
+        // Pass the same explicit timestamps as the viewer to every search path.
+        if (localDay) searchArgs[key] = new Date(epoch).toISOString();
       }
     }
   }

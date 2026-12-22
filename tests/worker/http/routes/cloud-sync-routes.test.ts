@@ -163,3 +163,41 @@ describe('CloudSyncRoutes — GET /api/sync/status', () => {
   });
 
 });
+
+describe('CloudSyncRoutes — GET /api/sync/bar', () => {
+  async function bar(getCloudSync: () => unknown, headers: Record<string, string> = {}, viewerSync?: unknown) {
+    const path = '/api/sync/bar';
+    const handlers: RequestHandler[] = [];
+    new CloudSyncRoutes({ getCloudSync } as any, viewerSync as any).setupRoutes({
+      get(route: string, ...chain: RequestHandler[]) { if (route === path) handlers.push(...chain); },
+      post() {},
+    } as any);
+    expect(handlers.length).toBe(2);
+    const { req, res, jsonSpy, statusSpy } = createMockReqRes();
+    const header = (name: string) => name === 'host' ? '127.0.0.1:37777' : headers[name];
+    Object.assign(req, { path, ip: '127.0.0.1', headers, header, get: header });
+    const next = () => handlers.shift()!(req as Request, res as Response, next);
+    await invoke(next, req, res, jsonSpy);
+    return { res, jsonSpy, statusSpy };
+  }
+
+  it('answers no local state for an install without a running Cloud Sync', async () => {
+    expect((await bar(() => null)).jsonSpy).toHaveBeenCalledWith({ local: null, account: null });
+  });
+
+  it("reports this computer's state from memory, without probing the hub", async () => {
+    const probe = mock(async () => ({}));
+    const viewerSync = {
+      statusWithProbe: probe,
+      getSnapshot: () => ({ configured: true, state: 'catching-up', upload: { pending: 3, lastSuccessAt: 100, error: null }, download: { lastSuccessAt: 250 }, completeness: { pushQuarantine: 1, pullQuarantine: 2 } }),
+    };
+    const { jsonSpy } = await bar(() => ({}), {}, viewerSync);
+    expect(probe).not.toHaveBeenCalled();
+    expect(jsonSpy).toHaveBeenCalledWith({ local: { configured: true, state: 'catching-up', pending: 3, stuck: 3, lastSyncAt: 250 }, account: null });
+  });
+
+  it('refuses browser pages, which could read a signed add-a-card link', async () => {
+    const { statusSpy } = await bar(() => ({}), { origin: 'http://localhost:3000' });
+    expect(statusSpy).toHaveBeenCalledWith(403);
+  });
+});

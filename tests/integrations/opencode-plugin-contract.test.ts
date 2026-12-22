@@ -159,6 +159,41 @@ describe("OpenCode plugin event contract", () => {
     }
   });
 
+  it("keeps whole characters when it cuts a tool_response at the 1,000-char cap", async () => {
+    // An emoji is two UTF-16 units. Cutting between them left a lone surrogate
+    // in the text sent to the observer.
+    const originalFetch = globalThis.fetch;
+    const bodies: Array<Record<string, unknown>> = [];
+    globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+      return new Response(JSON.stringify({ status: "queued" }), { status: 200 });
+    }) as typeof fetch;
+
+    try {
+      const { createCore } = await import("../../src/integrations/opencode-plugin/core.ts");
+      const core = createCore({ directory: "/tmp/x" });
+      await core.captureTool({
+        tool: "read",
+        sessionID: "ses_emoji_cap",
+        args: { path: "/a" },
+        output: `${"a".repeat(999)}\u{1F600} and the rest of the output`,
+      });
+      await core.captureTool({
+        tool: "read",
+        sessionID: "ses_emoji_cap_failed",
+        args: { path: "/a" },
+        output: `${"a".repeat(999)}\u{1F600} and the rest of the output`,
+        failed: true,
+      });
+
+      const [ok, failed] = bodies.filter((body) => "tool_response" in body);
+      expect(ok?.tool_response).toBe("a".repeat(999));
+      expect(failed?.tool_response).toEqual({ is_error: true, error: "a".repeat(999) });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it("scopes injected context to OpenCode's own memory by default", async () => {
     // The worker filters observations by the platform that recorded them, so
     // the source parameter decides what a session can see. OpenCode must ask
@@ -1219,6 +1254,67 @@ describe("OpenCode plugin lifecycle (#3208)", () => {
       }
     } finally {
       globalThis.fetch = originalFetch;
+    }
+  });
+});
+
+describe("OpenCode captureSummary without a client", () => {
+  function captureSummaryRequests() {
+    const requests: Array<{ path: string; body: Record<string, unknown> }> = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      requests.push({
+        path: url.pathname,
+        body: init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {},
+      });
+      return new Response("{}", { status: 200 });
+    }) as typeof fetch;
+    return { requests, restore: () => { globalThis.fetch = originalFetch; } };
+  }
+
+  it("omits last_assistant_message when no reply is available", async () => {
+    const { requests, restore } = captureSummaryRequests();
+    try {
+      const { createCore } = await import("../../src/integrations/opencode-plugin/core.ts");
+      const core = createCore({ directory: "/tmp/x" });
+
+      await core.captureSummary("ses_no_client", { lastAssistantMessage: "" });
+
+      const summary = requests.find((request) => request.path === "/api/sessions/summarize");
+      expect(summary).toBeTruthy();
+      expect(Object.prototype.hasOwnProperty.call(summary!.body, "last_assistant_message")).toBe(false);
+    } finally {
+      restore();
+    }
+  });
+
+  it("falls back to the client message list when the cached reply is empty", async () => {
+    const { requests, restore } = captureSummaryRequests();
+    try {
+      const { createCore } = await import("../../src/integrations/opencode-plugin/core.ts");
+      const core = createCore({
+        directory: "/tmp/x",
+        client: {
+          session: {
+            messages: async () => ({
+              data: [
+                {
+                  info: { role: "assistant", time: { completed: 2 } },
+                  parts: [{ type: "text", text: "final reply" }],
+                },
+              ],
+            }),
+          },
+        } as never,
+      });
+
+      await core.captureSummary("ses_with_client", { lastAssistantMessage: "" });
+
+      const summary = requests.find((request) => request.path === "/api/sessions/summarize");
+      expect(summary!.body.last_assistant_message).toBe("final reply");
+    } finally {
+      restore();
     }
   });
 });

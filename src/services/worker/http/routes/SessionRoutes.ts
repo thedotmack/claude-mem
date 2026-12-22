@@ -36,6 +36,7 @@ import { firstPartySkillFromSlashPrompt } from '../../../telemetry/skill-id.js';
 import { SessionCompletionHandler } from '../../session/SessionCompletionHandler.js';
 import { isSimpleTierMessage, namesSameClaudeModel } from '../../session/tier-routing.js';
 import { resolveTierAlias } from '../../model-aliases.js';
+import { runThenExitWorkerProcess } from '../../../server/exitWorkerProcess.js';
 import { USER_PROMPT_DEDUPE_WINDOW_MS } from '../../../../shared/user-prompts.js';
 import {
   CLAUDE_CLI_SETUP_RECHECK_COOLDOWN_MS,
@@ -70,6 +71,8 @@ import {
 import type { TelegramWrapupFormatterInput } from '../../../integrations/TelegramWrapupNotifier.js';
 import { isValidModeId } from '../../../domain/mode-validation.js';
 import { readProjectModeId } from '../../../../utils/project-mode-file.js';
+import { transcriptTurnSchema } from '../../../../shared/archived-turn.js';
+import { isTrustedMediaRead } from './MediaRoutes.js';
 import { keepTurnTranscript } from '../../transcript-capture.js';
 import type { ConversationObserverInput, ConversationObserverReply } from '../../conversation-observation.js';
 
@@ -185,7 +188,9 @@ export class SessionRoutes extends BaseRouteHandler {
       maxAttempts: SELF_HEAL_MAX_ATTEMPTS,
     });
     this.claudeSelfHealTriggered = true;
-    void this.workerService.shutdown('restart');
+    // A shutdown already in flight owns the exit: ending the process here would cut its drain and successor spawn.
+    if (this.workerService.shutdownInProgress) return true;
+    void runThenExitWorkerProcess(() => this.workerService.shutdown('restart'));
     return true;
   }
 
@@ -994,6 +999,9 @@ export class SessionRoutes extends BaseRouteHandler {
       contentSessionId,
       platformSource: this.getPlatformSourceFromRequest(req),
       lastAssistantMessage: last_assistant_message,
+      // The optional evidence cannot make an otherwise valid summary fail.
+      transcriptTurn: req.body.transcriptTurn && req.socket && isTrustedMediaRead(req)
+        ? transcriptTurnSchema.safeParse(req.body.transcriptTurn).data : undefined,
       enqueuedAtEpochMs: typeof req.body.enqueuedAtEpochMs === 'number' ? req.body.enqueuedAtEpochMs : undefined,
       agentId,
       observedModel,

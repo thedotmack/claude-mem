@@ -287,7 +287,7 @@ describe('POST /api/corpus* origin guard', () => {
       expect(jsonSpy).toHaveBeenCalledWith(expect.objectContaining({ name: 'acme' }));
     }
     expect(build).toHaveBeenCalledTimes(2);
-    expect(build).toHaveBeenLastCalledWith('acme', '', expect.objectContaining({ types: ['feature'] }));
+    expect(build).toHaveBeenLastCalledWith('acme', '', expect.objectContaining({ types: ['feature'] }), { writeFile: false });
   });
 
   for (const [path, body] of endpoints.slice(1)) {

@@ -535,6 +535,8 @@ var init_paths = __esm({
       serverPort: () => join5(DATA_DIR, ".server-beta.port"),
       serverRuntime: () => join5(DATA_DIR, ".server-beta.runtime.json"),
       settings: () => join5(DATA_DIR, "settings.json"),
+      // Which connected apps may be part of the folders shared with a TeamBrain (shared/team-apps.ts).
+      teamApps: () => join5(DATA_DIR, "teambrain-apps.json"),
       database: () => join5(DATA_DIR, DB_FILENAME),
       // Automatic snapshot target (BackupManager). Nested under backups/auto so
       // the manager's retention sweep never touches the legacy one-off backups
@@ -950,20 +952,22 @@ var init_worker_url = __esm({
 function isLocalNetworkHostname(hostname4) {
   const host = hostname4.toLowerCase();
   if (host.endsWith(".local")) return true;
+  if (!IPV4_LITERAL.test(host)) return false;
   return /^10\./.test(host) || /^192\.168\./.test(host) || /^169\.254\./.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host);
 }
 function isPrivateNetworkHostname(hostname4) {
   const host = hostname4.toLowerCase().replace(/^\[|\]$/g, "");
   if (isLoopbackHostname(host) || isLocalNetworkHostname(host)) return true;
-  if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host)) return true;
   if (host.includes(":")) return /^f[cd][0-9a-f]{0,2}:/.test(host) || /^fe[89ab][0-9a-f]?:/.test(host);
-  if (/^\d+(\.\d+){3}$/.test(host)) return false;
+  if (IPV4_LITERAL.test(host)) return /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host);
   return !host.includes(".") || /\.(internal|lan|home\.arpa)$/.test(host);
 }
+var IPV4_LITERAL;
 var init_network_failure = __esm({
   "src/shared/network-failure.ts"() {
     "use strict";
     init_worker_url();
+    IPV4_LITERAL = /^\d{1,3}(\.\d{1,3}){3}$/;
   }
 });
 
@@ -1132,7 +1136,9 @@ var init_SettingsDefaultsManager = __esm({
     RETIRED_OPENROUTER_DEFAULT_MODELS = /* @__PURE__ */ new Set([
       "xiaomi/mimo-v2-flash:free",
       // OpenRouter lists no endpoint for it any more: every observer call 404s (#7179).
-      "cohere/north-mini-code:free"
+      "cohere/north-mini-code:free",
+      // Its endpoint list emptied around 2026-12-16 (#7440).
+      "meta/muse-ember-1.1:free"
     ]);
     PINNED_SHIPPED_HAIKU_MODELS = /* @__PURE__ */ new Set([
       "claude-haiku-4-5-20251001",
@@ -1274,9 +1280,9 @@ var init_SettingsDefaultsManager = __esm({
         // OpenRouterObservationProvider when CLAUDE_MEM_SERVER_MODEL is unset.
         // Changing it strands installs that were seeded with the old id: add that
         // id to RETIRED_OPENROUTER_DEFAULT_MODELS.
-        // Picked 2026-12-13: 97.9% of 38,177 observer turns succeeded on it in the
-        // week before, and two providers serve it.
-        CLAUDE_MEM_OPENROUTER_MODEL: "meta/muse-ember-1.1:free",
+        // Picked 2026-12-18: 0.2% of 71,102 observer turns on it ended in an error
+        // in the week before, the lowest rate of the widely used free models.
+        CLAUDE_MEM_OPENROUTER_MODEL: "nvidia/nemotron-3.5-super-vl:free",
         CLAUDE_MEM_OPENROUTER_BASE_URL: "",
         // #2382/#2590/#2622/#2393 — optional OpenAI-compatible base URL (e.g. https://api.deepseek.com, http://localhost:1234/v1). Empty = default OpenRouter endpoint.
         CLAUDE_MEM_OPENROUTER_TEMPERATURE: "",
@@ -1438,7 +1444,7 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_FOLDER_MD_SKELETON_DENYLIST: "[]",
         // #2400 — JSON array of glob patterns; when a folder matches AND its generated CLAUDE.md would be empty/skeleton, skip injection (avoids polluting non-content dirs with empty skeletons). Default [] preserves existing behavior.
         CLAUDE_MEM_SEMANTIC_INJECT: "false",
-        // Inject relevant past observations on every UserPromptSubmit (experimental, disabled by default)
+        // Inject relevant past observations into prompts: 'true' = every prompt, 'auto' = only prompts that refer to earlier work, 'false' = none
         CLAUDE_MEM_SEMANTIC_INJECT_LIMIT: "5",
         // Top-N most relevant observations to inject per prompt
         CLAUDE_MEM_SEMANTIC_INJECT_MAX_PER_SESSION: "0",
@@ -1492,6 +1498,8 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_SEARCH_MAX_DISTANCE: "",
         // Empty disables the semantic cutoff; keyword matches are unaffected. Restart after changing it.
         CLAUDE_MEM_SEARCH_BY_MEANING: "true",
+        CLAUDE_MEM_SEARCH_HYBRID_FUSION: "true",
+        // false = relevance order ignores keyword votes (#7538); keyword-only search and empty-category refill still apply. Restart after changing it.
         // Worker-native cloud sync: credentials come from cmem.ai → Connect.
         CLAUDE_MEM_CLOUD_SYNC_TOKEN: "",
         CLAUDE_MEM_CLOUD_SYNC_USER_ID: "",
@@ -1521,6 +1529,7 @@ var init_SettingsDefaultsManager = __esm({
         // 'false' skips the oversized-field condense model call; the field is cut by head/tail elision instead (#6503)
         CLAUDE_MEM_TRANSCRIPT_SEGMENTS_ENABLED: "true",
         // keep each turn's user and assistant words locally so search can show the conversation behind a memory
+        CLAUDE_MEM_TRANSCRIPT_ARCHIVE_ENABLED: "true",
         CLAUDE_MEM_CONVERSATION_OBSERVER_ENABLED: "true",
         // one extra observer call per turn for conversation signals (corrections, commitments, frustration, overconfidence)
         CLAUDE_MEM_FIELD_CONDENSE_MAX_THINKING_TOKENS: "",
@@ -3511,17 +3520,18 @@ function resolvePatternSymlinks(pattern) {
   const resolvedPrefix = realpathOrSelf(prefix);
   return /[*?]/.test(resolvedPrefix) ? pattern : `${resolvedPrefix}${pattern.slice(prefixEnd)}`;
 }
-function globToRegex(pattern) {
+function globToRegex(pattern, ignoreCase) {
   const expanded = expandPattern(pattern);
   let regex = expanded.replace(/[.+^${}()|[\]\\]/g, "\\$&");
   regex = regex.replace(/(^|\/)\*\*(?=\/)/g, "$1<<<GLOBSTAR_DIR>>>").replace(/\*\*/g, "<<<GLOBSTAR>>>").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]").replace(/<<<GLOBSTAR>>>/g, ".*").replace(/<<<GLOBSTAR_DIR>>>\//g, "(?:.*/)?");
-  return new RegExp(`^${regex}$`, "su");
+  return new RegExp(`^${regex}$`, ignoreCase ? "isu" : "su");
 }
 function matchesPattern(pattern, normalizedPath, pathBasename) {
-  const regex = globToRegex(pattern);
+  const ignoreCase = /^[A-Za-z]:(?:\/|$)/.test(normalizedPath);
+  const regex = globToRegex(pattern, ignoreCase);
   if (regex.test(normalizedPath) || regex.test(pathBasename)) return true;
   if (pattern.replace(/\\/g, "/").endsWith("/**")) {
-    return globToRegex(pattern.slice(0, -3)).test(normalizedPath.replace(/\/+$/, ""));
+    return globToRegex(pattern.slice(0, -3), ignoreCase).test(normalizedPath.replace(/\/+$/, ""));
   }
   return false;
 }
@@ -3751,38 +3761,46 @@ function loadProjectEnvironments() {
   }
   return environmentsCache.environments;
 }
-function parseOriginUrlToSlug(url3) {
+function remoteProjectKeys(url3) {
   const trimmed = (url3 ?? "").trim();
   if (!trimmed) return null;
   const isLocal = /^file:/i.test(trimmed) || trimmed.startsWith("/") || trimmed.startsWith(".") || trimmed.startsWith("~") || trimmed.startsWith("\\\\") || /^[a-z]:[\\/]/i.test(trimmed);
   if (isLocal) return null;
   const cleaned = trimmed.replace(/\/+$/, "").replace(/\.git$/i, "");
   const urlFormMatch = cleaned.match(/^[a-z][a-z0-9+.-]*:\/\/[^/]+\/(.+)$/i);
-  const scpFormMatch = urlFormMatch ? null : cleaned.match(/^(?:[^/@\s]+@)?[^:/\s]+:(?!\/\/)(.+)$/);
-  const pathPart = urlFormMatch?.[1] ?? scpFormMatch?.[1];
+  const scpFormMatch = urlFormMatch ? null : cleaned.match(/^(?:[^/@\s]+@)?(?:(\[[^\]/\s]+\])|[^:/\s[\]]+):(?!\/\/)(.+)$/);
+  const pathPart = urlFormMatch?.[1] ?? scpFormMatch?.[2];
   if (!pathPart) return null;
+  const primary = slugFromPath(pathPart);
+  if (!primary) return null;
+  const host = scpFormMatch?.[1];
+  if (!host?.includes(":")) return { primary };
+  const legacy = slugFromPath(host.slice(host.indexOf(":") + 1) + ":" + pathPart);
+  return { primary, legacy };
+}
+function slugFromPath(pathPart) {
   const segments = pathPart.split("/").filter((segment) => segment && segment !== "_git");
   if (segments.length >= 2) return segments.slice(-2).join("/");
   if (segments.length === 1) return segments[0];
   return null;
 }
-function deriveSlugFromRemote(repoRoot) {
+function deriveRemoteProject(repoRoot) {
   try {
     const url3 = projectGit(repoRoot, ["remote", "get-url", "origin"])?.trim() ?? "";
-    return parseOriginUrlToSlug(url3);
+    return remoteProjectKeys(url3);
   } catch (error62) {
     const err = error62 instanceof Error ? error62 : new Error(String(error62));
     logger.debug("PROJECT_NAME", "No usable origin remote, keeping the path-based name", { repoRoot }, err);
     return null;
   }
 }
-function gitRemoteProjectSlug(repoRoot) {
+function gitRemoteProject(repoRoot) {
   if (!useGitRemoteProjectNames()) return null;
-  if (!remoteSlugByRepoRoot.has(repoRoot)) {
-    const slug = deriveSlugFromRemote(repoRoot);
-    if (!gitTimeouts.has(repoRoot)) remoteSlugByRepoRoot.set(repoRoot, slug);
+  if (!remoteKeysByRepoRoot.has(repoRoot)) {
+    const keys = deriveRemoteProject(repoRoot);
+    if (!gitTimeouts.has(repoRoot)) remoteKeysByRepoRoot.set(repoRoot, keys);
   }
-  return remoteSlugByRepoRoot.get(repoRoot) ?? null;
+  return remoteKeysByRepoRoot.get(repoRoot) ?? null;
 }
 function getProjectName(cwd, platform = process.platform) {
   if (!cwd || cwd.trim() === "") {
@@ -3795,9 +3813,9 @@ function getProjectName(cwd, platform = process.platform) {
     return environment.name;
   }
   const repoRoot = findGitRepoRoot(expanded);
-  const slug = repoRoot ? gitRemoteProjectSlug(repoRoot) : null;
-  if (slug) {
-    return slug;
+  const remote = repoRoot ? gitRemoteProject(repoRoot) : null;
+  if (remote) {
+    return remote.primary;
   }
   const nameSource = repoRoot ?? findMarkerProjectRoot(expanded) ?? expanded;
   return projectNameFromSource(cwd, nameSource);
@@ -3825,8 +3843,13 @@ function getProjectContextWithRoot(cwd, platform = process.platform) {
   const expandedCwd = expandHome(cwd, platform);
   const repoRoot = findGitRepoRoot(expandedCwd);
   const pathContext = getPathProjectContext(cwd, expandedCwd, repoRoot);
-  const slug = repoRoot ? gitRemoteProjectSlug(repoRoot) : null;
-  const derivedContext = slug ? withPrimaryKey(pathContext, slug, "git-remote") : pathContext;
+  const remote = repoRoot ? gitRemoteProject(repoRoot) : null;
+  const derivedContext = remote ? withPrimaryKey(
+    pathContext,
+    remote.primary,
+    "git-remote",
+    remote.legacy ? [...pathContext.allProjects, remote.legacy] : void 0
+  ) : pathContext;
   const environment = matchProjectEnvironment(expandedCwd, loadProjectEnvironments());
   return {
     context: environment ? withPrimaryKey(derivedContext, environment.name, "environment", environment.inherit) : derivedContext,
@@ -3880,7 +3903,7 @@ function getPathProjectContext(cwd, expandedCwd, repoRoot) {
   }
   return { primary: cwdProjectName, parent: null, isWorktree: false, isSubmodule: false, allProjects: [cwdProjectName], keySource: "path" };
 }
-var UNKNOWN_PROJECT_NAME, GIT_TIMEOUT_FALLBACK_MS, MAX_GIT_TIMEOUT_ENTRIES, gitTimeouts, PROJECT_ROOT_MARKERS, MAX_MARKER_WALK_DEPTH, PROJECT_NAME_SOURCE_SETTING, identitySettingsCache, PROJECT_ENVIRONMENTS_SETTING, environmentsCache, remoteSlugByRepoRoot;
+var UNKNOWN_PROJECT_NAME, GIT_TIMEOUT_FALLBACK_MS, MAX_GIT_TIMEOUT_ENTRIES, gitTimeouts, PROJECT_ROOT_MARKERS, MAX_MARKER_WALK_DEPTH, PROJECT_NAME_SOURCE_SETTING, identitySettingsCache, PROJECT_ENVIRONMENTS_SETTING, environmentsCache, remoteKeysByRepoRoot;
 var init_project_name = __esm({
   "src/utils/project-name.ts"() {
     "use strict";
@@ -3902,7 +3925,7 @@ var init_project_name = __esm({
     identitySettingsCache = null;
     PROJECT_ENVIRONMENTS_SETTING = "CLAUDE_MEM_PROJECT_ENVIRONMENTS";
     environmentsCache = null;
-    remoteSlugByRepoRoot = /* @__PURE__ */ new Map();
+    remoteKeysByRepoRoot = /* @__PURE__ */ new Map();
   }
 });
 
@@ -3956,19 +3979,22 @@ function pathsIn(toolInput, platform = process.platform) {
       parsed = toolInput;
     }
   }
-  const strings = [];
-  const walk = (value) => {
-    if (typeof value === "string") strings.push(value);
-    else if (Array.isArray(value)) value.forEach(walk);
-    else if (value && typeof value === "object") Object.values(value).forEach(walk);
-  };
-  walk(parsed);
   const paths2 = [];
-  for (const text6 of strings) for (const match of text6.matchAll(PATH_START)) {
-    const raw = match[1].trim();
+  const addPath = (text6) => {
+    const raw = text6.trim();
     const path4 = raw.startsWith("~/") || platform === "win32" && raw.startsWith("~\\") ? join9(HOME, raw.slice(2)) : raw;
     if (path4.length > 1 && isAbsoluteOn(path4, platform) && !isAgentHome(path4)) paths2.push(path4);
-  }
+  };
+  const walk = (value, key) => {
+    if (typeof value === "string") {
+      if (key === "file_path" || key === "path" || key === "cwd") addPath(value);
+      else for (const match of value.matchAll(PATH_START)) addPath(match[1]);
+    } else if (Array.isArray(value)) value.forEach(walk);
+    else if (value && typeof value === "object") {
+      for (const [name, child] of Object.entries(value)) walk(child, name);
+    }
+  };
+  walk(parsed);
   return paths2;
 }
 function folderNeedsProject(folder, storedProject, repoRootCache = /* @__PURE__ */ new Map()) {
@@ -5508,6 +5534,19 @@ var init_progress_states = __esm({
   }
 });
 
+// src/services/telemetry/common.ts
+function asMs(col) {
+  return `CASE WHEN ${col} < ${MILLIS_EPOCH_FLOOR} THEN ${col} * 1000 ELSE ${col} END`;
+}
+var MILLIS_EPOCH_FLOOR;
+var init_common = __esm({
+  "src/services/telemetry/common.ts"() {
+    "use strict";
+    init_logger();
+    MILLIS_EPOCH_FLOOR = 1e12;
+  }
+});
+
 // src/shared/gemini-error-details.ts
 var init_gemini_error_details = __esm({
   "src/shared/gemini-error-details.ts"() {
@@ -5831,7 +5870,7 @@ __export(request_judge_exports, {
 import { readFileSync as readFileSync9 } from "node:fs";
 import { join as join10 } from "node:path";
 function packageVersion() {
-  if (true) return "17.12.0";
+  if (true) return "17.18.1";
   try {
     return JSON.parse(readFileSync9(new URL("../../../package.json", import.meta.url), "utf8")).version || "0.0.0-dev";
   } catch {
@@ -6226,7 +6265,7 @@ function sessionsOf(database, conversationKeys) {
   return queryInChunks(database, pairs, (chunk) => `${SESSION_COLUMNS} WHERE (platform_source, content_session_id) IN (VALUES ${chunk.map(() => "(?, ?)").join(",")})`, (chunk) => chunk.flat(), 250);
 }
 function promptsOf(database, sessionIds, { fullAsks = false } = {}) {
-  const prompts = queryInChunks(database, [...new Set(sessionIds)], (chunk) => `SELECT id, session_db_id, prompt_number, ${fullAsks ? "prompt_text" : "substr(prompt_text, 1, 1200) AS prompt_text"}, created_at_epoch
+  const prompts = queryInChunks(database, [...new Set(sessionIds)], (chunk) => `SELECT id, session_db_id, prompt_number, ${fullAsks ? "prompt_text" : "substr(prompt_text, 1, 1200) AS prompt_text"}, ${asMs("created_at_epoch")} AS created_at_epoch
     FROM user_prompts WHERE session_db_id IN (${placeholders(chunk)})`);
   const bySession = /* @__PURE__ */ new Map();
   for (const prompt of prompts) {
@@ -6266,13 +6305,13 @@ function readCandidates(database, { sinceEpoch = 0, conversationKeys = null, ful
   const sessions = withDerivedProjects(database, stored);
   const ids = [...new Set(sessions.map((session) => session.id))];
   const promptsBySession = promptsOf(database, ids, { fullAsks });
-  const writes2 = queryInChunks(database, ids, (chunk) => `SELECT session_db_id, tool_input, created_at_epoch FROM tool_uses
+  const writes2 = queryInChunks(database, ids, (chunk) => `SELECT session_db_id, tool_input, ${asMs("created_at_epoch")} AS created_at_epoch FROM tool_uses
     WHERE tool_name LIKE '%work_state_write%' AND session_db_id IN (${placeholders(chunk)})`);
-  const observations = queryInChunks(database, ids, (chunk) => `SELECT s.id AS session_db_id, COUNT(*) AS count, MAX(o.created_at_epoch) AS last_epoch
+  const observations = queryInChunks(database, ids, (chunk) => `SELECT s.id AS session_db_id, COUNT(*) AS count, MAX(${asMs("o.created_at_epoch")}) AS last_epoch
     FROM observations o JOIN sdk_sessions s ON o.memory_session_id = s.memory_session_id
     WHERE s.id IN (${placeholders(chunk)}) GROUP BY s.id`);
   const observationsBySession = new Map(observations.map((row) => [row.session_db_id, row]));
-  const toolActivity = queryInChunks(database, ids, (chunk) => `SELECT session_db_id, MAX(created_at_epoch) AS last_epoch FROM tool_uses
+  const toolActivity = queryInChunks(database, ids, (chunk) => `SELECT session_db_id, MAX(${asMs("created_at_epoch")}) AS last_epoch FROM tool_uses
     WHERE session_db_id IN (${placeholders(chunk)}) GROUP BY session_db_id`);
   const lastToolUseBySession = new Map(toolActivity.map((row) => [row.session_db_id, row.last_epoch ?? 0]));
   const candidates = /* @__PURE__ */ new Map();
@@ -6566,9 +6605,19 @@ function quotedPreferences(list2, options) {
   if (!options.coerce || !Array.isArray(list2)) return list2;
   const said = (value) => typeof value === "string" && value.trim() !== "";
   return list2.filter((preference2, index) => {
-    if (said(preference2?.preference) && said(preference2?.quote)) return true;
-    options.droppedPreferences.add(`preferences[${index}]`);
-    return false;
+    const label = `preferences[${index}]`;
+    if (!said(preference2?.preference) || !said(preference2?.quote)) {
+      options.droppedPreferences.add(label);
+      return false;
+    }
+    try {
+      preferenceScope(preference2, label);
+      return true;
+    } catch (error62) {
+      if (!(error62 instanceof TypeError)) throw error62;
+      options.droppedPreferences.add(label);
+      return false;
+    }
   });
 }
 function validateOutcome(outcome2, options = {}) {
@@ -6886,9 +6935,12 @@ function groundStoryPreferences(preferences, ledger, open2, refused) {
     };
     const times = [...checks.values()].map((check2) => check2.time).filter((time4) => time4 && !time4.dayOnly);
     for (const { from, to } of times) {
-      const rows = database.prepare(`SELECT u.id, u.prompt_text, u.created_at_epoch, s.content_session_id, s.platform_source
-        FROM user_prompts u JOIN sdk_sessions s ON s.id = u.session_db_id WHERE u.created_at_epoch >= ? AND u.created_at_epoch < ?`).all(from, to);
-      for (const row of rows) read(row, [row]);
+      const probe = database.prepare(`SELECT u.id, u.prompt_text, ${asMs("u.created_at_epoch")} AS created_at_epoch, s.content_session_id, s.platform_source
+        FROM user_prompts u JOIN sdk_sessions s ON s.id = u.session_db_id
+        WHERE u.created_at_epoch >= ? AND u.created_at_epoch < ?`);
+      const rows = /* @__PURE__ */ new Map();
+      for (const row of [...probe.all(from, to), ...probe.all(Math.ceil(from / 1e3), Math.ceil(to / 1e3))]) rows.set(row.id, row);
+      for (const row of rows.values()) read(row, [row]);
     }
     readProjects();
     if (preferences.some((item) => item.quotes.some((quote2) => !isSaved(item, quote2) && !spokenInScope(item, quote2).length))) {
@@ -7525,9 +7577,9 @@ function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now(), pri
       const previous = details.previousReview;
       const amendSince = previous && reviewIsCurrent(previous, keys, 0) ? previous.reviewedThrough : null;
       const since2 = amendSince ? Date.parse(amendSince) : 0;
-      const observations = db().prepare(`SELECT o.id, o.type, o.title, o.subtitle, o.created_at_epoch FROM observations o
+      const observations = db().prepare(`SELECT o.id, o.type, o.title, o.subtitle, ${asMs("o.created_at_epoch")} AS created_at_epoch FROM observations o
         JOIN sdk_sessions s ON o.memory_session_id = s.memory_session_id
-        WHERE s.platform_source = ? AND s.content_session_id = ? AND o.created_at_epoch > ? ORDER BY o.created_at_epoch, o.id`);
+        WHERE s.platform_source = ? AND s.content_session_id = ? AND o.created_at_epoch > ? ORDER BY created_at_epoch, o.id`);
       const conversations = details.conversations.map((conversation2) => {
         const [, platform, sessionId] = JSON.parse(conversation2.conversationKey);
         return {
@@ -7671,6 +7723,7 @@ var init_request_groups = __esm({
     init_rule_files();
     init_my_rules();
     init_progress_states();
+    init_common();
     init_atomic_json();
     init_data_dir();
     init_request_projection();
@@ -7688,7 +7741,7 @@ var init_request_groups = __esm({
     MAX_READINGS = 20;
     iso3 = (epoch2) => Number.isFinite(epoch2) && epoch2 > 0 ? new Date(epoch2).toISOString() : null;
     groupIdFor = (anchorConversationKey) => `g_${createHash6("sha256").update(anchorConversationKey).digest("hex").slice(0, 12)}`;
-    SESSION_COLUMNS = "SELECT id, platform_source, content_session_id, project, user_prompt, started_at_epoch FROM sdk_sessions";
+    SESSION_COLUMNS = `SELECT id, platform_source, content_session_id, project, user_prompt, ${asMs("started_at_epoch")} AS started_at_epoch FROM sdk_sessions`;
     bytesHash = (bytes2) => bytes2 === null ? "missing" : createHash6("sha256").update(bytes2).digest("hex");
     ledgerFileHash = (path4) => bytesHash(readBytes(path4));
     emptyGroups = () => ({ version: 1, updatedAt: null, conversations: {}, groups: {}, ignored: {} });
@@ -7954,6 +8007,9 @@ function observationMediaFromMetadata(metadataJson) {
   }
 }
 
+// src/services/work-view/agent-view.mjs
+init_common();
+
 // src/services/work-view/work-state-labels.mjs
 init_my_focus();
 init_my_rules();
@@ -8080,13 +8136,14 @@ function readAgentRecords(database, { observationLimit = 300, summaryLimit = 100
     FROM tool_uses WHERE tool_name IN (SELECT DISTINCT tool_name FROM tool_uses WHERE tool_name LIKE '%work_state_write%')
     AND created_at_epoch >= ? ORDER BY id DESC LIMIT ?`, [workSinceEpoch, workCallLimit]);
   const observationContentSession = safeRead(database, "PRAGMA table_info(observations)").some((column) => column.name === "content_session_id") ? "content_session_id" : "NULL AS content_session_id";
-  const observations = safeRead(database, `SELECT id, project, memory_session_id, ${observationContentSession}, agent_id, agent_type, prompt_number, title, subtitle, type, created_at_epoch
+  const createdMs = asMs("created_at_epoch");
+  const observations = safeRead(database, `SELECT id, project, memory_session_id, ${observationContentSession}, agent_id, agent_type, prompt_number, title, subtitle, type, ${createdMs} AS created_at_epoch
     FROM observations ORDER BY created_at_epoch DESC, id DESC LIMIT ?`, [observationLimit]);
   const withMetadata = observations.length ? safeRead(database, `SELECT id, metadata FROM observations
     WHERE metadata IS NOT NULL AND id IN (${observations.map(() => "?")})`, observations.map((row) => row.id)) : [];
   const mediaById = new Map(withMetadata.map((row) => [row.id, observationMediaFromMetadata(row.metadata)]).filter(([, media]) => media));
   for (const observation of observations) if (mediaById.has(observation.id)) observation.media = mediaById.get(observation.id);
-  const summaries = safeRead(database, `SELECT id, project, memory_session_id, prompt_number, request, completed, next_steps, created_at_epoch
+  const summaries = safeRead(database, `SELECT id, project, memory_session_id, prompt_number, request, completed, next_steps, ${createdMs} AS created_at_epoch
     FROM session_summaries ORDER BY created_at_epoch DESC, id DESC LIMIT ?`, [summaryLimit]);
   const { productCalls, productObservations, productDeliverables } = readProductRecords((sql, params) => safeRead(database, sql, params), workSinceEpoch, 2e3, { database });
   const ids = [...new Set([...calls, ...productCalls].map((call) => call.session_db_id).filter((id) => id != null))];

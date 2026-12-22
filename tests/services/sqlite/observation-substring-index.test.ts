@@ -9,7 +9,62 @@ import { ensureMemorySubstringIndex } from '../../../src/services/sqlite/memory-
 
 const OBSERVATION_SUBSTRING_INDEX = 'observation_substring_fts';
 
+it('preserves observation fallback matches and paging when using indexed candidates', async () => {
+  const store = new SessionStore(':memory:');
+  try {
+    const session = store.createSDKSession('keyword-fallback', 'demo', 'prompt');
+    store.ensureMemorySessionIdRegistered(session, 'keyword-memory');
+    const add = (title: string, narrative: string, time: number) => store.storeObservation('keyword-memory', 'demo', {
+      type: 'discovery', title, subtitle: null, narrative,
+      facts: [], concepts: [], files_read: [], files_modified: [],
+    }, time).id;
+
+    const inText = add('PRECHECKPOINTING', '確認 preverifiable', 1);
+    const rawFact = add('Legacy fact', '確認 preverifiable', 2);
+    const rawConcept = add('Legacy concept', '確認 preverifiable', 3);
+    add('checkpointing in the wrong entry', 'no second term', 4);
+    add('確認', 'anchor behind a NUL\0checkpointing', 5);
+    const update = store.db.query('UPDATE observations SET facts = ?, concepts = ? WHERE id = ?');
+    update.run('[{"legacycheckpointingkey":"ignored"}]', '[]', rawFact);
+    update.run('[]', '[{"key":"legacycheckpointingvalue"}]', rawConcept);
+
+    const search = new SessionSearch(store.db);
+    const page = (query: string, offset: number) => search.searchObservations(query, {
+      project: 'demo', orderBy: 'date_asc', limit: 1, offset,
+    }).map(row => row.id);
+    const pages = (query: string) => [0, 1, 2, 3].map(offset => page(query, offset));
+    const expected = [[inText], [rawFact], [rawConcept], []];
+    const queries = ['checkpointing 確認', 'checkpointing verifiable'];
+    for (const query of queries) expect(pages(query)).toEqual(expected);
+    await search.initializeMemorySubstringIndexes();
+    for (const query of queries) expect(pages(query)).toEqual(expected);
+  } finally {
+    store.close();
+  }
+});
+
 for (const indexed of [false, true]) {
+  it(`keeps #id references across NULs before paging with the substring index ${indexed ? 'ready' : 'absent'}`, async () => {
+    const store = new SessionStore(':memory:');
+    try {
+      const session = store.createSDKSession('reference', 'demo', 'prompt');
+      store.ensureMemorySessionIdRegistered(session, 'ref');
+      const ids = ['before\0see #6809', 'see #6809\0after', '#68090\0other', 'plain 6809'].map((narrative, i) =>
+        store.storeObservation('ref', 'demo', {
+          type: 'discovery', title: `Note ${i}`, subtitle: null, narrative,
+          facts: [], concepts: [], files_read: [], files_modified: [],
+        }, i + 1).id);
+      const search = new SessionSearch(store.db);
+      if (indexed) await search.initializeMemorySubstringIndexes();
+      const page = (offset: number) => search.searchObservations('#6809', {
+        viewerSearch: true, orderBy: 'date_asc', offset, limit: 1,
+      }).map(row => row.id);
+      expect([page(0), page(1), page(2)]).toEqual([[ids[0]], [ids[1]], []]);
+    } finally {
+      store.close();
+    }
+  });
+
   it(`matches only the visible strings in stored file lists with the substring index ${indexed ? 'ready' : 'absent'}`, async () => {
     const store = new SessionStore(':memory:');
     try {
@@ -41,6 +96,9 @@ for (const indexed of [false, true]) {
       updateFiles.run('{"hidden":"objectvalue"}', 'true', id);
       expect(lookup('objectvalue')).toEqual([]);
       expect(lookup('true')).toEqual([]);
+      updateFiles.run('old\0path\0a\\u0000b', '["otherpath"]', id);
+      expect(lookup('otherpath')).toEqual([id]);
+      expect(lookup(String.raw`a\u0000b`)).toEqual([id]);
       updateFiles.run('null\0legacytail', null, id);
       expect(lookup('legacytail')).toEqual([id]);
     } finally {

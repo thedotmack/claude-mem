@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import * as fileSystem from 'fs';
 import { tmpdir } from 'os';
 import { join, win32 as windowsPath } from 'path';
@@ -12,6 +12,7 @@ import {
   hookLauncherCheck,
   legacyAliasCheck,
   observerProviderCheck,
+  packagesCheck,
   probeWorkerDependencies,
   resolveDoctorOpenAICompatKeys,
   resolveDoctorOpenRouterCheckState,
@@ -592,6 +593,16 @@ describe('npx doctor Auto-update row', () => {
         `Last update: ${INSTALLED} → ${TARGET}, failed at installer-exit, [-2 min]`,
         CLAUDE_CODE_OFF_UNCHANGED,
       ]);
+    });
+
+    it('renders the Node.js runtime refusal like any other stage', () => {
+      const row = autoUpdateCheck(sources({
+        state: {
+          ...afterApply,
+          lastAttemptOutcome: ended('failed', { failureStage: 'installer-node-unsupported' }),
+        },
+      }));
+      expect(lines(row.detail)).toContain(`Last update: ${INSTALLED} → ${TARGET}, failed at installer-node-unsupported, [-2 min]`);
     });
 
     it('restored: did not complete, with its stage, and no warning (the previous version was put back)', () => {
@@ -1339,7 +1350,7 @@ describe('databaseFileCheck', () => {
 describe('npx doctor Host model row', () => {
   const scratchRoot = join(import.meta.dir, '..', '..', '.scratch', 'test-runs');
   const ANSI_STYLE = /\x1b\[[0-9;]*m/g;
-  const ENV_KEYS = ['CLAUDE_CONFIG_DIR', 'PATH', 'CLAUDE_PLUGIN_ROOT', 'OPENCODE_CONFIG', 'OPENCODE_CONFIG_DIR', 'XDG_CONFIG_HOME'] as const;
+  const ENV_KEYS = ['CLAUDE_CONFIG_DIR', 'PATH', 'CLAUDE_PLUGIN_ROOT', 'OPENCODE_CONFIG', 'OPENCODE_CONFIG_DIR', 'XDG_CONFIG_HOME', 'npm_config_cache', 'NPM_CONFIG_CACHE'] as const;
 
   let claudeConfigDirectory: string;
   let savedEnv: Record<string, string | undefined>;
@@ -1357,6 +1368,8 @@ describe('npx doctor Host model row', () => {
     process.env.OPENCODE_CONFIG = join(claudeConfigDirectory, 'no-host-config.json');
     process.env.OPENCODE_CONFIG_DIR = join(claudeConfigDirectory, 'opencode');
     process.env.XDG_CONFIG_HOME = claudeConfigDirectory;
+    process.env.npm_config_cache = join(claudeConfigDirectory, 'empty-npm-cache');
+    delete process.env.NPM_CONFIG_CACHE;
 
     spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{}', { status: 503 }));
     spyOn(workerUtils, 'resolvePluginRoot').mockReturnValue(null);
@@ -1396,6 +1409,48 @@ describe('npx doctor Host model row', () => {
     }
     return log.mock.calls.map(call => call.map(String).join(' ')).join('\n').replace(ANSI_STYLE, '').split('\n');
   }
+
+  it('explains disabled observer capture before suggesting any login repair', async () => {
+    hostModelSettings.CLAUDE_MEM_OBSERVER_ENABLED = 'false';
+    const health = await import('../../src/shared/observer-health.js');
+    const read = spyOn(health, 'readObserverHealth').mockReturnValue(null);
+    const output = (await doctorOutputLines()).join('\n');
+    expect(output).toContain('CLAUDE_MEM_OBSERVER_ENABLED=false');
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('does not prescribe a repeated restart for Keychain access failures', async () => {
+    const health = await import('../../src/shared/observer-health.js');
+    spyOn(health, 'readObserverHealth').mockReturnValue({
+      consecutiveFailures: 3, lastErrorAt: 300, failingSinceAt: 100, lastErrorProvider: 'claude',
+      lastErrorKind: 'auth_invalid', lastErrorCode: health.CLAUDE_KEYCHAIN_LOOKUP_FAILED_CODE,
+    } as ReturnType<typeof health.readObserverHealth>);
+    const row = (await doctorOutputLines()).find(line => line.includes('macOS Keychain'));
+    expect(row).toContain('claude auth status');
+    expect(row).not.toContain('restart');
+  });
+
+  it('clears the local access warning after a newer successful save', async () => {
+    const health = await import('../../src/shared/observer-health.js');
+    spyOn(health, 'readObserverHealth').mockReturnValue({
+      consecutiveFailures: 1, lastErrorAt: 100, lastSuccessAt: 101, lastErrorKind: 'auth_invalid',
+    } as ReturnType<typeof health.readObserverHealth>);
+    expect((await doctorOutputLines()).join('\n')).not.toContain('Local memory capture');
+  });
+
+  it('reports a refused local observer login even with a responding worker, without printing provider text', async () => {
+    const health = await import('../../src/shared/observer-health.js');
+    spyOn(health, 'readObserverHealth').mockReturnValue({
+      consecutiveFailures: 1, lastErrorAt: 100, lastErrorKind: 'auth_invalid', lastErrorProvider: 'claude',
+      lastErrorMessage: 'private error text', lastErrorAction: 'private action',
+    } as ReturnType<typeof health.readObserverHealth>);
+    spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{}', { status: 200 }));
+    const output = (await doctorOutputLines()).join('\n');
+    expect(output).toContain('Local memory capture');
+    expect(output).toContain('claude auth status');
+    expect(output).not.toContain('private error text');
+    expect(output).not.toContain('private action');
+  });
 
   for (const status of Object.keys(HOST_MODEL_STATUS_WORDS) as HostModelStatus[]) {
     it(`host-model-doctor-lines: prints ${status} with the Record's check and the exact diagnosis`, async () => {
@@ -1585,5 +1640,55 @@ describe('resolveDoctorOpenRouterCheckState and resolveDoctorOpenAICompatKeys', 
       hasKey: true,
       keyWithheld: false,
     });
+  });
+});
+
+describe('npx doctor Packages row', () => {
+  it('renders claude-mem npx entries and plugin cache counts/versions/sizes read-only, and never throws', () => {
+    const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'cmem-doctor-packages-')));
+    try {
+      const npmCache = join(scratch, 'npm'); const npxRoot = join(npmCache, '_npx');
+      for (const [key, version] of [['aaa', '17.11.0'], ['bbb', '17.11.0'], ['ccc', '17.5.0']]) {
+        const dir = join(npxRoot, key, 'node_modules', 'claude-mem');
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'claude-mem', version }));
+        writeFileSync(join(npxRoot, key, 'package.json'), JSON.stringify({ dependencies: { 'claude-mem': `^${version}` } }));
+      }
+      const sharedDir = join(npxRoot, 'shared', 'node_modules', 'claude-mem');
+      mkdirSync(sharedDir, { recursive: true });
+      writeFileSync(join(sharedDir, 'package.json'), JSON.stringify({ name: 'claude-mem', version: '17.3.3' }));
+      writeFileSync(join(npxRoot, 'shared', 'package.json'), JSON.stringify({
+        dependencies: { 'claude-mem': '^17.3.3', 'is-odd': '^3.0.1' },
+      }));
+      const pluginRoot = join(scratch, 'plugin');
+      mkdirSync(join(pluginRoot, '17.11.0'), { recursive: true });
+      const measured: string[] = [];
+      const row = packagesCheck({
+        npmCacheRoot: npmCache, pluginCacheRoot: pluginRoot,
+        measure: (root) => { measured.push(root); return 1024 * 1024; },
+      });
+      expect(row.name).toBe('Packages');
+      expect(row.status).toBe('ok');
+      expect(row.required).toBe(false);
+      expect(row.detail).toContain('3 claude-mem entries');
+      expect(row.detail).toContain('17.11.0 ×2');
+      expect(row.detail).toContain('17.5.0');
+      expect(row.detail).toContain('3.0 MiB');
+      expect(row.detail).toContain('1.0 MiB');
+      expect(row.detail).toContain('prune --npx --dry-run');
+      expect(measured).toHaveLength(4);
+      expect([...measured].sort()).toEqual([join(npxRoot, 'aaa'), join(npxRoot, 'bbb'), join(npxRoot, 'ccc'), pluginRoot].sort());
+      const noSize = packagesCheck({ npmCacheRoot: npmCache, pluginCacheRoot: pluginRoot, measure: () => null });
+      expect(noSize.status).toBe('ok');
+      expect(noSize.required).toBe(false);
+      expect(noSize.detail).toContain('size unavailable');
+      const empty = packagesCheck({ npmCacheRoot: join(scratch, 'missing'), pluginCacheRoot: join(scratch, 'missing'), measure: () => 0 });
+      expect(empty.status).toBe('ok');
+      expect(empty.detail).toContain('no claude-mem entries');
+      writeFileSync(join(npxRoot, 'ccc', 'node_modules', 'claude-mem', 'package.json'), '{');
+      const throwingMeasure = packagesCheck({ npmCacheRoot: npmCache, pluginCacheRoot: pluginRoot, measure: () => { throw new Error('boom'); } });
+      expect(throwingMeasure.status).toBe('ok');
+      expect(throwingMeasure.detail).toContain('size unavailable');
+    } finally { rmSync(scratch, { recursive: true, force: true }); }
   });
 });

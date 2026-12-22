@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from 'fs';
+import { contextStrings } from '../../shared/context-language.js';
 import { ModeManager } from '../domain/ModeManager.js';
 import type { ModeConfig } from '../domain/types.js';
 import { withGstackTypes } from './context-modes.js';
@@ -7,6 +8,7 @@ import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { isWorkStateEnabled } from '../../shared/work-state-setting.js';
 import { mcpServerInstructions } from '../../shared/memory-instructions.js';
+import { repoIndexTraceEnabled } from '../../shared/repository-recall.js';
 import { homeRelativePath, rulesAndToolsFilePath } from '../../shared/claude-code-rules-import.js';
 import { logger } from '../../utils/logger.js';
 
@@ -36,26 +38,26 @@ export function renderRulesAndToolsFile(fetchByIdSupported: boolean): string {
   // the worker's global mode as startup memory reads it. A render in another
   // mode carries its own legend line (modeLegendLine).
   const mode = fileMode();
-  const fetchLine = fetchByIdSupported
-    ? 'Fetch details: get_observations([IDs]) | Search: mem-search skill'
-    : 'Fetch details: observation_search by title (short refs are display-only)';
+  const strings = contextStrings(mode.language);
   // This renderer also lives in the persistent context-reader thread. A
   // hook-lifetime snapshot would keep disabled guidance until worker restart.
   const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
   const rules = mcpServerInstructions({
+    language: mode.language,
     runtime: fetchByIdSupported ? 'worker' : 'server',
     workStateEnabled: isWorkStateEnabled(settings.CLAUDE_MEM_WORK_STATE_ENABLED),
     memoryInstructionsEnabled: settings.CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED !== 'false',
+    repoIndexEnabled: fetchByIdSupported && repoIndexTraceEnabled(),
   });
   return [
-    '# Claude-Mem Rules + Tools',
+    strings.title,
     '',
-    '## Reading the startup timeline',
-    "The SessionStart message is this project's recent claude-mem timeline, grouped by day, oldest first; the newest entry is last.",
-    'Format: ID TIME TYPE TITLE (a `"` time is the same as the row above)',
-    `Legend: ${typeLegend(mode)}`,
-    `Mode: ${mode.name} (${mode.id})`,
-    fetchLine,
+    strings.timeline,
+    strings.description,
+    strings.format,
+    `${strings.legend} ${typeLegend(mode)}`,
+    `${strings.mode} ${mode.name} (${mode.id})`,
+    fetchByIdSupported ? strings.workerFetch : strings.serverFetch,
     ...(rules ? ['', rules] : []),
     '',
   ].join('\n');
@@ -73,13 +75,13 @@ function typeLegend(mode: ModeConfig): string {
  * The startup block's own legend when this render's mode isn't the one the
  * shared file describes, so each project reads its own types. Null otherwise.
  */
-export function modeLegendLine(): string | null {
+export function modeLegendLine(language?: string): string | null {
   const modes = ModeManager.getInstance();
   const mode = modes.getActiveMode();
   const file = fileMode();
   // The global mode itself, widened or not, is what the file describes.
   if (mode.id === file.id || typeLegend(mode) === typeLegend(file)) return null;
-  return `This project's mode: ${mode.name} (${mode.id}). Legend: ${typeLegend(mode)}`;
+  return contextStrings(language).projectMode(`${mode.name} (${mode.id})`, typeLegend(mode));
 }
 
 /**

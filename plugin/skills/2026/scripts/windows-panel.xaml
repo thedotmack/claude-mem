@@ -1,0 +1,59 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="Claude-Mem Wrapped"
+        ShowActivated="False" ShowInTaskbar="False" WindowStyle="None" Topmost="True"
+        ResizeMode="NoResize" AllowsTransparency="True" Background="Transparent"
+        FontFamily="Segoe UI" Foreground="White" UseLayoutRounding="True">
+  <Window.Resources>
+    <LinearGradientBrush x:Key="Foil" StartPoint="0,0" EndPoint="1,0.45">
+      <GradientStop Offset="0" Color="#f6bde3"/><GradientStop Offset=".2" Color="#acf0ff"/>
+      <GradientStop Offset=".4" Color="#bcb8ff"/><GradientStop Offset=".6" Color="#fff0b7"/>
+      <GradientStop Offset=".8" Color="#acffdb"/><GradientStop Offset="1" Color="#f7c2e2"/>
+    </LinearGradientBrush>
+    <Style TargetType="Button">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="FontWeight" Value="Bold"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border Background="{TemplateBinding Background}" CornerRadius="8">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+      <Style.Triggers>
+        <Trigger Property="IsMouseOver" Value="True"><Setter Property="Opacity" Value=".85"/></Trigger>
+      </Style.Triggers>
+    </Style>
+  </Window.Resources>
+  <Viewbox>
+    <Border Name="Card" Width="738" Height="96" BorderBrush="{StaticResource Foil}" BorderThickness="3" CornerRadius="13">
+      <Border.Background>
+        <LinearGradientBrush StartPoint="0,0" EndPoint="1,0.55">
+          <GradientStop Offset="0" Color="#202039"/><GradientStop Offset=".5" Color="#101120"/>
+          <GradientStop Offset="1" Color="#090a13"/>
+        </LinearGradientBrush>
+      </Border.Background>
+      <Canvas ClipToBounds="True">
+        <Canvas Name="Art" Canvas.Left="18" Canvas.Top="11" Width="68" Height="68" IsHitTestVisible="False">
+          <Canvas.RenderTransform><TranslateTransform/></Canvas.RenderTransform>
+        </Canvas>
+        <TextBlock Name="Heading" Canvas.Left="105" Canvas.Top="18" Width="345" FontSize="18" FontWeight="Bold" TextTrimming="CharacterEllipsis"/>
+        <Grid Name="Stats" Canvas.Left="105" Canvas.Top="46" Width="340" Height="26">
+          <TextBlock Name="Count" VerticalAlignment="Center" FontSize="14" Foreground="{StaticResource Foil}"/>
+          <TextBox Name="Keys" Background="Transparent" BorderThickness="0" Foreground="White" CaretBrush="White"
+                   VerticalContentAlignment="Center" FontSize="14" MaxLength="32" IsUndoEnabled="False" SpellCheck.IsEnabled="False"
+                   AutomationProperties.Name="Wrapped shortcuts. Enter opens X, /2026 then Enter opens recap, Escape dismisses permanently."
+                   ToolTip="Click for shortcuts. Enter opens X, /2026 then Enter opens recap, Esc dismisses permanently."/>
+        </Grid>
+        <Button Name="Thread" Canvas.Left="452" Canvas.Top="26" Width="116" Height="38" Foreground="#ffa35c"
+                Content="Our year on X  &#x2197;" FontSize="13" ToolTip="Open our year in review on X (Enter)"/>
+        <Button Name="Recap" Canvas.Left="575" Canvas.Top="26" Width="118" Height="38" Background="{StaticResource Foil}"
+                Content="View recap" FontFamily="Consolas" FontSize="14" Foreground="#0c1021" ToolTip="Open your private 2026 recap (/2026 then Enter)"/>
+        <Button Name="Dismiss" Canvas.Left="701" Canvas.Top="3" Width="28" Height="28" Foreground="White"
+                Content="&#xd7;" FontSize="18" ToolTip="Hide Wrapped for good on this profile (Esc)" AutomationProperties.Name="Dismiss Wrapped permanently"/>
+      </Canvas>
+    </Border>
+  </Viewbox>
+</Window>

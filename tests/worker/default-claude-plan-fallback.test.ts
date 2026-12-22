@@ -22,6 +22,7 @@ import {
   selectProviderForGenerator,
 } from '../../src/services/worker/provider-dispatch.js';
 import { ClassifiedProviderError } from '../../src/services/worker/provider-errors.js';
+import { ModeManager } from '../../src/services/domain/ModeManager.js';
 import { SessionManager } from '../../src/services/worker/SessionManager.js';
 import { processAgentResponse } from '../../src/services/worker/agents/ResponseProcessor.js';
 import type { DatabaseManager } from '../../src/services/worker/DatabaseManager.js';
@@ -396,6 +397,8 @@ async function claimOne(sm: SessionManager, sessionDbId: number, queue: boolean)
 
 describe('default Anthropic-plan fallback: unusable replies', () => {
   beforeEach(setUp);
+  // processAgentResponse() reads the active mode, which the worker loads when it starts.
+  beforeEach(() => { ModeManager.getInstance().loadMode('code'); });
   afterEach(tearDown);
   afterAll(() => resetQuotaCooldownsForTesting());
 

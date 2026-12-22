@@ -44,9 +44,9 @@ let tmpRoot: string;
 // so node is both the honest and the matching runtime here.
 const NODE_BIN = 'node';
 
-function runVersionCheck(pluginRoot: string, fakeBinDir: string): Promise<{ stderr: string; stdout: string; code: number | null }> {
+function runVersionCheck(pluginRoot: string, fakeBinDir: string, args: string[] = []): Promise<{ stderr: string; stdout: string; code: number | null }> {
   return new Promise((resolveResult, reject) => {
-    const child = spawn(NODE_BIN, [VERSION_CHECK_PATH], {
+    const child = spawn(NODE_BIN, [VERSION_CHECK_PATH, ...args], {
       cwd: pluginRoot,
       env: {
         ...process.env,
@@ -613,6 +613,43 @@ describe.skipIf(SKIP_NON_UNIX)('version-check keeps sharp\'s native image decode
     expect(stderr).toContain(INSTALL_SUCCESS_DIAGNOSTIC);
     expect(stderr).toContain("[version-check] sharp's native image decoder could not load");
     expect(stderr).toContain('npx claude-mem@latest repair');
+  });
+
+  test('warns on Setup for a cached Sharp package without reinstalling', async () => {
+    const { pluginRoot, fakeBinDir } = makeFreshPlugin('cached-sharp-without-decoder', 'install-loadable-sharp', { sharp: '0.35.5' });
+    const first = await runVersionCheck(pluginRoot, fakeBinDir);
+    expect(first.code).toBe(0);
+    expect(bunWasInvoked(pluginRoot)).toBe(true);
+    rmSync(join(pluginRoot, BUN_INVOKED_MARKER));
+    const marker = readFileSync(join(pluginRoot, '.install-version'), 'utf8');
+
+    // The JS entry still resolves when Sharp's native binary is missing.
+    writeFileSync(join(pluginRoot, 'node_modules', 'sharp', 'index.js'), 'throw new Error("missing native decoder");');
+    expect(resolvesFromPluginTree(pluginRoot, 'sharp')).toBe(true);
+
+    const session = await runVersionCheck(pluginRoot, fakeBinDir, ['--session-start']);
+    expect(session.code).toBe(0);
+    expect(session.stdout.trim()).toBe('ready');
+    expect(session.stderr).toBe('');
+
+    const setup = await runVersionCheck(pluginRoot, fakeBinDir);
+    expect(setup.code).toBe(0);
+    expect(setup.stdout).toBe('');
+    expect(setup.stderr).toContain("sharp's native image decoder could not load");
+    expect(setup.stderr).toContain('npx claude-mem@latest repair');
+    expect(bunWasInvoked(pluginRoot)).toBe(false);
+    expect(readFileSync(join(pluginRoot, '.install-version'), 'utf8')).toBe(marker);
+  });
+
+  test('does not misreport an unreadable manifest as an image decoder problem', async () => {
+    const { pluginRoot, fakeBinDir } = makeFreshPlugin('sharp-unreadable-manifest');
+    writeFileSync(join(pluginRoot, 'package.json'), '{');
+    const { stderr, code } = await runVersionCheck(pluginRoot, fakeBinDir);
+
+    expect(code).toBe(0);
+    expect(stderr).toContain('install marker unreadable');
+    expect(stderr).not.toContain('image decoder');
+    expect(bunWasInvoked(pluginRoot)).toBe(false);
   });
 
   test('stays quiet when the installed sharp loads', async () => {

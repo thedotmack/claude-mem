@@ -28,6 +28,11 @@ function dayWords(date: Date, locale: Locale, withYear = false): string {
   return new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', ...(withYear ? { year: 'numeric' } : {}) }).format(date)
 }
 
+/** Let Intl choose the range's month placement, padding and separator together. */
+function dayRangeWords(start: Date, end: Date, locale: Locale): string {
+  return new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric' }).formatRange(start, end)
+}
+
 /** French, Brazilian Portuguese, Russian and Japanese use a 24-hour clock. English writes am/pm in lower case. */
 function clockWords(date: Date, locale: Locale): string {
   const use24HourClock = locale === 'fr' || locale === 'pt-BR' || locale === 'ru' || locale === 'ja'
@@ -110,26 +115,40 @@ export function todayWords(now: number = Date.now()): { short: string; iso: stri
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 /**
  * English time words as fixtures, goal prompt stamps (lib/prompt-time.ts) and older models write them, in one pass: a
- * day with a time ("Nov 14, 3:10 pm", or "Nov 14 at 3:10 pm" as newer browsers join en-US), a day, a clock time, and
- * Today or Yesterday. Each part is re-said in the reader's words above, so none of the English reaches the screen.
+ * same-month day range ("Nov 9-10", "Nov 9–10"), a day with a time ("Nov 14, 3:10 pm", or "Nov 14 at 3:10 pm" as newer
+ * browsers join en-US), a day, a clock time, and Today or Yesterday. Each part is re-said in the reader's words above,
+ * so none of the English reaches the screen.
  */
-const ENGLISH_TIME_WORDS = new RegExp(`\\b(${MONTHS.join('|')}) (\\d{1,2})(?:(?:,| at) (\\d{1,2}):([0-5]\\d) ?(am|pm))?\\b|\\b(\\d{1,2}):([0-5]\\d) ?(am|pm)\\b|\\b(Today|Yesterday)\\b`, 'g')
+const ENGLISH_TIME_WORDS = new RegExp(`\\b(${MONTHS.join('|')}) (\\d{1,2})(?:\\s?[–-]\\s?(\\d+)\\b(?!:\\d| ?(?:am|pm)\\b)|(?:(?:,| at) (\\d{1,2}):([0-5]\\d) ?(am|pm))?\\b)|\\b(\\d{1,2}):([0-5]\\d) ?(am|pm)\\b|\\b(Today|Yesterday)\\b`, 'g')
 // A leap year, so "Feb 29" is a day; only the month and the day are read from it.
 const WORDS_YEAR = 2024
 const englishClock = (hour: string, minutes: string, half: string) => new Date(WORDS_YEAR, 0, 1, Number(hour) % 12 + (half === 'pm' ? 12 : 0), Number(minutes))
+const calendarDay = (monthIndex: number, day: number): Date | null => {
+  if (!Number.isInteger(day) || day < 1) return null
+  const date = new Date(WORDS_YEAR, monthIndex, day)
+  return date.getMonth() === monthIndex && date.getDate() === day ? date : null
+}
 
 /**
  * A time as recorded, in the reader's words: an ISO time through clockTime; English time words (a fixture's, a goal
- * prompt's stamp, an older model's) re-said part by part, as ENGLISH_TIME_WORDS reads them; anything else as written
- * (a range of days, "—"). The model's timestamps and sort keys are never changed.
+ * prompt's stamp, an older model's, a same-month range of days) re-said part by part, as ENGLISH_TIME_WORDS reads them;
+ * anything else as written. The model's timestamps and sort keys are never changed.
  */
 export function displayTime(value: string): string {
   if (!value) return value
   if (isIsoTime(value)) return clockTime(value)!.short
   const locale = getLocale()
-  return value.replace(ENGLISH_TIME_WORDS, (match, month?: string, day?: string, hour?: string, minutes?: string, half?: string, clockHour?: string, clockMinutes?: string, clockHalf?: string, relativeDay?: 'Today' | 'Yesterday') => {
+  return value.replace(ENGLISH_TIME_WORDS, (match, month?: string, day?: string, endDay?: string, hour?: string, minutes?: string, half?: string, clockHour?: string, clockMinutes?: string, clockHalf?: string, relativeDay?: 'Today' | 'Yesterday') => {
     if (month && day) {
-      const date = dayWords(new Date(WORDS_YEAR, MONTHS.indexOf(month), Number(day)), locale)
+      const monthIndex = MONTHS.indexOf(month)
+      if (endDay) {
+        // Build story keeps the original dash and spacing in English.
+        if (locale === 'en') return match
+        const start = calendarDay(monthIndex, Number(day))
+        const end = calendarDay(monthIndex, Number(endDay))
+        return start && end && start.getTime() <= end.getTime() ? dayRangeWords(start, end, locale) : match
+      }
+      const date = dayWords(new Date(WORDS_YEAR, monthIndex, Number(day)), locale)
       return hour && minutes && half ? dayAndTime(date, clockWords(englishClock(hour, minutes, half), locale)) : date
     }
     if (clockHour && clockMinutes && clockHalf) return clockWords(englishClock(clockHour, clockMinutes, clockHalf), locale)

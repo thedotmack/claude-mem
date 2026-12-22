@@ -211,6 +211,8 @@ function fakeWorker(initialRun: object, setupChanges: object = {}, scanChanges: 
   let connections = 0;
   let run: any = initialRun;
   let persisted = setupChanges;
+  // Whether the installer's terminal still runs (the worker reads its setup session).
+  let installerAlive = true;
   const state = () => ({
     status: 'pending', alreadyPro: true, choice: null, install: null, checkout: null, installer: null,
     history: { projects: 3, sessions: 24, observations: 128 }, historyImport: run, backgroundWorkRunning: [],
@@ -259,9 +261,19 @@ function fakeWorker(initialRun: object, setupChanges: object = {}, scanChanges: 
     if (route === 'POST /api/setup/choice') {
       const { openCheckout, ...choice } = body;
       const stage = choice.branch === 'home' ? 'home-ready' : state().alreadyPro ? 'go-kept-existing-pro' : 'go-awaiting-checkout';
-      reportSetup({ choice, installer: { stage }, checkout: openCheckout ? { state: 'waiting', error: null } : null });
+      // As the worker does: the same choice keeps the checkout it already has, so a stale one would never reopen.
+      const { chosenAt: _chosenAt, ...saved } = (state() as any).choice ?? {};
+      const kept = Bun.deepEquals(saved, choice) ? state().checkout : null;
+      reportSetup({ choice, installer: { stage }, checkout: kept ?? (openCheckout ? { state: 'waiting', error: null } : null) });
       return Response.json(state());
     }
+    if (route === 'POST /api/setup/checkout') {
+      // As the worker does: with no live installer it records the stop instead of a request nothing would read.
+      if (!installerAlive) reportSetup({ checkout: null, installer: { stage: 'failed', error: 'The setup program is no longer running, so it cannot open Cloud Sync.' } });
+      else reportSetup({ checkout: { state: 'requested', requests: ((state() as any).checkout?.requests ?? 0) + 1, error: null } });
+      return Response.json(state());
+    }
+    if (route === 'POST /api/setup/resume') { installerAlive = true; return Response.json(state(), { status: 202 }); }
     if (route === 'POST /api/setup/import') {
       // One run at a time: a start while one runs answers with that run and starts nothing.
       if (run.state === 'running') return Response.json(run, { status: 202 });
@@ -282,6 +294,7 @@ function fakeWorker(initialRun: object, setupChanges: object = {}, scanChanges: 
   return {
     handle, send, state, reportSetup,
     setRun(next: object) { run = next; },
+    closeTerminal() { installerAlive = false; },
     connections: () => connections,
     drop() { for (const stream of [...streams]) { streams.delete(stream); stream.close(); } },
     /** The page's POSTs other than telemetry, in order. */
@@ -292,7 +305,7 @@ function fakeWorker(initialRun: object, setupChanges: object = {}, scanChanges: 
   };
 }
 
-(chromeExecutablePath ? it : it.skip)('one monthly trial click opens account signup before optional device pairing and uses the original scan after activation', async () => {
+(chromeExecutablePath ? it : it.skip)('one monthly trial click has the installer open the trial with this computer attached and uses the original scan after activation', async () => {
   const worker = fakeWorker(uploadRun({ state: 'idle' }), { alreadyPro: false });
   await withSetupPage('', { width: 390, height: 844, phone: true }, async page => {
     await page.atStep('reveal');
@@ -300,13 +313,10 @@ function fakeWorker(initialRun: object, setupChanges: object = {}, scanChanges: 
     expect(copy).toContain('No card needed for your first 30 days. Continue for $12/month if you choose.');
     await page.browser.evaluate(`(() => { const button = document.querySelector('.reveal-trial .primary'); button.click(); button.click(); })()`);
     await page.atStep('checkout');
-    expect(worker.choices()).toEqual([{ branch: 'go', memoryBilling: 'existing', cloudSyncOffer: 'cloud_sync_monthly', shareWorkView: true }]);
-    expect(await page.browser.evaluate('window.trialTabs')).toEqual([{
-      url: 'https://cmem.ai/cloud-sync/start?offer=cloud_sync_monthly&flow=account_first&trial_entry=installer_terminal&setup_flow_id=0f8fad5b-d9cb-469f-a165-70867728950e',
-      target: '_blank', features: 'noopener,noreferrer',
-    }]);
-    expect(worker.state().checkout).toBeNull();
-    expect(await page.browser.evaluate(`document.querySelector('.setup-actions a.primary').href`)).toContain('flow=account_first');
+    // The installer opens the trial through this computer's device link (openCheckout); the page opens no bare tab.
+    expect(worker.choices()).toEqual([{ branch: 'go', memoryBilling: 'existing', cloudSyncOffer: 'cloud_sync_monthly', shareWorkView: true, openCheckout: true }]);
+    expect(await page.browser.evaluate('window.trialTabs')).toEqual([]);
+    expect(await page.browser.evaluate(`!!document.querySelector('.setup-actions a.primary')`)).toBe(false);
     worker.reportSetup({ checkout: { state: 'failed', error: 'Device unavailable' } });
     await page.until(`document.querySelector('.setup-error')?.textContent.includes('Cloud Sync setup didn’t finish')`, 'optional device failure');
     expect(await page.browser.evaluate(`document.querySelector('.setup-actions a.primary').href`)).toContain('flow=account_first');
@@ -315,8 +325,43 @@ function fakeWorker(initialRun: object, setupChanges: object = {}, scanChanges: 
     // The confirmed trial goes straight on to Finish Setup: the hosted offer waits for Work View.
     await page.atStep('finish-setup');
     expect(await page.browser.evaluate(`!!document.querySelector('a[href="https://cmem.ai/hosted-tokens"]')`)).toBe(false);
-    expect(worker.posts()).toEqual(['/api/setup/choice']);
+    expect(worker.posts()).toEqual(['/api/setup/resume', '/api/setup/choice']);
     expect(worker.telemetry().filter(e => e.event === 'setup_step_viewed').map(e => e.step)).not.toContain('choice');
+  }, worker);
+}, 30_000);
+
+(chromeExecutablePath ? it : it.skip)('starting the trial after the terminal closed starts the installer again first', async () => {
+  const worker = fakeWorker(uploadRun({ state: 'idle' }), { alreadyPro: false });
+  await withSetupPage('', { width: 1280, height: 900, phone: false }, async page => {
+    await page.atStep('reveal');
+    worker.closeTerminal();
+    await page.press('.reveal-trial .primary');
+    await page.atStep('checkout');
+    expect(worker.posts()).toEqual(['/api/setup/resume', '/api/setup/choice']);
+    // The restarted installer reads the next press, so nothing says setup stopped.
+    await page.press('.setup-actions button', 'Reopen Cloud Sync setup');
+    await page.until(`document.querySelector('.checkout-handoff').textContent.includes('Opening Cloud Sync…')`, 'the checkout request to a live installer');
+    expect(await page.browser.evaluate(`!!document.querySelector('.setup-error')`)).toBe(false);
+  }, worker);
+}, 30_000);
+
+(chromeExecutablePath ? it : it.skip)('a checkout press after the terminal closed shows Setup stopped, and Retry setup opens the trial again', async () => {
+  const worker = fakeWorker(uploadRun({ state: 'idle' }), { alreadyPro: false });
+  await withSetupPage('', { width: 1280, height: 900, phone: false }, async page => {
+    await page.atStep('reveal');
+    await page.press('.reveal-trial .primary');
+    await page.atStep('checkout');
+    worker.closeTerminal();
+    await page.press('.setup-actions button', 'Reopen Cloud Sync setup');
+    await page.until(`document.querySelector('.setup-error')?.textContent.includes('Setup stopped.')`, 'the stopped installer alert');
+    // Nothing spins on a request no installer will read, and the direct trial link is there at once.
+    expect(await page.browser.evaluate(`!!document.querySelector('[data-slot="spinner"]')`)).toBe(false);
+    expect(await page.browser.evaluate(`document.querySelector('.setup-actions a.primary').href`)).toContain('flow=account_first');
+    await page.press('.setup-error button', 'Retry setup');
+    await page.until(`[...document.querySelectorAll('.setup-actions button')].some(button => button.textContent.trim() === 'Reopen Cloud Sync setup' && !button.disabled)`, 'the trial button after Retry setup');
+    expect(await page.browser.evaluate(`!!document.querySelector('.setup-error')`)).toBe(false);
+    expect(worker.posts()).toEqual(['/api/setup/resume', '/api/setup/choice', '/api/setup/checkout', '/api/setup/resume', '/api/setup/choice']);
+    expect(worker.state().checkout).toMatchObject({ state: 'waiting' });
   }, worker);
 }, 30_000);
 
@@ -364,7 +409,7 @@ function fakeWorker(initialRun: object, setupChanges: object = {}, scanChanges: 
     worker.reportSetup({ alreadyPro: true, checkout: { state: 'paid', error: null } });
     await page.atStep('finish-setup');
     expect(await page.browser.evaluate(`!!document.querySelector('a[href="https://cmem.ai/hosted-tokens"]')`)).toBe(false);
-    expect(worker.posts()).toEqual(['/api/setup/choice']);
+    expect(worker.posts()).toEqual(['/api/setup/resume', '/api/setup/choice']);
   }, worker);
 }, 30_000);
 

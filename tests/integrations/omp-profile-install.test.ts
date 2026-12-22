@@ -73,6 +73,16 @@ describe('OMP installation follows the host-selected agent directory', () => {
     expect(afterUninstall.mcpServers?.['claude-mem']).toBeUndefined();
   }
 
+  it('keeps the other servers of an mcp.json saved with a UTF-8 BOM', async () => {
+    const agentDir = path.join(root, '.omp', 'agent');
+    mkdirSync(agentDir, { recursive: true });
+    writeFileSync(mcpAt(agentDir), '\uFEFF' + JSON.stringify({ mcpServers: { other: { command: 'other' } } }));
+
+    expect(await installOmpHooks()).toBe(0);
+    const { mcpServers } = JSON.parse(readFileSync(mcpAt(agentDir), 'utf8'));
+    expect(Object.keys(mcpServers).sort()).toEqual(['claude-mem', 'other']);
+  });
+
   it('installs and removes only the named profile, ahead of legacy and explicit agent overrides', async () => {
     process.env.OMP_PROFILE = ' work ';
     process.env.PI_PROFILE = 'legacy';

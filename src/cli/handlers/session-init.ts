@@ -2,6 +2,7 @@
 // HookResult and MUST NOT call process.stderr.write / process.stdout.write /
 // console.* / process.exit. logger.* calls are DIAGNOSTIC; thrown errors are
 // caught by hookCommand, logged, and answered with a no-op (never exit 2).
+import { repositoryRecall } from '../../shared/repository-recall.js';
 import type { EventHandler, NormalizedHookInput, HookResult } from '../types.js';
 import {
   executeWithWorkerFallback as defaultExecuteWithWorkerFallback,
@@ -19,7 +20,7 @@ import { loadFromFileOnce as defaultLoadFromFileOnce } from '../../shared/hook-s
 import { normalizePlatformSource } from '../../shared/platform-source.js';
 import { teamAppNotice } from '../../shared/team-app-notice.js';
 import { observerConfigDirForHook } from '../../shared/observer-account.js';
-import { SEMANTIC_CONTEXT_MIN_QUERY_CHARS } from '../../shared/semantic-context.js';
+import { referencesPastConversation, SEMANTIC_CONTEXT_MIN_QUERY_CHARS } from '../../shared/semantic-context.js';
 import { ruleFiles } from '../../services/context/RuleFileMatcher.js';
 import { parseRulesInjectMode } from '../../shared/rules-inject-mode.js';
 import { hostLoadsSavedRules, isQwenCodeHookEvent } from '../claude-code-host.js';
@@ -289,9 +290,12 @@ const sessionInit = {
     const settings = dependencies.loadFromFileOnce();
     const observerClaudeConfigDir = observerConfigDirForHook(settings);
     const privateAntigravityTurn = platformSource === 'antigravity-cli' && PRIVATE_TAG.test(prompt);
-    const semanticQuery = !privateAntigravityTurn && String(settings.CLAUDE_MEM_SEMANTIC_INJECT).toLowerCase() === 'true'
+    const mode = String(settings.CLAUDE_MEM_SEMANTIC_INJECT).toLowerCase();
+    const autoRecall = mode === 'auto' && !requireRecordedPrompt && input.platform !== 'windsurf';
+    const semanticQuery = !privateAntigravityTurn && (mode === 'true' || autoRecall)
       ? stripMemoryTags(prompt) : '';
-    const semanticInject = semanticQuery.length >= SEMANTIC_CONTEXT_MIN_QUERY_CHARS && semanticQuery !== '[media prompt]';
+    const semanticInject = semanticQuery.length >= SEMANTIC_CONTEXT_MIN_QUERY_CHARS
+      && semanticQuery !== '[media prompt]' && (!autoRecall || referencesPastConversation(semanticQuery));
     // Sharing affects reads only. Session ownership and hook timeouts stay host-specific.
     const semanticSource = settings.CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES === 'true' ? undefined : platformSource;
 
@@ -492,6 +496,18 @@ const sessionInit = {
     logger.info('HOOK', `INIT_COMPLETE | sessionDbId=${sessionDbId} | promptNumber=${promptNumber} | project=${project}`, {
       sessionId: sessionDbId
     });
+
+    // Run only for a visible, recorded turn after normal memory and rules have priority.
+    if (settings.CLAUDE_MEM_REPO_RECALL_PAUSED !== 'true' && !initResult.skipped &&
+        !requireRecordedPrompt && input.platform !== 'windsurf' && prompt !== '[media prompt]' &&
+        !PRIVATE_TAG.test(prompt) && !isInternalProtocolPayload(prompt)) {
+      const locations = await repositoryRecall(
+        { cwd, project, sessionId, prompt: stripMemoryTags(prompt) },
+        remainingSessionInitTimeoutMs(sessionInitStartedAt, sessionInitTimeoutMs),
+        undefined, additionalContext ?? '',
+      );
+      if (locations) additionalContext = [additionalContext, locations].filter(Boolean).join('\n\n');
+    }
 
     const asks = Array.isArray(initResult.teamAppAsks) ? initResult.teamAppAsks : [];
     return {

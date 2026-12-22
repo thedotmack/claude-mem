@@ -44,7 +44,7 @@ describe('selected memory export to an agrasandhany vault', () => {
     const result = await exportAgrasandhanyNotes(options());
     expect(result.created).toEqual([42]);
     expect(result.skipped).toEqual([]);
-    expect(requests).toEqual([{ ids: [42], project: 'selected,project', projects: ['selected,project'] }]);
+    expect(requests).toEqual([{ ids: [42], project: 'selected,project', projects: ['selected,project'], countAccess: false }]);
     const note = readFileSync(join(vault, 'Claude-Mem', 'test-laptop', '42.md'), 'utf8');
     expect(note).toContain('claude_mem_id: 42');
     expect(note).toContain('claude_mem_source: "test-laptop"');

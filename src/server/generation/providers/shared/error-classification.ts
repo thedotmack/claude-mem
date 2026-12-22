@@ -101,7 +101,8 @@ export function parseRetryAfterMs(value: string | null): number | undefined {
     return Number.isFinite(milliseconds) ? Math.floor(milliseconds) : undefined;
   }
   if (![IMF_FIXDATE, RFC850_DATE, ASCTIME_DATE].some((form) => form.test(text))) return undefined;
-  const dateMs = Date.parse(text);
+  // HTTP asctime omits the zone but still means UTC (RFC 9110 §5.6.7).
+  const dateMs = Date.parse(text.endsWith(' GMT') ? text : `${text} GMT`);
   if (!Number.isNaN(dateMs)) {
     const delta = dateMs - Date.now();
     return delta > 0 ? delta : 0;

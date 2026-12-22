@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'bun:test';
 import {
+  bySessionStartDesc,
   deleteSession,
   describeSessionDeleteFailure,
   emptyCatalogJournal,
@@ -180,6 +181,17 @@ describe('catalog pages merge with live changes made while they loaded', () => {
   });
   const ids = (entries: SessionCatalogEntry[]) => entries.map(e => e.content_session_id);
 
+  it('orders mixed-unit session starts by instant and preserves catalog order for ties', () => {
+    const noon = Date.UTC(2026, 6, 3, 12);
+    const rows = [
+      entry('legacy', { started_at_epoch: noon / 1000 }),
+      entry('same-instant', { started_at_epoch: noon }),
+      entry('older', { started_at_epoch: noon - 1 }),
+      entry('newer', { started_at_epoch: noon + 1 }),
+    ];
+    expect(ids(rows.sort(bySessionStartDesc))).toEqual(['newer', 'legacy', 'same-instant', 'older']);
+  });
+
   it('a refresh keeps a session first seen live mid-request, preferring the page row when it has one', () => {
     const journal = emptyCatalogJournal();
     journal.added.push(entry('fresh'), entry('both', { custom_title: null, item_count: 1 }));
@@ -295,6 +307,9 @@ describe('what a session is called (one rule for the list and the session page)'
     expect(matchesSessionSearch(row, 'acme 66055a58')).toBe(true);
     expect(matchesSessionSearch(row, 'claude')).toBe(true);
     expect(matchesSessionSearch(row, 'ship missing')).toBe(false);
+    const accented = entry({ project: 'Cafe\u0301', summary_title: 'Résumé' });
+    expect(matchesSessionSearch(accented, 'CAFÉ re\u0301sume\u0301')).toBe(true);
+    expect(matchesSessionSearch(accented, 'resume')).toBe(false);
     expect(matchesSessionSearch(row, '   ')).toBe(true);
   });
 });

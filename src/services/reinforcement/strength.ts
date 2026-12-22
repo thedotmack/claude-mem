@@ -39,7 +39,13 @@ export function parseReinforcementDates(raw: string | null | undefined): string[
   try {
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter((d): d is string => typeof d === 'string' && d.length > 0);
+    // A non-empty string is not enough: an unparseable entry would reach
+    // ageDays, whose NaN fallback scores it as reinforced today (age 1, the
+    // maximum weight), so a corrupt or hand-edited value would outrank a
+    // genuine old reinforcement. Malformed entries rank as no reinforcement.
+    return parsed.filter(
+      (d): d is string => typeof d === 'string' && d.length > 0 && !Number.isNaN(Date.parse(d)),
+    );
   } catch {
     // [ANTI-PATTERN IGNORED]: a hand-edited or corrupt column must not break ranking; an unreadable history ranks as no reinforcement.
     return [];

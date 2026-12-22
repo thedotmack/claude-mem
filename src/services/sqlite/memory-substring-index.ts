@@ -73,7 +73,13 @@ type IndexedTable = keyof typeof INDEXES;
 type IndexSchema = (typeof INDEXES)[IndexedTable];
 
 function body(columns: typeof observationSubstringColumns, alias: string): string {
-  return columns(alias, true).map(column => `coalesce(${column}, '')`).join(" || ' ' || ");
+  const text = columns(alias, true).map(column => `coalesce(${column}, '')`).join(" || ' ' || ");
+  // Older FTS5 trigram tokenizers stop at NUL, hiding even the following fields.
+  // SQLite replace() cannot match a raw NUL. Protect literal backslashes before
+  // replacing escaped NULs in the index copy. Searches recheck the original row.
+  return String.raw`(SELECT CASE WHEN instr(value, char(0)) THEN
+    json_extract(replace(replace(json_quote(value), '\\', '\u005c'), '\u0000', ' '), '$')
+    ELSE value END FROM (SELECT ${text} AS value))`;
 }
 
 function readIndexCursor(db: Database, { index, cursor, bodyVersion, triggers }: IndexSchema) {
@@ -182,7 +188,7 @@ const MASKED_LIKE_CHARACTER = /[ik]|(?=[^\x00-\x7f])\p{Cased}/u;
 const SUBSTRING_BREAK = /[\0\u0307]/u;
 const NON_ASCII = /[^\x00-\x7f]/u;
 
-function foldSubstring(value: string): string {
+export function foldSubstring(value: string): string {
   return value.toLowerCase().replace(/ς/gu, 'σ');
 }
 
@@ -190,10 +196,21 @@ function escapeLike(value: string): string {
   return value.replace(/[\\%_]/g, '\\$&');
 }
 
+const CASED_NON_ASCII = /(?=[^\x00-\x7f])\p{Cased}/u;
+
+/** True when SQLite's ASCII-only LIKE cannot decide the case of a letter in the query. */
+export function hasUnicodeCase(text: string): boolean {
+  return CASED_NON_ASCII.test(text);
+}
+
 export function memorySubstringMatch(query: string, columns: string[], viewerSearch: boolean): MemorySubstringMatch {
-  if (!viewerSearch || viewerRecordIdText(query) !== undefined) {
-    return buildSubstringClause(query, columns, viewerSearch);
-  }
+  // Plain ASCII queries keep the cheap LIKE. A non-ASCII letter needs the
+  // Unicode fold, which LIKE and lower() lack, for viewer and agent searches alike.
+  const plain = viewerSearch ? viewerRecordIdText(query) !== undefined : !hasUnicodeCase(query);
+  return plain ? buildSubstringClause(query, columns, viewerSearch) : foldedSubstringMatch(query, columns);
+}
+
+export function foldedSubstringMatch(query: string, columns: string[]): MemorySubstringMatch {
   const folded = foldSubstring(query);
   const terms = substringTerms(folded);
   if (terms.length === 0) terms.push(folded);
@@ -318,6 +335,28 @@ export function pageMemorySubstringMatches<T>(
 export function indexedMemorySubstringClause(db: Database, table: IndexedTable, alias: string, query: string, viewerSearch = false): MemorySubstringMatch {
   const schema = INDEXES[table];
   const match = memorySubstringMatch(query, schema.columns(alias, viewerSearch), viewerSearch);
+  if (!viewerSearch && table === 'observations') {
+    const anchors = substringTerms(query).filter(term => /^[a-z0-9]{3,}$/i.test(term))
+      .sort((a, b) => b.length - a.length).slice(0, 3);
+    if (anchors.length === 0 || !indexIsComplete(db, schema)) return match;
+    const candidates = anchors.map(term => substringIndexMatch([term.toLowerCase()])).join(' AND ');
+
+    // The index covers the plain text fields. It stores decoded lists, but
+    // this search also matches the raw facts and concepts (e.g. JSON escapes).
+    // Even one raw list hit can account for a trigram miss. Include those
+    // rows as candidates and let the original clause verify every term.
+    const { index } = schema;
+    const rawListMatches = anchors.map(() => 'facts LIKE ? OR concepts LIKE ?').join(' OR ');
+    return {
+      ...match,
+      clause: `${alias}.id IN (
+        SELECT rowid FROM ${index} WHERE ${index} MATCH ?
+        UNION ALL
+        SELECT id FROM observations WHERE ${rawListMatches}
+      ) AND (${match.clause})`,
+      params: [candidates, ...anchors.flatMap(term => [`%${term}%`, `%${term}%`]), ...match.params],
+    };
+  }
   const candidates = viewerSearch && substringIndexMatch(match.recheck?.terms ?? substringTerms(foldSubstring(query)));
   if (!candidates || !indexIsComplete(db, schema)) return match;
   const { index } = schema;

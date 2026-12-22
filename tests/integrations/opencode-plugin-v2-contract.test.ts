@@ -605,6 +605,16 @@ describe("OpenCode V2 event bus", () => {
     });
   });
 
+  it("omits last_assistant_message when a finished turn has no reply text", async () => {
+    const host = await start();
+    await host.call("session.prompt", { sessionID: "ses_no_reply", prompt: { text: "Long task" } });
+    host.stream.send(busEvent("session.execution.succeeded", "ses_no_reply", {}));
+
+    await until(() => worker.to("/api/sessions/summarize").length === 1);
+    const [summary] = worker.to("/api/sessions/summarize");
+    expect(Object.prototype.hasOwnProperty.call(summary.body, "last_assistant_message")).toBe(false);
+  });
+
   it("summarizes when a compaction ends, and never on the deprecated session.idle", async () => {
     const host = await start();
     await host.call("session.prompt", { sessionID: "ses_bus_compact", prompt: { text: "Long task" } });

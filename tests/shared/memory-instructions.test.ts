@@ -4,6 +4,7 @@ import { describe, expect, it } from 'bun:test';
 import {
   CLAUDE_CODE_MCP_INSTRUCTIONS_MAX_CHARS,
   MEMORY_PLUGIN_INSTRUCTIONS,
+  REPO_INDEX_TRACE_RULE,
   WORK_STATE_RULE,
   mcpServerInstructions,
   memoryInstructionsForRuntime,
@@ -83,15 +84,33 @@ describe('MCP server instructions', () => {
 
   it('fits whole inside the length Claude Code keeps of an MCP server\'s instructions', () => {
     for (const runtime of ['worker', 'server'] as const) {
-      const text = mcpServerInstructions({ runtime, workStateEnabled: true, memoryInstructionsEnabled: true });
+      const text = mcpServerInstructions({ runtime, workStateEnabled: true, memoryInstructionsEnabled: true, repoIndexEnabled: true });
       expect(text.length).toBeLessThanOrEqual(CLAUDE_CODE_MCP_INSTRUCTIONS_MAX_CHARS);
+      expect(text.includes(REPO_INDEX_TRACE_RULE)).toBe(runtime === 'worker');
     }
+    expect(mcpServerInstructions({ runtime: 'worker', workStateEnabled: true, memoryInstructionsEnabled: true, repoIndexEnabled: false })).not.toContain('repo_index_trace');
     expect(WORK_STATE_RULE).toContain('work_state_write');
     expect(WORK_STATE_RULE).toContain('work_product');
     expect(WORK_STATE_RULE).toContain('deliverables');
     expect(WORK_STATE_RULE).toContain('includeClosed=true');
     // The stop hook copies these too, so the rule names them.
     expect(WORK_STATE_RULE).toContain('any deck, document, page, image or spreadsheet you wrote outside the source tree');
+  });
+
+  it('keeps Chinese guidance within the host limit and scoped to the enabled tools', () => {
+    for (const runtime of ['worker', 'server'] as const) {
+      const options = { runtime, workStateEnabled: true, memoryInstructionsEnabled: true };
+      const text = mcpServerInstructions({ ...options, language: 'zh', repoIndexEnabled: true });
+      expect(text.length).toBeLessThanOrEqual(CLAUDE_CODE_MCP_INSTRUCTIONS_MAX_CHARS);
+      expect(text.includes('repo_index_trace')).toBe(runtime === 'worker');
+      expect(text).toContain('\n- 读取所有列表（包括已关闭的列表）：work_state_read(includeClosed=true)');
+      expect(text).toContain('~/.claude-mem/deliverables/<project>/');
+      expect(text).toContain('get_observations({ids})');
+      expect(text.includes('save_memory({text, title, project})')).toBe(runtime === 'worker');
+      expect(text.includes('observation_add')).toBe(runtime === 'server');
+      expect(mcpServerInstructions({ ...options, language: 'unknown' })).toBe(mcpServerInstructions(options));
+      expect(mcpServerInstructions({ ...options, language: 'zh', workStateEnabled: false, memoryInstructionsEnabled: false })).toBe('');
+    }
   });
 
   it('keeps MEMORY_PLUGIN_INSTRUCTIONS extractable as a literal template string for local activation', () => {

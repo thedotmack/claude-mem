@@ -72,6 +72,34 @@ function search({
   return { vector, manager };
 }
 
+it('exposes only ready replay embeddings without warming, counting or starting the vector index', () => {
+  const off = new SearchManager(sqlite, store, null, new FormattingService(), new TimelineService());
+  expect(off.getReplayEmbeddings()).toBeUndefined();
+  expect(search().manager.getReplayEmbeddings()).toBeUndefined();
+
+  let state: MeaningSearchState = 'standby';
+  let reason: string | undefined;
+  const replay = { embedQuery: async () => aligned, embedDocuments: async () => [[aligned]] };
+  const unexpected = () => { throw new Error('Replay triggered index work'); };
+  const vector = new VectorSearchStrategy({
+    cache, model,
+    embeddings: {
+      state: () => state, onStateChange: () => () => {}, unavailableReason: () => undefined,
+      embedQuery: unexpected, getReplayEmbeddings: () => replay,
+    },
+    indexer: {
+      observeChanges: unexpected, progress: unexpected, start: unexpected, warm: unexpected,
+      unavailableReason: () => reason,
+    },
+  });
+  const manager = new SearchManager(sqlite, store, vector, new FormattingService(), new TimelineService());
+  expect(manager.getReplayEmbeddings()).toBeUndefined();
+  state = 'ready';
+  expect(manager.getReplayEmbeddings()).toBe(replay);
+  reason = 'unavailable';
+  expect(manager.getReplayEmbeddings()).toBeUndefined();
+});
+
 it('finds an English observation by a Japanese query and preserves an exact keyword match', async () => {
   const matching = save('Connection pool settings', [aligned]);
   const literal = save('接続プールの設定', [orthogonal]);

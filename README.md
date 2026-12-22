@@ -59,7 +59,7 @@
     <img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="License">
   </a>
   <a href="package.json">
-    <img src="https://img.shields.io/badge/version-17.12.0-green.svg" alt="Version">
+    <img src="https://img.shields.io/badge/version-17.18.1-green.svg" alt="Version">
   </a>
   <a href="package.json">
     <img src="https://img.shields.io/badge/node-%5E20.19%20%7C%7C%20%3E%3D22.12-brightgreen.svg" alt="Node">
@@ -147,7 +147,7 @@ Keep your memories on this computer, or [try Cloud Sync free for 30 days](https:
 
 Prefer to skip the sign-in? Pass an explicit `--provider` flag, set `CLAUDE_MEM_ONLINE_OPTIN=false`, or run in CI/non-interactive shells — the installer completes without any account interaction.
 
-Your memory lives in `~/.claude-mem` on your machine. Cloud sync is opt-in. Anonymous usage analytics are on by default; `npx claude-mem telemetry disable` turns them off ([what's collected](https://docs.claude-mem.ai/telemetry)).
+Your memory lives in `~/.claude-mem` on your machine. Cloud sync is opt-in. Anonymous usage analytics are on by default; `npx claude-mem telemetry disable` turns them off ([what's collected](https://docs.claude-mem.ai/telemetry)). claude-mem also updates itself to the release its owner promotes, checking once a day. It waits until you are away, or installs anyway after a full day of busy time; set `CLAUDE_MEM_AUTO_UPDATE` to `false` in `~/.claude-mem/settings.json` to turn that off ([how it works](https://docs.claude-mem.ai/auto-update)).
 
 Or install from the plugin marketplace inside Claude Code:
 
@@ -160,6 +160,10 @@ Or install from the plugin marketplace inside Claude Code:
 Restart Claude Code. Context from previous sessions will automatically appear in new sessions.
 
 > **Note:** Claude-Mem is also published on npm, but `npm install -g claude-mem` installs the **SDK/library only** — it does not register the plugin hooks or set up the worker service. Always install via `npx claude-mem install` or the `/plugin` commands above.
+
+### CC Switch
+
+If you use [CC Switch](https://github.com/farion1231/cc-switch), run `npx claude-mem install` first, then add memory search from the [CC Switch guide](https://docs.claude-mem.ai/cc-switch-integration). The import adds the search server only. It does not record sessions.
 
 ### Other agents
 
@@ -220,6 +224,25 @@ curl -fsSL https://install.cmem.ai/openclaw.sh | bash
 
 The installer handles dependencies, plugin setup, AI provider configuration, worker startup, and optional real-time observation feeds to Telegram, Discord, Slack, and more. See the [OpenClaw Integration Guide](https://docs.claude-mem.ai/openclaw-integration) for details.
 
+##### OpenClaw Plugin (Claude-Mem Lite)
+
+Want lightweight, ordered decision recall in OpenClaw with **zero runtime dependencies, zero install scripts, and zero separate worker**? Install [Claude-Mem Lite](packages/openclaw-claude-mem-lite/README.md) alongside OpenClaw's built-in Memory Core (`plugins.slots.memory` stays unchanged):
+
+```bash
+openclaw plugins install @claude-mem/claude-mem-lite --accept-capabilities
+openclaw gateway restart
+```
+
+- **Works alongside Memory Core:** Starts disabled (`enabledByDefault: false`), requires explicit `--accept-capabilities` (`conversationAccess: ["read"]`), and leaves Memory Core in place for file/markdown indexing.
+- **Verified results (`v0.19.1`):** On a 90-task (372-turn) real-repo evaluation across 3 pinned repositories (Nemotron 4B + BGE, empty start), opt-in `"current"` + `localBge` passed **84.4% (`76/90`)** vs Memory Core 3-note **51.1% (`46/90`)** (`+33.3 pp`, *p* = `1e-6`), **80.6% (`58/72`)** vs **48.6% (`35/72`)** on changed/reversed/earlier decisions, with **1.63% (`4/246`)** non-decision false writes and **0 (`0/24`)** secret/restricted writes. Also passed **10/10** live OpenClaw `2026.12.16` Gateway E2E tests (including cross-session `owner-private` recall and incognito/reset/project isolation). *(Evaluation scope: tasks were programmatically generated around real repo symbols; `"classic"` remains the default without BGE.)*
+- **Opt in to `"current"` + `localBge`** under `plugins.entries.claude-mem-lite.config` when running a local 384-D BGE endpoint on `127.0.0.1:18467`:
+
+```json
+{ "capture": true, "recall": true, "strategy": "current", "localBge": true }
+```
+
+See [packages/openclaw-claude-mem-lite/README.md](packages/openclaw-claude-mem-lite/README.md) for controls, privacy guarantees, and honest limits.
+
 ## What You Get
 
 ### My Work: see what your agents did, and what waits on you
@@ -239,9 +262,9 @@ Read the [My Work guide](https://docs.claude-mem.ai/usage/my-work) for every scr
 ### Memory that runs on its own
 
 - 🧠 **The next session starts where the last one left off.** Each session opens with a compact index of past observations, layered so the agent opens full details only when it needs them, and the header can show what each layer costs in tokens.
-- ✨ **[Replay your 2026](docs/year-in-review.md).** Try `/2026` in Claude Code or Grok Build, `$claude-mem:2026` in Codex, or `npx claude-mem@latest 2026` in a local terminal. Your recap plays automatically and ends with three shareable cards. No account needed.
+- ✨ **[Replay your 2026](docs/year-in-review.md).** Try `/2026` in Claude Code or Grok Build, `$2026` in Codex (fallback `$claude-mem:2026`), or `npx claude-mem@latest 2026` in a local terminal. Your recap plays automatically and ends with three shareable cards. No account needed.
 - 🔍 **Find anything you worked on.** The mem-search skill searches your project history in three steps (index, timeline, details), so the agent spends tokens only on what it opens.
-- 👥 **Share with your team, if you want.** TeamBrain is an optional shared workspace beside My Work, with real team work lists, member attribution and linked findings. Each person chooses which folders to share and which connected apps (Linear, Slack, Granola and other MCP connections) are part of them. When you join, every app starts left out until you include it. Copying older notes to the team (`teambrain backfill`) goes back only to when those choices took effect. Personal requests and review notes stay separate. [Set up a team](https://cmem.ai/teambrain/start).
+- 👥 **Share with your team, if you want.** TeamBrain is an optional shared workspace beside My Work, with real team work lists, member attribution and linked findings. Each person chooses which folders to share and which connected apps (Linear, Slack, Granola and other MCP connections) are part of them. When you join, every app starts left out until you include it. Copying older notes to the team (`teambrain backfill`) goes back only to when those choices took effect, on the computer where you made them. Personal requests and review notes stay separate. [Set up a team](https://cmem.ai/teambrain/start).
 - 💻 **Search from Claude Desktop.** Search your memory from Claude Desktop conversations.
 - 🔒 **Keep secrets out of automatic capture.** `<private>` blocks in prompt text, tool inputs and tool results are removed before storage, search and Cloud Sync. On the local worker (the default runtime), explicit saves keep the text as sent.
 - 🖼️ **Screenshots, kept by default.** Keep converted copies of tool screenshots under `~/.claude-mem/media-v1/` and show them in My Work, upload them to cmem.ai only when Cloud Sync is on, and send them to the observer model only when image inference is separately enabled. Turn it off with the "Keep images" switch in Settings ([details](https://docs.claude-mem.ai/configuration#screenshots-and-images)).

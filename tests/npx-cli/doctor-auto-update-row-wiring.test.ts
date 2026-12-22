@@ -31,10 +31,12 @@ const originalFetch = globalThis.fetch;
 beforeEach(() => {
   claudeConfigDirectory = mkdtempSync(path.join(scratchRoot, 'doctor-auto-update-wiring-'));
   statePathBefore = existsSync(statePath) ? readFileSync(statePath, 'utf-8') : null;
-  savedEnvironment = { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR, PATH: process.env.PATH, CLAUDE_PLUGIN_ROOT: process.env.CLAUDE_PLUGIN_ROOT };
+  savedEnvironment = { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR, PATH: process.env.PATH, CLAUDE_PLUGIN_ROOT: process.env.CLAUDE_PLUGIN_ROOT, npm_config_cache: process.env.npm_config_cache, NPM_CONFIG_CACHE: process.env.NPM_CONFIG_CACHE };
   process.env.CLAUDE_CONFIG_DIR = claudeConfigDirectory;
   process.env.PATH = '/usr/bin:/bin';
   delete process.env.CLAUDE_PLUGIN_ROOT;
+  process.env.npm_config_cache = path.join(claudeConfigDirectory, 'empty-npm-cache');
+  delete process.env.NPM_CONFIG_CACHE;
   globalThis.fetch = (async () => new Response('{}', { status: 503 })) as unknown as typeof fetch;
   spyOn(workerUtils, 'resolvePluginRoot').mockReturnValue(null);
   spyOn(autoUpdateCheck, 'claudeCodeManagedSettingsDirectory').mockReturnValue(path.join(claudeConfigDirectory, 'no-managed-settings'));

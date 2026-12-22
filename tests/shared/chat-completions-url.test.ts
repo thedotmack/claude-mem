@@ -56,6 +56,19 @@ describe('resolveChatCompletionsUrl', () => {
     expect(resolveChatCompletionsUrl('https://gateway.example.com/v1')).toBe('https://gateway.example.com/v1/chat/completions');
   });
 
+  // A private address range only counts as an IP literal. Public DNS names that
+  // merely start like one resolve wherever their owner points them.
+  it.each([
+    'http://192.168.attacker.com/v1',
+    'http://10.example.com/v1',
+    'http://172.16.example.com/v1',
+    'http://169.254.example.com/v1',
+    'http://100.64.attacker.com/v1',
+    'http://10.0.0.5.attacker.com/v1',
+  ])('refuses plain http to a public name shaped like a private address: %s', (baseUrl) => {
+    expect(resolveChatCompletionsUrl(baseUrl)).toBe('');
+  });
+
   it.each([
     'http://127.0.0.1:1234/v1',
     'http://localhost:11434/v1',

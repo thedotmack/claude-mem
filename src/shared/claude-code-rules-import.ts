@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'fs';
 import { homedir } from 'os';
 import { join, sep } from 'path';
 import { resolveDataDir } from './data-dir.js';
+import { contextStrings } from './context-language.js';
 import { CLAUDE_CONFIG_DIR } from './paths.js';
 
 /**
@@ -50,8 +51,8 @@ export function claudeCodeImportLine(filePath: string, home: string = homedir(),
   return `@${homeRelativePath(filePath, home, separator).replaceAll(' ', '\\ ')}`;
 }
 
-export function rulesAndToolsPointerLine(filePath: string = rulesAndToolsFilePath()): string {
-  return `Access Claude-Mem Rules + Tools: ${homeRelativePath(filePath)}`;
+export function rulesAndToolsPointerLine(filePath: string = rulesAndToolsFilePath(), language?: string): string {
+  return `${contextStrings(language).pointer} ${homeRelativePath(filePath)}`;
 }
 
 function readIfPresent(filePath: string): string | null {
@@ -121,8 +122,8 @@ export function claudeCodeAlreadyLoadsInstructions(
  * returned unchanged.
  */
 export function withoutLoadedRulesPointer(contextText: string, paths: RulesImportPaths = {}): string {
-  const pointer = rulesAndToolsPointerLine(paths.rulesAndToolsPath);
-  if (contextText !== pointer && !contextText.startsWith(`${pointer}\n`)) return contextText;
-  if (!rulesAndToolsLoadedByClaudeCode(paths)) return contextText;
+  const pointer = ['en', 'zh'].map(language => rulesAndToolsPointerLine(paths.rulesAndToolsPath, language))
+    .find(line => contextText === line || contextText.startsWith(`${line}\n`));
+  if (!pointer || !rulesAndToolsLoadedByClaudeCode(paths)) return contextText;
   return contextText.slice(pointer.length).replace(/^\n+/, '');
 }

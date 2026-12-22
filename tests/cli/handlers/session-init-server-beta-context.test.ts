@@ -1,11 +1,23 @@
-import { describe, expect, it } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { HOOK_TIMEOUTS } from '../../../src/shared/hook-constants.js';
 
 const SESSION_INIT_TIMEOUT_MS = HOOK_TIMEOUTS.SESSION_INIT_REQUEST;
 
 describe('sessionInitHandler server semantic injection', () => {
+  // A data dir with its settings file in place: the first reader of a fresh one
+  // prints a creation notice on stderr, which these tests expect to be empty.
+  let dataDir: string;
+  beforeAll(() => {
+    dataDir = mkdtempSync(join(tmpdir(), 'claude-mem-session-init-server-'));
+    writeFileSync(join(dataDir, 'settings.json'), '{}');
+  });
+  afterAll(() => rmSync(dataDir, { recursive: true, force: true }));
+
   it('starts the server session and injects the server\'s semantic context, never the worker\'s', async () => {
-    const env = { ...process.env };
+    const env: NodeJS.ProcessEnv = { ...process.env, CLAUDE_MEM_DATA_DIR: dataDir };
     delete env.CLAUDE_MEM_INTERNAL;
     const prompt = 'Please restore platform-aware context for this Cursor session.';
     const script = `
@@ -88,7 +100,7 @@ describe('sessionInitHandler server semantic injection', () => {
   // The script above as a template: the semantic stub, the budget and the
   // checks change; the prompt must still continue without the worker.
   function runScenario(semanticContext: string, timeoutMs: number, checks: string): void {
-    const env = { ...process.env };
+    const env: NodeJS.ProcessEnv = { ...process.env, CLAUDE_MEM_DATA_DIR: dataDir };
     delete env.CLAUDE_MEM_INTERNAL;
     const script = `
       const calls = { semanticContext: 0 };

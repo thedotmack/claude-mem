@@ -588,7 +588,7 @@ export async function runAutoUpdateCheck(deps: AutoUpdateCheckDeps): Promise<Aut
     if (outcome.result === 'applied') {
       logger.info('AUTO_UPDATE', 'Auto-update attempt never recorded an outcome, but the install reports its target version; recorded it as applied', endedDetails);
     } else if (outcome.result === 'restore_failed') {
-      logger.error('AUTO_UPDATE', `Auto-update attempt never recorded an outcome and left part of its target in place; recorded it as restore_failed (${outcome.failureStage})`, endedDetails);
+      logger.error('AUTO_UPDATE', `Auto-update attempt ended without a verified installation. Recorded as restore_failed (${outcome.failureStage})`, endedDetails);
     } else {
       logger.warn('AUTO_UPDATE', `Auto-update attempt never recorded an outcome; recorded it as failed (${outcome.failureStage})`, endedDetails);
     }
@@ -1182,7 +1182,7 @@ function readClaudeCodeRegistration(installedPluginsPath: string): ClaudeCodePlu
  *    promoted version, shown published by the workflow
  *    (promotedFileAndNpmMetadataReadAt: set at gate 7, or by the one read
  *    gate 6 makes for it while this waits, waitingForUpdaterProof); and
- *  - npx is on the worker's PATH, looked up the way the supervisor's installer
+ *  - npx is on the worker's PATH or in a usual Node.js folder, looked up the way the supervisor's installer
  *    run finds it (deps.findNpxOnWorkerPath).
  *
  * Then only `thedotmack.autoUpdate` changes, from true to false, in a document
@@ -1965,7 +1965,7 @@ async function recordVanishedSupervisor(
       ...versions,
       finishedAt: now,
       failureStage: 'supervisor-vanished',
-      message: `${whatHappened} ${leftAt.where} Part of ${attempt.targetVersion} is in place, and nothing restored ${attempt.previousVersion} or proved ${attempt.targetVersion}. Run: ${fix.command}`,
+      message: `${whatHappened} ${leftAt.where} The interrupted update left no verified installation of ${attempt.previousVersion} or ${attempt.targetVersion}. Run: ${fix.command}`,
       fixCommand: fix.command,
       fixCommandWhen: fix.when,
       ...resolution,

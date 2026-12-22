@@ -2,6 +2,7 @@
 import { DatabaseManager } from './DatabaseManager.js';
 import { SessionManager } from './SessionManager.js';
 import { logger } from '../../utils/logger.js';
+import { redactedLogPreview } from '../../utils/redaction.js';
 import { buildInitPrompt, buildObservationPrompt, buildSummaryPrompt, buildContinuationPrompt, buildObserverSystemPrompt } from '../../sdk/prompts.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH, OBSERVER_WORKING_DIRECTORY_ERROR_PREFIX, paths } from '../../shared/paths.js';
@@ -48,7 +49,7 @@ import {
   windowAwareConversationMaxChars,
 } from '../../shared/observer-recycle.js';
 import { resolveContextWindowTokens, observationFieldMaxChars, resolveObserverMaxOutputTokens } from './context-window.js';
-import { recycleObserverConversation, loadSessionStartContext, openObserverGeneration, observesBarePrompts } from './session/recycle-conversation.js';
+import { recycleObserverConversation, loadSessionStartContext, openObserverGeneration, appendObserverTurn, observesBarePrompts } from './session/recycle-conversation.js';
 import { MAX_CONSECUTIVE_SDK_STREAM_EXITS, RESPONSE_STALL_MS, ObserverResponsePacer } from './session/response-pacer.js';
 import { recordObserverFailure } from '../../shared/observer-health.js';
 import type { ClaudeCredential } from '../../shared/quota-cooldown.js';
@@ -189,6 +190,17 @@ export function classifyClaudeError(err: unknown): ClassifiedProviderError {
   const message = err instanceof Error ? err.message : String(err);
   const errAny = err as { name?: string; status?: number; error?: { type?: string }; body?: unknown };
 
+  // The observer working directory cannot be created: the data dir is a file,
+  // sits under one, or is not writable (ensureObserverSessionsDir). Retrying
+  // cannot fix that, so it is a setup problem. The CLI's own
+  // `Path "..." does not exist` result is deliberately NOT matched here:
+  // telemetry shows it once per install and never again (occurrence_count 1
+  // across 13.10-13.25), so parking Claude starts behind the setup cooldown
+  // for it would cost more than the retry.
+  if (message.startsWith(`${OBSERVER_WORKING_DIRECTORY_ERROR_PREFIX}: `)) {
+    return new ClassifiedProviderError(message, { kind: 'setup_required', code: OBSERVER_DIR_UNUSABLE_CODE, cause: err });
+  }
+
   // Executable / spawn issues — unrecoverable, no point retrying. EINVAL is the
   // shape modern Node raises when the SDK spawns a Windows .cmd/.bat shim
   // (e.g. a codex or uv shim reached via CLAUDE_CODE_PATH) without a shell.
@@ -202,17 +214,6 @@ export function classifyClaudeError(err: unknown): ClassifiedProviderError {
     message.startsWith('spawn ')
   ) {
     return new ClassifiedProviderError(message, { kind: 'setup_required', cause: err });
-  }
-
-  // The observer working directory cannot be created: the data dir is a file,
-  // sits under one, or is not writable (ensureObserverSessionsDir). Retrying
-  // cannot fix that, so it is a setup problem. The CLI's own
-  // `Path "..." does not exist` result is deliberately NOT matched here:
-  // telemetry shows it once per install and never again (occurrence_count 1
-  // across 13.10-13.25), so parking Claude starts behind the setup cooldown
-  // for it would cost more than the retry.
-  if (message.startsWith(`${OBSERVER_WORKING_DIRECTORY_ERROR_PREFIX}: `)) {
-    return new ClassifiedProviderError(message, { kind: 'setup_required', code: OBSERVER_DIR_UNUSABLE_CODE, cause: err });
   }
 
   // Anthropic auth failures.
@@ -911,13 +912,10 @@ export class ClaudeProvider {
           const originalTimestamp = session.earliestPendingTimestamp;
 
           if (responseSize > 0) {
-            const truncatedResponse = responseSize > 100
-              ? textContent.substring(0, 100) + '...'
-              : textContent;
             logger.dataOut('SDK', `Response received (${responseSize} chars)`, {
               sessionId: session.sessionDbId,
               promptNumber: activeResponseContext.current?.promptNumber ?? session.lastPromptNumber
-            }, truncatedResponse);
+            }, redactedLogPreview(textContent, 100));
           }
 
           // Only the CLI's own auth-failure status line; an observation may quote the phrase (#4253).
@@ -925,7 +923,10 @@ export class ClaudeProvider {
             message.error === 'authentication_failed' &&
             /^Invalid API key(?: · (?:Fix external API key|Please run \/login))?$/.test(textContent.trim())
           ) {
-            throw new Error('Invalid API key: check your API key configuration in ~/.claude-mem/settings.json or ~/.claude-mem/.env');
+            throw new ClassifiedProviderError('Invalid API key for the Claude observer', {
+              kind: 'auth_invalid', cause: null,
+              action: 'Check the API key configured for the Claude observer before starting new work.',
+            });
           }
 
           // The CLI's own model refusal (#5315). Without this it reaches the
@@ -1179,6 +1180,26 @@ export class ClaudeProvider {
         await this.releaseClaimedBatchForTransportExit(session, 'transport:sdk_eof');
       }
     } catch (error) {
+      // A raw 401 used to reach the runner as a generic failure, which
+      // finalized the session and hid the access problem until repeated
+      // failures. Limit this to explicit provider refusals. Storage errors,
+      // arbitrary prose and permission-only 403s are not login diagnoses.
+      if (!session.abortReason && !session.abortController.signal.aborted && !responseProcessingThrew) {
+        const refusal = isClassified(error)
+          ? error.kind === 'auth_invalid' ? error : null
+          : error instanceof Error && 'status' in error && error.status === 401
+            ? new ClassifiedProviderError('Claude observer access refused (HTTP 401)', {
+                kind: 'auth_invalid', cause: error,
+                action: 'Check the observer login or API key before starting new work.',
+              })
+            : null;
+        if (refusal) {
+          session.abortReason = 'auth:claude_refused';
+          session.abortController.abort();
+          await this.resetProcessingFor(session);
+          throw refusal;
+        }
+      }
       // A missing binary (ENOENT) or a Windows .cmd/.bat shim that cannot be
       // launched without a shell (EINVAL) surfaces here as a raw spawn error.
       // Left unclassified it is a generic failure, retried on every later
@@ -1815,7 +1836,7 @@ export class ClaudeProvider {
 
         if (!beginBatchSend()) return;
 
-        session.conversationHistory.push({ role: 'user', content: batchPrompt });
+        const turn = appendObserverTurn(session, message, batchPrompt);
 
         session.lastPromptSentAt = Date.now();
         session.lastGeneratorSource = 'ingest';
@@ -1824,7 +1845,7 @@ export class ClaudeProvider {
           type: 'user',
           message: {
             role: 'user',
-            content: withPendingInitPrompt(batchPrompt)
+            content: withPendingInitPrompt(turn)
           },
           session_id: session.contentSessionId,
           parent_tool_use_id: null,
@@ -1847,7 +1868,7 @@ export class ClaudeProvider {
 
         if (!beginBatchSend()) return;
 
-        session.conversationHistory.push({ role: 'user', content: summaryPrompt });
+        const turn = appendObserverTurn(session, message, summaryPrompt);
 
         session.lastPromptSentAt = Date.now();
         session.lastGeneratorSource = 'summarize';
@@ -1856,7 +1877,7 @@ export class ClaudeProvider {
           type: 'user',
           message: {
             role: 'user',
-            content: withPendingInitPrompt(summaryPrompt)
+            content: withPendingInitPrompt(turn)
           },
           session_id: session.contentSessionId,
           parent_tool_use_id: null,

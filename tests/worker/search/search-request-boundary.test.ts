@@ -7,6 +7,7 @@ import { TimelineService } from '../../../src/services/worker/TimelineService.js
 import { SearchManager } from '../../../src/services/worker/SearchManager.js';
 import { CorpusBuilder } from '../../../src/services/worker/knowledge/CorpusBuilder.js';
 import { AppError } from '../../../src/services/server/ErrorHandler.js';
+import { ModeManager } from '../../../src/services/domain/ModeManager.js';
 
 // Each SessionSearch leg returns [] when none of the filters apply to it, so a filter-only
 // search like obs_type-only no longer 400s on the sessions/prompts legs. The request as a
@@ -57,6 +58,17 @@ describe('search request boundary', () => {
   it('returns observations for a concepts-only search with no project', async () => {
     const result = await manager.search({ concepts: 'gotcha', format: 'json' });
     expect(result.observations.map((o: { title: string }) => o.title)).toEqual(['Fixed the flaky boundary']);
+  });
+
+  // GET /api/search and the MCP search tool pass no `query` for a filter-only search.
+  it('prints a filter-only search like an empty query, not as the word "undefined"', async () => {
+    ModeManager.getInstance().loadMode('code');
+    const header = async (result: Promise<{ content: Array<{ text: string }> }>) => (await result).content[0].text.split('\n')[0];
+
+    expect(await header(manager.search({ obs_type: 'bugfix' }))).toBe('Found 1 result(s) matching "" (1 obs, 0 sessions, 0 prompts)');
+    expect(await header(manager.search({ obs_type: 'refactor' }))).toBe('No results found matching ""');
+    expect(await header(manager.searchObservations({ type: 'bugfix' }))).toBe('Found 1 observation(s) matching ""');
+    expect(await header(manager.searchObservations({ type: 'refactor' }))).toBe('No observations found matching ""');
   });
 
   it('rejects a search with no query and no filter with a 400', async () => {

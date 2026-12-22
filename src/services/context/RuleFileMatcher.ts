@@ -35,6 +35,16 @@ export interface RuleFileContext {
   repoRoot?: string;
 }
 
+// Keep (chat)/, [id].tsx and [[...slug]]/ inside a bare path. The separator
+// or extension distinguishes them from punctuation around links and prose.
+// An apostrophe in a contraction must not open a quoted path.
+const quotedPath = /(?:[`"“‘]|(?<!\p{Script=Latin})')([^`"'“”‘’\n]+)[`"'”’]/u;
+const pathChar = /[^\s`"'“”‘’<>()[\]{},;，。；、：！？]/u;
+const routeName = /[\p{L}\p{M}\p{N}_.-]+/u.source;
+const group = String.raw`\(${routeName}\)(?=[/\\])`;
+const param = String.raw`\[(?:\[${routeName}\]|${routeName})\](?=[/\\]|\.[\p{L}\p{N}_])`;
+const promptTokens = new RegExp(`${quotedPath.source}|(?:${pathChar.source}|${group}|${param})+`, 'gu');
+
 // Tool paths take precedence over stale examples in the prompt. In their
 // absence accept quoted paths, inline code, and ordinary path-like words. No
 // count or length limit: the worker's JSON body limit bounds the input, and a
@@ -59,11 +69,10 @@ export function ruleFiles(prompt: string, options: RuleFileContext): string[] {
   if (options.files?.length) {
     for (const file of options.files) add(file);
   } else {
-    const tokens = /[`"'“‘]([^`"'“”‘’\n]+)[`"'”’]|[^\s`"'“”‘’<>()[\]{},;，。；、：！？]+/gu;
-    for (const match of prompt.matchAll(tokens)) {
+    for (const match of prompt.matchAll(promptTokens)) {
       if (match[1]) { add(match[1]); continue; }
       let end = match[0].length;
-      while (end > 0 && '.!'.includes(match[0][end - 1])) end--;
+      while (end > 0 && '.!:'.includes(match[0][end - 1])) end--;
       const word = match[0].slice(match[0].startsWith('@') ? 1 : 0, end);
       if (!/[.\/\\]/.test(word)) continue;
       add(word);

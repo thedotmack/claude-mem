@@ -209,6 +209,7 @@ function applyTimelineTool(ctx: Context, worker: WorkerClient, timeoutMs: number
               title: { type: 'string', required: true },
               type: { type: 'string' },
               project: { type: 'string' },
+              createdAtEpoch: { type: 'number' },
               narrative: { type: 'string' },
             },
           } },
@@ -423,8 +424,18 @@ export function formatFullOutput(value: FullQueryOutput): string {
       if (item.filesModified !== undefined && item.filesModified.length > 0) lines.push(`filesModified: ${JSON.stringify(item.filesModified)}`)
       if (item.metadata !== undefined && Object.keys(item.metadata).length > 0) lines.push(`metadata: ${JSON.stringify(item.metadata)}`)
       if (item.contentHash !== undefined) lines.push(`contentHash: ${item.contentHash}`)
+      if (item.createdAtEpoch !== undefined) lines.push(`createdAtEpoch: ${item.createdAtEpoch}`)
+      if (item.promptNumber !== undefined) lines.push(`promptNumber: ${item.promptNumber}`)
+      if (item.discoveryTokens !== undefined) lines.push(`discoveryTokens: ${item.discoveryTokens}`)
+      if (item.generatedByModel !== undefined) lines.push(`generatedByModel: ${item.generatedByModel}`)
+      if (item.relevanceCount !== undefined) lines.push(`relevanceCount: ${item.relevanceCount}`)
+      if (item.mergedIntoProject !== undefined) lines.push(`mergedIntoProject: ${item.mergedIntoProject}`)
+      if (item.agentType !== undefined) lines.push(`agentType: ${item.agentType}`)
+      if (item.agentId !== undefined) lines.push(`agentId: ${item.agentId}`)
+      if (item.syncedAt !== undefined) lines.push(`syncedAt: ${item.syncedAt}`)
       if (item.originDeviceId !== undefined) lines.push(`originDeviceId: ${item.originDeviceId}`)
       if (item.originLocalId !== undefined) lines.push(`originLocalId: ${item.originLocalId}`)
+      if (item.syncRev !== undefined) lines.push(`syncRev: ${item.syncRev}`)
       return lines.join('\n')
     })
     .join('\n\n')

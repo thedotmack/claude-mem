@@ -37,7 +37,9 @@ export type RankQuery = (query: EvalQuery) => number[] | Promise<number[]>;
 /** Prepare an arm once on the shared SQLite corpus. Return observation IDs in rank order. */
 export type EvalArm = (context: EvalContext) => Promise<RankQuery>;
 
-export function openEvalContext(dataset: EvalDataset, cacheDir: string, dbPath = ':memory:'): EvalContext {
+export function openEvalContext(
+  dataset: EvalDataset, cacheDir: string, dbPath = ':memory:', options: { sessionPerDocument?: boolean } = {},
+): EvalContext {
   const store = new SessionStore(dbPath);
   try {
     const search = new SessionSearch(store.db);
@@ -45,12 +47,15 @@ export function openEvalContext(dataset: EvalDataset, cacheDir: string, dbPath =
     const docById = new Map<number, EvalDocument>();
     const sessions = new Map<string, string>();
     dataset.docs.forEach((doc, index) => {
-      let session = sessions.get(doc.project);
+      // Content replay deduplication is scoped to a session. A captured shortlist
+      // can contain distinct observations with identical text in one project.
+      const sessionKey = options.sessionPerDocument ? String(index) : doc.project;
+      let session = sessions.get(sessionKey);
       if (session === undefined) {
-        const dbId = store.createSDKSession(`content-${doc.project}`, doc.project, 'eval');
-        session = `memory-${doc.project}`;
+        const dbId = store.createSDKSession(`content-${sessionKey}`, doc.project, 'eval');
+        session = `memory-${sessionKey}`;
         store.ensureMemorySessionIdRegistered(dbId, session);
-        sessions.set(doc.project, session);
+        sessions.set(sessionKey, session);
       }
       if (idByKey.has(doc.key)) throw new Error(`Duplicate document key: ${doc.key}`);
       const { id } = store.storeObservation(session, doc.project, {

@@ -63,7 +63,7 @@ latest:
 # has to be the repository, not docker/claude-mem/.
 docker build \
   -f docker/claude-mem/Dockerfile \
-  --build-arg BUN_VERSION=1.3.12 \
+  --build-arg BUN_VERSION=1.4.4 \
   --build-arg UV_VERSION=0.11.7 \
   --build-arg CLAUDE_CODE_VERSION=1.2.3 \
   -t claude-mem:basic .
@@ -71,7 +71,7 @@ docker build \
 
 | Arg | Default | Notes |
 |-----|---------|-------|
-| `BUN_VERSION` | `1.3.12` | Installed via the official `bun.sh/install` script, tag `bun-v${BUN_VERSION}`. |
+| `BUN_VERSION` | `1.4.4` | Installed via the official `bun.sh/install` script, tag `bun-v${BUN_VERSION}`. |
 | `CLAUDE_CODE_VERSION` | `latest` | npm tag or exact version. Pin in CI, let it float locally. |
 
 ## Authentication

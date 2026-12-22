@@ -34,7 +34,7 @@ import {
 } from '../../src/shared/openai-compat-presets.js';
 import { getSelectedProvider } from '../../src/services/worker/provider-dispatch.js';
 import { PaidSendBudget } from '../../src/services/worker/paid-send-budget.js';
-import { isTemperatureRejection, resetReasoningFieldRejectionsForTesting, resetTemperatureRejectionsForTesting } from '../../src/services/worker/reasoning-budget.js';
+import { isTemperatureRejection, openAICompatReasoningBody, resetReasoningFieldRejectionsForTesting, resetTemperatureRejectionsForTesting } from '../../src/services/worker/reasoning-budget.js';
 import { markEndpointRefusesStreamingForTests, resetStreamingEndpointMemoryForTests } from '../../src/services/worker/streamed-chat-completion.js';
 import { validateSettings } from '../../src/services/worker/http/routes/settings-validation.js';
 import { SessionRoutes } from '../../src/services/worker/http/routes/SessionRoutes.js';
@@ -141,16 +141,18 @@ describe('resolveOpenAICompatConfig', () => {
     ['runcrate', 'https://api.runcrate.ai/v1', 'deepseek-ai/DeepSeek-V4.1-Flash'],
     ['standardcompute', 'https://api.stdcmpt.com/v1', 'deepseek/deepseek-v4-flash'],
     ['trustedrouter', 'https://api.trustedrouter.com/v1', 'deepseek/deepseek-v4-flash'],
-    ['uberllm', 'https://api.uberllm.dev/v1', 'deepseek/deepseek-v4.1-flash'],
+    ['uberllm', 'https://api.martllm.com/v1', 'deepseek/deepseek-v4.1-flash'],
     ['worldrouter', 'https://inference-api.worldrouter.ai/v1', 'deepseek-v4-flash'],
     ['aigrow', 'https://aigrow.gg/v1', 'claude-haiku-5.5'],
     ['straitly', 'https://api.straitly.ai/v1', 'deepseek/deepseek-v4-1-flash-1017'],
     ['teamorouter', 'https://api.teamorouter.com/v1', 'glm-5.3-flash'],
     ['llmtr', 'https://llmtr.com/v1', 'qwen/qwen3.8-flash'],
     ['synap', 'https://synap402.com/v1', 'qwen3-coder-30b'],
+    ['qwencloud', 'https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1', 'qwen3.8-flash'],
     ['nodecode', 'https://api.nodecode.ai/v1', 'nodecode-cyber-v1'],
     ['ruapi', 'https://www.ruapi.ai/v1', 'deepseek-flash'],
     ['inference', 'https://api.inference.net/v1', 'deepseek-v4.1-flash-1017'],
+    ['cheaper-inference', 'https://api.cheaperinference.com/v1', 'gpt-5.4-mini'],
     ['atlara', 'https://api.atlara.ai/v1', 'DeepSeek-V4.1-Flash'],
   ])('resolves %s with its hosted endpoint and default model', (id, baseUrl, defaultModel) => {
     process.env.CLAUDE_MEM_OPENAI_COMPAT_PRESET = id;
@@ -169,6 +171,11 @@ describe('resolveOpenAICompatConfig', () => {
     expect(config.model).toBe(defaultModel);
     expect(config.apiKey).toBe('fixture-preset-key');
     expect(isOpenAICompatAvailable()).toBe(defaultModel !== '');
+  });
+
+  it('turns thinking off on QwenCloud with the effort value its API documents', () => {
+    expect(openAICompatReasoningBody(resolveOpenAICompatPreset('qwencloud').reasoningOff))
+      .toEqual({ reasoning_effort: 'none' });
   });
 
   it('keeps the preset model when only the base URL is overridden', () => {
@@ -3346,5 +3353,37 @@ describe('openai-compatible pre-work failover pool (C2+C3)', () => {
     const pMapped = new FailoverHarnessProvider(async () => { throw new ClassifiedProviderError('429', { kind: 'rate_limit' }); });
     await expect(pMapped.runQuery(pMapped.getSessionConfig(mappedSession))).rejects.toMatchObject({ code: SESSION_ENDPOINT_REFUSED_CODE });
     expect(pMapped.calls).toHaveLength(1);
+  });
+
+  it('routes subsequent requests directly to secondary after endpoint_pool refusal (401/quota/refused_before_work) without retrying fallback models on the failed primary pool', async () => {
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL = 'https://primary.example/v1';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_API_KEY = 'sk-primary';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL = 'beam';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS = 'iceman,deepseek';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_BASE_URL = 'https://secondary.example/v1';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODEL = 'go-model';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEY = 'sk-secondary';
+
+    const provider = new FailoverHarnessProvider(async (u) => {
+      if (u.includes('primary.example')) throw new ClassifiedProviderError('401', { kind: 'auth_invalid' });
+      return { content: '<observations/>' };
+    });
+
+    const first = await provider.runQuery(provider.getConfig());
+    expect(first.servedModel).toBe('go-model');
+    expect(provider.calls).toHaveLength(2);
+
+    const nextConfig = provider.getConfig();
+    expect(nextConfig.apiUrl).toBe('https://secondary.example/v1/chat/completions');
+    expect(nextConfig.model).toBe('go-model');
+
+    const second = await provider.runQuery(nextConfig);
+    expect(second.content).toBe('<observations/>');
+    expect(provider.calls).toHaveLength(3);
+    expect(provider.calls[2]).toEqual({
+      url: 'https://secondary.example/v1/chat/completions',
+      model: 'go-model',
+      key: 'sk-secondary',
+    });
   });
 });

@@ -14,6 +14,7 @@ import {
   createPostgresStorageRepositories,
   type PostgresStorageRepositories,
 } from '../../src/storage/postgres/index.js';
+import { restoreEnv } from '../helpers/restore-env.js';
 import { createIsolatedSchema, poolForSchema, quoteIdentifier } from '../sdk/pg-isolation.js';
 
 // Phase 12 — `claude-mem server jobs` operator console. Uses the
@@ -70,7 +71,7 @@ describe('Phase 12 — server jobs CLI', () => {
     consoleLogSpy.mockRestore();
     consoleErrSpy.mockRestore();
     exitSpy.mockRestore();
-    process.env = { ...originalEnv };
+    restoreEnv(originalEnv);
     mock.restore();
   });
 
@@ -366,7 +367,7 @@ describe('server jobs CLI — state changed after the status check', () => {
   afterEach(async () => {
     __clearServerJobsTestSeams();
     spies.forEach(spy => spy.mockRestore());
-    process.env = { ...originalEnv };
+    restoreEnv(originalEnv);
     try { await pool.query(`DROP SCHEMA IF EXISTS ${quoteIdentifier(schema)} CASCADE`); }
     finally { await pool.end(); }
   });

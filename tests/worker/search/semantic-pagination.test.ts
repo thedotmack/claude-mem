@@ -148,6 +148,31 @@ describe('semantic memory pagination', () => {
       .rejects.toMatchObject({ code: 'MEANING_SEARCH_UNAVAILABLE', statusCode: 503 });
   });
 
+  it('rechecks a same-prompt summary moved to another branch during vector search', async () => {
+    const { vectors, orchestrator } = fixture({ count: 3 });
+    const hidden = 'b'.repeat(40);
+    const branchScope = { repoRoot: '/repo', branch: 'main', headSha: 'a'.repeat(40), hiddenCommitShas: [hidden] };
+    const move = (prompt: number) => store.storeObservations('memory', 'auth-service', [], {
+      request: 'Feature follow-up', investigated: '', learned: '', completed: '', next_steps: '', notes: null,
+    }, prompt, 0, undefined, undefined, { summaryGitHead: { branch: 'feature', commitSha: hidden } });
+    // The scope already excludes this commit. A later stop moves another
+    // summary onto it without changing the id that the vector index ranked.
+    move(3);
+    const search = vectors.searchByMeaning;
+    vectors.searchByMeaning = async (...args) => {
+      const hits = await search(...args);
+      expect(hits.map(hit => hit.id)).toEqual([1, 2]);
+      expect(move(1).summaryId).toBe(1);
+      return hits;
+    };
+    const options = { query: 'Authentication', searchType: 'sessions' as const, orderBy: 'relevance' as const };
+    const scoped = await orchestrator.searchVector({ ...options, branchScope });
+    expect(scoped.results.sessions.map(row => row.id)).toEqual([2]);
+    vectors.searchByMeaning = search;
+    const unscoped = await orchestrator.searchVector(options);
+    expect(unscoped.results.sessions.map(row => row.id)).toEqual([1, 2, 3]);
+  });
+
   it('rechecks the summary file predicate after the asynchronous vector read', async () => {
     const { vectors, orchestrator } = fixture({ count: 2 });
     store.db.run(`UPDATE session_summaries SET files_read = '["src/auth.ts"]'`);

@@ -1,8 +1,9 @@
 
-import { readFileSync, existsSync, readdirSync } from 'fs';
+import { existsSync, readdirSync } from 'fs';
 import { join, resolve } from 'path';
 import type { ModeConfig, ObservationType } from './types.js';
 import { logger } from '../../utils/logger.js';
+import { readJsonFileWithBom } from '../../shared/atomic-json.js';
 import { getPackageRoot, paths } from '../../shared/paths.js';
 import { validateMode, isValidModeId } from './mode-validation.js';
 import { conversationObservationType } from '../../shared/conversation-observation-types.js';
@@ -128,8 +129,7 @@ export class ModeManager {
     }
 
     try {
-      const jsonContent = readFileSync(modePath, 'utf-8');
-      return { mode: JSON.parse(jsonContent), path: modePath };
+      return { mode: readJsonFileWithBom<ModeConfig>(modePath), path: modePath };
     } catch (error) {
       throw new InvalidModeError(`Could not load mode file ${modePath}: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -162,6 +162,17 @@ export class ModeManager {
     }
     mode.id = modeId;
     return mode;
+  }
+
+  /** The standalone MCP server needs the global language without activating a mode. */
+  languageForMode(modeId: string): string | undefined {
+    if (!isValidModeId(modeId)) return undefined;
+    try {
+      return this.buildMode(modeId).language;
+    } catch {
+      // Missing or malformed mode files must not prevent the server from starting.
+      return undefined;
+    }
   }
 
   loadMode(modeId: string): ModeConfig {
@@ -274,7 +285,7 @@ export class ModeManager {
         const id = file.slice(0, -'.json'.length);
         if (found.has(id) || !isValidModeId(id)) continue;
         try {
-          const raw = JSON.parse(readFileSync(join(dir, file), 'utf-8'));
+          const raw = readJsonFileWithBom<Partial<ModeConfig> | null>(join(dir, file));
           found.set(id, {
             id,
             name: typeof raw?.name === 'string' ? raw.name : id,

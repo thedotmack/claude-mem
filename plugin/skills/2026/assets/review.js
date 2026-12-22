@@ -1,12 +1,27 @@
 (() => {
   'use strict';
+  // No sink in the saved file. The live receiver accepts only named actions,
+  // never a report, URL, source text, image, selection, or account state.
+  const receiver = document.querySelector('meta[name="local-actions"]');
+  const local = receiver?.content;
+  const expires = Number(receiver?.dataset.until);
+  const reported = new Set();
+  function live() {
+    return local && Date.now() < expires && v.total && !data.sample && navigator.doNotTrack !== '1';
+  }
+  function countAction(name) {
+    if (!live() || reported.has(name)) return;
+    reported.add(name);
+    try {
+      fetch(local + '/' + name, {method: 'POST', mode: 'cors', credentials: 'omit',
+        referrerPolicy: 'no-referrer', redirect: 'error', keepalive: true}).catch(() => {});
+    } catch { /* Analytics cannot block a user action. */ }
+  }
   const el = (id) => document.getElementById(id);
   const data = JSON.parse(
     new TextDecoder().decode(Uint8Array.from(atob(el('data').textContent), (c) => c.charCodeAt(0))),
   );
   const n = (x) => x.toLocaleString('en-US');
-  const pct = (num, den) =>
-    den ? ((100 * num) / den).toLocaleString('en-US', { maximumFractionDigits: 1 }) + '%' : '—';
   const plural = (num, single, more = single + 's') => n(num) + ' ' + (num === 1 ? single : more);
   const date = (day, long = false) =>
     new Date(day + 'T12:00:00Z').toLocaleDateString('en-US', {
@@ -14,53 +29,10 @@
       month: long ? 'long' : 'short',
       day: 'numeric',
     });
-  const month = (mo) => new Date(mo + '-01T12:00:00Z').toLocaleDateString('en-US', { timeZone: 'UTC', month: 'long' });
   const dayRange = (from, to) => (from === to ? date(from) : date(from) + ' – ' + date(to));
-  function localAt(t, time = false) {
-    try {
-      return new Date(t).toLocaleString('en-US', {
-        timeZone: data.zone,
-        month: 'short',
-        day: 'numeric',
-        year: 'numeric',
-        ...(time ? { hour: 'numeric', minute: '2-digit', second: '2-digit', timeZoneName: 'short' } : {}),
-      });
-    } catch {
-      return new Date(t).toISOString();
-    }
-  }
-  const cutoff = localAt(Date.parse(data.endExclusive) - 1);
-  const names = {
-    discovery: 'Discoveries',
-    feature: 'Features',
-    bugfix: 'Bug fixes',
-    refactor: 'Refactors',
-    decision: 'Decisions',
-    change: 'Changes',
-  };
-  const singular = {
-    discovery: 'Discovery',
-    feature: 'Feature',
-    bugfix: 'Bug fix',
-    refactor: 'Refactor',
-    decision: 'Decision',
-    change: 'Change',
-  };
-  const s = data.scope;
-  let agents = true,
-    temp = false;
-  let v,
-    film,
-    panel = '';
-  const selected = () => data.views[temp ? (agents ? 'all' : 'untaggedAll') : agents ? 'standard' : 'untagged'];
-  const scopeText = () =>
-    (agents ? 'Agent tags included' : 'Agent tags excluded') +
-    ' · ' +
-    (temp ? 'Temp folders included' : 'Temp folders excluded');
+  const v = data.views.standard;
+  let film;
   const action = (key, text, extra = '') => `<button class="action ${extra}" data-action="${key}">${text}</button>`;
-  const rows = (items) =>
-    items.map(([label, x]) => `<div class="pair"><span>${label}</span><strong>${x}</strong></div>`).join('');
-
   const player = el('player'),
     stage = el('stage'),
     dialog = el('details'),
@@ -82,21 +54,6 @@
     return { film: first.name + ' · ' + count, detail: count + ' came from <strong>' + first.name + '</strong>.' };
   }
 
-  function toolBreakdown() {
-    if (!v.tools.length) return '';
-    let sessions = v.sessions, memories = v.total;
-    const line = (label, count, saved) => [label, plural(count, 'session') + ' · ' + plural(saved, 'memory', 'memories')];
-    const list = v.tools.map((tool) => {
-      sessions -= tool.sessions;
-      memories -= tool.memories;
-      return line(tool.name, tool.sessions, tool.memories);
-    });
-    if (sessions) list.push(line('Other or unknown', sessions, memories));
-    return `<details id="tool-mix"><summary>Your AI tools</summary>
-      <p>Each session counts once under its saved tool label. Older sessions can carry a default label. These counts measure recorded sessions. Tool names stay off your cards.</p>
-      ${rows(list)}</details>`;
-  }
-
   function comparison() {
     const { weekdays, weekends, from, to } = v.story.weekend;
     return dayRange(from, to) + ' · ' + n(weekdays) + ' weekday memories and ' + n(weekends) + ' weekend memories.';
@@ -105,7 +62,6 @@
     return [v.story.label + '.', v.story.line, v.story.proof, v.story.weekend ? comparison() : ''].join(' ').trim();
   }
 
-  // Explicit allowlist. The title opt-in only affects the private details panel.
   // No card or film gets a reference to account state or a saved title.
   function project(view) {
     const { total, active, sessions, counts, first, last, peak, streak, months, days } = view;
@@ -126,7 +82,7 @@
       kind: view.style?.kind ?? firstKind,
       hasStyle: !!view.style,
       sample: data.sample,
-      scope: data.sample ? 'SAMPLE' : !agents || temp ? 'FILTERED' : 'LOCAL',
+      scope: data.sample ? 'SAMPLE' : 'LOCAL',
       days: days.map((d) => d.count),
       dayLabels: days.map((d) => date(d.date).toUpperCase()),
       months: Array.from({ length: 12 }, (_, i) => months['2026-' + String(i + 1).padStart(2, '0')] ?? 0),
@@ -134,46 +90,55 @@
     };
   }
 
-  function score(trial) {
+  function score() {
     const days = plural(v.active, 'active day');
     const sessions = plural(v.sessions, 'session');
-    if (trial) return days + ' · ' + (v.tools.length ? plural(v.tools.length, 'AI tool') : sessions);
     return plural(v.total, 'memory', 'memories') + ' · ' + days + (v.tools.length > 1 ? '' : '<span> · ' + sessions + '</span>');
   }
 
   function draw() {
-    v = selected();
     const deck = el('deck'),
       story = el('story');
     deck.replaceChildren();
     deck.hidden = !v.total;
     if (!v.total) {
       film = null;
-      const message = s.included
-        ? 'Check your filters to include more of your saved history.'
-        : data.closed
-          ? 'There are no eligible memories from 2026 on this computer. Check the active profile and the counting rules.'
-          : 'Start a fresh Claude-Mem session and work through a question. Once a memory is saved here, run /2026 again.';
+      const message = data.closed
+        ? 'Check that you’re using the profile you worked in during 2026.'
+        : 'Start a Claude-Mem session and work through a question. Once a memory is saved here, run /2026 again.';
       story.innerHTML = `<div class="label mono">Claude-Mem /2026</div>
-      <h1>No memories in this view.</h1><p>${message}</p>
-      ${action('counts', 'See what counted', 'secondary')}`;
+      <h1>No memories to recap.</h1><p>${message}</p>`;
       return;
     }
     const discovery = toolLine(v);
     film = makeFilm(project(v), el('mark'), el('word'), discovery?.film);
     deck.append(...film.cards);
     const summary = [plural(v.total, 'memory', 'memories'), plural(v.active, 'active day'), plural(v.sessions, 'session')].join(' · ');
-    const trial = !dismissed && !data.sample && data.cloud === 'offer';
-    const cloud = dismissed ? '' : cloudJourney(data.cloud, data.sample, v.tools, v.total);
+    const trial = !dismissed && !data.sample && ['offer', 'options'].includes(data.cloud);
+    const cloud = dismissed ? '' : cloudJourney(data.cloud, data.sample, v.tools, data.fromPanel);
     story.innerHTML = `<div class="label mono">${data.sample ? 'SAMPLE · ' : ''}Year in Review /2026</div>
     <h1>I remember.</h1>
-    <p class="score">${score(trial)}</p>
+    <p class="score">${score()}</p>
     <p class="identity">${discovery?.detail ?? '<strong>' + v.story.label + '.</strong> ' + v.story.proof}</p>
     ${trial ? cloud : ''}
-    <div class="actions"><div id="featured"></div>${action('export', 'More cards', 'quiet')}${action('replay', 'Replay', 'quiet')}</div>
-    <p id="share-note" role="status"></p>
+    <div class="actions recap-actions">${action('export', 'Share My Card', trial ? 'secondary' : 'primary')}</div>
     ${trial ? '' : cloud}`;
-    imageActions(film.cards[0], 'identity-portrait', el('featured'), el('share-note'), true);
+    const row = story.querySelector('.recap-actions');
+    row.querySelector('button').setAttribute('aria-haspopup', 'dialog');
+    if (!data.sample && data.post && Date.now() < data.postExpiry) {
+      const thanks = document.createElement('p');
+      thanks.className = 'repost-note';
+      thanks.textContent = 'Claude-Mem is open source. If it helped you this year, a repost helps another builder find it. 🧡';
+      row.before(thanks);
+      const support = document.createElement('a');
+      support.className = 'action support-post ' + (trial ? 'secondary' : 'primary');
+      support.textContent = 'Repost on X ↗';
+      support.href = data.post;
+      support.target = '_blank';
+      support.rel = 'noopener noreferrer';
+      support.title = 'Open the Claude-Mem launch post on X. Reposting is optional.';
+      row.append(support);
+    }
     el('film').setAttribute(
       'aria-label',
       `It started with ${kinds[v.moments[0].kind][0].toLowerCase()} on ${date(v.first, true)}. ${summary}. ${discovery ? discovery.film + '. ' : ''}${cardDescription()}`,
@@ -185,11 +150,81 @@
     elapsed = 0,
     lastTick = null,
     paused = false;
+
+  // A saved file, a hidden tab and a player that never painted aren't
+  // evidence of an open. Observe only the live preview's current screen.
+  let exposure, expiry;
+  function stopWatching() {
+    exposure?.disconnect();
+    exposure = undefined;
+    stage.removeEventListener('animationend', recheckReveal);
+    stage.removeEventListener('animationcancel', recheckReveal);
+    clearTimeout(expiry);
+  }
+  function recheckReveal(event) {
+    // The deck and Cloud Sync button may intersect while their entrance
+    // animations still have zero opacity. Opacity changes alone don't
+    // trigger IntersectionObserver.
+    if (event.animationName === 'reveal') watchRecap();
+  }
+  function canReport() {
+    return live() && !document.hidden && document.visibilityState === 'visible' && !dialog.open;
+  }
+  function visibleNow(target) {
+    if (!target.isConnected || target.closest('[hidden]') ||
+        target.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) === false) return false;
+    const reveal = target.closest('#deck, .carry');
+    if (reveal && Number(getComputedStyle(reveal).opacity) === 0) return false;
+    // A queued intersection can be stale after a scroll, resize or reflow.
+    const box = target.getBoundingClientRect();
+    const { offsetLeft = 0, offsetTop = 0, width: w = innerWidth, height: h = innerHeight } = window.visualViewport || {};
+    const width = Math.min(offsetLeft + w, box.right) - Math.max(offsetLeft, box.left);
+    const height = Math.min(offsetTop + h, box.bottom) - Math.max(offsetTop, box.top);
+    return width > 0 && height > 0 && width * height >= box.width * box.height * 0.5;
+  }
+  function watchRecap() {
+    stopWatching();
+    if (!canReport() || typeof IntersectionObserver !== 'function') return;
+    const targets = new Map();
+    function watch(target, name) {
+      if (target && !reported.has(name)) targets.set(target, name);
+    }
+    if (!player.hidden) watch(el('film'), 'recap_opened');
+    else if (!stage.hidden) {
+      watch(stage.querySelector('.score'), 'recap_opened');
+      watch(stage.querySelector('#deck canvas'), 'cards_seen');
+      watch(stage.querySelector('[data-cloud="handoff"]'), 'cloud_cta_seen');
+    }
+    if (!targets.size) return;
+    const observer = exposure = new IntersectionObserver(entries => {
+      // Let the browser paint, then reconfirm the same screen and geometry.
+      requestAnimationFrame(() => {
+        if (observer !== exposure || !canReport()) return;
+        for (const { target, isIntersecting, intersectionRatio } of entries) {
+          if (!isIntersecting || intersectionRatio < 0.5 || !visibleNow(target)) continue;
+          const name = targets.get(target);
+          if (name === 'cards_seen') countAction('recap_opened');
+          countAction(name);
+          if (name === 'cloud_cta_seen' && data.cloud === 'offer') countAction('trial_offer_seen');
+          observer.unobserve(target);
+        }
+        if ([...targets.values()].every(name => reported.has(name))) stopWatching();
+      });
+    }, { threshold: 0.5 });
+    for (const target of targets.keys()) observer.observe(target);
+    if (!stage.hidden && !motion.matches) {
+      stage.addEventListener('animationend', recheckReveal);
+      stage.addEventListener('animationcancel', recheckReveal);
+    }
+    expiry = setTimeout(stopWatching, expires - Date.now());
+  }
+
   function present() {
     cancelAnimationFrame(frame);
     const focus = player.contains(document.activeElement);
     player.hidden = true;
     stage.hidden = false;
+    watchRecap();
     if (focus) el('scene').focus({ preventScroll: true });
     if (v.total) el('live').textContent = cardDescription();
   }
@@ -214,6 +249,7 @@
     if (lastTick !== null) elapsed += (now - lastTick) / 1000;
     lastTick = now;
     if (elapsed >= duration) {
+      countAction('film_finished');
       present();
       return;
     }
@@ -238,6 +274,7 @@
     el('pause').textContent = 'Pause';
     el('live').textContent = '';
     paint();
+    watchRecap();
     resume();
   }
   el('pause').onclick = () => {
@@ -246,9 +283,10 @@
     resume();
   };
   el('skip').onclick = present;
-  document.addEventListener('visibilitychange', resume);
+  document.addEventListener('visibilitychange', () => { resume(); watchRecap(); });
   addEventListener('resize', () => {
     if (!player.hidden) paint();
+    watchRecap();
   });
   motion.addEventListener('change', () => {
     if (motion.matches && !player.hidden) present();
@@ -263,164 +301,47 @@
   });
 
   stage.addEventListener('click', (event) => {
+    if (event.target.closest('.support-post')) countAction('support_x');
+    if (event.target.closest('[data-cloud="handoff"]')) {
+      countAction('cloud_clicked');
+      if (data.cloud === 'offer') countAction('trial_offer_clicked');
+    }
     if (event.target.closest('[data-cloud="decline"]')) {
       dismissed = true;
-      // Preserve the prepared PNG and any fallback after a denied share.
       el('story').querySelector('.carry').remove();
-      el('story').querySelector('.score').innerHTML = score(false);
-      const featured = el('featured').firstElementChild;
-      featured?.classList.replace('secondary', 'primary');
-      featured?.focus({ preventScroll: true });
+      watchRecap();
+      const row = el('story').querySelector('.recap-actions');
+      for (const item of row.children) item.classList.replace('secondary', 'primary');
+      row.querySelector('button').focus({ preventScroll: true });
       return;
     }
-    switch (event.target.closest('[data-action]')?.dataset.action) {
-      case 'export':
-        openExport();
-        break;
-      case 'counts':
-        openCounts();
-        break;
-      case 'replay':
-        play();
-        el('pause').focus({ preventScroll: true });
-        break;
+    if (event.target.closest('[data-action=export]')) {
+      openExport();
+      countAction('picker_opened');
     }
   });
 
-  function filter(id, title, on, description) {
-    return `<label class="filter"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}>
- <span>${title}<small>${description}</small></span></label>`;
-  }
-  function breakdown() {
-    const base = temp ? data.views.all : data.views.standard;
-    const line = (name, x) => (x ? [name, '−' + n(x)] : null);
-    const excluded = [
-      line('Unmatched sessions', s.unmatched),
-      line('Manual save channel', s.manual),
-      line('Imported or unclear origin', s.imported),
-      line('Unsupported or sensitive types', s.other),
-      line('Ambiguous prompt matches', s.ambiguous),
-      line('No eligible prompt link', s.unlinked),
-      line('Opening this review', s.recap),
-    ].filter(Boolean);
-    const selectedRows = [
-      ['Prompt-linked memories', n(s.included)],
-      !temp && line('Temporary folders', s.temporary),
-      !agents && line('Agent tags', base.tagged),
-    ].filter(Boolean);
-    const sum = `<div class="math">${rows([['Local records', n(s.local)], ...excluded])}
- <div class="subtotal">${rows(selectedRows)}</div>
- <div class="answer">${rows([['In this review', n(v.total)]])}</div></div>`;
-    const periods = v.total
-      ? `<p>Records in this view run from <strong>${dayRange(v.first, v.last)}</strong>. Earlier or missing dates can reflect gaps in history.</p>`
-      : '';
-    const tags = base.memoryTags + base.promptTags - base.tagged;
-    const titleNotice = data.titles
-      ? 'This file includes selected local titles. Keep the HTML private.'
-      : 'This file contains dates, categories and aggregate counts. It contains no titles or prompts.';
-    return `<p class="intro-note">${data.closed ? '2026' : 'Jan 1 through ' + cutoff} · ${data.zone.replaceAll('_', ' ')}<br>Local records retained when this review was made.</p>
-  <div class="filters">
-  ${filter('agents', 'Include agent tags', agents, plural(base.tagged, 'memory', 'memories') + ' tagged on the record or prompt. Missing tags can still include automation.')}
-  ${filter('temp', 'Include temporary folders', temp, plural(s.temporary, 'linked memory', 'linked memories') + ' in known temp locations, including this system’s temporary directory. These can include tests or real work.')}
-  </div>
-  <div aria-live="polite">${sum}</div>${periods}
-  ${
-    v.total
-      ? `${toolBreakdown()}
-  <details><summary>Your memory mix</summary>${categoryList()}</details>
-  <details><summary>First and last memories</summary><div id="moments"></div></details>
-  <details><summary>Daily counts</summary>${daysList()}</details>`
-      : ''
-  }
-  <details><summary>How the counts work</summary>
-  <p>One memory means one retained observation in a supported category. Records must match a unique local prompt by session and turn. Both timestamps must fall in the year up to the cutoff, with the prompt first or simultaneous. The count skips memories generated by the /2026 command itself.</p>
-  <p>Synced-in records, sessions marked private and deleted history are outside the starting count. Manual saves and transcript imports stay separate. A local prompt still counts when you approve it for Cloud Sync. In a resumed session, both the prompt and the memory must be newer than the deletion.</p>
-  <p>One prompt can produce several memories. Sessions are distinct local session IDs with qualifying records. Each session and prompt number pair counts once. Counts measure stored activity and do not establish productive time or completed tasks.</p>
-  <p>${n(base.memoryTags)} memory tags + ${n(base.promptTags)} prompt tags − ${n(tags)} overlaps = ${n(base.tagged)} tagged records in ${temp ? 'all folders' : 'the selected folders'}. A tag means a nonempty agent ID or type on the memory, or an agent ID on its prompt. A main-thread prompt alone does not count as tagged.</p>
-  <p>A day counts once if it contains a qualifying record. A streak spans consecutive calendar dates. The earliest streak wins ties. The review uses the generating device’s time zone, including daylight saving changes.</p>
-  ${v.story?.weekend ? `<p>${comparison()} The comparison uses the last three complete Monday–Sunday weeks. All 21 days have records. The smaller total is at least 95% of the larger. Excluding agent tags, each side still has at least 45% of the memories.</p>` : ''}
-  <p>For a recurring peak, the same day of the week must lead each of the last three complete weeks, even without agent tags. Each week needs at least four active days. A day with discoveries and decisions counts once if both categories appear that day.</p>
-  <p>Exact end, excluded <strong>${localAt(data.endExclusive, true)}</strong>. A later run can change when history is added or removed.</p></details>
-  <details><summary>Why some stats are missing</summary>
-  <p>This archive cannot establish a global rank, an invoice difference, hours saved or a complete list of memories recalled. None of those claims is inferred from record volume.</p>
-  <p>${titleNotice} No report data is sent to a server. Saving a card creates a separate PNG on this device.</p></details>
-  <div class="fine">Counting rule · ${data.version}</div>`;
-  }
-  function daysList() {
-    return (
-      `<p>${plural(v.total, 'memory', 'memories')} across ${plural(v.active, 'active day')}.</p>` +
-      Object.entries(v.months)
-        .map(
-          ([mo, total]) =>
-            `<h3>${month(mo)} · ${n(total)}</h3>${v.days
-              .filter((d) => d.date.startsWith(mo))
-              .map(
-                (d) => `<div class="day-row">
-  <span>${date(d.date)}</span><div><i style="width:${(100 * d.count) / v.peak.count}%"></i></div><b>${n(d.count)}</b></div>`,
-              )
-              .join('')}`,
-        )
-        .join('') +
-      `<p class="fine">Only dates with qualifying records appear. ${scopeText()}.</p>`
-    );
-  }
-  function categoryList() {
-    const sorted = Object.entries(v.counts)
-      .map(([k, count]) => ({ k, count }))
-      .sort((a, b) => b.count - a.count);
-    return `<p>${v.style ? '“' + v.style.label + '” is a nickname for the leading memory category. It says how Claude-Mem labeled the records.' : 'This review uses category counts alone.'}</p>
- <table><thead><tr><th>Category</th><th>Records</th><th>Days led</th><th>Sessions led</th></tr></thead><tbody>
- ${sorted.map((x) => `<tr><td>${names[x.k]}</td><td>${n(x.count)}</td><td>${n(v.dayLeads[x.k])}</td><td>${n(v.sessionLeads[x.k])}</td></tr>`).join('')}
- <tr><td>Tied</td><td></td><td>${n(v.dayLeads.tie)}</td><td>${n(v.sessionLeads.tie)}</td></tr>
- <tr><th>Total</th><th>${n(v.total)}</th><th>${n(v.active)}</th><th>${n(v.sessions)}</th></tr>
- </tbody></table>
- <p>Each day and each session gives one vote to its most frequent category. Ties never earn a win. Tied sessions stay in the denominator and give no category a vote. This gives shorter sessions the same weight as longer ones.</p>
- <p>Nicknames require at least 10 records, 3 recorded days and 5 sessions. The same category must lead by at least 5 percentage points in both counts, with more session wins than ties. This describes the recorded mix alone.</p>
- ${v.sessions > 8 ? `<p>The eight largest sessions contain ${n(v.top8)} records (${pct(v.top8, v.total)} of the total).</p>` : ''}
- <p class="fine">${scopeText()}.</p>`;
-  }
-
   function show(key, title, html) {
-    panel = key;
     dialog.dataset.panel = key;
     el('detailTitle').textContent = title;
     notes.innerHTML = html;
     if (!dialog.open) dialog.showModal();
+    stopWatching();
     dialog.scrollTop = 0;
     el('detailTitle').focus({ preventScroll: true });
   }
-  function openCounts() {
-    show('counts', 'What counted', breakdown());
-    for (const entry of v.moments) {
-      const p = document.createElement('p');
-      p.textContent = [entry.label, date(entry.day), singular[entry.kind], entry.title].filter(Boolean).join(' · ');
-      el('moments').append(p);
-    }
-  }
-  el('info').onclick = openCounts;
   el('close').onclick = () => dialog.close();
   dialog.addEventListener('close', () => {
     if (dialog.open) return;
-    panel = '';
     notes.replaceChildren();
     delete dialog.dataset.panel;
+    watchRecap();
   });
   dialog.addEventListener('click', (e) => {
     if (e.target !== dialog) return;
     const r = dialog.getBoundingClientRect();
     if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) dialog.close();
   });
-  notes.addEventListener('change', (e) => {
-    if (panel !== 'counts') return;
-    const id = e.target.id;
-    if (id === 'agents') agents = e.target.checked;
-    else if (id === 'temp') temp = e.target.checked;
-    else return;
-    draw();
-    openCounts();
-    el(id).focus({ preventScroll: true });
-  });
-
   const cards = ['identity', 'run', 'year'];
   let card = 'identity',
     format = 'portrait';
@@ -431,7 +352,7 @@
       entries.map(([value, label]) => `<button data-${name}="${value}">${label}</button>`).join('');
     show(
       'export',
-      'Share my card',
+      'Share My Card',
       `
     <div class="choices" role="group" aria-label="Card">
       ${tabs('card', [
@@ -447,7 +368,8 @@
       ])}
     </div>
     <div id="image-preview"></div>
-    <p class="fine">Only the image you see here. No prompts, saved titles or account details.</p>`,
+    <div id="suggested-caption"></div>
+    <p class="fine">Share sends only the image. Draft on X opens the caption above. Attach the saved PNG before posting.</p>`,
     );
     preview();
   }
@@ -481,19 +403,71 @@
     actions.className = 'actions';
     const note = document.createElement('span');
     note.setAttribute('role', 'status');
+    note.id = 'share-note';
     note.className = 'fine';
     box.append(preview, actions, note);
-    imageActions(preview, card + '-' + format, actions, note, false);
+    imageActions(preview, card + '-' + format, actions, note);
+    captionForCard(project(v), card);
+  }
+
+  // Use the same public fields as the artwork. The link is always the public
+  // landing page, never the private report, a referral or an account link.
+  function captionForCard(view, kind) {
+    const line = {
+      identity: view.hasStyle
+        ? 'I’m ' + view.hero.label + '. ' + plural(view.total, 'memory', 'memories') + ' in 2026. What did you build?'
+        : 'My 2026 in code, remembered. What does your card say?',
+      run: view.streak.length > 1
+        ? 'My longest Claude-Mem streak was ' + plural(view.streak.length, 'day') + '. What was yours?'
+        : 'My busiest day had ' + plural(view.peak.count, 'memory', 'memories') + '. What was yours?',
+      year: plural(view.active, 'active day') + '. ' + plural(view.total, 'memory', 'memories') + '. One year with Claude-Mem. Can you beat that?',
+    };
+    const caption = document.createElement('p');
+    caption.id = 'card-caption';
+    const lead = view.sample ? 'What would your Claude-Mem Wrapped card say?'
+      : line[kind];
+    caption.textContent = lead + '\nhttps://cmem.ai/2026';
+    const copy = document.createElement('button');
+    copy.className = 'quiet';
+    copy.textContent = 'Copy caption and link';
+    copy.setAttribute('aria-describedby', caption.id);
+    const status = document.createElement('span');
+    status.className = 'fine';
+    status.setAttribute('role', 'status');
+    copy.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(caption.textContent);
+        status.textContent = 'Caption copied.';
+      } catch {
+        if (!caption.isConnected) return;
+        window.getSelection()?.selectAllChildren(caption);
+        status.textContent = 'Copy the selected caption manually.';
+      }
+    };
+    const box = el('suggested-caption');
+    box.replaceChildren(caption, copy, status);
+    if (!view.sample) {
+      const draft = document.createElement('button');
+      draft.className = 'quiet';
+      draft.textContent = 'Draft on X ↗';
+      draft.setAttribute('aria-describedby', caption.id);
+      draft.onclick = () => {
+        // Only an explicit click sends the visible public caption to X.
+        window.open('https://x.com/intent/tweet?text=' + encodeURIComponent(caption.textContent),
+          '_blank', 'noopener,noreferrer');
+        countAction('x_draft_clicked');
+      };
+      box.insertBefore(draft, status);
+    }
   }
 
   // Prepare the exact visible PNG before the click. Web Share and clipboard
   // writes must start inside the gesture, even when reduced motion skips the film.
-  function imageActions(canvas, id, actions, note, featured) {
+  function imageActions(canvas, id, actions, note) {
     const link = document.createElement('a');
-    link.className = featured && el('story').querySelector('.trial-offer') ? 'action secondary' : 'action primary';
-    link.textContent = featured ? 'Save my card' : 'Save PNG';
+    link.className = 'action primary';
+    link.textContent = 'Save PNG';
     link.download = 'Claude-Mem-2026-' + id + '.png';
-    if (featured) link.dataset.action = 'featured';
     try {
       link.href = canvas.toDataURL('image/png');
       if (!link.href.startsWith('data:image/png;base64,')) throw Error('Missing PNG');
@@ -501,8 +475,9 @@
       note.textContent = 'This browser blocked PNG export. Try opening the file in a current browser.';
       return;
     }
+    link.addEventListener('click', () => countAction('download_clicked'));
     actions.append(link);
-    const copy = featured && navigator.clipboard?.write && typeof ClipboardItem !== 'undefined';
+    const copy = navigator.clipboard?.write && typeof ClipboardItem !== 'undefined';
     const share = navigator.share && navigator.canShare;
     if (!share && !copy) return;
 
@@ -525,37 +500,32 @@
     if (!native && !copy) return;
     const button = document.createElement('button');
     button.className = link.className;
-    button.textContent = native ? (featured ? 'Share my card' : 'Share image') : 'Copy my card';
-    button.dataset.action = featured ? 'featured' : 'share';
+    button.textContent = native ? 'Share image' : 'Copy my card';
+    button.dataset.action = 'share';
     button.onclick = async () => {
       button.disabled = true;
       note.textContent = '';
       try {
-        if (native) await navigator.share(payload);
+        if (native) { await navigator.share(payload); countAction('share_completed'); }
         else {
           await navigator.clipboard.write([new ClipboardItem({ 'image/png': file })]);
+          countAction('image_copied');
           note.textContent = 'Card copied. Paste it into a post or chat.';
         }
       } catch (error) {
         if (native && error?.name === 'AbortError') return;
-        if (featured) {
-          link.className = button.className;
-          button.replaceWith(link);
-          link.focus({ preventScroll: true });
-          note.textContent = (native ? 'Sharing' : 'Copying') + ' is unavailable. Save your card as a PNG instead.';
-        } else note.textContent = 'Sharing is unavailable. Use Save PNG to keep a local copy.';
+        button.remove();
+        link.className = 'action primary';
+        link.focus({ preventScroll: true });
+        note.textContent = (native ? 'Sharing' : 'Copying') + ' is unavailable. Use Save PNG to keep a local copy.';
       } finally {
         button.disabled = false;
       }
     };
-    if (featured) link.replaceWith(button);
-    else {
-      link.className = 'action quiet';
-      actions.prepend(button);
-    }
+    link.className = 'action quiet';
+    actions.prepend(button);
   }
   notes.addEventListener('click', (event) => {
-    if (panel !== 'export') return;
     const button = event.target.closest('[data-card],[data-format]');
     if (!button) return;
     if (button.dataset.card) card = button.dataset.card;
@@ -580,6 +550,6 @@
     stage.hidden = true;
     el('startup').hidden = false;
     el('startup').textContent =
-      'Your recap could not be drawn here. Open this private file in a current browser or run /2026 again.';
+      'Your recap could not be drawn here. Open this file in a current browser or run /2026 again.';
   });
 })();

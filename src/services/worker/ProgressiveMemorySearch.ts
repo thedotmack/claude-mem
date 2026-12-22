@@ -4,7 +4,10 @@ import type { SessionStore } from '../sqlite/SessionStore.js';
 import { SEARCH_CONSTANTS } from './search/types.js';
 import { logger } from '../../utils/logger.js';
 import { epochMs } from '../../shared/epoch-ms.js';
+import { UNSEGMENTED_SCRIPT } from '../../shared/search-terms.js';
 import { retainTextHeadTail } from '../../shared/text-truncation.js';
+
+const TITLE_TERM = /[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu;
 
 type StoredRow = {
   id: number; project: string; title?: string | null; request?: string | null;
@@ -37,7 +40,7 @@ export class ProgressiveMemorySearch {
         // before the index is cut to `limit` (#4865).
         const candidateLimit = Math.max(limit, SEARCH_CONSTANTS.KEYWORD_LEG_CANDIDATES);
         const result = await this.searchManager.search({ query, project, projects, limit: candidateLimit, format: 'json' });
-        const terms = [...new Set(query.normalize('NFC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])];
+        const terms = [...new Set(query.normalize('NFC').toLowerCase().match(TITLE_TERM) ?? [])];
         const categories: Array<[MemoryIndexRow['kind'], StoredRow[]]> = [
           ['observation', result.observations], ['summary', result.sessions], ['prompt', result.prompts],
         ];
@@ -48,8 +51,12 @@ export class ProgressiveMemorySearch {
         // fetch. Keep selectable memories ahead of them before truncation.
         return categories.flatMap(([kind, rows]) => rows.map((stored, position) => {
           const row = indexRow(stored, kind);
-          const titleWords = new Set(row.title.normalize('NFC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
-          const score = terms.filter(term => titleWords.has(term)).length;
+          // Count whole script terms before the cutoff, just as the detail selector does.
+          const title = row.title.normalize('NFC').toLowerCase();
+          const titleWords = new Set(title.match(TITLE_TERM) ?? []);
+          const score = terms.filter(term =>
+            UNSEGMENTED_SCRIPT.test(term) ? title.includes(term) : titleWords.has(term)
+          ).length;
           return { row, position, score, fetchableMatch: isMemoryDetailCandidate(row, query) };
         })).sort((a, b) => Number(b.fetchableMatch) - Number(a.fetchableMatch)
           || b.score - a.score || a.position - b.position)

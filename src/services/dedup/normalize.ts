@@ -52,6 +52,7 @@ export function exactTitleMatch(a: string | null | undefined, b: string | null |
         /[\p{L}\p{N}]/u.test(token) && (
           /[._@#=<>+~]/.test(token)
           || /[\p{L}\p{N}\p{M}]:+[\p{L}\p{N}\p{M}]/u.test(token)
+          || /^(?:-\d|--[\p{L}\p{N}])/u.test(token)
           || /^[a-z]:$/u.test(token)
         )
       ));

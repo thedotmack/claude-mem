@@ -6,6 +6,8 @@ import { Database } from 'bun:sqlite';
 import { setImmediate } from 'node:timers/promises';
 import { SettingsDefaultsManager, type SettingsDefaults } from '../../../src/shared/SettingsDefaultsManager.js';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
+import { readArchivedTurn, searchArchivedEvents } from '../../../src/services/sqlite/transcript-archive.js';
+import { keepTurnTranscript } from '../../../src/services/worker/transcript-capture.js';
 import { getTranscriptText, saveTranscriptText } from '../../../src/services/sqlite/transcript-segments.js';
 import { ingestSummarize, setIngestContext } from '../../../src/services/worker/http/shared.js';
 import { resetConversationObservationState } from '../../../src/services/worker/conversation-observation.js';
@@ -134,4 +136,83 @@ describe('summary ingest feeds Layer 3 and TITANS', () => {
     expect(getTranscriptText(store.db, sessionDbId, 1, 'assistant')).toBe('Released and tagged.');
     expect(observer).not.toHaveBeenCalled();
   });
+});
+
+describe('default transcript evidence at Stop', () => {
+  const address = () => ({ sessionDbId, promptNumber: 1, projects: ['layer3-project'] });
+  const read = () => readArchivedTurn(store.db, address());
+  const stop = (prompt = 'Ship it') => summarize({ transcriptTurn: { partial: false, events: [
+    { role: 'user', text: prompt },
+    { role: 'assistant', text: 'Checking the release.' },
+    { role: 'tool_use', toolName: 'Bash', toolUseId: 'first', text: '{"command":"deploy"}' },
+    { role: 'tool_result', toolName: 'Bash', toolUseId: 'first', text: 'timeout <private>hidden</private> on canary' },
+    { role: 'tool_use', toolName: 'Bash', toolUseId: 'retry', text: '{"command":"deploy --retry"}' },
+    { role: 'tool_result', toolName: 'Bash', toolUseId: 'retry', text: 'ok' },
+    { role: 'assistant', text: 'Released and tagged.' },
+  ] } });
+  function start(prompt = 'Ship it') {
+    store.saveUserPrompt(CONTENT, 1, prompt, sessionDbId);
+    keepTurnTranscript(store.db, settings, { ...address(), role: 'user', text: prompt });
+  }
+
+  it('finds an intermediate failure with zero saved observations and no additional inference', async () => {
+    start();
+    expect((await stop()).status).toBe('accepted');
+    await setImmediate();
+    expect(observer).toHaveBeenCalledTimes(1);
+    const page = read();
+    expect(page.partial).toBe(false);
+    expect(page.events).toHaveLength(7);
+    const hits = searchArchivedEvents(store.db, { projects: address().projects, query: 'why did the canary timeout?' });
+    expect(hits).toHaveLength(1);
+    expect(hits[0]).toMatchObject({ sequence: 4, role: 'tool_result', toolUseId: 'first', sourceObservationIds: [] });
+    expect(hits[0].excerpt).not.toContain('hidden');
+    expect(page.events[4].toolUseId).toBe('retry');
+  });
+
+  it('filters excluded calls and their results together', async () => {
+    settings.CLAUDE_MEM_SKIP_TOOLS = 'Bash';
+    start();
+    await stop();
+    expect(read().events.map(e => e.role)).toEqual(['user', 'assistant', 'assistant']);
+    expect(read().partial).toBe(true);
+  });
+
+  it('leaves session-memory files out, whether their path is relative or absolute', async () => {
+    start();
+    const readCall = (id: string, file_path: string) => [
+      { role: 'tool_use', toolName: 'Read', toolUseId: id, text: JSON.stringify({ file_path }) },
+      { role: 'tool_result', toolName: 'Read', toolUseId: id, text: 'contents of ' + file_path },
+    ];
+    await summarize({ transcriptTurn: { partial: false, events: [
+      { role: 'user', text: 'Ship it' },
+      ...readCall('relative', 'session-memory/foo.md'), ...readCall('absolute', '/home/me/session-memory/foo.md'),
+      ...readCall('source', 'src/session-memory.ts'),
+      { role: 'assistant', text: 'Released and tagged.' },
+    ] } });
+    expect(read().events.flatMap(e => e.toolUseId ?? [])).toEqual(['source', 'source']);
+    expect(read().partial).toBe(true);
+  });
+
+  it('keeps live fragments when the native prompt belongs to a different turn', async () => {
+    start();
+    await stop('Wrong turn');
+    expect(read().events.map(e => e.text)).toEqual(['Ship it', 'Released and tagged.']);
+    expect(read().partial).toBe(true);
+  });
+
+  it('discards private turns even when a native transcript is supplied', async () => {
+    start('');
+    expect(await stop()).toEqual({ status: 'skipped', reason: 'private' });
+    expect(read().events).toEqual([]);
+  });
+
+  for (const key of ['CLAUDE_MEM_TRANSCRIPT_SEGMENTS_ENABLED', 'CLAUDE_MEM_TRANSCRIPT_ARCHIVE_ENABLED'] as const) {
+    it('does not keep the full turn when ' + key + ' is off', async () => {
+      settings[key] = 'false';
+      start();
+      await stop();
+      expect(read().events).toEqual([]);
+    });
+  }
 });

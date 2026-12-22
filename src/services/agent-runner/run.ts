@@ -140,8 +140,8 @@ export interface AgentRunnerDependencies {
   buildEnv: (agent: TaskAgentId) => Promise<NodeJS.ProcessEnv>;
   /** Runtime platform, injectable so the Windows confinement gate is regression-testable. */
   platform: () => NodeJS.Platform;
-  /** The user's own OpenCode default model and custom providers, kept in an otherwise isolated run. */
-  opencodeUserConfig?: () => { model?: string; provider?: Record<string, unknown> };
+  /** The user's own OpenCode default model, small model and custom providers, kept in an otherwise isolated run. */
+  opencodeUserConfig?: () => { model?: string; smallModel?: string; provider?: Record<string, unknown> };
 }
 
 async function defaultEnv(agent: TaskAgentId): Promise<NodeJS.ProcessEnv> {
@@ -424,14 +424,18 @@ export function opencodeAnswer(stdout: string): string {
  * explicit `OPENCODE_CONFIG` replaces the global config outright rather than
  * merging with it, as this reader always did.
  */
-export function readOpenCodeUserConfig(): { model?: string; provider?: Record<string, unknown> } {
+export function readOpenCodeUserConfig(): { model?: string; smallModel?: string; provider?: Record<string, unknown> } {
   const configDir = join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'opencode');
-  const { model, provider } = readOpenCodeHostConfig({
+  const { model, smallModel, provider } = readOpenCodeHostConfig({
     configDir,
     includeProject: false,
     explicitConfigMode: 'replace',
   });
-  return { ...(model ? { model } : {}), ...(provider ? { provider } : {}) };
+  return {
+    ...(model ? { model } : {}),
+    ...(smallModel ? { smallModel } : {}),
+    ...(provider ? { provider } : {}),
+  };
 }
 
 /**
@@ -475,7 +479,8 @@ export function opencodeCliMajorVersion(versionOutput: string): 1 | 2 {
  */
 function opencodeRunArgs(majorVersion: 1 | 2, configHome: string, model: string | undefined): string[] {
   const isolation = majorVersion === 1 ? ['--pure', '--format', 'json', '--dir', configHome] : ['--standalone', '--format', 'json'];
-  return ['run', ...isolation, '--agent', OPENCODE_REFRESH_AGENT, ...(model ? ['--model', model] : [])];
+  // An untitled session costs one more model request, only to name it. The answer is all a step keeps.
+  return ['run', ...isolation, '--title', 'Claude-Mem', '--agent', OPENCODE_REFRESH_AGENT, ...(model ? ['--model', model] : [])];
 }
 
 /**
@@ -513,6 +518,7 @@ function opencodeAsk(agent: TaskAgent, _task: AgentTask, dependencies: AgentRunn
       // The owner's default model and providers survive; everything else below
       // is the run's own boundary and overrides what the user configured.
       ...(userConfig.model ? { model: userConfig.model } : {}),
+      ...(userConfig.smallModel ? { small_model: userConfig.smallModel } : {}),
       ...(userConfig.provider ? { provider: userConfig.provider } : {}),
       mcp: {},
       permission: { edit: 'deny', bash: 'deny', webfetch: 'deny', external_directory: 'deny' },

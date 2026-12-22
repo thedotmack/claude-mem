@@ -8,6 +8,7 @@ import {
   isoDay,
   MAX_REINFORCEMENT_HISTORY,
 } from '../src/services/reinforcement/strength.js';
+import { blendedScore } from '../src/services/reinforcement/rank.js';
 
 // Fixed "today" so the calibration points are deterministic.
 const TODAY = new Date('2026-06-17T12:00:00.000Z');
@@ -39,6 +40,27 @@ describe('parseReinforcementDates', () => {
       '2026-06-17',
       '2026-06-10',
     ]);
+  });
+  it('drops unparseable date strings instead of scoring them as reinforced today', () => {
+    expect(parseReinforcementDates('["2026-06-10","banana","2026-13-45","  "]')).toEqual([
+      '2026-06-10',
+    ]);
+  });
+  it('a garbage-only history scores exactly like no reinforcement', () => {
+    const created = TODAY.getTime() - 90 * 86_400_000;
+    const garbage = blendedScore(
+      { created_at_epoch: created, reinforcement_dates: '["banana"]' },
+      TODAY,
+      1,
+    );
+    const none = blendedScore({ created_at_epoch: created, reinforcement_dates: '[]' }, TODAY, 1);
+    const genuine30d = blendedScore(
+      { created_at_epoch: created, reinforcement_dates: JSON.stringify([iso(30)]) },
+      TODAY,
+      1,
+    );
+    expect(garbage).toBe(none);
+    expect(genuine30d).toBeGreaterThan(garbage);
   });
 });
 

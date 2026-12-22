@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it, mock } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test';
+import { ModeManager } from '../../src/services/domain/ModeManager.js';
 import { CodexProvider } from '../../src/services/worker/CodexProvider.js';
 import { SessionManager } from '../../src/services/worker/SessionManager.js';
 import { observationMetadata, boundObservationPrompt } from '../../src/services/worker/codex-observation-prompt.js';
@@ -8,6 +9,8 @@ import { ClassifiedProviderError } from '../../src/services/worker/provider-erro
 import { SettingsDefaultsManager } from '../../src/shared/SettingsDefaultsManager.js';
 import type { PendingMessage, PendingMessageWithId } from '../../src/services/worker-types.js';
 const originalLoad = SettingsDefaultsManager.loadFromFile;
+// Answering a batch reads the active mode, which another file in the same run may or may not have loaded.
+beforeEach(() => { ModeManager.getInstance().loadMode('code'); });
 afterEach(() => { SettingsDefaultsManager.loadFromFile = originalLoad; });
 function observation(m: PendingMessageWithId) {
   return { id: m._persistentId, tool_name: m.tool_name!, tool_input: JSON.stringify(m.tool_input),

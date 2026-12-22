@@ -3,7 +3,9 @@ import { ModeManager } from '../../src/services/domain/ModeManager.js';
 import { OpenAICompatibleProvider, type ProviderQueryResult } from '../../src/services/worker/OpenAICompatibleProvider.js';
 import { ClaudeProvider } from '../../src/services/worker/ClaudeProvider.js';
 import type { DatabaseManager } from '../../src/services/worker/DatabaseManager.js';
-import type { SessionManager } from '../../src/services/worker/SessionManager.js';
+import { ingestObservation, ingestSummarize, requireIngestContext, setIngestContext, type IngestContext } from '../../src/services/worker/http/shared.js';
+import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
+import { SessionManager } from '../../src/services/worker/SessionManager.js';
 import type { ActiveSession, ConversationMessage } from '../../src/services/worker-types.js';
 import { sessionDbWithoutMedia } from '../fixtures/worker/session-db-without-media.js';
 
@@ -86,9 +88,12 @@ class RecordingProvider extends OpenAICompatibleProvider<{ apiKey: string; model
     return new Error('missing key');
   }
 
+  onFirstRequest?: () => Promise<void>;
+
   protected async query(history: ConversationMessage[]): Promise<ProviderQueryResult> {
     const messages = this.conversationToOpenAIMessages(history);
     this.requests.push(messages);
+    if (this.requests.length === 1) await this.onFirstRequest?.();
     const last = history[history.length - 1].content;
     return { content: last.includes('<summary>') ? summaryXml : observationXml, tokensUsed: 10 };
   }
@@ -217,6 +222,78 @@ describe('a bare user prompt does not cost an observer call', () => {
     expect(userText(provider.requests[0])).not.toContain('<what_happened>');
     expect(session.conversationHistory.map(message => message.role)).toEqual(['user', 'assistant', 'user', 'assistant']);
   });
+
+  for (const transport of ['Claude SDK', 'HTTP']) {
+    it(`${transport} carries each follow-up on its first queued summary or tool call`, async () => {
+      const store = new SessionStore(':memory:');
+      const db = {
+        getSessionStore: () => store, getSessionById: (id: number) => store.getSessionById(id),
+        getCloudSync: () => null,
+      } as unknown as DatabaseManager;
+      const manager = new SessionManager(db);
+      const contentId = 'follow-up';
+      const id = store.createSDKSession(contentId, 'test-project', PROMPT);
+      const ask = (number: number, text: string) => {
+        store.saveUserPrompt(contentId, number, text, id);
+        return manager.initializeSession(id, text, number);
+      };
+      const session = ask(1, PROMPT);
+      const question = 'Which command builds the viewer?';
+      const task = 'Check the build script';
+      const turns: string[] = [];
+      let prior: IngestContext | null = null;
+      try { prior = requireIngestContext(); } catch { /* no prior fixture */ }
+      setIngestContext({ sessionManager: manager, dbManager: db,
+        eventBroadcaster: { broadcastObservationQueued() {}, broadcastSummarizeQueued() {} } as any,
+      });
+      const host = { contentSessionId: contentId, platformSource: 'claude' };
+      const stop = (lastAssistantMessage: string) => ingestSummarize({ ...host, lastAssistantMessage });
+      // Advance again before the observer claims the Stop for question 2.
+      const followUps = async () => {
+        ask(2, question);
+        await stop('Use npm run build.');
+        ask(3, task);
+        await ingestObservation({ ...host, toolName: 'Read', toolInput: { file_path: 'package.json' },
+          toolResponse: 'build script', toolUseId: 'read-script' });
+        await stop('Checked package.json.');
+      };
+      const onDrained = () => {
+        if (!manager.getTotalQueueDepth()) session.abortController.abort();
+      };
+
+      try {
+        await stop('Updated the redirect.');
+        if (transport === 'HTTP') {
+          const provider = new RecordingProvider(db, manager);
+          provider.onFirstRequest = followUps;
+          await provider.startSession(session, { broadcastProcessingStatus: onDrained });
+          turns.push(...provider.requests.map(request => request.at(-1)!.content));
+        } else {
+          const provider = new ClaudeProvider(db, manager) as any;
+          const pacer = { mark: () => 0, waitForAnswer: async () => 'answered' };
+          for await (const event of provider.createMessageGenerator(
+            session, { lastCwd: undefined }, { current: null }, undefined, undefined, pacer,
+          )) {
+            turns.push(event.message.content);
+            if (turns.length === 1) await followUps();
+            await manager.confirmClaimedMessages(id);
+            onDrained();
+          }
+        }
+        expect(turns.map(turn => [...turn.matchAll(/<user_request>(.*?)<\/user_request>/g)].map(m => m[1])))
+          .toEqual([[PROMPT], [question], [task], []]);
+        const history = session.conversationHistory.filter(m => m.role === 'user' && !m.framing);
+        expect(history.slice(1).map(m => m.content)).toEqual(turns.slice(1));
+        expect(turns[1]).toContain('Use npm run build.');
+        expect(turns[2]).toContain('package.json');
+      } finally {
+        session.abortController.abort();
+        manager.removeSessionImmediate(id);
+        setIngestContext(prior as IngestContext);
+        store.close();
+      }
+    });
+  }
 
   describe('Claude SDK feed', () => {
     const answeringPacer = { mark: () => 0, waitForAnswer: async () => 'answered' };

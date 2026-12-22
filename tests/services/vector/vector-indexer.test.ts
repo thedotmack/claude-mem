@@ -1,12 +1,14 @@
 import { afterEach, beforeEach, expect, it, spyOn } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { countQuarantinedDocuments, loadVectorMatrix } from '../../../src/services/sqlite/search-vectors.js';
 import { createMeaningSearchIndex, VectorIndexer } from '../../../src/services/vector/VectorIndexer.js';
 import { textHash } from '../../../src/services/vector/search-documents.js';
+import { VectorCache } from '../../../src/services/vector/VectorCache.js';
+import { VectorSearchStrategy } from '../../../src/services/worker/search/strategies/VectorSearchStrategy.js';
 import { EmbeddingHostError, EmbeddingService } from '../../../src/services/vector/EmbeddingService.js';
 
 const model = 'multilingual-e5-small';
@@ -298,7 +300,8 @@ it('resumes on the next demand after a competing SQLite writer releases its lock
     expect(attempts).toBe(1);
     await waitFor(() => indexer!.progress().indexed === 1 && !indexer!.progress().running);
     expect(indexer.unavailableReason()).toBeUndefined();
-    expect(attempts).toBe(2);
+    // The retry writes the vectors it already has instead of embedding the text again.
+    expect(attempts).toBe(1);
   } finally {
     if (locked) other.run('ROLLBACK');
     other.close();
@@ -374,6 +377,64 @@ it('starts indexing while new observations keep arriving', async () => {
   }
 });
 
+it('indexes and searches SQLite remotely, then stops on a redirect without replay or quarantine', async () => {
+  const inputs: string[][] = [];
+  let redirect = false;
+  using server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
+    expect(new URL(request.url).pathname).toBe('/v1/embeddings');
+    expect(request.headers.get('authorization')).toBe('Bearer mock');
+    const { input, model } = await request.json() as { input: string[]; model: string };
+    expect(model).toBe('mock-model');
+    inputs.push(input);
+    if (redirect) return new Response(null, { status: 307, headers: { Location: '/other' } });
+    return Response.json({ data: input.map((_, index) => ({ index, embedding: [3, 4] })) });
+  } });
+  const dir = mkdtempSync(join(tmpdir(), 'remote-index-'));
+  const file = join(dir, 'remote-embeddings.json');
+  writeFileSync(file, JSON.stringify({
+    enabled: true, provider: 'openai-compatible', apiKey: 'mock',
+    baseUrl: `${server.url}v1`, model: 'mock-model', dimensions: 2,
+  }), { mode: 0o600 });
+  expect(createMeaningSearchIndex(store.db, 'false', undefined, undefined, dir)).toBeNull();
+  const search = createMeaningSearchIndex(store.db, 'true', undefined, undefined, dir)!;
+  rmSync(dir, { recursive: true, force: true });
+  indexer = search.indexer;
+  seedObservation('Title', 'Body');
+  store.saveUserPrompt('content', 1, 'Prompt', session);
+  store.storeSummary('memory', 'project', {
+    request: 'Request', investigated: '', learned: '', completed: '', next_steps: '', notes: null,
+  });
+  indexer.start();
+  await waitFor(() => indexer!.progress().indexed === 3 && !indexer!.progress().running);
+  const strategy = new VectorSearchStrategy({ ...search, cache: new VectorCache(store.db, search.model) });
+  expect(await strategy.searchByMeaning('query', { kinds: ['observation'] }, 1)).toHaveLength(1);
+  expect(inputs).toEqual([['Title\nBody', 'Request', 'Prompt'], ['query']]);
+  expect(search.embeddings.getReplayEmbeddings()).toBeUndefined();
+  redirect = true;
+  seedObservation('Another', 'Body');
+  indexer.start();
+  await waitFor(() => search.embeddings.state() === 'unavailable', 2000);
+  await expect(search.embeddings.embedQuery('again')).rejects.toThrow('Remote embedding failed');
+  expect(inputs).toHaveLength(3);
+  expect(indexer.progress().quarantined).toBe(0);
+  await search.embeddings.dispose();
+});
+
+it('keeps local and remote indexes across switches without paying to re-embed', async () => {
+  seedObservation('Title', 'Body');
+  const remote = 'openai-compatible:test';
+  for (const [step, name] of [model, remote, nextModel, remote].entries()) {
+    const embeddings = fakeEmbeddings();
+    indexer = new VectorIndexer(store.db, embeddings, name, { pauseRatio: 0 });
+    indexer.start();
+    await waitFor(() => indexer!.progress().indexed === 1 && !indexer!.progress().running);
+    await indexer.stop();
+    expect(embeddings.seen.length).toBe(step === 3 ? 0 : 1);
+    expect(loadVectorMatrix(store.db, step < 2 ? model : nextModel).ids).toHaveLength(1);
+    if (step > 0) expect(loadVectorMatrix(store.db, remote).ids).toHaveLength(1);
+  }
+});
+
 it('re-embeds under a new model and removes the old rows after backfill', async () => {
   seedObservation('Title', 'Body');
   indexer = new VectorIndexer(store.db, fakeEmbeddings(), model);
@@ -387,6 +448,32 @@ it('re-embeds under a new model and removes the old rows after backfill', async 
   await waitFor(() => indexer!.progress().indexed === 1 && !indexer!.progress().running);
   expect(embeddings.seen).toEqual(['Title\nBody']);
   expect(loadVectorMatrix(store.db, model).ids).toHaveLength(0);
+});
+
+it('embeds the records again on x86, where an overflow could have spoiled the vectors, and nowhere else', async () => {
+  seedObservation('Title', 'Body');
+  indexer = new VectorIndexer(store.db, fakeEmbeddings(), nextModel); // the name every machine used up to 17.15.1
+  indexer.start();
+  await waitFor(() => indexer!.progress().indexed === 1 && !indexer!.progress().running);
+  await indexer.stop();
+
+  const realArch = process.arch;
+  try {
+    for (const [arch, embedded] of [['arm64', []], ['x64', ['Title\nBody']]] as const) {
+      Object.defineProperty(process, 'arch', { value: arch });
+      const embeddings = fakeEmbeddings();
+      const search = createMeaningSearchIndex(store.db, 'true', () => embeddings as unknown as EmbeddingService)!;
+      indexer = search.indexer;
+      indexer.start();
+      await waitFor(() => indexer!.progress().indexed === 1 && !indexer!.progress().running);
+      await indexer.stop();
+      expect(embeddings.seen).toEqual([...embedded]);
+      expect(loadVectorMatrix(store.db, search.model).ids).toHaveLength(1);
+      expect(loadVectorMatrix(store.db, nextModel).ids).toHaveLength(arch === 'x64' ? 0 : 1);
+    }
+  } finally {
+    Object.defineProperty(process, 'arch', { value: realArch });
+  }
 });
 
 it('does not write stale or orphaned chunks when a document changes during embedding', async () => {
@@ -440,7 +527,8 @@ it('recovers from non-busy storage failures after retryMs or on explicit start()
 
   try {
     // 1. Explicit start() clears a non-busy failure immediately even with a long retryMs.
-    indexer = new VectorIndexer(store.db, fakeEmbeddings(), model, { debounceMs: 1, retryMs: 60_000 });
+    const embeddings = fakeEmbeddings();
+    indexer = new VectorIndexer(store.db, embeddings, model, { debounceMs: 1, retryMs: 60_000 });
     indexer.start();
     await waitFor(() => Boolean(indexer!.unavailableReason()));
     expect(indexer.unavailableReason()).toContain('SQLITE_FULL');
@@ -455,6 +543,8 @@ it('recovers from non-busy storage failures after retryMs or on explicit start()
     indexer.start();
     await waitFor(() => indexer!.progress().indexed === 1 && !indexer!.progress().running);
     expect(indexer.unavailableReason()).toBeUndefined();
+    // The retry wrote the vectors it already had. A remote provider is paid for each request.
+    expect(embeddings.seen).toEqual(['Recoverable\nBody']);
 
     // 2. A subsequent non-busy failure also expires automatically once retryMs elapses.
     await indexer.stop();

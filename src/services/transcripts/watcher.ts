@@ -535,12 +535,16 @@ class FileTailer {
     const start = this.tailState.offset;
     let scan: ZstdScanResult;
     let bytes: Buffer;
+    let bytesStart: number;
     try {
       scan = scanZstdFramesInFile(this.filePath, start, size, MAX_BYTES_PER_PASS);
       if (scan.frames.length === 0) return;
+      // Read from the first data frame, not from the offset: skippable frames
+      // before it can be any size, and MAX_BYTES_PER_PASS does not bound them.
+      bytesStart = scan.frames[0].start;
       const end = scan.frames[scan.frames.length - 1].end;
-      bytes = await readByteRange(this.filePath, start, end - start);
-      if (bytes.length < end - start) return;
+      bytes = await readByteRange(this.filePath, bytesStart, end - bytesStart);
+      if (bytes.length < end - bytesStart) return;
     } catch (error: unknown) {
       logger.warn('TRANSCRIPT', 'Failed to read zstd transcript frames', {
         file: this.filePath,
@@ -553,7 +557,7 @@ class FileTailer {
     for (const frame of scan.frames) {
       let plain: Buffer;
       try {
-        plain = decompressZstdFrameBytes(bytes, { start: frame.start - start, end: frame.end - start, contentSize: frame.contentSize });
+        plain = decompressZstdFrameBytes(bytes, { start: frame.start - bytesStart, end: frame.end - bytesStart, contentSize: frame.contentSize });
       } catch (error) {
         if (error instanceof ZstdFrameTooLargeError) {
           // Skip the frame rather than park the cursor on it: the JSONL path
