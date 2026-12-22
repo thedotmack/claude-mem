@@ -32,9 +32,20 @@ function frontmatterValue(value: unknown): string | null {
 }
 
 /** Cut by Unicode code point so a character outside the basic plane is not split. */
-function cutCodePoints(value: string, max: number): string {
-  const points = Array.from(value);
-  return points.length <= max ? value : points.slice(0, max).join('');
+function cutCodePoints(value: string, max: number, marker = ''): string {
+  if (value.length <= max) return value;
+  if (max <= 0) return '';
+  // Remember the prefix that leaves room for the ASCII marker, but only
+  // append it if a further code point actually falls outside the budget.
+  let count = 0;
+  let end = 0;
+  let prefix = 0;
+  for (const point of value) {
+    if (count >= max) return value.slice(0, prefix) + marker.slice(0, max);
+    end += point.length;
+    if (++count <= max - marker.length) prefix = end;
+  }
+  return value;
 }
 
 export function formatPageText(page: GbrainPage, maxChars = PAGE_TEXT_MAX_CHARS): string {
@@ -53,8 +64,7 @@ export function formatPageText(page: GbrainPage, maxChars = PAGE_TEXT_MAX_CHARS)
   if (timeline) lines.push('', '## Timeline', '', timeline);
   if (!truth && !timeline) lines.push('', '(This page has no body.)');
   const text = lines.join('\n');
-  if (Array.from(text).length <= maxChars) return text;
-  return cutCodePoints(text, Math.max(0, maxChars - TRUNCATED_MARKER.length)) + TRUNCATED_MARKER;
+  return cutCodePoints(text, maxChars, TRUNCATED_MARKER);
 }
 
 /** True when the page has nothing for the observer to read: no compiled truth and no timeline. */

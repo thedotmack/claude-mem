@@ -300,6 +300,18 @@ describe('page text', () => {
     expect(formatPageText(page('small'))).not.toContain('[truncated');
   });
 
+  it('counts the whole page in code points and only marks overflow', () => {
+    const input = page('unicode', { compiledTruth: '😀'.repeat(1000) });
+    const whole = formatPageText(input, 4096);
+    const points = Array.from(whole);
+    expect(formatPageText(input, points.length)).toBe(whole);
+    for (const max of [0, 10, 128, points.length - 1]) {
+      const output = formatPageText(input, max);
+      expect(output).toBe(points.slice(0, Math.max(0, max - TRUNCATED_MARKER.length)).join('') + TRUNCATED_MARKER.slice(0, max));
+      expect(loneSurrogates(output)).toEqual([]);
+    }
+  });
+
   it('cuts capped fields on code points, leaving no lone surrogate', () => {
     const title = `${'a'.repeat(299)}😀tail`;
     const tag = `${'t'.repeat(79)}😀x`;
