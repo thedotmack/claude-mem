@@ -3,6 +3,7 @@
 // append an already-closed duplicate and leave the original open forever
 // (upstream #7688).
 import { describe, expect, it } from 'bun:test';
+import { workerFailureText } from '../../../src/servers/mcp-text-format.js';
 import type { WorkStateEntry, WorkStateFields } from '../../../src/services/sqlite/work-state.js';
 import {
   resolveWorkStateClose,
@@ -86,13 +87,25 @@ describe('resolveWorkStateClose', () => {
     expect(result.reason).not.toContain('publish');
   });
 
-  it('refuses an unknown close even when the list has no open items, and says how to record it', () => {
+  it('saves an unknown close when nothing is open, since no item can be left behind', () => {
     const allClosed = [entry(project, { task: 'publish', status: 'done' }, 21)];
-    const result = resolveWorkStateClose(allClosed, project, LIST, { task: 'Publish', status: 'done' });
-    expect(result.kind).toBe('refusal');
-    if (result.kind !== 'refusal') return;
-    expect(result.reason).toContain('There are no open items in it');
-    expect(allClosed).toHaveLength(1);
+    const fields = { task: 'Publish', status: 'done' };
+    expect(resolveWorkStateClose(allClosed, project, LIST, fields)).toEqual({ kind: 'ok', fields });
+    expect(resolveWorkStateClose([], project, LIST, fields)).toEqual({ kind: 'ok', fields });
+  });
+
+  it('gets every id and the advice through the MCP reply, however long the names are', () => {
+    for (const name of ['word '.repeat(200), '😀'.repeat(400), 'first line\nsecond line']) {
+      const open = Array.from({ length: 7 }, (_, index) => entry(project, { task: `${index}${name}`, status: 'todo' }, Number.MAX_SAFE_INTEGER - index));
+      const result = resolveWorkStateClose(open, project, 'l'.repeat(200), { task: name, status: 'done' });
+      expect(result.kind).toBe('refusal');
+      if (result.kind !== 'refusal') return;
+      const relayed = workerFailureText(`Worker API error (409): Not saved: ${result.reason}`);
+      for (const { id } of open.slice(0, 5)) expect(relayed).toContain(`(id=${id})`);
+      expect(relayed).toContain('and 2 more');
+      expect(relayed).toEndWith('write it with status "doing" first.');
+      expect(relayed.isWellFormed()).toBe(true);
+    }
   });
 
   it('accepts any row id carrying the task name, so ids shown before a sync keep closing the item', () => {
@@ -115,14 +128,10 @@ describe('resolveWorkStateClose', () => {
   });
 
   it('keeps an adopted sibling project and its history out of the resolution', () => {
-    // The name only exists in the adopted project's scope: refused here, with nothing open to name.
-    const adopted = resolveWorkStateClose(
-      [entry('legacy-acme', { task: 'Fix login bug', status: 'doing' }, 31)],
-      project,
-      LIST,
-      { task: 'Fix login bug', status: 'done' },
-    );
-    expect(adopted.kind).toBe('refusal');
-    if (adopted.kind === 'refusal') expect(adopted.reason).toContain('There are no open items in it');
+    const adopted = [entry('legacy-acme', { task: 'Fix login bug', status: 'doing' }, 31)];
+    expect(resolveWorkStateClose(adopted, project, LIST, { [WORK_STATE_CLOSE_TASK_ID_FIELD]: 31 }).kind).toBe('refusal');
+    const reworded = resolveWorkStateClose([...adopted, entry(project, { task: 'publish' }, 32)], project, LIST, { task: 'login', status: 'done' });
+    expect(reworded.kind).toBe('refusal');
+    if (reworded.kind === 'refusal') expect(reworded.reason).not.toContain('Fix login bug');
   });
 });

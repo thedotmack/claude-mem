@@ -527,6 +527,15 @@ describe('WorkStateRoutes', () => {
     expect(store.getWorkStateEntries([project])).toHaveLength(1);
   });
 
+  it('saves a past month of owner goals, whose items are all written already done', async () => {
+    // What save_goals.py posts for a finished month: new names, status done, then the list state.
+    for (const task of ['Focus: Ship', 'Ask: Faster search', 'Ask: Fewer prompts']) {
+      const saved = await write({ cwd: checkout, list: 'owner-goals-2026-11', fields: { task, status: 'done', goal_kind: task.startsWith('Focus') ? 'focus-area' : 'ask', title: task } });
+      expect(saved.status).toBe(200);
+    }
+    expect((await write({ cwd: checkout, list: 'owner-goals-2026-11', fields: { status: 'done', generated_at: 'now' } })).status).toBe(200);
+  });
+
   it('refuses a wrong close_task_id and an unknown close, saving nothing', async () => {
     await write({ cwd: checkout, list: 'release', fields: { task: 'Fix login bug', status: 'doing' } });
 

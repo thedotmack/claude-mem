@@ -5,8 +5,8 @@
  * (upstream #7688). This module is the one definition of how a write may
  * target an existing item instead: by its stable row id (`close_task_id`), or
  * by re-emitting the exact task string — while a close of a name the list has
- * never had is refused with the open items named, so the agent can retry with
- * the right one. Pure and shared: the worker route resolves every write
+ * never had is refused if other items are open, with those named, so the agent
+ * can retry with the right one. Pure and shared: the worker route resolves every write
  * through here before the write guard sees the effective fields.
  */
 import type { WorkStateEntry, WorkStateFields } from '../../sqlite/work-state.js';
@@ -17,6 +17,18 @@ export const WORK_STATE_CLOSE_TASK_ID_FIELD = 'close_task_id';
 
 /** How many open items a refused close names before telling the caller to read the list instead. */
 export const MAX_REFUSED_CLOSE_CANDIDATES = 5;
+
+// Six names this long, a 200-character list name and the advice stay under what the MCP reply relays
+// (MAX_NOT_SAVED_REASON_CHARS), so the ids always reach the agent. A shortened name still closes by its id.
+const MAX_NAMED_TASK_CHARS = 60;
+
+/** One quoted line: the MCP reply relays only the first line of a refusal. */
+function quotedTaskName(name: string): string {
+  const oneLine = name.replace(/\s+/g, ' ');
+  if (oneLine.length <= MAX_NAMED_TASK_CHARS) return `"${oneLine}"`;
+  // Never end on half of a surrogate pair.
+  return `"${oneLine.slice(0, MAX_NAMED_TASK_CHARS - 1).replace(/[\uD800-\uDBFF]$/, '')}…"`;
+}
 
 export interface OpenWorkStateTask {
   /** The task string exactly as the fold keys it — what a close must re-emit verbatim. */
@@ -84,7 +96,7 @@ export function resolveWorkStateClose(entries: WorkStateEntry[], scopeProject: s
       return {
         kind: 'refusal',
         status: 409,
-        reason: `${WORK_STATE_CLOSE_TASK_ID_FIELD} ${closeId} is "${targetName}", but task was "${String(writtenTask)}". Pass one of them, not both.`,
+        reason: `${WORK_STATE_CLOSE_TASK_ID_FIELD} ${closeId} is ${quotedTaskName(targetName)}, but task was ${quotedTaskName(String(writtenTask))}. Pass one of them, not both.`,
       };
     }
     return {
@@ -107,19 +119,21 @@ export function resolveWorkStateClose(entries: WorkStateEntry[], scopeProject: s
   // An exact name this list has had — open or already closed — closes (or re-closes) as before.
   const taskText = String(writtenTask);
   if (nameOrder.includes(taskText)) return { kind: 'ok', fields };
+  // With nothing open, no item can be left behind: finished work recorded in one write saves as it
+  // always has. save_goals.py writes a past month's items this way, every one already done.
+  if (open.length === 0) return { kind: 'ok', fields };
   // A name the list has never had would save an already-closed duplicate and leave
   // the item the caller meant open. Refuse and name the open items (upstream #7688).
   const candidates = open
     .slice(0, MAX_REFUSED_CLOSE_CANDIDATES)
-    .map(task => `"${task.name}" (id=${task.id})`)
+    .map(task => `${quotedTaskName(task.name)} (id=${task.id})`)
     .join(', ');
   const more = open.length > MAX_REFUSED_CLOSE_CANDIDATES ? ` and ${open.length - MAX_REFUSED_CLOSE_CANDIDATES} more` : '';
-  const openItems = open.length > 0
-    ? `Open items: ${candidates}${more}. Copy one of those task strings exactly, or pass its id as ${WORK_STATE_CLOSE_TASK_ID_FIELD}.`
-    : `There are no open items in it; write the task without a closing status to record it, or read the list with includeClosed=true for the exact names.`;
   return {
     kind: 'refusal',
     status: 409,
-    reason: `"${taskText}" has never been a task in "${listName}", so this close would save a duplicate instead of closing anything. ${openItems}`,
+    reason: `${quotedTaskName(taskText)} has never been a task in "${listName}", so this close would save a duplicate instead of closing anything. `
+      + `Open items: ${candidates}${more}. Pass an id as ${WORK_STATE_CLOSE_TASK_ID_FIELD}, or copy the task string exactly. `
+      + 'To record new finished work, write it with status "doing" first.',
   };
 }
