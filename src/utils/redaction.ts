@@ -26,7 +26,7 @@ export interface RedactionConfig {
 export interface RedactionResult {
   redacted: string;
   counts: Record<string, number>;
-  /** The input was over the size cap and was scanned in overlapping windows instead of stored whole. */
+  /** The input was over the size cap, so it was scanned in overlapping windows. saveMemory refuses such a note. */
   oversize: boolean;
 }
 
@@ -375,25 +375,26 @@ const GENERIC_COMPILED_PATTERNS: CompiledRedactionPattern[] = GENERIC_REDACTION_
   prefilter: REDACTION_PREFILTERS[pattern.name],
 }));
 
-// Measured in UTF-16 code units (string.length). Bounds the regex work per
-// window. Oversize fields are scanned in overlapping windows so secrets near
-// window edges are still caught, instead of being replaced whole by an
-// oversize marker (see the "Limits" section of docs/public/usage/auto-redaction.mdx).
+// Measured in UTF-16 code units (string.length). Bounds the text one regex pass
+// sees: a longer field is scanned in overlapping windows of this size (see the
+// "Limits" section of docs/public/usage/auto-redaction.mdx).
 const MAX_INPUT_CHARS = 1024 * 1024;
 
-// Overlap between consecutive windows when scanning an oversize field. Far
-// longer than any bounded built-in match plus its lookbehind (the longest is
-// the ~300-character Vault batch token), so every match is fully contained in
-// at least one window.
+// How far each window reaches back into the one before it. Far longer than any
+// fixed-length built-in match (the longest is the 400-character Grafana Cloud
+// token), so a secret cut by one window's end is whole in the next.
 const OVERLAP_CHARS = 64 * 1024;
 
-export const OVERSIZE_MARKER = "<redacted type='oversize'/>";
+// Room for the key name or URL a lookbehind needs before a match. The
+// built-ins' key names and spacing stay under about 100 characters.
+const MATCH_CONTEXT_CHARS = 1024;
 
-/** A redacted region: start/end positions in the source text and the pattern name. */
+/** One match in an oversize field. A lower priority wins the marker name on overlap. */
 interface MatchSpan {
   start: number;
   end: number;
   name: string;
+  priority: number;
 }
 
 // redactSensitive runs once per captured field (the tag-stripping choke
@@ -427,177 +428,134 @@ function compileCustomPattern(name: string, source: string): RegExp | null {
   return compiled;
 }
 
+/** The patterns this configuration runs, in order: custom, vendor built-ins, then generic. */
+function activePatterns(config: RedactionConfig): CompiledRedactionPattern[] {
+  const patterns: CompiledRedactionPattern[] = [];
+  for (const cp of config.customPatterns ?? []) {
+    if (!cp.name || cp.name.length === 0) {
+      warnCustomPatternOnce(`nameless\0${cp.regex}`, () =>
+        logger.warn('REDACT', 'custom pattern has no name, so nothing is being redacted for it', undefined, { pattern: cp }));
+      continue;
+    }
+    const regex = compileCustomPattern(cp.name, cp.regex);
+    if (regex) patterns.push({ name: cp.name, regex });
+  }
+  patterns.push(...BUILTIN_COMPILED_PATTERNS);
+  if (config.genericEnabled) patterns.push(...GENERIC_COMPILED_PATTERNS);
+  const disabled = new Set(config.disabledBuiltinPatterns ?? []);
+  return disabled.size > 0 ? patterns.filter((pattern) => !disabled.has(pattern.name)) : patterns;
+}
+
 export function redactSensitive(input: string, config: RedactionConfig): RedactionResult {
   if (!config.enabled || input.length === 0) {
     return { redacted: input, counts: {}, oversize: false };
   }
 
-  const disabled = config.disabledBuiltinPatterns && config.disabledBuiltinPatterns.length > 0
-    ? new Set(config.disabledBuiltinPatterns)
-    : null;
-
-  if (input.length > MAX_INPUT_CHARS) {
-    return redactOversize(input, config, disabled);
-  }
-
-  const spans = collectSpans(input, config, disabled);
-  const merged = mergeSpans(spans);
-  const redacted = applySpans(input, merged);
-  const counts = countSpans(merged);
-
-  if (config.logMatches && Object.keys(counts).length > 0) {
-    logger.debug('REDACT', 'patterns matched', undefined, { counts });
-  }
-
-  return { redacted, counts, oversize: false };
-}
-
-/** Collect every pattern match in `text` as { start, end, name } spans. */
-function collectSpans(text: string, config: RedactionConfig, disabled: Set<string> | null): MatchSpan[] {
-  const spans: MatchSpan[] = [];
-
-  const addPatternSpans = (patterns: readonly CompiledRedactionPattern[]): void => {
-    for (const pattern of patterns) {
-      if (disabled?.has(pattern.name)) continue;
-      if (pattern.prefilter && !pattern.prefilter(text)) continue;
-      pattern.regex.lastIndex = 0;
-      let match: RegExpExecArray | null;
-      while ((match = pattern.regex.exec(text)) !== null) {
-        spans.push({ start: match.index, end: match.index + match[0].length, name: pattern.name });
-      }
-    }
+  const patterns = activePatterns(config);
+  const oversize = input.length > MAX_INPUT_CHARS;
+  const counts: Record<string, number> = {};
+  const marker = (name: string): string => {
+    counts[name] = (counts[name] ?? 0) + 1;
+    return `<redacted type='${name}'/>`;
   };
 
-  addPatternSpans(BUILTIN_COMPILED_PATTERNS);
-  if (config.genericEnabled) {
-    addPatternSpans(GENERIC_COMPILED_PATTERNS);
-  }
-  if (config.customPatterns && config.customPatterns.length > 0) {
-    for (const cp of config.customPatterns) {
-      if (!cp.name || cp.name.length === 0) {
-        warnCustomPatternOnce(`nameless\0${cp.regex}`, () =>
-          logger.warn('REDACT', 'custom pattern has no name, so nothing is being redacted for it', undefined, { pattern: cp }));
-        continue;
-      }
-      const regex = compileCustomPattern(cp.name, cp.regex);
-      if (!regex || disabled?.has(cp.name)) continue;
-      regex.lastIndex = 0;
-      let match: RegExpExecArray | null;
-      while ((match = regex.exec(text)) !== null) {
-        spans.push({ start: match.index, end: match.index + match[0].length, name: cp.name });
-      }
+  // Every match is redacted: there is no match cap, so a field with many
+  // secrets never lets the tail through.
+  let redacted = input;
+  if (oversize) {
+    redacted = replaceSpans(input, collectOversizeSpans(input, patterns), marker);
+  } else {
+    for (const pattern of patterns) {
+      if (pattern.prefilter && !pattern.prefilter(redacted)) continue;
+      pattern.regex.lastIndex = 0;
+      redacted = redacted.replace(pattern.regex, () => marker(pattern.name));
     }
   }
-
-  return spans;
-}
-
-/** Merge overlapping or adjacent spans into disjoint spans. */
-function mergeSpans(spans: MatchSpan[]): MatchSpan[] {
-  if (spans.length === 0) return [];
-  spans.sort((a, b) => a.start - b.start);
-  const merged: MatchSpan[] = [{ ...spans[0] }];
-  for (let i = 1; i < spans.length; i++) {
-    const last = merged[merged.length - 1];
-    const cur = spans[i];
-    if (cur.start <= last.end) {
-      if (cur.end > last.end) last.end = cur.end;
-    } else {
-      merged.push({ ...cur });
-    }
-  }
-  return merged;
-}
-
-/** Write redaction markers over `spans` in `input`, keeping text between spans. */
-function applySpans(input: string, spans: MatchSpan[]): string {
-  if (spans.length === 0) return input;
-  let result = '';
-  let cursor = 0;
-  for (const span of spans) {
-    if (span.start > cursor) {
-      result += input.slice(cursor, span.start);
-    }
-    result += `<redacted type='${span.name}'/>`;
-    cursor = span.end;
-  }
-  if (cursor < input.length) {
-    result += input.slice(cursor);
-  }
-  return result;
-}
-
-/** Count matches per pattern name from merged spans. */
-function countSpans(spans: MatchSpan[]): Record<string, number> {
-  const counts: Record<string, number> = {};
-  for (const span of spans) {
-    counts[span.name] = (counts[span.name] ?? 0) + 1;
-  }
-  return counts;
-}
-
-/** Find all PEM private-key blocks in `input`, including unclosed ones (BEGIN without END → end of field). */
-function findPemSpans(input: string): MatchSpan[] {
-  const spans: MatchSpan[] = [];
-  const BEGIN = '-----BEGIN ';
-  let pos = 0;
-
-  while (true) {
-    const beginIdx = input.indexOf(BEGIN, pos);
-    if (beginIdx === -1) break;
-
-    const afterBegin = input.slice(beginIdx + BEGIN.length);
-    if (!/^(?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----/.test(afterBegin)) {
-      pos = beginIdx + BEGIN.length;
-      continue;
-    }
-
-    const endMatch = input.slice(beginIdx).match(/-----END (?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----/);
-    if (!endMatch) {
-      // BEGIN without END - redact to end of field (fail closed)
-      spans.push({ start: beginIdx, end: input.length, name: 'private_key_pem' });
-      break;
-    }
-
-    const absEndStart = beginIdx + endMatch.index!;
-    const absEndEnd = absEndStart + endMatch[0].length;
-
-    spans.push({ start: beginIdx, end: absEndEnd, name: 'private_key_pem' });
-    pos = absEndEnd;
-  }
-
-  return spans;
-}
-
-/** Collect spans from an oversize field using overlapping windows plus whole-field PEM fail-closed. */
-function redactOversize(input: string, config: RedactionConfig, disabled: Set<string> | null): RedactionResult {
-  const spans: MatchSpan[] = [];
-
-  // Fail-closed PEM: find whole-field PEM blocks (including unclosed BEGIN without END)
-  spans.push(...findPemSpans(input));
-
-  // Scan overlapping windows for all patterns. Complete PEM blocks found by
-  // the regex merge with findPemSpans spans; unclosed PEM blocks already handled above.
-  let offset = 0;
-  while (offset < input.length) {
-    const windowEnd = Math.min(offset + MAX_INPUT_CHARS, input.length);
-    const windowSpans = collectSpans(input.slice(offset, windowEnd), config, disabled);
-    for (const span of windowSpans) {
-      spans.push({ start: offset + span.start, end: offset + span.end, name: span.name });
-    }
-    if (windowEnd >= input.length) break;
-    offset = windowEnd - OVERLAP_CHARS;
-  }
-
-  const merged = mergeSpans(spans);
-  const redacted = applySpans(input, merged);
-  const counts = countSpans(merged);
 
   if (config.logMatches && Object.keys(counts).length > 0) {
     logger.debug('REDACT', 'patterns matched', undefined, { counts });
   }
 
-  return { redacted, counts, oversize: true };
+  return { redacted, counts, oversize };
+}
+
+/**
+ * Every match in a field over the cap, at its position in the whole field.
+ * Nothing is written until all windows are scanned, so no window edge can cut a
+ * secret in two.
+ */
+function collectOversizeSpans(input: string, patterns: readonly CompiledRedactionPattern[]): MatchSpan[] {
+  const spans: MatchSpan[] = [];
+  const pemPriority = patterns.findIndex((pattern) => pattern.name === 'private_key_pem');
+  if (pemPriority !== -1) spans.push(...findPemSpans(input, pemPriority));
+
+  const step = MAX_INPUT_CHARS - OVERLAP_CHARS;
+  for (let offset = 0; ; offset += step) {
+    const windowText = input.slice(offset, offset + MAX_INPUT_CHARS);
+    const isLastWindow = offset + MAX_INPUT_CHARS >= input.length;
+    patterns.forEach((pattern, priority) => {
+      if (pattern.prefilter && !pattern.prefilter(windowText)) return;
+      // matchAll copies the regex and steps past empty matches by itself.
+      for (const match of windowText.matchAll(pattern.regex)) {
+        if (match[0].length === 0) continue;
+        const start = offset + match.index;
+        let end = start + match[0].length;
+        // A match cut by the window's end that is too long for the next window
+        // to see whole (a giant cookie header). Fail closed: take the rest of
+        // its line.
+        if (!isLastWindow && match.index + match[0].length === windowText.length && match.index < step + MATCH_CONTEXT_CHARS) {
+          const lineEnd = input.indexOf('\n', end);
+          end = lineEnd === -1 ? input.length : lineEnd;
+        }
+        spans.push({ start, end, name: pattern.name, priority });
+      }
+    });
+    if (isLastWindow) return spans;
+  }
+}
+
+/**
+ * Private-key blocks in an oversize field, which can be longer than a window.
+ * A header with no END redacts to the end of the field.
+ */
+function findPemSpans(input: string, priority: number): MatchSpan[] {
+  const spans: MatchSpan[] = [];
+  const label = '(?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----';
+  const header = new RegExp(`-----BEGIN ${label}`, 'g');
+  const footer = new RegExp(`-----END ${label}`, 'g');
+  for (let begin = header.exec(input); begin; begin = header.exec(input)) {
+    footer.lastIndex = header.lastIndex;
+    const end = footer.exec(input) ? footer.lastIndex : input.length;
+    spans.push({ start: begin.index, end, name: 'private_key_pem', priority });
+    header.lastIndex = end;
+  }
+  return spans;
+}
+
+/** Write one marker per group of overlapping spans, keeping the text between them. */
+function replaceSpans(input: string, spans: MatchSpan[], marker: (name: string) => string): string {
+  spans.sort((a, b) => a.start - b.start);
+  const merged: MatchSpan[] = [];
+  for (const span of spans) {
+    const last = merged[merged.length - 1];
+    if (!last || span.start >= last.end) {
+      merged.push({ ...span });
+      continue;
+    }
+    last.end = Math.max(last.end, span.end);
+    if (span.priority < last.priority) {
+      last.name = span.name;
+      last.priority = span.priority;
+    }
+  }
+  const parts: string[] = [];
+  let cursor = 0;
+  for (const span of merged) {
+    parts.push(input.slice(cursor, span.start), marker(span.name));
+    cursor = span.end;
+  }
+  parts.push(input.slice(cursor));
+  return parts.join('');
 }
 
 /**
@@ -645,8 +603,8 @@ function safeParseCustomPatterns(raw: unknown): { name: string; regex: string }[
 export function loadRedactionConfig(settings: Partial<RedactionSettings>): RedactionConfig {
   // Defensive: every field is read with a `?? ''` fallback so a settings
   // file written before Task 6 registered the defaults (or hand-edited to
-  // drop a key) cannot crash the worker. `enabled` defaults to false, which
-  // is also the documented user-facing default.
+  // drop a key) cannot crash the worker. The shipped default (on) comes from
+  // SettingsDefaultsManager, which fills a missing key before this runs.
   return {
     enabled: settings.CLAUDE_MEM_REDACT_ENABLED === 'true',
     disabledBuiltinPatterns: (settings.CLAUDE_MEM_REDACT_DISABLED_BUILTINS ?? '')
@@ -699,11 +657,10 @@ function isUnreadableSettings(text: string | null): text is string {
 
 /**
  * A settings.json that does not parse makes every reader fall back to the
- * defaults, and the default is redaction off. When the user had asked for
- * redaction (the last configuration that loaded, or the broken file's own
- * text), keep redacting instead: with that last configuration, or the
- * built-in patterns. An explicit CLAUDE_MEM_REDACT_ENABLED=false in the
- * environment still wins.
+ * defaults, which redact with the built-in patterns only. When the user had
+ * asked for redaction (the last configuration that loaded, or the broken
+ * file's own text), keep that last configuration, custom patterns included.
+ * An explicit CLAUDE_MEM_REDACT_ENABLED=false in the environment still wins.
  */
 function configForUnreadableSettings(settingsPath: string, text: string, loaded: RedactionConfig): RedactionConfig {
   if (process.env.CLAUDE_MEM_REDACT_ENABLED === 'false') return loaded;

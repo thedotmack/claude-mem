@@ -289,7 +289,7 @@ describe('settings metadata and changes', () => {
     const protectedValues = { CLAUDE_MEM_OPENAI_COMPAT_BASE_URL: 'https://example.org/v1', CLAUDE_CODE_PATH: '/existing/claude' };
     writeFileSync(settingsFile, JSON.stringify(protectedValues));
     const changes = {
-      [key]: '0', CLAUDE_MEM_SEARCH_MAX_DISTANCE: 0, CLAUDE_MEM_REDACT_ENABLED: 'true',
+      [key]: '0', CLAUDE_MEM_SEARCH_MAX_DISTANCE: 0, CLAUDE_MEM_REDACT_ENABLED: 'false',
       CLAUDE_MEM_REDACT_GENERIC_ENABLED: 'true', CLAUDE_MEM_EXCLUDED_PROJECTS: 'private,local',
     };
     await request()(async url => {
