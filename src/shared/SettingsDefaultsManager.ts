@@ -1089,6 +1089,8 @@ export class SettingsDefaultsManager {
       return legacyThreads && legacyThreads !== '0' ? legacyThreads : undefined;
     }
     if (key !== 'CLAUDE_MEM_SEARCH_BY_MEANING') return undefined;
+    const disableEmbeddings = process.env.CLAUDE_MEM_DISABLE_EMBEDDINGS?.trim().toLowerCase();
+    if (disableEmbeddings === '1' || disableEmbeddings === 'true') return 'false';
     if (process.env.CLAUDE_MEM_DISABLE_VECTOR_SEARCH?.trim().toLowerCase() === 'true') return 'false';
     if (process.env.CLAUDE_MEM_CHROMA_MODE?.trim().toLowerCase() === 'remote') {
       warnRemoteChromaUnsupportedOnce('env', warn);
