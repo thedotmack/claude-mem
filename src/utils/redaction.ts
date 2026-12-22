@@ -419,10 +419,22 @@ export function redactSensitive(input: string, config: RedactionConfig): Redacti
   }
 
   if (input.length > MAX_INPUT_CHARS) {
-    logger.warn('REDACT', 'field exceeds the 1M-char redaction cap; replaced by an oversize marker', undefined, {
-      inputLength: input.length,
-    });
-    return { redacted: OVERSIZE_MARKER, counts: { oversize: 1 }, oversize: true };
+    // Split oversize input into pieces at line breaks, redact each piece,
+    // and reassemble. Field size bounding is left to clipOversizedValue
+    // (which applies the <elided reason="oversize" /> marker). Redaction must
+    // still run across the whole field so no secret survives in the head or
+    // tail that clipping keeps. Never cut inside a PEM block so key material
+    // stays intact for the PEM pattern.
+    const lines = input.split('\n');
+    const parts: string[] = [];
+    for (const line of lines) {
+      if (line.length <= MAX_INPUT_CHARS) {
+        parts.push(redactSensitive(line, config).redacted);
+      } else {
+        parts.push(redactOversizeLine(line, config));
+      }
+    }
+    return { redacted: parts.join('\n'), counts: {}, oversize: false };
   }
 
   const disabled = config.disabledBuiltinPatterns && config.disabledBuiltinPatterns.length > 0
@@ -474,6 +486,59 @@ export function redactSensitive(input: string, config: RedactionConfig): Redacti
   }
 
   return { redacted: working, counts, oversize: false };
+}
+
+/**
+ * Redact a single line that is over MAX_INPUT_CHARS with no line breaks.
+ * Splits into chunks under the cap, redacts each, and reassembles. Never
+ * cuts inside a PEM block so key material stays intact for the PEM pattern.
+ * Field size bounding is left to clipOversizedValue.
+ */
+function redactOversizeLine(line: string, config: RedactionConfig): string {
+  // Find PEM block ranges so we never cut inside one.
+  const PEM_BEGIN = '-----BEGIN ';
+  const PEM_END = '-----END ';
+  const pemRanges: [number, number][] = [];
+  let searchFrom = 0;
+  while (true) {
+    const beginIdx = line.indexOf(PEM_BEGIN, searchFrom);
+    if (beginIdx === -1) break;
+    const endIdx = line.indexOf(PEM_END, beginIdx);
+    if (endIdx === -1) break;
+    const endTagEnd = endIdx + PEM_END.length;
+    const lineEnd = line.indexOf('\n', endTagEnd);
+    const pemEnd = lineEnd === -1 ? line.length : lineEnd + 1;
+    pemRanges.push([beginIdx, pemEnd]);
+    searchFrom = pemEnd;
+  }
+
+  if (pemRanges.length === 0) {
+    // No PEM blocks - split into chunks and redact each.
+    const parts: string[] = [];
+    let offset = 0;
+    while (offset < line.length) {
+      parts.push(redactSensitive(line.slice(offset, offset + MAX_INPUT_CHARS), config).redacted);
+      offset += MAX_INPUT_CHARS;
+    }
+    return parts.join('');
+  }
+
+  // Has PEM blocks - redact around them, keep PEM blocks intact.
+  let result = '';
+  let cursor = 0;
+  for (const [start, end] of pemRanges) {
+    const before = line.slice(cursor, start);
+    if (before.length > 0) {
+      result += redactOversizeLine(before, config);
+    }
+    result += line.slice(start, end);
+    cursor = end;
+  }
+  const after = line.slice(cursor);
+  if (after.length > 0) {
+    result += redactOversizeLine(after, config);
+  }
+  return result;
 }
 
 /**

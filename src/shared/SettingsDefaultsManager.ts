@@ -171,7 +171,8 @@ interface ChangedShippedDefault {
     | 'CLAUDE_MEM_LLM_TIMEOUT_MS'
     | 'CLAUDE_MEM_FIELD_OPTIMIZE_TIMEOUT_MS'
     | 'CLAUDE_MEM_MEDIA_CAPTURE_ENABLED'
-    | 'CLAUDE_MEM_OBSERVER_MAX_CONVERSATION_CHARS';
+    | 'CLAUDE_MEM_OBSERVER_MAX_CONVERSATION_CHARS'
+    | 'CLAUDE_MEM_REDACT_ENABLED';
   /** The exact string the seeders wrote while it was the default. */
   legacy: string;
   /** Names this key's marker, so each move gets its own one chance. */
