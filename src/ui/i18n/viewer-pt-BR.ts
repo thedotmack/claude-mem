@@ -356,4 +356,6 @@ export const viewerPtBr: Record<string, string> = {
   'Removed': 'Removida',
   'Success': 'Sucesso',
   'Failure': 'Falha',
+  'Showing the latest 50 entries for this checkout.': 'Exibindo as 50 entradas mais recentes deste repositório.',
+  'Combined approach, reason, and evidence must fit within 220 characters.': 'Abordagem, motivo e evidência juntos devem caber em até 220 caracteres.',
 };

@@ -69,6 +69,8 @@ export type RepoIndexCheckoutState = {
   name: string;
   fileCount: number;
   files: string[];
+  decisionCount?: number;
+  decisionsTruncated?: boolean;
   decisions: RepoIndexDecision[];
 };
 
@@ -85,37 +87,46 @@ export type RepoIndexState = {
   checkouts: RepoIndexCheckoutState[];
 };
 
-export async function readRepoIndexState(home = homedir()): Promise<RepoIndexState> {
+export type RepoIndexStateResult =
+  | { ok: true; state: RepoIndexState }
+  | { ok: false; error: string };
+
+export async function readRepoIndexState(home = homedir()): Promise<RepoIndexStateResult> {
   const paused = repoRecallPausedOrDisabled();
   if (process.platform === 'win32') {
     return {
-      enabled: false, supported: false, upgradeRequired: false, folders: [],
-      recall: false, paused, watch: false, watcherRunning: false, capabilities: [], checkouts: [],
+      ok: true,
+      state: {
+        enabled: false, supported: false, upgradeRequired: false, folders: [],
+        recall: false, paused, watch: false, watcherRunning: false, capabilities: [], checkouts: [],
+      },
     };
   }
   const cfg = enrollment(home);
   if (!cfg) {
     return {
-      enabled: false, supported: true, upgradeRequired: false, folders: [],
-      recall: false, paused, watch: false, watcherRunning: false, capabilities: [], checkouts: [],
+      ok: true,
+      state: {
+        enabled: false, supported: true, upgradeRequired: false, folders: [],
+        recall: false, paused, watch: false, watcherRunning: false, capabilities: [], checkouts: [],
+      },
     };
   }
   if (!cfg.uiSupported) {
     return {
-      enabled: true, supported: false, upgradeRequired: true, folders: [],
-      recall: cfg.recall, paused, watch: cfg.watch, watcherRunning: false, capabilities: [], checkouts: [],
+      ok: true,
+      state: {
+        enabled: true, supported: false, upgradeRequired: true, folders: [],
+        recall: cfg.recall, paused, watch: cfg.watch, watcherRunning: false, capabilities: [], checkouts: [],
+      },
     };
   }
   return new Promise((resolve) => {
-    const fallback: RepoIndexState = {
-      enabled: true, supported: true, upgradeRequired: false, folders: [],
-      recall: cfg.recall, paused, watch: cfg.watch, watcherRunning: false, capabilities: [], checkouts: [],
-    };
     try {
       execFile(cfg.runner, ['repo-index', 'state'], {
         cwd: home,
         timeout: 4000,
-        maxBuffer: 512 * 1024,
+        maxBuffer: 2 * 1024 * 1024,
         killSignal: 'SIGKILL',
         env: sanitizeEnv({
           ...process.env,
@@ -124,28 +135,33 @@ export async function readRepoIndexState(home = homedir()): Promise<RepoIndexSta
           CLAUDE_MEM_DATA_DIR: paths.dataDir(),
         }),
       }, (err, stdout) => {
-        if (err) return resolve(fallback);
+        if (err) {
+          return resolve({ ok: false, error: 'Could not read local repository index state.' });
+        }
         try {
           const parsed = JSON.parse(stdout);
           if (parsed && typeof parsed === 'object' && Array.isArray(parsed.checkouts)) {
             return resolve({
-              enabled: Boolean(parsed.enabled),
-              supported: true,
-              upgradeRequired: false,
-              folders: Array.isArray(parsed.folders) ? parsed.folders : [],
-              recall: parsed.recall === true,
-              paused: parsed.paused === true || paused,
-              watch: parsed.watch === true,
-              watcherRunning: parsed.watcherRunning === true,
-              capabilities: Array.isArray(parsed.capabilities) ? parsed.capabilities : [],
-              checkouts: parsed.checkouts,
+              ok: true,
+              state: {
+                enabled: Boolean(parsed.enabled),
+                supported: true,
+                upgradeRequired: false,
+                folders: Array.isArray(parsed.folders) ? parsed.folders : [],
+                recall: parsed.recall === true,
+                paused: parsed.paused === true || paused,
+                watch: parsed.watch === true,
+                watcherRunning: parsed.watcherRunning === true,
+                capabilities: Array.isArray(parsed.capabilities) ? parsed.capabilities : [],
+                checkouts: parsed.checkouts,
+              },
             });
           }
         } catch { /* fall through */ }
-        resolve(fallback);
+        resolve({ ok: false, error: 'Local repository index returned an invalid state response.' });
       });
     } catch {
-      resolve(fallback);
+      resolve({ ok: false, error: 'Could not start the local repository index runner.' });
     }
   });
 }

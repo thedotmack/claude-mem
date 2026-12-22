@@ -277,6 +277,10 @@ def build_packet(request, *, require_opt_in=True):
         return payload([(".", matches)], limit=800, decision=decision)
 
 
+MAX_UI_FILES = 150
+MAX_UI_DECISIONS = 50
+
+
 def ui_state():
     """Read-only workspace snapshot for the localhost viewer (no source bodies)."""
     cfg = settings()
@@ -294,34 +298,39 @@ def ui_state():
                 file_rows = [
                     p
                     for (p,) in c.execute(
-                        "select path from files where root=? order by path limit 300",
-                        (root,),
+                        "select path from files where root=? order by path limit ?",
+                        (root, MAX_UI_FILES),
                     )
                     if not (patterns and denied(Path(root, p), patterns))
                 ]
                 decisions = []
+                decision_count = 0
                 for row in lesson_entries(c, root):
                     if patterns and denied(Path(root, row["path"]), patterns):
                         continue
-                    decisions.append(
-                        {
-                            "id": row["id"],
-                            "path": row["path"],
-                            "kind": row["kind"],
-                            "approach": row["approach"],
-                            "reason": row["reason"],
-                            "evidence": row["evidence"],
-                            "share": bool(row["share"]),
-                            "date": format_date(row.get("at")),
-                            "status": row["status"],
-                        }
-                    )
+                    decision_count += 1
+                    if len(decisions) < MAX_UI_DECISIONS:
+                        decisions.append(
+                            {
+                                "id": row["id"],
+                                "path": row["path"],
+                                "kind": row["kind"],
+                                "approach": row["approach"],
+                                "reason": row["reason"],
+                                "evidence": row["evidence"],
+                                "share": bool(row["share"]),
+                                "date": format_date(row.get("at")),
+                                "status": row["status"],
+                            }
+                        )
                 checkouts.append(
                     {
                         "root": root,
                         "name": Path(root).name,
                         "fileCount": total_files,
                         "files": file_rows,
+                        "decisionCount": decision_count,
+                        "decisionsTruncated": decision_count > len(decisions),
                         "decisions": decisions,
                     }
                 )

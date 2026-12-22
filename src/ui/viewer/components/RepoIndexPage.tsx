@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useI18n } from '../../i18n';
 import type { SettingsDraft } from '../hooks/useSettingsDraft';
 import { API_ENDPOINTS } from '../constants/api';
@@ -7,7 +7,7 @@ import { isLoopbackHttpOrigin } from '../../../shared/viewer-url';
 import { LeaveQuestion } from './ContextSettingsModal';
 import { ChevronLeftIcon } from './icons';
 
-interface RepoIndexDecision {
+export interface RepoIndexDecision {
   id: number;
   path: string;
   kind: 'decision' | 'success' | 'failure';
@@ -24,6 +24,8 @@ interface RepoIndexCheckout {
   name: string;
   fileCount: number;
   files: string[];
+  decisionCount?: number;
+  decisionsTruncated?: boolean;
   decisions: RepoIndexDecision[];
 }
 
@@ -42,6 +44,17 @@ interface RepoIndexState {
 
 interface RepoIndexPageProps {
   draft: SettingsDraft;
+}
+
+const MAX_COMBINED_DECISION_CHARS = 220;
+const DECISION_SEPARATOR_CHARS = 6; // two " | " separators
+
+export function combinedDecisionChars(approach: string, reason: string, evidence: string): number {
+  return approach.trim().length + reason.trim().length + evidence.trim().length + DECISION_SEPARATOR_CHARS;
+}
+
+export function canUpdateAsDecision(item: Pick<RepoIndexDecision, 'kind'>): boolean {
+  return item.kind === 'decision';
 }
 
 const STATUS_LABELS: Record<RepoIndexDecision['status'], string> = {
@@ -79,11 +92,15 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
   const [saving, setSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState<{ ok: boolean; text: string } | null>(null);
 
-  // Local recall preview state
+  // Local recall preview state (token drops stale replies after switching checkouts)
+  const previewRequestIdRef = useRef(0);
   const [previewPrompt, setPreviewPrompt] = useState('');
   const [previewOutput, setPreviewOutput] = useState<string | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
+
+  const combinedChars = combinedDecisionChars(approach, reason, evidence);
+  const overCombinedLimit = combinedChars > MAX_COMBINED_DECISION_CHARS;
 
   const loadState = useCallback(async () => {
     if (!isLocal) return;
@@ -118,6 +135,13 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
   const handleSaveDecision = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!activeCheckout || saving) return;
+    if (overCombinedLimit) {
+      setSaveMessage({
+        ok: false,
+        text: t('Combined approach, reason, and evidence must fit within 220 characters.'),
+      });
+      return;
+    }
     setSaving(true);
     setSaveMessage(null);
     try {
@@ -154,15 +178,18 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
   const handlePreview = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!activeCheckout || !previewPrompt.trim() || previewLoading) return;
+    const requestId = ++previewRequestIdRef.current;
+    const targetRoot = activeCheckout.root;
     setPreviewLoading(true);
     setPreviewError(null);
     try {
       const res = await fetch(API_ENDPOINTS.REPO_INDEX_PREVIEW, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ root: activeCheckout.root, prompt: previewPrompt.trim() }),
+        body: JSON.stringify({ root: targetRoot, prompt: previewPrompt.trim() }),
       });
       const data = await res.json().catch(() => ({})) as { text?: string; error?: string };
+      if (previewRequestIdRef.current !== requestId) return;
       if (!res.ok) {
         setPreviewError(data.error || `HTTP ${res.status}`);
         setPreviewOutput(null);
@@ -170,14 +197,18 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
         setPreviewOutput(data.text || '');
       }
     } catch {
+      if (previewRequestIdRef.current !== requestId) return;
       setPreviewError(t('Could not load repository index state.'));
       setPreviewOutput(null);
     } finally {
-      setPreviewLoading(false);
+      if (previewRequestIdRef.current === requestId) {
+        setPreviewLoading(false);
+      }
     }
   };
 
   const prefillSupersede = (item: RepoIndexDecision) => {
+    if (!canUpdateAsDecision(item)) return;
     setFilePath(item.path);
     setApproach(item.approach);
     setReason(item.reason);
@@ -245,10 +276,13 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
                   className="mem-select"
                   value={activeCheckout?.root ?? ''}
                   onChange={event => {
+                    previewRequestIdRef.current += 1;
                     setSelectedRoot(event.target.value);
                     setFilePath('');
                     setSaveMessage(null);
                     setPreviewOutput(null);
+                    setPreviewError(null);
+                    setPreviewLoading(false);
                   }}
                 >
                   {state.checkouts.map(co => (
@@ -266,6 +300,9 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
                   <h2 id={`${idPrefix}-decisions-heading`}>
                     {t('Reviewed checkout decisions')}
                   </h2>
+                  {activeCheckout.decisionsTruncated && (
+                    <p className="mem-meta">{t('Showing the latest 50 entries for this checkout.')}</p>
+                  )}
                   {activeCheckout.decisions.length === 0 ? (
                     <p className="mem-meta">{t('No reviewed decisions recorded for this checkout yet.')}</p>
                   ) : (
@@ -280,9 +317,11 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
                               <span className="repo-index-pill">{item.share ? t('Shared') : t('Local only')}</span>
                               {item.date && <span className="mem-meta">{item.date}</span>}
                             </div>
-                            <button type="button" className="mem-textbtn" onClick={() => prefillSupersede(item)}>
-                              {t('Update decision')}
-                            </button>
+                            {canUpdateAsDecision(item) && (
+                              <button type="button" className="mem-textbtn" onClick={() => prefillSupersede(item)}>
+                                {t('Update decision')}
+                              </button>
+                            )}
                           </div>
                           <div className="repo-index-item-body">
                             <div><strong>{t('Approach')}:</strong> {item.approach}</div>
@@ -324,7 +363,7 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
                         onChange={event => setApproach(event.target.value)}
                         required
                         minLength={8}
-                        maxLength={220}
+                        maxLength={200}
                       />
                     </div>
                     <div className="mem-formrow">
@@ -336,7 +375,7 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
                         onChange={event => setReason(event.target.value)}
                         required
                         minLength={8}
-                        maxLength={220}
+                        maxLength={200}
                       />
                     </div>
                     <div className="mem-formrow">
@@ -348,9 +387,13 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
                         onChange={event => setEvidence(event.target.value)}
                         required
                         minLength={8}
-                        maxLength={220}
+                        maxLength={200}
                       />
                     </div>
+                    <p className={overCombinedLimit ? 'error' : 'mem-meta'}>
+                      {combinedChars} / {MAX_COMBINED_DECISION_CHARS}
+                      {overCombinedLimit ? ` — ${t('Combined approach, reason, and evidence must fit within 220 characters.')}` : ''}
+                    </p>
                     <label className="repo-index-check">
                       <input
                         type="checkbox"
@@ -360,7 +403,7 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
                       <span>{t('Share with model in recall and trace')}</span>
                     </label>
                     <div className="repo-index-actions">
-                      <button type="submit" className="mem-btn" disabled={saving}>
+                      <button type="submit" className="mem-btn" disabled={saving || overCombinedLimit}>
                         {saving ? t('Saving…') : t('Save decision')}
                       </button>
                       {saveMessage && (

@@ -607,6 +607,55 @@ class CorpusTraceDecisionTests(unittest.TestCase):
         )
         self.assertNotIn("Cap exponential backoff at five seconds", packet_stale)
 
+    def test_ui_state_caps_growing_history_and_failure_notes_never_enter_decision_recall(self):
+        repo = self.root / "work" / "history-cap"
+        init_git(
+            repo,
+            {
+                "src/queue.ts": "export function drainQueue() { return 0; }\n",
+            },
+        )
+        workspace.cli(["enable", str(repo), "--recall", "--no-watch"])
+
+        # A shared failure note must never be surfaced as a reviewed decision in prompt recall
+        fail_save = workspace.record_decision_request(
+            {
+                "root": str(repo),
+                "path": "src/queue.ts",
+                "kind": "failure",
+                "approach": "Tried unbounded parallel queue draining",
+                "reason": "Exhausted SQLite lock timeout quickly",
+                "evidence": "Observed crash in local test",
+                "share": True,
+            }
+        )
+        self.assertTrue(fail_save["ok"])
+        packet = workspace.build_packet({"cwd": str(repo), "prompt": "Where is drainQueue?"})
+        self.assertIn("src/queue.ts", packet)
+        self.assertNotIn("Reviewed decision", packet)
+
+        # Insert 65 entries directly to verify ui_state bounds output to MAX_UI_DECISIONS
+        with closing(indexer.db()) as c:
+            for i in range(65):
+                lessons.record(
+                    c,
+                    str(repo),
+                    "src/queue.ts",
+                    "decision",
+                    {
+                        "approach": f"Keep batch size bounded at step {i:03d}",
+                        "reason": "Stay within worker timeout budget",
+                        "evidence": f"Benchmark iteration {i:03d}",
+                    },
+                    share=True,
+                )
+        st = workspace.ui_state()
+        co = st["checkouts"][0]
+        self.assertEqual(co["decisionCount"], 66)
+        self.assertTrue(co["decisionsTruncated"])
+        self.assertEqual(len(co["decisions"]), workspace.MAX_UI_DECISIONS)
+        self.assertIn("step 064", co["decisions"][0]["approach"])
+
 
 if __name__ == "__main__":
     unittest.main()

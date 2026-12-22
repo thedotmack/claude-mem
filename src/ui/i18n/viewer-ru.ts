@@ -361,4 +361,6 @@ export const viewerRu: Record<string, string> = {
   'Removed': 'Удалено',
   'Success': 'Успех',
   'Failure': 'Сбой',
+  'Showing the latest 50 entries for this checkout.': 'Показаны последние 50 записей для этого репозитория.',
+  'Combined approach, reason, and evidence must fit within 220 characters.': 'Подход, причина и основание вместе не должны превышать 220 символов.',
 };

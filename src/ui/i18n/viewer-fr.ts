@@ -359,4 +359,6 @@ export const viewerFr: Record<string, string> = {
   'Removed': 'Supprimée',
   'Success': 'Succès',
   'Failure': 'Échec',
+  'Showing the latest 50 entries for this checkout.': 'Affichage des 50 entrées les plus récentes pour cette copie.',
+  'Combined approach, reason, and evidence must fit within 220 characters.': 'L’approche, la raison et la preuve réunies doivent tenir en 220 caractères maximum.',
 };

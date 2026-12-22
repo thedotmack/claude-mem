@@ -361,4 +361,6 @@ export const viewerZh: Record<string, string> = {
   'Removed': '已移除',
   'Success': '成功',
   'Failure': '失败',
+  'Showing the latest 50 entries for this checkout.': '仅显示此仓库最近的 50 条记录。',
+  'Combined approach, reason, and evidence must fit within 220 characters.': '方案、原因和依据合并后（含分隔符）不得超过 220 个字符。',
 };

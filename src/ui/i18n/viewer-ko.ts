@@ -359,4 +359,6 @@ export const viewerKo: Record<string, string> = {
   'Removed': '제거됨',
   'Success': '성공',
   'Failure': '실패',
+  'Showing the latest 50 entries for this checkout.': '이 체크아웃의 최근 50개 항목을 표시합니다.',
+  'Combined approach, reason, and evidence must fit within 220 characters.': '접근 방식, 이유, 근거는 구분자를 포함해 총 220자 이내여야 합니다.',
 };

@@ -355,4 +355,6 @@ export const viewerJa: Record<string, string> = {
   'Removed': '削除済み',
   'Success': '成功',
   'Failure': '失敗',
+  'Showing the latest 50 entries for this checkout.': 'このチェックアウトの最新50件を表示しています。',
+  'Combined approach, reason, and evidence must fit within 220 characters.': '方針・理由・根拠は区切り文字を含めて合計220文字以内で入力してください。',
 };
