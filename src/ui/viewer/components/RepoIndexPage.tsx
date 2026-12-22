@@ -126,7 +126,8 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
   const [candidatesState, setCandidatesState] = useState<{
     root: string;
     items: RepoIndexDecisionCandidate[];
-  }>({ root: '', items: [] });
+    upgradeRequired: boolean;
+  }>({ root: '', items: [], upgradeRequired: false });
   const [candidatesRefreshNonce, setCandidatesRefreshNonce] = useState(0);
   const [candidatesError, setCandidatesError] = useState<string | null>(null);
   const [approvingId, setApprovingId] = useState<number | null>(null);
@@ -169,7 +170,7 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
       if (rootChanged) {
         previewRequestIdRef.current += 1;
         candidatesRequestIdRef.current += 1;
-        setCandidatesState({ root: '', items: [] });
+        setCandidatesState({ root: '', items: [], upgradeRequired: false });
         setCandidatesError(null);
         setCandidateMessage(null);
         setFilePath('');
@@ -202,23 +203,30 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
 
   const loadCandidates = useCallback(async (root: string) => {
     if (!isLocal || !root) {
-      setCandidatesState({ root: '', items: [] });
+      setCandidatesState({ root: '', items: [], upgradeRequired: false });
       setCandidatesError(null);
       return;
     }
     const requestId = ++candidatesRequestIdRef.current;
-    setCandidatesState(prev => (prev.root === root ? prev : { root: '', items: [] }));
+    setCandidatesState(prev => (prev.root === root ? prev : { root: '', items: [], upgradeRequired: false }));
     setCandidatesError(null);
     try {
       const res = await fetch(`${API_ENDPOINTS.REPO_INDEX_CANDIDATES}?root=${encodeURIComponent(root)}`);
       if (candidatesRequestIdRef.current !== requestId) return;
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json() as { candidates?: RepoIndexDecisionCandidate[] };
+      const data = await res.json() as {
+        candidates?: RepoIndexDecisionCandidate[];
+        upgradeRequired?: boolean;
+      };
       if (candidatesRequestIdRef.current !== requestId || activeRootRef.current !== root) return;
-      setCandidatesState({ root, items: Array.isArray(data.candidates) ? data.candidates : [] });
+      setCandidatesState({
+        root,
+        items: Array.isArray(data.candidates) ? data.candidates : [],
+        upgradeRequired: data.upgradeRequired === true,
+      });
     } catch {
       if (candidatesRequestIdRef.current !== requestId) return;
-      setCandidatesState({ root: '', items: [] });
+      setCandidatesState({ root: '', items: [], upgradeRequired: false });
       setCandidatesError('Could not load recent Memory decisions.');
     }
   }, [isLocal]);
@@ -227,7 +235,7 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
     if (activeCheckout?.root) {
       void loadCandidates(activeCheckout.root);
     } else {
-      setCandidatesState({ root: '', items: [] });
+      setCandidatesState({ root: '', items: [], upgradeRequired: false });
       setCandidatesError(null);
     }
   }, [activeCheckout?.root, candidatesRefreshNonce, loadCandidates]);
@@ -455,7 +463,7 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
                     setFilePath('');
                     setSaveMessage(null);
                     setCandidateMessage(null);
-                    setCandidatesState({ root: '', items: [] });
+                    setCandidatesState({ root: '', items: [], upgradeRequired: false });
                     setCandidatesError(null);
                     setPreviewOutput(null);
                     setPreviewError(null);
@@ -479,6 +487,13 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
                   </h2>
                   {candidatesError ? (
                     <p className="error" role="alert">{t(candidatesError)}</p>
+                  ) : candidatesState.root === activeCheckout.root && candidatesState.upgradeRequired ? (
+                    <>
+                      <p className="mem-meta">
+                        {t('Your local repository index runtime needs a quick refresh to enable this page. Re-run the setup command in a terminal.')}
+                      </p>
+                      <pre className="repo-index-code">npx claude-mem repo-index setup</pre>
+                    </>
                   ) : visibleCandidates.length === 0 ? (
                     <p className="mem-meta">
                       {t('No recent decision observations match indexed files in this checkout yet.')}

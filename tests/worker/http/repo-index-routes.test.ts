@@ -466,13 +466,39 @@ describe.skipIf(process.platform === 'win32')('RepoIndexRoutes', () => {
         });
         expect(res.status).toBe(200);
         expect(res.headers.get('cache-control')).toBe('no-store');
-        const body = await res.json() as { candidates: RepoIndexDecisionCandidate[] };
+        const body = await res.json() as { candidates: RepoIndexDecisionCandidate[]; upgradeRequired?: boolean };
+        expect(body.upgradeRequired).toBe(false);
         expect(body.candidates).toHaveLength(1);
         const [item] = body.candidates;
         expect(item.observationId).toBe(101);
         expect(item.path).toBe('src/ledger.ts');
         expect(item.evidence).toBe('Memory observation #101');
         expect(combinedDecisionLength(item)).toBeLessThanOrEqual(MAX_COMBINED_DECISION_CHARS);
+
+        // Existing `ui`-only runners without `candidates` capability must report upgradeRequired instead of empty
+        writeFileSync(wsPath, JSON.stringify({
+          runner,
+          folders: [repo],
+          recall: true,
+          watch: false,
+          capabilities: ['recall', 'trace', 'ui'],
+        }), { mode: 0o600 });
+        chmodSync(wsPath, 0o600);
+        const legacyRes = await fetch(`${base}/api/repo-index/candidates?root=${encodeURIComponent(repo)}`, {
+          headers: { Origin: base },
+        });
+        expect(legacyRes.status).toBe(200);
+        const legacyBody = await legacyRes.json() as { candidates: RepoIndexDecisionCandidate[]; upgradeRequired?: boolean };
+        expect(legacyBody.candidates).toEqual([]);
+        expect(legacyBody.upgradeRequired).toBe(true);
+        writeFileSync(wsPath, JSON.stringify({
+          runner,
+          folders: [repo],
+          recall: true,
+          watch: false,
+          capabilities: ['recall', 'trace', 'ui', 'candidates'],
+        }), { mode: 0o600 });
+        chmodSync(wsPath, 0o600);
 
         // Finding 2: excluding the resolved project name (even when checkout.root does not match) blocks candidates
         process.env.CLAUDE_MEM_PROJECT_ENVIRONMENTS = JSON.stringify([

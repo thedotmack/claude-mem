@@ -332,7 +332,10 @@ export class RepoIndexRoutes extends BaseRouteHandler {
       res.status(503).json({ error: filtered.error });
       return;
     }
-    res.json({ candidates: filtered.candidates });
+    res.json({
+      candidates: filtered.candidates,
+      upgradeRequired: Boolean(filtered.unsupported),
+    });
   });
 
   private handleSaveDecision = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {

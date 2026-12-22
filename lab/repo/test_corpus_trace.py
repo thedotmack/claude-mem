@@ -769,6 +769,29 @@ class CorpusTraceDecisionTests(unittest.TestCase):
         )
         self.assertTrue(saved["ok"])
 
+        # Emoji/astral characters count as 2 UTF-16 code units in JS; bounded candidates stay <= 220 UTF-16 units
+        emoji_res = workspace.filter_candidates_request(
+            {
+                "root": str(repo),
+                "observations": [
+                    {
+                        "id": 205,
+                        "title": "🚀🔥✨ Keep ledger retries bounded cleanly 🚀🔥✨",
+                        "subtitle": "Avoids cascading timeout failures during heavy settlement spikes across every single worker shard and nightly batch reconciliation job in production",
+                        "facts": None,
+                        "files_modified": json.dumps(["src/ledger.ts"]),
+                        "files_read": None,
+                        "created_at_epoch": 1766300000,
+                    }
+                ],
+            }
+        )
+        self.assertTrue(emoji_res["ok"])
+        self.assertEqual(len(emoji_res["candidates"]), 1)
+        ec = emoji_res["candidates"][0]
+        combined_emoji = f"{ec['approach']} | {ec['reason']} | {ec['evidence']}"
+        self.assertLessEqual(len(combined_emoji.encode("utf-16-le")) // 2, 220)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -432,13 +432,26 @@ def _parse_json_strings(raw):
     return [v.strip() for v in parsed if isinstance(v, str) and v.strip()]
 
 
+def _utf16_len(text):
+    return len(text.encode("utf-16-le")) // 2
+
+
 def _clean_snippet(raw, max_len):
     if not isinstance(raw, str):
         return ""
     collapsed = re.sub(r"\s+", " ", raw).strip()
-    if len(collapsed) <= max_len:
+    if _utf16_len(collapsed) <= max_len:
         return collapsed
-    return collapsed[: max(8, max_len - 1)].rstrip() + "…"
+    budget = max(8, max_len - 1)
+    out = []
+    used = 0
+    for ch in collapsed:
+        units = _utf16_len(ch)
+        if used + units > budget:
+            break
+        out.append(ch)
+        used += units
+    return "".join(out).rstrip() + "…"
 
 
 def _format_obs_date(epoch):
@@ -547,8 +560,8 @@ def filter_candidates_request(req):
             remaining = (
                 MAX_COMBINED_DECISION_CHARS
                 - DECISION_SEPARATOR_CHARS
-                - len(evidence)
-                - len(approach)
+                - _utf16_len(evidence)
+                - _utf16_len(approach)
             )
             if remaining < 8:
                 continue
@@ -564,7 +577,7 @@ def filter_candidates_request(req):
                 continue
 
             combined = f"{approach} | {reason} | {evidence}"
-            if not eligible_note(combined) or len(combined) > MAX_COMBINED_DECISION_CHARS:
+            if not eligible_note(combined) or _utf16_len(combined) > MAX_COMBINED_DECISION_CHARS:
                 continue
 
             dedup_key = (matched_path, approach.casefold())
