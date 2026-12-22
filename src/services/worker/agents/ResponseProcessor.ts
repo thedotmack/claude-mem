@@ -895,7 +895,7 @@ export async function processAgentResponse(
       worker?.broadcastProcessingStatus?.();
       worker?.recordAiInteraction?.({ success: false, error: 'unauthenticated', provider: providerName });
       // Do not log the response preview: its verification URL contains an account identifier.
-      logger.error('PARSER', `${agentName} refused: Claude account verification is required; queued batch preserved`, {
+      logger.error('PARSER', `${agentName} refused: Claude account verification is required; new work can be captured after verification`, {
         sessionId: session.sessionDbId,
         outputClass: 'prose',
         remediation: 'anthropic_verification_portal',
@@ -920,12 +920,11 @@ export async function processAgentResponse(
       // keep producing nothing until re-auth, so say so instead of "ok".
       worker?.recordAiInteraction?.({ success: false, error: 'unauthenticated', provider: providerName });
       logger.error('PARSER', orgDisabledSubscription
-        ? `${agentName} refused: the organization has disabled Claude subscription access; queued batch preserved`
-        : `${agentName} authentication failed; run /login to preserve queued batch`, {
+        ? `${agentName} refused: the organization has disabled Claude subscription access; pending inputs will be discarded`
+        : `${agentName} authentication failed; check provider access before starting new work`, {
         sessionId: session.sessionDbId,
         outputClass: 'prose',
         remediation: orgDisabledSubscription ? 'api_key_or_admin' : '/login',
-        preview: previewOutput(text),
       });
       return null;
     }

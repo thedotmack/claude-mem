@@ -10,7 +10,7 @@ import failure from './panel-failures.json' with { type: 'json' };
 export function showPanel(argv, onResult = () => false, onFailure) {
   // Older launchers have already reserved their slot and pass the display text.
   if (argv[5] !== 'prepare') return present(argv, onResult, choice => {
-    if (choice === 'dismiss') announcement.stop(dataDir());
+    if (announcement.endsReminders(choice)) announcement.stop(dataDir());
     return true;
   });
   const compact = argv[4] === 'compact';

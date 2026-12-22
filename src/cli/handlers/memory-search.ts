@@ -2,9 +2,9 @@
 // Smart search index; the agent chooses timeline context and selected details.
 import path from 'node:path';
 import { homedir } from 'node:os';
-import { readFileSync } from 'node:fs';
 import { shellReads, MCP_FILE_READER } from '../read-command.js';
 import type { EventHandler, NormalizedHookInput } from '../types.js';
+import { readJsonFileWithBom } from '../../shared/atomic-json.js';
 import { loadFromFileOnce } from '../../shared/hook-settings.js';
 import { executeWithWorkerFallback, isWorkerFallback } from '../../shared/worker-utils.js';
 import { getProjectContext } from '../../utils/project-name.js';
@@ -46,7 +46,7 @@ function customNativeRoots(cwd: string): string[] {
   const roots: string[] = [];
   for (const file of [path.join(process.env.CLAUDE_CONFIG_DIR || path.join(homedir(), '.claude'), 'settings.json'), path.join(cwd, '.claude/settings.json'), path.join(cwd, '.claude/settings.local.json')]) {
     try {
-      const config = JSON.parse(readFileSync(file, 'utf8'));
+      const config = readJsonFileWithBom<{ autoMemoryDirectory?: unknown }>(file);
       const value = config.autoMemoryDirectory;
       if (typeof value === 'string' && (path.isAbsolute(value) || value.startsWith('~/'))) roots.push(expandMemoryPath(value));
     } catch { /* Missing/malformed native settings do not block a memory lookup. */ }

@@ -65,7 +65,7 @@ import { findRecentDuplicateUserPrompt as findRecentDuplicateUserPromptRecord, g
 import { normalizeStoredPromptText, MEDIA_PROMPT_PLACEHOLDER } from './prompt-storage.js';
 import { sessionFirstPrompt } from '../../shared/session-first-prompt.js';
 import { stripMemoryTags } from '../../utils/tag-stripping.js';
-import { applySqliteConnectionPragmas, assertSchemaWriterCompatible, claimSchemaWriter, LATEST_SCHEMA_VERSION } from './connection.js';
+import { applySqliteConnectionPragmas, assertSchemaWriterCompatible, claimSchemaWriter, LATEST_SCHEMA_VERSION, SQLITE_BUSY_TIMEOUT_MS } from './connection.js';
 import { streamRows } from './stream-rows.js';
 import { ensureObserverUsageSchema } from './observer-usage-store.js';
 import { ensureMediaSchema } from './media.js';
@@ -300,6 +300,17 @@ export function splitTurnDiscoveryTokens(turnTokens: number, rowCount: number): 
   return Array.from({ length: rowCount }, (_, index) => (index === 0 ? turnTokens : 0));
 }
 
+/** Who opened observations, as the request carried it. Unset fields stay NULL. */
+export interface ObservationOpenContext {
+  atEpochMs?: number;
+  /** Shared by the rows of one request; a fresh id when unset. */
+  readId?: string;
+  contentSessionId?: string | null;
+  project?: string | null;
+  platformSource?: string | null;
+  agentId?: string | null;
+}
+
 export class SessionStore {
   public db: Database;
   private readonly syncOpsEnabled: boolean;
@@ -401,11 +412,60 @@ export class SessionStore {
     this.ensurePrivatePromptTurnsTable();
     this.ensureHistoryReplayProjects();
     this.ensureBranchScopeColumns();
+    this.ensureObservationAccessColumn();
+    this.ensureObservationOpensTable();
     ensureMediaSchema(this.db);
     ensureObserverUsageSchema(this.db, Date.now());
     this.ensureSearchVectors();
     this.ensureTranscriptSegments();
   }
+
+  /**
+   * When an agent last opened each observation (epoch ms), next to the
+   * relevance_count that counts those opens. Device-local like relevance_count:
+   * the sync body is an allowlist (SyncApply.ts), so neither column travels.
+   * Additive and nullable like the search vectors: no schema_versions stamp, so
+   * rolling back to an older worker still opens the database. NULL = never opened.
+   */
+  private ensureObservationAccessColumn(): void {
+    const columns = this.db.query('PRAGMA table_info(observations)').all() as TableColumnInfo[];
+    if (!columns.some(col => col.name === 'last_accessed_at_epoch')) {
+      this.db.run('ALTER TABLE observations ADD COLUMN last_accessed_at_epoch INTEGER');
+    }
+  }
+  /**
+   * One append-only row per observation an agent opened, in the order opened:
+   * the timeline of opens that relevance_count and last_accessed_at_epoch
+   * total up. read_id is shared by the rows of one request (opened together),
+   * position is each one's place in that answer. Session, project, platform
+   * and agent are set only when the request carries them; never guessed.
+   * Device-local: not part of sync. A deleted observation takes its opens
+   * with it (the trigger), as transcript-meta does. Additive like the
+   * search vectors: no schema_versions stamp, so a rollback still opens.
+   */
+  private ensureObservationOpensTable(): void {
+    this.db.run(`
+      CREATE TABLE IF NOT EXISTS observation_opens (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        observation_id INTEGER NOT NULL,
+        opened_at_epoch INTEGER NOT NULL,
+        read_id TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        content_session_id TEXT,
+        project TEXT,
+        platform_source TEXT,
+        agent_id TEXT
+      )
+    `);
+    this.db.run('CREATE INDEX IF NOT EXISTS idx_observation_opens_observation ON observation_opens(observation_id, opened_at_epoch)');
+    this.db.run('CREATE INDEX IF NOT EXISTS idx_observation_opens_opened_at ON observation_opens(opened_at_epoch)');
+    this.db.run(`
+      CREATE TRIGGER IF NOT EXISTS forget_observation_opens AFTER DELETE ON observations BEGIN
+        DELETE FROM observation_opens WHERE observation_id = OLD.id;
+      END
+    `);
+  }
+
 
   /** Layer 3 transcript storage (transcript-segments.ts). Additive like the
    *  search vectors: no schema_versions stamp, so a rollback still opens. */
@@ -3843,6 +3903,56 @@ export class SessionStore {
 
   countToolUses(filters: ToolUseQueryFilters = {}): Array<{ tool_name: string; uses: number }> {
     return countToolUsesRows(this.db, filters);
+  }
+
+  /**
+   * Record that an agent opened these observations, in the order its answer
+   * returned them: append one observation_opens row each (sharing one read_id),
+   * and in the same transaction add 1 to relevance_count and stamp
+   * last_accessed_at_epoch as quick totals. Only the record, no scoring.
+   * Touches no indexed or synced observation column, so no search trigger
+   * fires and nothing is queued for sync. Returns observations updated.
+   *
+   * Never waits for a lock: while another connection holds the write lock this
+   * throws SQLITE_BUSY at once instead of blocking the worker for the busy
+   * timeout, and the caller drops this one record (rows and totals together).
+   * The connection's busy timeout is restored before returning.
+   */
+  recordObservationAccess(ids: readonly number[], opened: ObservationOpenContext = {}): number {
+    const unique = [...new Set(ids.filter(id => Number.isSafeInteger(id) && id > 0))];
+    if (unique.length === 0) return 0;
+    const at = opened.atEpochMs ?? Date.now();
+    const readId = opened.readId ?? randomUUID();
+    const optional = (value: string | null | undefined): string | null =>
+      typeof value === 'string' && value.trim() ? value.trim() : null;
+    const previous = (this.db.query('PRAGMA busy_timeout').get() as { timeout: number } | null)?.timeout ?? SQLITE_BUSY_TIMEOUT_MS;
+    this.db.run('PRAGMA busy_timeout = 0');
+    try {
+      return this.db.transaction(() => {
+        const existing = new Set((this.db.prepare(
+          'SELECT id FROM observations WHERE id IN (SELECT value FROM json_each(?))',
+        ).all(JSON.stringify(unique)) as Array<{ id: number }>).map(row => row.id));
+        const insert = this.db.prepare(`
+          INSERT INTO observation_opens
+            (observation_id, opened_at_epoch, read_id, position, content_session_id, project, platform_source, agent_id)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `);
+        let position = 0;
+        for (const id of unique) {
+          if (!existing.has(id)) continue;
+          insert.run(id, at, readId, position++, optional(opened.contentSessionId), optional(opened.project),
+            optional(opened.platformSource), optional(opened.agentId));
+        }
+        return this.db.prepare(`
+          UPDATE observations
+          SET relevance_count = COALESCE(relevance_count, 0) + 1,
+              last_accessed_at_epoch = ?
+          WHERE id IN (SELECT value FROM json_each(?))
+        `).run(at, JSON.stringify(unique)).changes;
+      }).immediate();
+    } finally {
+      this.db.run(`PRAGMA busy_timeout = ${Number.isSafeInteger(previous) && previous >= 0 ? previous : SQLITE_BUSY_TIMEOUT_MS}`);
+    }
   }
 
   getObservationsByIds(

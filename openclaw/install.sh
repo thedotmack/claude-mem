@@ -485,10 +485,21 @@ check_bun() {
   fi
 }
 
+# Runs an installer only once all of it has arrived: piping curl into a shell
+# executes whatever came before a dropped connection. It reads /dev/null, not
+# our stdin, which is the rest of this script under `curl ... | bash`.
+run_downloaded_installer() {
+  local url="$1" shell_command="$2" download_dir
+  download_dir="$(mktemp -d)" || return 1
+  register_cleanup_dir "$download_dir"
+  curl -fsSL "$url" -o "$download_dir/install.sh" || return 1
+  "$shell_command" "$download_dir/install.sh" < /dev/null
+}
+
 install_bun() {
   info "Installing Bun runtime..."
 
-  if ! curl -fsSL https://bun.sh/install | bash; then
+  if ! run_downloaded_installer https://bun.sh/install bash; then
     error "Failed to install Bun automatically"
     error "Please install manually:"
     error "  curl -fsSL https://bun.sh/install | bash"
@@ -548,7 +559,7 @@ check_uv() {
 install_uv() {
   info "Installing uv (Python package manager for Chroma support)..."
 
-  if ! curl -LsSf https://astral.sh/uv/install.sh | sh; then
+  if ! run_downloaded_installer https://astral.sh/uv/install.sh sh; then
     error "Failed to install uv automatically"
     error "Please install manually:"
     error "  curl -LsSf https://astral.sh/uv/install.sh | sh"

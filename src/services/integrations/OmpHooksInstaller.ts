@@ -1,7 +1,7 @@
 import path from 'path';
 import { homedir } from 'os';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
-import { writeJsonFileAtomic, writeTextFileAtomic } from '../../shared/atomic-json.js';
+import { readJsonFileWithBom, writeJsonFileAtomic, writeTextFileAtomic } from '../../shared/atomic-json.js';
 import { logger } from '../../utils/logger.js';
 import { MARKETPLACE_ROOT } from '../../shared/paths.js';
 import { buildMcpServerEntry } from './McpIntegrations.js';
@@ -38,7 +38,7 @@ function readOmpMcpConfig(mcpPath: string): OmpMcpConfig {
   if (!existsSync(mcpPath)) return {};
   let parsed: unknown;
   try {
-    parsed = JSON.parse(readFileSync(mcpPath, 'utf-8'));
+    parsed = readJsonFileWithBom(mcpPath);
   } catch (error) {
     throw new Error(`Could not parse ${mcpPath}: ${error instanceof Error ? error.message : String(error)}`);
   }

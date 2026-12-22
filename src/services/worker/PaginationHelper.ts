@@ -2,7 +2,7 @@
 import { isAbsolute, win32 } from 'node:path';
 import type { Database, SQLQueryBindings } from 'bun:sqlite';
 import type { DatabaseManager } from './DatabaseManager.js';
-import { logger } from '../../utils/logger.js';
+import { parseJsonArray } from '../../shared/timeline-formatting.js';
 import { OBSERVER_SESSIONS_PROJECT } from '../../shared/paths.js';
 import { withObservationMedia } from '../media/feed.js';
 import { projectToolErrorQualification } from '../../shared/tool-error-qualification.js';
@@ -91,21 +91,7 @@ function stripProjectPath(filePath: string, projectName: string): string {
 
 function stripProjectPaths(filePathsStr: string | null, projectName: string): string | null {
   if (!filePathsStr) return filePathsStr;
-
-  try {
-    const paths = JSON.parse(filePathsStr) as string[];
-
-    const strippedPaths = paths.map(p => stripProjectPath(p, projectName));
-
-    return JSON.stringify(strippedPaths);
-  } catch (err) {
-    if (err instanceof Error) {
-      logger.debug('WORKER', 'File paths is plain string, using as-is', {}, err);
-    } else {
-      logger.debug('WORKER', 'File paths is plain string, using as-is', { rawError: String(err) });
-    }
-    return filePathsStr;
-  }
+  return JSON.stringify(parseJsonArray(filePathsStr).map(p => stripProjectPath(p, projectName)));
 }
 
 function observationFeedRow(row: Observation & { metadata?: unknown }): Observation {

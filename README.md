@@ -59,7 +59,7 @@
     <img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="License">
   </a>
   <a href="package.json">
-    <img src="https://img.shields.io/badge/version-17.18.0-green.svg" alt="Version">
+    <img src="https://img.shields.io/badge/version-17.18.1-green.svg" alt="Version">
   </a>
   <a href="package.json">
     <img src="https://img.shields.io/badge/node-%5E20.19%20%7C%7C%20%3E%3D22.12-brightgreen.svg" alt="Node">
@@ -147,7 +147,7 @@ Keep your memories on this computer, or [try Cloud Sync free for 30 days](https:
 
 Prefer to skip the sign-in? Pass an explicit `--provider` flag, set `CLAUDE_MEM_ONLINE_OPTIN=false`, or run in CI/non-interactive shells — the installer completes without any account interaction.
 
-Your memory lives in `~/.claude-mem` on your machine. Cloud sync is opt-in. Anonymous usage analytics are on by default; `npx claude-mem telemetry disable` turns them off ([what's collected](https://docs.claude-mem.ai/telemetry)).
+Your memory lives in `~/.claude-mem` on your machine. Cloud sync is opt-in. Anonymous usage analytics are on by default; `npx claude-mem telemetry disable` turns them off ([what's collected](https://docs.claude-mem.ai/telemetry)). claude-mem also updates itself to the release its owner promotes, checking once a day. It waits until you are away, or installs anyway after a full day of busy time; set `CLAUDE_MEM_AUTO_UPDATE` to `false` in `~/.claude-mem/settings.json` to turn that off ([how it works](https://docs.claude-mem.ai/auto-update)).
 
 Or install from the plugin marketplace inside Claude Code:
 

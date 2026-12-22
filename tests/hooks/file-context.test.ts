@@ -696,6 +696,20 @@ describe('PreToolUse memory lookups carry the calling platform source', () => {
     expect(workerFallbackCalls[0].url).toContain('platformSource=codex');
   });
 
+  it.each([
+    ['without a BOM', ''],
+    ['with a UTF-8 BOM', '\uFEFF'],
+  ])('recognizes autoMemoryDirectory from project settings %s', async (_label, bom) => {
+    const memoryDir = join(tmpDir, 'notes');
+    mkdirSync(join(tmpDir, '.claude'));
+    writeFileSync(join(tmpDir, '.claude', 'settings.json'), bom + JSON.stringify({ autoMemoryDirectory: memoryDir }));
+
+    await memorySearchHandler.execute({ ...inputFor('Read'), toolInput: { file_path: join(memoryDir, 'preferences.md') } });
+
+    expect(workerFallbackCalls).toHaveLength(1);
+    expect(workerFallbackCalls[0].url).toStartWith('/api/search?');
+  });
+
   it('scopes the by-file worker request to the calling harness', async () => {
     await fileContextHandler.execute(inputFor('Read'));
 

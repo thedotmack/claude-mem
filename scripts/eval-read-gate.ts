@@ -1303,7 +1303,7 @@ function keptSandboxOfTrace(tracePath: string): string {
 function keepRunArtifacts(caseName: string, runNumber: number, tracePath: string | undefined, tracesDirectory: string): string | null {
   if (!tracePath) return null;
   const sandbox = keptSandboxOfTrace(tracePath);
-  spawnSync('chmod', ['-R', 'u+rwx', sandbox]);
+  spawnSync('chmod', ['-R', 'u+rwX', sandbox]);
   let copiedTracePath: string | null = null;
   if (fs.existsSync(tracePath)) {
     copiedTracePath = path.join(tracesDirectory, `${caseName}-run-${runNumber}.trace.jsonl`);

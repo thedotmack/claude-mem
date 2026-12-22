@@ -148,7 +148,8 @@ function realComparablePathOfAncestor(p: string): string | null {
   const missing: string[] = [];
   let current = normalized;
   while (current && current !== path.posix.dirname(current)) {
-    const real = realComparablePath(current);
+    // A bare `C:` is the current directory on that drive; ask for its root.
+    const real = realComparablePath(/^[A-Za-z]:$/.test(current) ? `${current}/` : current);
     if (real !== null) return [real, ...missing.reverse()].join('/');
     missing.push(path.posix.basename(current));
     current = path.posix.dirname(current);
