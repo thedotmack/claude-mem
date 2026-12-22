@@ -174,6 +174,19 @@ function windowsPathProjectName(value: string): string | null {
   return driveMatch ? `drive-${driveMatch[1].toUpperCase()}` : null;
 }
 
+/**
+ * #7674 — a POSIX worker used to name a Windows client's directory with POSIX
+ * rules, so `C:\Users\alice\Repo` was stored under that whole path. Keep the
+ * key those rows sit under readable, so naming it `Repo` now never hides them.
+ * Writes use the primary only. Null on Windows hosts, which always used win32
+ * rules, and when the old key equals the new one (forward-slash paths).
+ */
+function posixWorkerWindowsPathLegacyKey(nameSource: string, primary: string): string | null {
+  if (process.platform === 'win32' || !isWindowsPath(nameSource)) return null;
+  const legacyKey = path.posix.basename(nameSource);
+  return legacyKey && legacyKey !== primary ? legacyKey : null;
+}
+
 /** The project name for the directory that names it (git toplevel, marker root, or cwd). */
 function projectNameFromSource(cwd: string, nameSource: string): string {
   if (isWindowsPath(nameSource)) {
@@ -586,5 +599,7 @@ function getPathProjectContext(cwd: string, expandedCwd: string, repoRoot: strin
     }
   }
 
-  return { primary: cwdProjectName, parent: null, isWorktree: false, isSubmodule: false, allProjects: [cwdProjectName], keySource: 'path' };
+  const windowsPathLegacyKey = posixWorkerWindowsPathLegacyKey(repoRoot ?? markerRoot ?? expandedCwd, cwdProjectName);
+  const allProjects = windowsPathLegacyKey ? [windowsPathLegacyKey, cwdProjectName] : [cwdProjectName];
+  return { primary: cwdProjectName, parent: null, isWorktree: false, isSubmodule: false, allProjects, keySource: 'path' };
 }
