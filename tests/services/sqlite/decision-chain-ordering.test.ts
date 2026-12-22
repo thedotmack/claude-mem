@@ -493,3 +493,35 @@ describe('decision-chain ordering (PR 2: non-destructive, per-project)', () => {
     }
   });
 });
+
+describe('reordering stays out of the way of exact answers', () => {
+  it('leaves a lookup for a one-letter value in search order', () => {
+    const { store, search } = createFixture();
+    try {
+      seedNote(store, 'ws', 's-1', 'Note', 'Our language is C.', 1_700_000_001_000);
+      seedNote(store, 'ws', 's-2', 'Note', 'Our language is now C++.', 1_700_000_002_000);
+      const narratives = (query: string) => search.searchObservations(query, { project: 'ws', orderBy: 'relevance', limit: 5 }).map(row => row.narrative);
+      expect(narratives('language C')[0]).toBe('Our language is C.');
+      expect(narratives("what's our language")[0]).toBe('Our language is now C++.');
+    } finally {
+      store.close();
+    }
+  });
+
+  it('keeps a newer update that covers two subjects above both of their older revisions', () => {
+    const row = (id: number, narrative: string, score: number) => ({ row: { id, project: 'ws', narrative, created_at_epoch: 1_700_000_000_000 + id * 1000 }, score });
+    const entries = [
+      row(5, 'Moved the cache and the database to managed hosting.', 2),
+      row(4, 'Our cache is now Valkey.', 1),
+      row(2, 'Our database is now MySQL.', 1),
+      row(1, 'Our database is Postgres.', 1),
+      row(3, 'Our cache is Redis.', 1),
+      row(6, 'We resized the cache this morning.', 1),
+      row(7, 'We added a second region for the cache.', 1),
+    ];
+    const order = reorderDecisionChains(entries, 'cache or database', { isExactMatch: false, qTopicToks: ['cache', 'database'] }).map(entry => entry.row.id);
+    expect(order.indexOf(5)).toBeLessThan(order.indexOf(2));
+    expect(order.indexOf(5)).toBeLessThan(order.indexOf(1));
+    expect([...order].sort()).toEqual([1, 2, 3, 4, 5, 6, 7]);
+  });
+});

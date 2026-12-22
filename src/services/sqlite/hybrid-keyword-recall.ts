@@ -404,12 +404,12 @@ function isExactSubjectChainQuery(
 
   // Reject any literal/value lookup (e.g. "cache Redis-7.2") so exact matches stay untouched.
   // Never exempt project-slug tokens so a project like "redis-service" cannot mask a literal value.
-  const rawTokens = query.toLowerCase().match(/[\p{L}\p{N}\p{M}]+/gu) ?? [];
+  // Contraction endings ("what's") are dropped first; any other single letter is a value ("language C").
+  const rawTokens = query.toLowerCase().replace(/(?<=\p{L})['’]\p{L}{1,2}(?!\p{L})/gu, '').match(/[\p{L}\p{N}\p{M}]+/gu) ?? [];
   for (const tok of rawTokens) {
     if (SEARCH_STOP_WORDS.has(tok) || CHAIN_QUERY_MODIFIERS.has(tok)) continue;
     if (subjectTerms.has(tok) || subjectStems.has(stemToken(tok))) continue;
     if (anchorTerms.has(tok)) continue;
-    if (tok.length === 1 && !/\d/.test(tok)) continue;
     return false;
   }
   return true;
@@ -580,7 +580,7 @@ export function reorderDecisionChains<T extends KeywordCandidateRow>(
   const wsCommon = options.wsCommon ?? new Set<string>();
   const qTopicToks = options.qTopicToks ?? [];
   const result: ScoredCandidateEntry<T>[] = [...entries];
-  const claimed = new Set<number>();
+  const plans: Array<{ newerNonRegex: AnnotatedEntry[]; orderedChain: AnnotatedEntry[] }> = [];
 
   for (const group of groups.values()) {
     const sample = group[0]!;
@@ -595,8 +595,6 @@ export function reorderDecisionChains<T extends KeywordCandidateRow>(
       continue;
     }
 
-    if (group.some(item => claimed.has(item.index))) continue;
-
     const chronological = [...group].sort((a, b) => compareRowEpochAsc(a.entry.row, b.entry.row));
     const newestChain = chronological[chronological.length - 1]!;
     const headScore = newestChain.entry.score;
@@ -607,8 +605,7 @@ export function reorderDecisionChains<T extends KeywordCandidateRow>(
     const newerNonRegex = !priorQuery
       ? (nonRegexByProject.get(project) ?? [])
         .filter(item =>
-          !claimed.has(item.index)
-          && item.entry.score >= headScore
+          item.entry.score >= headScore
           && compareRowEpochAsc(item.entry.row, newestChain.entry.row) > 0
           && noteMentionsSubject(item.entry.row, subject, wsCommon),
         )
@@ -628,12 +625,23 @@ export function reorderDecisionChains<T extends KeywordCandidateRow>(
       query,
     );
 
+    plans.push({ newerNonRegex, orderedChain });
+  }
+
+  // A newer note can protect more than one subject. Moving it for one chain could drop it below another's
+  // older revisions, so chains that share one keep search order.
+  const protects = new Map<number, number>();
+  for (const { newerNonRegex } of plans) {
+    for (const { index } of newerNonRegex) protects.set(index, (protects.get(index) ?? 0) + 1);
+  }
+
+  for (const { newerNonRegex, orderedChain } of plans) {
+    if (newerNonRegex.some(({ index }) => protects.get(index)! > 1)) continue;
     const replacement = [...newerNonRegex, ...orderedChain];
     const slots = replacement.map(item => item.index).sort((a, b) => a - b);
     for (let i = 0; i < slots.length; i++) {
       const slot = slots[i]!;
       result[slot] = replacement[i]!.entry;
-      claimed.add(slot);
     }
   }
 
