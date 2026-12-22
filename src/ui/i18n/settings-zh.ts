@@ -1,6 +1,8 @@
 import { MEANING_SEARCH_STATE_WORDS, type MeaningSearchTranslations } from '../meaning-search-state';
 
 export const settingsZh: Record<string, string> & MeaningSearchTranslations = {
+  'Pause repository recall': '暂停代码仓库召回',
+  'Stop adding local paths and symbols to model prompts. Indexing continues. Enroll folders with claude-mem repo-index setup or stop maintenance with claude-mem repo-index disable.': '停止向模型提示中添加本地路径和符号。索引仍会继续。使用 claude-mem repo-index setup 添加文件夹，或使用 claude-mem repo-index disable 停止维护。',
   'never': '从未',
   'Loading backup status...': '正在加载备份状态…',
   'Backups are not running. Turn on automatic snapshots, save, and restart the worker.': '备份尚未运行。请开启自动快照、保存设置，然后重启后台服务。',

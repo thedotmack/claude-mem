@@ -2,6 +2,7 @@
 // HookResult and MUST NOT call process.stderr.write / process.stdout.write /
 // console.* / process.exit. logger.* calls are DIAGNOSTIC; thrown errors are
 // caught by hookCommand, logged, and answered with a no-op (never exit 2).
+import { repositoryRecall } from '../../shared/repository-recall.js';
 import type { EventHandler, NormalizedHookInput, HookResult } from '../types.js';
 import {
   executeWithWorkerFallback as defaultExecuteWithWorkerFallback,
@@ -495,6 +496,18 @@ const sessionInit = {
     logger.info('HOOK', `INIT_COMPLETE | sessionDbId=${sessionDbId} | promptNumber=${promptNumber} | project=${project}`, {
       sessionId: sessionDbId
     });
+
+    // Run only for a visible, recorded turn after normal memory and rules have priority.
+    if (settings.CLAUDE_MEM_REPO_RECALL_PAUSED !== 'true' && !initResult.skipped &&
+        !requireRecordedPrompt && input.platform !== 'windsurf' && prompt !== '[media prompt]' &&
+        !PRIVATE_TAG.test(prompt) && !isInternalProtocolPayload(prompt)) {
+      const locations = await repositoryRecall(
+        { cwd, project, sessionId, prompt: stripMemoryTags(prompt) },
+        remainingSessionInitTimeoutMs(sessionInitStartedAt, sessionInitTimeoutMs),
+        undefined, additionalContext ?? '',
+      );
+      if (locations) additionalContext = [additionalContext, locations].filter(Boolean).join('\n\n');
+    }
 
     const asks = Array.isArray(initResult.teamAppAsks) ? initResult.teamAppAsks : [];
     return {
