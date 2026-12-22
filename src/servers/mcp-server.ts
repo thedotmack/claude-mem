@@ -1465,6 +1465,12 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
     },
     annotations: READ_ONLY_TOOL_ANNOTATIONS,
     handler: async (args: any) => {
+      if (selectRuntime() === 'server') {
+        return mcpTextResult(
+          'repo_index_trace requires worker runtime. Switch to local worker runtime or use built-in Read/Grep/Glob tools.',
+          true,
+        );
+      }
       const result = await repositoryTrace({
         cwd: getRequestCwd(),
         query: typeof args?.query === 'string' ? args.query : '',
@@ -1591,11 +1597,19 @@ function createMcpServer(getCwd?: CwdResolver): Server {
       };
     }
 
-    if ((REPO_INDEX_TOOL_NAMES as readonly string[]).includes(tool.name) && !repoIndexTraceEnabled()) {
-      recordTool('ok');
-      return mcpTextResult(
-        'Local repository trace is opt-in and currently disabled. Run `npx claude-mem repo-index setup` with recall enabled to turn it on, or use built-in Read/Grep/Glob tools.'
-      );
+    if ((REPO_INDEX_TOOL_NAMES as readonly string[]).includes(tool.name)) {
+      if (selectRuntime() === 'server') {
+        recordTool('error');
+        return mcpTextResult(
+          'repo_index_trace requires worker runtime. Switch to local worker runtime or use built-in Read/Grep/Glob tools.',
+          true,
+        );
+      }
+      if (!repoIndexTraceEnabled()) {
+        const result = await repositoryTrace({ cwd: '', query: '' });
+        recordTool('ok');
+        return mcpTextResult(result.text);
+      }
     }
 
     try {

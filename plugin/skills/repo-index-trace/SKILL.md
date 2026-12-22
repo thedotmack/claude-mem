@@ -15,8 +15,8 @@ Use `repo_index_trace({query})` **before** running Grep, Glob, or reading files 
 - **Reviewed Checkout Decisions** — user-recorded current rules for the matched files (with recorded date). Always follow these over older conflicting memory notes.
 - **Entry Points** — ranked hand-written code ahead of generated stubs and test fixtures.
 - **Blast Radius & Dependencies** — multi-hop import/dependent graph (up to depth 3) plus the shortest import path connecting top matches.
-- **Per-File Staleness Flags** — if local files changed on disk since the last index, only those drifted files are flagged; read them directly and trust everything else.
-- **Line-Numbered Source Snippets** — verbatim code safe to edit from without re-reading the same file.
+- **Per-File Staleness Flags** — if local files changed on disk since the last index, those drifted files are flagged so you can read them directly from disk.
+- **Line-Numbered Source Snippets** — verbatim code for matched symbols; if a long declaration is marked `(partial)` / truncated, read the omitted lines from disk before editing beyond the shown range.
 
 ## When to call it first
 

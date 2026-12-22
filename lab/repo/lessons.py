@@ -3,6 +3,7 @@
 import re
 import time
 from datetime import UTC, datetime
+from pathlib import Path
 
 from context import usable
 
@@ -64,7 +65,9 @@ def record(c, root, path, kind, entry, share=False, *, at=None):
 
 
 def entries(c, root, path=None):
-    """List lessons for a checkout with status: current, superseded, changed, or removed."""
+    """List lessons for a checkout with live disk-verified status: current, superseded, changed, or removed."""
+    from recall import current_file
+
     cols = {r[1] for r in c.execute("pragma table_info(lessons)")}
     at_expr = "l.at" if "at" in cols else "null"
     rows = c.execute(
@@ -72,7 +75,8 @@ def entries(c, root, path=None):
         case when f.path is null then 'removed' when f.digest is not l.digest then 'changed'
         when exists(select 1 from lessons n where n.root=l.root and n.path=l.path and n.id>l.id
             and (n.approach=l.approach or (n.kind='decision' and l.kind='decision'))) then 'superseded'
-        else 'current' end
+        else 'current' end,
+        f.stamp
         from lessons l left join files f on f.root=l.root and f.path=l.path
         where l.root=? and (? is null or l.path=?) order by l.id desc""",
         (root, path, path),
@@ -90,4 +94,12 @@ def entries(c, root, path=None):
         "status",
     ]
     for row in rows:
-        yield dict(zip(keys, row, strict=True))
+        item = dict(zip(keys, row[:10], strict=True))
+        stamp = row[10]
+        if item["status"] == "current":
+            target = Path(root) / item["path"]
+            if not target.exists():
+                item["status"] = "removed"
+            elif not stamp or not current_file(root, item["path"], stamp):
+                item["status"] = "changed"
+        yield item

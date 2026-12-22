@@ -49,13 +49,30 @@ def _safe_visible(root, path, patterns):
     return safe(Path(root), Path(path))
 
 
-def bfs_neighbors(c, root, seeds, *, direction="incoming", max_depth=2, limit=24):
-    """Level-batched BFS over the import graph (one SQL query per frontier depth)."""
-    visited = set(seeds)
-    frontier = list(dict.fromkeys(seeds))
+def bfs_neighbors(
+    c,
+    root,
+    seeds,
+    *,
+    direction="incoming",
+    max_depth=2,
+    limit=12,
+    allowed=None,
+    include_in_results=None,
+    max_visited=2000,
+):
+    """Level-batched BFS over the import graph (one SQL query per frontier depth).
+
+    `allowed` gates traversal and visibility (excluded/private nodes are never
+    visited or leaked in `via`). `include_in_results` lets traversal pass through
+    generated files without letting them consume the visible-result budget.
+    """
+    visible_seeds = [s for s in dict.fromkeys(seeds) if allowed is None or allowed(s)]
+    visited = set(visible_seeds)
+    frontier = list(visible_seeds)
     results = []
     for depth in range(1, max_depth + 1):
-        if not frontier or len(results) >= limit:
+        if not frontier or len(results) >= limit or len(visited) >= max_visited:
             break
         placeholders = ",".join("?" for _ in frontier)
         if direction == "incoming":
@@ -73,17 +90,24 @@ def bfs_neighbors(c, root, seeds, *, direction="incoming", max_depth=2, limit=24
         for via, neighbor in rows:
             if neighbor in visited:
                 continue
+            if allowed is not None and (not allowed(via) or not allowed(neighbor)):
+                continue
             visited.add(neighbor)
             next_frontier.append(neighbor)
-            results.append({"path": neighbor, "depth": depth, "via": via})
-            if len(results) >= limit:
+            if include_in_results is None or include_in_results(neighbor):
+                results.append({"path": neighbor, "depth": depth, "via": via})
+                if len(results) >= limit:
+                    break
+            if len(visited) >= max_visited:
                 break
         frontier = next_frontier
     return results
 
 
-def shortest_import_path(c, root, start, goal, *, max_depth=4):
-    """Shortest undirected import chain connecting two files, or [] if unconnected."""
+def shortest_import_path(c, root, start, goal, *, max_depth=4, allowed=None):
+    """Shortest undirected visible import chain connecting two files, or [] if unconnected."""
+    if allowed is not None and (not allowed(start) or not allowed(goal)):
+        return []
     if start == goal:
         return [start]
     seen = {start}
@@ -102,6 +126,8 @@ def shortest_import_path(c, root, start, goal, *, max_depth=4):
             )
         ]
         for nxt in sorted(neighbors):
+            if allowed is not None and not allowed(nxt):
+                continue
             if nxt == goal:
                 return [*chain, nxt]
             if nxt not in seen:
@@ -116,28 +142,37 @@ def _symbol_span(c, root, path, symbol_name, start_line):
         (root, path),
     ).fetchone()
     if not row:
-        return "", start_line, start_line + MAX_SNIPPET_LINES - 1
+        return "", start_line, start_line + MAX_SNIPPET_LINES - 1, None
     lang = row[0] or ""
     for name, s_line, e_line in json.loads(row[1] or "[]"):
         if name == symbol_name and s_line == start_line:
-            return lang, s_line, min(e_line, s_line + MAX_SNIPPET_LINES - 1)
-    return lang, start_line, start_line + MAX_SNIPPET_LINES - 1
+            capped = min(e_line, s_line + MAX_SNIPPET_LINES - 1)
+            return lang, s_line, capped, e_line
+    return lang, start_line, start_line + MAX_SNIPPET_LINES - 1, None
 
 
-def _read_numbered_snippet(root, path, start_line, end_line):
+def _read_numbered_snippet(root, path, start_line, end_line, *, full_end_line=None):
     target = Path(root) / path
     try:
         st = target.stat()
         if st.st_size > MAX_FILE_BYTES:
-            return None
+            return None, False, start_line, start_line
         lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
-        return None
+        return None, False, start_line, start_line
     if not lines:
-        return None
+        return None, False, start_line, start_line
     lo = max(1, start_line)
     hi = min(len(lines), max(lo, end_line))
-    return "\n".join(f"{i:4d} | {lines[i - 1]}" for i in range(lo, hi + 1))
+    total_end = min(len(lines), full_end_line) if full_end_line is not None else len(lines)
+    truncated = total_end > hi
+    body = "\n".join(f"{i:4d} | {lines[i - 1]}" for i in range(lo, hi + 1))
+    if truncated:
+        body += (
+            f"\n... (truncated at line {hi} of {total_end}; "
+            "read remaining lines from disk before editing omitted code)"
+        )
+    return body, truncated, lo, hi
 
 
 def trace(
@@ -154,11 +189,18 @@ def trace(
     idx = Index(c, root, query=query)
     raw_rows = idx.rank(query, expand=False, include_stale=True)
 
+    vis_cache = {}
+
+    def visible(p):
+        if p not in vis_cache:
+            vis_cache[p] = _safe_visible(root, p, patterns)
+        return vis_cache[p]
+
     entry_points = []
     stale_files = []
     seen_stale = set()
     for path, loc in raw_rows:
-        if not _safe_visible(root, path, patterns):
+        if not visible(path):
             continue
         is_current = idx.valid(path)
         if not is_current and (Path(root) / path).is_file() and path not in seen_stale:
@@ -181,23 +223,27 @@ def trace(
     )
     seeds = [e["path"] for e in entry_points[:3]]
 
-    dependents = [
-        item
-        for item in bfs_neighbors(
-            c, root, seeds, direction="incoming", max_depth=max_depth, limit=24
-        )
-        if _safe_visible(root, item["path"], patterns)
-        and not is_generated_file(item["path"])
-    ][:12]
+    dependents = bfs_neighbors(
+        c,
+        root,
+        seeds,
+        direction="incoming",
+        max_depth=max_depth,
+        limit=12,
+        allowed=visible,
+        include_in_results=lambda p: not is_generated_file(p),
+    )
 
-    dependencies = [
-        item
-        for item in bfs_neighbors(
-            c, root, seeds, direction="outgoing", max_depth=max_depth, limit=24
-        )
-        if _safe_visible(root, item["path"], patterns)
-        and not is_generated_file(item["path"])
-    ][:12]
+    dependencies = bfs_neighbors(
+        c,
+        root,
+        seeds,
+        direction="outgoing",
+        max_depth=max_depth,
+        limit=12,
+        allowed=visible,
+        include_in_results=lambda p: not is_generated_file(p),
+    )
 
     # Flag any modified neighbor files too so the caller only re-reads drifted paths.
     for item in (*dependents, *dependencies):
@@ -207,12 +253,16 @@ def trace(
             seen_stale.add(p)
 
     connection = (
-        shortest_import_path(c, root, seeds[0], seeds[1]) if len(seeds) >= 2 else []
+        shortest_import_path(c, root, seeds[0], seeds[1], allowed=visible)
+        if len(seeds) >= 2
+        else []
     )
 
-    # Attach current reviewed checkout decisions for top matched files.
+    # Attach current reviewed checkout decisions only for unmodified, current matched files.
     decisions = []
     for p in seeds:
+        if not idx.valid(p):
+            continue
         try:
             rows = list(lesson_entries(c, root, p))
         except sqlite3.Error:
@@ -241,21 +291,25 @@ def trace(
         for ep in entry_points[:3]:
             if ep["stale"] or budget <= 400:
                 continue
-            lang, lo, hi = _symbol_span(
+            lang, lo, hi, full_end = _symbol_span(
                 c, root, ep["path"], ep["symbol"], ep["line"] or 1
             )
-            body = _read_numbered_snippet(root, ep["path"], lo, hi)
+            body, truncated, actual_lo, actual_hi = _read_numbered_snippet(
+                root, ep["path"], lo, hi, full_end_line=full_end
+            )
             if not body:
                 continue
             if len(body) > budget:
                 body = body[: max(200, budget - 20)] + "\n... (truncated)"
+                truncated = True
             snippets.append(
                 {
                     "path": ep["path"],
                     "symbol": ep["symbol"],
                     "language": lang,
-                    "start_line": lo,
-                    "end_line": hi,
+                    "start_line": actual_lo,
+                    "end_line": actual_hi,
+                    "truncated": truncated,
                     "content": body,
                 }
             )
@@ -325,10 +379,11 @@ def format_trace_markdown(result):
     if result["snippets"]:
         lines.append("### Code")
         for s in result["snippets"]:
+            partial = " (partial)" if s.get("truncated") else ""
             title = (
-                f"{s['symbol']} (`{s['path']}:{s['start_line']}`)"
+                f"{s['symbol']} (`{s['path']}:{s['start_line']}-{s['end_line']}`{partial})"
                 if s["symbol"]
-                else f"`{s['path']}:{s['start_line']}`"
+                else f"`{s['path']}:{s['start_line']}-{s['end_line']}`{partial}"
             )
             lines.append(f"#### {title}")
             lines.append(f"```{s['language']}")

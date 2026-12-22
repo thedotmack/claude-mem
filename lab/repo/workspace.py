@@ -350,6 +350,7 @@ def run_watch():
                     selected,
                     active=lambda: settings().get("generation") == cfg.get("generation")
                     and settings().get("watch") is True,
+                    refresh_root=lambda root: scan(c, root, fingerprints=True),
                     tick=refresh_tick,
                 )
         finally:
@@ -608,6 +609,7 @@ def cli(args=None):
         "folders": folders,
         "recall": bool(a.recall),
         "watch": not a.no_watch,
+        "capabilities": ["recall", "trace"],
         "generation": time.time_ns(),
     }
     stop_watcher()

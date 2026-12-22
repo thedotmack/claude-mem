@@ -31,7 +31,7 @@ const chineseWorkStateRule = [
 
 const chineseRepoIndexTraceRule = [
   '# 本地代码索引追踪',
-  '当 repo_index_trace 可用时，在已登记仓库中先调用 repo_index_trace({query})，再运行 Grep、Glob 或读取文件：一次调用即可返回已审核的当前决策、入口点、依赖与影响范围及带行号的代码片段（仅重读标注为已变更的文件）。如果它提示当前目录未登记，跳过该工具并直接使用内置文件工具。',
+  '当 repo_index_trace 可用时，在已登记仓库中先调用 repo_index_trace({query})，再运行 Grep、Glob 或读取文件：一次调用即可返回已审核的当前决策、入口点、依赖与影响范围及带行号的代码片段（若文件标注为已变更或片段标注为已截断，请读取磁盘上的剩余内容后再修改）。如果它提示当前目录未登记，跳过该工具并直接使用内置文件工具。',
 ].join('\n');
 
 /**
@@ -59,7 +59,7 @@ export const WORK_STATE_RULE = [
 
 export const REPO_INDEX_TRACE_RULE = [
   '# Local repo trace',
-  'When repo_index_trace is available in an enrolled checkout, call repo_index_trace({query}) before Grep/Glob/Read: one call returns reviewed checkout decisions, entry points, blast radius, and line-numbered snippets (re-read only files flagged as drifted). If it reports the directory is not enrolled, skip it for this repo and use built-in file tools directly.',
+  'When repo_index_trace is available in an enrolled checkout, call repo_index_trace({query}) before Grep/Glob/Read: one call returns reviewed checkout decisions, entry points, blast radius, and line-numbered snippets (re-read files flagged as drifted, or read omitted lines when a snippet is marked truncated). If it reports the directory is not enrolled, skip it for this repo and use built-in file tools directly.',
 ].join('\n');
 
 /**

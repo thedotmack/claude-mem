@@ -5,6 +5,36 @@ import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { sanitizeEnv } from '../supervisor/env-sanitizer.js';
 import { paths } from './paths.js';
+import { isSettingsRecord, settingsTarget } from './settings-document-shape.js';
+
+function isTruthyFlag(value: unknown): boolean {
+  const normalized = String(value ?? '').trim().toLowerCase();
+  return normalized === 'true' || normalized === '1';
+}
+
+function repoRecallPausedOrDisabled(): boolean {
+  if (
+    isTruthyFlag(process.env.CLAUDE_MEM_REPO_RECALL_PAUSED)
+    || isTruthyFlag(process.env.CLAUDE_MEM_DISABLED)
+  ) {
+    return true;
+  }
+  const settingsPath = join(paths.dataDir(), 'settings.json');
+  try {
+    const raw = readFileSync(settingsPath, 'utf8').replace(/^\uFEFF/, '');
+    const parsed = JSON.parse(raw);
+    if (!isSettingsRecord(parsed)) return true;
+    const cfg = settingsTarget(parsed);
+    return (
+      isTruthyFlag(process.env.CLAUDE_MEM_REPO_RECALL_PAUSED ?? cfg.CLAUDE_MEM_REPO_RECALL_PAUSED)
+      || isTruthyFlag(process.env.CLAUDE_MEM_DISABLED ?? cfg.CLAUDE_MEM_DISABLED)
+    );
+  } catch (err: unknown) {
+    // Missing settings file means defaults (not paused); unreadable/malformed fails closed.
+    const code = (err as { code?: unknown })?.code;
+    return code !== 'ENOENT';
+  }
+}
 
 function enrollment(home: string) {
   if (process.platform === 'win32') return;
@@ -12,9 +42,10 @@ function enrollment(home: string) {
   try {
     const st = lstatSync(path);
     if (!st.isFile() || st.uid !== process.getuid?.() || (st.mode & 0o077) || st.size > 65536) return;
-    const { runner, recall, watch } = JSON.parse(readFileSync(path, 'utf8'));
+    const { runner, recall, watch, capabilities } = JSON.parse(readFileSync(path, 'utf8'));
     if (typeof runner === 'string' && isAbsolute(runner)) {
-      return { runner, recall: recall === true, watch: watch === true };
+      const traceSupported = Array.isArray(capabilities) && capabilities.includes('trace');
+      return { runner, recall: recall === true, watch: watch === true, traceSupported };
     }
   } catch { /* No enrolled workspace. */ }
 }
@@ -25,7 +56,7 @@ export function workspaceRunner(home = homedir()): string | undefined {
 
 export function repoIndexTraceEnabled(home = homedir()): boolean {
   const cfg = enrollment(home);
-  return Boolean(cfg?.runner && cfg.recall);
+  return Boolean(cfg?.runner && cfg.recall && cfg.traceSupported && !repoRecallPausedOrDisabled());
 }
 
 export type RepositoryTraceResult = {
@@ -38,10 +69,16 @@ export async function repositoryTrace(
   home = homedir(),
 ): Promise<RepositoryTraceResult> {
   const cfg = enrollment(home);
-  if (!cfg || !cfg.recall) {
+  if (!cfg || !cfg.recall || repoRecallPausedOrDisabled()) {
     return {
       status: 'disabled',
-      text: 'Local repository trace is opt-in and currently disabled. Run `npx claude-mem repo-index setup` with recall enabled to turn it on, or use built-in Read/Grep/Glob tools.',
+      text: 'Local repository trace is opt-in and currently disabled or paused. Run `npx claude-mem repo-index setup` with recall enabled to turn it on, or use built-in Read/Grep/Glob tools.',
+    };
+  }
+  if (!cfg.traceSupported) {
+    return {
+      status: 'disabled',
+      text: 'Your local repo-index runtime needs an upgrade to support repo_index_trace. Re-run `npx claude-mem repo-index setup` (or `enable --recall`) to refresh the runner, or use built-in Read/Grep/Glob tools.',
     };
   }
   const query = typeof request.query === 'string' ? request.query.trim() : '';

@@ -17,12 +17,13 @@ function text(result: CallToolResult): string {
 }
 
 async function withMcpServer(
-  options: { homeDir: string; dataDir: string; cwd: string },
+  options: { homeDir: string; dataDir: string; cwd: string; runtime?: 'worker' | 'server' },
   run: (client: Client) => Promise<void>,
 ): Promise<void> {
   const inherited = { ...process.env };
   delete inherited.CLAUDE_MEM_EXCLUDED_PROJECTS;
   delete inherited.CLAUDE_MEM_REPO_RECALL_PAUSED;
+  delete inherited.CLAUDE_MEM_DISABLED;
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [join(REPO_ROOT, 'src', 'servers', 'mcp-server.ts')],
@@ -33,7 +34,7 @@ async function withMcpServer(
       HOME: options.homeDir,
       CLAUDE_MEM_DATA_DIR: options.dataDir,
       CLAUDE_MEM_WORKER_AUTOSTART: 'false',
-      CLAUDE_MEM_RUNTIME: 'worker',
+      CLAUDE_MEM_RUNTIME: options.runtime ?? 'worker',
     } as Record<string, string>,
   });
   const client = new Client({ name: 'repo-index-trace-fixture', version: '1' });
@@ -107,6 +108,7 @@ describe.skipIf(process.platform === 'win32')('repo_index_trace opt-in MCP tool'
       folders: [enrolledDir],
       recall: true,
       watch: false,
+      capabilities: ['recall', 'trace'],
     }), { mode: 0o600 });
     chmodSync(wsPath, 0o600);
 
@@ -133,6 +135,82 @@ describe.skipIf(process.platform === 'win32')('repo_index_trace opt-in MCP tool'
         }) as CallToolResult;
         expect(skipped.isError).toBeFalsy();
         expect(text(skipped)).toContain('not in an enrolled local repository checkout');
+      });
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  it('hides repo_index_trace for legacy runners without trace capability, paused settings, and refuses server runtime calls without launching runner', async () => {
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'cmem-ri-guards-')));
+    const homeDir = join(tmp, 'home');
+    const dataDir = join(tmp, 'data');
+    const riDir = join(homeDir, '.claude-mem-lab', 'ri');
+    const marker = join(tmp, 'runner-invoked');
+    mkdirSync(riDir, { recursive: true, mode: 0o700 });
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+
+    const sentinelRunner = join(tmp, 'sentinel.sh');
+    writeFileSync(sentinelRunner, `#!/bin/sh\necho ran > "${marker}"\nexit 0\n`, { mode: 0o700 });
+    chmodSync(sentinelRunner, 0o700);
+
+    const wsPath = join(riDir, 'workspace.json');
+    try {
+      // 1. Legacy workspace.json (no `capabilities: ['trace']`) must hide tool + rule and return upgrade guidance
+      writeFileSync(wsPath, JSON.stringify({
+        runner: sentinelRunner,
+        folders: [tmp],
+        recall: true,
+        watch: false,
+      }), { mode: 0o600 });
+      chmodSync(wsPath, 0o600);
+
+      await withMcpServer({ homeDir, dataDir, cwd: tmp }, async (client) => {
+        const names = (await client.listTools()).tools.map(tool => tool.name);
+        expect(names).not.toContain('repo_index_trace');
+        expect(client.getInstructions() ?? '').not.toContain('repo_index_trace');
+
+        const legacy = await client.callTool({
+          name: 'repo_index_trace',
+          arguments: { query: 'writeLedgerEntry' },
+        }) as CallToolResult;
+        expect(legacy.isError).toBeFalsy();
+        expect(text(legacy)).toContain('needs an upgrade');
+        expect(existsSync(marker)).toBe(false);
+      });
+
+      // 2. Upgraded runner with recall paused in env-wrapped settings.json must hide tool + rule
+      writeFileSync(wsPath, JSON.stringify({
+        runner: sentinelRunner,
+        folders: [tmp],
+        recall: true,
+        watch: false,
+        capabilities: ['recall', 'trace'],
+      }), { mode: 0o600 });
+      writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
+        CLAUDE_MEM_REPO_RECALL_PAUSED: 'false',
+        env: { CLAUDE_MEM_REPO_RECALL_PAUSED: 'true' },
+      }));
+
+      await withMcpServer({ homeDir, dataDir, cwd: tmp }, async (client) => {
+        const names = (await client.listTools()).tools.map(tool => tool.name);
+        expect(names).not.toContain('repo_index_trace');
+        expect(client.getInstructions() ?? '').not.toContain('repo_index_trace');
+      });
+
+      // 3. Server runtime must refuse direct calls with isError: true and NEVER launch the local runner
+      writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({}));
+      await withMcpServer({ homeDir, dataDir, cwd: tmp, runtime: 'server' }, async (client) => {
+        const names = (await client.listTools()).tools.map(tool => tool.name);
+        expect(names).not.toContain('repo_index_trace');
+
+        const refused = await client.callTool({
+          name: 'repo_index_trace',
+          arguments: { query: 'writeLedgerEntry' },
+        }) as CallToolResult;
+        expect(refused.isError).toBe(true);
+        expect(text(refused)).toContain('requires worker runtime');
+        expect(existsSync(marker)).toBe(false);
       });
     } finally {
       rmSync(tmp, { recursive: true, force: true });
@@ -170,6 +248,7 @@ describe.skipIf(process.platform === 'win32')('repo_index_trace opt-in MCP tool'
       folders: [repo],
       recall: true,
       watch: false,
+      capabilities: ['recall', 'trace'],
     }), { mode: 0o600 });
 
     execFileSync(VENV_PY, ['-I', '-B', '-c', `

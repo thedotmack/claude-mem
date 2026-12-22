@@ -158,7 +158,7 @@ def derive_project_name_tokens(root):
             pkg = json.loads(
                 pkg_json.read_text(encoding="utf-8", errors="ignore")[:16384]
             )
-            name = pkg.get("name")
+            name = pkg.get("name") if isinstance(pkg, dict) else None
             if isinstance(name, str):
                 add(re.sub(r"^@[^/]+/", "", name))
         except (OSError, ValueError):
@@ -190,6 +190,8 @@ def _list_repo_files(root, patterns=()):
                     "core.fsmonitor=false",
                     "-c",
                     "core.hooksPath=/dev/null",
+                    "-c",
+                    "log.showSignature=false",
                     "-C",
                     str(folder),
                     "ls-files",

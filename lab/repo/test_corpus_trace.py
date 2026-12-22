@@ -298,6 +298,175 @@ class CorpusTraceDecisionTests(unittest.TestCase):
         paused = workspace.trace_mcp({"cwd": str(repo), "query": "writeLedgerEntry"})
         self.assertEqual(paused["status"], "disabled")
 
+    def test_stale_decision_is_marked_changed_and_withheld_without_refresh(self):
+        repo = self.root / "work" / "no-watch-stale"
+        init_git(
+            repo,
+            {
+                "src/policy.ts": "export function enforceQuota(n: number) { return n <= 10; }\n",
+            },
+        )
+        workspace.cli(["enable", str(repo), "--recall", "--no-watch"])
+        with closing(indexer.db()) as c:
+            lessons.record(
+                c,
+                str(repo),
+                "src/policy.ts",
+                "decision",
+                {
+                    "approach": "Keep quota ceiling fixed at ten requests",
+                    "reason": "Protect downstream billing API",
+                    "evidence": "Load test review",
+                },
+                share=True,
+                at=1766300000000,
+            )
+
+        # Edit on disk WITHOUT refreshing the index
+        (repo / "src/policy.ts").write_text(
+            "export function enforceQuota(n: number) { return n <= 50; }\n",
+            encoding="utf-8",
+        )
+        with closing(indexer.db()) as c:
+            listed = list(lessons.entries(c, str(repo), "src/policy.ts"))
+            traced = graph_trace.trace(c, str(repo), "enforceQuota")
+        self.assertEqual(listed[0]["status"], "changed")
+        self.assertEqual(traced["reviewed_decisions"], [])
+        self.assertIn("src/policy.ts", traced["stale_files"])
+
+    def test_watcher_refresh_preserves_fingerprints_and_markdown_decisions(self):
+        repo = self.root / "work" / "watch-fp"
+        init_git(
+            repo,
+            {
+                "docs/policy.md": "# Retention\nKeep logs for 30 days.\n",
+                "src/app.ts": "export function keepAlive() { return true; }\n",
+            },
+        )
+        workspace.cli(["enable", str(repo), "--recall", "--no-watch"])
+        with closing(indexer.db()) as c:
+            lessons.record(
+                c,
+                str(repo),
+                "docs/policy.md",
+                "decision",
+                {
+                    "approach": "Keep retention period at thirty days",
+                    "reason": "Compliance baseline for audit exports",
+                    "evidence": "Security signoff",
+                },
+                share=True,
+                at=1766300000000,
+            )
+
+        cfg = workspace.settings()
+        cfg["watch"] = True
+        workspace.save_settings(cfg)
+        self.assertIn("trace", cfg.get("capabilities", []))
+
+        def fake_watch(c, sel, active=None, refresh_root=None, tick=None):
+            self.assertIsNotNone(refresh_root)
+            refresh_root(str(repo))
+
+        with patch("workspace.watch", side_effect=fake_watch):
+            workspace.run_watch()
+
+        with closing(indexer.db()) as c:
+            stamp, digest = c.execute(
+                "select stamp, digest from files where root=? and path=?",
+                (str(repo), "docs/policy.md"),
+            ).fetchone()
+            listed = list(lessons.entries(c, str(repo), "docs/policy.md"))
+        self.assertTrue(stamp.endswith(":v2"))
+        self.assertTrue(digest and digest.startswith("content:"))
+        self.assertEqual(listed[0]["status"], "current")
+
+    def test_excluded_paths_never_leak_through_connection_or_via(self):
+        repo = self.root / "work" / "exclude-leak"
+        init_git(
+            repo,
+            {
+                "src/start.ts": (
+                    "import { secretBridge } from './secret/mid';\n"
+                    "export function startFlow() { return secretBridge(); }\n"
+                ),
+                "src/secret/mid.ts": (
+                    "import { finishFlow } from '../end';\n"
+                    "export function secretBridge() { return finishFlow(); }\n"
+                ),
+                "src/end.ts": "export function finishFlow() { return 'ok'; }\n",
+            },
+        )
+        workspace.cli(["enable", str(repo), "--recall", "--no-watch"])
+        patterns = [str(repo / "src" / "secret")]
+        with closing(indexer.db()) as c:
+            traced = graph_trace.trace(
+                c, str(repo), "startFlow finishFlow", max_depth=3, patterns=patterns
+            )
+        md = graph_trace.format_trace_markdown(traced)
+        self.assertNotIn("secret/mid.ts", md)
+        self.assertEqual(traced["connection"], [])
+        for item in (*traced["blast_radius"], *traced["dependencies"]):
+            self.assertNotIn("secret/mid.ts", item["path"])
+            self.assertNotIn("secret/mid.ts", item["via"])
+
+    def test_many_generated_importers_do_not_hide_real_callers(self):
+        repo = self.root / "work" / "gen-flood"
+        files = {
+            "src/core.ts": "export function computeRate(x: number) { return x * 2; }\n",
+            "src/z_real_caller.ts": (
+                "import { computeRate } from './core';\n"
+                "export function runBilling(x: number) { return computeRate(x); }\n"
+            ),
+        }
+        for i in range(26):
+            files[f"src/a_gen_{i:02d}.generated.ts"] = (
+                "import { computeRate } from './core';\n"
+                f"export function gen{i}(x: number) {{ return computeRate(x); }}\n"
+            )
+        init_git(repo, files)
+        with closing(indexer.db()) as c:
+            indexer.scan(c, repo, fingerprints=True)
+            traced = graph_trace.trace(c, str(repo), "computeRate", max_depth=1)
+        dep_paths = [d["path"] for d in traced["blast_radius"]]
+        self.assertIn("src/z_real_caller.ts", dep_paths)
+        self.assertFalse(any(p.endswith(".generated.ts") for p in dep_paths))
+
+    def test_non_dict_package_json_does_not_break_index_or_recall(self):
+        for payload in ("null", "[]", '"just-a-string"'):
+            repo = self.root / "work" / f"bad-pkg-{abs(hash(payload))}"
+            init_git(
+                repo,
+                {
+                    "package.json": payload,
+                    "src/widget.ts": "export function buildWidget() { return 1; }\n",
+                },
+            )
+            tokens = corpus.derive_project_name_tokens(repo)
+            self.assertIsInstance(tokens, set)
+            with closing(indexer.db()) as c:
+                indexer.scan(c, repo, fingerprints=True)
+                rows = Index(c, str(repo), query="buildWidget").rank("buildWidget")
+            self.assertEqual(rows[0][0], "src/widget.ts")
+
+    def test_long_declaration_snippet_is_explicitly_marked_truncated(self):
+        repo = self.root / "work" / "long-fn"
+        body_lines = ["export function veryLongWorkflow(x: number) {"]
+        for i in range(1, 50):
+            body_lines.append(f"  x += {i};")
+        body_lines.append("  return x;")
+        body_lines.append("}")
+        init_git(repo, {"src/long.ts": "\n".join(body_lines) + "\n"})
+        with closing(indexer.db()) as c:
+            indexer.scan(c, repo, fingerprints=True)
+            traced = graph_trace.trace(c, str(repo), "veryLongWorkflow")
+        self.assertTrue(traced["snippets"])
+        snippet = traced["snippets"][0]
+        self.assertTrue(snippet["truncated"])
+        self.assertIn("truncated at line 35 of 52", snippet["content"])
+        md = graph_trace.format_trace_markdown(traced)
+        self.assertIn("(partial)", md)
+
 
 if __name__ == "__main__":
     unittest.main()
