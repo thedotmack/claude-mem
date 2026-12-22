@@ -23,8 +23,10 @@ describe('getViewerBaseUrl', () => {
     mock.restore();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     mock.restore();
+    // Drop the URL this test cached, or later test files in the same run read it.
+    (await import('../../src/shared/worker-utils.js')).clearPortCache();
     if (originalDataDir === undefined) delete process.env.CLAUDE_MEM_DATA_DIR;
     else process.env.CLAUDE_MEM_DATA_DIR = originalDataDir;
     if (originalPublicUrl === undefined) delete process.env.CLAUDE_MEM_PUBLIC_URL;
