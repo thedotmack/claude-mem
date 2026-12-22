@@ -144,7 +144,8 @@ mock.module('../../src/npx-cli/install/setup-runtime.js', () => ({
   ensureUv: async () => {
     throw new Error('Core runtime must not depend on uv');
   },
-  isInstallCurrent: () => true,
+  // The repair cases must check the real cache marker before installing.
+  isInstallCurrent: (dir: string, version: string) => installDependencies ? runtime.isInstallCurrent(dir, version) : true,
   installPluginDependencies: async (dir: string, _bunPath: string, options: Parameters<typeof runtime.installPluginDependencies>[2]) => {
     if (!installDependencies) throw new Error('Unexpected dependency install');
     await installDependencies(dir);
@@ -435,6 +436,46 @@ describe('automatic updates prepare the cache before changing the install', () =
     await expect(runInstallCommand({ update: true })).rejects.toThrow('spawn lock');
     expect(read()).toEqual(before);
   });
+  // The updater can be healthy again while the previous worker is still
+  // missing its runtime. Exercise the explicit update path with no worker.
+  const checkRepair = async () => {
+    const { resolvePluginRoot } = await import('../../src/shared/worker-utils.js');
+    delete process.env.CLAUDE_MEM_INSTALL_RUN_BY_AUTO_UPDATE;
+    await runInstallCommand({ update: true, noAutoStart: true });
+    expect(read()).toMatchObject({
+      resolved: target, registered: { versions: [target] }, marketplace: { packageVersion: target, pluginManifestVersion: target },
+    });
+    const worker = resolvePluginRoot({ cacheRoot, marketplaceRoot, cwd: fixture });
+    expect(worker).toMatchObject({ version: target, missingDependencies: [] });
+    expect(realpathSync(worker!.root)).toBe(realpathSync(newRoot));
+    expect(readFileSync(join(newRoot, 'node_modules', 'shell-quote', 'index.js'), 'utf8')).toBe('module.exports = {};');
+    // Load the installed fixture script in a fresh process so that the
+    // installer's module cache cannot hide a missing dependency.
+    const run = Bun.spawnSync({
+      cmd: [process.execPath, '--no-env-file', '--no-install', join(newRoot, 'scripts', 'worker-service.cjs')],
+      cwd: fixture,
+    });
+    expect(run.exitCode).toBe(0);
+    expect(readFileSync(join(data, 'repair-marker'), 'utf8')).toBe('untouched');
+    rmSync(join(data, 'repair-marker'));
+  };
+  it('repairs a registered install with no usable worker when dependencies return', async () => {
+    const { resolvePluginRoot } = await import('../../src/shared/worker-utils.js');
+    write(data, 'repair-marker', 'untouched');
+    // A partially unpacked module leaves an entry file but no manifest.
+    rmSync(join(oldRoot, 'node_modules', 'shell-quote', 'package.json'));
+    rmSync(join(marketplaceRoot, 'node_modules'), { recursive: true });
+    const status = () => resolvePluginRoot({ cacheRoot, marketplaceRoot, cwd: fixture });
+    expect(status()?.missingDependencies).toContain('shell-quote');
+    const registration = readFileSync(installedPluginsFile);
+    const available = installDependencies;
+    installDependencies = async () => { throw new Error('dependencies offline'); };
+    await expect(runInstallCommand({ update: true })).rejects.toThrow('dependencies offline');
+    expect(readFileSync(installedPluginsFile)).toEqual(registration);
+    expect(status()?.missingDependencies).toContain('shell-quote');
+    installDependencies = available;
+    await checkRepair();
+  });
   if (process.platform === 'win32') {
     // The mocked denial below only tests the rollback branch. Hold a real
     // read handle without FileShare.Delete through the entire rename retry
@@ -448,6 +489,7 @@ describe('automatic updates prepare the cache before changing the install', () =
           join(newRoot, '.orphaned_at'), join(marketplaceRoot, 'node_modules', 'shell-quote', 'index.js'),
           join(oldRoot, 'scripts', 'worker-service.cjs')].map(file => readFileSync(file));
         const originalFiles = bytes();
+        write(data, 'repair-marker', 'untouched');
         const ready = join(fixture, basename(path) + '.ready');
         const holder = Bun.spawn({
           cmd: ['pwsh.exe', '-NoLogo', '-NonInteractive', '-NoProfile', '-Command', `
@@ -480,6 +522,7 @@ describe('automatic updates prepare the cache before changing the install', () =
           rmSync(ready, { force: true });
           expect(await holder.exited).toBe(0);
         }
+        await checkRepair();
       });
     }
   }
