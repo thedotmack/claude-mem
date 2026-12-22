@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { setTomlFeatureEnabled, setTomlPluginEnabled } from '../../src/services/integrations/CodexCliInstaller.js';
+import { readTomlBooleanInTable, setTomlFeatureEnabled, setTomlPluginEnabled } from '../../src/services/integrations/CodexCliInstaller.js';
 
 const pluginId = 'claude-mem@claude-mem-local';
 
@@ -29,6 +29,10 @@ describe('Codex tables spelled without a header', () => {
     expect(plugins[pluginId].enabled).toBe(true);
     expect(plugins['other@x']).toEqual({ enabled: true });
     expect(setTomlPluginEnabled(enabled, pluginId, true)).toBe(enabled);
+    // Uninstall and the capture hook find the plugin by reading this back.
+    const table = `[plugins."${pluginId}"]`;
+    expect(readTomlBooleanInTable(enabled, table, 'enabled')).toBe(true);
+    expect(readTomlBooleanInTable(setTomlPluginEnabled(enabled, pluginId, false), table, 'enabled')).toBe(false);
   });
 
   it('does not touch a table of the same name inside another table', () => {

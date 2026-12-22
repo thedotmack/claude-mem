@@ -236,8 +236,14 @@ export function setTomlValueInImplicitTable(content: string, header: string, key
   return null;
 }
 
-/** Read the same semantic table/key names that the managed writer updates. */
+/** Read the same semantic table/key names that the managed writer updates, inline tables included. */
 export function readTomlBooleanInTable(content: string, header: string, key: string): boolean | undefined {
-  const assignment = findTomlAssignmentInTable(tomlStructuralLines(content.split('\n')), header, key);
-  return assignment?.value === 'true' ? true : assignment?.value === 'false' ? false : undefined;
+  const tableKey = tomlTableKey(header);
+  if (tableKey === null) return undefined;
+  const wanted: string[] = [...JSON.parse(tableKey), key];
+  for (const { path, value } of tomlConfigPaths(content, wanted.length)) {
+    if (value === undefined || path.length !== wanted.length || !startsWithKeys(path, wanted)) continue;
+    return value === 'true' ? true : value === 'false' ? false : undefined;
+  }
+  return undefined;
 }
