@@ -379,27 +379,38 @@ const GENERIC_COMPILED_PATTERNS: CompiledRedactionPattern[] = GENERIC_REDACTION_
 // text pattern above can see it: the output of `gh auth token` is just the
 // token. When a captured shell command matches, the whole tool response is
 // replaced by CREDENTIAL_READER_MARKER (see redactCredentialReaderResponse).
-// Each match is bounded to one command segment (`[^|;&\n]`) and capped, so a
-// chained command line cannot make the scan expensive.
+// SEGMENT stays inside one command (`[^|;&\n]`) and is capped, so a long
+// command line cannot make the scan expensive.
 export const CREDENTIAL_READER_PATTERN_NAME = 'credential_reader_output';
 export const CREDENTIAL_READER_MARKER = `<redacted type='${CREDENTIAL_READER_PATTERN_NAME}'/>`;
 const SEGMENT = String.raw`[^|;&\n]{0,500}`;
-const COMMAND_START = String.raw`(?<![\w.-])`;
+const GAP = String.raw`[ \t]+`;
+// Options before the subcommand, each with an optional value: `op --account work read`.
+// At most 20, more than any of these programs has: without a limit, a line that
+// repeats the program name rescans the rest each time (0.8 s for 120 KB).
+const OPTIONS = String.raw`(?:${GAP}-[^\s|;&]+(?:${GAP}[^\s|;&-][^\s|;&]*)?){0,20}`;
+/** `program` run by name or path, in any letter case (Windows ignores case), then `rest`. */
+function reader(program: string, rest: string): RegExp {
+  return new RegExp(String.raw`(?<![\w.-])${program}(?:\.exe)?${rest}`, 'i');
+}
 const CREDENTIAL_READER_COMMANDS: RegExp[] = [
   // `-w` prints only the password, `-g` prints it to stderr.
-  new RegExp(String.raw`${COMMAND_START}security\s+find-(?:generic|internet)-password\b(?=${SEGMENT}\s-[A-Za-z]*[wg]\b)`),
-  new RegExp(String.raw`${COMMAND_START}gh(?:\.exe)?\s+auth\s+token\b`),
-  new RegExp(String.raw`${COMMAND_START}aws(?:\.exe)?\s${SEGMENT}\bsecretsmanager\s+get-secret-value\b`),
-  new RegExp(String.raw`${COMMAND_START}aws(?:\.exe)?\s${SEGMENT}\bssm\s+get-parameters?(?:-by-path)?\b(?=${SEGMENT}--with-decryption\b)`),
-  new RegExp(String.raw`${COMMAND_START}op(?:\.exe)?\s+read\b`),
-  new RegExp(String.raw`${COMMAND_START}vault(?:\.exe)?\s+(?:read|kv\s+get)\b`),
-  new RegExp(String.raw`${COMMAND_START}kubectl(?:\.exe)?\s${SEGMENT}\bget\s${SEGMENT}(?<![\w-])secrets?(?![\w-])`),
-  new RegExp(String.raw`${COMMAND_START}pass\s+show\b`),
+  reader('security', String.raw`${OPTIONS}${GAP}find-(?:generic|internet)-password\b(?=${SEGMENT}\s-[a-z]*[wg]\b)`),
+  reader('gh', String.raw`${OPTIONS}${GAP}auth${GAP}token\b`),
+  reader('aws', String.raw`\s${SEGMENT}\bsecretsmanager${GAP}get-secret-value\b`),
+  reader('aws', String.raw`\s${SEGMENT}\bssm${GAP}get-parameters?(?:-by-path)?\b(?=${SEGMENT}--with-decryption\b)`),
+  reader('op', String.raw`${OPTIONS}${GAP}read\b`),
+  reader('vault', String.raw`${OPTIONS}${GAP}(?:read|kv${OPTIONS}${GAP}get)\b`),
+  reader('kubectl', String.raw`\s${SEGMENT}\bget\s${SEGMENT}(?<![\w-])secrets?(?![\w-])`),
+  reader('pass', String.raw`${GAP}show\b`),
 ];
 
 /** True when the shell command prints a credential that no text pattern can recognize. */
 export function isCredentialReaderCommand(command: string): boolean {
-  return CREDENTIAL_READER_COMMANDS.some((pattern) => pattern.test(command));
+  // A continued line (`\` in Bash, a backtick in PowerShell, `^` in cmd) is one
+  // command, and quotes around a program path or an argument don't change it.
+  const text = command.replace(/[\\`^]\r?\n/g, ' ').replace(/["']/g, '');
+  return CREDENTIAL_READER_COMMANDS.some((pattern) => pattern.test(text));
 }
 
 /**
