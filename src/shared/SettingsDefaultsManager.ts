@@ -205,9 +205,12 @@ const CHANGED_SHIPPED_DEFAULTS: readonly ChangedShippedDefault[] = [
   // too long only costs tokens, so a failed rewrite may use the new default in
   // memory, like the deadlines.
   { key: 'CLAUDE_MEM_OBSERVER_MAX_CONVERSATION_CHARS', legacy: '400000', markerTag: 'observer-max-conversation-chars-v1', unit: ' chars', applyOnlyWhenSaved: false },
-  // Seeded 'false' until auto-redaction became the default. A saved 'false'
-  // is a deliberate opt-out and stays until the user edits settings.json and
-  // the file is rewritten; on a read-only load the old value is kept.
+  // Seeded 'false' until secret redaction became on by default. Turning off a
+  // switch that was already off changed nothing, so a saved 'false' is almost
+  // always the seeded value and moves to 'true' once. After this one move, a
+  // 'false' saved by the "Redact sensitive text" switch or by hand stays. A
+  // read-only load or a failed rewrite keeps the saved 'false', so the file
+  // always says what the worker does.
   { key: 'CLAUDE_MEM_REDACT_ENABLED', legacy: 'false', markerTag: 'redaction-default-on-v1', unit: '', applyOnlyWhenSaved: true },
 ];
 

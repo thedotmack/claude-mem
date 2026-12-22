@@ -1229,6 +1229,46 @@ describe('SettingsDefaultsManager', () => {
       });
     });
 
+    // Secret redaction became on by default. Installs seeded while it was off
+    // hold 'false', so they need one move; a 'false' saved afterwards stays.
+    describe('redaction default-on migration', () => {
+      const KEY = 'CLAUDE_MEM_REDACT_ENABLED';
+
+      it('ships redaction on and the generic patterns off', () => {
+        const defaults = SettingsDefaultsManager.getAllDefaults();
+        expect(defaults[KEY]).toBe('true');
+        expect(defaults.CLAUDE_MEM_REDACT_GENERIC_ENABLED).toBe('false');
+      });
+
+      it('moves the seeded false to true once and writes it to the file', () => {
+        writeFileSync(settingsPath, JSON.stringify({ CLAUDE_MEM_PROVIDER: 'openrouter', [KEY]: 'false' }));
+
+        const first = captureWarnings(() => SettingsDefaultsManager.loadFromFile(settingsPath, false));
+
+        expect(first.value[KEY]).toBe('true');
+        expect(JSON.parse(readFileSync(settingsPath, 'utf-8'))).toEqual({ CLAUDE_MEM_PROVIDER: 'openrouter', [KEY]: 'true' });
+        expect(first.warnings.filter((line) => line.includes(KEY))).toHaveLength(1);
+      });
+
+      it('keeps a false saved after the move', () => {
+        writeFileSync(settingsPath, JSON.stringify({ [KEY]: 'false' }));
+        SettingsDefaultsManager.loadFromFile(settingsPath, false);
+
+        writeFileSync(settingsPath, JSON.stringify({ [KEY]: 'false' }));
+        expect(SettingsDefaultsManager.loadFromFile(settingsPath, false)[KEY]).toBe('false');
+        expect(JSON.parse(readFileSync(settingsPath, 'utf-8'))[KEY]).toBe('false');
+      });
+
+      it('a read-only load keeps the saved false and writes nothing', () => {
+        const raw = JSON.stringify({ [KEY]: 'false' });
+        writeFileSync(settingsPath, raw);
+
+        expect(SettingsDefaultsManager.loadFromFile(settingsPath, false, { readOnly: true })[KEY]).toBe('false');
+        expect(readFileSync(settingsPath, 'utf-8')).toBe(raw);
+        expect(SettingsDefaultsManager.loadFromFile(settingsPath, false)[KEY]).toBe('true');
+      });
+    });
+
     // Image capture became on by default. Every settings.json seeded while it
     // was off holds 'false', and a persisted value wins over DEFAULTS, so the
     // new default would never reach those installs without this one move. A
