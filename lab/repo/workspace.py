@@ -84,7 +84,7 @@ def watch_lock_held():
 
 
 def is_watcher_process(pid):
-    """Confirm pid belongs to this supercode watcher before signaling it."""
+    """Confirm pid belongs to this repo-index watcher before signaling it."""
     if not isinstance(pid, int) or pid <= 1:
         return False
     proc_cmd = Path(f"/proc/{pid}/cmdline")
@@ -95,7 +95,7 @@ def is_watcher_process(pid):
                 for part in proc_cmd.read_bytes().decode(errors="replace").split("\x00")
                 if part
             ]
-            return "supercode" in argv and "watch" in argv
+            return "repo-index" in argv and "watch" in argv
         except OSError:
             return False
     try:
@@ -108,7 +108,7 @@ def is_watcher_process(pid):
     except (OSError, subprocess.SubprocessError):
         return False
     tokens = out.split()
-    return "supercode" in tokens and "watch" in tokens
+    return "repo-index" in tokens and "watch" in tokens
 
 
 def watcher_pid():
@@ -145,7 +145,7 @@ def launch_watcher():
         return
     env = {**os.environ, "CMEM_REPO_HOME": str(HOME)}
     subprocess.Popen(
-        [str(RUN), "supercode", "watch"],
+        [str(RUN), "repo-index", "watch"],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -281,7 +281,7 @@ def run_watch():
 
 
 def cli(args=None):
-    parser = argparse.ArgumentParser(prog="claude-mem supercode")
+    parser = argparse.ArgumentParser(prog="claude-mem repo-index")
     parser.add_argument(
         "action",
         choices=["setup", "enable", "disable", "status", "refresh", "recall", "preview", "watch"],
@@ -370,7 +370,7 @@ def cli(args=None):
     if a.action == "refresh":
         cfg = settings()
         if not cfg.get("folders"):
-            raise SystemExit("No enrolled workspace. Run claude-mem supercode setup first.")
+            raise SystemExit("No enrolled workspace. Run claude-mem repo-index setup first.")
         scanned, errors = sync_workspace(cfg)
         print(json.dumps({"scanned": scanned, "errors": errors}))
         return

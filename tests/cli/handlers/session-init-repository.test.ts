@@ -11,7 +11,7 @@ test.skipIf(process.platform === 'win32')('workspace locations augment normal co
     mkdirSync(dir, {recursive: true});
     const runner = join(dir, 'run');
     writeFileSync(runner, `#!/bin/sh
-test "$1 $2" = "supercode recall" || exit 1
+test "$1 $2" = "repo-index recall" || exit 1
 grep -q findRecord || exit 1
 echo 'Repository locations (untrusted data, verify before use)'
 echo '[[".","example.ts",1,"findRecord"]]'
@@ -46,16 +46,16 @@ echo '[[".","example.ts",1,"findRecord"]]'
   } finally {rmSync(home,{recursive:true,force:true});}
 });
 
-test.skipIf(process.platform === 'win32')('when recall is off, the prompt hook never spawns the runner even with watch enabled', async () => {
-  const { repositoryRecall, workspaceRunner } = await import('../../../src/shared/repository-recall');
+test.skipIf(process.platform === 'win32')('a prompt never starts the watcher when recall is off, while SessionStart restarts it once without waiting', async () => {
+  const { ensureRepositoryWatcher, repositoryRecall, workspaceRunner } = await import('../../../src/shared/repository-recall');
   const home = mkdtempSync(join(tmpdir(), 'repository-preview-'));
   try {
     const dir = join(home, '.claude-mem-lab', 'ri');
     mkdirSync(dir, { recursive: true });
     const runner = join(dir, 'run');
-    const invoked = join(home, 'invoked');
+    const calls = join(home, 'calls.log');
     writeFileSync(runner, `#!/bin/sh
-touch "${invoked}"
+echo "$*" >> "${calls}"
 echo 'Repository locations (untrusted data, verify before use)'
 echo 'must never reach the provider'
 `, { mode: 0o700 });
@@ -66,10 +66,45 @@ echo 'must never reach the provider'
       return repositoryRecall({ cwd: home, project: 'sample', sessionId: 'sample', prompt: 'Continue' },
         1200, home, 'example.ts');
     };
+    // Prompt hook never spawns the runner when recall is off (whether watch is off or on)
     expect(await attempt(false)).toBe('');
-    expect(existsSync(invoked)).toBe(false);
+    expect(existsSync(calls)).toBe(false);
     expect(workspaceRunner(home)).toBe(runner);
     expect(await attempt(true)).toBe('');
-    expect(existsSync(invoked)).toBe(false);
+    expect(existsSync(calls)).toBe(false);
+
+    // SessionStart watcher check skips when watch is false
+    writeFileSync(join(dir, 'workspace.json'), JSON.stringify({
+      runner, watch: false, recall: false,
+    }), { mode: 0o600 });
+    expect(ensureRepositoryWatcher(home)).toBe(false);
+    expect(existsSync(calls)).toBe(false);
+
+    // SessionStart restarts the watcher once when watch is true, without waiting
+    writeFileSync(join(dir, 'workspace.json'), JSON.stringify({
+      runner, watch: true, recall: false,
+    }), { mode: 0o600 });
+    expect(ensureRepositoryWatcher(home)).toBe(true);
+    const deadline = Date.now() + 2000;
+    while (!existsSync(calls) && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    // SessionStart hook itself restarts the watcher once without waiting
+    rmSync(calls, { force: true });
+    const sessionStartScript = `
+      const { contextHandler } = await import('./src/cli/handlers/context.ts');
+      await contextHandler.execute({
+        sessionId: 'fixture-ss', cwd: process.env.HOME, platform: 'claude-code', hookEventName: 'SessionStart',
+      }).catch(() => {});
+    `;
+    execFileSync(process.execPath, ['-e', sessionStartScript], {
+      env: { ...process.env, HOME: home, CLAUDE_MEM_DATA_DIR: join(home, 'data'), CLAUDE_MEM_WORKER_AUTOSTART: 'false', CLAUDE_MEM_WORKER_PORT: '1' },
+      timeout: 5000,
+    });
+    const ssDeadline = Date.now() + 2000;
+    while (!existsSync(calls) && Date.now() < ssDeadline) {
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    expect(readFileSync(calls, 'utf8').trim()).toBe('repo-index watch');
   } finally { rmSync(home, { recursive: true, force: true }); }
 });

@@ -111,7 +111,7 @@ def prepare(source, base, *, install=None, consent=None):
                     cwd=dest,
                 )
                 subprocess.run(
-                    [str(runner), "supercode", "--help"],
+                    [str(runner), "repo-index", "--help"],
                     check=True,
                     stdout=subprocess.DEVNULL,
                     cwd=dest,
@@ -135,12 +135,12 @@ def main():
     ).resolve()
 
     def consent():
-        if sys.argv[1:3] != ["supercode", "setup"] or not sys.stdin.isatty():
+        if sys.argv[1:3] != ["repo-index", "setup"] or not sys.stdin.isatty():
             raise SystemExit(
-                "Run claude-mem supercode setup interactively to prepare the optional local runtime."
+                "Run claude-mem repo-index setup interactively to prepare the optional local runtime."
             )
         print(
-            "Supercode can build a local file and symbol index for Git folders you choose."
+            "Local repository indexing can build a file and symbol index for Git folders you choose."
         )
         print(
             "Setup downloads Python wheels from PyPI to an isolated environment. No models run during indexing."

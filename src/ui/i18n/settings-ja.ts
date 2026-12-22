@@ -2,7 +2,7 @@ import { MEANING_SEARCH_STATE_WORDS, type MeaningSearchTranslations } from '../m
 
 export const settingsJa: Record<string, string> & MeaningSearchTranslations = {
   'Pause repository recall': 'リポジトリ検索結果の挿入を一時停止',
-  'Stop adding local paths and symbols to model prompts. Indexing continues. Enroll folders with claude-mem supercode setup or stop maintenance with claude-mem supercode disable.': 'モデルのプロンプトへのローカルパスとシンボルの追加を停止します。インデックス作成は続行されます。claude-mem supercode setup でフォルダーを登録するか、claude-mem supercode disable でメンテナンスを停止してください。',
+  'Stop adding local paths and symbols to model prompts. Indexing continues. Enroll folders with claude-mem repo-index setup or stop maintenance with claude-mem repo-index disable.': 'モデルのプロンプトへのローカルパスとシンボルの追加を停止します。インデックス作成は続行されます。claude-mem repo-index setup でフォルダーを登録するか、claude-mem repo-index disable でメンテナンスを停止してください。',
   'Search by meaning': '意味で探す',
   'Hybrid fusion': 'ハイブリッド融合',
   '{indexed} of {total} records indexed': '{total} 件中 {indexed} 件を索引に登録済み',

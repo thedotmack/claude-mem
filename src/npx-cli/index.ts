@@ -35,7 +35,7 @@ ${styleText('bold', 'claude-mem')} v${version} — your coding agent remembers b
 ${styleText('bold', 'Install Commands')} (no Bun required):
   ${styleText('cyan', 'npx claude-mem')}                     Interactive install
   ${styleText('cyan', 'npx claude-mem install')}              Interactive install (also puts the claude-mem hook launcher on PATH)
-  ${styleText('cyan', 'npx claude-mem supercode setup')}      Choose workspace folders for the local repository index
+  ${styleText('cyan', 'npx claude-mem repo-index setup')}     Choose workspace folders for the local repository index
   Installing for a user who is available? Run npx claude-mem install --setup browser and keep it running.
   User unavailable? Use --setup defer to leave their choices for the first visit to the web GUI.
   ${styleText('cyan', 'npx claude-mem install --setup browser|defer')}   Open web setup now, or save it for later (works from agent shells)
@@ -256,9 +256,9 @@ async function runCommand(): Promise<void> {
   }
 
   switch (command) {
-    case 'supercode': {
-      const { runSupercode } = await import('./commands/repository-pilot.js');
-      process.exitCode = runSupercode(args.slice(1));
+    case 'repo-index': {
+      const { runRepoIndex } = await import('./commands/repository-pilot.js');
+      process.exitCode = runRepoIndex(args.slice(1));
       break;
     }
     case 'messages': {
