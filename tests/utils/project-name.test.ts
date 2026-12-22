@@ -64,6 +64,33 @@ describe('getProjectName', () => {
     expect(getProjectName('C:/')).toBe('drive-C');
   });
 
+  it('names Windows drive and UNC paths from any host', () => {
+    expect(getProjectName('C:\\Users\\alice\\Documents\\MyProject')).toBe('MyProject');
+    expect(getProjectName('C:/Users/alice/Documents/MyProject')).toBe('MyProject');
+    expect(getProjectName('C:\\Users\\alice\\Documents\\MyProject\\')).toBe('MyProject');
+    expect(getProjectName('\\\\server\\share\\Repo')).toBe('Repo');
+    expect(getProjectName('\\\\server\\share\\Repo\\')).toBe('Repo');
+    expect(getProjectName('C:\\')).toBe('drive-C');
+    expect(getProjectName('c:/')).toBe('drive-C');
+    expect(getProjectContext('C:\\Users\\alice\\Documents\\MyProject').primary).toBe('MyProject');
+  });
+
+  it.if(process.platform !== 'win32')('keeps memory saved under the whole Windows path readable on a POSIX worker', () => {
+    // Before #7674 a POSIX worker stored these rows under the whole path.
+    expect(getProjectContext('C:\\Users\\alice\\Documents\\MyProject')).toMatchObject({
+      primary: 'MyProject',
+      allProjects: ['C:\\Users\\alice\\Documents\\MyProject', 'MyProject'],
+    });
+    expect(getProjectContext('\\\\server\\share\\Repo').allProjects).toEqual(['\\\\server\\share\\Repo', 'Repo']);
+    expect(getProjectContext('C:\\').allProjects).toEqual(['C:\\', 'drive-C']);
+    // A forward-slash path was already named by its last segment: no extra key.
+    expect(getProjectContext('C:/Users/alice/Documents/MyProject').allProjects).toEqual(['MyProject']);
+  });
+
+  it.if(process.platform !== 'win32')('keeps POSIX paths with literal backslashes unchanged', () => {
+    expect(getProjectName('/home/user/back\\slash')).toBe('back\\slash');
+  });
+
   describe('edge cases', () => {
     it('keeps the hook cwd when CLAUDE_PROJECT_DIR is unavailable', () => {
       expect(resolveHookProjectPath(SDK_TEMP_DIR_NAME)).toBe(SDK_TEMP_DIR_NAME);

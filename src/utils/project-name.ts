@@ -159,26 +159,51 @@ export function localWorkspaceRoot(dir: string): string | null {
   return findGitRepoRoot(dir) ?? findMarkerProjectRoot(dir);
 }
 
+const WINDOWS_DRIVE_PREFIX_PATTERN = /^[A-Za-z]:[\\/]/;
+const WINDOWS_UNC_PREFIX_PATTERN = /^\\\\/;
+const WINDOWS_DRIVE_ROOT_PATTERN = /^([A-Za-z]):/;
+
+function isWindowsPath(value: string): boolean {
+  return WINDOWS_DRIVE_PREFIX_PATTERN.test(value) || WINDOWS_UNC_PREFIX_PATTERN.test(value);
+}
+
+function windowsPathProjectName(value: string): string | null {
+  const basename = path.win32.basename(value);
+  if (basename) return basename;
+  const driveMatch = value.match(WINDOWS_DRIVE_ROOT_PATTERN);
+  return driveMatch ? `drive-${driveMatch[1].toUpperCase()}` : null;
+}
+
+/**
+ * #7674 — a POSIX worker used to name a Windows client's directory with POSIX
+ * rules, so `C:\Users\alice\Repo` was stored under that whole path. Keep the
+ * key those rows sit under readable, so naming it `Repo` now never hides them.
+ * Writes use the primary only. Null on Windows hosts, which always used win32
+ * rules, and when the old key equals the new one (forward-slash paths).
+ */
+function posixWorkerWindowsPathLegacyKey(nameSource: string, primary: string): string | null {
+  if (process.platform === 'win32' || !isWindowsPath(nameSource)) return null;
+  const legacyKey = path.posix.basename(nameSource);
+  return legacyKey && legacyKey !== primary ? legacyKey : null;
+}
+
 /** The project name for the directory that names it (git toplevel, marker root, or cwd). */
 function projectNameFromSource(cwd: string, nameSource: string): string {
-  const basename = path.basename(nameSource);
-
-  if (basename === '') {
-    const isWindows = process.platform === 'win32';
-    if (isWindows) {
-      const driveMatch = cwd.match(/^([A-Z]):[\\/]/i);
-      if (driveMatch) {
-        const driveLetter = driveMatch[1].toUpperCase();
-        const projectName = `drive-${driveLetter}`;
+  if (isWindowsPath(nameSource)) {
+    const projectName = windowsPathProjectName(nameSource);
+    if (projectName) {
+      if (!path.win32.basename(nameSource)) {
         logger.info('PROJECT_NAME', 'Drive root detected', { cwd, projectName });
-        return projectName;
       }
+      return projectName;
     }
-    logger.warn('PROJECT_NAME', 'Root directory detected, using fallback', { cwd });
-    return UNKNOWN_PROJECT_NAME;
+  } else {
+    const basename = path.basename(nameSource);
+    if (basename) return basename;
   }
 
-  return basename;
+  logger.warn('PROJECT_NAME', 'Root directory detected, using fallback', { cwd });
+  return UNKNOWN_PROJECT_NAME;
 }
 
 const PROJECT_NAME_SOURCE_SETTING = 'CLAUDE_MEM_PROJECT_NAME_SOURCE';
@@ -456,8 +481,6 @@ export function getProjectContextWithRoot(
 
 export { isAbsoluteFilesystemPath };
 
-const WINDOWS_DRIVE_ROOT_PATTERN = /^([A-Za-z]):/;
-
 /**
  * Normalize an explicitly supplied project (save_memory `project` or
  * `metadata.project`) into a project identity. An absolute filesystem path
@@ -485,13 +508,8 @@ export function normalizeExplicitProject(raw: string): string {
   // Windows-host paths name real checkouts: use the same context pipeline as
   // POSIX paths. The lexical fallback is only for Windows-shaped paths that a
   // non-Windows host cannot resolve natively.
-  if (process.platform !== 'win32' && (/^[A-Za-z]:[\\/]/.test(trimmed) || /^\\\\/.test(trimmed))) {
-    const basename = path.win32.basename(trimmed);
-    if (basename) {
-      return basename;
-    }
-    const driveMatch = trimmed.match(WINDOWS_DRIVE_ROOT_PATTERN);
-    return driveMatch ? `drive-${driveMatch[1].toUpperCase()}` : UNKNOWN_PROJECT_NAME;
+  if (process.platform !== 'win32' && isWindowsPath(trimmed)) {
+    return windowsPathProjectName(trimmed) ?? UNKNOWN_PROJECT_NAME;
   }
 
   return getProjectContext(trimmed).primary;
@@ -581,5 +599,7 @@ function getPathProjectContext(cwd: string, expandedCwd: string, repoRoot: strin
     }
   }
 
-  return { primary: cwdProjectName, parent: null, isWorktree: false, isSubmodule: false, allProjects: [cwdProjectName], keySource: 'path' };
+  const windowsPathLegacyKey = posixWorkerWindowsPathLegacyKey(repoRoot ?? markerRoot ?? expandedCwd, cwdProjectName);
+  const allProjects = windowsPathLegacyKey ? [windowsPathLegacyKey, cwdProjectName] : [cwdProjectName];
+  return { primary: cwdProjectName, parent: null, isWorktree: false, isSubmodule: false, allProjects, keySource: 'path' };
 }
