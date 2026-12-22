@@ -311,6 +311,16 @@ export const OPENAI_COMPAT_PRESETS: readonly OpenAICompatPreset[] = [
     hint: 'Key from inference.net/dashboard/api-keys; default model deepseek-v4.1-flash-1017 (1.04M context, prompt caching), live catalog with prices at GET api.inference.net/v1/models, no key needed.',
   },
   {
+    id: 'sidehop',
+    label: 'Sidehop (sidehop.com)',
+    baseUrl: 'https://api.sidehop.com/v1',
+    // A fast, low-cost model suited for high-volume memory extraction.
+    // Model ids are passed verbatim as returned by GET /v1/models.
+    defaultModel: 'minimax-m3.1-flash',
+    requiresApiKey: true,
+    hint: 'Key from sidehop.com/dashboard/keys; default model minimax-m3.1-flash (1M context), live catalog with prices at GET api.sidehop.com/v1/models, no key needed.',
+  },
+  {
     id: 'atlara',
     label: 'Atlara (atlara.ai)',
     baseUrl: 'https://api.atlara.ai/v1',

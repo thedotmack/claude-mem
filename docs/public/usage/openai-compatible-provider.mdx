@@ -142,6 +142,7 @@ endpoint or model you pinned yourself.
 | `nodecode` | `https://api.nodecode.ai/v1` | yes |
 | `ruapi` | `https://www.ruapi.ai/v1` | yes |
 | `inference` | `https://api.inference.net/v1` | yes |
+| `sidehop` | `https://api.sidehop.com/v1` | yes |
 | `atlara` | `https://api.atlara.ai/v1` | yes |
 | `cheaper-inference` | `https://api.cheaperinference.com/v1` | yes |
 | `deepseek` | `https://api.deepseek.com/v1` | yes |
@@ -995,6 +996,37 @@ third-party providers are excluded.
   "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "inference",
   "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your Inference.net API key>",
   "CLAUDE_MEM_OPENAI_COMPAT_MODEL": "deepseek-v4.1-flash-1017"
+}
+```
+
+## Sidehop
+
+[Sidehop](https://sidehop.com) is a pay-as-you-go OpenAI-compatible API serving
+open-weight and uncensored models behind one key at
+`https://api.sidehop.com/v1`. Model ids are passed verbatim, such as
+`minimax-m3.1-flash` (the preset's default, 1M context), `deepseek-v4.1-flash`,
+`glm-5.3`, `kimi-k3.1-pro`, or the uncensored `deepseek-v4.1-flash-uncensored`.
+`GET https://api.sidehop.com/v1/models` lists every model with its context
+window and pricing without an API key; see the
+[Sidehop model catalog](https://sidehop.com/models/). Create a key on the
+[Sidehop API keys page](https://sidehop.com/dashboard/keys/); setup notes are
+in the [Sidehop docs](https://sidehop.com/docs/).
+
+Sidehop's public [terms of service](https://sidehop.com/terms/) and
+[privacy policy](https://sidehop.com/privacy/) govern API use. The privacy
+policy says Sidehop does not store the content of API requests and responses
+after they are served, unless you use a feature meant to keep it (such as batch
+output files) or ask for support on a specific request. It keeps request
+metadata (time, key, model, token counts, status, cost) for billing, and its
+hosting provider keeps standard request logs. Sidehop does not train models on
+your prompts or outputs and does not sell or rent personal data.
+
+```json
+{
+  "CLAUDE_MEM_PROVIDER": "openai-compatible",
+  "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "sidehop",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your Sidehop API key>",
+  "CLAUDE_MEM_OPENAI_COMPAT_MODEL": "minimax-m3.1-flash"
 }
 ```
 
