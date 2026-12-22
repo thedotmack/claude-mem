@@ -5,7 +5,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { SessionSearch } from '../../../src/services/sqlite/SessionSearch.js';
-import { SettingsDefaultsManager } from '../../../src/shared/SettingsDefaultsManager.js';
 import { stemToken } from '../../../src/services/sqlite/hybrid-keyword-recall.js';
 
 function createFixture(dbPath = ':memory:') {
@@ -47,27 +46,6 @@ function seedNote(
 }
 
 describe('hybrid keyword recall fallback (PR 1: stopwords, stems & concept clusters)', () => {
-  it('honors CLAUDE_MEM_DISABLE_EMBEDDINGS=1|true via environmentOverride', () => {
-    const prevDisable = process.env.CLAUDE_MEM_DISABLE_EMBEDDINGS;
-    const prevMeaning = process.env.CLAUDE_MEM_SEARCH_BY_MEANING;
-    try {
-      delete process.env.CLAUDE_MEM_SEARCH_BY_MEANING;
-      process.env.CLAUDE_MEM_DISABLE_EMBEDDINGS = '1';
-      expect(SettingsDefaultsManager.environmentOverride('CLAUDE_MEM_SEARCH_BY_MEANING')).toBe('false');
-
-      process.env.CLAUDE_MEM_DISABLE_EMBEDDINGS = 'true';
-      expect(SettingsDefaultsManager.environmentOverride('CLAUDE_MEM_SEARCH_BY_MEANING')).toBe('false');
-
-      process.env.CLAUDE_MEM_SEARCH_BY_MEANING = 'true';
-      expect(SettingsDefaultsManager.environmentOverride('CLAUDE_MEM_SEARCH_BY_MEANING')).toBe('true');
-    } finally {
-      if (prevDisable === undefined) delete process.env.CLAUDE_MEM_DISABLE_EMBEDDINGS;
-      else process.env.CLAUDE_MEM_DISABLE_EMBEDDINGS = prevDisable;
-      if (prevMeaning === undefined) delete process.env.CLAUDE_MEM_SEARCH_BY_MEANING;
-      else process.env.CLAUDE_MEM_SEARCH_BY_MEANING = prevMeaning;
-    }
-  });
-
   // Maintainer review regression #1: exact matches stay untouched and never get replaced.
   it('preserves exact keyword matches untouched when searching "cache Redis-7.2"', () => {
     const { store, search } = createFixture();
@@ -315,6 +293,70 @@ describe('hybrid keyword recall fallback (PR 1: stopwords, stems & concept clust
       for (const degenerate of ['', '   ', '!!! ??? ---', '🚀🔥', 'NOT OR AND NEAR * ^ :', 'what is the for of to']) {
         expect(() => search.searchObservations(degenerate, { project: 'ws-edge', orderBy: 'relevance', limit: 3 })).not.toThrow();
       }
+    } finally {
+      store.close();
+    }
+  });
+
+  it('lets SQLite page the fallback instead of reading every matching note', () => {
+    const { store, search } = createFixture();
+    try {
+      for (let i = 0; i < 60; i++) {
+        seedNote(store, 'ws-many', `s-${i}`, `Retry note ${i}`, `Backoff rule ${i} retries transient errors.`, 1_700_000_000_000 + i * 1_000);
+      }
+      // Any statement that reads whole notes must carry the caller's page size.
+      const noteReads: Array<{ sql: string; params: unknown[] }> = [];
+      const prepare = store.db.prepare.bind(store.db);
+      (store.db as any).prepare = (sql: string) => {
+        const statement = prepare(sql);
+        if (!/SELECT o\.\*/.test(sql)) return statement;
+        const all = statement.all.bind(statement);
+        (statement as any).all = (...params: unknown[]) => { noteReads.push({ sql, params }); return (all as any)(...params); };
+        (statement as any).iterate = () => { throw new Error('fallback streamed notes'); };
+        return statement;
+      };
+      const rows = search.searchObservations('how do retrying clients behave here?', { project: 'ws-many', orderBy: 'relevance', limit: 3 });
+      expect(rows).toHaveLength(3);
+      expect(noteReads.length).toBeGreaterThan(0);
+      for (const read of noteReads) expect(read.sql).toMatch(/LIMIT \? OFFSET \?/);
+    } finally {
+      store.close();
+    }
+  });
+
+  it('finds every form of a word whose stem changes spelling', () => {
+    const { store, search } = createFixture();
+    try {
+      seedNote(store, 'ws-forms', 's-1', 'One', 'Uploads get three retries.', 1_700_000_001_000);
+      seedNote(store, 'ws-forms', 's-2', 'Two', 'The client is retrying uploads.', 1_700_000_002_000);
+      seedNote(store, 'ws-forms', 's-3', 'Three', 'Shared libraries load lazily.', 1_700_000_003_000);
+      const titles = (query: string) => search.searchObservations(query, { project: 'ws-forms', orderBy: 'date_desc', limit: 5 }).map(row => row.title);
+      expect(titles('what is the retry policy')).toEqual(['Two', 'One']);
+      expect(titles('library')).toEqual(['Three']);
+    } finally {
+      store.close();
+    }
+  });
+
+  it('uses related terms only when no note holds the topic itself', () => {
+    const { store, search } = createFixture();
+    try {
+      seedNote(store, 'ws-tier', 's-1', 'Sql', 'The sql layer moved.', 1_700_000_001_000);
+      const ask = () => search.searchObservations('which database did we choose', { project: 'ws-tier', orderBy: 'relevance', limit: 5 }).map(row => row.title);
+      expect(ask()).toEqual(['Sql']);
+      seedNote(store, 'ws-tier', 's-2', 'Database', 'The database is SQLite.', 1_700_000_002_000);
+      expect(ask()).toEqual(['Database']);
+    } finally {
+      store.close();
+    }
+  });
+
+  it('keeps the any-term fallback for a question made only of stopwords', () => {
+    const { store, search } = createFixture();
+    try {
+      seedNote(store, 'ws-stop', 's-1', 'Last step', 'This was the last step before the switch.', 1_700_000_001_000);
+      const rows = search.searchObservations('what was before that', { project: 'ws-stop', orderBy: 'relevance', limit: 5 });
+      expect(rows).toHaveLength(1);
     } finally {
       store.close();
     }

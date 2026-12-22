@@ -48,7 +48,7 @@ export const CONCEPT_CLUSTERS: readonly ReadonlySet<string>[] = [
   new Set(['serialization', 'serialize', 'encoding', 'wire']),
 ];
 
-function foldDiacritics(token: string): string {
+export function foldDiacritics(token: string): string {
   return token.normalize('NFD').replace(/\p{Mn}/gu, '');
 }
 
@@ -165,109 +165,22 @@ export function computeWorkspaceCommonTokens(
   return wsCommon;
 }
 
-export function expandFtsTerms(
-  topicTokens: readonly string[],
-  options: { allowClusterExpansion: boolean; maxTerms?: number },
-): string[] {
-  const maxTerms = options.maxTerms ?? 48;
-  const clauses: string[] = [];
-  const seen = new Set<string>();
-  const addClause = (clause: string) => {
-    if (clauses.length >= maxTerms || seen.has(clause)) return;
-    seen.add(clause);
-    clauses.push(clause);
-  };
-
-  for (const tok of topicTokens) {
-    const safe = tok.replace(/"/g, '""');
-    addClause(`"${safe}"`);
-    const stem = stemToken(tok);
-    if (stem.length >= 4 && /^[a-z0-9]+$/i.test(stem)) {
-      addClause(`"${stem}"*`);
-    } else if (stem.length >= 3 && stem !== tok) {
-      addClause(`"${stem.replace(/"/g, '""')}"`);
+/** Related engineering terms for the tokens, without the tokens themselves. */
+export function conceptSiblings(topicTokens: readonly string[]): string[] {
+  const siblings = new Set<string>();
+  for (const token of topicTokens) {
+    for (const sibling of CLUSTER_TERMS_BY_KEY.get(token) ?? CLUSTER_TERMS_BY_KEY.get(stemToken(token)) ?? []) {
+      siblings.add(sibling);
     }
   }
-
-  if (options.allowClusterExpansion) {
-    for (const tok of topicTokens) {
-      const stem = stemToken(tok);
-      const siblings = CLUSTER_TERMS_BY_KEY.get(tok) ?? CLUSTER_TERMS_BY_KEY.get(stem);
-      if (!siblings) continue;
-      for (const sibling of siblings) {
-        addClause(`"${sibling.replace(/"/g, '""')}"`);
-        if (clauses.length >= maxTerms) break;
-      }
-      if (clauses.length >= maxTerms) break;
-    }
-  }
-
-  return clauses;
+  return [...siblings].filter(sibling => !topicTokens.includes(sibling));
 }
 
-export interface KeywordCandidateRow {
-  id: number;
-  title?: string | null;
-  subtitle?: string | null;
-  narrative?: string | null;
-  text?: string | null;
-  facts?: string | null;
-  concepts?: string | null;
-  created_at_epoch: number;
-  fts_rank?: number;
-}
-
-export interface TopicMatcher {
-  score(row: KeywordCandidateRow): number;
-  matches(row: KeywordCandidateRow): boolean;
-}
-
-export function createTopicMatcher(qTopicToks: readonly string[]): TopicMatcher {
-  if (qTopicToks.length === 0) {
-    return { score: () => 0, matches: () => false };
-  }
-  const qFolded = qTopicToks.map(foldDiacritics);
-  const qStems = qFolded.map(stemToken);
-  const qClusters = qFolded
-    .map(qt => CLUSTER_TERMS_BY_KEY.get(qt) ?? CLUSTER_TERMS_BY_KEY.get(stemToken(qt)))
-    .filter((set): set is Set<string> => set !== undefined);
-
-  const score = (row: KeywordCandidateRow): number => {
-    const haystack = [row.title, row.subtitle, row.narrative, row.text, row.facts, row.concepts]
-      .filter((v): v is string => typeof v === 'string' && v.length > 0)
-      .join(' ');
-    const rTokens = tokenizeTopicTerms(haystack);
-    const rFolded = rTokens.map(foldDiacritics);
-    const rSet = new Set([...rTokens, ...rFolded]);
-    const rStems = new Set(rFolded.map(stemToken));
-
-    let exactOv = 0;
-    let stemOv = 0;
-    for (let i = 0; i < qTopicToks.length; i++) {
-      const qt = qTopicToks[i]!;
-      const qf = qFolded[i]!;
-      const qs = qStems[i]!;
-      if (rSet.has(qt) || rSet.has(qf)) {
-        exactOv++;
-        stemOv++;
-      } else if (rStems.has(qs)) {
-        stemOv++;
-      }
-    }
-
-    let conceptOv = 0;
-    for (const cluster of qClusters) {
-      if (rFolded.some(rt => cluster.has(rt) || cluster.has(stemToken(rt)))) {
-        conceptOv++;
-      }
-    }
-
-    if (stemOv === 0 && conceptOv === 0) return 0;
-    return exactOv * 3 + stemOv * 2 + conceptOv * 1.25;
-  };
-
-  return {
-    score,
-    matches: (row: KeywordCandidateRow) => score(row) > 0,
-  };
+/**
+ * The prefix every word with this stem starts with, for a vocabulary range read. "retries" stems to "retry", so a
+ * final y is dropped. Null for stems too short, or not Latin, for stemToken to group safely.
+ */
+export function stemLookupPrefix(stem: string): string | null {
+  const prefix = stem.replace(/y$/, '');
+  return prefix.length >= 3 && /^[a-z0-9]+$/.test(prefix) ? prefix : null;
 }
