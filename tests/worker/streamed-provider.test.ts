@@ -182,8 +182,9 @@ describe('OpenRouter secret stream', () => {
     installFetch(streamScript([
       sse({ id: 'chatcmpl-keepalive', object: 'chat.completion.chunk', created: 0, model: 'keepalive', choices: [] }),
       delta('<observation/>'),
-      finish('stop'),
-      usage(),
+      // The frames after the content chunk name no model, so only the content chunk can supply it.
+      sse({ id: 'gen-1', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }),
+      sse({ id: 'gen-1', choices: [], usage: { prompt_tokens: 11, completion_tokens: 7, total_tokens: 18 } }),
       done,
     ]));
     const result = await new TestOpenRouterProvider().runQuery();
