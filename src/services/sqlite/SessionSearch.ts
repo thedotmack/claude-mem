@@ -1274,20 +1274,15 @@ export class SessionSearch {
       return null;
     }
 
-    const headRows = this.db.prepare(sql).all(...queryParams, windowSize, 0) as T[];
-    if (headRows.length === 0) return null;
-
-    const orderedHead = headRows.length > 1 ? reorder(headRows) : headRows;
+    // One statement reads the window and whatever the page needs past it, so a note saved meanwhile
+    // cannot shift a row between two reads and repeat or drop it within the page.
     const end = start + take;
-    const headSlice = orderedHead.slice(start, Math.min(orderedHead.length, end));
+    const rows = this.db.prepare(sql).all(...queryParams, Math.max(windowSize, end), 0) as T[];
+    if (rows.length === 0) return null;
 
-    if (end <= windowSize || headRows.length < windowSize) {
-      return headSlice;
-    }
-
-    const tailLimit = end - windowSize;
-    const tailRows = this.db.prepare(sql).all(...queryParams, tailLimit, windowSize) as T[];
-    return [...headSlice, ...tailRows];
+    const head = rows.slice(0, windowSize);
+    const orderedHead = head.length > 1 ? reorder(head) : head;
+    return [...orderedHead, ...rows.slice(windowSize)].slice(start, end);
   }
 
   /**
