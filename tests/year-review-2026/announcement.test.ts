@@ -138,15 +138,18 @@ test('real local counts, user-only output, shared Claude/Codex suppression and c
   writeFileSync(join(root, 'settings.json'), JSON.stringify({ env: { CLAUDE_MEM_ANNOUNCEMENTS: 'off' } }));
   expect((await hook('codex')).systemMessage).toBe('Original');
   writeFileSync(join(root, 'settings.json'), '{}');
-  let first = await hook('claude-code');
-  // A cold stats worker can finish after the hook's 180 ms wait.
-  for (let i = 0; i < 40 && first.systemMessage === 'Original'; i++) {
-    await Bun.sleep(50);
-    first = await hook('claude-code');
-  }
-  expect(claudeCodeAdapter.formatOutput(first).systemMessage).toContain('Original\n\n✳');
-  expect(first.systemMessage).toContain('/2026');
-  expect(first.systemMessage).toContain('12 memories');
+  // A cold text hook can legitimately invite on proof alone. Warm the real
+  // counts with a presenter that never displays or consumes the invitation.
+  delete process.env.CLAUDE_MEM_WRAPPED_PANEL;
+  const app = require(join(scripts, 'announcement.cjs'));
+  expect(await app.deliver(root, false, (_title: string, line: string) => line)).toBe('12 memories · 12 days');
+  process.env.CLAUDE_MEM_WRAPPED_PANEL = 'off';
+  const first = await hook('claude-code');
+  expect(claudeCodeAdapter.formatOutput(first)).toEqual({
+    systemMessage: 'Original\n\n✳ Your 2026 CMEM Wrapped is ready.\n12 memories · 12 days of building\n' +
+      'View recap → /2026 · Options → npx claude-mem@latest 2026 --menu',
+    hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: 'Only context' },
+  });
   expect(first.systemMessage).not.toContain('SENTINEL');
   expect((await hook('codex')).systemMessage).toBe('Original');
   setSystemTime(now + day);
@@ -228,6 +231,15 @@ test('Windows panel routes only known desktop and terminal entry points', () => 
     expect(win(codex, {})).toBe('');
   }
 });
+
+test.skipIf(process.platform !== 'win32')('Windows panel routes the renamed Codex app only with its package family', () => {
+  const ps = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const result = spawnSync(ps, ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA',
+    '-File', join(import.meta.dir, 'windows-owner.ps1')], { encoding: 'utf8', timeout: 20000, windowsHide: true });
+  expect(result.stderr).toBe('');
+  expect(result.status).toBe(0);
+  expect(result.stdout.trim()).toBe('owner checks passed');
+}, 25000);
 
 test.skipIf(process.platform !== 'win32')('Windows builds both WPF layouts and routes clicks and keys', () => {
   const ps = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
@@ -354,19 +366,22 @@ test('Windows menu hands the HTTPS thread to FileProtocolHandler as one argument
     Object.defineProperty(process, 'platform', { value: 'win32' });
     Date.now = () => ${now};
     require('./menu.cjs').menu = async () => 'thread';
-    require('node:child_process').spawnSync = (cmd, args) => {
+    const { spawnSync } = require('node:child_process');
+    require('node:child_process').spawnSync = (cmd, args, opts) => {
+      if (cmd === process.env.BUN && args[2] === '--dismiss') return spawnSync(cmd, args, opts);
       console.log(JSON.stringify([cmd, ...args]));
       return { status: 0 };
     };
     require('./open.cjs');
   `);
   const result = spawnSync('node', [mock, '--menu'], {
-    env: { ...process.env, HOME: root, USERPROFILE: root, SystemRoot: root, CLAUDE_MEM_DATA_DIR: root,
+    env: { ...process.env, HOME: root, USERPROFILE: root, SystemRoot: root, CLAUDE_MEM_DATA_DIR: root, BUN: process.execPath,
       CLAUDE_MEM_ANNOUNCEMENTS: '', CMEM_REVIEW_NO_OPEN: '', CI: '', SSH_CONNECTION: '', SSH_TTY: '' },
     encoding: 'utf8',
   });
   expect(result.status).toBe(0);
   expect(JSON.parse(result.stdout)).toEqual([exe, 'url.dll,FileProtocolHandler', post]);
+  expect(campaign.claim(root, true, now + day)).toBe('');
 });
 
 function nativeProfile() {
@@ -458,6 +473,42 @@ test('an open panel retains its slot across app switches and reminder boundaries
   expect(outcome).toBe(true);
   expect(campaign.claim(root, true, now + 93000)).toBe('');
 });
+
+test('choosing X ends both native and text reminders across clients, even after the cooldown', async () => {
+  for (const compact of [false, true]) {
+    const root = nativeProfile();
+    const choice = await campaign.deliver(root, compact, (_h:string, _s:string, confirm:(s:string)=>boolean) => {
+      expect(confirm('shown')).toBe(true);
+      return confirm('thread');
+    }, counts);
+    expect(choice).toBe(true);
+    setSystemTime(now + day);
+    expect(await campaign.deliver(root, true, visible, counts)).toBe('suppressed');
+    expect(campaign.claim(root, false, now + 2 * day)).toBe('');
+    expect(campaign.claim(root, true, now + 6 * day)).toBe('');
+  }
+});
+
+test.skipIf(process.platform !== 'darwin')('a legacy panel reports the X choice once and ends reminders', () => {
+  const root = nativeProfile();
+  const scripts = join(root, 'skill', 'scripts');
+  cpSync(base, join(root, 'skill'), { recursive: true });
+  writeFileSync(join(scripts, 'desktop-panel.js'), "function run() { return 'thread'; }");
+  expect(campaign.claim(root, false, now)).toBe('welcome');
+  const child = spawnSync(process.execPath, ['--no-env-file', '-e', `
+    Date.now = () => ${now};
+    const {showPanel} = await import(${JSON.stringify(join(scripts, 'announcement-panel.mjs'))});
+    const seen = [];
+    const result = await showPanel(['com.openai.codex','$claude-mem:2026','Title','Summary',''], c => seen.push(c));
+    console.log(JSON.stringify([result,seen]));
+  `], {
+    env: { PATH: process.env.PATH, HOME: root, USERPROFILE: root, CLAUDE_MEM_DATA_DIR: root, CMEM_REVIEW_NO_OPEN: '1' },
+    encoding:'utf8', timeout: 6000,
+  });
+  expect(child.status).toBe(0);
+  expect(JSON.parse(child.stdout)).toEqual(['visible', ['thread']]);
+  expect(campaign.claim(root, true, now + day)).toBe('');
+}, 8000);
 
 test('a completed recap in another client retires the open invitation', async () => {
   const root = nativeProfile();

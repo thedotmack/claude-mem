@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { panelOutcome } from '../../src/cli/wrapped-panel';
 import failures from '../../plugin/skills/2026/scripts/panel-failures.json';
+import statsFailures from '../../plugin/skills/2026/scripts/stats-failures.json';
 
 test('only native display and action results count as impressions', () => {
   for (const value of ['', 'skip', 'ready', 'error', 'private prompt', 'open\nthread']) {
@@ -117,7 +118,7 @@ test('delivery reports use closed codes, one visible outcome, and the same anony
   }
 });
 
-test('helper diagnostics retain the delivery outcome, accept only fixed categories and recheck consent', async () => {
+test('delivery diagnostics keep helper and stats categories separate and recheck consent', async () => {
   const home = mkdtempSync(join(tmpdir(), 'helper-telemetry-'));
   const events: any[] = [];
   const server = Bun.serve({
@@ -127,15 +128,22 @@ test('helper diagnostics retain the delivery outcome, accept only fixed categori
   try {
     const entry = join(import.meta.dir, '../../src/cli/wrapped-panel.ts');
     const categories = Object.values(failures);
+    const stats = Object.keys(statsFailures);
     const proc = Bun.spawn([process.execPath, '--no-env-file', '-e', `
       import { runWrappedPanel, reportDelivery } from ${JSON.stringify(entry)};
       const args = ['Claude','/2026','PRIVATE','12345 memories','','prepare'];
-      const fail = category => runWrappedPanel(args, async (_, note, onFailure) => {
+      const fail = (category, reason = 'helper_failed') => runWrappedPanel(args, async (_, note, onFailure) => {
         onFailure(category);
-        return 'helper_failed';
+        return reason;
       });
       const categories = ${JSON.stringify(categories)};
+      const stats = ${JSON.stringify(stats)};
       for (const category of categories) await fail(category);
+      for (const category of stats) await fail(category, 'stats_failed');
+      await fail(stats[0]);
+      await fail(categories[0], 'stats_failed');
+      await fail('SQLITE_BUSY: PRIVATE /Users/PRIVATE', 'stats_failed');
+      await reportDelivery(args, 'stats_failed', { message: 'PRIVATE' });
       await fail('PRIVATE stdout stderr /Users/PRIVATE');
       await fail({ message: 'PRIVATE' });
       await reportDelivery(args, 'not_foreground', categories[0]);
@@ -151,12 +159,17 @@ test('helper diagnostics retain the delivery outcome, accept only fixed categori
       });
       await fail(categories[0]);
       await reportDelivery(args, 'helper_failed', categories[0]);
+      await fail(stats[0], 'stats_failed');
+      await reportDelivery(args, 'stats_failed', stats[0]);
     `], { env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home, CLAUDE_MEM_DATA_DIR: home,
       CLAUDE_MEM_TELEMETRY_KEY: 'fake', CLAUDE_MEM_TELEMETRY_HOST: server.url.origin } });
     expect(await proc.exited).toBe(0);
     expect(events.every(e => e.event === 'wrapped_2026_delivery')).toBe(true);
     expect(events.map(e => [e.properties.outcome, e.properties.error_category])).toEqual([
       ...categories.map(category => ['helper_failed', category]),
+      ...stats.map(category => ['stats_failed', category]),
+      ['helper_failed', undefined], ['stats_failed', undefined],
+      ['stats_failed', undefined], ['stats_failed', undefined],
       ['helper_failed', undefined], ['helper_failed', undefined], ['not_foreground', undefined], ['visible', undefined],
     ]);
     expect(events.slice(0, -1).every(e => e.properties.wrapped_layout === undefined)).toBe(true);

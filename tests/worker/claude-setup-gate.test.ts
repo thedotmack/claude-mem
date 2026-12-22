@@ -2,9 +2,11 @@ import { describe, it, expect, beforeEach, afterEach, afterAll, mock, spyOn } fr
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { telemetryBuffer } from '../../src/services/telemetry/buffer.js';
 import { ClassifiedProviderError } from '../../src/services/worker/provider-errors.js';
-import { OBSERVER_SESSIONS_DIR, ensureObserverSessionsDir } from '../../src/shared/paths.js';
+import { OBSERVER_WORKING_DIRECTORY_ERROR_PREFIX, OBSERVER_SESSIONS_DIR, ensureObserverSessionsDir } from '../../src/shared/paths.js';
 import {
+  OBSERVER_DIR_UNUSABLE_CODE,
   CLAUDE_CLI_SETUP_RECHECK_COOLDOWN_MS,
   getDependencyStatus,
   resetDependencyStatusesForTesting,
@@ -95,6 +97,13 @@ describe('Claude setup-required generator gate', () => {
     resetDependencyStatusesForTesting();
   });
 
+  it('keeps observer folder errors separate from CLI discovery even when a path contains CLAUDE_CODE_PATH', () => {
+    const error = classifyClaudeError(new Error(
+      OBSERVER_WORKING_DIRECTORY_ERROR_PREFIX + ': /tmp/CLAUDE_CODE_PATH/data (EACCES): permission denied',
+    ));
+    expect(error.code).toBe(OBSERVER_DIR_UNUSABLE_CODE);
+  });
+
   it('skips immediate repeat starts, then rechecks and clears status after cooldown repair', async () => {
     const session = makeSession();
     let activeSession: ActiveSession | undefined = session;
@@ -148,26 +157,37 @@ describe('Claude setup-required generator gate', () => {
       } as any,
     );
 
-    await routes.ensureGeneratorRunning(session.sessionDbId, 'observation');
-    await session.generatorPromise;
+    const record = spyOn(telemetryBuffer, 'record');
+    try {
+      await routes.ensureGeneratorRunning(session.sessionDbId, 'observation');
+      await session.generatorPromise;
 
-    expect(starts).toBe(1);
-    expect(getDependencyStatus('claude_cli')).toMatchObject({
-      kind: 'setup_required',
-      remediation: expect.stringContaining('Claude Code CLI'),
-    });
-    expect(activeSession).toBe(session);
-    expect(session.generatorPromise).toBeNull();
-    expect(clearTransportResumeCalls).toBe(1);
-    expect(finalizerCalls).toBe(0);
-    expect(removeSessionImmediateCalls).toBe(0);
+      expect(starts).toBe(1);
+      expect(getDependencyStatus('claude_cli')).toMatchObject({
+        kind: 'setup_required',
+        remediation: expect.stringContaining('Claude Code CLI'),
+      });
+      expect(activeSession).toBe(session);
+      expect(session.generatorPromise).toBeNull();
+      expect(clearTransportResumeCalls).toBe(1);
+      expect(finalizerCalls).toBe(0);
+      expect(removeSessionImmediateCalls).toBe(0);
 
-    await routes.ensureGeneratorRunning(session.sessionDbId, 'observation');
+      await routes.ensureGeneratorRunning(session.sessionDbId, 'observation');
 
-    expect(starts).toBe(1);
-    expect(findAttempts).toBe(0);
-    expect(finalizerCalls).toBe(0);
-    expect(removeSessionImmediateCalls).toBe(0);
+      expect(starts).toBe(1);
+      expect(findAttempts).toBe(0);
+      expect(finalizerCalls).toBe(0);
+      expect(removeSessionImmediateCalls).toBe(0);
+
+      const attempts = record.mock.calls.filter(([name]) => name === 'session_compressed');
+      expect(attempts).toEqual([['session_compressed', session.sessionDbId, {
+        provider: 'claude', outcome: 'error', error_category: 'setup_required',
+      }]]);
+    } finally {
+      record.mockRestore();
+      telemetryBuffer.__resetForTests();
+    }
 
     findClaudeExecutableImpl = () => {
       findAttempts += 1;

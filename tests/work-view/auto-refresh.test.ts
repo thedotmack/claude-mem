@@ -22,7 +22,7 @@ import { registerSharedFileWriter } from '../../src/services/work-view/shared-fi
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
 import { SharedLedgerAdapter } from '../../src/services/work-view/shared-ledger-adapter.mjs';
 
-const DAY = 86400000, NOW = 100 * DAY;
+const DAY = 86400000, NOW = Date.UTC(2026, 11, 9, 12);
 afterEach(() => setFakeSpawn(null));
 const key = (session: string) => JSON.stringify(['conversation', 'claude', session]);
 const PLUGIN_ROOT = join(import.meta.dir, '..', '..', 'plugin');

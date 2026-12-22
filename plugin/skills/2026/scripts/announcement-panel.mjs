@@ -10,7 +10,7 @@ import failure from './panel-failures.json' with { type: 'json' };
 export function showPanel(argv, onResult = () => false, onFailure) {
   // Older launchers have already reserved their slot and pass the display text.
   if (argv[5] !== 'prepare') return present(argv, onResult, choice => {
-    if (choice === 'dismiss') announcement.stop(dataDir());
+    if (announcement.endsReminders(choice)) announcement.stop(dataDir());
     return true;
   });
   const compact = argv[4] === 'compact';
@@ -19,7 +19,7 @@ export function showPanel(argv, onResult = () => false, onFailure) {
     present([argv[0], argv[1], heading, summary, argv[4]], onResult, confirm, renew, category => {
       failed(category);
       onFailure?.(category);
-    }), undefined, handoff);
+    }), undefined, handoff, onFailure);
 }
 
 // These are the only nonzero replies with a known pre-show stage. An unsigned

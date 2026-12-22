@@ -83,9 +83,9 @@ Check Claude Code and Codex in a terminal and in their desktop coding sessions.
    **Our year on X** opens the community story. The end screen invites a
    voluntary repost next to **Share My Card** while the campaign is live.
    **Repost on X** opens the same post. The user decides what to share on X.
-   Opening X leaves the recap available. A successful nonempty interactive
-   recap or dismissal ends reminders across clients sharing this profile.
-   The recap command still works after dismissal.
+   Choosing X from the invitation or keyboard menu, dismissing it, or
+   saving a nonempty interactive recap ends reminders across clients
+   sharing this profile. The recap command still works afterward.
 
 ### Measuring recap runs
 
@@ -152,6 +152,24 @@ that the host displayed the text. Neither counts as a visible panel or
 joins the layout comparison. `context_full` means the hook could not
 reserve 512 bytes for a text message. That check leaves the response and
 reminder budget intact. A native panel can still launch independently.
+
+For `outcome=stats_failed`, both the panel and text hook can include a
+fixed `error_category`. A missing file at the initial hook check still
+reports `no_database`. A successful scan without qualifying local records
+reports `empty`. A scan still running at the deadline stays `text_pending`
+or `stats_pending`, even if it encounters an error later.
+
+| Category | What the local check established |
+| --- | --- |
+| `history_missing` | The history file was missing during the scan. |
+| `history_unavailable` | The local file could not be read or opened. |
+| `schema_unready` | The file was empty or lacked required tables or columns. |
+| `database_busy` | SQLite reported a busy or locked database. |
+| `stats_spawn` | The statistics worker could not start. |
+| `stats_unknown` | The scan failed without a recognized reason. |
+
+These categories carry no memory counts, paths, process output or error text.
+They use the same consent and reporting limits as other delivery checks.
 
 For `outcome=helper_failed`, newer clients can include a fixed `error_category`.
 `runner_spawn` means the hook could not start the detached helper.

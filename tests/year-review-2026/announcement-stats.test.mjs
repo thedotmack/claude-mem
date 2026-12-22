@@ -2,9 +2,15 @@ import { afterEach, expect, setSystemTime, spyOn, test } from 'bun:test';
 import { appendFileSync, cpSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { codexAdapter } from '../../src/cli/adapters/codex.ts';
+import { appendWrappedAnnouncement } from '../../src/cli/wrapped-announcement.ts';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.ts';
 import { readYear } from '../../plugin/skills/2026/scripts/review.mjs';
 import { pathOf, schema, writer } from './fixture.mjs';
+import { pathToFileURL } from 'node:url';
+import { mkdir } from 'node:fs/promises';
+import { Database } from 'bun:sqlite';
+import stats from '../../plugin/skills/2026/scripts/stats-failures.json' with { type: 'json' };
 
 const now = Date.parse('2026-12-21T17:00:00Z');
 const day = 86400000;
@@ -24,9 +30,11 @@ function profile() {
   cpSync(join(import.meta.dir, '../../plugin/skills/2026/scripts'), scripts, { recursive: true });
   writeFileSync(join(scripts, 'launch.json'), '{"postUrl":"https://x.com/Claude_Memory/status/123456789"}');
   const app = require(join(scripts, 'announcement.cjs'));
-  const check = (compact = false) => app.deliver(root, compact, (_title, line) => line);
+  const failures = [];
+  const check = (compact = false) => app.deliver(root, compact, (_title, line) => line,
+    undefined, undefined, category => failures.push(category));
   const rows = () => app.ledger(root, db => db.query('SELECT id,stamp,total,active FROM stats ORDER BY id').all());
-  return { root, scripts, app, check, rows };
+  return { root, scripts, app, check, rows, failures };
 }
 
 afterEach(() => {
@@ -133,7 +141,7 @@ test('older cache rows and lease stamps cannot mask a valid first scan or delay 
 });
 
 test('a locked or incomplete database fails closed and releases the scan for the next check', async () => {
-  const { root, check, rows } = profile();
+  const { root, check, rows, failures } = profile();
   const db = schema(root);
   try {
     writer(db)();
@@ -145,8 +153,36 @@ test('a locked or incomplete database fails closed and releases the scan for the
     expect(rows()).toEqual([]);
     db.exec('ROLLBACK');
     expect(await check()).toContain('1 memory');
+    expect(failures).toEqual(['schema_unready', 'database_busy']);
   } finally { db.close(); }
 }, 8000);
+
+test('a missing or unavailable database, a failed spawn and an empty scan stay distinct', async () => {
+  const { root, scripts, check, failures } = profile();
+  // A native handoff can outlive the file checked by the hook.
+  const { showPanel } = await import(pathToFileURL(join(scripts, 'announcement-panel.mjs')).href);
+  expect(await showPanel(['Claude', '/2026', '', '', '', 'prepare'], () => false,
+    category => failures.push(category))).toBe('stats_failed');
+  await mkdir(pathOf(root));
+  expect(await check()).toBe('stats_failed');
+  rmSync(pathOf(root), { recursive: true });
+  schema(root).close();
+  const executable = process.execPath;
+  try {
+    process.execPath = join(root, 'missing-executable');
+    expect(await check()).toBe('stats_failed');
+  } finally { process.execPath = executable; }
+  const worker = join(scripts, 'announcement-stats.mjs');
+  renameSync(worker, worker + '.saved');
+  writeFileSync(worker, `
+    console.error('SQLITE_BUSY: PRIVATE /path');
+    throw new Error('schema_unready PRIVATE');
+  `);
+  expect(await check()).toBe('stats_failed');
+  renameSync(worker + '.saved', worker);
+  expect(await check()).toBe('empty');
+  expect(failures).toEqual(['history_missing', 'history_unavailable', 'stats_spawn', 'stats_unknown']);
+});
 
 test('the first local hour of the year changes eligibility when the time zone changes', async () => {
   const { root, check } = profile();
@@ -241,15 +277,44 @@ function olderEligible(db) {
 
 // A shared CI runner may take longer than a hook budget just to launch Bun.
 // Check the real timeout requested and give the paused helper time to signal.
-function slowText(app, root, codex) {
+function slowText(start) {
   const schedule = globalThis.setTimeout;
   const timer = spyOn(globalThis, 'setTimeout').mockImplementation(fn => schedule(fn, 1200));
   try {
-    const result = app.offer(root, false, codex);
+    const result = start();
     expect(timer.mock.calls[0][1]).toBeLessThanOrEqual(155);
     return result;
   } finally { timer.mockRestore(); }
 }
+
+test('text diagnostics respect consent and pass only the fixed category to the reporter', async () => {
+  const { root, scripts, app } = profile();
+  process.env.CLAUDE_MEM_WRAPPED_PANEL = 'off';
+  const runner = join(scripts, 'runner.cjs');
+  writeFileSync(runner, `
+    const fs = require('node:fs');
+    fs.writeFileSync('args.tmp', JSON.stringify(process.argv.slice(2)));
+    fs.renameSync('args.tmp', 'args.json');
+  `);
+  schema(root).close();
+  const fs = require('node:fs');
+  const original = fs.realpathSync;
+  const hook = spyOn(fs, 'realpathSync').mockImplementation((path, ...args) => {
+    if (path === pathOf(root)) throw Object.assign(new Error('PRIVATE /path SQLITE_BUSY'), { code: 'EACCES' });
+    return original(path, ...args);
+  });
+  try {
+    expect(await app.offer(root, false, true, runner, () => false)).toBe('');
+    expect(app.ledger(root, db => db.query("SELECT 1 FROM sqlite_master WHERE name='diagnostics'").get())).toBeNull();
+    expect(await app.offer(root, false, true, runner, () => true)).toBe('');
+  } finally { hook.mockRestore(); }
+  const file = join(root, 'args.json');
+  const until = performance.now() + 3000;
+  while (!existsSync(file) && performance.now() < until) await Bun.sleep(10);
+  expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual([
+    '--wrapped-check', '', '$claude-mem:2026', '', '', '', 'stats_failed', 'history_unavailable',
+  ]);
+});
 
 test('a slow verified text invitation omits counts and shares the reminder schedule', async () => {
   const { root, scripts, app, rows } = profile();
@@ -258,10 +323,16 @@ test('a slow verified text invitation omits counts and shares the reminder sched
   try {
     writer(db)();
     process.env.CLAUDE_MEM_WRAPPED_PANEL = 'off';
-    const text = await slowText(app, root, true);
-    expect(text).toContain('View recap → $claude-mem:2026');
-    expect(text).toContain('hide permanently');
-    expect(text).not.toMatch(/\d+ (memory|memories|days?)|DO-NOT-EXPORT/);
+    delete process.env.CLAUDE_MEM_INTERNAL;
+    const result = { systemMessage: 'Original', hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: 'Only context' } };
+    const input = { sessionId: 'test', cwd: root, platform: 'codex', sessionSource: 'startup' };
+    await slowText(() => appendWrappedAnnouncement(input, 'context', result, scripts));
+    expect(codexAdapter.formatOutput(result)).toEqual({
+      systemMessage: 'Original\n\n🎁 Your 2026 Claude-Mem Wrapped is ready. · View recap → $claude-mem:2026\n' +
+        'Options or hide permanently → npx claude-mem@latest 2026 --menu',
+      hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: 'Only context' },
+    });
+    expect(result.systemMessage).not.toMatch(/\d+ (memory|memories|days?)|DO-NOT-EXPORT/);
     const compact = app.message('compact', { eligible: true }, '$claude-mem:2026');
     expect(compact).toContain('$claude-mem:2026');
     expect(compact).not.toContain('\n');
@@ -281,7 +352,7 @@ test('a private marker after an early positive signal prevents text delivery', a
   try {
     writer(db)();
     process.env.CLAUDE_MEM_WRAPPED_PANEL = 'off';
-    const text = slowText(app, root, false);
+    const text = slowText(() => app.offer(root, false, false));
     await scan.wait(now);
     db.exec('INSERT INTO private_prompt_turns VALUES (1,1)');
     expect(await text).toBe('');
@@ -352,6 +423,100 @@ test('an expired owner cannot publish or clear the replacement lease', async () 
     expect(rows()).toEqual([{ id: 1, stamp: later, total: 1, active: 1 }]);
   } finally { scan.release(now); scan.release(later); db.close(); }
 }, 12000);
+
+// Force only the first open to fail. The immutable read and all file checks are real.
+function failFirstOpen() {
+  return spyOn(Database.prototype, 'query').mockImplementationOnce(() => {
+    throw Object.assign(new Error('synthetic first open'), { code: 'SQLITE_CANTOPEN' });
+  });
+}
+
+test('a closed profile with URL punctuation reads the same through the immutable fallback', () => {
+  const { root } = profile();
+  const dir = join(root, process.platform === 'win32' ? 'Mémoire #1 %3F' : 'Mémoire #1 %3F ?mode=rw');
+  const db = schema(dir);
+  const add = writer(db);
+  add();
+  add({ origin: 'other' });
+  db.close();
+  const file = pathOf(dir);
+  const expected = readYear(file, now, { titles: true });
+  expect(expected.views.standard.total).toBe(1);
+  const first = failFirstOpen();
+  try {
+    expect(readYear(file, now, { titles: true })).toEqual(expected);
+  } finally { first.mockRestore(); }
+});
+
+for (const mode of ['WAL', 'DELETE']) {
+  test(`a live ${mode} journal prevents the immutable retry`, () => {
+    const { root } = profile();
+    const db = schema(root);
+    try {
+      db.exec('PRAGMA journal_mode=' + mode + '; BEGIN IMMEDIATE');
+      writer(db)();
+      const file = pathOf(root);
+      expect(existsSync(file + (mode === 'WAL' ? '-wal' : '-journal'))).toBe(true);
+      const first = failFirstOpen();
+      try {
+        expect(() => readYear(file, now)).toThrow('could not verify a consistent local snapshot');
+        expect(first).toHaveBeenCalledTimes(1);
+      } finally { first.mockRestore(); }
+    } finally { db.close(); }
+  });
+}
+
+test('the final immutable snapshot check identifies a vanished history file', () => {
+  const { root } = profile();
+  const fs = require('node:fs');
+  const data = join(root, 'data'), profileDir = join(root, 'current');
+  const db = schema(data);
+  writer(db)();
+  db.close();
+  // Move a profile alias so the test works when an open SQLite file cannot be renamed.
+  fs.symlinkSync(data, profileDir, 'junction');
+  const file = pathOf(profileDir);
+  const failures = [];
+  const first = failFirstOpen();
+  const resolve = fs.realpathSync;
+  let checks = 0;
+  const race = spyOn(fs, 'realpathSync').mockImplementation((path, ...args) => {
+    if (path === file && ++checks === 2) renameSync(profileDir, profileDir + '.moved');
+    return resolve(path, ...args);
+  });
+  try {
+    expect(() => readYear(file, now, { onFailure: code => failures.push(code) }))
+      .toThrow('Claude-Mem could not verify a consistent local snapshot');
+  } finally { race.mockRestore(); first.mockRestore(); }
+  expect(checks).toBe(2);
+  expect(existsSync(file)).toBe(false);
+  expect(failures).toEqual([stats.history_missing]);
+});
+
+test('a missing query asset is not a missing history file', async () => {
+  const { root, scripts, check, rows, failures } = profile();
+  schema(root).close();
+  renameSync(join(scripts, 'records.sql'), join(scripts, 'records.saved'));
+  expect(await check()).toBe('stats_failed');
+  expect(failures).toEqual(['stats_unknown']);
+  expect(rows()).toEqual([]);
+});
+
+test('a file removed after reading the snapshot is missing and cannot publish counts', async () => {
+  const { root, scripts, check, rows, failures } = profile();
+  const db = schema(root);
+  writer(db)();
+  db.close();
+  const scan = pauseScans(scripts);
+  const running = check();
+  try {
+    await scan.wait(now);
+    renameSync(pathOf(root), pathOf(root) + '.previous');
+  } finally { scan.release(now); }
+  expect(await running).toBe('stats_failed');
+  expect(failures).toEqual(['history_missing']);
+  expect(rows()).toEqual([]);
+}, 8000);
 
 test('a write during a scan cannot cache or display the previous snapshot', async () => {
   const { root, scripts, check, rows } = profile();

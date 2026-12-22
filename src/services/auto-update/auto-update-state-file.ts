@@ -550,7 +550,8 @@ export interface AutoUpdateFailuresResolved {
 /**
  * The worker's step once it has finished starting (worker-service.ts, right
  * after initialization completes): when its own version is the version the
- * install resolves to, the install works, however it was fixed (the fix
+ * install resolves to, and a return to the previous worker passes the
+ * launcher's partial-install check, the repair can be acknowledged (the fix
  * command, Claude Code's /plugin update, `npx claude-mem repair`, an older
  * installer, or a previous worker that came up after the supervisor gave up).
  * So it marks resolved, in `state`, with the time and its version, an
@@ -571,6 +572,7 @@ export function markAutoUpdateFailuresResolvedByReadyWorker(
     workerVersion: string;
     /** The version the install resolves to now (worker-utils.ts resolvePluginRoot), null when nothing resolves. */
     resolvedVersion: string | null;
+    readInstallShape: () => ClaudeMemInstallShape;
     isProcessAlive: (pid: number) => boolean;
   },
 ): AutoUpdateFailuresResolved {
@@ -578,17 +580,23 @@ export function markAutoUpdateFailuresResolvedByReadyWorker(
   const { now, workerVersion, resolvedVersion, isProcessAlive } = readyWorker;
   if (resolvedVersion === null || workerVersion !== resolvedVersion) return resolved;
   const attempt = state.inFlightAttempt;
-  if (attempt !== null) {
-    const reading = readInFlightAttempt(attempt, now, isProcessAlive);
-    if (reading === 'running') return resolved;
-    if (reading === 'interrupted') {
-      attempt.resolvedAt = now;
-      attempt.resolvedWithWorkerVersion = workerVersion;
-      resolved.interruptedAttempt = attempt;
-    }
-  }
+  const reading = attempt === null ? null : readInFlightAttempt(attempt, now, isProcessAlive);
+  if (reading === 'running') return resolved;
   const outcome = state.lastAttemptOutcome;
-  if (outcome !== null && isUnresolvedRestoreFailure(outcome)) {
+  const needsRepair = outcome !== null && isUnresolvedRestoreFailure(outcome);
+  if (reading !== 'interrupted' && !needsRepair) return resolved;
+  // A fallback worker can start while Claude still loads a retired cache.
+  // Never keep an old repair command alive across a new version. No extra
+  // disk reads on normal startup or while another supervisor is working.
+  const fallbackAttempt = reading === 'interrupted' && attempt?.previousVersion === workerVersion;
+  const fallbackOutcome = needsRepair && outcome.previousVersion === workerVersion;
+  const partial = (fallbackAttempt || fallbackOutcome) && readyWorker.readInstallShape().kind === 'looks-half-written';
+  if (attempt !== null && reading === 'interrupted' && !(partial && fallbackAttempt)) {
+    attempt.resolvedAt = now;
+    attempt.resolvedWithWorkerVersion = workerVersion;
+    resolved.interruptedAttempt = attempt;
+  }
+  if (needsRepair && !(partial && fallbackOutcome)) {
     outcome.resolvedAt = now;
     outcome.resolvedWithWorkerVersion = workerVersion;
     resolved.outcome = outcome;

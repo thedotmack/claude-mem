@@ -68,6 +68,14 @@ jobs:
 
       - run: npm run build
 
+      - name: Exercise the packaged 2026 command and skill
+        shell: pwsh
+        run: |
+          $bun = Join-Path $env:USERPROFILE '.bun\bin\bun.exe'
+          $archive = npm pack --offline --ignore-scripts --silent --pack-destination $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $bun --no-env-file tests/year-review-2026/e2e/packed-command.mjs (Join-Path $env:RUNNER_TEMP $archive)
+
       # The allowlist guards the install scripts of plugin/package.json's direct
       # dependencies, read from the node_modules this OS resolved. Before this step it
       # ran only at publish (prepublishOnly) and in media-runtime.yml on dependency
