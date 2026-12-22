@@ -656,6 +656,161 @@ class CorpusTraceDecisionTests(unittest.TestCase):
         self.assertEqual(len(co["decisions"]), workspace.MAX_UI_DECISIONS)
         self.assertIn("step 064", co["decisions"][0]["approach"])
 
+    def test_filter_candidates_checks_indexed_files_lesson_rules_and_all_current_decisions(self):
+        repo = self.root / "work" / "cand-filter"
+        files = {
+            "src/ledger.ts": "export function writeLedger(n: number) { return n; }\n",
+            "src/old.ts": "export function oldRule(n: number) { return n; }\n",
+            "dist/output.js": "export const compiled = 1;\n",
+        }
+        for i in range(55):
+            files[f"src/item_{i:02d}.ts"] = f"export function fn{i}() {{ return {i}; }}\n"
+        init_git(repo, files)
+        workspace.cli(["enable", str(repo), "--recall", "--no-watch"])
+
+        # Record a current decision on src/old.ts FIRST, then 55 newer current decisions so
+        # src/old.ts falls outside ui_state()'s 50-item cap.
+        with closing(indexer.db()) as c:
+            lessons.record(
+                c,
+                str(repo),
+                "src/old.ts",
+                "decision",
+                {
+                    "approach": "Keep legacy ledger totals in integer cents",
+                    "reason": "Avoid floating point drift on old path",
+                    "evidence": "Initial audit review",
+                },
+                share=True,
+            )
+            for i in range(55):
+                lessons.record(
+                    c,
+                    str(repo),
+                    f"src/item_{i:02d}.ts",
+                    "decision",
+                    {
+                        "approach": f"Keep item rule {i:02d} deterministic",
+                        "reason": "Ensure stable batch ordering",
+                        "evidence": f"Batch test {i:02d}",
+                    },
+                    share=True,
+                )
+
+        st = workspace.ui_state()
+        self.assertIn("candidates", st["capabilities"])
+        shown_paths = {d["path"] for d in st["checkouts"][0]["decisions"]}
+        self.assertNotIn("src/old.ts", shown_paths)
+
+        filtered = workspace.filter_candidates_request(
+            {
+                "root": str(repo),
+                "observations": [
+                    # 1. Lists unindexed dist/output.js BEFORE indexed src/ledger.ts -> must skip dist/output.js and pick src/ledger.ts
+                    {
+                        "id": 201,
+                        "title": "Store ledger amounts strictly in integer cents",
+                        "subtitle": "Avoids floating point rounding drift",
+                        "facts": None,
+                        "files_modified": json.dumps(["dist/output.js", "src/ledger.ts"]),
+                        "files_read": None,
+                        "created_at_epoch": 1766300000,
+                    },
+                    # 2. Only references unindexed dist/output.js -> must be dropped
+                    {
+                        "id": 202,
+                        "title": "Rebuild compiled output bundle cleanly",
+                        "subtitle": "Generated artifact only",
+                        "facts": None,
+                        "files_modified": json.dumps(["dist/output.js"]),
+                        "files_read": None,
+                        "created_at_epoch": 1766295000,
+                    },
+                    # 3. Non-ASCII title with zero usable ASCII terms -> rejected by lessons.eligible()
+                    {
+                        "id": 203,
+                        "title": "データベース接続のタイムアウト設定を統一する",
+                        "subtitle": "Avoids random timeout failures",
+                        "facts": None,
+                        "files_modified": json.dumps(["src/ledger.ts"]),
+                        "files_read": None,
+                        "created_at_epoch": 1766290000,
+                    },
+                    # 4. Duplicates the older current decision beyond MAX_UI_DECISIONS (50) -> must be skipped
+                    {
+                        "id": 204,
+                        "title": "Keep legacy ledger totals in integer cents",
+                        "subtitle": "Avoid floating point drift on old path",
+                        "facts": None,
+                        "files_modified": json.dumps(["src/old.ts"]),
+                        "files_read": None,
+                        "created_at_epoch": 1766285000,
+                    },
+                ],
+            }
+        )
+        self.assertTrue(filtered["ok"])
+        self.assertEqual(len(filtered["candidates"]), 1)
+        cand = filtered["candidates"][0]
+        self.assertEqual(cand["observationId"], 201)
+        self.assertEqual(cand["path"], "src/ledger.ts")
+
+        # Approving the returned candidate must succeed cleanly via record_decision_request
+        saved = workspace.record_decision_request(
+            {
+                "root": str(repo),
+                "path": cand["path"],
+                "approach": cand["approach"],
+                "reason": cand["reason"],
+                "evidence": cand["evidence"],
+                "kind": "decision",
+                "share": True,
+            }
+        )
+        self.assertTrue(saved["ok"])
+
+        # A long title and subtitle are trimmed to fit the 220-character decision limit
+        long_res = workspace.filter_candidates_request(
+            {
+                "root": str(repo),
+                "observations": [
+                    {
+                        "id": 206,
+                        "title": "Use deterministic serialization across every single ledger settlement worker path and audit report pipeline without exception",
+                        "subtitle": "Ensures bit-for-bit reproducible checksums across macOS and Linux runners during nightly reconciliation checks and compliance audits",
+                        "files_modified": json.dumps(["dist/output.js", "src/ledger.ts"]),
+                    }
+                ],
+            }
+        )
+        self.assertEqual([c["observationId"] for c in long_res["candidates"]], [206])
+        lc = long_res["candidates"][0]
+        self.assertEqual(lc["path"], "src/ledger.ts")
+        self.assertLessEqual(len(f"{lc['approach']} | {lc['reason']} | {lc['evidence']}"), 220)
+
+        # Emoji/astral characters count as 2 UTF-16 code units in JS; bounded candidates stay <= 220 UTF-16 units
+        emoji_res = workspace.filter_candidates_request(
+            {
+                "root": str(repo),
+                "observations": [
+                    {
+                        "id": 205,
+                        "title": "🚀🔥✨ Keep ledger retries bounded cleanly 🚀🔥✨",
+                        "subtitle": "Avoids cascading timeout failures during heavy settlement spikes across every single worker shard and nightly batch reconciliation job in production",
+                        "facts": None,
+                        "files_modified": json.dumps(["src/ledger.ts"]),
+                        "files_read": None,
+                        "created_at_epoch": 1766300000,
+                    }
+                ],
+            }
+        )
+        self.assertTrue(emoji_res["ok"])
+        self.assertEqual(len(emoji_res["candidates"]), 1)
+        ec = emoji_res["candidates"][0]
+        combined_emoji = f"{ec['approach']} | {ec['reason']} | {ec['evidence']}"
+        self.assertLessEqual(len(combined_emoji.encode("utf-16-le")) // 2, 220)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -363,4 +363,9 @@ export const viewerRu: Record<string, string> = {
   'Failure': 'Сбой',
   'Showing the latest 50 entries for this checkout.': 'Показаны последние 50 записей для этого репозитория.',
   'Combined approach, reason, and evidence must fit within 220 characters.': 'Подход, причина и основание вместе не должны превышать 220 символов.',
+  'Promote from recent Memory decisions': 'Добавить из недавних решений Памяти',
+  'No recent decision observations match indexed files in this checkout yet.': 'Пока нет недавних решений, связанных с проиндексированными файлами этого репозитория.',
+  'Approve as decision': 'Утвердить решение',
+  'Edit before saving': 'Изменить перед сохранением',
+  'Could not load recent Memory decisions.': 'Не удалось загрузить недавние решения Памяти.',
 };
