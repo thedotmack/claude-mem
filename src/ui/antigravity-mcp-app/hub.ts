@@ -177,7 +177,8 @@ export function renderHubHtml(): string {
   function renderProjects() {
     var current = projectSelect.value;
     var options = ['<option value="">All projects</option>'];
-    (state.projects || []).forEach(function (p) {
+    var list = (state.projects || []).slice(0, 300);
+    list.forEach(function (p) {
       var name = typeof p === 'string' ? p : (p && p.name ? p.name : '');
       if (!name) return;
       options.push('<option value="' + esc(name) + '">' + esc(name) + '</option>');
@@ -218,7 +219,9 @@ export function renderHubHtml(): string {
       if (row.kind === 'observation' && row.id !== undefined) {
         actions.push('<button type="button" data-action="inspect" data-id="' + esc(row.id) + '" data-kind="' + esc(row.kind) + '">' + (detail ? 'Hide' : 'Inspect') + '</button>');
         actions.push('<button type="button" data-action="timeline" data-id="' + esc(row.id) + '">Timeline Context</button>');
-        actions.push('<button type="button" data-action="attach" data-id="' + esc(row.id) + '" data-kind="' + esc(row.kind) + '">Attach</button>');
+        if (client.getHostCapabilities().updateModelContext) {
+          actions.push('<button type="button" data-action="attach" data-id="' + esc(row.id) + '" data-kind="' + esc(row.kind) + '">Attach</button>');
+        }
         if (state.canForget) {
           actions.push('<button type="button" class="danger" data-action="forget" data-id="' + esc(row.id) + '">Forget</button>');
         }
@@ -327,10 +330,12 @@ export function renderHubHtml(): string {
     renderHealth();
   }
 
+  var receivedToolResult = false;
   var client = app.createMcpAppClient({
     name: 'cmem-memory-hub',
     version: '1.0.0',
     onToolResult: function (res) {
+      receivedToolResult = true;
       if (res && res.data) applyHubPayload(res.data);
       else if (res && res.isError && res.text) showBanner(res.text, 'err');
     }
@@ -456,10 +461,15 @@ export function renderHubHtml(): string {
   projectSelect.addEventListener('change', function () { runSearch(); });
 
   client.initialize().then(function () {
-    if (client.hasHost()) return runSearch();
-  }).catch(function () {
+    if (!client.hasHost()) return;
+    setTimeout(function () {
+      if (!receivedToolResult) runSearch();
+    }, 350);
+  }).catch(function (err) {
+    state.status = 'unavailable';
     renderBadge();
     renderTimeline();
+    showBanner((err && err.message) || 'Unable to connect to Antigravity MCP App host', 'err');
   });
 })();
 </script>
