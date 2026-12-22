@@ -316,12 +316,12 @@ describe('work preservation — the SDK stream ends or breaks', () => {
     expect(outcome).toEqual({ finalized: 0, sessionKept: true, pending: 1 });
   });
 
-  it('a throw inside response processing is left to the runner, not paused as transport', async () => {
+  it('a storage 401 is left to the runner without pausing the observer login', async () => {
     const h = createHarness(1);
     liveSessions.push(h.session);
     const { run } = await claimFirstObservation(h);
     // The skip sentinel acknowledges the batch; make that acknowledgement fail.
-    h.sessionManager.confirmClaimedMessages = async () => { throw new Error('storage exploded'); };
+    h.sessionManager.confirmClaimedMessages = async () => { throw Object.assign(new Error('storage exploded'), { status: 401 }); };
 
     sdk().answer(SKIP_REPLY);
     await expect(withTimeout(run, 'startSession after processing throw')).rejects.toThrow('storage exploded');
@@ -333,7 +333,7 @@ describe('work preservation — the SDK stream ends or breaks', () => {
   });
 
   for (const [label, error] of [
-    ['a 401 from the SDK', Object.assign(new Error('Request failed'), { status: 401 })],
+    ['a 403 without a credential diagnosis', Object.assign(new Error('Request failed'), { status: 403 })],
     ['"Prompt is too long"', new Error('Prompt is too long')],
   ] as const) {
     it(`a non-transient stream error (${label}) is rethrown for the runner to book, not released`, async () => {
@@ -721,42 +721,36 @@ describe('work preservation — a generator that throws, seen from the runner', 
     return { routes, session, sessionManager, finalizeCalls: () => finalizeCalls };
   }
 
-  it('an Invalid API key status line is booked as the refused credential it is, not paused as transport', async () => {
-    // Captured at booking time, before the runner's finally consumes abortReason.
-    const booked: Array<{ args: unknown[]; abortReason: string | null; claimed: number[] }> = [];
+  it.each(['SDK 401', 'CLI invalid API key'])('books %s once, skips pending work and does not finalize the session', async (source) => {
     const { routes, session, sessionManager, finalizeCalls } = await buildRoutesWithRealProvider(6109);
     liveSessions.push(session);
-    const recordFailure = spyOn(observerHealth, 'recordObserverFailure').mockImplementation((...args: unknown[]) => {
-      booked.push({ args, abortReason: session.abortReason ?? null, claimed: [...session.claimedMessageIds] });
-    });
+    const recordFailure = spyOn(observerHealth, 'recordObserverFailure').mockImplementation(() => {});
     try {
-      await routes.ensureGeneratorRunning(session.sessionDbId, 'observation');
-      await sdkStarted();
-      await sdk().until(() => sdk().prompts.length >= 1, 'init prompt');
-      sdk().answer(SKIP_REPLY);
-      await sdk().until(() => sdk().prompts.length >= 2, 'first observation');
-      const claimedId = session.claimedMessageIds[0];
-      expect(claimedId).toBeDefined();
-
-      // The CLI's own auth-failure status line, mid-batch.
-      sdk().frame({
-        type: 'assistant',
-        error: 'authentication_failed',
-        message: { content: [{ type: 'text', text: 'Invalid API key · Please run /login' }], usage: {} },
-      });
+      await startAndClaim(routes, session);
+      expect(session.claimedMessageIds[0]).toBeDefined();
+      if (source === 'SDK 401') {
+        sdk().fail(Object.assign(new Error('private provider text'), { status: 401 }));
+      } else {
+        sdk().frame({
+          type: 'assistant',
+          error: 'authentication_failed',
+          message: { content: [{ type: 'text', text: 'Invalid API key · Please run /login' }], usage: {} },
+        });
+      }
       await withTimeout(session.generatorPromise ?? Promise.resolve(), 'generator chain after auth failure');
       await settle(5);
 
-      // Booked with the provider's words; the provider named no reason and
-      // released nothing — a bad key is not a transport fault to retry.
-      expect(booked).toHaveLength(1);
-      expect(booked[0].args[0]).toBe('claude');
-      expect(String(booked[0].args[1])).toContain('Invalid API key');
-      expect(booked[0].abortReason).toBeNull();
-      expect(booked[0].claimed).toEqual([claimedId]);
-      // A booked failure is finalized, not re-queued.
-      expect(finalizeCalls()).toBe(1);
-      expect(sessionManager.getSession(session.sessionDbId)).toBeUndefined();
+      expect(recordFailure).toHaveBeenCalledTimes(1);
+      expect(recordFailure.mock.calls[0][0]).toBe('claude');
+      expect(recordFailure.mock.calls[0][1]).toMatchObject({ kind: 'auth_invalid' });
+      expect(JSON.stringify(recordFailure.mock.calls)).not.toContain('private provider text');
+      expect(session.pausedReason).toBe('auth');
+      expect(getQuotaCooldown('claude')?.cause).toBe('auth');
+      expect(sessionManager.getMessageBuffer().getPendingCount(session.sessionDbId)).toBe(0);
+      expect(session.claimedMessageIds).toEqual([]);
+      expect(finalizeCalls()).toBe(0);
+      expect(sessionManager.getSession(session.sessionDbId)).toBe(session);
+      expect(sdk().prompts).toHaveLength(2);
     } finally {
       recordFailure.mockRestore();
     }
@@ -837,6 +831,7 @@ describe('work preservation — a generator that throws, seen from the runner', 
       expect(booked[0][1]).toMatchObject({ kind: 'auth_invalid' });
       expect(booked[0][1]).toMatchObject({ action: expect.stringContaining('Verification Portal') });
       expect(JSON.stringify(booked)).not.toContain('private-org-id');
+      expect(JSON.stringify(booked)).not.toContain('preserved work');
     } finally {
       recordFailure.mockRestore();
       cleanUp();

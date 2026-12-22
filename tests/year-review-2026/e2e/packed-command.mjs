@@ -2,10 +2,10 @@
 // Use the checkout's test fixtures. Launch both shipped entry points with Node.
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Database } from 'bun:sqlite';
 import { pathOf, schema, writer } from '../fixture.mjs';
 import { removeTempDir } from '../../helpers/temp-dir.ts';
@@ -57,6 +57,51 @@ try {
     assert.equal(model.views.standard.total, total);
     assert.equal(model.post, '');
     assert.doesNotMatch(JSON.stringify(model), /DO-NOT-EXPORT|Example note/);
+  }
+
+  // Resolve the panel from the extracted tarball. Exercise WPF event handlers,
+  // never a real host, a global key, or an outbound browser action.
+  const scripts = dirname(skill);
+  const { postUrl } = JSON.parse(readFileSync(join(scripts, 'launch.json'), 'utf8'));
+  assert.equal(postUrl, 'https://x.com/Claude_Memory/status/2134358029860794531');
+  const { default: campaign } = await import(pathToFileURL(join(scripts, 'announcement.cjs')).href);
+  assert.equal(campaign.endsReminders('thread'), true);
+  assert.equal(campaign.endsReminders('dismiss'), true);
+  assert.equal(campaign.endsReminders('shown'), false);
+  for (const file of ['windows-panel.ps1', 'panel-failures.json', 'stats-failures.json']) {
+    const source = join(import.meta.dir, '..', '..', '..', 'plugin', 'skills', '2026', 'scripts', file);
+    assert.ok(readFileSync(join(scripts, file)).equals(readFileSync(source)), file);
+  }
+  if (process.platform === 'win32') {
+    const tools = join(pkg, 'tests', 'year-review-2026');
+    mkdirSync(tools, { recursive: true });
+    const ps = join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    for (const name of ['wpf-live.ps1', 'windows-owner.ps1']) {
+      copyFileSync(join(import.meta.dir, '..', name), join(tools, name));
+    }
+    function checkPackedPanel(script, args, expected) {
+      const child = spawnSync(ps, ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA',
+        '-File', join(tools, script), ...args], {
+        cwd: project, encoding: 'utf8', timeout: 60000, windowsHide: true,
+      });
+      if (child.error) throw child.error;
+      assert.equal(child.status, 0, [script, ...args, child.stderr, child.stdout].join(' '));
+      assert.equal(child.stderr.trim(), '');
+      assert.equal(child.stdout.trim().split(/\r?\n/).pop(), expected);
+    }
+    checkPackedPanel('windows-owner.ps1', [], 'owner checks passed');
+    let checks = 0;
+    for (const client of ['Claude', 'Codex', 'WindowsTerminal', 'wezterm-gui']) {
+      for (const layout of ['startup', 'compact']) {
+        for (const action of ['open', 'thread', 'dismiss']) {
+          const single = (checks++ % 2) === 0;
+          checkPackedPanel('wpf-live.ps1', ['-Client', client, '-Layout', layout,
+            '-Action', action, ...(single ? ['-FocusRecap'] : [])],
+            'ready ' + (layout === 'startup' ? 96 : 52) + ' ' + action);
+        }
+      }
+    }
+    console.log('Packed Windows owner check and', checks, 'WPF action cases passed');
   }
 
   const db = schema(data);

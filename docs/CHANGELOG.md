@@ -10,6 +10,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 - **One invitation at a time.** Claude and Codex now coordinate panel and text reminders for the same local profile. If a native helper fails before it can display anything, a supported startup or compaction can offer the recap command as text. A busy composer or hidden window does not trigger that fallback. Existing dismissal and completion preferences stay in place. (#7609)
 - **More reliable Windows startup.** The panel handles PowerShell's output formatting, checks that the original window can still show the reminder and distinguishes setup failures from a visible panel. (#7605, #7609)
+- On Windows, Wrapped recognizes Codex inside the verified ChatGPT Store app while checking that the original window is active. (#7635)
+- Choosing Support on X ends future reminders in the same local profile. The recap remains available on demand. (#7644)
 - **Fresh local counts.** Wrapped rechecks cached eligibility when the local database or its write-ahead log changes. A text invitation can use a short check for qualifying activity without waiting for a full count. The recap uses the same privacy filters. (#7607)
 - **Bring your memory everywhere.** Returning Cloud Sync users can connect an agent or check their account directly from the recap. New visitors can explore the trial. The service checks plan eligibility after sign-in. (#7611)
 - Small Mac windows now show a complete reminder when the full memory count would run off the edge. (#7614)
@@ -23,11 +25,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - If Claude Code still points at an incomplete plugin after an update, repair guidance stays visible even when another copy can start a worker. (#7626)
 - Work View includes observations saved in seconds when adding new evidence to a previous review. (#7622)
 - When MemSearch totals archived results, a saved assistant note that repeats a tool result no longer blocks the correct total or lets the same result count twice. (#7631)
+- MemSearch withholds an unrestricted total when one archived result contains several possible contributions. A short excerpt can no longer pass as a complete count. (#7645)
 
 ### Privacy and measurement
 
-- Anonymous reporting distinguishes a fallback offered by a hook from a confirmed panel view. Fixed categories distinguish helper startup and local history read failures, including an unfinished database or a temporary lock. (#7605, #7609)
+- Anonymous reporting distinguishes a fallback offered by a hook from a confirmed panel view. Fixed categories distinguish helper startup and local history read failures, including an unfinished database or a temporary lock. (#7605, #7609, #7613)
 - With explicit telemetry consent, the automatically opened preview can report when recap content, cards and Cloud Sync offers enter view for up to three minutes. Popup launches can include their existing button layout. The feature sends no prompts, memory text or local paths. Saved reports still open offline. Set `DO_NOT_TRACK=1` to opt out. (#7610, #7613)
+
+## [17.18.1] - 2026-12-21
+
+### Memory capture reliability
+
+- `npx claude-mem doctor` now distinguishes intentionally disabled capture from a refused observer login, even when the worker answers health checks. It gives targeted repair advice without printing the provider response. (#7640)
+- Session startup skips a redundant probe when the worker version already matches and readiness is confirmed. This leaves more time for the first prompt to reach the worker. (#7641)
+- Claude stream authentication refusals now use the existing access-failure handling and cooldown. This keeps the session available for fresh work after access is restored. (#7642)
+- Observer setup failures now point to the correct dependency, including an unavailable working directory. Existing opt-in aggregate error reports distinguish failed starts from inference attempts. (#7643)
+
+If sessions appear without observations, run `npx claude-mem doctor`, resolve any reported setup or access issue, then try a new session. This patch does not re-enable disabled capture or replay missed activity.
 
 ## [17.18.0] - 2026-12-21
 

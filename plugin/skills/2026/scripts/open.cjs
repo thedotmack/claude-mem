@@ -116,6 +116,13 @@ async function main() {
     if (action === 'thread') {
       if (campaign() !== post) throw Error('The thread is no longer available.');
       if (!launch(post)) console.log('Open the thread on X: ' + post);
+      // The menu runs in Node. Reuse Bun's local stop writer without
+      // generating a recap, reporting a dismissal or logging the link.
+      try {
+        const bun = findBun();
+        if (bun && render(bun, '--dismiss').dismissed) return;
+      } catch { /* the requested link stays available even if saving fails */ }
+      console.warn('Could not stop Wrapped reminders. Try npx claude-mem@latest 2026 --dismiss.');
       return;
     }
     option = action === 'dismiss' ? '--dismiss' : '';
