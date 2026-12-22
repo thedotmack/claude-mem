@@ -1,8 +1,8 @@
 import { MEANING_SEARCH_STATE_WORDS, type MeaningSearchTranslations } from '../meaning-search-state';
 
 export const settingsRu: Record<string, string> & MeaningSearchTranslations = {
-  'Pause DeepWiki recall': 'Приостановить подсказки DeepWiki',
-  'Stop adding local paths and symbols to model prompts. Indexing continues. Enroll folders with claude-mem deepwiki setup or stop maintenance with claude-mem deepwiki disable.': 'Не добавлять локальные пути и символы в запросы к модели. Индексация продолжится. Добавьте папки командой claude-mem deepwiki setup или остановите обновление командой claude-mem deepwiki disable.',
+  'Pause repository recall': 'Приостановить подсказки по репозиторию',
+  'Stop adding local paths and symbols to model prompts. Indexing continues. Enroll folders with claude-mem supercode setup or stop maintenance with claude-mem supercode disable.': 'Не добавлять локальные пути и символы в запросы к модели. Индексация продолжится. Добавьте папки командой claude-mem supercode setup или остановите обновление командой claude-mem supercode disable.',
   'never': 'никогда',
   'Loading backup status...': 'Загрузка статуса резервной копии…',
   'Backups are not running. Turn on automatic snapshots, save, and restart the worker.': 'Резервное копирование не запущено. Включите автоматические снапшоты, сохраните и перезапустите воркер.',

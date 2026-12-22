@@ -5,7 +5,7 @@ This optional POSIX pilot maintains a local SQLite index of file paths, Tree-sit
 ## Defaults and boundaries
 
 - **Off by default.** Installing Claude-Mem never discovers repositories, writes indexes, or prompts for repository access.
-- **Explicit opt-in.** Run `npx claude-mem deepwiki setup` (or from a local build, `node dist/npx-cli/index.js deepwiki setup`) to choose folders. Prompt-time recall defaults to **off** unless explicitly enabled.
+- **Explicit opt-in.** Run `npx claude-mem supercode setup` (or from a local build, `node dist/npx-cli/index.js supercode setup`) to choose folders. Prompt-time recall defaults to **off** unless explicitly enabled.
 - **Consent and exclusions.** Respects `CLAUDE_MEM_EXCLUDED_PROJECTS` (both top-level and `env`-wrapped `settings.json`), `CLAUDE_MEM_REPO_RECALL_PAUSED`, and `CLAUDE_MEM_DISABLED`. Excluded, symlinked, and skipped directories are pruned before scanning and removed on refresh.
 - **No source bodies or network calls.** The local SQLite database (`~/.claude-mem-lab/ri/map.sqlite`) stores file paths, stamps, declarations, and import edges only. Private prompts (`<private>`) and internal payloads never trigger recall.
 
@@ -13,18 +13,18 @@ This optional POSIX pilot maintains a local SQLite index of file paths, Tree-sit
 
 ```sh
 # Interactive setup (creates an isolated Python venv after confirmation)
-npx claude-mem deepwiki setup
+npx claude-mem supercode setup
 
 # Non-interactive enrollment (indexing only; add --recall to enable prompt hints)
-npx claude-mem deepwiki enable /path/to/workspace --no-watch
+npx claude-mem supercode enable /path/to/workspace --no-watch
 
 # Preview what recall would return for a prompt in the current checkout (local only)
-printf 'Where is findRecord defined?\n' | npx claude-mem deepwiki preview
+printf 'Where is findRecord defined?\n' | npx claude-mem supercode preview
 
 # Check status, refresh index, or disable (use --forget to also delete map.sqlite)
-npx claude-mem deepwiki status
-npx claude-mem deepwiki refresh
-npx claude-mem deepwiki disable --forget
+npx claude-mem supercode status
+npx claude-mem supercode refresh
+npx claude-mem supercode disable --forget
 ```
 
-Pause prompt injection at any time via **Settings → Privacy → Pause DeepWiki recall** (`CLAUDE_MEM_REPO_RECALL_PAUSED=true`).
+Pause prompt injection at any time via **Settings → Privacy → Pause repository recall** (`CLAUDE_MEM_REPO_RECALL_PAUSED=true`).

@@ -171,7 +171,7 @@ def watch(c, selected, active=lambda: True, refresh_root=None, tick=None):
 
 
 def main():
-    if sys.argv[1:2] == ["deepwiki"]:
+    if sys.argv[1:2] == ["supercode"]:
         from workspace import cli
 
         return cli(sys.argv[2:])

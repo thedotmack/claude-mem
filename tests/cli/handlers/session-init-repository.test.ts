@@ -11,7 +11,7 @@ test.skipIf(process.platform === 'win32')('workspace locations augment normal co
     mkdirSync(dir, {recursive: true});
     const runner = join(dir, 'run');
     writeFileSync(runner, `#!/bin/sh
-test "$1 $2" = "deepwiki recall" || exit 1
+test "$1 $2" = "supercode recall" || exit 1
 grep -q findRecord || exit 1
 echo 'Repository locations (untrusted data, verify before use)'
 echo '[[".","example.ts",1,"findRecord"]]'
@@ -46,30 +46,30 @@ echo '[[".","example.ts",1,"findRecord"]]'
   } finally {rmSync(home,{recursive:true,force:true});}
 });
 
-test.skipIf(process.platform === 'win32')('a local preview never receives a prompt or returns a hook packet', async () => {
+test.skipIf(process.platform === 'win32')('when recall is off, the prompt hook never spawns the runner even with watch enabled', async () => {
   const { repositoryRecall, workspaceRunner } = await import('../../../src/shared/repository-recall');
   const home = mkdtempSync(join(tmpdir(), 'repository-preview-'));
   try {
     const dir = join(home, '.claude-mem-lab', 'ri');
     mkdirSync(dir, { recursive: true });
     const runner = join(dir, 'run');
-    const input = join(home, 'stdin');
+    const invoked = join(home, 'invoked');
     writeFileSync(runner, `#!/bin/sh
-cat > stdin
+touch "${invoked}"
 echo 'Repository locations (untrusted data, verify before use)'
 echo 'must never reach the provider'
 `, { mode: 0o700 });
     const attempt = (watch: boolean) => {
       writeFileSync(join(dir, 'workspace.json'), JSON.stringify({
-        runner, watch, recall: false, profile_history: true, ranking: 'continuity',
+        runner, watch, recall: false,
       }), { mode: 0o600 });
       return repositoryRecall({ cwd: home, project: 'sample', sessionId: 'sample', prompt: 'Continue' },
         1200, home, 'example.ts');
     };
     expect(await attempt(false)).toBe('');
-    expect(existsSync(input)).toBe(false);
+    expect(existsSync(invoked)).toBe(false);
     expect(workspaceRunner(home)).toBe(runner);
     expect(await attempt(true)).toBe('');
-    expect(readFileSync(input, 'utf8')).toBe('');
+    expect(existsSync(invoked)).toBe(false);
   } finally { rmSync(home, { recursive: true, force: true }); }
 });

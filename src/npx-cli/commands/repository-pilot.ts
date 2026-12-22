@@ -14,7 +14,7 @@ function bundledLab(): string | undefined {
 }
 
 // Local POSIX pilot. Never look up the executable on PATH or relative to cwd.
-export function runDeepWiki(args: string[]): number {
+export function runSupercode(args: string[]): number {
   // Explicit setup may upgrade the private runtime. Other commands keep using the enrolled version.
   const lab = process.env.CLAUDE_MEM_REPO_LAB ||
     (args[0] === 'setup' ? bundledLab() || workspaceRunner() : workspaceRunner() || bundledLab());
@@ -22,7 +22,7 @@ export function runDeepWiki(args: string[]): number {
     console.error('The POSIX pilot needs CLAUDE_MEM_REPO_LAB set to the absolute lab/repo/run path. See lab/repo/README.md.');
     return 1;
   }
-  const command = ['deepwiki', ...(args.length ? args : ['status'])];
+  const command = ['supercode', ...(args.length ? args : ['status'])];
   const result = spawnSync(lab, command, { stdio: 'inherit' });
   if (result.error) console.error('Cannot launch the repository pilot. Check the configured path and Python environment.');
   return result.status ?? 1;

@@ -84,7 +84,7 @@ def watch_lock_held():
 
 
 def is_watcher_process(pid):
-    """Confirm pid belongs to this deepwiki watcher before signaling it."""
+    """Confirm pid belongs to this supercode watcher before signaling it."""
     if not isinstance(pid, int) or pid <= 1:
         return False
     proc_cmd = Path(f"/proc/{pid}/cmdline")
@@ -95,7 +95,7 @@ def is_watcher_process(pid):
                 for part in proc_cmd.read_bytes().decode(errors="replace").split("\x00")
                 if part
             ]
-            return "deepwiki" in argv and "watch" in argv
+            return "supercode" in argv and "watch" in argv
         except OSError:
             return False
     try:
@@ -108,7 +108,7 @@ def is_watcher_process(pid):
     except (OSError, subprocess.SubprocessError):
         return False
     tokens = out.split()
-    return "deepwiki" in tokens and "watch" in tokens
+    return "supercode" in tokens and "watch" in tokens
 
 
 def watcher_pid():
@@ -145,7 +145,7 @@ def launch_watcher():
         return
     env = {**os.environ, "CMEM_REPO_HOME": str(HOME)}
     subprocess.Popen(
-        [str(RUN), "deepwiki", "watch"],
+        [str(RUN), "supercode", "watch"],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -221,14 +221,8 @@ def build_packet(request, *, require_opt_in=True):
     cfg = settings()
     if not cfg or not cfg.get("folders"):
         return ""
-    if require_opt_in:
-        if cfg.get("watch") and not watcher_pid():
-            try:
-                launch_watcher()
-            except OSError:
-                pass
-        if not cfg.get("recall") or recall_paused():
-            return ""
+    if require_opt_in and (not cfg.get("recall") or recall_paused()):
+        return ""
     prompt = request.get("prompt", "")
     cwd = request.get("cwd", "")
     if not cwd or not usable(prompt):
@@ -287,7 +281,7 @@ def run_watch():
 
 
 def cli(args=None):
-    parser = argparse.ArgumentParser(prog="claude-mem deepwiki")
+    parser = argparse.ArgumentParser(prog="claude-mem supercode")
     parser.add_argument(
         "action",
         choices=["setup", "enable", "disable", "status", "refresh", "recall", "preview", "watch"],
@@ -316,12 +310,6 @@ def cli(args=None):
     if a.action == "recall":
         raw = sys.stdin.read().strip()
         if not raw:
-            cfg = settings()
-            if cfg.get("watch") and not watcher_pid():
-                try:
-                    launch_watcher()
-                except OSError:
-                    pass
             return
         try:
             req = json.loads(raw)
@@ -382,7 +370,7 @@ def cli(args=None):
     if a.action == "refresh":
         cfg = settings()
         if not cfg.get("folders"):
-            raise SystemExit("No enrolled workspace. Run claude-mem deepwiki setup first.")
+            raise SystemExit("No enrolled workspace. Run claude-mem supercode setup first.")
         scanned, errors = sync_workspace(cfg)
         print(json.dumps({"scanned": scanned, "errors": errors}))
         return

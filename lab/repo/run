@@ -12,7 +12,4 @@ if [ ! -x "$python" ]; then
   echo "The optional repository pilot needs Python 3.12 or later." >&2
   exit 1
 fi
-if [ "${1:-}" = install ] && [ -x "$HOME/.local/bin/mac-heavy" ]; then
-  exec "$HOME/.local/bin/mac-heavy" -- "$python" -I "$base/main.py" "$@"
-fi
 exec "$python" -I "$base/main.py" "$@"

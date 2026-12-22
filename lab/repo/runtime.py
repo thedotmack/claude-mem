@@ -111,7 +111,7 @@ def prepare(source, base, *, install=None, consent=None):
                     cwd=dest,
                 )
                 subprocess.run(
-                    [str(runner), "deepwiki", "--help"],
+                    [str(runner), "supercode", "--help"],
                     check=True,
                     stdout=subprocess.DEVNULL,
                     cwd=dest,
@@ -135,12 +135,12 @@ def main():
     ).resolve()
 
     def consent():
-        if sys.argv[1:3] != ["deepwiki", "setup"] or not sys.stdin.isatty():
+        if sys.argv[1:3] != ["supercode", "setup"] or not sys.stdin.isatty():
             raise SystemExit(
-                "Run claude-mem deepwiki setup interactively to prepare the optional local runtime."
+                "Run claude-mem supercode setup interactively to prepare the optional local runtime."
             )
         print(
-            "DeepWiki can build a local file and symbol index for Git folders you choose."
+            "Supercode can build a local file and symbol index for Git folders you choose."
         )
         print(
             "Setup downloads Python wheels from PyPI to an isolated environment. No models run during indexing."
