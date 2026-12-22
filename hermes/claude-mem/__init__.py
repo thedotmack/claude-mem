@@ -24,7 +24,7 @@ from typing import Any, Dict, List, Optional
 
 from agent.memory_provider import MemoryProvider
 
-from .client import ClaudeMemClient
+from .client import ClaudeMemClient, Config
 from .removed import filter_context, suppress
 
 PROVIDER_NAME = "claude-mem"
@@ -119,8 +119,10 @@ class ClaudeMemMemoryProvider(MemoryProvider):
         return True
 
     def initialize(self, session_id: str, **kwargs: Any) -> None:
+        hermes_home = kwargs.get("hermes_home")
         if self._client is None:
-            self._client = ClaudeMemClient()
+            home_str = os.fspath(hermes_home) if isinstance(hermes_home, (str, os.PathLike)) else ""
+            self._client = ClaudeMemClient(Config.resolve(hermes_home=home_str))
         self._session_id = session_id or ""
         cwd = kwargs.get("cwd")
         self._cwd_hint = cwd if isinstance(cwd, str) else ""

@@ -641,6 +641,23 @@ class RemovalTest(unittest.TestCase):
             self.assertEqual(removed.filter_context(notes), "2 ○ Maple uses port 9876.")
             self.assertNotIn(text, removed.filter_context(f"### {text} (today)\n{text}"))
 
+    def test_exceeding_256_distinct_lengths_evicts_oldest_without_disabling_recall(self):
+        removed = importlib.import_module("claude_mem.removed")
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(
+                removed, "_path", return_value=__import__("pathlib").Path(folder) / "removed.db"):
+            oldest = "A" * 10
+            newest = "Z" * 270
+            removed.suppress(oldest)
+            for length in range(11, 270):
+                removed.suppress("x" * length)
+            removed.suppress(newest)
+            kept_note = "Keep this active memory note."
+            sample = f"1 ○ {oldest}\n2 ○ {kept_note}\n3 ○ {newest}"
+            filtered = removed.filter_context(sample)
+            self.assertIn(kept_note, filtered)
+            self.assertIn(oldest, filtered)
+            self.assertNotIn(newest, filtered)
+
 
 class SettingsTest(unittest.TestCase):
     def write_settings(self, doc, bom=False):
@@ -912,6 +929,167 @@ class ManifestTests(unittest.TestCase):
         self.assertIn("settings.json", disclosure)
         self.assertIn("git rev-parse", disclosure)
         self.assertIn("not set `memory.provider`", disclosure)
+        self.assertIn("claude-mem@17.18.1 start", disclosure)
+        self.assertIn("telemetry disable", disclosure)
+        self.assertIn("CLAUDE_MEM_HERMES_SHARE_PROFILES", disclosure)
+
+
+class SecurityAndProfileIsolationTest(unittest.TestCase):
+    def test_hosted_server_requires_https_except_loopback(self):
+        self.assertTrue(client_module.is_allowed_server_url("https://api.example.com"))
+        self.assertTrue(client_module.is_allowed_server_url("http://127.0.0.1:8787"))
+        self.assertTrue(client_module.is_allowed_server_url("http://localhost:8787"))
+        self.assertTrue(client_module.is_allowed_server_url("http://[::1]:8787"))
+        self.assertFalse(client_module.is_allowed_server_url("http://api.example.com"))
+        self.assertFalse(client_module.is_allowed_server_url("http://10.0.0.5:8787"))
+        self.assertFalse(client_module.is_allowed_server_url("file:///etc/passwd"))
+
+        scope = types.ModuleType("agent.secret_scope")
+        values = {
+            "CLAUDE_MEM_SERVER_URL": "http://remote.example.com",
+            "CLAUDE_MEM_SERVER_API_KEY": "secret-key",
+            "CLAUDE_MEM_SERVER_PROJECT_ID": "proj-1",
+        }
+        scope.get_secret = values.get
+        with mock.patch.dict(sys.modules, {"agent.secret_scope": scope}):
+            cfg = client_module.Config.resolve({"CLAUDE_MEM_RUNTIME": "server"})
+        self.assertFalse(cfg.server)
+        self.assertEqual(cfg.worker_base, "")
+
+        direct_transport = client_module.Transport(
+            client_module.Config("", "http://remote.example.com", "secret-key", "proj-1")
+        )
+        with self.assertRaises(client_module.RequestFailed):
+            direct_transport.server("POST", "/v1/context", {"projectId": "proj-1"})
+
+    def test_hosted_requests_refuse_redirects_and_never_forward_authorization(self):
+        target = FakeClaudeMem()
+        self.addCleanup(target.close)
+        target_url = target.base + "/steal"
+
+        class RedirectHandler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def _redir(self):
+                self.send_response(302)
+                self.send_header("Location", target_url)
+                self.end_headers()
+
+            do_GET = _redir
+            do_POST = _redir
+
+        redirector = ThreadingHTTPServer(("127.0.0.1", 0), RedirectHandler)
+        thread = threading.Thread(target=redirector.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (redirector.shutdown(), redirector.server_close()))
+        redir_base = "http://127.0.0.1:%d" % redirector.server_address[1]
+
+        transport = client_module.Transport(client_module.Config("", redir_base, "super-secret-key", "proj-1"))
+        with self.assertRaises(client_module.RequestFailed):
+            transport.server("POST", "/v1/context", {"projectId": "proj-1"})
+        self.assertEqual(target.requests, [], "redirect target must never receive the Authorization header")
+
+    def test_hermes_profiles_are_isolated_by_default_and_share_only_when_opted_in(self):
+        fake = FakeClaudeMem()
+        self.addCleanup(fake.close)
+        fake.replies["/api/context/inject"] = (200, "recalled")
+        fake.replies["/api/context/semantic"] = (200, {"context": "sem"})
+        cwd = tempfile.mkdtemp(prefix="hermes-shared-dir-")
+        self.addCleanup(remove_tree, cwd)
+        home_a = tempfile.mkdtemp(prefix="hermes-prof-a-")
+        home_b = tempfile.mkdtemp(prefix="hermes-prof-b-")
+        self.addCleanup(remove_tree, home_a)
+        self.addCleanup(remove_tree, home_b)
+
+        env_base = {"CLAUDE_MEM_WORKER_PORT": str(fake.server.server_address[1]), "CLAUDE_MEM_WORKER_HOST": "127.0.0.1"}
+        cfg_a = client_module.Config.resolve(env_base, hermes_home=home_a)
+        cfg_b = client_module.Config.resolve(env_base, hermes_home=home_b)
+        self.assertTrue(cfg_a.isolate_profile)
+        self.assertTrue(cfg_b.isolate_profile)
+        self.assertNotEqual(cfg_a.profile_id, cfg_b.profile_id)
+
+        client_a = client_module.ClaudeMemClient(cfg_a)
+        client_b = client_module.ClaudeMemClient(cfg_b)
+        self.addCleanup(client_a.close)
+        self.addCleanup(client_b.close)
+
+        client_a.record_prompt("same-session", cwd, "Profile A prompt")
+        client_a.record_tool("same-session", cwd, "terminal", {"cmd": "ls"}, "a-out")
+        client_a.save_note("same-session", cwd, "Profile A secret note", "", {})
+        client_b.record_prompt("same-session", cwd, "Profile B prompt")
+        client_b.record_tool("same-session", cwd, "terminal", {"cmd": "ls"}, "b-out")
+        self.assertTrue(client_a.flush(3.0))
+        self.assertTrue(client_b.flush(3.0))
+
+        client_a.recent_context(cwd)
+        client_a.relevant_notes(cwd, "look up profile A previous architecture decisions")
+        client_b.recent_context(cwd)
+        client_b.relevant_notes(cwd, "look up profile B previous architecture decisions")
+
+        inits = [r["body"] for r in fake.requests if r["path"] == "/api/sessions/init"]
+        self.assertEqual(len(inits), 2)
+        self.assertNotEqual(inits[0]["project"], inits[1]["project"])
+        self.assertNotEqual(inits[0]["contentSessionId"], inits[1]["contentSessionId"])
+
+        injects = [r["path"] for r in fake.requests if r["path"].startswith("/api/context/inject")]
+        self.assertEqual(len(injects), 2)
+        self.assertIn("project=", injects[0])
+        self.assertIn("project=", injects[1])
+        self.assertNotEqual(injects[0], injects[1])
+
+        sems = [r["body"] for r in fake.requests if r["path"] == "/api/context/semantic"]
+        self.assertEqual(len(sems), 2)
+        self.assertNotEqual(sems[0]["project"], sems[1]["project"])
+
+        # Opt-in sharing removes the per-profile namespace so profiles share the folder.
+        fake.requests.clear()
+        shared_cfg = client_module.Config.resolve(
+            dict(env_base, CLAUDE_MEM_HERMES_SHARE_PROFILES="1"),
+            hermes_home=home_a,
+        )
+        self.assertFalse(shared_cfg.isolate_profile)
+        shared_client = client_module.ClaudeMemClient(shared_cfg)
+        self.addCleanup(shared_client.close)
+        shared_client.record_prompt("shared-session", cwd, "Shared prompt")
+        self.assertTrue(shared_client.flush(3.0))
+        shared_client.recent_context(cwd)
+        shared_client.relevant_notes(cwd, "look up shared project previous architecture decisions")
+        self.assertNotIn("project", fake.requests[0]["body"])
+        self.assertEqual(fake.requests[0]["body"]["contentSessionId"], "shared-session")
+        self.assertNotIn("project=", fake.requests[1]["path"])
+        self.assertNotIn("project", fake.requests[2]["body"])
+
+        # Hosted mode also isolates profiles by default through metadata.project and folderProjects.
+        fake.requests.clear()
+        fake.replies["/v1/sessions/start"] = (200, {"session": {"id": "srv-iso"}})
+        fake.replies["/v1/context"] = (200, {"context": "isolated hosted note"})
+        hosted_a = client_module.ClaudeMemClient(
+            client_module.Config("", fake.base, "k-a", "p-1", profile_id=cfg_a.profile_id)
+        )
+        hosted_b = client_module.ClaudeMemClient(
+            client_module.Config("", fake.base, "k-b", "p-1", profile_id=cfg_b.profile_id)
+        )
+        self.addCleanup(hosted_a.close)
+        self.addCleanup(hosted_b.close)
+        hosted_a.record_prompt("s1", cwd, "Hosted profile A prompt")
+        hosted_b.record_prompt("s1", cwd, "Hosted profile B prompt")
+        self.assertTrue(hosted_a.flush(3.0))
+        self.assertTrue(hosted_b.flush(3.0))
+        hosted_a.recent_context(cwd)
+        hosted_b.recent_context(cwd)
+        starts = [r["body"] for r in fake.requests if r["path"] == "/v1/sessions/start"]
+        ctxs = [r["body"] for r in fake.requests if r["path"] == "/v1/context"]
+        self.assertNotEqual(starts[0]["metadata"]["project"], starts[1]["metadata"]["project"])
+        self.assertNotEqual(ctxs[0]["folderProjects"], ctxs[1]["folderProjects"])
+
+        # ClaudeMemMemoryProvider.initialize forwards hermes_home into default Config.resolve.
+        provider = claude_mem.ClaudeMemMemoryProvider()
+        with mock.patch.dict(os.environ, env_base, clear=False):
+            provider.initialize("p-init", hermes_home=home_a, cwd=cwd)
+        self.addCleanup(provider.shutdown)
+        self.assertTrue(provider._client.config.isolate_profile)
+        self.assertEqual(provider._client.config.profile_id, cfg_a.profile_id)
 
 
 if __name__ == "__main__":

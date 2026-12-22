@@ -18,6 +18,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import http.client
+import ipaddress
 import json
 import ntpath
 import os
@@ -256,11 +257,75 @@ def default_worker_port(data_directory: Optional[str] = None) -> str:
     return str(37700 + offset)
 
 
+def is_allowed_server_url(url: str) -> bool:
+    """Require HTTPS for hosted servers; allow plain HTTP only on loopback hosts."""
+    if not isinstance(url, str) or not url.strip():
+        return False
+    try:
+        parsed = urllib.parse.urlsplit(url.strip())
+    except ValueError:
+        return False
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        return False
+    if scheme == "https":
+        return True
+    if scheme != "http":
+        return False
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _is_truthy(value: str) -> bool:
+    return value.strip().lower() in ("1", "true", "yes", "on")
+
+
+def resolve_hermes_home(hermes_home: str = "", environ: Optional[Dict[str, str]] = None) -> str:
+    """Return the active Hermes profile home path, or '' when unavailable."""
+    if isinstance(hermes_home, os.PathLike):
+        hermes_home = os.fspath(hermes_home)
+    if isinstance(hermes_home, str) and hermes_home.strip():
+        return os.path.abspath(os.path.expanduser(hermes_home.strip()))
+    try:
+        from hermes_constants import get_hermes_home  # type: ignore
+
+        home = get_hermes_home()
+        if home:
+            return os.path.abspath(os.path.expanduser(os.fspath(home)))
+    except Exception:  # noqa: BLE001 - standalone test hosts may not ship hermes_constants
+        pass
+    env = os.environ if environ is None else environ
+    raw = env.get("HERMES_HOME", "")
+    if raw and raw.strip():
+        return os.path.abspath(os.path.expanduser(raw.strip()))
+    return ""
+
+
+def profile_scope_id(hermes_home: str = "", environ: Optional[Dict[str, str]] = None) -> str:
+    """Deterministic profile identifier derived from the active Hermes home path."""
+    resolved = resolve_hermes_home(hermes_home, environ)
+    if not resolved:
+        return ""
+    try:
+        canonical = os.path.realpath(resolved)
+    except OSError:
+        canonical = resolved
+    base = re.sub(r"[^a-z0-9_-]+", "-", os.path.basename(canonical.rstrip("/\\")).lower()).strip("-")[:24] or "profile"
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:10]
+    return f"{base}-{digest}"
+
+
 class Config:
     """Where notes go: the local worker, or the hosted server."""
 
     def __init__(self, worker_base: str, server_url: str = "", api_key: str = "",
-                 project_id: str = "", excluded_projects: str = "", skip_tools: str = "") -> None:
+                 project_id: str = "", excluded_projects: str = "", skip_tools: str = "",
+                 profile_id: str = "", share_profiles: bool = False) -> None:
         self.worker_base = worker_base
         self.server_url = server_url.rstrip("/")
         self.api_key = api_key
@@ -268,13 +333,19 @@ class Config:
         self.excluded_projects = excluded_projects
         # The worker drops these at ingest; the hosted path has to drop them here.
         self.skip_tools = {t.strip().lower() for t in skip_tools.split(",") if t.strip()}
+        self.profile_id = profile_id
+        self.share_profiles = share_profiles
 
     @property
     def server(self) -> bool:
         return bool(self.server_url and self.api_key and self.project_id)
 
+    @property
+    def isolate_profile(self) -> bool:
+        return bool(self.profile_id and not self.share_profiles)
+
     @classmethod
-    def resolve(cls, environ: Optional[Dict[str, str]] = None) -> "Config":
+    def resolve(cls, environ: Optional[Dict[str, str]] = None, hermes_home: str = "") -> "Config":
         settings = load_settings(environ)
         port = setting(settings, "CLAUDE_MEM_WORKER_PORT", default_worker_port(data_dir(environ)), environ)
         host = setting(settings, "CLAUDE_MEM_WORKER_HOST", "127.0.0.1", environ)
@@ -282,24 +353,27 @@ class Config:
             host = "[" + host + "]"
         worker_base = "http://" + host + ":" + port
         excluded = setting(settings, "CLAUDE_MEM_EXCLUDED_PROJECTS", "", environ)
+        share_profiles = _is_truthy(setting(settings, "CLAUDE_MEM_HERMES_SHARE_PROFILES", "", environ))
+        prof_id = profile_scope_id(hermes_home, environ)
         runtime = setting(settings, "CLAUDE_MEM_RUNTIME", "worker", environ).lower()
         if runtime not in ("server", "server-beta"):
-            return cls(worker_base, excluded_projects=excluded)
+            return cls(worker_base, excluded_projects=excluded, profile_id=prof_id, share_profiles=share_profiles)
 
         # Resolve this active Hermes profile before creating the sender thread.
         # Never send a scoped key to an endpoint supplied by shared settings.
         try:
             from agent.secret_scope import get_secret
         except ImportError:
-            return cls("", excluded_projects=excluded)
+            return cls("", excluded_projects=excluded, profile_id=prof_id, share_profiles=share_profiles)
         url, key, project = (
             (get_secret("CLAUDE_MEM_SERVER_" + suffix) or "").strip()
             for suffix in ("URL", "API_KEY", "PROJECT_ID")
         )
-        if not (url and key and project):
-            return cls("", excluded_projects=excluded)
+        if not (url and key and project) or not is_allowed_server_url(url):
+            return cls("", excluded_projects=excluded, profile_id=prof_id, share_profiles=share_profiles)
         return cls(worker_base, url, key, project, excluded,
-                   setting(settings, "CLAUDE_MEM_SKIP_TOOLS", "", environ))
+                   setting(settings, "CLAUDE_MEM_SKIP_TOOLS", "", environ),
+                   profile_id=prof_id, share_profiles=share_profiles)
 
 
 class Breaker:
@@ -330,6 +404,16 @@ class RequestFailed(Exception):
     pass
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse HTTP redirects so Authorization headers never leave the configured server."""
+
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Any:
+        raise urllib.error.HTTPError(req.full_url, code, f"redirect refused ({msg})", headers, fp)
+
+
+_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
+
+
 class Transport:
     """One bounded HTTP request at a time; a failure counts toward the breaker."""
 
@@ -342,21 +426,29 @@ class Transport:
         if self.breaker.open():
             raise RequestFailed("breaker open")
         data = None if body is None else json.dumps(body).encode("utf-8")
+        has_auth = any(name.lower() == "authorization" for name in headers)
         try:
             request = urllib.request.Request(url, data=data, method=method)
             request.add_header("content-type", "application/json")
             for name, value in headers.items():
                 request.add_header(name, value)
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            opener = _NO_REDIRECT_OPENER.open if has_auth else urllib.request.urlopen
+            with opener(request, timeout=timeout) as response:
                 payload = response.read()
         except urllib.error.HTTPError as error:
             # A 4xx is a permanent client error: the same request fails the same
             # way on every retry, so a burst of them must not silence the
             # transport. Only a server-side or transport failure counts, which is
             # what the breaker is for -- a 5xx may clear on its own.
-            if error.code >= 500:
+            code = error.code
+            msg = str(error)
+            try:
+                error.close()
+            except Exception:  # noqa: BLE001
+                pass
+            if code >= 500:
                 self.breaker.fail()
-            raise RequestFailed(str(error)) from error
+            raise RequestFailed(msg) from error
         except (http.client.HTTPException, OSError, ValueError) as error:
             self.breaker.fail()
             raise RequestFailed(str(error)) from error
@@ -369,6 +461,8 @@ class Transport:
 
     def server(self, method: str, path: str, body: Any = None,
                timeout: float = WRITE_TIMEOUT_S) -> bytes:
+        if not is_allowed_server_url(self.config.server_url):
+            raise RequestFailed("hosted server URL must use https (http allowed only on localhost/loopback)")
         return self._send(method, self.config.server_url + path, body, timeout,
                           {"authorization": "Bearer " + self.config.api_key})
 
@@ -492,6 +586,18 @@ class ClaudeMemClient:
         # checkout leaves Hermes, whichever runtime is selected.
         return (not self.config.worker_base and not self.config.server) or is_project_excluded(cwd, self.config.excluded_projects)
 
+    def _scoped_project(self, cwd: str, *, for_server: bool) -> str:
+        base = checkout_project(cwd)
+        if self.config.isolate_profile:
+            prefix = base or "unknown"
+            return f"{prefix}::hermes:{self.config.profile_id}"
+        return base if for_server else ""
+
+    def _wire_session_id(self, session_id: str) -> str:
+        if self.config.isolate_profile and session_id:
+            return f"{self.config.profile_id}:{session_id}"
+        return session_id
+
     def _session(self, session_id: str) -> Session:
         session = self._sessions.get(session_id)
         if session is None:
@@ -539,14 +645,16 @@ class ClaudeMemClient:
         if not prompt:
             # A wholly private prompt is not recorded, and neither are its tools.
             return
+        wire_session_id = self._wire_session_id(session.id)
         try:
             if self.config.server:
+                project = self._scoped_project(cwd, for_server=True)
                 reply = as_json(self.transport.server("POST", "/v1/sessions/start", {
                     "projectId": self.config.project_id,
-                    "externalSessionId": session.id,
-                    "contentSessionId": session.id,
+                    "externalSessionId": wire_session_id,
+                    "contentSessionId": wire_session_id,
                     "platformSource": PLATFORM_SOURCE,
-                    "metadata": {"prompt": prompt, "cwd": cwd, "project": checkout_project(cwd)},
+                    "metadata": {"prompt": prompt, "cwd": cwd, "project": project},
                 }))
                 started = reply.get("session")
                 if isinstance(started, dict) and isinstance(started.get("id"), str):
@@ -555,7 +663,7 @@ class ClaudeMemClient:
                 # prompt, so every prompt is also its own event.
                 self.transport.server("POST", "/v1/events?generate=false", {
                     "projectId": self.config.project_id,
-                    "contentSessionId": session.id,
+                    "contentSessionId": wire_session_id,
                     "platformSource": PLATFORM_SOURCE,
                     "sourceType": "hook",
                     "eventType": "user_prompt",
@@ -563,13 +671,17 @@ class ClaudeMemClient:
                     "payload": {"prompt": prompt, "cwd": cwd, "platformSource": PLATFORM_SOURCE},
                 })
             else:
-                reply = as_json(self.transport.worker("POST", "/api/sessions/init", {
-                    "contentSessionId": session.id,
+                init_body: Dict[str, Any] = {
+                    "contentSessionId": wire_session_id,
                     "prompt": prompt,
                     "platformSource": PLATFORM_SOURCE,
                     "telemetryPromptEpochMs": occurred_at,
                     "cwd": cwd,
-                }))
+                }
+                project = self._scoped_project(cwd, for_server=False)
+                if project:
+                    init_body["project"] = project
+                reply = as_json(self.transport.worker("POST", "/api/sessions/init", init_body))
                 if reply.get("reason") == "project_excluded":
                     session.excluded = True
                     return
@@ -586,6 +698,7 @@ class ClaudeMemClient:
         # record that prompt, the call is dropped rather than filed without one.
         if session.excluded or self._excluded(cwd) or (session.prompts_sent and not session.last_prompt_recorded):
             return
+        wire_session_id = self._wire_session_id(session.id)
         try:
             if self.config.server:
                 if tool_name.lower() in self.config.skip_tools:
@@ -598,7 +711,7 @@ class ClaudeMemClient:
                     payload["tool_use_id"] = tool_use_id
                 self.transport.server("POST", "/v1/events", {
                     "projectId": self.config.project_id,
-                    "contentSessionId": session.id,
+                    "contentSessionId": wire_session_id,
                     "platformSource": PLATFORM_SOURCE,
                     "sourceType": "hook",
                     "eventType": "tool_use",
@@ -607,13 +720,16 @@ class ClaudeMemClient:
                 })
             else:
                 body: Dict[str, Any] = {
-                    "contentSessionId": session.id,
+                    "contentSessionId": wire_session_id,
                     "tool_name": tool_name,
                     "tool_input": tool_input,
                     "tool_response": tool_response,
                     "platformSource": PLATFORM_SOURCE,
                     "cwd": cwd,
                 }
+                project = self._scoped_project(cwd, for_server=False)
+                if project:
+                    body["project"] = project
                 if tool_use_id:
                     body["tool_use_id"] = tool_use_id
                 self.transport.worker("POST", "/api/sessions/observations", body)
@@ -629,14 +745,15 @@ class ClaudeMemClient:
         # too — session.anchored is historical and does not cover the last turn.
         # The session itself still ends: its earlier public turns were recorded.
         last_turn_private = bool(session.prompts_sent and not session.last_prompt_recorded)
+        wire_session_id = self._wire_session_id(session.id)
         try:
             if self.config.server:
                 server_id = session.server_session_id
                 if not server_id:
                     reply = as_json(self.transport.server("POST", "/v1/sessions/start", {
                         "projectId": self.config.project_id,
-                        "externalSessionId": session.id,
-                        "contentSessionId": session.id,
+                        "externalSessionId": wire_session_id,
+                        "contentSessionId": wire_session_id,
                         "platformSource": PLATFORM_SOURCE,
                     }))
                     started = reply.get("session")
@@ -648,7 +765,7 @@ class ClaudeMemClient:
                         self.transport.server("POST", "/v1/events", {
                             "projectId": self.config.project_id,
                             "serverSessionId": server_id,
-                            "contentSessionId": session.id,
+                            "contentSessionId": wire_session_id,
                             "platformSource": PLATFORM_SOURCE,
                             "sourceType": "hook",
                             "eventType": "assistant_message",
@@ -662,12 +779,16 @@ class ClaudeMemClient:
             elif not last_turn_private:
                 # The worker also skips summarize for a private last prompt;
                 # not sending the message at all keeps it off the wire.
-                self.transport.worker("POST", "/api/sessions/summarize", {
-                    "contentSessionId": session.id,
+                sum_body: Dict[str, Any] = {
+                    "contentSessionId": wire_session_id,
                     "last_assistant_message": strip_tags(last_assistant_message),
                     "platformSource": PLATFORM_SOURCE,
                     "cwd": cwd,
-                })
+                }
+                project = self._scoped_project(cwd, for_server=False)
+                if project:
+                    sum_body["project"] = project
+                self.transport.worker("POST", "/api/sessions/summarize", sum_body)
         except RequestFailed:
             pass
 
@@ -678,17 +799,22 @@ class ClaudeMemClient:
             return
         meta = dict(metadata)
         meta["platformSource"] = PLATFORM_SOURCE
+        wire_session_id = self._wire_session_id(session.id)
         try:
             if self.config.server:
+                project = self._scoped_project(cwd, for_server=True)
                 self.transport.server("POST", "/v1/memories", {
                     "projectId": self.config.project_id,
-                    "contentSessionId": session.id,
+                    "contentSessionId": wire_session_id,
                     "platformSource": PLATFORM_SOURCE,
                     "content": text,
-                    "metadata": dict(meta, project=checkout_project(cwd), **({"title": strip_tags(title)} if title else {})),
+                    "metadata": dict(meta, project=project, **({"title": strip_tags(title)} if title else {})),
                 })
             else:
                 body: Dict[str, Any] = {"text": text, "cwd": cwd, "metadata": meta}
+                project = self._scoped_project(cwd, for_server=False)
+                if project:
+                    body["project"] = project
                 if title:
                     body["title"] = strip_tags(title)
                 self.transport.worker("POST", "/api/memory/save", body)
@@ -698,26 +824,32 @@ class ClaudeMemClient:
     # -- reads --------------------------------------------------------------
 
     def recent_context(self, cwd: str) -> str:
-        """Memory for the start of a session: the project's recent work, from
-        every agent (no platform filter)."""
+        """Memory for the start of a session: isolated to the active Hermes
+        profile by default, or shared across the checkout when opted in."""
         if self._excluded(cwd):
             return ""
         try:
             if self.config.server:
+                project = self._scoped_project(cwd, for_server=True)
                 reply = as_json(self.transport.server("POST", "/v1/context", {
                     "projectId": self.config.project_id, "limit": 10,
-                    "folderProjects": [checkout_project(cwd)],
+                    "folderProjects": [project],
                 }, timeout=READ_TIMEOUT_S))
                 context = reply.get("context")
                 return context if isinstance(context, str) else ""
+            project = self._scoped_project(cwd, for_server=False)
+            query_str = "cwd=" + urllib.parse.quote(cwd, safe="")
+            if project:
+                query_str = "project=" + urllib.parse.quote(project, safe="") + "&" + query_str
             return self.transport.worker(
-                "GET", "/api/context/inject?cwd=" + urllib.parse.quote(cwd, safe=""),
+                "GET", "/api/context/inject?" + query_str,
                 timeout=READ_TIMEOUT_S).decode("utf-8", "replace")
         except RequestFailed:
             return ""
 
     def relevant_notes(self, cwd: str, query: str, limit: int = 5) -> str:
-        """Notes that match this prompt, from every agent in this project."""
+        """Notes matching this prompt, isolated to the active Hermes profile by
+        default or shared across the checkout when opted in."""
         query = strip_tags(query).strip()
         if len(query) < 20 or self._excluded(cwd):
             return ""
@@ -726,14 +858,17 @@ class ClaudeMemClient:
                 terms = server_query(query)
                 if not terms:
                     return ""
+                project = self._scoped_project(cwd, for_server=True)
                 reply = as_json(self.transport.server("POST", "/v1/context", {
                     "projectId": self.config.project_id, "query": terms, "limit": limit,
-                    "folderProjects": [checkout_project(cwd)],
+                    "folderProjects": [project],
                 }, timeout=READ_TIMEOUT_S))
             else:
-                reply = as_json(self.transport.worker("POST", "/api/context/semantic", {
-                    "q": query, "cwd": cwd, "limit": limit,
-                }, timeout=READ_TIMEOUT_S))
+                sem_body: Dict[str, Any] = {"q": query, "cwd": cwd, "limit": limit}
+                project = self._scoped_project(cwd, for_server=False)
+                if project:
+                    sem_body["project"] = project
+                reply = as_json(self.transport.worker("POST", "/api/context/semantic", sem_body, timeout=READ_TIMEOUT_S))
         except RequestFailed:
             return ""
         context = reply.get("context")
