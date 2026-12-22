@@ -231,8 +231,9 @@ function commitsFrom(command, response, out) {
 function pushTargets(command) {
   const word = String.raw`(?:[^\s"'<>;&|()]+|"[^"]*"|'[^']*')+`;
   const redirection = String.raw`(?:\d*(?:>>?|<{1,3})&?|&>>?)`;
-  // Consume a comment to end of line, including separators or command text.
-  const pattern = gitPattern(String.raw`push\b((?:[ \t]+(?:#[^\n]*)?|${redirection}|${word})*)`, 'g');
+  // Consume a comment to end of line, including separators or command text. A
+  // lone } closes the block the push ran in, so its arguments end there.
+  const pattern = gitPattern(String.raw`push\b((?:[ \t]+(?:#[^\n]*)?|${redirection}|(?!\})${word})*)`, 'g');
   const redirect = new RegExp(`^${redirection}$`);
   return [...command.matchAll(pattern)].map(({ 1: args, index: start }) => {
     const before = command.slice(0, start + 1);
@@ -240,9 +241,8 @@ function pushTargets(command) {
     const shellTokens = args.match(new RegExp(`${redirection}|${word}`, 'g')) ?? [];
     const tokens = [];
     for (let index = 0; index < shellTokens.length; index++) {
-      // Only an unquoted # at the start of a shell word opens a comment. A
-      // lone } closes the block the push ran in.
-      if (shellTokens[index].startsWith('#') || shellTokens[index] === '}') break;
+      // Only an unquoted # at the start of a shell word opens a comment.
+      if (shellTokens[index].startsWith('#')) break;
       // Redirects may sit between Git arguments. Consume their file/fd target,
       // then keep scanning so a later --dry-run or --delete is still respected.
       if (redirect.test(shellTokens[index])) { index++; continue; }

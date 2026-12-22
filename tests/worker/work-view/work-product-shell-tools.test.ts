@@ -66,8 +66,10 @@ test('a push in a block counts only when Git reports it', () => {
   expect(branches('if (Test-Path .git) { git add -A; git push -u origin fix/login }')).toEqual([]);
   expect(branches('if (Test-Path .git) { git push -u origin fix/login }', PUSHED)).toEqual(['fix/login']);
   expect(branches('if (Test-Path .git) { git fetch }; git push -q -u origin fix/login')).toEqual(['fix/login']);
-  // The } ends the push: flags after it belong to the next one.
-  expect(branches('if ($publish) { git push origin main } else { git push --dry-run origin main }', PUSHED.replaceAll('fix/login', 'main'))).toEqual(['main']);
+  // The } ends the push: what follows belongs to the next one.
+  expect(branches('if ($new) { git push -u origin fix/login } else { git push --delete origin old }', PUSHED)).toEqual(['fix/login']);
+  // A dry run reports the same, so one report can't tell which of the two ran.
+  expect(branches('if ($publish) { git push origin fix/login } else { git push --dry-run origin fix/login }', PUSHED)).toEqual([]);
 });
 
 test('a pull request that gh only names was not opened by the call', () => {
