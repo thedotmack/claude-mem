@@ -165,7 +165,7 @@ describe.skipIf(!PYTHON)('Hermes session memory, end to end against a real worke
       encoding: 'utf-8', timeout: 30_000,
     });
     expect(installed.status, installed.stderr).toBe(0);
-    for (const name of ['__init__.py', 'client.py', 'plugin.yaml', 'README.md']) {
+    for (const name of ['__init__.py', 'client.py', 'removed.py', 'plugin.yaml', 'README.md']) {
       expect(readFileSync(join(hermesHome, 'plugins', 'claude-mem', name)))
         .toEqual(readFileSync(join(REPO, 'hermes', 'claude-mem', name)));
     }
@@ -174,15 +174,23 @@ describe.skipIf(!PYTHON)('Hermes session memory, end to end against a real worke
 
     // 3. One Hermes session in that checkout.
     const sessionId = '20261016_101500_e2e';
-    const driver = spawnSync(PYTHON!, [DRIVER, JSON.stringify({
+    const runHermes = (session_id: string, extraEnv: Record<string, string>) => spawnSync(PYTHON!, [DRIVER, JSON.stringify({
       plugin_dir: join(hermesHome, 'plugins', 'claude-mem'),
       cwd: checkout,
-      session_id: sessionId,
+      session_id,
       prompt: 'Wire the zebracornflower flag into the shop-api deploy script',
       tool: { name: 'terminal', args: { command: 'grep -n deploy scripts/deploy.sh' }, result: '12: ./deploy --prod' },
       memory_note: 'The shop-api deploy script needs the zebracornflower flag.',
       query: 'What has to happen to the quokkaharbor price cache before a deploy?',
-    })], { cwd: REPO, env, encoding: 'utf-8', timeout: 60_000 });
+    })], { cwd: REPO, env: { ...env, ...extraEnv }, encoding: 'utf-8', timeout: 60_000 });
+
+    // By default a Hermes profile keeps to its own notes.
+    const isolated = runHermes('20261016_101400_e2e', {});
+    expect(isolated.status, isolated.stderr).toBe(0);
+    expect(isolated.stdout).not.toContain('quokkaharbor');
+
+    // The rest is about sharing with other agents, which is opt-in.
+    const driver = runHermes(sessionId, { CLAUDE_MEM_HERMES_SHARE_PROFILES: '1' });
     expect(driver.status, driver.stderr).toBe(0);
     const injected = JSON.parse(driver.stdout.trim().split('\n').pop()!);
     // The other direction: Hermes is handed the note Claude Code recorded.

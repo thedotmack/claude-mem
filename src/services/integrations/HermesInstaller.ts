@@ -37,7 +37,7 @@ import {
  */
 
 export const HERMES_PLUGIN_NAME = 'claude-mem';
-const OWNED_FILES = ['__init__.py', 'client.py', 'plugin.yaml', 'README.md'];
+const OWNED_FILES = ['__init__.py', 'client.py', 'removed.py', 'plugin.yaml', 'README.md'];
 const RECEIPT_FILE = '.claude-mem-install.json';
 
 interface HermesReceipt {
