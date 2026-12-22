@@ -388,12 +388,12 @@ const COMMAND_START = String.raw`(?<![\w.-])`;
 const CREDENTIAL_READER_COMMANDS: RegExp[] = [
   // `-w` prints only the password, `-g` prints it to stderr.
   new RegExp(String.raw`${COMMAND_START}security\s+find-(?:generic|internet)-password\b(?=${SEGMENT}\s-[A-Za-z]*[wg]\b)`),
-  new RegExp(String.raw`${COMMAND_START}gh\s+auth\s+token\b`),
-  new RegExp(String.raw`${COMMAND_START}aws\s${SEGMENT}\bsecretsmanager\s+get-secret-value\b`),
-  new RegExp(String.raw`${COMMAND_START}aws\s${SEGMENT}\bssm\s+get-parameters?(?:-by-path)?\b(?=${SEGMENT}--with-decryption\b)`),
-  new RegExp(String.raw`${COMMAND_START}op\s+read\b`),
-  new RegExp(String.raw`${COMMAND_START}vault\s+(?:read|kv\s+get)\b`),
-  new RegExp(String.raw`${COMMAND_START}kubectl\s${SEGMENT}\bget\s${SEGMENT}\bsecrets?\b`),
+  new RegExp(String.raw`${COMMAND_START}gh(?:\.exe)?\s+auth\s+token\b`),
+  new RegExp(String.raw`${COMMAND_START}aws(?:\.exe)?\s${SEGMENT}\bsecretsmanager\s+get-secret-value\b`),
+  new RegExp(String.raw`${COMMAND_START}aws(?:\.exe)?\s${SEGMENT}\bssm\s+get-parameters?(?:-by-path)?\b(?=${SEGMENT}--with-decryption\b)`),
+  new RegExp(String.raw`${COMMAND_START}op(?:\.exe)?\s+read\b`),
+  new RegExp(String.raw`${COMMAND_START}vault(?:\.exe)?\s+(?:read|kv\s+get)\b`),
+  new RegExp(String.raw`${COMMAND_START}kubectl(?:\.exe)?\s${SEGMENT}\bget\s${SEGMENT}(?<![\w-])secrets?(?![\w-])`),
   new RegExp(String.raw`${COMMAND_START}pass\s+show\b`),
 ];
 
