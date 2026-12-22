@@ -606,7 +606,7 @@ export function getRedactionConfig(settingsPath: string = USER_SETTINGS_PATH): R
   // multi-tenant deployments have them.
   const settings = SettingsDefaultsManager.loadFromFile(settingsPath);
   const loaded = loadRedactionConfig(settings as unknown as Partial<RedactionSettings>);
-  const text = loaded.enabled ? null : readSettingsText(settingsPath);
+  const text = readSettingsText(settingsPath);
   if (isUnreadableSettings(text)) {
     cachedConfig = configForUnreadableSettings(settingsPath, text, loaded);
   } else {

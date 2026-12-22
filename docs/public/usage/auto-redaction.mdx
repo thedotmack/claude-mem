@@ -1,6 +1,6 @@
 ---
 title: "Auto-Redaction"
-description: "Opt-in regex-based detection that replaces common secret patterns with <redacted/> placeholders before storage"
+description: "Regex-based detection that replaces common secret patterns with <redacted/> placeholders before storage, on by default"
 ---
 
 # Auto-Redaction
@@ -136,7 +136,7 @@ Writes a `pattern,count` line per invocation to the worker log. The original mat
 - **Fails closed on huge fields**: a single field over about 1M characters (UTF-16 code units) is replaced whole by `<redacted type='oversize'/>` rather than stored unscanned, and a warning is logged. There is no cap on the number of matches: every match is redacted. A manually saved note is the exception to the replacement: its whole text is refused with an explicit error (nothing stored) instead of being silently replaced by the marker and reported as saved — shorten the text or disable redaction. An oversize explicit title or metadata value in a manual note still becomes the marker.
 - **Coverage gap**: Built-ins do not cover Azure / GCP service-account JSON / IBM Cloud / private IDC tokens — use custom patterns for those.
 - **Generic pairing in structured values**: for a credential-named key (`db_password`, `Authorization`, …) the generic patterns match a scalar value whole. Array items under such a key, and strings where a built-in pattern already matched, are not re-paired with their key for the generic patterns — built-ins still scan every string, and cookie values are always replaced whole.
-- **Unreadable settings.json**: if the file stops parsing (for example after a bad hand edit) while redaction is on, claude-mem keeps redacting, with the last configuration that loaded or the built-in patterns, and logs a warning. It does not fall back to the default (off). Repair the file to change the configuration, or set `CLAUDE_MEM_REDACT_ENABLED=false` in the environment to turn redaction off. Settings edits otherwise take effect within about 5 seconds (the loaded configuration is cached), so turning redaction off lags by that bound — and indefinitely while the file stays unreadable after an enabled configuration loaded.
+- **Unreadable settings.json**: if the file stops parsing (for example after a bad hand edit) while redaction is on, claude-mem keeps redacting, with the last configuration that loaded or the built-in patterns, and logs a warning. It does not fall back to the default (on). Repair the file to change the configuration, or set `CLAUDE_MEM_REDACT_ENABLED=false` in the environment to turn redaction off. Settings edits otherwise take effect within about 5 seconds (the loaded configuration is cached), so turning redaction off lags by that bound — and indefinitely while the file stays unreadable after an enabled configuration loaded.
 - **Server-beta scope**: in multi-tenant `server-beta` deployments, the redaction config is currently read from the worker's local `~/.claude-mem/settings.json` rather than from tenant-scoped settings. For team deployments, configure redaction at the worker level. A future change will source tenant-scoped redaction config.
 - **Destructive**: this is destructive replacement, not encryption. Redacted bytes cannot be recovered. If you need reversible protection, use the `<private>` tag and keep the secrets out of the conversation entirely.
 
@@ -146,7 +146,7 @@ Writes a `pattern,count` line per invocation to the worker log. The original mat
 |---|---|---|
 | **Trigger** | User wraps `<private>...</private>` | Regex match anywhere in content |
 | **Granularity** | Whole block dropped | Inline placeholder, surroundings kept |
-| **Default** | Always on (no setting) | Off until you opt in |
+| **Default** | On by default | Off until you opt out |
 | **Use when** | You know up front the content is sensitive | You want a safety net for accidental token leaks |
 
 Both can be used together — `<private>` blocks are removed first, then auto-redaction scans what remains, so a wrapped `<private>` block has its content removed entirely regardless of what's inside.

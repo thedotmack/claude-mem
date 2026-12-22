@@ -204,6 +204,10 @@ const CHANGED_SHIPPED_DEFAULTS: readonly ChangedShippedDefault[] = [
   // too long only costs tokens, so a failed rewrite may use the new default in
   // memory, like the deadlines.
   { key: 'CLAUDE_MEM_OBSERVER_MAX_CONVERSATION_CHARS', legacy: '400000', markerTag: 'observer-max-conversation-chars-v1', unit: ' chars', applyOnlyWhenSaved: false },
+  // Seeded 'false' until auto-redaction became the default. A saved 'false'
+  // is a deliberate opt-out and stays until the user edits settings.json and
+  // the file is rewritten; on a read-only load the old value is kept.
+  { key: 'CLAUDE_MEM_REDACT_ENABLED', legacy: 'false', markerTag: 'redaction-default-on-v1', unit: '', applyOnlyWhenSaved: true },
 ];
 
 // Present ⇔ this settings file has had its one chance at the move for that key.
