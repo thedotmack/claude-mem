@@ -304,6 +304,8 @@ The worker uses an isolated `codex app-server` session for observations and summ
 
 ### OpenRouter Provider Settings
 
+Here, *provider* means the built-in OpenRouter path selected with `CLAUDE_MEM_PROVIDER=openrouter`; *slot* means the set of `CLAUDE_MEM_OPENROUTER_*` keys below that this provider reads, and the slot stays in use when `CLAUDE_MEM_OPENROUTER_BASE_URL` names a custom endpoint, although individual settings keep their own gates (for example reasoning effort is sent to openrouter.ai only, and the extra body and key rotation are never used on the cmem.ai gateway). *openrouter.ai* is the hosted service, used by default when no base URL is set and also when the base URL explicitly names it (hostname `openrouter.ai`), and it is also behind the cmem.ai gateway, which forwards requests to it; an *endpoint* is whichever host the base URL names — labelled by doctor as `openrouter.ai`, `cmem.ai`, or `custom` (for example DeepSeek, LM Studio, or a local gateway) — and it receives this provider's OpenRouter attribution headers. For a third-party endpoint with no OpenRouter identity, prefer the separate `openai-compatible` provider (next section) and its presets.
+
 | Setting                                        | Default                       | Description |
 |------------------------------------------------|-------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `CLAUDE_MEM_OPENROUTER_API_KEY`                | —                             | OpenRouter API key ([get key](https://openrouter.ai/keys)) |
