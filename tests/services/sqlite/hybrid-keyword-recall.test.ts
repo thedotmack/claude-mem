@@ -361,6 +361,7 @@ describe('hybrid keyword recall fallback (PR 1: stopwords, stems & concept clust
       expect(titles('what is DB_CONN_1042 for')).toEqual([]);
       expect(titles('rate-limit dashboards')).toEqual([]);
       expect(titles('datastore')).toEqual([]);
+      expect(titles('pool C')).toEqual([]);
     } finally {
       store.close();
     }

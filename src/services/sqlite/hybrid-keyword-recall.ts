@@ -140,7 +140,9 @@ export function queryTopicTerms(query: string): string[] {
   for (const raw of query.toLowerCase().match(/\S+/g) ?? []) {
     const token = raw.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}\p{M}]+$/gu, '').replace(/['’]\p{L}{1,2}$/u, '');
     const isCompound = (token.match(/[\p{L}\p{N}\p{M}]+/gu) ?? []).length > 1;
-    for (const term of isCompound ? [token] : tokenizeTopicTerms(token)) terms.add(term);
+    // A one-letter word ("compiler C") is as required as any other keyword.
+    const isWhole = isCompound || (Array.from(token).length === 1 && !SEARCH_STOP_WORDS.has(token));
+    for (const term of isWhole ? [token] : tokenizeTopicTerms(token)) terms.add(term);
   }
   for (const [pattern, alias] of PHRASE_ALIASES) {
     if (pattern.test(query)) terms.add(alias);
