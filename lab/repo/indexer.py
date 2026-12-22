@@ -48,6 +48,8 @@ def db(directory=None):
     create table if not exists names(ident integer primary key,path unique);
     create table if not exists pathterms(term,ident,weight,primary key(term,ident)) without rowid;
     create table if not exists symterms(term,ident,name,line,primary key(term,ident)) without rowid;
+    create table if not exists lessons(id integer primary key,root,path,digest,revision,kind,approach,reason,evidence,share integer default 0,at integer);
+    create index if not exists lessons_root_path on lessons(root,path,id);
     """)
     return c
 

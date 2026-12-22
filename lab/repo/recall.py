@@ -4,8 +4,9 @@ import time
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from corpus import derive_project_name_tokens, role_weight
 from indexer import safe
-from postings import lookup, terms
+from postings import lookup, stem_variants, terms
 from scope import denied, exclusions
 
 
@@ -29,6 +30,7 @@ class Index:
         self.exact = defaultdict(dict)
         self.deps = defaultdict(set)
         self.stamps = {}
+        self.project_tokens = derive_project_name_tokens(root)
         self.lazy = query is not None
         if query is not None:
             self.stamps = dict(
@@ -63,14 +65,23 @@ class Index:
             and current_file(self.root, path, self.stamps[path])
         )
 
-    def rank(self, q, prior=(), expand=True):
+    def rank(self, q, prior=(), expand=True, *, include_stale=False):
         scores = Counter()
         loc = {}
-        for t in sorted(set(terms(q))):
+        exact_terms = sorted(set(terms(q)))
+        query_weights = {t: 1.0 for t in exact_terms}
+        for t in exact_terms:
+            for variant in stem_variants(t):
+                if variant not in query_weights:
+                    query_weights[variant] = 0.75
+        for t, q_mult in sorted(query_weights.items()):
             hits = self.post.get(t, {})
+            if not hits:
+                continue
+            proj_mult = 0.25 if t in self.project_tokens else 1.0
             idf = math.log(1 + len(self.stamps) / (1 + len(hits)))
             for path, w in hits.items():
-                score = w * idf
+                score = w * idf * q_mult * proj_mult * role_weight(path)
                 scores[path] += score
                 if score > loc.get(path, (0,))[0] and (path, t) in self.lines:
                     loc[path] = (score, *self.lines[path, t])
@@ -87,11 +98,15 @@ class Index:
                         if candidate.split(".")[-1] == q.strip():
                             name, line = candidate, start
                             break
-            scores[path] += 1000
-            loc[path] = (1000, name, line)
-        for path, _ in sorted(scores.items(), key=lambda pair: (-pair[1], pair[0]))[:8]:
-            if not self.valid(path):
-                del scores[path]
+            exact_score = 1000 * role_weight(path)
+            scores[path] += exact_score
+            loc[path] = (exact_score, name, line)
+        if not include_stale:
+            for path, _ in sorted(
+                scores.items(), key=lambda pair: (-pair[1], pair[0])
+            )[:8]:
+                if not self.valid(path):
+                    del scores[path]
         if expand:
             for path, s in sorted(scores.items(), key=lambda pair: (-pair[1], pair[0]))[
                 :8
@@ -105,15 +120,17 @@ class Index:
                         )
                     }
                 for other in self.deps[path]:
-                    scores[other] += s * 0.25 / math.sqrt(len(self.deps[path]))
+                    scores[other] += (
+                        s * 0.25 * role_weight(other) / math.sqrt(len(self.deps[path]))
+                    )
         if prior:
             top = max(scores.values(), default=1)
             for i, path in enumerate(prior):
                 if path in self.stamps:
-                    scores[path] += top * 0.8 / (1 + i * 0.3)
+                    scores[path] += top * 0.8 * role_weight(path) / (1 + i * 0.3)
         rows = []
         for path, _ in sorted(scores.items(), key=lambda pair: (-pair[1], pair[0])):
-            if not self.valid(path):
+            if not include_stale and not self.valid(path):
                 continue
             rows.append((path, loc[path][1:] if path in loc else None))
             if len(rows) == 5:

@@ -25,7 +25,7 @@ from scope import (
 
 def forget(c, root):
     with c:
-        for table in ("projects", "scan_scope", "edges", "files"):
+        for table in ("projects", "scan_scope", "edges", "files", "lessons"):
             c.execute(f"delete from {table} where root=?", (root,))
         prune_postings(c)
 

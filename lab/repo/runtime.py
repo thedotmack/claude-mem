@@ -11,7 +11,10 @@ from pathlib import Path
 
 FILES = (
     "context.py",
+    "corpus.py",
+    "graph_trace.py",
     "indexer.py",
+    "lessons.py",
     "main.py",
     "postings.py",
     "recall.py",

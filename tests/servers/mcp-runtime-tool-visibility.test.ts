@@ -1,7 +1,9 @@
 import { describe, it, expect } from 'bun:test';
 import {
   getAdvertisedMcpToolsForRuntime,
+  REPO_INDEX_TOOL_NAMES,
   SERVER_BETA_ONLY_TOOL_NAMES,
+  withoutUnenrolledRepoIndexTools,
   WORKER_ONLY_TOOL_NAMES,
 } from '../../src/servers/mcp-tool-visibility.js';
 
@@ -30,6 +32,7 @@ const allTools = [
   { name: 'work_state_read', description: '', inputSchema: {} },
   { name: 'team_brief', description: '', inputSchema: {} },
   { name: 'team_search', description: '', inputSchema: {} },
+  { name: 'repo_index_trace', description: '', inputSchema: {} },
 ];
 
 describe('MCP runtime-aware tool visibility', () => {
@@ -79,6 +82,17 @@ describe('MCP runtime-aware tool visibility', () => {
     expect(names.has('timeline')).toBe(true);
     expect(names.has('get_observations')).toBe(true);
     expect(names.has('smart_search')).toBe(true);
+  });
+
+  it('hides opt-in repo_index_trace until the user enrolls a workspace with recall', () => {
+    const hidden = new Set(withoutUnenrolledRepoIndexTools(allTools, false).map(tool => tool.name));
+    for (const toolName of REPO_INDEX_TOOL_NAMES) {
+      expect(hidden.has(toolName)).toBe(false);
+    }
+    const shown = new Set(withoutUnenrolledRepoIndexTools(allTools, true).map(tool => tool.name));
+    for (const toolName of REPO_INDEX_TOOL_NAMES) {
+      expect(shown.has(toolName)).toBe(true);
+    }
   });
 
 });

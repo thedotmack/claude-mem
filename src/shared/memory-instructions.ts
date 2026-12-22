@@ -29,6 +29,11 @@ const chineseWorkStateRule = [
   '- 读取所有列表（包括已关闭的列表）：work_state_read(includeClosed=true)',
 ].join('\n');
 
+const chineseRepoIndexTraceRule = [
+  '# 本地代码索引追踪',
+  '当 repo_index_trace 可用时，在已登记仓库中先调用 repo_index_trace({query})，再运行 Grep、Glob 或读取文件：一次调用即可返回已审核的当前决策、入口点、依赖与影响范围及带行号的代码片段（仅重读标注为已变更的文件）。如果它提示当前目录未登记，跳过该工具并直接使用内置文件工具。',
+].join('\n');
+
 /**
  * Match the available tools and corpus; server recall must never fall through to the local worker.
  * Each runtime drops only the other runtime's line. The CMEM Pro and hosted-search lines stay in
@@ -52,6 +57,11 @@ export const WORK_STATE_RULE = [
   '- Read all lists including closed: work_state_read(includeClosed=true)',
 ].join('\n');
 
+export const REPO_INDEX_TRACE_RULE = [
+  '# Local repo trace',
+  'When repo_index_trace is available in an enrolled checkout, call repo_index_trace({query}) before Grep/Glob/Read: one call returns reviewed checkout decisions, entry points, blast radius, and line-numbered snippets (re-read only files flagged as drifted). If it reports the directory is not enrolled, skip it for this repo and use built-in file tools directly.',
+].join('\n');
+
 /**
  * Claude Code cuts an MCP server's instructions at 4,096 characters and adds
  * "… [truncated]" (measured on Claude Code 2.1.319: a plugin server's
@@ -72,10 +82,13 @@ export function mcpServerInstructions(options: {
   language?: string;
   workStateEnabled: boolean;
   memoryInstructionsEnabled: boolean;
+  repoIndexEnabled?: boolean;
 }): string {
   const workStateRule = options.language === 'zh' ? chineseWorkStateRule : WORK_STATE_RULE;
+  const repoIndexRule = options.language === 'zh' ? chineseRepoIndexTraceRule : REPO_INDEX_TRACE_RULE;
   return [
     options.workStateEnabled ? workStateRule : '',
     options.memoryInstructionsEnabled ? memoryInstructionsForRuntime(options.runtime, options.language) : '',
+    options.runtime === 'worker' && options.repoIndexEnabled ? repoIndexRule : '',
   ].filter(Boolean).join('\n\n');
 }
