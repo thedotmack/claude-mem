@@ -32,7 +32,7 @@ export interface PostHogCapture {
 }
 
 export function posthogTarget(env: NodeJS.ProcessEnv = process.env): { apiKey: string; host: string } {
-  const apiKey = (env.POSTHOG_API_KEY ?? '').trim() || FALLBACK_POSTHOG_KEY;
+  const apiKey = (env.POSTHOG_API_KEY ?? '').trim();
   const host = ((env.POSTHOG_HOST ?? '').trim() || DEFAULT_POSTHOG_HOST).replace(/\/+$/, '');
   return { apiKey, host };
 }
@@ -100,6 +100,7 @@ export async function sendPostHogEvent(
   fetchImpl: typeof fetch,
 ): Promise<void> {
   const { apiKey, host } = posthogTarget(env);
+  if (!apiKey) return;
   await fetchImpl(`${host}/capture/`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

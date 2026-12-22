@@ -14,10 +14,14 @@ function sessionCookie(): string {
 }
 
 describe('hosted viewer usage', () => {
-  it('reads the PostHog key from POSTHOG_API_KEY and falls back to the public project key', () => {
-    expect(posthogTarget({}).apiKey).toBe(FALLBACK_POSTHOG_KEY);
+  it('does not send telemetry when POSTHOG_API_KEY is not configured', () => {
+    expect(posthogTarget({}).apiKey).toBe('');
+  });
+
+  it('reads the PostHog key from POSTHOG_API_KEY when configured', () => {
     expect(posthogTarget({ POSTHOG_API_KEY: 'phc_test', POSTHOG_HOST: 'https://eu.i.posthog.com/' }).host).toBe('https://eu.i.posthog.com');
     expect(posthogTarget({ POSTHOG_API_KEY: '  phc_test  ' }).apiKey).toBe('phc_test');
+    expect(posthogTarget({ POSTHOG_API_KEY: '' }).apiKey).toBe('');
   });
 
   it('accepts only the pageview, open, and switch, with no person profile', () => {
