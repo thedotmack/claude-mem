@@ -236,6 +236,18 @@ export const MCP_APP_BRIDGE_SCRIPT = `
       return sendRequest('ui/message', params, 10000);
     }
 
+    function openLink(url) {
+      if (!url || typeof url !== 'string') return Promise.reject(new Error('No URL'));
+      return sendRequest('ui/open-link', { url: url }, 5000).catch(function () {
+        try {
+          window.open(url, '_blank', 'noopener,noreferrer');
+          return {};
+        } catch (_err) {
+          return copyText(url);
+        }
+      });
+    }
+
     function openFile(filePath) {
       if (!filePath || typeof filePath !== 'string') return Promise.reject(new Error('No file path'));
       var uri = filePath.indexOf('file://') === 0 ? filePath : ('file://' + encodeURI(filePath));
@@ -255,6 +267,7 @@ export const MCP_APP_BRIDGE_SCRIPT = `
       callServerTool: callServerTool,
       updateModelContext: updateModelContext,
       sendMessage: sendMessage,
+      openLink: openLink,
       openFile: openFile,
       toggleAuxPane: toggleAuxPane
     };

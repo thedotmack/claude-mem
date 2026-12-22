@@ -145,6 +145,16 @@ html, body {
   z-index: 20;
 }
 
+.topbar.panel-topbar {
+  padding: 10px 12px;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.icon-btn {
+  padding: 6px 8px;
+}
+
 .topbar-inner {
   width: 100%;
   max-width: 1080px;
@@ -296,6 +306,31 @@ button.danger {
 button.danger:hover:not(:disabled) {
   background: var(--cmem-danger-bg);
   border-color: transparent;
+}
+
+.gh-repo-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--cmem-surface);
+  border: 1px solid var(--cmem-border);
+  color: var(--cmem-fg);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.gh-repo-btn:hover:not(:disabled) {
+  background: var(--cmem-surface-alt);
+  border-color: var(--cmem-fg-secondary);
+}
+
+.gh-repo-btn svg {
+  flex-shrink: 0;
 }
 
 input, select, textarea {

@@ -17,7 +17,7 @@ export function renderPanelHtml(): string {
 </head>
 <body>
 <div class="app-shell">
-  <header class="topbar">
+  <header class="topbar panel-topbar">
     <div class="brand">
       <span class="brand-mark" aria-hidden="true">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
@@ -32,7 +32,18 @@ export function renderPanelHtml(): string {
     </div>
     <div class="toolbar-actions">
       <button id="pin-toggle-btn" class="primary" type="button">+ Teach</button>
-      <button id="refresh-btn" type="button" title="Refresh active memories">Refresh</button>
+      <button id="refresh-btn" class="icon-btn" type="button" title="Refresh active memories" aria-label="Refresh active memories">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+          <polyline points="21 3 21 9 15 9"/>
+        </svg>
+      </button>
+      <button id="panel-github-btn" class="gh-repo-btn" type="button" title="Open-source on GitHub (thedotmack/claude-mem)" aria-label="124,000 stars on GitHub — open repository">
+        <span>124,000</span>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M12 0.5C5.37 0.5 0 5.87 0 12.5c0 5.3 3.44 9.8 8.21 11.39.6.11.82-.26.82-.58 0-.29-.01-1.05-.02-2.06-3.34.73-4.04-1.61-4.04-1.61-.55-1.39-1.33-1.76-1.33-1.76-1.09-.74.08-.73.08-.73 1.2.08 1.84 1.24 1.84 1.24 1.07 1.83 2.81 1.3 3.49 1 .11-.78.42-1.3.76-1.6-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.12-.3-.54-1.52.12-3.18 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6.01 0c2.29-1.55 3.3-1.23 3.3-1.23.66 1.66.24 2.88.12 3.18.77.84 1.24 1.91 1.24 3.22 0 4.61-2.81 5.62-5.48 5.92.43.37.81 1.1.81 2.22 0 1.6-.01 2.9-.01 3.29 0 .32.22.7.83.58C20.57 22.3 24 17.8 24 12.5 24 5.87 18.63 0.5 12 0.5Z"/>
+        </svg>
+      </button>
     </div>
   </header>
 
@@ -426,6 +437,9 @@ export function renderPanelHtml(): string {
   });
 
   document.getElementById('refresh-btn').addEventListener('click', refresh);
+  document.getElementById('panel-github-btn').addEventListener('click', function () {
+    client.openLink('https://github.com/thedotmack/claude-mem');
+  });
   document.getElementById('pin-toggle-btn').addEventListener('click', function () {
     saveDrawerTitle.textContent = 'Teach CMEM for Future Chats';
     saveDrawer.classList.toggle('hidden');
