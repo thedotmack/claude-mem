@@ -434,7 +434,7 @@ export function redactSensitive(input: string, config: RedactionConfig): Redacti
         parts.push(redactOversizeLine(line, config));
       }
     }
-    return { redacted: parts.join('\n'), counts: {}, oversize: false };
+    return { redacted: parts.join('\n'), counts: {}, oversize: true };
   }
 
   const disabled = config.disabledBuiltinPatterns && config.disabledBuiltinPatterns.length > 0
@@ -523,7 +523,7 @@ function redactOversizeLine(line: string, config: RedactionConfig): string {
     return parts.join('');
   }
 
-  // Has PEM blocks - redact around them, keep PEM blocks intact.
+  // Has PEM blocks - redact around them, scan PEM block content too.
   let result = '';
   let cursor = 0;
   for (const [start, end] of pemRanges) {
@@ -531,7 +531,7 @@ function redactOversizeLine(line: string, config: RedactionConfig): string {
     if (before.length > 0) {
       result += redactOversizeLine(before, config);
     }
-    result += line.slice(start, end);
+    result += redactSensitive(line.slice(start, end), config).redacted;
     cursor = end;
   }
   const after = line.slice(cursor);
