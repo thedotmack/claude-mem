@@ -42,6 +42,7 @@ If either check fails, stop and tell the user this skill does not apply here.
     - `.qoder-plugin/plugin.json` — Qoder plugin manifest
     - `plugin/.qoder-plugin/plugin.json` — bundled Qoder plugin manifest
     - `openclaw/openclaw.plugin.json` — OpenClaw plugin manifest
+    - `server.json` — MCP Registry listing: the top-level version and `packages[0].version`
     - `.grok-plugin/plugin.json` — Grok plugin manifest
     - `claude-mem-cursor/.cursor-plugin/plugin.json` — Cursor plugin manifest
     - `claude-mem-cloud/.cursor-plugin/plugin.json` — hosted Cursor connector manifest
