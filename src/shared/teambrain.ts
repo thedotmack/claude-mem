@@ -243,7 +243,9 @@ function errorDetail(error: Error): string {
   return detail ? ` (${detail})` : '';
 }
 
-function httpFailure(host: string, status: number, body: unknown): TeamBrainFailure {
+const BACKFILL_PATH = '/api/teambrain/cli/backfill';
+
+function httpFailure(host: string, path: string, status: number, body: unknown): TeamBrainFailure {
   const error = isJsonObject(body) && typeof body.error === 'string' ? body.error : '';
   const code = isJsonObject(body) && typeof body.code === 'string' ? body.code : error;
   const message = isJsonObject(body) && typeof body.message === 'string' ? body.message : '';
@@ -257,7 +259,7 @@ function httpFailure(host: string, status: number, body: unknown): TeamBrainFail
   if (status === 409 && code === 'not_sharing') {
     return failure('refused', 'turn on sharing for this team before backfilling recent work', status);
   }
-  if (status === 429 && code === 'rate_limited') {
+  if (status === 429 && code === 'rate_limited' && path === BACKFILL_PATH) {
     return failure('http_error', 'a backfill for this team ran in the last 30 seconds; try again shortly', status);
   }
   if (status === 401 || status === 403) {
@@ -334,7 +336,7 @@ async function callTeamBrain(
   }
 
   const { body, parseError } = parseJsonBody(raw, { host, status });
-  if (!ok) return httpFailure(host, status, body);
+  if (!ok) return httpFailure(host, request.path, status, body);
   if (request.teamId !== undefined) {
     const echo = headers.get(TEAM_ID_HEADER);
     if ((echo !== null || request.requireTeamHeader) && echo !== request.teamId) return scopeMismatch();
@@ -581,7 +583,7 @@ export async function backfillTeamBrain(
 ): Promise<TeamBrainResult<TeamBrainBackfill>> {
   const result = await callTeamBrain(connection, {
     method: 'POST',
-    path: '/api/teambrain/cli/backfill',
+    path: BACKFILL_PATH,
     body: { team_id: change.teamId, days: change.days },
   }, timeoutMs);
   if (!result.ok) return result;

@@ -258,6 +258,13 @@ describe('TeamBrain client requests', () => {
       ok: false, kind: 'http_error', reason: 'a backfill for this team ran in the last 30 seconds; try again shortly', status: 429,
     });
   });
+
+  it('does not blame a backfill when another request is rate-limited', async () => {
+    mock.state.status = { status: 429, body: { error: 'Too many requests.', code: 'rate_limited' } };
+    const status = await fetchTeamBrainStatus(connection, 2_000);
+    expect(status).toMatchObject({ ok: false, kind: 'http_error', status: 429 });
+    expect(status).toHaveProperty('reason', expect.stringContaining('answered HTTP 429: Too many requests.'));
+  });
 });
 
 describe('formatTeamBrief and the start URL', () => {
