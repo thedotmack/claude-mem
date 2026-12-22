@@ -59,11 +59,20 @@ test('commands chained in a PowerShell block keep their products', () => {
     .toEqual([pullRequest, branch]);
 });
 
-test('the brace that closes a block is not a branch the push named', () => {
-  // A quiet push prints nothing, so only its arguments name a branch.
-  const branches = (command: string) => gitProductsFromCommand(command, {}, '').map((product: any) => product.branch);
-  expect(branches('if ($?) { git push -q -u origin fix/login }')).toEqual(['fix/login']);
-  expect(branches('if ($?) { git push -q -u origin HEAD }')).toEqual([]);
+test('a push in a block counts only when Git reports it', () => {
+  // Without output, a block that was skipped looks like a quiet push.
+  const branches = (command: string, out = '') => gitProductsFromCommand(command, {}, out).map((product: any) => product.branch);
+  expect(branches('if (Test-Path .git) { git push -u origin fix/login }')).toEqual([]);
+  expect(branches('if (Test-Path .git) { git add -A; git push -u origin fix/login }')).toEqual([]);
+  expect(branches('if (Test-Path .git) { git push -u origin fix/login }', PUSHED)).toEqual(['fix/login']);
+  expect(branches('if (Test-Path .git) { git fetch }; git push -q -u origin fix/login')).toEqual(['fix/login']);
+});
+
+test('a pull request that gh only names was not opened by the call', () => {
+  const error = `Exit code 1\na pull request for branch "fix/login" into branch "main" already exists:\n${OPENED}`;
+  for (const toolName of ['Bash', 'PowerShell']) {
+    expect(recorded([{ toolName, input: { command: 'gh pr create --title "Keep the session after login" --body x' }, response: { is_error: true, error } }])).toEqual([]);
+  }
 });
 
 test('an Antigravity run_command links its branch from output that ends lines with \\r\\n', () => {

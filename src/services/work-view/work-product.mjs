@@ -234,13 +234,14 @@ function pushTargets(command) {
   // Consume a comment to end of line, including separators or command text.
   const pattern = gitPattern(String.raw`push\b((?:[ \t]+(?:#[^\n]*)?|${redirection}|${word})*)`, 'g');
   const redirect = new RegExp(`^${redirection}$`);
-  return [...command.matchAll(pattern)].map(([, args]) => {
+  return [...command.matchAll(pattern)].map(({ 1: args, index: start }) => {
+    const before = command.slice(0, start + 1);
+    const inBlock = before.split('{').length > before.split('}').length;
     const shellTokens = args.match(new RegExp(`${redirection}|${word}`, 'g')) ?? [];
     const tokens = [];
     for (let index = 0; index < shellTokens.length; index++) {
-      // Only an unquoted # at the start of a shell word opens a comment. A
-      // lone } closes the block the push ran in; it is not a refspec.
-      if (shellTokens[index].startsWith('#') || shellTokens[index] === '}') break;
+      // Only an unquoted # at the start of a shell word opens a comment.
+      if (shellTokens[index].startsWith('#')) break;
       // Redirects may sit between Git arguments. Consume their file/fd target,
       // then keep scanning so a later --dry-run or --delete is still respected.
       if (redirect.test(shellTokens[index])) { index++; continue; }
@@ -287,7 +288,7 @@ function pushTargets(command) {
       ref && ref !== 'HEAD' && (!ref.startsWith('refs/') || ref.startsWith('refs/heads/')) ? ref.replace(/^refs\/heads\//, '') : null);
     const deletesOrTags = deleting || tags || destinations.some(ref => ref.startsWith('refs/tags/'));
     // Git lets a positional repository override --repo, otherwise --repo wins.
-    return { repo: githubRepo(remote ?? repoOption), branches, dryRun, deletesOrTags };
+    return { repo: githubRepo(remote ?? repoOption), branches, dryRun, deletesOrTags, inBlock };
   });
 }
 
@@ -332,7 +333,8 @@ function pushesFrom(command, response, out) {
       if (!target?.deletesOrTags || target.branches.includes(branch) || line.includes('[new branch]')) add(branch, ref[1]);
     }
   }
-  const branch = recorded ?? target?.branches.find(Boolean);
+  // Without output, a block that was skipped looks like a quiet push.
+  const branch = recorded ?? (target?.inBlock ? undefined : target?.branches.find(Boolean));
   // A call the host marked failed made only what its output confirms, so its
   // arguments alone never name a pushed branch.
   const failed = response?.isError === true || response?.is_error === true;
@@ -380,7 +382,8 @@ function pullRequestFrom(command, response, out, { atEpoch, sourceRef, shell }) 
   // it (a search, a quoted string) made nothing — Claude Code's recorded
   // gitOperation.pr can name a PR merely printed by such a command.
   if (!/(?:^|[;&|({\n])\s*(?:rtk\s+)?gh\s+pr\s+create\b/.test(command)) return [];
-  const printed = out.match(/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/m)?.[0];
+  // For a branch that has a pull request, gh fails and names that one.
+  const printed = out.match(/(?<!already exists:\r?\n)^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/m)?.[0];
   const url = safeWebUrl(response?.gitOperation?.pr?.url ?? printed);
   if (!url) return [];
   return [{ kind: 'pull-request', title: short(pullRequestTitle(command, shell)) ?? `PR #${url.split('/').at(-1)}`, url, atEpoch, sourceRef }];
