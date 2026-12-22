@@ -3,13 +3,9 @@ import { UNSEGMENTED_SCRIPT, MAX_SUBSTRING_TERMS, buildFTSMatchQuery, buildSubst
 import {
   SEARCH_STOP_WORDS,
   computeWorkspaceCommonTokens,
+  createTopicMatcher,
   expandFtsTerms,
-  extractDecisionSubject,
-  observationPrimaryText,
-  scoreAndFilterCandidates,
-  selectDecisionChainRows,
   stemToken,
-  subjectMatchesQueryTopic,
   tokenizeTopicTerms,
 } from './hybrid-keyword-recall.js';
 import {
@@ -1119,8 +1115,8 @@ export class SessionSearch {
     orderClause: string,
     exactParams: any[],
   ): KeywordSearchResult<ObservationSearchResult> {
-    const ftsRankSql = `
-      SELECT o.*, o.discovery_tokens, observations_fts.rank AS fts_rank
+    const ftsSql = `
+      SELECT o.*, o.discovery_tokens
       FROM observations o
       JOIN observations_fts ON observations_fts.rowid = o.id
       WHERE observations_fts MATCH ?
@@ -1128,65 +1124,37 @@ export class SessionSearch {
       ${orderClause}
       LIMIT ? OFFSET ?
     `;
-    const isRelevance = orderBy === 'relevance';
-    const candidateLimit = isRelevance ? Math.max(200, offset + limit) : limit;
-    const candidateOffset = isRelevance ? 0 : offset;
 
-    // 1. Exact AND query first (preserves literal keyword & CJK-fallback invariants)
-    let exactRows: Array<ObservationSearchResult & { metadata?: unknown; fts_rank?: number }>;
+    // 1. Exact AND query first: leave exact matches untouched in the exact same order as main.
+    let exactRows: Array<ObservationSearchResult & { metadata?: unknown }>;
     try {
-      exactRows = this.db.prepare(ftsRankSql).all(...exactParams, candidateLimit, candidateOffset) as Array<ObservationSearchResult & { metadata?: unknown; fts_rank?: number }>;
+      exactRows = this.db.prepare(ftsSql).all(...exactParams, limit, offset) as Array<ObservationSearchResult & { metadata?: unknown }>;
     } catch (error) {
       logger.warn('DB', 'FTS5 observation search failed', {}, error instanceof Error ? error : undefined);
       throw error;
     }
 
     if (exactRows.length > 0) {
-      if (!isRelevance) {
-        return { rows: exactRows.map(row => SessionSearch.projectObservationRow(row)), widened: false };
-      }
-      // Fast path: single exact match that is not a decision-chain entry needs no extra scope queries.
-      if (exactRows.length === 1 && extractDecisionSubject(observationPrimaryText(exactRows[0]!)) === null) {
-        return {
-          rows: exactRows.slice(offset, offset + limit).map(row => SessionSearch.projectObservationRow(row)),
-          widened: false,
-        };
-      }
-      const { qTopicToks, wsCommon } = this.analyzeQueryScope(query, filters);
-      const ranked = qTopicToks.length > 0
-        ? scoreAndFilterCandidates(exactRows, qTopicToks, { rankByRelevance: true })
-        : exactRows;
-      if (ranked.length > 0) {
-        const chainResolved = this.resolveDecisionChain(ranked, query, filters, qTopicToks, wsCommon, limit, offset);
-        if (chainResolved) return { rows: chainResolved, widened: false };
-        return {
-          rows: ranked.slice(offset, offset + limit).map(row => SessionSearch.projectObservationRow(row)),
-          widened: false,
-        };
-      }
-      return {
-        rows: exactRows.slice(offset, offset + limit).map(row => SessionSearch.projectObservationRow(row)),
-        widened: false,
-      };
+      return { rows: exactRows.map(row => SessionSearch.projectObservationRow(row)), widened: false };
     }
-    if (!isRelevance && offset > 0 && this.db.prepare(ftsRankSql).all(...exactParams, 1, 0).length > 0) {
+    if (offset > 0 && this.db.prepare(ftsSql).all(...exactParams, 1, 0).length > 0) {
       return { rows: [], widened: false };
     }
 
-    // 2. Substring fallback for mixed-script / glued tokens (`payload优先使用LLM`)
+    // 2. Substring fallback for mixed-script / glued tokens (`payload优先使用LLM`).
     const substringRows = this.searchObservationsBySubstring(query, filters, orderBy, limit, offset);
     if (substringRows.length > 0 || (offset > 0 && this.searchObservationsBySubstring(query, filters, orderBy, 1, 0).length > 0)) {
       return { rows: substringRows, widened: false };
     }
 
+    // 3. Natural-language fallback ONLY when exact and substring searches found nothing.
     const { qTopicToks, wsCommon, hasEnoughDocsForClusters, isStrictTwoTerm } = this.analyzeQueryScope(query, filters);
 
-    // Preserve #4130 strict two-term keyword behavior when neither term is a stopword/workspace token
+    // Preserve #4130 strict two-term keyword behavior when neither term is a stopword/workspace token.
     if (isStrictTwoTerm || qTopicToks.length === 0) {
       return { rows: [], widened: false };
     }
 
-    // 3. Expanded OR-keyword + morphological stem + concept-cluster FTS5 search
     const docFrequency = this.termDocFrequency('observations_fts');
     const queryLength = [...query].length;
     const pickedTopics = this.selectBoundedTopicTokens(query, qTopicToks, wsCommon, queryLength, docFrequency);
@@ -1204,37 +1172,84 @@ export class SessionSearch {
 
     const expandedMatch = expandedClauses.join(' OR ');
     const filterParams = exactParams.slice(1);
-    const expandedSql = `
+    const matcher = createTopicMatcher(qTopicToks);
+    const isRelevance = orderBy === 'relevance';
+
+    if (!isRelevance) {
+      // Stream in date order and filter BEFORE paging so an older matching row behind >200
+      // prefix-colliding rows (e.g., "cache" behind 201 "cacheable" notes) is never dropped.
+      const streamSql = `
+        SELECT o.*, o.discovery_tokens
+        FROM observations o
+        JOIN observations_fts ON observations_fts.rowid = o.id
+        WHERE observations_fts MATCH ?
+        ${filterClause ? 'AND ' + filterClause : ''}
+        ${orderClause}
+      `;
+      const page = pageMatchingRows<ObservationSearchResult & { metadata?: unknown }>(
+        this.db.prepare(streamSql),
+        [expandedMatch, ...filterParams],
+        row => matcher.matches(row),
+        { limit, offset },
+      );
+      if (page.length > 0) {
+        return {
+          rows: page.map(row => SessionSearch.projectObservationRow(row)),
+          widened: true,
+        };
+      }
+      if (offset > 0) {
+        const probe = pageMatchingRows<ObservationSearchResult & { metadata?: unknown }>(
+          this.db.prepare(streamSql),
+          [expandedMatch, ...filterParams],
+          row => matcher.matches(row),
+          { limit: 1, offset: 0 },
+        );
+        if (probe.length > 0) {
+          return { rows: [], widened: true };
+        }
+      }
+      return { rows: [], widened: false };
+    }
+
+    // Relevance fallback: stream every FTS candidate, filter before paging, and rank by topic score + FTS rank.
+    const expandedRankSql = `
       SELECT o.*, o.discovery_tokens, observations_fts.rank AS fts_rank
       FROM observations o
       JOIN observations_fts ON observations_fts.rowid = o.id
       WHERE observations_fts MATCH ?
       ${filterClause ? 'AND ' + filterClause : ''}
       ${orderClause}
-      LIMIT ? OFFSET ?
     `;
+    const stmt = this.db.prepare(expandedRankSql);
+    const scored: Array<{ row: ObservationSearchResult & { metadata?: unknown; fts_rank?: number }; score: number; ftsIdx: number }> = [];
+    try {
+      let ftsIdx = 0;
+      for (const row of streamRows(stmt, expandedMatch, ...filterParams) as Iterable<ObservationSearchResult & { metadata?: unknown; fts_rank?: number }>) {
+        const score = matcher.score(row);
+        if (score > 0) {
+          scored.push({ row, score, ftsIdx });
+        }
+        ftsIdx++;
+      }
+    } finally {
+      stmt.finalize();
+    }
 
-    // Fetch a bounded candidate pool in relevance order before applying abstention & chain resolution
-    const widenedLimit = Math.max(200, offset + limit);
-    const candidateRows = this.db.prepare(expandedSql).all(expandedMatch, ...filterParams, widenedLimit, 0) as Array<ObservationSearchResult & { metadata?: unknown; fts_rank?: number }>;
-    if (candidateRows.length === 0) {
+    if (scored.length === 0) {
       return { rows: [], widened: false };
     }
 
-    const filtered = scoreAndFilterCandidates(candidateRows, qTopicToks, { rankByRelevance: isRelevance });
-    if (filtered.length === 0) {
-      return { rows: [], widened: false };
-    }
+    scored.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      return a.ftsIdx - b.ftsIdx;
+    });
 
-    if (isRelevance) {
-      const chainResolved = this.resolveDecisionChain(filtered, query, filters, qTopicToks, wsCommon, limit, offset);
-      if (chainResolved) return { rows: chainResolved, widened: true };
-    }
-
-    return {
-      rows: filtered.slice(offset, offset + limit).map(row => SessionSearch.projectObservationRow(row)),
-      widened: true,
-    };
+    const start = Math.max(0, offset);
+    const pageRows = scored
+      .slice(start, start + Math.max(0, limit))
+      .map(entry => SessionSearch.projectObservationRow(entry.row));
+    return { rows: pageRows, widened: true };
   }
 
   private analyzeQueryScope(query: string, filters: SearchFilters): {
@@ -1303,62 +1318,8 @@ export class SessionSearch {
     }
     const filteredWords = indexedWords.filter(w => !SEARCH_STOP_WORDS.has(w) && !wsCommon.has(w));
     const sourceWords = filteredWords.length > 0 ? filteredWords : indexedWords;
-    const kept = SessionSearch.pickRareWords(sourceWords, docFrequency);
-    if (kept.length > 0) return kept;
-    return qTopicToks
-      .filter(tok => Array.from(tok).length >= SessionSearch.ANY_TERM_LONG_PROMPT_MIN_WORD_CHARS)
-      .slice(0, SessionSearch.ANY_TERM_LONG_PROMPT_CAP);
-  }
-
-  private resolveDecisionChain(
-    rankedRows: Array<ObservationSearchResult & { metadata?: unknown }>,
-    query: string,
-    filters: SearchFilters,
-    qTopicToks: readonly string[],
-    wsCommon: ReadonlySet<string>,
-    limit: number,
-    offset: number,
-  ): ObservationSearchResult[] | null {
-    if (scopedProjects(filters).length === 0) return null;
-    const topRow = rankedRows[0];
-    if (!topRow) return null;
-    const subj = extractDecisionSubject(observationPrimaryText(topRow));
-    if (!subj || !subjectMatchesQueryTopic(subj, qTopicToks, wsCommon)) {
-      return null;
-    }
-
-    const subjFtsTokens = Array.from(new Set(subj.match(/[a-z0-9]+/gi) ?? []));
-    if (subjFtsTokens.length === 0) return null;
-    const subjMatch = subjFtsTokens.map(t => `"${t}"`).join(' AND ');
-
-    const chainParams: any[] = [];
-    const chainFilter = this.buildFilterClause(filters, chainParams, 'o');
-    if (!chainFilter) return null;
-    // Narrow via observations_fts on the subject's tokens so large (>10k-row) projects avoid
-    // full-project scans and still recover chains recorded more than 500 observations ago.
-    const chainSql = `
-      SELECT o.*, o.discovery_tokens
-      FROM observations o
-      JOIN observations_fts ON observations_fts.rowid = o.id
-      WHERE observations_fts MATCH ?
-      AND ${chainFilter}
-      ORDER BY ${asMs('o.created_at_epoch')} DESC, o.id DESC
-      LIMIT 500
-    `;
-    const scopedRows = (this.db.prepare(chainSql).all(subjMatch, ...chainParams) as Array<ObservationSearchResult & { metadata?: unknown }>).reverse();
-    const dedupChain: Array<{ row: ObservationSearchResult & { metadata?: unknown }; text: string }> = [];
-    for (const row of scopedRows) {
-      const text = observationPrimaryText(row);
-      if (extractDecisionSubject(text) !== subj) continue;
-      if (dedupChain.length === 0 || dedupChain[dedupChain.length - 1]!.text !== text) {
-        dedupChain.push({ row, text });
-      }
-    }
-    if (dedupChain.length < 2) {
-      return null;
-    }
-    const selected = selectDecisionChainRows(dedupChain, query);
-    return selected.slice(offset, offset + limit).map(entry => SessionSearch.projectObservationRow(entry.row));
+    // Preserve the long-prompt guard: when pickRareWords keeps nothing, return empty like main.
+    return SessionSearch.pickRareWords(sourceWords, docFrequency);
   }
 
   /** Run FTS independently, merge the two legs by id, then page their union. */

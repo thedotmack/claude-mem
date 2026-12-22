@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * Pure SQLite/FTS5 hybrid keyword recall helpers:
- * - Stopword and workspace-boilerplate token filtering (wsCommon)
- * - Lightweight morphological stemming and technical concept-cluster matching
- * - Topic-overlap abstention floor (rejecting unmatching chatter/noise)
- * - Decision/revision subject-chain extraction and prior-decision pair selection
+ * Pure SQLite/FTS5 stopword, workspace-boilerplate, morphological stem, and
+ * vendor-free engineering concept fallback helpers for natural-language queries
+ * that return zero exact/substring matches.
  */
 
 export const SEARCH_STOP_WORDS = new Set([
@@ -207,130 +205,6 @@ export function expandFtsTerms(
   return clauses;
 }
 
-const REV_PATTERNS: readonly RegExp[] = [
-  /^(?<det>our|the|my)\s+(?<subj>[a-z0-9][a-z0-9 _.-]{1,60}?)\s+is\s+(?:(?<hasNow>now)\s+)?(?<val>.+?)\.?$/i,
-  /^for\s+(?<subj>[a-z0-9][a-z0-9 _.-]{1,60}?),\s+we\s+(?:chose|switched to|migrated to|picked|selected|use|moved to|went with|standardized on)\s+(?<val>.+?)\.?$/i,
-  /^(?<subj>[a-z0-9][a-z0-9 _.-]{1,60}?)\s+(?:now uses|was changed to|has changed to|switched to|has switched to|migrated to|has migrated to|is now set to|was set to|moved to)\s+(?<val>.+?)\.?$/i,
-];
-
-const DESCRIPTIVE_VALUE_PREFIX_RE =
-  /^(?:a|an|not|no|never|still|already|currently|very|too|quite|just|only|able|unable|ready|available|unavailable|enabled|disabled|configured|installed|mounted|bound|connected|located|hosted|served|written|implemented|used|needed|required|expected|supposed|broken|down|up|slow|fast|warm|cold|empty|full|open|closed|healthy|unhealthy|deprecated|active|inactive)\b/i;
-
-const DESCRIPTIVE_PROSE_LINK_RE =
-  /\b(?:on|in|at|to|from|for|with|by|into|under|over|through|because|when|while|where|that|which|and|or|but|if|as|of|than)\b/i;
-
-function isValidDecisionValue(val: string, det?: string, hasNow?: string): boolean {
-  const trimmed = val.trim();
-  if (!trimmed) return false;
-  const words = trimmed.split(/\s+/);
-  if (words.length > 3) return false;
-  if (/^[a-z]{3,}ing\b/.test(trimmed)) return false;
-  if (DESCRIPTIVE_VALUE_PREFIX_RE.test(trimmed)) return false;
-  if (DESCRIPTIVE_PROSE_LINK_RE.test(trimmed)) return false;
-  if (det?.toLowerCase() === 'the' && !hasNow && words.length > 1) return false;
-  return true;
-}
-
-const PRIOR_QUERY_RE =
-  /\b(previous|previously|prior|prior to|before|earlier|former|formerly|replaced|original|originally|first|initial|initially|history|timeline|sequence|reverting)\b/i;
-
-const FIRST_DECISION_QUERY_RE =
-  /\b(original|originally|first|initial|initially)\b/i;
-
-const HISTORY_DECISION_QUERY_RE =
-  /\b(history|timeline|sequence)\b/i;
-
-const BEFORE_ANCHOR_RE =
-  /\b(?:before|prior to|reverting to)\s+(?:(?:switching|reverting|migrating|moving|changing|updating|falling back)\s+to\s+)?([a-z0-9._-]+(?:\s+[a-z0-9._-]+){0,2})/i;
-
-const GENERIC_ANCHORS = new Set([
-  'that', 'this', 'the', 'latest', 'last', 'recent', 'current',
-  'switching', 'migrating', 'moving', 'changing', 'updating', 'reverting', 'falling',
-]);
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function anchorMatchesText(anchor: string, text: string): boolean {
-  const pat = new RegExp(
-    `(?<![a-z0-9_-])(?<!\\d\\.)${escapeRegExp(anchor)}(?![a-z0-9_-])(?!\\.[a-z0-9])`,
-    'i',
-  );
-  return pat.test(text);
-}
-
-export function extractDecisionParts(text: string): { subject: string; value: string } | null {
-  const trimmed = text.trim();
-  if (!trimmed) return null;
-  for (const pat of REV_PATTERNS) {
-    const match = pat.exec(trimmed);
-    if (match?.groups?.subj) {
-      const value = (match.groups.val ?? '').trim();
-      if (match.groups.det && !isValidDecisionValue(value, match.groups.det, match.groups.hasNow)) {
-        continue;
-      }
-      const subject = match.groups.subj
-        .trim()
-        .toLowerCase()
-        .replace(/^(?:the|our|my)\s+/, '')
-        .replace(/\s+/g, ' ');
-      if (subject) return { subject, value };
-    }
-  }
-  return null;
-}
-
-export function extractDecisionSubject(text: string): string | null {
-  return extractDecisionParts(text)?.subject ?? null;
-}
-
-export function isPriorDecisionQuery(query: string): boolean {
-  return PRIOR_QUERY_RE.test(query);
-}
-
-export function selectDecisionChainRows<T extends { text: string }>(
-  chain: readonly T[],
-  query: string,
-): T[] {
-  if (chain.length === 0) return [];
-  if (!isPriorDecisionQuery(query)) {
-    return chain.slice(-1);
-  }
-  const match = BEFORE_ANCHOR_RE.exec(query.toLowerCase());
-  if (match?.[1]) {
-    const rawWords = match[1]
-      .split(/\s+/)
-      .map(w => w.replace(/[?.!,]+$/, ''))
-      .filter(Boolean);
-    if (rawWords.length > 0 && !GENERIC_ANCHORS.has(rawWords[0]!)) {
-      const candidates: string[] = [];
-      for (let len = rawWords.length; len >= 1; len--) {
-        candidates.push(rawWords.slice(0, len).join(' '));
-      }
-      const valueTexts = chain.map(entry => extractDecisionParts(entry.text)?.value || entry.text);
-      for (const anchor of candidates) {
-        for (let idx = chain.length - 1; idx >= 1; idx--) {
-          if (anchorMatchesText(anchor, valueTexts[idx]!)) {
-            return [chain[idx - 1]!, chain[idx]!];
-          }
-        }
-        // If the anchor explicitly matches the very first revision value, there is no prior value.
-        if (anchorMatchesText(anchor, valueTexts[0]!)) {
-          return [];
-        }
-      }
-    }
-  }
-  if (HISTORY_DECISION_QUERY_RE.test(query)) {
-    return [...chain];
-  }
-  if (FIRST_DECISION_QUERY_RE.test(query)) {
-    return chain.slice(0, 1);
-  }
-  return chain.slice(-2);
-}
-
 export interface KeywordCandidateRow {
   id: number;
   title?: string | null;
@@ -343,53 +217,22 @@ export interface KeywordCandidateRow {
   fts_rank?: number;
 }
 
-export function observationPrimaryText(row: {
-  narrative?: string | null;
-  text?: string | null;
-  title?: string | null;
-}): string {
-  const narrative = typeof row.narrative === 'string' ? row.narrative.trim() : '';
-  if (narrative) return narrative;
-  const text = typeof row.text === 'string' ? row.text.trim() : '';
-  if (text) return text;
-  return typeof row.title === 'string' ? row.title.trim() : '';
+export interface TopicMatcher {
+  score(row: KeywordCandidateRow): number;
+  matches(row: KeywordCandidateRow): boolean;
 }
 
-export function subjectMatchesQueryTopic(
-  subject: string,
-  qTopicToks: readonly string[],
-  wsCommon: ReadonlySet<string>,
-): boolean {
-  const subjTokens = tokenizeTopicTerms(subject).filter(t => !wsCommon.has(t));
-  if (subjTokens.length === 0) return false;
-  const qSet = new Set(qTopicToks);
-  const qStems = new Set(qTopicToks.map(stemToken));
-  for (const st of subjTokens) {
-    const sStem = stemToken(st);
-    if (qSet.has(st) || qStems.has(sStem)) return true;
-    const siblings = CLUSTER_TERMS_BY_KEY.get(st) ?? CLUSTER_TERMS_BY_KEY.get(sStem);
-    if (siblings && qTopicToks.some(qt => siblings.has(qt) || siblings.has(stemToken(qt)))) {
-      return true;
-    }
+export function createTopicMatcher(qTopicToks: readonly string[]): TopicMatcher {
+  if (qTopicToks.length === 0) {
+    return { score: () => 0, matches: () => false };
   }
-  return false;
-}
-
-export function scoreAndFilterCandidates<T extends KeywordCandidateRow>(
-  rows: readonly T[],
-  qTopicToks: readonly string[],
-  options: { rankByRelevance: boolean },
-): T[] {
-  if (rows.length === 0 || qTopicToks.length === 0) return [];
   const qFolded = qTopicToks.map(foldDiacritics);
   const qStems = qFolded.map(stemToken);
   const qClusters = qFolded
     .map(qt => CLUSTER_TERMS_BY_KEY.get(qt) ?? CLUSTER_TERMS_BY_KEY.get(stemToken(qt)))
     .filter((set): set is Set<string> => set !== undefined);
 
-  const scored: Array<{ row: T; score: number; ftsIdx: number }> = [];
-  for (let idx = 0; idx < rows.length; idx++) {
-    const row = rows[idx]!;
+  const score = (row: KeywordCandidateRow): number => {
     const haystack = [row.title, row.subtitle, row.narrative, row.text, row.facts, row.concepts]
       .filter((v): v is string => typeof v === 'string' && v.length > 0)
       .join(' ');
@@ -419,26 +262,12 @@ export function scoreAndFilterCandidates<T extends KeywordCandidateRow>(
       }
     }
 
-    if (stemOv === 0 && conceptOv === 0) {
-      continue;
-    }
+    if (stemOv === 0 && conceptOv === 0) return 0;
+    return exactOv * 3 + stemOv * 2 + conceptOv * 1.25;
+  };
 
-    const absRank = typeof row.fts_rank === 'number' ? Math.abs(row.fts_rank) : 0;
-    const bm25Norm = absRank / (1 + absRank);
-    const exactCov = exactOv / qTopicToks.length;
-    const stemCov = stemOv / qTopicToks.length;
-    const conceptCov = conceptOv / qTopicToks.length;
-    const score = 0.30 * bm25Norm + 0.10 * exactCov + 0.45 * stemCov + 0.15 * conceptCov;
-    scored.push({ row, score: Number(score.toFixed(6)), ftsIdx: idx });
-  }
-
-  if (!options.rankByRelevance) {
-    return scored.map(item => item.row);
-  }
-
-  scored.sort((a, b) => {
-    if (b.score !== a.score) return b.score - a.score;
-    return a.ftsIdx - b.ftsIdx;
-  });
-  return scored.map(item => item.row);
+  return {
+    score,
+    matches: (row: KeywordCandidateRow) => score(row) > 0,
+  };
 }
