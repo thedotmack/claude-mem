@@ -412,6 +412,7 @@ async function assembleStream(opened: OpenedExchange, request: ChatCompletionReq
   let finishReason: string | undefined;
   let usage: Record<string, unknown> | undefined;
   let model: string | undefined;
+  let fallbackModel: string | undefined;
   let id: string | undefined;
   let sawDone = false;
 
@@ -440,8 +441,17 @@ async function assembleStream(opened: OpenedExchange, request: ChatCompletionReq
       if (chunk === null || typeof chunk !== 'object') continue;
 
       if (id === undefined && typeof chunk.id === 'string' && chunk.id) id = chunk.id;
-      if (model === undefined && typeof chunk.model === 'string' && chunk.model) model = chunk.model;
-      if (chunk.usage && typeof chunk.usage === 'object') usage = chunk.usage as Record<string, unknown>;
+      const chunkUsage = chunk.usage && typeof chunk.usage === 'object' ? chunk.usage as Record<string, unknown> : undefined;
+      if (chunkUsage) usage = chunkUsage;
+      const chunkModel = typeof chunk.model === 'string' && chunk.model ? chunk.model : undefined;
+      if (chunkModel) {
+        const carriesReply = (Array.isArray(chunk.choices) && chunk.choices.length > 0) || chunkUsage !== undefined;
+        if (carriesReply) {
+          if (model === undefined) model = chunkModel;
+        } else if (fallbackModel === undefined) {
+          fallbackModel = chunkModel;
+        }
+      }
 
       if (chunk.error) {
         const errorCode = chunk.error.code;
@@ -484,7 +494,7 @@ async function assembleStream(opened: OpenedExchange, request: ChatCompletionReq
     }
   } catch (streamError: unknown) {
     if (outputStarted || usage || paidSendOutcomeOf(streamError) === 'output_failure') {
-      request.onBilledFailure?.(usage, model);
+      request.onBilledFailure?.(usage, model ?? fallbackModel);
     }
     if (streamError instanceof ClassifiedProviderError) throw streamError;
     if (request.signal.aborted) throw streamError;
@@ -494,23 +504,24 @@ async function assembleStream(opened: OpenedExchange, request: ChatCompletionReq
   // A server that closes without `[DONE]` but after a finish_reason finished
   // its reply; one that closes before either broke off.
   if (!sawDone && finishReason === undefined) {
-    if (outputStarted || usage) request.onBilledFailure?.(usage, model);
+    if (outputStarted || usage) request.onBilledFailure?.(usage, model ?? fallbackModel);
     throw transportFailure(new Error('stream ended before the reply finished'), outputStarted, opened, request);
   }
 
   // Some OpenAI-compatible servers ignore stream_options.include_usage. The
   // reply is still good; token counts and cost are just unknown (never estimated).
+  const servedModel = model ?? fallbackModel;
   if (!usage && !endpointsWarnedForMissingStreamUsage.has(request.url)) {
     endpointsWarnedForMissingStreamUsage.add(request.url);
     logger.warn('SDK', `${request.label} streamed reply carried no usage chunk; token counts and cost for this endpoint are not recorded`, {
       url: request.url,
-      ...(model ? { model } : {}),
+      ...(servedModel ? { model: servedModel } : {}),
     });
   }
 
   return {
     ...(id ? { id } : {}),
-    ...(model ? { model } : {}),
+    ...(servedModel ? { model: servedModel } : {}),
     choices: [{
       message: { role: 'assistant', content },
       ...(finishReason ? { finish_reason: finishReason } : {}),
