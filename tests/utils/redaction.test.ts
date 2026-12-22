@@ -1396,6 +1396,9 @@ describe('credential-reader commands', () => {
     'kubectl -n prod get secrets -o yaml',
     '/usr/bin/security find-generic-password -s x -w',
     'pass show email/work',
+    'gh.exe auth token',
+    'kubectl get secret/db-creds -o yaml',
+    'kubectl get pods,secrets -o yaml',
   ];
   const ordinary = [
     'ls -la',
@@ -1408,6 +1411,7 @@ describe('credential-reader commands', () => {
     'op item list',
     'kubectl get pods -n prod',
     'kubectl describe secret db-creds',
+    'kubectl get pods -n secret-store',
     'bypass show me',
     'vault status',
   ];
@@ -1428,9 +1432,9 @@ describe('credential-reader commands', () => {
   });
 
   it('stays fast on a long chained command line', () => {
-    const command = `kubectl ${'x '.repeat(5000)}`;
     const start = performance.now();
-    isCredentialReaderCommand(command);
+    isCredentialReaderCommand(`kubectl ${'x '.repeat(5000)}`);
+    isCredentialReaderCommand('kubectl get '.repeat(1000));
     expect(performance.now() - start).toBeLessThan(200);
   });
 });
