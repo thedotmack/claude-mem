@@ -68,14 +68,60 @@ def save_settings(cfg):
         temp_name.unlink(missing_ok=True)
 
 
+def watch_lock_held():
+    lock_file = HOME / "watch.lock"
+    if not lock_file.is_file() or lock_file.is_symlink():
+        return False
+    try:
+        with lock_file.open("r+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            return False
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+
+
+def is_watcher_process(pid):
+    """Confirm pid belongs to this deepwiki watcher before signaling it."""
+    if not isinstance(pid, int) or pid <= 1:
+        return False
+    proc_cmd = Path(f"/proc/{pid}/cmdline")
+    if proc_cmd.is_file():
+        try:
+            argv = [
+                part
+                for part in proc_cmd.read_bytes().decode(errors="replace").split("\x00")
+                if part
+            ]
+            return "deepwiki" in argv and "watch" in argv
+        except OSError:
+            return False
+    try:
+        out = subprocess.check_output(
+            ["ps", "-o", "command=", "-p", str(pid)],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=2,
+        ).strip()
+    except (OSError, subprocess.SubprocessError):
+        return False
+    tokens = out.split()
+    return "deepwiki" in tokens and "watch" in tokens
+
+
 def watcher_pid():
     path = pid_path()
+    if not watch_lock_held():
+        path.unlink(missing_ok=True)
+        return None
     try:
         st = path.lstat()
         if path.is_symlink() or st.st_uid != os.getuid() or st.st_mode & 0o077:
             return None
         pid = int(path.read_text().strip())
-        if pid <= 1:
+        if pid <= 1 or not is_watcher_process(pid):
             return None
         os.kill(pid, 0)
         return pid
@@ -90,7 +136,8 @@ def stop_watcher():
             os.kill(pid, signal.SIGTERM)
         except OSError:
             pass
-    pid_path().unlink(missing_ok=True)
+    if not watch_lock_held():
+        pid_path().unlink(missing_ok=True)
 
 
 def launch_watcher():
@@ -218,12 +265,22 @@ def run_watch():
             with closing(db()) as c:
                 patterns = exclusions()
                 selected = enrolled_roots(c, cfg, patterns)
+
+                def refresh_tick():
+                    current = settings()
+                    if not current.get("folders"):
+                        return
+                    sync_workspace(current)
+                    updated = enrolled_roots(c, current, exclusions())
+                    selected.clear()
+                    selected.update(updated)
+
                 watch(
                     c,
                     selected,
                     active=lambda: settings().get("generation") == cfg.get("generation")
                     and settings().get("watch") is True,
-                    tick=lambda: sync_workspace(settings()),
+                    tick=refresh_tick,
                 )
         finally:
             pid_path().unlink(missing_ok=True)

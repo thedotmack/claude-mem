@@ -231,6 +231,145 @@ class LocalRepositoryPilotTests(unittest.TestCase):
             ),
         )
 
+    def test_removing_or_renaming_files_refreshes_cleanly_without_memories_table(self):
+        repo = self.root / "work" / "delete-check"
+        init_git(
+            repo,
+            {
+                "keep.py": "def keep_helper(): return 1\n",
+                "drop.py": "def vanished_widget(): return 2\n",
+                "old_name.py": "def renamed_helper(): return 3\n",
+            },
+        )
+        workspace.cli(["enable", str(repo), "--recall", "--no-watch"])
+        self.assertIn(
+            "drop.py",
+            workspace.build_packet(
+                {"cwd": str(repo), "prompt": "Where is vanished_widget?"}
+            ),
+        )
+        (repo / "drop.py").unlink()
+        (repo / "old_name.py").rename(repo / "new_name.py")
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            workspace.cli(["refresh"])
+        summary = json.loads(buf.getvalue())
+        self.assertEqual(summary, {"scanned": 1, "errors": 0})
+        with closing(indexer.db()) as c:
+            paths = {
+                p
+                for (p,) in c.execute(
+                    "select path from files where root=?", (str(repo),)
+                )
+            }
+        self.assertEqual(paths, {"keep.py", "new_name.py"})
+        self.assertEqual(
+            workspace.build_packet(
+                {"cwd": str(repo), "prompt": "Where is vanished_widget?"}
+            ),
+            "",
+        )
+        self.assertIn(
+            "new_name.py",
+            workspace.build_packet(
+                {"cwd": str(repo), "prompt": "Where is renamed_helper?"}
+            ),
+        )
+
+    def test_stale_or_unrelated_watcher_pid_is_never_signaled(self):
+        import fcntl
+
+        self.ri_home.mkdir(parents=True, exist_ok=True, mode=0o700)
+        pid_file = workspace.pid_path()
+        pid_file.write_text(f"{os.getpid()}\n", encoding="utf-8")
+        os.chmod(pid_file, 0o600)
+
+        with patch("workspace.os.kill") as mock_kill:
+            # No watcher holds watch.lock -> stale PID must be ignored and cleaned up
+            self.assertIsNone(workspace.watcher_pid())
+            workspace.stop_watcher()
+            mock_kill.assert_not_called()
+            self.assertFalse(pid_file.exists())
+
+            # Even if watch.lock is held, an unrelated process PID must never be signaled
+            pid_file.write_text(f"{os.getpid()}\n", encoding="utf-8")
+            os.chmod(pid_file, 0o600)
+            with (self.ri_home / "watch.lock").open("w") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.assertIsNone(workspace.watcher_pid())
+                workspace.stop_watcher()
+                mock_kill.assert_not_called()
+
+    def test_watcher_filters_ignored_paths_and_picks_up_new_checkouts_on_tick(self):
+        from types import SimpleNamespace
+
+        parent = self.root / "work"
+        repo_a = parent / "repo-a"
+        repo_b = parent / "repo-b"
+        init_git(repo_a, {"src/app.ts": "export function alphaTask() { return 1; }\n"})
+        selected = {str(repo_a)}
+        patterns = [str(repo_a / "private")]
+
+        # Ignored directories and excluded paths must not queue scans
+        for noisy in (
+            str(repo_a / "node_modules" / "pkg" / "index.js"),
+            str(repo_a / "build" / "bundle.js"),
+            str(repo_a / ".git" / "objects" / "ab" / "1234"),
+            str(repo_a / "private" / "secret.ts"),
+        ):
+            ev = SimpleNamespace(
+                event_type="modified", is_directory=False, src_path=noisy, dest_path=""
+            )
+            self.assertEqual(main.relevant_watch_roots(ev, selected, patterns), [])
+
+        # Directory modified events must not queue scans
+        dir_ev = SimpleNamespace(
+            event_type="modified",
+            is_directory=True,
+            src_path=str(repo_a / "src"),
+            dest_path="",
+        )
+        self.assertEqual(main.relevant_watch_roots(dir_ev, selected, patterns), [])
+
+        # Eligible source edits and .git/HEAD updates DO queue scans
+        for valid in (str(repo_a / "src" / "app.ts"), str(repo_a / ".git" / "HEAD")):
+            ev = SimpleNamespace(
+                event_type="modified", is_directory=False, src_path=valid, dest_path=""
+            )
+            self.assertEqual(
+                main.relevant_watch_roots(ev, selected, patterns), [str(repo_a)]
+            )
+
+        # Newly created checkouts discovered during periodic tick join `selected`
+        workspace.cli(["enable", str(parent), "--recall", "--no-watch"])
+        cfg = workspace.settings()
+        cfg["watch"] = True
+        workspace.save_settings(cfg)
+
+        captured = {}
+
+        def fake_watch(c, sel, active=None, refresh_root=None, tick=None):
+            captured["before"] = set(sel)
+            init_git(
+                repo_b, {"src/beta.ts": "export function betaTask() { return 2; }\n"}
+            )
+            tick()
+            captured["after"] = set(sel)
+
+        with patch("workspace.watch", side_effect=fake_watch):
+            workspace.run_watch()
+
+        self.assertIn(str(repo_a), captured["before"])
+        self.assertNotIn(str(repo_b), captured["before"])
+        self.assertIn(str(repo_b), captured["after"])
+        self.assertIn(
+            "src/beta.ts",
+            workspace.build_packet(
+                {"cwd": str(repo_b), "prompt": "Where is betaTask?"},
+                require_opt_in=False,
+            ),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

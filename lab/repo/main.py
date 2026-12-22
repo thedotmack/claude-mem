@@ -13,7 +13,14 @@ if __name__ == "__main__":
 
 from indexer import HOME, batch, db, prune_postings, scan
 from recall import Index, compact, overview
-from scope import denied, discover, exclusions, priority_allowed, recall_paused
+from scope import (
+    denied,
+    discover,
+    eligible,
+    exclusions,
+    priority_allowed,
+    recall_paused,
+)
 
 
 def forget(c, root):
@@ -60,32 +67,71 @@ def install(c, dirs):
         )
 
 
+def relevant_watch_roots(event, selected, patterns=()):
+    """Return enrolled roots that have an eligible, non-excluded change."""
+    if getattr(event, "event_type", None) not in (
+        "created",
+        "deleted",
+        "modified",
+        "moved",
+    ):
+        return []
+    if getattr(event, "is_directory", False) and event.event_type == "modified":
+        return []
+    ordered = sorted(selected, key=len, reverse=True)
+    hits = []
+    for raw in (getattr(event, "src_path", ""), getattr(event, "dest_path", "")):
+        if not raw:
+            continue
+        root = next(
+            (r for r in ordered if raw == r or raw.startswith(r + os.sep)),
+            None,
+        )
+        if not root or root in hits:
+            continue
+        try:
+            rel = Path(raw).relative_to(root)
+        except ValueError:
+            continue
+        rel_str = rel.as_posix()
+        if not (
+            eligible(rel)
+            or rel_str in (".git/HEAD", ".git/index", ".gitignore")
+            or rel_str.startswith(".git/refs/")
+        ):
+            continue
+        if patterns and denied(Path(raw), patterns):
+            continue
+        hits.append(root)
+    return hits
+
+
 def watch(c, selected, active=lambda: True, refresh_root=None, tick=None):
     from watchdog.events import FileSystemEventHandler
     from watchdog.observers import Observer
 
     events = queue.SimpleQueue()
-    observing = set()
+    watches = {}
+    patterns = exclusions()
 
     class Changed(FileSystemEventHandler):
         def on_any_event(self, event):
-            path = getattr(event, "src_path", "")
-            if not path:
-                return
-            for root in list(selected):
-                if path == root or path.startswith(root + os.sep):
-                    events.put(root)
-                    return
+            for root in relevant_watch_roots(event, selected, patterns):
+                events.put(root)
 
     observer = Observer()
     handler = Changed()
 
     def attach_roots():
-        for root in sorted(selected - observing):
+        for root in sorted(set(watches) - selected):
+            try:
+                observer.unschedule(watches.pop(root))
+            except (OSError, KeyError):
+                watches.pop(root, None)
+        for root in sorted(selected - set(watches)):
             if Path(root).is_dir():
                 try:
-                    observer.schedule(handler, root, recursive=True)
-                    observing.add(root)
+                    watches[root] = observer.schedule(handler, root, recursive=True)
                 except OSError:
                     pass
 
@@ -97,6 +143,7 @@ def watch(c, selected, active=lambda: True, refresh_root=None, tick=None):
             dirty = set()
             try:
                 dirty.add(events.get(timeout=1.0))
+                time.sleep(0.4)
                 while True:
                     dirty.add(events.get_nowait())
             except queue.Empty:
@@ -111,9 +158,11 @@ def watch(c, selected, active=lambda: True, refresh_root=None, tick=None):
                         refresh_root(root)
                     else:
                         scan(c, root)
+                attach_roots()
             now = time.monotonic()
             if tick and now - last_tick >= 120:
                 last_tick = now
+                patterns = exclusions()
                 tick()
                 attach_roots()
     finally:

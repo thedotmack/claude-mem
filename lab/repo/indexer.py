@@ -350,12 +350,12 @@ def scan(c, root, *, fingerprints=False, on_change=None):
                 )
             except (OSError, RuntimeError):
                 continue
-        for path in old.keys() - paths:
+        removed = old.keys() - paths
+        for path in removed:
             c.execute("delete from files where root=? and path=?", (key, path))
-            c.execute("delete from memories where root=? and path=?", (key, path))
+        if removed:
+            prune_postings(c)
         if rescope:
-            if old.keys() - paths:
-                prune_postings(c)
             c.execute("insert or replace into scan_scope values(?,?)", (key, policy))
         refresh = (
             rescope
