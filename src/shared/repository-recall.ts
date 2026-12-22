@@ -44,10 +44,222 @@ function enrollment(home: string) {
     if (!st.isFile() || st.uid !== process.getuid?.() || (st.mode & 0o077) || st.size > 65536) return;
     const { runner, recall, watch, capabilities } = JSON.parse(readFileSync(path, 'utf8'));
     if (typeof runner === 'string' && isAbsolute(runner)) {
-      const traceSupported = Array.isArray(capabilities) && capabilities.includes('trace');
-      return { runner, recall: recall === true, watch: watch === true, traceSupported };
+      const caps = Array.isArray(capabilities) ? capabilities : [];
+      const traceSupported = caps.includes('trace');
+      const uiSupported = caps.includes('ui');
+      return { runner, recall: recall === true, watch: watch === true, traceSupported, uiSupported };
     }
   } catch { /* No enrolled workspace. */ }
+}
+
+export type RepoIndexDecision = {
+  id: number;
+  path: string;
+  kind: 'decision' | 'success' | 'failure';
+  approach: string;
+  reason: string;
+  evidence: string;
+  share: boolean;
+  date: string | null;
+  status: 'current' | 'changed' | 'superseded' | 'removed';
+};
+
+export type RepoIndexCheckoutState = {
+  root: string;
+  name: string;
+  fileCount: number;
+  files: string[];
+  decisionCount?: number;
+  decisionsTruncated?: boolean;
+  decisions: RepoIndexDecision[];
+};
+
+export type RepoIndexState = {
+  enabled: boolean;
+  supported: boolean;
+  upgradeRequired: boolean;
+  folders: string[];
+  recall: boolean;
+  paused: boolean;
+  watch: boolean;
+  watcherRunning: boolean;
+  capabilities: string[];
+  checkouts: RepoIndexCheckoutState[];
+};
+
+export type RepoIndexStateResult =
+  | { ok: true; state: RepoIndexState }
+  | { ok: false; error: string };
+
+export async function readRepoIndexState(home = homedir()): Promise<RepoIndexStateResult> {
+  const paused = repoRecallPausedOrDisabled();
+  if (process.platform === 'win32') {
+    return {
+      ok: true,
+      state: {
+        enabled: false, supported: false, upgradeRequired: false, folders: [],
+        recall: false, paused, watch: false, watcherRunning: false, capabilities: [], checkouts: [],
+      },
+    };
+  }
+  const cfg = enrollment(home);
+  if (!cfg) {
+    return {
+      ok: true,
+      state: {
+        enabled: false, supported: true, upgradeRequired: false, folders: [],
+        recall: false, paused, watch: false, watcherRunning: false, capabilities: [], checkouts: [],
+      },
+    };
+  }
+  if (!cfg.uiSupported) {
+    return {
+      ok: true,
+      state: {
+        enabled: true, supported: false, upgradeRequired: true, folders: [],
+        recall: cfg.recall, paused, watch: cfg.watch, watcherRunning: false, capabilities: [], checkouts: [],
+      },
+    };
+  }
+  return new Promise((resolve) => {
+    try {
+      execFile(cfg.runner, ['repo-index', 'state'], {
+        cwd: home,
+        timeout: 4000,
+        maxBuffer: 2 * 1024 * 1024,
+        killSignal: 'SIGKILL',
+        env: sanitizeEnv({
+          ...process.env,
+          HOME: home,
+          CMEM_REPO_HOME: join(home, '.claude-mem-lab', 'ri'),
+          CLAUDE_MEM_DATA_DIR: paths.dataDir(),
+        }),
+      }, (err, stdout) => {
+        if (err) {
+          return resolve({ ok: false, error: 'Could not read local repository index state.' });
+        }
+        try {
+          const parsed = JSON.parse(stdout);
+          if (parsed && typeof parsed === 'object' && Array.isArray(parsed.checkouts)) {
+            return resolve({
+              ok: true,
+              state: {
+                enabled: Boolean(parsed.enabled),
+                supported: true,
+                upgradeRequired: false,
+                folders: Array.isArray(parsed.folders) ? parsed.folders : [],
+                recall: parsed.recall === true,
+                paused: parsed.paused === true || paused,
+                watch: parsed.watch === true,
+                watcherRunning: parsed.watcherRunning === true,
+                capabilities: Array.isArray(parsed.capabilities) ? parsed.capabilities : [],
+                checkouts: parsed.checkouts,
+              },
+            });
+          }
+        } catch { /* fall through */ }
+        resolve({ ok: false, error: 'Local repository index returned an invalid state response.' });
+      });
+    } catch {
+      resolve({ ok: false, error: 'Could not start the local repository index runner.' });
+    }
+  });
+}
+
+export async function saveRepoIndexDecision(
+  request: {
+    root: string;
+    path: string;
+    approach: string;
+    reason: string;
+    evidence: string;
+    kind?: 'decision' | 'success' | 'failure';
+    share?: boolean;
+  },
+  home = homedir(),
+): Promise<{ ok: true; id: number; root: string; path: string; kind: string; share: boolean; status: string } | { ok: false; error: string }> {
+  const cfg = enrollment(home);
+  if (!cfg) return { ok: false, error: 'No local repository index is enrolled yet.' };
+  if (!cfg.uiSupported) {
+    return { ok: false, error: 'Re-run `npx claude-mem repo-index setup` to upgrade the local runner first.' };
+  }
+  return new Promise((resolve) => {
+    const fallback = { ok: false as const, error: 'Could not save decision right now.' };
+    try {
+      const child = execFile(cfg.runner, ['repo-index', 'decision', '--json-request'], {
+        cwd: home,
+        timeout: 4000,
+        maxBuffer: 32768,
+        killSignal: 'SIGKILL',
+        env: sanitizeEnv({
+          ...process.env,
+          HOME: home,
+          CMEM_REPO_HOME: join(home, '.claude-mem-lab', 'ri'),
+          CLAUDE_MEM_DATA_DIR: paths.dataDir(),
+        }),
+      }, (err, stdout) => {
+        if (err) return resolve(fallback);
+        try {
+          const parsed = JSON.parse(stdout);
+          if (parsed && parsed.ok === true && typeof parsed.id === 'number') {
+            return resolve(parsed);
+          }
+          if (parsed && typeof parsed.error === 'string') {
+            return resolve({ ok: false, error: parsed.error });
+          }
+        } catch { /* fall through */ }
+        resolve(fallback);
+      });
+      child.stdin?.on('error', () => resolve(fallback));
+      child.stdin?.end(JSON.stringify(request));
+    } catch {
+      resolve(fallback);
+    }
+  });
+}
+
+export async function previewRepoIndexRecall(
+  request: { root: string; prompt: string },
+  home = homedir(),
+): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
+  const cfg = enrollment(home);
+  if (!cfg) return { ok: false, error: 'No local repository index is enrolled yet.' };
+  if (!cfg.uiSupported) {
+    return { ok: false, error: 'Re-run `npx claude-mem repo-index setup` to upgrade the local runner first.' };
+  }
+  return new Promise((resolve) => {
+    const fallback = { ok: false as const, error: 'Could not preview local recall right now.' };
+    try {
+      const child = execFile(cfg.runner, ['repo-index', 'preview', '--json-request'], {
+        cwd: home,
+        timeout: 4000,
+        maxBuffer: 16384,
+        killSignal: 'SIGKILL',
+        env: sanitizeEnv({
+          ...process.env,
+          HOME: home,
+          CMEM_REPO_HOME: join(home, '.claude-mem-lab', 'ri'),
+          CLAUDE_MEM_DATA_DIR: paths.dataDir(),
+        }),
+      }, (err, stdout) => {
+        if (err) return resolve(fallback);
+        try {
+          const parsed = JSON.parse(stdout);
+          if (parsed && parsed.ok === true && typeof parsed.text === 'string') {
+            return resolve({ ok: true, text: parsed.text });
+          }
+          if (parsed && typeof parsed.error === 'string') {
+            return resolve({ ok: false, error: parsed.error });
+          }
+        } catch { /* fall through */ }
+        resolve(fallback);
+      });
+      child.stdin?.on('error', () => resolve(fallback));
+      child.stdin?.end(JSON.stringify(request));
+    } catch {
+      resolve(fallback);
+    }
+  });
 }
 
 export function workspaceRunner(home = homedir()): string | undefined {

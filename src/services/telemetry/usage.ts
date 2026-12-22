@@ -225,6 +225,8 @@ export function workerFeature(method: string, path: string): string | null {
   if (verb === 'POST' && route === '/api/memory/ingest') return 'memory_ingest';
   if (verb === 'POST' && route === '/api/import') return 'memory_import';
   if (verb === 'POST' && route === '/api/backup/run') return 'backup';
+  if (verb === 'POST' && route === '/api/repo-index/decisions') return 'repo_index_decision';
+  if (verb === 'POST' && route === '/api/repo-index/preview') return 'repo_index_preview';
   if (verb === 'POST' && route === '/api/dedup/scan') return 'dedup_scan';
   if (verb === 'POST' && /^\/api\/dedup\/candidates\/[^/]+\/resolve$/.test(route)) return 'dedup_resolve';
   if (verb === 'POST' && route === '/api/projects/merge') return 'project_merge';
