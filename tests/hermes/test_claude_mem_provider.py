@@ -929,7 +929,8 @@ class ManifestTests(unittest.TestCase):
         self.assertIn("settings.json", disclosure)
         self.assertIn("git rev-parse", disclosure)
         self.assertIn("not set `memory.provider`", disclosure)
-        self.assertIn("claude-mem@17.18.1 start", disclosure)
+        self.assertIn("claude-mem@17.18.1\n", disclosure)
+        self.assertIn("worker-service.cjs start", disclosure)
         self.assertIn("telemetry disable", disclosure)
         self.assertIn("CLAUDE_MEM_HERMES_SHARE_PROFILES", disclosure)
 

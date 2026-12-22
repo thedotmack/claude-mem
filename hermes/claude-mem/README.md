@@ -1,7 +1,7 @@
 # claude-mem memory for Hermes Agent
 
-A Hermes memory provider. Hermes and your other coding agents share one claude-mem
-memory per project.
+A Hermes memory provider that keeps claude-mem notes per project and per Hermes
+profile. Sharing them with your other coding agents is a setting.
 
 ## What it does
 
@@ -9,7 +9,7 @@ memory per project.
 |---|---|---|
 | `on_turn_start` | `POST /api/sessions/init` | Records each user prompt, in order |
 | `post_tool_call` hook | `POST /api/sessions/observations` | Records each tool call after its prompt |
-| `prefetch(query)` | `POST /api/context/semantic` | Notes that match this prompt, from every agent in the project |
+| `prefetch(query)` | `POST /api/context/semantic` | Notes that match this prompt, from this profile's work in the project |
 | `system_prompt_block()` | `GET /api/context/inject` | The project's recent work, once at session start |
 | `on_memory_write` (add/replace) | `POST /api/memory/save` | Hermes's own memory notes become claude-mem notes |
 | `on_session_end` / `on_session_switch` | `POST /api/sessions/summarize` | Closes the session with its last answer |
