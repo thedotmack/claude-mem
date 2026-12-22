@@ -95,6 +95,25 @@ describe('resolveWorkStateClose', () => {
     expect(allClosed).toHaveLength(1);
   });
 
+  it('accepts any row id carrying the task name, so ids shown before a sync keep closing the item', () => {
+    const history = [
+      entry(project, { task: 'Fix login bug', status: 'doing' }, 9),
+      entry(project, { task: 'Fix login bug', note: 'first seen by the read' }, 12),
+      entry(project, { task: 'prepare release', status: 'todo' }, 13),
+    ];
+    const byFirst = resolveWorkStateClose(history, project, LIST, { [WORK_STATE_CLOSE_TASK_ID_FIELD]: 9 });
+    expect(byFirst).toEqual({ kind: 'ok', fields: { task: 'Fix login bug', status: 'done' } });
+    const byLaterDuplicate = resolveWorkStateClose(history, project, LIST, { [WORK_STATE_CLOSE_TASK_ID_FIELD]: 12, status: 'dropped' });
+    expect(byLaterDuplicate).toEqual({ kind: 'ok', fields: { task: 'Fix login bug', status: 'dropped' } });
+    // A sync replay inserting an older same-name write must not retire the id a read already showed.
+    const afterSync = [
+      entry(project, { task: 'Fix login bug', status: 'doing' }, 5),
+      entry(project, { task: 'Fix login bug', note: 'first seen by the read' }, 12),
+    ];
+    const previouslyShown = resolveWorkStateClose(afterSync, project, LIST, { [WORK_STATE_CLOSE_TASK_ID_FIELD]: 12 });
+    expect(previouslyShown).toEqual({ kind: 'ok', fields: { task: 'Fix login bug', status: 'done' } });
+  });
+
   it('keeps an adopted sibling project and its history out of the resolution', () => {
     // The name only exists in the adopted project's scope: refused here, with nothing open to name.
     const adopted = resolveWorkStateClose(

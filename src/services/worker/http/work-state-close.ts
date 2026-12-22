@@ -21,7 +21,7 @@ export const MAX_REFUSED_CLOSE_CANDIDATES = 5;
 export interface OpenWorkStateTask {
   /** The task string exactly as the fold keys it — what a close must re-emit verbatim. */
   name: string;
-  /** The creating write's row id, the item's stable handle. */
+  /** A row id naming this item (the first seen); any row id carrying the same task string is accepted too. */
   id: number;
 }
 
@@ -44,6 +44,7 @@ export function resolveWorkStateClose(entries: WorkStateEntry[], scopeProject: s
   // First-seen order and first id, as the fold keys them; latest status with a status key, as the write guard reads it.
   const nameOrder: string[] = [];
   const firstIdByName = new Map<string, number>();
+  const nameById = new Map<number, string>();
   const latestStatusByName = new Map<string, WorkStateFields[string]>();
   for (const entry of scopedEntries) {
     const taskName = entry.fields.task;
@@ -53,6 +54,10 @@ export function resolveWorkStateClose(entries: WorkStateEntry[], scopeProject: s
       firstIdByName.set(name, entry.id);
       nameOrder.push(name);
     }
+    // Every row id carrying the name may target it: a sync pull can insert older
+    // same-name writes after an id was shown, and an id a read already displayed
+    // must keep closing that item instead of turning into an unknown-id refusal.
+    nameById.set(entry.id, name);
     if (Object.hasOwn(entry.fields, 'status')) latestStatusByName.set(name, entry.fields.status);
   }
   const open: OpenWorkStateTask[] = nameOrder
@@ -66,7 +71,7 @@ export function resolveWorkStateClose(entries: WorkStateEntry[], scopeProject: s
     if (typeof closeId !== 'number' || !Number.isSafeInteger(closeId) || closeId < 1) {
       return { kind: 'refusal', status: 400, reason: `${WORK_STATE_CLOSE_TASK_ID_FIELD} must be a positive integer row id from work_state_read.` };
     }
-    const targetName = nameOrder.find(name => firstIdByName.get(name) === closeId);
+    const targetName = nameById.get(closeId);
     if (targetName === undefined) {
       return {
         kind: 'refusal',

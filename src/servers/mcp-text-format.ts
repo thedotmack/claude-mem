@@ -419,9 +419,12 @@ export function workerFailureText(message: string): string {
   if (!match) return 'The worker could not complete this request. Retry after checking the worker connection.';
   // Work-state guards answer in plain text, not JSON. Relay only that fixed
   // prefix's first line, bounded: no error object, filter or response metadata.
+  // The bound is wide enough for a whole work-state close refusal (up to five
+  // named open items with their ids plus the retry advice — the caller's only
+  // recovery path), while arbitrary longer bodies still truncate.
   if (match[2].startsWith('Not saved: ')) {
     const refusal = match[2].split(/[\r\n]/, 1)[0];
-    return `Worker request failed (HTTP ${match[1]}).\n${line(refusal, '', 200)}`;
+    return `Worker request failed (HTTP ${match[1]}).\n${line(refusal, '', 800)}`;
   }
   const payload = record(parseStored(match[2]));
   const details = [payload.error, payload.fix].filter((value): value is string => typeof value === 'string')

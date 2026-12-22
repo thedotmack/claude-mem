@@ -122,6 +122,13 @@ export class WorkStateRoutes extends BaseRouteHandler {
         return;
       }
       effectiveFields = resolution.fields;
+      // Resolution swaps the directive for the target item's full task string and may add a
+      // closing status, so the effective map can outgrow the size the incoming map passed;
+      // hold resolved writes to the same saved-fields bound the schema enforces.
+      if (JSON.stringify(effectiveFields).length > MAX_WORK_STATE_FIELDS_JSON_CHARS) {
+        res.status(400).send(`Not saved: fields must be at most ${MAX_WORK_STATE_FIELDS_JSON_CHARS} characters as JSON.`);
+        return;
+      }
     }
 
     // Goals rows are validated, not blocked: save_goals.py writes them here. An item of a kind My Work cannot read

@@ -227,8 +227,18 @@ describe('purpose-specific model responses', () => {
     const detail = relayed.split('\n')[1];
     expect(relayed).toStartWith('Worker request failed (HTTP 409).');
     expect(detail).toStartWith('Not saved: Read its current state and retry.');
-    expect(detail.length).toBeLessThanOrEqual(200);
+    expect(detail.length).toBeLessThanOrEqual(800);
     expect(detail).not.toContain('\n');
+    // A work-state close refusal names the open items with their ids — the caller's
+    // only recovery path — so the bound must carry it whole (PR #7689 review).
+    const closeRefusal = workerFailureText('Worker API error (409): Not saved: "fixed the login bug" has never been a task in "release", so this close would save a duplicate instead of closing anything. Open items: "Fix login bug" (id=2), "prepare release" (id=4). Copy one of those task strings exactly, or pass its id as close_task_id.');
+    const closeDetail = closeRefusal.split('\n')[1];
+    expect(closeDetail).toContain('"Fix login bug" (id=2)');
+    expect(closeDetail).toContain('"prepare release" (id=4)');
+    expect(closeDetail).toContain('pass its id as close_task_id');
+    // Arbitrary longer bodies still truncate instead of relaying wholesale.
+    const long = workerFailureText(`Worker API error (409): Not saved: ${'x'.repeat(900)}`);
+    expect(long.split('\n')[1]).toHaveLength(800);
 
     const secondLine = workerFailureText('Worker API error (409): Not saved: first line\n{"secret":"PRIVATE_METADATA"}');
     expect(secondLine).toContain('Not saved: first line');

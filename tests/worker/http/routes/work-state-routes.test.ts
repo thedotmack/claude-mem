@@ -3,7 +3,7 @@
 // reads every key the checkout reads. These are what the work_state_write and
 // work_state_read MCP tools call with the session's cwd.
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -214,6 +214,9 @@ describe('native work-state write guard', () => {
   });
 
   it('fails closed for crashed, malformed, empty and oversized command output without exposing it', async () => {
+    // The seeded task is what the close targets, so every refusal below comes from the
+    // guard itself rather than the unknown-name refusal that never reaches the guard.
+    store.appendWorkStateEntry({ project, listName: 'guarded', fields: { task: 'finish', status: 'doing' } });
     for (const script of [
       'console.log(JSON.stringify({ allowed: true })); process.stderr.write("private diagnostic"); process.exit(1);',
       'process.stdout.write("private diagnostic");',
@@ -224,17 +227,22 @@ describe('native work-state write guard', () => {
     ]) {
       guard(script);
       const refused = await write({ cwd: checkout, list: 'guarded', fields: { task: 'finish', status: 'done' } });
+      const refusalText = await refused.text();
       expect(refused.status).toBe(409);
-      expect(await refused.text()).not.toContain('private diagnostic');
+      expect(refusalText).toContain('The work-state write check did not complete.');
+      expect(refusalText).not.toContain('private diagnostic');
     }
-    expect(store.getWorkStateEntries([project], 'guarded')).toEqual([]);
+    expect(store.getWorkStateEntries([project], 'guarded')).toHaveLength(1);
   });
 
   it('bounds a check that does not finish, even after it prints an approval', async () => {
     guard('console.log(JSON.stringify({ allowed: true })); setInterval(() => {}, 1000);');
+    // Seeded so the timeout refusal comes from the guard, not the unknown-name check.
+    store.appendWorkStateEntry({ project, listName: 'guarded', fields: { task: 'finish', status: 'doing' } });
     const refused = await write({ cwd: checkout, list: 'guarded', fields: { task: 'finish', status: 'done' } });
     expect(refused.status).toBe(409);
-    expect(store.getWorkStateEntries([project], 'guarded')).toEqual([]);
+    expect(await refused.text()).toContain('The work-state write check did not complete.');
+    expect(store.getWorkStateEntries([project], 'guarded')).toHaveLength(1);
   });
 
   it('does not approve when the child exits before accepting its complete input', async () => {
@@ -247,8 +255,11 @@ describe('native work-state write guard', () => {
 
   it.skipIf(process.platform === 'win32')('does not silently disable a configured check when its symlink target disappears', async () => {
     symlinkSync(join(checkout, 'missing-config.json'), join(checkout, 'write-guard.json'));
-    expect((await write({ cwd: checkout, list: 'guarded', fields: { task: 'finish', status: 'done' } })).status).toBe(409);
-    expect(store.getWorkStateEntries([project], 'guarded')).toEqual([]);
+    store.appendWorkStateEntry({ project, listName: 'guarded', fields: { task: 'finish', status: 'doing' } });
+    const unlinked = await write({ cwd: checkout, list: 'guarded', fields: { task: 'finish', status: 'done' } });
+    expect(unlinked.status).toBe(409);
+    expect(await unlinked.text()).toContain('Repair the local work-state write guard configuration');
+    expect(store.getWorkStateEntries([project], 'guarded')).toHaveLength(1);
   });
 
   it('checks configured project names with the same ASCII case folding as storage', async () => {
@@ -257,8 +268,11 @@ describe('native work-state write guard', () => {
     writeFileSync(join(checkout, 'write-guard.json'), JSON.stringify({
       version: 1, scopes: [{ project: project.toUpperCase(), list: 'guarded' }], command: [process.execPath, command],
     }));
-    expect((await write({ cwd: checkout, list: 'guarded', fields: { task: 'finish', status: 'done' } })).status).toBe(409);
-    expect(store.getWorkStateEntries([project], 'guarded')).toEqual([]);
+    store.appendWorkStateEntry({ project, listName: 'guarded', fields: { task: 'finish', status: 'doing' } });
+    const folded = await write({ cwd: checkout, list: 'guarded', fields: { task: 'finish', status: 'done' } });
+    expect(folded.status).toBe(409);
+    expect(await folded.text()).toContain('Missing proof.');
+    expect(store.getWorkStateEntries([project], 'guarded')).toHaveLength(1);
   });
 
   for (const sameTask of [true, false]) {
@@ -293,16 +307,43 @@ describe('native work-state write guard', () => {
     writeFileSync(join(checkout, 'write-guard.json'), JSON.stringify({
       version: 1, scopes: [{ project, list: 'guarded' }], command: [join(checkout, 'missing')],
     }));
-    expect((await write({ cwd: checkout, list: 'guarded', fields: { task: 'finish', status: 'done' } })).status).toBe(409);
-    expect(store.getWorkStateEntries([project], 'guarded')).toEqual([]);
+    store.appendWorkStateEntry({ project, listName: 'guarded', fields: { task: 'finish', status: 'doing' } });
+    const missingExe = await write({ cwd: checkout, list: 'guarded', fields: { task: 'finish', status: 'done' } });
+    expect(missingExe.status).toBe(409);
+    expect(await missingExe.text()).toContain('The work-state write check did not complete.');
+    expect(store.getWorkStateEntries([project], 'guarded')).toHaveLength(1);
   });
 
   it('refuses writes when an installed guard configuration is unreadable as a valid contract', async () => {
+    store.appendWorkStateEntry({ project, listName: 'guarded', fields: { task: 'finish', status: 'doing' } });
     for (const value of ['not JSON', '{}', '{"version":1,"scopes":[],"command":["relative-command"]}']) {
       writeFileSync(join(checkout, 'write-guard.json'), value);
-      expect((await write({ cwd: checkout, list: 'guarded', fields: { task: 'finish', status: 'done' } })).status).toBe(409);
+      const invalid = await write({ cwd: checkout, list: 'guarded', fields: { task: 'finish', status: 'done' } });
+      expect(invalid.status).toBe(409);
+      expect(await invalid.text()).toContain('Repair the local work-state write guard configuration');
     }
-    expect(store.getWorkStateEntries([project], 'guarded')).toEqual([]);
+    expect(store.getWorkStateEntries([project], 'guarded')).toHaveLength(1);
+  });
+
+  it('runs a configured guard on an id-based close with the resolved fields before saving', async () => {
+    const seen = join(checkout, 'seen.json');
+    guard(`
+      (async () => {
+        const fs = require('node:fs');
+        const input = JSON.parse(fs.readFileSync(0, 'utf8'));
+        fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ closing: input.closing, fields: input.fields }));
+        console.log(JSON.stringify({ allowed: false, reason: "Denied on purpose." }));
+      })();
+    `);
+    store.appendWorkStateEntry({ project, listName: 'guarded', fields: { task: 'finish', status: 'doing' } });
+    const id = store.getWorkStateEntries([project], 'guarded')[0].id;
+    const refused = await write({ cwd: checkout, list: 'guarded', fields: { close_task_id: id } });
+    expect(refused.status).toBe(409);
+    expect(await refused.text()).toContain('Denied on purpose.');
+    const seenInput = JSON.parse(readFileSync(seen, 'utf8')) as { closing: boolean; fields: Record<string, unknown> };
+    expect(seenInput.closing).toBe(true);
+    expect(seenInput.fields).toEqual({ task: 'finish', status: 'done' });
+    expect(store.getWorkStateEntries([project], 'guarded')).toHaveLength(1);
   });
 });
 
@@ -501,6 +542,16 @@ describe('WorkStateRoutes', () => {
     expect(unknownClose.status).toBe(409);
     expect(await unknownClose.text()).toContain('Not saved: "close out the whole thing" has never been a task in "release"');
     expect(store.getWorkStateEntries([project])).toHaveLength(1);
+  });
+
+  it('holds an id-resolved write to the same saved-fields limit as the incoming map', async () => {
+    store.appendWorkStateEntry({ project, listName: 'release', fields: { task: 'x'.repeat(1900), status: 'todo' } });
+    const id = store.getWorkStateEntries([project], 'release')[0].id;
+    // The incoming map passes the schema check, but resolution adds the 1900-character task name.
+    const response = await write({ cwd: checkout, list: 'release', fields: { close_task_id: id, note: 'y'.repeat(1800) } });
+    expect(response.status).toBe(400);
+    expect(await response.text()).toContain(`at most ${MAX_WORK_STATE_FIELDS_JSON_CHARS} characters`);
+    expect(store.getWorkStateEntries([project], 'release')).toHaveLength(1);
   });
 
   it('keeps the answer to a write within the SessionStart section limit', async () => {
