@@ -411,7 +411,7 @@ export const setupZh: Record<string, string> = {
   // Checkout's device code, shown while the checkout waits
   'Your device code': '您的设备代码',
   'Copy code': '复制代码',
-  'cmem.ai asks for this code after you start your free trial.': '开始免费试用后，cmem.ai 会要求您输入此代码。',
+  'Paste this code in the cmem.ai tab, then approve this device.': '将此代码粘贴到 cmem.ai 标签页中，然后批准此设备。',
   'cmem.ai asks for this code after checkout.': '结账后，cmem.ai 会要求您输入此代码。',
   'Code copied.': '代码已复制。',
   'Select and copy the code above.': '请选择并复制上方的代码。',

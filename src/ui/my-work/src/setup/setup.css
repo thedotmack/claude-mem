@@ -394,7 +394,7 @@
 .checkout-handoff .checkout-status { display: flex; align-items: center; gap: 10px; color: var(--ink); font-size: 17px; font-weight: 550; }
 .checkout-spinner { width: 20px; height: 20px; color: var(--violet); }
 .checkout-handoff .setup-error { margin: 6px 0 0; }
-/* The device code beside "Waiting for this device to connect…": large monospace, with Finish Setup's copy button look. */
+/* The live device code uses Finish Setup’s copy button. */
 .device-code { align-self: stretch; display: grid; gap: 8px; margin-top: 4px; }
 .checkout-handoff .device-code-label { color: var(--ink); font-size: 15px; font-weight: 600; }
 .device-code-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
@@ -532,6 +532,36 @@
 .handoff-agents a { display: inline-flex; align-items: center; min-height: 44px; text-decoration: underline; }
 .workspace-handoff .connection-copy code { white-space: normal; overflow-wrap: anywhere; font-family: inherit; }
 .workspace-card .setup-error, .step-workspace .setup-error { margin-top: 14px; }
+
+/* Keep billing and the device code side by side on a narrow desktop. On phones,
+   retain the billing summary first and keep the code close to it. */
+.trial-with-code .checkout-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+/* Keep the price readable where WebKit paints speckles over layered radial gradients. */
+.trial-with-code .checkout-receipt { background: linear-gradient(135deg, #e7efff, #f0f3ff 56%, #eeedff); }
+.trial-with-code .device-code-label { font-size: 21px; font-weight: 650; }
+.trial-with-code .device-code { margin-top: 0; gap: 12px; }
+@media (max-width: 900px) {
+  .trial-with-code .checkout-grid { gap: 14px; }
+  .trial-with-code .checkout-receipt { padding: 8px 18px 14px; }
+  .trial-with-code .checkout-handoff { padding: 18px; }
+  .trial-with-code .receipt .due dt, .trial-with-code .receipt .due dd { font-size: 21px; }
+  .trial-with-code .device-code-value { font-size: 24px; padding: 8px 12px; }
+}
+@media (max-width: 700px) {
+  .trial-with-code .checkout-grid { grid-template-columns: minmax(0, 1fr); }
+  .trial-with-code .receipt div { padding: 7px 0; }
+  .trial-with-code .checkout-notes, .trial-with-code .checkout-terms { margin-top: 8px; }
+  .trial-with-code .page-heading { margin-bottom: 14px; }
+}
+@media (max-width: 400px) {
+  .trial-with-code .checkout-receipt, .trial-with-code .checkout-handoff { padding: 10px 12px; }
+  .trial-with-code .receipt .due dt, .trial-with-code .receipt .due dd { font-size: 19px; line-height: 1.25; }
+  .trial-with-code .checkout-notes, .trial-with-code .receipt div { line-height: 1.35; }
+  .trial-with-code .device-code { gap: 8px; }
+  .trial-with-code .device-code-row { gap: 8px; }
+  .trial-with-code .device-code-value { padding: 8px 6px; font-size: 18px; letter-spacing: .02em; }
+  .trial-with-code .device-code-row .secondary { flex: 1 1 126px; padding: 6px; font-size: 14px; }
+}
 
 /* Tablet. */
 @media (max-width: 1100px) {

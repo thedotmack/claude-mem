@@ -376,7 +376,7 @@ export const setupJa: Record<string, string> = {
   'The other {count} were already there, or cmem.ai couldn’t read them.': '残りの{count}件は取り込み済みか、cmem.ai が読み取れませんでした。',
   'Your device code': '端末コード',
   'Copy code': 'コードをコピー',
-  'cmem.ai asks for this code after you start your free trial.': '無料体験を開始すると、cmem.ai でこのコードの入力を求められます。',
+  'Paste this code in the cmem.ai tab, then approve this device.': 'cmem.ai のタブにこのコードを貼り付けて、デバイスを承認してください。',
   'cmem.ai asks for this code after checkout.': '支払い手続きの後、cmem.ai でこのコードの入力を求められます。',
   'Code copied.': 'コードをコピーしました。',
   'Select and copy the code above.': '上のコードを選択してコピーしてください。',

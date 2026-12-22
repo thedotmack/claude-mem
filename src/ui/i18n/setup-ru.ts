@@ -407,7 +407,7 @@ export const setupRu: Record<string, string> = {
   // Checkout's device code, shown while the checkout waits
   'Your device code': 'Ваш код устройства',
   'Copy code': 'Скопировать код',
-  'cmem.ai asks for this code after you start your free trial.': 'cmem.ai запросит этот код после того, как вы начнёте бесплатный пробный период.',
+  'Paste this code in the cmem.ai tab, then approve this device.': 'Вставьте этот код на вкладке cmem.ai и подтвердите устройство.',
   'cmem.ai asks for this code after checkout.': 'cmem.ai запросит этот код после оформления.',
   'Code copied.': 'Код скопирован.',
   'Select and copy the code above.': 'Выделите и скопируйте код выше.',

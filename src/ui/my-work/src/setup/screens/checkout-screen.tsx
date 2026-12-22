@@ -57,12 +57,13 @@ const TRIAL_STATUS: Record<SetupCheckoutState, string | null> = {
  */
 function DeviceCode({ code, trial }: { code: string; trial: boolean }) {
   const { t } = useI18n()
+  const Label = trial ? 'h2' : 'p'
   return (
     <div className="device-code" role="group" aria-labelledby="device-code-label">
-      <p className="device-code-label" id="device-code-label">{t('Your device code')}</p>
+      <Label className="device-code-label" id="device-code-label">{t('Your device code')}</Label>
       <CopyText text={code} label={t('Copy code')} copiedStatus={t('Code copied.')} notCopiedStatus={t('Select and copy the code above.')}
         className="device-code-row" valueClassName="device-code-value" statusClassName="device-code-status">
-        <p className="device-code-hint">{t(trial ? 'cmem.ai asks for this code after you start your free trial.' : 'cmem.ai asks for this code after checkout.')}</p>
+        <p className="device-code-hint">{t(trial ? 'Paste this code in the cmem.ai tab, then approve this device.' : 'cmem.ai asks for this code after checkout.')}</p>
       </CopyText>
     </div>
   )
@@ -130,12 +131,15 @@ export function CheckoutScreen({ checkout, asked, installerStopped, cloudSyncOff
   const [openAttempt, setOpenAttempt] = useState(0)
   const slowOpen = useSlowRequest(state === 'requested' || state === 'waiting', openAttempt)
   const openTrial = () => { setOpenAttempt((n) => n + 1); onOpen() }
+  const currentCode = state === 'waiting' && !installerStopped && checkout?.userCode && codeLive(checkout)
+    ? checkout.userCode : null
+  const trialCode = monthlyTrial && !!currentCode
   const cloudPrice = offer.interval === 'year'
     ? interpolate(t('{amount} / year'), { amount: money(offer.cents) })
     : perMonth(offer.cents, t)
   return (
-    <section aria-labelledby="checkout-title">
-      <PageHeading id="checkout-title" title={t(monthlyTrial ? 'Activate Cloud Sync' : 'Checkout')} lead={t(legacyHosted ? 'CMEM Pro · Cloud Sync included' : 'Cloud Sync')} />
+    <section aria-labelledby="checkout-title" className={trialCode ? 'trial-with-code' : undefined}>
+      <PageHeading id="checkout-title" title={t(monthlyTrial ? 'Activate Cloud Sync' : 'Checkout')} lead={trialCode ? undefined : t(legacyHosted ? 'CMEM Pro · Cloud Sync included' : 'Cloud Sync')} />
       <div className="checkout-grid">
         <div className="panel is-memory checkout-receipt">
           {legacyHosted ? <>
@@ -179,14 +183,14 @@ export function CheckoutScreen({ checkout, asked, installerStopped, cloudSyncOff
         </div>
         <div className="panel checkout-handoff">
           {!monthlyTrial && <SecureCardArt />}
-          <h2>{t(monthlyTrial ? 'Start your free trial' : 'Secure checkout with Stripe')}</h2>
+          {!trialCode && <h2>{t(monthlyTrial ? 'Start your free trial' : 'Secure checkout with Stripe')}</h2>}
           {/* With no device link (failed, or no installer left) the alert above the actions says what to do instead. */}
-          {!(monthlyTrial && (installerStopped || state === 'failed' || state === 'paid')) && <p>{t(monthlyTrial ? 'Start your free trial in the new tab. Enter the code below when cmem.ai asks to approve this device.' : 'Finish checkout in the new tab, then connect this device. Setup continues here.')}</p>}
+          {!trialCode && !(monthlyTrial && (installerStopped || state === 'failed' || state === 'paid')) && <p>{t(monthlyTrial ? 'Start your free trial in the new tab. Enter the code below when cmem.ai asks to approve this device.' : 'Finish checkout in the new tab, then connect this device. Setup continues here.')}</p>}
+          {/* Put the live code first when it is the user's next step. A new code resets the copy status. */}
+          {trialCode && <DeviceCode key={currentCode} code={currentCode} trial />}
           {status && (state === 'paid' ? <p className="checkout-status" role="status">{t(status)}</p>
             : <p className="checkout-status" role="status"><Spinner className="checkout-spinner" />{t(status)}</p>)}
-          {/* No installer left means nothing waits on that pairing any more, so its code is not offered. */}
-          {/* Keyed by the code, so a fresh pairing's code starts with no copy status left from the old one. */}
-          {state === 'waiting' && !installerStopped && checkout?.userCode && codeLive(checkout) && <DeviceCode key={checkout.userCode} code={checkout.userCode} trial={monthlyTrial} />}
+          {!monthlyTrial && currentCode && <DeviceCode key={currentCode} code={currentCode} trial={false} />}
           {checkout?.state === 'failed' && <SetupError title={t(monthlyTrial ? 'Cloud Sync setup didn’t finish.' : 'Checkout didn’t finish.')} check={t(monthlyTrial ? 'Reopen Cloud Sync setup to try again.' : 'Open checkout again to try once more.')} detail={checkout.error} />}
         </div>
       </div>

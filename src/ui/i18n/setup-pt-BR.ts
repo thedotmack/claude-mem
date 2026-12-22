@@ -381,7 +381,7 @@ export const setupPtBr: Record<string, string> = {
   // Checkout's device code, shown while the checkout waits
   'Your device code': 'Seu código do dispositivo',
   'Copy code': 'Copiar código',
-  'cmem.ai asks for this code after you start your free trial.': 'O cmem.ai pede este código depois que você inicia seu teste grátis.',
+  'Paste this code in the cmem.ai tab, then approve this device.': 'Cole este código na aba do cmem.ai e aprove este dispositivo.',
   'cmem.ai asks for this code after checkout.': 'O cmem.ai pede este código depois do pagamento.',
   'Code copied.': 'Código copiado.',
   'Select and copy the code above.': 'Selecione e copie o código acima.',

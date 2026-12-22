@@ -388,7 +388,7 @@ export const setupKo: Record<string, string> = {
   // Checkout's device code, shown while the checkout waits
   'Your device code': '내 기기 코드',
   'Copy code': '코드 복사',
-  'cmem.ai asks for this code after you start your free trial.': '무료 체험을 시작하면 cmem.ai에서 이 코드를 묻습니다.',
+  'Paste this code in the cmem.ai tab, then approve this device.': 'cmem.ai 탭에 이 코드를 붙여넣고 기기를 승인하세요.',
   'cmem.ai asks for this code after checkout.': '결제가 끝나면 cmem.ai에서 이 코드를 묻습니다.',
   'Code copied.': '코드를 복사했습니다.',
   'Select and copy the code above.': '위 코드를 선택해 복사하세요.',
