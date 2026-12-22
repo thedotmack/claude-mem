@@ -467,6 +467,59 @@ class CorpusTraceDecisionTests(unittest.TestCase):
         md = graph_trace.format_trace_markdown(traced)
         self.assertIn("(partial)", md)
 
+    def test_local_only_decision_stays_local_in_mcp_trace_but_visible_in_cli(self):
+        repo = self.root / "work" / "local-only-check"
+        init_git(
+            repo,
+            {
+                "src/billing.ts": "export function settleInvoice(n: number) { return n; }\n",
+            },
+        )
+        workspace.cli(["enable", str(repo), "--recall", "--no-watch"])
+
+        prev = os.getcwd()
+        os.chdir(repo)
+        try:
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                workspace.cli(
+                    [
+                        "decision",
+                        "src/billing.ts",
+                        "--local-only",
+                        "--approach",
+                        "Keep internal billing note private locally",
+                        "--reason",
+                        "Should never be sent to an MCP model",
+                        "--evidence",
+                        "Local developer review",
+                    ]
+                )
+            self.assertEqual(json.loads(buf.getvalue())["status"], "current")
+
+            # Local CLI `decisions` and `trace` keep showing local-only entries
+            listed_buf = io.StringIO()
+            with redirect_stdout(listed_buf):
+                workspace.cli(["decisions", "src/billing.ts"])
+            listed = json.loads(listed_buf.getvalue())
+            self.assertEqual(listed[0]["share"], 0)
+            self.assertEqual(listed[0]["status"], "current")
+
+            cli_trace_buf = io.StringIO()
+            with redirect_stdout(cli_trace_buf):
+                workspace.cli(["trace", "settleInvoice"])
+            self.assertIn(
+                "Keep internal billing note private locally", cli_trace_buf.getvalue()
+            )
+        finally:
+            os.chdir(prev)
+
+        # MCP trace must omit `--local-only` decisions so they never reach the model
+        mcp_res = workspace.trace_mcp({"cwd": str(repo), "query": "settleInvoice"})
+        self.assertEqual(mcp_res["status"], "ok")
+        self.assertNotIn("Reviewed Checkout Decisions", mcp_res["text"])
+        self.assertNotIn("Keep internal billing note private locally", mcp_res["text"])
+
 
 if __name__ == "__main__":
     unittest.main()

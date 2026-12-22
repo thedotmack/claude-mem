@@ -296,6 +296,7 @@ def trace_mcp(request):
             max_depth=depth,
             include_code=include_code,
             patterns=patterns,
+            shared_only=True,
         )
     if not result["entry_points"]:
         return {

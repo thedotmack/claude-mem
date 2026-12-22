@@ -184,6 +184,7 @@ def trace(
     max_chars=12000,
     include_code=True,
     patterns=(),
+    shared_only=False,
 ):
     """One-shot structural trace combining graph traversal with reviewed checkout decisions."""
     idx = Index(c, root, query=query)
@@ -269,6 +270,8 @@ def trace(
             rows = []
         for row in rows:
             if row.get("kind") != "decision" or row.get("status") != "current":
+                continue
+            if shared_only and not row.get("share"):
                 continue
             text = " | ".join(row[k] for k in ("approach", "reason", "evidence"))
             if not eligible_note(text):

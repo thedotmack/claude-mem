@@ -19,6 +19,7 @@ FILES = (
     "postings.py",
     "recall.py",
     "scope.py",
+    "THIRD-PARTY-LICENSE.txt",
     "workspace.py",
     "run",
     "requirements.txt",

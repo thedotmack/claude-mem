@@ -89,6 +89,7 @@
     "lab/repo/run",
     "lab/repo/runtime.py",
     "lab/repo/scope.py",
+    "lab/repo/THIRD-PARTY-LICENSE.txt",
     "lab/repo/workspace.py",
     "NOTICE"
   ],
