@@ -17,6 +17,8 @@ from corpus import census_repo
 from graph_trace import format_trace_markdown
 from graph_trace import trace as run_trace
 from indexer import HOME, db, scan
+from lessons import DECISION_PRIORITY, format_date
+from lessons import eligible as eligible_note
 from lessons import entries as lesson_entries
 from lessons import record as record_lesson
 from main import forget, roots, watch
@@ -222,6 +224,33 @@ def sync_workspace(cfg):
     return scanned, errors
 
 
+def current_shared_decision(c, root, matches, idx):
+    """Return the top matched file's current shared reviewed decision, or None."""
+    for path, _ in matches:
+        if not idx.valid(path):
+            continue
+        for row in lesson_entries(c, root, path):
+            if (
+                row.get("kind") != "decision"
+                or row.get("status") != "current"
+                or not row.get("share")
+            ):
+                continue
+            rule = " | ".join(row[k] for k in ("approach", "reason", "evidence"))
+            if not eligible_note(rule):
+                continue
+            item = {
+                "path": path,
+                "rule": rule,
+                "priority": DECISION_PRIORITY,
+            }
+            day = format_date(row.get("at"))
+            if day:
+                item["date"] = day
+            return item
+    return None
+
+
 def build_packet(request, *, require_opt_in=True):
     cfg = settings()
     if not cfg or not cfg.get("folders"):
@@ -244,7 +273,134 @@ def build_packet(request, *, require_opt_in=True):
         matches = candidates(idx, prompt, seen=request.get("seen") or ())
         if not matches:
             return ""
-        return payload([(".", matches)], limit=800)
+        decision = current_shared_decision(c, root, matches, idx)
+        return payload([(".", matches)], limit=800, decision=decision)
+
+
+def ui_state():
+    """Read-only workspace snapshot for the localhost viewer (no source bodies)."""
+    cfg = settings()
+    patterns = exclusions()
+    checkouts = []
+    if cfg.get("folders") and (HOME / "map.sqlite").is_file():
+        with closing(db()) as c:
+            allowed = sorted(enrolled_roots(c, cfg, patterns))
+            for root in allowed:
+                if denied(root, patterns):
+                    continue
+                total_files = c.execute(
+                    "select count(*) from files where root=?", (root,)
+                ).fetchone()[0]
+                file_rows = [
+                    p
+                    for (p,) in c.execute(
+                        "select path from files where root=? order by path limit 300",
+                        (root,),
+                    )
+                    if not (patterns and denied(Path(root, p), patterns))
+                ]
+                decisions = []
+                for row in lesson_entries(c, root):
+                    if patterns and denied(Path(root, row["path"]), patterns):
+                        continue
+                    decisions.append(
+                        {
+                            "id": row["id"],
+                            "path": row["path"],
+                            "kind": row["kind"],
+                            "approach": row["approach"],
+                            "reason": row["reason"],
+                            "evidence": row["evidence"],
+                            "share": bool(row["share"]),
+                            "date": format_date(row.get("at")),
+                            "status": row["status"],
+                        }
+                    )
+                checkouts.append(
+                    {
+                        "root": root,
+                        "name": Path(root).name,
+                        "fileCount": total_files,
+                        "files": file_rows,
+                        "decisions": decisions,
+                    }
+                )
+    return {
+        "enabled": bool(cfg.get("folders")),
+        "folders": cfg.get("folders", []),
+        "recall": cfg.get("recall") is True,
+        "paused": recall_paused(),
+        "watch": cfg.get("watch") is True,
+        "watcherRunning": watcher_pid() is not None,
+        "capabilities": cfg.get("capabilities", []),
+        "checkouts": checkouts,
+    }
+
+
+def record_decision_request(req):
+    """Record a checkout decision from a validated stdin JSON request."""
+    if not isinstance(req, dict):
+        return {"ok": False, "error": "Expected a JSON request object"}
+    cfg = settings()
+    if not cfg.get("folders"):
+        return {"ok": False, "error": "No enrolled workspace"}
+    patterns = exclusions()
+    raw_root = req.get("root", "")
+    raw_path = req.get("path", "")
+    kind = req.get("kind", "decision")
+    share = req.get("share", True) is not False
+    if not isinstance(raw_root, str) or not isinstance(raw_path, str) or not raw_path.strip():
+        return {"ok": False, "error": "Choose an enrolled checkout and file path"}
+    entry = {
+        "approach": req.get("approach", ""),
+        "reason": req.get("reason", ""),
+        "evidence": req.get("evidence", ""),
+    }
+    with closing(db()) as c:
+        allowed = enrolled_roots(c, cfg, patterns)
+        root = str(Path(raw_root).resolve())
+        if root not in allowed or denied(root, patterns):
+            return {"ok": False, "error": "Checkout is not enrolled or is excluded"}
+        rel_path = Path(raw_path.strip())
+        if rel_path.is_absolute() or ".." in rel_path.parts:
+            return {"ok": False, "error": "Use a repo-relative file path"}
+        rel = rel_path.as_posix()
+        if denied(Path(root, rel), patterns):
+            return {"ok": False, "error": "File path is excluded"}
+        try:
+            row_id = record_lesson(c, root, rel, kind, entry, share=share)
+        except ValueError as err:
+            return {"ok": False, "error": str(err)}
+    return {
+        "ok": True,
+        "id": row_id,
+        "root": root,
+        "path": rel,
+        "kind": kind,
+        "share": share,
+        "status": "current",
+    }
+
+
+def preview_request(req):
+    """Run a local-only recall preview for an enrolled checkout from stdin JSON."""
+    if not isinstance(req, dict):
+        return {"ok": False, "error": "Expected a JSON request object"}
+    cfg = settings()
+    if not cfg.get("folders"):
+        return {"ok": False, "error": "No enrolled workspace"}
+    patterns = exclusions()
+    raw_root = req.get("root", "")
+    prompt = req.get("prompt", "")
+    if not isinstance(raw_root, str) or not isinstance(prompt, str):
+        return {"ok": False, "error": "Choose an enrolled checkout and prompt"}
+    with closing(db()) as c:
+        allowed = enrolled_roots(c, cfg, patterns)
+        root = str(Path(raw_root).resolve())
+        if root not in allowed or denied(root, patterns):
+            return {"ok": False, "error": "Checkout is not enrolled or is excluded"}
+    text = build_packet({"cwd": root, "prompt": prompt}, require_opt_in=False)
+    return {"ok": True, "text": text}
 
 
 def trace_mcp(request):
@@ -367,6 +523,7 @@ def cli(args=None):
             "enable",
             "disable",
             "status",
+            "state",
             "refresh",
             "recall",
             "preview",
@@ -428,10 +585,19 @@ def cli(args=None):
         action="store_true",
         help="With decision, keep the record local without marking share=1",
     )
+    parser.add_argument(
+        "--json-request",
+        action="store_true",
+        help="With decision or preview, read a structured JSON request from stdin",
+    )
     a = parser.parse_args(args)
 
     if a.action == "watch":
         return run_watch()
+
+    if a.action == "state":
+        print(json.dumps(ui_state()))
+        return
 
     if a.action == "census":
         target = Path(a.folders[0]).expanduser().resolve() if a.folders else Path.cwd().resolve()
@@ -472,6 +638,14 @@ def cli(args=None):
         return
 
     if a.action == "decision":
+        if a.json_request:
+            raw = sys.stdin.read().strip()
+            try:
+                req = json.loads(raw) if raw else {}
+            except ValueError:
+                req = None
+            print(json.dumps(record_decision_request(req)))
+            return
         if not a.folders:
             parser.error("Specify a repo-relative file path for decision")
         cfg = settings()
@@ -530,6 +704,14 @@ def cli(args=None):
         return
 
     if a.action == "preview":
+        if a.json_request:
+            raw = sys.stdin.read().strip()
+            try:
+                req = json.loads(raw) if raw else {}
+            except ValueError:
+                req = None
+            print(json.dumps(preview_request(req)))
+            return
         prompt = sys.stdin.read().strip()
         out = build_packet({"cwd": os.getcwd(), "prompt": prompt}, require_opt_in=False)
         print(out or "No additional context.")
@@ -610,7 +792,7 @@ def cli(args=None):
         "folders": folders,
         "recall": bool(a.recall),
         "watch": not a.no_watch,
-        "capabilities": ["recall", "trace"],
+        "capabilities": ["recall", "trace", "ui"],
         "generation": time.time_ns(),
     }
     stop_watcher()

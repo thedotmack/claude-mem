@@ -520,6 +520,93 @@ class CorpusTraceDecisionTests(unittest.TestCase):
         self.assertNotIn("Reviewed Checkout Decisions", mcp_res["text"])
         self.assertNotIn("Keep internal billing note private locally", mcp_res["text"])
 
+    def test_prompt_recall_includes_shared_decision_and_ui_json_helpers(self):
+        repo = self.root / "work" / "recall-decision"
+        init_git(
+            repo,
+            {
+                "src/retry.ts": "export function computeBackoff(attempt: number) { return attempt * 100; }\n",
+                "src/client.ts": (
+                    "import { computeBackoff } from './retry';\n"
+                    "export function sendRequest(n: number) { return computeBackoff(n); }\n"
+                ),
+            },
+        )
+        workspace.cli(["enable", str(repo), "--recall", "--no-watch"])
+
+        # State exposes enrolled checkout and capabilities including `ui`
+        st = workspace.ui_state()
+        self.assertTrue(st["enabled"])
+        self.assertIn("ui", st["capabilities"])
+        self.assertEqual(len(st["checkouts"]), 1)
+        self.assertIn("src/retry.ts", st["checkouts"][0]["files"])
+
+        # Recording a local-only decision via JSON request must NOT enter prompt recall
+        local_save = workspace.record_decision_request(
+            {
+                "root": str(repo),
+                "path": "src/retry.ts",
+                "approach": "Private experiment retry cap only",
+                "reason": "Testing locally before team signoff",
+                "evidence": "Local scratch check",
+                "share": False,
+            }
+        )
+        self.assertTrue(local_save["ok"])
+        packet_local = workspace.build_packet(
+            {"cwd": str(repo), "prompt": "Where is computeBackoff?"}
+        )
+        self.assertIn("src/retry.ts", packet_local)
+        self.assertNotIn("Reviewed decision", packet_local)
+
+        # Recording a shared decision supersedes it and rides along in <= 800-char prompt recall
+        shared_save = workspace.record_decision_request(
+            {
+                "root": str(repo),
+                "path": "src/retry.ts",
+                "approach": "Cap exponential backoff at five seconds",
+                "reason": "Avoid worker timeout cascades",
+                "evidence": "Load test signoff",
+                "share": True,
+            }
+        )
+        self.assertTrue(shared_save["ok"])
+        packet = workspace.build_packet(
+            {"cwd": str(repo), "prompt": "Where is computeBackoff?"}
+        )
+        self.assertLessEqual(len(packet), 800)
+        self.assertIn("Reviewed decision", packet)
+        self.assertIn("Cap exponential backoff at five seconds", packet)
+
+        # Local preview JSON helper returns the same bounded packet without calling a model
+        prev = workspace.preview_request(
+            {"root": str(repo), "prompt": "Where is computeBackoff?"}
+        )
+        self.assertTrue(prev["ok"])
+        self.assertIn("Cap exponential backoff at five seconds", prev["text"])
+
+        # Path traversal and unenrolled checkouts are refused cleanly
+        bad_path = workspace.record_decision_request(
+            {
+                "root": str(repo),
+                "path": "../escape.ts",
+                "approach": "Should never escape checkout",
+                "reason": "Security boundary test",
+                "evidence": "Unit test",
+            }
+        )
+        self.assertFalse(bad_path["ok"])
+
+        # Editing the file on disk withholds the stale decision from prompt recall
+        (repo / "src/retry.ts").write_text(
+            "export function computeBackoff(attempt: number) { return attempt * 500; }\n",
+            encoding="utf-8",
+        )
+        packet_stale = workspace.build_packet(
+            {"cwd": str(repo), "prompt": "Where is computeBackoff?"}
+        )
+        self.assertNotIn("Cap exponential backoff at five seconds", packet_stale)
+
 
 if __name__ == "__main__":
     unittest.main()
