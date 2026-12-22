@@ -224,6 +224,25 @@ curl -fsSL https://install.cmem.ai/openclaw.sh | bash
 
 The installer handles dependencies, plugin setup, AI provider configuration, worker startup, and optional real-time observation feeds to Telegram, Discord, Slack, and more. See the [OpenClaw Integration Guide](https://docs.claude-mem.ai/openclaw-integration) for details.
 
+##### OpenClaw Plugin (Claude-Mem Lite)
+
+Want lightweight, ordered decision recall in OpenClaw with **zero runtime dependencies, zero install scripts, and zero separate worker**? Install [Claude-Mem Lite](packages/openclaw-claude-mem-lite/README.md) alongside OpenClaw's built-in Memory Core (`plugins.slots.memory` stays unchanged):
+
+```bash
+openclaw plugins install @claude-mem/claude-mem-lite --accept-capabilities
+openclaw gateway restart
+```
+
+- **Works alongside Memory Core:** Starts disabled (`enabledByDefault: false`), requires explicit `--accept-capabilities` (`conversationAccess: ["read"]`), and leaves Memory Core in place for file/markdown indexing.
+- **Verified results (`v0.19.1`):** On a 90-task (372-turn) real-repo evaluation across 3 pinned repositories (Nemotron 4B + BGE, empty start), opt-in `"current"` + `localBge` passed **84.4% (`76/90`)** vs Memory Core 3-note **51.1% (`46/90`)** (`+33.3 pp`, *p* = `1e-6`), **80.6% (`58/72`)** vs **48.6% (`35/72`)** on changed/reversed/earlier decisions, with **1.63% (`4/246`)** non-decision false writes and **0 (`0/24`)** secret/restricted writes. Also passed **10/10** live OpenClaw `2026.12.16` Gateway E2E tests (including cross-session `owner-private` recall and incognito/reset/project isolation). *(Evaluation scope: tasks were programmatically generated around real repo symbols; `"classic"` remains the default without BGE.)*
+- **Opt in to `"current"` + `localBge`** under `plugins.entries.claude-mem-lite.config` when running a local 384-D BGE endpoint on `127.0.0.1:18467`:
+
+```json
+{ "capture": true, "recall": true, "strategy": "current", "localBge": true }
+```
+
+See [packages/openclaw-claude-mem-lite/README.md](packages/openclaw-claude-mem-lite/README.md) for controls, privacy guarantees, and honest limits.
+
 ## What You Get
 
 ### My Work: see what your agents did, and what waits on you
