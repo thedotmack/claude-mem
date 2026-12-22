@@ -7,6 +7,7 @@ import { validateBody } from '../middleware/validateBody.js';
 import type { DatabaseManager } from '../../DatabaseManager.js';
 import { isForeignBrowserRead, isForeignLoopbackBrowserWrite, isOwnViewerOrigin } from './SettingsRoutes.js';
 import {
+  filterRepoIndexCandidates,
   previewRepoIndexRecall,
   readRepoIndexState,
   saveRepoIndexDecision,
@@ -30,6 +31,24 @@ const MAX_CANDIDATES = 12;
 
 const PRIVATE_TEXT_RE = /https?:\/\/|@|(?:\/Users\/|\/home\/)|[<>]|\b(?:credential|secret|authorization|password|private key|bearer|api.?key|token)\b|[\w-]{32,}|\b[0-9a-f]{10,}\b/i;
 const SENSITIVE_PATH_RE = /(?:^|\/)\.(?:env|npmrc|netrc|pypirc|aws|ssh|gnupg|kube)(?:$|[/.])|(?:^|\/)(?:secrets?|credentials?|password|id_rsa|id_ed25519)(?:\.|$)|\.(?:pem|key|p12|jks|pfx|kdbx)$/i;
+
+/** Mirrors lab/repo/postings.py STOP so pure-TS validation matches lab/repo/lessons.py `eligible()`. */
+const LESSON_STOP_WORDS = new Set([
+  'all', 'and', 'are', 'but', 'can', 'this', 'that', 'for', 'from', 'your',
+  'you', 'please', 'how', 'what', 'does', 'would', 'like', 'just', 'need',
+  'was', 'the', 'our', 'they', 'where', 'want', 'could', 'with', 'have',
+  'into', 'will', 'work', 'about', 'here', 'make', 'now', 'there', 'some',
+  'more', 'out', 'get', 'see', 'use', 'which', 'when', 'should', 'has',
+  'these', 'let', 'using', 'also', 'going', 'then', 'one', 'don', 'why',
+  'know', 'not', 'look', 'find', 'change', 'code', 'file', 'files', 'ts',
+  'js', 'src',
+]);
+
+function hasUsableTerms(value: string): boolean {
+  const split = value.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase();
+  const matches = split.match(/[a-z0-9]{3,}/g) ?? [];
+  return matches.some(token => !LESSON_STOP_WORDS.has(token));
+}
 
 export function combinedDecisionLength(fields: { approach: string; reason: string; evidence: string }): number {
   return fields.approach.length + fields.reason.length + fields.evidence.length + SEPARATOR_CHARS;
@@ -76,6 +95,7 @@ function isEligibleText(value: string): boolean {
   return value.length >= 8
     && value.length <= MAX_COMBINED_DECISION_CHARS
     && /^[\x20-\x7E\u00A0-\uFFFF]+$/.test(value)
+    && hasUsableTerms(value)
     && !PRIVATE_TEXT_RE.test(value);
 }
 
@@ -121,6 +141,7 @@ export function buildDecisionCandidates(
   rows: readonly RawDecisionObservation[],
   existingDecisions: readonly Pick<RepoIndexDecision, 'path' | 'kind' | 'status' | 'approach'>[],
   excludedPatterns = '',
+  indexedFiles?: ReadonlySet<string>,
 ): RepoIndexDecisionCandidate[] {
   let rootReal: string;
   try {
@@ -147,7 +168,7 @@ export function buildDecisionCandidates(
     let matchedPath: string | null = null;
     for (const rawFile of rawFiles) {
       const candidate = resolveCandidateRepoPath(rootReal, rawFile, excludedPatterns);
-      if (candidate) {
+      if (candidate && (!indexedFiles || indexedFiles.has(candidate))) {
         matchedPath = candidate;
         break;
       }
@@ -284,9 +305,14 @@ export class RepoIndexRoutes extends BaseRouteHandler {
       return;
     }
     const ctx = getProjectContext(checkout.root);
-    const projects = [...new Set([ctx.primary, ...ctx.allProjects].filter(Boolean))];
+    if (excluded && ctx.primary && isProjectExcluded(ctx.primary, excluded)) {
+      res.status(400).json({ error: 'Checkout is not enrolled or is excluded' });
+      return;
+    }
+    const projects = [...new Set([ctx.primary, ...ctx.allProjects].filter(Boolean))]
+      .filter(project => !(excluded && isProjectExcluded(project, excluded)));
     if (projects.length === 0) {
-      res.json({ candidates: [] });
+      res.status(400).json({ error: 'Checkout is not enrolled or is excluded' });
       return;
     }
     const placeholders = projects.map(() => '?').join(', ');
@@ -298,8 +324,15 @@ export class RepoIndexRoutes extends BaseRouteHandler {
       ORDER BY created_at_epoch DESC, id DESC
       LIMIT 40
     `).all(...projects) as RawDecisionObservation[];
-    const candidates = buildDecisionCandidates(checkout.root, rows, checkout.decisions, excluded);
-    res.json({ candidates });
+    const filtered = await filterRepoIndexCandidates(
+      { root: checkout.root, observations: rows },
+      this.options.homeDir,
+    );
+    if (!filtered.ok) {
+      res.status(503).json({ error: filtered.error });
+      return;
+    }
+    res.json({ candidates: filtered.candidates });
   });
 
   private handleSaveDecision = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {

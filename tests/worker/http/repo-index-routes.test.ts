@@ -14,7 +14,13 @@ import {
   RepoIndexRoutes,
   type RepoIndexDecisionCandidate,
 } from '../../../src/services/worker/http/routes/RepoIndexRoutes.js';
-import { canUpdateAsDecision, combinedDecisionChars } from '../../../src/ui/viewer/components/RepoIndexPage.js';
+import {
+  canApproveCandidateForCheckout,
+  canUpdateAsDecision,
+  combinedDecisionChars,
+  resolveStateRefresh,
+  visibleCandidatesForCheckout,
+} from '../../../src/ui/viewer/components/RepoIndexPage.js';
 
 async function withApp(
   options: { homeDir: string; dbManager?: DatabaseManager },
@@ -245,15 +251,59 @@ describe.skipIf(process.platform === 'win32')('RepoIndexRoutes', () => {
     }
   });
 
-  it('serves filtered Memory decision candidates for an enrolled checkout and blocks foreign browser reads', async () => {
+  it('binds candidates to their checkout root and reloads candidates when refreshing the same checkout', () => {
+    const sampleCandidate: RepoIndexDecisionCandidate = {
+      observationId: 101,
+      path: 'src/ledger.ts',
+      title: 'Store ledger amounts in cents',
+      approach: 'Store ledger amounts in cents',
+      reason: 'Avoid rounding drift',
+      evidence: 'Memory observation #101',
+      date: '2026-12-22',
+    };
+
+    // Finding 1: candidates from checkout A must neither display nor approve once checkout B becomes active
+    expect(canApproveCandidateForCheckout('/tmp/repo-a', '/tmp/repo-a')).toBe(true);
+    expect(canApproveCandidateForCheckout('/tmp/repo-a', '/tmp/repo-b')).toBe(false);
+    expect(canApproveCandidateForCheckout('', '/tmp/repo-b')).toBe(false);
+    expect(
+      visibleCandidatesForCheckout({ root: '/tmp/repo-a', items: [sampleCandidate] }, '/tmp/repo-b'),
+    ).toEqual([]);
+    expect(
+      visibleCandidatesForCheckout({ root: '/tmp/repo-a', items: [sampleCandidate] }, '/tmp/repo-a'),
+    ).toHaveLength(1);
+
+    // Refresh dropping the active checkout reports rootChanged so UI clears stale candidates immediately
+    expect(resolveStateRefresh('/tmp/repo-a', [{ root: '/tmp/repo-b' }], true)).toEqual({
+      nextRoot: '/tmp/repo-b',
+      rootChanged: true,
+      shouldReloadSameRootCandidates: false,
+    });
+
+    // Finding 6: Refresh keeping the same checkout triggers a candidate reload
+    expect(resolveStateRefresh('/tmp/repo-a', [{ root: '/tmp/repo-a' }], true)).toEqual({
+      nextRoot: '/tmp/repo-a',
+      rootChanged: false,
+      shouldReloadSameRootCandidates: true,
+    });
+    expect(resolveStateRefresh('/tmp/repo-a', [{ root: '/tmp/repo-a' }], false)).toEqual({
+      nextRoot: '/tmp/repo-a',
+      rootChanged: false,
+      shouldReloadSameRootCandidates: false,
+    });
+  });
+
+  it('serves filtered Memory decision candidates for an enrolled checkout, blocks excluded project names, and enforces indexed files and lesson text rules', async () => {
     const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'cmem-ri-cand-')));
     const homeDir = join(tmp, 'home');
     const riDir = join(homeDir, '.claude-mem-lab', 'ri');
     const repo = join(tmp, 'billing-demo');
     mkdirSync(riDir, { recursive: true, mode: 0o700 });
     mkdirSync(join(repo, 'src'), { recursive: true });
+    mkdirSync(join(repo, 'dist'), { recursive: true });
     writeFileSync(join(repo, 'src', 'ledger.ts'), 'export function writeLedger() { return 1; }\n');
     writeFileSync(join(repo, 'src', 'retry.ts'), 'export function retryTask() { return 2; }\n');
+    writeFileSync(join(repo, 'dist', 'output.js'), 'export const built = 1;\n');
     writeFileSync(join(repo, '.env'), 'SECRET=1\n');
     const outside = join(tmp, 'outside.ts');
     writeFileSync(outside, 'export const leaked = true;\n');
@@ -277,7 +327,7 @@ describe.skipIf(process.platform === 'win32')('RepoIndexRoutes', () => {
     const insert = sqlite.prepare(
       'INSERT INTO observations (id, project, type, title, subtitle, facts, files_modified, files_read, created_at_epoch) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
     );
-    // Eligible candidate (should appear and fit within 220 combined chars)
+    // Eligible candidate (lists unindexed dist/output.js before indexed src/ledger.ts)
     insert.run(
       101,
       'billing-demo',
@@ -285,7 +335,7 @@ describe.skipIf(process.platform === 'win32')('RepoIndexRoutes', () => {
       'Store ledger amounts strictly in integer cents',
       'Avoids floating point rounding drift during settlement',
       null,
-      JSON.stringify([join(repo, 'src', 'ledger.ts')]),
+      JSON.stringify(['dist/output.js', join(repo, 'src', 'ledger.ts')]),
       null,
       1766300000,
     );
@@ -336,7 +386,7 @@ describe.skipIf(process.platform === 'win32')('RepoIndexRoutes', () => {
       paused: false,
       watch: false,
       watcherRunning: false,
-      capabilities: ['recall', 'trace', 'ui'],
+      capabilities: ['recall', 'trace', 'ui', 'candidates'],
       checkouts: [{
         root: repo,
         name: 'billing-demo',
@@ -357,10 +407,27 @@ describe.skipIf(process.platform === 'win32')('RepoIndexRoutes', () => {
         }],
       }],
     });
+    const filterPayload = JSON.stringify({
+      ok: true,
+      candidates: [{
+        observationId: 101,
+        path: 'src/ledger.ts',
+        title: 'Store ledger amounts strictly in integer cents',
+        approach: 'Store ledger amounts strictly in integer cents',
+        reason: 'Avoids floating point rounding drift during settlement',
+        evidence: 'Memory observation #101',
+        date: '2025-12-21',
+      }],
+    });
     writeFileSync(runner, [
       '#!/bin/sh',
       'if [ "$1" = repo-index ] && [ "$2" = state ]; then',
       `  printf '%s' '${statePayload.replace(/'/g, "'\\''")}'`,
+      '  exit 0',
+      'fi',
+      'if [ "$1" = repo-index ] && [ "$2" = filter-candidates ] && [ "$3" = --json-request ]; then',
+      '  IFS= read -r _payload || :',
+      `  printf '%s' '${filterPayload.replace(/'/g, "'\\''")}'`,
       '  exit 0',
       'fi',
       'exit 1',
@@ -373,10 +440,12 @@ describe.skipIf(process.platform === 'win32')('RepoIndexRoutes', () => {
       folders: [repo],
       recall: true,
       watch: false,
-      capabilities: ['recall', 'trace', 'ui'],
+      capabilities: ['recall', 'trace', 'ui', 'candidates'],
     }), { mode: 0o600 });
     chmodSync(wsPath, 0o600);
 
+    const prevExcluded = process.env.CLAUDE_MEM_EXCLUDED_PROJECTS;
+    const prevEnvs = process.env.CLAUDE_MEM_PROJECT_ENVIRONMENTS;
     try {
       await withApp({ homeDir, dbManager }, async (base) => {
         // Foreign browser read must return 403
@@ -404,25 +473,56 @@ describe.skipIf(process.platform === 'win32')('RepoIndexRoutes', () => {
         expect(item.path).toBe('src/ledger.ts');
         expect(item.evidence).toBe('Memory observation #101');
         expect(combinedDecisionLength(item)).toBeLessThanOrEqual(MAX_COMBINED_DECISION_CHARS);
+
+        // Finding 2: excluding the resolved project name (even when checkout.root does not match) blocks candidates
+        process.env.CLAUDE_MEM_PROJECT_ENVIRONMENTS = JSON.stringify([
+          { name: 'secret-billing', patterns: [repo] },
+        ]);
+        process.env.CLAUDE_MEM_EXCLUDED_PROJECTS = 'secret-billing';
+        const excludedByName = await fetch(`${base}/api/repo-index/candidates?root=${encodeURIComponent(repo)}`, {
+          headers: { Origin: base },
+        });
+        expect(excludedByName.status).toBe(400);
       });
 
-      // Pure helper bounds very long titles/subtitles cleanly inside 220 combined chars
-      const bounded = buildDecisionCandidates(
+      // Findings 3 & 4: pure helper skips unindexed dist/output.js to pick later indexed file,
+      // rejects pure CJK titles with no ASCII lesson terms, and bounds long text inside 220 chars
+      const indexedSet = new Set(['src/ledger.ts', 'src/retry.ts']);
+      const filteredPure = buildDecisionCandidates(
         repo,
-        [{
-          id: 999,
-          title: 'Use deterministic serialization across every single ledger settlement worker path and audit report pipeline without exception',
-          subtitle: 'Ensures bit-for-bit reproducible checksums across macOS and Linux runners during nightly reconciliation checks and compliance audits',
-          facts: null,
-          files_modified: JSON.stringify(['src/ledger.ts']),
-          files_read: null,
-          created_at_epoch: 1766300000,
-        }],
+        [
+          {
+            id: 998,
+            title: 'データベース接続のタイムアウト設定を統一する',
+            subtitle: 'Avoids random timeout failures',
+            facts: null,
+            files_modified: JSON.stringify(['src/ledger.ts']),
+            files_read: null,
+            created_at_epoch: 1766300000,
+          },
+          {
+            id: 999,
+            title: 'Use deterministic serialization across every single ledger settlement worker path and audit report pipeline without exception',
+            subtitle: 'Ensures bit-for-bit reproducible checksums across macOS and Linux runners during nightly reconciliation checks and compliance audits',
+            facts: null,
+            files_modified: JSON.stringify(['dist/output.js', 'src/ledger.ts']),
+            files_read: null,
+            created_at_epoch: 1766300000,
+          },
+        ],
         [],
+        '',
+        indexedSet,
       );
-      expect(bounded).toHaveLength(1);
-      expect(combinedDecisionLength(bounded[0])).toBeLessThanOrEqual(MAX_COMBINED_DECISION_CHARS);
+      expect(filteredPure).toHaveLength(1);
+      expect(filteredPure[0].observationId).toBe(999);
+      expect(filteredPure[0].path).toBe('src/ledger.ts');
+      expect(combinedDecisionLength(filteredPure[0])).toBeLessThanOrEqual(MAX_COMBINED_DECISION_CHARS);
     } finally {
+      if (prevExcluded === undefined) delete process.env.CLAUDE_MEM_EXCLUDED_PROJECTS;
+      else process.env.CLAUDE_MEM_EXCLUDED_PROJECTS = prevExcluded;
+      if (prevEnvs === undefined) delete process.env.CLAUDE_MEM_PROJECT_ENVIRONMENTS;
+      else process.env.CLAUDE_MEM_PROJECT_ENVIRONMENTS = prevEnvs;
       sqlite.close();
       rmSync(tmp, { recursive: true, force: true });
     }

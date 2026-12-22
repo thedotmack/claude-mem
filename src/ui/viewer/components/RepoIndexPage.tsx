@@ -67,6 +67,33 @@ export function canUpdateAsDecision(item: Pick<RepoIndexDecision, 'kind'>): bool
   return item.kind === 'decision';
 }
 
+export function canApproveCandidateForCheckout(candidateRoot: string, activeRoot: string): boolean {
+  return Boolean(candidateRoot) && candidateRoot === activeRoot;
+}
+
+export function visibleCandidatesForCheckout(
+  candidatesState: { root: string; items: readonly RepoIndexDecisionCandidate[] },
+  activeRoot: string,
+): readonly RepoIndexDecisionCandidate[] {
+  return canApproveCandidateForCheckout(candidatesState.root, activeRoot) ? candidatesState.items : [];
+}
+
+export function resolveStateRefresh(
+  prevRoot: string,
+  checkouts: readonly Pick<RepoIndexCheckout, 'root'>[],
+  reloadCandidates: boolean,
+): { nextRoot: string; rootChanged: boolean; shouldReloadSameRootCandidates: boolean } {
+  const nextRoot = prevRoot && checkouts.some(c => c.root === prevRoot)
+    ? prevRoot
+    : checkouts[0]?.root ?? '';
+  const rootChanged = nextRoot !== prevRoot;
+  return {
+    nextRoot,
+    rootChanged,
+    shouldReloadSameRootCandidates: Boolean(reloadCandidates && !rootChanged && nextRoot),
+  };
+}
+
 const STATUS_LABELS: Record<RepoIndexDecision['status'], string> = {
   current: 'Current',
   changed: 'Changed',
@@ -94,9 +121,13 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [selectedRoot, setSelectedRoot] = useState('');
 
-  // Recent Memory decision candidates (token drops stale replies after switching checkouts)
+  // Recent Memory decision candidates (tagged with their owning root and guarded by request token)
   const candidatesRequestIdRef = useRef(0);
-  const [candidates, setCandidates] = useState<RepoIndexDecisionCandidate[]>([]);
+  const [candidatesState, setCandidatesState] = useState<{
+    root: string;
+    items: RepoIndexDecisionCandidate[];
+  }>({ root: '', items: [] });
+  const [candidatesRefreshNonce, setCandidatesRefreshNonce] = useState(0);
   const [candidatesError, setCandidatesError] = useState<string | null>(null);
   const [approvingId, setApprovingId] = useState<number | null>(null);
   const [candidateMessage, setCandidateMessage] = useState<{ ok: boolean; text: string } | null>(null);
@@ -120,7 +151,9 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
   const combinedChars = combinedDecisionChars(approach, reason, evidence);
   const overCombinedLimit = combinedChars > MAX_COMBINED_DECISION_CHARS;
 
-  const loadState = useCallback(async () => {
+  const activeRootRef = useRef('');
+
+  const loadState = useCallback(async (reloadCandidates = false) => {
     if (!isLocal) return;
     setIsLoading(true);
     setLoadError(null);
@@ -128,12 +161,28 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
       const res = await fetch(API_ENDPOINTS.REPO_INDEX_STATE);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json() as RepoIndexState;
+      const { nextRoot, rootChanged, shouldReloadSameRootCandidates } = resolveStateRefresh(
+        activeRootRef.current,
+        data.checkouts,
+        reloadCandidates,
+      );
+      if (rootChanged) {
+        previewRequestIdRef.current += 1;
+        candidatesRequestIdRef.current += 1;
+        setCandidatesState({ root: '', items: [] });
+        setCandidatesError(null);
+        setCandidateMessage(null);
+        setFilePath('');
+        setSaveMessage(null);
+        setPreviewOutput(null);
+        setPreviewError(null);
+        setPreviewLoading(false);
+      }
       setState(data);
-      setSelectedRoot(prev => (
-        prev && data.checkouts.some(c => c.root === prev)
-          ? prev
-          : data.checkouts[0]?.root ?? ''
-      ));
+      setSelectedRoot(nextRoot);
+      if (shouldReloadSameRootCandidates) {
+        setCandidatesRefreshNonce(n => n + 1);
+      }
     } catch {
       setLoadError('Could not load repository index state.');
     } finally {
@@ -149,27 +198,27 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
     () => state?.checkouts.find(c => c.root === selectedRoot) ?? state?.checkouts[0] ?? null,
     [state, selectedRoot],
   );
-  const activeRootRef = useRef('');
   activeRootRef.current = activeCheckout?.root ?? '';
 
   const loadCandidates = useCallback(async (root: string) => {
     if (!isLocal || !root) {
-      setCandidates([]);
+      setCandidatesState({ root: '', items: [] });
       setCandidatesError(null);
       return;
     }
     const requestId = ++candidatesRequestIdRef.current;
+    setCandidatesState(prev => (prev.root === root ? prev : { root: '', items: [] }));
     setCandidatesError(null);
     try {
       const res = await fetch(`${API_ENDPOINTS.REPO_INDEX_CANDIDATES}?root=${encodeURIComponent(root)}`);
       if (candidatesRequestIdRef.current !== requestId) return;
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json() as { candidates?: RepoIndexDecisionCandidate[] };
-      if (candidatesRequestIdRef.current !== requestId) return;
-      setCandidates(Array.isArray(data.candidates) ? data.candidates : []);
+      if (candidatesRequestIdRef.current !== requestId || activeRootRef.current !== root) return;
+      setCandidatesState({ root, items: Array.isArray(data.candidates) ? data.candidates : [] });
     } catch {
       if (candidatesRequestIdRef.current !== requestId) return;
-      setCandidates([]);
+      setCandidatesState({ root: '', items: [] });
       setCandidatesError('Could not load recent Memory decisions.');
     }
   }, [isLocal]);
@@ -178,14 +227,30 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
     if (activeCheckout?.root) {
       void loadCandidates(activeCheckout.root);
     } else {
-      setCandidates([]);
+      setCandidatesState({ root: '', items: [] });
       setCandidatesError(null);
     }
-  }, [activeCheckout?.root, loadCandidates]);
+  }, [activeCheckout?.root, candidatesRefreshNonce, loadCandidates]);
 
-  const handleApproveCandidate = async (candidate: RepoIndexDecisionCandidate) => {
-    if (!activeCheckout || approvingId !== null || saving) return;
-    const targetRoot = activeCheckout.root;
+  const handleRefresh = useCallback(async () => {
+    await loadState(true);
+  }, [loadState]);
+
+  const visibleCandidates = useMemo(
+    () => visibleCandidatesForCheckout(candidatesState, activeCheckout?.root ?? ''),
+    [candidatesState, activeCheckout?.root],
+  );
+
+  const handleApproveCandidate = async (candidate: RepoIndexDecisionCandidate, candidateRoot: string) => {
+    if (
+      !activeCheckout
+      || !canApproveCandidateForCheckout(candidateRoot, activeRootRef.current)
+      || approvingId !== null
+      || saving
+    ) {
+      return;
+    }
+    const targetRoot = candidateRoot;
     setApprovingId(candidate.observationId);
     setCandidateMessage(null);
     try {
@@ -222,7 +287,8 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
     }
   };
 
-  const prefillCandidate = (candidate: RepoIndexDecisionCandidate) => {
+  const prefillCandidate = (candidate: RepoIndexDecisionCandidate, candidateRoot: string) => {
+    if (!canApproveCandidateForCheckout(candidateRoot, activeRootRef.current)) return;
     setFilePath(candidate.path);
     setApproach(candidate.approach);
     setReason(candidate.reason);
@@ -345,7 +411,7 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
         ) : loadError ? (
           <div className="repo-index-card" role="alert">
             <p>{t(loadError)}</p>
-            <button type="button" className="mem-btn" onClick={() => { void loadState(); }}>{t('Refresh')}</button>
+            <button type="button" className="mem-btn" onClick={() => { void handleRefresh(); }}>{t('Refresh')}</button>
           </div>
         ) : isLoading && !state ? (
           <div className="repo-index-card" role="status">
@@ -370,7 +436,7 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
               <span className="repo-index-pill">
                 {state.watcherRunning ? t('Watcher running') : t('Watcher stopped')}
               </span>
-              <button type="button" className="mem-btn" onClick={() => { void loadState(); }} disabled={isLoading}>
+              <button type="button" className="mem-btn" onClick={() => { void handleRefresh(); }} disabled={isLoading}>
                 {t('Refresh')}
               </button>
             </div>
@@ -389,7 +455,7 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
                     setFilePath('');
                     setSaveMessage(null);
                     setCandidateMessage(null);
-                    setCandidates([]);
+                    setCandidatesState({ root: '', items: [] });
                     setCandidatesError(null);
                     setPreviewOutput(null);
                     setPreviewError(null);
@@ -413,13 +479,13 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
                   </h2>
                   {candidatesError ? (
                     <p className="error" role="alert">{t(candidatesError)}</p>
-                  ) : candidates.length === 0 ? (
+                  ) : visibleCandidates.length === 0 ? (
                     <p className="mem-meta">
                       {t('No recent decision observations match indexed files in this checkout yet.')}
                     </p>
                   ) : (
                     <ul className="repo-index-list">
-                      {candidates.map(candidate => (
+                      {visibleCandidates.map(candidate => (
                         <li key={`${candidate.observationId}:${candidate.path}`} className="repo-index-item">
                           <div className="repo-index-item-head">
                             <div className="repo-index-item-meta">
@@ -431,7 +497,7 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
                                 type="button"
                                 className="mem-btn"
                                 disabled={approvingId !== null || saving}
-                                onClick={() => { void handleApproveCandidate(candidate); }}
+                                onClick={() => { void handleApproveCandidate(candidate, candidatesState.root); }}
                               >
                                 {approvingId === candidate.observationId ? t('Saving…') : t('Approve as decision')}
                               </button>
@@ -439,7 +505,7 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
                                 type="button"
                                 className="mem-textbtn"
                                 disabled={approvingId !== null || saving}
-                                onClick={() => prefillCandidate(candidate)}
+                                onClick={() => prefillCandidate(candidate, candidatesState.root)}
                               >
                                 {t('Edit before saving')}
                               </button>
