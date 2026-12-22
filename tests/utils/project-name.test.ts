@@ -64,6 +64,21 @@ describe('getProjectName', () => {
     expect(getProjectName('C:/')).toBe('drive-C');
   });
 
+  it('names Windows drive and UNC paths from any host', () => {
+    expect(getProjectName('C:\\Users\\alice\\Documents\\MyProject')).toBe('MyProject');
+    expect(getProjectName('C:/Users/alice/Documents/MyProject')).toBe('MyProject');
+    expect(getProjectName('C:\\Users\\alice\\Documents\\MyProject\\')).toBe('MyProject');
+    expect(getProjectName('\\\\server\\share\\Repo')).toBe('Repo');
+    expect(getProjectName('\\\\server\\share\\Repo\\')).toBe('Repo');
+    expect(getProjectName('C:\\')).toBe('drive-C');
+    expect(getProjectName('c:/')).toBe('drive-C');
+    expect(getProjectContext('C:\\Users\\alice\\Documents\\MyProject').allProjects).toEqual(['MyProject']);
+  });
+
+  it.if(process.platform !== 'win32')('keeps POSIX paths with literal backslashes unchanged', () => {
+    expect(getProjectName('/home/user/back\\slash')).toBe('back\\slash');
+  });
+
   describe('edge cases', () => {
     it('keeps the hook cwd when CLAUDE_PROJECT_DIR is unavailable', () => {
       expect(resolveHookProjectPath(SDK_TEMP_DIR_NAME)).toBe(SDK_TEMP_DIR_NAME);
