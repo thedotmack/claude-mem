@@ -216,10 +216,12 @@ export function renderPanelHtml(): string {
     renderObservations();
   }
 
+  var receivedToolResult = false;
   var client = app.createMcpAppClient({
     name: 'cmem-memory-panel',
     version: '1.0.0',
     onToolResult: function (res) {
+      receivedToolResult = true;
       if (res && res.data) applyStatePayload(res.data);
       else if (res && res.isError && res.text) showBanner(res.text, 'err');
     }
@@ -367,10 +369,15 @@ export function renderPanelHtml(): string {
   queryInput.addEventListener('input', scheduleRefresh);
 
   client.initialize().then(function () {
-    if (client.hasHost()) return refresh();
-  }).catch(function () {
+    if (!client.hasHost()) return;
+    setTimeout(function () {
+      if (!receivedToolResult) refresh();
+    }, 350);
+  }).catch(function (err) {
+    state.status = 'unavailable';
     renderHealth();
     renderObservations();
+    showBanner((err && err.message) || 'Unable to connect to Antigravity MCP App host', 'err');
   });
 })();
 </script>

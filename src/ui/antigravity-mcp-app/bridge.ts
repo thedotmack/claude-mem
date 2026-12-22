@@ -91,6 +91,7 @@ export const MCP_APP_BRIDGE_SCRIPT = `
     var nextId = 1;
     var pending = {};
     var initialized = false;
+    var hostCapabilities = {};
     var hasParent = typeof window !== 'undefined' && window.parent && window.parent !== window;
 
     function postRaw(payload) {
@@ -146,6 +147,11 @@ export const MCP_APP_BRIDGE_SCRIPT = `
         return;
       }
 
+      if (msg.method === 'ping' && msg.id !== undefined) {
+        postRaw({ jsonrpc: '2.0', id: msg.id, result: {} });
+        return;
+      }
+
       if (msg.method === 'ui/resource-teardown' && msg.id !== undefined) {
         postRaw({ jsonrpc: '2.0', id: msg.id, result: {} });
         return;
@@ -183,9 +189,12 @@ export const MCP_APP_BRIDGE_SCRIPT = `
           version: (options && options.version) || '1.0.0'
         },
         appCapabilities: {},
-        protocolVersion: '2025-11-25'
-      }, 5000).then(function (result) {
+        protocolVersion: '2026-01-26'
+      }, 10000).then(function (result) {
         initialized = true;
+        if (result && result.hostCapabilities && typeof result.hostCapabilities === 'object') {
+          hostCapabilities = result.hostCapabilities;
+        }
         if (result && result.hostContext) {
           applyHostContext(result.hostContext);
         }
@@ -215,6 +224,7 @@ export const MCP_APP_BRIDGE_SCRIPT = `
     return {
       isInitialized: function () { return initialized; },
       hasHost: function () { return hasParent; },
+      getHostCapabilities: function () { return hostCapabilities; },
       initialize: initialize,
       callServerTool: callServerTool,
       updateModelContext: updateModelContext,
