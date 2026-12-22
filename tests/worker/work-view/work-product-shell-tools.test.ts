@@ -76,3 +76,24 @@ test('an Antigravity run_command links its branch from output that ends lines wi
   }, 'observation');
   expect(recorded([{ toolName: input.toolName!, input: input.toolInput, response: input.toolResponse }], 'antigravity-cli')).toEqual([branch]);
 });
+
+test('a shell call the host marked failed names no branch from its arguments alone', () => {
+  // Antigravity records a failed call as { is_error, error, result }.
+  const failedPush = (error: string, result?: string) => recorded([{
+    toolName: 'run_command', input: { command: 'git commit -am "Keep the session after login"; git push https://github.com/acme/app.git HEAD:fix/login' },
+    response: { is_error: true, error, ...(result === undefined ? {} : { result }) },
+  }]);
+  expect(failedPush('Command exited with code 128.')).toEqual([]);
+  // The commit the output confirms is still credited, with no GitHub link, since the push never reached GitHub.
+  expect(failedPush('Command exited with code 1.', `Command output:\r\n${COMMITTED.replaceAll('\n', '\r\n')}`)).toEqual([{ ...commit, url: undefined }]);
+});
+
+test('PowerShell pull request titles keep their quotes', () => {
+  const title = (command: string) => recorded([{ toolName: 'PowerShell', input: { command }, response: { stdout: OPENED, stderr: '' } }])[0]?.title;
+  expect(title("gh pr create --title 'Don''t log out' --body x")).toBe("Don't log out");
+  expect(title('gh pr create --title "Keep the `"remember me`" box" --body x')).toBe('Keep the "remember me" box');
+  expect(title('gh pr create --title "Keep the ""remember me"" box" --body x')).toBe('Keep the "remember me" box');
+  // Bash keeps Bash's quoting rules.
+  expect(recorded([{ toolName: 'Bash', input: { command: 'gh pr create --title "Keep the \\"remember me\\" box" --body x' }, response: { stdout: OPENED, stderr: '' } }])[0]?.title)
+    .toBe('Keep the "remember me" box');
+});

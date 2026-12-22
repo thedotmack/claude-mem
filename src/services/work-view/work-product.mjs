@@ -153,7 +153,9 @@ function gitUrl(product) {
 
 function outputText(call, response) {
   if (typeof response === 'string') return response;
-  if (response && typeof response === 'object') return [response.stdout, response.stderr].filter((part) => typeof part === 'string').join('\n');
+  // Antigravity records a failed call as { is_error, error, result }; read those
+  // too, so the failure message is part of what the call reported.
+  if (response && typeof response === 'object') return [response.stdout, response.stderr, response.result, response.error].filter((part) => typeof part === 'string').join('\n');
   return typeof call.tool_response === 'string' ? call.tool_response : '';
 }
 
@@ -331,7 +333,10 @@ function pushesFrom(command, response, out) {
     }
   }
   const branch = recorded ?? target?.branches.find(Boolean);
-  if (!pushes.size && targets.length <= 1 && !target?.dryRun && branch
+  // A call the host marked failed made only what its output confirms, so its
+  // arguments alone never name a pushed branch.
+  const failed = response?.isError === true || response?.is_error === true;
+  if (!pushes.size && !failed && targets.length <= 1 && !target?.dryRun && branch
     && (!target?.deletesOrTags || target.branches.includes(branch))
     && !/Everything up-to-date|\[up to date\]|\[new tag\]|\[deleted\]|\[rejected\]|failed to push|^fatal:/m.test(out)) add(branch);
   return [...pushes.values()];
@@ -356,7 +361,21 @@ function createdBranchesFrom(command, out) {
   return requested.filter(branch => out.includes(`'${branch}'`)).map(branch => ({ branch, repo: null, heads: [] }));
 }
 
-function pullRequestFrom(command, response, out, { atEpoch, sourceRef }) {
+// PowerShell escapes a quote by doubling it ('Don''t', "say ""hi""") and
+// escapes any character inside double quotes with a backtick.
+const POWERSHELL_DOUBLE_QUOTE_ESCAPE = /`([\s\S])|""/g;
+
+function pullRequestTitle(command, shell) {
+  if (shell === 'PowerShell') {
+    const title = command.match(/(?:--title(?:=|\s+)|\s-t\s+)(?:"((?:[^"`]|`[\s\S]|"")+)"|'((?:[^']|'')+)'|([^\s"'-][^\s;}]*))/);
+    return title?.[1]?.replace(POWERSHELL_DOUBLE_QUOTE_ESCAPE, (escape, character) => character ?? '"')
+      ?? title?.[2]?.replaceAll("''", "'") ?? title?.[3];
+  }
+  const title = command.match(/(?:--title(?:=|\s+)|\s-t\s+)(?:"((?:[^"\\]|\\.)+)"|'([^']+)'|([^\s"'-][^\s]*))/);
+  return title?.[1]?.replace(BASH_DOUBLE_QUOTE_ESCAPE, '$1') ?? title?.[2] ?? title?.[3];
+}
+
+function pullRequestFrom(command, response, out, { atEpoch, sourceRef, shell }) {
   // The command must run `gh pr create` itself. A command that only mentions
   // it (a search, a quoted string) made nothing — Claude Code's recorded
   // gitOperation.pr can name a PR merely printed by such a command.
@@ -364,9 +383,7 @@ function pullRequestFrom(command, response, out, { atEpoch, sourceRef }) {
   const printed = out.match(/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/m)?.[0];
   const url = safeWebUrl(response?.gitOperation?.pr?.url ?? printed);
   if (!url) return [];
-  const title = command.match(/(?:--title(?:=|\s+)|\s-t\s+)(?:"((?:[^"\\]|\\.)+)"|'([^']+)'|([^\s"'-][^\s]*))/);
-  const titleText = title?.[1]?.replace(BASH_DOUBLE_QUOTE_ESCAPE, '$1') ?? title?.[2] ?? title?.[3];
-  return [{ kind: 'pull-request', title: short(titleText) ?? `PR #${url.split('/').at(-1)}`, url, atEpoch, sourceRef }];
+  return [{ kind: 'pull-request', title: short(pullRequestTitle(command, shell)) ?? `PR #${url.split('/').at(-1)}`, url, atEpoch, sourceRef }];
 }
 
 /** Both GitHub creation protocols return a persisted identity and browser URL;
@@ -428,10 +445,10 @@ export function productsFromToolUse(call) {
   if (GITHUB_PULL_REQUEST_TOOL.test(call.tool_name) || call.tool_name === GITHUB_CONNECTOR_PULL_REQUEST_TOOL) {
     return pullRequestFromGitHubTool(input, response, { atEpoch, sourceRef, connector: call.tool_name === GITHUB_CONNECTOR_PULL_REQUEST_TOOL });
   }
-  const command = input[SHELL_COMMAND_FIELDS[call.tool_name]];
+  const command = Object.hasOwn(SHELL_COMMAND_FIELDS, call.tool_name) ? input[SHELL_COMMAND_FIELDS[call.tool_name]] : undefined;
   if (typeof command === 'string') {
     const out = outputText(call, response);
-    return [...pullRequestFrom(command, response, out, { atEpoch, sourceRef }), ...gitProductsFromCommand(command, response, out, { atEpoch, sourceRef })];
+    return [...pullRequestFrom(command, response, out, { atEpoch, sourceRef, shell: call.tool_name }),...gitProductsFromCommand(command, response, out, { atEpoch, sourceRef })];
   }
   const publisher = PUBLISHING_TOOLS.find((tool) => tool.match.test(call.tool_name));
   if (!publisher || !response) return [];
