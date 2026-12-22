@@ -644,25 +644,30 @@ async function executeToolCall(name, args = {}, options = {}) {
 
     const cwd = options.cwd || process.cwd();
     const activeTab = typeof args.tab === 'string' ? args.tab : '';
-    const isIncrementalTimeline = name === 'cmem_ui_hub_search' && activeTab === 'timeline';
-    const needBriefing = name === 'memory_hub' || activeTab === 'overview' || activeTab === '';
-    const needProjects = !isIncrementalTimeline;
-    const needStats = !isIncrementalTimeline || activeTab === 'health';
-    const needWorkState = !isIncrementalTimeline && (name === 'memory_hub' || activeTab === 'workstate');
-    const needTeamBrain = !isIncrementalTimeline && (name === 'memory_hub' || activeTab === 'teambrain');
+    const includePlaybook = args.includePlaybook === true;
+    const isIncrementalTimeline = name === 'cmem_ui_hub_search' && activeTab === 'timeline' && !includePlaybook;
+    const needBriefing = name === 'memory_hub' || activeTab === 'overview' || activeTab === '' || includePlaybook;
+    const needProjects = !isIncrementalTimeline && !includePlaybook;
+    const needStats = (!isIncrementalTimeline && !includePlaybook) || activeTab === 'health';
+    const needWorkState = !isIncrementalTimeline && !includePlaybook && (name === 'memory_hub' || activeTab === 'workstate');
+    const needTeamBrain = !isIncrementalTimeline && !includePlaybook && (name === 'memory_hub' || activeTab === 'teambrain');
 
     const wsQs = new URLSearchParams({ cwd });
     if (project) wsQs.set('project', project);
     if (args.includeClosed === true) wsQs.set('includeClosed', 'true');
 
-    const decQs = new URLSearchParams({ format: 'json', viewer: 'true', type: 'decision', limit: '8' });
+    const decQs = new URLSearchParams({ format: 'json', viewer: 'true', type: 'decision', limit: includePlaybook ? '16' : '8' });
     if (project) decQs.set('project', project);
     if (platformRaw) decQs.set('platformSource', platformRaw);
+
+    const fixQs = new URLSearchParams({ format: 'json', viewer: 'true', type: 'bugfix', limit: includePlaybook ? '12' : '6' });
+    if (project) fixQs.set('project', project);
+    if (platformRaw) fixQs.set('platformSource', platformRaw);
 
     const sumQs = new URLSearchParams({ limit: '6' });
     if (project) sumQs.set('project', project);
 
-    const [projectsRes, health, stats, sync, workStateRes, teamStatusRes, summariesRes, decisionsRes] = await Promise.all([
+    const [projectsRes, health, stats, sync, workStateRes, teamStatusRes, summariesRes, decisionsRes, bugfixesRes] = await Promise.all([
       needProjects ? probeLocalOptional(config, '/api/projects') : Promise.resolve(null),
       probeLocalOptional(config, '/api/health'),
       needStats ? probeLocalOptional(config, '/api/stats') : Promise.resolve(null),
@@ -673,6 +678,7 @@ async function executeToolCall(name, args = {}, options = {}) {
       needTeamBrain ? probeLocalOptional(config, '/api/teambrain/status') : Promise.resolve(null),
       needBriefing ? probeLocalOptional(config, `/api/summaries?${sumQs.toString()}`) : Promise.resolve(null),
       needBriefing ? probeLocalOptional(config, `/api/search?${decQs.toString()}`) : Promise.resolve(null),
+      needBriefing ? probeLocalOptional(config, `/api/search?${fixQs.toString()}`) : Promise.resolve(null),
     ]);
 
     let teamBrain = null;
@@ -714,14 +720,19 @@ async function executeToolCall(name, args = {}, options = {}) {
     }
 
     const projects = projectsRes && Array.isArray(projectsRes.projects) ? projectsRes.projects : [];
-    const recentSessions = summariesRes && Array.isArray(summariesRes.items)
-      ? summariesRes.items
-      : summariesRes && Array.isArray(summariesRes.summaries)
-        ? summariesRes.summaries
-        : [];
-    const recentDecisions = decisionsRes && Array.isArray(decisionsRes.observations)
-      ? decisionsRes.observations
-      : [];
+    const recentSessions = needBriefing
+      ? (summariesRes && Array.isArray(summariesRes.items)
+        ? summariesRes.items
+        : summariesRes && Array.isArray(summariesRes.summaries)
+          ? summariesRes.summaries
+          : [])
+      : undefined;
+    const recentDecisions = needBriefing
+      ? (decisionsRes && Array.isArray(decisionsRes.observations) ? decisionsRes.observations : [])
+      : undefined;
+    const recentBugfixes = needBriefing
+      ? (bugfixesRes && Array.isArray(bugfixesRes.observations) ? bugfixesRes.observations : [])
+      : undefined;
     const workState = workStateRes && typeof workStateRes.text === 'string' ? workStateRes.text : workStateRes;
 
     return {
@@ -733,8 +744,9 @@ async function executeToolCall(name, args = {}, options = {}) {
         observations,
         sessions,
         prompts,
-        recentSessions,
-        recentDecisions,
+        ...(recentSessions !== undefined ? { recentSessions } : {}),
+        ...(recentDecisions !== undefined ? { recentDecisions } : {}),
+        ...(recentBugfixes !== undefined ? { recentBugfixes } : {}),
         projects,
         timeline,
         anchor: anchor ?? null,

@@ -1850,13 +1850,47 @@ async function handleHubSearch(args: any): Promise<McpTextResult> {
     };
   }
 
-  const [projectsRes, healthRes, statsRes, syncRes, workStateRes, teamStatusRes] = await Promise.all([
+  const activeTab = typeof args?.tab === 'string' ? args.tab : '';
+  const includePlaybook = args?.includePlaybook === true;
+  const needBriefing = activeTab === '' || activeTab === 'overview' || includePlaybook;
+  const wsQuery: Record<string, string> = { cwd: getRequestCwd() };
+  if (project) wsQuery.project = project;
+  if (args?.includeClosed === true) wsQuery.includeClosed = 'true';
+
+  const [projectsRes, healthRes, statsRes, syncRes, workStateRes, teamStatusRes, summariesRes, decisionsRes, bugfixesRes] = await Promise.all([
     callWorkerRaw('/api/projects'),
     callWorkerRaw('/api/health'),
     callWorkerRaw('/api/stats'),
     callWorkerRaw('/api/sync/status'),
-    workStateEnabled() ? callWorkerRaw('/api/work-state', { query: { cwd: getRequestCwd() } }) : Promise.resolve(null),
+    workStateEnabled() ? callWorkerRaw('/api/work-state', { query: wsQuery }) : Promise.resolve(null),
     teamBrainJoined() ? callWorkerRaw('/api/teambrain/status') : Promise.resolve(null),
+    needBriefing ? callWorkerRaw('/api/summaries', { query: { limit: 6, ...(project ? { project } : {}) } }) : Promise.resolve(null),
+    needBriefing
+      ? callWorkerRaw('/api/search', {
+        query: {
+          format: 'json',
+          viewer: 'true',
+          type: 'decision',
+          limit: includePlaybook ? 16 : 8,
+          ...(project ? { project } : {}),
+          ...(platformRaw ? { platformSource: platformRaw } : {}),
+          ...branchHeadQuery(),
+        },
+      })
+      : Promise.resolve(null),
+    needBriefing
+      ? callWorkerRaw('/api/search', {
+        query: {
+          format: 'json',
+          viewer: 'true',
+          type: 'bugfix',
+          limit: includePlaybook ? 12 : 6,
+          ...(project ? { project } : {}),
+          ...(platformRaw ? { platformSource: platformRaw } : {}),
+          ...branchHeadQuery(),
+        },
+      })
+      : Promise.resolve(null),
   ]);
 
   let teamBrain: Record<string, unknown> | null = null;
@@ -1908,6 +1942,19 @@ async function handleHubSearch(args: any): Promise<McpTextResult> {
   }
 
   const projects = projectsRes.ok && Array.isArray(projectsRes.data.projects) ? projectsRes.data.projects : [];
+  const recentSessions = needBriefing
+    ? (summariesRes && summariesRes.ok && Array.isArray(summariesRes.data.items)
+      ? summariesRes.data.items
+      : summariesRes && summariesRes.ok && Array.isArray(summariesRes.data.summaries)
+        ? summariesRes.data.summaries
+        : [])
+    : undefined;
+  const recentDecisions = needBriefing
+    ? (decisionsRes && decisionsRes.ok && Array.isArray(decisionsRes.data.observations) ? decisionsRes.data.observations : [])
+    : undefined;
+  const recentBugfixes = needBriefing
+    ? (bugfixesRes && bugfixesRes.ok && Array.isArray(bugfixesRes.data.observations) ? bugfixesRes.data.observations : [])
+    : undefined;
   const health = healthRes.ok ? healthRes.data : { status: 'ok', mode: 'worker' };
   const stats = statsRes.ok ? statsRes.data : null;
   const sync = syncRes.ok ? syncRes.data : null;
@@ -1922,6 +1969,9 @@ async function handleHubSearch(args: any): Promise<McpTextResult> {
       observations,
       sessions,
       prompts,
+      ...(recentSessions !== undefined ? { recentSessions } : {}),
+      ...(recentDecisions !== undefined ? { recentDecisions } : {}),
+      ...(recentBugfixes !== undefined ? { recentBugfixes } : {}),
       projects,
       timeline,
       anchor: anchor ?? null,

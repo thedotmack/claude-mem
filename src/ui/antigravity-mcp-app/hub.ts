@@ -66,6 +66,13 @@ export function renderHubHtml(): string {
         </div>
         <button id="hub-save-close-btn" class="ghost" type="button">Close</button>
       </div>
+      <div class="teach-presets">
+        <span class="chip-group-label">Quick fill</span>
+        <button class="chip" type="button" data-teach-preset="stack">Package &amp; Tests</button>
+        <button class="chip" type="button" data-teach-preset="convention">Coding Rule</button>
+        <button class="chip" type="button" data-teach-preset="gotcha">Bug Gotcha</button>
+        <button class="chip" type="button" data-teach-preset="style">Reply Style</button>
+      </div>
       <div class="controls-grid">
         <input id="hub-save-title" type="text" placeholder="Short title (e.g., Always use pnpm and vitest --pool=forks)" />
         <input id="hub-save-project" type="text" placeholder="Project name (optional)" />
@@ -74,6 +81,41 @@ export function renderHubHtml(): string {
       <div style="display:flex;justify-content:flex-end;gap:8px;">
         <button id="hub-save-cancel-btn" type="button">Cancel</button>
         <button id="hub-save-submit-btn" class="primary" type="button">Save Memory</button>
+      </div>
+    </section>
+
+    <section id="hub-rule-drawer" class="rule-drawer hidden">
+      <div class="card-head">
+        <div>
+          <div id="rule-drawer-title" class="card-title">Turn Memories into a Project Rule</div>
+          <div id="rule-drawer-sub" class="brand-subtitle">Compiles your saved decisions, verified fixes, and project context into a clean rule file you can share or drop into your repo</div>
+        </div>
+        <button id="rule-close-btn" class="ghost" type="button">Close</button>
+      </div>
+      <div class="rule-options-bar">
+        <div class="rule-checks">
+          <label class="rule-check"><input id="rule-inc-decisions" type="checkbox" checked /> Decisions &amp; Preferences <span id="rule-cnt-decisions" class="tab-count">0</span></label>
+          <label class="rule-check"><input id="rule-inc-fixes" type="checkbox" checked /> Verified Fixes &amp; Gotchas <span id="rule-cnt-fixes" class="tab-count">0</span></label>
+          <label class="rule-check"><input id="rule-inc-context" type="checkbox" checked /> Recent Key Context <span id="rule-cnt-context" class="tab-count">0</span></label>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <select id="rule-project-select" aria-label="Rule target project">
+            <option value="">All projects (Global)</option>
+          </select>
+          <select id="rule-format-select" aria-label="Rule format">
+            <option value="agents-md">AGENTS.md / Project Rule</option>
+            <option value="antigravity-rule">Antigravity Rule (.antigravity/rules/)</option>
+          </select>
+        </div>
+      </div>
+      <textarea id="rule-preview-text" class="rule-textarea" spellcheck="false" aria-label="Generated project rule markdown"></textarea>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+        <span id="rule-meta-hint" class="brand-subtitle">Edit freely before copying or saving to your workspace.</span>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button id="rule-download-btn" type="button">Download .md</button>
+          <button id="rule-learn-btn" type="button">Copy /learn Prompt</button>
+          <button id="rule-copy-btn" class="primary" type="button">Copy Rule Markdown</button>
+        </div>
       </div>
     </section>
 
@@ -86,15 +128,95 @@ export function renderHubHtml(): string {
           <div id="continuity-tools" class="continuity-tools"></div>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button id="hero-setup-btn" type="button">Quick Setup</button>
           <button id="hero-search-btn" type="button">Search All Memory</button>
           <button id="hero-teach-btn" class="primary" type="button">+ Save a Preference</button>
+        </div>
+      </div>
+
+      <section id="hub-onboarding-card" class="onboarding-card hidden">
+        <div class="card-head">
+          <div>
+            <div id="onboarding-title" class="card-title">Make CMEM useful in 30 seconds</div>
+            <div class="brand-subtitle">Pick a few starter preferences or connect existing history so your very next Antigravity chat already knows how you work</div>
+          </div>
+          <button id="onboarding-dismiss-btn" class="ghost" type="button">Close</button>
+        </div>
+        <div class="onboarding-grid">
+          <div class="setup-pane">
+            <div class="card-title">1. Starter Preferences</div>
+            <div class="setup-label">Package Manager</div>
+            <div class="chip-bar" id="setup-pkg-chips">
+              <button class="chip" type="button" data-setup-pkg="pnpm">pnpm</button>
+              <button class="chip" type="button" data-setup-pkg="bun">bun</button>
+              <button class="chip" type="button" data-setup-pkg="npm">npm</button>
+              <button class="chip" type="button" data-setup-pkg="yarn">yarn</button>
+              <button class="chip" type="button" data-setup-pkg="uv">uv (Python)</button>
+              <button class="chip" type="button" data-setup-pkg="cargo">cargo</button>
+            </div>
+            <div class="setup-label">How agents should work with you</div>
+            <div class="chip-bar" id="setup-style-chips">
+              <button class="chip active" type="button" data-setup-style="Plain, everyday English (skip jargon)">Plain English</button>
+              <button class="chip active" type="button" data-setup-style="Keep replies concise and easy to scan">Concise replies</button>
+              <button class="chip" type="button" data-setup-style="Make small, focused diffs without unrelated edits">Small diffs</button>
+              <button class="chip" type="button" data-setup-style="Always run tests or checks before finishing">Run tests first</button>
+              <button class="chip" type="button" data-setup-style="Use strict types and avoid any">Strict types</button>
+            </div>
+            <div class="controls-grid">
+              <input id="setup-test-cmd" type="text" placeholder="Default test command (e.g., bun test)" />
+              <input id="setup-project" type="text" placeholder="Project name (leave blank for global)" />
+            </div>
+            <div style="display:flex;justify-content:flex-end;margin-top:auto;">
+              <button id="setup-save-btn" class="primary" type="button">Save Starter Preferences</button>
+            </div>
+          </div>
+
+          <div class="setup-pane">
+            <div class="card-title">2. Bring Existing History &amp; Sync</div>
+            <div class="setup-step">
+              <div class="setup-step-copy">
+                <div class="setup-step-title">Already use Claude Code, Codex, or Cursor?</div>
+                <div class="setup-step-desc">CMEM shares one local memory database across all your AI tools automatically once installed.</div>
+                <span class="setup-cmd">npx claude-mem install --ide antigravity</span>
+              </div>
+              <button type="button" class="ghost" data-copy-cmd="npx claude-mem install --ide antigravity">Copy</button>
+            </div>
+            <div class="setup-step">
+              <div class="setup-step-copy">
+                <div class="setup-step-title">Sync memory across laptops &amp; devices</div>
+                <div id="setup-sync-desc" class="setup-step-desc">Turn on optional Cloud Sync so decisions saved on one machine appear everywhere.</div>
+                <span class="setup-cmd">npx claude-mem sync</span>
+              </div>
+              <button id="setup-sync-copy-btn" type="button" class="ghost" data-copy-cmd="npx claude-mem sync">Copy</button>
+            </div>
+            <div class="setup-step">
+              <div class="setup-step-copy">
+                <div class="setup-step-title">Save rules anytime mid-chat</div>
+                <div class="setup-step-desc">Type <code>/remember</code> in any Antigravity chat to lock in a decision or fix permanently.</div>
+              </div>
+              <button type="button" class="ghost" data-copy-cmd="/remember ">Copy</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <div id="overview-project-bar" class="project-switcher-bar">
+        <div class="project-pills-wrap" id="overview-project-pills">
+          <span class="chip-group-label">Project</span>
+          <button class="project-pill active" type="button" data-scope-project="">All Projects</button>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <select id="overview-project-more" class="project-more-select hidden" aria-label="More projects">
+            <option value="">More projects…</option>
+          </select>
+          <button id="overview-rule-btn" type="button" title="Compile this project's decisions and fixes into a clean AGENTS.md or Antigravity rule">Turn into Project Rule</button>
         </div>
       </div>
 
       <div class="section-block">
         <div class="section-head">
           <div>
-            <div class="section-title">Pick up where you left off</div>
+            <div id="overview-sessions-title" class="section-title">Pick up where you left off</div>
             <div class="section-sub">Recent sessions across Antigravity, Claude Code, and Codex with next steps ready to resume</div>
           </div>
         </div>
@@ -107,8 +229,8 @@ export function renderHubHtml(): string {
       <div class="section-block">
         <div class="section-head">
           <div>
-            <div class="section-title">Decisions &amp; preferences your agents follow</div>
-            <div class="section-sub">Review what's settled, correct anything outdated, or copy into a permanent project rule</div>
+            <div id="overview-decisions-title" class="section-title">Decisions &amp; preferences your agents follow</div>
+            <div class="section-sub">Review what's settled, correct anything outdated, or compile into a permanent project rule</div>
           </div>
           <button id="overview-all-decisions-btn" class="ghost" type="button">View all decisions →</button>
         </div>
@@ -121,7 +243,7 @@ export function renderHubHtml(): string {
       <div class="section-block">
         <div class="section-head">
           <div>
-            <div class="section-title">Recent fixes &amp; discoveries</div>
+            <div id="overview-recent-title" class="section-title">Recent fixes &amp; discoveries</div>
             <div class="section-sub">Latest learnings captured automatically so you don't repeat solved bugs</div>
           </div>
           <button id="overview-browse-all-btn" class="ghost" type="button">Browse full feed →</button>
@@ -146,6 +268,7 @@ export function renderHubHtml(): string {
             <option value="">All projects</option>
           </select>
           <button id="hub-search-btn" class="primary" type="button">Search</button>
+          <button id="feed-rule-btn" type="button" title="Compile memories for the selected project into a shareable rule">Export Rule</button>
         </div>
 
         <div class="chip-bar">
@@ -241,6 +364,7 @@ export function renderHubHtml(): string {
     loading: true,
     mode: 'worker',
     status: 'connecting',
+    activeProject: '',
     platformFilter: 'all',
     typeFilter: 'all',
     observations: [],
@@ -248,6 +372,7 @@ export function renderHubHtml(): string {
     prompts: [],
     recentSessions: [],
     recentDecisions: [],
+    recentBugfixes: [],
     projects: [],
     timeline: null,
     anchor: null,
@@ -259,16 +384,49 @@ export function renderHubHtml(): string {
     canForget: true,
     detailsById: {},
     detailTextById: {},
-    confirmForgetId: null
+    confirmForgetId: null,
+    setupOpen: false,
+    setupDismissed: false,
+    setupPkg: '',
+    ruleOpen: false,
+    ruleProject: '',
+    ruleFormat: 'agents-md',
+    ruleDecisions: [],
+    ruleBugfixes: [],
+    ruleContext: [],
+    lastBriefingProject: null
   };
 
   var badge = document.getElementById('hub-health-badge');
   var banner = document.getElementById('hub-banner');
   var continuityDesc = document.getElementById('continuity-desc');
   var continuityTools = document.getElementById('continuity-tools');
+  var onboardingCard = document.getElementById('hub-onboarding-card');
+  var onboardingTitle = document.getElementById('onboarding-title');
+  var setupSyncDesc = document.getElementById('setup-sync-desc');
+  var setupTestCmd = document.getElementById('setup-test-cmd');
+  var setupProjectInput = document.getElementById('setup-project');
+  var overviewProjectPills = document.getElementById('overview-project-pills');
+  var overviewProjectMore = document.getElementById('overview-project-more');
+  var overviewRuleBtn = document.getElementById('overview-rule-btn');
+  var overviewSessionsTitle = document.getElementById('overview-sessions-title');
+  var overviewDecisionsTitle = document.getElementById('overview-decisions-title');
+  var overviewRecentTitle = document.getElementById('overview-recent-title');
   var overviewSessionsEl = document.getElementById('overview-sessions');
   var overviewDecisionsEl = document.getElementById('overview-decisions');
   var overviewRecentEl = document.getElementById('overview-recent');
+  var ruleDrawer = document.getElementById('hub-rule-drawer');
+  var ruleDrawerTitle = document.getElementById('rule-drawer-title');
+  var ruleProjectSelect = document.getElementById('rule-project-select');
+  var ruleFormatSelect = document.getElementById('rule-format-select');
+  var ruleIncDecisions = document.getElementById('rule-inc-decisions');
+  var ruleIncFixes = document.getElementById('rule-inc-fixes');
+  var ruleIncContext = document.getElementById('rule-inc-context');
+  var ruleCntDecisions = document.getElementById('rule-cnt-decisions');
+  var ruleCntFixes = document.getElementById('rule-cnt-fixes');
+  var ruleCntContext = document.getElementById('rule-cnt-context');
+  var rulePreviewText = document.getElementById('rule-preview-text');
+  var ruleMetaHint = document.getElementById('rule-meta-hint');
   var queryInput = document.getElementById('hub-query');
   var projectSelect = document.getElementById('hub-project');
   var resultsEl = document.getElementById('hub-results');
@@ -334,19 +492,249 @@ export function renderHubHtml(): string {
     ['overview', 'timeline', 'workstate', 'teambrain', 'health'].forEach(function (id) {
       document.getElementById('tab-' + id).classList.toggle('hidden', id !== target);
     });
-    if (!skipFetch && client.hasHost() && (target === 'workstate' || target === 'teambrain' || target === 'health')) {
-      runSearch();
+    if (!skipFetch && client.hasHost()) {
+      if (target === 'workstate' || target === 'teambrain' || target === 'health') {
+        runSearch();
+      } else if (target === 'overview' && state.lastBriefingProject !== state.activeProject) {
+        runSearch();
+      }
     }
   }
 
   function openTeachDrawer(prefill) {
+    closeRuleDrawer();
     saveHeading.textContent = (prefill && prefill.heading) || 'Teach CMEM Something Durable';
     saveTitle.value = (prefill && prefill.title) || '';
-    saveProject.value = (prefill && prefill.project) || projectSelect.value || '';
+    saveProject.value = (prefill && prefill.project !== undefined) ? prefill.project : (state.activeProject || projectSelect.value || '');
     saveText.value = (prefill && prefill.text) || '';
     saveDrawer.classList.remove('hidden');
     if (prefill && prefill.focusText) saveText.focus();
     else saveTitle.focus();
+  }
+
+  function closeRuleDrawer() {
+    state.ruleOpen = false;
+    ruleDrawer.classList.add('hidden');
+  }
+
+  function isNoisyProject(name) {
+    if (!name) return true;
+    var low = String(name).toLowerCase();
+    return low.indexOf('tmp') === 0 ||
+      low.indexOf('acp-oneshot-') === 0 ||
+      low.indexOf('claude-mem-test') >= 0 ||
+      low.indexOf('ag-bench-') === 0 ||
+      low.indexOf('cmem-bench-') === 0 ||
+      low.indexOf('scratch-20') === 0;
+  }
+
+  function getCleanProjects() {
+    var seen = {};
+    var prioritized = [];
+    var add = function (raw) {
+      var name = typeof raw === 'string' ? raw.trim() : (raw && raw.name ? String(raw.name).trim() : '');
+      if (!name || seen[name] || isNoisyProject(name)) return;
+      seen[name] = true;
+      prioritized.push(name);
+    };
+    (state.recentSessions || []).forEach(function (s) { if (s && s.project) add(s.project); });
+    (state.recentDecisions || []).forEach(function (d) { if (d && d.project) add(d.project); });
+    (state.observations || []).forEach(function (o) { if (o && o.project) add(o.project); });
+    (state.projects || []).forEach(add);
+    return prioritized;
+  }
+
+  function syncProjectSelectValue(sel, value) {
+    if (!sel) return;
+    if (value) {
+      var found = false;
+      for (var i = 0; i < sel.options.length; i++) {
+        if (sel.options[i].value === value) { found = true; break; }
+      }
+      if (!found) {
+        var opt = document.createElement('option');
+        opt.value = value;
+        opt.textContent = value;
+        sel.appendChild(opt);
+      }
+    }
+    sel.value = value || '';
+  }
+
+  function renderProjectSwitcher() {
+    var clean = getCleanProjects();
+    var top = clean.slice(0, 7);
+    if (state.activeProject && top.indexOf(state.activeProject) === -1) {
+      top = [state.activeProject].concat(top.slice(0, 6));
+    }
+    var rest = clean.filter(function (name) { return top.indexOf(name) === -1; });
+
+    var html = '<span class="chip-group-label">Project</span>';
+    html += '<button class="project-pill' + (state.activeProject === '' ? ' active' : '') + '" type="button" data-scope-project="">All Projects</button>';
+    top.forEach(function (name) {
+      var active = state.activeProject === name;
+      html += '<button class="project-pill' + (active ? ' active' : '') + '" type="button" data-scope-project="' + esc(name) + '">' + esc(name) + '</button>';
+    });
+    overviewProjectPills.innerHTML = html;
+
+    if (rest.length > 0) {
+      overviewProjectMore.classList.remove('hidden');
+      overviewProjectMore.innerHTML = '<option value="">More (' + rest.length + ')…</option>' +
+        rest.slice(0, 120).map(function (name) {
+          return '<option value="' + esc(name) + '">' + esc(name) + '</option>';
+        }).join('');
+    } else {
+      overviewProjectMore.classList.add('hidden');
+    }
+
+    overviewRuleBtn.textContent = state.activeProject
+      ? ('Rule for ' + (state.activeProject.length > 22 ? state.activeProject.slice(0, 22) + '…' : state.activeProject))
+      : 'Turn into Project Rule';
+  }
+
+  function renderOnboarding() {
+    var db = (state.stats && state.stats.database) || {};
+    var sync = state.sync || {};
+    var totalObs = typeof db.observations === 'number' ? db.observations : null;
+    var isEmptyInstall = !state.loading && (
+      totalObs === 0 ||
+      (totalObs === null && (state.observations || []).length === 0 && (state.recentSessions || []).length === 0 && (state.recentDecisions || []).length === 0)
+    );
+    var shouldShow = (isEmptyInstall && !state.setupDismissed) || state.setupOpen;
+    onboardingCard.classList.toggle('hidden', !shouldShow);
+    onboardingTitle.textContent = isEmptyInstall
+      ? 'Welcome to CMEM — make your agents smarter in 30 seconds'
+      : 'Quick Setup — Starter Preferences & Cross-Tool Sync';
+    setupSyncDesc.textContent = sync.configured
+      ? 'Cloud Sync is already active on this machine — your memories automatically carry across devices.'
+      : 'Turn on optional Cloud Sync so decisions saved on one machine appear everywhere.';
+    if (state.activeProject && !setupProjectInput.value) {
+      setupProjectInput.placeholder = 'Project name (current: ' + state.activeProject + ')';
+    }
+  }
+
+  function cleanBulletText(row) {
+    var title = String(row.title || '').replace(/\\s+/g, ' ').trim();
+    var detail = String(row.subtitle || row.body || '').replace(/\\s+/g, ' ').trim();
+    if (detail.length > 220) detail = detail.slice(0, 220).trim() + '…';
+    if (!title && !detail) return '';
+    if (!detail || detail.toLowerCase() === title.toLowerCase()) return '- **' + title + '**';
+    return '- **' + title + '** — ' + detail;
+  }
+
+  function dedupeNormalized(rawList, limit) {
+    var seen = {};
+    var out = [];
+    (rawList || []).forEach(function (item) {
+      if (out.length >= limit) return;
+      var row = normalizeRow(item, 'observation');
+      if (!row || !row.title) return;
+      var key = row.title.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+      if (!key || seen[key]) return;
+      seen[key] = true;
+      out.push(row);
+    });
+    return out;
+  }
+
+  function compileRuleMarkdown() {
+    var proj = state.ruleProject || '';
+    var scopeLabel = proj ? proj : 'Global Workspace';
+    var decisions = dedupeNormalized(state.ruleDecisions, 12);
+    var fixes = dedupeNormalized(state.ruleBugfixes, 10);
+    var context = dedupeNormalized(state.ruleContext, 8).filter(function (r) {
+      return r.type !== 'decision' && r.type !== 'bugfix';
+    });
+
+    ruleCntDecisions.textContent = String(decisions.length);
+    ruleCntFixes.textContent = String(fixes.length);
+    ruleCntContext.textContent = String(context.length);
+    ruleDrawerTitle.textContent = proj ? ('Project Rule for "' + proj + '"') : 'Turn Memories into a Project Rule';
+
+    var lines = [];
+    if (state.ruleFormat === 'antigravity-rule') {
+      lines.push('---');
+      lines.push('description: Project memory rule compiled from CMEM for ' + scopeLabel);
+      lines.push('alwaysApply: true');
+      lines.push('---');
+      lines.push('');
+    }
+    lines.push('# ' + (proj ? (proj + ' — Project Rules') : 'Agent Working Rules'));
+    lines.push('');
+    lines.push('> Compiled from durable CMEM memories. Review, trim, and commit to keep every AI session aligned.');
+
+    var totalIncluded = 0;
+    if (ruleIncDecisions.checked && decisions.length > 0) {
+      lines.push('');
+      lines.push('## Standing Decisions & Preferences');
+      decisions.forEach(function (row) {
+        var b = cleanBulletText(row);
+        if (b) { lines.push(b); totalIncluded++; }
+      });
+    }
+    if (ruleIncFixes.checked && fixes.length > 0) {
+      lines.push('');
+      lines.push('## Verified Fixes & Gotchas');
+      fixes.forEach(function (row) {
+        var b = cleanBulletText(row);
+        if (b) { lines.push(b); totalIncluded++; }
+      });
+    }
+    if (ruleIncContext.checked && context.length > 0) {
+      lines.push('');
+      lines.push('## Recent Key Context');
+      context.forEach(function (row) {
+        var b = cleanBulletText(row);
+        if (b) { lines.push(b); totalIncluded++; }
+      });
+    }
+
+    if (totalIncluded === 0) {
+      lines.push('');
+      lines.push('- No memories matched the selected sections for ' + scopeLabel + ' yet. Use **+ Teach CMEM** or **Quick Setup** to add your first conventions.');
+    }
+
+    rulePreviewText.value = lines.join('\\n') + '\\n';
+    ruleMetaHint.textContent = totalIncluded > 0
+      ? ('Compiled ' + totalIncluded + ' memories into a ' + (state.ruleFormat === 'antigravity-rule' ? '.antigravity/rules/' : 'AGENTS.md') + ' rule. Edit freely before copying.')
+      : 'Pick another project or enable more sections above.';
+  }
+
+  function openRuleBuilder(targetProj) {
+    closeSaveDrawer();
+    state.ruleOpen = true;
+    state.ruleProject = targetProj !== undefined ? targetProj : (state.activeProject || projectSelect.value || '');
+    syncProjectSelectValue(ruleProjectSelect, state.ruleProject);
+    ruleFormatSelect.value = state.ruleFormat;
+    ruleDrawer.classList.remove('hidden');
+    rulePreviewText.value = 'Compiling memories for ' + (state.ruleProject || 'all projects') + '…';
+    ruleMetaHint.textContent = 'Fetching decisions, verified fixes, and context…';
+
+    var args = {
+      tab: 'overview',
+      includePlaybook: true,
+      limit: 20
+    };
+    if (state.ruleProject) args.project = state.ruleProject;
+
+    client.callServerTool('cmem_ui_hub_search', args).then(function (res) {
+      if (res.isError || !res.data) {
+        state.ruleDecisions = state.recentDecisions || [];
+        state.ruleBugfixes = state.recentBugfixes || [];
+        state.ruleContext = state.observations || [];
+        compileRuleMarkdown();
+        return;
+      }
+      state.ruleDecisions = Array.isArray(res.data.recentDecisions) ? res.data.recentDecisions : [];
+      state.ruleBugfixes = Array.isArray(res.data.recentBugfixes) ? res.data.recentBugfixes : [];
+      state.ruleContext = Array.isArray(res.data.observations) ? res.data.observations : [];
+      compileRuleMarkdown();
+    }).catch(function () {
+      state.ruleDecisions = state.recentDecisions || [];
+      state.ruleBugfixes = state.recentBugfixes || [];
+      state.ruleContext = state.observations || [];
+      compileRuleMarkdown();
+    });
   }
 
   function normalizeRow(raw, kind) {
@@ -416,12 +804,22 @@ export function renderHubHtml(): string {
 
     if (state.loading) return;
 
+    renderOnboarding();
+    renderProjectSwitcher();
+
+    var scopeSuffix = state.activeProject ? (' · ' + state.activeProject) : '';
+    overviewSessionsTitle.textContent = 'Pick up where you left off' + scopeSuffix;
+    overviewDecisionsTitle.textContent = 'Decisions & preferences your agents follow' + scopeSuffix;
+    overviewRecentTitle.textContent = 'Recent fixes & discoveries' + scopeSuffix;
+
     // 1. Pick up where you left off (Recent Sessions)
     var sessions = (state.recentSessions || []).slice(0, 4);
     var canMessage = Boolean(client.getHostCapabilities().message);
     if (sessions.length === 0) {
       overviewSessionsEl.innerHTML =
-        '<div class="empty-state"><div class="empty-title">No recent sessions yet</div><div>Start chatting in Antigravity, Claude Code, or Codex — session summaries with next steps will appear here automatically.</div></div>';
+        '<div class="empty-state"><div class="empty-title">' +
+          esc(state.activeProject ? ('No recent sessions for "' + state.activeProject + '" yet') : 'No recent sessions yet') +
+        '</div><div>Start chatting in Antigravity, Claude Code, or Codex — session summaries with next steps will appear here automatically.</div></div>';
     } else {
       overviewSessionsEl.innerHTML = sessions.map(function (s, idx) {
         var req = String(s.request || 'Recent session').trim();
@@ -460,7 +858,10 @@ export function renderHubHtml(): string {
     var decisions = (state.recentDecisions || []).map(function (r) { return normalizeRow(r, 'observation'); }).filter(Boolean).slice(0, 6);
     if (decisions.length === 0) {
       overviewDecisionsEl.innerHTML =
-        '<div class="empty-state"><div class="empty-title">No standing decisions captured yet</div><div>Use <strong>+ Teach CMEM</strong> or <code>/remember</code> to save coding conventions and architectural choices.</div></div>';
+        '<div class="empty-state">' +
+          '<div class="empty-title">' + esc(state.activeProject ? ('No standing decisions for "' + state.activeProject + '" yet') : 'No standing decisions captured yet') + '</div>' +
+          '<div>Use <strong>+ Teach CMEM</strong>, <strong>Quick Setup</strong>, or <code>/remember</code> to save coding conventions and architectural choices.</div>' +
+        '</div>';
     } else {
       overviewDecisionsEl.innerHTML = decisions.map(function (d) {
         var plat = app.formatPlatform(d.platform);
@@ -519,22 +920,23 @@ export function renderHubHtml(): string {
   }
 
   function renderProjects() {
-    var current = projectSelect.value;
+    var current = state.activeProject || projectSelect.value;
+    var cleaned = getCleanProjects();
     var options = ['<option value="">All projects</option>'];
-    var seen = {};
-    var cleaned = [];
-    (state.projects || []).forEach(function (p) {
-      var name = typeof p === 'string' ? p : (p && p.name ? p.name : '');
-      if (!name || seen[name]) return;
-      if (name.indexOf('tmp') === 0 || name.indexOf('claude-mem-test') >= 0) return;
-      seen[name] = true;
-      cleaned.push(name);
-    });
     cleaned.slice(0, 200).forEach(function (name) {
       options.push('<option value="' + esc(name) + '">' + esc(name) + '</option>');
     });
     projectSelect.innerHTML = options.join('');
-    if (current) projectSelect.value = current;
+    syncProjectSelectValue(projectSelect, current);
+
+    var ruleCurrent = state.ruleProject || '';
+    var ruleOptions = ['<option value="">All projects (Global)</option>'];
+    cleaned.slice(0, 200).forEach(function (name) {
+      ruleOptions.push('<option value="' + esc(name) + '">' + esc(name) + '</option>');
+    });
+    ruleProjectSelect.innerHTML = ruleOptions.join('');
+    syncProjectSelectValue(ruleProjectSelect, ruleCurrent);
+    renderProjectSwitcher();
   }
 
   function renderTimelineContext() {
@@ -803,11 +1205,15 @@ export function renderHubHtml(): string {
       if (Array.isArray(payload.sessions)) state.sessions = payload.sessions;
       if (Array.isArray(payload.prompts)) state.prompts = payload.prompts;
     }
-    if (Array.isArray(payload.recentSessions) && payload.recentSessions.length > 0) {
+    if (Array.isArray(payload.recentSessions)) {
       state.recentSessions = payload.recentSessions;
+      state.lastBriefingProject = payload.project ? String(payload.project) : '';
     }
-    if (Array.isArray(payload.recentDecisions) && payload.recentDecisions.length > 0) {
+    if (Array.isArray(payload.recentDecisions)) {
       state.recentDecisions = payload.recentDecisions;
+    }
+    if (Array.isArray(payload.recentBugfixes)) {
+      state.recentBugfixes = payload.recentBugfixes;
     }
     if (payload.timeline !== undefined) state.timeline = payload.timeline;
     if (payload.anchor !== undefined) state.anchor = payload.anchor;
@@ -857,10 +1263,10 @@ export function renderHubHtml(): string {
     var q = queryInput.value.trim();
     var pf = state.platformFilter;
     var tf = state.typeFilter;
-    var pr = projectSelect.value;
-    if (q) args.query = q;
-    if (pf && pf !== 'all') args.platformSource = pf;
-    if (tf && tf !== 'all') args.type = tf;
+    var pr = state.tab === 'overview' ? state.activeProject : projectSelect.value;
+    if (q && state.tab !== 'overview') args.query = q;
+    if (pf && pf !== 'all' && state.tab !== 'overview') args.platformSource = pf;
+    if (tf && tf !== 'all' && state.tab !== 'overview') args.type = tf;
     if (pr) args.project = pr;
     if (extra && extra.anchor !== undefined) {
       args.anchor = extra.anchor;
@@ -886,27 +1292,164 @@ export function renderHubHtml(): string {
     });
   }
 
+  function setActiveProject(proj, stayOnOverview) {
+    state.activeProject = proj || '';
+    syncProjectSelectValue(projectSelect, state.activeProject);
+    renderProjectSwitcher();
+    if (!stayOnOverview) {
+      switchTab('timeline', true);
+    }
+    runSearch();
+  }
+
   function filterByProjectAndOpenFeed(proj) {
     if (!proj) return;
-    var found = false;
-    for (var i = 0; i < projectSelect.options.length; i++) {
-      if (projectSelect.options[i].value === proj) { found = true; break; }
-    }
-    if (!found) {
-      var opt = document.createElement('option');
-      opt.value = proj;
-      opt.textContent = proj;
-      projectSelect.appendChild(opt);
-    }
-    projectSelect.value = proj;
-    switchTab('timeline', true);
-    runSearch();
+    setActiveProject(proj, false);
   }
 
   document.querySelectorAll('.tab-btn[data-tab]').forEach(function (btn) {
     btn.addEventListener('click', function () {
       switchTab(btn.getAttribute('data-tab'));
     });
+  });
+
+  document.getElementById('hero-setup-btn').addEventListener('click', function () {
+    state.setupOpen = !state.setupOpen;
+    state.setupDismissed = false;
+    renderOnboarding();
+  });
+  document.getElementById('onboarding-dismiss-btn').addEventListener('click', function () {
+    state.setupOpen = false;
+    state.setupDismissed = true;
+    renderOnboarding();
+  });
+
+  document.querySelectorAll('button[data-setup-pkg]').forEach(function (chip) {
+    chip.addEventListener('click', function () {
+      var val = chip.getAttribute('data-setup-pkg') || '';
+      state.setupPkg = state.setupPkg === val ? '' : val;
+      document.querySelectorAll('button[data-setup-pkg]').forEach(function (c) {
+        c.classList.toggle('active', c.getAttribute('data-setup-pkg') === state.setupPkg);
+      });
+    });
+  });
+  document.querySelectorAll('button[data-setup-style]').forEach(function (chip) {
+    chip.addEventListener('click', function () {
+      chip.classList.toggle('active');
+    });
+  });
+  document.getElementById('setup-save-btn').addEventListener('click', function () {
+    var styles = [];
+    document.querySelectorAll('button[data-setup-style].active').forEach(function (c) {
+      styles.push(c.getAttribute('data-setup-style'));
+    });
+    var testCmd = setupTestCmd.value.trim();
+    var proj = setupProjectInput.value.trim() || state.activeProject || '';
+    var parts = [];
+    if (state.setupPkg) parts.push('Preferred package manager: ' + state.setupPkg + '.');
+    if (testCmd) parts.push('Default test/verify command: ' + testCmd + '.');
+    if (styles.length > 0) parts.push('Working & reply preferences: ' + styles.join('; ') + '.');
+    if (parts.length === 0) {
+      showBanner('Pick at least one preference or enter a test command to save.', 'warn');
+      return;
+    }
+    var btn = document.getElementById('setup-save-btn');
+    btn.disabled = true;
+    client.callServerTool('save_memory', {
+      title: proj ? (proj + ' starter workflow preferences') : 'Starter developer workflow preferences',
+      text: parts.join(' '),
+      project: proj || undefined
+    }).then(function (res) {
+      btn.disabled = false;
+      if (res.isError) {
+        showBanner(res.text || 'Could not save starter preferences', 'err');
+        return;
+      }
+      state.setupOpen = false;
+      state.setupDismissed = true;
+      setupTestCmd.value = '';
+      renderOnboarding();
+      showBanner('Starter preferences saved — your next Antigravity chat will follow them automatically.', 'ok');
+      runSearch();
+    }).catch(function (err) {
+      btn.disabled = false;
+      showBanner((err && err.message) || 'Save failed', 'err');
+    });
+  });
+
+  var TEACH_PRESETS = {
+    stack: { title: 'Package manager & test command', text: 'Always use [pnpm/bun/npm] in this repo and run [test command] before finishing changes.' },
+    convention: { title: 'Coding convention', text: 'Follow this pattern across the codebase: ' },
+    gotcha: { title: 'Gotcha / verified fix', text: 'Avoid this pitfall: [what broke]. Instead, always [verified fix].' },
+    style: { title: 'Communication & diff preference', text: 'Keep explanations in plain, concise English and keep code diffs narrowly scoped.' }
+  };
+  document.querySelectorAll('button[data-teach-preset]').forEach(function (chip) {
+    chip.addEventListener('click', function () {
+      var p = TEACH_PRESETS[chip.getAttribute('data-teach-preset')];
+      if (!p) return;
+      saveTitle.value = p.title;
+      saveText.value = p.text;
+      saveText.focus();
+    });
+  });
+
+  overviewProjectMore.addEventListener('change', function () {
+    var val = overviewProjectMore.value;
+    if (!val) return;
+    setActiveProject(val, true);
+    overviewProjectMore.value = '';
+  });
+
+  overviewRuleBtn.addEventListener('click', function () {
+    openRuleBuilder(state.activeProject);
+  });
+  document.getElementById('feed-rule-btn').addEventListener('click', function () {
+    openRuleBuilder(projectSelect.value);
+  });
+  document.getElementById('rule-close-btn').addEventListener('click', closeRuleDrawer);
+  ruleProjectSelect.addEventListener('change', function () {
+    openRuleBuilder(ruleProjectSelect.value);
+  });
+  ruleFormatSelect.addEventListener('change', function () {
+    state.ruleFormat = ruleFormatSelect.value;
+    compileRuleMarkdown();
+  });
+  ruleIncDecisions.addEventListener('change', compileRuleMarkdown);
+  ruleIncFixes.addEventListener('change', compileRuleMarkdown);
+  ruleIncContext.addEventListener('change', compileRuleMarkdown);
+
+  document.getElementById('rule-copy-btn').addEventListener('click', function () {
+    app.copyText(rulePreviewText.value).then(function () {
+      showBanner('Copied compiled project rule Markdown — paste into AGENTS.md or .antigravity/rules/.', 'ok');
+    });
+  });
+  document.getElementById('rule-learn-btn').addEventListener('click', function () {
+    var target = state.ruleProject ? ('for project "' + state.ruleProject + '" ') : '';
+    var learnPrompt = '/learn Save the following CMEM project rule ' + target + 'into our workspace rules:\\n\\n' + rulePreviewText.value;
+    app.copyText(learnPrompt).then(function () {
+      showBanner('Copied /learn prompt — paste it into chat to apply this rule directly to your workspace.', 'ok');
+    });
+  });
+  document.getElementById('rule-download-btn').addEventListener('click', function () {
+    var text = rulePreviewText.value || '';
+    var slug = (state.ruleProject || 'global').toLowerCase().replace(/[^a-z0-9-_]+/g, '-').replace(/^-+|-+$/g, '') || 'project';
+    var filename = state.ruleFormat === 'antigravity-rule' ? ('cmem-' + slug + '-rules.md') : 'AGENTS.md';
+    try {
+      var blob = new Blob([text], { type: 'text/markdown;charset=utf-8' });
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+      showBanner('Downloaded ' + filename + '.', 'ok');
+    } catch (_) {
+      app.copyText(text).then(function () {
+        showBanner('Copied ' + filename + ' to clipboard (direct file downloads are restricted in this view).', 'ok');
+      });
+    }
   });
 
   document.getElementById('hero-search-btn').addEventListener('click', function () {
@@ -949,6 +1492,21 @@ export function renderHubHtml(): string {
   });
 
   document.querySelector('main.content').addEventListener('click', function (ev) {
+    var scopeProjBtn = ev.target && ev.target.closest ? ev.target.closest('button[data-scope-project]') : null;
+    if (scopeProjBtn) {
+      setActiveProject(scopeProjBtn.getAttribute('data-scope-project') || '', true);
+      return;
+    }
+
+    var copyCmdBtn = ev.target && ev.target.closest ? ev.target.closest('button[data-copy-cmd]') : null;
+    if (copyCmdBtn) {
+      var cmd = copyCmdBtn.getAttribute('data-copy-cmd') || '';
+      app.copyText(cmd).then(function () {
+        showBanner('Copied: ' + cmd, 'ok');
+      });
+      return;
+    }
+
     var openFileBtn = ev.target && ev.target.closest ? ev.target.closest('button[data-open-file]') : null;
     if (openFileBtn) {
       var fp = openFileBtn.getAttribute('data-open-file');
@@ -1145,7 +1703,11 @@ export function renderHubHtml(): string {
   queryInput.addEventListener('keydown', function (ev) {
     if (ev.key === 'Enter') runSearch();
   });
-  projectSelect.addEventListener('change', function () { runSearch(); });
+  projectSelect.addEventListener('change', function () {
+    state.activeProject = projectSelect.value;
+    renderProjectSwitcher();
+    runSearch();
+  });
   var incClosedBox = document.getElementById('workstate-include-closed');
   if (incClosedBox) incClosedBox.addEventListener('change', function () { runSearch(); });
 
