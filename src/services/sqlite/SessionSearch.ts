@@ -2,7 +2,7 @@ import { configureToolUseIndex, configureToolUseIndexAsync, searchToolUses, empt
 import { UNSEGMENTED_SCRIPT, MAX_SUBSTRING_TERMS, buildFTSMatchQuery, buildSubstringClause, substringTerms, viewerRecordIdText } from './search-query.js';
 import {
   ensureMemorySubstringIndex, indexedMemorySubstringClause, memorySubstringMatch,
-  pageMemorySubstringMatches, type MemorySubstringMatch,
+  pageMemorySubstringMatches, foldedSubstringMatch, foldSubstring, hasUnicodeCase, type MemorySubstringMatch,
 } from './memory-substring-index.js';
 import { Database, type Statement } from 'bun:sqlite';
 import { TableNameRow } from '../../types/database.js';
@@ -1533,7 +1533,7 @@ export class SessionSearch {
    * the search scope (project, platform and date filters) reads each term's
    * document frequency, the average length, and the term counts of the
    * matching prompts. A term count is its case-insensitive occurrences, the
-   * way LIKE matches it. A tie goes to the newer prompt.
+   * way LIKE matches it (ASCII only; see searchUserPromptsByFoldedRelevance). A tie goes to the newer prompt.
    */
   private searchUserPromptsByRelevance(
     query: string,
@@ -1545,6 +1545,7 @@ export class SessionSearch {
     if (limit === 0) return [];
     let terms = substringTerms(query);
     if (terms.length === 0) terms = [query];
+    if (terms.some(hasUnicodeCase)) return this.searchUserPromptsByFoldedRelevance(terms, scopeConditions, scopeParams, limit, offset);
     const patterns = terms.map(term => `%${term.replace(/[\\%_]/g, '\\$&')}%`);
     const where = scopeConditions.length > 0 ? `WHERE ${scopeConditions.join(' AND ')}` : '';
     const index = terms.map((_, i) => i);
@@ -1609,6 +1610,94 @@ export class SessionSearch {
     ranked = ranked.sort(compare).slice(offset, offset + limit);
     if (ranked.length === 0) return [];
 
+    return this.hydrateRankedPrompts(ranked);
+  }
+
+  /**
+   * Relevance order when a term holds a non-ASCII letter. SQLite's LIKE and
+   * lower() fold ASCII only, so SQL narrows the scope to prompts that may hold
+   * a term (a case-blind superset) and the exact match, document frequencies
+   * and term counts come from the Unicode fold in JS, the way the substring
+   * recheck folds. The order equals the SQL path's for the same matches.
+   */
+  private searchUserPromptsByFoldedRelevance(
+    terms: string[],
+    scopeConditions: string[],
+    scopeParams: any[],
+    limit: number,
+    offset: number,
+  ): UserPromptSearchResult[] {
+    const foldedTerms = terms.map(foldSubstring);
+    const matches = terms.map(term => foldedSubstringMatch(term, ['up.prompt_text']));
+    const where = scopeConditions.length > 0 ? `WHERE ${scopeConditions.join(' AND ')}` : '';
+    const scopeStats = this.db.prepare(`
+      SELECT COUNT(*) AS n, AVG(length(up.prompt_text)) AS avgLen
+      FROM user_prompts up JOIN sdk_sessions s ON up.session_db_id = s.id ${where}
+    `);
+    const candidates = this.db.prepare(`
+      SELECT up.id, up.created_at_epoch, length(up.prompt_text) AS len, CAST(up.prompt_text AS TEXT) AS text
+      FROM user_prompts up JOIN sdk_sessions s ON up.session_db_id = s.id
+      WHERE ${[...scopeConditions, `(${matches.map(match => match.clause).join(' OR ')})`].join(' AND ')}
+    `);
+
+    const candidateParams = [...scopeParams, ...matches.flatMap(match => match.params)];
+    const countedCandidates = function* () {
+      for (const row of streamRows(candidates, ...candidateParams) as Iterable<{
+        id: number; created_at_epoch: number; len: number; text: string | null;
+      }>) {
+        const text = foldSubstring(row.text ?? '');
+        const counts = foldedTerms.map(term => {
+          let count = 0;
+          for (let at = text.indexOf(term); at !== -1; at = text.indexOf(term, at + term.length)) count += 1;
+          return count;
+        });
+        yield { row, counts };
+      }
+    };
+
+    const k1 = 1.2;
+    const b = 0.75;
+    type RankedPrompt = { id: number; createdAt: number; score: number };
+    const compare = (x: RankedPrompt, y: RankedPrompt) =>
+      y.score - x.score || y.createdAt - x.createdAt || y.id - x.id;
+    // As in the SQL path: retain only the prefix through the requested page.
+    const keep = Number.isSafeInteger(offset) && offset >= 0 && Number.isSafeInteger(limit) && limit > 0
+      ? offset + limit : Infinity;
+    // Both reads share one snapshot, so the frequencies describe the ranked rows.
+    const ranked = this.db.transaction(() => {
+      const { n, avgLen } = scopeStats.get(...scopeParams) as { n: number; avgLen: number | null };
+      const avgLength = avgLen || 1;
+      const documentFrequency = terms.map(() => 0);
+      // With one term, idf scales every score alike and cannot change the order.
+      if (terms.length > 1) {
+        for (const { counts } of countedCandidates()) {
+          counts.forEach((count, i) => { if (count > 0) documentFrequency[i] += 1; });
+        }
+      }
+      const idf = documentFrequency.map(df => Math.log(1 + (n - df + 0.5) / (df + 0.5)));
+      const kept: RankedPrompt[] = [];
+      for (const { row, counts } of countedCandidates()) {
+        if (counts.some(count => count === 0)) continue;
+        const norm = k1 * (1 - b + b * row.len / avgLength);
+        const score = counts.reduce((sum, tf, i) => sum + idf[i] * tf * (k1 + 1) / (tf + norm), 0);
+        kept.push({ id: row.id, createdAt: epochMs(row.created_at_epoch), score });
+        if (kept.length >= keep * 2) {
+          kept.sort(compare);
+          kept.length = keep;
+        }
+      }
+      return kept.sort(compare).slice(offset, offset + limit);
+    });
+    try {
+      const page = ranked();
+      return page.length === 0 ? [] : this.hydrateRankedPrompts(page);
+    } finally {
+      scopeStats.finalize();
+      candidates.finalize();
+    }
+  }
+
+  private hydrateRankedPrompts(ranked: { id: number }[]): UserPromptSearchResult[] {
     const byId = new Map((this.db.prepare(`
       SELECT
         up.*,
