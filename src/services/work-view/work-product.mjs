@@ -32,6 +32,11 @@ const PUBLISHING_TOOLS = [
   { match: /chatgpt_space__create_page$/, kind: 'page' },
   { match: /sites__save_version_and_deploy/, kind: 'deployment' },
 ];
+// Shell tools by recorded name, each with the input field that holds its
+// command, as in shellCommandOf (shared/shell-command-skip.ts). Most hosts
+// record Bash, Claude Code on Windows PowerShell, Antigravity run_command and
+// the Codex transcript watcher exec_command.
+const SHELL_COMMAND_FIELDS = { Bash: 'command', PowerShell: 'command', run_command: 'command', exec_command: 'cmd' };
 const GITHUB_PULL_REQUEST_TOOL = /(?:^|__)create_pull_request$/;
 const GITHUB_CONNECTOR_PULL_REQUEST_TOOL = 'mcp__codex_apps__github_create_pull_request';
 // Work-state fields that name work product directly. `work_product` is the
@@ -105,12 +110,14 @@ function urlsIn(value, found = []) {
 // A command runs a git subcommand itself only at the start of a shell
 // statement (`git`, `rtk git`, `/usr/bin/git`, with known global options). A
 // command that only mentions it (a search, a quoted string) made nothing.
+// A block opens a statement too: Windows PowerShell has no `&&`, so a dependent
+// command runs as `git add .; if ($?) { git commit -m "…" }`.
 const GIT_OPTION_VALUE = String.raw`(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|[^\s"';&|()]+)`;
 const GIT_GLOBAL_OPTION = String.raw`(?:-[Cc]\s+${GIT_OPTION_VALUE}|--no-pager|-P|--no-optional-locks`
   + String.raw`|--(?:git-dir|work-tree)(?:=|\s+)${GIT_OPTION_VALUE}`
   // A shell may quote the entire --option=value word when a path has spaces.
   + String.raw`|"--(?:git-dir|work-tree)=(?:[^"\\]|\\[\s\S])*"|'--(?:git-dir|work-tree)=[^']*')`;
-const GIT_PREFIX = String.raw`(?:^|[;&|(\n])\s*(?:rtk\s+)?(?:\/usr\/bin\/)?git(?:\s+${GIT_GLOBAL_OPTION})*\s+`;
+const GIT_PREFIX = String.raw`(?:^|[;&|({\n])\s*(?:rtk\s+)?(?:\/usr\/bin\/)?git(?:\s+${GIT_GLOBAL_OPTION})*\s+`;
 const gitPattern = (subcommand, flags = '') => new RegExp(GIT_PREFIX + subcommand, flags);
 // Git's successful push output removes SSH usernames (for example, `To github.com:owner/repo.git`).
 // Accept those recorded spellings as well as configured remotes and GitHub's documented SSH-over-443 endpoint.
@@ -229,8 +236,9 @@ function pushTargets(command) {
     const shellTokens = args.match(new RegExp(`${redirection}|${word}`, 'g')) ?? [];
     const tokens = [];
     for (let index = 0; index < shellTokens.length; index++) {
-      // Only an unquoted # at the start of a shell word opens a comment.
-      if (shellTokens[index].startsWith('#')) break;
+      // Only an unquoted # at the start of a shell word opens a comment. A
+      // lone } closes the block the push ran in; it is not a refspec.
+      if (shellTokens[index].startsWith('#') || shellTokens[index] === '}') break;
       // Redirects may sit between Git arguments. Consume their file/fd target,
       // then keep scanning so a later --dry-run or --delete is still respected.
       if (redirect.test(shellTokens[index])) { index++; continue; }
@@ -294,7 +302,8 @@ function pushesFrom(command, response, out) {
     const key = JSON.stringify([repo, branch]);
     pushes.set(key, { branch, repo, heads: head ? [head] : [] });
   };
-  const lines = out.split('\n');
+  // PowerShell cmdlets and Antigravity's terminal end lines with \r\n.
+  const lines = out.split(/\r?\n/);
   const mixedSimulation = targets.some(t => t.dryRun) && targets.some(t => !t.dryRun);
   if (mixedSimulation) {
     const reportsPush = text => typeof text === 'string' && /^(?:To |Everything up-to-date$)/m.test(text);
@@ -351,7 +360,7 @@ function pullRequestFrom(command, response, out, { atEpoch, sourceRef }) {
   // The command must run `gh pr create` itself. A command that only mentions
   // it (a search, a quoted string) made nothing — Claude Code's recorded
   // gitOperation.pr can name a PR merely printed by such a command.
-  if (!/(?:^|[;&|(\n])\s*(?:rtk\s+)?gh\s+pr\s+create\b/.test(command)) return [];
+  if (!/(?:^|[;&|({\n])\s*(?:rtk\s+)?gh\s+pr\s+create\b/.test(command)) return [];
   const printed = out.match(/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/m)?.[0];
   const url = safeWebUrl(response?.gitOperation?.pr?.url ?? printed);
   if (!url) return [];
@@ -395,7 +404,7 @@ function pullRequestFromGitHubTool(input, response, { atEpoch, sourceRef, connec
   return [];
 }
 
-/** Commits and branches one recorded Bash command made. */
+/** Commits and branches one recorded shell command made. */
 export function gitProductsFromCommand(command, response, out, { atEpoch = null, sourceRef = null } = {}) {
   const pushes = pushesFrom(command, response, out);
   const branches = [...createdBranchesFrom(command, out).filter(created => !pushes.some(pushed => pushed.branch === created.branch)), ...pushes];
@@ -419,9 +428,10 @@ export function productsFromToolUse(call) {
   if (GITHUB_PULL_REQUEST_TOOL.test(call.tool_name) || call.tool_name === GITHUB_CONNECTOR_PULL_REQUEST_TOOL) {
     return pullRequestFromGitHubTool(input, response, { atEpoch, sourceRef, connector: call.tool_name === GITHUB_CONNECTOR_PULL_REQUEST_TOOL });
   }
-  if (call.tool_name === 'Bash' && typeof input.command === 'string') {
+  const command = input[SHELL_COMMAND_FIELDS[call.tool_name]];
+  if (typeof command === 'string') {
     const out = outputText(call, response);
-    return [...pullRequestFrom(input.command, response, out, { atEpoch, sourceRef }), ...gitProductsFromCommand(input.command, response, out, { atEpoch, sourceRef })];
+    return [...pullRequestFrom(command, response, out, { atEpoch, sourceRef }), ...gitProductsFromCommand(command, response, out, { atEpoch, sourceRef })];
   }
   const publisher = PUBLISHING_TOOLS.find((tool) => tool.match.test(call.tool_name));
   if (!publisher || !response) return [];
@@ -594,12 +604,13 @@ export function fileUrl(product) {
 }
 
 const FILE_EXTENSION_PATTERN = Object.keys(FILE_KINDS).map((extension) => `files_modified LIKE '%${extension}"%'`).join(' OR ');
+const SHELL_TOOL_PREDICATE = `tool_name IN (${Object.keys(SHELL_COMMAND_FIELDS).map((name) => `'${name}'`).join(', ')})`;
 const PUBLISHING_PRODUCT_PREDICATE = `(tool_name IN ('Artifact', 'mcp__claude_ai_Notion__notion-create-pages', 'mcp__claude_ai_Claude_Docs__batch', 'mcp__claude_ai_Claude_Docs__create')
   OR tool_name LIKE '%chatgpt_space__create_page' OR tool_name LIKE '%sites__save_version_and_deploy%'
   OR tool_name = 'create_pull_request' OR tool_name GLOB '*__create_pull_request'
   OR tool_name = '${GITHUB_CONNECTOR_PULL_REQUEST_TOOL}'
-  OR (tool_name = 'Bash' AND tool_input LIKE '%gh pr create%'))`;
-const GIT_PRODUCT_PREDICATE = `tool_name = 'Bash' AND tool_input LIKE '%git%' AND tool_input NOT LIKE '%gh pr create%'
+  OR (${SHELL_TOOL_PREDICATE} AND tool_input LIKE '%gh pr create%'))`;
+const GIT_PRODUCT_PREDICATE = `${SHELL_TOOL_PREDICATE} AND tool_input LIKE '%git%' AND tool_input NOT LIKE '%gh pr create%'
   AND (tool_input LIKE '%commit%' OR tool_input LIKE '%push%' OR tool_input LIKE '%checkout -b%' OR tool_input LIKE '%switch -c%')`;
 
 const productIndexes = new WeakMap();
