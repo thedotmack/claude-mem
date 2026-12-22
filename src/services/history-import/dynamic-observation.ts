@@ -210,9 +210,14 @@ function mentionsQuantity(text: string, quantity: number) {
   return amounts(text).includes(quantity);
 }
 
+// These words can hide another count or change an otherwise valid one
+// ("seven hundred"). Treat them as ambiguity, never as numeric evidence.
+const unparsedCount = /(?<![\p{L}\p{N}_./#])(?:twenty(?=[-‐‑])|thirty|forty|fifty|sixty|seventy|eighty|ninety|(?:dozen|hundred|thousand|million|billion|trillion)s?)(?![\p{L}\p{N}_/])/iu;
+
 // The sum format allows one contribution per event. A short quote (or
 // saved note) can hide a second one, even if both have the same value.
 function soleContribution(source: string, quantity: number) {
+  if (unparsedCount.test(source)) return false;
   // In "Attempt 1 saw 3 timeouts" only 3 is a contribution.
   const label = /^(?:attempt|run|build|batch|job|step) +\d+ +(?=(?:saw|reported|logged|recorded|processed|completed)\b)/iu;
   const values = amounts(source.trimStart().replace(label, ''));
@@ -266,7 +271,7 @@ function exclusionPhrase(text: string, phrase: string) {
   if (!label.trim() || /[;!,\n]|\.(?:\s|$)|\b(?:and|or|but)\b/iu.test(statement)) return false;
   const numbered = /^\p{L}[\p{L}_-]* \d+$/u.test(label) && text.startsWith(label);
   const rest = numbered ? text.slice(label.length) : text;
-  return !/\p{N}/u.test(rest) && !amounts(rest).length;
+  return !/\p{N}/u.test(rest) && !unparsedCount.test(rest) && !amounts(rest).length;
 }
 
 function sumBySource(reply: z.infer<typeof sumReply>, findings: Finding[], resultIds: number[], filtered: boolean,
