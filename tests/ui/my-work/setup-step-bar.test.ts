@@ -285,12 +285,14 @@ describe('setup checkout', () => {
   it('shows the device code cmem.ai asks for beside the wait, with a way to copy it, only while checkout waits', () => {
     const waiting = app.renderCheckout({ state: 'waiting', error: null, userCode: 'K7QM-4XPT' }, true);
     expect(waiting).toContain('Waiting for device approval…');
-    expect(waiting).toContain('Start your free trial in the new tab. Enter the code below when cmem.ai asks to approve this device.');
+    expect(waiting).not.toContain('Enter the code below');
+    expect(waiting).toContain('Due today for your first trial</dt><dd>$0');
+    expect(waiting.indexOf('K7QM-4XPT')).toBeLessThan(waiting.indexOf('Waiting for device approval…'));
     expect(waiting).toContain('Your device code');
     // The code itself follows its label.
     expect(waiting.indexOf('Your device code')).toBeGreaterThan(-1);
     expect(waiting.indexOf('K7QM-4XPT')).toBeGreaterThan(waiting.indexOf('Your device code'));
-    expect(waiting).toContain('cmem.ai asks for this code after you start your free trial.');
+    expect(waiting).toContain('Paste this code in the cmem.ai tab, then approve this device.');
     // The copy button draws every state's words at once (StatefulButton); at rest it reads Copy code.
     const copy = waiting.match(/<button[^>]*data-save-state="[^"]*"[^>]*>/g) ?? [];
     expect(copy).toHaveLength(1);

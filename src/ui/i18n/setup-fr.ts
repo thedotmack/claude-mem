@@ -411,7 +411,7 @@ export const setupFr: Record<string, string> = {
   // Checkout's device code, shown while the checkout waits
   'Your device code': 'Votre code d’appareil',
   'Copy code': 'Copier le code',
-  'cmem.ai asks for this code after you start your free trial.': 'cmem.ai vous demande ce code une fois votre essai gratuit lancé.',
+  'Paste this code in the cmem.ai tab, then approve this device.': 'Collez ce code dans l’onglet cmem.ai, puis approuvez cet appareil.',
   'cmem.ai asks for this code after checkout.': 'cmem.ai vous demande ce code après le paiement.',
   'Code copied.': 'Code copié.',
   'Select and copy the code above.': 'Sélectionnez et copiez le code ci-dessus.',

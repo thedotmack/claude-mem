@@ -254,6 +254,9 @@ function fakeWorker(initialRun: object, setupChanges: object = {}, scanChanges: 
       if (body.project.endsWith('/excluded/path')) return Response.json({ success: false, skipped: true, reason: 'project_excluded' });
       return Response.json({ success: true, id: 17 });
     }
+    if (route === 'GET /api/setup/checkout/device-code' && (state() as any).checkout?.deviceCodeWaiting) {
+      return Response.json({ userCode: 'K7QM-4XPT', expiresAt: null });
+    }
     if (route === 'GET /api/setup/state') return Response.json(state());
     if (route === 'GET /api/setup/scan') return Response.json({ agents: [{ id: 'claude-code', label: 'Claude Code', detected: true, prompts: 3 }], percent: 100, phase: 'done', done: true, error: null, improveProduct: true, uploadedAgents: [], ...scanChanges });
     if (route === 'GET /api/setup/telemetry') return Response.json({ context: { setup_flow_id: '0f8fad5b-d9cb-469f-a165-70867728950e', already_pro: true } });
@@ -330,6 +333,33 @@ function fakeWorker(initialRun: object, setupChanges: object = {}, scanChanges: 
     expect(await page.browser.evaluate(`!!document.querySelector('a[href="https://cmem.ai/hosted-tokens"]')`)).toBe(false);
     expect(worker.posts()).toEqual(['/api/setup/resume', '/api/setup/choice']);
     expect(worker.telemetry().filter(e => e.event === 'setup_step_viewed').map(e => e.step)).not.toContain('choice');
+  }, worker);
+}, 30_000);
+
+(chromeExecutablePath ? it : it.skip)('shows the live trial code and pricing together in a short desktop window and copies without reopening', async () => {
+  const worker = fakeWorker(uploadRun({ state: 'idle' }), { alreadyPro: false });
+  await withSetupPage('', { width: 1024, height: 640, phone: false }, async page => {
+    await page.atStep('reveal');
+    await page.press('.reveal-trial .primary');
+    await page.atStep('checkout');
+    worker.reportSetup({ checkout: { state: 'waiting', error: null, deviceCodeWaiting: true } });
+    await page.until(`document.querySelector('.device-code-value')?.textContent === 'K7QM-4XPT'`, 'active code');
+    const visible = await page.browser.evaluate(`['.receipt .due', '.checkout-notes', '.device-code-value', '.device-code button'].every(selector => {
+      const r = document.querySelector(selector).getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && r.top >= 0 && r.left >= 0 && r.bottom <= innerHeight && r.right <= innerWidth;
+    })`);
+    expect(visible).toBe(true);
+    await page.browser.evaluate(`(() => {
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText: async code => { window.copiedCode = code } } });
+      return true;
+    })()`);
+    await page.press('.device-code button');
+    expect(await page.browser.evaluate('window.copiedCode')).toBe('K7QM-4XPT');
+    expect(worker.posts()).toEqual(['/api/setup/resume', '/api/setup/choice']);
+    expect(await page.browser.evaluate('window.trialTabs')).toEqual([]);
+    worker.reportSetup({ checkout: { state: 'paid', error: null }, alreadyPro: true });
+    await page.atStep('finish-setup');
+    expect(await page.browser.evaluate(`document.body.innerText.includes('K7QM-4XPT')`)).toBe(false);
   }, worker);
 }, 30_000);
 
