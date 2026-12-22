@@ -645,6 +645,7 @@ async function executeToolCall(name, args = {}, options = {}) {
     const cwd = options.cwd || process.cwd();
     const activeTab = typeof args.tab === 'string' ? args.tab : '';
     const isIncrementalTimeline = name === 'cmem_ui_hub_search' && activeTab === 'timeline';
+    const needBriefing = name === 'memory_hub' || activeTab === 'overview' || activeTab === '';
     const needProjects = !isIncrementalTimeline;
     const needStats = !isIncrementalTimeline || activeTab === 'health';
     const needWorkState = !isIncrementalTimeline && (name === 'memory_hub' || activeTab === 'workstate');
@@ -654,7 +655,14 @@ async function executeToolCall(name, args = {}, options = {}) {
     if (project) wsQs.set('project', project);
     if (args.includeClosed === true) wsQs.set('includeClosed', 'true');
 
-    const [projectsRes, health, stats, sync, workStateRes, teamStatusRes] = await Promise.all([
+    const decQs = new URLSearchParams({ format: 'json', viewer: 'true', type: 'decision', limit: '8' });
+    if (project) decQs.set('project', project);
+    if (platformRaw) decQs.set('platformSource', platformRaw);
+
+    const sumQs = new URLSearchParams({ limit: '6' });
+    if (project) sumQs.set('project', project);
+
+    const [projectsRes, health, stats, sync, workStateRes, teamStatusRes, summariesRes, decisionsRes] = await Promise.all([
       needProjects ? probeLocalOptional(config, '/api/projects') : Promise.resolve(null),
       probeLocalOptional(config, '/api/health'),
       needStats ? probeLocalOptional(config, '/api/stats') : Promise.resolve(null),
@@ -663,6 +671,8 @@ async function executeToolCall(name, args = {}, options = {}) {
         ? probeLocalOptional(config, `/api/work-state?${wsQs.toString()}`)
         : Promise.resolve(null),
       needTeamBrain ? probeLocalOptional(config, '/api/teambrain/status') : Promise.resolve(null),
+      needBriefing ? probeLocalOptional(config, `/api/summaries?${sumQs.toString()}`) : Promise.resolve(null),
+      needBriefing ? probeLocalOptional(config, `/api/search?${decQs.toString()}`) : Promise.resolve(null),
     ]);
 
     let teamBrain = null;
@@ -704,6 +714,14 @@ async function executeToolCall(name, args = {}, options = {}) {
     }
 
     const projects = projectsRes && Array.isArray(projectsRes.projects) ? projectsRes.projects : [];
+    const recentSessions = summariesRes && Array.isArray(summariesRes.items)
+      ? summariesRes.items
+      : summariesRes && Array.isArray(summariesRes.summaries)
+        ? summariesRes.summaries
+        : [];
+    const recentDecisions = decisionsRes && Array.isArray(decisionsRes.observations)
+      ? decisionsRes.observations
+      : [];
     const workState = workStateRes && typeof workStateRes.text === 'string' ? workStateRes.text : workStateRes;
 
     return {
@@ -715,6 +733,8 @@ async function executeToolCall(name, args = {}, options = {}) {
         observations,
         sessions,
         prompts,
+        recentSessions,
+        recentDecisions,
         projects,
         timeline,
         anchor: anchor ?? null,

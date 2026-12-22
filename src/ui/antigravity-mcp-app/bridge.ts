@@ -210,10 +210,36 @@ export const MCP_APP_BRIDGE_SCRIPT = `
       }, 20000).then(extractResultPayload);
     }
 
-    function updateModelContext(text) {
+    function updateModelContext(text, label, description) {
+      var block = { type: 'text', text: String(text || '') };
+      if (label) {
+        block._meta = {
+          'com.google.antigravity/ui': {
+            label: String(label).slice(0, 64),
+            ...(description ? { description: String(description).slice(0, 140) } : {})
+          }
+        };
+      }
       return sendRequest('ui/update-model-context', {
-        content: [{ type: 'text', text: String(text || '') }]
+        content: [block]
       }, 10000);
+    }
+
+    function sendMessage(text, opts) {
+      var params = {
+        role: 'user',
+        content: [{ type: 'text', text: String(text || '') }]
+      };
+      if (opts && opts.target === 'new') {
+        params._meta = { 'com.google.antigravity/message': { target: 'new' } };
+      }
+      return sendRequest('ui/message', params, 10000);
+    }
+
+    function openFile(filePath) {
+      if (!filePath || typeof filePath !== 'string') return Promise.reject(new Error('No file path'));
+      var uri = filePath.indexOf('file://') === 0 ? filePath : ('file://' + encodeURI(filePath));
+      return sendRequest('com.google.antigravity/toggle-aux-pane', { tabType: 'fileView', uri: uri }, 5000);
     }
 
     function toggleAuxPane(open) {
@@ -228,6 +254,8 @@ export const MCP_APP_BRIDGE_SCRIPT = `
       initialize: initialize,
       callServerTool: callServerTool,
       updateModelContext: updateModelContext,
+      sendMessage: sendMessage,
+      openFile: openFile,
       toggleAuxPane: toggleAuxPane
     };
   }
@@ -265,14 +293,88 @@ export const MCP_APP_BRIDGE_SCRIPT = `
     var filesRead = parseJsonArrayField(rec.files_read);
     var filesMod = parseJsonArrayField(rec.files_modified);
     if (filesMod.length > 0 || filesRead.length > 0) {
-      var chips = filesMod.map(function (f) {
-        return '<span class="pill type-change mono" title="Modified: ' + escapeHtml(f) + '">✎ ' + escapeHtml(f.split('/').slice(-2).join('/')) + '</span>';
-      }).concat(filesRead.slice(0, 8).map(function (f) {
-        return '<span class="pill mono" title="Read: ' + escapeHtml(f) + '">' + escapeHtml(f.split('/').slice(-2).join('/')) + '</span>';
-      }));
+      var renderFileChip = function (f, isMod) {
+        var shortName = f.split('/').slice(-2).join('/');
+        var isAbs = f.indexOf('/') === 0;
+        var cls = isMod ? 'pill type-change mono' : 'pill mono';
+        var label = (isMod ? '✎ ' : '') + shortName;
+        if (isAbs) {
+          return '<button type="button" class="' + cls + ' clickable" data-open-file="' + escapeHtml(f) + '" title="Open ' + escapeHtml(f) + '">' + escapeHtml(label) + '</button>';
+        }
+        return '<span class="' + cls + '" title="' + escapeHtml(f) + '">' + escapeHtml(label) + '</span>';
+      };
+      var chips = filesMod.map(function (f) { return renderFileChip(f, true); })
+        .concat(filesRead.slice(0, 8).map(function (f) { return renderFileChip(f, false); }));
       parts.push('<div class="chip-bar" style="margin-top:4px;"><span class="chip-group-label">Files</span>' + chips.join('') + '</div>');
     }
     return '<div class="detail-box">' + parts.join('') + '</div>';
+  }
+
+  function formatPlatform(raw) {
+    var p = String(raw || '').toLowerCase();
+    if (!p) return '';
+    if (p.indexOf('antigravity') === 0 || p === 'agy') return 'Antigravity';
+    if (p === 'claude' || p === 'claude-code') return 'Claude Code';
+    if (p === 'codex' || p === 'codex-cli') return 'Codex';
+    if (p === 'cursor') return 'Cursor';
+    if (p === 'opencode') return 'OpenCode';
+    return raw;
+  }
+
+  function typeClass(rawType) {
+    var t = String(rawType || '').toLowerCase();
+    if (t.indexOf('decision') >= 0) return 'type-decision';
+    if (t.indexOf('bug') >= 0 || t.indexOf('fix') >= 0) return 'type-bugfix';
+    if (t.indexOf('change') >= 0) return 'type-change';
+    if (t.indexOf('feature') >= 0) return 'type-feature';
+    if (t.indexOf('refactor') >= 0) return 'type-refactor';
+    if (t.indexOf('warn') >= 0 || t.indexOf('overconf') >= 0 || t.indexOf('alert') >= 0 || t.indexOf('security') >= 0) return 'type-warning';
+    return 'type-discovery';
+  }
+
+  function formatRelativeTime(createdAt, epoch) {
+    var ms = 0;
+    if (typeof epoch === 'number' && isFinite(epoch)) {
+      ms = epoch < 1000000000000 ? epoch * 1000 : epoch;
+    } else if (createdAt) {
+      var parsed = Date.parse(createdAt);
+      if (isFinite(parsed)) ms = parsed;
+    }
+    if (!ms) return createdAt ? String(createdAt) : '';
+    var diffSec = Math.floor((Date.now() - ms) / 1000);
+    if (diffSec < 60) return 'Just now';
+    if (diffSec < 3600) return Math.floor(diffSec / 60) + 'm ago';
+    if (diffSec < 86400) return Math.floor(diffSec / 3600) + 'h ago';
+    if (diffSec < 604800) return Math.floor(diffSec / 86400) + 'd ago';
+    try {
+      return new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+    } catch (_err) {
+      return formatEpoch(ms);
+    }
+  }
+
+  function copyText(text) {
+    var value = String(text || '');
+    if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      return navigator.clipboard.writeText(value).catch(function () { return fallbackCopy(value); });
+    }
+    return Promise.resolve(fallbackCopy(value));
+  }
+
+  function fallbackCopy(value) {
+    try {
+      var ta = document.createElement('textarea');
+      ta.value = value;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      return true;
+    } catch (_err) {
+      return false;
+    }
   }
 
   function parseMarkdownTimeline(text, anchorId) {
@@ -312,6 +414,10 @@ export const MCP_APP_BRIDGE_SCRIPT = `
     escapeHtml: escapeHtml,
     safeParseJson: safeParseJson,
     formatEpoch: formatEpoch,
+    formatPlatform: formatPlatform,
+    formatRelativeTime: formatRelativeTime,
+    typeClass: typeClass,
+    copyText: copyText,
     extractResultPayload: extractResultPayload,
     renderObservationDetailHtml: renderObservationDetailHtml,
     parseMarkdownTimeline: parseMarkdownTimeline,
