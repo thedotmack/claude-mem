@@ -1,5 +1,10 @@
 # Claude-Mem architecture rules
 
+New to this codebase? Read the
+[claude-mem core dev guide](.claude/skills/claude-mem-core/SKILL.md)
+for how capture, the observer, storage, search, and injection fit
+together. This file and the architecture docs win on any conflict.
+
 Read [the observer lifecycle contract](docs/architecture/observer-lifecycle.md)
 before changing capture, queueing, retries, provider dispatch, or recovery.
 
