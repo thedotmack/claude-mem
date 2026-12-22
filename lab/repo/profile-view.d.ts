@@ -27,6 +27,27 @@ export function mountProfile(root: ShadowRoot, profile: object, options: {
     checkoutRefs?: readonly string[];
   };
   preview?: (project: number, prompt: string, signal: AbortSignal) => Promise<string>;
+  saveDecision?: (input: {
+    project: number;
+    path: string;
+    approach: string;
+    reason: string;
+    evidence: string;
+    share: boolean;
+  }) => Promise<{
+    id: number;
+    lessons: Array<{
+      id: number;
+      path: string;
+      kind: 'decision' | 'success' | 'failure';
+      approach: string;
+      reason: string;
+      evidence: string;
+      share: boolean;
+      status: 'current' | 'changed' | 'removed' | 'superseded';
+      at?: number;
+    }>;
+  }>;
   savePreferences?: (choices: Record<string, 'confirm' | 'suppress' | 'reset'>) => Promise<
     Record<string, { review: null | { confirmed: boolean; at: number }; paused: boolean }>
   >;

@@ -201,9 +201,11 @@ class Continuity(unittest.TestCase):
             record(self.c, self.root, path, "decision", note, True)
             for q in prompts:
                 shown = self.packet(q)
-                self.assertEqual(
-                    shown.pop("Reviewed decision"), [path, " | ".join(note.values())]
-                )
+                decision = shown.pop("Reviewed decision")
+                self.assertEqual(decision["path"], path)
+                self.assertEqual(decision["rule"], " | ".join(note.values()))
+                self.assertRegex(decision["date"], r"^\d{4}-\d{2}-\d{2}$")
+                self.assertIn("supersedes earlier", decision["priority"])
                 self.assertEqual(
                     shown,
                     self.packet(
@@ -776,8 +778,17 @@ class Continuity(unittest.TestCase):
         }
         record(self.c, self.root, "adapter.py", "decision", entry)
         self.assertNotIn("Reviewed decision", self.packet("Why renderDashboard?"))
-        record(self.c, self.root, "adapter.py", "decision", entry, True)
-        self.assertIn("Reviewed decision", self.packet("Why renderDashboard?"))
+        record(self.c, self.root, "adapter.py", "decision", entry, True, at=1_766_300_000_000)
+        shown = self.packet("Why renderDashboard?")
+        self.assertEqual(shown["Reviewed decision"]["path"], "adapter.py")
+        self.assertEqual(shown["Reviewed decision"]["date"], "2025-12-21")
+        self.assertIn("supersedes", shown["Reviewed decision"]["priority"])
+        # Legacy rows without a recorded timestamp still emit precedence without crashing.
+        self.c.execute("update lessons set at=null where root=?", (self.root,))
+        self.c.commit()
+        legacy = self.packet("Why renderDashboard?")
+        self.assertNotIn("date", legacy["Reviewed decision"])
+        self.assertIn("supersedes", legacy["Reviewed decision"]["priority"])
 
     def test_dedup(self):
         request = {"sessionId": "example"}

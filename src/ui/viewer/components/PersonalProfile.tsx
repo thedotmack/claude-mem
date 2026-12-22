@@ -87,11 +87,50 @@ function ProfileContent({ snapshot, scope, link, focus }: {
         if (typeof packet !== 'string' || packet.length > 800) throw new Error('Invalid preview');
         return packet;
       };
+      const saveDecision = async (input: {
+        project: number;
+        path: string;
+        approach: string;
+        reason: string;
+        evidence: string;
+        share: boolean;
+      }) => {
+        const response = await fetch('/api/memory/profile/decision?scope=workspace', {
+          method: 'POST', cache: 'no-store', redirect: 'error',
+          headers: { 'Content-Type': 'application/json', 'X-Claude-Mem-Profile': '1' },
+          body: JSON.stringify({ revision, ...input }),
+        });
+        if (!response.ok) {
+          const err = await response.json().catch(() => null);
+          const code = typeof err?.code === 'string' ? err.code : 'decision_unavailable';
+          throw Object.assign(new Error(code), { code });
+        }
+        const result = await response.json();
+        if (!Number.isSafeInteger(result?.id) || result.id <= 0 || !Array.isArray(result?.lessons)) {
+          throw new Error('Invalid decision response');
+        }
+        return result as {
+          id: number;
+          lessons: Array<{
+            id: number;
+            path: string;
+            kind: 'decision' | 'success' | 'failure';
+            approach: string;
+            reason: string;
+            evidence: string;
+            share: boolean;
+            status: 'current' | 'changed' | 'removed' | 'superseded';
+            at?: number;
+          }>;
+        };
+      };
+      const canRuntime = snapshot.canPreview === true && Boolean(revision)
+        && snapshot.scope === 'workspace' && snapshot.profile.localOnly === true;
       return mountProfile(root, snapshot.profile, {
         integrated: true,
         delivery: snapshot.progress?.mode,
-        preview: snapshot.canPreview === true && revision && snapshot.scope === 'workspace'
-          && snapshot.profile.localOnly === true ? preview : undefined,
+        preview: canRuntime ? preview : undefined,
+        saveDecision: canRuntime ? saveDecision : undefined,
         navigation: {
           reviewWorkspace: snapshot.scope === 'portfolio' && snapshot.available.includes('workspace')
             ? (name: string) => {

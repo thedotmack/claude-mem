@@ -4,7 +4,9 @@ import { constants } from 'node:fs';
 import { lstat, open, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { installedPreview, previewPacket, validPreview } from './personal-profile-preview.js';
+import {
+  DecisionValidationError, installedPreview, previewPacket, saveDecision, validDecision, validPreview,
+} from './personal-profile-preview.js';
 import { ChangedProfile, displayedPreferences, localPreferences, validEdit } from './personal-profile-preferences.js';
 import { hasForwardedClientHeaders, hasLoopbackHostHeader, isLocalhost } from '../../../../server/middleware/request-auth-helpers.js';
 import { paths, expandTilde } from '../../../../shared/paths.js';
@@ -121,10 +123,11 @@ export function setupPersonalProfileRoutes(
   exclusions = currentExclusions,
 ): void {
   let previewBusy = false;
-  const handle = (action: 'read' | 'edit' | 'preview') => async (req: Request, res: Response) => {
+  const handle = (action: 'read' | 'edit' | 'preview' | 'decision') => async (req: Request, res: Response) => {
     const asked = req.query.scope;
     const writing = action === 'edit';
     const preview = action === 'preview';
+    const deciding = action === 'decision';
     if (action !== 'read' && (!asked || req.get('sec-fetch-site') !== 'same-origin'
       || req.get('origin') !== req.protocol + '://' + req.get('host'))) {
       res.status(403).json({ code: 'local_profile_only' });
@@ -133,6 +136,11 @@ export function setupPersonalProfileRoutes(
     if (preview && (asked !== 'workspace' || Object.keys(req.query).length !== 1
       || !req.is('application/json') || !validPreview(req.body))) {
       res.status(400).json({ code: 'invalid_preview' });
+      return;
+    }
+    if (deciding && (asked !== 'workspace' || Object.keys(req.query).length !== 1
+      || !req.is('application/json') || !validDecision(req.body))) {
+      res.status(400).json({ code: 'invalid_decision' });
       return;
     }
     if (writing && (!req.is('application/json') || !validEdit(req.body))) {
@@ -181,6 +189,40 @@ export function setupPersonalProfileRoutes(
           && (progress.mode === 'preview' || progress.mode === 'continuity');
         const runtime = eligible
           ? await installedPreview(base, (await statusFile(join(base, 'workspace.json'))).data) : undefined;
+        if (deciding) {
+          const { project, path, approach, reason, evidence, share, revision } = req.body;
+          const checkout = p.projects[project]?.previewCheckout;
+          if (!runtime || !preferences || preferences.revision !== revision || p.asOf > Date.now()
+            || typeof checkout !== 'string' || !/^[0-9a-f]{32}$/.test(checkout)) throw new ChangedProfile();
+          if (previewBusy) {
+            res.status(429).json({ code: 'preview_busy' });
+            return;
+          }
+          previewBusy = true;
+          try {
+            const saved = await saveDecision(base, runtime, {
+              checkout,
+              selection: p.selectionHash,
+              exclusions: p.exclusionsHash,
+              path,
+              approach,
+              reason,
+              evidence,
+              share,
+            });
+            if (p.exclusionsHash !== exclusions() || p.selectionHash !== await selectionHash(base, scope)
+              || !(await snapshotPath(base, scope))
+              || (await localPreferences(dirname(file), p))?.revision !== revision) throw new ChangedProfile();
+            res.json(saved);
+          } catch (error) {
+            if (error instanceof DecisionValidationError) {
+              res.status(400).json({ code: error.code });
+              return;
+            }
+            throw error;
+          } finally { previewBusy = false; }
+          return;
+        }
         if (preview) {
           const { project, prompt, revision } = req.body;
           const checkout = p.projects[project]?.previewCheckout;
@@ -226,5 +268,6 @@ export function setupPersonalProfileRoutes(
   const writes = express.Router();
   writes.post('/preferences', requireLocalProfile, express.json({ limit: 4096 }), handle('edit'));
   writes.post('/preview', requireLocalProfile, express.json({ limit: 16384 }), handle('preview'));
+  writes.post('/decision', requireLocalProfile, express.json({ limit: 8192 }), handle('decision'));
   app.use('/api/memory/profile', writes);
 }

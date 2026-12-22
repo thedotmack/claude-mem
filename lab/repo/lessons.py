@@ -2,6 +2,7 @@
 
 import json
 import re
+import time
 
 from context import usable
 from postings import terms
@@ -121,7 +122,7 @@ def summarize_checks(attempts, exclude):
     ]
 
 
-def record(c, root, path, kind, entry, share=False):
+def record(c, root, path, kind, entry, share=False, *, at=None):
     """Keep explicit decisions and evidence separate from implied Git signals."""
     from recall import Index
 
@@ -140,17 +141,23 @@ def record(c, root, path, kind, entry, share=False):
     ).fetchone()
     if not digest:
         raise ValueError("Refresh with lesson ranking to fingerprint this file")
+    recorded_at = int(time.time() * 1000) if at is None else int(at)
+    cols = {r[1] for r in c.execute("pragma table_info(lessons)")}
     with c:
+        if "at" not in cols:
+            c.execute("alter table lessons add column at integer")
         return c.execute(
-            """insert into lessons(root,path,digest,revision,kind,approach,reason,evidence,share)
-                            values (?,?,?,?,?,?,?,?,?)""",
-            (root, path, digest, head, kind, *fields, int(share)),
+            """insert into lessons(root,path,digest,revision,kind,approach,reason,evidence,share,at)
+                            values (?,?,?,?,?,?,?,?,?,?)""",
+            (root, path, digest, head, kind, *fields, int(share), recorded_at),
         ).lastrowid
 
 
 def entries(c, root, path=None):
+    cols = {r[1] for r in c.execute("pragma table_info(lessons)")}
+    at_expr = "l.at" if "at" in cols else "null"
     rows = c.execute(
-        """select l.id,l.path,l.revision,l.kind,l.approach,l.reason,l.evidence,l.share,
+        f"""select l.id,l.path,l.revision,l.kind,l.approach,l.reason,l.evidence,l.share,{at_expr},
         case when f.path is null then 'removed' when f.digest is not l.digest then 'changed'
         when exists(select 1 from lessons n where n.root=l.root and n.path=l.path and n.id>l.id
             and (n.approach=l.approach or (n.kind='decision' and l.kind='decision'))) then 'superseded'
@@ -168,6 +175,7 @@ def entries(c, root, path=None):
         "reason",
         "evidence",
         "share",
+        "at",
         "status",
     ]
     for row in rows:

@@ -283,18 +283,19 @@ def reviewed_lessons(c, root, *, nested=(), patterns=()):
             " | ".join(fields)
         ):
             continue
-        items.append(
-            {
-                "id": int(row["id"]),
-                "path": path,
-                "kind": row["kind"],
-                "approach": row["approach"],
-                "reason": row["reason"],
-                "evidence": row["evidence"],
-                "share": bool(row["share"]),
-                "status": row["status"],
-            }
-        )
+        item = {
+            "id": int(row["id"]),
+            "path": path,
+            "kind": row["kind"],
+            "approach": row["approach"],
+            "reason": row["reason"],
+            "evidence": row["evidence"],
+            "share": bool(row["share"]),
+            "status": row["status"],
+        }
+        if isinstance(row.get("at"), int) and row["at"] > 0:
+            item["at"] = int(row["at"])
+        items.append(item)
         if len(items) >= 24:
             break
     return items

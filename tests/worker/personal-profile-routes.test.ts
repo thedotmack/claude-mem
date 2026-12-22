@@ -222,6 +222,13 @@ describe.skipIf(!process.getuid)('the private Profile tab', () => {
       body: JSON.stringify(body),
     });
 
+  const approveDecision = (body: unknown, scope = 'workspace', headers = {}) =>
+    fetch(url + '/decision?scope=' + scope, {
+      method: 'POST', headers: { ...header, 'Content-Type': 'application/json',
+        'Sec-Fetch-Site': 'same-origin', Origin: new URL(url).origin, ...headers },
+      body: JSON.stringify(body),
+    });
+
   function previewFixture(override: Record<string, unknown> = {}) {
     const dir = join(home, 'runtime', 'a'.repeat(24));
     const lab = join(dir, 'lab', 'repo');
@@ -240,14 +247,28 @@ describe.skipIf(!process.getuid)('the private Profile tab', () => {
       '[ "$#" = 6 ] && [ "$1" = -I ] && [ "$2" = -B ] && [ "$6" = --viewer ] || exit 1',
       '[ "$CLAUDE_MEM_DATA_DIR" = "$(cat expected-data-dir)" ] || exit 1',
       'IFS= read -r input || :',
-      'case "$input" in',
-      '  *"bad result"*) echo "private diagnostic"; exit 0;;',
-      '  *"continue"*) echo \'{"packet":""}\'; exit 0;;',
-      '  *"local draft"*) ;;',
+      'case "$5" in',
+      '  decision)',
+      '    case "$input" in *' + 'c'.repeat(32) + '*) ;; *) exit 1;; esac',
+      '    case "$input" in',
+      '      *"private text"*) printf "%s" \'{"error":"invalid_decision_text"}\'; exit 2;;',
+      '      *"missing.py"*) printf "%s" \'{"error":"file_not_indexed"}\'; exit 2;;',
+      '      *"crash.py"*) echo "private diagnostic"; exit 1;;',
+      '      *) printf "%s" \'{"id":7,"lessons":[{"id":7,"path":"app.py","kind":"decision","approach":"Require 48h soak","reason":"Prevents flaky rollouts","evidence":"Observation #12 (2026-12-21)","share":true,"status":"current","at":1766300000000}]}\'; exit 0;;',
+      '    esac',
+      '    ;;',
+      '  preview)',
+      '    case "$input" in',
+      '      *"bad result"*) echo "private diagnostic"; exit 0;;',
+      '      *"continue"*) echo \'{"packet":""}\'; exit 0;;',
+      '      *"local draft"*) ;;',
+      '      *) exit 1;;',
+      '    esac',
+      '    case "$input" in *' + 'c'.repeat(32) + '*) ;; *) exit 1;; esac',
+      '    printf "%s" \'' + JSON.stringify({ packet }) + '\'',
+      '    ;;',
       '  *) exit 1;;',
       'esac',
-      'case "$input" in *' + 'c'.repeat(32) + '*) ;; *) exit 1;; esac',
-      'printf "%s" \'' + JSON.stringify({ packet }) + '\'',
     ].join('\n'));
     chmodSync(python, 0o700);
     const selection = JSON.stringify({
@@ -324,6 +345,52 @@ describe.skipIf(!process.getuid)('the private Profile tab', () => {
     expect((await (await read()).json()).canPreview).toBe(true);
     unlinkSync(join(dir, 'ready'));
     expect((await tryPrompt(preview)).status).toBe(409);
+  });
+
+  it('approves a checkout decision over stdin, enforces boundaries and maps validation errors', async () => {
+    setupPreferences();
+    previewFixture();
+    const { revision } = await (await read()).json();
+    const valid = {
+      revision,
+      project: 0,
+      path: 'app.py',
+      approach: 'Require 48h soak',
+      reason: 'Prevents flaky rollouts',
+      evidence: 'Observation #12 (2026-12-21)',
+      share: true,
+    };
+    const ok = await approveDecision(valid);
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get('cache-control')).toContain('no-store');
+    const body = await ok.json();
+    expect(body.id).toBe(7);
+    expect(body.lessons).toHaveLength(1);
+    expect(body.lessons[0]).toMatchObject({ id: 7, path: 'app.py', status: 'current', share: true, at: 1766300000000 });
+
+    const invalidText = await approveDecision({ ...valid, approach: 'contains private text here' });
+    expect(invalidText.status).toBe(400);
+    expect(await invalidText.json()).toEqual({ code: 'invalid_decision_text' });
+
+    const missingFile = await approveDecision({ ...valid, path: 'missing.py' });
+    expect(missingFile.status).toBe(400);
+    expect(await missingFile.json()).toEqual({ code: 'file_not_indexed' });
+
+    const crash = await approveDecision({ ...valid, path: 'crash.py' });
+    expect(crash.status).toBe(503);
+    expect(await crash.text()).not.toContain('private diagnostic');
+
+    expect((await approveDecision(valid, 'portfolio')).status).toBe(400);
+    expect((await approveDecision(valid, 'workspace', { Origin: 'http://example.org' })).status).toBe(403);
+    for (const bad of [
+      { path: '../secret.py' }, { path: '/abs/app.py' }, { approach: 'short' },
+      { share: 'yes' }, { project: -1 }, { extra: true },
+    ]) {
+      expect((await approveDecision({ ...valid, ...bad })).status).toBe(400);
+    }
+    expect((await approveDecision({ ...valid, project: 1 })).status).toBe(409);
+    expect((await post(revision, choice('suppress'))).status).toBe(200);
+    expect((await approveDecision(valid)).status).toBe(409);
   });
 
   function editRecord(revision: string, record: unknown, scope = 'workspace') {

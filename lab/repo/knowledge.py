@@ -20,7 +20,7 @@ def schema(c):
     create table if not exists architecture(root text primary key,document text);
     create table if not exists lessons(
       id integer primary key,root text,path text,digest text,revision text,kind text,
-      approach text,reason text,evidence text,share integer);
+      approach text,reason text,evidence text,share integer,at integer);
     create index if not exists lesson_path on lessons(root,path,id);
     create table if not exists check_sources(
         root text, session text, stamp text, primary key(root,session)) without rowid;
@@ -34,6 +34,9 @@ def schema(c):
       id integer primary key,root text,path text,digest text,revision text,
       created integer,reason text,previous integer);
     """)
+    cols = {r[1] for r in c.execute("pragma table_info(lessons)")}
+    if "at" not in cols:
+        c.execute("alter table lessons add column at integer")
 
 
 def topics(q):

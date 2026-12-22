@@ -3155,7 +3155,47 @@ export function mountProfile(root, D, options = {}) {
         return;
       }
       const p = P[v.project], targets = decisionFiles(v),
-        late = laterVisible(v) ? v.later : null;
+        late = laterVisible(v) ? v.later : null,
+        canApprove = Boolean(
+          D.localOnly &&
+          options.saveDecision &&
+          v.origin === "selected" &&
+          !v.differentCheckout &&
+          v.matched?.length &&
+          p.previewCheckout,
+        );
+      const trimField = (text, max) => {
+        const clean = String(text || "").replace(/\s+/g, " ").trim();
+        if (clean.length <= max) return clean;
+        return clean.slice(0, Math.max(8, max - 1)).trimEnd() + "…";
+      };
+      const evidenceDefault = "Observation #" + v.ref + " (" + date(v.at / 1000) + ")";
+      const budget = Math.max(24, 220 - 6 - evidenceDefault.length);
+      const rawReason = String(
+        v.note?.text || ("Confirmed from observation #" + v.ref),
+      ).replace(/\s+/g, " ").trim();
+      const approachMax = Math.min(
+        Math.max(40, Math.floor(budget * 0.5)),
+        Math.max(40, budget - Math.min(rawReason.length, 40)),
+      );
+      const approachDefault = trimField(v.title, approachMax);
+      const reasonDefault = trimField(rawReason, Math.max(8, budget - approachDefault.length));
+      const approveMarkup = canApprove
+        ? '<div class="recordTools" id="approveDecisionBox">' +
+          '<button type="button" class="tint" id="approveDecisionBtn">Approve as checkout decision</button>' +
+          '<details id="approveDecisionEdit"><summary>Customize file, wording, or sharing</summary>' +
+          '<label class="resumeControl">File<select id="approveDecisionPath">' +
+          v.matched
+            .map((path) => '<option value="' + esc(path) + '">' + esc(path) + "</option>")
+            .join("") +
+          "</select></label>" +
+          '<label class="resumeControl">Rule / approach<input id="approveDecisionApproach" type="text" maxlength="200"></label>' +
+          '<label class="resumeControl">Reason<input id="approveDecisionReason" type="text" maxlength="200"></label>' +
+          '<label class="resumeControl">Evidence<input id="approveDecisionEvidence" type="text" maxlength="100"></label>' +
+          '<label><input id="approveDecisionShare" type="checkbox" checked> Share in fresh sessions (supersedes earlier conflicting notes)</label>' +
+          "</details>" +
+          '<p id="approveDecisionStatus" aria-live="polite"></p></div>'
+        : "";
       show($("#decisionDetail"),'<div class="tag">' +
         esc(date(v.at / 1000)) +
         " · " +
@@ -3210,11 +3250,110 @@ export function mountProfile(root, D, options = {}) {
         '" data-start="' +
         v.ref +
         '">Start a brief with this decision →</button></p></div>' +
+        approveMarkup +
         recordControls(
           v.ref,
           v.at,
           Boolean((p.matchedFiles || []).some((r) => r[0] === v.ref)),
         ));
+      if (canApprove) {
+        const pathField = $("#approveDecisionPath"),
+          approachField = $("#approveDecisionApproach"),
+          reasonField = $("#approveDecisionReason"),
+          evidenceField = $("#approveDecisionEvidence"),
+          shareField = $("#approveDecisionShare"),
+          approveBtn = $("#approveDecisionBtn"),
+          statusEl = $("#approveDecisionStatus"),
+          editBox = $("#approveDecisionEdit");
+        approachField.value = approachDefault;
+        reasonField.value = reasonDefault;
+        evidenceField.value = evidenceDefault;
+        shareField.checked = true;
+        const describeStatus = () => {
+          const selectedPath = pathField.value;
+          const existing = (p.reviewedLessons || []).find(
+            (note) => note.kind === "decision" && note.status === "current" && note.path === selectedPath,
+          );
+          if (existing && existing.approach === approachField.value.trim()) {
+            statusEl.textContent = "Already approved as the current checkout decision for " + selectedPath + ".";
+          } else if (existing) {
+            statusEl.textContent = "Approving will supersede the earlier reviewed decision for " + selectedPath + ".";
+          } else {
+            statusEl.textContent = "Saves as the current checkout decision for " + selectedPath + " (supersedes earlier conflicting notes).";
+          }
+        };
+        pathField.onchange = describeStatus;
+        describeStatus();
+        approveBtn.onclick = async () => {
+          if (saving) return;
+          const selectedPath = pathField.value;
+          const approach = approachField.value.trim();
+          const reason = reasonField.value.trim();
+          const evidence = evidenceField.value.trim();
+          const share = Boolean(shareField.checked);
+          const combined = [approach, reason, evidence].join(" | ");
+          if (approach.length < 8 || reason.length < 8 || evidence.length < 8 || combined.length > 220) {
+            statusEl.textContent = "Keep approach, reason, and evidence to 8+ characters each (220 total) — adjust in Customize above.";
+            if (editBox) editBox.open = true;
+            return;
+          }
+          clearPreview();
+          saving = true;
+          approveBtn.disabled = true;
+          statusEl.textContent = "Saving checkout decision…";
+          try {
+            const saved = await options.saveDecision({
+              project: v.project,
+              path: selectedPath,
+              approach,
+              reason,
+              evidence,
+              share,
+            });
+            p.reviewedLessons = saved.lessons;
+            show(
+              statusEl,
+              "Approved as current checkout decision (" +
+                (share ? "shared in fresh sessions" : "local only") +
+                "). Active immediately. " +
+                '<button type="button" class="tint" id="tryApprovedDecision">Test in Resume preview →</button>',
+            );
+            const tryBtn = $("#tryApprovedDecision");
+            if (tryBtn) {
+              tryBtn.onclick = () => {
+                resumeIndex = v.project;
+                tab = "Resume";
+                options.navigation?.select(tab);
+                render();
+                scrollToTop();
+                const field = $("#previewPrompt");
+                if (field) {
+                  field.value = "Why " + selectedPath + "?";
+                  clearPreview();
+                  field.focus();
+                }
+              };
+            }
+          } catch (err) {
+            const code = err?.code;
+            if (code === "invalid_decision_text") {
+              statusEl.textContent = "Text did not pass the non-private filter (8+ chars per field, 220 total, no URLs, paths, or secrets). Adjust in Customize above.";
+              if (editBox) editBox.open = true;
+            } else if (code === "file_not_indexed") {
+              statusEl.textContent = "This file is not in the current checkout index. Refresh the workspace index and try again.";
+            } else if (code === "refresh_profile") {
+              statusEl.textContent = "Profile changed. Refresh this page before approving.";
+            } else if (code === "preview_busy") {
+              statusEl.textContent = "Another local check is running. Try again in a moment.";
+            } else {
+              statusEl.textContent = "Could not save this checkout decision. Refresh and check the local index.";
+            }
+          } finally {
+            saving = false;
+            if (!listener.signal.aborted) approveBtn.disabled = false;
+          }
+        };
+      }
     }
     // Drafts stay in this view. Only a deliberate preview reaches the local worker.
     let resumeIndex = -1;
@@ -3351,11 +3490,17 @@ export function mountProfile(root, D, options = {}) {
       if (companion) parts.push(previewPair(companion));
       for (const name of lessons) {
         if (!fields[name]) continue;
-        const [path, note] = fields[name];
+        const item = fields[name];
+        const structured = item && !Array.isArray(item) && typeof item === "object";
+        const path = structured ? item.path : item[0];
+        const note = structured ? (item.rule || item.note || "") : item[1];
+        const day = structured && item.date ? item.date : "";
+        const priority = structured && item.priority ? item.priority : "";
         const pos = P[resumeIndex].map?.files?.indexOf(path) ?? -1;
-        parts.push('<div class="line"><b>' + name + '</b>' +
-          (pos < 0 ? '<p><code>' + esc(path) + '</code></p>' : fileButton(resumeIndex, pos, path)) +
-          '<p>' + esc(note) + '</p></div>');
+        parts.push('<div class="line"><b>' + name + (day ? " · " + esc(day) : "") + "</b>" +
+          (pos < 0 ? "<p><code>" + esc(path) + "</code></p>" : fileButton(resumeIndex, pos, path)) +
+          "<p>" + esc(note) + "</p>" +
+          (priority ? "<small>" + esc(priority) + "</small>" : "") + "</div>");
       }
       if (validation) parts.push(
         '<div class="line"><b>Prior checks near this file</b><p><code>' + esc(validation.path) +
@@ -3606,7 +3751,7 @@ export function mountProfile(root, D, options = {}) {
         target,
         card(
           '<div class="tag">Reviewed notes · Checkout rules</div><h2>Approved decisions and outcomes</h2>' +
-            "<p>" + summary + " Stale notes are skipped automatically until re-recorded with <code>claude-mem deepwiki decision</code>.</p>" +
+            "<p>" + summary + " Stale notes are skipped automatically until re-approved in Decisions or re-recorded with <code>claude-mem deepwiki lesson</code>.</p>" +
             notes
               .map((v, idx) => {
                 const pos = project.map?.files?.indexOf(v.path) ?? -1;
@@ -3616,11 +3761,12 @@ export function mountProfile(root, D, options = {}) {
                     : v.share
                       ? "Shared on matching prompts"
                       : "Local only";
+                const recorded = v.at ? " · " + date(v.at / 1000) : "";
                 return (
                   '<div class="line" data-reviewed-note="' + esc(String(v.id)) + '"><b>' +
                   esc(kindLabel[v.kind] || v.kind) + " · " +
                   esc(statusLabel[v.status] || v.status) + "</b> · <small>" +
-                  esc(delivery) + "</small>" +
+                  esc(delivery + recorded) + "</small>" +
                   (pos < 0
                     ? "<p><code>" + esc(v.path) + "</code></p>"
                     : fileButton(resumeIndex, pos, v.path)) +

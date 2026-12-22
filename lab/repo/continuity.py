@@ -248,7 +248,7 @@ def packet(
 
     def reviewed_lesson(path, *, resuming=False):
         if origin:
-            return
+            return False
         # A pin selects a specific file. It never grants permission to share text.
         for lesson in entries(c, idx.root, path):
             if lesson["status"] != "current" or not lesson["share"]:
@@ -260,8 +260,26 @@ def packet(
                 continue
             if not (resuming or focused & anchors(text) or ASK_HISTORY.search(intent)):
                 continue
-            add("Reviewed " + lesson["kind"], [path, text])
-            break
+            key = "Reviewed " + lesson["kind"]
+            if lesson["kind"] == "decision":
+                entry = {"path": path, "rule": text}
+                if isinstance(lesson.get("at"), int) and lesson["at"] > 0:
+                    entry["date"] = date(lesson["at"])
+                entry["priority"] = (
+                    "Current user-reviewed checkout decision; supersedes earlier conflicting notes"
+                )
+                if add(key, entry):
+                    return True
+                entry["priority"] = "Current checkout decision; supersedes earlier notes"
+                if add(key, entry):
+                    return True
+                entry.pop("priority", None)
+                return add(key, entry)
+            entry = {"path": path, "note": text}
+            if isinstance(lesson.get("at"), int) and lesson["at"] > 0:
+                entry["date"] = date(lesson["at"])
+            return add(key, entry)
+        return False
 
     def finish():
         choice = (
@@ -359,8 +377,9 @@ def packet(
         if add(".", {**shown, path: item}):
             shown[path] = item
 
-    if paths:
-        reviewed_lesson(paths[0])
+    for p in paths:
+        if reviewed_lesson(p):
+            break
     if prior and (
         ASK_HISTORY.search(intent) or prior.role == "decision" or prior.sessions > 1
     ):

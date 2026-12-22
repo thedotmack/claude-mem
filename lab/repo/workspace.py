@@ -860,10 +860,126 @@ def viewer_preview():
         raise SystemExit(1) from None
 
 
+def viewer_decision():
+    """Approve a checkout decision from the local Profile viewer over stdin."""
+    from episodes import SENSITIVE
+    from lessons import record
+    from personal import exclusions_hash, reviewed_lessons, selection_hash
+    from practice import PRIVATE
+    from profile_graph import identifier
+    from scope import private_config
+
+    try:
+        request = json.loads(sys.stdin.buffer.read(32769))
+        if not isinstance(request, dict) or set(request) != {
+            "checkout",
+            "selection",
+            "exclusions",
+            "path",
+            "approach",
+            "reason",
+            "evidence",
+            "share",
+        }:
+            raise ValueError()
+        if not all(
+            isinstance(request[k], str)
+            for k in (
+                "checkout",
+                "selection",
+                "exclusions",
+                "path",
+                "approach",
+                "reason",
+                "evidence",
+            )
+        ) or not isinstance(request["share"], bool):
+            raise ValueError()
+        cfg = settings()
+        patterns = exclusions()
+        map_path = HOME / "map.sqlite"
+        st = map_path.stat()
+        if (
+            cfg.get("profile") is not True
+            or not can_preview(cfg)
+            or request["selection"] != selection_hash(True)
+            or request["exclusions"] != exclusions_hash(patterns)
+            or not map_path.is_file()
+            or map_path.resolve() != map_path
+            or st.st_uid != os.getuid()
+            or st.st_nlink != 1
+            or st.st_mode & 0o077
+        ):
+            raise ValueError()
+        rel = request["path"]
+        rel_path = Path(rel)
+        if (
+            not rel
+            or not rel.isprintable()
+            or len(rel) > 220
+            or rel.startswith("/")
+            or ".." in rel_path.parts
+            or rel_path.as_posix() != rel
+            or private_config(rel_path)
+            or SENSITIVE.search(rel)
+            or PRIVATE.search(rel)
+        ):
+            print(json.dumps({"error": "file_not_indexed"}))
+            raise SystemExit(2)
+        with closing(db()) as c:
+            all_roots = roots(c)
+            matches = [
+                r
+                for r in all_roots
+                if identifier("preview/" + request["selection"], r)
+                == request["checkout"]
+            ]
+            if len(matches) != 1 or not permitted(matches[0], cfg, patterns):
+                raise ValueError()
+            root = matches[0]
+            if root in cfg.get("from_folder", []):
+                raise ValueError()
+            prefix = root + "/"
+            nested = tuple(
+                r[len(prefix) :] + "/" for r in all_roots if r.startswith(prefix)
+            )
+            if rel.startswith(nested) or denied(Path(root, rel), patterns):
+                print(json.dumps({"error": "file_not_indexed"}))
+                raise SystemExit(2)
+            if cfg != settings() or patterns != exclusions():
+                raise ValueError()
+            entry = {
+                "approach": request["approach"].strip(),
+                "reason": request["reason"].strip(),
+                "evidence": request["evidence"].strip(),
+            }
+            try:
+                row_id = record(
+                    c, root, rel, "decision", entry, share=request["share"]
+                )
+            except ValueError as err:
+                msg = str(err)
+                code = (
+                    "file_not_indexed"
+                    if "indexed file" in msg or "fingerprint" in msg
+                    else "invalid_decision_text"
+                )
+                print(json.dumps({"error": code}))
+                raise SystemExit(2) from None
+            notes = reviewed_lessons(c, root, nested=nested, patterns=patterns)
+            print(json.dumps({"id": int(row_id), "lessons": notes}, ensure_ascii=False))
+    except SystemExit:
+        raise
+    except (ValueError, OSError, sqlite3.Error, TypeError, KeyError):
+        raise SystemExit(1) from None
+
+
 def cli(args):
     os.umask(0o077)
     if args == ["preview", "--viewer"]:
         return viewer_preview()
+    if args == ["decision", "--viewer"]:
+        return viewer_decision()
     HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
     p = argparse.ArgumentParser(prog="deepwiki")
     p.add_argument(
