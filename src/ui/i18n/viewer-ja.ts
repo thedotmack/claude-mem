@@ -357,4 +357,9 @@ export const viewerJa: Record<string, string> = {
   'Failure': '失敗',
   'Showing the latest 50 entries for this checkout.': 'このチェックアウトの最新50件を表示しています。',
   'Combined approach, reason, and evidence must fit within 220 characters.': '方針・理由・根拠は区切り文字を含めて合計220文字以内で入力してください。',
+  'Promote from recent Memory decisions': '最近の記憶の判断から採用',
+  'No recent decision observations match indexed files in this checkout yet.': 'このチェックアウトの索引ファイルに一致する最近の判断はまだありません。',
+  'Approve as decision': '判断として承認',
+  'Edit before saving': '保存前に編集',
+  'Could not load recent Memory decisions.': '最近の記憶の判断を読み込めませんでした。',
 };

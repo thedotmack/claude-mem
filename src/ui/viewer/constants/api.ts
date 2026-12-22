@@ -8,6 +8,7 @@ export const API_ENDPOINTS = {
   SESSIONS: '/api/sessions',
   BACKUP_STATUS: '/api/backup/status',
   REPO_INDEX_STATE: '/api/repo-index/state',
+  REPO_INDEX_CANDIDATES: '/api/repo-index/candidates',
   REPO_INDEX_DECISIONS: '/api/repo-index/decisions',
   REPO_INDEX_PREVIEW: '/api/repo-index/preview',
   SEARCH_STATUS: '/api/search/status',
