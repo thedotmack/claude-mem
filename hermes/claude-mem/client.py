@@ -589,8 +589,9 @@ class ClaudeMemClient:
     def _scoped_project(self, cwd: str, *, for_server: bool) -> str:
         base = checkout_project(cwd)
         if self.config.isolate_profile:
-            prefix = base or "unknown"
-            return f"{prefix}::hermes:{self.config.profile_id}"
+            # The profile comes first: the worker folds an unknown "<repo>/..." key
+            # into <repo>, which would share a linked worktree's private notes.
+            return f"hermes:{self.config.profile_id}::{base or 'unknown'}"
         return base if for_server else ""
 
     def _wire_session_id(self, session_id: str) -> str:

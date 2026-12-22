@@ -1011,6 +1011,10 @@ class SecurityAndProfileIsolationTest(unittest.TestCase):
 
         client_a = client_module.ClaudeMemClient(cfg_a)
         client_b = client_module.ClaudeMemClient(cfg_b)
+        # The worker folds unknown "<repo>/..." keys into <repo> at startup, so a
+        # linked worktree's private key must not start with the repo name.
+        with mock.patch.object(client_module, "checkout_project", lambda _cwd: "repo/feature"):
+            self.assertEqual(client_a._scoped_project(cwd, for_server=False), "hermes:%s::repo/feature" % cfg_a.profile_id)
         self.addCleanup(client_a.close)
         self.addCleanup(client_b.close)
 

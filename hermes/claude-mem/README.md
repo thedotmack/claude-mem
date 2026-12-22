@@ -15,13 +15,14 @@ memory per project.
 | `on_session_end` / `on_session_switch` | `POST /api/sessions/summarize` | Closes the session with its last answer |
 
 - **Profile isolation by default.** Each Hermes profile is scoped under its own
-  project namespace (`<project>::hermes:<profile>` derived from the active
+  project namespace (`hermes:<profile>::<project>` derived from the active
   Hermes home path), so automatic recall in one profile never brings in another
   profile's notes from the same folder. This scopes recall, not storage: every
   profile uses the same worker database, the worker files raw tool results under
   the plain project name, and its MCP search tools can read every project. For
-  full separation, give each profile its own `CLAUDE_MEM_DATA_DIR` and worker.
-  To opt in to sharing memory
+  full separation, give each profile its own `CLAUDE_MEM_DATA_DIR`,
+  `CLAUDE_MEM_WORKER_PORT` and worker, with the same two values set for Hermes
+  and for that worker. To opt in to sharing memory
   across Hermes profiles and with other coding agents in the same checkout, set
   `CLAUDE_MEM_HERMES_SHARE_PROFILES=1` in the environment or
   `~/.claude-mem/settings.json`.
@@ -56,12 +57,16 @@ memory:
   provider: claude-mem
 ```
 
-To run **only** the local claude-mem worker at a pinned version (requires Bun)
-without overwriting the catalog-reviewed plugin:
+To run **only** the local claude-mem worker at a pinned version (requires Node
+and Bun), without touching the catalog-reviewed plugin or any other agent:
 
 ```bash
-npx -y claude-mem@17.18.1 start
+npm install --prefix ~/.claude-mem/hermes-worker claude-mem@17.18.1
+bun ~/.claude-mem/hermes-worker/node_modules/claude-mem/plugin/scripts/worker-service.cjs start
 ```
+
+Use `stop` in place of `start` to stop it. (`npx claude-mem start` only starts a
+worker that `npx claude-mem install` already set up.)
 
 > Do **not** run `npx claude-mem install --ide hermes` after a catalog install
 > unless you intend to replace the catalog-reviewed files in
