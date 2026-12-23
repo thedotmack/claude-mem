@@ -18,6 +18,7 @@ import { isAgentLifecycleList } from './agent-lifecycle.mjs';
 import { isMyFocusList } from './my-focus.mjs';
 import { isMyRulesList } from './my-rules.mjs';
 import { isOwnerGoalsList } from './owner-goals.mjs';
+import { isTopOfMindList } from './top-of-mind-lists.mjs';
 import { answerOf, MAX_CANDIDATE_REQUESTS } from './request-judge.mjs';
 import { writeJsonFileAtomic } from '../../shared/atomic-json.js';
 import { redactJsonStrings } from '../../utils/redaction.js';
@@ -66,11 +67,11 @@ export const LABEL_CALL_INTERVAL_MS = 1000;
 const SERVICE_FAILURE = /^(?:Jev|Drex) (?:answered (?!400\b)\d{3}\b|request failed: )/;
 
 /** Open agent-written work-state items as My Work lists them: tasks, and each list's own state when it has any.
- * System lists (owner goals, My Rules, My Focus, agent lifecycle) are not agent work notes. `labelKey` names the
+ * System lists (owner goals, My Rules, My Focus, agent lifecycle, top of mind) are not agent work notes. `labelKey` names the
  * version a label judged: the item's latest entry, and for a task whose list has notes (sent as list_notes) the
  * list's latest state entry too, so a write to either asks again. */
 export function workStateItems(state) {
-  const lists = state.lists.filter((list) => !isOwnerGoalsList(list.name) && !isMyRulesList(list.name) && !isMyFocusList(list.name) && !isAgentLifecycleList(list.name));
+  const lists = state.lists.filter((list) => !isOwnerGoalsList(list.name) && !isMyRulesList(list.name) && !isMyFocusList(list.name) && !isAgentLifecycleList(list.name) && !isTopOfMindList(list.name));
   if (!lists.length) return [];
   // Events are newest first in canonical write order. Keep the first state
   // event per list once, rather than searching the full history for each list.

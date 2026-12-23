@@ -16,6 +16,8 @@ let received = [];
 let mode = 'full'; // 'full' | 'no-hooks-endpoints' (404s, mcp only)
 let batchStatus = 202;
 let holdIngest = null; // predicate: matching ingest requests stay open until released from `held`
+// scope=top-of-mind replies: null → 404 (an older cmem.ai without the scope), 'slow' → never answers, else { status, body }
+let topOfMindReply = null;
 const held = [];
 
 const server = http.createServer((req, res) => {
@@ -31,6 +33,12 @@ const server = http.createServer((req, res) => {
       if (holdIngest?.(rec.body)) { held.push(res); return; }
       res.writeHead(rec.body?.batch ? batchStatus : 202, { 'content-type': 'application/json' });
       return res.end('{"accepted":1}');
+    }
+    if (req.url.startsWith('/api/hooks/context') && new URL(req.url, 'http://x').searchParams.get('scope') === 'top-of-mind') {
+      if (topOfMindReply === 'slow') return;
+      if (topOfMindReply === null || mode === 'no-hooks-endpoints') { res.writeHead(404); return res.end('{}'); }
+      res.writeHead(topOfMindReply.status ?? 200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify(topOfMindReply.body));
     }
     if (req.url.startsWith('/api/hooks/context')) {
       if (mode === 'no-hooks-endpoints') { res.writeHead(404); return res.end('{}'); }
@@ -513,7 +521,7 @@ const wake = (chan, name, thread, text) =>
   `<wake reason="mention" current-time="2026-10-29T18:20:31Z">\n  <project id="${chan}" name="${name}" type="project">\n    <thread ts="${thread}">\n` +
   `      <message trigger="true" from="human" trust="principal" id="cmsg_m1">${text}</message>\n    </thread>\n  </project>\n` +
   `  <system-note>harness housekeeping text</system-note>\n</wake>`;
-const ctxReqs = () => received.filter(r => r.url.startsWith('/api/hooks/context'));
+const ctxReqs = () => received.filter(r => r.url.startsWith('/api/hooks/context') && !r.url.includes('scope=top-of-mind'));
 const ingested = () => received.flatMap(r => r.url.startsWith('/api/hooks/ingest') ? (r.body?.batch || [r.body]) : []);
 
 received = [];
@@ -668,6 +676,47 @@ const took = Date.now() - t0;
 j = out.trim() ? JSON.parse(out) : null;
 check('slow cloud: notice still emitted within the budget', took < 12000 && j?.hookSpecificOutput?.additionalContext.includes("can't reach cmem.ai"), `${took}ms ${out.slice(0, 80)}`);
 mode = 'full';
+
+// ---- 12. top of mind: cmem.ai checks the owner's rules and tools on every prompt ----
+console.log('\n[12] top of mind');
+mode = 'full';
+const tomReqs = () => received.filter(r => r.url.startsWith('/api/hooks/context') && r.url.includes('scope=top-of-mind'));
+const tomLines = 'Top of mind for this prompt:\n- Rule: Never rerun paid experiments\n- Tool (88% fit): Release videos Steps: make-a-video';
+const additional = o => { try { return JSON.parse(o).hookSpecificOutput?.additionalContext ?? ''; } catch { return ''; } };
+
+topOfMindReply = { body: { context: tomLines } };
+received = [];
+out = (await run('prompt-context', { session_id: 't1', cwd: '/home/claude', prompt: 'make a video for the 17.13 release' })).out;
+const tomQuery = new URL(tomReqs()[0]?.url || '/', 'http://x').searchParams;
+check('top of mind is asked with the prompt, project and key', tomQuery.get('q') === 'make a video for the 17.13 release'
+  && tomQuery.get('project') === 'cmem_work_root' && tomReqs()[0]?.auth === 'Bearer test-key-1234', tomReqs()[0]?.url);
+check('first prompt: memory block and top-of-mind lines in one output', additional(out).startsWith('<claude-mem-context') && additional(out).endsWith(tomLines), out.slice(0, 200));
+
+received = [];
+out = (await run('prompt-context', { session_id: 't1', cwd: '/home/claude', prompt: 'and the blog post?' })).out;
+check('every later prompt asks top of mind again', tomReqs().length === 1 && ctxReqs().length === 0, JSON.stringify(received.map(r => r.url)));
+check('later prompt: only the top-of-mind lines', additional(out) === tomLines, out);
+
+topOfMindReply = { body: { context: '' } };
+out = (await run('prompt-context', { session_id: 't1', cwd: '/home/claude', prompt: 'ok thanks' })).out;
+check('nothing fits: nothing shown', out.trim() === '', out);
+for (const [label, reply] of [['404 (older cmem.ai)', null], ['400', { status: 400, body: { error: 'unknown scope' } }], ['500', { status: 500, body: { context: 'boom' } }]]) {
+  topOfMindReply = reply;
+  out = (await run('prompt-context', { session_id: 't1', cwd: '/home/claude', prompt: 'make a video' })).out;
+  check(`${label}: nothing shown`, out.trim() === '', out);
+}
+
+topOfMindReply = { body: { context: tomLines } };
+received = [];
+await run('prompt-context', { session_id: 't1', cwd: '/home/claude', prompt: 'Fix login <private>customer SSN 123-45-6789</private> with sk-ant-api03-Zx9AbCdEfGh12345678 now' });
+const tomSent = decodeURIComponent(tomReqs()[0]?.url || '');
+check('top-of-mind query has no private region or secret', tomSent.includes('Fix login') && !tomSent.includes('123-45-6789') && !tomSent.includes('sk-ant-api03'), tomSent);
+
+topOfMindReply = 'slow';
+const tTom = Date.now();
+out = (await run('prompt-context', { session_id: 't1', cwd: '/home/claude', prompt: 'make a video' })).out;
+check('slow top of mind: nothing shown, inside the hook budget', out.trim() === '' && Date.now() - tTom < 12000, `${Date.now() - tTom}ms ${out}`);
+topOfMindReply = null;
 
 // the settings read must resolve under the same home as the spool, or an unset
 // HOME turns it into a cwd-relative .claude-mem/settings.json a repo could plant

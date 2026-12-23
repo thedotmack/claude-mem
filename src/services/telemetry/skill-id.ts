@@ -41,6 +41,7 @@ export const FIRST_PARTY_SKILL_IDS = [
   'smart-explore',
   'standup',
   'timeline-report',
+  'top-of-mind',
   'version-bump',
   'weekly-digests',
   'what-the',

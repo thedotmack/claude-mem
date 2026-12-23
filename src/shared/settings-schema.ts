@@ -109,6 +109,8 @@ export const SETTINGS_SCHEMA = {
     "In a git checkout, leave memories made on your other unmerged local branches out of startup context and search. Merged, deleted and non-git work stays visible.", boolean),
   CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED: field('next-session', "Memory instructions",
     "Add memory-search guidance to the MCP instructions and the Rules + Tools file.", boolean),
+  CLAUDE_MEM_TOP_OF_MIND: field('next-session', 'Top of mind',
+    'Before each prompt, check the rules and tools you marked as top of mind against it with one quick call to your memory model, and add the ones that fit. Nothing is marked, nothing is asked. Turn this off to skip the check on every prompt.', boolean),
   CLAUDE_MEM_WELCOME_HINT_ENABLED: field('next-session', "Welcome hint",
     "Show the welcome hint for projects with no observations and allow eligible Claude-Mem messages at startup.", boolean),
   CLAUDE_MEM_OBSERVER_ENABLED: field('record-and-summarize', 'Memory capture',

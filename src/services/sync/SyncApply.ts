@@ -182,6 +182,7 @@ import {
 } from './CanonicalContent.js';
 import { getRedactionConfig, redactJsonStrings, redactSensitive, type RedactionConfig } from '../../utils/redaction.js';
 import { redactSyncDiagnostic } from './diagnostic-redaction.js';
+import { TOP_OF_MIND_HELD_BACK } from './sync-capabilities.js';
 import { isSharedWorkList } from '../work-view/shared-records.mjs';
 import { redactSharedInboundRow, repairReplayedReviewCard, saveSharedRedactionReceipt } from '../work-view/shared-redaction.mjs';
 import {
@@ -194,6 +195,18 @@ import {
 
 /** sync_state key: replaySetAsideWorkState has run on this database. */
 const WORK_STATE_REPLAY_MARKER = 'work_state_set_aside_replayed';
+/** sync_state key: the one-time top-of-mind catch-up finished on this database. */
+export const TOP_OF_MIND_CATCH_UP_MARKER = 'top_of_mind_catch_up';
+
+/** A hub's stand-in for a held-back top-of-mind op, as an older build set it aside (raw change JSON). */
+function isTopOfMindHeldBackPlaceholder(raw: string): boolean {
+  try {
+    const change = JSON.parse(raw) as Record<string, unknown> | null;
+    return change !== null && typeof change === 'object' && change.held_back === TOP_OF_MIND_HELD_BACK;
+  } catch {
+    return false;
+  }
+}
 
 /** Text fields redacted as plain text; a marker sits inside the value. */
 const OBSERVATION_TEXT_FIELDS = ['text', 'title', 'subtitle', 'narrative'] as const;
@@ -328,6 +341,14 @@ export interface ApplyOpsOptions {
   headSeq?: string;
   /** HTTP pages must begin at cursor+1 and contain no gaps. */
   requireContiguous?: boolean;
+  /**
+   * Apply without moving the pull cursor (the one-time top-of-mind catch-up,
+   * whose ops sit at or before the cursor the main pull already passed). No op
+   * is skipped by the cursor, the epoch guard never resets anything, and the
+   * batch fails when the stored epoch is not `epoch`. Ops still go through the
+   * normal row path, so re-applying one the main pull also brings is stale.
+   */
+  keepCursor?: boolean;
 }
 
 export interface ApplyResult {
@@ -524,7 +545,11 @@ export class SyncApply {
    * batch, so the page is retried.
    */
   applyOps(ops: Array<SyncOp | UndecodableOp>, options: ApplyOpsOptions = {}): ApplyResult {
-    if (options.epoch !== undefined && this.handleEpoch(options.epoch)) {
+    const keepCursor = options.keepCursor === true;
+    if (keepCursor && (options.epoch === undefined || options.headSeq !== undefined || options.requireContiguous === true)) {
+      throw new Error('SyncApply: keepCursor needs the page epoch, and takes no headSeq or requireContiguous');
+    }
+    if (!keepCursor && options.epoch !== undefined && this.handleEpoch(options.epoch)) {
       return {
         applied: 0,
         skippedOwn: 0,
@@ -555,8 +580,14 @@ export class SyncApply {
     let unknownWorkStateList = false;
     let discardedMalformedCatchUp = false;
     const tx = this.db.transaction(() => {
-      const cursor = this.getCursor();
+      const storedCursor = this.getCursor();
+      // keepCursor: every op of the page is new to this pass, wherever the
+      // main cursor stands; nothing below writes the cursor.
+      const cursor = keepCursor ? '0' : storedCursor;
       const epoch = this.getEpoch() ?? '';
+      if (keepCursor && epoch !== options.epoch) {
+        throw new Error(`SyncApply: catch-up page epoch ${options.epoch} is not the stored epoch ${epoch || '(none)'}`);
+      }
       const restoreMarker = this.readRestoreCatchUpMarker(options);
       const restore = restoreMarker === null ? null : parseRestoreCatchUp(restoreMarker);
       if (restoreMarker !== null && !restore) {
@@ -651,7 +682,7 @@ export class SyncApply {
 
       // Cursor advance IN THE SAME TRANSACTION as the rows (crash-safe
       // exactly-once): a crash before COMMIT leaves both unmoved.
-      if (compareCanonicalDecimals(lastSeq, cursor) > 0) {
+      if (!keepCursor && compareCanonicalDecimals(lastSeq, cursor) > 0) {
         this.setState('cursor', lastSeq);
       }
       if (restore) {
@@ -662,7 +693,7 @@ export class SyncApply {
           this.db.run('UPDATE sync_state SET v = ? WHERE k = ?', [JSON.stringify(persisted), RESTORE_CATCH_UP_KEY]);
         }
       }
-      result.cursor = lastSeq;
+      result.cursor = keepCursor ? storedCursor : lastSeq;
     });
     // IMMEDIATE: take the write lock before the first read. A deferred
     // transaction reads the cursor first, and SQLite never runs the busy
@@ -810,6 +841,32 @@ export class SyncApply {
       readRow.finalize();
     }
     return applied;
+  }
+
+  /** True once this database has fetched the top-of-mind rows the hub held back from it (SyncClient). */
+  hasTopOfMindCatchUp(): boolean {
+    return this.db.prepare('SELECT 1 FROM sync_state WHERE k = ?').get(TOP_OF_MIND_CATCH_UP_MARKER) !== null;
+  }
+
+  /**
+   * Record that the top-of-mind catch-up is done, so it never runs again on
+   * this database. The placeholders a hub sent in place of held-back rows,
+   * while this database belonged to a build without `top-of-mind-lists`,
+   * were set aside as undecodable; the rows themselves have now arrived, so
+   * those diagnostics go with the same commit.
+   */
+  markTopOfMindCatchUp(): void {
+    this.db.transaction(() => {
+      const rows = this.db.prepare(
+        "SELECT id, raw_body FROM sync_pull_quarantine WHERE kind IS NULL AND raw_body LIKE '%held_back%'"
+      ).all() as Array<{ id: number; raw_body: string }>;
+      const remove = this.db.prepare('DELETE FROM sync_pull_quarantine WHERE id = ?');
+      for (const row of rows) {
+        if (isTopOfMindHeldBackPlaceholder(row.raw_body)) remove.run(row.id);
+      }
+      this.db.prepare('INSERT INTO sync_state (k, v) VALUES (?, ?) ON CONFLICT(k) DO NOTHING')
+        .run(TOP_OF_MIND_CATCH_UP_MARKER, String(this.now()));
+    }).immediate();
   }
 
   /**

@@ -1,6 +1,8 @@
 import { MEANING_SEARCH_STATE_WORDS, type MeaningSearchTranslations } from '../meaning-search-state';
 
 export const settingsZh: Record<string, string> & MeaningSearchTranslations = {
+  "Top of mind": "优先事项",
+  "Before each prompt, check the rules and tools you marked as top of mind against it with one quick call to your memory model, and add the ones that fit. Nothing is marked, nothing is asked. Turn this off to skip the check on every prompt.": "每次提示前，用记忆模型快速调用一次，把你标记为优先事项的规则和工具与提示比对，并加入适用的条目。没有标记任何条目时，不会发起调用。关闭后，每次提示都跳过此检查。",
   'Pause repository recall': '暂停代码仓库召回',
   'Stop adding local paths and symbols to model prompts. Indexing continues. Enroll folders with claude-mem repo-index setup or stop maintenance with claude-mem repo-index disable.': '停止向模型提示中添加本地路径和符号。索引仍会继续。使用 claude-mem repo-index setup 添加文件夹，或使用 claude-mem repo-index disable 停止维护。',
   'never': '从未',

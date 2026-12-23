@@ -405,7 +405,7 @@ the user types it. That did not change. The skills are `agent-cost-report`,
 `childhood`, `cloud-sync`, `design-is`, `do`, `gbrain`, `handoff`, `how-it-works`,
 `knowledge-agent`, `learn-codebase`, `make-plan`, `mem-search`, `mode-creator`,
 `oh-my-issues`, `owner-goals`, `pathfinder`, `release`, `request-progress`,
-`screenpipe`, `set-mode`, `smart-explore`, `standup`, `timeline-report`, `version-bump`,
+`screenpipe`, `set-mode`, `smart-explore`, `standup`, `timeline-report`, `top-of-mind`, `version-bump`,
 `weekly-digests`, `what-the`, `wowerpoint`. A third-party skill is
 `skill_id=other`. An unknown `/foo` emits nothing.
 
@@ -431,7 +431,7 @@ Do not add it to the route event.
 |---|---|---|
 | `search` | `search_performed` on the worker route | also `mcp_tool_used` |
 | `build_corpus`, `list_corpora`, `prime_corpus`, `query_corpus`, `rebuild_corpus`, `reprime_corpus` | none | `mcp_tool_used` and `corpus_used` |
-| `timeline`, `dumb_search`, `get_observations`, `get_tool_uses`, `save_memory`, `important_workflow`, `smart_search`, `smart_unfold`, `smart_outline`, `work_state_read`, `work_state_write`, `team_brief`, `team_search`, `session_start_context`, `observation_add`, `observation_record_event`, `observation_search`, `observation_context`, `observation_generation_status`, `get_review_stack`, `import_review_cards` | none (work-state reads and writes were only in `work_state_usage_rollup`) | `mcp_tool_used` |
+| `timeline`, `dumb_search`, `get_observations`, `get_tool_uses`, `save_memory`, `important_workflow`, `smart_search`, `smart_unfold`, `smart_outline`, `work_state_read`, `work_state_write`, `team_brief`, `team_search`, `session_start_context`, `observation_add`, `observation_record_event`, `observation_search`, `observation_context`, `observation_generation_status`, `get_review_stack`, `import_review_cards`, `top_of_mind`, `top_of_mind_mark` | none (work-state reads and writes were only in `work_state_usage_rollup`) | `mcp_tool_used` |
 | Any other name | none | `mcp_tool_used` with `feature=other` |
 
 ### Hooks

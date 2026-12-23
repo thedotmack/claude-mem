@@ -1,6 +1,8 @@
 import { MEANING_SEARCH_STATE_WORDS, type MeaningSearchTranslations } from '../meaning-search-state';
 
 export const settingsPtBr: Record<string, string> & MeaningSearchTranslations = {
+  "Top of mind": "Em mente",
+  "Before each prompt, check the rules and tools you marked as top of mind against it with one quick call to your memory model, and add the ones that fit. Nothing is marked, nothing is asked. Turn this off to skip the check on every prompt.": "Antes de cada prompt, compara as regras e ferramentas que você marcou como “em mente” com o prompt, em uma chamada rápida ao seu modelo de memória, e adiciona as que se aplicam. Sem nada marcado, nada é perguntado. Desative para pular essa verificação em todo prompt.",
   'Pause repository recall': 'Pausar a recuperação do repositório',
   'Stop adding local paths and symbols to model prompts. Indexing continues. Enroll folders with claude-mem repo-index setup or stop maintenance with claude-mem repo-index disable.': 'Pare de adicionar caminhos e símbolos locais aos prompts do modelo. A indexação continua. Cadastre pastas com claude-mem repo-index setup ou interrompa a manutenção com claude-mem repo-index disable.',
   'never': 'nunca',
