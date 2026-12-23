@@ -78,7 +78,7 @@ function makeHub(mode: HubMode = 'supports-only') {
     if (only !== null && mode === 'unknown-only-404') return new Response('not found', { status: 404 });
     if (only !== null && mode === 'unknown-only-400') return Response.json({ error: 'unknown parameter' }, { status: 400 });
     const source = only !== null && mode === 'supports-only'
-      ? log.filter(change => change.kind === 'work_state')
+      ? log.filter(change => (JSON.parse(change.body) as { kind: string }).kind === 'work_state')
       : log;
     const matching = source.filter(change => Number(change.seq) > since);
     const page = matching.slice(0, limit);
