@@ -42,7 +42,9 @@ function wordStem(word: string): string {
 /** The words of a text that say what it is about. */
 export function subjectWords(text: string): Set<string> {
   const words = new Set<string>();
-  for (const { segment: written, isWordLike } of segmenter.segment(text.normalize('NFC').toLowerCase())) {
+  // Lower-casing the Turkish İ leaves a combining dot on the i, so İstemci would not equal istemci.
+  const lowerCased = text.normalize('NFC').toLowerCase().replaceAll('i\u0307', 'i');
+  for (const { segment: written, isWordLike } of segmenter.segment(lowerCased)) {
     if (!isWordLike) continue;
     // After segmenting: NFKC takes Thai vowels apart, and the segmenter then misses the word.
     const segment = written.normalize('NFKC');

@@ -152,6 +152,7 @@ describe('which prompts a trigger applies to', () => {
     ['写周报时', '帮我整理一下周报', '帮我修复一下测试'],
     ['เมื่อเขียนรายงาน', 'ช่วยเขียนรายงานประจำสัปดาห์', 'ลบไฟล์เก่า'],
     ['à la création d’une présentation', 'aide-moi pour la création d’une présentation', 'supprime la présentation'],
+    ['İade testi yazarken', 'iade testi ekler misin', 'giriş testi ekler misin'],
     ['when writing tests', 'writing a test for the parser', 'writing the changelog'],
   ])('reads %s', (when, matching, unrelated) => {
     expect(applies(when, matching)).toBe(true);
