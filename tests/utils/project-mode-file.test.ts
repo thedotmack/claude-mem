@@ -39,6 +39,15 @@ describe('readProjectModeId', () => {
     expect(readProjectModeId(project)).toBe('code--gstack');
   });
 
+  it('reads a file saved with a UTF-8 byte order mark', () => {
+    const project = tempDir();
+    writeProjectFile(project, '\uFEFF' + JSON.stringify({ mode: 'code--gstack' }));
+    expect(readProjectModeId(project)).toBe('code--gstack');
+    writeProjectFile(project, '\uFEFF');
+    expect(readProjectModeId(project)).toBeUndefined();
+    expect(warn).not.toHaveBeenCalled();
+  });
+
   it('finds the project file from a subfolder, up to the checkout root', () => {
     const project = tempDir();
     mkdirSync(path.join(project, '.git'));
