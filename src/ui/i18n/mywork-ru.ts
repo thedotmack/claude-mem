@@ -1353,4 +1353,11 @@ export const myworkRu: Record<string, string> = {
   'Account address not known': 'Адрес аккаунта неизвестен',
   'Shared folder': 'Общая папка',
   'Not a shared folder': 'Не общая папка',
+  'Context added automatically': 'Контекст, добавляемый автоматически',
+  'For each folder you share, choose whether its agent sessions start with the team brief, and whether claude-mem keeps a CLAUDE.md of recent work in its subfolders. These choices apply to this computer only.': 'Для каждой общей папки выберите, начинать ли сеансы агента со сводки команды и вести ли claude-mem файл CLAUDE.md с недавней работой в её подпапках. Этот выбор действует только на этом компьютере.',
+  'CLAUDE.md files are on for every folder in your settings.': 'В настройках файлы CLAUDE.md включены для всех папок.',
+  'Team brief': 'Сводка команды',
+  'Start sessions in {folder} with the team brief': 'Начинать сеансы в {folder} со сводки команды',
+  'CLAUDE.md files': 'Файлы CLAUDE.md',
+  'Keep CLAUDE.md files of recent work in {folder}': 'Вести файлы CLAUDE.md с недавней работой в {folder}',
 };

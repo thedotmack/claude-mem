@@ -1333,4 +1333,11 @@ export const myworkKo: Record<string, string> = {
   'Account address not known': '계정 주소를 알 수 없음',
   'Shared folder': '공유 폴더',
   'Not a shared folder': '공유하지 않는 폴더',
+  'Context added automatically': '자동으로 추가되는 컨텍스트',
+  'For each folder you share, choose whether its agent sessions start with the team brief, and whether claude-mem keeps a CLAUDE.md of recent work in its subfolders. These choices apply to this computer only.': '공유하는 각 폴더마다 에이전트 세션을 팀 브리핑으로 시작할지, claude-mem이 하위 폴더에 최근 작업의 CLAUDE.md를 둘지 선택하세요. 이 선택은 이 컴퓨터에만 적용됩니다.',
+  'CLAUDE.md files are on for every folder in your settings.': '설정에서 모든 폴더의 CLAUDE.md 파일이 켜져 있습니다.',
+  'Team brief': '팀 브리핑',
+  'Start sessions in {folder} with the team brief': '{folder}의 세션을 팀 브리핑으로 시작',
+  'CLAUDE.md files': 'CLAUDE.md 파일',
+  'Keep CLAUDE.md files of recent work in {folder}': '{folder}에 최근 작업의 CLAUDE.md 파일 유지',
 };

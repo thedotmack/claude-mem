@@ -23,6 +23,7 @@ import { notifyGrokBotAwareness } from '../../integrations/GrokBotAwarenessPushe
 import { notifyGrokBotBrainbeat } from '../../integrations/GrokBotBrainbeat.js';
 import { notifyGrokBotIndex } from '../../integrations/GrokBotIndexWriter.js';
 import { updateFolderClaudeMdFiles } from '../../../utils/claude-md-utils.js';
+import { folderFilesOn } from '../../../shared/folder-context.js';
 import { getWorkerPort } from '../../../shared/worker-utils.js';
 import { recordObserverFailure, recordObserverSuccess } from '../../../shared/observer-health.js';
 import {
@@ -1679,11 +1680,8 @@ async function syncAndBroadcastObservations(
     });
   }
 
-  const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
-  const settingValue: unknown = settings.CLAUDE_MEM_FOLDER_CLAUDEMD_ENABLED;
-  const folderClaudeMdEnabled = settingValue === 'true' || settingValue === true;
-
-  if (folderClaudeMdEnabled) {
+  // On for every folder, or for the folders chosen when joining a TeamBrain.
+  if (folderFilesOn(SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH), context.project)) {
     const allFilePaths: string[] = [];
     for (const obs of observations) {
       allFilePaths.push(...(obs.files_modified || []));
