@@ -438,11 +438,21 @@ export function cloudSyncTelemetryPermitted(env: NodeJS.ProcessEnv = process.env
   }
 }
 
-export function readCachedAccountStatus(dataDir: string): CloudSyncAccountStatus | null {
+export function readCachedAccountStatus(
+  dataDir: string,
+  expectedUserId?: string,
+): CloudSyncAccountStatus | null {
   try {
     const raw = JSON.parse(readFileSync(join(dataDir, 'cloud-sync-account.json'), 'utf8')) as {
+      userId?: unknown;
       status?: unknown;
     };
+    if (expectedUserId !== undefined) {
+      const trimmedExpected = expectedUserId.trim();
+      if (!trimmedExpected || typeof raw?.userId !== 'string' || raw.userId.trim() !== trimmedExpected) {
+        return null;
+      }
+    }
     return parseCloudSyncAccountStatus(raw?.status);
   } catch {
     return null;
@@ -1127,7 +1137,10 @@ export async function runCloudSyncPanel(
   }
 
   const now = nowFn();
-  const status = readCachedAccountStatus(dataDir);
+  const configuredUserId = resolveEnvOrSettingsString('CLAUDE_MEM_CLOUD_SYNC_USER_ID', env, dataDir, homeDir);
+  const status = configuredUserId.ok && configuredUserId.value
+    ? readCachedAccountStatus(dataDir, configuredUserId.value)
+    : null;
   const activeTrack = status ? resolvePanelTrack(status, now) : null;
   if (!status || !activeTrack) {
     await emitTelemetry(

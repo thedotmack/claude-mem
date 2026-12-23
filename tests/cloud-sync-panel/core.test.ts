@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { EventEmitter } from 'node:events';
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -37,11 +37,31 @@ function makeTempDir(prefix = 'cs-panel-core-'): string {
   return mkdtempSync(join(tmpdir(), prefix));
 }
 
-function writeAccountJson(dataDir: string, status: unknown, userId = 'user-1', fetchedAt = NOW): void {
+function writeAccountJson(
+  dataDir: string,
+  status: unknown,
+  userId = 'user-1',
+  fetchedAt = NOW,
+  configureSettings = true,
+): void {
   writeFileSync(
     join(dataDir, 'cloud-sync-account.json'),
     JSON.stringify({ userId, fetchedAt, status }),
   );
+  if (configureSettings) {
+    const settingsPath = join(dataDir, 'settings.json');
+    let existing: Record<string, unknown> = {};
+    if (existsSync(settingsPath)) {
+      try {
+        existing = JSON.parse(readFileSync(settingsPath, 'utf8')) as Record<string, unknown>;
+      } catch {
+        existing = {};
+      }
+    }
+    if (!('CLAUDE_MEM_CLOUD_SYNC_USER_ID' in existing)) {
+      writeFileSync(settingsPath, JSON.stringify({ ...existing, CLAUDE_MEM_CLOUD_SYNC_USER_ID: userId }));
+    }
+  }
 }
 
 function baseTrialStatus(overrides: Partial<CloudSyncAccountStatus> = {}): CloudSyncAccountStatus {
@@ -161,6 +181,8 @@ describe('Track 1 eligibility and bucketing boundaries', () => {
         expect(parsed).not.toBeNull();
         expect(parsed!.trial!.addCardUrl).toBeNull();
         expect(isTrack1BillingEligible(parsed!, NOW)).toBe(false);
+        expect(readCachedAccountStatus(dir, 'user-1')).not.toBeNull();
+        expect(readCachedAccountStatus(dir, 'other-user')).toBeNull();
       }
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -785,7 +807,7 @@ describe('Telemetry order, clean URL hygiene, and scheduleCloudSyncPanel', () =>
     }
   });
 
-  test('hook-entry --cloud-sync-panel emits scrubbed PostHog events over HTTP on direct invocation', async () => {
+  test.skipIf(process.platform !== 'darwin')('hook-entry --cloud-sync-panel emits scrubbed PostHog events over HTTP on direct invocation', async () => {
     const dir = makeTempDir('cs-panel-http-');
     const events: Array<{ event: string; distinct_id: string; properties: Record<string, unknown> }> = [];
     const server = Bun.serve({

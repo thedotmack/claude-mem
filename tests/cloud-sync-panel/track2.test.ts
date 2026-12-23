@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -27,6 +27,18 @@ function writeAccountJson(dataDir: string, status: unknown, userId = 'user-1', f
     join(dataDir, 'cloud-sync-account.json'),
     JSON.stringify({ userId, fetchedAt, status }),
   );
+  const settingsPath = join(dataDir, 'settings.json');
+  let existing: Record<string, unknown> = {};
+  if (existsSync(settingsPath)) {
+    try {
+      existing = JSON.parse(readFileSync(settingsPath, 'utf8')) as Record<string, unknown>;
+    } catch {
+      existing = {};
+    }
+  }
+  if (!('CLAUDE_MEM_CLOUD_SYNC_USER_ID' in existing)) {
+    writeFileSync(settingsPath, JSON.stringify({ ...existing, CLAUDE_MEM_CLOUD_SYNC_USER_ID: userId }));
+  }
 }
 
 function makeStatus(overrides: Partial<CloudSyncAccountStatus> = {}): CloudSyncAccountStatus {
