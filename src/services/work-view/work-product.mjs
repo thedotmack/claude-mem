@@ -117,7 +117,9 @@ const GIT_GLOBAL_OPTION = String.raw`(?:-[Cc]\s+${GIT_OPTION_VALUE}|--no-pager|-
   + String.raw`|--(?:git-dir|work-tree)(?:=|\s+)${GIT_OPTION_VALUE}`
   // A shell may quote the entire --option=value word when a path has spaces.
   + String.raw`|"--(?:git-dir|work-tree)=(?:[^"\\]|\\[\s\S])*"|'--(?:git-dir|work-tree)=[^']*')`;
-const GIT_PREFIX = String.raw`(?:^|[;&|({\n])\s*(?:rtk\s+)?(?:\/usr\/bin\/)?git(?:\s+${GIT_GLOBAL_OPTION})*\s+`;
+// `HUSKY=0 git commit`, `env GIT_AUTHOR_DATE="…" git commit`: variables set for this one command.
+const COMMAND_ENV = String.raw`(?:env\s+)?(?:[A-Za-z_]\w*=(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|[^\s"';&|()])*\s+)*`;
+const GIT_PREFIX = String.raw`(?:^|[;&|({\n])\s*${COMMAND_ENV}(?:rtk\s+)?(?:\/usr\/bin\/)?git(?:\s+${GIT_GLOBAL_OPTION})*\s+`;
 const gitPattern = (subcommand, flags = '') => new RegExp(GIT_PREFIX + subcommand, flags);
 // Git's successful push output removes SSH usernames (for example, `To github.com:owner/repo.git`).
 // Accept those recorded spellings as well as configured remotes and GitHub's documented SSH-over-443 endpoint.
