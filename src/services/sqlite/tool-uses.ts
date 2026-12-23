@@ -18,6 +18,8 @@ import { createHash } from 'crypto';
 import { logger } from '../../utils/logger.js';
 import { DEFAULT_PLATFORM_SOURCE, normalizePlatformSource } from '../../shared/platform-source.js';
 import { isRecursiveMemoryTool } from '../../shared/memory-retrieval-tools.js';
+import { epochMs } from '../../shared/epoch-ms.js';
+import { asMs, MILLIS_EPOCH_FLOOR } from '../telemetry/common.js';
 export { isRecursiveMemoryTool } from '../../shared/memory-retrieval-tools.js';
 
 /**
@@ -434,7 +436,7 @@ export function getToolUsesByIds(
   return db.prepare(`
     SELECT * FROM tool_uses
     WHERE ${conditions.join(' AND ')}
-    ORDER BY created_at_epoch DESC
+    ORDER BY ${asMs('created_at_epoch')} DESC, id DESC
     LIMIT ${rowLimit}
   `).all(...params) as ToolUseRow[];
 }
@@ -495,26 +497,46 @@ function queryToolUseRows(db: Database, filters: ToolUseQueryFilters, projection
     conditions.push(platform.clause);
     params.push(platform.param);
   }
-  if (typeof filters.dateStart === 'number') {
-    conditions.push('created_at_epoch >= ?');
-    params.push(filters.dateStart);
-  }
-  if (typeof filters.dateEnd === 'number') {
-    conditions.push('created_at_epoch <= ?');
-    params.push(filters.dateEnd);
-  }
 
-  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
   const order = filters.orderBy === 'date_asc' ? 'ASC' : 'DESC';
   const limit = Math.min(Math.max(Math.floor(filters.limit ?? 50), 1), 500);
   const offset = Math.max(Math.floor(filters.offset ?? 0), 0);
 
-  return db.prepare(`
-    SELECT ${projection} FROM tool_uses
-    ${whereClause}
-    ORDER BY created_at_epoch ${order}, id ${order}
-    LIMIT ${limit} OFFSET ${offset}
-  `).all(...params);
+  // created_at_epoch holds seconds on legacy rows and milliseconds on current
+  // rows. Read each unit range through its own index-ordered scan, then merge
+  // by the instant and id, instead of sorting every row by a CASE expression.
+  // The merge reads ids only, so a deep page never loads the bodies it skips.
+  const readRange = (rangeSql: string, msPerUnit: number): Array<{ id: number; created_at_epoch: number }> => {
+    const rangeConditions = [...conditions, rangeSql];
+    const rangeParams = [...params];
+    if (typeof filters.dateStart === 'number') {
+      rangeConditions.push('created_at_epoch >= ?');
+      rangeParams.push(filters.dateStart / msPerUnit);
+    }
+    if (typeof filters.dateEnd === 'number') {
+      rangeConditions.push('created_at_epoch <= ?');
+      rangeParams.push(filters.dateEnd / msPerUnit);
+    }
+    return db.prepare(`
+      SELECT id, created_at_epoch FROM tool_uses
+      WHERE ${rangeConditions.join(' AND ')}
+      ORDER BY created_at_epoch ${order}, id ${order}
+      LIMIT ?
+    `).all(...rangeParams, offset + limit) as Array<{ id: number; created_at_epoch: number }>;
+  };
+  const combined = [
+    ...readRange(`created_at_epoch >= ${MILLIS_EPOCH_FLOOR}`, 1),
+    ...readRange(`created_at_epoch < ${MILLIS_EPOCH_FLOOR}`, 1000),
+  ];
+  const direction = order === 'ASC' ? 1 : -1;
+  combined.sort((a, b) => direction * (epochMs(a.created_at_epoch) - epochMs(b.created_at_epoch))
+    || direction * (a.id - b.id));
+  const pageIds = combined.slice(offset, offset + limit).map(row => row.id);
+  if (pageIds.length === 0) return [];
+  const rows = db.prepare(`SELECT ${projection} FROM tool_uses WHERE id IN (${pageIds.map(() => '?').join(',')})`)
+    .all(...pageIds) as Array<{ id: number }>;
+  const position = new Map(pageIds.map((id, index) => [id, index]));
+  return rows.sort((a, b) => position.get(a.id)! - position.get(b.id)!);
 }
 
 /**
@@ -542,11 +564,11 @@ export function countToolUses(
     params.push(filters.agentId);
   }
   if (typeof filters.dateStart === 'number') {
-    conditions.push('created_at_epoch >= ?');
+    conditions.push(`${asMs('created_at_epoch')} >= ?`);
     params.push(filters.dateStart);
   }
   if (typeof filters.dateEnd === 'number') {
-    conditions.push('created_at_epoch <= ?');
+    conditions.push(`${asMs('created_at_epoch')} <= ?`);
     params.push(filters.dateEnd);
   }
 
@@ -587,15 +609,15 @@ const MCP_TOOL_USE_ROWS = 100_000;
 export function listMcpToolUses(db: Database, rowLimit = MCP_TOOL_USE_ROWS): McpToolUse[] {
   const recent = 'id > (SELECT COALESCE(MAX(id), 0) FROM tool_uses) - ?';
   const uses = db.prepare(`
-    SELECT project, tool_name AS toolName, platform_source AS platform, MAX(created_at_epoch) AS lastUsedAt
+    SELECT project, tool_name AS toolName, platform_source AS platform, MAX(${asMs('created_at_epoch')}) AS lastUsedAt
     FROM tool_uses WHERE tool_name >= 'mcp_' AND tool_name < 'mcp\`' AND ${recent}
     GROUP BY project, tool_name, platform_source
     UNION
-    SELECT project, tool_name, platform_source, MAX(created_at_epoch)
+    SELECT project, tool_name, platform_source, MAX(${asMs('created_at_epoch')})
     FROM tool_uses WHERE platform_source = 'opencode' AND instr(tool_name, '_') > 0 AND ${recent}
     GROUP BY project, tool_name
     UNION
-    SELECT project, mcp_tool_name, platform_source, MAX(created_at_epoch)
+    SELECT project, mcp_tool_name, platform_source, MAX(${asMs('created_at_epoch')})
     FROM tool_uses WHERE mcp_tool_name IS NOT NULL AND ${recent}
     GROUP BY project, mcp_tool_name, platform_source
   `).all(rowLimit, rowLimit, rowLimit) as McpToolUse[];
@@ -640,10 +662,11 @@ export function purgeLinkedToolUses(db: Database, retentionDays: number, nowEpoc
       .prepare(
         `DELETE FROM tool_uses
           WHERE observation_id IS NOT NULL
-            AND created_at_epoch < ?
+            AND ((created_at_epoch >= ${MILLIS_EPOCH_FLOOR} AND created_at_epoch < ?)
+              OR (created_at_epoch < ${MILLIS_EPOCH_FLOOR} AND created_at_epoch < ?))
             AND EXISTS (SELECT 1 FROM observations WHERE observations.id = tool_uses.observation_id)`
       )
-      .run(cutoffEpoch);
+      .run(cutoffEpoch, cutoffEpoch / 1000);
     // Bun's run().changes includes FTS shadow-table writes from triggers.
     const { changes } = db.query('SELECT changes() AS changes').get() as { changes: number };
     if (changes > 0) {
