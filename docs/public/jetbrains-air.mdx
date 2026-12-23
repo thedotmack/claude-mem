@@ -1,0 +1,33 @@
+---
+title: JetBrains Air
+description: Configure the local Claude-Mem MCP server for Air in JetBrains IDEs.
+---
+
+[Air in IDEs](https://www.jetbrains.com/help/air/air-in-ides-extend-agent-capabilities.html) reads a shared JetBrains MCP file. This setup provides project-filtered search, retrieval and explicit saves. It does not capture IDE activity or inject session context. For the separate Junie CLI configuration, see [Junie](/junie).
+
+## Connect
+
+Use a JetBrains IDE with Air enabled and access to an agent that supports MCP. Check your provider's usage terms before sending any prompts. The local server needs a running Claude-Mem worker. Use a Claude-Mem release that lists `jetbrains-air` in its installer help.
+
+```bash
+npx claude-mem install --ide jetbrains-air
+npx claude-mem start
+```
+
+The installer adds `mcpServers.claude-mem` to `~/.jetbrains/mcp/mcp.json` on macOS and Linux or `%USERPROFILE%\.jetbrains\mcp\mcp.json` on Windows. It records absolute paths for the runtime and bundled server. Select Air explicitly because the file can also serve other JetBrains clients.
+
+In Air's MCP Servers settings, reload **Your servers**. If the entry is missing, choose **Edit MCPs** and check the path. If installation reports a conflicting entry, review it before changing anything. A different runtime path or extra options count as a custom entry. Invalid JSON must be repaired before reinstalling.
+
+## Verify
+
+Use a disposable project and a public phrase. The server has the local user's access across projects. A project filter limits the query but does not isolate accounts. Results can reach the configured agent provider and saved notes follow worker sync settings.
+
+1. Use `save_memory` with project `air-fixture` and text `Restore the blue canary air-fixture`. Note the returned ID.
+2. In another session, run `search` with query `restore` and project `air-fixture`. Find that ID.
+3. Run `get_observations` with that ID in `ids` and the same project. Verify the exact phrase.
+
+On Windows with a Claude-Mem 17.19.0 source build, Bun 1.4.4 and Node.js 22.18.0, an MCP client launched the generated entry against an isolated worker. Search found the saved note and retrieval returned the exact phrase. The Air IDE interface and a signed-in agent session remain unverified.
+
+## Disconnect
+
+Remove just the `claude-mem` entry from the shared file and reload Air. Other clients using that entry also lose access. This leaves saved observations intact. Full Claude-Mem uninstall removes the entry only if it still matches the installer paths and options.
