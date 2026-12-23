@@ -8,10 +8,13 @@ export const CODEX_IMPORTED_TURN_PREFIX = 'external-import-turn-';
 /** Native rollout boundaries shared by Stop's answer and file readers. A fork
  * starts with a copy of the parent's history. Only the child's settings event
  * ends that copy. Yield boundaries even for skipped turns to invalidate any
- * answer or file evidence accumulated so far. */
+ * answer or file evidence accumulated so far. `sameTurn` marks the boundary of
+ * a message sent while Codex works: the exchange is new, the turn goes on. */
 export function* codexRolloutItems(lines: string[]) {
   let forkThread: string | undefined;
   let turnId: string | undefined;
+  /** The last turn task_started opened. */
+  let started: string | undefined;
   let completed = false;
   let aborted = false;
   let lastPrompt: string | undefined;
@@ -48,6 +51,7 @@ export function* codexRolloutItems(lines: string[]) {
     if (id && retired.has(id)) continue;
     if (id?.startsWith(CODEX_IMPORTED_TURN_PREFIX) || event === 'task_started') {
       reset(id);
+      if (event === 'task_started') started = id;
       yield { boundary: true } as const;
     } else if (terminal) {
       if (aborted || (turnId && id && turnId !== id)) continue;
@@ -82,6 +86,9 @@ export function* codexRolloutItems(lines: string[]) {
       const text = inputs.join('\n').trim();
       if (text || item.content.some((part: { type?: string } | null) => part?.type === 'input_image')) prompt = text;
     }
+    // Codex adds a message sent while it works to the running turn. No task_started follows.
+    // A rollout without task events ends a turn with its answer, so the next message starts a new one there.
+    const running = !completed && turnId && (turnId === started || !answered) ? turnId : undefined;
     if (event === 'user_message') {
       const text = typeof item.message === 'string' ? item.message.trim() : '';
       if (CODEX_INJECTED_PREFIXES.some(prefix => text.startsWith(prefix))) continue;
@@ -89,8 +96,8 @@ export function* codexRolloutItems(lines: string[]) {
       // prompt privacy. A partial scan may have missed a large user record.
       if (!text) {
         if (answered || completed) {
-          reset(id);
-          yield { boundary: true } as const;
+          reset(id ?? running);
+          yield { boundary: true, sameTurn: running !== undefined } as const;
         }
         continue;
       }
@@ -99,8 +106,8 @@ export function* codexRolloutItems(lines: string[]) {
     if (prompt !== undefined) {
       if (!completed && !answered && prompt === lastPrompt) continue;
       if (completed || aborted || answered || lastPrompt !== undefined) {
-        reset(id);
-        yield { boundary: true } as const;
+        reset(id ?? running);
+        yield { boundary: true, sameTurn: running !== undefined } as const;
       }
       lastPrompt = prompt;
     }

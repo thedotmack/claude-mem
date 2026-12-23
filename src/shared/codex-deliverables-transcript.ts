@@ -175,6 +175,7 @@ export function extractCodexFileActivity(
   let promptSeen = false;
   let privateTurn = false;
   let turnId: string | undefined;
+  let turnStartSeen = false;
 
   const nextTurn = () => {
     if (!expectedTurnId && !currentTurnOnly && promptSeen && !privateTurn) {
@@ -192,8 +193,15 @@ export function extractCodexFileActivity(
 
   for (const entry of codexRolloutItems(lines)) {
     if (entry.boundary) {
-      nextTurn();
-      turnId = undefined;
+      if (entry.sameTurn) {
+        // Stop runs once, at the end of the turn, so files made before the follow-up count too.
+        patchCalls.clear();
+        promptSeen = privateTurn = false;
+      } else {
+        nextTurn();
+        turnId = undefined;
+        turnStartSeen = true;
+      }
       continue;
     }
     const { record, item, prompt, answer } = entry;
@@ -204,6 +212,8 @@ export function extractCodexFileActivity(
     if (prompt !== undefined) {
       promptSeen = true;
       privateTurn = privatePrompt(prompt);
+      // Private work can change the files made before it, also with shell commands, which leave no file evidence.
+      if (privateTurn) writes.clear();
     }
     if (answer && (entry.event === 'task_complete' || item.phase === 'final_answer')) {
       add(finalAnswerPaths(answer), 'final_answer', null, at);
@@ -230,5 +240,5 @@ export function extractCodexFileActivity(
     add(finalAnswerPaths(hookAnswer.text).filter(path => !writes.has(path)), 'final_answer', null, hookAnswer.at);
   }
   for (const [path, write] of writes) previous.set(path, write);
-  return { writes: [...previous.values()], workStateWrites: [], promptSeen, privateTurn };
+  return { writes: [...previous.values()], workStateWrites: [], promptSeen, privateTurn, turnStartSeen };
 }

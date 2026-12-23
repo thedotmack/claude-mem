@@ -51,6 +51,8 @@ export interface TranscriptFileActivity {
   promptSeen: boolean;
   /** True when that prompt was entirely <private>: the turn leaves no copy and no record (isPrivatePrompt). */
   privateTurn: boolean;
+  /** Codex only, where a turn can hold several prompts: false when the read began after the turn's first record. */
+  turnStartSeen?: boolean;
 }
 
 export interface ExtractFileActivityOptions {
@@ -107,7 +109,8 @@ export function extractTranscriptFileActivity(transcriptPath: string, options: E
     if (!text.trim()) return NO_ACTIVITY;
     const activity = extractTranscriptFileActivityFromJsonl(text, options);
     // The turn's prompt decides its privacy, so a read that began after the prompt is widened until the prompt is in it or the file is read whole.
-    if (activity.promptSeen || startOffset === 0 || options.currentTurnOnly === false) return activity;
+    // A Codex turn is widened to its start, because its last prompt can follow files the turn already made.
+    if ((activity.promptSeen && activity.turnStartSeen !== false) || startOffset === 0 || options.currentTurnOnly === false) return activity;
     maxTailBytes *= 2;
   }
 }
