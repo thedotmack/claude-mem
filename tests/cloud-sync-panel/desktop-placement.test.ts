@@ -10,8 +10,17 @@ const colorMarkPath = join(repoRoot, 'plugin/skills/cloud-sync/assets/cmem-mark.
 const monoMarkPath = join(repoRoot, 'plugin/skills/cloud-sync/assets/cmem-mark-white.png');
 
 const source = readFileSync(scriptPath, 'utf8');
-const { placement, composerRow, hostFrame, ownerState, parsePayload, shortcut, fallbackCardHeight } = runInNewContext(
-  source + '\n;({placement,composerRow,hostFrame,ownerState,parsePayload,shortcut,fallbackCardHeight})',
+const {
+  placement,
+  composerRow,
+  hostFrame,
+  ownerState,
+  parsePayload,
+  shortcut,
+  fallbackCardHeight,
+  bulletRestText,
+} = runInNewContext(
+  source + '\n;({placement,composerRow,hostFrame,ownerState,parsePayload,shortcut,fallbackCardHeight,bulletRestText})',
   { ObjC: { import() {}, bindFunction() {} }, $: { AXIsProcessTrusted: () => false } },
 );
 
@@ -26,9 +35,9 @@ const track1Payload = {
   ctaArm: 'keep_syncing',
   headline: 'Turn 4,210 local memories into one brain across every AI.',
   bullets: [
-    { bold: 'Stop re-teaching every AI how you think', rest: 'your rules, style, and preferences follow you automatically' },
-    { bold: 'One searchable timeline across all your agents', rest: 'review every decision and fix in Work View from any browser or phone' },
-    { bold: 'Own your memory across whatever AI comes next', rest: 'months of context never stay trapped inside one app or laptop' },
+    { bold: 'Stop re-teaching every AI how you think', rest: ' — your rules, style, and preferences follow you automatically' },
+    { bold: 'One searchable timeline across all your agents', rest: ' — review every decision and fix in Work View from any browser or phone' },
+    { bold: 'Own your memory across whatever AI comes next', rest: ' — months of context never stay trapped inside one app or laptop' },
   ],
   footerPrefix: 'Trial ends Dec 31 (6 days left) · Local memories always stay free · $0 today ($12/mo after) in ',
   billingLinkLabel: 'Billing',
@@ -47,9 +56,9 @@ const track2Payload = {
   ctaArm: null,
   headline: 'Finish connecting this computer',
   bullets: [
-    { bold: "Sync this computer's local memories", rest: 'link this install so your work is backed up to Cloud Sync' },
-    { bold: 'Share context across every agent', rest: 'search the same timeline in Claude, Codex, ChatGPT, and Work View' },
-    { bold: 'Takes less than a minute', rest: 'approve this device in your browser to start syncing automatically' },
+    { bold: "Sync this computer's local memories", rest: ' — link this install so your work is backed up to Cloud Sync' },
+    { bold: 'Share context across every agent', rest: ' — search the same timeline in Claude, Codex, ChatGPT, and Work View' },
+    { bold: 'Takes less than a minute', rest: ' — approve this device in your browser to start syncing automatically' },
   ],
   footerPrefix: 'Your Cloud Sync account is ready · Local memories always stay free.',
   billingLinkLabel: null,
@@ -114,6 +123,25 @@ test('dynamic height grows cleanly for narrow widths and never clips', () => {
   expect(wideH).toBeGreaterThan(120);
   expect(midH).toBeGreaterThan(wideH);
   expect(narrowH).toBeGreaterThan(midH);
+});
+
+test('bulletRestText normalizes leading em-dash so bullets never render double em-dash', () => {
+  expect(bulletRestText(' — your rules, style, and preferences follow you automatically')).toBe(
+    ' — your rules, style, and preferences follow you automatically',
+  );
+  expect(bulletRestText('your rules, style, and preferences follow you automatically')).toBe(
+    ' — your rules, style, and preferences follow you automatically',
+  );
+  expect(bulletRestText(' —  — duplicated')).toBe(' — duplicated');
+  expect(bulletRestText('')).toBe('');
+
+  const bareRestPayload = {
+    ...track1Payload,
+    bullets: track1Payload.bullets.map(b => ({ bold: b.bold, rest: b.rest.replace(/^\s*—\s*/, '') })),
+  };
+  for (const width of [320, 520, 738]) {
+    expect(fallbackCardHeight(width, track1Payload)).toBe(fallbackCardHeight(width, bareRestPayload));
+  }
 });
 
 test('supports windowed composers on displays above and left of the main monitor', () => {
@@ -204,6 +232,13 @@ for (const [label, payload] of [['Track 1 billing', track1Payload], ['Track 2 co
       expect(res.panelHeight).toBe(res.cardHeight + 26);
       expect(res.visible || res.key).toBe(false);
       expect(res.billingHidden).toBe(payload.billingLinkLabel === null);
+      expect(res.bulletTexts).toEqual(
+        payload.bullets.map(b => `${b.bold} — ${b.rest.replace(/^\s*—\s*/, '')}`),
+      );
+      for (const bulletText of res.bulletTexts) {
+        expect(bulletText).not.toContain(' —  — ');
+        expect(bulletText.match(/ — /g)?.length).toBe(1);
+      }
 
       // Mascot sits top-right 24pt from right edge, 26pt headroom, bottom 5pt overlapping card
       expect(res.mascotFrame).toEqual({
@@ -256,6 +291,18 @@ test.skipIf(process.platform !== 'darwin')('AppKit dry-run actions, events, focu
   expect(runDry(track2Payload, 'cta')).toBe('cta');
   expect(runDry(track2Payload, 'dismiss')).toBe('dismiss');
   expect(runDry(track2Payload, 'billing')).toBe('ready');
+
+  const bareRestPayload = {
+    ...track1Payload,
+    bullets: track1Payload.bullets.map(b => ({ bold: b.bold, rest: b.rest.replace(/^\s*—\s*/, '') })),
+  };
+  const bareLayout = JSON.parse(runDry(bareRestPayload, 'layout'));
+  expect(bareLayout.bulletTexts).toEqual(
+    track1Payload.bullets.map(b => `${b.bold}${b.rest}`),
+  );
+  for (const bulletText of bareLayout.bulletTexts) {
+    expect(bulletText).not.toContain(' —  — ');
+  }
 
   const pngBuf = Buffer.from(runDry(track1Payload, 'render'), 'base64');
   expect(pngBuf.subarray(0, 8)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));

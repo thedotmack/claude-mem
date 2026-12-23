@@ -105,6 +105,11 @@ function hostFrame(pid, desktop) {
   return { bounds, row };
 }
 
+function bulletRestText(rest) {
+  const stripped = String(rest || '').replace(/^\s*(?:—\s*)+/, '').replace(/^\s+/, '');
+  return stripped ? ' — ' + stripped : '';
+}
+
 function fallbackCardHeight(width, payload) {
   const wide = width >= 680;
   const padX = wide ? 20 : 16;
@@ -122,7 +127,7 @@ function fallbackCardHeight(width, payload) {
   const headlineH = lines(payload && payload.headline, 7.6, 20);
   const bullets = (payload && Array.isArray(payload.bullets)) ? payload.bullets : [];
   const bulletsH = bullets.reduce((sum, b, idx) => {
-    const str = (b && b.bold ? b.bold : '') + ' — ' + (b && b.rest ? b.rest : '');
+    const str = (b && b.bold ? b.bold : '') + bulletRestText(b && b.rest);
     const bLines = Math.max(1, Math.ceil(str.length / Math.max(1, Math.floor((textW - 14) / 6.7))));
     return sum + bLines * 19 + (idx > 0 ? 5 : 0);
   }, 0);
@@ -335,7 +340,7 @@ function run(args) {
   const dotAttr = attrString([{ text: '•', font: font(12, 'regular'), color: cDot }], 18);
   const bulletAttrs = payload.bullets.map(b => attrString([
     { text: b.bold, font: font(13, 'medium'), color: cTitle },
-    { text: ' — ' + b.rest, font: font(13, 'regular'), color: cBody },
+    { text: bulletRestText(b.rest), font: font(13, 'regular'), color: cBody },
   ], 18.7));
 
   const footerRuns = [{ text: payload.footerPrefix, font: font(12, 'regular'), color: cFooter }];
@@ -624,6 +629,7 @@ function run(args) {
       wide: layout.wide,
       headlineFrame: layout.headlineFrame,
       bulletFrames: layout.bulletFrames,
+      bulletTexts: bulletAttrs.map(a => ObjC.unwrap(a.string)),
       footerFrame: layout.footerFrame,
       billingButtonFrame: layout.billingButtonFrame,
       billingHidden: !billingBtn,
