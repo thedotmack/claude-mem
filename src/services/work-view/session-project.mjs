@@ -34,13 +34,15 @@ const TEMP_FOLDERS = [...new Set([resolve(tmpdir()), realpathOrSelf(resolve(tmpd
 const HOME = homedir();
 /** Projects named after the temp folder ("T" on macOS) came from the temp folder itself. */
 const TEMP_PROJECT_NAMES = new Set(TEMP_FOLDERS.map((folder) => basename(folder)).filter((name) => name && name !== 'tmp'));
+// Windows paths compare without case and with either slash: hosts record one folder as `C:\app`, `c:\app` or `C:/app`.
+const pathKey = (path) => process.platform === 'win32' ? path.replaceAll('/', '\\').toLowerCase() : path;
 const CODEX_SCRATCH = /[/\\]Documents[/\\]Codex[/\\]\d{4}-\d{2}-\d{2}(?:[/\\]|$)/;
 
 export function isAgentScratchFolder(folder) {
   if (typeof folder !== 'string' || !folder) return false;
   if (CODEX_SCRATCH.test(folder)) return true;
-  const absolute = resolve(folder);
-  return TEMP_FOLDERS.some((temp) => absolute === temp || absolute.startsWith(`${temp}${sep}`));
+  const absolute = pathKey(resolve(folder));
+  return TEMP_FOLDERS.map(pathKey).some((temp) => absolute === temp || absolute.startsWith(`${temp}${sep}`));
 }
 
 /** The git checkout holding `path` (a `.git` folder or worktree file), or null. */
@@ -62,8 +64,8 @@ export function repoRootOf(path, repoRootCache = new Map()) {
 // A path starts with `/`, `~/` or, on Windows, a drive (`C:\`, `C:/`, `~\`).
 const PATH_START = /(?:^|[\s"'`=:(])((?:~[/\\]|\/|[A-Za-z]:[/\\])[^\n\r"'`;|&<>()]*)/g;
 // Agent tool and config folders (plugin marketplace clones, skills) are not the work's project.
-const AGENT_HOMES = ['.claude', '.codex', '.gemini', '.claude-mem', '.cursor'].map((name) => join(HOME, name));
-const isAgentHome = (path) => AGENT_HOMES.some((home) => path === home || path.startsWith(`${home}/`) || path.startsWith(`${home}\\`));
+const AGENT_HOMES = ['.claude', '.codex', '.gemini', '.claude-mem', '.cursor'].map((name) => pathKey(join(HOME, name)));
+const isAgentHome = (path) => AGENT_HOMES.some((home) => pathKey(path) === home || pathKey(path).startsWith(`${home}/`) || pathKey(path).startsWith(`${home}\\`));
 /** Absolute on this platform: `/…` everywhere, and a drive path (`C:\…`) on Windows. */
 const isAbsoluteOn = (path, platform) => (
   (path.startsWith('/') && !path.startsWith('//') && !(platform === 'win32' && path.startsWith('/\\')))

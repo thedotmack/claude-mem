@@ -2,9 +2,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-import { folderNeedsProject, NO_PROJECT, projectFromToolPaths, repoRootOf, withDerivedProjects } from '../../src/services/work-view/session-project.mjs';
+import { folderNeedsProject, isAgentScratchFolder, NO_PROJECT, pathsIn, projectFromToolPaths, repoRootOf, withDerivedProjects } from '../../src/services/work-view/session-project.mjs';
 import { getProjectContext } from '../../src/utils/project-name.js';
 
 let root: string;
@@ -144,5 +144,24 @@ describe('project repository discovery across reads', () => {
     writeFileSync(join(repo, '.git'), 'gitdir: ../parent/.git/worktrees/worktree\n');
     expect(repoRootOf(source)).toBe(repo);
     expect(folderNeedsProject(repo, basename(repo))).toBe(false);
+  });
+});
+
+// Windows paths compare without case and accept either slash; hosts disagree on
+// both (VS Code records `c:\…`, Git Bash commands name `C:/…`).
+describe.skipIf(process.platform !== 'win32')('Windows path spellings', () => {
+  const spellings = (path: string) => [path, path[0].toLowerCase() + path.slice(1), path.replaceAll('\\', '/')];
+
+  it('recognizes the temp folder however the host spells it', () => {
+    for (const folder of spellings(join(tmpdir(), 'gone-scratch'))) expect(isAgentScratchFolder(folder), folder).toBe(true);
+    expect(isAgentScratchFolder(`${tmpdir()}-other\\work`)).toBe(false);
+  });
+
+  it('leaves agent config folders out of the work however the host spells them', () => {
+    for (const file of spellings(join(homedir(), '.claude', 'skills', 'a.md'))) {
+      expect(pathsIn(JSON.stringify({ file_path: file })), file).toEqual([]);
+    }
+    const project = join(homedir(), '.claude-notes', 'a.md');
+    expect(pathsIn(JSON.stringify({ file_path: project }))).toEqual([project]);
   });
 });
