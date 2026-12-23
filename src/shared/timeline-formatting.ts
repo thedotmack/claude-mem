@@ -181,7 +181,8 @@ export function toRelativePath(filePath: string, cwd: string, homeDir: string = 
   if (isInside(fromCwd)) {
     // Timeline labels are display text, not filesystem paths. Keep them stable
     // across Windows and POSIX, where path.relative uses different separators.
-    return fromCwd.split(path.sep).join('/');
+    // The project directory itself is an empty relative path; label it `.`.
+    return fromCwd.split(path.sep).join('/') || '.';
   }
   if (homeDir) {
     const fromHome = path.relative(homeDir, filePath);
