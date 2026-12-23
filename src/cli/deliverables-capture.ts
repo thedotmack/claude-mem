@@ -86,6 +86,16 @@ const shortText = (value: unknown): string | null => {
 };
 
 /**
+ * A real path spelled the way the disk spells it. On Windows realpathSync
+ * keeps the letter case and the 8.3 short names it was given, so `c:\app` and
+ * `C:\app`, or a short %TEMP% and the long path the agent wrote, look like two
+ * folders. A drive the native call cannot name keeps the given spelling.
+ */
+function onDiskSpelling(realPath: string): string {
+  try { return realpathSync.native(realPath); } catch { return realPath; }
+}
+
+/**
  * Where a deliverable may be copied from: the checkout the agent works in and
  * the system temp folders, where the host's scratchpad lives. The same
  * containment as claude-mem's own file tools (resolveWithinWorkspace, #3861),
@@ -97,13 +107,20 @@ const shortText = (value: unknown): string | null => {
 export function deliverableRoots(cwd: string): string[] {
   const roots = new Set<string>();
   for (const root of [cwd, tmpdir(), '/tmp']) {
-    try { roots.add(realpathSync(root)); } catch { /* not on this machine */ }
+    try {
+      const real = realpathSync(root);
+      roots.add(real).add(onDiskSpelling(real));
+    } catch { /* not on this machine */ }
   }
   return [...roots];
 }
 
+/**
+ * Both spellings count: the one on disk alone would miss the files of a
+ * packaged Windows app under AppData, which sit in the package's own folder.
+ */
 function isWithinRoots(realPath: string, roots: string[]): boolean {
-  return roots.some(root => realPath === root || realPath.startsWith(root + sep));
+  return [realPath, onDiskSpelling(realPath)].some(path => roots.some(root => path === root || path.startsWith(root + sep)));
 }
 
 /**
@@ -318,7 +335,7 @@ export function captureDeliverables(input: NormalizedHookInput, options: Capture
         // Repeated Stop deliveries see the same file revision. No file bytes or local paths leave this computer.
         const contentHash = sha256OfFile(real, stat);
         if (realpathSync(candidate.path) !== real) continue;
-        const version = createHash('sha256').update(JSON.stringify([real, contentHash])).digest('hex');
+        const version = createHash('sha256').update(JSON.stringify([onDiskSpelling(real), contentHash])).digest('hex');
         const rawName = basename(real);
         const name = rawName.trim() && stripMemoryTags(rawName) === rawName && !/[\\/:<>\x00-\x1f\x7f]/u.test(rawName) && rawName.length <= 255 ? rawName : 'File';
         files.push({name, version, occurredAtEpoch:candidate.occurredAtEpoch});
