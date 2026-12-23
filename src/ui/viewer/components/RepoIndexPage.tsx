@@ -43,6 +43,8 @@ interface RepoIndexState {
   enabled: boolean;
   supported: boolean;
   upgradeRequired: boolean;
+  canSetupInApp?: boolean;
+  needsRuntimeInstall?: boolean;
   folders: string[];
   recall: boolean;
   paused: boolean;
@@ -50,6 +52,17 @@ interface RepoIndexState {
   watcherRunning: boolean;
   capabilities: string[];
   checkouts: RepoIndexCheckout[];
+}
+
+export interface RecentRepoEntry {
+  root: string;
+  name: string;
+  project: string;
+  sessionCount: number;
+  lastSeenEpoch: number;
+  enrolled: boolean;
+  directlyEnrolled: boolean;
+  coveredByParent: boolean;
 }
 
 interface RepoIndexPageProps {
@@ -121,6 +134,16 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [selectedRoot, setSelectedRoot] = useState('');
 
+  // Recent repositories from session history and 1-click enroll/unenroll state
+  const [recentRepos, setRecentRepos] = useState<RecentRepoEntry[]>([]);
+  const [enrollRecall, setEnrollRecall] = useState(true);
+  const [enrollWatch, setEnrollWatch] = useState(true);
+  const [manualRepoPath, setManualRepoPath] = useState('');
+  const [enrollingRoot, setEnrollingRoot] = useState<string | null>(null);
+  const [removingRoot, setRemovingRoot] = useState<string | null>(null);
+  const [disablingAll, setDisablingAll] = useState(false);
+  const [manageMessage, setManageMessage] = useState<{ ok: boolean; text: string } | null>(null);
+
   // Recent Memory decision candidates (tagged with their owning root and guarded by request token)
   const candidatesRequestIdRef = useRef(0);
   const [candidatesState, setCandidatesState] = useState<{
@@ -191,9 +214,20 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
     }
   }, [isLocal]);
 
+  const loadRecentRepos = useCallback(async () => {
+    if (!isLocal) return;
+    try {
+      const res = await fetch(API_ENDPOINTS.REPO_INDEX_RECENT_REPOS);
+      if (!res.ok) return;
+      const data = await res.json() as { repos?: RecentRepoEntry[] };
+      setRecentRepos(Array.isArray(data.repos) ? data.repos : []);
+    } catch { /* Recent repos are optional; keep empty on transient error. */ }
+  }, [isLocal]);
+
   useEffect(() => {
     void loadState();
-  }, [loadState]);
+    void loadRecentRepos();
+  }, [loadState, loadRecentRepos]);
 
   const activeCheckout = useMemo(
     () => state?.checkouts.find(c => c.root === selectedRoot) ?? state?.checkouts[0] ?? null,
@@ -241,8 +275,89 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
   }, [activeCheckout?.root, candidatesRefreshNonce, loadCandidates]);
 
   const handleRefresh = useCallback(async () => {
-    await loadState(true);
-  }, [loadState]);
+    await Promise.all([loadState(true), loadRecentRepos()]);
+  }, [loadState, loadRecentRepos]);
+
+  const busyManaging = enrollingRoot !== null || removingRoot !== null || disablingAll || saving || approvingId !== null;
+
+  const handleEnrollRepo = async (targetRoot: string) => {
+    const trimmed = targetRoot.trim();
+    if (!trimmed || busyManaging) return;
+    setEnrollingRoot(trimmed);
+    setManageMessage(null);
+    try {
+      const res = await fetch(API_ENDPOINTS.REPO_INDEX_ENROLL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          root: trimmed,
+          ...(!state?.enabled ? { recall: enrollRecall, watch: enrollWatch } : {}),
+          confirmRuntimeInstall: state?.needsRuntimeInstall === true,
+        }),
+      });
+      const data = await res.json().catch(() => ({})) as { ok?: boolean; root?: string; error?: string };
+      if (!res.ok || !data.ok) {
+        setManageMessage({ ok: false, text: data.error || `HTTP ${res.status}` });
+      } else {
+        setManageMessage({ ok: true, text: t('Repository enabled.') });
+        setManualRepoPath('');
+        if (data.root) setSelectedRoot(data.root);
+        await Promise.all([loadState(true), loadRecentRepos()]);
+      }
+    } catch {
+      setManageMessage({ ok: false, text: t('Could not load repository index state.') });
+    } finally {
+      setEnrollingRoot(null);
+    }
+  };
+
+  const handleRemoveRepo = async (targetRoot: string) => {
+    if (!targetRoot || busyManaging) return;
+    setRemovingRoot(targetRoot);
+    setManageMessage(null);
+    try {
+      const res = await fetch(API_ENDPOINTS.REPO_INDEX_UNENROLL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ root: targetRoot }),
+      });
+      const data = await res.json().catch(() => ({})) as { ok?: boolean; error?: string };
+      if (!res.ok || !data.ok) {
+        setManageMessage({ ok: false, text: data.error || `HTTP ${res.status}` });
+      } else {
+        setManageMessage({ ok: true, text: t('Repository removed.') });
+        await Promise.all([loadState(true), loadRecentRepos()]);
+      }
+    } catch {
+      setManageMessage({ ok: false, text: t('Could not load repository index state.') });
+    } finally {
+      setRemovingRoot(null);
+    }
+  };
+
+  const handleDisableAll = async () => {
+    if (busyManaging) return;
+    setDisablingAll(true);
+    setManageMessage(null);
+    try {
+      const res = await fetch(API_ENDPOINTS.REPO_INDEX_UNENROLL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ disableAll: true }),
+      });
+      const data = await res.json().catch(() => ({})) as { ok?: boolean; error?: string };
+      if (!res.ok || !data.ok) {
+        setManageMessage({ ok: false, text: data.error || `HTTP ${res.status}` });
+      } else {
+        setManageMessage({ ok: true, text: t('Repository index disabled.') });
+        await Promise.all([loadState(true), loadRecentRepos()]);
+      }
+    } catch {
+      setManageMessage({ ok: false, text: t('Could not load repository index state.') });
+    } finally {
+      setDisablingAll(false);
+    }
+  };
 
   const visibleCandidates = useMemo(
     () => visibleCandidatesForCheckout(candidatesState, activeCheckout?.root ?? ''),
@@ -426,10 +541,113 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
             <p className="mem-meta">{t('Loading repository index…')}</p>
           </div>
         ) : state && !state.enabled ? (
-          <div className="repo-index-card">
-            <p>{t('No local workspace is enrolled yet. Run the setup command below in a terminal to choose Git folders.')}</p>
-            <pre className="repo-index-code">npx claude-mem repo-index setup</pre>
-          </div>
+          <section className="repo-index-card" aria-labelledby={`${idPrefix}-setup-heading`}>
+            <h2 id={`${idPrefix}-setup-heading`}>{t('Enable for a repository')}</h2>
+            {state.canSetupInApp ? (
+              <>
+                <div className="repo-index-form repo-index-setup-opts">
+                  <label className="repo-index-check">
+                    <input
+                      type="checkbox"
+                      checked={enrollRecall}
+                      onChange={event => setEnrollRecall(event.target.checked)}
+                    />
+                    <span>{t('Include matched file hints and approved decisions in AI prompts')}</span>
+                  </label>
+                  <label className="repo-index-check">
+                    <input
+                      type="checkbox"
+                      checked={enrollWatch}
+                      onChange={event => setEnrollWatch(event.target.checked)}
+                    />
+                    <span>{t('Keep index updated automatically in the background')}</span>
+                  </label>
+                  {state.needsRuntimeInstall && (
+                    <p className="mem-meta">
+                      {t('First-time setup downloads a small isolated Python environment from PyPI. No AI models run during indexing.')}
+                    </p>
+                  )}
+                </div>
+
+                <h3 className="repo-index-subheading">{t('Repositories from your recent sessions')}</h3>
+                {recentRepos.length === 0 ? (
+                  <p className="mem-meta">{t('No recent Git repositories found in your session history yet.')}</p>
+                ) : (
+                  <ul className="repo-index-list">
+                    {recentRepos.map(repo => (
+                      <li key={repo.root} className="repo-index-item">
+                        <div className="repo-index-item-head">
+                          <div className="repo-index-item-meta">
+                            <strong>{repo.name}</strong>
+                            <code>{repo.root}</code>
+                          </div>
+                          <button
+                            type="button"
+                            className="mem-btn"
+                            disabled={busyManaging}
+                            onClick={() => { void handleEnrollRepo(repo.root); }}
+                          >
+                            {enrollingRoot === repo.root
+                              ? t('Enabling…')
+                              : state.needsRuntimeInstall
+                                ? t('Prepare & turn on')
+                                : t('Turn on')}
+                          </button>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+
+                <form
+                  className="repo-index-form repo-index-manual-form"
+                  onSubmit={event => {
+                    event.preventDefault();
+                    void handleEnrollRepo(manualRepoPath);
+                  }}
+                >
+                  <div className="mem-formrow">
+                    <label htmlFor={`${idPrefix}-manual-repo`}>{t('Or enter a local Git repository folder')}</label>
+                    <div className="repo-index-inline-form">
+                      <input
+                        id={`${idPrefix}-manual-repo`}
+                        type="text"
+                        className="repo-index-input"
+                        value={manualRepoPath}
+                        onChange={event => setManualRepoPath(event.target.value)}
+                        placeholder="/path/to/repo"
+                      />
+                      <button
+                        type="submit"
+                        className="mem-btn"
+                        disabled={busyManaging || !manualRepoPath.trim()}
+                      >
+                        {enrollingRoot === manualRepoPath.trim() && manualRepoPath.trim()
+                          ? t('Enabling…')
+                          : state.needsRuntimeInstall
+                            ? t('Prepare & turn on')
+                            : t('Turn on')}
+                      </button>
+                    </div>
+                  </div>
+                </form>
+
+                {manageMessage && (
+                  <p role={manageMessage.ok ? 'status' : 'alert'} className={manageMessage.ok ? 'success' : 'error'}>
+                    {manageMessage.text}
+                  </p>
+                )}
+
+                <p className="mem-meta repo-index-cli-hint">{t('Or run the setup command in a terminal:')}</p>
+                <pre className="repo-index-code">npx claude-mem repo-index setup</pre>
+              </>
+            ) : (
+              <>
+                <p>{t('No local workspace is enrolled yet. Run the setup command below in a terminal to choose Git folders.')}</p>
+                <pre className="repo-index-code">npx claude-mem repo-index setup</pre>
+              </>
+            )}
+          </section>
         ) : state?.upgradeRequired ? (
           <div className="repo-index-card">
             <p>{t('Your local repository index runtime needs a quick refresh to enable this page. Re-run the setup command in a terminal.')}</p>
@@ -695,6 +913,128 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
                   )}
                 </section>
               </>
+            )}
+
+            {state.canSetupInApp && (
+              <section className="repo-index-card" aria-labelledby={`${idPrefix}-manage-heading`}>
+                <div className="repo-index-item-head">
+                  <h2 id={`${idPrefix}-manage-heading`}>{t('Manage repositories')}</h2>
+                  <button
+                    type="button"
+                    className="mem-textbtn"
+                    disabled={busyManaging}
+                    onClick={() => { void handleDisableAll(); }}
+                  >
+                    {disablingAll ? t('Disabling…') : t('Disable all')}
+                  </button>
+                </div>
+
+                {state.checkouts.length > 0 && (
+                  <ul className="repo-index-list">
+                    {state.checkouts.map(co => {
+                      const directlyEnrolled = state.folders.includes(co.root);
+                      return (
+                        <li key={co.root} className="repo-index-item">
+                          <div className="repo-index-item-head">
+                            <div className="repo-index-item-meta">
+                              <strong>{co.name}</strong>
+                              <span className="repo-index-pill">{t('Enrolled')}</span>
+                              <code>{co.root}</code>
+                            </div>
+                            {directlyEnrolled ? (
+                              <button
+                                type="button"
+                                className="mem-textbtn"
+                                disabled={busyManaging}
+                                onClick={() => { void handleRemoveRepo(co.root); }}
+                              >
+                                {removingRoot === co.root ? t('Removing…') : t('Remove')}
+                              </button>
+                            ) : (
+                              <span className="mem-meta">{t('Covered by parent folder')}</span>
+                            )}
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+
+                {state.needsRuntimeInstall && (
+                  <p className="mem-meta">
+                    {t('First-time setup downloads a small isolated Python environment from PyPI. No AI models run during indexing.')}
+                  </p>
+                )}
+
+                {recentRepos.some(r => !r.enrolled) && (
+                  <>
+                    <h3 className="repo-index-subheading">{t('Repositories from your recent sessions')}</h3>
+                    <ul className="repo-index-list">
+                      {recentRepos.filter(r => !r.enrolled).map(repo => (
+                        <li key={repo.root} className="repo-index-item">
+                          <div className="repo-index-item-head">
+                            <div className="repo-index-item-meta">
+                              <strong>{repo.name}</strong>
+                              <code>{repo.root}</code>
+                            </div>
+                            <button
+                              type="button"
+                              className="mem-btn"
+                              disabled={busyManaging}
+                              onClick={() => { void handleEnrollRepo(repo.root); }}
+                            >
+                              {enrollingRoot === repo.root
+                                ? t('Enabling…')
+                                : state.needsRuntimeInstall
+                                  ? t('Prepare & turn on')
+                                  : t('Turn on')}
+                            </button>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                )}
+
+                <form
+                  className="repo-index-form repo-index-manual-form"
+                  onSubmit={event => {
+                    event.preventDefault();
+                    void handleEnrollRepo(manualRepoPath);
+                  }}
+                >
+                  <div className="mem-formrow">
+                    <label htmlFor={`${idPrefix}-add-repo`}>{t('Or enter a local Git repository folder')}</label>
+                    <div className="repo-index-inline-form">
+                      <input
+                        id={`${idPrefix}-add-repo`}
+                        type="text"
+                        className="repo-index-input"
+                        value={manualRepoPath}
+                        onChange={event => setManualRepoPath(event.target.value)}
+                        placeholder="/path/to/repo"
+                      />
+                      <button
+                        type="submit"
+                        className="mem-btn"
+                        disabled={busyManaging || !manualRepoPath.trim()}
+                      >
+                        {enrollingRoot === manualRepoPath.trim() && manualRepoPath.trim()
+                          ? t('Enabling…')
+                          : state.needsRuntimeInstall
+                            ? t('Prepare & turn on')
+                            : t('Turn on')}
+                      </button>
+                    </div>
+                  </div>
+                </form>
+
+                {manageMessage && (
+                  <p role={manageMessage.ok ? 'status' : 'alert'} className={manageMessage.ok ? 'success' : 'error'}>
+                    {manageMessage.text}
+                  </p>
+                )}
+              </section>
             )}
           </>
         ) : null}
