@@ -14,7 +14,8 @@ let server: Server;
 let base: string;
 let asked: string[];
 let sources: unknown[];
-let answer: (question: string) => Promise<string | null>;
+let signals: Array<AbortSignal | undefined>;
+let answer: (question: string, signal?: AbortSignal) => Promise<string | null>;
 let enabled: boolean;
 let notified: number;
 
@@ -35,13 +36,23 @@ beforeEach(async () => {
   }, 1, 0, Date.parse('2026-12-01T00:00:00Z') + n).id);
   asked = [];
   sources = [];
+  signals = [];
   enabled = true;
   notified = 0;
   answer = async () => '{"matches":[]}';
   const dbManager = { getSessionStore: () => store, getCloudSync: () => ({ notify: () => { notified++; } }) };
   const app = express();
   app.use(express.json());
-  new TopOfMindRoutes(dbManager, async (question, _budgetMs, source) => { asked.push(question); sources.push(source); return answer(question); }, () => enabled).setupRoutes(app);
+  new TopOfMindRoutes(
+    dbManager,
+    async (question, _budgetMs, source, signal) => {
+      asked.push(question);
+      sources.push(source);
+      signals.push(signal);
+      return answer(question, signal);
+    },
+    () => enabled,
+  ).setupRoutes(app);
   new DataRoutes({} as any, dbManager as any, {} as any, {} as any, {} as any, Date.now()).setupRoutes(app);
   await listen(app);
 });
@@ -152,6 +163,55 @@ describe('POST /api/top-of-mind/ask', () => {
     answer = async () => { throw new Error('HTTP 429'); };
     expect((await (await post('/api/top-of-mind/ask', { prompt: 'rerun the tests' })).json()).context).toBe('');
     expect(readTopOfMind(store.db, 'device-a').events).toEqual([]);
+  });
+
+  it('skips the model when the reply margin leaves no budget', async () => {
+    markTopOfMind(store, { observation: ids[0], kind: 'rule', text: 'Never rerun paid experiments' });
+    const res = await post('/api/top-of-mind/ask', { prompt: 'rerun the tests', budgetMs: 400 });
+    expect(await res.json()).toEqual({ context: '', asked: false, checked: false, shown: [] });
+    expect(asked).toEqual([]);
+  });
+
+  it('aborts in-flight work on deadline expiry and swallows late rejections without unhandledRejection', async () => {
+    markTopOfMind(store, { observation: ids[0], kind: 'rule', text: 'Never rerun paid experiments' });
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      answer = () => new Promise((_, reject) => setTimeout(() => reject(new Error('late timeout rejection')), 150));
+      const res = await post('/api/top-of-mind/ask', { prompt: 'rerun the tests', budgetMs: 550 });
+      expect(await res.json()).toEqual({ context: '', asked: true, checked: false, shown: [] });
+      expect(signals[0]?.aborted).toBe(true);
+      await Bun.sleep(220);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('aborts in-flight work when the HTTP client disconnects before the budget runs out', async () => {
+    markTopOfMind(store, { observation: ids[0], kind: 'rule', text: 'Never rerun paid experiments' });
+    let release!: () => void;
+    answer = (_q, signal) => new Promise((resolve) => {
+      release = () => resolve('{"matches":[]}');
+      signal?.addEventListener('abort', () => resolve(null), { once: true });
+    });
+    const clientAbort = new AbortController();
+    const requestPromise = fetch(`${base}/api/top-of-mind/ask`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: 'rerun the tests', budgetMs: 10_000 }),
+      signal: clientAbort.signal,
+    }).catch(() => null);
+    for (let i = 0; i < 50 && signals.length === 0; i++) await Bun.sleep(10);
+    expect(signals).toHaveLength(1);
+    expect(signals[0]?.aborted).toBe(false);
+
+    clientAbort.abort();
+    await requestPromise;
+    for (let i = 0; i < 50 && !signals[0]?.aborted; i++) await Bun.sleep(10);
+    expect(signals[0]?.aborted).toBe(true);
+    release();
   });
 });
 

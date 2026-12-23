@@ -124,7 +124,7 @@ export class TopOfMindRoutes extends BaseRouteHandler {
    * prompt is empty, or nothing is top of mind. A late or failed answer shows
    * nothing. Each line shown is one `shown` event on the timeline.
    */
-  async answer(body: z.infer<typeof askSchema>): Promise<TopOfMindAskResult> {
+  async answer(body: z.infer<typeof askSchema>, signal?: AbortSignal): Promise<TopOfMindAskResult> {
     const nothing: TopOfMindAskResult = { context: '', asked: false, checked: true, shown: [] };
     // The hook strips its prompt already; the MCP tool sends what the agent typed. Private text never reaches a model.
     const prompt = stripMemoryTags(body.prompt ?? '').trim();
@@ -133,17 +133,29 @@ export class TopOfMindRoutes extends BaseRouteHandler {
     const ranked = this.ranked();
     if (ranked.length === 0) return nothing;
     const budgetMs = Math.max(0, (body.budgetMs ?? DEFAULT_ASK_BUDGET_MS) - REPLY_MARGIN_MS);
+    if (budgetMs <= 0 || signal?.aborted) return { ...nothing, checked: false };
     const deadline = Date.now() + budgetMs;
+    const controller = new AbortController();
+    const onCallerAbort = () => controller.abort(signal?.reason);
+    signal?.addEventListener('abort', onCallerAbort, { once: true });
     let answer: string | null = null;
     try {
-      answer = await this.withDeadline(this.ask(topOfMindQuestion(prompt, ranked), budgetMs, {
-        platformSource: body.platformSource,
-        observerClaudeConfigDir: normalizeSessionObserverConfigDir(body.observerClaudeConfigDir),
-      }), budgetMs);
-    } catch (error) {
-      logger.debug('HTTP', 'top of mind: the question failed, showing nothing', { error: error instanceof Error ? error.message : String(error) });
+      const work = Promise.resolve()
+        .then(() => this.ask(topOfMindQuestion(prompt, ranked), budgetMs, {
+          platformSource: body.platformSource,
+          observerClaudeConfigDir: normalizeSessionObserverConfigDir(body.observerClaudeConfigDir),
+        }, controller.signal))
+        .catch((error) => {
+          if (!controller.signal.aborted) {
+            logger.debug('HTTP', 'top of mind: the question failed, showing nothing', { error: error instanceof Error ? error.message : String(error) });
+          }
+          return null;
+        });
+      answer = await this.withDeadline(work, budgetMs, controller);
+    } finally {
+      signal?.removeEventListener('abort', onCallerAbort);
     }
-    if (answer === null || Date.now() > deadline) return { ...nothing, asked: true, checked: false };
+    if (answer === null || controller.signal.aborted || Date.now() > deadline) return { ...nothing, asked: true, checked: false };
     const matches = parseTopOfMindAnswer(answer, ranked);
     if (matches === null) return { ...nothing, asked: true, checked: false };
     if (matches.length === 0) return { ...nothing, asked: true };
@@ -166,14 +178,26 @@ export class TopOfMindRoutes extends BaseRouteHandler {
     };
   }
 
-  /** The answer, or null once the budget is spent: a slow provider never holds the prompt. */
-  private withDeadline<T>(work: Promise<T | null>, budgetMs: number): Promise<T | null> {
-    if (budgetMs <= 0) return Promise.resolve(null);
+  /** The answer, or null once the budget is spent or the caller disconnects: a slow provider never holds the prompt. */
+  private withDeadline<T>(work: Promise<T | null>, budgetMs: number, controller: AbortController): Promise<T | null> {
+    if (budgetMs <= 0 || controller.signal.aborted) {
+      if (!controller.signal.aborted) controller.abort(new Error('top of mind budget elapsed'));
+      return Promise.resolve(null);
+    }
     let timer: ReturnType<typeof setTimeout> | undefined;
-    return Promise.race([
-      work,
-      new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), budgetMs); }),
-    ]).finally(() => clearTimeout(timer));
+    let onAbort: (() => void) | undefined;
+    const cancel = new Promise<null>((resolve) => {
+      onAbort = () => resolve(null);
+      controller.signal.addEventListener('abort', onAbort, { once: true });
+      timer = setTimeout(() => {
+        controller.abort(new Error('top of mind budget elapsed'));
+        resolve(null);
+      }, budgetMs);
+    });
+    return Promise.race([work, cancel]).finally(() => {
+      clearTimeout(timer);
+      if (onAbort) controller.signal.removeEventListener('abort', onAbort);
+    });
   }
 
   private handleAsk = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
@@ -182,12 +206,27 @@ export class TopOfMindRoutes extends BaseRouteHandler {
       return;
     }
     const body = req.body as z.infer<typeof askSchema>;
-    const result = await this.answer(body);
-    if (body.format === 'text') {
-      res.type('text/plain').send(result.context || (result.checked ? TOP_OF_MIND_NOTHING_FITS : TOP_OF_MIND_NOT_CHECKED));
-      return;
+    const abortController = new AbortController();
+    const socket = req.socket;
+    const abortOnDisconnect = (): void => {
+      if (res.writableEnded || abortController.signal.aborted) return;
+      abortController.abort(new Error('Client disconnected before top-of-mind ask finished'));
+    };
+    // Node fires res 'close' on a dropped client; Bun's node:http fires the socket's 'close', so watch both.
+    res.on('close', abortOnDisconnect);
+    socket?.on('close', abortOnDisconnect);
+    try {
+      const result = await this.answer(body, abortController.signal);
+      if (res.writableEnded || res.destroyed || abortController.signal.aborted) return;
+      if (body.format === 'text') {
+        res.type('text/plain').send(result.context || (result.checked ? TOP_OF_MIND_NOTHING_FITS : TOP_OF_MIND_NOT_CHECKED));
+        return;
+      }
+      res.json(result);
+    } finally {
+      res.off('close', abortOnDisconnect);
+      socket?.off('close', abortOnDisconnect);
     }
-    res.json(result);
   });
 
   private handleMark = this.wrapHandler((req: Request, res: Response): void => {
