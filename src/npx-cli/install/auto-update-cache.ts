@@ -1,6 +1,8 @@
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { noteInstallerFailure } from '../../services/auto-update/installer-step.js';
+import type { InstallerStep } from '../../shared/auto-update-install-run.js';
 import { ORPHANED_MARKER_FILENAME } from '../../services/auto-update/auto-update-install-shape.js';
 import { parseJsonWithBom, renameWithWindowsRetry, resolveSymlinkWriteTarget, writeTextFileAtomic } from '../../shared/atomic-json.js';
 import { findMissingPluginDependencies } from '../../shared/plugin-dependency-closure.js';
@@ -148,8 +150,8 @@ export async function prepareAutoUpdateCache(
   installMarketplace: (directory: string, bunVersion: string, assertStage: () => void) => Promise<void>,
 ) {
   if (!isVersionDirectoryName(version)) throw new Error('Invalid plugin cache version: ' + version);
-  const cache = stageBeside(pluginCacheDirectory(version));
-  const areas = [cache];
+  let step: InstallerStep = 'prepare-cache';
+  const areas: ReturnType<typeof stageBeside>[] = [];
   let keepBackups = false;
   const dispose = () => {
     if (keepBackups) return;
@@ -162,6 +164,8 @@ export async function prepareAutoUpdateCache(
     }
   };
   try {
+    const cache = stageBeside(pluginCacheDirectory(version));
+    areas.push(cache);
     const market = stageBeside(marketplaceDirectory());
     areas.push(market);
     const before = snapshot(cache.live, market.live);
@@ -178,13 +182,17 @@ export async function prepareAutoUpdateCache(
         throw new Error('The plugin installation changed while the automatic update was preparing. Leaving it alone.');
       }
     };
+    step = 'runtime';
     const { bunPath, version: bunVersion } = await ensureBun(summary);
     assertUnchanged();
+    step = 'plugin-dependencies';
     await installPluginDependencies(cache.staged, bunPath, { staged: true, assertStage: assertUnchanged });
     assertUnchanged();
     log.info('Checking marketplace dependencies with npm…');
+    step = 'marketplace-dependencies';
     await installMarketplace(market.staged, bunVersion, assertUnchanged);
     assertUnchanged();
+    step = 'verify-staging';
     const entries = readdirSync(market.staged).filter(name => owned.has(name));
     if (entries.includes('node_modules')) market.watch(join(market.staged, 'node_modules'));
     writeInstallMarker(cache.staged, version, bunVersion, 'not-required');
@@ -199,7 +207,6 @@ export async function prepareAutoUpdateCache(
       dispose,
       // Under the spawn lock after shutdown. Only replace files we prepared.
       publish(registerMarketplace: () => void, registerPlugin: () => void) {
-        assertUnchanged();
         const undo: Array<() => void> = [];
         const move = (from: string, to: string) => {
           if (lstatSync(to, { throwIfNoEntry: false })) throw new Error('Unexpected existing installation file: ' + to);
@@ -254,6 +261,8 @@ export async function prepareAutoUpdateCache(
           });
         };
         try {
+          assertUnchanged();
+          step = 'switch-cache';
           if (existsSync(cache.live)) {
             cache.rememberBackup(cache.backup, cache.live);
             move(cache.live, cache.backup);
@@ -262,6 +271,7 @@ export async function prepareAutoUpdateCache(
           // A linked dependency must still resolve after the directory moves.
           const missing = findMissingPluginDependencies(cache.live);
           if (missing.length) throw new Error('Moved plugin is missing dependencies: ' + missing.join(', '));
+          step = 'switch-marketplace';
           keepDirectory(market.live);
           for (const name of entries) {
             if (name === 'node_modules') publishPackages(name);
@@ -269,8 +279,11 @@ export async function prepareAutoUpdateCache(
           }
           const missingMarket = findMissingPluginDependencies(market.live);
           if (missingMarket.length) throw new Error('Moved marketplace is missing dependencies: ' + missingMarket.join(', '));
+          step = 'marketplace-registration';
           register(knownMarketplacesPath(), before.known, registerMarketplace);
+          step = 'plugin-registration';
           register(installedPluginsPath(), before.installed, registerPlugin);
+          step = 'finalize';
           rmSync(join(cache.live, ORPHANED_MARKER_FILENAME));
           cache.committed(cache.staged);
           market.committed(marketPlugin);
@@ -279,6 +292,7 @@ export async function prepareAutoUpdateCache(
           for (const restore of undo.reverse()) {
             try { restore(); } catch (failure) { failures.push(failure); }
           }
+          noteInstallerFailure(failures.length ? 'undo' : step);
           if (failures.length) {
             keepBackups = true;
             throw new AggregateError([error, ...failures], 'Could not undo the plugin switch. Recovery files remain at ' +
@@ -289,6 +303,7 @@ export async function prepareAutoUpdateCache(
       },
     };
   } catch (error) {
+    noteInstallerFailure(step);
     dispose();
     throw error;
   }

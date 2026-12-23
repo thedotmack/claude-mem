@@ -795,6 +795,33 @@ describe('applyAutoUpdate', () => {
     expectFailureTelemetry(harness, 'prove-install', 'restore-installer-failed');
   });
 
+  it('separates a failed switch from a failed rollback in the existing event only', async () => {
+    silenceLogger();
+    const harness = buildApplyHarness({
+      installers: {
+        [TARGET]: world => {
+          writeCompleteInstall(world.install, TARGET);
+          startWorker(world, TARGET, 'starting');
+          return { kind: 'exited', exitCode: 1, signal: null, failedStep: 'plugin-registration' };
+        },
+        [PREVIOUS]: () => ({ kind: 'exited', exitCode: 1, signal: null, failedStep: 'plugin-dependencies' }),
+      },
+    });
+    await applyAutoUpdate(attempt, harness.deps);
+    expect(harness.installerRuns).toEqual([TARGET, PREVIOUS]);
+    expect(harness.events).toEqual([{
+      event: 'auto_update_failed',
+      properties: {
+        from_version: PREVIOUS, to_version: TARGET, failure_stage: 'installer-exit',
+        restore_result: 'restore-installer-failed', installer_step: 'plugin-registration',
+        restore_step: 'plugin-dependencies',
+      },
+    }]);
+    expect(scrubProperties(harness.events[0].properties)).toEqual(harness.events[0].properties);
+    expect(JSON.stringify(harness.stored())).not.toContain('plugin-registration');
+    expect(JSON.stringify(harness.stored())).not.toContain('plugin-dependencies');
+  });
+
   it('previous version not fully published: restore_failed, its installer never run, and the fix does not name it', async () => {
     silenceLogger();
     const harness = buildApplyHarness({

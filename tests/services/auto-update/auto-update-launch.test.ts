@@ -3,6 +3,8 @@ import { execFileSync } from 'child_process';
 import { EventEmitter } from 'events';
 import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'fs';
 import path from 'path';
+import { pathToFileURL } from 'url';
+import { scrubProperties } from '../../../src/services/telemetry/scrub.js';
 import type { AutoUpdateApplyDeps } from '../../../src/services/auto-update/auto-update-apply.js';
 import {
   AUTO_UPDATE_APPLY_COMMAND,
@@ -44,7 +46,9 @@ import type { PidInfo } from '../../../src/supervisor/process-registry.js';
 import { getPlatformTimeout, spawnDaemon, WORKER_BOOT_PROBE_TIMEOUT_MS } from '../../../src/services/infrastructure/ProcessManager.js';
 import { Server, type ServerOptions } from '../../../src/services/server/Server.js';
 import { InitPhaseTracker } from '../../../src/services/server/init-phase.js';
-import { INSTALL_RUN_BY_AUTO_UPDATE_ENV, withoutNpmSettingsFromAutoUpdateNpxFlags } from '../../../src/shared/auto-update-install-run.js';
+import {
+  INSTALLER_STEPS, STEP_RUN_ENV, INSTALL_RUN_BY_AUTO_UPDATE_ENV, withoutNpmSettingsFromAutoUpdateNpxFlags,
+} from '../../../src/shared/auto-update-install-run.js';
 import { paths } from '../../../src/shared/paths.js';
 import { commandInvocation, type CommandInvocation } from '../../../src/shared/spawn.js';
 import * as spawnModule from '../../../src/shared/spawn.js';
@@ -639,6 +643,71 @@ describe('runAutoUpdateInstaller', () => {
     expect(spawned).not.toHaveBeenCalled();
     expect(readFileSync(logPath, 'utf-8')).toContain(`not running: ${process.execPath} -e process.exit(0): ${folderNotMade}`);
   });
+
+  it('accepts only the closed diagnostic labels and drops the private run handoff when starting a worker', () => {
+    for (const step of INSTALLER_STEPS) {
+      const props = { installer_step: step, restore_step: step };
+      expect(scrubProperties(props)).toEqual(props);
+    }
+    for (const value of [null, 1, true, {}, ['runtime'], 'private/path', 'runtime\\n', '__proto__']) {
+      expect(scrubProperties({ installer_step: value, restore_step: value })).toEqual({});
+    }
+    expect(withoutNpmSettingsFromAutoUpdateNpxFlags({
+      [INSTALL_RUN_BY_AUTO_UPDATE_ENV]: '1', [STEP_RUN_ENV]: RUN_FOLDER_NAME,
+    })[STEP_RUN_ENV]).toBeUndefined();
+  });
+
+  it('filters the installer and rollback steps independently of worker diagnostics', () => {
+    expect(scrubProperties({
+      worker_failure_reason: 'unknown/private', installer_step: 'runtime', restore_step: 'other/private',
+    })).toEqual({ installer_step: 'runtime' });
+    expect(scrubProperties({
+      installer_step: 'other/private', restore_step: 'runtime', worker_failure_reason: 'unknown/private',
+    })).toEqual({ restore_step: 'runtime' });
+  });
+
+  it('uses only a single empty marker from the failed child, without reading its output', async () => {
+    const moduleUrl = pathToFileURL(path.join(import.meta.dir, '../../../src/services/auto-update/installer-step.ts')).href;
+    const consentKeys = ['DO_NOT_TRACK', 'CLAUDE_MEM_TELEMETRY', 'CLAUDE_MEM_TELEMETRY_ERRORS'];
+    const previous = new Map(consentKeys.map(key => [key, process.env[key]] as const));
+    const run = (source: string, code = 1) => runAutoUpdateInstaller(bunScript([
+      "const { noteInstallerFailure } = await import(" + JSON.stringify(moduleUrl) + ");",
+      "console.error('private/path: plugin-registration');",
+      source,
+      "process.exit(" + code + ");",
+    ].join('\n')), { logPath: freshLogPath(), deadlineMs: NEVER_REACHED_DEADLINE_MS, runFolderName: RUN_FOLDER_NAME });
+    const step = "noteInstallerFailure('switch-marketplace');";
+    // This suite uses an isolated installation and mock transport. No installer, npx or network.
+    try {
+      process.env.DO_NOT_TRACK = '0';
+      process.env.CLAUDE_MEM_TELEMETRY = '1';
+      process.env.CLAUDE_MEM_TELEMETRY_ERRORS = '1';
+      expect(await run(step)).toEqual({ kind: 'exited', exitCode: 1, signal: null, failedStep: 'switch-marketplace' });
+      const expected = { kind: 'exited', exitCode: 1, signal: null };
+      for (const code of [
+        '', step + "noteInstallerFailure('finalize');",
+        "noteInstallerFailure('../private/path');",
+        "delete process.env." + INSTALL_RUN_BY_AUTO_UPDATE_ENV + ";" + step,
+        "delete process.env." + STEP_RUN_ENV + ";" + step,
+        "process.env." + STEP_RUN_ENV + " = 'different-run';" + step,
+        "process.env.DO_NOT_TRACK = '1';" + step,
+        "process.env.CLAUDE_MEM_TELEMETRY_ERRORS = '0';" + step,
+        "process.env.CLAUDE_MEM_TELEMETRY = 'off';" + step,
+        "require('fs').writeFileSync('.cmem-failed-runtime', 'private/path');",
+        "require('fs').mkdirSync('.cmem-failed-runtime');",
+        "require('fs').mkdirSync('.cmem-failed-switch-marketplace');" + step,
+      ]) expect(await run(code)).toEqual(expected);
+      expect(await run(step, 0)).toEqual({ ...expected, exitCode: 0 });
+      expect(await run(step, 78)).toEqual({ ...expected, exitCode: 78 });
+      process.env.DO_NOT_TRACK = '1';
+      expect(await run("process.env.DO_NOT_TRACK = '0';" + step)).toEqual(expected);
+    } finally {
+      for (const [key, value] of previous) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  }, REAL_PROCESS_TEST_TIMEOUT_MS);
 
   it('gives the installer no stdin and no TTY, so it takes the non-interactive path, and appends its output to the attempt log', async () => {
     const logPath = freshLogPath();

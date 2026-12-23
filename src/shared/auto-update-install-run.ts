@@ -18,6 +18,21 @@
  */
 export const INSTALL_RUN_BY_AUTO_UPDATE_ENV = 'CLAUDE_MEM_INSTALL_RUN_BY_AUTO_UPDATE';
 
+// Closed labels for the failed operation only. No messages, paths or exit codes.
+// Older children don't report a step. Older supervisors don't request one.
+export const AUTO_UPDATE_INSTALLER_FOLDER_NAME = 'auto-update-installer';
+export const STEP_RUN_ENV = 'CLAUDE_MEM_AUTO_UPDATE_STEP_RUN';
+export const INSTALLER_STEPS = [
+  'prepare-cache', 'runtime', 'plugin-dependencies', 'marketplace-dependencies',
+  'verify-staging', 'switch-cache', 'switch-marketplace',
+  'marketplace-registration', 'plugin-registration', 'finalize', 'undo',
+] as const;
+export type InstallerStep = typeof INSTALLER_STEPS[number];
+
+export function isInstallerStep(value: unknown): value is InstallerStep {
+  return (INSTALLER_STEPS as readonly unknown[]).includes(value);
+}
+
 /** The value the supervisor sets; any other value, or none, is a person's own install. */
 export const INSTALL_RUN_BY_AUTO_UPDATE_VALUE = '1';
 
@@ -84,5 +99,7 @@ const NPM_SETTING_FROM_AUTO_UPDATE_NPX_FLAG_ENV_NAME = /^npm_config_(?:package|y
  */
 export function withoutNpmSettingsFromAutoUpdateNpxFlags(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   if (!isInstallRunByAutoUpdate(env)) return env;
-  return Object.fromEntries(Object.entries(env).filter(([name]) => !NPM_SETTING_FROM_AUTO_UPDATE_NPX_FLAG_ENV_NAME.test(name)));
+  // A worker must not keep the invitation to report for this particular installer.
+  return Object.fromEntries(Object.entries(env).filter(([name]) =>
+    name.toUpperCase() !== STEP_RUN_ENV && !NPM_SETTING_FROM_AUTO_UPDATE_NPX_FLAG_ENV_NAME.test(name)));
 }
