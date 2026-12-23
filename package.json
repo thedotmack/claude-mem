@@ -71,6 +71,7 @@
     "openclaw",
     "omp",
     "hermes",
+    "integrations/goose-plugin",
     "ods/README.md",
     "ods/install.mjs",
     "ods/native",

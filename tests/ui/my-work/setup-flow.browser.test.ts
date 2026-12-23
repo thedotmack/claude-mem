@@ -51,6 +51,19 @@ async function compileSetupPage() {
     window.trialTabs = [];
     window.open = (url, target, features) => { window.trialTabs.push({url, target, features}); return null; };
     // The install screen alone with DeepSeek Harness picked, which the sample's catalog has not: the profile field.
+    window.mountGooseInstall = () => {
+      document.getElementById('goose-install-fixture')?.remove();
+      const host = document.createElement('div');
+      host.id = 'goose-install-fixture';
+      document.body.append(host);
+      const defaults = { agents: ['goose'], skills: ['how-it-works'], installClaudeCode: false, disableAutoMemory: false, telemetryEnabled: true, claudeModel: 'haiku', gooseCapture: false };
+      const install = { status: 'waiting', selection: null, error: null, catalog: {
+        agents: [{ id: 'goose', label: 'Goose', hint: 'MCP search', detected: true }],
+        skills: [{ id: 'how-it-works', label: 'How it works', description: 'Understand how claude-mem remembers your work.', required: true }],
+        defaults, reinstall: false, emailEnabled: true, gooseCaptureInstalled: false } };
+      window.installs = [];
+      createRoot(host).render(<div className="cmem-setup"><main className="setup-main step-install"><InstallScreen install={install} onInstall={async (selection) => { window.installs.push(selection); }} onContinue={() => {}} /></main></div>);
+    };
     window.mountInstall = () => {
       const host = document.createElement('div');
       host.id = 'install-fixture';
@@ -803,6 +816,28 @@ async function toFinishSetup(page: SetupWalk) {
   });
   expect(seen.profileWithin).toEqual({ kept: SETUP_DSH_PROFILE_MAX_CHARACTERS, line: null, role: null, size: null });
   expect(seen.profileCut).toEqual({ kept: SETUP_DSH_PROFILE_MAX_CHARACTERS, line: `Only the first ${SETUP_DSH_PROFILE_MAX_CHARACTERS} characters are kept.`, role: 'status', size: 15 });
+}, 60_000);
+
+(chromeExecutablePath ? it : it.skip)('Goose session capture stays off until the install page asks for it', async () => {
+  await withSetupPage('', { width: 390, height: 844, phone: true }, async (page) => {
+    await page.browser.evaluate('window.mountGooseInstall()');
+    await page.until(`!!document.querySelector('#goose-install-fixture input[type=checkbox]')`, 'the Goose capture choice');
+    const capture = '#goose-install-fixture label.install-host input[type=checkbox]';
+    expect(await page.browser.evaluate(`document.querySelector('#goose-install-fixture').textContent`)).toContain('Record Goose sessions');
+    expect(await page.browser.evaluate(`document.querySelector(${JSON.stringify(capture)}).checked`)).toBe(false);
+    expect(await page.browser.evaluate(`document.querySelector(${JSON.stringify(capture)}).closest('label').getBoundingClientRect().height`)).toBeGreaterThanOrEqual(44);
+    const submit = () => page.browser.evaluate(`document.querySelector('#goose-install-fixture button[type=submit]').click()`);
+    await submit();
+    await page.until('window.installs.length === 1', 'the search-only Goose choice');
+    expect(await page.browser.evaluate('window.installs[0].gooseCapture')).toBe(false);
+    await page.browser.evaluate('window.mountGooseInstall()');
+    await page.until(`document.querySelectorAll('#goose-install-fixture').length === 1 && !!document.querySelector(${JSON.stringify(capture)})`, 'a fresh Goose install form');
+    await page.browser.evaluate(`document.querySelector(${JSON.stringify(capture)}).click()`);
+    await page.browser.settle();
+    await submit();
+    await page.until('window.installs.length === 1', 'the opted-in Goose choice');
+    expect(await page.browser.evaluate('window.installs[0].gooseCapture')).toBe(true);
+  });
 }, 60_000);
 
 (chromeExecutablePath ? it : it.skip)('the GUI submits installation preferences without asking for the terminal signup', async () => {

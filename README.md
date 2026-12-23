@@ -141,7 +141,7 @@
 npx claude-mem install
 ```
 
-The installer finds the agents on your machine and asks which ones to set up. Then just start working: observations stream in from your first prompt, and your second session in a project opens with memory from the first. (Copilot CLI, Goose, Roo Code, Warp, Zed and Amp get memory search only, so their sessions don't add to it.)
+The installer finds the agents on your machine and asks which ones to set up. Then just start working: observations stream in from your first prompt, and your second session in a project opens with memory from the first. (Copilot CLI, Roo Code, Warp, Zed and Amp get memory search only, so their sessions don't add to it. Goose search is the default; recording Goose sessions is a separate opt-in.)
 
 Keep your memories on this computer, or [try Cloud Sync free for 30 days](https://cmem.ai/cloud-sync) to sync them across devices and see them in your private Work View. Your first trial needs no card. Add one later if you choose to continue at $12/month. Cloud Sync uses your current memory provider.
 

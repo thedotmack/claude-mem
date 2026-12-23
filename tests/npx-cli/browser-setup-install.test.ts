@@ -48,6 +48,7 @@ process.env.DO_NOT_TRACK = '1';
 // CI hides the optional email question; these cases play a person at a terminal.
 delete process.env.CI;
 delete process.env.CLAUDE_MEM_ONLINE_OPTIN;
+delete process.env.GOOSE_PATH_ROOT;
 const signupUrl = 'https://signup.example.test/waitlist';
 process.env.CLAUDE_MEM_SIGNUP_URL = signupUrl;
 for (const key of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_MEM_PROVIDER', 'CLAUDE_MEM_OPENROUTER_API_KEY']) delete process.env[key];
@@ -790,6 +791,22 @@ describe('update keeps completed setup and asks only for missing requirements', 
     expect(offeredTasks.some(title => title.startsWith('Codex'))).toBe(true);
     expect(questions).not.toContain('Which agents do you use?');
     expect(JSON.parse(readFileSync(statePath, 'utf8'))).toEqual(state);
+  });
+
+  it('refreshes an existing Goose capture plugin that a direct install did not save', async () => {
+    const plugin = join(hostHome, '.agents', 'plugins', 'claude-mem');
+    mkdirSync(join(plugin, 'scripts'), { recursive: true });
+    mkdirSync(join(plugin, '.plugin'), { recursive: true });
+    writeFileSync(join(plugin, 'scripts', 'hook-bridge.py'), '# fixture\n');
+    writeFileSync(join(plugin, '.plugin', 'plugin.json'), JSON.stringify({ name: 'claude-mem' }));
+    provision({ CLAUDE_MEM_PROVIDER: 'claude' });
+    try {
+      await runInstallCommand({ update: true });
+      expectPureUpdate();
+      expect(offeredTasks).toContain('Goose: installing session capture');
+    } finally {
+      rmSync(join(hostHome, '.agents'), { recursive: true, force: true });
+    }
   });
 
   it('asks only for the missing Gemini key and keeps the rest of the configuration', async () => {

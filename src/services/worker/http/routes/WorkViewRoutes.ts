@@ -371,6 +371,7 @@ const setupInstallSelectionBody = z.object({
   emailProvided: z.boolean().optional(),
   claudeModel: z.string().trim().min(1).max(200).optional(),
   dshProfile: z.string().trim().min(1).max(SETUP_DSH_PROFILE_MAX_CHARACTERS).optional(),
+  gooseCapture: z.boolean().optional(),
 }).strict();
 const setupInstallCatalogBody = z.object({
   agents: z.array(z.object({ id: setupInstallId, label: z.string().max(200), hint: z.string().max(1000), detected: z.boolean() }).strict()).min(1).max(40),
@@ -381,6 +382,7 @@ const setupInstallCatalogBody = z.object({
   skillsLocked: z.boolean().optional(),
   emailEnabled: z.boolean().optional(),
   signupSaved: z.boolean().optional(),
+  gooseCaptureInstalled: z.boolean().optional(),
 }).strict();
 const setupInstallReportBody = z.object({
   status: z.enum(SETUP_INSTALL_STATUSES),

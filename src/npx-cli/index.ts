@@ -40,6 +40,7 @@ ${styleText('bold', 'Install Commands')} (no Bun required):
   User unavailable? Use --setup defer to leave their choices for the first visit to the web GUI.
   ${styleText('cyan', 'npx claude-mem install --setup browser|defer')}   Open web setup now, or save it for later (works from agent shells)
   ${styleText('cyan', 'npx claude-mem install --ide <id>')}   Install for specific IDE
+  ${styleText('cyan', 'npx claude-mem install --ide goose --capture')}   Record Goose sessions (search-only without --capture)
   ${styleText('cyan', 'npx claude-mem install --ide dsh --dsh-profile <name>')}   Install DeepSeek Harness (default profile: web)
   ${styleText('cyan', 'npx claude-mem install --provider claude|codex|gemini|openrouter|host')}   Set LLM provider explicitly. Without install flags, agent shells save setup for the web GUI. codex, gemini and openrouter need a cmem.ai sign-in in a browser; claude and host need no claude-mem account
   ${styleText('cyan', 'npx claude-mem install --model <id>')}   Set Claude or Codex model (when provider=claude|codex)
@@ -146,6 +147,7 @@ function parseInstallOptions(argv: string[]): InstallOptions {
       setup: { type: 'string' },
       'server-url': { type: 'string' },
       'dsh-profile': { type: 'string' },
+      capture: { type: 'boolean' },
       ref: { type: 'string' },
       'no-auto-start': { type: 'boolean' },
       'disable-auto-memory': { type: 'boolean' },
@@ -175,6 +177,10 @@ function parseInstallOptions(argv: string[]): InstallOptions {
     process.exit(1);
   }
   const ide = flag('ide');
+  if (values.capture === true && ide !== 'goose') {
+    console.error('--capture records Goose sessions. Use it with --ide goose.');
+    process.exit(1);
+  }
   let resolvedProvider = provider as InstallOptions['provider'];
   // Non-TTY grok-bot: CMEM Pro is the user default. The 'cmem' sentinel is
   // prompt-only (install.ts maps it to openrouter + cmem-observer + OAuth).
@@ -199,6 +205,7 @@ function parseInstallOptions(argv: string[]): InstallOptions {
     setup: setup as InstallOptions['setup'],
     serverUrl: flag('server-url'),
     dshProfile: flag('dsh-profile'),
+    gooseCapture: values.capture === true,
     webRef: parseWebRef(flag('ref')),
   };
 }
