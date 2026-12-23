@@ -1501,7 +1501,7 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
   },
   {
     name: 'repo_index_trace',
-    description: 'Opt-in one-shot structural trace for an enrolled local repository: returns current reviewed checkout decisions, ranked entry points (real code ahead of generated/fixture files), multi-hop import blast radius and dependencies, per-file staleness notices, and line-numbered snippets. Call first when exploring or assessing impact in an enrolled checkout; skip in unenrolled repos.',
+    description: 'Opt-in one-shot structural trace for an enrolled local repository: returns current reviewed checkout decisions, ranked entry points (real code ahead of generated/fixture files), multi-hop import blast radius and dependencies, per-file staleness notices, and line-numbered snippets. In an enrolled checkout, use this after any required memory search and before Grep/Glob/Read. Skip in unenrolled repos.',
     inputSchema: {
       type: 'object',
       properties: {
