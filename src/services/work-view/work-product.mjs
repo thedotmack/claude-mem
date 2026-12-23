@@ -400,14 +400,14 @@ function pullRequestFrom(command, response, out, { atEpoch, sourceRef, shell }) 
   // The command must run `gh pr create` itself. A command that only mentions
   // it (a search, a quoted string) made nothing — Claude Code's recorded
   // gitOperation.pr can name a PR merely printed by such a command.
-  if (!GH_PR_CREATE.test(command)) return [];
+  const creationStart = command.search(GH_PR_CREATE);
+  if (creationStart < 0) return [];
   // For a branch that has a pull request, gh fails and names that one.
   const printed = out.match(/(?<!already exists:\r?\n)^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/m)?.[0];
   const url = safeWebUrl(response?.gitOperation?.pr?.url ?? printed);
   if (!url) return [];
   // An earlier `gh issue create --title …` in the same command names the issue.
-  const creation = command.replace(/^[\s\S]*?(?=\bpr\s+create\b)/, '');
-  return [{ kind: 'pull-request', title: short(pullRequestTitle(creation, shell)) ?? `PR #${url.split('/').at(-1)}`, url, atEpoch, sourceRef }];
+  return [{ kind: 'pull-request', title: short(pullRequestTitle(command.slice(creationStart), shell)) ?? `PR #${url.split('/').at(-1)}`, url, atEpoch, sourceRef }];
 }
 
 /** Both GitHub creation protocols return a persisted identity and browser URL;
