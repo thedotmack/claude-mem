@@ -487,6 +487,11 @@ describe('setup state endpoints', () => {
     // A 'running' record left by a worker process that is gone.
     status = { state: 'running', pid: 2 ** 22 + 12345 };
     expect((await state()).backgroundWorkRunning).toEqual([]);
+    // PID 1 belongs to another user (signal 0 gives EPERM), so its run is live. Windows has no PID 1.
+    if (process.platform !== 'win32') {
+      status = { state: 'running', pid: 1 };
+      expect((await state()).backgroundWorkRunning).toEqual(['extraction']);
+    }
     status = { state: 'ok', pid: process.pid };
     expect((await state()).backgroundWorkRunning).toEqual([]);
   });
