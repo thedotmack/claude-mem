@@ -311,6 +311,16 @@ export const ALLOWED_PROPERTY_KEYS: Set<string> = new Set([
   'setting',
   'worker_reachable',
   'access',
+  // top_of_mind_asked: how many top-of-mind lines one prompt was shown (0-3)
+  // and which wait band the question fell in. Counts only; never the prompt,
+  // a rule or tool, an item id, or a project.
+  'shown_count',
+  'wait_under_1s',
+  'wait_1_to_2s',
+  'wait_2_to_3s',
+  'wait_3_to_5s',
+  'wait_5_to_10s',
+  'wait_10s_plus',
 ]);
 
 const MAX_STRING_LENGTH = 200;
