@@ -24,9 +24,9 @@ npx claude-mem teambrain join '<invite-link>'
 
 Sign in and approve the device. The command then opens **TeamBrain sharing** in
 the local viewer, where you choose which folders and connected apps your team
-gets. Your team gets nothing from this computer until you save that page. Over
-SSH, or on a machine with no browser, the command asks the same questions in
-the terminal.
+gets, and whether claude-mem adds context to those folders automatically. Your
+team gets nothing from this computer until you save that page. Over SSH, or on
+a machine with no browser, the command asks the same questions in the terminal.
 
 The command keeps your observer and provider settings. It does not switch an
 install that already syncs as a different account.
@@ -75,6 +75,25 @@ Limits:
 - If you joined before app choices existed, nothing changes until you save this
   page or choose apps in the terminal. Until then, every app used in a shared
   folder is part of it.
+
+## Add context to shared folders
+
+For each folder you share, the sharing page (or the terminal, right after you
+choose the folders) asks two questions:
+
+- **Team brief:** start agent sessions in that folder with what your teammates
+  shared about it. It is on unless you turn it off. Folders you never answered
+  for keep getting the brief.
+- **CLAUDE.md files:** keep a `CLAUDE.md` of recent work in the folder's
+  subfolders, updated as you work. See [Folder Context Files](/usage/folder-context).
+  It is off unless you turn it on, and it never writes the top folder of a git
+  repository, where your own `CLAUDE.md` lives.
+
+The answers are saved on this computer only, in `~/.claude-mem/settings.json`,
+when sharing is saved. They take effect from the next session and the next
+saved observation, with no restart. `npx claude-mem teambrain status` lists
+the folders whose answers differ from these defaults. Joining with `--share`
+or `--share-all` asks nothing, so those folders keep the defaults.
 
 ## Understand the shared board
 

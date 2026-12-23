@@ -1321,4 +1321,11 @@ export const myworkJa: Record<string, string> = {
   'Account address not known': 'アカウントのアドレスは不明',
   'Shared folder': '共有フォルダー',
   'Not a shared folder': '共有していないフォルダー',
+  'Context added automatically': '自動で追加するコンテキスト',
+  'For each folder you share, choose whether its agent sessions start with the team brief, and whether claude-mem keeps a CLAUDE.md of recent work in its subfolders. These choices apply to this computer only.': '共有する各フォルダーについて、エージェントのセッションをチームの概要から始めるか、claude-mem がサブフォルダーに最近の作業の CLAUDE.md を置くかを選びます。この選択はこの端末にだけ適用されます。',
+  'CLAUDE.md files are on for every folder in your settings.': '設定で、すべてのフォルダーの CLAUDE.md ファイルがオンになっています。',
+  'Team brief': 'チームの概要',
+  'Start sessions in {folder} with the team brief': '{folder} のセッションをチームの概要から始める',
+  'CLAUDE.md files': 'CLAUDE.md ファイル',
+  'Keep CLAUDE.md files of recent work in {folder}': '{folder} に最近の作業の CLAUDE.md ファイルを置く',
 };

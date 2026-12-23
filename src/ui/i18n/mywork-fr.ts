@@ -1356,4 +1356,11 @@ export const myworkFr: Record<string, string> = {
   "Account address not known": "Adresse du compte inconnue",
   "Shared folder": "Dossier partagé",
   "Not a shared folder": "Dossier non partagé",
+  "Context added automatically": "Contexte ajouté automatiquement",
+  "For each folder you share, choose whether its agent sessions start with the team brief, and whether claude-mem keeps a CLAUDE.md of recent work in its subfolders. These choices apply to this computer only.": "Pour chaque dossier partagé, choisissez si ses sessions d’agent commencent par le résumé de l’équipe, et si claude-mem tient un CLAUDE.md du travail récent dans ses sous-dossiers. Ces choix ne s’appliquent qu’à cet ordinateur.",
+  "CLAUDE.md files are on for every folder in your settings.": "Les fichiers CLAUDE.md sont activés pour tous les dossiers dans vos réglages.",
+  "Team brief": "Résumé de l’équipe",
+  "Start sessions in {folder} with the team brief": "Commencer les sessions dans {folder} par le résumé de l’équipe",
+  "CLAUDE.md files": "Fichiers CLAUDE.md",
+  "Keep CLAUDE.md files of recent work in {folder}": "Tenir des fichiers CLAUDE.md du travail récent dans {folder}",
 };
