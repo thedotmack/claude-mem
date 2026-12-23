@@ -130,6 +130,14 @@ describe('POST /api/top-of-mind/mark and GET /api/top-of-mind', () => {
     expect(text).toStartWith('Top of mind, highest first:\n1. [tool] Images: use the saved image credentials');
   });
 
+  it('says an item turned back on is back, not a repeat', async () => {
+    await post('/api/top-of-mind/mark', { observation: ids[0], kind: 'rule', text: 'A rule' });
+    await post('/api/top-of-mind/mark', { observation: ids[0], kind: 'rule', text: 'A rule', status: 'off', format: 'text' });
+    const back = await post('/api/top-of-mind/mark', { observation: ids[0], kind: 'rule', text: 'A rule', format: 'text' });
+    expect(await back.text()).toStartWith('Back in top of mind: [rule] A rule');
+    expect(readTopOfMind(store.db, 'device-a').events).toEqual([]);
+  });
+
   it('refuses a bad mark without writing', async () => {
     expect((await post('/api/top-of-mind/mark', { observation: 999_999, kind: 'rule', text: 'x' })).status).toBe(400);
     expect((await post('/api/top-of-mind/mark', { observation: ids[0], kind: 'habit', text: 'x' })).status).toBe(400);

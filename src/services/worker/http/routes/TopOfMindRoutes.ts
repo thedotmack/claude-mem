@@ -18,7 +18,7 @@ import { logger } from '../../../../utils/logger.js';
 import type { SessionStore } from '../../../sqlite/SessionStore.js';
 import {
   TOP_OF_MIND_KINDS, TOP_OF_MIND_MARK_EVENTS, TOP_OF_MIND_SET_BY, TOP_OF_MIND_STATUSES,
-  appendTopOfMindEvents, formatTopOfMindListing, markTopOfMind, rankTopOfMind, readTopOfMind,
+  appendTopOfMindEventsWithoutWaiting, formatTopOfMindListing, markTopOfMind, rankTopOfMind, readTopOfMindForRanking,
   type RankedTopOfMindItem, type TopOfMindStore,
 } from '../../../top-of-mind/top-of-mind.js';
 import {
@@ -91,7 +91,7 @@ export class TopOfMindRoutes extends BaseRouteHandler {
 
   private ranked(now = Date.now()): RankedTopOfMindItem[] {
     const store = this.store();
-    const { items, events } = readTopOfMind(store.db, store.getLocalSyncDeviceId());
+    const { items, events } = readTopOfMindForRanking(store.db, store.getLocalSyncDeviceId());
     return rankTopOfMind(items, events, now);
   }
 
@@ -138,7 +138,8 @@ export class TopOfMindRoutes extends BaseRouteHandler {
     if (matches.length === 0) return { ...nothing, asked: true };
     try {
       const readId = randomUUID();
-      appendTopOfMindEvents(this.store(), matches.map((match, position) => ({
+      // Optional rows: never wait for another process's lock past the prompt's budget.
+      appendTopOfMindEventsWithoutWaiting(this.store(), matches.map((match, position) => ({
         itemId: match.item.itemId, event: 'shown' as const,
         context: { readId, position, contentSessionId: body.contentSessionId, sourceProject: body.project, platformSource: body.platformSource, agentId: body.agentId },
       })));
@@ -196,7 +197,8 @@ export class TopOfMindRoutes extends BaseRouteHandler {
     if (body.format === 'text') {
       const what = result.item.status === 'off' ? 'Taken out of top of mind'
         : result.created ? 'Marked as top of mind'
-        : result.event === 'correction' ? 'Recorded a correction for' : 'Recorded a repeat of';
+        : result.event === 'correction' ? 'Recorded a correction for'
+        : result.event === 'repeat' ? 'Recorded a repeat of' : 'Back in top of mind';
       res.type('text/plain').send(`${what}: [${result.item.kind}] ${result.item.text} (item ${result.item.itemId}, ${result.item.observation}).`);
       return;
     }

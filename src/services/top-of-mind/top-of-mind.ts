@@ -182,6 +182,16 @@ function parseEvent(fields: WorkStateFields): TopOfMindEvent | null {
  * writing device, then its rowid, the order every device folds in.
  */
 export function readTopOfMind(db: Database, localDeviceId = ''): { items: TopOfMindItem[]; events: TopOfMindEvent[] } {
+  const events: TopOfMindEvent[] = [];
+  for (const entry of getWorkStateEntries(db, [TOP_OF_MIND_PROJECT], TOP_OF_MIND_EVENTS_LIST, localDeviceId)) {
+    const parsed = parseEvent(entry.fields);
+    if (parsed) events.push(parsed);
+  }
+  return { items: readTopOfMindItems(db, localDeviceId), events };
+}
+
+/** Every marker: the latest row per item_id, by write order, with the first row's marking time. */
+export function readTopOfMindItems(db: Database, localDeviceId = ''): TopOfMindItem[] {
   const items = new Map<string, TopOfMindItem>();
   for (const entry of getWorkStateEntries(db, [TOP_OF_MIND_PROJECT], TOP_OF_MIND_ITEMS_LIST, localDeviceId)) {
     const parsed = parseItem(entry.fields);
@@ -189,12 +199,34 @@ export function readTopOfMind(db: Database, localDeviceId = ''): { items: TopOfM
     const first = items.get(parsed.itemId)?.firstMarkedAtEpoch ?? parsed.markedAtEpoch;
     items.set(parsed.itemId, { ...parsed, firstMarkedAtEpoch: first });
   }
+  return [...items.values()];
+}
+
+/** The events that move a score; `shown` rows, which grow with every prompt, stay in SQLite. */
+const SCORING_EVENTS = TOP_OF_MIND_EVENTS.filter(event => EVENT_WEIGHT[event] !== 0);
+
+/**
+ * What the ranking needs: every marker, and only the events that move a
+ * score. The timeline keeps every row; this read leaves the `shown` rows in
+ * SQLite so the per-prompt check does not grow with lifetime prompt traffic.
+ * Order does not matter for a score, so the events are read without sorting.
+ */
+export function readTopOfMindForRanking(db: Database, localDeviceId = ''): { items: TopOfMindItem[]; events: TopOfMindEvent[] } {
+  const rows = db.prepare(`
+    SELECT fields FROM work_state_entries
+    WHERE project COLLATE NOCASE = ? AND list_name = ? AND json_valid(fields)
+      AND json_extract(fields, '$.event') IN (SELECT value FROM json_each(?))
+  `).all(TOP_OF_MIND_PROJECT, TOP_OF_MIND_EVENTS_LIST, JSON.stringify(SCORING_EVENTS)) as Array<{ fields: string }>;
   const events: TopOfMindEvent[] = [];
-  for (const entry of getWorkStateEntries(db, [TOP_OF_MIND_PROJECT], TOP_OF_MIND_EVENTS_LIST, localDeviceId)) {
-    const parsed = parseEvent(entry.fields);
-    if (parsed) events.push(parsed);
+  for (const row of rows) {
+    try {
+      const parsed = parseEvent(JSON.parse(row.fields) as WorkStateFields);
+      if (parsed) events.push(parsed);
+    } catch {
+      // [ANTI-PATTERN IGNORED]: json_valid already passed; an unreadable row counts for nothing, as in the fold.
+    }
   }
-  return { items: [...items.values()], events };
+  return { items: readTopOfMindItems(db, localDeviceId), events };
 }
 
 const ageWeight = (nowEpoch: number, atEpoch: number): number =>
@@ -229,16 +261,21 @@ export function rankTopOfMind(
   nowEpoch: number,
   limit = TOP_OF_MIND_MAX_ITEMS,
 ): RankedTopOfMindItem[] {
+  // One pass over the events, grouped by item, so scoring is not items × events.
+  const byItem = new Map<string, TopOfMindEvent[]>();
   const newestPositive = new Map<string, number>();
   for (const item of items) newestPositive.set(item.itemId, item.firstMarkedAtEpoch);
   for (const event of events) {
+    if (EVENT_WEIGHT[event.event] === 0) continue;
+    const group = byItem.get(event.itemId);
+    if (group) group.push(event); else byItem.set(event.itemId, [event]);
     if (EVENT_WEIGHT[event.event] !== 1) continue;
     const seen = newestPositive.get(event.itemId);
     if (seen !== undefined && event.atEpoch > seen) newestPositive.set(event.itemId, event.atEpoch);
   }
   return items
     .filter(item => item.status === 'on')
-    .map(item => ({ ...item, score: topOfMindScore(item, events, nowEpoch) }))
+    .map(item => ({ ...item, score: topOfMindScore(item, byItem.get(item.itemId) ?? [], nowEpoch) }))
     .filter(item => item.score > 0)
     .sort((a, b) => b.score - a.score
       || (newestPositive.get(b.itemId) ?? 0) - (newestPositive.get(a.itemId) ?? 0)
@@ -351,7 +388,7 @@ export function markTopOfMind(store: TopOfMindStore, input: TopOfMindMarkInput, 
   const line = topOfMindLine(input.text ?? '');
   if (!line) return { ok: false, error: 'text must say the rule, or what the tool is for, in one line.' };
   const itemId = topOfMindItemId(input.kind, resolved.docId);
-  const { items } = readTopOfMind(store.db, store.getLocalSyncDeviceId());
+  const items = readTopOfMindItems(store.db, store.getLocalSyncDeviceId());
   const existing = items.find(item => item.itemId === itemId) ?? null;
   const status = input.status ?? 'on';
   const skill = input.skill === undefined ? existing?.skill ?? null : nullable(input.skill, TOP_OF_MIND_SKILL_MAX_CHARS);
@@ -402,7 +439,7 @@ export function recordTopOfMindOpens(
 ): number {
   if (opened.length === 0) return 0;
   const deviceId = store.getLocalSyncDeviceId();
-  const { items } = readTopOfMind(store.db, deviceId);
+  const items = readTopOfMindItems(store.db, deviceId);
   const marked = new Map<string, string[]>();
   for (const item of items) {
     if (item.status !== 'on') continue;
@@ -416,13 +453,25 @@ export function recordTopOfMindOpens(
       events.push({ itemId, event: 'open', context: { ...context, position } });
     }
   });
+  return appendTopOfMindEventsWithoutWaiting(store, events, context.atEpoch ?? Date.now());
+}
+
+/**
+ * Append events in one transaction that never waits for a lock: like the open
+ * count (SessionStore.recordObservationAccess), a busy database throws at once
+ * and the caller drops these optional rows, so a prompt or a read is never
+ * held by another process's write. The busy timeout is restored after.
+ */
+export function appendTopOfMindEventsWithoutWaiting(
+  store: TopOfMindStore,
+  events: Array<{ itemId: string; event: TopOfMindEventKind; context?: TopOfMindEventContext }>,
+  atEpoch = Date.now(),
+): number {
   if (events.length === 0) return 0;
-  // Like the open count (SessionStore.recordObservationAccess), never wait for
-  // a lock: a busy database throws at once and the caller drops this record.
   const previous = (store.db.query('PRAGMA busy_timeout').get() as { timeout: number } | null)?.timeout;
   store.db.run('PRAGMA busy_timeout = 0');
   try {
-    return store.db.transaction(() => appendTopOfMindEvents(store, events, context.atEpoch ?? Date.now())).immediate();
+    return store.db.transaction(() => appendTopOfMindEvents(store, events, atEpoch)).immediate();
   } finally {
     if (typeof previous === 'number' && Number.isSafeInteger(previous) && previous >= 0) store.db.run(`PRAGMA busy_timeout = ${previous}`);
   }

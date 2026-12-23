@@ -5,7 +5,7 @@ import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { stableDocumentId } from '../../../src/services/sync/CanonicalContent.js';
 import {
   TOP_OF_MIND_EVENTS_LIST, TOP_OF_MIND_ITEMS_LIST, TOP_OF_MIND_PROJECT,
-  appendTopOfMindEvents, markTopOfMind, observationDocIdForLocalId, rankTopOfMind, readTopOfMind,
+  appendTopOfMindEvents, markTopOfMind, observationDocIdForLocalId, rankTopOfMind, readTopOfMind, readTopOfMindForRanking,
   recordTopOfMindOpens, topOfMindItemId, topOfMindScore,
   type TopOfMindEvent, type TopOfMindItem,
 } from '../../../src/services/top-of-mind/top-of-mind.js';
@@ -182,6 +182,18 @@ describe('top of mind rows', () => {
       event: 'open', itemId: topOfMindItemId('rule', stableDocumentId('observation', 'device-a', String(observationIds[0]))),
       readId: 'read-1', position: 2, contentSessionId: 'session-1', sourceProject: 'proj', platformSource: 'claude', agentId: 'agent-1', atEpoch: NOW,
     });
+  });
+
+  it('ranks from the events that move a score, leaving shown rows on the timeline only', () => {
+    const marked = markTopOfMind(store, { observation: observationIds[0], kind: 'rule', text: 'A rule' }, NOW - 4 * DAY);
+    if (!marked.ok) throw new Error('mark failed');
+    appendTopOfMindEvents(store, [
+      { itemId: marked.item.itemId, event: 'shown' }, { itemId: marked.item.itemId, event: 'open' }, { itemId: marked.item.itemId, event: 'shown' },
+    ], NOW - DAY);
+    expect(readTopOfMind(store.db, 'device-a').events.map(e => e.event)).toEqual(['shown', 'open', 'shown']);
+    const forRanking = readTopOfMindForRanking(store.db, 'device-a');
+    expect(forRanking.events.map(e => e.event)).toEqual(['open']);
+    expect(rankTopOfMind(forRanking.items, forRanking.events, NOW)[0].score).toBeCloseTo(1.5, 12);
   });
 
   it('keeps its rows out of to-do lists, My Work items, SessionStart and work_state_write', () => {
