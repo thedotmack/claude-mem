@@ -36,6 +36,10 @@ export function getObservationsByFilePath(
         // Read resolves away ./, but captured tool evidence keeps it verbatim.
         // Only relative paths have this equivalent current-directory spelling.
         if (forward && !/^(\/|[A-Za-z]:|~\/)/.test(forward)) forms.push(`./${forward}`);
+        // Hosts disagree on the drive letter's case (VS Code records `c:\\…`).
+        if (/^[A-Za-z]:/.test(forward)) {
+          forms.push(forward[0].toUpperCase() + forward.slice(1), forward[0].toLowerCase() + forward.slice(1));
+        }
         return literalBackslashes ? forms : forms.flatMap(form => [form, form.replaceAll('/', '\\')]);
       }))
   );
