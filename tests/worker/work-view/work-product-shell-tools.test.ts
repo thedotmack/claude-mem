@@ -121,6 +121,7 @@ test('commits, pushes and pull requests count inside then/else/do and behind tim
     'if ! git diff --cached --quiet; then git commit -m "fix login"; fi',
     'if git diff --cached --quiet; then echo clean; else git commit -m "fix login"; fi',
     'for d in a b; do git -C "$d" commit -m "fix login"; done',
+    'if test -f ready\nthen git commit -m "fix login"\nfi',
     'timeout 60 git commit -m "fix login"',
     'git add . && HUSKY=0 timeout -k 5 2m git commit -m "fix login"',
     'time git commit -m "fix login"',
@@ -143,7 +144,12 @@ test('a push inside a shell block that printed nothing is not credited', () => {
   expect(pushed('if test -f ready; then git push -q origin fix/login; fi')).toEqual([]);
   expect(pushed('if test -f ready\nthen\n  git push -q origin fix/login\nfi')).toEqual([]);
   expect(pushed('for r in a b; do git push -q origin fix/login; done')).toEqual([]);
+  expect(pushed('if test -f ready\nthen git push -q origin fix/login\nfi')).toEqual([]);
+  expect(pushed('if test -f a; then echo a; elif test -f b; then git push -q origin fix/login; fi')).toEqual([]);
   expect(pushed('if test -f ready; then echo ok; fi; git push -q origin fix/login')).toEqual(['fix/login']);
+  expect(pushed('if test -f a; then echo a; elif test -f b; then echo b; fi; git push -q origin fix/login')).toEqual(['fix/login']);
+  // A line of a commit message is not a shell keyword.
+  expect(pushed('git commit -qm "fix login\n\ndo not cache the token" && git push -q origin fix/login')).toEqual(['fix/login']);
 });
 
 test('a pull request title is not read from a variable set for the command', () => {

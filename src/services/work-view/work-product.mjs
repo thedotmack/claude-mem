@@ -121,7 +121,7 @@ const GIT_GLOBAL_OPTION = String.raw`(?:-[Cc]\s+${GIT_OPTION_VALUE}|--no-pager|-
 // `HUSKY=0 git commit`, `env GIT_AUTHOR_DATE="…" git commit`: variables set for this one command.
 const COMMAND_ENV = String.raw`(?:env\s+)?(?:[A-Za-z_]\w*=(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s\S]|[^\s"'\\;&|()])*\s+)*`;
 // `; then git commit`, `; do git push`, `timeout 60 git push`: the command still runs git itself.
-const COMMAND_START = String.raw`(?:^|[;&|({\n]|;\s*(?:then|else|do)\s)\s*${COMMAND_ENV}`
+const COMMAND_START = String.raw`(?:^|[;&|({\n]|[;\n]\s*(?:then|else|do)\s)\s*${COMMAND_ENV}`
   + String.raw`(?:(?:time|timeout(?:\s+(?:-[ks]\s+[^\s-]\S*|-(?![ks]\s)\S+))*\s+[\d.]+[smhd]?)\s+)?`;
 const GIT_PREFIX = String.raw`${COMMAND_START}(?:rtk\s+)?(?:\/usr\/bin\/)?git(?:\s+${GIT_GLOBAL_OPTION})*\s+`;
 const gitPattern = (subcommand, flags = '') => new RegExp(GIT_PREFIX + subcommand, flags);
@@ -240,6 +240,20 @@ function commitsFrom(command, response, out) {
   return [...unique.values()];
 }
 
+// Quoted text is skipped: a commit message may have a line that starts with "do".
+const SHELL_BLOCK_WORD = /"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s\S]|[;\n][ \t]*(then|do|elif|fi|done)\b/g;
+
+/** Whether the command text ends inside an open `then` or `do` block. */
+function endsInsideShellBlock(text) {
+  let depth = 0;
+  for (const [, word] of text.matchAll(SHELL_BLOCK_WORD)) {
+    if (word === 'then' || word === 'do') depth++;
+    // `elif` ends the branch before it; its own `then` opens the next one.
+    else if (word) depth = Math.max(0, depth - 1);
+  }
+  return depth > 0;
+}
+
 // The remote and destination branches named in each `git push` command.
 function pushTargets(command) {
   const word = String.raw`(?:[^\s"'<>;&|()]+|"[^"]*"|'[^']*')+`;
@@ -251,8 +265,7 @@ function pushTargets(command) {
   return [...command.matchAll(pattern)].map(({ 0: push, 1: args, index: start }) => {
     const before = command.slice(0, start + 1);
     const through = command.slice(0, start + push.length);
-    const inBlock = before.split('{').length > before.split('}').length
-      || through.split(/[;\n][ \t]*(?:then|do)\s/).length > through.split(/[;\n][ \t]*(?:fi|done)\b/).length;
+    const inBlock = before.split('{').length > before.split('}').length || endsInsideShellBlock(through);
     const shellTokens = args.match(new RegExp(`${redirection}|${word}`, 'g')) ?? [];
     const tokens = [];
     for (let index = 0; index < shellTokens.length; index++) {
