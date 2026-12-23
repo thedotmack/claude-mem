@@ -4,6 +4,46 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [17.19.0] - 2026-12-23
+
+### Your secrets stay out of memory
+
+- **Recognized secrets are now redacted by default.** API keys, tokens and private keys that claude-mem recognizes are removed before notes and logs are written. To go back, set `CLAUDE_MEM_REDACT_ENABLED` to `false`. (#7650 by @DeryFerd)
+- Commands that print a bare credential, such as reading a Kubernetes secret, have their output left out of memory. (#7698 by @vinirib)
+- Pages from other local sites can no longer read My Work, setup or TeamBrain data from the worker. (#7638 by @DeryFerd, #7670 by @dark13b)
+
+### Codex settings are safe during install
+
+- Installing claude-mem for Codex no longer deletes unrelated settings that sit below the old `mcp-search` server in `config.toml`. (#7710 by @MaxUaLLM)
+- Settings written as dotted keys or inline tables, such as `features = { web = true }`, are updated in place. Before, the install could leave a `config.toml` that Codex could not read. (#7711 by @MaxUaLLM)
+
+### Search finds the current answer
+
+- When a decision has changed over time, a relevance search shows the current choice first. Asking what came before it shows the earlier one first. (#7703 by @ajsai47)
+- A search that finds nothing now tries the topic words and their other forms. (#7694 by @ajsai47)
+- Upper and lower case match in every alphabet, so `école` finds `ÉCOLE` and `привет` finds `Привет`. (#7684 by @vinirib)
+- Searching inside long histories is faster when no note contains every word. (#7632 by @wzxsdf)
+
+### TeamBrain
+
+- `npx claude-mem teambrain backfill` copies recent notes from the projects you share to your team. Once you have chosen which connected apps to include, it goes back only as far as that choice, using the choices saved on that computer. (#6690 by @ajsai47, #7333 by @Screddyice)
+
+### New, off by default
+
+- **Local repository index.** `npx claude-mem repo-index setup` indexes a checkout on your computer, so prompts can point to the right files and show decisions you have reviewed. (#7672, #7695, #7697, #7702 by @ajsai47)
+
+### Also fixed
+
+- My Work on Windows shows commits, branches and pull requests made through PowerShell. (#7707 by @tanmaythanvi)
+- Windows settings files saved with a byte-order mark are read correctly. (#7663, #7666 by @fazal-bhinder)
+- Windows project paths get the right project name on Mac and Linux workers. (by @xixi-box)
+- A to-do can be closed by its ID, and closing a name that was never on the list is refused instead of leaving the original open. (#7689 by @LuckVd)
+- Notes that differ only by a minus sign or a long option, such as `-1` and `1`, are no longer merged. (#7685 by @Afloat16)
+- Reasoning that ends with only a closing think tag is removed for OpenAI-compatible providers. (#7705 by @ajvikram)
+- The updater keeps its repair notice while Claude still loads an incomplete plugin. (#7626 by @ajsai47)
+- The Grok Bot script runs on Windows and from folders with spaces. (#7636 by @Aashutosh-Mahajan)
+- Wrapped reminders are easier to read and stop once you choose the X thread. (#7614, #7644 by @ajsai47)
+
 ## [17.18.1] - 2026-12-21
 
 ### Memory capture reliability
