@@ -222,6 +222,8 @@ describe('POST /api/top-of-mind/ask', () => {
     for (let i = 0; i < 50 && !signals[0]?.aborted; i++) await Bun.sleep(10);
     expect(signals[0]?.aborted).toBe(true);
     release();
+    // The abandoned request reports its telemetry on a later turn of the loop: let it, or the next test counts it.
+    for (let turn = 0; turn < 2; turn++) await new Promise(resolve => setImmediate(resolve));
   });
 });
 
