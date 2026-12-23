@@ -649,7 +649,8 @@ function removeJsoncMember(text: string, objStart: number, objEnd: number, key: 
     const lineStart = text.lastIndexOf('\n', member.keyStart - 1) + 1;
     const start = /^\s*$/.test(text.slice(lineStart, member.keyStart)) ? lineStart : member.keyStart;
     let end = member.commaAfter + 1;
-    if (text[end] === '\n') end++;
+    if (text[end] === '\r' && text[end + 1] === '\n') end += 2;
+    else if (text[end] === '\n') end++;
     return text.slice(0, start) + text.slice(end);
   }
   if (index > 0) {
@@ -659,7 +660,13 @@ function removeJsoncMember(text: string, objStart: number, objEnd: number, key: 
     // with the member, or the file is left with `,,` and no longer parses.
     const keepUntil = endOfSameLineComments(text, members[index - 1].commaAfter + 1, member.keyStart);
     const afterMember = member.commaAfter === -1 ? member.valueEnd : member.commaAfter + 1;
-    return text.slice(0, keepUntil) + text.slice(afterMember);
+    // A `//` comment kept after the previous member runs to the end of its line,
+    // so a comment that followed this member needs a line of its own.
+    const kept = text.slice(members[index - 1].commaAfter + 1, keepUntil).replace(/\/\*[\s\S]*?\*\//g, '');
+    const ownLine = kept.includes('//') && /^[ \t]*\//.test(text.slice(afterMember))
+      ? (text[keepUntil] === '\r' ? '\r\n' : '\n') + jsoncLineIndent(text, member.keyStart)
+      : '';
+    return text.slice(0, keepUntil) + ownLine + text.slice(afterMember);
   }
   // Only member: take its line too, plus the newline after its value —
   // and the comma after it when there is one, or the file is left with
@@ -668,8 +675,9 @@ function removeJsoncMember(text: string, objStart: number, objEnd: number, key: 
   const start = /^\s*$/.test(text.slice(lineStart, member.keyStart)) ? lineStart : member.keyStart;
   let end = member.commaAfter === -1 ? member.valueEnd : member.commaAfter + 1;
   const after = skipJsoncTrivia(text, end, label);
-  if (text[after] === '}' && text.slice(end, after).includes('\n')) {
-    end = text.indexOf('\n', end) + 1;
+  const eol = /^[ \t]*\r?\n/.exec(text.slice(end, after));
+  if (text[after] === '}' && eol) {
+    end += eol[0].length;
   }
   return text.slice(0, start) + text.slice(end);
 }

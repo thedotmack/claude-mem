@@ -187,6 +187,19 @@ describe('Amp MCP config', () => {
     expect(readConfig(configPath)).toEqual({ 'amp.mcpServers': {} });
   });
 
+  it('uninstall of an only claude-mem entry in JSONC preserves a trailing multiline block comment', () => {
+    const jsoncPath = path.join(path.dirname(configPath), 'settings.jsonc');
+    mkdirSync(path.dirname(jsoncPath), { recursive: true });
+    const entry = JSON.stringify({ command: process.execPath, args: [serverPath] });
+    const original = `{\n  "amp.mcpServers": {\n    "claude-mem": ${entry} /* disabled:\n    "other": {}\n    */\n  }\n}\n`;
+    writeFileSync(jsoncPath, original);
+
+    expect(uninstall().exitCode).toBe(0);
+    const after = readFileSync(jsoncPath, 'utf-8');
+    expect(after).toContain('/* disabled:\n    "other": {}\n    */');
+    expect(parseJsonc(after)).toEqual({ 'amp.mcpServers': {} });
+  });
+
   it('uninstall leaves a claude-mem entry it did not write alone', () => {
     // A user-owned server that happens to share the name: its args do not
     // end in mcp-server.cjs, so it is not ours to remove.
