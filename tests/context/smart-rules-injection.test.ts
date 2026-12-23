@@ -246,6 +246,9 @@ describe('checkout and file selection', () => {
     expect(ids('edit src/ui/nav/style.css')).toEqual([]);
     expect(ids('edit src/ui/style.css')).toEqual(['ui']);
     expect(ids('src/ui/card.tsx:12:8: error: missing return type')).toEqual(['ui']);
+    expect(ids('Can you fix src/ui/card.tsx?')).toEqual(['ui']);
+    expect(ids('What broke in src/ui/card.tsx?!')).toEqual(['ui']);
+    expect(ids('Look at src/ui/card.tsx…')).toEqual(['ui']);
     expect(ids('edit src/ui/a.tsx', ['/repo/docs/guide.md'])).toEqual(['docs']);
     expect(ids('continue', ['src\\ui\\a.tsx'])).toEqual(['ui']);
     expect(ids('', ['docs/usage.md'])).toEqual(['docs']);
