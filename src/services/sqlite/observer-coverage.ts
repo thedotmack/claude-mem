@@ -34,6 +34,7 @@ import { LIVE_OBSERVER_MAX_AGE_MS } from '../../shared/observer-work-policy.js';
 import { normalizePlatformSource, DEFAULT_PLATFORM_SOURCE } from '../../shared/platform-source.js';
 import { isShellCommandSkipped } from '../../shared/shell-command-skip.js';
 import { shouldSkipAgentObservation } from '../../shared/should-skip-agent-observation.js';
+import { retainTextHeadTail } from '../../shared/text-truncation.js';
 import { logger } from '../../utils/logger.js';
 import { isProjectExcluded } from '../../utils/project-filter.js';
 
@@ -624,7 +625,7 @@ function truncateUtf8Bytes(text: string, maxBytes: number): string {
 
 function boundField(raw: string | null, maxChars: number): string | null {
   if (raw === null) return null;
-  return raw.length > maxChars ? raw.slice(0, maxChars) : raw;
+  return raw.length > maxChars ? retainTextHeadTail(raw, maxChars, 0).head : raw;
 }
 
 export function buildRecoveryManifest(
