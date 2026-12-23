@@ -55,6 +55,15 @@ test('native commits retain their products with paging, locking and repository-l
   } finally { rmSync(r.directory, { recursive: true, force: true }); }
 });
 
+test('a commit keeps its product when only part of a -c value is quoted', () => {
+  const out = '[main abc1234] Example subject\n 1 file changed';
+  for (const input of [
+    'git -c user.name="Fixture Author" -c user.email=a@example.test commit -m "Example subject"',
+    "git -c user.name='Fixture Author' commit -m 'Example subject'",
+    'git -C "$HOME"/checkout commit -m "Example subject"',
+  ]) expect(gitProductsFromCommand(input, {}, out), input).toMatchObject([{ kind: 'commit', sha: 'abc1234' }]);
+});
+
 test('quiet commits still use their own message when a global option precedes the command', () => {
   const r = repository();
   try {

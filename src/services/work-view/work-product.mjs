@@ -112,7 +112,8 @@ function urlsIn(value, found = []) {
 // command that only mentions it (a search, a quoted string) made nothing.
 // A block opens a statement too: Windows PowerShell has no `&&`, so a dependent
 // command runs as `git add .; if ($?) { git commit -m "…" }`.
-const GIT_OPTION_VALUE = String.raw`(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|[^\s"';&|()]+)`;
+// A shell word may be quoted in part: `-c user.name="A B"`.
+const GIT_OPTION_VALUE = String.raw`(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|[^\s"';&|()])+`;
 const GIT_GLOBAL_OPTION = String.raw`(?:-[Cc]\s+${GIT_OPTION_VALUE}|--no-pager|-P|--no-optional-locks`
   + String.raw`|--(?:git-dir|work-tree)(?:=|\s+)${GIT_OPTION_VALUE}`
   // A shell may quote the entire --option=value word when a path has spaces.
