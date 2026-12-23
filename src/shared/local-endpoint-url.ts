@@ -22,6 +22,10 @@ export function isLocalEndpointUrl(rawUrl: string): boolean {
   const bare = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
   if (bare === 'localhost' || bare.endsWith('.localhost') || bare.endsWith('.local')) return true;
   if (bare === '::1' || bare === '0.0.0.0' || bare === '::') return true;
+  // Only an IPv4 literal can be a private address. A public DNS name that
+  // merely starts like one (10.example.com, 192.168.example.com) resolves
+  // wherever its owner points it, so it is remote.
+  if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(bare)) return false;
   if (/^127\./.test(bare)) return true;
   if (/^10\./.test(bare)) return true;
   if (/^192\.168\./.test(bare)) return true;

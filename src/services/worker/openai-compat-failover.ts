@@ -74,6 +74,10 @@ function isLocalFallbackUrl(rawUrl: string): boolean {
     const host = new URL(rawUrl).hostname.toLowerCase();
     if (host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]') return true;
     if (host.endsWith('.local')) return true;
+    // Only an IPv4 literal can be a private address; a public DNS name that
+    // merely starts like one (10.example.com) is remote. Mirrors
+    // isLocalEndpointUrl in shared/local-endpoint-url.ts.
+    if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) return false;
     if (/^10\./.test(host) || /^192\.168\./.test(host)) return true;
     const m = /^172\.(\d+)\./.exec(host);
     if (m) {

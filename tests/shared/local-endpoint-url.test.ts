@@ -27,6 +27,12 @@ describe('isLocalEndpointUrl', () => {
       'http://172.15.0.1/v1',
       'http://172.32.0.1/v1',
       'https://localhost.evil.example/v1',
+      // Public DNS names that merely start like a private IPv4 address.
+      'http://10.example.com/v1',
+      'http://127.example.com/v1',
+      'http://192.168.example.com/v1',
+      'http://172.16.example.com/v1',
+      'http://10.0.0.5.example.com/v1',
       'not-a-url',
       '',
     ];
