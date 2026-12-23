@@ -14,6 +14,7 @@ import { isMyRulesList } from '../../../work-view/my-rules.mjs';
 import { isForeignBrowserRead, isForeignLoopbackBrowserWrite } from './SettingsRoutes.js';
 import { isMyFocusList } from '../../../work-view/my-focus.mjs';
 import { isOwnerGoalsList } from '../../../work-view/owner-goals.mjs';
+import { isTopOfMindList } from '../../../work-view/top-of-mind-lists.mjs';
 import {
   isWorkStateFields,
   isWorkStateFieldValueMap,
@@ -98,6 +99,11 @@ export class WorkStateRoutes extends BaseRouteHandler {
     // My Focus rows are the owner's areas and placements; only the origin-checked /api/work-view/focus handler writes them.
     if (isMyFocusList(list)) {
       res.status(403).send(`Not saved: "${list}" is written only from My Focus in the claude-mem viewer.`);
+      return;
+    }
+    // Top-of-mind rows are markers and their timeline, kept in their own project; only /api/top-of-mind writes them.
+    if (isTopOfMindList(list)) {
+      res.status(403).send(`Not saved: "${list}" is written only by the top_of_mind_mark tool.`);
       return;
     }
 
