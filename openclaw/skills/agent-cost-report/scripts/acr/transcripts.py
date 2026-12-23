@@ -123,7 +123,10 @@ def collect_codex(s, e, session=None, pattern=CODEX_GLOB):
                 p = d.get("payload") or {}
                 if d.get("type") == "turn_context": model = p.get("model", model)
                 if p.get("type") == "token_count" and p.get("info"):
-                    t = ts(d["timestamp"]); u = p["info"].get("total_token_usage") or {}
+                    u = p["info"].get("total_token_usage")
+                    # An event without cumulative usage is not a counter reset.
+                    if not isinstance(u, dict) or not any(k in u for k in prev): continue
+                    t = ts(d["timestamp"])
                     cur = {k: int(u.get(k, 0) or 0) for k in prev}
                     delta = {k: max(cur[k] - prev[k], 0) for k in prev}; prev = cur       # cumulative counter: growth since the last event
                     if not any(delta.values()) or (s is not None and not (s <= t < e)): continue
