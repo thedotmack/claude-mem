@@ -46,6 +46,7 @@ export interface SessionSummaryRecord {
   learned: string | null;
   completed: string | null;
   next_steps: string | null;
+  branch: string | null;
   created_at: string;
   created_at_epoch: number;
   prompt_number?: number;
