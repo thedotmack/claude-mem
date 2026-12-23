@@ -180,6 +180,22 @@ test('a push that is only written down is not credited', () => {
   expect(pushed('docker exec app run "cd app; git push origin fix/login"', PUSHED)).toEqual(['fix/login']);
 });
 
+test('written text follows the command that receives it', () => {
+  const pushed = (command: string) => productsFromToolUse({
+    id: 1, tool_name: 'Bash', tool_input: JSON.stringify({ command }), tool_response: JSON.stringify({ stdout: '', stderr: '' }), created_at_epoch: 1,
+  }).filter(({ kind }) => kind === 'branch').map(({ branch }) => branch);
+  // A shell name that echo only prints, and an escaped substitution, are text.
+  expect(pushed('echo bash "npm test && git push origin fix/login" >> NOTES.md')).toEqual([]);
+  expect(pushed('echo "run \\$(git push origin fix/login)" >> NOTES.md')).toEqual([]);
+  // Nested substitutions and an unquoted heredoc's substitutions run.
+  expect(pushed('result="$(cd $(git rev-parse --show-toplevel) && git push -q origin fix/login 2>&1)"')).toEqual(['fix/login']);
+  expect(pushed('cat > NOTES.md <<EOF\n$(git push -q origin fix/login)\nEOF')).toEqual(['fix/login']);
+  expect(pushed("cat > NOTES.md <<'EOF'\n$(git push -q origin fix/login)\nEOF")).toEqual([]);
+  // The rest of a heredoc's first line is shell, so its `fi` closes the block.
+  expect(pushed('if true; then cat > notes.md <<EOF; fi\nnotes\nEOF\ngit push -q origin fix/login')).toEqual(['fix/login']);
+  expect(pushed('cat > notes.md <<EOF; echo "git push origin fix/login"\nnotes\nEOF')).toEqual([]);
+});
+
 test('a pull request title is not read from a variable set for the command', () => {
   const [product] = productsFromToolUse({
     id: 1, tool_name: 'Bash', tool_input: JSON.stringify({ command: `PR_BODY='Explain --title parsing' gh pr create --title "Fix login"` }),
