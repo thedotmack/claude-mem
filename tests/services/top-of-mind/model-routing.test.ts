@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { formatTopOfMindMatches } from '../../../src/services/top-of-mind/ask.js';
-import { askTopOfMindModel, topOfMindProvider } from '../../../src/services/top-of-mind/model.js';
+import { askClaudeOneShot, askTopOfMindModel, topOfMindProvider } from '../../../src/services/top-of-mind/model.js';
 import { resetQuotaFallbackStateForTesting } from '../../../src/services/worker/provider-dispatch.js';
 import { recordQuotaExhausted, resetQuotaCooldownsForTesting } from '../../../src/shared/quota-cooldown.js';
 
@@ -53,6 +53,38 @@ describe('which provider answers the top-of-mind question', () => {
     expect(await askTopOfMindModel('question', 5_000, { platformSource: 'codex' })).toBeNull();
     expect(requested).toEqual([]);
     expect(topOfMindProvider({ platformSource: 'claude' })).toBe('claude');
+  });
+
+  it('returns null on API refusal and forwards caller abort signals to the upstream fetch', async () => {
+    globalThis.fetch = (async () => new Response('upstream failure', { status: 500 })) as unknown as typeof fetch;
+    expect(await askTopOfMindModel('question', 5_000, { platformSource: 'codex' })).toBeNull();
+
+    const preAborted = new AbortController();
+    preAborted.abort();
+    let fetchCalls = 0;
+    globalThis.fetch = (async () => {
+      fetchCalls++;
+      return Response.json({ choices: [{ message: { content: '{"matches":[]}' }, finish_reason: 'stop' }] });
+    }) as unknown as typeof fetch;
+    expect(await askTopOfMindModel('question', 5_000, { platformSource: 'codex' }, preAborted.signal)).toBeNull();
+    expect(await askClaudeOneShot('question', 5_000, 'claude-haiku-4-5', undefined, preAborted.signal)).toBeNull();
+    expect(fetchCalls).toBe(0);
+
+    let capturedSignal: AbortSignal | undefined;
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      capturedSignal = init?.signal ?? undefined;
+      return new Promise<Response>((_resolve, reject) => {
+        capturedSignal?.addEventListener('abort', () => reject(capturedSignal?.reason ?? new Error('aborted')), { once: true });
+      });
+    }) as unknown as typeof fetch;
+    const liveAbort = new AbortController();
+    const pending = askTopOfMindModel('question', 5_000, { platformSource: 'codex' }, liveAbort.signal);
+    for (let i = 0; i < 50 && !capturedSignal; i++) await Bun.sleep(5);
+    expect(capturedSignal).toBeDefined();
+    expect(capturedSignal?.aborted).toBe(false);
+    liveAbort.abort(new Error('client gone'));
+    expect(await pending).toBeNull();
+    expect(capturedSignal?.aborted).toBe(true);
   });
 });
 
