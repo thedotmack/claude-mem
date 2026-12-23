@@ -1,7 +1,9 @@
 import { configureToolUseIndex, configureToolUseIndexAsync, searchToolUses, emptyDeepResult, toolUseIndexStatus, type ToolUseIndexStatus, type DeepSearchResult } from './tool-use-search.js';
 import { UNSEGMENTED_SCRIPT, MAX_SUBSTRING_TERMS, buildFTSMatchQuery, buildSubstringClause, substringTerms, viewerRecordIdText } from './search-query.js';
 import {
-  SEARCH_STOP_WORDS, computeWorkspaceCommonTokens, conceptSiblings, foldDiacritics, queryTopicTerms, stemLookupPrefix, stemToken, tokenizeTopicTerms,
+  SEARCH_STOP_WORDS, computeWorkspaceCommonTokens, conceptSiblings, countMatchedTopicTerms,
+  foldDiacritics, isPriorDecisionQuery, queryTopicTerms, reorderDecisionChains,
+  stemLookupPrefix, stemToken, tokenizeTopicTerms,
 } from './hybrid-keyword-recall.js';
 import {
   ensureMemorySubstringIndex, indexedMemorySubstringClause, memorySubstringMatch,
@@ -996,16 +998,35 @@ export class SessionSearch {
         };
       }
 
-      let rows: Array<ObservationSearchResult & { metadata?: unknown }>;
+      const isRelevance = orderBy === 'relevance';
+
+      let exactRows: Array<ObservationSearchResult & { metadata?: unknown }> | null;
       try {
-        rows = this.db.prepare(sql).all(...params, limit, offset) as Array<ObservationSearchResult & { metadata?: unknown }>;
+        if (isRelevance) {
+          exactRows = this.queryWithDecisionChainOrdering<ObservationSearchResult & { metadata?: unknown }>(
+            sql,
+            params,
+            limit,
+            offset,
+            headRows => reorderDecisionChains(
+              headRows.map(row => ({ row, score: 1 })),
+              query,
+              { isExactMatch: true },
+            ).map(entry => entry.row),
+          );
+        } else {
+          const rows = this.db.prepare(sql).all(...params, limit, offset) as Array<ObservationSearchResult & { metadata?: unknown }>;
+          exactRows = (rows.length > 0 || (offset > 0 && this.db.prepare(sql).all(...params, 1, 0).length > 0))
+            ? rows
+            : null;
+        }
       } catch (error) {
         logger.warn('DB', 'FTS5 observation search failed', {}, error instanceof Error ? error : undefined);
         throw error;
       }
       // An empty page past the end of real FTS matches stays empty.
-      if (rows.length > 0 || (offset > 0 && this.db.prepare(sql).all(...params, 1, 0).length > 0)) {
-        return { rows: rows.map(row => SessionSearch.projectObservationRow(row)), widened: false };
+      if (exactRows !== null) {
+        return { rows: exactRows.map(row => SessionSearch.projectObservationRow(row)), widened: false };
       }
       // No FTS match at all. unicode61 folds a Latin run glued to ideographs (`payload优先使用LLM`)
       // into one token that no FTS term can reach, so answer by substring, the same way queries in
@@ -1016,9 +1037,11 @@ export class SessionSearch {
       }
       // No row holds every term, as a token or as a substring: widen to the query's topic words, ranked by bm25.
       // A query with no topic word (all stopwords) keeps the plain any-term form.
-      const topicTokens = this.queryTopicTokens(query, filters);
+      const { topicTokens, workspaceWords } = this.queryTopicContext(query, filters);
       const widenedRows = topicTokens.length > 0
-        ? this.searchObservationTopics<ObservationSearchResult & { metadata?: unknown }>(sql, query, topicTokens, params, limit, offset)
+        ? this.searchObservationTopics<ObservationSearchResult & { metadata?: unknown }>(
+            sql, query, topicTokens, workspaceWords, params, limit, offset, isRelevance,
+          )
         : this.searchFtsAnyTerm<ObservationSearchResult & { metadata?: unknown }>(sql, query, params, limit, offset, 'observations_fts');
       if (widenedRows) {
         return { rows: widenedRows.map(row => SessionSearch.projectObservationRow(row)), widened: true };
@@ -1202,10 +1225,15 @@ export class SessionSearch {
    * The query's words minus stopwords, and minus words that name the project or fill half its notes. When only
    * those are left, they are the topic. Empty when every word is a stopword.
    */
-  private queryTopicTokens(query: string, filters: SearchFilters): string[] {
+  private queryTopicContext(query: string, filters: SearchFilters): {
+    topicTokens: string[];
+    workspaceWords: Set<string>;
+  } {
     const contentTokens = queryTopicTerms(query);
     const projectKeys = scopedProjects(filters);
-    if (contentTokens.length === 0 || projectKeys.length === 0) return contentTokens;
+    if (contentTokens.length === 0 || projectKeys.length === 0) {
+      return { topicTokens: contentTokens, workspaceWords: new Set() };
+    }
     const scopeParams: any[] = [];
     const scopeClause = this.buildFilterClause(filters, scopeParams, 'o');
     // 200 notes are enough to spot a word in half of them; no ORDER BY, so a large store is never sorted for it.
@@ -1217,7 +1245,44 @@ export class SessionSearch {
       const words = tokenizeTopicTerms(token);
       return words.length === 0 || words.some(word => !workspaceWords.has(word));
     });
-    return topics.length > 0 ? topics : contentTokens;
+    return { topicTokens: topics.length > 0 ? topics : contentTokens, workspaceWords };
+  }
+
+  private static readonly DECISION_CHAIN_REORDER_WINDOW = 200;
+
+  /**
+   * Run an FTS relevance query using a fixed DECISION_CHAIN_REORDER_WINDOW head window so
+   * pagination across any page size (including pages crossing or past row 200) is deterministic
+   * with zero missed or duplicated rows. Returns null when the query matches nothing.
+   */
+  private queryWithDecisionChainOrdering<T extends ObservationSearchResult & { metadata?: unknown }>(
+    sql: string,
+    queryParams: readonly any[],
+    limit: number,
+    offset: number,
+    reorder: (rows: T[]) => T[],
+  ): T[] | null {
+    const start = Math.max(0, offset);
+    const take = Math.max(0, limit);
+    const windowSize = SessionSearch.DECISION_CHAIN_REORDER_WINDOW;
+
+    if (start >= windowSize) {
+      const tailRows = this.db.prepare(sql).all(...queryParams, take, start) as T[];
+      if (tailRows.length > 0 || this.db.prepare(sql).all(...queryParams, 1, 0).length > 0) {
+        return tailRows;
+      }
+      return null;
+    }
+
+    // One statement reads the window and whatever the page needs past it, so a note saved meanwhile
+    // cannot shift a row between two reads and repeat or drop it within the page.
+    const end = start + take;
+    const rows = this.db.prepare(sql).all(...queryParams, Math.max(windowSize, end), 0) as T[];
+    if (rows.length === 0) return null;
+
+    const head = rows.slice(0, windowSize);
+    const orderedHead = head.length > 1 ? reorder(head) : head;
+    return [...orderedHead, ...rows.slice(windowSize)].slice(start, end);
   }
 
   /**
@@ -1226,8 +1291,15 @@ export class SessionSearch {
    * SQLite ranks, filters and pages the exact matches and no note is read to be rejected. Two topic words stay a
    * keyword query (#4130). Null when nothing matches.
    */
-  private searchObservationTopics<T>(
-    sql: string, query: string, topicTokens: string[], params: any[], limit: number, offset: number,
+  private searchObservationTopics<T extends ObservationSearchResult & { metadata?: unknown }>(
+    sql: string,
+    query: string,
+    topicTokens: string[],
+    workspaceWords: ReadonlySet<string>,
+    params: any[],
+    limit: number,
+    offset: number,
+    isRelevance: boolean,
   ): T[] | null {
     const queryTokens = (query.match(/\S+/g) ?? []).filter(token => /[\p{L}\p{N}]/u.test(token));
     if (queryTokens.length === 2 && topicTokens.length === 2) return null;
@@ -1246,6 +1318,21 @@ export class SessionSearch {
         .slice(0, SessionSearch.ANY_TERM_MEDIUM_PROMPT_CAP);
       if (kept.length === 0) continue;
       const topicParams = [kept.map(term => `"${term.replace(/"/g, '""')}"`).join(' OR '), ...params.slice(1)];
+      if (isRelevance) {
+        const reordered = this.queryWithDecisionChainOrdering<T>(
+          sql,
+          topicParams,
+          limit,
+          offset,
+          headRows => reorderDecisionChains(
+            headRows.map(row => ({ row, score: countMatchedTopicTerms(row, topicTokens) })),
+            query,
+            { isExactMatch: false, qTopicToks: topicTokens, wsCommon: workspaceWords },
+          ).map(entry => entry.row),
+        );
+        if (reordered !== null) return reordered;
+        continue;
+      }
       const rows = this.db.prepare(sql).all(...topicParams, limit, offset) as T[];
       if (rows.length > 0 || (offset > 0 && this.db.prepare(sql).all(...topicParams, 1, 0).length > 0)) {
         return rows;
@@ -1259,15 +1346,44 @@ export class SessionSearch {
     const length = [...query].length;
     if (!docFrequency) return topicTokens.slice(0, SessionSearch.ANY_TERM_LONG_PROMPT_CAP);
     if (length < SessionSearch.ANY_TERM_SHORT_PROMPT_CHARS) {
-      return SessionSearch.pickRareTokens(topicTokens, docFrequency, SessionSearch.ANY_TERM_SHORT_PROMPT_CAP);
+      const picked = SessionSearch.pickRareTokens(topicTokens, docFrequency, SessionSearch.ANY_TERM_SHORT_PROMPT_CAP);
+      return this.retainPriorDecisionSubjectTokens(query, topicTokens, picked, docFrequency, SessionSearch.ANY_TERM_SHORT_PROMPT_CAP);
     }
     if (length < SessionSearch.ANY_TERM_MEDIUM_PROMPT_CHARS) {
-      return SessionSearch.pickRareTokens(topicTokens, docFrequency, SessionSearch.ANY_TERM_MEDIUM_PROMPT_CAP);
+      const picked = SessionSearch.pickRareTokens(topicTokens, docFrequency, SessionSearch.ANY_TERM_MEDIUM_PROMPT_CAP);
+      return this.retainPriorDecisionSubjectTokens(query, topicTokens, picked, docFrequency, SessionSearch.ANY_TERM_MEDIUM_PROMPT_CAP);
     }
     const words = this.indexedQueryWords(query);
     return words === null
       ? topicTokens.slice(0, SessionSearch.ANY_TERM_LONG_PROMPT_CAP)
       : SessionSearch.pickRareWords(words.filter(word => !SEARCH_STOP_WORDS.has(word)), docFrequency);
+  }
+
+  private retainPriorDecisionSubjectTokens(
+    query: string,
+    topicTokens: readonly string[],
+    picked: readonly string[],
+    docFrequency: DocFrequency,
+    cap: number,
+  ): string[] {
+    if (!isPriorDecisionQuery(query) || picked.length >= cap || picked.length >= topicTokens.length) {
+      return [...picked];
+    }
+    const result = [...picked];
+    const seen = new Set(result.map(t => t.toLowerCase()));
+    let budget = 0;
+    for (const tok of topicTokens) {
+      if (result.length >= cap) break;
+      const key = tok.toLowerCase();
+      if (seen.has(key)) continue;
+      const rows = SessionSearch.tokenRows(tok, docFrequency);
+      const cost = /[^\x00-\x7F]/.test(tok) ? docFrequency.total : rows;
+      if (budget + cost > SessionSearch.ANY_TERM_MATCHING_DOCUMENT_BUDGET) continue;
+      result.push(tok);
+      seen.add(key);
+      budget += cost;
+    }
+    return result;
   }
 
   /** Below the common-word share, or few enough rows to fit the candidate budget of a small store. */
