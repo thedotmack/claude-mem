@@ -112,6 +112,7 @@ def prepare(source, base, *, install=None, consent=None):
                         *deps,
                     ],
                     check=True,
+                    stdout=sys.stderr,
                     cwd=dest,
                 )
                 subprocess.run(

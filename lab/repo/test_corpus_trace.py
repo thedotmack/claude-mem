@@ -826,22 +826,26 @@ class CorpusTraceDecisionTests(unittest.TestCase):
         bad = workspace.enroll_request({"root": str(not_git), "recall": True, "watch": False})
         self.assertFalse(bad["ok"])
 
-        # Enroll first repository
-        first = workspace.enroll_request({"root": str(repo_a), "recall": True, "watch": False})
+        # Enroll first repository with recall=False, watch=False
+        first = workspace.enroll_request({"root": str(repo_a), "recall": False, "watch": False})
         self.assertTrue(first["ok"])
         self.assertEqual(first["folders"], [str(repo_a.resolve())])
+        self.assertFalse(first["recall"])
+        self.assertFalse(first["watch"])
         st1 = workspace.ui_state()
         self.assertTrue(st1["enabled"])
         self.assertIn("manage", st1["capabilities"])
         self.assertEqual([c["root"] for c in st1["checkouts"]], [str(repo_a.resolve())])
 
-        # Enrolling a second repository preserves the first
-        second = workspace.enroll_request({"root": str(repo_b), "recall": True, "watch": False})
+        # Enrolling a second repository preserves the first AND preserves existing recall/watch choices
+        second = workspace.enroll_request({"root": str(repo_b), "recall": True, "watch": True})
         self.assertTrue(second["ok"])
         self.assertEqual(
             second["folders"],
             [str(repo_a.resolve()), str(repo_b.resolve())],
         )
+        self.assertFalse(second["recall"])
+        self.assertFalse(second["watch"])
 
         # Unenrolling only repo_a drops repo_a and keeps repo_b active
         removed = workspace.unenroll_request({"root": str(repo_a)})

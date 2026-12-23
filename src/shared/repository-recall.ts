@@ -344,7 +344,7 @@ export async function filterRepoIndexCandidates(
           if (parsed && parsed.ok === true && Array.isArray(parsed.candidates)) {
             const alreadyCurrentIds = Array.isArray(parsed.alreadyCurrentIds)
               ? parsed.alreadyCurrentIds.filter((id: unknown): id is number => typeof id === 'number')
-              : [];
+              : undefined;
             return resolve({ ok: true, candidates: parsed.candidates, alreadyCurrentIds });
           }
           if (parsed && typeof parsed.error === 'string') {
@@ -393,7 +393,7 @@ export async function enrollRepoIndexRepo(
     try {
       const child = execFile(runner, ['repo-index', 'enroll', '--json-request'], {
         cwd: home,
-        timeout: runtime.needsRuntimeInstall ? 120_000 : 30_000,
+        timeout: runtime.needsRuntimeInstall ? 120_000 : 60_000,
         maxBuffer: 65536,
         killSignal: 'SIGKILL',
         env: sanitizeEnv({

@@ -291,8 +291,7 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           root: trimmed,
-          recall: state?.enabled ? state.recall : enrollRecall,
-          watch: state?.enabled ? state.watch : enrollWatch,
+          ...(!state?.enabled ? { recall: enrollRecall, watch: enrollWatch } : {}),
           confirmRuntimeInstall: state?.needsRuntimeInstall === true,
         }),
       });

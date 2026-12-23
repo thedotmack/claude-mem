@@ -1,7 +1,7 @@
 import express, { Request, Response } from 'express';
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative } from 'node:path';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { z } from 'zod';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { validateBody } from '../middleware/validateBody.js';
@@ -101,11 +101,6 @@ function isCheckoutExcluded(root: string, excluded: string): boolean {
   if (isProjectExcluded(root, excluded)) return true;
   const ctx = getProjectContext(root);
   return Boolean(ctx.primary && isProjectExcluded(ctx.primary, excluded));
-}
-
-function isInsideRoot(candidatePath: string, root: string): boolean {
-  const rel = relative(root, candidatePath);
-  return rel === '' || (rel !== '..' && !rel.startsWith('..') && !isAbsolute(rel));
 }
 
 function parseJsonStringList(raw: string | null | undefined): string[] {
@@ -490,22 +485,34 @@ export class RepoIndexRoutes extends BaseRouteHandler {
     }
     const homeDir = this.options.homeDir ?? homedir();
 
-    // Locate the matching local checkout: prefer enrolled checkouts matched by cwd or file path, then unique project match.
+    // Locate the matching local checkout:
+    // 1. Resolve any concrete recorded local Git checkout from session_cwd or absolute file paths FIRST,
+    //    so a decision from unenrolled clone B never falls back to enrolled clone A by shared project name.
     const hintPaths = [
       ...(row.session_cwd ? [row.session_cwd] : []),
       ...parseJsonStringList(row.files_modified),
       ...parseJsonStringList(row.files_read),
     ].filter(p => isAbsolute(p));
 
-    let targetRoot: string | null = null;
-    for (const co of stateResult.state.checkouts) {
-      const coReal = realpathOrSelf(co.root);
-      if (hintPaths.some(p => isInsideRoot(realpathOrSelf(p), coReal))) {
-        targetRoot = co.root;
+    let recordedRoot: string | null = null;
+    for (const hint of hintPaths) {
+      const found = findGitRootBounded(hint, homeDir);
+      if (found) {
+        recordedRoot = found;
         break;
       }
     }
-    if (!targetRoot) {
+
+    let targetRoot: string | null = null;
+    if (recordedRoot) {
+      const matched = stateResult.state.checkouts.find(
+        co => realpathOrSelf(co.root) === recordedRoot,
+      );
+      if (matched) {
+        targetRoot = matched.root;
+      }
+    } else {
+      // No concrete checkout path recorded on this observation: match a unique enrolled checkout for this project.
       const projectMatches = stateResult.state.checkouts.filter(co => {
         const ctx = getProjectContext(co.root);
         return [ctx.primary, ...ctx.allProjects].includes(row.project);
@@ -516,14 +523,7 @@ export class RepoIndexRoutes extends BaseRouteHandler {
     }
 
     if (!targetRoot) {
-      let candidateRoot: string | null = null;
-      for (const hint of hintPaths) {
-        const found = findGitRootBounded(hint, homeDir);
-        if (found) {
-          candidateRoot = found;
-          break;
-        }
-      }
+      let candidateRoot = recordedRoot;
       if (!candidateRoot && withCwd) {
         const projectCwds = db.prepare(`
           SELECT cwd FROM sdk_sessions
@@ -558,11 +558,15 @@ export class RepoIndexRoutes extends BaseRouteHandler {
         });
         return;
       }
+      // Preserve existing recall/watch settings if another repository is already enrolled;
+      // only apply defaults on a brand-new first enrollment.
+      const enrollRecall = stateResult.state.enabled ? undefined : (body.recall ?? true);
+      const enrollWatch = stateResult.state.enabled ? undefined : (body.watch ?? true);
       const enrolled = await enrollRepoIndexRepo(
         {
           root: candidateRoot,
-          recall: body.recall ?? true,
-          watch: body.watch ?? true,
+          ...(typeof enrollRecall === 'boolean' ? { recall: enrollRecall } : {}),
+          ...(typeof enrollWatch === 'boolean' ? { watch: enrollWatch } : {}),
           confirmRuntimeInstall: body.confirmRuntimeInstall,
         },
         this.options.homeDir,
@@ -614,6 +618,30 @@ export class RepoIndexRoutes extends BaseRouteHandler {
     }
     const candidate = filtered.candidates[0];
     if (!candidate) {
+      // Legacy `candidates`-capable runners omit `alreadyCurrentIds`; check visible decisions first
+      // and request a runtime upgrade if we cannot distinguish an already-pinned rule from unpinnable.
+      if (filtered.alreadyCurrentIds === undefined) {
+        const checkout = stateResult.state.checkouts.find(
+          co => realpathOrSelf(co.root) === realpathOrSelf(targetRoot),
+        );
+        const normalizedTitle = (row.title ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+        if (checkout?.decisions.some(
+          d => d.kind === 'decision'
+            && d.status === 'current'
+            && d.approach.replace(/\s+/g, ' ').trim().toLowerCase() === normalizedTitle,
+        )) {
+          res.json({ ok: true, alreadyPinned: true, root: targetRoot });
+          return;
+        }
+        if (checkout?.decisionsTruncated) {
+          res.json({
+            ok: false,
+            upgradeRequired: true,
+            error: 'Your local repository index runtime needs a quick refresh to check or pin this decision.',
+          });
+          return;
+        }
+      }
       res.json({
         ok: false,
         unpinnable: true,

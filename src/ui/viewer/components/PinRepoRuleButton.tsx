@@ -57,7 +57,7 @@ export function PinRepoRuleButton({ item }: { item: FeedItem }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           observationId: item.id,
-          ...(options?.enrollIfNeeded ? { enrollIfNeeded: true, recall: true, watch: true } : {}),
+          ...(options?.enrollIfNeeded ? { enrollIfNeeded: true } : {}),
           ...(options?.confirmRuntimeInstall ? { confirmRuntimeInstall: true } : {}),
         }),
       });

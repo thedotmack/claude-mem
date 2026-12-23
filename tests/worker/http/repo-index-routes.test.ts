@@ -808,6 +808,110 @@ describe.skipIf(process.platform === 'win32')('RepoIndexRoutes', () => {
         expect(unenrollBody.disabled).toBe(true);
         expect(existsSync(stateFile)).toBe(false);
       });
+
+      // Finding 2 & 6 regressions:
+      // - Unenrolled clone B sharing project name `repo-alpha` must ask to enroll B, never pin onto enrolled clone A.
+      // - Legacy `candidates` runner omitting `alreadyCurrentIds` still detects already-pinned decisions cleanly.
+      const cloneB = join(tmp, 'second-copy', 'repo-alpha');
+      mkdirSync(join(cloneB, '.git'), { recursive: true });
+      mkdirSync(join(cloneB, 'src'), { recursive: true });
+      writeFileSync(join(cloneB, 'src', 'ledger.ts'), 'export function settle() { return 2; }\n');
+      sqlite.prepare(
+        'INSERT INTO sdk_sessions (id, memory_session_id, project, cwd, started_at_epoch) VALUES (?, ?, ?, ?, ?)',
+      ).run(5, 'sess-b1', 'repo-alpha', cloneB, 1766303000);
+      sqlite.prepare(
+        'INSERT INTO observations (id, memory_session_id, project, type, title, subtitle, facts, files_modified, files_read, created_at_epoch) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      ).run(
+        503,
+        'sess-b1',
+        'repo-alpha',
+        'decision',
+        'Clone B specific ledger rule',
+        'Must target clone B only',
+        null,
+        JSON.stringify(['src/ledger.ts']),
+        null,
+        1766303100,
+      );
+
+      const legacyRunner = join(tmp, 'stub-legacy-cand.sh');
+      const legacyStateJson = JSON.stringify({
+        enabled: true,
+        folders: [repoAlpha],
+        recall: true,
+        paused: false,
+        watch: false,
+        watcherRunning: false,
+        capabilities: ['recall', 'trace', 'ui', 'candidates'],
+        checkouts: [{
+          root: repoAlpha,
+          name: 'repo-alpha',
+          fileCount: 1,
+          files: ['src/ledger.ts'],
+          decisionCount: 1,
+          decisionsTruncated: false,
+          decisions: [{
+            id: 1,
+            path: 'src/ledger.ts',
+            kind: 'decision',
+            approach: 'Store ledger totals in integer cents',
+            reason: 'Avoids floating point rounding drift',
+            evidence: 'Memory observation #501',
+            share: true,
+            date: '2026-12-22',
+            status: 'current',
+          }],
+        }],
+      });
+      // Legacy runner omits alreadyCurrentIds
+      const legacyEmptyFilterJson = JSON.stringify({ ok: true, candidates: [] });
+      writeFileSync(legacyRunner, [
+        '#!/bin/sh',
+        'if [ "$1" = repo-index ] && [ "$2" = state ]; then',
+        `  printf '%s' '${legacyStateJson.replace(/'/g, "'\\''")}'`,
+        '  exit 0',
+        'fi',
+        'if [ "$1" = repo-index ] && [ "$2" = filter-candidates ] && [ "$3" = --json-request ]; then',
+        '  IFS= read -r _payload || :',
+        `  printf '%s' '${legacyEmptyFilterJson.replace(/'/g, "'\\''")}'`,
+        '  exit 0',
+        'fi',
+        'exit 1',
+      ].join('\n'), { mode: 0o700 });
+      chmodSync(legacyRunner, 0o700);
+      writeFileSync(wsPath, JSON.stringify({
+        runner: legacyRunner,
+        folders: [repoAlpha],
+        recall: true,
+        watch: false,
+        capabilities: ['recall', 'trace', 'ui', 'candidates'],
+      }), { mode: 0o600 });
+      chmodSync(wsPath, 0o600);
+
+      await withApp({ homeDir, dbManager }, async (base) => {
+        // Clone B observation must NOT fall back to enrolled clone A by shared project name
+        const cloneBRes = await fetch(`${base}/api/repo-index/pin-observation`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: base },
+          body: JSON.stringify({ observationId: 503 }),
+        });
+        expect(cloneBRes.status).toBe(200);
+        const cloneBBody = await cloneBRes.json() as { ok: boolean; needsEnrollment?: boolean; repoRoot?: string };
+        expect(cloneBBody.ok).toBe(false);
+        expect(cloneBBody.needsEnrollment).toBe(true);
+        expect(cloneBBody.repoRoot).toBe(cloneB);
+
+        // Already-saved decision on legacy runner omitting alreadyCurrentIds reports alreadyPinned
+        const legacyPinnedRes = await fetch(`${base}/api/repo-index/pin-observation`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: base },
+          body: JSON.stringify({ observationId: 501 }),
+        });
+        expect(legacyPinnedRes.status).toBe(200);
+        const legacyPinned = await legacyPinnedRes.json() as { ok: boolean; alreadyPinned?: boolean };
+        expect(legacyPinned.ok).toBe(true);
+        expect(legacyPinned.alreadyPinned).toBe(true);
+      });
     } finally {
       if (prevLab === undefined) delete process.env.CLAUDE_MEM_REPO_LAB;
       else process.env.CLAUDE_MEM_REPO_LAB = prevLab;
