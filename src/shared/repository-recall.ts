@@ -395,7 +395,9 @@ export async function enrollRepoIndexRepo(
         cwd: home,
         timeout: runtime.needsRuntimeInstall ? 120_000 : 60_000,
         maxBuffer: 65536,
-        killSignal: 'SIGKILL',
+        // SIGKILL would leave a half-built runtime folder that blocks every later setup;
+        // runtime.py removes it on SIGTERM.
+        killSignal: runtime.needsRuntimeInstall ? 'SIGTERM' : 'SIGKILL',
         env: sanitizeEnv({
           ...process.env,
           HOME: home,
