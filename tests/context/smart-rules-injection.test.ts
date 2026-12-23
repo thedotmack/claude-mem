@@ -273,6 +273,12 @@ describe('checkout and file selection', () => {
     expect(selectMatchingRules([readme], 'edit [README.md].', options)).toEqual([readme]);
   });
 
+  it('drops a line range or a GitHub line anchor after the path', () => {
+    for (const lines of [':12-20', '#L12', '#L12-L20', '#L12-20', '#L12C3-L20C8']) {
+      expect(ids(`fix src/ui/card.tsx${lines}`), lines).toEqual(['ui']);
+    }
+  });
+
   it('finds every file, not only the first ones', () => {
     const files = Array.from({ length: 40 }, (_, index) => `src/other${index}.ts`);
     expect(ids('', [...files, 'docs/last.md'])).toEqual(['docs']);
