@@ -387,6 +387,7 @@ export function scheduleCloudSyncPanel(
   if (!existsSync(hookEntryPath)) return;
 
   try {
+    mkdirSync(dataDir, { recursive: true });
     const spawnImpl = deps.spawnImpl ?? spawn;
     const child = spawnImpl(
       process.execPath,
@@ -965,6 +966,7 @@ async function emitTelemetry(
 }
 
 function openCleanUrl(url: string, osPlatform: NodeJS.Platform, dataDir: string, env: NodeJS.ProcessEnv): void {
+  mkdirSync(dataDir, { recursive: true });
   const system = join(env.SystemRoot || 'C:\\Windows', 'System32');
   const executable = osPlatform === 'win32' ? join(system, 'rundll32.exe') : '/usr/bin/open';
   const args = osPlatform === 'win32' ? ['url.dll,FileProtocolHandler', url] : [url];
@@ -1103,6 +1105,8 @@ export async function runCloudSyncPanel(
       '-NoProfile',
       '-NonInteractive',
       '-STA',
+      '-ExecutionPolicy',
+      'Bypass',
       '-File',
       join(scriptsDir, 'windows-panel.ps1'),
       '-ConfirmStart',
@@ -1160,6 +1164,7 @@ export async function runCloudSyncPanel(
   };
 
   try {
+    mkdirSync(dataDir, { recursive: true });
     if (deps.showNative) {
       result = await deps.showNative(
         { executable, args, cwd: dataDir, requireStart: isWindows, payload },
@@ -1168,12 +1173,14 @@ export async function runCloudSyncPanel(
       );
     } else {
       result = await waitForNativePanel(
-        () =>
-          spawn(executable, args, {
+        () => {
+          mkdirSync(dataDir, { recursive: true });
+          return spawn(executable, args, {
             cwd: dataDir,
             windowsHide: true,
             stdio: [isWindows ? 'pipe' : 'ignore', 'pipe', 'ignore'],
-          }) as unknown as NativePanelProcess,
+          }) as unknown as NativePanelProcess;
+        },
         alive,
         onDisplayed,
         STARTUP_WATCHDOG_MS,

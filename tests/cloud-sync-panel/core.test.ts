@@ -559,6 +559,11 @@ describe('Copy, payload, Windows CLI args & pipe handshake', () => {
 
       expect(outcome).toBe('visible');
       expect(capturedRequireStart).toBe(true);
+      const execPolicyIdx = capturedArgs.indexOf('-ExecutionPolicy');
+      const fileIdx = capturedArgs.indexOf('-File');
+      expect(execPolicyIdx).toBeGreaterThanOrEqual(0);
+      expect(capturedArgs[execPolicyIdx + 1]).toBe('Bypass');
+      expect(fileIdx).toBeGreaterThan(execPolicyIdx + 1);
       expect(capturedArgs).toContain('-ConfirmStart');
       expect(capturedArgs).toContain('-Client');
       expect(capturedArgs).toContain('Codex');
