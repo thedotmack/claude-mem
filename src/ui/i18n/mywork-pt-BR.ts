@@ -1323,4 +1323,11 @@ export const myworkPtBr: Record<string, string> = {
   "Account address not known": "Endereço da conta desconhecido",
   "Shared folder": "Pasta compartilhada",
   "Not a shared folder": "Pasta não compartilhada",
+  "Context added automatically": "Contexto adicionado automaticamente",
+  "For each folder you share, choose whether its agent sessions start with the team brief, and whether claude-mem keeps a CLAUDE.md of recent work in its subfolders. These choices apply to this computer only.": "Para cada pasta que você compartilha, escolha se as sessões de agente nela começam com o resumo da equipe e se o claude-mem mantém um CLAUDE.md do trabalho recente nas subpastas. Essas escolhas valem só para este computador.",
+  "CLAUDE.md files are on for every folder in your settings.": "Os arquivos CLAUDE.md estão ativados para todas as pastas nas suas configurações.",
+  "Team brief": "Resumo da equipe",
+  "Start sessions in {folder} with the team brief": "Começar as sessões em {folder} com o resumo da equipe",
+  "CLAUDE.md files": "Arquivos CLAUDE.md",
+  "Keep CLAUDE.md files of recent work in {folder}": "Manter arquivos CLAUDE.md do trabalho recente em {folder}",
 };
