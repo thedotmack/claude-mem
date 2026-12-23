@@ -5,8 +5,8 @@
 // the one-time `only=top-of-mind` catch-up. Same behavior as cmem.ai.
 
 import { afterAll, describe, expect, it } from "bun:test";
-import { hasTopOfMindListsCapability, isTopOfMindOpBody, TOP_OF_MIND_HELD_BACK, TOP_OF_MIND_PROJECT } from "../src/store";
-import { authHeaders, observationOp, pushRequest, stopTrackedApps, trackedApp, uniqueUser, workStateOp } from "./helpers";
+import { hasTopOfMindListsCapability, TOP_OF_MIND_HELD_BACK, TOP_OF_MIND_PROJECT } from "../src/store";
+import { authHeaders, observationOp, pushRequest, stopTrackedApps, tombstoneOp, trackedApp, uniqueUser, waitUntil, workStateOp } from "./helpers";
 
 afterAll(stopTrackedApps);
 
@@ -65,7 +65,7 @@ describe("top-of-mind holdback", () => {
 			expect(standIn.operation_sha256).toBe("");
 		}
 		// Nothing of a top-of-mind row leaves the hub on this page.
-		expect(page.ops.some((op) => isTopOfMindOpBody(op.body))).toBe(false);
+		expect(page.ops.some((op) => op.body.includes(TOP_OF_MIND_PROJECT))).toBe(false);
 		expect(page.ops.find((op) => op.seq === "3")!.body).toBe(ops[2].body);
 		expect(page.ops.find((op) => op.seq === "1")!.body).toBe(ops[0].body);
 	});
@@ -103,6 +103,46 @@ describe("top-of-mind holdback", () => {
 		`;
 		expect(status.status).toBe(200);
 		expect(devices.map((row) => row.last_ack_seq)).toEqual(["0"]);
+	});
+
+	it("treats a tombstone of a top-of-mind row as top of mind, and no other tombstone", async () => {
+		const { app, userId } = await seededHub();
+		const tombstones = [await tombstoneOp("work_state", "10"), await tombstoneOp("work_state", "11")];
+		expect((await pushRequest(app, userId, "dev-a", tombstones)).status).toBe(200);
+
+		const older = await changes(app.url, userId, "since=5", "quarantine-unknown-kinds");
+		expect(older.page.ops.map((op) => [op.seq, op.held_back ?? null])).toEqual([["6", TOP_OF_MIND_HELD_BACK], ["7", null]]);
+		expect(older.page.ops[1].body).toBe(tombstones[1].body);
+
+		const catchUp = await changes(app.url, userId, "since=0&only=top-of-mind", "quarantine-unknown-kinds,top-of-mind-lists");
+		expect(catchUp.page.ops.map((op) => op.seq)).toEqual(["2", "4", "6"]);
+		expect(catchUp.page.ops[2].body).toBe(tombstones[0].body);
+	});
+
+	it("sends a socket only `advance` for a push that carries a top-of-mind row", async () => {
+		const { app } = await trackedApp();
+		const userId = uniqueUser();
+		const replica = new WebSocket(app.url.replace(/^http/, "ws") + "/v1/sync/ws", {
+			headers: { ...authHeaders(userId, "dev-b"), Upgrade: "websocket" },
+		});
+		const frames: Array<{ type: string; ops?: unknown[] }> = [];
+		replica.addEventListener("message", (event) => frames.push(JSON.parse(String(event.data))));
+		await new Promise<void>((resolve, reject) => {
+			replica.addEventListener("open", () => resolve());
+			replica.addEventListener("error", () => reject(new Error("ws failed")));
+		});
+		await waitUntil(async () => app.sockets.forUser(userId).length === 1, "socket registration");
+
+		expect((await pushRequest(app, userId, "dev-a", [await observationOp("1")])).status).toBe(200);
+		await waitUntil(async () => frames.length === 1, "plain op frame");
+		expect(frames[0].type).toBe("op");
+
+		const marker = await workStateOp("10", TOP_OF_MIND_PROJECT, "top-of-mind:items");
+		expect((await pushRequest(app, userId, "dev-a", [marker])).status).toBe(200);
+		await waitUntil(async () => frames.length === 2, "top-of-mind frame");
+		expect(frames[1]).toMatchObject({ type: "advance", head_seq: "2" });
+		expect(JSON.stringify(frames[1])).not.toContain(TOP_OF_MIND_PROJECT);
+		replica.close();
 	});
 
 	it("refuses an unknown only= value", async () => {

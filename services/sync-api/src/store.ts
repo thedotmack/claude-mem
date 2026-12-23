@@ -64,14 +64,14 @@ export function hasTopOfMindListsCapability(header: string | null): boolean {
 	return (header ?? "").split(",").some((value) => value.trim() === TOP_OF_MIND_LISTS_CAPABILITY);
 }
 
-/** A stored op body that is a top-of-mind work_state row. */
-export function isTopOfMindOpBody(body: string): boolean {
-	try {
-		const parsed = JSON.parse(body) as { kind?: unknown; payload?: { project?: unknown } | null } | null;
-		return parsed?.kind === "work_state" && parsed.payload?.project === TOP_OF_MIND_PROJECT;
-	} catch {
-		return false;
-	}
+/**
+ * A pushed op body that may be top of mind: a work_state row under that
+ * project, or a work_state tombstone (its payload is gone, so the project is
+ * not in the body). The socket fan-out sends only an `advance` for these.
+ */
+export function mayBeTopOfMindOpBody(body: string): boolean {
+	const parsed = parseOpBody(body);
+	return parsed?.kind === "work_state" && (parsed.deleted === true || parsed.payload?.project === TOP_OF_MIND_PROJECT);
 }
 const ADVANCE_MAX_OPS = 100;
 const ADVANCE_MAX_FRAME_BYTES = 262_144;
@@ -264,10 +264,23 @@ function toChange(row: {
 	};
 }
 
+/** The parts of a stored canonical body the top-of-mind holdback reads. */
+function parseOpBody(body: string): { kind?: unknown; deleted?: unknown; id?: unknown; payload?: { project?: unknown } | null } | null {
+	try {
+		const parsed = JSON.parse(body) as unknown;
+		return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as never : null;
+	} catch {
+		return null;
+	}
+}
+
+/** A page row, with whether it is top of mind (a tombstone counts when its entity was). */
+type ChangeRow = ChangeOp & { top_of_mind: boolean };
+
 function changesPage(
 	epoch: string,
 	headSeq: string,
-	rows: ChangeOp[],
+	rows: ChangeRow[],
 	limit: number,
 	topOfMind: TopOfMindPull = "include",
 ): ChangesResult {
@@ -277,7 +290,7 @@ function changesPage(
 		protocol_version: 2 as const,
 		epoch,
 		// Same seqs, head and `more` either way, so the cursor moves as usual.
-		ops: page.map((row) => topOfMind === "hold" && isTopOfMindOpBody(row.body) ? heldBack(row) : toChange(row)),
+		ops: page.map((row) => topOfMind === "hold" && row.top_of_mind ? heldBack(row) : toChange(row)),
 		head_seq: headSeq,
 		more,
 	};
@@ -406,8 +419,12 @@ export class HubStore {
 			if (sockets.length === 0) return;
 			if (ops.length === 0) return;
 			let frame: string;
+			// Every socket client predates top of mind (current clients use
+			// Supabase Realtime), so a batch that may carry a top-of-mind row goes
+			// out as `advance` only: the pull holds the row back for them.
+			const holdBack = ops.some((op) => mayBeTopOfMindOpBody(op.body));
 			const bodyLen = ops.reduce((sum, op) => sum + encoder.encode(op.body).length, 0);
-			if (ops.length > ADVANCE_MAX_OPS || bodyLen > ADVANCE_MAX_FRAME_BYTES) {
+			if (holdBack || ops.length > ADVANCE_MAX_OPS || bodyLen > ADVANCE_MAX_FRAME_BYTES) {
 				frame = JSON.stringify({ type: "advance", epoch, head_seq: head });
 			} else {
 				frame = JSON.stringify({ type: "op", epoch, ops });
@@ -652,7 +669,7 @@ export class HubStore {
 			`;
 			const user = users[0];
 			if (!user) return null;
-			return { user, rows: await this.selectChangesPage(tx, userId, since, lim, topOfMind === "only") };
+			return { user, rows: await this.selectChangesPage(tx, userId, since, lim, topOfMind) };
 		});
 		if (snapshot !== null) {
 			const acknowledged = acknowledge(snapshot.user.head_seq);
@@ -666,7 +683,7 @@ export class HubStore {
 				await this.touchDevice(tx, userId, normalizedId, name);
 				const acknowledged = acknowledge(user.head_seq);
 				await this.advanceDeviceCursor(tx, userId, normalizedId, name, acknowledged, user.epoch);
-				const rows = await this.selectChangesPage(tx, userId, since, lim, topOfMind === "only");
+				const rows = await this.selectChangesPage(tx, userId, since, lim, topOfMind);
 				return changesPage(user.epoch, user.head_seq, rows, lim, topOfMind);
 			}, signal);
 		} catch (error) {
@@ -675,20 +692,32 @@ export class HubStore {
 		}
 	}
 
-	private async selectChangesPage(db: Db, userId: string, since: string, limit: number, onlyTopOfMind = false): Promise<ChangeOp[]> {
-		if (onlyTopOfMind) {
-			return db<ChangeOp[]>`
-				SELECT seq, body, operation_sha256, server_ts
-				FROM sync_ops
-				WHERE user_id = ${userId}
-				  AND (length(seq), seq) > (length(${since}), ${since})
-				  AND kind = 'work_state' AND deleted = 0
-				  AND (body::jsonb -> 'payload' ->> 'project') = ${TOP_OF_MIND_PROJECT}
-				ORDER BY length(seq), seq
+	/**
+	 * One page after `since`, each row flagged `top_of_mind`: a work_state row
+	 * under the top-of-mind project, or a work_state tombstone of an entity that
+	 * was one. `only` keeps just those rows (the catch-up); `hold` needs the flag.
+	 */
+	private async selectChangesPage(db: Db, userId: string, since: string, limit: number, topOfMind: TopOfMindPull): Promise<ChangeRow[]> {
+		if (topOfMind === "only") {
+			return db<ChangeRow[]>`
+				SELECT o.seq, o.body, o.operation_sha256, o.server_ts, true AS top_of_mind
+				FROM sync_ops AS o
+				WHERE o.user_id = ${userId}
+				  AND (length(o.seq), o.seq) > (length(${since}), ${since})
+				  AND o.kind = 'work_state'
+				  AND (
+				    (o.deleted = 0 AND (o.body::jsonb -> 'payload' ->> 'project') = ${TOP_OF_MIND_PROJECT})
+				    OR (o.deleted = 1 AND EXISTS (
+				      SELECT 1 FROM sync_ops AS p
+				      WHERE p.user_id = o.user_id AND p.entity_id = o.entity_id AND p.deleted = 0
+				        AND p.kind = 'work_state' AND (p.body::jsonb -> 'payload' ->> 'project') = ${TOP_OF_MIND_PROJECT}
+				    ))
+				  )
+				ORDER BY length(o.seq), o.seq
 				LIMIT ${limit + 1}
 			`;
 		}
-		return db<ChangeOp[]>`
+		const rows = await db<ChangeOp[]>`
 			SELECT seq, body, operation_sha256, server_ts
 			FROM sync_ops
 			WHERE user_id = ${userId}
@@ -696,6 +725,26 @@ export class HubStore {
 			ORDER BY length(seq), seq
 			LIMIT ${limit + 1}
 		`;
+		if (topOfMind === "include") return rows.map((row) => ({ ...row, top_of_mind: false }));
+		const flagged = rows.map((row) => ({ row, body: parseOpBody(row.body) }));
+		const tombstones = [...new Set(flagged
+			.filter(({ body }) => body?.kind === "work_state" && body.deleted === true && typeof body.id === "string")
+			.map(({ body }) => body!.id as string))];
+		const topOfMindEntities = new Set<string>();
+		if (tombstones.length > 0) {
+			const found = await db<{ entity_id: string }[]>`
+				SELECT DISTINCT entity_id FROM sync_ops
+				WHERE user_id = ${userId} AND entity_id = ANY(${tombstones}::text[]) AND deleted = 0
+				  AND kind = 'work_state' AND (body::jsonb -> 'payload' ->> 'project') = ${TOP_OF_MIND_PROJECT}
+			`;
+			for (const { entity_id } of found) topOfMindEntities.add(entity_id);
+		}
+		return flagged.map(({ row, body }) => ({
+			...row,
+			top_of_mind: body?.kind === "work_state" && (body.deleted === true
+				? typeof body.id === "string" && topOfMindEntities.has(body.id)
+				: body.payload?.project === TOP_OF_MIND_PROJECT),
+		}));
 	}
 
 	/**
