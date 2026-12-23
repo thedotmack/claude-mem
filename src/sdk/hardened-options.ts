@@ -49,7 +49,7 @@
 
 import type { Options } from '@anthropic-ai/claude-agent-sdk';
 import { ensureObserverSessionsDir } from '../shared/paths.js';
-import { recordObserverToolAttempt } from '../utils/observer-audit.js';
+import { recordObserverToolAttempt, type ObserverToolAttempt } from '../utils/observer-audit.js';
 import { logger } from '../utils/logger.js';
 
 /**
@@ -159,18 +159,19 @@ export function resolveObserverThinkingOption(raw: string | undefined): Observer
 export const SDK_SESSION_TITLES: Record<HardenedSdkOptionsInput['source'], string> = {
   Observer: 'claude-mem observer',
   KnowledgeAgent: 'claude-mem knowledge agent',
+  TopOfMind: 'claude-mem top of mind',
 };
 
 export interface HardenedSdkOptionsInput {
   /** Which call site is constructing options — flows into audit entries. */
-  source: 'Observer' | 'KnowledgeAgent';
+  source: ObserverToolAttempt['source'];
   /** Identifiers carried into the audit log for post-incident correlation. */
   sessionDbId?: number;
   contentSessionId?: string;
   project?: string;
 
   /**
-   * Observer thinking policy (#4732). Only honored for `source: 'Observer'` —
+   * Observer thinking policy (#4732). Honored for every source but one:
    * KnowledgeAgent leaves thinking to the CLI, whatever this says. Defaults
    * to `disabled` when the caller passes nothing, preserving the shipped
    * behavior for Anthropic-native endpoints; an always-thinking gateway
@@ -253,7 +254,7 @@ export function buildHardenedSdkOptions(input: HardenedSdkOptionsInput): Options
     };
   };
 
-  const thinking = input.source === 'Observer' && input.thinking !== 'omit'
+  const thinking = input.source !== 'KnowledgeAgent' && input.thinking !== 'omit'
     ? input.thinking ?? { type: 'disabled' as const }
     : undefined;
   // Claude Code 2.1.337 sends adaptive thinking for Haiku 5.5 even with

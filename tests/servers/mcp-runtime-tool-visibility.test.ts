@@ -33,6 +33,8 @@ const allTools = [
   { name: 'team_brief', description: '', inputSchema: {} },
   { name: 'team_search', description: '', inputSchema: {} },
   { name: 'repo_index_trace', description: '', inputSchema: {} },
+  { name: 'top_of_mind', description: '', inputSchema: {} },
+  { name: 'top_of_mind_mark', description: '', inputSchema: {} },
 ];
 
 describe('MCP runtime-aware tool visibility', () => {

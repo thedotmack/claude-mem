@@ -1,6 +1,8 @@
 import { MEANING_SEARCH_STATE_WORDS, type MeaningSearchTranslations } from '../meaning-search-state';
 
 export const settingsFr: Record<string, string> & MeaningSearchTranslations = {
+  "Top of mind": "En tête",
+  "Before each prompt, check the rules and tools you marked as top of mind against it with one quick call to your memory model, and add the ones that fit. Nothing is marked, nothing is asked. Turn this off to skip the check on every prompt.": "Avant chaque prompt, comparer les règles et les outils que vous avez marqués « en tête » avec ce prompt, en un appel rapide à votre modèle de mémoire, et ajouter ceux qui s’appliquent. Rien n’est marqué, rien n’est demandé. Désactivez pour ne plus faire cette vérification.",
   'Pause repository recall': 'Suspendre le rappel de dépôt',
   'Stop adding local paths and symbols to model prompts. Indexing continues. Enroll folders with claude-mem repo-index setup or stop maintenance with claude-mem repo-index disable.': 'Ne plus ajouter les chemins et symboles locaux aux requêtes envoyées au modèle. L’indexation continue. Ajoutez des dossiers avec claude-mem repo-index setup ou arrêtez la maintenance avec claude-mem repo-index disable.',
   'never': 'Jamais',

@@ -9,6 +9,7 @@ import { isSharedWorkList } from '../services/work-view/shared-records.mjs';
 import { isMyRulesList } from '../services/work-view/my-rules.mjs';
 import { isMyFocusList } from '../services/work-view/my-focus.mjs';
 import { isOwnerGoalsList } from '../services/work-view/owner-goals.mjs';
+import { isTopOfMindList } from '../services/work-view/top-of-mind-lists.mjs';
 import { isWorkStateFields, ownerGoalsRowRefusal } from './work-state-fields.js';
 
 export const MAX_WORK_STATE_WRITE_ITEMS = 25;
@@ -44,8 +45,8 @@ export function parseWorkStateWriteArgs(args: unknown): ParsedWorkStateWrite {
 
   // Decide both list rules once, rather than per entry inside the caller's loop.
   // Mirror every list the worker refuses before any POST: the shared-records
-  // prefix plus My Rules and My Focus (403 in WorkStateRoutes.handleWrite).
-  const reserved = isSharedWorkList(trimmedList) || isMyRulesList(trimmedList) || isMyFocusList(trimmedList);
+  // prefix plus My Rules, My Focus and top of mind (403 in WorkStateRoutes.handleWrite).
+  const reserved = isSharedWorkList(trimmedList) || isMyRulesList(trimmedList) || isMyFocusList(trimmedList) || isTopOfMindList(trimmedList);
   const ownerGoals = isOwnerGoalsList(trimmedList);
   if (reserved) return error();
 

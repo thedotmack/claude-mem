@@ -163,6 +163,7 @@ Compiles the injection block server-side (client caps at ~6 KB and wraps in
 GET /api/hooks/context?project=cowork&scope=session-start
 GET /api/hooks/context?project=cowork&scope=agent&q=<first 500 chars of agent prompt>
 GET /api/hooks/context?project=cowork&scope=status        // cheap auth/health probe
+GET /api/hooks/context?project=cowork&scope=top-of-mind&q=<prompt, up to 4,000 chars>
 ```
 
 **Response**: `200 {"context": "…markdown…", "count": 12}`.
@@ -176,6 +177,12 @@ Empty memory → `200 {"context": ""}` (client injects nothing).
   `context` hook compiles. Include cross-platform observations — that's the
   whole point of Cowork↔Code continuity.
 - `agent`: rank by relevance to `q` (memory_search under the hood), ~10 items.
+- `top-of-mind`: asked on every prompt. The user's marked rules and tools
+  that fit `q`, as the plain lines of the shared top-of-mind contract
+  (`Top of mind for this prompt:` then one `- Rule: …` or `- Tool (N% fit): …`
+  line each), or `{"context": ""}` when nothing fits. The client shows the
+  lines as they come, without the `<claude-mem-context>` wrapper. A 404 or 400
+  (a server without the scope) shows nothing.
 - Target ≤ 5 KB. The client truncates anyway; don't bother paginating.
 
 ### Client fallback to /api/mcp (already live)

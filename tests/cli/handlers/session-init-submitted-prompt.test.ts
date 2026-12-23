@@ -152,6 +152,8 @@ describe('session-init dynamic rules compatibility', () => {
       loadFromFileOnce: () => ({
         ...SettingsDefaultsManager.getAllDefaults(),
         CLAUDE_MEM_SEMANTIC_INJECT: String(semanticEnabled),
+        // These cases are about rules and semantic context; top of mind has its own (session-init-top-of-mind).
+        CLAUDE_MEM_TOP_OF_MIND: 'false',
         ...(mode ? { CLAUDE_MEM_RULES_INJECT_MODE: mode } : {}),
       }),
       resolveRuntimeContext: () => ({ runtime: 'worker' }),

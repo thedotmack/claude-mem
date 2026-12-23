@@ -5,7 +5,7 @@ import { OBSERVER_SESSIONS_DIR } from '../../src/shared/paths.js';
 
 describe('buildHardenedSdkOptions thinking policy', () => {
   const build = (
-    source: 'Observer' | 'KnowledgeAgent',
+    source: 'Observer' | 'KnowledgeAgent' | 'TopOfMind',
     model = 'claude-haiku-4-5',
     env: NodeJS.ProcessEnv = {},
   ) =>
@@ -23,6 +23,10 @@ describe('buildHardenedSdkOptions thinking policy', () => {
     // when passed as an option, so setting it silently leaves thinking on.
     expect('thinkingConfig' in opts).toBe(false);
     expect(opts.settings).toBeUndefined();
+  });
+
+  it('disables thinking for the top-of-mind question, which the prompt waits for', () => {
+    expect(build('TopOfMind').thinking).toEqual({ type: 'disabled' });
   });
 
   it.each(['haiku', 'haiku[1m]', 'claude-haiku-5-5', 'claude-haiku-5-5[1M]', 'claude-haiku-5-5-20261001'])('disables thinking in the CLI and on the wire for %s', model => {
