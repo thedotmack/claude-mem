@@ -9,7 +9,7 @@ import { SessionStore } from '../sqlite/SessionStore.js';
 import { slowContextReadFields, type ContextReadWorkerClient } from '../context/ContextReadWorkerClient.js';
 import type { VectorSearchSource } from './search/strategies/VectorSearchStrategy.js';
 import type { ReplayEmbeddings } from '../vector/EmbeddingService.js';
-import { FormattingService, branchTag, singleLineTitle } from './FormattingService.js';
+import { FormattingService, branchTag, tableCellText } from './FormattingService.js';
 import { TimelineService } from './TimelineService.js';
 import type { TimelineItem } from './TimelineService.js';
 import type { ObservationSearchResult, SessionSummarySearchResult, UserPromptSearchResult } from '../sqlite/types.js';
@@ -237,7 +237,7 @@ export class SearchManager {
           const icon = ModeManager.getInstance().getTypeIcon(obs.type);
 
           const time = formatTime(item.epoch);
-          const title = singleLineTitle(obs.title || 'Untitled');
+          const title = tableCellText(obs.title || 'Untitled');
           const tokens = estimateTokens(obs.narrative);
 
           const showTime = time !== lastTime;

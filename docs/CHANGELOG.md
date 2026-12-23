@@ -74,6 +74,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### Also fixed
 
 - Search no longer skips mixed memory results on later pages, and finds Windows folder records across non-ASCII case changes. (#7752 by @guosh996, #7719 by @Wrestle7)
+- Words that start with the Turkish İ are found in viewer filters, knowledge corpora and transcripts, and a title that contains `|` stays in one column of a search results table. (#7797, #7798 by @mubarizmuradov)
+- Text recovered from a damaged observation shows `<`, `&` and other characters instead of their `&lt;` and `&amp;` codes. (#7799 by @mubarizmuradov)
 - Context keeps emoji whole where text is shortened for a model, and work on the project folder itself is labeled `.` instead of a blank heading. (#7768 by @Jivhesh, #7770 by @karthikodes)
 - Smart read parses files on Windows without a C compiler. (#7751 by @tanmaythanvi)
 - Deliverables copy files whose Windows path differs in letter case or uses short 8.3 names. (#7717 by @tanmaythanvi)
