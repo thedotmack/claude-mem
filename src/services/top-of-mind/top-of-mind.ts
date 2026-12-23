@@ -325,7 +325,7 @@ export function resolveObservationDocId(
   store: Pick<TopOfMindStore, 'db' | 'getLocalSyncDeviceId'>,
   observation: string | number,
 ): { ok: true; docId: string } | { ok: false; error: string } {
-  if (isObservationDocId(observation)) return { ok: true, docId: observation };
+  if (typeof observation === 'string' && OBSERVATION_DOC_ID.test(observation)) return { ok: true, docId: observation };
   const localId = typeof observation === 'number' ? observation
     : /^\s*\d+\s*$/.test(observation) ? Number(observation.trim()) : NaN;
   if (!Number.isSafeInteger(localId) || localId <= 0) {
