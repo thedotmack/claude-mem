@@ -242,21 +242,106 @@ function commitsFrom(command, response, out) {
 
 // Quoted text, comments and heredoc bodies are skipped: a commit message or a
 // note may have a line that starts with "do". A line continuation is not an escape.
+// A heredoc keeps the rest of its first line (group 3), which is still shell.
 const SHELL_BLOCK_WORD = new RegExp([
-  String.raw`(?<!<)<<-?[ \t]*(['"]?)(\w+)\1[^\n]*\n(?:[\s\S]*?\n)??[ \t]*\2(?=[\s)]|$)`,
+  String.raw`(?<!<)<<-?[ \t]*(['"]?)(\w+)\1([^\n]*)\n(?:[\s\S]*?\n)??[ \t]*\2(?=[\s)]|$)`,
   String.raw`"(?:[^"\\]|\\[\s\S])*"`, String.raw`'[^']*'`, String.raw`\\[^\n]`, String.raw`(?<=^|[\s;&|()])#[^\n]*`,
   String.raw`[;\n][ \t]*(then|do|elif|fi|done)\b`,
 ].join('|'), 'g');
 
-/** Whether the command text ends inside an open `then` or `do` block. */
-function endsInsideShellBlock(text) {
-  let depth = 0;
-  for (const { 3: word } of text.matchAll(SHELL_BLOCK_WORD)) {
-    if (word === 'then' || word === 'do') depth++;
+/** How many `then` or `do` blocks are open at the end of the command text. */
+function shellBlockDepth(text, depth = 0) {
+  for (const { 3: restOfLine, 4: word } of text.matchAll(SHELL_BLOCK_WORD)) {
+    if (restOfLine) depth = shellBlockDepth(restOfLine, depth);
+    else if (word === 'then' || word === 'do') depth++;
     // `elif` ends the branch before it; its own `then` opens the next one.
     else if (word) depth = Math.max(0, depth - 1);
   }
-  return depth > 0;
+  return depth;
+}
+
+/** Whether the command text ends inside an open `then` or `do` block. */
+function endsInsideShellBlock(text) {
+  return shellBlockDepth(text) > 0;
+}
+
+// `bash -lc "…"`, `ssh host '…'`, `bash <<EOF`: the text is itself run by a shell.
+const RUNS_TEXT = /(?:^|[\s/\\(|])(?:eval|(?:ba|z|da|k|s)?sh|pwsh|powershell|cmd)(?:\.exe)?(?:\s|$)|\s-c\s+$/i;
+// Commands that only print or save their text, whatever shell names it mentions.
+const WRITES_TEXT = /^(?:echo|printf|print|cat|tee|Write-(?:Output|Host)|Set-Content|Add-Content|Out-File)(?:\.exe)?$/i;
+
+/** Whether the command whose words end the shell text runs the quoted text that follows. */
+function runsQuotedText(shellText) {
+  const segment = shellText.split(/[;&|\n]/).at(-1);
+  const receiver = segment.trim().split(/\s+/).find(word => !/^\w+=/.test(word))?.split(/[/\\]/).at(-1) ?? '';
+  return !WRITES_TEXT.test(receiver) && RUNS_TEXT.test(segment);
+}
+
+/** End of the `$(…)` that opens at `from` (just past its `(`), or the text's end. */
+function substitutionEnd(text, from) {
+  let depth = 1;
+  for (let at = from; at < text.length; at++) {
+    const char = text[at];
+    if (char === '\\') at++;
+    else if (char === '"' || char === "'") {
+      const close = text.indexOf(char, at + 1);
+      if (close === -1) return text.length;
+      at = close;
+    } else if (char === '(') depth++;
+    else if (char === ')' && --depth === 0) return at;
+  }
+  return text.length;
+}
+
+/** Add `[start, end)` ranges of expanding text, minus the `$(…)` substitutions
+ * in it, which run as shell. */
+function addTextRanges(text, offset, ranges) {
+  let from = 0;
+  for (let at = 0; at < text.length; at++) {
+    const char = text[at];
+    if (char === '\\') { at++; continue; }
+    if (char !== '$' || text[at + 1] !== '(') continue;
+    const inner = at + 2, close = substitutionEnd(text, inner);
+    if (at > from) ranges.push([offset + from, offset + at]);
+    addWrittenRanges(text.slice(inner, close), offset + inner, ranges);
+    at = close;
+    from = close + 1;
+  }
+  if (text.length > from) ranges.push([offset + from, offset + text.length]);
+}
+
+/** Add the sorted `[start, end)` ranges of a command that are only text: quoted,
+ * in a comment, or in a heredoc body, unless a shell runs that text. */
+function addWrittenRanges(command, offset = 0, ranges = []) {
+  for (const { 0: span, 1: quote, 2: heredoc, 3: restOfLine, index: start } of command.matchAll(SHELL_BLOCK_WORD)) {
+    if (heredoc) {
+      const lineEnd = span.indexOf('\n');
+      if (restOfLine) addWrittenRanges(restOfLine, offset + start + lineEnd - restOfLine.length, ranges);
+      const body = span.slice(lineEnd + 1), bodyAt = offset + start + lineEnd + 1;
+      if (runsQuotedText(command.slice(0, start))) addWrittenRanges(body, bodyAt, ranges);
+      else if (quote) ranges.push([bodyAt, bodyAt + body.length]);
+      else addTextRanges(body, bodyAt, ranges);
+    } else if (span[0] === '#') ranges.push([offset + start, offset + start + span.length]);
+    else if (span[0] === '"' || span[0] === "'") {
+      const inner = span.slice(1, -1), innerAt = offset + start + 1;
+      if (runsQuotedText(command.slice(0, start))) addWrittenRanges(inner, innerAt, ranges);
+      else if (span[0] === '"') addTextRanges(inner, innerAt, ranges);
+      else ranges.push([innerAt, innerAt + inner.length]);
+    }
+  }
+  return ranges;
+}
+
+/** Whether an index falls in one of the sorted, disjoint ranges. */
+function inRanges(ranges, index) {
+  let low = 0, high = ranges.length - 1;
+  while (low <= high) {
+    const middle = (low + high) >> 1, [start, end] = ranges[middle];
+    if (index < start) high = middle - 1;
+    else if (index >= end) low = middle + 1;
+    else return true;
+  }
+  return false;
 }
 
 // The remote and destination branches named in each `git push` command.
@@ -267,10 +352,12 @@ function pushTargets(command) {
   // lone } closes the block the push ran in, so its arguments end there.
   const pattern = gitPattern(String.raw`push\b((?:[ \t]+(?:#[^\n]*)?|${redirection}|(?!\}(?:[\s;)]|$))${word})*)`, 'g');
   const redirect = new RegExp(`^${redirection}$`);
+  const writtenRanges = addWrittenRanges(command);
   return [...command.matchAll(pattern)].map(({ 0: push, 1: args, index: start }) => {
     const before = command.slice(0, start + 1);
     const through = command.slice(0, start + push.length);
     const inBlock = before.split('{').length > before.split('}').length || endsInsideShellBlock(through);
+    const written = inRanges(writtenRanges, start);
     const shellTokens = args.match(new RegExp(`${redirection}|${word}`, 'g')) ?? [];
     const tokens = [];
     for (let index = 0; index < shellTokens.length; index++) {
@@ -322,7 +409,7 @@ function pushTargets(command) {
       ref && ref !== 'HEAD' && (!ref.startsWith('refs/') || ref.startsWith('refs/heads/')) ? ref.replace(/^refs\/heads\//, '') : null);
     const deletesOrTags = deleting || tags || destinations.some(ref => ref.startsWith('refs/tags/'));
     // Git lets a positional repository override --repo, otherwise --repo wins.
-    return { repo: githubRepo(remote ?? repoOption), branches, dryRun, deletesOrTags, inBlock };
+    return { repo: githubRepo(remote ?? repoOption), branches, dryRun, deletesOrTags, inBlock, written };
   });
 }
 
@@ -367,8 +454,8 @@ function pushesFrom(command, response, out) {
       if (!target?.deletesOrTags || target.branches.includes(branch) || line.includes('[new branch]')) add(branch, ref[1]);
     }
   }
-  // Without output, a block that was skipped looks like a quiet push.
-  const branch = recorded ?? (target?.inBlock ? undefined : target?.branches.find(Boolean));
+  // Without output, a skipped block or a push that is only quoted looks like a quiet push.
+  const branch = recorded ?? (target?.inBlock || target?.written ? undefined : target?.branches.find(Boolean));
   // A call the host marked failed made only what its output confirms, so its
   // arguments alone never name a pushed branch.
   const failed = response?.isError === true || response?.is_error === true;
