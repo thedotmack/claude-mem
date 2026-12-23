@@ -228,6 +228,7 @@ describe('the API corpus agent answers on the selected provider', () => {
       { name: 'equivalent composed Hangul syllables', question: '가', title: '가' },
       { name: 'existing decomposed Hangul prefixes', question: '가나', title: '가나다' },
       { name: 'equivalent composed Hangul prefixes', question: '가나', title: '가나다' },
+      { name: 'a Turkish capital İ', question: 'iade', title: 'İade testi' },
       { name: 'existing ASCII prefixes', question: 'AUTH', title: 'Authentication' },
       { name: 'existing identifier and number tokens', question: 'API_v2', title: 'API_v2 update' },
       { name: 'a two-Han-character query inside a Chinese title', question: '登录', title: '修复第三方登录超时' },
