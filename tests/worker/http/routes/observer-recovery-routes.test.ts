@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe, expect, it, mock, spyOn } from 'bun:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { Request, Response } from 'express';
 import { runObserverCommand } from '../../../../src/cli/observer-gaps.js';
+import { LOCAL_API_TOKEN_HEADER } from '../../../../src/shared/local-api-token.js';
 import { SessionStore } from '../../../../src/services/sqlite/SessionStore.js';
 import { ObserverCoverageRoutes } from '../../../../src/services/worker/http/routes/ObserverCoverageRoutes.js';
 import type { ObserverRecoveryRunner } from '../../../../src/services/worker/observer-recovery.js';
@@ -123,5 +127,79 @@ describe('ObserverCoverageRoutes recovery endpoints', () => {
       expect(await runObserverCommand('recover', ['--session', 'sess-1', '--yes'], { workerBaseUrl, pollIntervalMs: 5, pollTimeoutMs: 25 })).toBe(1);
       expect(await runObserverCommand('recover', ['--session', 'sess-1', '--yes'], { workerBaseUrl: 'http://127.0.0.1:1' })).toBe(1);
     } finally { server.close(); }
+  });
+
+  it('CLI recover sends X-Claude-Mem-Token from settings.json to the configured local worker and omits it for other loopback ports', async () => {
+    const token = 'recover-local-api-secret';
+    const seenTokens: Array<{ path: string; token: string | undefined }> = [];
+    const server = createServer((req, res) => {
+      const presented = req.headers[LOCAL_API_TOKEN_HEADER.toLowerCase()];
+      const headerVal = typeof presented === 'string' ? presented : undefined;
+      seenTokens.push({ path: req.url ?? '', token: headerVal });
+      res.setHeader('Content-Type', 'application/json');
+      if (headerVal !== token) {
+        res.statusCode = 401;
+        res.end(JSON.stringify({ error: 'Unauthorized' }));
+        return;
+      }
+      if (req.url === '/api/observer/recovery/preview') {
+        res.end(JSON.stringify({ version: 1, candidateCount: 1, maxPaidSends: 5, previewToken: 'c'.repeat(64), promptRange: { min: 1, max: 1 }, estimatedPaidSends: { min: 1, max: 1 } }));
+        return;
+      }
+      if (req.url === '/api/observer/recovery/start') {
+        res.statusCode = 202;
+        res.end(JSON.stringify({ runId: 'run-auth', status: 'running' }));
+        return;
+      }
+      res.end(JSON.stringify({ runId: 'run-auth', status: 'completed', observed: 1, paidSends: 1, remainingGap: 0 }));
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const { port } = server.address() as { port: number };
+    const dir = mkdtempSync(join(tmpdir(), 'observer-recover-auth-'));
+    const settingsPath = join(dir, 'settings.json');
+    const envKeys = ['CLAUDE_MEM_WORKER_HOST', 'CLAUDE_MEM_WORKER_PORT', 'CLAUDE_MEM_LOCAL_API_TOKEN'] as const;
+    const savedEnv = Object.fromEntries(envKeys.map((k) => [k, process.env[k]]));
+    for (const k of envKeys) delete process.env[k];
+    try {
+      writeFileSync(settingsPath, JSON.stringify({
+        CLAUDE_MEM_WORKER_HOST: '127.0.0.1',
+        CLAUDE_MEM_WORKER_PORT: String(port),
+        CLAUDE_MEM_LOCAL_API_TOKEN: token,
+      }));
+      process.env.CLAUDE_MEM_LOCAL_API_TOKEN = 'wrong-env-override';
+
+      const out: string[] = [];
+      const stdoutSpy = spyOn(process.stdout, 'write').mockImplementation((c: string | Uint8Array) => { out.push(String(c)); return true; });
+      const stderrSpy = spyOn(process.stderr, 'write').mockImplementation(() => true);
+      try {
+        expect(await runObserverCommand('recover', ['--session', 'sess-1', '--yes', '--json'], { settingsPath, pollIntervalMs: 5, pollTimeoutMs: 500 })).toBe(0);
+        expect(JSON.parse(out.join('')).status).toBe('completed');
+        expect(seenTokens).toEqual([
+          { path: '/api/observer/recovery/preview', token },
+          { path: '/api/observer/recovery/start', token },
+          { path: '/api/observer/recovery/run-auth', token },
+        ]);
+
+        // An explicit workerBaseUrl on a different loopback port (e.g. an SSH forward) never receives the token.
+        seenTokens.length = 0;
+        writeFileSync(settingsPath, JSON.stringify({
+          CLAUDE_MEM_WORKER_HOST: '127.0.0.1',
+          CLAUDE_MEM_WORKER_PORT: String(port === 37777 ? 37778 : 37777),
+          CLAUDE_MEM_LOCAL_API_TOKEN: token,
+        }));
+        expect(await runObserverCommand('recover', ['--session', 'sess-1'], { settingsPath, workerBaseUrl: `http://127.0.0.1:${port}` })).toBe(1);
+        expect(seenTokens).toEqual([{ path: '/api/observer/recovery/preview', token: undefined }]);
+      } finally {
+        stdoutSpy.mockRestore();
+        stderrSpy.mockRestore();
+      }
+    } finally {
+      for (const k of envKeys) {
+        if (savedEnv[k] === undefined) delete process.env[k];
+        else process.env[k] = savedEnv[k];
+      }
+      server.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
