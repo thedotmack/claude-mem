@@ -258,13 +258,14 @@ function heldBack(row: { seq: string; server_ts: string }): ChangeOp {
 	return { seq: String(row.seq), body: "", operation_sha256: "", server_ts: String(row.server_ts), held_back: TOP_OF_MIND_HELD_BACK };
 }
 
-interface PageRow {
+/** A type, not an interface: `sql.exec<T>` needs the implicit index signature. */
+type PageRow = {
 	rowid: number;
 	seq: string;
 	body: string;
 	operation_sha256: string;
 	server_ts: string;
-}
+};
 
 /**
  * Hibernation-safe per-socket state. `auth_expires_at_ms` is the expiry of the
