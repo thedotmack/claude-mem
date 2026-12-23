@@ -35,12 +35,13 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-async function run(args: string[], workerBaseUrl: string | undefined = server.url.href) {
+/** Pass null to use the worker address from settings.json. */
+async function run(args: string[], workerBaseUrl: string | null = server.url.href) {
   let out = '', err = '';
   const stdout = spyOn(process.stdout, 'write').mockImplementation(chunk => { out += String(chunk); return true; });
   const stderr = spyOn(process.stderr, 'write').mockImplementation(chunk => { err += String(chunk); return true; });
   try {
-    const code = await runObserverCommand('backfill-titans', args, workerBaseUrl === undefined ? { settingsPath } : { settingsPath, workerBaseUrl });
+    const code = await runObserverCommand('backfill-titans', args, workerBaseUrl === null ? { settingsPath } : { settingsPath, workerBaseUrl });
     return { code, out, err };
   } finally {
     stdout.mockRestore();
@@ -138,7 +139,7 @@ test('sends X-Claude-Mem-Token from settings.json to the configured local worker
     }));
     process.env.CLAUDE_MEM_LOCAL_API_TOKEN = 'wrong-env-override';
 
-    const ok = await run([], undefined);
+    const ok = await run([], null);
     expect(ok.code).toBe(0);
     expect(JSON.parse(ok.out)).toEqual({ failed: 0, eligible: 2 });
     expect(requests.at(-1)?.[4]).toBe(token);
