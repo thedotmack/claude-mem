@@ -209,6 +209,33 @@ describe('reads after a cd', () => {
   it.skipIf(process.platform !== 'win32')('reads a backslash folder on Windows, as PowerShell does', () => {
     expect(extractFilePaths('Bash', { command: String.raw`cd api\v1; Get-Content notes.txt` }, tmpDir)).toEqual([join('api', 'v1', 'notes.txt')]);
   });
+
+  it.each([
+    'Set-Location api',
+    'set-location -Path api',
+    'Set-Location -LiteralPath api',
+  ])('follows %s before reading a file also present in the starting folder', location => {
+    const command = `${location}; Get-Content notes.txt`;
+    expect(extractFilePaths('Bash', { command }, tmpDir)).toEqual([join('api', 'notes.txt')]);
+  });
+
+  it('keeps backslash paths and declines unknown PowerShell locations', () => {
+    const command = String.raw`Set-Location -LiteralPath api\v1; Get-Content notes.txt`;
+    expect(extractFilePaths('Bash', { command }, tmpDir)).toEqual([join('api', 'v1', 'notes.txt')]);
+    const absolute = join(tmpDir, 'README.md');
+    const unknown = `Set-Location -StackName other; Get-Content notes.txt; Get-Content '${absolute}'`;
+    expect(extractFilePaths('Bash', { command: unknown }, tmpDir)).toEqual([absolute]);
+  });
+
+  it('treats a wildcard location as unknown unless it is a literal path', () => {
+    mkdirSync(join(tmpDir, 'api', '[ab]'), { recursive: true });
+    writeFileSync(join(tmpDir, 'api', '[ab]', 'notes.txt'), 'notes');
+    for (const location of [`Set-Location -Path 'api/[ab]'`, `Set-Location 'api/[ab]'`, 'Set-Location api/*']) {
+      expect(extractFilePaths('Bash', { command: `${location}; Get-Content notes.txt` }, tmpDir)).toEqual([]);
+    }
+    const literal = `Set-Location -LiteralPath 'api/[ab]'; Get-Content notes.txt`;
+    expect(extractFilePaths('Bash', { command: literal }, tmpDir)).toEqual([join('api', '[ab]', 'notes.txt')]);
+  });
 });
 
 describe('Codex read-only file context', () => {
