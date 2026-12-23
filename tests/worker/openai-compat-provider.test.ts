@@ -155,6 +155,7 @@ describe('resolveOpenAICompatConfig', () => {
     ['sidehop', 'https://api.sidehop.com/v1', 'minimax-m3.1-flash'],
     ['cheaper-inference', 'https://api.cheaperinference.com/v1', 'gpt-5.4-mini'],
     ['atlara', 'https://api.atlara.ai/v1', 'DeepSeek-V4.1-Flash'],
+    ['flatkey', 'https://router.flatkey.ai/v1', 'deepseek-v4-1-flash-1214'],
   ])('resolves %s with its hosted endpoint and default model', (id, baseUrl, defaultModel) => {
     process.env.CLAUDE_MEM_OPENAI_COMPAT_PRESET = id;
     process.env.CLAUDE_MEM_OPENAI_COMPAT_API_KEY = 'fixture-preset-key';
@@ -176,6 +177,11 @@ describe('resolveOpenAICompatConfig', () => {
 
   it('turns thinking off on QwenCloud with the effort value its API documents', () => {
     expect(openAICompatReasoningBody(resolveOpenAICompatPreset('qwencloud').reasoningOff))
+      .toEqual({ reasoning_effort: 'none' });
+  });
+
+  it('turns thinking off on Flatkey with the effort value its default model follows', () => {
+    expect(openAICompatReasoningBody(resolveOpenAICompatPreset('flatkey').reasoningOff))
       .toEqual({ reasoning_effort: 'none' });
   });
 

@@ -331,6 +331,19 @@ export const OPENAI_COMPAT_PRESETS: readonly OpenAICompatPreset[] = [
     hint: 'Key from API Keys at cloud.atlara.ai; model ids such as DeepSeek-V4.1-Flash or GLM-5.3, listed with prices by GET api.atlara.ai/v1/model-catalogue, no key needed.',
   },
   {
+    id: 'flatkey',
+    label: 'Flatkey (flatkey.ai)',
+    baseUrl: 'https://router.flatkey.ai/v1',
+    // A cheap, fast model for the same reason as NVIDIA's default: extraction
+    // is high volume. Ids are unprefixed and passed verbatim.
+    defaultModel: 'deepseek-v4-1-flash-1214',
+    requiresApiKey: true,
+    hint: 'Key (sk-fk-...) from console.flatkey.ai/keys; model ids such as deepseek-v4-1-flash-1214 or glm-5.4, listed with prices at flatkey.ai/models.',
+    // The default model keeps thinking on `reasoning: { enabled: false }`;
+    // `reasoning_effort: "none"` turns it off there.
+    reasoningOff: 'effort-none',
+  },
+  {
     id: 'cheaper-inference',
     label: 'Cheaper Inference',
     baseUrl: 'https://api.cheaperinference.com/v1',
