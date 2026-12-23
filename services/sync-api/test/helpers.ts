@@ -155,6 +155,36 @@ export async function observationOp(
 	return wrapCanonicalBody(body);
 }
 
+export async function workStateOp(
+	originLocalId: string,
+	project: string,
+	listName: string,
+	originDeviceId = "dev-a",
+): Promise<CanonicalWireOp> {
+	const payload: Record<string, unknown> = {
+		created_at: "2026-12-23T04:30:00.000Z",
+		created_at_epoch: "1798000000000",
+		fields: { task: `item ${originLocalId}` },
+		list_name: listName,
+		project,
+	};
+	const body: CanonicalContentBody = {
+		body_schema_version: 1,
+		deleted: false,
+		deleted_at: null,
+		entity_rev: "1",
+		id: await stableDocumentId("work_state", originDeviceId, originLocalId),
+		kind: "work_state",
+		mutation: null,
+		origin_device_id: originDeviceId,
+		origin_local_id: originLocalId,
+		payload,
+		payload_schema_version: 2,
+		payload_sha256: await sha256Base64Url(canonicalJson(payload)),
+	};
+	return wrapCanonicalBody(body);
+}
+
 export function uniqueUser(): string {
 	return `user-${crypto.randomUUID()}`;
 }

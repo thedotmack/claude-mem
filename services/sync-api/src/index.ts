@@ -29,8 +29,11 @@ import {
 	HubStore,
 	INVALID_OPS_PREFIX,
 	PROJECTION_ERROR_PREFIX,
+	TOP_OF_MIND_ONLY,
+	hasTopOfMindListsCapability,
 	type PushOp,
 	type RepairRequest,
+	type TopOfMindPull,
 } from "./store";
 import { CLIENT_CLOSED_REQUEST_ERROR, SYNC_HUB_BUSY_ERROR } from "./user-queue";
 
@@ -263,6 +266,7 @@ async function handleOriginRepair(request: Request, app: { env: SyncApiEnv; stor
 
 async function handleGetChanges(
 	url: URL,
+	capabilities: string | null,
 	signal: AbortSignal,
 	app: { store: HubStore },
 	userId: string,
@@ -271,9 +275,18 @@ async function handleGetChanges(
 ): Promise<Response> {
 	const sinceRaw = url.searchParams.get("since") ?? "0";
 	const limitRaw = url.searchParams.get("limit");
+	const only = url.searchParams.get("only");
 	if (!CANONICAL_DECIMAL.test(sinceRaw)) {
 		return errorResponse(400, "since must be a canonical unsigned decimal string");
 	}
+	if (only !== null && only !== TOP_OF_MIND_ONLY) {
+		return errorResponse(400, `only must be ${TOP_OF_MIND_ONLY}`);
+	}
+	// Top-of-mind rows reach only clients that keep them out of their lists
+	// (docs: the shared top-of-mind contract).
+	const topOfMind: TopOfMindPull = only !== null
+		? "only"
+		: hasTopOfMindListsCapability(capabilities) ? "include" : "hold";
 	let limit = 500;
 	if (limitRaw !== null) {
 		const parsedLimit = parseBoundedPositiveInteger(limitRaw, 500);
@@ -283,7 +296,7 @@ async function handleGetChanges(
 		limit = parsedLimit;
 	}
 	try {
-		const result = await app.store.getChanges(userId, deviceId, sinceRaw, limit, deviceName, signal);
+		const result = await app.store.getChanges(userId, deviceId, sinceRaw, limit, deviceName, signal, topOfMind);
 		if ("refused" in result) return errorResponse(409, result.error);
 		return json(200, result);
 	} catch (e) {
@@ -553,7 +566,7 @@ export async function startSyncApi(
 			if (pathname === "/v1/sync/changes") {
 				if (request.method !== "GET") return errorResponse(405, "use GET");
 				if (!auth.deviceId) return errorResponse(400, "missing X-Device-Id header");
-				return handleGetChanges(url, request.signal, ctx, auth.userId, auth.deviceId, auth.deviceName);
+				return handleGetChanges(url, request.headers.get("X-Sync-Capabilities"), request.signal, ctx, auth.userId, auth.deviceId, auth.deviceName);
 			}
 			if (request.method !== "GET") return errorResponse(405, "use GET");
 			return handleGetStatus(request.signal, ctx, auth.userId, auth.deviceId, auth.deviceName);
