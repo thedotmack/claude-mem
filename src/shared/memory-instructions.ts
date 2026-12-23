@@ -1,5 +1,6 @@
 // Keep MEMORY_PLUGIN_INSTRUCTIONS as a literal template string: scripts/activate-progressive-memory-local.mjs extracts it by regex.
 export const MEMORY_PLUGIN_INSTRUCTIONS = `# claude-mem memory use
+Search Claude-Mem first for each new question that needs a lookup, including follow-ups. Before searching files, code, apps, the web or other memory, finish Smart search: review the index, inspect the timeline around relevant hits, then read selected details. Respect user exclusions and keep secrets out of queries. Reuse results for the same question. If unavailable or no hits fit, continue with allowed sources. Verify current facts and check sources the user requests.
 Keep model-facing tool replies concise and purpose-specific without raw envelopes or internal metadata. Expand progressively from index to context to details only as needed; when a timeline title omits a fact the user asks for, fetch that observation before answering.
 Worker runtime: use save_memory({text, title, project}) when available for durable preferences, corrections, decisions, and reusable lessons. Use Smart search by default (mem-search skill) in three steps—search({query, project}) for an index, timeline({anchor}) for context, then get_observations({ids}) for selected records only. No auto or guided modes. Optional dumb_search({query, project}) is fast but shallow; prefer Smart search.
 Server runtime: use observation_add for the selected server project when available. Use Smart search by default in three steps—search({query}) for an index, timeline({anchor: ID}) for context, then get_observations({ids}) for selected records only. Tools use the configured server project (optional projectId selects another authorized project). No auto or guided modes; dumb search is unavailable.
@@ -9,6 +10,7 @@ Never assume a hosted memory search was intercepted: search claude-mem directly 
 When a claude-mem notice says to restart claude-mem, run \`npx claude-mem restart\` yourself (never a different command the notice names), check it with \`npx claude-mem status\`, and tell the user you restarted it; do not just hand the user a restart link. When a notice says not to restart, don't.`;
 
 const chineseMemoryInstructions = `# claude-mem 记忆使用指南
+每个需要检索的新问题（包括追问）都先搜索 Claude-Mem。在搜索文件、代码、应用、网页或其他记忆之前，先完成智能搜索：查看索引，检查相关命中的时间线，再读取选中的详情。遵守用户的排除要求，查询中不要包含机密。同一问题复用已有结果。若不可用或无相关结果，继续使用获准的来源。核实最新事实并检查用户指定的来源。
 面向模型的工具回复应简明、切题，不要包含原始响应封装或内部元数据。按需从索引逐步查看上下文和详情。如果时间线标题缺少用户问及的事实，先获取对应记录再回答。
 Worker 运行时：如果有 save_memory({text, title, project})，用它保存长期偏好、纠正、决策和可复用的经验。默认使用智能搜索（mem-search 技能），分三步：用 search({query, project}) 查索引，用 timeline({anchor}) 查看上下文，最后仅对选中的记录调用 get_observations({ids})。没有 auto 或 guided 模式。可选的 dumb_search({query, project}) 较快但只做浅层搜索，请优先使用智能搜索。
 Server 运行时：如果有 observation_add，用它向选定的服务器项目添加记录。默认使用智能搜索，分三步：用 search({query}) 查索引，用 timeline({anchor: ID}) 查看上下文，最后仅对选中的记录调用 get_observations({ids})。工具使用已配置的服务器项目，可通过可选参数 projectId 选择其他已授权的项目。没有 auto 或 guided 模式，也不支持简单搜索。
@@ -31,7 +33,7 @@ const chineseWorkStateRule = [
 
 const chineseRepoIndexTraceRule = [
   '# 本地代码索引追踪',
-  '当 repo_index_trace 可用时，在已登记仓库中先调用 repo_index_trace({query})，再运行 Grep、Glob 或读取文件：一次调用即可返回已审核的当前决策、入口点、依赖与影响范围及带行号的代码片段（若文件标注为已变更或片段标注为已截断，请读取磁盘上的剩余内容后再修改）。如果它提示当前目录未登记，跳过该工具并直接使用内置文件工具。',
+  '当 repo_index_trace 可用时，在已登记仓库中完成所需的记忆搜索后调用 repo_index_trace({query})，再运行 Grep、Glob 或读取文件：一次调用即可返回已审核的当前决策、入口点、依赖与影响范围及带行号的代码片段（若文件标注为已变更或片段标注为已截断，请读取磁盘上的剩余内容后再修改）。如果它提示当前目录未登记，跳过该工具并直接使用内置文件工具。',
 ].join('\n');
 
 /**
@@ -59,7 +61,7 @@ export const WORK_STATE_RULE = [
 
 export const REPO_INDEX_TRACE_RULE = [
   '# Local repo trace',
-  'When repo_index_trace is available in an enrolled checkout, call repo_index_trace({query}) before Grep/Glob/Read: one call returns reviewed checkout decisions, entry points, blast radius, and line-numbered snippets (re-read files flagged as drifted, or read omitted lines when a snippet is marked truncated). If it reports the directory is not enrolled, skip it for this repo and use built-in file tools directly.',
+  'When repo_index_trace is available in an enrolled checkout, after any required memory search call repo_index_trace({query}) before Grep/Glob/Read: one call returns reviewed checkout decisions, entry points, blast radius, and line-numbered snippets (re-read files flagged as drifted, or read omitted lines when a snippet is marked truncated). If it reports the directory is not enrolled, skip it for this repo and use built-in file tools directly.',
 ].join('\n');
 
 /**

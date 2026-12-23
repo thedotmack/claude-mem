@@ -18,6 +18,7 @@ import { mcpToolFeature } from '../services/telemetry/usage.js';
 import { spoolWorkStateMcpInstruction, spoolWorkStateMcpResult } from '../cli/work-state-telemetry.js';
 import { MAX_WORK_STATE_FIELDS_JSON_CHARS } from '../shared/work-state-fields.js';
 import { ModeManager } from '../services/domain/ModeManager.js';
+import { SEARCH_FIRST_HINT } from '../shared/search-first.js';
 import { mcpServerInstructions } from '../shared/memory-instructions.js';
 import { claudeCodeAlreadyLoadsInstructions } from '../shared/claude-code-rules-import.js';
 
@@ -1555,11 +1556,12 @@ function createMcpServer(getCwd?: CwdResolver): Server {
     isWorkStateBatchEnabled(loadFromFileOnce().CLAUDE_MEM_WORK_STATE_BATCH_ENABLED) ? 'true' : 'false'
   ];
   const runtime = selectRuntime();
+  const memoryInstructionsEnabled = loadFromFileOnce().CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED !== 'false';
   const toolInstructions = mcpServerInstructions({
     language: ModeManager.getInstance().languageForMode(loadFromFileOnce().CLAUDE_MEM_MODE),
     runtime,
     workStateEnabled: workStateRuleIncluded,
-    memoryInstructionsEnabled: loadFromFileOnce().CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED !== 'false',
+    memoryInstructionsEnabled,
     repoIndexEnabled: runtime === 'worker' && repoIndexTraceEnabled(),
   });
   const instructions = claudeCodeAlreadyLoadsInstructions(toolInstructions) ? '' : toolInstructions;
@@ -1597,7 +1599,9 @@ function createMcpServer(getCwd?: CwdResolver): Server {
         const tool = advertised.name === 'work_state_write' ? workStateWriteForm : advertised;
         return {
           name: tool.name,
-          description: tool.description,
+          description: memoryInstructionsEnabled && tool.name === 'search'
+            ? `${tool.description} ${SEARCH_FIRST_HINT}`
+            : tool.description,
           inputSchema: tool.inputSchema,
           annotations: tool.annotations
         };

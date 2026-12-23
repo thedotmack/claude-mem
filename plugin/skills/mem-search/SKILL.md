@@ -1,6 +1,6 @@
 ---
 name: mem-search
-description: Smart search (default). Search claude-mem's persistent cross-session memory database in three steps — search, timeline, then selected get_observations. Use when user asks "did we already solve this?", "how did we do X last time?", or needs work from previous sessions.
+description: Smart search (default). Search claude-mem's persistent cross-session memory database in three steps — search, timeline, then selected get_observations. Use before any other search, including files, code, apps, the web and other memory.
 ---
 
 # Smart Search (Default)
@@ -26,7 +26,9 @@ active connection’s advertised schema.
 
 ## When to Use
 
-Use when users ask about PREVIOUS sessions (not current conversation):
+Search Claude-Mem first for each new question that needs a lookup, including follow-ups. Before searching files, code, apps, the web or other memory, finish Smart search: review the index, inspect the timeline around relevant hits, then read selected details. Respect user exclusions and keep secrets out of queries. Reuse results for the same question. If unavailable or no hits fit, continue with allowed sources. Verify current facts and check sources the user requests.
+
+Examples include ordinary lookups like "Find the login handler" as well as questions about past work.
 
 - "Did we already fix this?"
 - "How did we solve X last time?"

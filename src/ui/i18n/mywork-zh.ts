@@ -45,6 +45,7 @@ export const myworkZh: Record<string, string> = {
   "In Claude, open Plugins or Customize → Connectors. Add a custom connector with {url}, sign in to the same Claude-Mem account, and enable the connector in your conversation.": "在 Claude 中打开“插件”或“自定义”→“连接器”。用 {url} 添加自定义连接器，登录同一个 Claude-Mem 账号，然后在对话中启用连接器。",
   "Gemini custom apps require an eligible personal Google account in the US, age 18+, English, and Gemini conversation history turned on.": "Gemini 自定义应用面向美国境内年满 18 周岁且拥有符合条件的 Google 个人账号的用户。还需将 Gemini 设为英语并开启对话历史记录。",
   "Open the agent’s remote MCP settings, add {url} over HTTP, and sign in to the same Claude-Mem account with OAuth.": "打开智能体的远程 MCP 设置，通过 HTTP 添加 {url}，然后使用 OAuth 登录同一个 Claude-Mem 账号。",
+  "For each new question, search Claude-Mem first before searching files, code, apps, the web or other memory. Review the search index, check the timeline around relevant hits, then read only selected records. Respect my exclusions, keep secrets out of queries and verify current facts.": "每个新问题都先搜索 Claude-Mem，再搜索文件、代码、应用、网页或其他记忆。查看搜索索引，检查相关结果前后的时间线，再只读取选中的记录。遵守我指定的排除范围，查询中不要包含机密信息，并核实最新事实。",
   "If you cannot access Claude-Mem tools here, help me connect first. {setup} Wait for me to authorize the connection, then retry.": "如果你在这里无法使用 Claude-Mem 工具，请先帮我完成连接。{setup} 等我授权连接后再试一次。",
   "If your connection is read-only, tell me so I can save the note in my first agent.": "如果你的连接是只读的，请告诉我，我可以在第一个智能体中保存笔记。",
   "Gemini web": "Gemini 网页版",
