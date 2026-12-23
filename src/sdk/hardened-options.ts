@@ -49,7 +49,7 @@
 
 import type { Options } from '@anthropic-ai/claude-agent-sdk';
 import { ensureObserverSessionsDir } from '../shared/paths.js';
-import { recordObserverToolAttempt } from '../utils/observer-audit.js';
+import { recordObserverToolAttempt, type ObserverToolAttempt } from '../utils/observer-audit.js';
 import { logger } from '../utils/logger.js';
 
 /**
@@ -159,11 +159,12 @@ export function resolveObserverThinkingOption(raw: string | undefined): Observer
 export const SDK_SESSION_TITLES: Record<HardenedSdkOptionsInput['source'], string> = {
   Observer: 'claude-mem observer',
   KnowledgeAgent: 'claude-mem knowledge agent',
+  TopOfMind: 'claude-mem top of mind',
 };
 
 export interface HardenedSdkOptionsInput {
   /** Which call site is constructing options — flows into audit entries. */
-  source: 'Observer' | 'KnowledgeAgent';
+  source: ObserverToolAttempt['source'];
   /** Identifiers carried into the audit log for post-incident correlation. */
   sessionDbId?: number;
   contentSessionId?: string;

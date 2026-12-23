@@ -1,5 +1,6 @@
 
 import express, { Request, Response } from 'express';
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import path from 'path';
 import { readFileSync, statSync, existsSync } from 'fs';
@@ -39,6 +40,7 @@ import { listingOffsetCapMessage, capListingPage } from '../../../../shared/list
 import { parseStringListField } from '../../../sync/string-list-field.js';
 import type { DocKind } from '../../../vector/doc-kind.js';
 import { projectReadKeysFor } from '../../search/project-where-filter.js';
+import { recordTopOfMindOpens } from '../../../top-of-mind/top-of-mind.js';
 import { readTranscriptSegment } from '../../transcript-segment.js';
 import { eraseDeliverableReviews } from '../../../work-view/automatic-deliverable-reviews.js';
 import { withObservationMedia } from '../../../media/feed.js';
@@ -390,9 +392,11 @@ export class DataRoutes extends BaseRouteHandler {
     if (countAccess === false) return;
     const openedIds = observations.map(observation => observation.id);
     const requestedProject = project ?? (projects?.length === 1 ? projects[0] : undefined);
+    const readId = randomUUID();
     setImmediate(() => {
       try {
         store.recordObservationAccess(openedIds, {
+          readId,
           contentSessionId,
           project: requestedProject,
           platformSource,
@@ -400,6 +404,15 @@ export class DataRoutes extends BaseRouteHandler {
         });
       } catch (error) {
         logger.debug('HTTP', 'Could not record observation access', { error: error instanceof Error ? error.message : String(error) });
+      }
+      // An opened observation that is a marked top-of-mind item (status on)
+      // also gets an `open` event on the top-of-mind timeline, which syncs.
+      try {
+        if (recordTopOfMindOpens(store, openedIds, {
+          readId, contentSessionId, sourceProject: requestedProject, platformSource, agentId,
+        }) > 0) this.dbManager.getCloudSync?.()?.notify();
+      } catch (error) {
+        logger.debug('HTTP', 'Could not record top-of-mind opens', { error: error instanceof Error ? error.message : String(error) });
       }
     });
   });

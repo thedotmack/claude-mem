@@ -26,7 +26,8 @@ const KEEP_GENERATIONS = 3;
 const MAX_INPUT_BYTES = 4096;
 
 export interface ObserverToolAttempt {
-  source: 'Observer' | 'KnowledgeAgent';
+  /** The locked-down SDK call site: the observer, a corpus, or the top-of-mind question on each prompt. */
+  source: 'Observer' | 'KnowledgeAgent' | 'TopOfMind';
   sessionDbId?: number;
   contentSessionId?: string;
   project?: string;

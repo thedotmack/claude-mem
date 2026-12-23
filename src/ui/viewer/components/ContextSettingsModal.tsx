@@ -94,6 +94,7 @@ export const SECTION_SUBGROUPS: Partial<Record<SettingsSection, readonly Setting
         'CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED',
         'CLAUDE_MEM_CONTEXT_SHOW_TERMINAL_OUTPUT',
         'CLAUDE_MEM_WELCOME_HINT_ENABLED',
+        'CLAUDE_MEM_TOP_OF_MIND',
       ],
     },
   ],

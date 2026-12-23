@@ -20,6 +20,15 @@ export const TOP_OF_MIND_MIN_FIT = 60;
 export const TOP_OF_MIND_MAX_SHOWN = 3;
 export const TOP_OF_MIND_NOTHING_FITS = 'Nothing in top of mind fits this prompt.';
 
+/**
+ * CLAUDE_MEM_TOP_OF_MIND, read one way by the prompt hook and the worker. The
+ * settings loader merges the shipped default ('true'), so an install that never
+ * touched it is on; only 'true' is on, so an unreadable value asks nothing.
+ */
+export function isTopOfMindEnabled(value: unknown): boolean {
+  return String(value ?? '').trim().toLowerCase() === 'true';
+}
+
 /** The answer's JSON Schema, for providers that take one. */
 export const TOP_OF_MIND_ANSWER_SCHEMA: Record<string, unknown> = {
   type: 'object',

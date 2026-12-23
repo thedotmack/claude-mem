@@ -419,7 +419,16 @@ export function recordTopOfMindOpens(
       events.push({ itemId, event: 'open', context: { ...context, position } });
     }
   });
-  return appendTopOfMindEvents(store, events, context.atEpoch ?? Date.now());
+  if (events.length === 0) return 0;
+  // Like the open count (SessionStore.recordObservationAccess), never wait for
+  // a lock: a busy database throws at once and the caller drops this record.
+  const previous = (store.db.query('PRAGMA busy_timeout').get() as { timeout: number } | null)?.timeout;
+  store.db.run('PRAGMA busy_timeout = 0');
+  try {
+    return store.db.transaction(() => appendTopOfMindEvents(store, events, context.atEpoch ?? Date.now())).immediate();
+  } finally {
+    if (typeof previous === 'number' && Number.isSafeInteger(previous) && previous >= 0) store.db.run(`PRAGMA busy_timeout = ${previous}`);
+  }
 }
 
 /** Top of mind as a listing an agent reads: ranked, with score, kind, text, steps and both ids. */

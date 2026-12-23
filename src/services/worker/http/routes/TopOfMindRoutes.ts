@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Top of mind over HTTP: the ranked list, the question on every prompt, and
+ * the mark an agent writes when the owner repeats a rule, corrects a reach or
+ * names the tool for a job. The UserPromptSubmit hook calls /ask with what is
+ * left of its budget; the top_of_mind and top_of_mind_mark MCP tools call all
+ * three. Writes are work_state rows (top-of-mind.ts), nudged to Cloud Sync.
+ */
+import express, { Request, Response } from 'express';
+import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
+import { BaseRouteHandler } from '../BaseRouteHandler.js';
+import { validateBody } from '../middleware/validateBody.js';
+import { isForeignBrowserRead, isForeignLoopbackBrowserWrite } from './SettingsRoutes.js';
+import { SettingsDefaultsManager } from '../../../../shared/SettingsDefaultsManager.js';
+import { USER_SETTINGS_PATH } from '../../../../shared/paths.js';
+import { logger } from '../../../../utils/logger.js';
+import type { SessionStore } from '../../../sqlite/SessionStore.js';
+import {
+  TOP_OF_MIND_KINDS, TOP_OF_MIND_MARK_EVENTS, TOP_OF_MIND_SET_BY, TOP_OF_MIND_STATUSES,
+  appendTopOfMindEvents, formatTopOfMindListing, markTopOfMind, rankTopOfMind, readTopOfMind,
+  type RankedTopOfMindItem, type TopOfMindStore,
+} from '../../../top-of-mind/top-of-mind.js';
+import {
+  TOP_OF_MIND_NOTHING_FITS, formatTopOfMindMatches, isTopOfMindEnabled, parseTopOfMindAnswer, topOfMindQuestion,
+} from '../../../top-of-mind/ask.js';
+import { askTopOfMindModel, type TopOfMindAsk } from '../../../top-of-mind/model.js';
+
+/** An ask from a tool (no hook budget) may wait this long. */
+const DEFAULT_ASK_BUDGET_MS = 20_000;
+/** No caller waits longer than this. */
+const MAX_ASK_BUDGET_MS = 60_000;
+/** Kept back from the caller's budget for the answer to reach it. */
+const REPLY_MARGIN_MS = 500;
+
+const optionalText = (max: number) => z.string().max(max).optional();
+
+const askSchema = z.object({
+  prompt: z.string().max(200_000).optional(),
+  project: optionalText(512),
+  contentSessionId: optionalText(256),
+  platformSource: optionalText(128),
+  agentId: optionalText(256),
+  budgetMs: z.number().int().positive().max(MAX_ASK_BUDGET_MS).optional(),
+  format: z.enum(['json', 'text']).optional(),
+}).passthrough();
+
+const markSchema = z.object({
+  observation: z.union([z.string().trim().min(1).max(200), z.number().int().positive()]),
+  kind: z.enum(TOP_OF_MIND_KINDS),
+  text: z.string().trim().min(1).max(2_000),
+  skill: z.string().max(2_000).nullable().optional(),
+  status: z.enum(TOP_OF_MIND_STATUSES).optional(),
+  event: z.enum(TOP_OF_MIND_MARK_EVENTS).optional(),
+  setBy: z.enum(TOP_OF_MIND_SET_BY).optional(),
+  ruleId: z.string().max(200).nullable().optional(),
+  format: z.enum(['json', 'text']).optional(),
+}).passthrough();
+
+export interface TopOfMindAskResult {
+  /** The lines to show, or '' when nothing fits. */
+  context: string;
+  /** Whether a model was asked: false for an empty list, an empty prompt, or the setting off. */
+  asked: boolean;
+  shown: Array<{ itemId: string; kind: string; fit: number }>;
+}
+
+interface TopOfMindDatabaseManager {
+  getSessionStore(): SessionStore;
+  getCloudSync?(): { notify(): void } | null;
+}
+
+export class TopOfMindRoutes extends BaseRouteHandler {
+  constructor(
+    private dbManager: TopOfMindDatabaseManager,
+    private ask: TopOfMindAsk = askTopOfMindModel,
+    private enabled: () => boolean = () => isTopOfMindEnabled(SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH).CLAUDE_MEM_TOP_OF_MIND),
+  ) {
+    super();
+  }
+
+  setupRoutes(app: express.Application): void {
+    app.get('/api/top-of-mind', this.handleList);
+    app.post('/api/top-of-mind/ask', validateBody(askSchema), this.handleAsk);
+    app.post('/api/top-of-mind/mark', validateBody(markSchema), this.handleMark);
+  }
+
+  private store(): TopOfMindStore {
+    return this.dbManager.getSessionStore();
+  }
+
+  private ranked(now = Date.now()): RankedTopOfMindItem[] {
+    const store = this.store();
+    const { items, events } = readTopOfMind(store.db, store.getLocalSyncDeviceId());
+    return rankTopOfMind(items, events, now);
+  }
+
+  /** The rows are a `work_state` sync op: nudge the push drain (none when sync is off). */
+  private notifySync(): void {
+    try { this.dbManager.getCloudSync?.()?.notify(); }
+    catch (error) { logger.debug('HTTP', 'top of mind: could not nudge Cloud Sync', { error: error instanceof Error ? error.message : String(error) }); }
+  }
+
+  private handleList = this.wrapHandler((req: Request, res: Response): void => {
+    if (isForeignBrowserRead(req)) {
+      res.status(403).json({ error: 'Forbidden', message: 'Top-of-mind reads from another browser page are not allowed' });
+      return;
+    }
+    const ranked = this.ranked();
+    if (req.query.format === 'text') {
+      res.type('text/plain').send(formatTopOfMindListing(ranked));
+      return;
+    }
+    res.json({ items: ranked });
+  });
+
+  /**
+   * The question on every prompt. No model call when the setting is off, the
+   * prompt is empty, or nothing is top of mind. A late or failed answer shows
+   * nothing. Each line shown is one `shown` event on the timeline.
+   */
+  async answer(body: z.infer<typeof askSchema>): Promise<TopOfMindAskResult> {
+    const nothing: TopOfMindAskResult = { context: '', asked: false, shown: [] };
+    const prompt = (body.prompt ?? '').trim();
+    if (!this.enabled() || !prompt) return nothing;
+    const ranked = this.ranked();
+    if (ranked.length === 0) return nothing;
+    const budgetMs = Math.max(0, (body.budgetMs ?? DEFAULT_ASK_BUDGET_MS) - REPLY_MARGIN_MS);
+    const deadline = Date.now() + budgetMs;
+    let answer: string | null = null;
+    try {
+      answer = await this.withDeadline(this.ask(topOfMindQuestion(prompt, ranked), budgetMs), budgetMs);
+    } catch (error) {
+      logger.debug('HTTP', 'top of mind: the question failed, showing nothing', { error: error instanceof Error ? error.message : String(error) });
+    }
+    if (answer === null || Date.now() > deadline) return { ...nothing, asked: true };
+    const matches = parseTopOfMindAnswer(answer, ranked);
+    if (matches.length === 0) return { ...nothing, asked: true };
+    try {
+      const readId = randomUUID();
+      appendTopOfMindEvents(this.store(), matches.map((match, position) => ({
+        itemId: match.item.itemId, event: 'shown' as const,
+        context: { readId, position, contentSessionId: body.contentSessionId, sourceProject: body.project, platformSource: body.platformSource, agentId: body.agentId },
+      })));
+      this.notifySync();
+    } catch (error) {
+      logger.debug('HTTP', 'top of mind: could not record shown events', { error: error instanceof Error ? error.message : String(error) });
+    }
+    return {
+      context: formatTopOfMindMatches(matches),
+      asked: true,
+      shown: matches.map(match => ({ itemId: match.item.itemId, kind: match.item.kind, fit: match.fit })),
+    };
+  }
+
+  /** The answer, or null once the budget is spent: a slow provider never holds the prompt. */
+  private withDeadline<T>(work: Promise<T | null>, budgetMs: number): Promise<T | null> {
+    if (budgetMs <= 0) return Promise.resolve(null);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    return Promise.race([
+      work,
+      new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), budgetMs); }),
+    ]).finally(() => clearTimeout(timer));
+  }
+
+  private handleAsk = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
+    if (isForeignLoopbackBrowserWrite(req)) {
+      res.status(403).json({ error: 'Top-of-mind questions from a different localhost origin are not allowed' });
+      return;
+    }
+    const body = req.body as z.infer<typeof askSchema>;
+    const result = await this.answer(body);
+    if (body.format === 'text') {
+      res.type('text/plain').send(result.context || TOP_OF_MIND_NOTHING_FITS);
+      return;
+    }
+    res.json(result);
+  });
+
+  private handleMark = this.wrapHandler((req: Request, res: Response): void => {
+    if (isForeignLoopbackBrowserWrite(req)) {
+      res.status(403).json({ error: 'Top-of-mind writes from a different localhost origin are not allowed' });
+      return;
+    }
+    const body = req.body as z.infer<typeof markSchema>;
+    const result = markTopOfMind(this.store(), {
+      observation: body.observation, kind: body.kind, text: body.text, skill: body.skill, status: body.status,
+      event: body.event, setBy: body.setBy, ruleId: body.ruleId,
+    });
+    if (!result.ok) {
+      if (body.format === 'text') res.status(400).type('text/plain').send(`Not saved: ${result.error}`);
+      else res.status(400).json({ error: result.error });
+      return;
+    }
+    this.notifySync();
+    if (body.format === 'text') {
+      const what = result.item.status === 'off' ? 'Taken out of top of mind'
+        : result.created ? 'Marked as top of mind'
+        : result.event === 'correction' ? 'Recorded a correction for' : 'Recorded a repeat of';
+      res.type('text/plain').send(`${what}: [${result.item.kind}] ${result.item.text} (item ${result.item.itemId}, ${result.item.observation}).`);
+      return;
+    }
+    res.json(result);
+  });
+}
