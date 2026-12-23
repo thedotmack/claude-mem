@@ -465,7 +465,7 @@ describe('Copy, payload, Windows CLI args & pipe handshake', () => {
       Date.parse('2026-12-31T15:00:00.000Z'),
       '/tmp/assets',
     );
-    expect(codexH1.headline).toBe('Turn 4,210 local memories into one brain across every AI.');
+    expect(codexH1.headline).toBe('Turn 4,210 memories into one brain across every AI.');
     expect(codexH1.ctaLabel).toBe('Keep syncing');
     expect(codexH1.footerPrefix).toContain('(ends today)');
 

@@ -751,7 +751,7 @@ export function buildBillingPayload(
   const memoriesFormatted = memories.toLocaleString('en-US');
   const headline =
     arms.header_arm === 'H1'
-      ? `Turn ${memoriesFormatted} local memories into one brain across every AI.`
+      ? `Turn ${memoriesFormatted} memories into one brain across every AI.`
       : `Give every AI the same ${memoriesFormatted} memories ${clientLabel} already has.`;
   const endDateLabel = formatTrialEndDateUtc(trialEndsAt);
   const daysLeftLabel = trialDaysLeft(trialEndsAt, now);
