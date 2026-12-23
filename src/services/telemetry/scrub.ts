@@ -329,9 +329,9 @@ function copyAllowedProperties(
   for (const key of Object.keys(props)) {
     if (!ALLOWED_PROPERTY_KEYS.has(key)) continue;
     const value = props[key];
-    if ((key === 'installer_step' || key === 'restore_step') && !isInstallerStep(value)) continue;
     if (key === 'worker_failure_reason'
       && !(WORKER_FAILURE_REASONS as readonly unknown[]).includes(value)) continue;
+    if ((key === 'installer_step' || key === 'restore_step') && !isInstallerStep(value)) continue;
     if (key === 'hostname' && typeof value === 'string' && /^[a-z0-9.-]{1,253}$/i.test(value)) {
       // The viewer host is the field. The error redactor would turn a loopback
       // address into [REDACTED], which is the opposite of what this field is for.
