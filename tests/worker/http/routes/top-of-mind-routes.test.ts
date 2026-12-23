@@ -13,6 +13,7 @@ let ids: number[];
 let server: Server;
 let base: string;
 let asked: string[];
+let sources: unknown[];
 let answer: (question: string) => Promise<string | null>;
 let enabled: boolean;
 let notified: number;
@@ -33,13 +34,14 @@ beforeEach(async () => {
     facts: [], concepts: [], files_read: [], files_modified: [],
   }, 1, 0, Date.parse('2026-12-01T00:00:00Z') + n).id);
   asked = [];
+  sources = [];
   enabled = true;
   notified = 0;
   answer = async () => '{"matches":[]}';
   const dbManager = { getSessionStore: () => store, getCloudSync: () => ({ notify: () => { notified++; } }) };
   const app = express();
   app.use(express.json());
-  new TopOfMindRoutes(dbManager, async question => { asked.push(question); return answer(question); }, () => enabled).setupRoutes(app);
+  new TopOfMindRoutes(dbManager, async (question, _budgetMs, source) => { asked.push(question); sources.push(source); return answer(question); }, () => enabled).setupRoutes(app);
   new DataRoutes({} as any, dbManager as any, {} as any, {} as any, {} as any, Date.now()).setupRoutes(app);
   await listen(app);
 });
@@ -56,7 +58,7 @@ const post = (path: string, body: unknown) => fetch(`${base}${path}`, {
 describe('POST /api/top-of-mind/ask', () => {
   it('asks no model when top of mind is empty', async () => {
     const res = await post('/api/top-of-mind/ask', { prompt: 'make a video for the release', budgetMs: 5000 });
-    expect(await res.json()).toEqual({ context: '', asked: false, shown: [] });
+    expect(await res.json()).toEqual({ context: '', asked: false, checked: true, shown: [] });
     expect(asked).toEqual([]);
     const text = await post('/api/top-of-mind/ask', { prompt: 'make a video', format: 'text' });
     expect(await text.text()).toBe('Nothing in top of mind fits this prompt.');
@@ -69,6 +71,25 @@ describe('POST /api/top-of-mind/ask', () => {
     enabled = false;
     await post('/api/top-of-mind/ask', { prompt: 'rerun the corpus tests' });
     expect(asked).toEqual([]);
+  });
+
+  it('says it did not check, instead of that nothing fits, when it is off or the model gives no answer', async () => {
+    markTopOfMind(store, { observation: ids[0], kind: 'rule', text: 'Never rerun paid experiments' });
+    const text = async () => (await post('/api/top-of-mind/ask', { prompt: 'rerun the corpus tests', format: 'text' })).text();
+    expect(await text()).toBe('Nothing in top of mind fits this prompt.');
+    answer = async () => null;
+    expect(await text()).toStartWith('Top of mind was not checked');
+    answer = async () => { throw new Error('HTTP 402'); };
+    expect(await text()).toStartWith('Top of mind was not checked');
+    enabled = false;
+    expect(await text()).toStartWith('Top of mind was not checked');
+  });
+
+  it('asks as the session: its host and its own Claude account', async () => {
+    markTopOfMind(store, { observation: ids[0], kind: 'rule', text: 'Never rerun paid experiments' });
+    await post('/api/top-of-mind/ask', { prompt: 'rerun', platformSource: 'codex', observerClaudeConfigDir: null });
+    await post('/api/top-of-mind/ask', { prompt: 'rerun' });
+    expect(sources).toEqual([{ platformSource: 'codex', observerClaudeConfigDir: null }, {}]);
   });
 
   it('shows the matches that fit, in the contract lines, and records one shown event per line', async () => {

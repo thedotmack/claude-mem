@@ -9,7 +9,7 @@ metadata:
 
 Top of mind is a short list of the user's rules and tools, kept in their Claude-Mem memory on cmem.ai. Each one is a mark on the observation where they said it, so the evidence stays in memory and the mark only points at it. Before each prompt, this plugin asks cmem.ai which items fit that prompt and hands the agent those lines, and nothing when none fit.
 
-Items move on their own. When they say a rule again, or an agent opens the marked observation with `get_observations`, the item moves up. When they correct a reach for it, it moves down. Time moves everything down, so something that never comes back fades out of the list. It stays searchable in memory.
+Items move on their own. When they say a rule again, or an agent opens the marked observation with `get_observations`, the item moves up. When they correct a reach for it, it moves down, and one correction can take it off the list until they repeat it or an agent opens it. Time moves everything down, so something that never comes back fades out of the list. It stays searchable in memory.
 
 ## When to mark
 

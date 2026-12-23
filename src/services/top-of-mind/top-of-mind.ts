@@ -391,7 +391,7 @@ export function markTopOfMind(store: TopOfMindStore, input: TopOfMindMarkInput, 
   const items = readTopOfMindItems(store.db, store.getLocalSyncDeviceId());
   const existing = items.find(item => item.itemId === itemId) ?? null;
   const status = input.status ?? 'on';
-  const skill = input.skill === undefined ? existing?.skill ?? null : nullable(input.skill, TOP_OF_MIND_SKILL_MAX_CHARS);
+  const skill = input.skill === undefined ? existing?.skill ?? null : nullable(input.skill?.replace(/\s+/g, ' '), TOP_OF_MIND_SKILL_MAX_CHARS);
   const ruleId = input.ruleId === undefined ? existing?.ruleId ?? null : nullable(input.ruleId, RULE_ID_MAX_CHARS);
   const setBy = input.setBy ?? 'agent';
   store.appendWorkStateEntry({

@@ -8,7 +8,7 @@
  * The system text, the question's layout, the fit threshold and the output
  * lines are the shared contract with cmem.ai, word for word.
  */
-import type { RankedTopOfMindItem, TopOfMindKind } from './top-of-mind.js';
+import { topOfMindLine, type RankedTopOfMindItem, type TopOfMindKind } from './top-of-mind.js';
 
 export const TOP_OF_MIND_SYSTEM_PROMPT = "You check a short list of the user's standing rules and tools against their new prompt. Reply with JSON only, in this shape: {\"matches\":[{\"id\":\"<item id>\",\"fit\":<0-100>}]}. Include an item only if it clearly applies to this prompt. For a rule, fit is how sure you are it applies. For a tool, fit is how sure you are it is the right tool for this job. If nothing applies, reply {\"matches\":[]}.";
 
@@ -19,6 +19,8 @@ export const TOP_OF_MIND_MIN_FIT = 60;
 /** At most this many lines are shown for one prompt. */
 export const TOP_OF_MIND_MAX_SHOWN = 3;
 export const TOP_OF_MIND_NOTHING_FITS = 'Nothing in top of mind fits this prompt.';
+/** No answer is not "nothing fits": an agent that asked before briefing a helper has to know the difference. */
+export const TOP_OF_MIND_NOT_CHECKED = 'Top of mind was not checked: it is off, or the model gave no answer in time. Call top_of_mind without a prompt to read the whole list.';
 
 /**
  * CLAUDE_MEM_TOP_OF_MIND, read one way by the prompt hook and the worker. The
@@ -94,7 +96,8 @@ const MATCH_LINE: Record<TopOfMindKind, (text: string, fit: number) => string> =
 export function formatTopOfMindMatches(matches: readonly TopOfMindMatch<Pick<RankedTopOfMindItem, 'kind' | 'text' | 'skill'>>[]): string {
   if (matches.length === 0) return '';
   return ['Top of mind for this prompt:', ...matches.map(({ item, fit }) => {
-    const head = MATCH_LINE[item.kind](item.text, fit);
-    return item.skill ? `${head} Steps: ${item.skill}` : head;
+    const head = MATCH_LINE[item.kind](topOfMindLine(item.text), fit);
+    // One line per item, also for a row synced from another device: a line break here would read as another rule.
+    return item.skill ? `${head} Steps: ${item.skill.replace(/\s+/g, ' ')}` : head;
   })].join('\n');
 }

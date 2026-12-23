@@ -199,6 +199,7 @@ interface TopOfMindQuery {
   contentSessionId: string;
   platformSource: string;
   agentId?: string;
+  observerClaudeConfigDir?: string | null;
 }
 
 /**
@@ -207,16 +208,17 @@ interface TopOfMindQuery {
  * The worker gets the time left as its own budget, so it gives up on a slow
  * model before this request times out.
  */
-async function fetchTopOfMind(query: TopOfMindQuery, platformSource: string, startedAt: number, budgetMs: number): Promise<string> {
+async function fetchTopOfMind(query: TopOfMindQuery, startedAt: number, budgetMs: number): Promise<string> {
   const leftMs = remainingSessionInitTimeoutMs(startedAt, budgetMs);
   if (leftMs < SESSION_INIT_MIN_REMAINING_TIMEOUT_MS) {
     logger.warn('HOOK', 'session-init: skipping top of mind because the prompt budget is spent', { contentSessionId: query.contentSessionId, remainingMs: leftMs });
     return '';
   }
   try {
-    const options = workerSessionInitOptions(platformSource, leftMs);
+    // Every host spends what is left of the prompt budget, Codex too: a Haiku answer took 2.0 to 4.1 s (measured
+    // 2026-12-23), so Codex's 2 s request cap would wait on every prompt and show nothing. The worker is already up.
     const result = await dependencies.executeWithWorkerFallback<{ context?: string }>(
-      '/api/top-of-mind/ask', 'POST', { ...query, budgetMs: Math.floor(options.timeoutMs ?? leftMs) }, options,
+      '/api/top-of-mind/ask', 'POST', { ...query, budgetMs: Math.floor(leftMs) }, { timeoutMs: leftMs },
     );
     return !dependencies.isWorkerFallback(result) && typeof result?.context === 'string' ? result.context : '';
   } catch (error) {
@@ -539,7 +541,8 @@ const sessionInit = {
         contentSessionId: sessionId,
         platformSource,
         ...(input.agentId ? { agentId: input.agentId } : {}),
-      }, platformSource, sessionInitStartedAt, sessionInitTimeoutMs);
+        ...(observerClaudeConfigDir !== undefined ? { observerClaudeConfigDir } : {}),
+      }, sessionInitStartedAt, sessionInitTimeoutMs);
       if (topOfMind) additionalContext = [additionalContext, topOfMind].filter(Boolean).join('\n\n');
     }
 

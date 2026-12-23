@@ -14,6 +14,7 @@ import { validateBody } from '../middleware/validateBody.js';
 import { isForeignBrowserRead, isForeignLoopbackBrowserWrite } from './SettingsRoutes.js';
 import { SettingsDefaultsManager } from '../../../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../../../../shared/paths.js';
+import { normalizeSessionObserverConfigDir } from '../../../../shared/observer-account.js';
 import { logger } from '../../../../utils/logger.js';
 import type { SessionStore } from '../../../sqlite/SessionStore.js';
 import {
@@ -22,7 +23,7 @@ import {
   type RankedTopOfMindItem, type TopOfMindStore,
 } from '../../../top-of-mind/top-of-mind.js';
 import {
-  TOP_OF_MIND_NOTHING_FITS, formatTopOfMindMatches, isTopOfMindEnabled, parseTopOfMindAnswer, topOfMindQuestion,
+  TOP_OF_MIND_NOTHING_FITS, TOP_OF_MIND_NOT_CHECKED, formatTopOfMindMatches, isTopOfMindEnabled, parseTopOfMindAnswer, topOfMindQuestion,
 } from '../../../top-of-mind/ask.js';
 import { askTopOfMindModel, type TopOfMindAsk } from '../../../top-of-mind/model.js';
 
@@ -41,6 +42,7 @@ const askSchema = z.object({
   contentSessionId: optionalText(256),
   platformSource: optionalText(128),
   agentId: optionalText(256),
+  observerClaudeConfigDir: z.string().min(1).max(4096).nullable().optional(),
   budgetMs: z.number().int().positive().max(MAX_ASK_BUDGET_MS).optional(),
   format: z.enum(['json', 'text']).optional(),
 }).passthrough();
@@ -62,6 +64,8 @@ export interface TopOfMindAskResult {
   context: string;
   /** Whether a model was asked: false for an empty list, an empty prompt, or the setting off. */
   asked: boolean;
+  /** Whether that is an answer: false when the setting is off, or the model failed or was late. */
+  checked: boolean;
   shown: Array<{ itemId: string; kind: string; fit: number }>;
 }
 
@@ -120,20 +124,24 @@ export class TopOfMindRoutes extends BaseRouteHandler {
    * nothing. Each line shown is one `shown` event on the timeline.
    */
   async answer(body: z.infer<typeof askSchema>): Promise<TopOfMindAskResult> {
-    const nothing: TopOfMindAskResult = { context: '', asked: false, shown: [] };
+    const nothing: TopOfMindAskResult = { context: '', asked: false, checked: true, shown: [] };
     const prompt = (body.prompt ?? '').trim();
-    if (!this.enabled() || !prompt) return nothing;
+    if (!this.enabled()) return { ...nothing, checked: false };
+    if (!prompt) return nothing;
     const ranked = this.ranked();
     if (ranked.length === 0) return nothing;
     const budgetMs = Math.max(0, (body.budgetMs ?? DEFAULT_ASK_BUDGET_MS) - REPLY_MARGIN_MS);
     const deadline = Date.now() + budgetMs;
     let answer: string | null = null;
     try {
-      answer = await this.withDeadline(this.ask(topOfMindQuestion(prompt, ranked), budgetMs), budgetMs);
+      answer = await this.withDeadline(this.ask(topOfMindQuestion(prompt, ranked), budgetMs, {
+        platformSource: body.platformSource,
+        observerClaudeConfigDir: normalizeSessionObserverConfigDir(body.observerClaudeConfigDir),
+      }), budgetMs);
     } catch (error) {
       logger.debug('HTTP', 'top of mind: the question failed, showing nothing', { error: error instanceof Error ? error.message : String(error) });
     }
-    if (answer === null || Date.now() > deadline) return { ...nothing, asked: true };
+    if (answer === null || Date.now() > deadline) return { ...nothing, asked: true, checked: false };
     const matches = parseTopOfMindAnswer(answer, ranked);
     if (matches.length === 0) return { ...nothing, asked: true };
     try {
@@ -150,6 +158,7 @@ export class TopOfMindRoutes extends BaseRouteHandler {
     return {
       context: formatTopOfMindMatches(matches),
       asked: true,
+      checked: true,
       shown: matches.map(match => ({ itemId: match.item.itemId, kind: match.item.kind, fit: match.fit })),
     };
   }
@@ -172,7 +181,7 @@ export class TopOfMindRoutes extends BaseRouteHandler {
     const body = req.body as z.infer<typeof askSchema>;
     const result = await this.answer(body);
     if (body.format === 'text') {
-      res.type('text/plain').send(result.context || TOP_OF_MIND_NOTHING_FITS);
+      res.type('text/plain').send(result.context || (result.checked ? TOP_OF_MIND_NOTHING_FITS : TOP_OF_MIND_NOT_CHECKED));
       return;
     }
     res.json(result);

@@ -171,7 +171,7 @@ export interface HardenedSdkOptionsInput {
   project?: string;
 
   /**
-   * Observer thinking policy (#4732). Only honored for `source: 'Observer'` —
+   * Observer thinking policy (#4732). Honored for every source but one:
    * KnowledgeAgent leaves thinking to the CLI, whatever this says. Defaults
    * to `disabled` when the caller passes nothing, preserving the shipped
    * behavior for Anthropic-native endpoints; an always-thinking gateway
@@ -254,7 +254,7 @@ export function buildHardenedSdkOptions(input: HardenedSdkOptionsInput): Options
     };
   };
 
-  const thinking = input.source === 'Observer' && input.thinking !== 'omit'
+  const thinking = input.source !== 'KnowledgeAgent' && input.thinking !== 'omit'
     ? input.thinking ?? { type: 'disabled' as const }
     : undefined;
   // Claude Code 2.1.337 sends adaptive thinking for Haiku 5.5 even with

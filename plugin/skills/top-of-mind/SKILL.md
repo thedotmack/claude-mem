@@ -7,7 +7,7 @@ description: Keep the user's standing rules and the tools for their jobs in top 
 
 Top of mind is a short list of the user's rules and tools. Each one is a mark on the observation where they said it, so the evidence stays in memory and the mark only points at it. Before each prompt, Claude-Mem asks which items fit that prompt and hands the agent those lines, and nothing when none fit.
 
-Items move on their own. When they say a rule again, or an agent opens the marked observation, the item moves up. When they correct a reach for it, it moves down. Time moves everything down, so something that never comes back fades out of the list. It stays searchable in memory.
+Items move on their own. When they say a rule again, or an agent opens the marked observation, the item moves up. When they correct a reach for it, it moves down, and one correction can take it off the list until they repeat it or an agent opens it. Time moves everything down, so something that never comes back fades out of the list. It stays searchable in memory.
 
 ## When to mark
 
@@ -32,7 +32,7 @@ One strong reaction is not a repeat. When they were angry once about something u
 
 `top_of_mind` reads the list:
 
-- With `prompt`, it answers only the lines that fit that prompt, or says nothing fits. Use it on the task of a helper you are about to brief, and paste the lines into the brief.
+- With `prompt`, it answers only the lines that fit that prompt, or says nothing fits. If it says top of mind was not checked, read the whole list instead. Use it on the task of a helper you are about to brief, and paste the lines into the brief.
 - Without a prompt, it lists everything in top of mind, highest first, with each item's score and ids.
 
 Top of mind syncs through Cloud Sync, so a mark made here reaches their other computers and cmem.ai.

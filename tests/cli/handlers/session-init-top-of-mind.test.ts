@@ -11,6 +11,7 @@ async function submit(options: {
   prompt?: string;
   budgetMs?: number;
   initDelayMs?: number;
+  platform?: string;
 }): Promise<{ context: string; calls: Call[] }> {
   const calls: Call[] = [];
   setSessionInitDependenciesForTesting({
@@ -30,7 +31,7 @@ async function submit(options: {
     }) as never,
   });
   const result = await sessionInitHandler.execute({
-    sessionId: 'session-1', cwd: '/tmp/top-of-mind-project', platform: 'claude-code', prompt: options.prompt ?? 'make a video for the release',
+    sessionId: 'session-1', cwd: '/tmp/top-of-mind-project', platform: options.platform ?? 'claude-code', prompt: options.prompt ?? 'make a video for the release',
   });
   return { context: result.hookSpecificOutput?.additionalContext ?? '', calls };
 }
@@ -47,6 +48,11 @@ describe('session-init top of mind step', () => {
     expect(typeof ask.body.project).toBe('string');
     expect(ask.body.budgetMs as number).toBeGreaterThan(0);
     expect(ask.body.budgetMs as number).toBeLessThanOrEqual(10_000);
+  });
+
+  it('gives a Codex prompt the time a model answer takes, not the 2 s request cap', async () => {
+    const { calls } = await submit({ platform: 'codex', topOfMind: async () => ({ context: '' }) });
+    expect(calls.find(call => call.path === '/api/top-of-mind/ask')!.body.budgetMs as number).toBeGreaterThan(5_000);
   });
 
   it('adds nothing when the call fails, times out or answers something else', async () => {
