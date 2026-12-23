@@ -247,7 +247,7 @@ describe('Claude condense streaming hard cap (#6503)', () => {
     settings.CLAUDE_MEM_OBSERVER_THINKING = 'disabled';
     await wrapup();
     expect(lastQueryOptions?.thinking).toEqual({ type: 'disabled' });
-    expect(lastQueryOptions?.settings).toBeUndefined();
+    expect(JSON.parse(lastQueryOptions?.settings as string).env).toBeUndefined();
   });
 
   it.each(['disabled', 'omit'])('builds one-turn options for condense and Telegram with thinking %s', async thinking => {
@@ -260,15 +260,13 @@ describe('Claude condense streaming hard cap (#6503)', () => {
       });
       if (thinking === 'disabled') {
         expect(lastQueryOptions?.thinking).toEqual({ type: 'disabled' });
-        expect(lastQueryOptions?.settings).toBe(JSON.stringify({
-          env: {
-            CLAUDE_CODE_DISABLE_THINKING: '1',
-            CLAUDE_CODE_EXTRA_BODY: '{"thinking":{"type":"disabled"}}',
-          },
-        }));
+        expect(JSON.parse(lastQueryOptions?.settings as string).env).toEqual({
+          CLAUDE_CODE_DISABLE_THINKING: '1',
+          CLAUDE_CODE_EXTRA_BODY: '{"thinking":{"type":"disabled"}}',
+        });
       } else {
         expect(lastQueryOptions).not.toHaveProperty('thinking');
-        expect(lastQueryOptions?.settings).toBeUndefined();
+        expect(JSON.parse(lastQueryOptions?.settings as string).env).toBeUndefined();
       }
     }
   });
