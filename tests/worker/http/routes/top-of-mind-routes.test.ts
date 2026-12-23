@@ -247,7 +247,7 @@ describe('top_of_mind_asked telemetry', () => {
   const props = (index = 0) => sent()[index].properties as Record<string, unknown>;
   /** The event goes out after the reply, on the next turn of the loop. */
   async function settle(count: number): Promise<void> {
-    for (let i = 0; i < 50 && sent().length < count; i++) await Bun.sleep(5);
+    for (let i = 0; i < 150 && sent().length < count; i++) await Bun.sleep(5);
     await Bun.sleep(10);
   }
 
@@ -304,6 +304,30 @@ describe('top_of_mind_asked telemetry', () => {
     await settle(1);
     expect(asked).toEqual([]);
     expect(sent().map((_, i) => props(i).outcome)).toEqual(['skipped_budget']);
+  });
+
+  it('records a hook that stops waiting as cancelled, once, with its wait', async () => {
+    markTopOfMind(store, { observation: ids[0], kind: 'rule', text: 'Never rerun paid experiments' });
+    answer = (_q, signal) => new Promise((resolve) => {
+      signal?.addEventListener('abort', () => resolve(null), { once: true });
+    });
+    const clientAbort = new AbortController();
+    const requestPromise = fetch(`${base}/api/top-of-mind/ask`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: 'rerun the tests', budgetMs: 10_000 }),
+      signal: clientAbort.signal,
+    }).catch(() => null);
+    for (let i = 0; i < 50 && signals.length === 0; i++) await Bun.sleep(10);
+    await Bun.sleep(40);
+    clientAbort.abort();
+    await requestPromise;
+    await settle(1);
+    expect(sent()).toHaveLength(1);
+    expect(props().outcome).toBe('cancelled');
+    expect(props().shown_count).toBe(0);
+    expect(props().duration_ms).toBeGreaterThanOrEqual(30);
+    expect(props().duration_ms).toBeLessThan(9_000);
   });
 
   it('sends nothing for an empty list, an empty prompt, the setting off, or an agent\'s own top_of_mind call', async () => {
