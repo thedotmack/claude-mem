@@ -81,8 +81,27 @@ describe('POST /api/top-of-mind/ask', () => {
     expect(await text()).toStartWith('Top of mind was not checked');
     answer = async () => { throw new Error('HTTP 402'); };
     expect(await text()).toStartWith('Top of mind was not checked');
+    answer = async () => 'Sorry, I cannot help with that.';
+    expect(await text()).toStartWith('Top of mind was not checked');
     enabled = false;
     expect(await text()).toStartWith('Top of mind was not checked');
+  });
+
+  it('keeps private text out of the question and out of a saved mark', async () => {
+    const marked = await post('/api/top-of-mind/mark', {
+      observation: ids[0], kind: 'tool', text: 'Deploys <private>ACME-HIDDEN</private>go here', skill: 'deploy <private>ACME-HIDDEN</private>skill',
+    });
+    expect(marked.status).toBe(200);
+    const tables = store.db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE '%work_state%'").all() as { name: string }[];
+    const saved = JSON.stringify(tables.map(({ name }) => store.db.query(`SELECT * FROM "${name}"`).all()));
+    expect(saved).toContain('Deploys');
+    expect(saved).not.toContain('ACME-HIDDEN');
+    await post('/api/top-of-mind/ask', { prompt: 'deploy it <private>ACME-HIDDEN</private>now' });
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toContain('deploy it');
+    expect(asked[0]).not.toContain('ACME-HIDDEN');
+    await post('/api/top-of-mind/ask', { prompt: '<private>ACME-HIDDEN</private>' });
+    expect(asked).toHaveLength(1);
   });
 
   it('asks as the session: its host and its own Claude account', async () => {

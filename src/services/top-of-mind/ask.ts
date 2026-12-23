@@ -20,7 +20,7 @@ export const TOP_OF_MIND_MIN_FIT = 60;
 export const TOP_OF_MIND_MAX_SHOWN = 3;
 export const TOP_OF_MIND_NOTHING_FITS = 'Nothing in top of mind fits this prompt.';
 /** No answer is not "nothing fits": an agent that asked before briefing a helper has to know the difference. */
-export const TOP_OF_MIND_NOT_CHECKED = 'Top of mind was not checked: it is off, or the model gave no answer in time. Call top_of_mind without a prompt to read the whole list.';
+export const TOP_OF_MIND_NOT_CHECKED = 'Top of mind was not checked: it is off, or the model gave no usable answer in time. Call top_of_mind without a prompt to read the whole list.';
 
 /**
  * CLAUDE_MEM_TOP_OF_MIND, read one way by the prompt hook and the worker. The
@@ -58,19 +58,20 @@ export interface TopOfMindMatch<T> {
 
 /**
  * The matches worth showing: known ids only, fit at least 60, highest fit
- * first, at most 3. An answer that is not the JSON asked for shows nothing.
+ * first, at most 3. Null when the answer is not the JSON asked for: that is
+ * no answer, not "nothing fits".
  * A model may wrap the JSON in a code fence or a sentence, so the outermost
  * object in the text is read.
  */
-export function parseTopOfMindAnswer<T extends { itemId: string }>(answer: string, items: readonly T[]): TopOfMindMatch<T>[] {
+export function parseTopOfMindAnswer<T extends { itemId: string }>(answer: string, items: readonly T[]): TopOfMindMatch<T>[] | null {
   const start = answer.indexOf('{');
   const end = answer.lastIndexOf('}');
-  if (start < 0 || end <= start) return [];
+  if (start < 0 || end <= start) return null;
   let parsed: unknown;
   try { parsed = JSON.parse(answer.slice(start, end + 1)); }
-  catch { return []; }
+  catch { return null; }
   const matches = (parsed as { matches?: unknown })?.matches;
-  if (!Array.isArray(matches)) return [];
+  if (!Array.isArray(matches)) return null;
   const byId = new Map(items.map(item => [item.itemId, item]));
   const best = new Map<string, number>();
   for (const match of matches) {

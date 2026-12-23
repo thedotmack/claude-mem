@@ -16,6 +16,7 @@ import { SettingsDefaultsManager } from '../../../../shared/SettingsDefaultsMana
 import { USER_SETTINGS_PATH } from '../../../../shared/paths.js';
 import { normalizeSessionObserverConfigDir } from '../../../../shared/observer-account.js';
 import { logger } from '../../../../utils/logger.js';
+import { stripMemoryTags } from '../../../../utils/tag-stripping.js';
 import type { SessionStore } from '../../../sqlite/SessionStore.js';
 import {
   TOP_OF_MIND_KINDS, TOP_OF_MIND_MARK_EVENTS, TOP_OF_MIND_SET_BY, TOP_OF_MIND_STATUSES,
@@ -125,7 +126,8 @@ export class TopOfMindRoutes extends BaseRouteHandler {
    */
   async answer(body: z.infer<typeof askSchema>): Promise<TopOfMindAskResult> {
     const nothing: TopOfMindAskResult = { context: '', asked: false, checked: true, shown: [] };
-    const prompt = (body.prompt ?? '').trim();
+    // The hook strips its prompt already; the MCP tool sends what the agent typed. Private text never reaches a model.
+    const prompt = stripMemoryTags(body.prompt ?? '').trim();
     if (!this.enabled()) return { ...nothing, checked: false };
     if (!prompt) return nothing;
     const ranked = this.ranked();
@@ -143,6 +145,7 @@ export class TopOfMindRoutes extends BaseRouteHandler {
     }
     if (answer === null || Date.now() > deadline) return { ...nothing, asked: true, checked: false };
     const matches = parseTopOfMindAnswer(answer, ranked);
+    if (matches === null) return { ...nothing, asked: true, checked: false };
     if (matches.length === 0) return { ...nothing, asked: true };
     try {
       const readId = randomUUID();
@@ -194,7 +197,9 @@ export class TopOfMindRoutes extends BaseRouteHandler {
     }
     const body = req.body as z.infer<typeof markSchema>;
     const result = markTopOfMind(this.store(), {
-      observation: body.observation, kind: body.kind, text: body.text, skill: body.skill, status: body.status,
+      // Saved, synced and put in later questions, so private text and secrets come out first.
+      observation: body.observation, kind: body.kind, text: stripMemoryTags(body.text),
+      skill: typeof body.skill === 'string' ? stripMemoryTags(body.skill) : body.skill, status: body.status,
       event: body.event, setBy: body.setBy, ruleId: body.ruleId,
     });
     if (!result.ok) {
