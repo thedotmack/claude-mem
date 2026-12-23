@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
 import { MAX_STORED_PROMPT_CHARS } from '../../src/services/sqlite/prompt-storage.js';
+import { findRecentDuplicateUserPrompt as findRecentDuplicateUserPromptRecord } from '../../src/services/sqlite/prompts/get.js';
 
 describe('SessionStore prompts', () => {
   let store: SessionStore;
@@ -103,6 +104,18 @@ describe('SessionStore prompts', () => {
       expect(store.findRecentDuplicateUserPrompt(session, 'Retry', 10_000, sessionId)?.prompt_number).toBe(2);
       expect(store.findRecentDuplicateUserPrompt(session, 'Retry', 10_000)?.prompt_number).toBe(2);
       expect(store.findRecentDuplicateUserPrompt(session, 'Expired', 10_000, sessionId)).toBeUndefined();
+    });
+
+    it('matches by content session id and breaks a tie on the same instant by row id', () => {
+      const session = 'mixed-unit-tie';
+      store.createSDKSession(session, 'repo', 'Retry');
+      const now = Math.floor(Date.now() / 1000);
+      for (const [number, epoch] of [[1, now - 1], [2, (now - 1) * 1000]]) {
+        const id = store.saveUserPrompt(session, number, 'Retry');
+        store.db.run('UPDATE user_prompts SET created_at_epoch = ? WHERE id = ?', [epoch, id]);
+      }
+
+      expect(findRecentDuplicateUserPromptRecord(store.db, session, 'Retry', 10_000)?.prompt_number).toBe(2);
     });
 
     it('finds a duplicate within the window', () => {
