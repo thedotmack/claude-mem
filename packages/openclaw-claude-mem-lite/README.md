@@ -122,7 +122,7 @@ All numbers below come from controlled evaluations on OpenClaw `2026.12.16` usin
 
 ## Privacy & Isolation Guarantees
 
-- **Fail-closed turn & tool checks:** Checks incognito session keys and sandbox status before opening state or calling a model; requires `memory_search` tool authority (`tools.deny: ["memory_search"]` skips); skips read-only, withheld, invalidated, and tainted turns.
+- **Fail-closed turn & tool checks:** Both the automatic hook and the `claude_mem_decisions` tool enforce active invocation/audience authority and `memory_search` tool authorization (`tools.deny: ["memory_search"]` or a `tools.allow` list excluding `memory_search` blocks both hook and tool); checks incognito session keys and sandbox status before opening state or calling a model; skips read-only, withheld, invalidated, and tainted turns; enforces host mutation guards (`assertInputCommitAllowed`) on `forget`.
 - **Strict scope isolation:** Owner-private decisions are scoped to agent and active `.git` project set; conversation and local decisions also verify host session identity and lifecycle revision (`sessions.reset` rotates access).
 - **Loopback-only optional endpoints:** Both `bgeUrl` and `claudeMemUrl` strictly require loopback HTTP (`127.0.0.1`, `localhost`, or `[::1]`) with redirects disabled (`redirect: "error"`).
 - **Channel & redaction safety:** External non-webchat channels without host-populated `event.currentUserMessage` fail closed by design; runs credential pattern filtering and host redaction before storage or optional local sync.
