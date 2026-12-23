@@ -316,6 +316,16 @@ class TestHookBridgeWorkerForwarding(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual([item["body"]["prompt"] for item in RecordingHandler.requests], [message])
 
+    def test_input_that_is_not_utf8_never_fails_the_hook(self) -> None:
+        env = {**os.environ, "CLAUDE_MEM_WORKER_URL": self.worker_url}
+        for name in ("GOOSE_MOIM_MESSAGE_FILE", "CLAUDE_MEM_TOM_FILE", "CLAUDE_MEM_LOCAL_API_TOKEN"):
+            env.pop(name, None)
+        result = subprocess.run(
+            [sys.executable, str(BRIDGE_SCRIPT), "--event", "UserPromptSubmit"],
+            input=b'{"message": "caf\xe9"}', capture_output=True, env=env, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_digest_survives_an_event_without_a_folder(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tom_path = Path(tmp) / "tom.md"

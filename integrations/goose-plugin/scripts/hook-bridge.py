@@ -517,7 +517,7 @@ def main(argv: list[str] | None = None) -> int:
             ctx = json.loads(raw_stdin)
             if not isinstance(ctx, dict):
                 ctx = {}
-        except json.JSONDecodeError:
+        except ValueError:  # not JSON, or not UTF-8
             ctx = {}
     else:
         ctx = {}
