@@ -2025,6 +2025,25 @@
     .context-preview-note .mem-textbtn { font-size: 14px; }
     .context-preview-error { padding: 16px; border: 1px solid var(--color-border-control); border-radius: 10px; color: var(--color-accent-error); font-size: 15px; }
 
+    /* Local repository index and reviewed decisions (#/repo-index, RepoIndexPage.tsx). */
+    .repo-index-card { border: 1px solid var(--color-border-primary); border-radius: 10px; padding: 16px; margin-bottom: 16px; background: var(--color-bg-card); }
+    .repo-index-card h2 { margin: 0 0 12px; font-size: 16px; }
+    .repo-index-badges { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+    .repo-index-pill { display: inline-block; font-size: 12px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--color-border-control); color: var(--color-text-secondary); }
+    .repo-index-checkout { margin-bottom: 16px; }
+    .repo-index-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
+    .repo-index-item { border: 1px solid var(--color-border-primary); border-radius: 8px; padding: 12px; }
+    .repo-index-item-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+    .repo-index-item-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .repo-index-item-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .repo-index-item-body { font-size: 13px; line-height: 1.5; }
+    .repo-index-form { display: grid; gap: 10px; }
+    .repo-index-input { min-height: 44px; max-width: 100%; width: 100%; padding: 8px 10px; border: 1px solid var(--color-border-control); border-radius: 8px; background-color: var(--color-bg-primary); color: var(--color-text-primary); font: inherit; font-size: 16px; }
+    .repo-index-check { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+    .repo-index-actions { display: flex; align-items: center; gap: 12px; }
+    .repo-index-code { overflow-x: auto; padding: 10px; border-radius: 6px; font-family: var(--font-terminal); font-size: 12px; white-space: pre-wrap; word-break: break-word; }
+    .repo-index-preview-out { margin-top: 12px; }
+
     @media (max-width: 1023px) {
       .settings-layout { grid-template-columns: 184px minmax(0, 1fr); gap: 20px 24px; }
       .settings-footer { padding-left: 208px; }
