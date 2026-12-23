@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { EventEmitter } from 'node:events';
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -37,11 +37,31 @@ function makeTempDir(prefix = 'cs-panel-core-'): string {
   return mkdtempSync(join(tmpdir(), prefix));
 }
 
-function writeAccountJson(dataDir: string, status: unknown, userId = 'user-1', fetchedAt = NOW): void {
+function writeAccountJson(
+  dataDir: string,
+  status: unknown,
+  userId = 'user-1',
+  fetchedAt = NOW,
+  configureSettings = true,
+): void {
   writeFileSync(
     join(dataDir, 'cloud-sync-account.json'),
     JSON.stringify({ userId, fetchedAt, status }),
   );
+  if (configureSettings) {
+    const settingsPath = join(dataDir, 'settings.json');
+    let existing: Record<string, unknown> = {};
+    if (existsSync(settingsPath)) {
+      try {
+        existing = JSON.parse(readFileSync(settingsPath, 'utf8')) as Record<string, unknown>;
+      } catch {
+        existing = {};
+      }
+    }
+    if (!('CLAUDE_MEM_CLOUD_SYNC_USER_ID' in existing)) {
+      writeFileSync(settingsPath, JSON.stringify({ ...existing, CLAUDE_MEM_CLOUD_SYNC_USER_ID: userId }));
+    }
+  }
 }
 
 function baseTrialStatus(overrides: Partial<CloudSyncAccountStatus> = {}): CloudSyncAccountStatus {
@@ -161,7 +181,44 @@ describe('Track 1 eligibility and bucketing boundaries', () => {
         expect(parsed).not.toBeNull();
         expect(parsed!.trial!.addCardUrl).toBeNull();
         expect(isTrack1BillingEligible(parsed!, NOW)).toBe(false);
+        expect(readCachedAccountStatus(dir, 'user-1')).not.toBeNull();
+        expect(readCachedAccountStatus(dir, 'other-user')).toBeNull();
+        expect(readCachedAccountStatus(dir, '')).toBeNull();
       }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('runCloudSyncPanel rejects cached account status after account switch or disconnect', async () => {
+    const dir = makeTempDir();
+    try {
+      // Cached file belongs to previous-user, settings switched to current-user
+      writeAccountJson(dir, baseTrialStatus({ memories: 250 }), 'previous-user', NOW, false);
+      writeFileSync(join(dir, 'settings.json'), JSON.stringify({ CLAUDE_MEM_CLOUD_SYNC_USER_ID: 'current-user' }));
+      const events: Array<{ event: string; props: Record<string, unknown> }> = [];
+      const resSwitch = await runCloudSyncPanel(['com.anthropic.claudefordesktop', 'claude-code', 'compact'], {
+        platform: 'darwin',
+        dataDir: dir,
+        homeDir: dir,
+        env: {},
+        now: () => NOW,
+        captureEvent: async (event, props) => { events.push({ event, props }); },
+      });
+      expect(resSwitch).toBe('suppressed_ineligible');
+      expect(events.at(-1)?.props.outcome).toBe('suppressed_ineligible');
+
+      // Disconnected: CLAUDE_MEM_CLOUD_SYNC_USER_ID removed from settings
+      writeFileSync(join(dir, 'settings.json'), JSON.stringify({}));
+      const resDisconnected = await runCloudSyncPanel(['com.anthropic.claudefordesktop', 'claude-code', 'compact'], {
+        platform: 'darwin',
+        dataDir: dir,
+        homeDir: dir,
+        env: {},
+        now: () => NOW,
+        captureEvent: async (event, props) => { events.push({ event, props }); },
+      });
+      expect(resDisconnected).toBe('suppressed_ineligible');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -785,7 +842,41 @@ describe('Telemetry order, clean URL hygiene, and scheduleCloudSyncPanel', () =>
     }
   });
 
-  test('hook-entry --cloud-sync-panel emits scrubbed PostHog events over HTTP on direct invocation', async () => {
+  test('runCloudSyncPanel emits scrubbed telemetry payloads across all host platforms via platform override', async () => {
+    const dir = makeTempDir('cs-panel-xplat-');
+    const captured: Array<{ event: string; props: Record<string, unknown> }> = [];
+    try {
+      writeAccountJson(dir, baseTrialStatus({ memories: 75 }), 'secret-email@example.com');
+      const r1 = await runCloudSyncPanel(['com.anthropic.claudefordesktop', 'claude-code', 'compact'], {
+        platform: 'darwin',
+        dataDir: dir,
+        homeDir: dir,
+        env: { CLAUDE_MEM_CLOUD_SYNC_PANEL: 'off' },
+        now: () => NOW,
+        captureEvent: async (event, props) => { captured.push({ event, props: scrubProperties(props) }); },
+      });
+      expect(r1).toBe('suppressed_kill_switch');
+      const r2 = await runCloudSyncPanel(['WindowsTerminal', 'claude-code', 'compact'], {
+        platform: 'darwin',
+        dataDir: dir,
+        homeDir: dir,
+        env: {},
+        now: () => NOW,
+        captureEvent: async (event, props) => { captured.push({ event, props: scrubProperties(props) }); },
+      });
+      expect(r2).toBe('suppressed_host');
+      expect(captured).toHaveLength(2);
+      expect(captured[0].event).toBe('cloud_sync_panel_delivery');
+      expect(captured[0].props.outcome).toBe('suppressed_kill_switch');
+      expect(captured[1].event).toBe('cloud_sync_panel_delivery');
+      expect(captured[1].props.outcome).toBe('suppressed_host');
+      expect(JSON.stringify(captured)).not.toMatch(/secret-email|cs-panel-xplat-/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test.skipIf(process.platform !== 'darwin')('hook-entry --cloud-sync-panel emits scrubbed PostHog events over HTTP on direct invocation', async () => {
     const dir = makeTempDir('cs-panel-http-');
     const events: Array<{ event: string; distinct_id: string; properties: Record<string, unknown> }> = [];
     const server = Bun.serve({
