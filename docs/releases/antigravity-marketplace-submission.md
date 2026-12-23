@@ -14,7 +14,7 @@
 | **`$schema`** | `https://antigravity.google/schemas/v1/plugin.json` |
 | **`name`** | `cmem` |
 | **`displayName`** | `CMEM — Persistent Agent Memory` |
-| **`version`** | `17.18.1` |
+| **`version`** | `17.19.0` |
 | **`description`** | `Automatic cross-session and cross-agent memory by CMEM / Claude-Mem across Antigravity, Claude Code, Codex, and Cursor.` |
 | **`logo`** | `assets/logo.svg` *(1:1 square vector SVG, `viewBox="0 0 128 128"`)* |
 | **`author.name`** | `CMEM.AI` |
@@ -92,8 +92,8 @@ When the host advertises `com.google.antigravity/ui` during MCP `initialize` (`c
 
 | Surface | Entrypoint | Tool / Resource | Capabilities |
 | :--- | :--- | :--- | :--- |
-| **Live Memory Panel** | `aux_pane` (`CMEM Memory Panel`) | `memory_panel` -> `ui://cmem/panel.html` | Workspace filter, worker/cloud health badge, recalled/recent observations, **Inspect**, **Attach to Prompt** (`ui/update-model-context`), **Pin / Save** (`save_memory`), **Forget** (`cmem_ui_forget_observation` with Cloud Sync replica guard). |
-| **Full-Page Memory Hub** | `global` (`CMEM Memory Hub`) | `memory_hub` -> `ui://cmem/hub.html` | Cross-harness search (`all`, `antigravity-cli`, `claude`, `codex`, `cursor`), chronological timeline (`cmem_ui_hub_search`), Work State & TeamBrain tabs, worker/sync health & stats. |
+| **Live Memory Panel** | `aux_pane` (`CMEM Co-Pilot`) | `memory_panel` -> `ui://cmem/panel.html` | Workspace filter, worker/cloud health badge, recalled/recent observations, active-file warnings, **Inspect**, **+ Add to Chat** (`ui/update-model-context`), clickable file chips, **+ Teach** (`save_memory`), **Forget** (`cmem_ui_forget_observation` with Cloud Sync replica guard), and `124,000` GitHub repository link (`ui/open-link`). |
+| **Full-Page Memory Hub** | `global` (`CMEM Memory Hub`) | `memory_hub` -> `ui://cmem/hub.html` | Action-first **Briefing** home (Cross-Agent Continuity hero, one-click **Project Switcher**, **Pick up where you left off** session resume, **Decisions & preferences**, one-click **Project Rule Builder** exporting `AGENTS.md` / `.antigravity/rules/`, 30-second **Quick Setup / First-Run** onboarding), cross-harness search (`all`, `antigravity-cli`, `claude`, `codex`, `cursor`), visual chronological timeline (`cmem_ui_hub_search`), Work State & TeamBrain tabs, worker/sync health & stats, and `124,000` GitHub repository link. |
 
 - **Strict Sandbox & RPC Isolation:** Both HTML bundles (`text/html;profile=mcp-app`) contain zero external CDN links, zero `fetch("http://127.0.0.1...")` / `http://localhost`, zero `XMLHttpRequest`, zero `WebSocket`, and zero `EventSource`. All data flows exclusively through MCP App `postMessage` JSON-RPC (`ui/initialize`, `tools/call`, `ui/update-model-context`, `com.google.antigravity/toggle-aux-pane`).
 - **Zero CLI Leakage:** Non-UI clients (including `agy` CLI) see only the 4 standard tools (`search`, `timeline`, `get_observations`, `save_memory`), zero `_meta` fields, `resources/list -> []`, and explicit error rejection on `resources/read` for `ui://cmem/*` or `tools/call` for `cmem_ui_*`.
@@ -132,7 +132,7 @@ Full reproducible benchmark suite (`benchmarks/antigravity/`) evaluating **Arm A
 
 - **Plugin Name / Slug:** `cmem`
 - **Display Name:** `CMEM — Persistent Agent Memory`
-- **Version:** `17.18.1`
+- **Version:** `17.19.0`
 - **Category:** Productivity / Developer Tools / Agent Memory
 - **Repository URL:** `https://github.com/thedotmack/claude-mem`
 - **Documentation URL:** `https://docs.claude-mem.ai/antigravity-cli/setup`

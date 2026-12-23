@@ -7,8 +7,9 @@ import { isToolSkipped } from './is-tool-skipped.js';
 import { scanMediaFields } from './media-ingress.js';
 import { isExplicitMemoryWrite, isRecursiveMemoryTool } from './memory-retrieval-tools.js';
 import type { SettingsDefaults } from './SettingsDefaultsManager.js';
-import { isShellCommandSkipped } from './shell-command-skip.js';
+import { isShellCommandSkipped, shellCommandOf } from './shell-command-skip.js';
 import { WORKER_JSON_BODY_LIMIT_BYTES } from './worker-http-limits.js';
+import { getRedactionConfig, redactCredentialReaderResponse } from '../utils/redaction.js';
 import { stripMemoryTags, stripSystemReminderBlocks } from '../utils/tag-stripping.js';
 
 type Filters = Partial<Pick<SettingsDefaults, 'CLAUDE_MEM_SKIP_TOOLS' | 'CLAUDE_MEM_SKIP_BASH_PATTERNS'
@@ -30,7 +31,7 @@ function timestamp(value: unknown): number | undefined {
  * result may be from a private, excluded or previous call. */
 class Turn {
   readonly events: TranscriptEvent[] = [];
-  private readonly calls = new Map<string, string>();
+  private readonly calls = new Map<string, { toolName: string; credentialReaderMarker: string | null }>();
   partial = false;
 
   constructor(private readonly settings: Filters) {}
@@ -61,18 +62,21 @@ class Turn {
     }
     const text = this.payload(input);
     if (!text) return;
-    this.calls.set(id, toolName);
+    // The archived turn replaces the live tool record, so it needs the same drop.
+    const credentialReaderMarker = redactCredentialReaderResponse(shellCommandOf(toolName, input), getRedactionConfig());
+    this.calls.set(id, { toolName, credentialReaderMarker });
     this.events.push({ role: 'tool_use', toolName, toolUseId: id, text, createdAtEpoch });
   }
 
   result(id: unknown, output: unknown, createdAtEpoch?: number): void {
-    const toolName = typeof id === 'string' && this.calls.get(id);
-    if (!toolName || typeof id !== 'string') {
+    const call = typeof id === 'string' && this.calls.get(id);
+    if (!call || typeof id !== 'string') {
       this.partial = true;
       return;
     }
     this.calls.delete(id);
-    const text = this.payload(output);
+    const { toolName, credentialReaderMarker } = call;
+    const text = credentialReaderMarker ?? this.payload(output);
     if (text) this.events.push({ role: 'tool_result', toolName, toolUseId: id, text, createdAtEpoch });
   }
 

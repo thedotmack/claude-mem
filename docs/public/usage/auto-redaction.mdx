@@ -32,6 +32,10 @@ To turn redaction off, add to `~/.claude-mem/settings.json`:
 
 The 4 [generic patterns](#generic-patterns) are lower confidence and stay opt-in: add `"CLAUDE_MEM_REDACT_GENERIC_ENABLED": "true"` to turn them on.
 
+## Credential readers
+
+Some commands print a credential with no key name next to it, so no pattern can see it: `gh auth token`, `security find-generic-password -w`, `aws secretsmanager get-secret-value`, `aws ssm get-parameter --with-decryption`, `op read`, `vault read` / `vault kv get`, `kubectl get secret`, `pass show`. For a shell command that matches, the whole tool response is replaced by `<redacted type='credential_reader_output'/>` and the command text is kept. A shell command that only mentions one of these, such as a `grep` for `gh auth token`, loses its output too. Disable it with `credential_reader_output` in `CLAUDE_MEM_REDACT_DISABLED_BUILTINS`.
+
 ## Built-in patterns
 
 | Name | Catches |

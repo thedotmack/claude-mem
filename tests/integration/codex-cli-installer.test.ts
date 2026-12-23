@@ -240,6 +240,27 @@ describe('Codex CLI installer config repair', () => {
     expect(result).toContain('[features]\nhooks = true');
   });
 
+  it.each([
+    '[[skills.config]]',
+    '[[ "skills" . config ]] # disabled skills',
+    '[projects."/home/me/app/[slug]"]',
+    "['mcp_servers' . 'mcp-search-2']",
+  ])('keeps the unrelated table %s that follows the stale config', (header) => {
+    const stale = [
+      '[mcp_servers.mcp-search]',
+      'command = "node"',
+      'args = ["/tmp/claude-mem/scripts/mcp-server.cjs"]',
+      '',
+      '[[mcp_servers.mcp-search.tools]]',
+      'name = "search"',
+      '',
+    ].join('\n');
+    const unrelated = [header, 'path = "/tmp/mine"', 'enabled = false', ''].join('\n');
+
+    expect(Bun.TOML.parse(`${stale}\n${unrelated}`)).toHaveProperty(['mcp_servers', 'mcp-search']);
+    expect(removeLegacyCodexMcpSearchConfig(`${stale}\n${unrelated}`)).toBe(unrelated);
+  });
+
   it('does not add a leading newline when the stale config starts the file', () => {
     const input = [
       '[mcp_servers.mcp-search]',

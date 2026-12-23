@@ -1,0 +1,71 @@
+{
+  "id": "claude-mem-lite",
+  "name": "Claude-Mem Lite",
+  "description": "Capture local decisions and recall matching versions alongside Memory Core.",
+  "categories": [
+    "memory"
+  ],
+  "enabledByDefault": false,
+  "activation": {
+    "onStartup": true
+  },
+  "contracts": {
+    "conversationAccess": [
+      "read"
+    ],
+    "tools": [
+      "claude_mem_decisions"
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "capture": {
+        "type": "boolean",
+        "default": true,
+        "description": "Remember supported decisions stated by the user."
+      },
+      "recall": {
+        "type": "boolean",
+        "default": true,
+        "description": "Include up to three matching decisions before a reply."
+      },
+      "strategy": {
+        "type": "string",
+        "enum": [
+          "classic",
+          "hybrid",
+          "compact",
+          "timeline",
+          "adaptive", "coverage", "contextual","efficient","precision","balanced","reliable","selective","intent","durable","current"
+        ],
+        "default": "current",
+        "description": "Decision capture and recall strategy. Defaults to 'current' (ordered decision tracking with built-in zero-setup pre-gating); set 'classic' for the original minimal classifier."
+      },
+      "localBge": {
+        "type": "boolean",
+        "default": false,
+        "description": "Send eligible scoped notes and questions to a local loopback embedding server for optional pre-gating and hybrid ranking."
+      },
+      "bgeUrl": {
+        "type": "string",
+        "default": "http://127.0.0.1:18467/v1/embeddings",
+        "description": "Loopback HTTP endpoint for the optional local BGE embedding server (only used when localBge is true)."
+      },
+      "claudeMemSync": {
+        "type": "boolean",
+        "default": false,
+        "description": "Forward newly saved decisions (after all privacy and redaction filters pass) to a local Claude-Mem worker over loopback."
+      },
+      "claudeMemUrl": {
+        "type": "string",
+        "description": "Optional loopback HTTP URL for the local Claude-Mem worker (defaults to http://127.0.0.1:<37700 + uid%100>/api/memory/save)."
+      },
+      "claudeMemProject": {
+        "type": "string",
+        "description": "Optional project name override when forwarding saved decisions to a local Claude-Mem worker."
+      }
+    }
+  }
+}

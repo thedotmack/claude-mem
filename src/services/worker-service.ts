@@ -262,6 +262,7 @@ import { TeamBrainRoutes } from './worker/http/routes/TeamBrainRoutes.js';
 import { TeamSharingRoutes } from './worker/http/routes/TeamSharingRoutes.js';
 import { readLocalTeamWork } from './teambrain/connected-apps.js';
 import { BackupRoutes } from './worker/http/routes/BackupRoutes.js';
+import { RepoIndexRoutes } from './worker/http/routes/RepoIndexRoutes.js';
 import { applyPendingRestore } from './backup/restore-swap.js';
 import { restoreCatchUpScope } from './sync/restore-catch-up.js';
 
@@ -1664,6 +1665,9 @@ export class WorkerService implements WorkerRef {
       // disabled, and list/restore work against snapshots already on disk.
       this.server.registerRoutes(new BackupRoutes(this.dbManager));
       logger.info('WORKER', 'BackupRoutes registered');
+
+      this.server.registerRoutes(new RepoIndexRoutes({ dbManager: this.dbManager }));
+      logger.info('WORKER', 'RepoIndexRoutes registered');
 
       // Install the terminal 404 and error handlers after the last route.
       // Without them the worker keeps Express's default handler, which answers a

@@ -22,7 +22,7 @@ import { expandHome, paths } from '../../shared/paths.js';
 import { RUNTIME_SKILLS } from '../../shared/runtime-skills.js';
 import { buildSpawnSyncInvocation, lookupWindowsCommandCandidates, type SpawnSyncInvocation } from '../../shared/spawn.js';
 import { currentLauncherHostEnvironment, resolveLauncherBinaryPath } from '../../launcher/install-launcher.js';
-import { findTomlAssignmentInTable, readTomlBooleanInTable, stripTomlComment, tomlStructuralLines, tomlTableKey } from '../../shared/codex-toml.js';
+import { findTomlAssignmentInTable, readTomlBooleanInTable, setTomlValueInImplicitTable, stripTomlComment, tomlHeaderPath, tomlStructuralLines, tomlTableKey } from '../../shared/codex-toml.js';
 import { registerCodexUserHooks, removeCodexUserHooks, type CodexUserHooksResult } from './codex-user-hooks.js';
 
 const CODEX_DIR = path.resolve(process.env.CODEX_HOME || path.join(homedir(), '.codex'));
@@ -271,6 +271,9 @@ export function setTomlBooleanInTable(content: string, header: string, key: stri
   const headerIndex = structuralLines.findIndex((line) => tableKey !== null && tomlTableKey(line) === tableKey);
 
   if (headerIndex === -1) {
+    // Defining the same table twice would make the whole file invalid TOML.
+    const inPlace = setTomlValueInImplicitTable(content, header, key, enabled ? 'true' : 'false');
+    if (inPlace !== null) return inPlace;
     const trimmed = content.trimEnd();
     return `${trimmed}${trimmed ? '\n\n' : ''}${header}\n${booleanLine}\n`;
   }
@@ -370,12 +373,9 @@ function repairStaleMarketplaceRegistration(): void {
   runCodex(['plugin', 'marketplace', 'remove', MARKETPLACE_NAME]);
 }
 
-function isLegacyMcpSearchHeader(normalizedHeader: string | null): boolean {
-  return normalizedHeader === 'mcp_servers.mcp-search';
-}
-
-function isLegacyMcpSearchChildHeader(normalizedHeader: string | null): boolean {
-  return typeof normalizedHeader === 'string' && normalizedHeader.startsWith('mcp_servers.mcp-search.');
+/** `[mcp_servers.mcp-search]` or any table below it. */
+function isInLegacyMcpSearch(headerPath: string[] | null): boolean {
+  return headerPath?.[0] === 'mcp_servers' && headerPath[1] === 'mcp-search';
 }
 
 function isClaudeMemMcpSearchBlock(block: string): boolean {
@@ -385,12 +385,14 @@ function isClaudeMemMcpSearchBlock(block: string): boolean {
 export function removeLegacyCodexMcpSearchConfig(content: string): string {
   const lines = content.split('\n');
   const structuralLines = tomlStructuralLines(lines);
-  const blocks: Array<{ header: string | null; text: string }> = [];
-  let currentHeader: string | null = null;
+  const blocks: Array<{ header: string[] | null; text: string }> = [];
+  let currentHeader: string[] | null = null;
   let currentLines: string[] = [];
 
   for (const [index, line] of lines.entries()) {
-    const header = normalizeTomlHeader(structuralLines[index]);
+    // Every header ends the block before it. One that is not recognized, such as
+    // [[skills.config]], would be removed as part of the claude-mem server.
+    const header = tomlHeaderPath(structuralLines[index]);
     if (header !== null) {
       blocks.push({ header: currentHeader, text: currentLines.join('\n') });
       currentHeader = header;
@@ -402,13 +404,11 @@ export function removeLegacyCodexMcpSearchConfig(content: string): string {
   blocks.push({ header: currentHeader, text: currentLines.join('\n') });
 
   const removeLegacyMcpSearch = blocks.some(
-    (block) => isLegacyMcpSearchHeader(block.header) && isClaudeMemMcpSearchBlock(block.text),
+    (block) => isInLegacyMcpSearch(block.header) && block.header?.length === 2 && isClaudeMemMcpSearchBlock(block.text),
   );
   if (!removeLegacyMcpSearch) return content;
 
-  const kept = blocks.filter((block) =>
-    !isLegacyMcpSearchHeader(block.header) && !isLegacyMcpSearchChildHeader(block.header)
-  );
+  const kept = blocks.filter((block) => !isInLegacyMcpSearch(block.header));
   // The stale claude-mem-owned server can have tool child tables; remove the
   // whole subtree so Codex falls back to the plugin-managed MCP declaration.
   return kept.map((block) => block.text).join('\n').replace(/^\n+/, '').replace(/\n{3,}/g, '\n\n');

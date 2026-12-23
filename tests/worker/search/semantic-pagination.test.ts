@@ -24,7 +24,8 @@ function fixture({ count = 8, ranking = Array.from({ length: count }, (_, index)
   store = new SessionStore(':memory:');
   const sessionId = store.createSDKSession('content', 'auth-service', 'Authentication');
   store.ensureMemorySessionIdRegistered(sessionId, 'memory');
-  const epoch = Date.now();
+  // Yesterday noon, local time: results are grouped by day, so rows must not straddle midnight.
+  const epoch = new Date().setHours(-12, 0, 0, 0);
   for (let n = 1; n <= count; n++) {
     const timestamp = ties ? epoch : epoch - n * 1000;
     store.storeObservation('memory', 'auth-service', {

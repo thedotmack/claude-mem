@@ -13,6 +13,7 @@ import { SessionList } from './components/SessionList';
 import { SessionDetailPage } from './components/SessionDetailPage';
 import { SettingsPage } from './components/ContextSettingsModal';
 import { ContextPreviewPage } from './components/ContextPreviewPage';
+import { RepoIndexPage } from './components/RepoIndexPage';
 import { LogsPage } from './components/LogsPage';
 import { WelcomeCard, getStoredWelcomeDismissed, setStoredWelcomeDismissed } from './components/WelcomeCard';
 import { useSSE, type MemoryChange } from './hooks/useSSE';
@@ -725,6 +726,8 @@ export function App() {
         }}
       />
     );
+  } else if (route.view === 'repo-index') {
+    content = <RepoIndexPage draft={settingsDraft} />;
   } else {
     content = (
       <Feed

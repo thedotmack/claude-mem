@@ -1,0 +1,46 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "ai.cmem/claude-mem",
+  "title": "Claude-Mem",
+  "description": "Persistent local and cloud memory for AI coding agents and MCP clients. Local use needs Bun.",
+  "version": "17.19.0",
+  "repository": {
+    "url": "https://github.com/thedotmack/claude-mem",
+    "source": "github"
+  },
+  "websiteUrl": "https://cmem.ai/docs/claude",
+  "icons": [
+    {
+      "src": "https://cmem.ai/claude-mem-connector-512.png",
+      "mimeType": "image/png",
+      "sizes": [
+        "512x512"
+      ]
+    }
+  ],
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "claude-mem",
+      "version": "17.19.0",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp",
+          "description": "Starts the Claude-Mem stdio MCP server"
+        }
+      ]
+    }
+  ],
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://cmem.ai/api/mcp"
+    }
+  ]
+}

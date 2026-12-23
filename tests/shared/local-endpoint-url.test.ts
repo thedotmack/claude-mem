@@ -27,6 +27,12 @@ describe('isLocalEndpointUrl', () => {
       'http://172.15.0.1/v1',
       'http://172.32.0.1/v1',
       'https://localhost.evil.example/v1',
+      // Public DNS names that merely start like a private IPv4 address.
+      'http://10.example.com/v1',
+      'http://127.example.com/v1',
+      'http://192.168.example.com/v1',
+      'http://172.16.example.com/v1',
+      'http://10.0.0.5.example.com/v1',
       'not-a-url',
       '',
     ];
@@ -52,5 +58,23 @@ describe('stripLeadingThinkBlock', () => {
       .toBe('<observation>uses <think> tags</think></observation>');
     expect(stripLeadingThinkBlock('<think>still thinking'))
       .toBe('<think>still thinking');
+  });
+
+  it('removes reasoning that has only its closing tag, draft observations included', () => {
+    expect(stripLeadingThinkBlock(
+      'Draft: <observation>guess</observation>\nNo, it was the cache.\n</think>\n\n<observation>x</observation>',
+    )).toBe('<observation>x</observation>');
+    expect(stripLeadingThinkBlock('weighing options\r\n</think>\r\n\r\n<summary>y</summary>'))
+      .toBe('<summary>y</summary>');
+    expect(stripLeadingThinkBlock('</think>\n\n<summary>y</summary>')).toBe('<summary>y</summary>');
+    expect(stripLeadingThinkBlock('The edit strips the <think> block.\n</think>\n\n<observation>x</observation>'))
+      .toBe('<observation>x</observation>');
+  });
+
+  it('leaves an answer that mentions the closing tag or quotes a whole block untouched', () => {
+    const inlineMention = '<observation>the reply ended with </think> and no opening tag</observation>';
+    expect(stripLeadingThinkBlock(inlineMention)).toBe(inlineMention);
+    const quotedBlock = '<observation>Sample reply:\n<think>\nplan\n</think>\nanswer</observation>';
+    expect(stripLeadingThinkBlock(quotedBlock)).toBe(quotedBlock);
   });
 });

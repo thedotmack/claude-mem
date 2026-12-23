@@ -7,7 +7,7 @@ import { correctedSettingsHash, parseViewRoute, timelineHash, type ViewRoute } f
 
 /** The settings pages: a category (#/settings/<category>) and the saved context preview. Moving between them is not leaving. */
 export function isSettingsRoute(route: ViewRoute): boolean {
-  return route.view === 'settings' || route.view === 'context-preview';
+  return route.view === 'settings' || route.view === 'context-preview' || route.view === 'repo-index';
 }
 
 /** The in-page question asked before the settings pages are left with unsaved changes, and where the person was going. */

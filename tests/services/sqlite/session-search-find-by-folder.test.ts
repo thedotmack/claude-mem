@@ -97,6 +97,30 @@ describe('SessionSearch.findByFile for a folder', () => {
     expect(search.findFileObservationIds(folder, options)).toEqual(new Set([absolute, relative]));
   });
 
+  it('finds Windows folder records when SQLite cannot fold the path casing', () => {
+    const absolute = seedObservation('abs', 'Tool read', ['C:\\Work\\RÉSUMÉ\\file.ts']);
+    const relative = seedObservation('rel', 'Patch', [], ['RÉSUMÉ/edit.ts']);
+    seedObservation('other', 'Sibling', ['C:/work/resume/file.ts']);
+    seedObservation('nested', 'Nested', ['C:/work/résumé/lib/file.ts']);
+
+    const options = { project, isFolder: true };
+    const { observations } = search.findByFile('c:/work/résumé', options);
+    expect(observations.map(obs => obs.id).sort()).toEqual([absolute, relative].sort());
+    // A drive on the stored path also enables Windows matching. A relative
+    // path on both sides still requires the same case.
+    expect(search.findFileObservationIds('résumé', options)).toEqual(new Set([absolute]));
+  });
+
+  it.each([
+    ['İzmir', 'i\u0307zmir'],
+    ['i\u0307zmir', 'İzmir'],
+    ['Kelvin', 'kelvin'],
+  ])('finds a Windows folder stored as %s when queried as %s', (stored, query) => {
+    const id = seedObservation('abs', 'Tool read', [`C:/Work/${stored}/file.ts`]);
+    const { observations } = search.findByFile(`c:/work/${query}`, { project, isFolder: true });
+    expect(observations.map(obs => obs.id)).toEqual([id]);
+  });
+
   for (const folder of ['.', './', '.\\']) {
     for (const surface of ['observations', 'sessions'] as const) {
       it(`finds extensionless root ${surface} for ${JSON.stringify(folder)} without admitting nested files`, () => {
