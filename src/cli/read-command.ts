@@ -73,6 +73,10 @@ function isOperatorToken(token: ParsedToken): token is { op: string } {
   return typeof token === 'object' && token !== null && 'op' in token;
 }
 
+function isGlobToken(token: ParsedToken): token is { op: 'glob'; pattern: string } {
+  return isOperatorToken(token) && token.op === 'glob';
+}
+
 function splitSegments(tokens: ParsedToken[]): string[][] {
   const segments: string[][] = [];
   let current: string[] = [];
@@ -83,7 +87,12 @@ function splitSegments(tokens: ParsedToken[]): string[][] {
       // shell-quote emits >| as two operator tokens.
       if (isOperatorToken(token) && token.op === '|') continue;
       outputTarget = false;
-      if (typeof token === 'string') continue;
+      if (typeof token === 'string' || isGlobToken(token)) continue;
+    }
+    // An unquoted wildcard is an ordinary argument, not a command separator.
+    if (isGlobToken(token)) {
+      current.push(token.pattern);
+      continue;
     }
     if (isOperatorToken(token)) {
       // Output redirections remove an output target from argv; they do not
@@ -109,14 +118,37 @@ function splitSegments(tokens: ParsedToken[]): string[][] {
 // to the home directory, so only POSIX shells keep a quoted or escaped tilde literal.
 const QUOTED_TILDE_IS_LITERAL = process.platform !== 'win32';
 
+// PowerShell aliases Get-Content as `gc`, `type` and `cat`. Elsewhere `type` only
+// describes a command and `gc` is not a reader, so the aliases count on Windows alone.
+const GET_CONTENT = process.platform === 'win32' ? /^(?:get-content|gc|type)$/i : /^get-content$/i;
+const BACKSLASH_PATH_READER = process.platform === 'win32' ? /\s*(?:get-content|gc|type|cat)\s/iy : /\s*get-content\s/iy;
+
+function startsBackslashPathReader(command: string, index: number): boolean {
+  BACKSLASH_PATH_READER.lastIndex = index;
+  return BACKSLASH_PATH_READER.test(command);
+}
+
 // Handle syntax that depends on quoting and adjacency before shell-quote
 // removes that information. Literal argv arrays bypass this step.
 function prepareShellCommand(command: string, homeDirectory: string): string {
   let result = '';
   let quoting: "'" | '"' | undefined;
   let wordStart = true;
+  let backslashPaths = startsBackslashPathReader(command, 0);
   for (let index = 0; index < command.length; index++) {
     const char = command[index];
+    // PowerShell uses backslashes as separators, while shell-quote would
+    // consume them as POSIX escapes. Git Bash on Windows still escapes spaces
+    // and quotes with one (`cat my\ notes.md`), so those stay escapes.
+    if (char === '\\' && backslashPaths && !/[\s'"]/.test(command[index + 1] ?? '')) {
+      result += '/';
+      wordStart = false;
+      continue;
+    }
+    // Each command decides for itself; the & in `2>&1` does not start one.
+    if (!quoting && /[|&;(]/.test(char) && command[index - 1] !== '>') {
+      backslashPaths = startsBackslashPathReader(command, index + 1);
+    }
     if (char === '\\' && quoting !== "'") {
       if (command[index + 1] === '\n') { index++; continue; }
       result += char + (command[++index] ?? '');
@@ -162,10 +194,7 @@ function prepareShellCommand(command: string, homeDirectory: string): string {
 
 function normalizeCommand(command: unknown, homeDirectory: string): string | null {
   if (typeof command === 'string') {
-    // PowerShell uses backslashes as separators, while shell-quote would
-    // consume them as POSIX escapes in an unquoted Get-Content path.
-    const text = /^\s*Get-Content\s/i.test(command) ? command.replace(/\\/g, '/') : command;
-    return prepareShellCommand(text, homeDirectory);
+    return prepareShellCommand(command, homeDirectory);
   }
   if (Array.isArray(command)) {
     const parts = command.filter((part): part is string => typeof part === 'string');
@@ -197,7 +226,7 @@ function readOperands(command: string, args: string[]): string[] {
     if (args[0] === '--') return args.slice(1);
     return args.some(arg => arg.startsWith('-')) ? [] : args;
   }
-  if (command.toLowerCase() !== 'get-content') return [];
+  if (!GET_CONTENT.test(command)) return [];
   const files: string[] = [];
   for (let index = 0; index < args.length; index++) {
     const token = args[index];
