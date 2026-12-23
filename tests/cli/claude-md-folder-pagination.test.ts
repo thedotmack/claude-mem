@@ -174,6 +174,24 @@ describe('CLAUDE.md direct-child pagination', () => {
     expect(context.indexOf(`### ${dayHeaders[0]}`)).toBeLessThan(context.indexOf('Newer day edit'));
     expect(context.indexOf('Older day edit')).toBeGreaterThan(context.indexOf(`### ${dayHeaders[1]}`));
   }, 30_000);
+  it('finds a nested folder for `npm run claude-md:regenerate`, whichever separator the paths use', () => {
+    const project = generateIn({ files: ['src/services/a.ts'], writer: 'regenerate',
+      seed: `
+      [['Slash edit', 'src/services/a.ts'], ['Backslash edit', String.raw\`src\\services\\a.ts\`]].forEach(([title, file], i) => {
+        const memory = 'memory-' + i;
+        const id = store.createSDKSession('content-' + i, project, 'prompt');
+        store.ensureMemorySessionIdRegistered(id, memory);
+        store.storeObservation(memory, project, {
+          type: 'discovery', title, subtitle: null, narrative: 'native fixture', facts: [], concepts: [],
+          files_read: [], files_modified: [file]
+        }, 1, 0, 100 + i);
+      });
+      `,
+    });
+    const context = readFileSync(join(project, 'src', 'services', 'CLAUDE.md'), 'utf8');
+    expect(context).toContain('Slash edit');
+    expect(context).toContain('Backslash edit');
+  }, 30_000);
   it('heads each row with a file that is in the folder, not a same-named folder in another package', () => {
     const project = generateIn({ files: ['src/b.ts'],
       seed: ({ project }) => `
