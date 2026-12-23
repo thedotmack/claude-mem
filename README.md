@@ -226,20 +226,16 @@ The installer handles dependencies, plugin setup, AI provider configuration, wor
 
 ##### OpenClaw Plugin (Claude-Mem Lite)
 
-Want lightweight, ordered decision recall in OpenClaw with **zero runtime dependencies, zero install scripts, and zero separate worker**? Install [Claude-Mem Lite](packages/openclaw-claude-mem-lite/README.md) alongside OpenClaw's built-in Memory Core (`plugins.slots.memory` stays unchanged):
+Want lightweight, ordered decision recall in OpenClaw with **zero runtime dependencies, zero extra local servers, and zero install scripts**? Install [Claude-Mem Lite](packages/openclaw-claude-mem-lite/README.md) alongside OpenClaw's built-in Memory Core (`plugins.slots.memory` stays unchanged):
 
 ```bash
 openclaw plugins install @claude-mem/claude-mem-lite --accept-capabilities
 openclaw gateway restart
 ```
 
-- **Works alongside Memory Core:** Starts disabled (`enabledByDefault: false`), requires explicit `--accept-capabilities` (`conversationAccess: ["read"]`), and leaves Memory Core in place for file/markdown indexing.
-- **Verified results (`v0.19.1`):** On a 90-task (372-turn) real-repo evaluation across 3 pinned repositories (Nemotron 4B + BGE, empty start), opt-in `"current"` + `localBge` passed **84.4% (`76/90`)** vs Memory Core 3-note **51.1% (`46/90`)** (`+33.3 pp`, *p* = `1e-6`), **80.6% (`58/72`)** vs **48.6% (`35/72`)** on changed/reversed/earlier decisions, with **1.63% (`4/246`)** non-decision false writes and **0 (`0/24`)** secret/restricted writes. Also passed **10/10** live OpenClaw `2026.12.16` Gateway E2E tests (including cross-session `owner-private` recall and incognito/reset/project isolation). *(Evaluation scope: tasks were programmatically generated around real repo symbols; `"classic"` remains the default without BGE.)*
-- **Opt in to `"current"` + `localBge`** under `plugins.entries.claude-mem-lite.config` when running a local 384-D BGE endpoint on `127.0.0.1:18467`:
-
-```json
-{ "capture": true, "recall": true, "strategy": "current", "localBge": true }
-```
+- **Zero-setup `"current"` default alongside Memory Core:** Starts disabled (`enabledByDefault: false`), requires explicit `--accept-capabilities` (`conversationAccess: ["read"]`, `tools: ["claude_mem_decisions"]`), and leaves Memory Core in place for file/markdown indexing. Uses a built-in zero-dependency lexical pre-gate with `localBge: false` so no separate embedding server is needed.
+- **Inspect, forget, export & optional full Claude-Mem sync:** Includes the `claude_mem_decisions` tool (`list`, `history`, `forget`, Markdown `export`) plus opt-in `"claudeMemSync": true` to forward verified decisions over loopback to a local Claude-Mem worker (`/api/memory/save`).
+- **Verified results (`v0.20.0`, zero-setup default `localBge: false`):** On a 90-task (372-turn) real-repo evaluation across 3 pinned repositories (Nemotron 4B, empty start, zero BGE server), default `"current"` passed **88.9% (`80/90`)** vs Memory Core 3-note **51.1% (`46/90`)** (`+37.8 pp`, *p* < `1e-7`), **86.1% (`62/72`)** vs **48.6% (`35/72`)** on changed/reversed/earlier decisions, with **0.0% (`0/246`)** non-decision false writes and **0 (`0/24`)** secret/restricted writes. Also passed **11/11** live OpenClaw `2026.12.16` Gateway E2E checks (including cross-session recall, live `claude_mem_decisions`, live `claudeMemSync`, and incognito/reset/project/credential isolation). *(Evaluation scope: tasks were programmatically generated around real repo symbols; optional `localBge: true` remains available for an extra boost on unusual unseen phrasings.)*
 
 See [packages/openclaw-claude-mem-lite/README.md](packages/openclaw-claude-mem-lite/README.md) for controls, privacy guarantees, and honest limits.
 
