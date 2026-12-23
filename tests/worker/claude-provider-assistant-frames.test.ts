@@ -98,7 +98,6 @@ function createHarness(session: ActiveSession, db = sessionDbWithoutMedia()) {
       getSessionById: () => ({ memory_session_id: MEMORY_SESSION_ID }),
       storeObservations,
     }),
-    getChromaSync: () => null,
     getCloudSync: () => null,
   };
 
@@ -519,7 +518,7 @@ it('stores one usage row when a reply saves observations and a summary', async (
   const store = new SessionStore(':memory:');
   const dbManager = {
     getSessionStore: () => store, getSessionById: (id: number) => store.getSessionById(id),
-    getChromaSync: () => null, getCloudSync: () => null,
+    getCloudSync: () => null,
   } as unknown as DatabaseManager;
   const manager = new SessionManager(dbManager);
   const id = store.createSDKSession('owned-split-call', 'owned-project', 'Inspect a file');

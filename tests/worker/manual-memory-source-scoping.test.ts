@@ -9,7 +9,7 @@ for (const mode of ['http', 'watcher']) {
     let child: ReturnType<typeof Bun.spawn> | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      // Keep the transport and integration mocks out of the main test process.
+      // Keep the integration mock out of the main test process.
       child = Bun.spawn([process.execPath, 'tests/fixtures/worker/manual-memory-source-scoping.ts', mode], {
         cwd: join(import.meta.dir, '../..'),
         env: { ...process.env, CLAUDE_MEM_DATA_DIR: dataDir, CLAUDE_CONFIG_DIR: join(dataDir, 'claude'),

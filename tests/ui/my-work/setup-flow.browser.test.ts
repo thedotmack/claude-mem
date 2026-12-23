@@ -46,6 +46,10 @@ async function compileSetupPage() {
     import { LaunchScreen } from './src/ui/my-work/src/setup/screens/launch-screen';
     import { InstallScreen } from './src/ui/my-work/src/setup/screens/install-screen';
     window.React = React;
+    // Record the actual click's outbound navigation without ever reaching
+    // production or creating a subscription in a browser fixture.
+    window.trialTabs = [];
+    window.open = (url, target, features) => { window.trialTabs.push({url, target, features}); return null; };
     // The install screen alone with DeepSeek Harness picked, which the sample's catalog has not: the profile field.
     window.mountInstall = () => {
       const host = document.createElement('div');
@@ -207,6 +211,8 @@ function fakeWorker(initialRun: object, setupChanges: object = {}, scanChanges: 
   let connections = 0;
   let run: any = initialRun;
   let persisted = setupChanges;
+  // Whether the installer's terminal still runs (the worker reads its setup session).
+  let installerAlive = true;
   const state = () => ({
     status: 'pending', alreadyPro: true, choice: null, install: null, checkout: null, installer: null,
     history: { projects: 3, sessions: 24, observations: 128 }, historyImport: run, backgroundWorkRunning: [],
@@ -243,6 +249,11 @@ function fakeWorker(initialRun: object, setupChanges: object = {}, scanChanges: 
         cancel() { streams.delete(own); },
       }), { headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' } });
     }
+    if (route === 'POST /api/memory/save') {
+      if (new URL(request.url).searchParams.get('setupHandoff') !== 'true') return Response.json({ error: 'Missing handoff validation' }, { status: 400 });
+      if (body.project.endsWith('/excluded/path')) return Response.json({ success: false, skipped: true, reason: 'project_excluded' });
+      return Response.json({ success: true, id: 17 });
+    }
     if (route === 'GET /api/setup/state') return Response.json(state());
     if (route === 'GET /api/setup/scan') return Response.json({ agents: [{ id: 'claude-code', label: 'Claude Code', detected: true, prompts: 3 }], percent: 100, phase: 'done', done: true, error: null, improveProduct: true, uploadedAgents: [], ...scanChanges });
     if (route === 'GET /api/setup/telemetry') return Response.json({ context: { setup_flow_id: '0f8fad5b-d9cb-469f-a165-70867728950e', already_pro: true } });
@@ -250,9 +261,19 @@ function fakeWorker(initialRun: object, setupChanges: object = {}, scanChanges: 
     if (route === 'POST /api/setup/choice') {
       const { openCheckout, ...choice } = body;
       const stage = choice.branch === 'home' ? 'home-ready' : state().alreadyPro ? 'go-kept-existing-pro' : 'go-awaiting-checkout';
-      reportSetup({ choice, installer: { stage }, checkout: openCheckout ? { state: 'waiting', error: null } : null });
+      // As the worker does: the same choice keeps the checkout it already has, so a stale one would never reopen.
+      const { chosenAt: _chosenAt, ...saved } = (state() as any).choice ?? {};
+      const kept = Bun.deepEquals(saved, choice) ? state().checkout : null;
+      reportSetup({ choice, installer: { stage }, checkout: kept ?? (openCheckout ? { state: 'waiting', error: null } : null) });
       return Response.json(state());
     }
+    if (route === 'POST /api/setup/checkout') {
+      // As the worker does: with no live installer it records the stop instead of a request nothing would read.
+      if (!installerAlive) reportSetup({ checkout: null, installer: { stage: 'failed', error: 'The setup program is no longer running, so it cannot open Cloud Sync.' } });
+      else reportSetup({ checkout: { state: 'requested', requests: ((state() as any).checkout?.requests ?? 0) + 1, error: null } });
+      return Response.json(state());
+    }
+    if (route === 'POST /api/setup/resume') { installerAlive = true; return Response.json(state(), { status: 202 }); }
     if (route === 'POST /api/setup/import') {
       // One run at a time: a start while one runs answers with that run and starts nothing.
       if (run.state === 'running') return Response.json(run, { status: 202 });
@@ -273,16 +294,18 @@ function fakeWorker(initialRun: object, setupChanges: object = {}, scanChanges: 
   return {
     handle, send, state, reportSetup,
     setRun(next: object) { run = next; },
+    closeTerminal() { installerAlive = false; },
     connections: () => connections,
     drop() { for (const stream of [...streams]) { streams.delete(stream); stream.close(); } },
     /** The page's POSTs other than telemetry, in order. */
     posts: () => requests.filter((entry) => entry.method === 'POST' && entry.path !== '/api/setup/telemetry').map((entry) => entry.path),
     telemetry: () => requests.filter((entry) => entry.method === 'POST' && entry.path === '/api/setup/telemetry').map((entry) => entry.body),
+    notes: () => requests.filter(entry => entry.path === '/api/memory/save').map(entry => entry.body),
     choices: () => requests.filter((entry) => entry.method === 'POST' && entry.path === '/api/setup/choice').map((entry) => entry.body),
   };
 }
 
-(chromeExecutablePath ? it : it.skip)('one monthly trial click on the reveal opens checkout and uses the original scan after activation', async () => {
+(chromeExecutablePath ? it : it.skip)('one monthly trial click has the installer open the trial with this computer attached and uses the original scan after activation', async () => {
   const worker = fakeWorker(uploadRun({ state: 'idle' }), { alreadyPro: false });
   await withSetupPage('', { width: 390, height: 844, phone: true }, async page => {
     await page.atStep('reveal');
@@ -290,14 +313,55 @@ function fakeWorker(initialRun: object, setupChanges: object = {}, scanChanges: 
     expect(copy).toContain('No card needed for your first 30 days. Continue for $12/month if you choose.');
     await page.browser.evaluate(`(() => { const button = document.querySelector('.reveal-trial .primary'); button.click(); button.click(); })()`);
     await page.atStep('checkout');
+    // The installer opens the trial through this computer's device link (openCheckout); the page opens no bare tab.
     expect(worker.choices()).toEqual([{ branch: 'go', memoryBilling: 'existing', cloudSyncOffer: 'cloud_sync_monthly', shareWorkView: true, openCheckout: true }]);
+    expect(await page.browser.evaluate('window.trialTabs')).toEqual([]);
+    expect(await page.browser.evaluate(`!!document.querySelector('.setup-actions a.primary')`)).toBe(false);
+    worker.reportSetup({ checkout: { state: 'failed', error: 'Device unavailable' } });
+    await page.until(`document.querySelector('.setup-error')?.textContent.includes('Cloud Sync setup didn’t finish')`, 'optional device failure');
+    expect(await page.browser.evaluate(`document.querySelector('.setup-actions a.primary').href`)).toContain('flow=account_first');
     expect(await page.browser.evaluate(`!!document.querySelector('a[href="https://cmem.ai/hosted-tokens"]')`)).toBe(false);
     worker.reportSetup({ checkout: { state: 'paid', error: null }, alreadyPro: true });
     // The confirmed trial goes straight on to Finish Setup: the hosted offer waits for Work View.
     await page.atStep('finish-setup');
     expect(await page.browser.evaluate(`!!document.querySelector('a[href="https://cmem.ai/hosted-tokens"]')`)).toBe(false);
-    expect(worker.posts()).toEqual(['/api/setup/choice']);
+    expect(worker.posts()).toEqual(['/api/setup/resume', '/api/setup/choice']);
     expect(worker.telemetry().filter(e => e.event === 'setup_step_viewed').map(e => e.step)).not.toContain('choice');
+  }, worker);
+}, 30_000);
+
+(chromeExecutablePath ? it : it.skip)('starting the trial after the terminal closed starts the installer again first', async () => {
+  const worker = fakeWorker(uploadRun({ state: 'idle' }), { alreadyPro: false });
+  await withSetupPage('', { width: 1280, height: 900, phone: false }, async page => {
+    await page.atStep('reveal');
+    worker.closeTerminal();
+    await page.press('.reveal-trial .primary');
+    await page.atStep('checkout');
+    expect(worker.posts()).toEqual(['/api/setup/resume', '/api/setup/choice']);
+    // The restarted installer reads the next press, so nothing says setup stopped.
+    await page.press('.setup-actions button', 'Reopen Cloud Sync setup');
+    await page.until(`document.querySelector('.checkout-handoff').textContent.includes('Opening Cloud Sync…')`, 'the checkout request to a live installer');
+    expect(await page.browser.evaluate(`!!document.querySelector('.setup-error')`)).toBe(false);
+  }, worker);
+}, 30_000);
+
+(chromeExecutablePath ? it : it.skip)('a checkout press after the terminal closed shows Setup stopped, and Retry setup opens the trial again', async () => {
+  const worker = fakeWorker(uploadRun({ state: 'idle' }), { alreadyPro: false });
+  await withSetupPage('', { width: 1280, height: 900, phone: false }, async page => {
+    await page.atStep('reveal');
+    await page.press('.reveal-trial .primary');
+    await page.atStep('checkout');
+    worker.closeTerminal();
+    await page.press('.setup-actions button', 'Reopen Cloud Sync setup');
+    await page.until(`document.querySelector('.setup-error')?.textContent.includes('Setup stopped.')`, 'the stopped installer alert');
+    // Nothing spins on a request no installer will read, and the direct trial link is there at once.
+    expect(await page.browser.evaluate(`!!document.querySelector('[data-slot="spinner"]')`)).toBe(false);
+    expect(await page.browser.evaluate(`document.querySelector('.setup-actions a.primary').href`)).toContain('flow=account_first');
+    await page.press('.setup-error button', 'Retry setup');
+    await page.until(`[...document.querySelectorAll('.setup-actions button')].some(button => button.textContent.trim() === 'Reopen Cloud Sync setup' && !button.disabled)`, 'the trial button after Retry setup');
+    expect(await page.browser.evaluate(`!!document.querySelector('.setup-error')`)).toBe(false);
+    expect(worker.posts()).toEqual(['/api/setup/resume', '/api/setup/choice', '/api/setup/checkout', '/api/setup/resume', '/api/setup/choice']);
+    expect(worker.state().checkout).toMatchObject({ state: 'waiting' });
   }, worker);
 }, 30_000);
 
@@ -337,6 +401,7 @@ function fakeWorker(initialRun: object, setupChanges: object = {}, scanChanges: 
     expect(receipt).not.toContain('30 days');
     expect(receipt).not.toContain('$30');
     expect(worker.choices()).toEqual([{ branch: 'go', memoryBilling: 'existing', cloudSyncOffer: 'cloud_sync_annual', shareWorkView: true, openCheckout: true }]);
+    expect(await page.browser.evaluate('window.trialTabs')).toEqual([]);
     expect(await page.browser.evaluate(`!!document.querySelector('a[href="https://cmem.ai/hosted-tokens"]')`)).toBe(false);
     worker.reportSetup({ checkout: { state: 'failed', error: 'Checkout cancelled' } });
     await page.until(`document.querySelector('.setup-error')?.textContent.includes('Checkout didn’t finish')`, 'the failed checkout');
@@ -344,7 +409,7 @@ function fakeWorker(initialRun: object, setupChanges: object = {}, scanChanges: 
     worker.reportSetup({ alreadyPro: true, checkout: { state: 'paid', error: null } });
     await page.atStep('finish-setup');
     expect(await page.browser.evaluate(`!!document.querySelector('a[href="https://cmem.ai/hosted-tokens"]')`)).toBe(false);
-    expect(worker.posts()).toEqual(['/api/setup/choice']);
+    expect(worker.posts()).toEqual(['/api/setup/resume', '/api/setup/choice']);
   }, worker);
 }, 30_000);
 
@@ -828,3 +893,94 @@ async function toFinishSetup(page: SetupWalk) {
   }, worker);
 // About 8s: no scan to wait for, two imports of under a second each; 60s allows a slow shared runner.
 }, 60_000);
+
+for (const branch of ['home', 'go']) {
+  (chromeExecutablePath ? it : it.skip)(`a fresh ${branch} workspace saves an explicit handoff and copies only the lookup prompt`, async () => {
+    const worker = fakeWorker(uploadRun({ state: 'idle' }), {
+      history: null, alreadyPro: branch === 'go', choice: { branch, memoryBilling: 'existing' },
+      installer: { stage: branch === 'go' ? 'go-kept-existing-pro' : 'home-ready' },
+    }, { agents: [] });
+    await withSetupPage('', { width: 390, height: 844, phone: true }, async page => {
+      await page.atStep('finish-setup');
+      await page.press('input[name="finish-tools"][value="claude-code"]');
+      await page.browser.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+      await page.press('.setup-actions .primary', 'Finish setup');
+      await page.atStep('workspace');
+      await page.press('.workspace-handoff summary');
+      const read = (selector: string) => page.browser.evaluate(`document.querySelector('.workspace-handoff ${selector}').value`);
+      const fill = (selector: string, value: string) => page.browser.evaluate(`(() => {
+        const field = document.querySelector('.workspace-handoff ${selector}');
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value').set.call(field, ${JSON.stringify(value)});
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      expect(await read('textarea')).toBe('');
+      expect(await read('input')).toBe('');
+      expect(await page.browser.evaluate('window.measure().short')).toEqual([]);
+      // The worker needs the full checkout path to check exclusions and resolve the stored project.
+      const excluded = '/deep'.repeat(55) + '/excluded/path';
+      await fill('input', excluded);
+      await fill('textarea', '日'.repeat(90_000));
+      await page.until(`document.querySelector('.workspace-handoff button').disabled && !!document.querySelector('.workspace-handoff [role=alert]')`, 'oversized draft warning');
+      await fill('textarea', 'Private decision. Next step.');
+      const revisit = async () => {
+        await page.press('.setup-back');
+        await page.atStep('finish-setup');
+        await page.press('.setup-actions .primary', 'Finish setup');
+        await page.atStep('workspace');
+        expect(await page.browser.evaluate(`document.querySelector('.workspace-handoff').open`)).toBe(true);
+      };
+      await revisit();
+      expect(await read('input')).toBe(excluded);
+      expect(await read('textarea')).toBe('Private decision. Next step.');
+      expect(worker.posts()).toEqual([]);
+      expect(await page.browser.evaluate(`document.querySelector('.workspace-handoff button').disabled`)).toBe(false);
+      await page.press('.workspace-handoff button', 'Save');
+      await page.until(`!!document.querySelector('.workspace-handoff [role=alert]')`, 'refusal');
+      const refusal = await page.browser.evaluate(`document.querySelector('.workspace-handoff [role=alert]').textContent`);
+      expect(refusal).toContain('This project is excluded. You can finish setup without saving a note.');
+      expect(refusal).not.toContain('reload');
+      expect(worker.notes()[0].project).toBe(excluded);
+      await revisit();
+      expect(await read('input')).toBe(excluded);
+      expect(await read('textarea')).toBe('Private decision. Next step.');
+      expect(await page.browser.evaluate(`!!document.querySelector('.workspace-handoff code')`)).toBe(false);
+      // The search index accepts 256 raw UTF-8 bytes. The quote costs one byte here but two in the sync JSON.
+      const project = 'private-project' + (branch === 'home' ? 'a'.repeat(240) : '日'.repeat(80)) + '"';
+      expect(Buffer.byteLength(project, 'utf8')).toBe(256);
+      await fill('input', project + 'x');
+      await page.browser.settle();
+      expect(await page.browser.evaluate(`document.querySelector('.workspace-handoff button').disabled`)).toBe(true);
+      expect(await page.browser.evaluate(`!!document.querySelector('.workspace-handoff [role=alert]')`)).toBe(true);
+      await page.browser.evaluate(`document.querySelector('.workspace-handoff form').requestSubmit()`);
+      await page.browser.settle();
+      expect(worker.notes()).toHaveLength(1);
+      expect(await read('input')).toBe(project + 'x');
+      expect(await read('textarea')).toBe('Private decision. Next step.');
+      await fill('input', '  ' + project + '  ');
+      await page.browser.settle();
+      expect(await page.browser.evaluate(`document.querySelector('.workspace-handoff button').disabled`)).toBe(false);
+      const checkout = branch === 'home' ? '/deep'.repeat(55) + '/private-project' : 'C:' + '\\deep'.repeat(55) + '\\private-project';
+      await fill('input', '  ' + checkout + '  ');
+      await page.browser.settle();
+      expect(await page.browser.evaluate(`document.querySelector('.workspace-handoff button').disabled`)).toBe(false);
+      await page.browser.evaluate(`Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => { window.copied = text; } } })`);
+      await page.browser.evaluate(`(() => { const form = document.querySelector('.workspace-handoff form'); form.requestSubmit(); form.requestSubmit(); })()`);
+      await page.until(`!!document.querySelector('.workspace-handoff code')`, 'lookup prompt');
+      expect(worker.notes()).toHaveLength(2);
+      expect(worker.notes()[1]).toEqual({ title: expect.stringMatching(/^Handoff cmem[a-f0-9]{12}$/), project: checkout, text: 'Private decision. Next step.' });
+      await page.press('.workspace-handoff button', 'Copy prompt');
+      const copy = await page.browser.evaluate('window.copied');
+      expect(copy).toContain(worker.notes()[1].title.split(' ')[1]);
+      expect(copy).toContain('cite its source');
+      expect(copy).not.toMatch(/private|next step/i);
+      await revisit();
+      expect(await page.browser.evaluate(`document.querySelector('.workspace-handoff code')?.textContent`)).toBe(copy);
+      expect(JSON.stringify(worker.telemetry())).not.toMatch(/private|cmem[a-f0-9]{12}/i);
+      expect(await page.browser.evaluate(`document.querySelector('.workspace-handoff').textContent.includes('After sync')`)).toBe(branch === 'go');
+      expect(await page.browser.evaluate(`document.querySelector('.workspace-handoff').textContent.includes('Open My Work')`)).toBe(branch === 'go');
+      expect(await page.browser.evaluate(`!!document.querySelector('.handoff-agents a[href="https://chatgpt.com/"]')`)).toBe(branch === 'go');
+      expect(await page.browser.evaluate('window.trialTabs')).toEqual([]);
+      expect(worker.posts()).toEqual(['/api/memory/save', '/api/memory/save']);
+    }, worker);
+  }, 30_000);
+}

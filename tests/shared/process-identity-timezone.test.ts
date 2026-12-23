@@ -20,7 +20,6 @@ import {
   isSameProcessStartToken as isSameProcessStartTokenReexport,
   type PidInfo,
 } from '../../src/supervisor/process-registry.js';
-import { ChromaMcpManager } from '../../src/services/sync/ChromaMcpManager.js';
 
 /** `EEE MMM d HH:mm:ss yyyy` for the same wall clock moved by `skewMs`, as `ps lstart` pads it. */
 function shiftLstart(rawToken: string, skewMs: number): string {
@@ -180,7 +179,7 @@ describe('utc: prefix agreement between the single-PID reader and the ps -eo tab
     const rows = parsePosixProcessTable(stdout);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toEqual({
-      pid: 812, ppid: 1, startToken: withUtcStartTokenPrefix('Sun Oct 12 14:22:01 2026'), processGroupId: 812, hasExited: false,
+      pid: 812, ppid: 1, startToken: withUtcStartTokenPrefix('Sun Oct 12 14:22:01 2026'), createdAtUtcTicks: null, processGroupId: 812, hasExited: false,
     });
   });
 
@@ -291,15 +290,4 @@ describe('a pre-pin record naming a reused PID stays refused (#5311)', () => {
     expect(readOwnedWorkerPidInfo(pidFilePath)).toBeNull();
   });
 
-  it('the Chroma writer lock treats it as stale, so vector search is not stuck behind it', () => {
-    const lockFor = (startToken: string) => ({
-      pid: process.pid,
-      acquiredAt: new Date().toISOString(),
-      startToken,
-    });
-    const isLive = (startToken: string) => ChromaMcpManager['isChromaWriterLockLive'](lockFor(startToken) as never);
-
-    expect(isLive(unprovableCrossEraToken(process.pid))).toBe(false);
-    expect(isLive(captureProcessStartToken(process.pid)!)).toBe(true);
-  });
 });

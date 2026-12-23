@@ -140,7 +140,10 @@ export function sourceAvailabilityText(details: MediaOwnerDetailsResponse): stri
 
 export function formatMediaBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  // The unit was chosen from the raw byte count before the figure was rounded, so the last half KiB
+  // under a mebibyte read "1024.0 KiB" while the next single byte read "1.00 MiB". Step up when the
+  // rounded figure reaches the next unit, the rule formatTokenCount follows for 999,999 -> "1000K".
+  if (Number((bytes / 1024).toFixed(1)) < 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
 }
 

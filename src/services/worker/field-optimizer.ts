@@ -117,12 +117,38 @@ signal: file paths, identifiers, commands, counts, error text, status codes, and
 any concrete values a later reader would need. Drop repetition, boilerplate and
 filler. Keep the original ordering.
 
-Reply with the condensed payload only — no preamble, no commentary, no code
-fences.
+Reply with a single <condensed_payload>...</condensed_payload> block containing
+only the condensed payload. Put nothing before or after the block: no preamble,
+no commentary, no code fences.
 
 <payload>
 ${text}
 </payload>`;
+}
+
+const CONDENSED_PAYLOAD_OPEN = '<condensed_payload>';
+const CONDENSED_PAYLOAD_CLOSE = '</condensed_payload>';
+
+/**
+ * Keep only the payload inside the one tag the prompt asks for. Any text
+ * outside the tag (including a preamble or commentary) means the reply is not
+ * the contract we sent, so it is unusable rather than stored as the field.
+ */
+function parseCondensedPayload(reply: string): { body: string } | { reason: string } {
+  const open = reply.indexOf(CONDENSED_PAYLOAD_OPEN);
+  const close = reply.indexOf(CONDENSED_PAYLOAD_CLOSE);
+  if (open === -1 || close === -1 || close < open) return { reason: 'missing-payload-tag' };
+  if (reply.indexOf(CONDENSED_PAYLOAD_OPEN, open + CONDENSED_PAYLOAD_OPEN.length) !== -1
+      || reply.indexOf(CONDENSED_PAYLOAD_CLOSE, close + CONDENSED_PAYLOAD_CLOSE.length) !== -1) {
+    return { reason: 'ambiguous-payload-tag' };
+  }
+  if (reply.slice(0, open).trim() !== ''
+      || reply.slice(close + CONDENSED_PAYLOAD_CLOSE.length).trim() !== '') {
+    return { reason: 'text-outside-payload-tag' };
+  }
+  const body = reply.slice(open + CONDENSED_PAYLOAD_OPEN.length, close).trim();
+  if (!body) return { reason: 'empty-payload' };
+  return { body };
 }
 
 async function withTimeout<T>(work: (signal: AbortSignal) => Promise<T>, ms: number): Promise<T | null> {
@@ -211,18 +237,31 @@ export async function optimizeField(
 
   // A reply cut at max_tokens is a fragment however well it fits: accepting it
   // would store half a summary marked as the whole field.
-  const trimmed = condensed?.text.trim();
-  if (!trimmed || condensed?.truncated) {
+  const reply = condensed?.text.trim();
+  if (!reply || condensed?.truncated) {
     logger.warn('SDK', 'Oversized field compression unusable; falling back to truncation', {
       sessionId: context.sessionDbId,
       field: context.field,
       toolName: context.toolName,
       originalChars: raw.length,
-      returnedChars: trimmed?.length ?? 0,
+      returnedChars: reply?.length ?? 0,
       reason: condensed?.truncated ? 'cut-at-max-tokens' : 'empty-or-timeout',
     });
     return value;
   }
+  const parsed = parseCondensedPayload(reply);
+  if ('reason' in parsed) {
+    logger.warn('SDK', 'Oversized field compression unusable; falling back to truncation', {
+      sessionId: context.sessionDbId,
+      field: context.field,
+      toolName: context.toolName,
+      originalChars: raw.length,
+      returnedChars: reply.length,
+      reason: parsed.reason,
+    });
+    return value;
+  }
+  const trimmed = parsed.body;
   // Marked as condensed, not elided: the observer should treat this as a
   // faithful summary of the whole field rather than a fragment with a gap.
   // The prompt builder measures the JSON-encoded value (quotes, escaped

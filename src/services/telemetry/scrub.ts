@@ -7,6 +7,12 @@ import { redactText } from './error-scrub.js';
  * project names, prompts, queries, emails, IPs, env values — is dropped
  * silently, regardless of what a call site passes in.
  */
+export const WORKER_FAILURE_REASONS = [
+  'port_occupied_unknown', 'port_unbindable', 'worker_ownership_unverified',
+  'recovery_budget_exhausted', 'worker_not_ready', 'worker_spawn_failed',
+] as const;
+export type WorkerFailureReason = typeof WORKER_FAILURE_REASONS[number];
+
 export const ALLOWED_PROPERTY_KEYS: Set<string> = new Set([
   'version',
   'os',
@@ -53,13 +59,14 @@ export const ALLOWED_PROPERTY_KEYS: Set<string> = new Set([
   // (flag | default | persisted | prompt) on install_completed.
   'provider_source',
   'bun_version',
-  'uv_version',
   'claude_code_version',
   // Installer CMEM Pro offer exposure — a fixed trial-length integer plus
   // closed experiment/surface/source enums. Never user or account data.
   'trial_days',
   'trial_variant',
   'offer_surface',
+  'delivery_version',
+  'wrapped_layout',
   'funnel_source',
   // context_injected depth/economics — integers, booleans, and our own enums.
   'observation_count',
@@ -102,11 +109,10 @@ export const ALLOWED_PROPERTY_KEYS: Set<string> = new Set([
   'obs_count_30d',
   'days_since_last_obs',
   // search_performed retrieval quality — result_count is an integer,
-  // chroma_available a boolean, fallback_reason one of OUR enum values
-  // (none | chroma_connection | chroma_error | chroma_not_initialized | chroma_zero_results).
+  // vector_available a boolean and fallback_reason from SEARCH_FALLBACK_REASONS.
   // Never the query, never an error message.
   'result_count',
-  'chroma_available',
+  'vector_available',
   'fallback_reason',
   // session_compressed trust signals — booleans, counters, and our own
   // closed enums (invalid_output_class: xml | idle | prose, where 'xml' means
@@ -134,6 +140,7 @@ export const ALLOWED_PROPERTY_KEYS: Set<string> = new Set([
   // error message.
   'hook_type',
   'error_mode',
+  'worker_failure_reason',
   'consecutive_failures',
   'threshold_tripped',
   'pre_latch_state',
@@ -180,6 +187,7 @@ export const ALLOWED_PROPERTY_KEYS: Set<string> = new Set([
   'avg_compression_ms',
   'outcomes_ok',
   'outcomes_error',
+  'outcomes_setup_required',
   'outcomes_aborted',
   // Integer subset of outcomes_aborted: turns abandoned at the LLM deadline.
   'outcomes_aborted_deadline_exceeded',
@@ -319,6 +327,10 @@ function copyAllowedProperties(
   for (const key of Object.keys(props)) {
     if (!ALLOWED_PROPERTY_KEYS.has(key)) continue;
     const value = props[key];
+    if (key === 'outcomes_setup_required'
+      && (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0)) continue;
+    if (key === 'worker_failure_reason'
+      && !(WORKER_FAILURE_REASONS as readonly unknown[]).includes(value)) continue;
     if (key === 'hostname' && typeof value === 'string' && /^[a-z0-9.-]{1,253}$/i.test(value)) {
       // The viewer host is the field. The error redactor would turn a loopback
       // address into [REDACTED], which is the opposite of what this field is for.

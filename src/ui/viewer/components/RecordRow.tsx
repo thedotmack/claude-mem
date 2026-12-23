@@ -5,6 +5,7 @@ import { categoryOf } from '../utils/category';
 import { feedItemKey } from '../utils/feed-display';
 import { epochMs, formatCount, formatDate, formatShortTime } from '../utils/formatters';
 import { parseStoredStringList } from '../utils/stored-string-list';
+import { unwrapLeadingFieldLabel } from '../../../shared/semantic-context.js';
 import type { FeedItemDeletion } from '../hooks/useFeedItemDelete';
 import type { DeletableItemType } from '../utils/feed-deletion';
 import { ObservationMediaSection } from './ObservationMedia';
@@ -52,6 +53,11 @@ export function summaryText(summary: Summary, t: Translate): string {
     .filter(Boolean).join('\n\n');
 }
 
+// Older observations store their body in text. Both fields can contribute to a search hit.
+function observationBody({ narrative, text }: Observation): string {
+  return [narrative, text !== narrative && text].filter(Boolean).join('\n\n');
+}
+
 /**
  * The plain text of an observation for Copy text: every section its opened row shows (G4), as a summary's Copy text
  * has every section. Title, one-line summary, narrative, then its facts, concepts and files, with the row's own
@@ -65,7 +71,7 @@ export function observationText(observation: Observation, t: Translate): string 
   return [
     observation.title,
     observation.subtitle,
-    observation.narrative,
+    observationBody(observation),
     facts.length ? `${t('Facts')}\n${facts.map(fact => `- ${fact}`).join('\n')}` : null,
     concepts.length ? concepts.join(', ') : null,
     filesRead.length ? `${t('read:')} ${filesRead.join(', ')}` : null,
@@ -82,7 +88,7 @@ function recordText(item: FeedItem, t: Translate): string {
 
 /** The words a row leads with: an observation's title, a summary's request, a prompt's own words (CSS keeps its first lines). */
 export function recordTitle(item: FeedItem, t: Translate): string {
-  if (item.itemType === 'observation') return item.title?.trim() || t('Untitled');
+  if (item.itemType === 'observation') return unwrapLeadingFieldLabel(item.title?.trim(), 'title', true) || t('Untitled');
   if (item.itemType === 'summary') return item.request?.trim() || t('Untitled');
   return item.prompt_text;
 }
@@ -117,6 +123,7 @@ function Section({ title, legend, children }: { title: string; legend?: string; 
 
 function ObservationDetails({ observation }: { observation: Observation }) {
   const { t } = useI18n();
+  const body = observationBody(observation);
   const facts = parseStoredStringList(observation.facts);
   const concepts = parseStoredStringList(observation.concepts);
   const filesRead = parseStoredStringList(observation.files_read).map(stripProjectRoot);
@@ -129,9 +136,9 @@ function ObservationDetails({ observation }: { observation: Observation }) {
           <ul className="mem-record-facts">{facts.map((fact, index) => <li key={index}>{fact}</li>)}</ul>
         </Section>
       )}
-      {observation.narrative && (
+      {body && (
         <Section title={t('Narrative')}>
-          <p className="mem-record-text">{observation.narrative}</p>
+          <p className="mem-record-text">{body}</p>
         </Section>
       )}
       {concepts.length > 0 && (
@@ -301,6 +308,10 @@ export function RecordRow({ item, open, onToggle, showProject = true, repeats = 
             <span className="mem-sep" aria-hidden="true">·</span>
             <span>{source}</span>
             {!showProject && <><span className="mem-sep" aria-hidden="true">·</span><span>{item.project}</span></>}
+            {item.itemType !== 'prompt' && item.branch && (
+              <><span className="mem-sep" aria-hidden="true">·</span>
+                <span className="mem-record-branch" title={interpolate(t('Learned on branch {branch}'), { branch: item.branch })}>{item.branch}</span></>
+            )}
             {item.itemType === 'observation' && item.merged_into_project && (
               <><span className="mem-sep" aria-hidden="true">·</span>
                 <span title={interpolate(t('Merged into {project}'), { project: item.merged_into_project })}>

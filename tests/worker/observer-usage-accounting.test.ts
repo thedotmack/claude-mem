@@ -38,7 +38,7 @@ async function runFixture(
   const store = new SessionStore(':memory:');
   const db = {
     getSessionStore: () => store, getSessionById: (id: number) => store.getSessionById(id),
-    getCloudSync: () => null, getChromaSync: () => null,
+    getCloudSync: () => null, 
   } as unknown as DatabaseManager;
   let manager = new SessionManager(db);
   const id = store.createSDKSession('owned-observed-source', 'owned-project', 'Inspect the project');

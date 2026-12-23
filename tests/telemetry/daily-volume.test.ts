@@ -80,7 +80,7 @@ describe('daily telemetry volume', () => {
       arm(DAY);
       captureEvent('search_performed', { endpoint: 'unified', outcome: 'ok', result_count: 2, duration_ms: 10, search_strategy: 'chroma' });
       captureEvent('search_performed', { endpoint: 'by-file', outcome: 'ok', result_count: 5, duration_ms: 30, search_strategy: 'chroma' });
-      captureEvent('observer_turn_rollup', { count: 4, total_cost_usd: 0.1, outcomes_ok: 3, outcomes_error: 1, provider: 'claude' });
+      captureEvent('observer_turn_rollup', { count: 4, total_cost_usd: 0.1, outcomes_ok: 3, outcomes_error: 1, outcomes_setup_required: 1, provider: 'claude' });
       captureEvent('observer_turn_rollup', { count: 6, total_cost_usd: 0.2, outcomes_ok: 6, outcomes_error: 0, provider: 'claude' });
       expect(postHogCaptureCalls.map(call => call.event)).not.toContain('search_performed');
       expect(postHogCaptureCalls.map(call => call.event)).not.toContain('observer_turn_rollup');
@@ -97,6 +97,7 @@ describe('daily telemetry volume', () => {
       expect(turns[0].properties.count).toBe(10);
       expect(turns[0].properties.total_cost_usd).toBeCloseTo(0.3);
       expect(turns[0].properties.outcomes_ok).toBe(9);
+      expect(turns[0].properties.outcomes_setup_required).toBe(1);
       expect(turns[0].properties.provider).toBe('claude');
       expect(searches[0].properties.$process_person_profile).toBe(false);
       expect(searches[0].properties.$set).toBeUndefined();

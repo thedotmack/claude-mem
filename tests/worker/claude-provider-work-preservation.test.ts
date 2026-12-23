@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, afterAll, mock, spyOn } fr
 import { installScriptedClaudeSdk, createScriptedSession, settle, withTimeout } from '../fixtures/worker/scripted-claude-sdk.js';
 import { sessionDbWithoutMedia } from '../fixtures/worker/session-db-without-media.js';
 import type { ActiveSession } from '../../src/services/worker-types.js';
+import { paidSendBudgetForClaimedBatch } from '../../src/services/worker/paid-send-budget.js';
 import * as observerHealth from '../../src/shared/observer-health.js';
 import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
@@ -62,7 +63,6 @@ function createHarness(backlog: number) {
       linkToolUsesToObservation: () => 0,
       markCommittedToolUses: () => {},
     }),
-    getChromaSync: () => null,
     getCloudSync: () => null,
   };
   const sessionManager = new SessionManager(dbManager as never);
@@ -151,23 +151,27 @@ describe('work preservation — a failed result frame', () => {
     await withTimeout(run, 'startSession after abort');
   });
 
-  it('a second failure for the same batch ends the generation on a reason that preserves it', async () => {
+  it('a second failure for the same batch is reported, not sent a third time, and the next one goes out', async () => {
     const h = createHarness(2);
     liveSessions.push(h.session);
+    const recordFailure = spyOn(observerHealth, 'recordObserverFailure').mockImplementation(() => {});
     const { run } = await claimFirstObservation(h);
 
     sdk().failTurn();
     await sdk().until(() => sdk().prompts.length >= 3, 're-sent observation');
-    sdk().failTurn();
-    await withTimeout(run, 'startSession after second failure');
+    try {
+      sdk().failTurn();
+      await sdk().until(() => sdk().prompts.length >= 4, 'next observation');
+      expect(sdk().prompts[3]).toContain('step 1');
+      expect(sdk().prompts[3]).not.toContain('step 0');
+      expect(recordFailure).toHaveBeenCalledTimes(1);
+      expect(h.pending()).toBe(1);
+    } finally {
+      recordFailure.mockRestore();
+    }
 
-    expect(h.session.abortController.signal.aborted).toBe(true);
-    expect(PRESERVED_ABORT_CATEGORIES.has(abortCategoryOf(h.session.abortReason))).toBe(true);
-    expect(h.session.claimedMessageIds).toEqual([]);
-    expect(h.pending()).toBe(2);
-
-    const outcome = await h.exit();
-    expect(outcome).toEqual({ finalized: 0, sessionKept: true, pending: 2 });
+    h.session.abortController.abort();
+    await withTimeout(run, 'startSession after abort');
   });
 
   it('on the init turn leaves the unclaimed backlog intact and still sends it', async () => {
@@ -190,6 +194,96 @@ describe('work preservation — a failed result frame', () => {
 });
 
 describe('work preservation — the SDK stream ends or breaks', () => {
+  it('parks the batch after two ambiguous SDK exits and leaves fresh work sendable', async () => {
+    const h = createHarness(2);
+    liveSessions.push(h.session);
+    process.env.CLAUDE_MEM_OBSERVE_BARE_PROMPTS = 'false';
+    for (let attempt = 0; attempt < 2; attempt++) {
+      h.session.abortController = new AbortController();
+      h.session.abortReason = null;
+      const previous = sdkFixture.currentSdk;
+      const run = h.provider.startSession(h.session);
+      const stream = await sdkStarted(previous);
+      await stream.until(() => stream.prompts.length === 1, 'combined observation');
+      expect(stream.prompts[0]).toContain('step 0');
+      if (attempt === 0) {
+        stream.end();
+        await withTimeout(run, 'EOF');
+      } else {
+        stream.fail(new Error('socket exploded'));
+        await expect(withTimeout(run, 'broken stream')).rejects.toThrow('socket exploded');
+      }
+      await h.exit();
+    }
+    expect(h.pending()).toBe(1);
+    expect(h.sessionManager.getMessageBuffer().getParkedMessages(SESSION_ID)).toHaveLength(1);
+    const next = h.sessionManager.getMessageBuffer().claimNextMatching(SESSION_ID, () => true);
+    expect(next?.tool_input).toEqual({ command: 'step 1' });
+  });
+
+  it.each(['assistant text', 'error result'])('keeps the last paid send after a 429 in %s', async (frame) => {
+    const h = createHarness(1);
+    liveSessions.push(h.session);
+    process.env.CLAUDE_MEM_OBSERVE_BARE_PROMPTS = 'false';
+    const start = async () => {
+      h.session.abortController = new AbortController();
+      h.session.abortReason = null;
+      const previous = sdkFixture.currentSdk;
+      const run = h.provider.startSession(h.session);
+      const stream = await sdkStarted(previous);
+      await stream.until(() => stream.prompts.length === 1, 'queued observation');
+      expect(stream.prompts[0]).toContain('step 0');
+      return { run, stream };
+    };
+
+    const first = await start();
+    first.stream.end();
+    await withTimeout(first.run, 'ambiguous EOF');
+    await h.exit();
+    const budget = h.session.paidSendBudget!;
+    expect(budget.spentPaidSends).toBe(1);
+
+    const retry = await start();
+    const refusal = 'API Error: 429 Too Many Requests';
+    if (frame === 'assistant text') retry.stream.answer(refusal);
+    else retry.stream.result({ subtype: 'error_during_execution', is_error: true, errors: [refusal] });
+    await withTimeout(retry.run, 'throttle');
+    await h.exit();
+    expect(h.session.pausedReason).toBe('rate_limit');
+    expect(h.session.paidSendBudget).toBe(budget);
+    expect(budget.spentPaidSends).toBe(1);
+
+    // The next admitted generation can still send the same batch. A real
+    // answer quoting the error spends the last send exactly once.
+    const admitted = await start();
+    admitted.stream.answer(`<skip_summary reason="${refusal}" />`);
+    await admitted.stream.until(() => h.pending() === 0, 'confirmed observation');
+    h.session.abortController.abort();
+    await withTimeout(admitted.run, 'abort after confirmation');
+    expect(budget.spentPaidSends).toBe(2);
+  });
+
+  it('skips an exhausted provider batch before Claude can send it on fallback', async () => {
+    const h = createHarness(2);
+    liveSessions.push(h.session);
+    const first = h.sessionManager.getMessageBuffer().claimNextMatching(SESSION_ID, () => true)!;
+    h.session.claimedMessageIds.push(first._persistentId);
+    const budget = paidSendBudgetForClaimedBatch(h.session)!;
+    budget.recordPaidSend();
+    budget.recordPaidSend();
+    await h.sessionManager.resetProcessingToPending(SESSION_ID);
+
+    const run = h.provider.startSession(h.session);
+    await sdkStarted();
+    await sdk().until(() => sdk().prompts.length === 1, 'init');
+    sdk().answer(SKIP_REPLY);
+    await sdk().until(() => sdk().prompts.length === 2, 'fresh observation');
+    expect(sdk().prompts[1]).toContain('step 1');
+    expect(sdk().prompts[1]).not.toContain('step 0');
+    h.session.abortController.abort();
+    await withTimeout(run, 'abort after fallback');
+  });
+
   it('clean EOF mid-batch releases the claim and leaves the session for the next generation', async () => {
     const h = createHarness(1);
     liveSessions.push(h.session);
@@ -222,12 +316,12 @@ describe('work preservation — the SDK stream ends or breaks', () => {
     expect(outcome).toEqual({ finalized: 0, sessionKept: true, pending: 1 });
   });
 
-  it('a throw inside response processing is left to the runner, not paused as transport', async () => {
+  it('a storage 401 is left to the runner without pausing the observer login', async () => {
     const h = createHarness(1);
     liveSessions.push(h.session);
     const { run } = await claimFirstObservation(h);
     // The skip sentinel acknowledges the batch; make that acknowledgement fail.
-    h.sessionManager.confirmClaimedMessages = async () => { throw new Error('storage exploded'); };
+    h.sessionManager.confirmClaimedMessages = async () => { throw Object.assign(new Error('storage exploded'), { status: 401 }); };
 
     sdk().answer(SKIP_REPLY);
     await expect(withTimeout(run, 'startSession after processing throw')).rejects.toThrow('storage exploded');
@@ -239,7 +333,7 @@ describe('work preservation — the SDK stream ends or breaks', () => {
   });
 
   for (const [label, error] of [
-    ['a 401 from the SDK', Object.assign(new Error('Request failed'), { status: 401 })],
+    ['a 403 without a credential diagnosis', Object.assign(new Error('Request failed'), { status: 403 })],
     ['"Prompt is too long"', new Error('Prompt is too long')],
   ] as const) {
     it(`a non-transient stream error (${label}) is rethrown for the runner to book, not released`, async () => {
@@ -308,6 +402,7 @@ describe('work preservation — the SDK stream ends or breaks', () => {
     await sdk().until(() => sdk().inputFinished, 'generator released after init EOF');
 
     expect(sdk().prompts.length).toBe(1);
+    expect(h.session.paidSendBudget).toBeUndefined();
     expect(h.pending()).toBe(1);
     const outcome = await h.exit();
     expect(outcome).toEqual({ finalized: 0, sessionKept: true, pending: 1 });
@@ -507,7 +602,6 @@ describe('work preservation — ordering and durable state', () => {
       const dbManager = {
         getSessionById: () => store.getSessionById(sessionDbId),
         getSessionStore: () => store,
-        getChromaSync: () => null,
         getCloudSync: () => null,
       };
       const sessionManager = new SessionManager(dbManager as never);
@@ -601,7 +695,6 @@ describe('work preservation — a generator that throws, seen from the runner', 
         linkToolUsesToObservation: () => 0,
         markCommittedToolUses: () => {},
       }),
-      getChromaSync: () => null,
       getCloudSync: () => null,
     };
     const sessionManager = new SessionManager(dbManager as never);
@@ -628,42 +721,36 @@ describe('work preservation — a generator that throws, seen from the runner', 
     return { routes, session, sessionManager, finalizeCalls: () => finalizeCalls };
   }
 
-  it('an Invalid API key status line is booked as the refused credential it is, not paused as transport', async () => {
-    // Captured at booking time, before the runner's finally consumes abortReason.
-    const booked: Array<{ args: unknown[]; abortReason: string | null; claimed: number[] }> = [];
+  it.each(['SDK 401', 'CLI invalid API key'])('books %s once, skips pending work and does not finalize the session', async (source) => {
     const { routes, session, sessionManager, finalizeCalls } = await buildRoutesWithRealProvider(6109);
     liveSessions.push(session);
-    const recordFailure = spyOn(observerHealth, 'recordObserverFailure').mockImplementation((...args: unknown[]) => {
-      booked.push({ args, abortReason: session.abortReason ?? null, claimed: [...session.claimedMessageIds] });
-    });
+    const recordFailure = spyOn(observerHealth, 'recordObserverFailure').mockImplementation(() => {});
     try {
-      await routes.ensureGeneratorRunning(session.sessionDbId, 'observation');
-      await sdkStarted();
-      await sdk().until(() => sdk().prompts.length >= 1, 'init prompt');
-      sdk().answer(SKIP_REPLY);
-      await sdk().until(() => sdk().prompts.length >= 2, 'first observation');
-      const claimedId = session.claimedMessageIds[0];
-      expect(claimedId).toBeDefined();
-
-      // The CLI's own auth-failure status line, mid-batch.
-      sdk().frame({
-        type: 'assistant',
-        error: 'authentication_failed',
-        message: { content: [{ type: 'text', text: 'Invalid API key · Please run /login' }], usage: {} },
-      });
+      await startAndClaim(routes, session);
+      expect(session.claimedMessageIds[0]).toBeDefined();
+      if (source === 'SDK 401') {
+        sdk().fail(Object.assign(new Error('private provider text'), { status: 401 }));
+      } else {
+        sdk().frame({
+          type: 'assistant',
+          error: 'authentication_failed',
+          message: { content: [{ type: 'text', text: 'Invalid API key · Please run /login' }], usage: {} },
+        });
+      }
       await withTimeout(session.generatorPromise ?? Promise.resolve(), 'generator chain after auth failure');
       await settle(5);
 
-      // Booked with the provider's words; the provider named no reason and
-      // released nothing — a bad key is not a transport fault to retry.
-      expect(booked).toHaveLength(1);
-      expect(booked[0].args[0]).toBe('claude');
-      expect(String(booked[0].args[1])).toContain('Invalid API key');
-      expect(booked[0].abortReason).toBeNull();
-      expect(booked[0].claimed).toEqual([claimedId]);
-      // A booked failure is finalized, not re-queued.
-      expect(finalizeCalls()).toBe(1);
-      expect(sessionManager.getSession(session.sessionDbId)).toBeUndefined();
+      expect(recordFailure).toHaveBeenCalledTimes(1);
+      expect(recordFailure.mock.calls[0][0]).toBe('claude');
+      expect(recordFailure.mock.calls[0][1]).toMatchObject({ kind: 'auth_invalid' });
+      expect(JSON.stringify(recordFailure.mock.calls)).not.toContain('private provider text');
+      expect(session.pausedReason).toBe('auth');
+      expect(getQuotaCooldown('claude')?.cause).toBe('auth');
+      expect(sessionManager.getMessageBuffer().getPendingCount(session.sessionDbId)).toBe(0);
+      expect(session.claimedMessageIds).toEqual([]);
+      expect(finalizeCalls()).toBe(0);
+      expect(sessionManager.getSession(session.sessionDbId)).toBe(session);
+      expect(sdk().prompts).toHaveLength(2);
     } finally {
       recordFailure.mockRestore();
     }
@@ -744,6 +831,7 @@ describe('work preservation — a generator that throws, seen from the runner', 
       expect(booked[0][1]).toMatchObject({ kind: 'auth_invalid' });
       expect(booked[0][1]).toMatchObject({ action: expect.stringContaining('Verification Portal') });
       expect(JSON.stringify(booked)).not.toContain('private-org-id');
+      expect(JSON.stringify(booked)).not.toContain('preserved work');
     } finally {
       recordFailure.mockRestore();
       cleanUp();

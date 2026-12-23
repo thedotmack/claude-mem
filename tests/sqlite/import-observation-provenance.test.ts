@@ -50,7 +50,6 @@ describe('imported observation provenance and reinforcement', () => {
         getConnection: () => target.db,
         getSessionStore: () => target,
         getCloudSync: () => null,
-        getChromaSync: () => null,
       } as any, 'app', { text: exported.narrative, project: 'app', metadata: JSON.parse(exported.metadata) });
       expect(result.id).toBe(imported.id);
       expect(target.db.query('SELECT COUNT(*) AS n FROM observations').get()).toEqual({ n: 1 });

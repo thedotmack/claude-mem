@@ -47,6 +47,15 @@ describe('session catalog summary_title', () => {
     expect(row('a').summary_title).toBe('Newest ask');
   });
 
+  it('compares seconds and milliseconds before choosing the title', () => {
+    session('mixed', 'proj', 1);
+    const latest = Date.UTC(2026, 6, 1);
+    summary('mem-mixed', 'proj', 'Previous', latest - 1);
+    summary('mem-mixed', 'proj', 'Latest', latest / 1000);
+
+    expect(row('mixed').summary_title).toBe('Latest');
+  });
+
   it('breaks a tie on time with the newer id', () => {
     session('tie', 'proj', 1);
     summary('mem-tie', 'proj', 'First at 3000', 3000);

@@ -2,8 +2,12 @@
 //
 // Per-API-key request rate limiting + monthly usage quota for Server Beta.
 // Both are opt-in (the route layer only installs them when the operator sets a
-// limit) and both FAIL OPEN — a limiter/quota storage hiccup must never take the
-// API down. Rate limiting keys on the API key id; quota keys on the team.
+// limit) and both FAIL CLOSED: these guards gate admission to paid inference
+// work, so a limiter/quota storage outage refuses with 503 instead of admitting
+// requests unchecked (AGENTS.md paid-send budget: an outage must not create
+// unrequested inference spend). No Retry-After: nothing here knows when the
+// storage will be back, so the client keeps its own backoff. Rate limiting
+// keys on the API key id; quota keys on the team.
 
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import type { PostgresPool } from '../../storage/postgres/pool.js';
@@ -56,10 +60,13 @@ export function requireRateLimit(pool: PostgresPool, opts: { windowSec: number; 
     try {
       return await enforceRateLimit(repo, opts, subject, res, next);
     } catch (error) {
-      logger.warn('HTTP', 'rate limit check failed; allowing request (fail open)', {
+      logger.warn('HTTP', 'rate limit check failed; refusing request (fail closed)', {
         error: error instanceof Error ? error.message : String(error),
       });
-      return next();
+      return res.status(503).json({
+        error: 'rate_limit_unavailable',
+        message: 'Rate limit check is unavailable; retry shortly',
+      });
     }
   };
 }
@@ -93,10 +100,13 @@ export function requireMonthlyQuota(pool: PostgresPool, opts: { kind: string; ca
     try {
       return await enforceMonthlyQuota(repo, opts, teamId, res, next);
     } catch (error) {
-      logger.warn('HTTP', 'quota check failed; allowing request (fail open)', {
+      logger.warn('HTTP', 'quota check failed; refusing request (fail closed)', {
         error: error instanceof Error ? error.message : String(error),
       });
-      return next();
+      return res.status(503).json({
+        error: 'quota_unavailable',
+        message: 'Quota check is unavailable; retry shortly',
+      });
     }
   };
 }

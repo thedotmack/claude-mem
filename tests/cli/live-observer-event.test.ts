@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
-import { mkdtempSync, rmSync } from 'fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import * as worker from '../../src/shared/worker-utils.js';
 import * as settings from '../../src/shared/hook-settings.js';
 import { logger } from '../../src/utils/logger.js';
 import { HookSpool } from '../../src/shared/hook-spool.js';
+import { readObserverLoss } from '../../src/shared/observer-loss.js';
 import { spoolHookEvent, settleHookSpoolNudges } from '../../src/cli/spool-hook-event.js';
 import { parseHandoffTimeoutMs } from '../../src/cli/live-observer-event.js';
 
@@ -35,6 +36,20 @@ describe('live observation handoff', () => {
     await settleHookSpoolNudges();
     expect(post.mock.calls.map(call => call[0])).toEqual(['/api/sessions/observations', '/api/sessions/observations', '/api/sessions/summarize']);
     expect(new HookSpool().hasEntries()).toBe(false);
+    expect(readObserverLoss(join(dir, 'observer-loss.json'))).toBeNull();
+  });
+
+  it.each([
+    ['without an ingest token, to this machine\'s worker', '', '/api/sessions/observations'],
+    ['with an ingest token, through the forward', 'token', '/api/spool/ingest'],
+  ])('a loopback CLAUDE_MEM_WORKER_URL hands an observation over %s (#7432)', async (_name, ingestToken, path) => {
+    spyOn(settings, 'loadFromFileOnce').mockReturnValue({ CLAUDE_MEM_HOOK_SPOOL_TRANSPORT: 'auto',
+      CLAUDE_MEM_WORKER_URL: 'http://127.0.0.1:37700', CLAUDE_MEM_WORKER_INGEST_TOKEN: ingestToken } as any);
+    const post = spyOn(worker, 'workerHttpRequest').mockImplementation(async () => new Response('{}'));
+    spoolHookEvent('observation', { contentSessionId: 's', platformSource: 'claude', toolName: 'Read' });
+    await settleHookSpoolNudges();
+    expect(post.mock.calls.map(call => call[0])).toEqual([path]);
+    expect(new HookSpool().hasEntries()).toBe(false);
   });
 
   it('skips a failed handoff and never replays it when the worker returns', async () => {
@@ -45,6 +60,56 @@ describe('live observation handoff', () => {
     await settleHookSpoolNudges();
     expect(post).toHaveBeenCalledTimes(1);
     expect(new HookSpool().hasEntries()).toBe(false);
+  });
+
+  it('counts a skipped handoff in the observer-loss ledger without replaying it', async () => {
+    const post = spyOn(worker, 'workerHttpRequest').mockRejectedValue(new Error('ECONNREFUSED'));
+    spoolHookEvent('observation', { contentSessionId: 's', platformSource: 'claude', toolName: 'Read' });
+    await settleHookSpoolNudges();
+
+    const loss = readObserverLoss(join(dir, 'observer-loss.json'))!;
+    expect(loss.skippedHandoffObserverInputsTotal).toBe(1);
+    expect(loss.expiredObserverInputsTotal).toBe(0);
+    expect(loss.lastInputLossKind).toBe('handoff_skipped');
+    expect(loss.lastInputLossAt).toEqual(expect.any(Number));
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(new HookSpool().hasEntries()).toBe(false);
+  });
+
+  it('does not hold the hook on a busy loss ledger after the handoff fails', async () => {
+    spyOn(worker, 'workerHttpRequest').mockRejectedValue(new Error('ECONNREFUSED'));
+    writeFileSync(join(dir, 'observer-loss.json.lock'), '99999');
+
+    const startedAt = Date.now();
+    spoolHookEvent('observation', { contentSessionId: 's', platformSource: 'claude', toolName: 'Read' }, Date.now() + 100);
+    await settleHookSpoolNudges();
+
+    // The shared lock's default wait is 2 s; the hook stays inside its deadline.
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+    expect(readObserverLoss(join(dir, 'observer-loss.json'))).toBeNull();
+  });
+
+  it('counts a handoff the worker refused with HTTP 500 as skipped', async () => {
+    const post = spyOn(worker, 'workerHttpRequest').mockImplementation(async () => new Response('', { status: 500 }));
+    spoolHookEvent('summarize', { contentSessionId: 's', platformSource: 'claude', lastAssistantMessage: 'done' });
+    await settleHookSpoolNudges();
+
+    expect(readObserverLoss(join(dir, 'observer-loss.json'))!.skippedHandoffObserverInputsTotal).toBe(1);
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it('counts a remote handoff skipped because no ingest token is configured', async () => {
+    const post = spyOn(worker, 'workerHttpRequest').mockImplementation(async () => new Response('{}'));
+    spyOn(settings, 'loadFromFileOnce').mockReturnValue({
+      CLAUDE_MEM_HOOK_SPOOL_TRANSPORT: 'http',
+      CLAUDE_MEM_WORKER_URL: '',
+      CLAUDE_MEM_WORKER_INGEST_TOKEN: '',
+    } as any);
+    spoolHookEvent('observation', { contentSessionId: 's', platformSource: 'claude', toolName: 'Read' });
+    await settleHookSpoolNudges();
+
+    expect(post).not.toHaveBeenCalled();
+    expect(readObserverLoss(join(dir, 'observer-loss.json'))!.skippedHandoffObserverInputsTotal).toBe(1);
   });
 
   it('sends each tool field and summary text once, in the shape the worker route reads', async () => {
@@ -72,6 +137,19 @@ describe('live observation handoff', () => {
     spoolHookEvent('observation', { contentSessionId: 's', platformSource: 'claude', toolName: 'Read' });
     await settleHookSpoolNudges();
     expect(warn).toHaveBeenCalledWith('HOOK', 'Live observer handoff unavailable; skipped event', { kind: 'observation' });
+  });
+
+  it('discards an expired handoff before dispatch and does not send it on later activity', async () => {
+    const post = spyOn(worker, 'workerHttpRequest').mockImplementation(async () => new Response('{}'));
+    const input = { contentSessionId: 's', platformSource: 'codex', toolName: 'Read' };
+    spoolHookEvent('observation', { ...input, toolUseId: 'expired' }, Date.now() - 1);
+    await settleHookSpoolNudges();
+    expect(post).not.toHaveBeenCalled();
+    expect(new HookSpool().hasEntries()).toBe(false);
+    spoolHookEvent('observation', { ...input, toolUseId: 'current' });
+    await settleHookSpoolNudges();
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(post.mock.calls[0][1]?.body)).toolUseId).toBe('current');
   });
 
   it('uses configured CLAUDE_MEM_HOOK_HANDOFF_TIMEOUT_MS for handoff deadline', async () => {

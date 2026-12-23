@@ -1,10 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import {
   addOpenCodeMcpReference,
+  addOpenCodeMcpReferenceWithStatus,
   addOpenCodePluginReference,
+  classifyOpenCodeMcpEntry,
   deregisterOpenCodePluginFromConfig,
   detectOpenCodeVersion,
   getInstalledPluginPath,
@@ -14,6 +16,7 @@ import {
   installOpenCodePlugin,
   OPENCODE_OLD_CONTEXT_BLOCK_LEFT,
   parseOpenCodeVersion,
+  OPENCODE_MCP_REGISTRATION_INCOMPLETE,
   registerOpenCodePluginInConfig,
   removeOpenCodeMcpReference,
   removeOpenCodePluginReference,
@@ -112,7 +115,7 @@ describe('OpenCode installer config registration', () => {
     writeFileSync(getOpenCodeConfigPath(), JSON.stringify({
       $schema: 'https://opencode.ai/config.json',
       plugin: ['context-mode', './plugins/claude-mem.js'],
-      mcp: { 'claude-mem': { type: 'local', command: ['node', '/x/mcp-server.cjs'] } },
+      mcp: { 'claude-mem': { type: 'local', command: [process.execPath, getMcpServerAbsolutePath()!] } },
     }), 'utf-8');
 
     const result = deregisterOpenCodePluginFromConfig();
@@ -154,7 +157,7 @@ describe('OpenCode installer config registration', () => {
     const config = removeOpenCodeMcpReference({
       plugin: ['./plugins/claude-mem.js'],
       mcp: {
-        'claude-mem': { type: 'local', command: ['node', '/x/mcp-server.cjs'] },
+        'claude-mem': { type: 'local', command: [process.execPath, getMcpServerAbsolutePath()!] },
         context7: { enabled: true },
       },
     });
@@ -165,10 +168,316 @@ describe('OpenCode installer config registration', () => {
   it('drops the mcp block when it becomes empty', () => {
     const config = removeOpenCodeMcpReference({
       plugin: ['./plugins/claude-mem.js'],
-      mcp: { 'claude-mem': { type: 'local', command: ['node', '/x/mcp-server.cjs'] } },
+      mcp: { 'claude-mem': { type: 'local', command: [process.execPath, getMcpServerAbsolutePath()!] } },
     });
 
     expect('mcp' in config).toBe(false);
+  });
+
+  const pluginEntry = { type: 'local', command: [process.execPath, getMcpServerAbsolutePath()!] };
+  const customEntry = { type: 'local', command: ['node', '/custom/my-mcp-server.js'] };
+  const keepEntry = { enabled: true };
+
+  it('api 2 writes mcp.servers and removes the V1 form pointing at the plugin script', () => {
+    const config = { mcp: { 'claude-mem': pluginEntry, other: keepEntry } };
+    const next = addOpenCodeMcpReference(config, 2) as typeof config & { mcp: Record<string, any> };
+
+    expect(next.mcp.servers['claude-mem']).toEqual(pluginEntry);
+    expect(next.mcp['claude-mem']).toBeUndefined();
+    expect(next.mcp.other).toBe(keepEntry);
+  });
+
+  it('api 1 writes mcp and removes the V2 form pointing at the plugin script', () => {
+    const config = { mcp: { servers: { 'claude-mem': pluginEntry, other: keepEntry } } };
+    const next = addOpenCodeMcpReference(config, 1) as typeof config & { mcp: Record<string, any> };
+
+    expect(next.mcp['claude-mem']).toEqual(pluginEntry);
+    expect(next.mcp.servers).toEqual({ other: keepEntry });
+  });
+
+  // OpenCode 1 disables with `enabled: false`; OpenCode 2 with `disabled: true`.
+  it('api 2 migration carries extra settings from the V1 entry and keeps a disabled server disabled', () => {
+    const disabled = { ...pluginEntry, enabled: false, env: { A: '1' } };
+    const next = addOpenCodeMcpReference({ mcp: { 'claude-mem': disabled } }, 2) as
+      { mcp: Record<string, any> };
+
+    const entry = next.mcp.servers['claude-mem'];
+    expect(entry.type).toBe('local');
+    expect(entry.command).toEqual(pluginEntry.command);
+    expect(entry.disabled).toBe(true);
+    expect('enabled' in entry).toBe(false);
+    expect(entry.env).toEqual({ A: '1' });
+    expect(next.mcp['claude-mem']).toBeUndefined();
+  });
+
+  it('api 1 migration carries extra settings from the V2 entry and keeps a disabled server disabled', () => {
+    const disabled = { ...pluginEntry, disabled: true, env: { A: '1' } };
+    const next = addOpenCodeMcpReference({ mcp: { servers: { 'claude-mem': disabled } } }, 1) as
+      { mcp: Record<string, any> };
+
+    const entry = next.mcp['claude-mem'];
+    expect(entry.type).toBe('local');
+    expect(entry.command).toEqual(pluginEntry.command);
+    expect(entry.enabled).toBe(false);
+    expect('disabled' in entry).toBe(false);
+    expect(entry.env).toEqual({ A: '1' });
+    expect(next.mcp.servers).toBeUndefined();
+  });
+
+  it('a version switch drops the other form\'s enable flag when the server was on', () => {
+    const toV2 = addOpenCodeMcpReference({ mcp: { 'claude-mem': { ...pluginEntry, enabled: true } } }, 2) as
+      { mcp: Record<string, any> };
+    expect(toV2.mcp.servers['claude-mem']).toEqual(pluginEntry);
+    const toV1 = addOpenCodeMcpReference({ mcp: { servers: { 'claude-mem': { ...pluginEntry, disabled: false } } } }, 1) as
+      { mcp: Record<string, any> };
+    expect(toV1.mcp['claude-mem']).toEqual(pluginEntry);
+  });
+
+  it('a stale-root plugin entry is refreshed with its extra fields preserved', () => {
+    const stale = { type: 'local', command: ['node', '/old/root/plugins/mcp-server.cjs'], enabled: false, env: { A: '1' } };
+    const { config: next, mcpServerResolved } = addOpenCodeMcpReferenceWithStatus(
+      { mcp: { servers: { 'claude-mem': stale } } }, 2);
+
+    expect(mcpServerResolved).toBe(true);
+    const entry = (next.mcp as Record<string, any>).servers['claude-mem'];
+    expect(entry.command).toEqual([process.execPath, getMcpServerAbsolutePath()]);
+    expect(entry.enabled).toBe(false);
+    expect(entry.env).toEqual({ A: '1' });
+  });
+
+  it('a divergent canonical entry is preserved untouched and reports unresolved', () => {
+    const config = { mcp: { servers: { 'claude-mem': customEntry } } };
+    const { config: next, mcpServerResolved, preservedDivergent } =
+      addOpenCodeMcpReferenceWithStatus(config, 2);
+
+    expect(next).toBe(config);
+    expect(mcpServerResolved).toBe(false);
+    expect(preservedDivergent).toEqual(['v2']);
+  });
+
+  it('a divergent canonical entry still lets the other ours form be removed', () => {
+    const { config: next, mcpServerResolved, preservedDivergent } = addOpenCodeMcpReferenceWithStatus({
+      mcp: { 'claude-mem': pluginEntry, servers: { 'claude-mem': customEntry } },
+    }, 2);
+
+    expect(mcpServerResolved).toBe(false);
+    expect(preservedDivergent).toEqual(['v2']);
+    const mcp = next.mcp as Record<string, any>;
+    expect(mcp['claude-mem']).toBeUndefined();
+    expect(mcp.servers['claude-mem']).toBe(customEntry);
+  });
+
+  it('a divergent other-form entry is preserved while the canonical form is written', () => {
+    const next = addOpenCodeMcpReference({ mcp: { 'claude-mem': customEntry } }, 2) as
+      { mcp: Record<string, any> };
+
+    expect(next.mcp.servers['claude-mem']).toEqual(pluginEntry);
+    expect(next.mcp['claude-mem']).toBe(customEntry);
+  });
+
+  it('classifies relative commands against the config directory', () => {
+    const configDir = join(tempDir, 'cfg');
+    const scriptPath = getMcpServerAbsolutePath()!;
+
+    expect(classifyOpenCodeMcpEntry(
+      { type: 'local', command: ['node', 'plugins/mcp-server.cjs'] }, scriptPath, configDir)).toBe('ours');
+    expect(classifyOpenCodeMcpEntry(
+      { type: 'local', command: ['node', './other.js'] }, scriptPath, configDir)).toBe('divergent');
+    expect(classifyOpenCodeMcpEntry(pluginEntry, scriptPath, configDir)).toBe('current');
+    expect(classifyOpenCodeMcpEntry(pluginEntry, null, configDir)).toBe('ours');
+    expect(classifyOpenCodeMcpEntry({ enabled: true }, scriptPath, configDir)).toBe('ours');
+    expect(classifyOpenCodeMcpEntry({ type: 'remote', url: 'https://x' }, scriptPath, configDir)).toBe('divergent');
+    expect(classifyOpenCodeMcpEntry({ type: 'local', command: 'node x' }, scriptPath, configDir)).toBe('divergent');
+    expect(classifyOpenCodeMcpEntry('a-string', scriptPath, configDir)).toBe('divergent');
+    expect(classifyOpenCodeMcpEntry(null, scriptPath, configDir)).toBe('divergent');
+  });
+
+  it('second application is a no-op, deep equal then by reference', () => {
+    const base = { mcp: { 'claude-mem': pluginEntry, other: keepEntry } };
+    const once = addOpenCodeMcpReference(base, 2);
+
+    expect(addOpenCodeMcpReference(once, 2)).toEqual(once);
+    expect(addOpenCodeMcpReference(once, 2)).toBe(once);
+  });
+
+  it('removeOpenCodeMcpReference removes both ours forms, drops empty containers, preserves divergent/remote/string', () => {
+    const next = removeOpenCodeMcpReference({
+      mcp: {
+        'claude-mem': pluginEntry,
+        servers: { 'claude-mem': { type: 'remote', url: 'https://x' }, other: keepEntry },
+      },
+    });
+    expect(next.mcp).toEqual({ servers: { 'claude-mem': { type: 'remote', url: 'https://x' }, other: keepEntry } });
+
+    const bothOurs = removeOpenCodeMcpReference({
+      mcp: { 'claude-mem': pluginEntry, servers: { 'claude-mem': pluginEntry } },
+    });
+    expect('mcp' in bothOurs).toBe(false);
+
+    const stringEntry = { mcp: { 'claude-mem': 'a-string-entry' } };
+    expect(removeOpenCodeMcpReference(stringEntry)).toBe(stringEntry);
+  });
+
+  it('a null script path leaves add untouched and still removes basename-ours entries', () => {
+    const config = { mcp: { servers: { 'claude-mem': customEntry } } };
+    const added = addOpenCodeMcpReferenceWithStatus(config, 2, { scriptPath: null });
+    expect(added.config).toBe(config);
+    expect(added.mcpServerResolved).toBe(false);
+    expect(added.preservedDivergent).toEqual([]);
+
+    const removed = removeOpenCodeMcpReference({
+      mcp: {
+        'claude-mem': { type: 'local', command: ['node', '/old/mcp-server.cjs'] },
+        servers: { 'claude-mem': customEntry, other: keepEntry },
+      },
+    }, { scriptPath: null });
+    expect(removed.mcp).toEqual({ servers: { 'claude-mem': customEntry, other: keepEntry } });
+  });
+
+  it('malformed shapes never throw and never corrupt', () => {
+    for (const bad of [
+      { mcp: [] }, { mcp: 'x' }, { mcp: { servers: 'x' } },
+      { mcp: { 'claude-mem': 'str' } }, { mcp: { 'claude-mem': null } },
+    ]) {
+      expect(() => addOpenCodeMcpReference(bad as any, 2)).not.toThrow();
+      expect(() => removeOpenCodeMcpReference(bad as any)).not.toThrow();
+      expect(removeOpenCodeMcpReference(bad as any)).toEqual(bad);
+    }
+  });
+});
+
+describe('OpenCode installer MCP definition warnings', () => {
+  let tempDir: string;
+  let previousConfigDir: string | undefined;
+  let previousExplicitConfig: string | undefined;
+  let warnSpy: ReturnType<typeof spyOn>;
+  const pluginEntry = { type: 'local', command: [process.execPath, getMcpServerAbsolutePath()!] };
+  const customEntry = { type: 'local', command: ['node', '/custom/my-mcp-server.js'] };
+
+  const jsonPath = () => getOpenCodeConfigPath();
+  const jsoncPath = () => join(tempDir, 'opencode.jsonc');
+  const warned = () => warnSpy.mock.calls.map(c => String(c[0])).join('\n');
+  const writeJson = (value: unknown) => writeFileSync(jsonPath(), JSON.stringify(value), 'utf-8');
+  const readJson = () => JSON.parse(readFileSync(jsonPath(), 'utf-8'));
+
+  beforeEach(() => {
+    tempDir = join(tmpdir(), `opencode-installer-warnings-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+    mkdirSync(tempDir, { recursive: true });
+    previousConfigDir = process.env.OPENCODE_CONFIG_DIR;
+    previousExplicitConfig = process.env.OPENCODE_CONFIG;
+    process.env.OPENCODE_CONFIG_DIR = tempDir;
+    delete process.env.OPENCODE_CONFIG;
+    warnSpy = spyOn(console, 'warn').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    warnSpy.mockRestore();
+    if (previousConfigDir === undefined) delete process.env.OPENCODE_CONFIG_DIR;
+    else process.env.OPENCODE_CONFIG_DIR = previousConfigDir;
+    if (previousExplicitConfig === undefined) delete process.env.OPENCODE_CONFIG;
+    else process.env.OPENCODE_CONFIG = previousExplicitConfig;
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it('register api 2 with a V2 definition in opencode.jsonc warns and leaves jsonc byte-identical', () => {
+    writeFileSync(jsoncPath(), `{
+      // hand-written definition the installer must never rewrite
+      "mcp": { "servers": { "claude-mem": ${JSON.stringify(pluginEntry)} } },
+    }`, 'utf-8');
+    const jsoncBefore = readFileSync(jsoncPath(), 'utf-8');
+
+    expect(registerOpenCodePluginInConfig(2)).toBe(0);
+    expect(readFileSync(jsoncPath(), 'utf-8')).toBe(jsoncBefore);
+    expect(warned()).toContain('mcp.servers.claude-mem');
+    expect(warned()).toContain(jsoncPath());
+    expect(readJson().mcp.servers['claude-mem']).toEqual(pluginEntry);
+  });
+
+  it('register api 2 removes the duplicate V1 form from opencode.json', () => {
+    writeJson({ mcp: { 'claude-mem': pluginEntry, other: { enabled: true } } });
+
+    expect(registerOpenCodePluginInConfig(2)).toBe(0);
+    const written = readJson();
+    expect(written.mcp.servers['claude-mem']).toBeDefined();
+    expect(written.mcp['claude-mem']).toBeUndefined();
+    expect(written.mcp.other).toEqual({ enabled: true });
+  });
+
+  it('register with a divergent canonical entry returns partial (2) and warns with the key', () => {
+    writeJson({ mcp: { servers: { 'claude-mem': customEntry } } });
+
+    expect(registerOpenCodePluginInConfig(2)).toBe(OPENCODE_MCP_REGISTRATION_INCOMPLETE);
+    expect(warned()).toContain('mcp.servers.claude-mem');
+    expect(warned()).not.toContain('MCP server script not found');
+    expect(readJson().mcp.servers['claude-mem']).toEqual(customEntry);
+  });
+
+  it('register api 2 warns about a divergent V1 entry preserved in the same file', () => {
+    writeJson({ mcp: { 'claude-mem': customEntry } });
+
+    expect(registerOpenCodePluginInConfig(2)).toBe(0);
+    const written = readJson();
+    expect(written.mcp.servers['claude-mem']).toBeDefined();
+    expect(written.mcp['claude-mem']).toEqual(customEntry);
+    expect(warned()).toContain('mcp.claude-mem');
+  });
+
+  it('invalid opencode.json still returns 1 at register, without detection warnings', () => {
+    writeFileSync(jsonPath(), '{broken json', 'utf-8');
+    writeFileSync(jsoncPath(), JSON.stringify({ mcp: { servers: { 'claude-mem': pluginEntry } } }), 'utf-8');
+
+    expect(registerOpenCodePluginInConfig(2)).toBe(1);
+    expect(warned()).not.toContain('Duplicate MCP server definition');
+  });
+
+  it('deregister warns about a jsonc-only definition even when opencode.json is absent', () => {
+    writeFileSync(jsoncPath(), JSON.stringify({ mcp: { servers: { 'claude-mem': pluginEntry } } }), 'utf-8');
+
+    expect(deregisterOpenCodePluginFromConfig()).toBe(0);
+    expect(warned()).toContain('mcp.servers.claude-mem');
+    expect(warned()).toContain(jsoncPath());
+    // The definition stays active after uninstall: the warning must say so,
+    // not call the sole remaining definition a duplicate to remove.
+    expect(warned()).toContain('remains after uninstall');
+    expect(warned()).not.toContain('Duplicate MCP server definition');
+    expect(existsSync(jsonPath())).toBe(false);
+  });
+
+  it('deregister warns that a divergent definition outside opencode.json remains after uninstall', () => {
+    const seed = JSON.stringify({ mcp: { servers: { 'claude-mem': customEntry } } });
+    writeFileSync(jsoncPath(), seed, 'utf-8');
+
+    expect(deregisterOpenCodePluginFromConfig()).toBe(0);
+    expect(warned()).toContain('preserved (divergent command)');
+    expect(warned()).toContain('remains active after uninstall');
+    expect(warned()).toContain(jsoncPath());
+    expect(readFileSync(jsoncPath(), 'utf-8')).toBe(seed);
+  });
+
+  it('deregister removes both ours forms from opencode.json, preserves divergent, warns same-file', () => {
+    writeJson({
+      plugin: ['./plugins/claude-mem.js'],
+      mcp: {
+        'claude-mem': pluginEntry,
+        other: { enabled: true },
+        servers: { 'claude-mem': customEntry },
+      },
+    });
+
+    expect(deregisterOpenCodePluginFromConfig()).toBe(0);
+    const written = readJson();
+    expect(written.mcp['claude-mem']).toBeUndefined();
+    expect(written.mcp.servers['claude-mem']).toEqual(customEntry);
+    expect(written.mcp.other).toEqual({ enabled: true });
+    expect(warned()).toContain('mcp.servers.claude-mem');
+  });
+
+  it('deregister still warns about outside definitions when opencode.json is invalid', () => {
+    writeFileSync(jsonPath(), '{broken json', 'utf-8');
+    writeFileSync(jsoncPath(), JSON.stringify({ mcp: { servers: { 'claude-mem': pluginEntry } } }), 'utf-8');
+
+    expect(deregisterOpenCodePluginFromConfig()).toBe(1);
+    expect(warned()).toContain(jsoncPath());
   });
 });
 

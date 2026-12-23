@@ -241,11 +241,27 @@ worker_port_in_use() {
   return 1
 }
 
-is_claude_mem_installed() {
-  if find_claude_mem_install_dir 2>/dev/null; then
-    return 0
-  fi
-  return 1
+openclaw_plugin_complete() {
+  # A worker in the Claude Code marketplace (or the extension's nested
+  # plugin/) does not supply the skills OpenClaw loads beside its manifest.
+  local dir
+  dir="$(resolve_extension_dir)"
+  [[ -f "$dir/plugin/scripts/worker-service.cjs" ]] || return 1
+  node - "$dir" <<'NODE' || return 1
+const fs = require('node:fs');
+const path = require('node:path');
+const root = process.argv[2];
+try {
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, 'openclaw.plugin.json'), 'utf8'));
+  if (manifest.id !== 'claude-mem' || !Array.isArray(manifest.skills) ||
+      !manifest.skills.includes('skills/2026') ||
+      !manifest.skills.every(skill => /^skills\/[a-z0-9_-]+$/i.test(skill) &&
+        fs.lstatSync(path.join(root, skill, 'SKILL.md')).isFile())) process.exit(1);
+} catch {
+  process.exit(1);
+}
+NODE
+  CLAUDE_MEM_INSTALL_DIR="$dir"
 }
 
 ensure_jq_or_fallback() {
@@ -469,10 +485,21 @@ check_bun() {
   fi
 }
 
+# Runs an installer only once all of it has arrived: piping curl into a shell
+# executes whatever came before a dropped connection. It reads /dev/null, not
+# our stdin, which is the rest of this script under `curl ... | bash`.
+run_downloaded_installer() {
+  local url="$1" shell_command="$2" download_dir
+  download_dir="$(mktemp -d)" || return 1
+  register_cleanup_dir "$download_dir"
+  curl -fsSL "$url" -o "$download_dir/install.sh" || return 1
+  "$shell_command" "$download_dir/install.sh" < /dev/null
+}
+
 install_bun() {
   info "Installing Bun runtime..."
 
-  if ! curl -fsSL https://bun.sh/install | bash; then
+  if ! run_downloaded_installer https://bun.sh/install bash; then
     error "Failed to install Bun automatically"
     error "Please install manually:"
     error "  curl -fsSL https://bun.sh/install | bash"
@@ -532,7 +559,7 @@ check_uv() {
 install_uv() {
   info "Installing uv (Python package manager for Chroma support)..."
 
-  if ! curl -LsSf https://astral.sh/uv/install.sh | sh; then
+  if ! run_downloaded_installer https://astral.sh/uv/install.sh sh; then
     error "Failed to install uv automatically"
     error "Please install manually:"
     error "  curl -LsSf https://astral.sh/uv/install.sh | sh"
@@ -707,18 +734,48 @@ openclaw_install_confirmation_flags() {
   done
 }
 
+stage_openclaw_plugin() {
+  local plugin_src="$1" installable_dir="$2"
+  mkdir -p "${installable_dir}/dist"
+  cp "${plugin_src}/dist/index.js" "${installable_dir}/dist/"
+  cp "${plugin_src}/dist/index.d.ts" "${installable_dir}/dist/" 2>/dev/null || true
+  cp "${plugin_src}/openclaw.plugin.json" "${installable_dir}/"
+
+  # Install only the OpenClaw wrappers declared by this checkout. The core
+  # plugin's skills use a different runtime and are copied separately.
+  node - "$plugin_src" "$installable_dir" <<'NODE'
+const fs = require('node:fs');
+const path = require('node:path');
+const [source, dest] = process.argv.slice(2);
+const manifest = JSON.parse(fs.readFileSync(path.join(dest, 'openclaw.plugin.json'), 'utf8'));
+const checkout = fs.realpathSync(path.dirname(source)) + path.sep;
+for (const skill of manifest.skills ?? []) {
+  if (typeof skill !== 'string' || !/^skills\/[a-z0-9_-]+$/i.test(skill) ||
+      !fs.statSync(path.join(source, skill, 'SKILL.md'), { throwIfNoEntry: false })?.isFile()) {
+    throw new Error('Missing or invalid OpenClaw skill: ' + skill);
+  }
+  // do and make-plan link to the core checkout. The installer deletes its
+  // temporary clone on exit, so OpenClaw needs regular files here.
+  fs.cpSync(path.join(source, skill), path.join(dest, skill), {
+    recursive: true, dereference: true,
+    filter(file) {
+      if (!fs.realpathSync(file).startsWith(checkout)) throw new Error('OpenClaw skill points outside checkout: ' + skill);
+      return true;
+    }
+  });
+}
+fs.writeFileSync(path.join(dest, 'package.json'), JSON.stringify({
+  name: 'claude-mem',
+  version: '1.0.0',
+  type: 'module',
+  main: 'dist/index.js',
+  openclaw: { extensions: ['./dist/index.js'] }
+}, null, 2));
+NODE
+}
+
 install_plugin() {
   check_git
-
-  if ! CLAUDE_MEM_EXTENSION_DIR="$(resolve_replaceable_extension_dir)"; then
-    exit 1
-  fi
-
-  local existing_plugin_dir="$CLAUDE_MEM_EXTENSION_DIR"
-  if [[ -d "$existing_plugin_dir" ]]; then
-    info "Removing existing claude-mem plugin at ${existing_plugin_dir}..."
-    rm -rf "$existing_plugin_dir"
-  fi
 
   local build_dir
   build_dir="$(mktemp -d)"
@@ -741,22 +798,39 @@ install_plugin() {
   fi
 
   local installable_dir="${build_dir}/claude-mem-installable"
-  mkdir -p "${installable_dir}/dist"
+  stage_openclaw_plugin "$plugin_src" "$installable_dir"
 
-  cp "${plugin_src}/dist/index.js" "${installable_dir}/dist/"
-  cp "${plugin_src}/dist/index.d.ts" "${installable_dir}/dist/" 2>/dev/null || true
-  cp "${plugin_src}/openclaw.plugin.json" "${installable_dir}/"
-
-  INSTALLER_PACKAGE_DIR="$installable_dir" node -e "
-    const pkg = {
-      name: 'claude-mem',
-      version: '1.0.0',
-      type: 'module',
-      main: 'dist/index.js',
-      openclaw: { extensions: ['./dist/index.js'] }
-    };
-    require('fs').writeFileSync(process.env.INSTALLER_PACKAGE_DIR + '/package.json', JSON.stringify(pkg, null, 2));
-  "
+  # Finish building and validating the replacement before touching a working install.
+  if ! CLAUDE_MEM_EXTENSION_DIR="$(resolve_replaceable_extension_dir)"; then
+    exit 1
+  fi
+  local existing_plugin_dir="$CLAUDE_MEM_EXTENSION_DIR"
+  # The previous shell installer shipped the correct manifest but no
+  # top-level skills at all. Repair that case without removing a working
+  # extension, re-registering it, or changing its worker or configuration.
+  if [[ "$UPGRADE_MODE" == "true" && -f "$existing_plugin_dir/plugin/scripts/worker-service.cjs" &&
+        ! -e "$existing_plugin_dir/skills" && ! -L "$existing_plugin_dir/skills" ]] &&
+      cmp -s "$existing_plugin_dir/openclaw.plugin.json" "$installable_dir/openclaw.plugin.json"; then
+    node - "$installable_dir" "$existing_plugin_dir" <<'NODE'
+const fs = require('node:fs');
+const path = require('node:path');
+const [source, target] = process.argv.slice(2);
+const temp = fs.mkdtempSync(path.join(target, '.skills-'));
+try {
+  fs.cpSync(path.join(source, 'skills'), temp, { recursive: true });
+  fs.renameSync(temp, path.join(target, 'skills'));
+} finally {
+  fs.rmSync(temp, { recursive: true, force: true });
+}
+NODE
+    CLAUDE_MEM_INSTALL_DIR="$existing_plugin_dir"
+    success "Restored missing OpenClaw skills"
+    return
+  fi
+  if [[ -d "$existing_plugin_dir" ]]; then
+    info "Removing existing claude-mem plugin at ${existing_plugin_dir}..."
+    rm -rf "$existing_plugin_dir"
+  fi
 
   local oc_config="${HOME}/.openclaw/openclaw.json"
   local saved_plugin_config=""
@@ -1177,10 +1251,10 @@ write_settings() {
       CLAUDE_MEM_PROVIDER: 'claude',
       CLAUDE_MEM_CLAUDE_AUTH_METHOD: 'cli',
       CLAUDE_MEM_GEMINI_API_KEY: '',
-      CLAUDE_MEM_GEMINI_MODEL: 'gemini-2.5-flash-lite',
+      CLAUDE_MEM_GEMINI_MODEL: 'gemini-flash-latest',
       CLAUDE_MEM_GEMINI_RATE_LIMITING_ENABLED: 'true',
       CLAUDE_MEM_OPENROUTER_API_KEY: '',
-      CLAUDE_MEM_OPENROUTER_MODEL: 'cohere/north-mini-code:free',
+      CLAUDE_MEM_OPENROUTER_MODEL: 'nvidia/nemotron-3.5-super-vl:free',
       CLAUDE_MEM_OPENROUTER_SITE_URL: '',
       CLAUDE_MEM_OPENROUTER_APP_NAME: 'claude-mem',
       CLAUDE_MEM_DATA_DIR: path.join(homedir, '.claude-mem'),
@@ -1208,10 +1282,10 @@ write_settings() {
       overrides.CLAUDE_MEM_CLAUDE_AUTH_METHOD = 'cli';
     } else if (provider === 'gemini') {
       overrides.CLAUDE_MEM_GEMINI_API_KEY = apiKey;
-      overrides.CLAUDE_MEM_GEMINI_MODEL = 'gemini-2.5-flash-lite';
+      overrides.CLAUDE_MEM_GEMINI_MODEL = 'gemini-flash-latest';
     } else if (provider === 'openrouter') {
       overrides.CLAUDE_MEM_OPENROUTER_API_KEY = apiKey;
-      overrides.CLAUDE_MEM_OPENROUTER_MODEL = 'cohere/north-mini-code:free';
+      overrides.CLAUDE_MEM_OPENROUTER_MODEL = 'nvidia/nemotron-3.5-super-vl:free';
     }
 
     const settings = Object.assign(defaults, overrides);
@@ -1629,8 +1703,8 @@ print_completion_summary() {
   local provider_display=""
   case "$AI_PROVIDER" in
     claude)    provider_display="Claude Max Plan (CLI authentication)" ;;
-    gemini)    provider_display="Gemini (gemini-2.5-flash-lite)" ;;
-    openrouter) provider_display="OpenRouter (cohere/north-mini-code:free)" ;;
+    gemini)    provider_display="Gemini (gemini-flash-latest)" ;;
+    openrouter) provider_display="OpenRouter (nvidia/nemotron-3.5-super-vl:free)" ;;
     *)         provider_display="$AI_PROVIDER" ;;
   esac
 
@@ -1695,6 +1769,15 @@ print_completion_summary() {
   echo ""
 }
 
+install_or_upgrade_plugin() {
+  if [[ "$UPGRADE_MODE" == "true" ]] && openclaw_plugin_complete; then
+    success "claude-mem already installed at ${CLAUDE_MEM_INSTALL_DIR}"
+    info "Upgrade mode: skipping clone/build/register, updating settings only"
+  else
+    install_plugin
+  fi
+}
+
 main() {
   setup_tty
   print_banner
@@ -1728,12 +1811,7 @@ main() {
   echo ""
   info "${COLOR_BOLD}[3/8]${COLOR_RESET} Installing claude-mem plugin..."
 
-  if [[ "$UPGRADE_MODE" == "true" ]] && is_claude_mem_installed; then
-    success "claude-mem already installed at ${CLAUDE_MEM_INSTALL_DIR}"
-    info "Upgrade mode: skipping clone/build/register, updating settings only"
-  else
-    install_plugin
-  fi
+  install_or_upgrade_plugin
 
   echo ""
   info "${COLOR_BOLD}[4/8]${COLOR_RESET} Configuring memory slot..."

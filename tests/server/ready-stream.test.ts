@@ -66,6 +66,16 @@ describe('GET /api/ready', () => {
     port = (server.getHttpServer()!.address() as AddressInfo).port;
   }
 
+  it('GET /api/health reports the same init phase, including a failure message (#7276)', async () => {
+    const tracker = new InitPhaseTracker();
+    await start(baseOptions({ initPhaseSource: tracker }));
+    const readHealth = async () => (await (await fetch(`http://127.0.0.1:${port}/api/health`)).json()) as Record<string, unknown>;
+
+    expect((await readHealth()).initPhase).toEqual({ phase: 'starting' });
+    tracker.setInitPhase('failed', 'database is locked');
+    expect((await readHealth()).initPhase).toEqual({ phase: 'failed', message: 'database is locked' });
+  });
+
   it('streams SSE headers and every phase in order, then ends after ready', async () => {
     const tracker = new InitPhaseTracker();
     await start(baseOptions({ initPhaseSource: tracker }));

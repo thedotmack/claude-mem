@@ -14,7 +14,7 @@
     "xml_summary_investigated_placeholder": "[Wat is er tot nu toe onderzocht? Wat is er bekeken?]",
     "xml_summary_learned_placeholder": "[Wat heb je geleerd over hoe dingen werken?]",
     "xml_summary_completed_placeholder": "[Welk werk is er tot nu toe voltooid? Wat is er opgeleverd of gewijzigd?]",
-    "xml_summary_next_steps_placeholder": "[Waar werk je actief aan of plan je verder aan te werken in deze sessie?]",
+    "xml_summary_next_steps_placeholder": "[Welke vastgelegde acties staan nog open? Laat leeg als er geen zijn.]",
     "xml_summary_notes_placeholder": "[Aanvullende inzichten of observaties over de huidige voortgang]",
 
     "continuation_instruction": "IMPORTANT: Continue generating observations from tool use messages using the XML structure above.\n\nLANGUAGE REQUIREMENTS: Please write the observation data in Nederlands",

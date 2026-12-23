@@ -10,6 +10,7 @@
 import { Database } from 'bun:sqlite';
 import { CODEX_INJECTED_PREFIXES, CODEX_IMPORTED_TURN_PREFIX } from '../../shared/codex-rollout.js';
 export { CODEX_INJECTED_PREFIXES, CODEX_IMPORTED_TURN_PREFIX } from '../../shared/codex-rollout.js';
+import { stripUtf8Bom } from '../../shared/atomic-json.js';
 import { createHash } from 'crypto';
 import { createReadStream, existsSync, readdirSync, readFileSync, statSync } from 'fs';
 import { basename, join, resolve } from 'path';
@@ -17,7 +18,7 @@ import { homedir } from 'os';
 import { pipeline, type Transform } from 'node:stream';
 import * as zlib from 'node:zlib';
 import { logger } from '../../utils/logger.js';
-import { scanZstdFramesInFile } from '../transcripts/zstd-frames.js';
+import { scanZstdFramesInFileAsync } from '../transcripts/zstd-frames.js';
 import { streamRows } from '../sqlite/stream-rows.js';
 
 export type PromptAgentId = 'claude-code' | 'codex' | 'gemini-cli' | 'antigravity-cli' | 'opencode';
@@ -73,7 +74,7 @@ export async function* readLines(path: string, maxBytes = Infinity): AsyncGenera
     }
     // Bun's streaming decoder can finish without rejecting a truncated frame.
     // Reuse the bounded header scan so a partial history is reported as unreadable.
-    const frames = scanZstdFramesInFile(path, 0, statSync(path).size);
+    const frames = await scanZstdFramesInFileAsync(path, 0, statSync(path).size);
     if (frames.tornStart !== null || !frames.frames.length) {
       throw new Error('incomplete Zstandard frame in compressed Codex history');
     }
@@ -87,11 +88,16 @@ export async function* readLines(path: string, maxBytes = Infinity): AsyncGenera
   try {
     let pending: string[] = [];
     let bytes = 0;
-    for await (const chunk of stream as AsyncIterable<string>) {
+    let firstChunk = true;
+    for await (let chunk of stream as AsyncIterable<string>) {
       // Bound decompressed input before buffering the line (it can contain a huge tool result).
       if (maxBytes !== Infinity) {
         bytes += Buffer.byteLength(chunk);
         if (bytes > maxBytes) throw new Error('Transcript exceeds the selected import size limit.');
+      }
+      if (firstChunk) {
+        chunk = stripUtf8Bom(chunk);
+        firstChunk = false;
       }
       // Search each decoded chunk once. A large tool payload may span many
       // chunks; repeatedly joining and searching that growing line is quadratic.
@@ -629,9 +635,10 @@ export function createAntigravityCliReader(): AgentPromptReader {
 
 export function openCodeHistoryLayout(database: Database): { legacy: boolean; current: boolean; splitParts: boolean; forkBoundary: boolean } {
   const tables = new Set((database.prepare(`SELECT name FROM sqlite_master
-    WHERE type = 'table' AND name IN ('message', 'session_message', 'session_part')`).all() as Array<{ name: string }>).map(row => row.name));
+    WHERE type = 'table' AND name IN ('message', 'session_v2', 'session_message', 'session_part')`).all() as Array<{ name: string }>).map(row => row.name));
   const legacy = tables.has('message');
-  const current = tables.has('session_message');
+  // OpenCode V1 also ships a session_message projection, keyed to session.
+  const current = tables.has('session_message') && tables.has('session_v2');
   if (!legacy && !current) throw new Error('No supported OpenCode message table');
   const sessionColumns = current
     ? new Set((database.prepare('PRAGMA table_info(session_v2)').all() as Array<{ name: string }>).map(row => row.name))
@@ -728,14 +735,18 @@ function groupOpenCodeMessages(parts: OpenCodePart[], typedOnly: boolean): Array
   return [...messages.values()].map(message => ({ first: message.first, text: message.pieces.join('\n').trim() }));
 }
 
+export function resolveOpenCodeDbPath(homeDirectory = homedir()): string {
+  const data = nativeProfileDirectory(homeDirectory, 'XDG_DATA_HOME', '.local', 'share');
+  return join(data, 'opencode', 'opencode.db');
+}
+
 export function createOpenCodeReader(): AgentPromptReader {
   return {
     id: 'opencode',
     label: 'OpenCode',
     platformSource: 'opencode',
     locate(homeDirectory) {
-      const data = nativeProfileDirectory(homeDirectory, 'XDG_DATA_HOME', '.local', 'share');
-      const database = source(join(data, 'opencode', 'opencode.db'));
+      const database = source(resolveOpenCodeDbPath(homeDirectory));
       // SQLite commits can update only the WAL until the next checkpoint.
       const wal = database ? source(`${database.path}-wal`) : null;
       if (database && wal) database.mtimeMs = Math.max(database.mtimeMs, wal.mtimeMs);

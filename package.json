@@ -1,6 +1,7 @@
 {
   "name": "claude-mem",
-  "version": "17.2.6",
+  "mcpName": "ai.cmem/claude-mem",
+  "version": "17.18.1",
   "description": "Persistent memory for AI coding agents: the next session starts where the last one left off. Works with Claude Code, Codex, Cursor, OpenCode and more.",
   "keywords": [
     "claude",
@@ -77,6 +78,20 @@
     "ods/service",
     "pi",
     "dsh",
+    "lab/repo/context.py",
+    "lab/repo/corpus.py",
+    "lab/repo/graph_trace.py",
+    "lab/repo/indexer.py",
+    "lab/repo/lessons.py",
+    "lab/repo/main.py",
+    "lab/repo/postings.py",
+    "lab/repo/recall.py",
+    "lab/repo/requirements.txt",
+    "lab/repo/run",
+    "lab/repo/runtime.py",
+    "lab/repo/scope.py",
+    "lab/repo/THIRD-PARTY-LICENSE.txt",
+    "lab/repo/workspace.py",
     "NOTICE"
   ],
   "engines": {

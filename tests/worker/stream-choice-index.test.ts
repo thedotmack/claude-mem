@@ -48,7 +48,7 @@ async function storedTitles(result: ProviderQueryResult): Promise<string[]> {
       consecutiveContextOverflows: 0, lastGeneratorActivity: Date.now(), lastFinishReason: result.finishReason,
     } as ActiveSession;
     await processAgentResponse(result.content, session,
-      { getSessionStore: () => store, getChromaSync: () => null, getCloudSync: () => null } as never,
+      { getSessionStore: () => store, getCloudSync: () => null } as never,
       { getClaimedMessages: () => [], confirmClaimedMessages: async () => 0 } as never,
       undefined, result.tokensUsed ?? 0, Date.now(), 'OpenRouter');
     return (store.db.query('SELECT title FROM observations ORDER BY id').all() as Array<{ title: string }>).map(row => row.title);

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -23,7 +23,21 @@ import { instantiateServerGenerationProvider } from '../../src/server/runtime/cr
 
 const tempDirs: string[] = [];
 
-function writeSettings(overrides: Record<string, string>): string {
+const SETTING_ENV_KEYS = [
+  'CLAUDE_MEM_OPENAI_COMPAT_PROFILES',
+  'CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE',
+  'CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE',
+  'CLAUDE_MEM_OPENAI_COMPAT_API_KEY',
+  'CLAUDE_MEM_OPENAI_COMPAT_API_KEYS',
+  'CLAUDE_MEM_OPENAI_COMPAT_BASE_URL',
+  'CLAUDE_MEM_OPENAI_COMPAT_MODEL',
+  'CLAUDE_MEM_OPENAI_COMPAT_PRESET',
+  'OPENAI_COMPAT_API_KEY',
+  'OPENAI_COMPAT_API_KEYS',
+] as const;
+let savedSettingEnv: Record<string, string | undefined> = {};
+
+function writeSettings(overrides: Record<string, unknown>): string {
   const dir = mkdtempSync(join(tmpdir(), 'claude-mem-named-profiles-'));
   tempDirs.push(dir);
   const settingsPath = join(dir, 'settings.json');
@@ -34,10 +48,22 @@ function writeSettings(overrides: Record<string, string>): string {
   return settingsPath;
 }
 
+beforeEach(() => {
+  savedSettingEnv = {};
+  for (const key of SETTING_ENV_KEYS) {
+    savedSettingEnv[key] = process.env[key];
+    delete process.env[key];
+  }
+});
+
 afterEach(() => {
   resetSessionEndpointRoutingForTesting();
   resetFailoverTargetCooldownsForTesting();
   resetKeyPoolStateForTesting();
+  for (const key of SETTING_ENV_KEYS) {
+    if (savedSettingEnv[key] === undefined) delete process.env[key];
+    else process.env[key] = savedSettingEnv[key];
+  }
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
     if (dir) rmSync(dir, { recursive: true, force: true });
@@ -143,6 +169,122 @@ describe('openai-compat named profiles (primary, session, security)', () => {
     expect(config.apiUrl).toBe('https://session-profile.example.com/v1/chat/completions');
     expect(config.model).toBe('moonshot/kimi-k3');
     expect(config.apiKeys).toEqual(['sk-session-1']);
+  });
+
+  test('refuses to carry a profile key selection to a different session host', () => {
+    const settingsPath = writeSettings({
+      CLAUDE_MEM_PROVIDER: 'openai-compatible',
+      CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION: 'true',
+      CLAUDE_MEM_OPENAI_COMPAT_BASE_URL: 'https://default.example.com/v1',
+      CLAUDE_MEM_OPENAI_COMPAT_MODEL: 'default-model',
+      CLAUDE_MEM_OPENAI_COMPAT_API_KEY: 'key-for-vendor-a',
+      CLAUDE_MEM_OPENAI_COMPAT_API_KEYS: 'key-for-vendor-b',
+      CLAUDE_MEM_OPENAI_COMPAT_PROFILES: JSON.stringify({
+        'vendor-a': { baseUrl: 'https://vendor-a.example.com/v1', keyIndexes: [0] },
+      }),
+      CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS: JSON.stringify({
+        'opencode-go': { profile: 'vendor-a', baseUrl: 'https://vendor-b.example.com/v1' },
+      }),
+    });
+
+    const config = resolveScopeOpenAICompatConfig(settingsPath, {
+      sessionProvider: 'opencode-go',
+      sessionModel: 'host-model',
+    });
+    expect(config.apiUrl).toBe('https://default.example.com/v1/chat/completions');
+    expect(config.apiKeys).toEqual(['key-for-vendor-a', 'key-for-vendor-b']);
+  });
+
+  test('refuses to carry a profile key selection to a different session host even with a one-key pool', () => {
+    const settingsPath = writeSettings({
+      CLAUDE_MEM_PROVIDER: 'openai-compatible',
+      CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION: 'true',
+      CLAUDE_MEM_OPENAI_COMPAT_BASE_URL: 'https://default.example.com/v1',
+      CLAUDE_MEM_OPENAI_COMPAT_MODEL: 'default-model',
+      CLAUDE_MEM_OPENAI_COMPAT_API_KEY: 'key-for-vendor-a',
+      CLAUDE_MEM_OPENAI_COMPAT_PROFILES: JSON.stringify({
+        'vendor-a': { baseUrl: 'https://vendor-a.example.com/v1', keyIndexes: [0] },
+      }),
+      CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS: JSON.stringify({
+        'opencode-go': { profile: 'vendor-a', baseUrl: 'https://vendor-b.example.com/v1' },
+      }),
+    });
+
+    const config = resolveScopeOpenAICompatConfig(settingsPath, {
+      sessionProvider: 'opencode-go',
+      sessionModel: 'host-model',
+    });
+    expect(config.apiUrl).toBe('https://default.example.com/v1/chat/completions');
+    expect(config.apiKeys).toEqual(['key-for-vendor-a']);
+  });
+
+  test('inherits a profile key selection when the session entry keeps the same destination', () => {
+    const settingsPath = writeSettings({
+      CLAUDE_MEM_PROVIDER: 'openai-compatible',
+      CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION: 'true',
+      CLAUDE_MEM_OPENAI_COMPAT_BASE_URL: 'https://default.example.com/v1',
+      CLAUDE_MEM_OPENAI_COMPAT_MODEL: 'default-model',
+      CLAUDE_MEM_OPENAI_COMPAT_API_KEY: 'key-for-vendor-a',
+      CLAUDE_MEM_OPENAI_COMPAT_API_KEYS: 'key-for-vendor-b',
+      CLAUDE_MEM_OPENAI_COMPAT_PROFILES: JSON.stringify({
+        'vendor-a': { baseUrl: 'https://vendor-a.example.com/v1', keyIndexes: [0] },
+      }),
+      CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS: JSON.stringify({
+        'opencode-go': { profile: 'vendor-a', baseUrl: 'https://vendor-a.example.com/v1/' },
+      }),
+    });
+
+    const config = resolveScopeOpenAICompatConfig(settingsPath, {
+      sessionProvider: 'opencode-go',
+      sessionModel: 'host-model',
+    });
+    expect(config.apiUrl).toBe('https://vendor-a.example.com/v1/chat/completions');
+    expect(config.apiKeys).toEqual(['key-for-vendor-a']);
+  });
+
+  test('does not throw when the registry or a selector has the wrong JSON type', () => {
+    const objectProfiles = {
+      alpha: { baseUrl: 'https://alpha.example.com/v1', model: 'alpha-model', keyIndexes: [0] },
+    };
+    const sessionPath = writeSettings({
+      CLAUDE_MEM_PROVIDER: 'openai-compatible',
+      CLAUDE_MEM_OPENAI_COMPAT_BASE_URL: 'https://default.example.com/v1',
+      CLAUDE_MEM_OPENAI_COMPAT_MODEL: 'default-model',
+      CLAUDE_MEM_OPENAI_COMPAT_API_KEY: 'k0',
+      CLAUDE_MEM_OPENAI_COMPAT_PROFILES: objectProfiles,
+      CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS: JSON.stringify({
+        'opencode-go': { profile: 'alpha' },
+      }),
+    });
+    expect(() => resolveScopeOpenAICompatConfig(sessionPath, {
+      sessionProvider: 'opencode-go',
+      sessionModel: 'host-model',
+    })).not.toThrow();
+
+    const fallbackPath = writeSettings({
+      CLAUDE_MEM_PROVIDER: 'openai-compatible',
+      CLAUDE_MEM_OPENAI_COMPAT_BASE_URL: 'https://default.example.com/v1',
+      CLAUDE_MEM_OPENAI_COMPAT_MODEL: 'default-model',
+      CLAUDE_MEM_OPENAI_COMPAT_API_KEY: 'k0',
+      CLAUDE_MEM_OPENAI_COMPAT_PROFILES: objectProfiles,
+      CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE: 'alpha',
+    });
+    const fallbackSettings = SettingsDefaultsManager.loadFromFile(fallbackPath);
+    const fallbackPrimary = resolveOpenAICompatConfig(fallbackPath);
+    expect(() => buildFailoverCandidates(fallbackPrimary, fallbackSettings)).not.toThrow();
+    expect(buildFailoverCandidates(fallbackPrimary, fallbackSettings)).toHaveLength(1);
+
+    const numericPath = writeSettings({
+      CLAUDE_MEM_PROVIDER: 'openai-compatible',
+      CLAUDE_MEM_OPENAI_COMPAT_BASE_URL: 'https://default.example.com/v1',
+      CLAUDE_MEM_OPENAI_COMPAT_MODEL: 'default-model',
+      CLAUDE_MEM_OPENAI_COMPAT_API_KEY: 'k0',
+      CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE: 42,
+    });
+    const numericSettings = SettingsDefaultsManager.loadFromFile(numericPath);
+    const numericPrimary = resolveOpenAICompatConfig(numericPath);
+    expect(() => buildFailoverCandidates(numericPrimary, numericSettings)).not.toThrow();
+    expect(buildFailoverCandidates(numericPrimary, numericSettings)).toHaveLength(1);
   });
 });
 
@@ -269,6 +411,40 @@ describe('openai-compat named profiles (failover, doctor, server parity)', () =>
     expect(buildFailoverCandidates(sameIdPrimary, sameIdSettings)).toHaveLength(1);
   });
 
+  test('refuses self-failover when a flat primary and a fallback profile share the same endpoint and key set in another order', () => {
+    const settingsPath = writeSettings({
+      CLAUDE_MEM_PROVIDER: 'openai-compatible',
+      CLAUDE_MEM_OPENAI_COMPAT_BASE_URL: 'https://shared.example.com/v1',
+      CLAUDE_MEM_OPENAI_COMPAT_MODEL: 'm1',
+      CLAUDE_MEM_OPENAI_COMPAT_API_KEY: 'k0',
+      CLAUDE_MEM_OPENAI_COMPAT_API_KEYS: 'k1',
+      CLAUDE_MEM_OPENAI_COMPAT_PROFILES: JSON.stringify({
+        beta: { baseUrl: 'https://shared.example.com/v1', model: 'm2', keyIndexes: [1, 0] },
+      }),
+      CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE: 'beta',
+    });
+    const settings = SettingsDefaultsManager.loadFromFile(settingsPath);
+    const primary = resolveOpenAICompatConfig(settingsPath);
+    expect(buildFailoverCandidates(primary, settings)).toHaveLength(1);
+  });
+
+  test('disables a fallback profile whose keyIndexes resolve no key even on a local endpoint', () => {
+    const settingsPath = writeSettings({
+      CLAUDE_MEM_PROVIDER: 'openai-compatible',
+      CLAUDE_MEM_OPENAI_COMPAT_BASE_URL: 'http://127.0.0.1:45678/v1',
+      CLAUDE_MEM_OPENAI_COMPAT_MODEL: 'm1',
+      CLAUDE_MEM_OPENAI_COMPAT_API_KEY: 'k0',
+      CLAUDE_MEM_OPENAI_COMPAT_API_KEYS: 'k1',
+      CLAUDE_MEM_OPENAI_COMPAT_PROFILES: JSON.stringify({
+        beta: { baseUrl: 'http://127.0.0.1:45678/v1', model: 'm2', keyIndexes: [2] },
+      }),
+      CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE: 'beta',
+    });
+    const settings = SettingsDefaultsManager.loadFromFile(settingsPath);
+    const primary = resolveOpenAICompatConfig(settingsPath);
+    expect(resolveOpenAICompatFallbackConfig(settings, primary)).toBeNull();
+  });
+
   test('warns and disables fallback when FALLBACK_PROFILE names an unknown profile', () => {
     const settingsPath = writeSettings({
       CLAUDE_MEM_PROVIDER: 'openai-compatible',
@@ -342,6 +518,27 @@ describe('openai-compat named profiles (failover, doctor, server parity)', () =>
     expect(check.status).toBe('ok');
     expect(check.detail).toContain('profile: alpha');
     expect(check.detail).toContain('alpha-model');
+  });
+
+  test('surfaces the unknown-profile warning in the doctor check detail', () => {
+    const check = observerProviderCheck({
+      provider: 'openai-compatible',
+      claudeDetected: false,
+      codexDetected: false,
+      codexOnPath: false,
+      hasOpenRouterKey: false,
+      hasGeminiKey: false,
+      openaiCompat: {
+        hasEndpoint: true,
+        hasModel: true,
+        hasKey: true,
+        requiresKey: true,
+        endpointUrl: 'https://alpha.example.com/v1',
+        model: 'alpha-model',
+        profileWarning: 'CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE names unknown profile "missing"; falling back to flat openai-compatible settings',
+      },
+    });
+    expect(check.detail).toContain('unknown profile "missing"');
   });
 
   test('honors CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE in server instantiateServerGenerationProvider', async () => {

@@ -253,7 +253,7 @@ describe('DatabaseManager backup gate', () => {
 
   async function initializeWith(backupEnabled: string): Promise<DatabaseManager> {
     writeFileSync(USER_SETTINGS_PATH, JSON.stringify({
-      CLAUDE_MEM_CHROMA_ENABLED: 'false',
+      CLAUDE_MEM_SEARCH_BY_MEANING: 'false',
       CLAUDE_MEM_BACKUP_ENABLED: backupEnabled,
     }));
     const dbManager = new DatabaseManager();

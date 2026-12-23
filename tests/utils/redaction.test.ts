@@ -1,5 +1,5 @@
 import { describe, it, expect, spyOn } from 'bun:test';
-import { redactSensitive, redactJsonStrings, loadRedactionConfig, hasRedactionMarker, OVERSIZE_MARKER, _resetRedactionConfigCache } from '../../src/utils/redaction.js';
+import { redactSensitive, redactJsonStrings, loadRedactionConfig, hasRedactionMarker, isCredentialReaderCommand, redactCredentialReaderResponse, CREDENTIAL_READER_MARKER, _resetRedactionConfigCache, BUILTIN_REDACTION_PATTERNS, GENERIC_REDACTION_PATTERNS } from '../../src/utils/redaction.js';
 import { logger } from '../../src/utils/logger.js';
 
 describe('redactSensitive', () => {
@@ -1031,13 +1031,74 @@ describe('redactSensitive custom patterns', () => {
 });
 
 describe('redactSensitive robustness', () => {
-  it('fails closed on an input over the 1M-char cap: the whole field becomes an oversize marker', () => {
-    const huge = 'a'.repeat(1024 * 1024 + 1);
-    const result = redactSensitive(huge + ' AKIAIOSFODNN7EXAMPLE', { enabled: true });
-    expect(result.redacted).toBe(OVERSIZE_MARKER);
-    expect(result.redacted).not.toContain('AKIAIOSFODNN7EXAMPLE');
-    expect(result.oversize).toBe(true);
-    expect(result.counts).toEqual({ oversize: 1 });
+  describe('fields over the 1M-char cap', () => {
+    const CAP = 1024 * 1024;
+    const KEY = 'AKIAIOSFODNN7EXAMPLE';
+    const AWS_MARKER = "<redacted type='aws_access_key'/>";
+    const PEM = `-----BEGIN RSA PRIVATE KEY-----\n${'MIIEsecretbody\n'.repeat(20)}-----END RSA PRIVATE KEY-----`;
+    const PEM_MARKER = "<redacted type='private_key_pem'/>";
+
+    it('redacts keys near both ends of a 5 MB single line, keeps the rest and sums the counts', () => {
+      const filler = ' x'.repeat(2.5 * CAP);
+      const result = redactSensitive(`${KEY}${filler} ${KEY}`, { enabled: true });
+      expect(result.redacted === `${AWS_MARKER}${filler} ${AWS_MARKER}`).toBe(true);
+      expect(result.counts).toEqual({ aws_access_key: 2 });
+      expect(result.oversize).toBe(true);
+    });
+
+    it('redacts a key wherever a window edge falls in it, once', () => {
+      for (const edge of [CAP, CAP - 64 * 1024]) {
+        for (const shift of [0, 1, 10, 19, 20]) {
+          const head = ' '.repeat(edge - shift);
+          const tail = ' '.repeat(CAP);
+          const result = redactSensitive(head + KEY + tail, { enabled: true });
+          expect(result.redacted === head + AWS_MARKER + tail).toBe(true);
+          expect(result.counts).toEqual({ aws_access_key: 1 });
+        }
+      }
+    });
+
+    it('redacts a multi-line private key whole, across a window edge too', () => {
+      for (const at of [100, CAP - 50, CAP - 64 * 1024 - 50]) {
+        const head = '\n'.repeat(at);
+        const tail = '\n'.repeat(2 * CAP);
+        const result = redactSensitive(head + PEM + tail, { enabled: true });
+        expect(result.redacted === head + PEM_MARKER + tail).toBe(true);
+        expect(result.counts).toEqual({ private_key_pem: 1 });
+      }
+    });
+
+    it('redacts a private-key block longer than a window', () => {
+      const block = `-----BEGIN PRIVATE KEY-----${'A'.repeat(2 * CAP)}-----END PRIVATE KEY-----`;
+      expect(redactSensitive(`a ${block} b`, { enabled: true }).redacted).toBe(`a ${PEM_MARKER} b`);
+    });
+
+    it('redacts to the end of the field when a private key never closes', () => {
+      const result = redactSensitive(`a -----BEGIN PRIVATE KEY-----${'A'.repeat(CAP)}`, { enabled: true });
+      expect(result.redacted).toBe(`a ${PEM_MARKER}`);
+    });
+
+    it('leaves private keys alone when private_key_pem is disabled', () => {
+      const input = PEM + ' '.repeat(CAP);
+      expect(redactSensitive(input, { enabled: true, disabledBuiltinPatterns: ['private_key_pem'] }).redacted === input).toBe(true);
+    });
+
+    it('redacts the rest of a cookie header longer than the window overlap', () => {
+      const result = redactSensitive(`Cookie: ${'sid=abc; '.repeat(CAP / 4)}\nnext line`, { enabled: true });
+      expect(result.redacted).toBe("Cookie: <redacted type='cookie_header'/>\nnext line");
+    });
+
+    it('keeps the custom name when a custom pattern and a built-in match the same text', () => {
+      const customPatterns = [{ name: 'my_aws', regex: 'AKIA[A-Z0-9]{16}' }];
+      const result = redactSensitive(KEY + ' '.repeat(CAP), { enabled: true, customPatterns });
+      expect(result.counts).toEqual({ my_aws: 1 });
+    });
+
+    it('finishes when a custom pattern matches the empty string', () => {
+      const input = ' '.repeat(CAP + 1);
+      const result = redactSensitive(input, { enabled: true, customPatterns: [{ name: 'empty', regex: '(?=INTERNAL-)|z*' }] });
+      expect(result.redacted === input).toBe(true);
+    });
   });
 
   it('redacts every match, with no cap that would let the tail through', () => {
@@ -1233,5 +1294,162 @@ describe('cookie header values', () => {
       expect(twice.redacted).toBe(once);
       expect(twice.counts).toEqual({});
     }
+  });
+});
+
+describe('prefilter parity with unconditional pattern execution', () => {
+  const referenceRedact = (input: string, genericEnabled: boolean): { redacted: string; counts: Record<string, number> } => {
+    const counts: Record<string, number> = {};
+    let working = input;
+    const patterns = genericEnabled
+      ? [...BUILTIN_REDACTION_PATTERNS, ...GENERIC_REDACTION_PATTERNS]
+      : BUILTIN_REDACTION_PATTERNS;
+    for (const pattern of patterns) {
+      pattern.regex.lastIndex = 0;
+      working = working.replace(pattern.regex, () => {
+        counts[pattern.name] = (counts[pattern.name] ?? 0) + 1;
+        return `<redacted type='${pattern.name}'/>`;
+      });
+    }
+    return { redacted: working, counts };
+  };
+
+  const samples: Array<{ name: string; input: string; generic?: boolean }> = [
+    { name: 'cookie_header', input: 'SET-COOKIE: sid=abcd1234efgh5678' },
+    { name: 'url_credentials', input: 'POSTGRES://user:secretpass@db.example.com/app' },
+    { name: 'aws_access_key', input: 'AKIA1234567890ABCDEF and ASIA1234567890ABCDEF' },
+    { name: 'aws_secret_key', input: 'AWS_SECRET_ACCESS_KEY=' + 'A'.repeat(40) + ' SecretAccessKey="' + 'B'.repeat(40) + '"' },
+    { name: 'aws_session_token', input: 'SESSIONTOKEN=' + 'A'.repeat(100) },
+    { name: 'github_pat', input: 'ghp_' + 'a'.repeat(36) + ' github_pat_' + 'b'.repeat(82) },
+    { name: 'openai_key', input: 'sk-' + 'a'.repeat(24) },
+    { name: 'anthropic_key', input: 'sk-ant-' + 'a'.repeat(24) },
+    { name: 'slack_token', input: 'xoxb-' + '1'.repeat(12) + ' xapp-' + '2'.repeat(12) },
+    { name: 'jwt', input: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123def456' },
+    { name: 'private_key_pem', input: '-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----' },
+    { name: 'stripe_key', input: 'sk_live_' + 'a'.repeat(24) + ' whsec_' + 'b'.repeat(32) },
+    { name: 'google_api_key', input: 'AIza' + 'a'.repeat(35) },
+    { name: 'google_oauth_token', input: 'ya29.' + 'a'.repeat(24) },
+    { name: 'gitlab_token', input: 'glpat-' + 'a'.repeat(24) + ' glrt-' + 'b'.repeat(24) },
+    { name: 'huggingface_token', input: 'hf_' + 'a'.repeat(32) },
+    { name: 'npm_token', input: 'npm_' + 'a'.repeat(36) },
+    { name: 'docker_pat', input: 'dckr_pat_' + 'a'.repeat(27) },
+    { name: 'linear_key', input: 'lin_api_' + 'a'.repeat(40) },
+    { name: 'notion_token', input: 'ntn_' + 'a'.repeat(46) + ' secret_' + 'b'.repeat(43) },
+    { name: 'sendgrid_key', input: 'SG.' + 'a'.repeat(22) + '.' + 'b'.repeat(43) },
+    { name: 'digitalocean_token', input: 'dop_v1_' + 'a'.repeat(64) },
+    { name: 'shopify_token', input: 'shpat_' + 'a'.repeat(32) },
+    { name: 'pypi_token', input: 'pypi-AgE' + 'a'.repeat(55) },
+    { name: 'databricks_token', input: 'dapi' + 'a'.repeat(32) },
+    { name: 'vault_token', input: 'hvs.' + 'a'.repeat(95) + ' hvb.' + 'b'.repeat(145) },
+    { name: 'nvidia_nim_key', input: 'nvapi-' + 'a'.repeat(32) },
+    { name: 'runcrate_key', input: 'rc_live_' + 'a'.repeat(24) },
+    { name: 'groq_key', input: 'gsk_' + 'a'.repeat(52) },
+    { name: 'xai_key', input: 'xai-' + 'a'.repeat(80) },
+    { name: 'perplexity_key', input: 'pplx-' + 'a'.repeat(48) },
+    { name: 'supabase_token', input: 'sbp_' + 'a'.repeat(40) },
+    { name: 'sentry_token', input: 'sntryu_' + 'a'.repeat(64) + ' sntrys_' + 'A'.repeat(24) + '_' + 'B'.repeat(43) },
+    { name: 'grafana_token', input: 'glsa_' + 'a'.repeat(32) + '_1234abcd glc_' + 'A'.repeat(40) },
+    { name: 'postman_key', input: 'PMAK-' + 'a'.repeat(24) + '-' + 'b'.repeat(34) },
+    { name: 'pulumi_token', input: 'pul-' + 'a'.repeat(40) },
+    { name: 'doppler_token', input: 'dp.pt.' + 'a'.repeat(43) },
+    { name: 'heroku_key', input: 'HRKU-AA' + 'a'.repeat(58) },
+    { name: 'atlassian_token', input: 'ATATT3' + 'a'.repeat(186) },
+    { name: 'slack_webhook', input: 'https://HOOKS.SLACK.COM/services/T12345678/B12345678/' + 'a'.repeat(24) },
+    { name: 'discord_webhook', input: 'https://PTB.DISCORDAPP.COM/api/webhooks/123456789012345678/' + 'a'.repeat(64) },
+    { name: 'claude_mem_key', input: 'cmem_' + 'a'.repeat(32) + ' cm_pro_' + 'b'.repeat(12) },
+    { name: 'generic_password', input: 'DB_PASSWORD=supersecret99 MYSQL_PWD=othersecret99', generic: true },
+    { name: 'generic_token', input: 'MY_API_KEY=abcdefgh1234 --api-key=ijklmnop5678', generic: true },
+    { name: 'bearer_token', input: 'AUTHORIZATION: BEARER mytokenvalue1234', generic: true },
+    { name: 'basic_auth', input: 'AUTHORIZATION: BASIC dXNlcjpwYXNzd29yZA==', generic: true },
+  ];
+
+  it('covers every built-in and generic pattern and matches unconditional execution exactly', () => {
+    const covered = new Set(samples.map((s) => s.name));
+    for (const pattern of [...BUILTIN_REDACTION_PATTERNS, ...GENERIC_REDACTION_PATTERNS]) {
+      expect(covered.has(pattern.name)).toBe(true);
+    }
+    for (const sample of samples) {
+      const genericEnabled = sample.generic === true;
+      const actual = redactSensitive(sample.input, { enabled: true, genericEnabled });
+      const expected = referenceRedact(sample.input, genericEnabled);
+      expect(actual.redacted).toBe(expected.redacted);
+      expect(actual.counts).toEqual(expected.counts);
+      expect(actual.counts[sample.name]).toBeGreaterThan(0);
+    }
+  });
+});
+
+describe('credential-reader commands', () => {
+  const readers = [
+    'security find-generic-password -s my-service -w',
+    'security find-internet-password -a me -s example.com -g',
+    'gh auth token',
+    'cd repo && gh auth token | pbcopy',
+    'aws secretsmanager get-secret-value --secret-id prod/db',
+    'aws --profile dev secretsmanager get-secret-value --secret-id x',
+    'aws ssm get-parameter --name /prod/key --with-decryption',
+    'aws ssm get-parameters-by-path --path /prod --recursive --with-decryption',
+    'op read op://vault/item/password',
+    'vault read secret/data/app',
+    'vault kv get -field=token secret/app',
+    'kubectl get secret db-creds -o jsonpath={.data.password}',
+    'kubectl -n prod get secrets -o yaml',
+    '/usr/bin/security find-generic-password -s x -w',
+    'pass show email/work',
+    'gh.exe auth token',
+    'GH.EXE Auth Token',
+    '& "C:\\Program Files\\GitHub CLI\\gh.exe" auth token',
+    'op --account work read op://vault/item/password',
+    'op --account "My Team; EU" read op://vault/item/password',
+    `op --account 'My Team' read op://vault/item/password`,
+    'sh -c "gh auth token"',
+    'op --debug read op://vault/item/password',
+    'vault -address=https://vault.example.com kv get secret/app',
+    'security -q find-generic-password -s x -w',
+    'aws secretsmanager \\\n  get-secret-value --secret-id prod/db',
+    'aws ssm get-parameter --name /prod/key `\r\n  --with-decryption',
+    'kubectl get secret/db-creds -o yaml',
+    'kubectl get pods,secrets -o yaml',
+  ];
+  const ordinary = [
+    'ls -la',
+    'git status',
+    'security find-generic-password -s my-service',
+    'gh auth status',
+    'gh pr list',
+    'aws ssm get-parameter --name /prod/key',
+    'aws s3 ls',
+    'op item list',
+    'op --version; read answer',
+    'op item list | read answer',
+    'kubectl get pods -n prod',
+    'kubectl describe secret db-creds',
+    'kubectl get pods -n secret-store',
+    'bypass show me',
+    'vault status',
+  ];
+
+  it.each(readers)('matches %s', (command) => {
+    expect(isCredentialReaderCommand(command)).toBe(true);
+  });
+
+  it.each(ordinary)('leaves %s alone', (command) => {
+    expect(isCredentialReaderCommand(command)).toBe(false);
+  });
+
+  it('returns the marker only while redaction is on and the built-in is not disabled', () => {
+    expect(redactCredentialReaderResponse('gh auth token', { enabled: true })).toBe(CREDENTIAL_READER_MARKER);
+    expect(redactCredentialReaderResponse('gh auth token', { enabled: false })).toBeNull();
+    expect(redactCredentialReaderResponse('gh auth token', { enabled: true, disabledBuiltinPatterns: ['credential_reader_output'] })).toBeNull();
+    expect(redactCredentialReaderResponse('git status', { enabled: true })).toBeNull();
+  });
+
+  it('stays fast on a long chained command line', () => {
+    const start = performance.now();
+    isCredentialReaderCommand(`kubectl ${'x '.repeat(5000)}`);
+    isCredentialReaderCommand('kubectl get '.repeat(1000));
+    isCredentialReaderCommand(`op ${'-a x '.repeat(20000)}`);
+    isCredentialReaderCommand('op -a '.repeat(20000));
+    expect(performance.now() - start).toBeLessThan(200);
   });
 });

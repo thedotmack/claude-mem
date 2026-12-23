@@ -1,5 +1,7 @@
+import { DATE_ONLY_PATTERN, localDateBound } from '../../../shared/local-date-bound.js';
+import { viewerRecordIdText } from '../../../shared/viewer-record-id.js';
 import { MEMORY_SEARCH_MATCHES, MEMORY_SEARCH_TOOL_ERROR_PARAM, type MemorySearchMatch } from '../../memory-search-contract';
-import { isMeaningSearchState } from '../../meaning-search-state';
+import { isMeaningSearchCoverage } from '../../meaning-search-state';
 import { MAX_LISTING_OFFSET } from '../../listing-offset-limit';
 import type { FeedItem, Observation, Summary, UserPrompt } from '../types';
 import type { Category } from './category';
@@ -31,9 +33,9 @@ export const MEMORY_SEARCH_PAGE_SIZE = 20;
 export const LAST_MEMORY_SEARCH_DATE = '9999-12-31';
 
 export function memorySearchDateBound(value: string, end: boolean): string | undefined {
-  if (!/^\d{4}-\d{2}-\d{2}$/u.test(value) || value.startsWith('0000')) return;
-  const date = new Date(`${value}T${end ? '23:59:59.999' : '00:00:00.000'}`);
-  if (!Number.isFinite(date.getTime()) || date.getDate() !== Number(value.slice(-2))) return;
+  if (!DATE_ONLY_PATTERN.test(value) || value.startsWith('0000')) return;
+  const date = localDateBound(value, end ? 'end' : 'start');
+  if (!Number.isFinite(date.getTime())) return;
   return date.toISOString();
 }
 
@@ -88,11 +90,13 @@ export async function fetchMemorySearchPage(url: string, offset: number, limit: 
     rows,
     nextOffset: hasMore && !offsetCapReached ? nextOffset : null,
     offsetCapReached,
-    meaningSearch: isMeaningSearchState(meaningSearch) ? meaningSearch : undefined,
+    meaningSearch: isMeaningSearchCoverage(meaningSearch) ? meaningSearch : undefined,
   };
 }
 
 function matchPattern(query: string): RegExp | undefined {
+  const id = viewerRecordIdText(query);
+  if (id !== undefined) return new RegExp(`#${id}(?![0-9])`, 'gu');
   const terms = [...new Set(query.trim().split(/\s+/u).filter(Boolean))].sort((a, b) => b.length - a.length);
   const escaped = terms.map(term => term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
   return escaped.length ? new RegExp(escaped.join('|'), 'giu') : undefined;
@@ -129,5 +133,11 @@ export function searchExcerpt(item: FeedItem, query: string): string {
   const matchAt = matched ? Array.from(text.slice(0, matched.start)).length : 0;
   const start = Math.min(Math.max(0, matchAt - 55), Math.max(0, chars.length - excerptLength));
   const end = start + excerptLength;
-  return `${start ? '…' : ''}${chars.slice(start, end).join('').trim()}${end < chars.length ? '…' : ''}`;
+  let excerpt = chars.slice(start, end).join('');
+  // Highlight runs on the clipped text. Don't turn a longer id into the requested one at the cut.
+  const id = viewerRecordIdText(query);
+  if (id && excerpt.endsWith(`#${id}`) && /[0-9]/.test(chars[end] ?? '')) {
+    excerpt = excerpt.slice(0, -id.length - 1);
+  }
+  return `${start ? '…' : ''}${excerpt.trim()}${end < chars.length ? '…' : ''}`;
 }

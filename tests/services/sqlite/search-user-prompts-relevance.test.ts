@@ -99,4 +99,37 @@ describe('searchUserPrompts in relevance order', () => {
 
     expect(rows.map(row => row.created_at_epoch)).toEqual([base + DAY, base]);
   });
+
+  it('keeps the full BM25 order across small pages of a large matching scope', () => {
+    // Interleave strong matches, passing mentions and nonmatches. Score, date
+    // and id ties cross the page boundaries, and the best rows arrive late.
+    const corpus = Array.from({ length: 321 }, (_, i) => i % 9 === 0 ? 'unrelated note' :
+      `${'retry '.repeat((i * 7) % 11 + 1)}${i % 3 === 0 ? 'deploy deploy' : 'deploy'} ${'detail '.repeat((i * 13) % 23)}`);
+    seed('proj', corpus);
+    store.db.run('UPDATE user_prompts SET created_at_epoch = ? WHERE id % 4 = 0', [base]);
+    const rows = store.db.query<{ id: number; prompt_text: string; created_at_epoch: number }, []>(
+      'SELECT id, prompt_text, created_at_epoch FROM user_prompts').all();
+    const terms = ['retry', 'deploy'];
+    const avgLength = rows.reduce((sum, row) => sum + row.prompt_text.length, 0) / rows.length;
+    const idf = terms.map(term => {
+      const frequency = rows.filter(row => row.prompt_text.includes(term)).length;
+      return Math.log(1 + (rows.length - frequency + 0.5) / (frequency + 0.5));
+    });
+    const expected = rows.filter(row => terms.every(term => row.prompt_text.includes(term)))
+      .map(row => {
+        const norm = 1.2 * (1 - 0.75 + 0.75 * row.prompt_text.length / avgLength);
+        const score = terms.reduce((sum, term, i) => {
+          const frequency = row.prompt_text.split(term).length - 1;
+          return sum + idf[i] * frequency * 2.2 / (frequency + norm);
+        }, 0);
+        return { ...row, score };
+      })
+      .sort((a, b) => b.score - a.score || b.created_at_epoch - a.created_at_epoch || b.id - a.id)
+      .map(row => row.id);
+
+    for (const [offset, limit] of [[0, 1], [0, 7], [7, 7], [19, 3], [270, 20], [400, 5], [0, 0]]) {
+      expect(search.searchUserPrompts('retry deploy', { project: 'proj', offset, limit }).map(row => row.id))
+        .toEqual(expected.slice(offset, offset + limit));
+    }
+  });
 });

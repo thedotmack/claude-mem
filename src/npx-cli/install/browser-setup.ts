@@ -4,6 +4,7 @@
 // never connects the wait goes on. Individual worker requests are bounded so an unresponsive connection cannot pin
 // a poll or keep the installer waiting after checkout has finished.
 import type { SetupCheckoutState, SetupChoice, SetupDeviceCode, SetupInstallerStage, SetupStateView } from '../../shared/setup-state.js';
+import type { SetupCheckoutFailure } from '../../shared/setup-funnel.js';
 import type { SetupInstallCatalog, SetupInstallSelection, SetupInstallStatus } from '../../shared/setup-install.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { settingsTarget, type SettingsDocument } from '../../shared/settings-document.js';
@@ -29,6 +30,14 @@ export interface BrowserCheckout {
   run: (showCode: ShowDeviceCode) => Promise<boolean>;
   /** The page asked again while a checkout is open: open the same checkout page again (a fresh one once it expired). */
   reopen: (showCode: ShowDeviceCode) => void | Promise<void>;
+  /** Why the latest run ended unpaid, for setup telemetry. */
+  failureReason?: () => SetupCheckoutFailure | null;
+  /**
+   * Runs the moment the settings are saved, before anything else. The worker reads Cloud Sync's settings only when it
+   * starts, so install.ts restarts it here: a person who closes the page or terminal from then on still syncs. The
+   * page hears it is paid afterwards, so it cannot have started a history import, which the restart would kill.
+   */
+  onPaid?: () => Promise<void>;
 }
 
 /** What the checkout needs of a pairing (install.ts InstallerOAuthPairing). `expiresAt` is epoch ms. */
@@ -56,6 +65,7 @@ export function createPairingCheckout<P extends CheckoutPairing>(deps: {
   noteCode: (pairing: P) => void;
   openBrowser: (url: string) => void;
   log: { warn: (message: string) => void };
+  failureReason?: () => SetupCheckoutFailure | null;
   now?: () => number;
 }): BrowserCheckout & { hold: (pairing: P) => void } {
   const now = deps.now ?? Date.now;
@@ -70,6 +80,7 @@ export function createPairingCheckout<P extends CheckoutPairing>(deps: {
   let running = false;
   return {
     hold: (pairing) => { held = pairing; },
+    failureReason: deps.failureReason,
     run: async (showCode) => {
       runs++;
       running = true;
@@ -254,12 +265,12 @@ export async function runBrowserSetup(deps: BrowserSetupDeps): Promise<BrowserSe
       await sleep(pollIntervalMs);
     }
   };
-  const report = async (stage: SetupInstallerStage, error: string | null = null, checkout?: Exclude<SetupCheckoutState, 'requested'>, deviceCode?: SetupDeviceCode | null): Promise<void> => {
+  const report = async (stage: SetupInstallerStage, error: string | null = null, checkout?: Exclude<SetupCheckoutState, 'requested'>, deviceCode?: SetupDeviceCode | null, checkoutFailure?: SetupCheckoutFailure): Promise<void> => {
     const response = await request(`${deps.workerBaseUrl}/api/setup/installer`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       // Only a waiting checkout carries the code; paid and failed reports leave it out, which clears it.
-      body: JSON.stringify(checkout ? { stage, error, checkout, ...(checkout === 'waiting' && deviceCode ? { deviceCode } : {}) } : { stage, error }),
+      body: JSON.stringify(checkout ? { stage, error, checkout, ...(checkout === 'waiting' && deviceCode ? { deviceCode } : {}), ...(checkoutFailure ? { checkoutFailure } : {}) } : { stage, error }),
       signal: AbortSignal.timeout(WORKER_REQUEST_TIMEOUT_MS),
     });
     if (!response.ok) throw await workerResponseError(response, `The worker did not take the installer stage ${stage}`);
@@ -368,9 +379,13 @@ export async function runBrowserSetup(deps: BrowserSetupDeps): Promise<BrowserSe
     try { checkoutPaid = await deps.checkout!.run(showCode); }
     catch (error: unknown) { failure = error instanceof Error ? error.message : String(error); }
     settled = true;
+    if (checkoutPaid && deps.checkout!.onPaid) {
+      await deps.checkout!.onPaid();
+      await waitFor(() => true); // It may have restarted the worker, which can still be coming back.
+    }
     const watcherOutcome = await watchForRepeats;
     if (checkoutPaid) await report(stage, null, 'paid');
-    else await report(stage, failure ?? 'Checkout did not finish. Continue to open it again.', 'failed');
+    else await report(stage, failure ?? 'Checkout did not finish. Continue to open it again.', 'failed', null, deps.checkout!.failureReason?.() ?? 'unknown');
     if (!watcherOutcome.ok) throw watcherOutcome.error;
   }
 }

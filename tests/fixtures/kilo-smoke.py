@@ -26,7 +26,7 @@ env = {'HOME': str(root / 'home'), 'XDG_CONFIG_HOME': str(root / 'home/config'),
        'PATH': os.path.dirname(bun) + ':' + os.environ['PATH'], 'DO_NOT_TRACK': '1'}
 worker_env = {**env, 'CLAUDE_MEM_DATA_DIR': str(root / 'worker'), 'CLAUDE_MEM_WORKER_PORT': str(port)}
 (root / 'worker/settings.json').write_text(json.dumps({'CLAUDE_MEM_WORKER_PORT': str(port),
-    'CLAUDE_MEM_OBSERVER_ENABLED': 'false', 'CLAUDE_MEM_CHROMA_ENABLED': 'false',
+    'CLAUDE_MEM_OBSERVER_ENABLED': 'false', 'CLAUDE_MEM_SEARCH_BY_MEANING': 'false',
     'CLAUDE_MEM_AUTO_UPDATE': 'false', 'CLAUDE_MEM_WORK_VIEW_AGENT': 'off'}))
 actions, requests = [], []
 

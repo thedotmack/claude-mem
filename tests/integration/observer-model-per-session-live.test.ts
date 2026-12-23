@@ -120,7 +120,7 @@ function harness(opts: { sessionModelOptIn?: boolean; observeBarePrompts?: boole
   const store = new SessionStore(':memory:');
   stores.push(store);
   const sessionDbId = store.createSDKSession('observer-model-live', 'acme/api', 'persisted anchor turn');
-  const db = { getSessionStore: () => store, getChromaSync: () => null, getCloudSync: () => null } as never;
+  const db = { getSessionStore: () => store, getCloudSync: () => null } as never;
   // An empty iterator ends the message loop immediately; the provider's init
   // request is then entirely real. A test can install a queued-turn iterator
   // with setIterator — the switch case mutates the live session between yields.

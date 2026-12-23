@@ -71,7 +71,7 @@ describe('SearchRoutes platform-source headers', () => {
     const searchObservations = mock(async () => ({ route: 'observations' }));
     const getRecentContext = mock(async () => ({ route: 'recent-context' }));
     const getTimelineByQuery = mock(async () => ({ route: 'timeline-by-query' }));
-    const findByFile = mock(async () => ({ observations: [], sessions: [], usedChroma: false }));
+    const findByFile = mock(async () => ({ observations: [], sessions: [], usedVector: false }));
 
     const routes = new SearchRoutes({
       search,
@@ -102,7 +102,8 @@ describe('SearchRoutes platform-source headers', () => {
       await flushAsyncHandlers();
 
       expect(targetMock).toHaveBeenCalledWith(
-        expect.objectContaining({ ...query, platformSource: 'cursor' }),
+        // The route passes a validated limit on as a number.
+        expect.objectContaining({ ...query, ...(query.limit !== undefined && { limit: Number(query.limit) }), platformSource: 'cursor' }),
         ...(path === '/api/search' ? [expect.any(Object)] : [])
       );
     }

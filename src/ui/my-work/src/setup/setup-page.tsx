@@ -10,6 +10,7 @@ import type { SampleFailure, SampleScanStop } from './setup-sample'
 import { CheckoutScreen } from './screens/checkout-screen'
 import { ChoiceScreen } from './screens/choice-screen'
 import { FinishSetupScreen } from './screens/finish-setup-screen'
+import { useHandoffDraft } from './screens/handoff-note'
 import { ImportScreen } from './screens/import-screen'
 import { InstallScreen } from './screens/install-screen'
 import { LaunchScreen } from './screens/launch-screen'
@@ -68,6 +69,7 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
   const [data, setData] = useState<SetupData>(EMPTY_SETUP_DATA)
   useEffect(() => source?.subscribe(setData), [source])
 
+  const handoff = useHandoffDraft()
   const [flow, setFlow] = useState<SetupFlowState>(() => initialFlowState(false))
   const choiceEdited = useRef(false)
   const choicePending = useRef(false)
@@ -205,7 +207,7 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
   const flowNow: SetupFlowState = { ...flow, installationComplete, installConfirmed }
   const step = guardStep(requested, flowNow)
   useEffect(() => { if (data.scan.phase === 'failed') telemetry.error('scan_failed') }, [data.scan.phase, telemetry])
-  useEffect(() => { if (data.checkout?.state === 'failed') telemetry.error('checkout_failed') }, [data.checkout?.state, telemetry])
+  useEffect(() => { if (data.checkout?.state === 'failed') telemetry.error('checkout_failed', data.checkout.failure) }, [data.checkout?.state, data.checkout?.failure, telemetry])
   useEffect(() => { if (data.installer?.stage === 'failed') telemetry.error('installer_failed') }, [data.installer?.stage, telemetry])
   useEffect(() => { if (data.historyImport?.error) telemetry.error('import_failed') }, [data.historyImport?.error, telemetry])
   useEffect(() => {
@@ -267,10 +269,18 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
     const selected = { ...flow, branch, cloudSyncOffer, memoryBilling: 'existing' as const, choiceContinued: true, checkoutReviewed: false }
     const offer = setupCloudSyncOffer(selected)
     const next = nextAfterChoice(selected)
+    // The installer starts this computer's device link and opens the trial with it attached. cmem.ai starts the
+    // trial first either way (account-first), then goes straight on to connecting this computer, so a failed or
+    // expired device link never blocks the trial: the checkout screen then offers the direct trial link.
     const open = next === 'checkout'
     telemetry.action('choose_memory', { branch, branch_confirmed: false }, offer)
     try {
-      const success = await handOff(() => source.choose({ branch, memoryBilling: 'existing', ...(offer ? { cloudSyncOffer: offer } : {}), ...(open ? { shareWorkView: true } : {}) }, open), 'choice_failed', 'Couldn’t save your storage choice.', () => submitChoice(branch, cloudSyncOffer))
+      const success = await handOff(async () => {
+        // Only a running installer opens the trial, and its terminal may have closed. This starts one again, and does
+        // nothing while one runs. A failed start is saved as "Setup stopped.", where the direct trial link is offered.
+        if (open) await source.resume().catch(() => {})
+        await source.choose({ branch, memoryBilling: 'existing', ...(offer ? { cloudSyncOffer: offer } : {}), ...(next === 'checkout' ? { shareWorkView: true } : {}) }, open)
+      }, 'choice_failed', 'Couldn’t save your storage choice.', () => submitChoice(branch, cloudSyncOffer))
       if (!success) return
       const committed = { branch, branch_confirmed: true }
       setBranchConfirmed(true)
@@ -324,6 +334,8 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
   const retrySetup = async () => {
     if (!source || retryingSetup) return
     setRetryingSetup(true)
+    // The restarted installer starts a fresh hand-off with no checkout, so an earlier press must not read as opening.
+    setCheckoutAsked(false)
     // No "Try again" of its own: the "Retry setup" button right above it sends the same requests.
     await handOff(async () => {
       await source.resume()
@@ -374,7 +386,7 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
     ),
     import: () => <ImportScreen progress={data.historyImport} back={back} stopping={stoppingImport} onStop={() => void stopImport()} />,
     launch: () => <LaunchScreen tools={pickedTools} back={back} onDone={() => setRequested('workspace')} />,
-    workspace: () => <WorkspaceScreen suggestions={data.suggestions} back={back} search={(query) => source!.search(query)} keepNote={(record, text) => source!.keepNote(record, text)} forgetNote={(id) => source!.forgetNote(id)} onContinue={() => void finishAll()} />,
+    workspace: () => <WorkspaceScreen suggestions={data.suggestions} handoff={handoff} branch={flow.branch} saveHandoff={source!.saveHandoff} back={back} search={(query) => source!.search(query)} keepNote={(record, text) => source!.keepNote(record, text)} forgetNote={(id) => source!.forgetNote(id)} onContinue={() => void finishAll()} />,
   }
 
   const connectionFailure = connectionFailureAbove(data, step)

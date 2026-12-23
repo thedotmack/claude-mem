@@ -3,16 +3,31 @@ import os from 'os';
 import path from 'path';
 import { logger } from '../utils/logger.js';
 
+/**
+ * Parse a stored observation list column (`facts`, `concepts`, `files_read`,
+ * `files_modified`) into its string entries. Columns outside the JSON-array
+ * contract (#3423: a plain string such as a CJK fact or a single file path
+ * stored verbatim) become one entry instead of being dropped, matching the
+ * sibling parsers in `src/services/sync/string-list-field.ts` and
+ * `src/ui/viewer/utils/stored-string-list.ts` — the timeline was the only
+ * copy still discarding them.
+ */
 export function parseJsonArray(json: string | null): string[] {
   if (!json) return [];
   try {
     const parsed = JSON.parse(json);
-    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : [];
+    if (Array.isArray(parsed)) {
+      return parsed.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
+    }
+    if (typeof parsed === 'string') {
+      return parsed.trim() ? [parsed] : [];
+    }
+    return [];
   } catch (err: unknown) {
-    logger.debug('PARSER', 'Failed to parse JSON array, using empty fallback', {
+    logger.debug('PARSER', 'Failed to parse JSON array, using plain string fallback', {
       preview: json?.substring(0, 50)
     }, err instanceof Error ? err : new Error(String(err)));
-    return [];
+    return json.trim() ? [json] : [];
   }
 }
 
@@ -65,21 +80,22 @@ const DATE_OPTIONS: Intl.DateTimeFormatOptions = {
  * empty timeline does no locale work, and never share them across requests:
  * a later render must observe the current system time zone.
  */
-export function createTimelineDateFormatters() {
+export function createTimelineDateFormatters(locale = 'en-US') {
   const cached = (options: Intl.DateTimeFormatOptions, fallback: (date: Date) => string) => {
     let formatter: Intl.DateTimeFormat | undefined;
     return (dateInput: string | number): string => {
       const date = new Date(dateInput);
       return guardInvalid(date, d => safeFormat(
-        () => (formatter ??= new Intl.DateTimeFormat('en-US', options)).format(d),
+        () => (formatter ??= new Intl.DateTimeFormat(locale, options)).format(d),
         () => fallback(d),
       ));
     };
   };
+  const hour12 = locale === 'en-US';
   return {
     formatDate: cached(DATE_OPTIONS, isoDay),
-    formatTime: cached(TIME_OPTIONS, isoClock),
-    formatDateTime: cached(DATE_TIME_OPTIONS, d => `${isoDay(d)} ${isoClock(d)}`),
+    formatTime: cached({ ...TIME_OPTIONS, hour12 }, isoClock),
+    formatDateTime: cached({ ...DATE_TIME_OPTIONS, hour12 }, d => `${isoDay(d)} ${isoClock(d)}`),
   };
 }
 
@@ -202,6 +218,7 @@ export function estimateTokens(text: string | null): number {
 }
 
 export interface GroupByDateOptions {
+  formatDate?: (value: string | number) => string;
   /**
    * Order of the day groups:
    * - 'asc' (default): oldest day first.
@@ -214,11 +231,11 @@ export interface GroupByDateOptions {
 
 export function groupByDate<T>(
   items: T[],
-  getDate: (item: T) => string,
+  getDate: (item: T) => string | number,
   options: GroupByDateOptions = {}
 ): Map<string, T[]> {
   const { order = 'asc' } = options;
-  const { formatDate } = createTimelineDateFormatters();
+  const formatDate = options.formatDate ?? createTimelineDateFormatters().formatDate;
   const itemsByDay = new Map<string, T[]>();
   for (const item of items) {
     const itemDate = getDate(item);
@@ -233,9 +250,18 @@ export function groupByDate<T>(
     return itemsByDay;
   }
 
-  const sortedEntries = Array.from(itemsByDay.entries()).sort((a, b) => {
-    const aDate = new Date(a[0]).getTime();
-    const bDate = new Date(b[0]).getTime();
+  // Day headings are display text and need not be parseable dates.
+  // Place unparseable dates after valid days so NaN comparisons never break
+  // comparator transitivity and misorder valid day groups.
+  const sortedEntries = Array.from(itemsByDay.entries()).sort(([, a], [, b]) => {
+    const aDate = new Date(getDate(a[0])).getTime();
+    const bDate = new Date(getDate(b[0])).getTime();
+    const aInvalid = Number.isNaN(aDate);
+    const bInvalid = Number.isNaN(bDate);
+    if (aInvalid || bInvalid) {
+      if (aInvalid && bInvalid) return 0;
+      return aInvalid ? 1 : -1;
+    }
     return order === 'desc' ? bDate - aDate : aDate - bDate;
   });
 

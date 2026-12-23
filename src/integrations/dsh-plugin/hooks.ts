@@ -13,6 +13,7 @@ import type { ToolExecution, ToolExecutionResult, PostToolDecision } from './sdk
 import { basename } from 'node:path'
 import { createHarnessWorkerClient } from '../harness-worker.js'
 import { stripMemoryTags } from '../../utils/tag-stripping.js'
+import { retainTextHeadTail } from '../../shared/text-truncation.js'
 import { boundValidationIssues, MAX_TOOL_ERROR_CHARS, parseValidationIssues } from '../tool-call-issues.js'
 import type { WorkerClient } from './worker.js'
 
@@ -74,7 +75,8 @@ async function observeToolResult(worker: WorkerClient, exec: ToolExecution, resu
   const text = stripMemoryTags(resultContentText(result.content))
   if (text.length === 0) return
   const isError = result.isError === true
-  const storedText = isError ? text.slice(0, MAX_TOOL_ERROR_CHARS) : text
+  // Whole code points only: a lone surrogate has no UTF-8 form and lands as U+FFFD.
+  const storedText = isError ? retainTextHeadTail(text, MAX_TOOL_ERROR_CHARS, 0).head : text
   const issues = isError ? boundValidationIssues(parseValidationIssues(storedText)) : []
   const cwd = agent.session.header.cwd
   // Let the worker resolve the checkout's project and apply exclusions, even

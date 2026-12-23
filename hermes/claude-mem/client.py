@@ -160,29 +160,37 @@ def setting(settings: Dict[str, Any], key: str, default: str = "",
     return default
 
 
-def _glob_regex(pattern: str) -> "re.Pattern[str]":
+def _glob_regex(pattern: str, ignore_case: bool) -> "re.Pattern[str]":
     expanded = os.path.expanduser(pattern.replace("\\", "/")).replace("\\", "/")
     regex = re.sub(r"[.+^${}()|\[\]\\]", lambda m: "\\" + m.group(0), expanded)
+    # A complete `**/` segment also matches no directory.
+    regex = re.sub(r"(^|/)\*\*(?=/)", "\\1\1", regex)
     regex = regex.replace("**", "\0").replace("*", "[^/]*").replace("?", "[^/]").replace("\0", ".*")
-    return re.compile("^" + regex + "$")
+    regex = regex.replace("\1/", "(?:.*/)?")
+    return re.compile(regex, re.DOTALL | (re.IGNORECASE if ignore_case else 0))
 
 
 def is_project_excluded(cwd: str, patterns: str) -> bool:
     """CLAUDE_MEM_EXCLUDED_PROJECTS, matched as the worker matches it: comma-separated
-    globs (*, **, ?, leading ~) against the full path and its last folder name."""
+    globs (*, **, ?, leading ~) against the full path and its last folder name.
+    `dir/**` also covers `dir` itself, and Windows drive paths ignore case."""
     if not cwd or not patterns or not patterns.strip():
         return False
     path = cwd.replace("\\", "/")
     name = path.rstrip("/").rsplit("/", 1)[-1]
+    ignore_case = re.match(r"[A-Za-z]:(?:/|$)", path) is not None
     for pattern in (p.strip() for p in patterns.split(",")):
         if not pattern:
             continue
         try:
-            regex = _glob_regex(pattern)
+            regex = _glob_regex(pattern, ignore_case)
+            if regex.fullmatch(path) or regex.fullmatch(name):
+                return True
+            if (pattern.replace("\\", "/").endswith("/**")
+                    and _glob_regex(pattern[:-3], ignore_case).fullmatch(path.rstrip("/"))):
+                return True
         except re.error:
             continue
-        if regex.match(path) or regex.match(name):
-            return True
     return False
 
 
@@ -488,7 +496,8 @@ class ClaudeMemClient:
     # -- writes -------------------------------------------------------------
 
     def record_prompt(self, session_id: str, cwd: str, prompt: str) -> None:
-        self._enqueue(lambda: self._record_prompt(self._session(session_id), cwd, prompt))
+        occurred_at = int(time.time() * 1000)
+        self._enqueue(lambda: self._record_prompt(self._session(session_id), cwd, prompt, occurred_at))
 
     def record_tool(self, session_id: str, cwd: str, tool_name: str, tool_input: Any,
                     tool_response: Any, tool_use_id: str = "") -> None:
@@ -513,7 +522,7 @@ class ClaudeMemClient:
             return
         self._enqueue(lambda: self._save_note(self._session(session_id), cwd, text, title, metadata))
 
-    def _record_prompt(self, session: Session, cwd: str, prompt: str) -> None:
+    def _record_prompt(self, session: Session, cwd: str, prompt: str, occurred_at: int) -> None:
         # Notes Hermes was handed come back inside the user message; they are
         # not part of what the user asked.
         if session.excluded or self._excluded(cwd):
@@ -553,6 +562,7 @@ class ClaudeMemClient:
                     "contentSessionId": session.id,
                     "prompt": prompt,
                     "platformSource": PLATFORM_SOURCE,
+                    "telemetryPromptEpochMs": occurred_at,
                     "cwd": cwd,
                 }))
                 if reply.get("reason") == "project_excluded":

@@ -117,7 +117,7 @@ describe('memory import transcript scan HTTP responsiveness', () => {
         next();
       });
       new MemoryIngestRoutes({
-        getSessionStore: () => store, getChromaSync: () => null, getCloudSync: () => null,
+        getSessionStore: () => store, getCloudSync: () => null,
       } as unknown as DatabaseManager).setupRoutes(app);
       app.get('/health', (_req, res) => { res.json({ ingestFinished: finished }); });
       const server = app.listen(0, '127.0.0.1');

@@ -27,6 +27,7 @@ import { codexAdapter } from '../../../src/cli/adapters/codex.js';
 import { claudeCodeAdapter } from '../../../src/cli/adapters/claude-code.js';
 import { logger } from '../../../src/utils/logger.js';
 import { resolveDeliverablesDir } from '../../../src/shared/deliverables.js';
+import { resetHookSettingsCacheForTesting } from '../../../src/shared/hook-settings.js';
 import { deliverableRoots } from '../../../src/cli/deliverables-capture.js';
 import { outsideTempDir } from '../../helpers/hermetic.js';
 import { spooledEntries, useTempHookSpoolDataDir } from '../../helpers/temp-hook-spool.js';
@@ -423,6 +424,56 @@ describe('Stop hook deliverables capture', () => {
     expect(await spooledEntries('deliverables')).toHaveLength(0);
     expect(existsSync(resolveDeliverablesDir())).toBe(false);
     expect(await spooledEntries('summarize')).toHaveLength(3);
+  });
+
+  it('treats a loopback worker URL as another host only when an ingest token is set (#7432)', async () => {
+    const hookSettings = await import('../../../src/shared/hook-settings.js');
+    const { captureDeliverables } = await import('../../../src/cli/deliverables-capture.js');
+    const configured = hookSettings.loadFromFileOnce();
+    for (const [ingestToken, kind] of [['', 'deliverables'], ['token', 'remote_deliverables']] as const) {
+      makeTurn();
+      const settings = spyOn(hookSettings, 'loadFromFileOnce').mockReturnValue({ ...configured,
+        CLAUDE_MEM_WORKER_URL: 'http://127.0.0.1:37700', CLAUDE_MEM_WORKER_INGEST_TOKEN: ingestToken });
+      try { captureDeliverables(stopInput()); } finally { settings.mockRestore(); }
+      expect(await spooledEntries(kind)).toHaveLength(1);
+    }
+    expect(await spooledEntries('deliverables')).toHaveLength(1);
+  });
+
+  it('honors explicit http transport for a loopback worker URL when capturing deliverables', async () => {
+    makeTurn();
+    const savedUrl = process.env.CLAUDE_MEM_WORKER_URL;
+    const savedTransport = process.env.CLAUDE_MEM_HOOK_SPOOL_TRANSPORT;
+    process.env.CLAUDE_MEM_WORKER_URL = 'http://127.0.0.1:37777';
+    process.env.CLAUDE_MEM_HOOK_SPOOL_TRANSPORT = 'http';
+    resetHookSettingsCacheForTesting();
+    try {
+      const { summarizeHandler } = await import('../../../src/cli/handlers/summarize.js');
+      await summarizeHandler.execute(stopInput());
+      expect(await spooledEntries('deliverables')).toHaveLength(0);
+      const [entry] = await spooledEntries('remote_deliverables');
+      const files = (entry?.payload as { files: Array<{ name: string }> } | undefined)?.files ?? [];
+      expect(files.map(file => file.name)).toContain('report.html');
+      expect(JSON.stringify(entry?.payload)).not.toContain(repo);
+    } finally {
+      if (savedUrl === undefined) delete process.env.CLAUDE_MEM_WORKER_URL;
+      else process.env.CLAUDE_MEM_WORKER_URL = savedUrl;
+      if (savedTransport === undefined) delete process.env.CLAUDE_MEM_HOOK_SPOOL_TRANSPORT;
+      else process.env.CLAUDE_MEM_HOOK_SPOOL_TRANSPORT = savedTransport;
+      resetHookSettingsCacheForTesting();
+    }
+  });
+
+  it('sends only names to a worker on another host even when entries travel by filesystem', async () => {
+    const hookSettings = await import('../../../src/shared/hook-settings.js');
+    const { captureDeliverables } = await import('../../../src/cli/deliverables-capture.js');
+    makeTurn();
+    workerHostForTest = 'memory.example.net';
+    const settings = spyOn(hookSettings, 'loadFromFileOnce').mockReturnValue({ ...hookSettings.loadFromFileOnce(),
+      CLAUDE_MEM_HOOK_SPOOL_TRANSPORT: 'filesystem' });
+    try { captureDeliverables(stopInput()); } finally { settings.mockRestore(); }
+    expect(await spooledEntries('remote_deliverables')).toHaveLength(1);
+    expect(await spooledEntries('deliverables')).toHaveLength(0);
   });
 
   it('copies the first 50 files of an over-full turn and reports the rest within the remote schema\'s bound', async () => {

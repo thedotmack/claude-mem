@@ -21,6 +21,23 @@ export const REASONING_DISABLED: { enabled: false } = { enabled: false };
 
 export type CompatReasoningBody = { reasoning: typeof REASONING_DISABLED } | { reasoning_effort: OpenAICompatReasoningEffort };
 
+/**
+ * Summary turns cap the configured reasoning effort at low (#7321): after a
+ * window of observation turns, a model asked for more than low keeps following
+ * the conversation's <observation> pattern instead of switching to the forced
+ * <summary> marker, so the reply parses as observations and the session stores
+ * no summary. Paired replays of real summary requests measured 80% summaries
+ * at low against 17% at high, with ~56% fewer output tokens. Unset, none,
+ * minimal and low pass through, and every other kind keeps the effort.
+ */
+export function capReasoningEffortForSummaryTurn<E extends 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'>(
+  effort: E | undefined,
+  isSummaryTurn: boolean,
+): E | undefined {
+  const aboveSummaryCap = effort === 'medium' || effort === 'high' || effort === 'xhigh' || effort === 'max';
+  return isSummaryTurn && aboveSummaryCap ? 'low' as E : effort;
+}
+
 /** MiniMax M4 always thinks on the first-party Chat Completions endpoints. */
 export function isDirectMiniMaxM4(url: string, model: string): boolean {
   if (model !== 'MiniMax-M4') return false;
@@ -35,8 +52,10 @@ export function openAICompatReasoningBody(mode: OpenAICompatReasoningOff | undef
 }
 
 /**
- * Reasoning's own token budget per CLAUDE_MEM_OPENROUTER_REASONING_EFFORT
- * value, sent to openrouter.ai as `reasoning.max_tokens`. OpenRouter takes
+ * Reasoning's own token budget per CLAUDE_MEM_OPENROUTER_REASONING_EFFORT or
+ * CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT value. An OpenAI-compatible
+ * endpoint gets it only as extra room in `max_tokens`, next to the typed
+ * `reasoning_effort`. openrouter.ai gets it as `reasoning.max_tokens`: it takes
  * `reasoning.effort` or `reasoning.max_tokens`, never both, and only
  * `max_tokens` is a cap; the request's own `max_tokens` is this budget plus the
  * answer's CLAUDE_MEM_OBSERVER_MAX_OUTPUT_TOKENS, because reasoning counts
@@ -202,6 +221,17 @@ export function isUnknownReasoningParameter(text: string): boolean {
 export function isReasoningDisabledRejection(text: string): boolean {
   const lower = text.toLowerCase();
   return lower.includes('reasoning') && isMandatoryReasoningRejection(lower);
+}
+
+/**
+ * Whether a refusal is about reasoning at all, in any wording: "'reasoning_effort'
+ * does not support 'none'", "must be one of `low`, `medium`", "Input should be
+ * 'low'...", or GLM's "[1210][该模型始终思考，不支持关闭思考…]", which has no English
+ * word for it. Too broad to decide anything alone: use it only for a request
+ * that asked for no reasoning and can be sent without the field.
+ */
+export function namesReasoning(text: string): boolean {
+  return /reasoning|\bthinking\b|始终思考|关闭思考/i.test(text);
 }
 
 export function reasoningBudgetRetryMessage(label: string): string {

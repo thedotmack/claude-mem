@@ -316,7 +316,7 @@ const DENSE_RUN_CHARS = 12;
  * Chars per token for dense text. greptile measured 1.02M tokens from under
  * 2M dense chars, so ~4 chars/token admitted requests the model then refused.
  */
-const DENSE_CHARS_PER_TOKEN = 2.5;
+export const DENSE_CHARS_PER_TOKEN = 2.5;
 
 /**
  * Cheap token estimate for a condense payload, with no tokenizer: one linear
@@ -354,9 +354,9 @@ export function condenseInputMaxTokens(contextWindowTokens: number | undefined):
 
 /**
  * Output-token cap per observer reply when CLAUDE_MEM_OBSERVER_MAX_OUTPUT_TOKENS
- * is unset or invalid. It is the answer's budget only: an OpenRouter request
- * that turns reasoning on caps reasoning separately and adds that budget to
- * max_tokens (OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT, reasoning-budget.ts).
+ * is unset or invalid. It is the answer's budget only: an OpenRouter or
+ * OpenAI-compatible request that asks for a reasoning effort adds reasoning's
+ * own budget to max_tokens (OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT, reasoning-budget.ts).
  * Reason: measured 2026-10-23, six real observer inputs through the production
  * routing (deepseek-v4-flash-0731, reasoning off): replies used 360-1,268
  * tokens, a 1,024 cap cut 1 of 6 mid-observation, 4,096 cut none. Unused

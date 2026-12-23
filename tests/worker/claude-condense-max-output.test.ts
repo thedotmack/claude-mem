@@ -68,7 +68,7 @@ describe('Claude provider condense calls carry the observer output cap (#6503)',
     const budgets: number[] = [];
     const compressField = mock(async (_text: string, budgetChars: number) => {
       budgets.push(budgetChars);
-      return { text: 'condensed payload', truncated: false };
+      return { text: '<condensed_payload>condensed payload</condensed_payload>', truncated: false };
     });
     const provider = new ClaudeProvider(dbManager, sessionManagerHolding([{
       type: 'observation',

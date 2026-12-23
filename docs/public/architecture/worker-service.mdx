@@ -95,7 +95,7 @@ GET /api/prompts?project=my-project&limit=20&offset=0
 **Purpose**: Retrieve paginated user prompts
 
 **Query Parameters**:
-- `project` (optional): Filter by project name
+- `project` (optional): Return prompts captured in the named project and in projects merged into it in full, including through a chain of whole-project merges.
 - `limit` (default: 20): Number of results
 - `offset` (default: 0): Pagination offset, at most 10,000. A larger value answers 400. The last page you can reach answers `hasMore: false` with `offsetCapReached: true` and `maxOffset: 10000`; filter by project to reach older rows.
 

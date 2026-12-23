@@ -7,6 +7,7 @@ import {
   MAX_PROFILE_NAME_LENGTH,
   parseOpenAICompatProfiles,
   resolveOpenAICompatEffectiveEndpoint,
+  safeProfileNameForLog,
   selectProfileKeys,
 } from '../../src/shared/openai-compat-profiles.js';
 
@@ -162,6 +163,31 @@ describe('parseOpenAICompatProfiles', () => {
     expect(result.profiles.size).toBe(0);
     expect(result.warning).toBeDefined();
     expect(result.warning).not.toContain('secretpass');
+  });
+
+  test('treats empty optional fields as absent and keeps a valid destination', () => {
+    const raw = JSON.stringify({
+      emptyBaseUrlWithPreset: { baseUrl: '', preset: 'deepseek' },
+      emptyModel: { baseUrl: 'https://model.example.com/v1', model: '' },
+      emptyPreset: { baseUrl: 'https://preset.example.com/v1', preset: '' },
+      nullExtraBody: { baseUrl: 'https://extra.example.com/v1', extraBody: null },
+      unknownPresetWithBaseUrl: { baseUrl: 'https://kept.example.com/v1', preset: 'not-a-real-preset' },
+      emptyBaseUrlOnly: { baseUrl: '' },
+    });
+
+    const result = parseOpenAICompatProfiles(raw);
+    expect(result.profiles.get('emptyBaseUrlWithPreset')?.preset).toBe('deepseek');
+    expect(result.profiles.get('emptyModel')?.model).toBeUndefined();
+    expect(result.profiles.get('emptyPreset')?.baseUrl).toBe('https://preset.example.com/v1');
+    expect(result.profiles.get('nullExtraBody')?.baseUrl).toBe('https://extra.example.com/v1');
+    expect(result.profiles.get('unknownPresetWithBaseUrl')?.baseUrl).toBe('https://kept.example.com/v1');
+    expect(result.profiles.has('emptyBaseUrlOnly')).toBe(false);
+    expect(result.warning).toContain('unknownPresetWithBaseUrl');
+  });
+
+  test('formats a profile name for logs without control characters', () => {
+    expect(safeProfileNameForLog('')).toBe('(blank profile name)');
+    expect(safeProfileNameForLog('bad\nname')).toBe('"bad\\nname"');
   });
 });
 

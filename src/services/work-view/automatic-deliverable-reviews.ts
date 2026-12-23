@@ -55,6 +55,14 @@ export function safeReviewBucketPath(path: string, root = resolveDeliverablesDir
   }
 }
 
+/** A captured file must be named in the unit its size rounds into, never "1024 KiB" beside "1.0 MiB". */
+function fileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} ${bytes === 1 ? 'byte' : 'bytes'}`;
+  const kib = Math.round(bytes / 1024);
+  if (kib < 1024) return `${kib} KiB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+}
+
 function fileCard(key: string, row: DeliverableRow): ReviewStackImportCard {
   // A title or project supplied by a hook may itself be an absolute path. Sync only the captured file's name.
   const name =
@@ -64,12 +72,7 @@ function fileCard(key: string, row: DeliverableRow): ReviewStackImportCard {
   const extension = extname(name).slice(1);
   const format = /^[a-z0-9]{1,8}$/i.test(extension) ? extension.toUpperCase() : 'saved';
   const kind = fileKind(row.bucket_path) || (/^(md|txt|rst|markdown)$/i.test(extension) ? 'document' : 'file');
-  const size =
-    row.bytes >= 1024 * 1024
-      ? `${(row.bytes / (1024 * 1024)).toFixed(1)} MiB`
-      : row.bytes >= 1024
-        ? `${Math.round(row.bytes / 1024)} KiB`
-        : `${row.bytes} ${row.bytes === 1 ? 'byte' : 'bytes'}`;
+  const size = fileSize(row.bytes);
   const words =
     basename(name, extname(name))
       .split(/[\s_.-]+/u)

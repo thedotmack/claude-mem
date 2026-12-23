@@ -8,7 +8,7 @@ const CHECKOUT_URL = 'https://cmem.ai/api/pro/trial/claim?pairing=abc123&offer=c
 
 describe('isSafeBrowserUrl', () => {
   it('accepts http and https urls', () => {
-    expect(isSafeBrowserUrl('https://cmem.ai/pro')).toBe(true);
+    expect(isSafeBrowserUrl('https://cmem.ai/cloud-sync')).toBe(true);
     expect(isSafeBrowserUrl('http://127.0.0.1:37777/viewer?token=abc')).toBe(true);
   });
 

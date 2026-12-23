@@ -59,6 +59,38 @@ describe('getProjectName', () => {
     expect(getProjectName(input)).toBe(expected);
   });
 
+  it.if(process.platform === 'win32')('names a Windows drive root written with either separator', () => {
+    expect(getProjectName('C:\\')).toBe('drive-C');
+    expect(getProjectName('C:/')).toBe('drive-C');
+  });
+
+  it('names Windows drive and UNC paths from any host', () => {
+    expect(getProjectName('C:\\Users\\alice\\Documents\\MyProject')).toBe('MyProject');
+    expect(getProjectName('C:/Users/alice/Documents/MyProject')).toBe('MyProject');
+    expect(getProjectName('C:\\Users\\alice\\Documents\\MyProject\\')).toBe('MyProject');
+    expect(getProjectName('\\\\server\\share\\Repo')).toBe('Repo');
+    expect(getProjectName('\\\\server\\share\\Repo\\')).toBe('Repo');
+    expect(getProjectName('C:\\')).toBe('drive-C');
+    expect(getProjectName('c:/')).toBe('drive-C');
+    expect(getProjectContext('C:\\Users\\alice\\Documents\\MyProject').primary).toBe('MyProject');
+  });
+
+  it.if(process.platform !== 'win32')('keeps memory saved under the whole Windows path readable on a POSIX worker', () => {
+    // Before #7674 a POSIX worker stored these rows under the whole path.
+    expect(getProjectContext('C:\\Users\\alice\\Documents\\MyProject')).toMatchObject({
+      primary: 'MyProject',
+      allProjects: ['C:\\Users\\alice\\Documents\\MyProject', 'MyProject'],
+    });
+    expect(getProjectContext('\\\\server\\share\\Repo').allProjects).toEqual(['\\\\server\\share\\Repo', 'Repo']);
+    expect(getProjectContext('C:\\').allProjects).toEqual(['C:\\', 'drive-C']);
+    // A forward-slash path was already named by its last segment: no extra key.
+    expect(getProjectContext('C:/Users/alice/Documents/MyProject').allProjects).toEqual(['MyProject']);
+  });
+
+  it.if(process.platform !== 'win32')('keeps POSIX paths with literal backslashes unchanged', () => {
+    expect(getProjectName('/home/user/back\\slash')).toBe('back\\slash');
+  });
+
   describe('edge cases', () => {
     it('keeps the hook cwd when CLAUDE_PROJECT_DIR is unavailable', () => {
       expect(resolveHookProjectPath(SDK_TEMP_DIR_NAME)).toBe(SDK_TEMP_DIR_NAME);
@@ -532,6 +564,8 @@ describe('parseOriginUrlToSlug — CLAUDE_MEM_PROJECT_NAME_SOURCE=git-remote', (
     expect(parseOriginUrlToSlug('git@frango:money-marathon/prolific.git')).toBe('money-marathon/prolific');
     expect(parseOriginUrlToSlug('https://code.example.com:8443/acme/widgets.git')).toBe('acme/widgets');
     expect(parseOriginUrlToSlug('code.example.com:acme/widgets')).toBe('acme/widgets');
+    expect(parseOriginUrlToSlug('git@[2001:db8::1]:acme/widgets.git')).toBe('acme/widgets');
+    expect(parseOriginUrlToSlug('[::1]:widgets.git')).toBe('widgets');
   });
 
   // Gate P2-16: Azure DevOps puts `_git` between the project and the
@@ -558,6 +592,7 @@ describe('parseOriginUrlToSlug — CLAUDE_MEM_PROJECT_NAME_SOURCE=git-remote', (
     expect(parseOriginUrlToSlug('https://github.com')).toBeNull();
     expect(parseOriginUrlToSlug('https://github.com/')).toBeNull();
     expect(parseOriginUrlToSlug('git@github.com:')).toBeNull();
+    expect(parseOriginUrlToSlug('git@[::1]:')).toBeNull();
     expect(parseOriginUrlToSlug('')).toBeNull();
     expect(parseOriginUrlToSlug('   ')).toBeNull();
   });
@@ -573,6 +608,7 @@ describe('#2827 — git-remote project names', () => {
   let noRemoteWorktree: string;
   let sameNameRepo: string;
   let sameNameCodexWorktree: string;
+  let ipv6Repo: string;
 
   beforeAll(async () => {
     const { mkdtempSync, mkdirSync, writeFileSync, realpathSync } = await import('fs');
@@ -598,6 +634,9 @@ describe('#2827 — git-remote project names', () => {
 
     initRepo(repo);
     run(repo, 'remote', 'add', 'origin', 'git@github.com:acme/widgets.git');
+    ipv6Repo = join(tmp, 'widgets-ipv6');
+    initRepo(ipv6Repo);
+    run(ipv6Repo, 'remote', 'add', 'origin', 'git@[2001:db8::1]:acme/widgets.git');
     run(repo, 'worktree', 'add', '-q', '-b', 'feature', worktree);
 
     initRepo(noRemoteRepo);
@@ -627,6 +666,13 @@ describe('#2827 — git-remote project names', () => {
     expect(ctx.primary).toBe('acme/widgets');
     // Memory stored under the folder name before the switch stays reachable.
     expect(ctx.allProjects).toEqual(['widgets-checkout', 'acme/widgets']);
+  });
+
+  it('keeps memory written under the old IPv6 project key readable', () => {
+    expect(getProjectName(ipv6Repo)).toBe('acme/widgets');
+    const ctx = getProjectContext(ipv6Repo);
+    expect(ctx.primary).toBe('acme/widgets');
+    expect(ctx.allProjects).toEqual(['widgets-ipv6', 'db8::1]:acme/widgets', 'acme/widgets']);
   });
 
   it('folds a worktree into the repository slug, keeping its old composite keys readable', () => {

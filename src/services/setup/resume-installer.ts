@@ -40,7 +40,9 @@ export function createSetupInstallerResumer(statePath: string, options: SetupIns
       // A completed run, or another live installer, owns its newer state.
       if (state.status === 'complete' || !state.install || hasActiveSetupSession(statePath)) return;
       if (state.install.status === 'ready') {
-        writeSetupState({ ...state, installer: { stage: 'failed', error: error.message, updatedAt: new Date().toISOString() } }, statePath);
+        // Its open checkout ends with it, so Retry setup asks the next installer for a new one.
+        const checkout = state.checkout?.state === 'paid' ? state.checkout : null;
+        writeSetupState({ ...state, checkout, installer: { stage: 'failed', error: error.message, updatedAt: new Date().toISOString() } }, statePath);
       } else {
         writeSetupState({ ...state, install: { ...state.install, status: 'failed', error: error.message } }, statePath);
       }

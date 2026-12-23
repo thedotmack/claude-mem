@@ -3,7 +3,10 @@ import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import {
+  backfillTeamBrain,
+  fetchTeamBrainBoard,
   fetchTeamBrainStatus,
+  MAX_TEAM_BRAIN_RESPONSE_BYTES,
   fetchTeamBrief,
   formatTeamBrief,
   hasShownTeamBrainDiscoveryNotice,
@@ -47,6 +50,8 @@ beforeEach(() => {
   mock.state.search = {};
   mock.state.membership = {};
   mock.state.leave = {};
+  mock.state.backfill = {};
+  mock.state.status = null;
 });
 
 describe('teamBrainConnection', () => {
@@ -118,6 +123,26 @@ describe('TeamBrain client requests', () => {
     expect(await fetchTeamBrief(connection, 'my-app', 2_000)).toEqual({
       ok: false, kind: 'bad_response', reason: `127.0.0.1:${mock.port} sent an unexpected brief response`, status: null,
     });
+  });
+
+  it('refuses a valid-JSON response body past the cap instead of buffering it whole', async () => {
+    // The timeout bounds time, not bytes, so the read itself must stop at a cap:
+    // a parse error after buffering helps no one.
+    mock.state.brief = { body: { team: MOCK_TEAM, text: 'x'.repeat(MAX_TEAM_BRAIN_RESPONSE_BYTES + 1024) } };
+    const result = await fetchTeamBrief(connection, 'my-app', 30_000);
+    expect(result).toMatchObject({ ok: false, kind: 'bad_response', status: 200 });
+    if (!result.ok) expect(result.reason).toContain(`${MAX_TEAM_BRAIN_RESPONSE_BYTES} byte cap`);
+  });
+
+  it('still reads a board of several MiB, which has no smaller bound', async () => {
+    // A big team's board (each member's newest work-state writes plus findings) is
+    // the largest TeamBrain reply; a cap sized for briefs must not refuse it.
+    const narrative = 'n'.repeat(3 * 1024 * 1024);
+    mock.state.board = { body: { lists: [], findings: [{ id: 1, type: 'discovery', title: 'Big finding', subtitle: null,
+      narrative, member_ids: [MOCK_SEAT_USER_ID], created_at: '2026-12-01T00:00:00Z' }] } };
+    const result = await fetchTeamBrainBoard(connection, MOCK_TEAM.id, 30_000);
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.value.findings[0].narrative?.length).toBe(narrative.length);
   });
 
   it('says why a 200 answer is not JSON', async () => {
@@ -207,6 +232,39 @@ describe('TeamBrain client requests', () => {
 
     mock.state.leave = { body: { ok: false } };
     expect(await leaveTeamBrainTeam(connection, 'team_1', 2_000)).toMatchObject({ ok: false, kind: 'bad_response' });
+  });
+
+  it('posts a bounded backfill and parses the audit result', async () => {
+    mock.state.backfill = { body: { ok: true, run_id: 42, copied: 3, truncated: true, since: '2026-11-01T00:00:00.000Z', until: '2026-12-01T00:00:00.000Z' } };
+    expect(await backfillTeamBrain(connection, { teamId: 'team_1', days: 30 }, 2_000)).toEqual({
+      ok: true,
+      value: { runId: 42, copied: 3, truncated: true, since: '2026-11-01T00:00:00.000Z', until: '2026-12-01T00:00:00.000Z' },
+    });
+    expect(mock.requestsTo('/api/teambrain/cli/backfill')[0].body).toEqual({ team_id: 'team_1', days: 30 });
+  });
+
+  it('rejects a backfill answer missing its fields and relays not_sharing plainly', async () => {
+    mock.state.backfill = { body: { ok: true, copied: 3 } };
+    expect(await backfillTeamBrain(connection, { teamId: 'team_1', days: 30 }, 2_000)).toMatchObject({ ok: false, kind: 'bad_response' });
+
+    mock.state.backfill = { status: 409, body: { error: 'Turn on sharing for this team before backfilling recent work.', code: 'not_sharing' } };
+    expect(await backfillTeamBrain(connection, { teamId: 'team_1', days: 30 }, 2_000)).toEqual({
+      ok: false, kind: 'refused', reason: 'turn on sharing for this team before backfilling recent work', status: 409,
+    });
+  });
+
+  it('relays a rate-limited backfill plainly', async () => {
+    mock.state.backfill = { status: 429, body: { error: 'Too many backfills.', code: 'rate_limited' } };
+    expect(await backfillTeamBrain(connection, { teamId: 'team_1', days: 30 }, 2_000)).toEqual({
+      ok: false, kind: 'http_error', reason: 'a backfill for this team ran in the last 30 seconds; try again shortly', status: 429,
+    });
+  });
+
+  it('does not blame a backfill when another request is rate-limited', async () => {
+    mock.state.status = { status: 429, body: { error: 'Too many requests.', code: 'rate_limited' } };
+    const status = await fetchTeamBrainStatus(connection, 2_000);
+    expect(status).toMatchObject({ ok: false, kind: 'http_error', status: 429 });
+    expect(status).toHaveProperty('reason', expect.stringContaining('answered HTTP 429: Too many requests.'));
   });
 });
 

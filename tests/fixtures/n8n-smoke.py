@@ -29,7 +29,7 @@ port = free_port()
 base = f'http://127.0.0.1:{port}'
 (data / 'settings.json').write_text(json.dumps({
     'CLAUDE_MEM_WORKER_PORT': str(port), 'CLAUDE_MEM_OBSERVER_ENABLED': 'false',
-    'CLAUDE_MEM_CHROMA_ENABLED': 'false', 'CLAUDE_MEM_AUTO_UPDATE': 'false', 'CLAUDE_MEM_WORK_VIEW_AGENT': 'off',
+    'CLAUDE_MEM_SEARCH_BY_MEANING': 'false', 'CLAUDE_MEM_AUTO_UPDATE': 'false', 'CLAUDE_MEM_WORK_VIEW_AGENT': 'off',
 }))
 env = {
     'PATH': str(pathlib.Path(node).resolve().parent) + ':' + str(pathlib.Path(bun).resolve().parent) + ':' + os.environ['PATH'],

@@ -9,6 +9,11 @@ export interface RedactionPattern {
   regex: RegExp;
 }
 
+interface CompiledRedactionPattern extends RedactionPattern {
+  /** Fast necessary-condition check; false guarantees `regex` cannot match. */
+  prefilter?: (text: string) => boolean;
+}
+
 export interface RedactionConfig {
   enabled: boolean;
   disabledBuiltinPatterns?: string[];
@@ -21,7 +26,7 @@ export interface RedactionConfig {
 export interface RedactionResult {
   redacted: string;
   counts: Record<string, number>;
-  /** The input was over the size cap and was replaced whole by an oversize marker. */
+  /** The input was over the size cap, so it was scanned in overlapping windows. saveMemory refuses such a note. */
   oversize: boolean;
 }
 
@@ -104,7 +109,7 @@ const GENERIC_TOKEN_REGEX = new RegExp([
 // alternatives also accepts that escaped pair, the way ASSIGNMENT_START does
 // for the generic patterns.
 const ESCAPED_WHITESPACE_OR_WORD_BOUNDARY = String.raw`(?:(?<=\\[nrt])|\b)`;
-function matchAfterEscapedWhitespace(pattern: RedactionPattern): RedactionPattern {
+function matchAfterEscapedWhitespace<T extends RedactionPattern>(pattern: T): T {
   const source = pattern.regex.source.replace(/(^|\||\(\?:)\\b/g, `$1${ESCAPED_WHITESPACE_OR_WORD_BOUNDARY}`);
   return { ...pattern, regex: new RegExp(source, pattern.regex.flags) };
 }
@@ -112,6 +117,70 @@ function matchAfterEscapedWhitespace(pattern: RedactionPattern): RedactionPatter
 // A Cookie/Set-Cookie header value runs to a line end, a quote, a backtick, a
 // backslash (an escaped `\n` or `\"` in JSON text) or a `<` (a marker).
 const COOKIE_VALUE_CHAR = String.raw`[^\\\n\r"'\`<]`;
+
+const PREFILTER_COOKIE = /cookie/i;
+const PREFILTER_AWS_SECRET = /aws_secret_access_key|secretaccesskey/i;
+const PREFILTER_AWS_SESSION = /aws_session_token|sessiontoken/i;
+const PREFILTER_GITHUB_PAT = /gh[oprsu]_|github_pat_/;
+const PREFILTER_SLACK_WEBHOOK = /hooks\.slack\.com/i;
+const PREFILTER_DISCORD_WEBHOOK = /discord(?:app)?\.com/i;
+const PREFILTER_GENERIC_PASSWORD = /passw|_pwd/i;
+const PREFILTER_GENERIC_TOKEN = /token|secret|api[_-]key/i;
+const PREFILTER_AUTHORIZATION = /authorization/i;
+const PREFILTER_BEARER = /bearer/i;
+const PREFILTER_BASIC = /basic/i;
+
+// Necessary-condition guards for each built-in and generic pattern. Returning
+// false proves the full regex cannot match; omitting a key fails safe by always
+// running the regex.
+const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
+  cookie_header: (t) => PREFILTER_COOKIE.test(t),
+  url_credentials: (t) => t.includes('://') && t.includes('@'),
+  aws_access_key: (t) => t.includes('AKIA') || t.includes('ASIA'),
+  aws_secret_key: (t) => PREFILTER_AWS_SECRET.test(t),
+  aws_session_token: (t) => PREFILTER_AWS_SESSION.test(t),
+  github_pat: (t) => t.includes('_') && PREFILTER_GITHUB_PAT.test(t),
+  openai_key: (t) => t.includes('sk-'),
+  anthropic_key: (t) => t.includes('sk-ant-'),
+  slack_token: (t) => t.includes('xox') || t.includes('xapp-'),
+  jwt: (t) => t.includes('eyJ'),
+  private_key_pem: (t) => t.includes('PRIVATE KEY'),
+  stripe_key: (t) => t.includes('_live_') || t.includes('_test_') || t.includes('whsec_'),
+  google_api_key: (t) => t.includes('AIza'),
+  google_oauth_token: (t) => t.includes('ya29.'),
+  gitlab_token: (t) => t.includes('glpat-') || t.includes('gldt-') || t.includes('glrt-'),
+  huggingface_token: (t) => t.includes('hf_'),
+  npm_token: (t) => t.includes('npm_'),
+  docker_pat: (t) => t.includes('dckr_pat_'),
+  linear_key: (t) => t.includes('lin_api_'),
+  notion_token: (t) => t.includes('ntn_') || t.includes('secret_'),
+  sendgrid_key: (t) => t.includes('SG.'),
+  digitalocean_token: (t) => t.includes('_v1_'),
+  shopify_token: (t) => t.includes('shp') && t.includes('_'),
+  pypi_token: (t) => t.includes('pypi-AgE'),
+  databricks_token: (t) => t.includes('dapi'),
+  vault_token: (t) => t.includes('hvs.') || t.includes('hvb.'),
+  nvidia_nim_key: (t) => t.includes('nvapi-'),
+  runcrate_key: (t) => t.includes('rc_live_'),
+  groq_key: (t) => t.includes('gsk_'),
+  xai_key: (t) => t.includes('xai-'),
+  perplexity_key: (t) => t.includes('pplx-'),
+  supabase_token: (t) => t.includes('sbp_'),
+  sentry_token: (t) => t.includes('sntry'),
+  grafana_token: (t) => t.includes('glsa_') || t.includes('glc_'),
+  postman_key: (t) => t.includes('PMAK-'),
+  pulumi_token: (t) => t.includes('pul-'),
+  doppler_token: (t) => t.includes('dp.pt.'),
+  heroku_key: (t) => t.includes('HRKU-AA'),
+  atlassian_token: (t) => t.includes('ATATT3'),
+  slack_webhook: (t) => PREFILTER_SLACK_WEBHOOK.test(t),
+  discord_webhook: (t) => PREFILTER_DISCORD_WEBHOOK.test(t),
+  claude_mem_key: (t) => t.includes('cmem_') || t.includes('cm_pro_'),
+  generic_password: (t) => PREFILTER_GENERIC_PASSWORD.test(t),
+  generic_token: (t) => PREFILTER_GENERIC_TOKEN.test(t),
+  bearer_token: (t) => PREFILTER_AUTHORIZATION.test(t) && PREFILTER_BEARER.test(t),
+  basic_auth: (t) => PREFILTER_AUTHORIZATION.test(t) && PREFILTER_BASIC.test(t),
+};
 
 export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // A `Cookie`/`Set-Cookie` header value is a session credential whatever the
@@ -296,12 +365,88 @@ export const GENERIC_REDACTION_PATTERNS: RedactionPattern[] = [
   { name: 'basic_auth',       regex: genericBuiltinRegex(`(?<=\\bAuthorization${OPTIONAL_QUOTE}${BOUNDED_SPACE}:${BOUNDED_SPACE}${OPTIONAL_QUOTE}Basic${BOUNDED_SPACE})`) },
 ];
 
-// Measured in UTF-16 code units (string.length). Bounds the regex work per
-// field. Redaction fails closed: a field over the cap is replaced whole by an
-// oversize marker rather than stored unscanned (see the "Limits" section of
-// docs/public/usage/auto-redaction.mdx).
+const BUILTIN_COMPILED_PATTERNS: CompiledRedactionPattern[] = BUILTIN_REDACTION_PATTERNS.map((pattern) => ({
+  ...pattern,
+  prefilter: REDACTION_PREFILTERS[pattern.name],
+}));
+
+const GENERIC_COMPILED_PATTERNS: CompiledRedactionPattern[] = GENERIC_REDACTION_PATTERNS.map((pattern) => ({
+  ...pattern,
+  prefilter: REDACTION_PREFILTERS[pattern.name],
+}));
+
+// Commands that print a credential as a bare value with no key name, so no
+// text pattern above can see it: the output of `gh auth token` is just the
+// token. When a captured shell command matches, the whole tool response is
+// replaced by CREDENTIAL_READER_MARKER (see redactCredentialReaderResponse).
+// SEGMENT stays inside one command (`[^|;&\n]`) and is capped, so a long
+// command line cannot make the scan expensive.
+export const CREDENTIAL_READER_PATTERN_NAME = 'credential_reader_output';
+export const CREDENTIAL_READER_MARKER = `<redacted type='${CREDENTIAL_READER_PATTERN_NAME}'/>`;
+const SEGMENT = String.raw`[^|;&\n]{0,500}`;
+const GAP = String.raw`[ \t]+`;
+// Options before the subcommand, each with an optional value: `op --account work read`.
+// At most 20, more than any of these programs has: without a limit, a line that
+// repeats the program name rescans the rest each time (0.8 s for 120 KB).
+const OPTIONS = String.raw`(?:${GAP}-[^\s|;&]+(?:${GAP}[^\s|;&-][^\s|;&]*)?){0,20}`;
+/** `program` run by name or path, in any letter case (Windows ignores case), then `rest`. */
+function reader(program: string, rest: string): RegExp {
+  return new RegExp(String.raw`(?<![\w.-])${program}(?:\.exe)?${rest}`, 'i');
+}
+const CREDENTIAL_READER_COMMANDS: RegExp[] = [
+  // `-w` prints only the password, `-g` prints it to stderr.
+  reader('security', String.raw`${OPTIONS}${GAP}find-(?:generic|internet)-password\b(?=${SEGMENT}\s-[a-z]*[wg]\b)`),
+  reader('gh', String.raw`${OPTIONS}${GAP}auth${GAP}token\b`),
+  reader('aws', String.raw`\s${SEGMENT}\bsecretsmanager${GAP}get-secret-value\b`),
+  reader('aws', String.raw`\s${SEGMENT}\bssm${GAP}get-parameters?(?:-by-path)?\b(?=${SEGMENT}--with-decryption\b)`),
+  reader('op', String.raw`${OPTIONS}${GAP}read\b`),
+  reader('vault', String.raw`${OPTIONS}${GAP}(?:read|kv${OPTIONS}${GAP}get)\b`),
+  reader('kubectl', String.raw`\s${SEGMENT}\bget\s${SEGMENT}(?<![\w-])secrets?(?![\w-])`),
+  reader('pass', String.raw`${GAP}show\b`),
+];
+
+/** True when the shell command prints a credential that no text pattern can recognize. */
+export function isCredentialReaderCommand(command: string): boolean {
+  // A continued line (`\` in Bash, a backtick in PowerShell, `^` in cmd) is one command.
+  const line = command.replace(/[\\`^]\r?\n/g, ' ');
+  // Quotes can hold a command (`sh -c "gh auth token"`) or one value with
+  // spaces (`op --account "My Team" read`), so both readings are checked.
+  const quotedAsCommand = line.replace(/["']/g, '');
+  const quotedAsValue = line.replace(/"([^"]*)"|'([^']*)'/g, (_, a, b) => (a ?? b).replace(/[\s|;&]/g, '_'));
+  return CREDENTIAL_READER_COMMANDS.some((pattern) => pattern.test(quotedAsCommand) || pattern.test(quotedAsValue));
+}
+
+/**
+ * The marker standing in for the whole response of a credential-reader
+ * command, or null when the command is not one, redaction is off, or the
+ * `credential_reader_output` built-in is disabled by name.
+ */
+export function redactCredentialReaderResponse(command: string, config: RedactionConfig): string | null {
+  if (!config.enabled || config.disabledBuiltinPatterns?.includes(CREDENTIAL_READER_PATTERN_NAME)) return null;
+  return isCredentialReaderCommand(command) ? CREDENTIAL_READER_MARKER : null;
+}
+
+// Measured in UTF-16 code units (string.length). Bounds the text one regex pass
+// sees: a longer field is scanned in overlapping windows of this size (see the
+// "Limits" section of docs/public/usage/auto-redaction.mdx).
 const MAX_INPUT_CHARS = 1024 * 1024;
-export const OVERSIZE_MARKER = "<redacted type='oversize'/>";
+
+// How far each window reaches back into the one before it. Far longer than any
+// fixed-length built-in match (the longest is the 400-character Grafana Cloud
+// token), so a secret cut by one window's end is whole in the next.
+const OVERLAP_CHARS = 64 * 1024;
+
+// Room for the key name or URL a lookbehind needs before a match. The
+// built-ins' key names and spacing stay under about 100 characters.
+const MATCH_CONTEXT_CHARS = 1024;
+
+/** One match in an oversize field. A lower priority wins the marker name on overlap. */
+interface MatchSpan {
+  start: number;
+  end: number;
+  name: string;
+  priority: number;
+}
 
 // redactSensitive runs once per captured field (the tag-stripping choke
 // point) and once per string in a structured payload, so custom patterns are
@@ -334,23 +479,9 @@ function compileCustomPattern(name: string, source: string): RegExp | null {
   return compiled;
 }
 
-export function redactSensitive(input: string, config: RedactionConfig): RedactionResult {
-  if (!config.enabled || input.length === 0) {
-    return { redacted: input, counts: {}, oversize: false };
-  }
-
-  if (input.length > MAX_INPUT_CHARS) {
-    logger.warn('REDACT', 'field exceeds the 1M-char redaction cap; replaced by an oversize marker', undefined, {
-      inputLength: input.length,
-    });
-    return { redacted: OVERSIZE_MARKER, counts: { oversize: 1 }, oversize: true };
-  }
-
-  const disabled = new Set(config.disabledBuiltinPatterns ?? []);
-  const counts: Record<string, number> = {};
-  let working = input;
-
-  const compiledCustom: RedactionPattern[] = [];
+/** The patterns this configuration runs, in order: custom, vendor built-ins, then generic. */
+function activePatterns(config: RedactionConfig): CompiledRedactionPattern[] {
+  const patterns: CompiledRedactionPattern[] = [];
   for (const cp of config.customPatterns ?? []) {
     if (!cp.name || cp.name.length === 0) {
       warnCustomPatternOnce(`nameless\0${cp.regex}`, () =>
@@ -358,31 +489,124 @@ export function redactSensitive(input: string, config: RedactionConfig): Redacti
       continue;
     }
     const regex = compileCustomPattern(cp.name, cp.regex);
-    if (regex) compiledCustom.push({ name: cp.name, regex });
+    if (regex) patterns.push({ name: cp.name, regex });
+  }
+  patterns.push(...BUILTIN_COMPILED_PATTERNS);
+  if (config.genericEnabled) patterns.push(...GENERIC_COMPILED_PATTERNS);
+  const disabled = new Set(config.disabledBuiltinPatterns ?? []);
+  return disabled.size > 0 ? patterns.filter((pattern) => !disabled.has(pattern.name)) : patterns;
+}
+
+export function redactSensitive(input: string, config: RedactionConfig): RedactionResult {
+  if (!config.enabled || input.length === 0) {
+    return { redacted: input, counts: {}, oversize: false };
   }
 
-  const allPatterns: RedactionPattern[] = [
-    ...compiledCustom,
-    ...BUILTIN_REDACTION_PATTERNS,
-    ...(config.genericEnabled ? GENERIC_REDACTION_PATTERNS : []),
-  ];
+  const patterns = activePatterns(config);
+  const oversize = input.length > MAX_INPUT_CHARS;
+  const counts: Record<string, number> = {};
+  const marker = (name: string): string => {
+    counts[name] = (counts[name] ?? 0) + 1;
+    return `<redacted type='${name}'/>`;
+  };
 
   // Every match is redacted: there is no match cap, so a field with many
   // secrets never lets the tail through.
-  for (const pattern of allPatterns) {
-    if (disabled.has(pattern.name)) continue;
-    pattern.regex.lastIndex = 0;
-    working = working.replace(pattern.regex, () => {
-      counts[pattern.name] = (counts[pattern.name] ?? 0) + 1;
-      return `<redacted type='${pattern.name}'/>`;
-    });
+  let redacted = input;
+  if (oversize) {
+    redacted = replaceSpans(input, collectOversizeSpans(input, patterns), marker);
+  } else {
+    for (const pattern of patterns) {
+      if (pattern.prefilter && !pattern.prefilter(redacted)) continue;
+      pattern.regex.lastIndex = 0;
+      redacted = redacted.replace(pattern.regex, () => marker(pattern.name));
+    }
   }
 
   if (config.logMatches && Object.keys(counts).length > 0) {
     logger.debug('REDACT', 'patterns matched', undefined, { counts });
   }
 
-  return { redacted: working, counts, oversize: false };
+  return { redacted, counts, oversize };
+}
+
+/**
+ * Every match in a field over the cap, at its position in the whole field.
+ * Nothing is written until all windows are scanned, so no window edge can cut a
+ * secret in two.
+ */
+function collectOversizeSpans(input: string, patterns: readonly CompiledRedactionPattern[]): MatchSpan[] {
+  const spans: MatchSpan[] = [];
+  const pemPriority = patterns.findIndex((pattern) => pattern.name === 'private_key_pem');
+  if (pemPriority !== -1) spans.push(...findPemSpans(input, pemPriority));
+
+  const step = MAX_INPUT_CHARS - OVERLAP_CHARS;
+  for (let offset = 0; ; offset += step) {
+    const windowText = input.slice(offset, offset + MAX_INPUT_CHARS);
+    const isLastWindow = offset + MAX_INPUT_CHARS >= input.length;
+    patterns.forEach((pattern, priority) => {
+      if (pattern.prefilter && !pattern.prefilter(windowText)) return;
+      // matchAll copies the regex and steps past empty matches by itself.
+      for (const match of windowText.matchAll(pattern.regex)) {
+        if (match[0].length === 0) continue;
+        const start = offset + match.index;
+        let end = start + match[0].length;
+        // A match cut by the window's end that is too long for the next window
+        // to see whole (a giant cookie header). Fail closed: take the rest of
+        // its line.
+        if (!isLastWindow && match.index + match[0].length === windowText.length && match.index < step + MATCH_CONTEXT_CHARS) {
+          const lineEnd = input.indexOf('\n', end);
+          end = lineEnd === -1 ? input.length : lineEnd;
+        }
+        spans.push({ start, end, name: pattern.name, priority });
+      }
+    });
+    if (isLastWindow) return spans;
+  }
+}
+
+/**
+ * Private-key blocks in an oversize field, which can be longer than a window.
+ * A header with no END redacts to the end of the field.
+ */
+function findPemSpans(input: string, priority: number): MatchSpan[] {
+  const spans: MatchSpan[] = [];
+  const label = '(?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----';
+  const header = new RegExp(`-----BEGIN ${label}`, 'g');
+  const footer = new RegExp(`-----END ${label}`, 'g');
+  for (let begin = header.exec(input); begin; begin = header.exec(input)) {
+    footer.lastIndex = header.lastIndex;
+    const end = footer.exec(input) ? footer.lastIndex : input.length;
+    spans.push({ start: begin.index, end, name: 'private_key_pem', priority });
+    header.lastIndex = end;
+  }
+  return spans;
+}
+
+/** Write one marker per group of overlapping spans, keeping the text between them. */
+function replaceSpans(input: string, spans: MatchSpan[], marker: (name: string) => string): string {
+  spans.sort((a, b) => a.start - b.start);
+  const merged: MatchSpan[] = [];
+  for (const span of spans) {
+    const last = merged[merged.length - 1];
+    if (!last || span.start >= last.end) {
+      merged.push({ ...span });
+      continue;
+    }
+    last.end = Math.max(last.end, span.end);
+    if (span.priority < last.priority) {
+      last.name = span.name;
+      last.priority = span.priority;
+    }
+  }
+  const parts: string[] = [];
+  let cursor = 0;
+  for (const span of merged) {
+    parts.push(input.slice(cursor, span.start), marker(span.name));
+    cursor = span.end;
+  }
+  parts.push(input.slice(cursor));
+  return parts.join('');
 }
 
 /**
@@ -430,8 +654,8 @@ function safeParseCustomPatterns(raw: unknown): { name: string; regex: string }[
 export function loadRedactionConfig(settings: Partial<RedactionSettings>): RedactionConfig {
   // Defensive: every field is read with a `?? ''` fallback so a settings
   // file written before Task 6 registered the defaults (or hand-edited to
-  // drop a key) cannot crash the worker. `enabled` defaults to false, which
-  // is also the documented user-facing default.
+  // drop a key) cannot crash the worker. The shipped default (on) comes from
+  // SettingsDefaultsManager, which fills a missing key before this runs.
   return {
     enabled: settings.CLAUDE_MEM_REDACT_ENABLED === 'true',
     disabledBuiltinPatterns: (settings.CLAUDE_MEM_REDACT_DISABLED_BUILTINS ?? '')
@@ -484,11 +708,10 @@ function isUnreadableSettings(text: string | null): text is string {
 
 /**
  * A settings.json that does not parse makes every reader fall back to the
- * defaults, and the default is redaction off. When the user had asked for
- * redaction (the last configuration that loaded, or the broken file's own
- * text), keep redacting instead: with that last configuration, or the
- * built-in patterns. An explicit CLAUDE_MEM_REDACT_ENABLED=false in the
- * environment still wins.
+ * defaults, which redact with the built-in patterns only. When the user had
+ * asked for redaction (the last configuration that loaded, or the broken
+ * file's own text), keep that last configuration, custom patterns included.
+ * An explicit CLAUDE_MEM_REDACT_ENABLED=false in the environment still wins.
  */
 function configForUnreadableSettings(settingsPath: string, text: string, loaded: RedactionConfig): RedactionConfig {
   if (process.env.CLAUDE_MEM_REDACT_ENABLED === 'false') return loaded;
@@ -515,7 +738,7 @@ export function getRedactionConfig(settingsPath: string = USER_SETTINGS_PATH): R
   // multi-tenant deployments have them.
   const settings = SettingsDefaultsManager.loadFromFile(settingsPath);
   const loaded = loadRedactionConfig(settings as unknown as Partial<RedactionSettings>);
-  const text = loaded.enabled ? null : readSettingsText(settingsPath);
+  const text = readSettingsText(settingsPath);
   if (isUnreadableSettings(text)) {
     cachedConfig = configForUnreadableSettings(settingsPath, text, loaded);
   } else {
@@ -529,6 +752,12 @@ export function getRedactionConfig(settingsPath: string = USER_SETTINGS_PATH): R
 /** A log line with every recognized secret replaced, while redaction is on. */
 export function redactForLog(text: string): string {
   return redactSensitive(text, getRedactionConfig()).redacted;
+}
+
+/** The start of `text` for a log line. Redacted before the cut, so a secret that crosses it is still recognized. */
+export function redactedLogPreview(text: string, maxCharacters: number): string {
+  const safeText = redactForLog(text);
+  return safeText.length > maxCharacters ? `${safeText.substring(0, maxCharacters)}...` : safeText;
 }
 
 // A structured payload holds the key and the value apart

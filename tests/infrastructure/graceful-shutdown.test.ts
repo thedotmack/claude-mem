@@ -84,7 +84,7 @@ describe('GracefulShutdown', () => {
     // getSupervisor().stop() which runs runShutdownCascade against
     // paths.supervisorRegistry() — since the Phase 6 data-dir isolation
     // above, that registry resolves into a temp dir (empty), so the cascade
-    // no longer SIGTERMs the developer's real worker/chroma-mcp or waits on
+    // no longer SIGTERMs the developer's real worker or waits on
     // their exit. The historic 5s overrun came from the test exercising the
     // REAL ~/.claude-mem/supervisor.json before isolation.
     it('should call shutdown steps in correct order', async () => {
@@ -118,11 +118,6 @@ describe('GracefulShutdown', () => {
         })
       };
 
-      const mockChromaMcpManager = {
-        stop: mock(async () => {
-          callOrder.push('chromaMcpManager.stop');
-        })
-      };
 
       const mockContextReader: CloseableClient = {
         close: mock(async () => { callOrder.push('contextReader.close'); })
@@ -137,7 +132,6 @@ describe('GracefulShutdown', () => {
         mcpClient: mockMcpClient,
         dbManager: mockDbManager,
         contextReader: mockContextReader,
-        chromaMcpManager: mockChromaMcpManager
       };
 
       await performGracefulShutdown(config);
@@ -147,7 +141,6 @@ describe('GracefulShutdown', () => {
         'closeAllConnections',
         'sessionManager.shutdownAll',
         'mcpClient.close',
-        'chromaMcpManager.stop',
         'contextReader.close',
         'dbManager.close',
       ]);
@@ -175,7 +168,6 @@ describe('GracefulShutdown', () => {
           },
           sessionManager: { shutdownAll: mock(async () => { callOrder.push('sessionManager.shutdownAll'); }) },
           mcpClient: { close: mock(async () => { callOrder.push('mcpClient.close'); }) },
-          chromaMcpManager: { stop: mock(async () => { callOrder.push('chromaMcpManager.stop'); }) },
           dbManager: { close: mock(async () => { callOrder.push('dbManager.close'); }) },
         });
         await new Promise(resolve => setImmediate(resolve));
@@ -186,7 +178,6 @@ describe('GracefulShutdown', () => {
           'waiting for the stopped commands',
           'sessionManager.shutdownAll',
           'mcpClient.close',
-          'chromaMcpManager.stop',
           'dbManager.close',
         ]);
 
@@ -237,7 +228,7 @@ describe('GracefulShutdown', () => {
     it('resolves on ERR_SERVER_NOT_RUNNING from server.close and still runs every remaining step (#3380)', async () => {
       // Node's http.Server.close(cb) reports ERR_SERVER_NOT_RUNNING when the
       // handle is not listening. An already-closed server is the desired end
-      // state — teardown (session drain, MCP close, chroma stop, db close,
+      // state — teardown (session drain, MCP close, db close,
       // supervisor stop) must still run.
       const mockServer = {
         closeAllConnections: mock(() => {}),
@@ -255,9 +246,6 @@ describe('GracefulShutdown', () => {
       const mockDbManager: CloseableDatabase = {
         close: mock(async () => {})
       };
-      const mockChromaMcpManager = {
-        stop: mock(async () => {})
-      };
 
       // Same module instance performGracefulShutdown uses — the spy calls
       // through to the real (no-op against the temp registry) cascade.
@@ -269,14 +257,12 @@ describe('GracefulShutdown', () => {
           sessionManager: mockSessionManager,
           mcpClient: mockMcpClient,
           dbManager: mockDbManager,
-          chromaMcpManager: mockChromaMcpManager
         };
 
         await expect(performGracefulShutdown(config)).resolves.toBeUndefined();
 
         expect(mockSessionManager.shutdownAll).toHaveBeenCalledTimes(1);
         expect(mockMcpClient.close).toHaveBeenCalledTimes(1);
-        expect(mockChromaMcpManager.stop).toHaveBeenCalledTimes(1);
         expect(mockDbManager.close).toHaveBeenCalledTimes(1);
         expect(supervisorStopSpy).toHaveBeenCalledTimes(1);
       } finally {

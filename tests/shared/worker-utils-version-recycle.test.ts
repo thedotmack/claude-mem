@@ -4,6 +4,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import * as realInfrastructure from '../../src/services/infrastructure/index.js';
 import * as realSupervisor from '../../src/supervisor/index.js';
+import * as processTree from '../../src/shared/kill-process-tree.js';
 import * as realProcessManager from '../../src/services/infrastructure/ProcessManager.js';
 import * as realHealthMonitor from '../../src/services/infrastructure/HealthMonitor.js';
 
@@ -135,6 +136,7 @@ describe('ensureWorkerRunning — stale-worker recycle on version mismatch', () 
   let scriptPath: string;
   let tempDataDir: string;
   let killSpy: ReturnType<typeof spyOn>;
+  let killTreeSpy: ReturnType<typeof spyOn>;
   let killCalls: Array<{ pid: number; signal: string | number | undefined }>;
   let killError: NodeJS.ErrnoException | null;
 
@@ -164,9 +166,19 @@ describe('ensureWorkerRunning — stale-worker recycle on version mismatch', () 
       if (killError !== null) throw killError;
       return true;
     }) as typeof process.kill);
+    // STALE_PID is a fixture, not a process this test owns. The real tree kill
+    // runs `taskkill /T /F` on Windows, which the process.kill spy cannot see.
+    killTreeSpy = spyOn(processTree, 'killProcessTree').mockImplementation(async (pid, options) => {
+      try {
+        process.kill(pid, options?.signalMode === 'immediate' ? 'SIGKILL' : 'SIGTERM');
+      } catch {
+        // Like the real one, treat an already exited process as killed.
+      }
+    });
   });
 
   afterEach(() => {
+    killTreeSpy.mockRestore();
     killSpy.mockRestore();
     global.fetch = originalFetch;
     if (originalDataDir === undefined) {
@@ -297,6 +309,26 @@ describe('ensureWorkerRunning — stale-worker recycle on version mismatch', () 
 
     expect(result).toBe(true);
     expect(spawnCalls.length).toBe(1);
+  });
+
+  it('sends session init once when a redundant post-ready health read would exhaust the hook budget', async () => {
+    versionMatchResult = { matches: true, pluginVersion: PLUGIN_VERSION, workerVersion: PLUGIN_VERSION };
+    const workerUtils = await importWorkerUtilsFresh();
+    const serve = global.fetch;
+    let healthReads = 0;
+    global.fetch = mock((url: string | URL | Request, init?: RequestInit) => {
+      if (String(url).endsWith('/api/health') && ++healthReads > 1) {
+        return new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('late diagnostic')));
+        });
+      }
+      return serve(url, init);
+    }) as unknown as typeof fetch;
+    const result = await workerUtils.executeWithWorkerFallback('/api/sessions/init', 'POST', {}, { timeoutMs: 400 });
+    expect(workerUtils.isWorkerFallback(result)).toBe(false);
+    expect(fetchLog.filter(r => r.url.endsWith('/api/sessions/init') && r.method === 'POST')).toHaveLength(1);
+    expect(versionMatchCalls).toHaveLength(1);
+    expect(spawnCalls).toHaveLength(0);
   });
 
   it('spends the caller budget on the version probe, not the standalone health timeout (#3434)', async () => {

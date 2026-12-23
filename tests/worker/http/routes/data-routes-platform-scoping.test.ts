@@ -94,7 +94,7 @@ describe('DataRoutes platform-scoped hydration', () => {
     store = new SessionStore(':memory:');
     routes = new DataRoutes(
       {} as any,
-      { getSessionStore: () => store, getChromaSync: () => null } as any,
+      { getSessionStore: () => store } as any,
       {} as any,
       {} as any,
       {} as any,

@@ -1,5 +1,6 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs';
-import { execFile, spawnSync } from 'child_process';
+import { execFile, spawn, spawnSync } from 'child_process';
+import { commandInvocation, type CommandInvocation } from '../../shared/spawn.js';
 import { createHash } from 'crypto';
 import { createRequire } from 'module';
 import { dirname, join } from 'path';
@@ -95,8 +96,7 @@ function isBunInstalled(): boolean {
   return getBunPath() !== null;
 }
 
-export function getBunVersion(): string | null {
-  const bunPath = getBunPath();
+export function getBunVersion(bunPath = getBunPath()): string | null {
   if (!bunPath) return null;
 
   try {
@@ -117,8 +117,7 @@ function isUvInstalled(): boolean {
   return getUvPath() !== null;
 }
 
-export function getUvVersion(): string | null {
-  const uvPath = getUvPath();
+export function getUvVersion(uvPath = getUvPath()): string | null {
   if (!uvPath) return null;
 
   try {
@@ -245,11 +244,64 @@ export function parseRuntimeChecksum(checksums: string, assetName: string): stri
   return matches[0];
 }
 
-async function downloadRuntimeAsset(url: string, timeoutMs: number): Promise<Buffer> {
-  const signal = timeoutMs === 0 ? undefined : AbortSignal.timeout(timeoutMs);
-  const response = await fetch(url, { signal, redirect: 'follow' });
-  if (!response.ok) throw new Error(`GET ${url} answered HTTP ${response.status}`);
-  return Buffer.from(await response.arrayBuffer());
+type RuntimeFailureStage =
+  | 'runtime_checksum_download'
+  | 'runtime_asset_download'
+  | 'runtime_checksum_invalid'
+  | 'runtime_integrity'
+  | 'runtime_archive'
+  | 'runtime_filesystem'
+  | 'runtime_unrunnable'
+  | 'runtime_discovery';
+
+class RuntimeProvisionError extends Error {
+  constructor(readonly stage: RuntimeFailureStage, cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = 'RuntimeProvisionError';
+  }
+}
+
+/** Only return installer-owned bounded labels; never forward paths or stderr. */
+export function runtimeFailureStage(error: unknown): RuntimeFailureStage | undefined {
+  let current = error;
+  for (let depth = 0; depth < 5 && current instanceof Error; depth++) {
+    if (current instanceof RuntimeProvisionError) return current.stage;
+    current = current.cause;
+  }
+  return undefined;
+}
+
+function runtimeStage<T>(stage: RuntimeFailureStage, action: () => T): T {
+  try { return action(); }
+  catch (error) {
+    if (error instanceof RuntimeProvisionError) throw error;
+    throw new RuntimeProvisionError(stage, error);
+  }
+}
+
+/** One retry on transient server/network failures, within one shared deadline.
+ * Never retry or bypass integrity verification, permanent HTTP or TLS errors. */
+export async function downloadRuntimeAsset(url: string, timeoutMs: number): Promise<Buffer> {
+  const deadline = timeoutMs === 0 ? undefined : Date.now() + timeoutMs;
+  for (let attempt = 0; ; attempt++) {
+    const remaining = deadline === undefined ? 0 : deadline - Date.now();
+    if (deadline !== undefined && remaining <= 0) throw new Error('Runtime asset download timed out');
+    const signal = deadline === undefined ? undefined : AbortSignal.timeout(remaining);
+    try {
+      const response = await fetch(url, { signal, redirect: 'follow' });
+      if (!response.ok) {
+        const transient = [500, 502, 503, 504].includes(response.status);
+        await response.body?.cancel().catch(() => {});
+        if (attempt === 0 && transient && !response.headers.has('retry-after') && !signal?.aborted) continue;
+        throw new Error(`GET ${url} answered HTTP ${response.status}`);
+      }
+      return Buffer.from(await response.arrayBuffer());
+    } catch (error) {
+      const code = (error as { cause?: { code?: string } })?.cause?.code;
+      if (attempt === 0 && ['ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EAI_AGAIN', 'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT'].includes(code ?? '') && !signal?.aborted) continue;
+      throw error;
+    }
+  }
 }
 
 /** Read selected regular files only; archive paths are never used as disk paths. */
@@ -365,42 +417,51 @@ export async function installRuntimeRelease(
     : [assetName];
   const baseUrl = `https://github.com/${tool === 'bun' ? 'oven-sh/bun' : 'astral-sh/uv'}/releases/latest/download`;
   const deadline = INSTALL_TIMEOUT_MS === 0 ? undefined : Date.now() + INSTALL_TIMEOUT_MS;
-  const download = (name: string): Promise<Buffer> => {
-    const remainingMs = deadline === undefined ? 0 : deadline - Date.now();
-    if (deadline !== undefined && remainingMs <= 0) throw new Error(`${tool} release download timed out`);
-    return downloadReleaseAsset(`${baseUrl}/${name}`, remainingMs);
+  const download = async (name: string, stage: RuntimeFailureStage): Promise<Buffer> => {
+    try {
+      const remainingMs = deadline === undefined ? 0 : deadline - Date.now();
+      if (deadline !== undefined && remainingMs <= 0) throw new Error(`${tool} release download timed out`);
+      return await downloadReleaseAsset(`${baseUrl}/${name}`, remainingMs);
+    } catch (error) { throw new RuntimeProvisionError(stage, error); }
   };
-  const checksums = (await download(tool === 'bun' ? 'SHASUMS256.txt' : `${assetName}.sha256`)).toString('utf8');
+  const checksums = (await download(tool === 'bun' ? 'SHASUMS256.txt' : `${assetName}.sha256`, 'runtime_checksum_download')).toString('utf8');
   const suffix = platform === 'win32' ? '.exe' : '';
   const binaries = tool === 'bun' ? [`bun${suffix}`] : [`uv${suffix}`, `uvx${suffix}`];
   const notRunnable: string[] = [];
   for (const name of assetNames) {
-    const expected = parseRuntimeChecksum(checksums, name);
+    const expected = runtimeStage('runtime_checksum_invalid', () => parseRuntimeChecksum(checksums, name));
     // Downloads stay in memory, so a failed request or verification leaves no partial file.
-    const archive = await download(name);
+    const archive = await download(name, 'runtime_asset_download');
     const actual = createHash('sha256').update(archive).digest('hex');
     if (actual !== expected) {
-      throw new Error(`${name} has SHA-256 ${actual}, not the vendor's ${expected}; it was not opened`);
+      throw new RuntimeProvisionError('runtime_integrity', new Error(`${name} has SHA-256 ${actual}, not the vendor's ${expected}; it was not opened`));
     }
-    const extracted = runtimeExecutables(archive, name, binaries);
+    const extracted = runtimeStage('runtime_archive', () => runtimeExecutables(archive, name, binaries));
     const binDir = dirname(executablePath);
-    mkdirSync(binDir, { recursive: true });
-    const stagingDir = mkdtempSync(join(binDir, '.runtime-'));
+    const stagingDir = runtimeStage('runtime_filesystem', () => {
+      mkdirSync(binDir, { recursive: true });
+      return mkdtempSync(join(binDir, '.runtime-'));
+    });
     try {
       for (const [binary, bytes] of extracted) {
         const staged = join(stagingDir, binary);
-        writeFileSync(staged, bytes);
-        if (platform !== 'win32') chmodSync(staged, 0o755);
+        runtimeStage('runtime_filesystem', () => {
+          writeFileSync(staged, bytes);
+          if (platform !== 'win32') chmodSync(staged, 0o755);
+        });
       }
       // A build this CPU can't run must never replace a working binary.
-      if (!(await probeExecutable(join(stagingDir, binaries[0])))) {
+      let runnable: boolean;
+      try { runnable = await probeExecutable(join(stagingDir, binaries[0])); }
+      catch (error) { throw new RuntimeProvisionError('runtime_unrunnable', error); }
+      if (!runnable) {
         notRunnable.push(name);
         continue;
       }
       // Install the primary executable last, after its optional companion.
       for (const binary of [...binaries].reverse()) {
         if (extracted.has(binary)) {
-          renameSync(join(stagingDir, binary), binary === binaries[0] ? executablePath : join(binDir, binary));
+          runtimeStage('runtime_filesystem', () => renameSync(join(stagingDir, binary), binary === binaries[0] ? executablePath : join(binDir, binary)));
         }
       }
       return;
@@ -408,9 +469,9 @@ export async function installRuntimeRelease(
       rmSync(stagingDir, { recursive: true, force: true });
     }
   }
-  throw new Error(
+  throw new RuntimeProvisionError('runtime_unrunnable', new Error(
     `${notRunnable.join(' and ')} verified but \`${binaries[0]} --version\` did not run on this machine; nothing was installed`,
-  );
+  ));
 }
 
 /** Install verified Bun binaries, then confirm the binary is resolvable. */
@@ -418,9 +479,9 @@ async function runBunInstaller(): Promise<void> {
   await installRuntimeRelease('bun', bunCommonPaths()[0]);
 
   if (!isBunInstalled()) {
-    throw new Error(
+    throw new RuntimeProvisionError('runtime_discovery', new Error(
       'Bun installation completed but binary not found. Please restart your terminal and try again.',
-    );
+    ));
   }
 }
 
@@ -435,6 +496,7 @@ async function installBun(): Promise<void> {
     throw new Error(
       `Failed to install Bun. Please install manually:\n${manualInstructions}\nThen restart your terminal and try again.\n` +
         `Underlying error: ${describeExecError(err)}`,
+      { cause: err },
     );
   }
 }
@@ -444,9 +506,9 @@ async function runUvInstaller(): Promise<void> {
   await installRuntimeRelease('uv', uvCommonPaths()[0]);
 
   if (!isUvInstalled()) {
-    throw new Error(
+    throw new RuntimeProvisionError('runtime_discovery', new Error(
       'uv installation completed but binary not found. Please restart your terminal and try again.',
-    );
+    ));
   }
 }
 
@@ -461,6 +523,7 @@ async function installUv(): Promise<void> {
     throw new Error(
       `Failed to install uv. Please install manually:\n${manualInstructions}\nThen restart your terminal and try again.\n` +
         `Underlying error: ${describeExecError(err)}`,
+      { cause: err },
     );
   }
 }
@@ -569,24 +632,24 @@ export async function ensureBun(summary?: InstallSummary): Promise<{ bunPath: st
   }
 
   let bunPath = getBunPath();
-  if (!bunPath) {
+  if (!bunPath && !IS_WINDOWS) {
     bunPath = bunCommonPaths().find(existsSync) ?? null;
   }
   if (!bunPath) {
     installerError(ErrorSeverity.ABORT, {
       component: 'bun-install',
       phase: 'setup-runtime',
-      cause: new Error('Bun executable not found after auto-install attempt'),
+      cause: new RuntimeProvisionError('runtime_discovery', new Error('Bun executable not found after auto-install attempt')),
       remediation: platformBunRemediation(),
     }, sum);
     throw new Error('unreachable'); // installerError(ABORT) always throws
   }
 
-  let version = getBunVersion();
+  let version = getBunVersion(bunPath);
   if (!version) {
     // A fresh binary sometimes needs a moment before --version responds.
     await new Promise((r) => setTimeout(r, 1000));
-    version = getBunVersion();
+    version = getBunVersion(bunPath);
   }
   if (!version) {
     installerError(ErrorSeverity.WARN_CONTINUE, {
@@ -638,7 +701,7 @@ export async function ensureUv(
   }
 
   let uvPath = getUvPath();
-  if (!uvPath) {
+  if (!uvPath && !IS_WINDOWS) {
     // Re-probe the known uv bin dirs directly — PATH may not yet include
     // ~/.local/bin in the current shell even though the install just wrote the
     // binary there.
@@ -656,16 +719,16 @@ export async function ensureUv(
     installerError(ErrorSeverity.ABORT, {
       component: 'uv-install',
       phase: 'setup-runtime',
-      cause: new Error('uv binary not found after auto-install attempt'),
+      cause: new RuntimeProvisionError('runtime_discovery', new Error('uv binary not found after auto-install attempt')),
       remediation: platformUvRemediation(),
     }, sum);
     throw new Error('unreachable'); // installerError(ABORT) always throws
   }
 
-  let version = getUvVersion();
+  let version = getUvVersion(uvPath);
   if (!version) {
     await new Promise((r) => setTimeout(r, 1000));
-    version = getUvVersion();
+    version = getUvVersion(uvPath);
   }
   if (!version) {
     installerError(ErrorSeverity.WARN_CONTINUE, {
@@ -676,6 +739,82 @@ export async function ensureUv(
     return { uvPath, version: 'unknown' };
   }
   return { uvPath, version };
+}
+
+const BUN_INSTALL_MAX_BUFFER = 16 * 1024 * 1024;
+
+/**
+ * A Windows batch shim is a cmd.exe parent of Bun, not Bun itself. Do not
+ * let execFile's timeout or maxBuffer kill that parent before taskkill can
+ * enumerate its descendants. Wait for the tree kill before reporting failure.
+ */
+function runBunShimInstall(invocation: CommandInvocation, cwd: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(invocation.command, invocation.args, {
+      cwd,
+      windowsVerbatimArguments: true,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    let settled = false;
+    let stopping = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error) reject(Object.assign(error, {
+        stdout: Buffer.concat(stdout).toString(),
+        stderr: Buffer.concat(stderr).toString(),
+      }));
+      else resolve();
+    };
+
+    const stop = (reason: string) => {
+      if (settled || stopping) return;
+      stopping = true;
+      clearTimeout(timer);
+      const cleanup = (error?: Error | null) => {
+        // Only fall back to terminating the wrapper AFTER taskkill completed
+        // or failed. Do not leave inherited output pipes keeping Node alive.
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        finish(new Error(error ? reason + '; Windows process-tree cleanup failed: ' + error.message : reason));
+      };
+      if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) {
+        cleanup(new Error('Windows shim exited before its process tree could be terminated'));
+        return;
+      }
+      const systemRoot = process.env.SystemRoot || process.env.SYSTEMROOT || process.env.windir || 'C:\\Windows';
+      execFile(join(systemRoot, 'System32', 'taskkill.exe'), ['/PID', String(child.pid), '/T', '/F'], {
+        timeout: 5000,
+        windowsHide: true,
+        shell: false,
+      }, cleanup);
+    };
+
+    const collect = (chunks: Buffer[], bytes: number, chunk: Buffer, stream: string): number => {
+      const remaining = BUN_INSTALL_MAX_BUFFER - bytes;
+      if (remaining > 0) chunks.push(chunk.subarray(0, remaining));
+      if (chunk.length > remaining) stop(stream + ' exceeded Bun install maxBuffer');
+      return Math.min(bytes + chunk.length, BUN_INSTALL_MAX_BUFFER);
+    };
+    child.stdout?.on('data', (chunk: Buffer) => { stdoutBytes = collect(stdout, stdoutBytes, chunk, 'stdout'); });
+    child.stderr?.on('data', (chunk: Buffer) => { stderrBytes = collect(stderr, stderrBytes, chunk, 'stderr'); });
+    child.on('error', error => { if (!stopping) finish(error); });
+    child.on('close', (code, signal) => {
+      if (!stopping) finish(code === 0 ? undefined : new Error('Bun install exited with ' + (signal ?? code)));
+    });
+    if (INSTALL_TIMEOUT_MS > 0) {
+      timer = setTimeout(() => stop('Bun install timed out after ' + INSTALL_TIMEOUT_MS + ' ms'), INSTALL_TIMEOUT_MS);
+    }
+  });
 }
 
 /**
@@ -698,14 +837,16 @@ export async function installPluginDependencies(
   // pass --ignore-scripts as belt-and-suspenders and bound it with a timeout.
   // Async execFile (not execFileSync): a blocked event loop freezes the
   // installer's clack spinner for the duration of the install, which reads as a
-  // stall. execFile (not exec) passes bunPath as argv[0] with no shell, so a
-  // resolved path with spaces or shell metacharacters is never parsed.
+  // stall. Native executables still use execFile without a shell; Windows
+  // .cmd/.bat shims need the same cmd-aware invocation as the version probe.
+  const invocation = commandInvocation(bunPath, ['install', '--frozen-lockfile', '--ignore-scripts', ...(options.optional ? [] : ['--filter', 'claude-mem-plugin'])]);
   const runBunInstall = (): Promise<void> =>
     new Promise<void>((resolve, reject) => {
-      execFile(bunPath, ['install', '--frozen-lockfile', '--ignore-scripts', ...(options.optional ? [] : ['--filter', 'claude-mem-plugin'])], {
+      execFile(invocation.command, invocation.args, {
+        windowsVerbatimArguments: invocation.windowsVerbatimArguments,
         cwd: targetDir,
         timeout: INSTALL_TIMEOUT_MS,
-        maxBuffer: 16 * 1024 * 1024,
+        maxBuffer: BUN_INSTALL_MAX_BUFFER,
         ...(IS_WINDOWS ? { windowsHide: true } : {}),
       }, (error, stdout, stderr) =>
         // execFile errors don't carry stdio; attach so describeExecError can report it.
@@ -713,7 +854,7 @@ export async function installPluginDependencies(
     });
 
   try {
-    await runBunInstall();
+    await (invocation.windowsVerbatimArguments ? runBunShimInstall(invocation, targetDir) : runBunInstall());
   } catch (error) {
     const err = error instanceof Error ? error : new Error(String(error));
     throw new Error(`bun install failed in ${targetDir}\n${describeExecError(err)}`);

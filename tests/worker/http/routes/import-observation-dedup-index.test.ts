@@ -35,7 +35,7 @@ describe('restored observations participate in future deduplication', () => {
     store = new SessionStore(':memory:');
     const app = express();
     app.use(express.json());
-    new DataRoutes({} as any, { getSessionStore: () => store, getChromaSync: () => null } as any,
+    new DataRoutes({} as any, { getSessionStore: () => store } as any,
       {} as any, {} as any, {} as any, Date.now()).setupRoutes(app);
     server = app.listen(0, '127.0.0.1');
     await once(server, 'listening');

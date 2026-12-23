@@ -16,7 +16,7 @@ const REPO_ROOT = resolve(import.meta.dir, '..', '..');
 const HOOK_DEFINITIONS_PATH = join(REPO_ROOT, 'plugin', 'hooks', 'codex-hooks.json');
 const LAUNCHER_PATH = '/home/someone/.local/bin/claude-mem';
 const WINDOWS_LAUNCHER_PATH = 'C:\\Users\\some one\\AppData\\Local\\claude-mem\\bin\\claude-mem.exe';
-const CLAUDE_MEM_EVENTS = ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop', 'PostCompact', 'SubagentStart'];
+const CLAUDE_MEM_EVENTS = ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop', 'PostCompact', 'SubagentStart', 'SubagentStop', 'SessionEnd'];
 
 /** What two other tools already wrote: shared events, a matcher, an event claude-mem does not use. */
 function otherToolsHooks() {
@@ -98,7 +98,8 @@ describe('claude-mem hooks in the Codex user hooks.json', () => {
     expect(written.hooks.SessionStart).toHaveLength(3);
     expect(written.hooks.PreToolUse[0]).toEqual(before.PreToolUse[0]);
     expect(written.hooks.PreToolUse).toHaveLength(2);
-    expect(written.hooks.SessionEnd).toEqual(before.SessionEnd);
+    expect(written.hooks.SessionEnd.slice(0, 1)).toEqual(before.SessionEnd);
+    expect(written.hooks.SessionEnd[1].hooks[0].timeout).toBe(1);
     expect(Object.keys(written.hooks).slice(0, 3)).toEqual(['SessionStart', 'PreToolUse', 'SessionEnd']);
     expect(claudeMemCommands(written)).toHaveLength(CLAUDE_MEM_EVENTS.length);
   });
@@ -133,7 +134,7 @@ describe('claude-mem hooks in the Codex user hooks.json', () => {
       { hooks: [{ type: 'command', command: `'${LAUNCHER_PATH}' hook codex summarize`, timeout: 60 }] },
     ];
     // An event claude-mem no longer registers.
-    document.hooks.SessionEnd.push({ hooks: [{ type: 'command', command: `'${LAUNCHER_PATH}' hook codex session-end` }] });
+    document.hooks.PreCompact = [{ hooks: [{ type: 'command', command: `'${LAUNCHER_PATH}' hook codex old-compact` }] }];
     writeFileSync(hooksPath, JSON.stringify(document, null, 2));
 
     register();
@@ -146,7 +147,7 @@ describe('claude-mem hooks in the Codex user hooks.json', () => {
       { hooks: [{ type: 'command', timeout: 60, command: `'${LAUNCHER_PATH}' hook codex summarize` }] },
       { hooks: [{ type: 'command', command: '"$NOTIFY" stop' }] },
     ]);
-    expect(written.hooks.SessionEnd).toEqual(otherToolsHooks().hooks.SessionEnd);
+    expect(written.hooks.PreCompact).toBeUndefined();
   });
 
   it('bundles no hooks in the Codex plugin, so the user-level ones never fire twice', () => {
@@ -292,6 +293,51 @@ describe('doctor: Codex hooks row', () => {
     expect(check()).toBeNull();
   });
 
+  it.each([
+    '[mcp_servers.claude-mem]\ncommand = "claude-mem"',
+    'mcp_servers = { claude-mem = { command = "a" } }',
+    'mcp_servers = { "claude-mem" = { command = "a, enabled = false", args = ["}", ","] } } # inline',
+    '[mcp_servers]\nclaude-mem = { command = "a", enabled = true }',
+    'plugins = { "claude-mem@community" = { enabled = true } }',
+    'mcp_servers.claude-mem = { env = { enabled = false }, command = "a" }',
+    'mcp_servers.claude-mem.command = "claude-mem"',
+    '[mcp_servers]\nclaude-mem.command = "claude-mem"',
+    'mcp_servers . "claude\\u002dmem" . command = "claude-mem" # manual',
+    'plugins."claude-mem@community.example".enabled = true',
+    '[plugins]\n"claude-mem@community".enabled = true',
+    '[mcp_servers . "claude-mem"] # manual',
+    '[plugins."claude-mem@community"]\nenabled = true',
+    '[plugins."claude-mem@claude-mem-local"]',
+  ])('warns about missing global hooks without writing files for %s', config => {
+    writeFileSync(join(codexHome, 'config.toml'), config);
+    const result = check();
+    expect(result?.status).toBe('warn');
+    expect(result?.detail).toContain('Global Codex lifecycle hooks are missing');
+    expect(result?.detail).toContain('`npx claude-mem install --ide codex-cli`');
+    expect(existsSync(hooksPath)).toBe(false);
+    expect(codexHooksCheck({ codexHome, launcherPath: LAUNCHER_PATH })?.detail).toContain('`npx claude-mem install --ide codex-cli`');
+  });
+
+  it.each([
+    '[mcp_servers.claude-mem]\nenabled = false', '[mcp_servers.claude-mem-other]',
+    'mcp_servers.claude-mem = { command = "a", enabled = false }',
+    '[mcp_servers]\nclaude-mem = { command = "a", enabled = false }',
+    'mcp_servers = { claude-mem = { command = "a", enabled = false } }',
+    'mcp_servers = { other = { enabled = true }, "claude-mem" = { args = ["a", "b"], "enabled" = false } }',
+    'plugins = { "claude-mem@community" = { enabled = false } }',
+    'notes = """\nmcp_servers = { claude-mem = { command = "a" } }\n"""',
+    'mcp_servers.claude-mem.enabled = false\nmcp_servers.claude-mem.command = "claude-mem"',
+    '[mcp_servers]\nclaude-mem.command = "claude-mem"\nclaude-mem.enabled = false',
+    'plugins."claude-mem@community".enabled = false',
+    'notes = """\nmcp_servers.claude-mem.command = "claude-mem"\n"""',
+    '# mcp_servers.claude-mem.command = "claude-mem"',
+    '# [mcp_servers.claude-mem]', 'notes = """\n[mcp_servers.claude-mem]\n"""',
+    '[plugins."claude-mem@community"]\nenabled = false',
+  ])('ignores inactive or unrelated TOML for %s', config => {
+    writeFileSync(join(codexHome, 'config.toml'), config);
+    expect(check()).toBeNull();
+  });
+
   it('warns that chats are not captured when the plugin is on but the hooks are not registered', () => {
     enablePlugin();
     writeFileSync(hooksPath, JSON.stringify(otherToolsHooks()));
@@ -300,7 +346,7 @@ describe('doctor: Codex hooks row', () => {
 
     expect(result?.status).toBe('warn');
     expect(result?.detail).toContain('Codex chats are not being captured');
-    expect(result?.detail).toContain('npx claude-mem install');
+    expect(result?.detail).toContain('`npx claude-mem install --ide codex-cli`');
     // The check only reads.
     expect(JSON.parse(readFileSync(hooksPath, 'utf-8'))).toEqual(otherToolsHooks());
   });
@@ -328,7 +374,7 @@ describe('doctor: Codex hooks row', () => {
     expect(result?.status).toBe('warn');
     expect(result?.detail).toContain(`run ${LAUNCHER_PATH}, which is missing`);
     expect(result?.detail).toContain('Codex chats are not being captured');
-    expect(result?.detail).toContain('npx claude-mem install');
+    expect(result?.detail).toContain('`npx claude-mem install --ide codex-cli`');
   });
 
   it('reports a hooks.json it cannot read instead of passing', () => {

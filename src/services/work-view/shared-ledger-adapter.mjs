@@ -6,18 +6,37 @@ import { activitySignature, buildAgentView, readAgentRecords } from './agent-vie
 import { reduceWorkState } from './work-state-reduce.mjs';
 import { buildSharedProjectionUpdates, applySharedProjection, decorateSharedView, isSharedProjectionValue } from './shared-projection.mjs';
 import { createSharedRecordReader, publishSharedRecords } from './shared-record-store.mjs';
-import { SHARED_WORK_MAX_UPDATES, sharedRecordKey, sharedValueHash, sharedWorkListSql } from './shared-records.mjs';
+import { SHARED_WORK_MAX_UPDATES, sharedRecordKey, sharedValueHash, sharedWorkListSql, sharedKindResolvesConflict } from './shared-records.mjs';
 import { canonicalJson } from '../sync/CanonicalContent.js';
 import { redactJsonStrings } from '../../utils/redaction.js';
 import { isTransientSqliteBusy } from '../worker/db-init-retry.js';
 
 const digest = value => createHash('sha256').update(canonicalJson(value ?? null)).digest('hex');
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
+// Resource exhaustion and interrupted/busy filesystem operations can clear
+// without changing the ledger signature. Conflicts, invalid JSON and permanent
+// path/permission errors generally remain diagnostics rather than continuous retries.
+const transientFileCodes = new Set(['ENOSPC', 'EDQUOT', 'EBUSY', 'EAGAIN', 'EINTR', 'EMFILE', 'ENFILE']);
+function isTransientFileFailure(error) {
+  if (transientFileCodes.has(error?.code)) return true;
+  // Windows sharing violations can surface as access/permission errors on
+  // rename or unlink. The same codes for other operations or on POSIX do not
+  // establish a transient lock. Reuse the existing backoff for ambiguous locks.
+  return process.platform === 'win32'
+    && (error?.code === 'EPERM' || error?.code === 'EACCES')
+    && (error?.syscall === 'rename' || error?.syscall === 'unlink');
+}
+
 const fixedFiles = ['request-groups.json', 'story.json', 'refresh.json', 'agent-written-prompts.json'];
 const fileKinds = name => name === 'request-groups.json' ? ['group', 'ignored']
   : name === 'story.json' ? ['story'] : name === 'refresh.json' ? ['refresh']
   : name === 'agent-written-prompts.json' ? ['exclusion']
   : /^progress\/g_[a-f0-9]{12}\.json$/.test(name) ? ['progress'] : [];
+
+// The filesystem wake path uses exactly the same input names as reconciliation.
+export function isSharedLedgerInputFile(name) {
+  return name === 'human-copy.json' || fileKinds(name).length > 0;
+}
 
 function load(path) {
   try {
@@ -124,8 +143,8 @@ function membershipSafeBatches(changes, shared, size) {
  * import the older file as a new decision on restart.
  */
 export class SharedLedgerAdapter {
-  constructor(db, { directory, deviceId, project = '__my_work__', notify = () => {} }) {
-    Object.assign(this, { db, directory, deviceId, project, notify });
+  constructor(db, { directory, deviceId, project = '__my_work__', notify = () => {}, onPendingMaterialization = () => {} }) {
+    Object.assign(this, { db, directory, deviceId, project, notify, onPendingMaterialization });
     this.errors = [];
     this.activity = null;
     this.copyHash = null;
@@ -280,20 +299,24 @@ export class SharedLedgerAdapter {
         const key = sharedRecordKey(update.kind, update.key);
         if (resolving.size && update.kind === 'group' && !resolving.has(key)) return [];
         const existing = shared.records.get(key);
-        if (conflicted.has(key) && !resolving.has(key)) {
+        // A machine-written kind owns no decision to preserve: the next complete value supersedes both heads.
+        const autoResolve = sharedKindResolvesConflict(update.kind);
+        if (conflicted.has(key) && !resolving.has(key) && !autoResolve) {
           throw new Error('Shared My Work has a conflicting decision; retained the local file');
         }
-        return [{ ...update, expectedHash: resolving.has(key) ? existing?.hash ?? null : prior.bases[key] ?? null }];
+        return [{ ...update, expectedHash: resolving.has(key) || autoResolve ? existing?.hash ?? null : prior.bases[key] ?? null }];
       });
       for (const key of new Set([...prior.keys, ...resolving])) if (!nextKeys.has(key)) {
         const existing = shared.records.get(key);
         if (existing) {
           if (resolving.size && existing.kind === 'group' && !resolving.has(key)) continue;
-          if (conflicted.has(key) && !resolving.has(key)) {
+          // Deleting a machine-written record is a later complete value too.
+          const autoResolve = sharedKindResolvesConflict(existing.kind);
+          if (conflicted.has(key) && !resolving.has(key) && !autoResolve) {
             if (existing.deleted) continue;
             throw new Error('Shared My Work has a conflicting decision; retained the local file');
           }
-          changes.push({ kind: existing.kind, key: existing.key, deleted: true, expectedHash: resolving.has(key) ? existing.hash : prior.bases[key] ?? null });
+          changes.push({ kind: existing.kind, key: existing.key, deleted: true, expectedHash: resolving.has(key) || autoResolve ? existing.hash : prior.bases[key] ?? null });
         }
       }
       // A first encounter with a materialized equal value is safe; a different
@@ -357,6 +380,7 @@ export class SharedLedgerAdapter {
       }).immediate();
       return { materialization: 'complete' };
     } catch (error) {
+      this.wakePendingMaterialization();
       return { materialization: 'pending', reason: isTransientSqliteBusy(error)
         ? `another writer held the claude-mem database for longer than ${this.busyTimeoutMs()} ms` : String(error?.message ?? error) };
     } finally { if (temporary) removeTemporary(temporary); }
@@ -373,29 +397,44 @@ export class SharedLedgerAdapter {
     catch { this.lastDiagnostic = null; }
   }
 
+  /** A durable decision needs a recovery pass, even if no file or DB event follows it.
+   * The callback only wakes the existing reconciler; it must never turn a saved
+   * decision into a failed action. The reconciler classifies subsequent failures. */
+  wakePendingMaterialization() {
+    try { this.onPendingMaterialization(); } catch { /* The recovery intent remains durable. */ }
+  }
+
   /** After the owning transaction commits, materialize its durable recovery intent. */
   materializeFile(stage) {
     this.notifyCommitted(stage);
     if (!stage) return { materialization: 'complete' };
     const { name, value, updates } = stage;
     try {
-      return { materialization: this.completePending(name, value, updates) ? 'complete' : 'pending' };
+      if (this.completePending(name, value, updates)) return { materialization: 'complete' };
     } catch {
       // The canonical action is already durable. Keep pending_json for the
       // normal reconciler and report a saved action, not a failed intention.
-      return { materialization: 'pending' };
     }
+    this.wakePendingMaterialization();
+    return { materialization: 'pending' };
   }
 
   /**
    * Replace the file and clear the receipt only if `value` is still the pending
    * intent. The write lock is held throughout, so a writer on another connection
    * commits fully before this check or after this commit, never in between.
+   * `staged` (a projection's stageProjection result) also refuses to replace an external edit this pass has not read.
+   * External writers do not take the write lock, so the file is checked here, right before it is replaced.
    */
-  completePending(name, value, updates, shared) {
+  completePending(name, value, updates, shared, staged) {
     return this.db.transaction(() => {
       // A later writer replaced this intent. Never overwrite it with older bytes.
       if (this.state(name).pending_json !== JSON.stringify(redactJsonStrings(value))) return false;
+      if (staged && !this.fileStillHolds(name, staged.captured?.observed_hash ?? digest(null))) {
+        // Withdraw the intent and its bases, so the next pass imports the edit against the records it was based on.
+        this.restoreState(name, staged.captured);
+        return false;
+      }
       if (value === null) { try { unlinkSync(join(this.directory, name)); } catch (error) { if (error.code !== 'ENOENT') throw error; } }
       else rawWrite(join(this.directory, name), value);
       this.remember(name, value, updates, shared ?? this.shared(), false);
@@ -403,10 +442,23 @@ export class SharedLedgerAdapter {
     }).immediate();
   }
 
+  /** A file that cannot be read counts as changed: throwing here would leave the staged intent to block every later edit. */
+  fileStillHolds(name, hash) {
+    try { return observedFileHash(join(this.directory, name)) === hash; }
+    catch { return false; }
+  }
+
+  restoreState(name, row) {
+    if (!row) { this.db.prepare('DELETE FROM my_work_file_state WHERE name = ?').run(name); return; }
+    this.db.prepare('UPDATE my_work_file_state SET observed_hash = ?, bases = ?, keys_json = ?, pending_json = ?, pending_delete = ? WHERE name = ?')
+      .run(row.observed_hash, row.bases, row.keys_json, row.pending_json, row.pending_delete, name);
+  }
+
   /**
-   * Record the intent to materialize a projection. Skips when a writer on another
+   * Record the intent to materialize a projection. Returns null when a writer on another
    * connection owns the file or has changed its records since `shared` was read;
    * that writer's newer value wins and the next reconcile projects from it.
+   * Otherwise returns the file's state from before the intent, for completePending.
    */
   stageProjection(name, value, updates, shared, pendingDelete = false) {
     const recordHashes = source => {
@@ -414,10 +466,17 @@ export class SharedLedgerAdapter {
       return JSON.stringify([...source.records].filter(([, record]) => kinds.includes(record.kind)).map(([key, record]) => [key, record.hash]).sort());
     };
     return this.db.transaction(() => {
-      if (this.state(name).pending_json !== null || recordHashes(this.shared()) !== recordHashes(shared)) return false;
+      if (this.state(name).pending_json !== null || recordHashes(this.shared()) !== recordHashes(shared)) return null;
+      const captured = this.db.prepare('SELECT * FROM my_work_file_state WHERE name = ?').get(name) ?? null;
       this.remember(name, value, updates, shared, true, pendingDelete);
-      return true;
+      return { captured };
     }).immediate();
+  }
+
+  /** Write a projection to its file. False when a newer record, another writer or an external edit came first. */
+  materializeProjection(name, value, updates, shared, pendingDelete = false) {
+    const staged = this.stageProjection(name, value, updates, shared, pendingDelete);
+    return staged !== null && this.completePending(name, value, updates, shared, staged);
   }
 
   /** Finish an interrupted write. Runs under the write lock so it always finishes the newest intent. */
@@ -503,6 +562,7 @@ export class SharedLedgerAdapter {
     this.errors = [];
     // A finish left pending (finishWrite) changes nothing this pass's signature sees once the busy writer rolls back.
     let finishPending = false;
+    let transientFileFailure = false;
     const names = [...new Set([...fixedFiles, ...this.db.prepare('SELECT name FROM my_work_file_state').all().map(row => row.name)])];
     try { names.push(...readdirSync(join(this.directory, 'progress')).filter(name => /^g_[a-f0-9]{12}\.json$/.test(name)).map(name => `progress/${name}`)); }
     catch (error) { if (error.code !== 'ENOENT') throw error; }
@@ -519,7 +579,10 @@ export class SharedLedgerAdapter {
             this.errors.push({ file: name, message: `Saved; recording the local file is pending: ${finished.reason}` });
           }
         }
-      } catch (error) { this.errors.push({ file: name, message: String(error.message) }); }
+      } catch (error) {
+        transientFileFailure ||= isTransientSqliteBusy(error) || isTransientFileFailure(error);
+        this.errors.push({ file: name, message: String(error.message) });
+      }
     }
     const shared = this.shared();
     let projectionSuperseded = false;
@@ -542,8 +605,7 @@ export class SharedLedgerAdapter {
         continue;
       }
       const updates = this.updatesForFile(name, value);
-      if (this.stageProjection(name, value, updates, shared)) this.completePending(name, value, updates, shared);
-      else projectionSuperseded = true;
+      if (!this.materializeProjection(name, value, updates, shared)) projectionSuperseded = true;
     }
     for (const record of shared.records.values()) {
       if (!record.deleted) continue;
@@ -554,8 +616,7 @@ export class SharedLedgerAdapter {
         if (this.state(name).bases[sharedRecordKey(record.kind, record.key)] !== record.hash) this.remember(name, null, [], shared, false);
         continue;
       }
-      if (this.stageProjection(name, null, [], shared, true)) this.completePending(name, null, [], shared);
-      else projectionSuperseded = true;
+      if (!this.materializeProjection(name, null, [], shared, true)) projectionSuperseded = true;
     }
     // Never materialize a remote refresh's PID/ownership into refresh.json.
     const activity = captureActivity ? activitySignature(this.db) : null;
@@ -604,12 +665,15 @@ export class SharedLedgerAdapter {
       this.storyHash = storyHash;
       this.sharedRevision = final.revision;
     }
-    // Keep the database version from before capture. A concurrent connection
-    // may have committed after our snapshot and still needs the next pass.
-    // A skipped projection also has newer records left to materialize, and a pending finish a receipt to finish.
-    this.lastSignature = projectionSuperseded || activityPublishFailed || finishPending ? null : this.signature(captureActivity, dataVersion);
+    // Keep the complete input signature from before capture. A concurrent
+    // connection or file writer may have committed after our snapshot. A
+    // post-pass stat would incorrectly mark that unread file as captured.
+    // Our own materializations can cause one extra pass, not another write.
+    // A skipped projection also has newer records or an external edit left to handle, and a pending finish a receipt to finish.
+    const retryNeeded = projectionSuperseded || activityPublishFailed || finishPending || transientFileFailure;
+    this.lastSignature = retryNeeded ? null : signature;
     const diagnostics = applySharedProjection(this.db, final, { ledger, deviceId: this.deviceId }).diagnostics;
-    this.lastDiagnostic = { ...diagnostics, files: this.errors };
+    this.lastDiagnostic = { ...diagnostics, files: this.errors, ...(retryNeeded ? { retryNeeded: true } : {}) };
     return this.lastDiagnostic;
   }
 }

@@ -139,5 +139,5 @@ export function getConnectionStatus({
     + 'Connection status does not indicate an agent is running.'
   return { state, label, detail, tone, isLive: state === 'live', eventAgeMs, sourceAgeMs,
     lastSuccessfulCheckAt: successfulCheckAt, activityCheckedAt: checkTime(activityCheckedAt), clockSkew, staleAfterMs: threshold, tooltip,
-    sync: presentSync(sync, syncReceivedAt, now) }
+    sync: presentSync(sync, syncReceivedAt, now, where) }
 }

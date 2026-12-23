@@ -1,14 +1,17 @@
-import { describe, it, expect, beforeEach, afterEach, afterAll, mock } from 'bun:test';
+import { describe, it, expect, beforeEach, afterEach, afterAll, mock, spyOn } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { telemetryBuffer } from '../../src/services/telemetry/buffer.js';
 import { ClassifiedProviderError } from '../../src/services/worker/provider-errors.js';
-import { OBSERVER_SESSIONS_DIR, ensureObserverSessionsDir } from '../../src/shared/paths.js';
+import { OBSERVER_WORKING_DIRECTORY_ERROR_PREFIX, OBSERVER_SESSIONS_DIR, ensureObserverSessionsDir } from '../../src/shared/paths.js';
 import {
+  OBSERVER_DIR_UNUSABLE_CODE,
   CLAUDE_CLI_SETUP_RECHECK_COOLDOWN_MS,
   getDependencyStatus,
   resetDependencyStatusesForTesting,
 } from '../../src/shared/dependency-health.js';
+import { clearClaudeCliSelfHealAttempts } from '../../src/services/worker/stale-spawn-recovery.js';
 import type { ActiveSession } from '../../src/services/worker-types.js';
 // Capture real exports before mock.module mutates the live namespace, then
 // re-register the snapshot in afterAll so this mock does not leak into later
@@ -94,6 +97,13 @@ describe('Claude setup-required generator gate', () => {
     resetDependencyStatusesForTesting();
   });
 
+  it('keeps observer folder errors separate from CLI discovery even when a path contains CLAUDE_CODE_PATH', () => {
+    const error = classifyClaudeError(new Error(
+      OBSERVER_WORKING_DIRECTORY_ERROR_PREFIX + ': /tmp/CLAUDE_CODE_PATH/data (EACCES): permission denied',
+    ));
+    expect(error.code).toBe(OBSERVER_DIR_UNUSABLE_CODE);
+  });
+
   it('skips immediate repeat starts, then rechecks and clears status after cooldown repair', async () => {
     const session = makeSession();
     let activeSession: ActiveSession | undefined = session;
@@ -147,26 +157,37 @@ describe('Claude setup-required generator gate', () => {
       } as any,
     );
 
-    await routes.ensureGeneratorRunning(session.sessionDbId, 'observation');
-    await session.generatorPromise;
+    const record = spyOn(telemetryBuffer, 'record');
+    try {
+      await routes.ensureGeneratorRunning(session.sessionDbId, 'observation');
+      await session.generatorPromise;
 
-    expect(starts).toBe(1);
-    expect(getDependencyStatus('claude_cli')).toMatchObject({
-      kind: 'setup_required',
-      remediation: expect.stringContaining('Claude Code CLI'),
-    });
-    expect(activeSession).toBe(session);
-    expect(session.generatorPromise).toBeNull();
-    expect(clearTransportResumeCalls).toBe(1);
-    expect(finalizerCalls).toBe(0);
-    expect(removeSessionImmediateCalls).toBe(0);
+      expect(starts).toBe(1);
+      expect(getDependencyStatus('claude_cli')).toMatchObject({
+        kind: 'setup_required',
+        remediation: expect.stringContaining('Claude Code CLI'),
+      });
+      expect(activeSession).toBe(session);
+      expect(session.generatorPromise).toBeNull();
+      expect(clearTransportResumeCalls).toBe(1);
+      expect(finalizerCalls).toBe(0);
+      expect(removeSessionImmediateCalls).toBe(0);
 
-    await routes.ensureGeneratorRunning(session.sessionDbId, 'observation');
+      await routes.ensureGeneratorRunning(session.sessionDbId, 'observation');
 
-    expect(starts).toBe(1);
-    expect(findAttempts).toBe(0);
-    expect(finalizerCalls).toBe(0);
-    expect(removeSessionImmediateCalls).toBe(0);
+      expect(starts).toBe(1);
+      expect(findAttempts).toBe(0);
+      expect(finalizerCalls).toBe(0);
+      expect(removeSessionImmediateCalls).toBe(0);
+
+      const attempts = record.mock.calls.filter(([name]) => name === 'session_compressed');
+      expect(attempts).toEqual([['session_compressed', session.sessionDbId, {
+        provider: 'claude', outcome: 'error', error_category: 'setup_required',
+      }]]);
+    } finally {
+      record.mockRestore();
+      telemetryBuffer.__resetForTests();
+    }
 
     findClaudeExecutableImpl = () => {
       findAttempts += 1;
@@ -295,7 +316,7 @@ describe('Claude setup-required generator gate', () => {
       rmSync(dir, { recursive: true, force: true });
     });
 
-    function harness() {
+    function harness(spawnErrorCode = 'EINVAL', shutdownInProgress = false) {
       const session = makeSession();
       const state = { starts: 0, shutdowns: 0 };
       const sessionManager = {
@@ -308,9 +329,11 @@ describe('Claude setup-required generator gate', () => {
         startSession: async () => {
           state.starts += 1;
           if (state.starts === 1) {
-            throw new ClassifiedProviderError(`spawn ${shim} EINVAL`, {
+            throw new ClassifiedProviderError(`spawn ${shim} ${spawnErrorCode}`, {
               kind: 'setup_required',
-              cause: Object.assign(new Error(`spawn ${shim} EINVAL`), { code: 'EINVAL' }),
+              cause: spawnErrorCode === 'ENOENT'
+                ? new actualFindClaude.ClaudeExecutableUnspawnableError([{ path: shim, detail: 'ENOENT' }])
+                : Object.assign(new Error(`spawn ${shim} ${spawnErrorCode}`), { code: spawnErrorCode }),
               executablePath: shim,
             });
           }
@@ -320,7 +343,7 @@ describe('Claude setup-required generator gate', () => {
       const routes = new SessionRoutes(
         sessionManager as any, {} as any, claudeProvider as any,
         { startSession: async () => {} } as any, { startSession: async () => {} } as any,
-        {} as any, { shutdown: async () => { state.shutdowns += 1; } } as any,
+        {} as any, { shutdownInProgress, shutdown: async () => { state.shutdowns += 1; } } as any,
         { finalizeSession: async () => {} } as any,
       );
       return { session, state, routes };
@@ -358,5 +381,30 @@ describe('Claude setup-required generator gate', () => {
       await session.generatorPromise;
       expect(state.shutdowns).toBe(0);
     });
+
+    for (const shutdownInProgress of [false, true]) {
+      it(shutdownInProgress
+        ? 'leaves the exit to a shutdown already in progress when the CLI was swapped out'
+        : 'restarts, then ends this process, when the CLI was swapped out', async () => {
+        clearClaudeCliSelfHealAttempts();
+        const ended: number[] = [];
+        // Windows ends by SIGKILL, every other platform by exit(0).
+        const exit = spyOn(process, 'exit').mockImplementation((() => { ended.push(state.shutdowns); }) as never);
+        const kill = spyOn(process, 'kill').mockImplementation((() => { ended.push(state.shutdowns); return true; }) as never);
+        const { session, state, routes } = harness('ENOENT', shutdownInProgress);
+        try {
+          await routes.ensureGeneratorRunning(session.sessionDbId, 'observation');
+          await session.generatorPromise;
+          await new Promise(resolve => setTimeout(resolve, 0));
+          // One end, recorded after the shutdown ran; none when another shutdown owns the exit.
+          expect(ended).toEqual(shutdownInProgress ? [] : [1]);
+          expect(state.shutdowns).toBe(shutdownInProgress ? 0 : 1);
+        } finally {
+          exit.mockRestore();
+          kill.mockRestore();
+          clearClaudeCliSelfHealAttempts();
+        }
+      });
+    }
   });
 });

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useI18n } from '../../i18n';
-import { MEANING_SEARCH_STATE_WORDS } from '../../meaning-search-state';
+import { MEANING_SEARCH_COVERAGE_WORDS } from '../../meaning-search-state';
 import type { useFeedDeletes } from '../hooks/useFeedItemDelete';
 import type { useMemorySearch } from '../hooks/useMemorySearch';
 import { feedItemKey } from '../utils/feed-display';
@@ -34,7 +34,7 @@ export function MemorySearchResults({ page, query, onLoadMore, deletes }: {
     <section className="mem-search-results" aria-label={t('Search results')}>
       {meaningSearch && (
         <p className="mem-meta mem-meaning-search" role="status">
-          {t(MEANING_SEARCH_STATE_WORDS[meaningSearch])}
+          {t(MEANING_SEARCH_COVERAGE_WORDS[meaningSearch])}
         </p>
       )}
       <div aria-busy={loading || undefined}>

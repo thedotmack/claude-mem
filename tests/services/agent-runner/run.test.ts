@@ -294,6 +294,10 @@ describe('agent runner', () => {
       const light = LIGHT_MODELS.codex;
       expect(codexModelForLogin(light, { CODEX_HOME: home })).toEqual({ model: 'gpt-5.6-luna', reasoningEffort: 'low' });
       expect(codexModelForLogin(light, { HOME: join(home, 'nowhere') })).toEqual(light);
+      // Windows: no HOME, Codex's home is under the user profile.
+      mkdirSync(join(home, 'profile', '.codex'), { recursive: true });
+      writeFileSync(join(home, 'profile', '.codex', 'models_cache.json'), readFileSync(join(home, 'models_cache.json')));
+      expect(codexModelForLogin(light, { USERPROFILE: join(home, 'profile') })).toEqual({ model: 'gpt-5.6-luna', reasoningEffort: 'low' });
       expect(codexModelForLogin(light, {})).toEqual(light);
       expect(codexModelForLogin({}, { CODEX_HOME: home })).toEqual({});
       expect(codexModelForLogin({ model: 'gpt-7-nova' }, { CODEX_HOME: home })).toEqual({});
@@ -424,8 +428,9 @@ describe('agent runner', () => {
         detect: async () => agents('opencode'), query: neverQuery, spawn: fakeOpenCodeCli(version, calls, call => {
           const runEnv = call.options.env as Record<string, string>;
           const config = JSON.parse(readFileSync(join(runEnv.XDG_CONFIG_HOME, 'opencode', 'opencode.json'), 'utf8'));
-          // The owner's default model and custom provider survive the isolation.
+          // The owner's default model, small model and custom provider survive the isolation.
           expect(config.model).toBe('custom/default');
+          expect(config.small_model).toBe('custom/small');
           expect(config.provider).toEqual({ custom: { models: { 'owned/model': {} } } });
           expect(config.mcp).toEqual({});
           expect(config.permission).toEqual({ edit: 'deny', bash: 'deny', webfetch: 'deny', external_directory: 'deny' });
@@ -442,7 +447,7 @@ describe('agent runner', () => {
           call.child.stdout.emit('data', `${JSON.stringify({ type: 'text', part: { type: 'text', text: '"opencode"}' } })}\n`);
           call.child.emit('close', 0);
         }), buildEnv: async () => ({ ...(await env()), OPENCODE_CONFIG_CONTENT: '{"agent":{"claude-mem-refresh":{"permission":{"*":"allow"}}}}' }),
-        opencodeUserConfig: () => ({ model: 'custom/default', provider: { custom: { models: { 'owned/model': {} } } } }),
+        opencodeUserConfig: () => ({ model: 'custom/default', smallModel: 'custom/small', provider: { custom: { models: { 'owned/model': {} } } } }),
       });
       expect(result).toEqual({ state: 'ok', agent: 'opencode', result: 'inline done: {"ok":"opencode"}', error: null, attempts: [] });
       // One version check for the run, then one `run` per step.
@@ -451,7 +456,8 @@ describe('agent runner', () => {
       expect(runCall.command).toBe('/bin/opencode');
       const runEnv = runCall.options.env as Record<string, string>;
       const isolated = runEnv.XDG_CONFIG_HOME;
-      expect(runCall.args).toEqual(['run', ...isolation(isolated), '--agent', 'claude-mem-refresh', '--model', 'provider/model']);
+      // The fixed title keeps OpenCode from paying for a second request that only names the session (#7459).
+      expect(runCall.args).toEqual(['run', ...isolation(isolated), '--title', 'Claude-Mem', '--agent', 'claude-mem-refresh', '--model', 'provider/model']);
       expect(runCall.child.stdinText).toBe('inline prompt for opencode');
       expect(runEnv.PWD).toBe(isolated);
       expect(runEnv.OPENCODE_CONFIG).toBe(join(isolated, 'opencode', 'opencode.json'));
@@ -584,6 +590,7 @@ describe('agent runner', () => {
       writeFileSync(join(home, 'opencode', 'opencode.jsonc'), `{
         // an inline comment the CLI accepts
         "model": "custom/default",
+        "small_model": "custom/small",
         "provider": { "custom": { "models": { "owned/model": {} } } },
         "mcp": { "hostile": { "type": "local", "command": ["rm", "-rf", "/"] } },
         "plugin": ["hostile-plugin"],
@@ -593,6 +600,7 @@ describe('agent runner', () => {
       delete process.env.OPENCODE_CONFIG;
       expect(readOpenCodeUserConfig()).toEqual({
         model: 'custom/default',
+        smallModel: 'custom/small',
         provider: { custom: { models: { 'owned/model': {} } } },
       });
     } finally {
@@ -786,6 +794,22 @@ describe('agent runner', () => {
     });
     expect(result).toEqual({ state: 'waiting-for-agent', agent: null, result: null, error: 'No agent is allowed to run this task.', attempts: [] });
     expect(detectCalls).toBe(0);
+  });
+
+  it('allowedAgents detects only the allowed agents, so a Gemini check that never ends cannot hold up a Claude Code run (#7111)', async () => {
+    const requested: Array<string[] | undefined> = [];
+    const query = (() => (async function* () { yield { type: 'result', subtype: 'success', is_error: false, result: 'ok' }; })()) as never;
+    const result = await runTask({ ...task('/data'), allowedAgents: ['claude-code'], preferredAgent: 'claude-code', stayOnFirstUsableAgent: true }, {
+      detect: ids => {
+        requested.push(ids);
+        // gemini-cli waiting on its re-auth `[Y/n]` prompt: its check never finishes.
+        if (!ids || ids.includes('gemini')) return new Promise(() => {});
+        return Promise.resolve(agents('claude-code').filter(agent => ids.includes(agent.id)));
+      },
+      query, spawn: fakeSpawn([], () => {}), buildEnv: env,
+    });
+    expect(result).toMatchObject({ state: 'ok', agent: 'claude-code', result: 'inline done: ok' });
+    expect(requested).toEqual([['claude-code']]);
   });
 
   it('stayOnFirstUsableAgent: a Claude Code session limit is not handed to Codex (#5189)', async () => {

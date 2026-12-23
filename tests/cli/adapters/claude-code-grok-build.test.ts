@@ -1,3 +1,4 @@
+import { hookHostPlatform } from '../../../src/cli/hook-command.js';
 import { describe, it, expect } from 'bun:test';
 import { claudeCodeAdapter } from '../../../src/cli/adapters/claude-code.js';
 
@@ -109,5 +110,14 @@ describe('claudeCodeAdapter.normalizeInput — Grok Build camelCase', () => {
 
   it('uses subagentType when agent_type and agentType are absent', () => {
     expect(claudeCodeAdapter.normalizeInput({ ...base, subagentType: 'explore' }).agentType).toBe('explore');
+  });
+});
+
+describe('Claude-compatible hook attribution', () => {
+  it('recognizes Cursor marketplace hooks without relabeling a Claude terminal', () => {
+    const cursor = { CURSOR_VERSION: '2.0', CURSOR_PLUGIN_ROOT: '/cursor/plugins/legacy' };
+    expect(hookHostPlatform('claude-code', cursor)).toBe('cursor');
+    expect(hookHostPlatform('claude-code', { CURSOR_VERSION: '2.0' })).toBe('claude-code');
+    expect(hookHostPlatform('claude-code', { ...cursor, GROK_HOOK_EVENT: 'PostToolUse' })).toBe('grok-build');
   });
 });

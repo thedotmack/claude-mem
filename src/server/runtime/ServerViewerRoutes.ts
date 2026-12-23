@@ -33,6 +33,7 @@ import { listingOffsetCapMessage, capListingPage } from '../../shared/listing-of
 import { sessionFirstPrompt } from '../../shared/session-first-prompt.js';
 import { MAX_STORED_PROMPT_CHARS } from '../../services/sqlite/prompt-storage.js';
 import { logger } from '../../utils/logger.js';
+import { ServerProcessingStatusEvents } from './ServerProcessingStatusEvents.js';
 
 const VIEWER_HTML_CANDIDATE_PATHS: readonly string[] = (() => {
   const packageRoot = getPackageRoot();
@@ -166,6 +167,7 @@ export class ServerViewerRoutes implements RouteHandler {
       requiredScopes: ['memories:read'],
     });
 
+    const processingEvents = new ServerProcessingStatusEvents(pool);
     app.get('/stream', read, this.handle(async (req, res) => {
       const scope = this.scopeOf(req, res);
       if (!scope) return;
@@ -177,8 +179,10 @@ export class ServerViewerRoutes implements RouteHandler {
       // the socket.
       let closed = false;
       let keepalive: ReturnType<typeof setInterval> | null = null;
+      let unsubscribe: (() => void) | undefined;
       const onClose = () => {
         closed = true;
+        unsubscribe?.();
         if (keepalive) clearInterval(keepalive);
         keepalive = null;
         res.off('close', onClose);
@@ -189,24 +193,67 @@ export class ServerViewerRoutes implements RouteHandler {
       res.on('error', onClose);
       res.socket?.on('close', onClose);
 
-      const [catalog, status] = await Promise.all([
-        fetchProjectCatalog(pool, scope),
-        fetchProcessingStatus(pool, scope),
-      ]);
-      if (closed) return;
-
-      res.setHeader('Content-Type', 'text/event-stream');
-      res.setHeader('Cache-Control', 'no-cache');
-      res.setHeader('Connection', 'keep-alive');
-      res.flushHeaders();
       const send = (event: unknown) => res.write(`data: ${JSON.stringify(event)}\n\n`);
-      send({ type: 'initial_load', ...catalog, timestamp: Date.now() });
-      send({ type: 'processing_status', ...status });
+      let initialized = false;
+      let refreshing = false;
+      let dirty = false;
+      let lastDepth: number | undefined;
+      const sendStatus = (status: { isProcessing: boolean; queueDepth: number }) => {
+        if (closed || status.queueDepth === lastDepth) return;
+        lastDepth = status.queueDepth;
+        send({ type: 'processing_status', ...status });
+      };
+      const disconnect = () => {
+        onClose();
+        res.destroy();
+      };
+      const refresh = async () => {
+        if (closed || refreshing || !initialized) return;
+        refreshing = true;
+        try {
+          while (dirty && !closed) {
+            dirty = false;
+            sendStatus(await fetchProcessingStatus(pool, scope));
+          }
+        } catch {
+          // A new connection establishes a new subscription and snapshot.
+          disconnect();
+        } finally {
+          refreshing = false;
+        }
+      };
+      const subscription = processingEvents.subscribe({
+        scope,
+        changed: () => { dirty = true; void refresh(); },
+        disconnected: disconnect,
+      });
+      unsubscribe = subscription.unsubscribe;
+      try {
+        // LISTEN must be committed before the snapshot; an event received
+        // during the opening queries marks the snapshot for another read.
+        await subscription.ready;
+        if (closed) return;
+        const [catalog, status] = await Promise.all([
+          fetchProjectCatalog(pool, scope),
+          fetchProcessingStatus(pool, scope),
+        ]);
+        if (closed) return;
 
-      // The server runtime has no in-process event bus, so this stream
-      // carries no change events after the two opening ones; see the
-      // "Viewer" section of docs/server.md. Keep it open so the viewer does
-      // not reconnect in a loop.
+        res.setHeader('Content-Type', 'text/event-stream');
+        res.setHeader('Cache-Control', 'no-cache');
+        res.setHeader('Connection', 'keep-alive');
+        res.flushHeaders();
+        send({ type: 'initial_load', ...catalog, timestamp: Date.now() });
+        sendStatus(status);
+        initialized = true;
+        void refresh();
+      } catch (error) {
+        onClose();
+        if (!res.destroyed) throw error;
+        return;
+      }
+
+      // Transport keepalive only: never reads the database.
       keepalive = setInterval(() => res.write(': keepalive\n\n'), STREAM_KEEPALIVE_MS);
     }));
 
@@ -273,6 +320,7 @@ export class ServerViewerRoutes implements RouteHandler {
       });
     };
     app.get('/api/logs', read, logUnavailable);
+    app.get('/api/logs/events', read, logUnavailable);
     app.post('/api/logs/clear', read, logUnavailable);
   }
 

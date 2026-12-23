@@ -14,7 +14,7 @@
     "xml_summary_investigated_placeholder": "[これまでに何を調査しましたか？何を検証しましたか？]",
     "xml_summary_learned_placeholder": "[仕組みについて何を学びましたか？]",
     "xml_summary_completed_placeholder": "[これまでにどんな作業が完了しましたか？何が出荷または変更されましたか？]",
-    "xml_summary_next_steps_placeholder": "[このセッションで次に積極的に取り組んでいる、または取り組む予定のことは何ですか？]",
+    "xml_summary_next_steps_placeholder": "[記録された作業のうち、まだ残っているものは何ですか？なければ空欄にしてください。]",
     "xml_summary_notes_placeholder": "[現在の進捗に関する追加の洞察や観察]",
 
     "continuation_instruction": "IMPORTANT: Continue generating observations from tool use messages using the XML structure above.\n\nLANGUAGE REQUIREMENTS: Please write the observation data in 日本語",

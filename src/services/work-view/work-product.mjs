@@ -32,7 +32,13 @@ const PUBLISHING_TOOLS = [
   { match: /chatgpt_space__create_page$/, kind: 'page' },
   { match: /sites__save_version_and_deploy/, kind: 'deployment' },
 ];
+// Shell tools by recorded name, each with the input field that holds its
+// command, as in shellCommandOf (shared/shell-command-skip.ts). Most hosts
+// record Bash, Claude Code on Windows PowerShell, Antigravity run_command and
+// the Codex transcript watcher exec_command.
+const SHELL_COMMAND_FIELDS = { Bash: 'command', PowerShell: 'command', run_command: 'command', exec_command: 'cmd' };
 const GITHUB_PULL_REQUEST_TOOL = /(?:^|__)create_pull_request$/;
+const GITHUB_CONNECTOR_PULL_REQUEST_TOOL = 'mcp__codex_apps__github_create_pull_request';
 // Work-state fields that name work product directly. `work_product` is the
 // field agents use to attach anything; *_url fields are read as links.
 const WORK_PRODUCT_FIELDS = new Set(['work_product', 'work_products', 'deliverable', 'deliverables']);
@@ -102,9 +108,16 @@ function urlsIn(value, found = []) {
 }
 
 // A command runs a git subcommand itself only at the start of a shell
-// statement (`git`, `rtk git`, `/usr/bin/git`, with any -C/-c options). A
+// statement (`git`, `rtk git`, `/usr/bin/git`, with known global options). A
 // command that only mentions it (a search, a quoted string) made nothing.
-const GIT_PREFIX = String.raw`(?:^|[;&|(\n])\s*(?:rtk\s+)?(?:\/usr\/bin\/)?git(?:\s+-[Cc]\s+(?:"[^"]*"|'[^']*'|\S+))*\s+`;
+// A block opens a statement too: Windows PowerShell has no `&&`, so a dependent
+// command runs as `git add .; if ($?) { git commit -m "…" }`.
+const GIT_OPTION_VALUE = String.raw`(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|[^\s"';&|()]+)`;
+const GIT_GLOBAL_OPTION = String.raw`(?:-[Cc]\s+${GIT_OPTION_VALUE}|--no-pager|-P|--no-optional-locks`
+  + String.raw`|--(?:git-dir|work-tree)(?:=|\s+)${GIT_OPTION_VALUE}`
+  // A shell may quote the entire --option=value word when a path has spaces.
+  + String.raw`|"--(?:git-dir|work-tree)=(?:[^"\\]|\\[\s\S])*"|'--(?:git-dir|work-tree)=[^']*')`;
+const GIT_PREFIX = String.raw`(?:^|[;&|({\n])\s*(?:rtk\s+)?(?:\/usr\/bin\/)?git(?:\s+${GIT_GLOBAL_OPTION})*\s+`;
 const gitPattern = (subcommand, flags = '') => new RegExp(GIT_PREFIX + subcommand, flags);
 // Git's successful push output removes SSH usernames (for example, `To github.com:owner/repo.git`).
 // Accept those recorded spellings as well as configured remotes and GitHub's documented SSH-over-443 endpoint.
@@ -140,7 +153,9 @@ function gitUrl(product) {
 
 function outputText(call, response) {
   if (typeof response === 'string') return response;
-  if (response && typeof response === 'object') return [response.stdout, response.stderr].filter((part) => typeof part === 'string').join('\n');
+  // Antigravity records a failed call as { is_error, error, result }; read those
+  // too, so the failure message is part of what the call reported.
+  if (response && typeof response === 'object') return [response.stdout, response.stderr, response.result, response.error].filter((part) => typeof part === 'string').join('\n');
   return typeof call.tool_response === 'string' ? call.tool_response : '';
 }
 
@@ -216,10 +231,13 @@ function commitsFrom(command, response, out) {
 function pushTargets(command) {
   const word = String.raw`(?:[^\s"'<>;&|()]+|"[^"]*"|'[^']*')+`;
   const redirection = String.raw`(?:\d*(?:>>?|<{1,3})&?|&>>?)`;
-  // Consume a comment to end of line, including separators or command text.
-  const pattern = gitPattern(String.raw`push\b((?:[ \t]+(?:#[^\n]*)?|${redirection}|${word})*)`, 'g');
+  // Consume a comment to end of line, including separators or command text. A
+  // lone } closes the block the push ran in, so its arguments end there.
+  const pattern = gitPattern(String.raw`push\b((?:[ \t]+(?:#[^\n]*)?|${redirection}|(?!\}(?:[\s;)]|$))${word})*)`, 'g');
   const redirect = new RegExp(`^${redirection}$`);
-  return [...command.matchAll(pattern)].map(([, args]) => {
+  return [...command.matchAll(pattern)].map(({ 1: args, index: start }) => {
+    const before = command.slice(0, start + 1);
+    const inBlock = before.split('{').length > before.split('}').length;
     const shellTokens = args.match(new RegExp(`${redirection}|${word}`, 'g')) ?? [];
     const tokens = [];
     for (let index = 0; index < shellTokens.length; index++) {
@@ -271,7 +289,7 @@ function pushTargets(command) {
       ref && ref !== 'HEAD' && (!ref.startsWith('refs/') || ref.startsWith('refs/heads/')) ? ref.replace(/^refs\/heads\//, '') : null);
     const deletesOrTags = deleting || tags || destinations.some(ref => ref.startsWith('refs/tags/'));
     // Git lets a positional repository override --repo, otherwise --repo wins.
-    return { repo: githubRepo(remote ?? repoOption), branches, dryRun, deletesOrTags };
+    return { repo: githubRepo(remote ?? repoOption), branches, dryRun, deletesOrTags, inBlock };
   });
 }
 
@@ -288,7 +306,8 @@ function pushesFrom(command, response, out) {
     const key = JSON.stringify([repo, branch]);
     pushes.set(key, { branch, repo, heads: head ? [head] : [] });
   };
-  const lines = out.split('\n');
+  // PowerShell cmdlets and Antigravity's terminal end lines with \r\n.
+  const lines = out.split(/\r?\n/);
   const mixedSimulation = targets.some(t => t.dryRun) && targets.some(t => !t.dryRun);
   if (mixedSimulation) {
     const reportsPush = text => typeof text === 'string' && /^(?:To |Everything up-to-date$)/m.test(text);
@@ -315,8 +334,12 @@ function pushesFrom(command, response, out) {
       if (!target?.deletesOrTags || target.branches.includes(branch) || line.includes('[new branch]')) add(branch, ref[1]);
     }
   }
-  const branch = recorded ?? target?.branches.find(Boolean);
-  if (!pushes.size && targets.length <= 1 && !target?.dryRun && branch
+  // Without output, a block that was skipped looks like a quiet push.
+  const branch = recorded ?? (target?.inBlock ? undefined : target?.branches.find(Boolean));
+  // A call the host marked failed made only what its output confirms, so its
+  // arguments alone never name a pushed branch.
+  const failed = response?.isError === true || response?.is_error === true;
+  if (!pushes.size && !failed && targets.length <= 1 && !target?.dryRun && branch
     && (!target?.deletesOrTags || target.branches.includes(branch))
     && !/Everything up-to-date|\[up to date\]|\[new tag\]|\[deleted\]|\[rejected\]|failed to push|^fatal:/m.test(out)) add(branch);
   return [...pushes.values()];
@@ -341,25 +364,41 @@ function createdBranchesFrom(command, out) {
   return requested.filter(branch => out.includes(`'${branch}'`)).map(branch => ({ branch, repo: null, heads: [] }));
 }
 
-function pullRequestFrom(command, response, out, { atEpoch, sourceRef }) {
+// PowerShell escapes a quote by doubling it ('Don''t', "say ""hi""") and
+// escapes any character inside double quotes with a backtick.
+const POWERSHELL_DOUBLE_QUOTE_ESCAPE = /`([\s\S])|""/g;
+
+function pullRequestTitle(command, shell) {
+  if (shell === 'PowerShell') {
+    const title = command.match(/(?:--title(?:=|\s+)|\s-t\s+)(?:"((?:[^"`]|`[\s\S]|"")+)"|'((?:[^']|'')+)'|([^\s"'-][^\s;}]*))/);
+    return title?.[1]?.replace(POWERSHELL_DOUBLE_QUOTE_ESCAPE, (escape, character) => character ?? '"')
+      ?? title?.[2]?.replaceAll("''", "'") ?? title?.[3];
+  }
+  const title = command.match(/(?:--title(?:=|\s+)|\s-t\s+)(?:"((?:[^"\\]|\\.)+)"|'([^']+)'|([^\s"'-][^\s]*))/);
+  return title?.[1]?.replace(BASH_DOUBLE_QUOTE_ESCAPE, '$1') ?? title?.[2] ?? title?.[3];
+}
+
+function pullRequestFrom(command, response, out, { atEpoch, sourceRef, shell }) {
   // The command must run `gh pr create` itself. A command that only mentions
   // it (a search, a quoted string) made nothing — Claude Code's recorded
   // gitOperation.pr can name a PR merely printed by such a command.
-  if (!/(?:^|[;&|(\n])\s*(?:rtk\s+)?gh\s+pr\s+create\b/.test(command)) return [];
-  const printed = out.match(/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/m)?.[0];
+  if (!/(?:^|[;&|({\n])\s*(?:rtk\s+)?gh\s+pr\s+create\b/.test(command)) return [];
+  // For a branch that has a pull request, gh fails and names that one.
+  const printed = out.match(/(?<!already exists:\r?\n)^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/m)?.[0];
   const url = safeWebUrl(response?.gitOperation?.pr?.url ?? printed);
   if (!url) return [];
-  const title = command.match(/(?:--title(?:=|\s+)|\s-t\s+)(?:"((?:[^"\\]|\\.)+)"|'([^']+)'|([^\s"'-][^\s]*))/);
-  const titleText = title?.[1]?.replace(BASH_DOUBLE_QUOTE_ESCAPE, '$1') ?? title?.[2] ?? title?.[3];
-  return [{ kind: 'pull-request', title: short(titleText) ?? `PR #${url.split('/').at(-1)}`, url, atEpoch, sourceRef }];
+  return [{ kind: 'pull-request', title: short(pullRequestTitle(command, shell)) ?? `PR #${url.split('/').at(-1)}`, url, atEpoch, sourceRef }];
 }
 
-/** GitHub's create tool returns a numeric ID and browser URL only after creation;
+/** Both GitHub creation protocols return a persisted identity and browser URL;
  * an interactive form awaiting submission is not a completed publication. */
-function pullRequestFromGitHubTool(input, response, { atEpoch, sourceRef }) {
+function pullRequestFromGitHubTool(input, response, { atEpoch, sourceRef, connector = false }) {
   const repoPart = value => typeof value === 'string' && /^[\w.-]+$/.test(value);
   const numericId = value => (typeof value === 'string' && /^[1-9]\d*$/.test(value)) || (Number.isSafeInteger(value) && value > 0);
-  if (!repoPart(input.owner) || !repoPart(input.repo)) return [];
+  const [owner, repo] = connector && typeof input.repository_full_name === 'string'
+    ? input.repository_full_name.split('/') : [input.owner, input.repo];
+  if (!repoPart(owner) || !repoPart(repo)
+    || (connector && input.repository_full_name !== `${owner}/${repo}`)) return [];
   const refused = value => value?.isError === true || value?.is_error === true
     || value?.error != null || value?.status === 'awaiting_user_submission';
   if (refused(response) || refused(response?.structuredContent)) return [];
@@ -367,19 +406,26 @@ function pullRequestFromGitHubTool(input, response, { atEpoch, sourceRef }) {
   const candidates = [response?.structuredContent, response,
     ...(Array.isArray(blocks) ? blocks.filter(block => block?.type === 'text' && typeof block.text === 'string').map(block => parse(block.text)) : [])];
   for (const result of candidates) {
-    if (!result || typeof result !== 'object' || refused(result) || !numericId(result.id)) continue;
-    const url = safeWebUrl(result.html_url ?? result.url);
+    if (!result || typeof result !== 'object' || refused(result)) continue;
+    // The connector normalizes creation to a PR number and committed head,
+    // rather than the REST object's database ID. A prefilled form has neither.
+    const created = connector ? Number.isSafeInteger(result.number) && result.number > 0
+      && (result.state === 'open' || result.state === 'closed')
+      && typeof result.head_sha === 'string' && /^[0-9a-f]{40}$/i.test(result.head_sha) && !/^0+$/.test(result.head_sha)
+      : numericId(result.id);
+    if (!created) continue;
+    const url = safeWebUrl(connector ? result.url : result.html_url ?? result.url);
     if (!url) continue;
     const parsed = new URL(url), path = /^\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)$/.exec(parsed.pathname);
     if (parsed.protocol !== 'https:' || parsed.hostname !== 'github.com' || parsed.port || parsed.search || parsed.hash || !path
-      || path[1].toLowerCase() !== input.owner.toLowerCase() || path[2].toLowerCase() !== input.repo.toLowerCase()
+      || path[1].toLowerCase() !== owner.toLowerCase() || path[2].toLowerCase() !== repo.toLowerCase()
       || (result.number !== undefined && (!numericId(result.number) || String(result.number) !== path[3]))) continue;
     return [{ kind: 'pull-request', title: short(result.title ?? input.title) ?? `PR #${path[3]}`, url, atEpoch, sourceRef }];
   }
   return [];
 }
 
-/** Commits and branches one recorded Bash command made. */
+/** Commits and branches one recorded shell command made. */
 export function gitProductsFromCommand(command, response, out, { atEpoch = null, sourceRef = null } = {}) {
   const pushes = pushesFrom(command, response, out);
   const branches = [...createdBranchesFrom(command, out).filter(created => !pushes.some(pushed => pushed.branch === created.branch)), ...pushes];
@@ -400,13 +446,19 @@ export function productsFromToolUse(call) {
   const input = parse(call.tool_input) ?? {}, response = parse(call.tool_response);
   const sourceRef = { kind: 'tool-use', id: call.id };
   const atEpoch = call.created_at_epoch ?? null;
-  if (GITHUB_PULL_REQUEST_TOOL.test(call.tool_name)) return pullRequestFromGitHubTool(input, response, { atEpoch, sourceRef });
-  if (call.tool_name === 'Bash' && typeof input.command === 'string') {
+  if (GITHUB_PULL_REQUEST_TOOL.test(call.tool_name) || call.tool_name === GITHUB_CONNECTOR_PULL_REQUEST_TOOL) {
+    return pullRequestFromGitHubTool(input, response, { atEpoch, sourceRef, connector: call.tool_name === GITHUB_CONNECTOR_PULL_REQUEST_TOOL });
+  }
+  const command = Object.hasOwn(SHELL_COMMAND_FIELDS, call.tool_name) ? input[SHELL_COMMAND_FIELDS[call.tool_name]] : undefined;
+  if (typeof command === 'string') {
     const out = outputText(call, response);
-    return [...pullRequestFrom(input.command, response, out, { atEpoch, sourceRef }), ...gitProductsFromCommand(input.command, response, out, { atEpoch, sourceRef })];
+    return [...pullRequestFrom(command, response, out, { atEpoch, sourceRef, shell: call.tool_name }),...gitProductsFromCommand(command, response, out, { atEpoch, sourceRef })];
   }
   const publisher = PUBLISHING_TOOLS.find((tool) => tool.match.test(call.tool_name));
   if (!publisher || !response) return [];
+  // Failed tool envelopes can still carry a target or recovery URL. Keep the
+  // captured failure as evidence without treating its link as published work.
+  if (response.isError === true || response.is_error === true) return [];
   // An Artifact call that lists, reads or describes types publishes nothing.
   if (call.tool_name === 'Artifact' && (input.action ?? 'publish') !== 'publish') return [];
   if (call.tool_name === 'Artifact' && input.asset) return [];
@@ -475,10 +527,15 @@ export function mergeProducts(lists, limit = 60) {
   const recorded = lists.flat();
   const resolveSha = commitShaResolver(recorded.flatMap(product => product.kind === 'commit' && product.sha ? [product.sha] : product.heads ?? []));
   const products = recorded.map(product => product.kind === 'commit' && product.sha ? { ...product, sha: resolveSha(product.sha) ?? product.sha } : product);
+  products.sort((a, b) => (b.atEpoch ?? 0) - (a.atEpoch ?? 0));
   const pushesByBranch = new Map(), repoByHead = new Map(), repoBySource = new Map();
   for (const product of products) if (product.kind === 'branch' && product.repo) {
-    if (!pushesByBranch.has(product.branch)) pushesByBranch.set(product.branch, []);
-    pushesByBranch.get(product.branch).push(product);
+    // For any commit time, the newest push either qualifies or no push
+    // does. The newest push to a different repo decides whether that match
+    // is ambiguous. Exact heads still need every push, even older ones.
+    const latest = pushesByBranch.get(product.branch);
+    if (!latest) pushesByBranch.set(product.branch, [product]);
+    else if (latest.length === 1 && latest[0].repo !== product.repo) latest.push(product);
     for (const head of product.heads ?? []) {
       const sha = resolveSha(head);
       if (sha === null) continue;
@@ -503,7 +560,7 @@ export function mergeProducts(lists, limit = 60) {
     repoBySource.get(source).add(repo);
   }
   const unique = new Map();
-  for (const product of products.sort((a, b) => (b.atEpoch ?? 0) - (a.atEpoch ?? 0))) {
+  for (const product of products) {
     const isGit = product.kind === 'commit' || product.kind === 'branch';
     const sourceRepos = repoBySource.get(sourceKey(product));
     const repo = isGit && !product.repo ? repoOf(product) ?? (product.kind === 'commit' && sourceRepos?.size === 1 ? [...sourceRepos][0] : null) : null;
@@ -568,11 +625,13 @@ export function fileUrl(product) {
 }
 
 const FILE_EXTENSION_PATTERN = Object.keys(FILE_KINDS).map((extension) => `files_modified LIKE '%${extension}"%'`).join(' OR ');
+const SHELL_TOOL_PREDICATE = `tool_name IN (${Object.keys(SHELL_COMMAND_FIELDS).map((name) => `'${name}'`).join(', ')})`;
 const PUBLISHING_PRODUCT_PREDICATE = `(tool_name IN ('Artifact', 'mcp__claude_ai_Notion__notion-create-pages', 'mcp__claude_ai_Claude_Docs__batch', 'mcp__claude_ai_Claude_Docs__create')
   OR tool_name LIKE '%chatgpt_space__create_page' OR tool_name LIKE '%sites__save_version_and_deploy%'
   OR tool_name = 'create_pull_request' OR tool_name GLOB '*__create_pull_request'
-  OR (tool_name = 'Bash' AND tool_input LIKE '%gh pr create%'))`;
-const GIT_PRODUCT_PREDICATE = `tool_name = 'Bash' AND tool_input LIKE '%git%' AND tool_input NOT LIKE '%gh pr create%'
+  OR tool_name = '${GITHUB_CONNECTOR_PULL_REQUEST_TOOL}'
+  OR (${SHELL_TOOL_PREDICATE} AND tool_input LIKE '%gh pr create%'))`;
+const GIT_PRODUCT_PREDICATE = `${SHELL_TOOL_PREDICATE} AND tool_input LIKE '%git%' AND tool_input NOT LIKE '%gh pr create%'
   AND (tool_input LIKE '%commit%' OR tool_input LIKE '%push%' OR tool_input LIKE '%checkout -b%' OR tool_input LIKE '%switch -c%')`;
 
 const productIndexes = new WeakMap();

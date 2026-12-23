@@ -5,7 +5,6 @@ import { join } from 'path';
 import { tmpdir } from 'os';
 import { swapDatabaseFromSnapshot, applyPendingRestore } from '../../src/services/backup/restore-swap.js';
 import { readLastRestoreResult, stagePendingRestore } from '../../src/services/backup/snapshot-files.js';
-import { ChromaSyncState } from '../../src/services/sync/ChromaSyncState.js';
 import { paths } from '../../src/shared/paths.js';
 import { RESTORE_FIXTURE_SCHEMA } from './fixtures/restore-schema.js';
 
@@ -88,12 +87,9 @@ describe('restore after the database swap commits', () => {
     } finally { fixture.cleanup(); }
   });
 
-  it('records a successful staged restore and still invalidates the semantic index', async () => {
+  it('records a successful staged restore when old sidecar cleanup fails', async () => {
     const fixture = setup();
-    const project = 'committed-restore-cleanup-regression';
     try {
-      ChromaSyncState.resetCacheForTests();
-      ChromaSyncState.replace(project, { observations: 40, summaries: 4, prompts: 9 });
       stagePendingRestore(fixture.snapshotName);
       const result = await applyPendingRestore(fixture.dbPath, fixture.backupsDir);
       expect(noteAt(fixture.dbPath)).toBe('restored');
@@ -101,12 +97,9 @@ describe('restore after the database swap commits', () => {
       expect(result?.ok).toBe(true);
       expect(result?.error).toBeNull();
       expect(readLastRestoreResult()).toEqual(result);
-      ChromaSyncState.resetCacheForTests();
-      expect(ChromaSyncState.isRebuildPending(project)).toBe(true);
     } finally {
       fixture.cleanup();
       for (const path of [paths.pendingRestore(), paths.lastRestore()]) fs.rmSync(path, { force: true });
-      ChromaSyncState.resetCacheForTests();
     }
   });
 });

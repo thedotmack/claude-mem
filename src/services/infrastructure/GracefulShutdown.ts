@@ -15,10 +15,6 @@ export interface CloseableDatabase {
   close(): Promise<void>;
 }
 
-export interface StoppableService {
-  stop(): Promise<void>;
-}
-
 /**
  * Child commands the worker sent their stop to as its shutdown began, such as My Work's turns and opens
  * (ConversationContinuationRunner, stopped by WorkViewRoutes.close in WorkerService.shutdown's first step).
@@ -43,7 +39,6 @@ export interface GracefulShutdownConfig {
   mcpClient?: CloseableClient;
   contextReader?: CloseableClient;
   dbManager?: CloseableDatabase;
-  chromaMcpManager?: StoppableService;
 }
 
 export async function performGracefulShutdown(config: GracefulShutdownConfig): Promise<void> {
@@ -80,14 +75,6 @@ export async function performGracefulShutdown(config: GracefulShutdownConfig): P
     });
   }
 
-  if (config.chromaMcpManager) {
-    await cleanup('Chroma', async () => {
-      logger.info('SHUTDOWN', 'Stopping Chroma MCP connection...');
-      await config.chromaMcpManager!.stop();
-      logger.info('SHUTDOWN', 'Chroma MCP connection stopped');
-    });
-  }
-
   if (config.contextReader) {
     await cleanup('context reader', () => config.contextReader!.close());
   }
@@ -119,7 +106,7 @@ async function closeHttpServer(server: http.Server): Promise<void> {
       // when the handle is not listening (e.g. the bind failed or the server
       // already closed). Closing an already-closed server is the desired end
       // state, not a failure: rejecting here aborted ALL remaining teardown
-      // (session drain, MCP close, chroma stop, db close, supervisor stop).
+      // (session drain, MCP close, db close, supervisor stop).
       // Same tolerance as ServerService.stop() in
       // src/server/runtime/ServerService.ts.
       if ((err as NodeJS.ErrnoException).code === 'ERR_SERVER_NOT_RUNNING') {

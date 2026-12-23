@@ -30,13 +30,15 @@ import {
   runAutoUpdateApplyCommand,
   runAutoUpdateInstaller,
   startDetachedAutoUpdateProcess,
+  usualNodeFolders,
+  withNpxOnPath,
   type AutoUpdateApplyCommandDeps,
   type AutoUpdateLaunchDeps,
   type StartedAutoUpdateProcess,
 } from '../../../src/services/auto-update/auto-update-launch.js';
 import { AutoUpdateLaunchError, NPM_PUBLIC_REGISTRY_URL, npmVersionMetadataUrl } from '../../../src/services/auto-update/auto-update-check.js';
-import { AUTO_UPDATE_SUPERVISOR_DEADLINE_MS, WORKER_PID_CAPTURE_TIMEOUT_MS } from '../../../src/services/auto-update/auto-update-deadlines.js';
-import { autoUpdateStatePath, defaultAutoUpdateState, type AutoUpdateState } from '../../../src/services/auto-update/auto-update-state.js';
+import { AUTO_UPDATE_INSTALLER_DEADLINE_MS, AUTO_UPDATE_SUPERVISOR_DEADLINE_MS, WORKER_PID_CAPTURE_TIMEOUT_MS, autoUpdateInstallerWallClockLimitMs } from '../../../src/services/auto-update/auto-update-deadlines.js';
+import { AUTO_UPDATE_LIVE_SUPERVISOR_CEILING_MS, autoUpdateStatePath, defaultAutoUpdateState, type AutoUpdateState } from '../../../src/services/auto-update/auto-update-state.js';
 import { LATEST_SCHEMA_VERSION } from '../../../src/services/sqlite/connection.js';
 import type { PidInfo } from '../../../src/supervisor/process-registry.js';
 import { getPlatformTimeout, spawnDaemon, WORKER_BOOT_PROBE_TIMEOUT_MS } from '../../../src/services/infrastructure/ProcessManager.js';
@@ -245,10 +247,76 @@ describe('findNpxForTheInstaller', () => {
     try {
       process.env.PATH = binDirectory;
       expect(findNpxForTheInstaller()).toBe(npxShim);
-      process.env.PATH = path.join(binDirectory, 'nothing-here');
-      expect(findNpxForTheInstaller()).toBeNull();
     } finally {
       process.env.PATH = savedPath;
+    }
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('a worker whose PATH has no npx', () => {
+  /** A home folder with nvm's layout, where each version's npx is a node script, as npm's is, and its node prints its version. */
+  function homeWithNvm(...versions: string[]): string {
+    const home = mkdtempSync(path.join(runDirectory, 'home-with-nvm-'));
+    for (const version of versions) {
+      const bin = path.join(home, '.nvm', 'versions', 'node', version, 'bin');
+      mkdirSync(bin, { recursive: true });
+      writeFileSync(path.join(bin, 'npx'), '#!/usr/bin/env node\n', { mode: 0o755 });
+      writeFileSync(path.join(bin, 'node'), `#!/bin/sh\necho "node of ${version}"\n`, { mode: 0o755 });
+    }
+    return home;
+  }
+  const emptyFolder = () => mkdtempSync(path.join(runDirectory, 'no-npx-'));
+
+  it('gets the folder of the newest nvm version first on its PATH, by number and not by letter', () => {
+    const HOME = homeWithNvm('v9.11.2', 'v24.5.0', 'v22.12.0');
+    const PATH = emptyFolder();
+    const newest = path.join(HOME, '.nvm', 'versions', 'node', 'v24.5.0', 'bin');
+    expect(withNpxOnPath({ HOME, PATH })).toEqual({ HOME, PATH: `${newest}:${PATH}` });
+    expect(withNpxOnPath({ HOME })).toEqual({ HOME, PATH: newest });
+  });
+
+  it('keeps a PATH that already has npx, one that no folder can help, and every PATH on Windows', () => {
+    const home = homeWithNvm('v24.5.0', 'v22.12.0');
+    const older = { HOME: home, PATH: path.join(home, '.nvm', 'versions', 'node', 'v22.12.0', 'bin') };
+    expect(withNpxOnPath(older)).toBe(older);
+    const short = { HOME: home, PATH: emptyFolder() };
+    expect(withNpxOnPath(short, [emptyFolder(), path.join(home, 'missing')])).toBe(short);
+    expect(withNpxOnPath(short, usualNodeFolders(short), 'win32')).toBe(short);
+  });
+
+  it('passes over a folder with npx and no node, and an nvm folder it cannot read', () => {
+    const HOME = homeWithNvm('v24.5.0', 'v22.12.0');
+    const versions = path.join(HOME, '.nvm', 'versions', 'node');
+    rmSync(path.join(versions, 'v24.5.0', 'bin', 'node'));
+    const PATH = emptyFolder();
+    expect(withNpxOnPath({ HOME, PATH }).PATH).toBe(`${path.join(versions, 'v22.12.0', 'bin')}:${PATH}`);
+    // A file where nvm's folder should be: reading it fails for every account, root included.
+    rmSync(versions, { recursive: true });
+    writeFileSync(versions, '');
+    expect(usualNodeFolders({ HOME })[0]).toBe(path.join(HOME, '.volta', 'bin'));
+  });
+
+  it('still starts the installer, and the worker\'s own check finds the same npx', async () => {
+    const HOME = homeWithNvm('v24.5.0');
+    const saved = { HOME: process.env.HOME, PATH: process.env.PATH, NVM_DIR: process.env.NVM_DIR };
+    const logPath = path.join(runDirectory, 'short-path.log');
+    // The worker's PATH has an older node of its own, without npx.
+    const PATH = emptyFolder();
+    writeFileSync(path.join(PATH, 'node'), '#!/bin/sh\necho "the older node"\n', { mode: 0o755 });
+    try {
+      Object.assign(process.env, { HOME, PATH });
+      delete process.env.NVM_DIR;
+      expect(findNpxForTheInstaller()).toBe(path.join(HOME, '.nvm', 'versions', 'node', 'v24.5.0', 'bin', 'npx'));
+      const run = await runAutoUpdateInstaller(commandInvocation('npx', ['--version']), {
+        logPath, deadlineMs: NEVER_REACHED_DEADLINE_MS, runFolderName: RUN_FOLDER_NAME,
+      });
+      expect(run).toEqual({ kind: 'exited', exitCode: 0, signal: null });
+      expect(readFileSync(logPath, 'utf-8')).toContain('node of v24.5.0');
+    } finally {
+      for (const [name, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
     }
   });
 });
@@ -652,6 +720,88 @@ describe('runAutoUpdateInstaller', () => {
     // The installer did exit, so no installer is left running, but the kill is still reported as failed.
     expect(run).toEqual({ kind: 'timed-out', deadlineMs: 1, killError: 'taskkill failed: Access is denied', installerPid: 4322, installerStillRunning: false });
     expect(readFileSync(logPath, 'utf-8')).toContain('killing its process tree failed: taskkill failed: Access is denied; it exited');
+  });
+
+  /**
+   * A clock the test moves, behind setTimeout and Date.now. While the machine is
+   * awake time passes timer by timer; a sleep moves the clock at once, as macOS
+   * does, and a timer that came due during it fires on waking.
+   */
+  function useTestClock() {
+    let now = STARTED_AT;
+    let nextId = 0;
+    const timers = new Map<number, { dueAt: number; run: () => void }>();
+    spyOn(Date, 'now').mockImplementation(() => now);
+    spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, delayMs = 0) => {
+      timers.set(++nextId, { dueAt: now + delayMs, run });
+      return nextId;
+    }) as never);
+    spyOn(globalThis, 'clearTimeout').mockImplementation(((id: number) => { timers.delete(id); }) as never);
+    const runNextTimerDueBy = (limit: number): boolean => {
+      const [next] = [...timers].filter(([, timer]) => timer.dueAt <= limit).sort(([, a], [, b]) => a.dueAt - b.dueAt);
+      if (next === undefined) return false;
+      timers.delete(next[0]);
+      now = Math.max(now, next[1].dueAt);
+      next[1].run();
+      return true;
+    };
+    return {
+      stayAwakeFor(durationMs: number) {
+        const until = now + durationMs;
+        while (runNextTimerDueBy(until));
+        now = until;
+      },
+      sleepFor(durationMs: number) { now += durationMs; },
+    };
+  }
+
+  function startInstallerOnTestClock() {
+    silenceLogger();
+    const clock = useTestClock();
+    const killed: number[] = [];
+    const child = Object.assign(new EventEmitter(), { pid: 4325, unref() {} });
+    const run = runAutoUpdateInstaller(commandInvocation('npm-like', []), {
+      logPath: freshLogPath(),
+      deadlineMs: AUTO_UPDATE_INSTALLER_DEADLINE_MS,
+      wallClockLimitMs: autoUpdateInstallerWallClockLimitMs(0),
+      runFolderName: RUN_FOLDER_NAME,
+      spawnImplementation: (() => child) as never,
+      killProcessTree: async (pid) => { killed.push(pid); child.emit('exit', null, 'SIGKILL'); },
+    });
+    child.emit('spawn');
+    return { clock, killed, child, run };
+  }
+
+  it('does not count sleep toward the deadline: a Mac that slept all night finishes its update', async () => {
+    const { clock, killed, child, run } = startInstallerOnTestClock();
+    clock.stayAwakeFor(20_000);
+    // Eight hours asleep, with a short wake every 15 minutes.
+    for (let wake = 0; wake < 32; wake++) {
+      clock.sleepFor(15 * 60_000);
+      clock.stayAwakeFor(10_000);
+    }
+    clock.stayAwakeFor(60_000);
+    expect(killed).toEqual([]);
+    child.emit('exit', 0, null);
+    expect(await run).toEqual({ kind: 'exited', exitCode: 0, signal: null });
+  });
+
+  it('still kills an installer that hangs while the machine is awake, at its deadline', async () => {
+    const { clock, killed, run } = startInstallerOnTestClock();
+    clock.stayAwakeFor(AUTO_UPDATE_INSTALLER_DEADLINE_MS - 1);
+    expect(killed).toEqual([]);
+    clock.stayAwakeFor(1);
+    expect(killed).toEqual([4325]);
+    expect(await run).toMatchObject({ kind: 'timed-out', installerStillRunning: false });
+  });
+
+  it('ends a run that slept too long, before the worker may take its supervisor for gone and start a second installer', async () => {
+    const { clock, killed, run } = startInstallerOnTestClock();
+    clock.stayAwakeFor(20_000);
+    clock.sleepFor(AUTO_UPDATE_LIVE_SUPERVISOR_CEILING_MS - AUTO_UPDATE_SUPERVISOR_DEADLINE_MS);
+    clock.stayAwakeFor(5_000);
+    expect(killed).toEqual([4325]);
+    expect(await run).toMatchObject({ kind: 'timed-out', installerStillRunning: false });
   });
 
   it('reports an installer still running after the kill, whether the kill threw or returned, and logs it as failed', async () => {

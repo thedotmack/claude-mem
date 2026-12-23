@@ -36,6 +36,8 @@ export function getTelemetryHost(): string {
   return process.env.CLAUDE_MEM_TELEMETRY_HOST || DEFAULT_TELEMETRY_HOST;
 }
 
+export const MILLIS_EPOCH_FLOOR = 1_000_000_000_000;
+
 /**
  * Epoch columns hold mixed units historically: a few hundred legacy rows were
  * written in seconds, everything since in milliseconds. Normalize to ms in SQL
@@ -44,7 +46,7 @@ export function getTelemetryHost(): string {
  * never outside.
  */
 export function asMs(col: string): string {
-  return `CASE WHEN ${col} < 1000000000000 THEN ${col} * 1000 ELSE ${col} END`;
+  return `CASE WHEN ${col} < ${MILLIS_EPOCH_FLOOR} THEN ${col} * 1000 ELSE ${col} END`;
 }
 
 /**

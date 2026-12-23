@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { MAX_SUBSTRING_TERMS, substringTerms } from '../../../src/services/sqlite/search-query.js';
+import { MAX_SUBSTRING_TERMS, substringTerms, UNSEGMENTED_SCRIPT } from '../../../src/services/sqlite/search-query.js';
 
 describe('substring term selection', () => {
   test('retains the leading distinct terms while ignoring duplicates', () => {
@@ -8,6 +8,11 @@ describe('substring term selection', () => {
 
   test('keeps mixed-script runs intact at the term boundary', () => {
     expect(substringTerms('alpha数据库beta𠮷野gamma 数据库', 4)).toEqual(['alpha', '数据库', 'beta', '𠮷野']);
+  });
+
+  test.each(['정', '\uA960\uD7B0', '\uAA61\uAA62', '\uA9E0\uA9E1'])('detects and splits extended script runs: %s', term => {
+    expect(UNSEGMENTED_SCRIPT.test(term)).toBe(true);
+    expect(substringTerms(`alpha${term}beta ${term}`)).toEqual(['alpha', term, 'beta']);
   });
 
   test('applies the default cap and allows one extra term for overflow detection', () => {

@@ -21,7 +21,7 @@ for (const Provider of [OpenRouterProvider, OpenAICompatProvider]) {
   it(`${Provider.name} cancels both live compression requests when the session aborts`, async () => {
     const store = new SessionStore(':memory:', { syncOpsEnabled: false });
     const db = { getSessionStore: () => store, getSessionById: (id: number) => store.getSessionById(id),
-      getChromaSync: () => null, getCloudSync: () => null };
+      getCloudSync: () => null };
     const manager = new SessionManager(db as never);
     const id = store.createSDKSession('owned-compression-abort', 'owned-project', 'Inspect the data.');
     const session = manager.initializeSession(id);

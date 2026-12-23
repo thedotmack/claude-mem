@@ -1,4 +1,4 @@
-import { CODEX_IMPORTED_TURN_PREFIX, CODEX_INJECTED_PREFIXES } from './codex-rollout.js';
+import { codexRolloutItems } from './codex-rollout.js';
 import type { TranscriptFileActivity, TranscriptFileWrite } from './deliverables-transcript.js';
 import { stripMemoryTags } from '../utils/tag-stripping.js';
 
@@ -59,12 +59,67 @@ function linkDestination(text: string, start: number): { value: string; end: num
   return text[index] === ')' ? { value, end: index + 1 } : null;
 }
 
+/** Skip fenced examples at the top level or introduced by a list marker. */
+function stripFencedCodeBlocks(text: string): string {
+  const visible: string[] = [];
+  let fence: { character: string; length: number; indent: string } | null = null;
+  for (const line of text.split(/\r\n?|\n/)) {
+    // A nonblank line outside the list item ends its fence. Check closers relative to the item.
+    if (fence && !line.startsWith(fence.indent) && line.trim()) fence = null;
+    const listPrefix: string = fence?.indent ?? /^ {0,3}(?:[-+*]|\d{1,9}[.)]) {1,4}(?=[`~])/.exec(line)?.[0] ?? '';
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line.slice(listPrefix.length));
+    if (fence) {
+      if (marker && marker[1][0] === fence.character && marker[1].length >= fence.length && /^[ \t]*$/.test(marker[2])) {
+        fence = null;
+      }
+      continue;
+    }
+    if (marker && !(marker[1][0] === '`' && marker[2].includes('`'))) {
+      fence = { character: marker[1][0], length: marker[1].length, indent: ' '.repeat(listPrefix.length) };
+      continue;
+    }
+    visible.push(line);
+  }
+  return visible.join('\n');
+}
+
+/** Find the nearest same-line closer for each possible opener in one backward pass. */
+function inlineCodeEnds(text: string): Map<number, number> {
+  const ends = new Map<number, number>();
+  if (!text.includes('`')) return ends;
+  const nextEndByWidth = new Map<number, number>();
+  for (let index = text.length - 1; index >= 0; index--) {
+    if (text[index] === '\n') nextEndByWidth.clear();
+    if (text[index] !== '`') continue;
+
+    const end = index + 1;
+    while (index > 0 && text[index - 1] === '`') index--;
+    const start = index;
+    const width = end - start;
+
+    // In prose an odd number of backslashes escapes only the first tick.
+    // Inside code the backslashes are literal, so the full run can close a span.
+    while (index > 0 && text[index - 1] === '\\') index--;
+    const openerWidth = width - ((start - index) % 2);
+    const closer = nextEndByWidth.get(openerWidth);
+    if (closer !== undefined) ends.set(start, closer);
+    nextEndByWidth.set(width, end);
+  }
+  return ends;
+}
+
 /** Only links in the final answer count as offered output. The collector separately verifies file type, workspace and disk. */
 function finalAnswerPaths(text: string): string[] {
   const paths: string[] = [];
-  const visible = stripMemoryTags(text).replace(/(^|\n)(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n\2(?:\n|$)|$)/g, '\n');
-  const links = /\[[^\]\n]+\]\(\s*/g;
-  while (links.exec(visible) !== null) {
+  const visible = stripFencedCodeBlocks(stripMemoryTags(text));
+  const codeEnds = inlineCodeEnds(visible);
+  const links = /`+|\[[^\]\n]+\]\(\s*/g;
+  let match;
+  while ((match = links.exec(visible)) !== null) {
+    if (match[0][0] === '`') {
+      links.lastIndex = codeEnds.get(match.index) ?? links.lastIndex;
+      continue;
+    }
     const destination = linkDestination(visible, links.lastIndex);
     if (!destination) continue;
     links.lastIndex = destination.end;
@@ -107,12 +162,10 @@ export function extractCodexFileActivity(
   const patchCalls = new Set<string>();
   let promptSeen = false;
   let privateTurn = false;
-  let imported = false;
   let turnId: string | undefined;
-  let forkThread: string | undefined;
 
   const nextTurn = () => {
-    if (!currentTurnOnly && promptSeen && !privateTurn && !imported) {
+    if (!expectedTurnId && !currentTurnOnly && promptSeen && !privateTurn) {
       for (const [path, write] of writes) previous.set(path, write);
     }
     writes.clear();
@@ -121,58 +174,29 @@ export function extractCodexFileActivity(
     privateTurn = false;
   };
   const add = (paths: string[], name: string, callId: string | null, at: number) => {
-    if (!promptSeen || privateTurn || imported) return;
+    if (!promptSeen || privateTurn) return;
     for (const path of paths) writes.set(path, { path, toolName: name, toolUseId: callId, occurredAtEpoch: at });
   };
 
-  for (const line of lines) {
-    let record;
-    try { record = JSON.parse(line); } catch { continue; }
-    const item = record?.payload;
-    if (!item || typeof item !== 'object') continue;
-    if (record.type === 'session_meta' && item.forked_from_id && typeof item.id === 'string') forkThread = item.id;
-    if (forkThread) {
-      if (record.type === 'event_msg' && item.type === 'thread_settings_applied' && item.thread_id === forkThread) forkThread = undefined;
-      continue;
-    }
-    if ((record.type === 'event_msg' && item.type === 'task_started') || record.type === 'turn_context') {
-      if (typeof item.turn_id === 'string' && item.turn_id !== turnId) {
-        nextTurn();
-        turnId = item.turn_id;
-        imported = item.turn_id.startsWith(CODEX_IMPORTED_TURN_PREFIX);
-      }
-      continue;
-    }
-    if (typeof item.turn_id === 'string' && item.turn_id.startsWith(CODEX_IMPORTED_TURN_PREFIX)) {
-      imported = true;
+  for (const entry of codexRolloutItems(lines)) {
+    if (entry.boundary) {
       nextTurn();
+      turnId = undefined;
+      continue;
     }
-    if (imported || (expectedTurnId !== undefined && turnId !== expectedTurnId)) continue;
+    const { record, item, prompt, answer } = entry;
+    turnId = entry.turnId;
+    if (expectedTurnId && turnId && turnId !== expectedTurnId) continue;
     const epoch = typeof record.timestamp === 'string' ? Date.parse(record.timestamp) : NaN;
     const at = Number.isFinite(epoch) ? epoch : 0;
-    if (record.type === 'event_msg' && item.type === 'task_complete' && typeof item.last_agent_message === 'string') {
-      add(finalAnswerPaths(item.last_agent_message), 'final_answer', null, at);
-      continue;
+    if (prompt !== undefined) {
+      promptSeen = true;
+      privateTurn = privatePrompt(prompt);
+    }
+    if (answer && (entry.event === 'task_complete' || item.phase === 'final_answer')) {
+      add(finalAnswerPaths(answer), 'final_answer', null, at);
     }
     if (record.type !== 'response_item') continue;
-    if (item.type === 'message' && Array.isArray(item.content)) {
-      if (item.role === 'user') {
-        const inputs = item.content.flatMap((part: { type?: string; text?: string } | null) =>
-          part?.type === 'input_text' && typeof part.text === 'string' && !CODEX_INJECTED_PREFIXES.some(prefix => part.text!.trimStart().startsWith(prefix))
-            ? [part.text] : []);
-        const text = inputs.join('\n').trim();
-        if (text || item.content.some((part: { type?: string } | null) => part?.type === 'input_image')) {
-          nextTurn();
-          promptSeen = true;
-          privateTurn = privatePrompt(text);
-        }
-      } else if (item.role === 'assistant' && item.phase === 'final_answer') {
-        for (const part of item.content) if (part?.type === 'output_text' && typeof part.text === 'string') {
-          add(finalAnswerPaths(part.text), 'final_answer', null, at);
-        }
-      }
-      continue;
-    }
     if (typeof item.call_id !== 'string') continue;
     if (item.type === 'custom_tool_call' || item.type === 'function_call') {
       patchCalls.delete(item.call_id);
@@ -181,6 +205,8 @@ export function extractCodexFileActivity(
       add(patchOutputPaths(item.output), 'apply_patch', item.call_id, at);
     }
   }
+  // An initially unnamed prompt can be paired by a subsequent turn_context.
+  if (expectedTurnId && turnId !== expectedTurnId) nextTurn();
   if (expectedTurnId && turnId === expectedTurnId && hookAnswer) {
     // Prefer the native event timestamp when both the persisted answer and the Stop named the same file.
     add(finalAnswerPaths(hookAnswer.text).filter(path => !writes.has(path)), 'final_answer', null, hookAnswer.at);

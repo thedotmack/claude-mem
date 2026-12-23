@@ -157,6 +157,26 @@ describe("boundValidationIssues", () => {
     });
     expect(bounded.some(issue => issue.path === "")).toBe(false);
   });
+
+  // These fields are stored as the observation's validationIssues metadata and
+  // synced. A lone surrogate has no UTF-8 form, so the cut stops at a code
+  // point boundary, as buildQualifiedToolError already does.
+  it("keeps whole code points where the path and message are cut", () => {
+    const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+    const [issue] = boundValidationIssues([{
+      path: "p".repeat(MAX_VALIDATION_PATH_CHARS - 1) + "\u{1F600}",
+      message: "m".repeat(MAX_VALIDATION_MESSAGE_CHARS - 1) + "\u{1F600}",
+    }]);
+
+    expect(issue.path).toBe("p".repeat(MAX_VALIDATION_PATH_CHARS - 1));
+    expect(issue.message).toBe("m".repeat(MAX_VALIDATION_MESSAGE_CHARS - 1));
+    expect(LONE_SURROGATE.test(issue.path)).toBe(false);
+    expect(LONE_SURROGATE.test(issue.message)).toBe(false);
+
+    // An emoji that ends exactly at the cap is kept whole.
+    const exact = "\u{1F600}".repeat(MAX_VALIDATION_MESSAGE_CHARS / 2);
+    expect(boundValidationIssues([{ path: "p", message: exact }])[0].message).toBe(exact);
+  });
 });
 
 describe("stripValidationArgumentsBlock", () => {
@@ -194,6 +214,23 @@ describe("buildQualifiedToolError", () => {
     });
     expect(buildQualifiedToolError("Permission denied")).toEqual({ is_error: true, error: "Permission denied" });
     expect(buildQualifiedToolError("e".repeat(MAX_TOOL_ERROR_CHARS + 50)).error).toHaveLength(MAX_TOOL_ERROR_CHARS);
+  });
+
+  // The cut text is stored as the observation's tool response on the worker and
+  // synced to the other devices. A lone surrogate has no UTF-8 form, so it is
+  // written as U+FFFD; the cut stops at a code point boundary instead.
+  it("keeps whole code points where the error is cut", () => {
+    const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+    // One leading ASCII unit puts the cut inside a pair; an even count of emoji
+    // alone ends the cut exactly between two of them and passes on the old code too.
+    const raw = `a${"\u{1F600}".repeat(200)}`;
+
+    // 120 keeps the high surrogate of the 60th emoji and drops its low half.
+    const error = buildQualifiedToolError(raw, 120).error;
+
+    expect(error.length).toBeLessThanOrEqual(120);
+    expect(LONE_SURROGATE.test(error)).toBe(false);
+    expect(error.startsWith("a")).toBe(true);
   });
 });
 

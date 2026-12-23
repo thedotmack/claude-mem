@@ -11,6 +11,7 @@ import express from 'express';
 import { SessionStore } from '../../../../src/services/sqlite/SessionStore.js';
 import { SessionRoutes } from '../../../../src/services/worker/http/routes/SessionRoutes.js';
 import type { ActiveSession } from '../../../../src/services/worker-types.js';
+import { clearTeamApps, writeTeamApps } from '../../../../src/shared/team-apps.js';
 import { logger } from '../../../../src/utils/logger.js';
 import { getProjectContext } from '../../../../src/utils/project-name.js';
 
@@ -70,6 +71,8 @@ beforeEach(async () => {
   // buffered work the generator gate is a no-op, so no provider is started.
   const sessionManager = {
     getSession: (id: number) => activeSessions.get(id),
+    // Per-project modes (#1468): no project here picks one.
+    setSessionMode: () => false,
     initializeSession: (id: number, prompt: string, promptNumber: number, project: string) => {
       // As SessionManager does: a live session is returned as the same object, with the new turn on it.
       const cached = activeSessions.get(id);
@@ -93,7 +96,7 @@ beforeEach(async () => {
   };
   const routes = new SessionRoutes(
     sessionManager as any,
-    { getSessionStore: () => store, getCloudSync: () => null, getChromaSync: () => null } as any,
+    { getSessionStore: () => store, getCloudSync: () => null } as any,
     {} as any,
     {} as any,
     {} as any,
@@ -585,5 +588,21 @@ describe('session-init carries the per-session observer provider onto the Active
     expect(retryJson).toMatchObject({ skipped: true, reason: 'duplicate' });
     expect(liveSession.observerModel).toBe('second-model');
     expect(liveSession.observerProvider).toBeUndefined();
+  });
+});
+
+describe('session-init asks about an app first used in a shared folder', () => {
+  afterEach(() => { clearTeamApps(); delete process.env.CLAUDE_MEM_TEAMBRAIN_URL; });
+
+  it('returns each app once, only to a hook that can show it, and only while in a team', async () => {
+    writeTeamApps({ version: 1, teams: ['t'], projects: ['acme-web'], checkedAt: 1, apps: {},
+      asks: { granola: { label: 'Granola', project: 'acme-web', told: false } } });
+    let turn = 0;
+    const asks = async (body: object) => (await (await postInit({ contentSessionId: 'init-asks', project: 'acme-web', prompt: `turn ${++turn}`, ...body })).json()).teamAppAsks;
+    expect(await asks({ canNotify: true })).toBeUndefined();
+    process.env.CLAUDE_MEM_TEAMBRAIN_URL = 'https://cmem.ai';
+    expect(await asks({})).toBeUndefined();
+    expect(await asks({ canNotify: true })).toEqual(['Granola']);
+    expect(await asks({ canNotify: true })).toBeUndefined();
   });
 });

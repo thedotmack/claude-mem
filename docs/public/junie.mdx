@@ -1,0 +1,35 @@
+---
+title: JetBrains Junie CLI
+description: Connect JetBrains Junie CLI to your local Claude-Mem worker for project-scoped memory recall and explicit saves.
+---
+
+Use Junie CLI to search and retrieve saved observations or explicitly save a memory through MCP. This integration does not install capture hooks or inject session context.
+
+## Connect
+
+You need Node.js, a local Claude-Mem installation, and [Junie CLI](https://junie.jetbrains.com/docs/junie-cli.html) signed in to its model provider. The local MCP connection does not require CMEM Pro.
+
+```bash
+npx claude-mem install --ide junie
+npx claude-mem start
+```
+
+The installer adds `mcpServers.claude-mem` to `~/.junie/mcp/mcp.json` with absolute paths to Node and the bundled MCP server. It keeps other server entries. On Windows the file is under `%USERPROFILE%\.junie\mcp\mcp.json`. This user-level entry is available to Junie across projects.
+
+For a single project, you can instead add the same entry to `.junie/mcp/mcp.json` in a project you trust, using the absolute paths on that machine. See the [Junie MCP configuration reference](https://junie.jetbrains.com/docs/junie-cli-mcp-configuration.html).
+
+Start a new Junie CLI session and check `/mcp` for `claude-mem`.
+
+## Check memory recall
+
+Run this in a test project. Use a project name and sample text you are comfortable storing and sending to Junie's configured model.
+
+> Call claude-mem `save_memory` with text "Junie test: snapshots must include a schema version" and project "junie-memory-check". Call `search` with query "snapshots schema version" and the same project. Finally call `get_observations` with the found ID and the same project.
+
+Check the tool results for the saved ID and the original text returned by `get_observations`. If the server appears in `/mcp` but a tool reports an error, check that the worker is running. If you deliberately run a worker at a custom URL, set `CLAUDE_MEM_WORKER_URL` in the server entry's `env` object and start that worker before opening Junie.
+
+The project argument filters a query. The MCP server runs with the local user's access and can query other projects. Tool results may be sent to Junie's model provider. Explicit saves go to your worker and follow its existing sync settings.
+
+## Disconnect
+
+Disable the server from Junie CLI's `/mcp` screen, or remove only `claude-mem` from the configuration file where you enabled it. Full Claude-Mem uninstall also removes the user-level Junie entry. To keep your saved memories, use Junie's disconnect options.

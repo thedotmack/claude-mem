@@ -1,11 +1,12 @@
 import { expect, it } from 'bun:test';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore';
 import { SessionSearch } from '../../../src/services/sqlite/SessionSearch';
-import { CHROMA_SEARCH_BUDGET_MS } from '../../../src/services/sync/chroma-search-budget';
+import { QUERY_EMBEDDING_WAIT_MS } from '../../../src/services/worker/search/strategies/VectorSearchStrategy';
+import { MEMORY_SEARCH_CALLER_TIMEOUT_MS } from '../../../src/ui/memory-search-contract';
 import { FormattingService } from '../../../src/services/worker/FormattingService';
 import { SearchManager } from '../../../src/services/worker/SearchManager';
 import { TimelineService } from '../../../src/services/worker/TimelineService';
-import { MEANING_SEARCH_STATES, MEANING_SEARCH_STATE_WORDS } from '../../../src/ui/meaning-search-state';
+import { MEANING_SEARCH_COVERAGE_WORDS, type MeaningSearchCoverage } from '../../../src/ui/meaning-search-state';
 import { sessionHash, sessionsHash, timelineHash } from '../../../src/ui/viewer/utils/memory-route';
 import {
   chromeExecutablePath, compileBrowserFixture, connectToPage, failOnCiWithoutChrome, htmlResponse, launchChrome,
@@ -29,6 +30,8 @@ const now = Date.UTC(2024, 0, 1, 12);
 const observation = (id: number, title: string) => ({
   id, project, type: 'discovery', title, narrative: 'Older memory contains a <b>Needle</b>.', created_at_epoch: now, matchedBy: 'keyword',
 });
+const unavailable: MeaningSearchCoverage = 'unavailable';
+const limited: MeaningSearchCoverage = 'limited';
 const empty = { observations: [], sessions: [], prompts: [] };
 
 function bundle() {
@@ -106,15 +109,15 @@ async function withViewer(supported: boolean | 'degraded' | 'stream', width: num
       const query = searchParams.get('query');
       if (query === 'limited') {
         return Response.json({ ...empty, observations: Array.from({ length: 21 }, (_, index) => observation(index + 10, `Limited ${index + 1}`)),
-          meaningSearch: MEANING_SEARCH_STATES[1] });
+          meaningSearch: limited });
       }
       if (query === 'older') {
         await Bun.sleep(800);
         return Response.json({ ...empty, observations: [observation(2, 'Stale response')] });
       }
       if (query === 'slow') {
-        await Bun.sleep(CHROMA_SEARCH_BUDGET_MS + 100);
-        return Response.json({ ...empty, observations: [observation(2, 'Keyword fallback')], meaningSearch: MEANING_SEARCH_STATES[0] });
+        await Bun.sleep(QUERY_EMBEDDING_WAIT_MS + 100);
+        return Response.json({ ...empty, observations: [observation(2, 'Keyword fallback')], meaningSearch: unavailable });
       }
       if (query === 'intermittent') {
         const offset = Number(searchParams.get('offset'));
@@ -122,19 +125,19 @@ async function withViewer(supported: boolean | 'degraded' | 'stream', width: num
         if (searchParams.has('viewer_keyword_only')) {
           const rows = Array.from({ length: 65 }, (_, index) => observation(index + 100, `Keyword ${index + 1}`));
           if (memoryUpdated) rows[0].title = 'Keyword 1 after save';
-          return Response.json({ ...empty, observations: rows.slice(offset, offset + limit), meaningSearch: MEANING_SEARCH_STATES[0] });
+          return Response.json({ ...empty, observations: rows.slice(offset, offset + limit), meaningSearch: unavailable });
         }
-        if (offset === 40) return Response.json({ ...empty, meaningSearch: MEANING_SEARCH_STATES[0] });
+        if (offset === 40) return Response.json({ ...empty, meaningSearch: unavailable });
         const rows = Array.from({ length: 65 }, (_, index) => observation(index + 10, `Hybrid ${index + 1}`));
         return Response.json({ ...empty, observations: rows.slice(offset, offset + limit) });
       }
       if (query?.startsWith('recover')) {
         if (!memoryUpdated) {
-          return Response.json({ ...empty, observations: [observation(9, 'Keyword while offline')], meaningSearch: MEANING_SEARCH_STATES[0] });
+          return Response.json({ ...empty, observations: [observation(9, 'Keyword while offline')], meaningSearch: unavailable });
         }
         if (searchParams.has('viewer_keyword_only')) {
           if (query === 'recover retry') return new Response(null, { status: 503 });
-          return Response.json({ ...empty, observations: [observation(9, 'Refreshed keyword match')], meaningSearch: MEANING_SEARCH_STATES[0] });
+          return Response.json({ ...empty, observations: [observation(9, 'Refreshed keyword match')], meaningSearch: unavailable });
         }
         return Response.json({ ...empty, observations: [observation(9, 'Recovered meaning match')] });
       }
@@ -316,7 +319,7 @@ browserIt('supports browsers without AbortSignal combinators and retries a timed
       AbortSignal.timeout = undefined;
       const schedule = window.setTimeout;
       window.setTimeout = (callback, delay, ...args) =>
-        schedule(callback, delay === ${CHROMA_SEARCH_BUDGET_MS + 10_000} ? 200 : delay, ...args);
+        schedule(callback, delay === ${MEMORY_SEARCH_CALLER_TIMEOUT_MS} ? 200 : delay, ...args);
     })()`);
     await page.evaluate(`${field}.focus()`);
     await page.send('Input.insertText', { text: 'timeout' });
@@ -365,8 +368,8 @@ browserIt('waits for the semantic deadline and displays the keyword fallback', a
     await until(page, `${field}?.placeholder === "Search memory"`, 'the worker search label');
     await page.evaluate(`${field}.focus()`);
     await page.send('Input.insertText', { text: 'slow' });
-    await until(page, `${titles}.includes("Keyword fallback")`, 'the keyword fallback', CHROMA_SEARCH_BUDGET_MS + 6000);
-    expect(await page.evaluate(`${results}.querySelector('[role=status]')?.textContent`)).toBe(MEANING_SEARCH_STATE_WORDS[MEANING_SEARCH_STATES[0]]);
+    await until(page, `${titles}.includes("Keyword fallback")`, 'the keyword fallback', QUERY_EMBEDDING_WAIT_MS + 6000);
+    expect(await page.evaluate(`${results}.querySelector('[role=status]')?.textContent`)).toBe(MEANING_SEARCH_COVERAGE_WORDS[unavailable]);
   });
 }, 45_000);
 

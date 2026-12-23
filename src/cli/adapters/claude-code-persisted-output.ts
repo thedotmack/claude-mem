@@ -1,4 +1,4 @@
-import { closeSync, openSync, readSync, realpathSync, statSync } from 'fs';
+import { closeSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'fs';
 import { homedir } from 'os';
 import path from 'path';
 import { OBS_PROMPT_FIELD_MAX_CHARS, OBS_PROMPT_FIELD_TAIL_RATIO } from '../../sdk/prompts.js';
@@ -25,6 +25,29 @@ function isClaudeToolResult(file: string): boolean {
   const relative = path.relative(projects, file);
   if (relative === '' || path.isAbsolute(relative) || relative.split(path.sep)[0] === '..') return false;
   return path.basename(path.dirname(file)) === 'tool-results';
+}
+
+/**
+ * The whole Bash output Claude Code saved, or null when there is no saved file
+ * or it is not whole. Claude Code stops saving at 64 MB and reports the size
+ * the output really had, so a file of another size cannot give the result back.
+ */
+export function readWholePersistedOutput(toolResponse: unknown): { path: string; text: string } | null {
+  if (!toolResponse || typeof toolResponse !== 'object') return null;
+  const { persistedOutputPath, persistedOutputSize } = toolResponse as Record<string, unknown>;
+  if (typeof persistedOutputPath !== 'string' || persistedOutputPath === '') return null;
+  try {
+    const file = realpathSync(persistedOutputPath);
+    if (!isClaudeToolResult(file)) return null;
+    const stat = statSync(file);
+    if (!stat.isFile() || stat.size !== persistedOutputSize) return null;
+    return { path: file, text: readFileSync(file, 'utf8') };
+  } catch (error: unknown) {
+    logger.debug('HOOK', 'Saved tool output unreadable; leaving the result as Claude Code shows it', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return null;
+  }
 }
 
 export function withPersistedOutputTail(toolResponse: unknown): unknown {

@@ -140,3 +140,53 @@ describe('extractFilePaths', () => {
     expect(extractFilePaths('Bash', { command: 'cat ${}' }, tmpDir)).toEqual([]);
   });
 });
+
+describe('Codex read-only file context', () => {
+  it.each([
+    "sed -n '1,20p' README.md", "sed -n -e '5,$p' -- README.md", "sed -n '/TODO/p' README.md",
+    'rg -n --glob src.ts notes.txt README.md', 'rg -e src.ts -- README.md',
+    'grep -in -A 2 notes.txt README.md', 'grep -nefoo README.md', 'grep --regexp=notes.txt README.md',
+    'Get-Content README.md', 'get-content -Raw -LiteralPath README.md -Encoding utf8',
+    'Get-Content -Path README.md -TotalCount 10', 'rg x README.md > notes.txt',
+  ])('keeps only the read operand of %s', command => {
+    expect(extractFilePaths('Bash', { command }, tmpDir)).toEqual(['README.md']);
+  });
+
+  it.each([
+    'sed -i -n 1p README.md', 'sed -n "1w notes.txt" README.md', 'sed -n "p;w notes.txt" README.md',
+    'sed -n -f src.ts README.md', 'rg README.md', 'rg --files README.md', 'rg --pre src.ts x README.md',
+    'grep -e README.md > notes.txt', 'grep --unknown src.ts notes.txt README.md', 'Set-Content README.md src.ts',
+    'sed -n 1p README.md\nrm notes.txt', 'Get-Content > README.md', 'Get-Content -OutFile README.md', 'echo hi >> README.md',
+  ])('does not mistake patterns, options or writes for reads in %s', command => {
+    expect(extractFilePaths('Bash', { command }, tmpDir)).toEqual([]);
+  });
+
+  it('preserves a PowerShell path with separators and spaces', () => {
+    writeFileSync(join(tmpDir, 'my notes.txt'), 'example');
+    expect(extractFilePaths('Bash', { command: String.raw`Get-Content ".\my notes.txt"` }, tmpDir)).toEqual(['./my notes.txt']);
+  });
+
+  it('uses the exact same MCP read matcher in the installed hook and the extractor', async () => {
+    const { MCP_FILE_READER } = await import('../../../src/cli/read-command.js');
+    const { hooks } = JSON.parse(readFileSync(join(import.meta.dir, '../../../plugin/hooks/codex-hooks.json'), 'utf8'));
+    const matcher = hooks.PreToolUse[0].matcher;
+    expect(matcher).toContain(MCP_FILE_READER.source);
+    for (const name of ['read_text_file', 'read_multiple_files', 'read_file', 'view', 'cat', 'read_text_file_write', 'write_file']) {
+      const tool = `mcp__filesystem__${name}`;
+      const reader = !name.includes('write');
+      expect(new RegExp(matcher).test(tool)).toBe(reader);
+      expect(extractFilePaths(tool, { path: 'README.md' }, tmpDir)).toEqual(reader ? ['README.md'] : []);
+    }
+  });
+
+  it.each(['review_only', 'tool_target_is_remote'])('skips all local context for %s', async flag => {
+    const { fileContextHandler } = await import('../../../src/cli/handlers/file-context.js');
+    const raw = { session_id: 'remote', cwd: tmpDir, hook_event_name: 'PreToolUse', tool_name: 'Bash',
+      tool_input: { command: 'cat README.md', file_path: 'src.ts' }, [flag]: true };
+    const input = codexAdapter.normalizeInput(raw);
+    expect(input.toolInput).toEqual(raw.tool_input);
+    expect(await fileContextHandler.execute(input)).toEqual({ continue: true, suppressOutput: true });
+    const local = codexAdapter.normalizeInput({ ...raw, [flag]: 'false' });
+    expect(local.toolInput).toMatchObject({ filePaths: ['README.md'] });
+  });
+});

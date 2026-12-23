@@ -1,18 +1,19 @@
 // Phase 2 verification (plan 2026-07-17): migration v41 + the SyncApply
 // apply path, using SessionStore over an in-memory database.
 
-import { describe, it, expect, beforeEach, afterEach, spyOn } from 'bun:test';
+import { describe, it, expect, beforeEach, afterEach, mock, spyOn } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { SessionSearch } from '../../../src/services/sqlite/SessionSearch.js';
-import { SyncApply, type SyncOp, type ChromaSyncLike } from '../../../src/services/sync/SyncApply.js';
+import { SyncApply, type SyncOp } from '../../../src/services/sync/SyncApply.js';
 import { CloudSync } from '../../../src/services/sync/CloudSync.js';
 import { decodeChanges } from '../../../src/services/sync/SyncClient.js';
 import type { CanonicalHubChange, CanonicalWireOp } from '../../../src/services/sync/CanonicalContent.js';
 import { SettingsDefaultsManager } from '../../../src/shared/SettingsDefaultsManager.js';
+import { onContextInvalidation } from '../../../src/shared/context-invalidation.js';
 import { _resetRedactionConfigCache } from '../../../src/utils/redaction.js';
 
 const ISO = '2026-07-09T00:00:00.000Z';
@@ -108,10 +109,9 @@ function op(
 describe('SyncApply', () => {
   let db: Database;
 
-  function makeApply(options: { deviceId?: string; chromaSync?: ChromaSyncLike | null } = {}): SyncApply {
+  function makeApply(options: { deviceId?: string } = {}): SyncApply {
     return new SyncApply(db, {
       deviceId: options.deviceId ?? SELF,
-      chromaSync: options.chromaSync,
       now: () => FIXED_NOW,
     });
   }
@@ -154,6 +154,73 @@ describe('SyncApply', () => {
 
   afterEach(() => {
     db.close();
+  });
+
+  it('announces committed search document changes without scanning on work-state or session-title changes', () => {
+    const notify = mock(() => expect(db.inTransaction).toBe(false));
+    const apply = new SyncApply(db, { deviceId: SELF, onSearchDocumentsChanged: notify });
+    expect(apply.applyOps([
+      op(1, 'work_state', '1', { project: 'proj-x', list_name: 'tasks',
+        fields: '{"title":"Remote task"}', created_at_epoch: REMOTE_EPOCH }),
+      op(2, 'mutation', 'title', { op: 'set_title', target: { memory_session_id: 'mem-1' },
+        fields: { custom_title: 'New session title' } }),
+    ]).applied).toBe(2);
+    expect(notify).not.toHaveBeenCalled();
+    expect(apply.applyOps([op(3, 'observation', '11', obsBody())]).applied).toBe(1);
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('acknowledges a committed batch even when the local search notification throws', () => {
+    const notify = mock(() => { throw new Error('fixture search notification failed'); });
+    const apply = new SyncApply(db, { deviceId: SELF, onSearchDocumentsChanged: notify });
+    const batch = [op(1, 'observation', '11', obsBody())];
+    expect(apply.applyOps(batch)).toMatchObject({ applied: 1, cursor: '1' });
+    expect(db.query('SELECT synced_at FROM observations').get()).toMatchObject({ synced_at: expect.anything() });
+    expect(apply.applyOps(batch)).toMatchObject({ applied: 0, skippedCursor: 1, cursor: '1' });
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('notifies the local search index after the commit even when a context listener throws', () => {
+    const notify = mock(() => {
+      expect(db.inTransaction).toBe(false);
+      expect(count('observations')).toBe(1);
+    });
+    const apply = new SyncApply(db, { deviceId: SELF, onSearchDocumentsChanged: notify });
+    const unsubscribe = onContextInvalidation(() => { throw new Error('fixture context listener failed'); });
+    try {
+      expect(() => apply.applyOps([op(1, 'observation', '11', obsBody())])).toThrow('fixture context listener failed');
+      expect(notify).toHaveBeenCalledTimes(1);
+      expect(apply.getCursor()).toBe('1');
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('indexes a recovered observation but skips recovery of a work-state row', () => {
+    const notify = mock(() => {});
+    const apply = new SyncApply(db, { deviceId: SELF, onSearchDocumentsChanged: notify });
+    // Force a retryable constraint while leaving the production retry path in charge.
+    db.run(`
+      CREATE TRIGGER fixture_block_task BEFORE INSERT ON work_state_entries
+      BEGIN SELECT RAISE(ABORT, 'fixture blocked task'); END;
+      CREATE TRIGGER fixture_block_observation BEFORE INSERT ON observations
+      BEGIN SELECT RAISE(ABORT, 'fixture blocked observation'); END;
+    `);
+    const canonical = (seq: number, kind: SyncOp['kind'], body: Record<string, unknown>): SyncOp => ({
+      ...op(seq, kind, String(seq), body),
+      entity_id: `${kind}:${seq}`, entity_rev: '1', operation_sha256: `sha-${seq}`,
+    });
+    const task = { project: 'proj-x', list_name: 'tasks', fields: '{"title":"Task"}', created_at_epoch: REMOTE_EPOCH };
+    expect(apply.applyOps([canonical(1, 'work_state', task), canonical(2, 'observation', obsBody())]).quarantined).toBe(2);
+    const page = (seq: number) => op(seq, 'work_state', 'echo', task, { device: SELF });
+    db.run('DROP TRIGGER fixture_block_task');
+    apply.applyOps([page(3)]);
+    expect(count('work_state_entries')).toBe(1);
+    expect(notify).not.toHaveBeenCalled();
+    db.run('DROP TRIGGER fixture_block_observation');
+    apply.applyOps([page(4)]);
+    expect(count('observations')).toBe(1);
+    expect(notify).toHaveBeenCalledTimes(1);
   });
 
   // ---------------------------------------------------------------------------
@@ -872,7 +939,7 @@ describe('SyncApply', () => {
     const session = db.prepare(`SELECT * FROM sdk_sessions WHERE content_session_id = 'sess-remote-1'`).get() as any;
     expect(session.project).toBe('proj-remote');
     expect(session.memory_session_id).toBeNull();
-    // Linked, so the Chroma backfill finds the prompt's project through its session.
+    // Linked, so the search index finds the prompt's project through its session.
     let prompt = db.prepare(`SELECT session_db_id FROM user_prompts WHERE origin_local_id = '31'`).get() as any;
     expect(prompt.session_db_id).toBe(session.id);
 
@@ -1172,7 +1239,7 @@ describe('SyncApply', () => {
   // ---------------------------------------------------------------------------
 
   it('applied rows land in FTS via the existing triggers (when FTS5 is available)', () => {
-    if (!isFts5Available()) return; // graceful-absence platforms skip (search uses Chroma)
+    if (!isFts5Available()) return;
 
     // observations/summaries FTS + triggers live in SessionSearch — create
     // them BEFORE applying, exactly like a running worker does.
@@ -1194,60 +1261,6 @@ describe('SyncApply', () => {
     expect(search.searchUserPrompts('remote', {})).toHaveLength(1);
   });
 
-  // ---------------------------------------------------------------------------
-  // Chroma (fire-and-forget, after commit)
-  // ---------------------------------------------------------------------------
-
-  it('forwards applied rows to Chroma after commit, fire-and-forget', async () => {
-    const calls: Array<{ kind: string; id: number; mem: string; project: string }> = [];
-    const chroma: ChromaSyncLike = {
-      async syncObservation(id, mem, project) { calls.push({ kind: 'obs', id, mem, project }); },
-      async syncSummary(id, mem, project) { calls.push({ kind: 'sum', id, mem, project }); },
-      async syncUserPrompt(id, mem, project) { calls.push({ kind: 'prompt', id, mem, project }); },
-    };
-
-    const apply = makeApply({ chromaSync: chroma });
-    apply.applyOps(remoteBatch());
-    await sleep(10);
-
-    expect(calls.map(c => c.kind).sort()).toEqual(['obs', 'prompt', 'sum']);
-    for (const call of calls) {
-      expect(call.mem).toBe('mem-remote-1');
-      expect(call.project).toBe('proj-remote');
-    }
-    const revised = apply.applyOps(remoteBatch().map((row, index) => ({ ...row, seq: String(index + 4), rev: '2' })));
-    expect(revised.applied).toBe(3);
-    await sleep(10);
-    expect(calls).toHaveLength(6);
-    calls.length = 0;
-    const stale = apply.applyOps(remoteBatch().map((row, index) => ({ ...row, seq: String(index + 7) })));
-    expect(stale.skippedStale).toBe(3);
-    await sleep(10);
-    expect(calls).toEqual([]);
-  });
-
-  it('a failing Chroma forward never fails or unwinds durable application', async () => {
-    const chroma: ChromaSyncLike = {
-      syncObservation: () => Promise.reject(new Error('chroma down')),
-      syncSummary: () => Promise.reject(new Error('chroma down')),
-      syncUserPrompt: () => Promise.reject(new Error('chroma down')),
-    };
-
-    const apply = makeApply({ chromaSync: chroma });
-    const result = apply.applyOps(remoteBatch());
-    await sleep(10);
-
-    expect(result.applied).toBe(3);
-    expect(count('observations')).toBe(1);
-    expect(count('user_prompts')).toBe(1);
-    expect(apply.getCursor()).toBe('3');
-  });
-
-  // ---------------------------------------------------------------------------
-  // Epoch rebuild requeue: a MISMATCH means the hub's log was lost/rebuilt —
-  // this device's corpus is not in the new log, so native rows must re-enter
-  // the push queue. Pull-side self-healing alone would leave every counter
-  // healthy while other devices converge on empty history.
   // ---------------------------------------------------------------------------
   describe('epoch rebuild requeue', () => {
     function seedNativeAndReplica(apply: SyncApply): void {
@@ -1371,22 +1384,6 @@ describe('SyncApply', () => {
       expect(rows[0].raw_body).toContain(MARKER);
     });
 
-    it('forwards redacted text to Chroma', async () => {
-      useRedaction(true);
-      const seen: string[] = [];
-      const chroma = {
-        async syncObservation(_id: number, _mem: string, _project: string, obs: any) { seen.push(obs.narrative ?? ''); },
-        async syncSummary(_id: number, _mem: string, _project: string, sum: any) { seen.push(sum.request ?? ''); },
-        async syncUserPrompt(_id: number, _mem: string, _project: string, text: string) { seen.push(text); },
-      } as unknown as ChromaSyncLike;
-      makeApply({ chromaSync: chroma }).applyOps([
-        op(1, 'observation', '11', obsBody({ narrative: `n ${AWS_KEY}` })),
-        op(2, 'summary', '21', sumBody({ request: `r ${AWS_KEY}` })),
-        op(3, 'prompt', '31', promptBody({ prompt_text: `p ${AWS_KEY}`, content_session_id: 'sess-chroma' })),
-      ]);
-      await sleep(10);
-      expect(seen).toEqual([`n ${MARKER}`, `r ${MARKER}`, `p ${MARKER}`]);
-    });
 
     it('redacts a higher-revision update', () => {
       useRedaction(true);

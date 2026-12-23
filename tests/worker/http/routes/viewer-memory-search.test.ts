@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it } from 'bun:test';
+import { afterEach, beforeEach, expect, it, spyOn } from 'bun:test';
 import express from 'express';
 import { once } from 'node:events';
 import type { Server } from 'node:http';
@@ -11,12 +11,15 @@ import { SearchRoutes } from '../../../../src/services/worker/http/routes/Search
 import { TimelineService } from '../../../../src/services/worker/TimelineService.js';
 import { FormattingService } from '../../../../src/services/worker/FormattingService.js';
 import { ModeManager } from '../../../../src/services/domain/ModeManager.js';
-import type { ChromaSync } from '../../../../src/services/sync/ChromaSync.js';
-import { MEANING_SEARCH_STATES } from '../../../../src/ui/meaning-search-state';
+import { SEARCH_CATEGORY_KIND } from '../../../../src/services/worker/search/types.js';
+import { MeaningSearchUnavailableError } from '../../../../src/services/worker/search/errors.js';
+import type { VectorSearchSource } from '../../../../src/services/worker/search/strategies/VectorSearchStrategy.js';
+import type { MeaningSearchCoverage } from '../../../../src/ui/meaning-search-state';
+import { fixedVectorSearch, rankedHits } from '../../../helpers/vector-search.js';
 import { asMs } from '../../../../src/services/telemetry/common.js';
 import { MAX_LISTING_OFFSET } from '../../../../src/shared/listing-offset-cap.js';
 import { OBSERVER_SESSIONS_PROJECT } from '../../../../src/shared/paths.js';
-import { fetchMemorySearchPage } from '../../../../src/ui/viewer/utils/memory-search';
+import { fetchMemorySearchPage, memorySearchDateBound } from '../../../../src/ui/viewer/utils/memory-search';
 import { sessionRefOf } from '../../../../src/ui/viewer/utils/sessions';
 
 const oldest = Date.UTC(2024, 0, 1);
@@ -24,8 +27,14 @@ let store: SessionStore;
 let server: Server;
 let url: string;
 
-function manager(chroma: Pick<ChromaSync, 'queryChroma'> | null = null) {
-  return new SearchManager(new SessionSearch(store.db), store, chroma as ChromaSync | null,
+const unavailable: MeaningSearchCoverage = 'unavailable';
+const limited: MeaningSearchCoverage = 'limited';
+
+/** The index while it is still being built: one of two records is in it. */
+const partlyIndexed: VectorSearchSource['status'] = () => ({ state: 'loading', model: null, indexed: 1, total: 2 });
+
+function manager(vectors: VectorSearchSource | null = null) {
+  return new SearchManager(new SessionSearch(store.db), store, vectors,
     new FormattingService(), new TimelineService());
 }
 
@@ -103,12 +112,13 @@ function timelineRows(project?: string) {
   };
 }
 
-for (const [capture, elapsed, olderNativeId, newerNativeId, visibleCount] of [
+for (const [capture, elapsed, olderNativeId, newerNativeId, visibleCount, seconds] of [
   ['legacy retry at ten seconds', 10_000, undefined, undefined, 1],
   ['legacy retry at the same timestamp', 0, undefined, undefined, 1],
   ['older capture with a native ID', 1, 'native-older', undefined, 2],
   ['newer capture with a native ID', 1, undefined, 'native-newer', 2],
   ['legacy captures more than ten seconds apart', 10_001, undefined, undefined, 2],
+  ['legacy seconds captures a minute apart', 60_000, undefined, undefined, 2, true],
 ] as const) {
   for (const keywordOnly of [true, false]) {
     it(`pages ${capture} like the timeline in ${keywordOnly ? 'keyword-only' : 'hybrid'} viewer search`, async () => {
@@ -118,18 +128,14 @@ for (const [capture, elapsed, olderNativeId, newerNativeId, visibleCount] of [
       const session = store.createSDKSession(contentId, project, prompt);
       const older = store.saveUserPrompt(contentId, 1, prompt, session, olderNativeId, undefined, oldest);
       const newer = store.saveUserPrompt(contentId, 2, prompt, session, newerNativeId, undefined, oldest + elapsed);
+      if (seconds) store.db.run('UPDATE user_prompts SET created_at_epoch = created_at_epoch / 1000 WHERE session_db_id = ?', [session]);
       const ids = [newer, older];
       const expected = ids.slice(0, visibleCount);
       expect(timelineRows(project).prompts.map(row => row.id)).toEqual(expected);
 
-      let semanticQueries = 0;
-      const search = manager({ async queryChroma() {
-        semanticQueries++;
-        return {
-          ids, distances: [0.1, 0.2],
-          metadatas: ids.map(sqlite_id => ({ doc_type: 'user_prompt', sqlite_id })),
-        };
-      } });
+      const vectors = fixedVectorSearch(rankedHits('prompt', ids));
+      const semanticQueries = spyOn(vectors, 'searchByMeaning');
+      const search = manager(vectors);
       const args = {
         query: prompt, project, format: 'json', type: 'prompts',
         ...(keywordOnly && { viewer_keyword_only: 'true' }),
@@ -141,7 +147,7 @@ for (const [capture, elapsed, olderNativeId, newerNativeId, visibleCount] of [
       const next = await search.search({ ...args, offset: 1, limit: 2 }, undefined, { viewer: true });
       expect(next.prompts.map((row: { id: number }) => row.id)).toEqual(expected.slice(1));
       expect(next.totalResults).toBe(visibleCount - 1);
-      expect(semanticQueries).toBe(keywordOnly ? 0 : 2);
+      expect(semanticQueries).toHaveBeenCalledTimes(keywordOnly ? 0 : 2);
 
       expect(new SessionSearch(store.db).searchUserPrompts(prompt, { project }).map(row => row.id)).toEqual(ids);
       expect(store.getUserPromptsByIds(ids).map(row => row.id)).toEqual(ids);
@@ -195,15 +201,10 @@ it('keeps the same owning-session requirements as the feed before ranking semant
   const expected = timelineRows();
   expect(expected.observations[0].title).toBe('needle orphan observation');
   expect(expected.prompts).toHaveLength(2);
-  const sources = [
-    ['observations', 'observation'], ['session_summaries', 'session_summary'], ['user_prompts', 'user_prompt'],
-  ] as const;
-  const metadatas = sources.flatMap(([table, doc_type]) => store.db.query<{ id: number }, []>(
+  const sources = [['observations', 'observation'], ['session_summaries', 'summary'], ['user_prompts', 'prompt']] as const;
+  const search = manager(fixedVectorSearch(sources.flatMap(([table, kind]) => rankedHits(kind, store.db.query<{ id: number }, []>(
     `SELECT id FROM ${table} ORDER BY created_at_epoch DESC, id DESC`,
-  ).all().map(({ id }) => ({ doc_type, sqlite_id: id })));
-  const search = manager({ async queryChroma() {
-    return { ids: metadatas.map(row => row.sqlite_id), metadatas, distances: metadatas.map(() => 0.1) };
-  } });
+  ).all().map(({ id }) => id)))));
   const args = { query: 'related-but-no-keyword-match', format: 'json', limit: 2 };
   const first = await search.search(args, undefined, { viewer: true });
   const second = await search.search({ ...args, offset: 1 }, undefined, { viewer: true });
@@ -222,26 +223,20 @@ it('keeps the same owning-session requirements as the feed before ranking semant
   }
 });
 
-it('excludes orphaned summaries from the viewer semantic fallback scope', () => {
+it('excludes orphaned summaries from the viewer semantic scope', async () => {
   seedRowsWithoutOwners();
-  const categories = { observations: false, sessions: true, prompts: false };
-  const expected = timelineRows().sessions.map(row => row.id);
-  const eligibleIds = store.getSearchScopeRowIds(categories, { viewerSearch: true }, 2);
-  expect(eligibleIds).toEqual(expect.arrayContaining(expected));
-  expect(eligibleIds).toHaveLength(2);
-  expect(store.getSearchScopeRowIds(categories, {}, 2)).toBeNull();
+  const search = new SessionSearch(store.db);
+  const summaries = store.db.query<{ id: number }, []>('SELECT id FROM session_summaries ORDER BY id').all().map(row => row.id);
+  const scope = await search.getVectorScopeIds('summary', { viewerSearch: true });
+  expect(summaries.filter(id => scope?.has(id))).toEqual(timelineRows().sessions.map(row => row.id).sort((a, b) => a - b));
+  expect(await search.getVectorScopeIds('summary', {})).toBeUndefined();
 });
 
 function managerWithObserverCandidates() {
   const visible = timelineRows();
   const hidden = timelineRows(OBSERVER_SESSIONS_PROJECT);
-  const docTypes = { observations: 'observation', sessions: 'session_summary', prompts: 'user_prompt' };
-  const metadatas = savedKinds.flatMap(kind => [...hidden[kind], ...visible[kind]].map(row => ({
-    doc_type: docTypes[kind], sqlite_id: row.id, project: row.project,
-  })));
-  return manager({ async queryChroma() {
-    return { ids: metadatas.map(row => row.sqlite_id), metadatas, distances: metadatas.map(() => 0.1) };
-  } });
+  return manager(fixedVectorSearch(savedKinds.flatMap(kind =>
+    rankedHits(SEARCH_CATEGORY_KIND[kind], [...hidden[kind], ...visible[kind]].map(row => row.id)))));
 }
 
 it('returns only matching observations for a viewer search by observation type alone', async () => {
@@ -324,6 +319,7 @@ it('matches the timeline project selection for explicitly selected and merged ob
     const expected = timelineRows(project);
     expect(expected.observations.some(row => row.project === OBSERVER_SESSIONS_PROJECT)).toBe(true);
     expect(expected.sessions.some(row => row.project === OBSERVER_SESSIONS_PROJECT)).toBe(true);
+    expect(expected.prompts.some(row => row.project === OBSERVER_SESSIONS_PROJECT)).toBe(true);
     const response = await fetch(`${url}?viewer=true&viewer_keyword_only=true&format=json&orderBy=date_desc&query=needle&project=${project}`);
     expect(response.status).toBe(200);
     const result = await response.json();
@@ -357,13 +353,7 @@ it('returns the timeline row and Codex session reference for keyword and semanti
     sessions: timeline.getSummaries(0, 10, 'alpha', 'codex', contentId).items,
     prompts: timeline.getPrompts(0, 10, 'alpha', 'codex', contentId).items,
   };
-  const ids = [expected.observations[0].id, expected.sessions[0].id, expected.prompts[0].id];
-  const semantic = manager({ async queryChroma() {
-    return {
-      ids, distances: [0.1, 0.1, 0.1],
-      metadatas: ['observation', 'session_summary', 'user_prompt'].map((doc_type, index) => ({ doc_type, sqlite_id: ids[index] })),
-    };
-  } });
+  const semantic = manager(fixedVectorSearch(savedKinds.flatMap(kind => rankedHits(SEARCH_CATEGORY_KIND[kind], [expected[kind][0].id]))));
   const keywordResult = await (await fetch(`${url}?viewer=true&format=json&query=termcode`)).json();
   const semanticResult = await semantic.search({ viewer: 'true', format: 'json', query: 'unrelated' }, undefined, { viewer: true });
   for (const [result, matchedBy] of [[keywordResult, 'keyword'], [semanticResult, 'meaning']] as const) {
@@ -374,8 +364,49 @@ it('returns the timeline row and Codex session reference for keyword and semanti
   }
 });
 
+it('returns the same local day as the viewer for each pair of search date aliases', async () => {
+  const previousTZ = process.env.TZ;
+  process.env.TZ = 'America/Los_Angeles';
+  try {
+    const day = '2026-12-18';
+    seed('calendar', [
+      ['discovery', 'Previous day', Date.parse('2026-12-18T07:59:59.999Z')],
+      ['discovery', 'First', Date.parse('2026-12-18T08:00:00.000Z')],
+      ['discovery', 'Last', Date.parse('2026-12-19T07:59:59.999Z')],
+      ['discovery', 'Next day', Date.parse('2026-12-19T08:00:00.000Z')],
+    ]);
+    const base = `${url}?project=calendar&type=observations&format=json&orderBy=date_asc`;
+    const rows = async (params: Record<string, string>, headers?: Record<string, string>) => {
+      const response = await fetch(`${base}&${new URLSearchParams(params)}`, { headers });
+      expect(response.status).toBe(200);
+      return (await response.json()).observations.map(({ title }: { title: string }) => title);
+    };
+    const viewer = await rows({
+      viewer: 'true', dateStart: memorySearchDateBound(day, false)!, dateEnd: memorySearchDateBound(day, true)!,
+    });
+    expect(viewer).toEqual(['First', 'Last']);
+    for (const start of ['dateStart', 'date_start', 'date_from']) {
+      for (const end of ['dateEnd', 'date_end', 'date_to']) {
+        expect(await rows({ [start]: day, [end]: day })).toEqual(viewer);
+      }
+    }
+    expect(await rows({ dateStart: day, dateEnd: day }, { 'X-Forwarded-For': '192.0.2.1' }))
+      .toEqual(['Previous day', 'First']);
+  } finally {
+    if (previousTZ === undefined) delete process.env.TZ;
+    else process.env.TZ = previousTZ;
+  }
+});
+
+it('keeps full ISO timestamps as inclusive instants', async () => {
+  const instant = new Date(oldest + 1000).toISOString();
+  const response = await fetch(`${url}?project=alpha&type=observations&format=json&dateStart=${instant}&dateEnd=${instant}`);
+  expect(response.status).toBe(200);
+  expect((await response.json()).observations.map(({ title }: { title: string }) => title)).toEqual(['Custom newest']);
+});
+
 it('applies Other, project and date filters before paginating observations', async () => {
-  const base = `${url}?query=needle&viewer=true&format=json&type=observations,sessions&obs_other=true&project=alpha&dateEnd=2024-01-01&limit=1&orderBy=date_desc`;
+  const base = `${url}?query=needle&viewer=true&format=json&type=observations,sessions&obs_other=true&project=alpha&dateEnd=2024-01-01T23:59:59.999Z&limit=1&orderBy=date_desc`;
   const first = await (await fetch(base)).json();
   expect(first.observations).toMatchObject([{ title: 'Custom newest', matchedBy: 'keyword' }]);
   expect(first.sessions).toHaveLength(1);
@@ -388,7 +419,7 @@ it('applies Other, project and date filters before paginating observations', asy
 });
 
 it('filters saved rows by date without a search term', async () => {
-  const result = await (await fetch(`${url}?viewer=true&format=json&project=alpha&dateEnd=2024-01-01`)).json();
+  const result = await (await fetch(`${url}?viewer=true&format=json&project=alpha&dateEnd=2024-01-01T23:59:59.999Z`)).json();
   expect(result.observations.map((row: { title: string }) => row.title)).toEqual(['Custom newest', 'Custom oldest']);
   expect(result.observations[0].matchedBy).toBeUndefined();
   expect(result.meaningSearch).toBeUndefined();
@@ -416,21 +447,15 @@ it('filters and orders mixed seconds and milliseconds in both viewer search path
   store.db.run('UPDATE observations SET created_at_epoch = created_at_epoch / 1000 WHERE id IN (?, ?)', [included, excluded]);
   store.db.run("UPDATE session_summaries SET created_at_epoch = created_at_epoch / 1000 WHERE project = 'alpha'");
   store.db.run('UPDATE user_prompts SET created_at_epoch = ?', [seconds(oldest + 1000)]);
-  const day = `${url}?viewer=true&format=json&project=alpha&dateEnd=2024-01-01`;
-  for (const bounds of ['', '&dateStart=2024-01-01']) {
+  const day = `${url}?viewer=true&format=json&project=alpha&dateEnd=2024-01-01T23:59:59.999Z`;
+  for (const bounds of ['', '&dateStart=2024-01-01T00:00:00.000Z']) {
     const result = await (await fetch(day + bounds)).json();
     expect(result.observations.map((row: { title: string }) => row.title)).toEqual(['Custom newest', 'Custom oldest']);
     expect(result.sessions).toMatchObject([{ project: 'alpha' }]);
     expect(result.prompts).toMatchObject([{ project: 'alpha' }]);
   }
 
-  const search = manager({ async queryChroma() {
-    return {
-      ids: [excluded, included],
-      distances: [0.1, 0.1],
-      metadatas: [excluded, included].map(id => ({ sqlite_id: id, doc_type: 'observation' })),
-    };
-  } });
+  const search = manager(fixedVectorSearch(rankedHits('observation', [excluded, included])));
   for (const bounds of [{}, { dateStart: '2024-01-01' }]) {
     const result = await search.search({
       query: 'semantic-only', format: 'json', type: 'observations', dateEnd: '2024-01-01', ...bounds,
@@ -483,43 +508,31 @@ it('prioritizes copied ids within the project and pages text mentions without du
   expect(result.meaningSearch).toBeUndefined();
 });
 
-it('looks for literal references to a missing id without consulting Chroma', async () => {
+it('looks for literal references to a missing id without searching by meaning', async () => {
   const digits = '9007199254740992';
   store.db.run("UPDATE observations SET narrative = ? WHERE title = 'Custom oldest'", [`Build ${digits} passed`]);
-  let semanticCalls = 0;
-  const search = manager({ async queryChroma() {
-    semanticCalls++;
-    return { ids: [], distances: [], metadatas: [] };
-  } });
+  const vectors = fixedVectorSearch();
+  const searchByMeaning = spyOn(vectors, 'searchByMeaning');
+  const search = manager(vectors);
   const result = await search.search({ query: `#${digits}`, format: 'json', type: 'observations' }, undefined, { viewer: true });
   expect(result.observations).toEqual([]);
-  expect(semanticCalls).toBe(0);
+  expect(searchByMeaning).not.toHaveBeenCalled();
 });
 
-it('reports a capped semantic window even when filters leave no visible candidate', async () => {
+it('reports limited coverage while the index is being built, even when filters leave no visible candidate', async () => {
   const id = store.db.query<{ id: number }, []>("SELECT id FROM observations WHERE title = 'Known'").get()!.id;
-  const limits: number[] = [];
-  const search = manager({ async queryChroma(_query, limit, _where, progress) {
-    limits.push(limit);
-    if (progress) progress.exhausted = false;
-    return { ids: [id], distances: [0.1], metadatas: [{ sqlite_id: id, doc_type: 'observation' }] };
-  } });
-  const result = await search.search({
-    query: 'no-text-hit', format: 'json', type: 'observations', dateEnd: oldest, offset: 1600, limit: 21,
-  }, undefined, { viewer: true });
-  expect(result.observations).toEqual([]);
-  expect(result.meaningSearch).toBeDefined();
-  expect(result.meaningSearch).toBe(MEANING_SEARCH_STATES[1]);
-  expect(limits).toEqual([1600]);
+  const args = { query: 'no-text-hit', format: 'json', type: 'observations', dateEnd: oldest, limit: 21 };
+  const vectors = fixedVectorSearch(rankedHits('observation', [id]));
+  const partial = await manager({ ...vectors, status: partlyIndexed }).search(args, undefined, { viewer: true });
+  expect(partial.observations).toEqual([]);
+  expect(partial.meaningSearch).toBe(limited);
+  expect((await manager(vectors).search(args, undefined, { viewer: true })).meaningSearch).toBeUndefined();
 });
 
 it('keeps a newer meaning-only row stored in seconds when refilling a date-ordered page', async () => {
   const id = store.db.query<{ id: number }, []>("SELECT id FROM observations WHERE title = 'Known'").get()!.id;
   store.db.run("UPDATE observations SET narrative = 'related concept', created_at_epoch = created_at_epoch / 1000 WHERE id = ?", [id]);
-  const search = manager({ async queryChroma(_query, _limit, _where, progress) {
-    if (progress) progress.exhausted = false;
-    return { ids: [id], distances: [0.1], metadatas: [{ sqlite_id: id, doc_type: 'observation' }] };
-  } });
+  const search = manager({ ...fixedVectorSearch(rankedHits('observation', [id])), status: partlyIndexed });
   const args = { query: 'needle', format: 'json', project: 'alpha', type: 'observations', orderBy: 'date_desc', dateStart: oldest, limit: 2 };
   const result = await search.search(args, undefined, { viewer: true });
   expect(result.observations).toMatchObject([{ title: 'Known', matchedBy: 'meaning' }, { title: 'Custom newest', matchedBy: 'keyword' }]);
@@ -550,11 +563,11 @@ it('uses a 20-row default for filter-only viewer search at offset 9981', async (
   expect(result.observations).toHaveLength(20);
 });
 
-it('reports that meaning search is unavailable when Chroma is absent', async () => {
+it('reports that meaning search is unavailable when it is turned off', async () => {
   const response = await fetch(`${url}?query=needle&project=alpha&format=json&viewer=true&limit=1`);
   const result = await response.json();
   expect(result.observations).toHaveLength(1);
-  expect(result.meaningSearch).toBe(MEANING_SEARCH_STATES[0]);
+  expect(result.meaningSearch).toBe(unavailable);
 });
 
 for (const body of ['preПРОВЕРКА_étiquettepost', 'preпроверка_ÉTIQUETTEpost']) {
@@ -737,7 +750,7 @@ it('includes observation file matches alongside indexed text matches', async () 
   expect(second.observations).toMatchObject([{ title: 'Known', matchedBy: 'keyword' }]);
 });
 
-it('pages summary substring matches alongside whole-word matches without Chroma', async () => {
+it('pages summary substring matches alongside whole-word matches with search by meaning off', async () => {
   store.db.run("UPDATE session_summaries SET request = 'Deploy plan' WHERE project = 'alpha'");
   store.db.run("UPDATE session_summaries SET request = 'Predeploy plan' WHERE project = 'beta'");
   const base = `${url}?query=deploy&viewer=true&format=json&type=sessions&limit=1`;
@@ -756,7 +769,7 @@ it('pages summary substring matches alongside whole-word matches without Chroma'
 });
 
 it('matches the project shown on all kinds and the observation type along with text terms', async () => {
-  const search = manager({ async queryChroma() { return { ids: [], distances: [], metadatas: [] }; } });
+  const search = manager(fixedVectorSearch());
   for (const query of ['alpha needle', 'alpha discovery needle']) {
     const args = { query, format: 'json' };
     const result = await search.search(args, undefined, { viewer: true });
@@ -784,7 +797,7 @@ it('returns only validated image references on viewer observations', async () =>
   expect(result.observations.find((row: { title: string }) => row.title === 'Custom newest').media).toBeUndefined();
 });
 
-it('keeps one relevance order across pages when date filters force semantic widening', async () => {
+it('keeps one relevance order across pages with a date filter', async () => {
   seed('ranked', Array.from({ length: 210 }, (_, index) => [
     'discovery', `Record ${index}`, index < 78 ? oldest - 1 : oldest + index,
   ]));
@@ -793,11 +806,7 @@ it('keeps one relevance order across pages when date filters force semantic wide
   for (const [index, { id }] of ids.entries()) {
     content.run(index < 100 ? 'needle with extra background' : 'needle', id);
   }
-  const search = manager({ async queryChroma(_query, limit) {
-    const prefix = ids.slice(0, Math.min(limit, 121));
-    return { ids: prefix.map(row => row.id), distances: prefix.map(() => 0.1),
-      metadatas: prefix.map(({ id }) => ({ sqlite_id: id, doc_type: 'observation' })) };
-  } });
+  const search = manager(fixedVectorSearch(rankedHits('observation', ids.slice(0, 121).map(row => row.id))));
   const args = { query: 'needle', format: 'json', type: 'observations', project: 'ranked', dateStart: oldest };
   const options = { viewer: true };
   const all = await search.search({ ...args, limit: ids.length }, undefined, options);
@@ -814,10 +823,13 @@ it('keeps one relevance order across pages when date filters force semantic wide
 
 it('reports meaning search unavailable when the worker serves the keyword fallback', async () => {
   let semanticCalls = 0;
-  const search = manager({ async queryChroma() { semanticCalls++; throw new Error('semantic search timed out'); } });
+  const search = manager({ ...fixedVectorSearch(), async searchByMeaning() {
+    semanticCalls++;
+    throw new MeaningSearchUnavailableError('semantic search timed out', true);
+  } });
   const args = { query: 'needle', project: 'alpha', format: 'json' };
   const result = await search.search(args, undefined, { viewer: true });
-  expect(result.meaningSearch).toBe(MEANING_SEARCH_STATES[0]);
+  expect(result.meaningSearch).toBe(unavailable);
   expect(result.observations).toHaveLength(3);
   expect(result.observations.every((row: { matchedBy: string }) => row.matchedBy === 'keyword')).toBe(true);
   const continued = await search.search({ ...args, viewer_keyword_only: 'true', offset: 1 }, undefined, { viewer: true });

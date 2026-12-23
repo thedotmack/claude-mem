@@ -5,7 +5,7 @@ import {
 import { SettingsDefaultsManager } from '../../../src/shared/SettingsDefaultsManager';
 import { SETTING_KEYS, SETTINGS_SCHEMA } from '../../../src/shared/settings-schema';
 import { settingsHash } from '../../../src/ui/viewer/utils/memory-route';
-import type { ChromaStatus } from '../../../src/shared/chroma-status';
+import type { MeaningSearchStatus } from '../../../src/ui/meaning-search-state';
 
 /** Where every settings fixture opens: the settings page on its first category, as the bar's "…" > Settings does. */
 export const SETTINGS_START_HASH = settingsHash('next-session');
@@ -114,7 +114,7 @@ export function serveSettingsFixture(options: {
     const response = await options.route?.(request);
     if (response) return response;
     if (path === '/api/settings/metadata') return settingsMetadataResponse(options.settings);
-    if (path === '/api/chroma/status') return Response.json({ status: 'disabled' satisfies ChromaStatus });
+    if (path === '/api/search/status') return Response.json({ state: 'off', model: null, indexed: 0, total: 0 } satisfies MeaningSearchStatus);
     return new Response(html, { headers: { 'Content-Type': 'text/html' } });
   } });
   return { server, ready };

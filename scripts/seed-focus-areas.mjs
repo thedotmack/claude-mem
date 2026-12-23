@@ -17,6 +17,7 @@ import { Database } from 'bun:sqlite';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { readFocus, seedFocusRows, seedUndoRows, OTHER_FOCUS_AREA_ID, SEED_EVIDENCE_PREFIX } from '../src/services/work-view/my-focus.mjs';
 import { focusBasis, groupIdFor } from '../src/services/work-view/request-groups.mjs';
 import { SettingsDefaultsManager } from '../src/shared/SettingsDefaultsManager.ts';
@@ -189,7 +190,7 @@ async function main(args) {
     console.log(JSON.stringify({ worker: base, ...result }, null, 2));
     return;
   }
-  const scratch = join(dirname(new URL(import.meta.url).pathname), '..', '.scratch', 'my-focus');
+  const scratch = join(dirname(fileURLToPath(import.meta.url)), '..', '.scratch', 'my-focus');
   const treeLedgerPath = option(args, 'tree-ledger');
   if (!treeLedgerPath) throw new TypeError('--tree-ledger is required: the request-groups.json tree2.json was routed from (its g_ ids are that ledger\'s).');
   const seed = buildSeed({

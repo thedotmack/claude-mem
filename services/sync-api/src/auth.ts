@@ -187,7 +187,7 @@ export function cacheTtlSeconds(env: SyncApiEnv): number {
 const INVALID_TOKEN_MESSAGE =
 	"This sync token is no longer valid. Reconnect at https://cmem.ai (Connect) to resume cloud sync.";
 const SUBSCRIPTION_INACTIVE_MESSAGE =
-	"Your CMEM Pro subscription is not active. Renew at https://cmem.ai/pro to resume cloud sync.";
+	"Your CMEM Pro subscription is not active. Renew at https://cmem.ai/account to resume cloud sync.";
 
 /**
  * Map the Pro verify rejection to a stable client contract. The plugin stops

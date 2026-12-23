@@ -14,7 +14,7 @@
     "xml_summary_investigated_placeholder": "[Cosa è stato esplorato finora? Cosa è stato esaminato?]",
     "xml_summary_learned_placeholder": "[Cosa hai imparato sul funzionamento delle cose?]",
     "xml_summary_completed_placeholder": "[Quale lavoro è stato completato finora? Cosa è stato consegnato o modificato?]",
-    "xml_summary_next_steps_placeholder": "[Su cosa stai lavorando attivamente o pianifichi di lavorare successivamente in questa sessione?]",
+    "xml_summary_next_steps_placeholder": "[Quali azioni registrate restano ancora in sospeso? Lascia vuoto se non ce ne sono.]",
     "xml_summary_notes_placeholder": "[Ulteriori intuizioni o osservazioni sul progresso attuale]",
 
     "continuation_instruction": "IMPORTANT: Continue generating observations from tool use messages using the XML structure above.\n\nLANGUAGE REQUIREMENTS: Please write the observation data in italiano",

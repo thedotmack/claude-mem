@@ -99,11 +99,15 @@ node <skill-directory>/scripts/install-mode.mjs \
   --telegram-concepts <comma-separated-approved-concepts>
 ```
 
-Omit both Telegram flags when alerts were declined. The installer:
+Omit both Telegram flags when alerts were declined.
+
+Before installing, ask whether the mode is for **every project** or **this project only**. For this project only, add `--project <project-root>` (the folder holding `.git`). The installer then writes `{ "mode": "<id>" }` into that folder's `.claude-mem.json`, keeping its other fields, and leaves the global `CLAUDE_MEM_MODE` unchanged, so other projects keep their mode. Use `/set-mode` later to switch a project between existing modes.
+
+The installer:
 
 - Merges the override with its parent and validates the complete mode.
 - Installs the source override under `<data-dir>/modes/`.
-- Sets `CLAUDE_MEM_MODE` in `settings.json`.
+- Sets `CLAUDE_MEM_MODE` in `settings.json`, or with `--project` writes the project's `.claude-mem.json` instead.
 - Merges approved alert triggers without deleting existing triggers.
 - Writes atomically and reports any backup paths.
 
@@ -140,9 +144,9 @@ Verify all of the following:
 
 1. Restart reports a new healthy worker and exits successfully.
 2. The installed file exists under the resolved data directory.
-3. `settings.json` names the intended `CLAUDE_MEM_MODE` without displaying secrets.
+3. `settings.json` names the intended `CLAUDE_MEM_MODE` without displaying secrets, or, for a project-only mode, the project's `.claude-mem.json` names it.
 4. Request full startup context with the `session_start_context` MCP tool when available. Otherwise call `/api/context/inject?project=mode-creator-verification&full=true` on the configured local worker.
-5. Startup context contains `Mode: <mode name> (<mode id>)`.
+5. Startup context contains `Mode: <mode name> (<mode id>)`. For a project-only mode this line still names the global mode, so instead check that `GET /api/modes` on the worker lists the new mode id; the project records in it from its next prompt.
 6. If Telegram was configured, the test message arrived.
 
 If the worker falls back to `code`, inspect the worker log for a mode validation or lookup error, repair the mode, and repeat the restart. Do not describe a fallback as successful activation.

@@ -668,13 +668,15 @@ async function connectToSSEStream(
 
         buffer += decoder.decode(value, { stream: true });
 
-        if (buffer.length > MAX_SSE_BUFFER_SIZE) {
-          api.logger.warn("[claude-mem] SSE buffer overflow, clearing buffer");
-          buffer = "";
-        }
-
         const frames = buffer.split("\n\n");
         buffer = frames.pop() || "";
+
+        // Bound only the unfinished frame. Complete frames in this read are
+        // still delivered below, however large the buffer was before the split.
+        if (buffer.length > MAX_SSE_BUFFER_SIZE) {
+          api.logger.warn("[claude-mem] SSE buffer overflow, dropping the unfinished frame");
+          buffer = "";
+        }
 
         for (const frame of frames) {
           const dataLines = frame

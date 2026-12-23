@@ -12,6 +12,10 @@ function runFixture(scenario?: string) {
   return child.stdout.toString();
 }
 
+it('installs the OpenClaw recap and both shared skills from an npm package without symlinks', () => {
+  expect(runFixture('openclaw')).toContain('OpenClaw npm skills passed');
+});
+
 it('applies saved selection at both actual install copy boundaries on every version', () => {
   expect(runFixture()).toContain('skill install/update boundaries passed');
 });

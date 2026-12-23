@@ -27,7 +27,16 @@ const reviewJson = JSON.stringify({ groupId, state: 'in-progress', percent: 40, 
 // Named pipes hand a run its input only when the test says so; Windows has none. The progress-folder test needs a folder
 // the run cannot create files in, which a root user can.
 const testWithNamedPipes = process.platform === 'win32' ? test.skip : test;
-const testWithFilePermissions = process.platform === 'win32' || process.getuid?.() === 0 ? test.skip : test;
+const permissionsEnforced = (() => {
+  if (process.platform === 'win32' || process.getuid?.() === 0) return false;
+  const dir = scratchDir('record-progress-permission-probe');
+  try {
+    chmodSync(dir, 0o555);
+    try { writeFileSync(join(dir, "probe"), "test"); return false; }
+    catch { return true; }
+  } finally { chmodSync(dir, 0o755); removeTempDir(dir); }
+})();
+const testWithFilePermissions = permissionsEnforced ? test : test.skip;
 
 const disposals: Array<() => unknown> = [];
 afterEach(async () => { for (const dispose of disposals.splice(0).reverse()) await dispose(); });
@@ -63,10 +72,12 @@ function fixture() {
   return { dir, ledger, store, review, holdLock, progressFile, shared, sharedProgress, fileState };
 }
 
-function runCli(f: ReturnType<typeof fixture>, args: string[]) {
+function runCli(f: ReturnType<typeof fixture>, args: string[], env: Record<string, string | undefined> = {}) {
   const started = performance.now();
+  const childEnv = { ...process.env, CLAUDE_MEM_DATA_DIR: f.dir, CLAUDE_MEM_WORK_VIEW_SHARED_STATE: 'true', ...env };
+  for (const key of Object.keys(childEnv)) if (childEnv[key] === undefined) delete childEnv[key];
   const child = Bun.spawn([process.execPath, resolve('src/services/work-view/request-groups-cli.mjs'), ...args], {
-    env: { ...process.env, CLAUDE_MEM_DATA_DIR: f.dir, CLAUDE_MEM_WORK_VIEW_SHARED_STATE: 'true' }, stdout: 'pipe', stderr: 'pipe',
+    env: childEnv, stdout: 'pipe', stderr: 'pipe',
   });
   let exited = false;
   const done = Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
@@ -224,3 +235,103 @@ testWithNamedPipes('apply refuses a decision built from request-groups.json befo
   expect(Object.keys(JSON.parse(readFileSync(groupsFile, 'utf8')).conversations).sort()).toEqual([anchor, key('cli'), key('owner')].sort());
   expect((f.shared().get(sharedRecordKey('group', groupIdFor(key('owner'))))?.value as any)?.group?.title).toBe("The owner's request");
 }, 30_000);
+
+test('a committed CLI decision wakes the local worker once, with token, not the configured remote worker', async () => {
+  const f = fixture();
+  const calls: unknown[] = [];
+  const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(req) {
+    calls.push({ path: new URL(req.url).pathname, token: req.headers.get('x-claude-mem-token'), body: await req.json(),
+      saved: Boolean(f.sharedProgress()) });
+    return new Response(null, { status: 204 });
+  } });
+  disposals.push(() => server.stop(true));
+  const settingsPath = join(f.dir, 'settings.json');
+  writeFileSync(settingsPath, JSON.stringify({ ...JSON.parse(readFileSync(settingsPath, 'utf8')), CLAUDE_MEM_LOCAL_API_TOKEN: 'fixture-token' }));
+  const result = await runCli(f, ['record-progress', f.review], {
+    CLAUDE_MEM_WORKER_HOST: '127.0.0.1', CLAUDE_MEM_WORKER_PORT: String(server.port), CLAUDE_MEM_WORKER_URL: 'https://remote.example',
+  }).done;
+  expect(result.exitCode, result.stderr).toBe(0);
+  expect(calls).toEqual([{ path: '/api/work-view/shared-ledger/wake', token: 'fixture-token',
+    body: { committed: true, rulesChanged: false }, saved: true }]);
+});
+
+testWithFilePermissions('a pending CLI decision wakes the worker without a compatibility file event and is not repeated', async () => {
+  const f = fixture(), progressFolder = join(f.ledger, 'progress');
+  chmodSync(progressFolder, 0o555);
+  disposals.push(() => chmodSync(progressFolder, 0o755));
+  let calls = 0, sawPending = false;
+  const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch() {
+    calls++;
+    sawPending = Boolean(f.fileState()?.pending_json) && !existsSync(f.progressFile);
+    chmodSync(progressFolder, 0o755);
+    new SharedLedgerAdapter(f.store.db, { directory: f.ledger, deviceId: DEVICE }).reconcile({ captureActivity: false });
+    return new Response(null, { status: 204 });
+  } });
+  disposals.push(() => server.stop(true));
+  const result = await runCli(f, ['record-progress', f.review], {
+    CLAUDE_MEM_WORKER_HOST: '127.0.0.1', CLAUDE_MEM_WORKER_PORT: String(server.port),
+  }).done;
+  expect(result.exitCode, result.stderr).toBe(0);
+  expect(calls).toBe(1);
+  expect(sawPending).toBe(true);
+  expect(f.fileState()).toEqual({ pending_json: null });
+  expect(JSON.parse(readFileSync(f.progressFile, 'utf8'))).toMatchObject({ readings: [{ percent: 40 }] });
+});
+
+test('a refused wake cannot turn a committed CLI decision into a failed save', async () => {
+  const f = fixture();
+  const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response(null, { status: 503 }) });
+  disposals.push(() => server.stop(true));
+  const result = await runCli(f, ['record-progress', f.review], {
+    CLAUDE_MEM_WORKER_HOST: '127.0.0.1', CLAUDE_MEM_WORKER_PORT: String(server.port),
+  }).done;
+  expect(result.exitCode, result.stderr).toBe(0);
+  expect(f.sharedProgress()?.value).toMatchObject({ percent: 40 });
+  expect(JSON.parse(result.stdout)).toMatchObject({ readings: 1 });
+});
+
+test('a wildcard IPv4 worker receives the committed CLI wake with its local token', async () => {
+  const f = fixture();
+  const calls: unknown[] = [];
+  const server = Bun.serve({ hostname: '0.0.0.0', port: 0, async fetch(req) {
+    calls.push({ token: req.headers.get('x-claude-mem-token'), body: await req.json() });
+    return new Response(null, { status: 204 });
+  } });
+  disposals.push(() => server.stop(true));
+  const settingsPath = join(f.dir, 'settings.json');
+  writeFileSync(settingsPath, JSON.stringify({ ...JSON.parse(readFileSync(settingsPath, 'utf8')), CLAUDE_MEM_LOCAL_API_TOKEN: 'wildcard-token' }));
+  const result = await runCli(f, ['record-progress', f.review], {
+    CLAUDE_MEM_WORKER_HOST: '0.0.0.0', CLAUDE_MEM_WORKER_PORT: String(server.port),
+  }).done;
+  expect(result.exitCode, result.stderr).toBe(0);
+  expect(calls).toEqual([{ token: 'wildcard-token', body: { committed: true, rulesChanged: false } }]);
+});
+
+test('a settings-only relocated database uses the worker bind settings and active database token', async () => {
+  const f = fixture(), home = scratchDir('record-progress-relocated-home');
+  disposals.push(() => removeTempDir(home));
+  const calls: unknown[] = [], wrong: unknown[] = [];
+  const worker = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(req) {
+    calls.push({ token: req.headers.get('x-claude-mem-token'), body: await req.json(), saved: Boolean(f.sharedProgress()) });
+    return new Response(null, { status: 204 });
+  } });
+  disposals.push(() => worker.stop(true));
+  const other = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(req) {
+    wrong.push(req.headers.get('x-claude-mem-token'));
+    return new Response(null, { status: 204 });
+  } });
+  disposals.push(() => other.stop(true));
+  mkdirSync(join(home, '.claude-mem'));
+  writeFileSync(join(home, '.claude-mem', 'settings.json'), JSON.stringify({
+    CLAUDE_MEM_DATA_DIR: f.dir, CLAUDE_MEM_WORKER_PORT: String(worker.port), CLAUDE_MEM_LOCAL_API_TOKEN: 'wrong-token',
+  }));
+  const settingsPath = join(f.dir, 'settings.json');
+  writeFileSync(settingsPath, JSON.stringify({ ...JSON.parse(readFileSync(settingsPath, 'utf8')),
+    CLAUDE_MEM_WORKER_PORT: String(other.port), CLAUDE_MEM_LOCAL_API_TOKEN: 'active-token' }));
+  const result = await runCli(f, ['record-progress', f.review], {
+    HOME: home, USERPROFILE: home, CLAUDE_MEM_DATA_DIR: undefined, CLAUDE_MEM_WORKER_HOST: undefined, CLAUDE_MEM_WORKER_PORT: undefined,
+  }).done;
+  expect(result.exitCode, result.stderr).toBe(0);
+  expect(wrong).toEqual([]);
+  expect(calls).toEqual([{ token: 'active-token', body: { committed: true, rulesChanged: false }, saved: true }]);
+});

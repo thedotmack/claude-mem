@@ -13,6 +13,7 @@ import { SessionList } from './components/SessionList';
 import { SessionDetailPage } from './components/SessionDetailPage';
 import { SettingsPage } from './components/ContextSettingsModal';
 import { ContextPreviewPage } from './components/ContextPreviewPage';
+import { RepoIndexPage } from './components/RepoIndexPage';
 import { LogsPage } from './components/LogsPage';
 import { WelcomeCard, getStoredWelcomeDismissed, setStoredWelcomeDismissed } from './components/WelcomeCard';
 import { useSSE, type MemoryChange } from './hooks/useSSE';
@@ -32,6 +33,7 @@ import { formatCount } from './utils/formatters';
 import { memorySearchUrl, type MemorySearchDates } from './utils/memory-search';
 import { removeLoadedRow } from './utils/feed-deletion';
 import {
+  bySessionStartDesc,
   catalogEntryRef,
   deleteSession,
   removeSessionRows,
@@ -344,9 +346,10 @@ export function App() {
 
   const allPrompts = useMemo(() => {
     const live = prompts.filter(matchesScope);
-    const paginated = paginatedPrompts.filter(matchesScope);
+    // The worker already scoped these pages to the selected project, including merges.
+    const paginated = feedScope.session ? paginatedPrompts.filter(matchesScope) : paginatedPrompts;
     return mergeAndDeduplicateByProject(live, paginated);
-  }, [prompts, paginatedPrompts, matchesScope]);
+  }, [prompts, paginatedPrompts, feedScope.session, matchesScope]);
 
   const feedItems = useMemo(
     () => buildFeedItems(allObservations, allSummaries, allPrompts),
@@ -388,7 +391,7 @@ export function App() {
   const visibleSessions = useMemo(() => {
     return catalog.sessions
       .filter(session => !currentFilter || rowInProject(session, currentFilter))
-      .sort((a, b) => b.started_at_epoch - a.started_at_epoch);
+      .sort(bySessionStartDesc);
   }, [catalog.sessions, currentFilter]);
 
   const handleLoadMore = useCallback(async () => {
@@ -723,6 +726,8 @@ export function App() {
         }}
       />
     );
+  } else if (route.view === 'repo-index') {
+    content = <RepoIndexPage draft={settingsDraft} />;
   } else {
     content = (
       <Feed

@@ -122,6 +122,10 @@ describe('Jev work-state labels', () => {
       const down = fakeJev(() => new Error('Jev answered 500: A server error has occurred'));
       expect(await labelOpenWorkState({ dir, database: db, client: down.client, now: () => NOW, wait: async () => {} })).toMatchObject({ labeled: 0, notReached: 1, failed: null, serviceFailure: expect.stringContaining('500') });
       expect(readWorkStateLabels(dir).failures[outage]).toBeUndefined();
+      // Drex's refusals are service failures in the same way.
+      const drexLimited = fakeJev(() => new Error('Drex answered 429 rate_limited: Too many requests'));
+      expect(await labelOpenWorkState({ dir, database: db, client: drexLimited.client, now: () => NOW, wait: async () => {} })).toMatchObject({ labeled: 0, notReached: 1, failed: null, serviceFailure: expect.stringContaining('Drex answered 429') });
+      expect(readWorkStateLabels(dir).failures[outage]).toBeUndefined();
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 

@@ -209,7 +209,12 @@ export function SettingsField({ settingKey, value, metadata, issue, onChange, on
   }
 
   return (
-    <div className={`form-field${error ? ' form-field--error' : ''}`} data-setting-key={settingKey} tabIndex={-1}>
+    <div
+      className={`form-field${error ? ' form-field--error' : ''}${isDraftEdit ? ' form-field--dirty' : ''}`}
+      data-setting-key={settingKey}
+      data-draft-dirty={isDraftEdit ? 'true' : undefined}
+      tabIndex={-1}
+    >
       <label id={`${settingKey}-label`} className="form-field-label" htmlFor={settingKey}>{label}</label>
       <div className="settings-field-badges">
         {env && <span>{t('Environment override')}</span>}

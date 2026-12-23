@@ -9,12 +9,14 @@
  *   (docs/architecture/observer-lifecycle.md).
  * - Listener: Messages writes new rows to chat.db-wal first, so the source
  *   watches the Messages folder for changes to chat.db and its -wal file and
- *   reads as soon as one lands, with a slow timer as a backstop for missed
- *   file events.
+ *   reads as soon as one lands. Messages keeps the -wal file open, and macOS
+ *   reports no folder event for a write to an open file, so the -wal file's
+ *   size and time are also checked twice a second. A slow timer that reads
+ *   the database is the backstop.
  * - Only chats the person picked are read (`isObserved`); other chats' rows
  *   are skipped before their text is decoded.
  */
-import { watch, type FSWatcher } from 'node:fs';
+import { unwatchFile, watch, watchFile, type FSWatcher } from 'node:fs';
 import { basename, dirname } from 'node:path';
 import { textFromAttributedBody } from './attributed-body.js';
 import { appleDateMs, defaultChatDbPath, openChatDb, type ReadOnlyDb } from './chatdb.js';
@@ -22,6 +24,13 @@ import type { ChatInfo, MessageSource, ObserverEvent } from './types.js';
 
 /** The iMessage/SMS chat style Messages uses for group chats. */
 const GROUP_STYLE = 43;
+/**
+ * How often the -wal file's size and time are checked. Measured on macOS
+ * (2026-12-16, a WAL database held open by a writer): a write is noticed within
+ * 55–507 ms, against up to 5 s for the backup check (`pollMs`). Each check is
+ * one stat call.
+ */
+const WAL_CHECK_MS = 500;
 /** Rows read per query; a burst larger than this is read over several queries. */
 const PAGE = 500;
 /**
@@ -425,7 +434,10 @@ export class ChatDbSource implements MessageSource {
     return { type: 'message', chatGuid, messageGuid: row.guid, sender, isFromMe, occurredAt, text, attachments };
   }
 
+  private readonly walChanged = () => { this.wake?.(); };
+
   private startWatching(): void {
+    watchFile(`${this.dbPath}-wal`, { persistent: false, interval: WAL_CHECK_MS }, this.walChanged);
     const folder = dirname(this.dbPath);
     const name = basename(this.dbPath);
     try {
@@ -433,13 +445,18 @@ export class ChatDbSource implements MessageSource {
         const changed = typeof file === 'string' ? file : String(file ?? '');
         if (!changed || changed === name || changed === `${name}-wal`) this.wake?.();
       });
-      this.watcher.on('error', () => this.closeWatcher());
+      this.watcher.on('error', () => this.closeFolderWatch());
     } catch (error) {
-      this.options.log?.warn(`Watching the Messages folder failed (${error instanceof Error ? error.message : String(error)}); checking every ${Math.round((this.options.pollMs ?? 5_000) / 1000)}s instead.`);
+      this.options.log?.warn(`Watching the Messages folder failed (${error instanceof Error ? error.message : String(error)}); checking its files instead.`);
     }
   }
 
   private closeWatcher(): void {
+    unwatchFile(`${this.dbPath}-wal`, this.walChanged);
+    this.closeFolderWatch();
+  }
+
+  private closeFolderWatch(): void {
     this.watcher?.close();
     this.watcher = null;
   }

@@ -5,8 +5,10 @@ import { join } from 'node:path';
 import { FocusShares } from '../../src/services/work-view/focus-share.js';
 import { FocusSharePublisher } from '../../src/services/work-view/focus-share-publisher.js';
 import { sampleSource } from '../../src/ui/my-work/src/live/sample-source.ts';
+import { repeatsOwnerWords } from '../../src/ui/my-work/src/live/prompt-echo.ts';
 import { toSharedFocusPage } from '../../src/ui/my-work/src/live/to-shared-focus.ts';
 import { NEXT_STEP_NOT_RECORDED, NO_WORK_YET, toWorkModel } from '../../src/ui/my-work/src/live/to-work-model.ts';
+import { placeholderTitleFromAsk } from '../../src/services/work-view/request-projection.mjs';
 import { REQUEST_ASK_CHARS } from '../../src/services/work-view/request-limits.mjs';
 
 const cleanups: Array<() => void> = [];
@@ -63,6 +65,24 @@ for (const blocked of [false, true]) test(`publication checks the full prompt be
   expect(received[0].snapshot.requests[0].next.text).toBe(NEXT_STEP_NOT_RECORDED);
 });
 
+// With no copy writer, My Work names a request by its recorded wording. That wording is the owner's, and the prompts on
+// the card do not always contain it: an agent's recorded request text is kept apart from them, and a markdown link's
+// target is dropped from the title.
+for (const [name, recorded] of [
+  ['an agent\'s recorded request text', { titleSource: 'explicit-work-state-request', title: SECRET, explicitRequestText: SECRET }],
+  ['a prompt with a markdown link', { titleSource: 'original-human-request', title: SECRET, prompt: SECRET.replace('acquisition plan', '[acquisition plan](https://example.com/plan)') }],
+] as const) test(`a recorded title shown for want of a copy writer stays out of the shared page (${name})`, () => {
+  const { prompt = 'Help me with the launch.', ...fields } = recorded as typeof recorded & { prompt?: string };
+  const base = fixture.humanRequests[0];
+  const raw = { ...base, ...fields, groupId: undefined, focusAreaId: 'launch', original: { ...base.original, text: prompt }, scopeUpdates: [], progress: null, humanCopy: { state: 'unavailable' } };
+  const model = toWorkModel({ ...fixture, humanRequests: [raw], focusAreas: [{ focusAreaId: 'launch', name: 'Launch planning',
+    goal: null, status: 'kept', priorityRank: null, ownerRank: null, source: 'owner-goals', mergedInto: null, evidence: null, decidedBy: 'owner', savedAt: null }] }, NOW);
+  expect(model.requests[0].title).toBe(SECRET);
+  const page = toSharedFocusPage(model, 'launch', NOW)!;
+  expect(page.requests[0].title).toBe('Untitled request');
+  expect(JSON.stringify(page)).not.toContain('Cedar Partners');
+});
+
 test('independently written summaries and next steps remain useful on the shared page', async () => {
   const model = await sampleSource.loadWorkModel();
   const request = { ...model.requests[0], summary: 'The plan is ready for review.', next: { who: 'human' as const, text: 'Review the delivery checklist' }, prompts: [{ at: 'now', quote: SECRET }] };
@@ -110,4 +130,31 @@ test('the shared page publishes the step kinds and durations in the same English
     const shared = toSharedFocusPage({ ...model, requests: [{ ...model.requests[0], runningForMs }] }, 'fa-viewer', NOW)!.requests[0];
     expect(shared.runningFor).toBe(words);
   }
+});
+
+// A title copied from a prompt keeps a link's words and drops its target (request-projection.mjs humanRequestTitle).
+for (const titleSource of ['request-group', 'title-cache'] as const) test(`a ${titleSource} title copied from a prompt with a markdown link stays out of the shared page`, () => {
+  const ask = `${SECRET.replace('acquisition plan', '[acquisition plan](https://example.com/plan)')} today.`;
+  const title = placeholderTitleFromAsk(ask);
+  expect(title).toBe(`${SECRET} today.`);
+  const base = fixture.humanRequests[0];
+  const raw = { ...base, title, titleSource, groupId: 'group-launch', focusAreaId: 'launch', original: { ...base.original, text: ask }, scopeUpdates: [], progress: null };
+  const model = toWorkModel({ ...fixture, humanRequests: [raw], focusAreas: [{ focusAreaId: 'launch', name: 'Launch planning',
+    goal: null, status: 'kept', priorityRank: null, ownerRank: null, source: 'owner-goals', mergedInto: null, evidence: null, decidedBy: 'owner', savedAt: null }] }, NOW);
+  expect(model.requests[0].title).toBe(title);
+  const page = toSharedFocusPage(model, 'launch', NOW)!;
+  expect(page.requests[0].title).toBe('Untitled request');
+  expect(JSON.stringify(page)).not.toContain('Cedar Partners');
+});
+
+test('link targets are left out of the comparison without hiding written text', () => {
+  const said = 'Compare [the plan](https://example.com/plan) with [the budget](https://example.com/budget) first.';
+  expect(repeatsOwnerWords('Compare the plan with the budget', [said])).toBe(true);
+  expect(repeatsOwnerWords('Compare [the plan](https://example.com/plan) with [the budget](https://exam…', [said])).toBe(true);
+  expect(repeatsOwnerWords('https://example.com/budget', [said])).toBe(true);
+  // The two sides close the link differently, so only the text as typed matches.
+  expect(repeatsOwnerWords('Compare [the plan](https://example.com/plan) today', ['Compare [the plan](https://example.com/plan today'])).toBe(true);
+  expect(repeatsOwnerWords('Budget comparison finished', [said])).toBe(false);
+  // Words after an unclosed bracket are text, not a link target, so they still count as a difference.
+  expect(repeatsOwnerWords('Compare [the plan](now approved by finance', [said])).toBe(false);
 });

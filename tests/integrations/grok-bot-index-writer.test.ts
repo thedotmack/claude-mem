@@ -173,8 +173,11 @@ describe('queryObservationsNewest manual saves', () => {
 
   it('includes /api/memory/save rows for the seat project when asked', () => {
     const db = seedDb();
-    const rows = queryObservationsNewest({ db }, config, { limit: 10, projects: ['seat'], includeManualSaves: true });
+    const rows = queryObservationsNewest({ db }, config, { limit: 10, projects: ['seat'], includeManualSaves: 'all' });
     expect(rows.map(row => row.id)).toEqual([2, 1]);
+    const decisions = { ...config, observationTypes: new Set(['decision']) };
+    expect(queryObservationsNewest({ db }, decisions, { limit: 10, projects: ['seat'], includeManualSaves: 'all' })
+      .map(row => row.id)).toEqual([2]);
     db.close();
   });
 
@@ -360,7 +363,7 @@ describe('refreshSeatIndex live write', () => {
         const context = { observationTypes: new Set(['discovery']), observationConcepts: new Set(['how-it-works']) } as unknown as ContextConfig;
         const [seat] = resolveIndexSeats(cfg);
         const result = refreshSeatIndex(cfg, seat, {
-          querySeat: (projects, limit, platformSource) => queryObservationsNewest({ db }, context, { projects, limit, platformSource, includeManualSaves: true }),
+          querySeat: (projects, limit, platformSource) => queryObservationsNewest({ db }, context, { projects, limit, platformSource, includeManualSaves: 'all' }),
           queryHouse: () => [],
         }, NOW);
         expect(result.status).toBe('written');

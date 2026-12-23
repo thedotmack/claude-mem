@@ -23,12 +23,15 @@ const savedEnv: Record<string, string | undefined> = {};
 for (const key of [
   'HOME', 'USERPROFILE', 'CLAUDE_CONFIG_DIR', 'CLAUDE_MEM_DATA_DIR',
   'CLAUDE_MEM_WORKER_PORT', 'CLAUDE_MEM_WORKER_HOST',
+  'npm_config_cache', 'NPM_CONFIG_CACHE',
 ]) {
   savedEnv[key] = process.env[key];
 }
 process.env.HOME = sandbox;
 process.env.USERPROFILE = sandbox;
 process.env.CLAUDE_CONFIG_DIR = join(sandbox, '.claude');
+process.env.npm_config_cache = join(sandbox, 'empty-npm-cache');
+delete process.env.NPM_CONFIG_CACHE;
 const sharedPathsSandbox = mkdtempSync(join(tmpdir(), 'claude-mem-shared-paths-'));
 process.env.CLAUDE_MEM_DATA_DIR = sharedPathsSandbox;
 await import('../../src/shared/paths.js');

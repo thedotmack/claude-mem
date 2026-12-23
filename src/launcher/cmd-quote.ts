@@ -17,9 +17,18 @@ export interface CmdWrapperInvocation {
   windowsVerbatimArguments: boolean;
 }
 
-/** Quote one argument for cmd.exe: wrap in quotes, double any embedded quote. */
+/**
+ * Quote one argument for cmd.exe: wrap in quotes, double any embedded quote, and
+ * double a trailing run of backslashes.
+ *
+ * The program cmd.exe starts parses its arguments with the CRT rules: a backslash
+ * directly before a double quote escapes that quote. Undoubled, `C:\work\proj\`
+ * swallows the closing quote and reaches the child as `C:\work\proj\"`, which is
+ * also how an argument can smuggle text past its own quoting.
+ */
 export function quoteCmdArgument(value: string): string {
-  return `"${String(value).replace(/"/g, '""')}"`;
+  const text = String(value).replace(/"/g, '""');
+  return `"${text.replace(/\\+$/, run => run + run)}"`;
 }
 
 export function buildCmdWrapperInvocation(

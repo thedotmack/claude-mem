@@ -59,7 +59,7 @@ export class HistoryReplayStore {
   }
 
   commit(unit: DatedSource, observations: ParsedObservation[], model: string): ReplayReceipt & { existing?: boolean } {
-    return this.store.db.transaction(() => {
+    const receipt = this.store.db.transaction((): ReplayReceipt & { existing?: boolean } => {
       const previous = this.lookup(unit.key, unit.sourceDigest);
       if (previous) return { ...previous, existing: true };
       if (observations.some(observation => !hasStorableTitle(observation.title))) {
@@ -101,5 +101,7 @@ export class HistoryReplayStore {
         .run(unit.key, unit.sourceDigest, JSON.stringify(ids));
       return this.lookup(unit.key)!;
     }).immediate();
+    if (!receipt.existing) this.store.notifySearchDocumentsSaved(receipt.ids);
+    return receipt;
   }
 }

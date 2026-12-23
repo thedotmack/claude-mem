@@ -53,6 +53,15 @@ export function visibleClaudeRole(row: RecordValue, sessionHasOrigins: boolean):
   return 'user';
 }
 
+/** One Claude API reply can arrive as several rows sharing `message.id`, some
+ * repeating or extending an earlier one. Return only the words `seen` lacks. */
+export function unseenReplyText(seen: Set<string>, text: string): string {
+  if ([...seen].some((previous) => previous.startsWith(text))) return '';
+  const prefix = [...seen].filter((previous) => text.startsWith(previous)).sort((a, b) => b.length - a.length)[0];
+  seen.add(text);
+  return prefix ? text.slice(prefix.length).trim() : text;
+}
+
 export function nativeChats(value: unknown, fallback: string, excluded: string, acceptCwd?: (cwd: string) => boolean) {
   const rows = Array.isArray(value) ? value.map(record) : [];
   const meta = rows.find((row) => row.type === 'session_meta');
@@ -162,15 +171,12 @@ export function nativeChats(value: unknown, fallback: string, excluded: string, 
     let text = stripMemoryTags(stripSystemReminderBlocks(visible)).trim();
     const apiId = string(msg.id);
     if (text && role === 'assistant' && apiId) {
-      // One API reply can arrive as multiple dated JSONL rows. Keep the native UUID of
-      // each genuinely new visible fragment, excluding repeated or cumulative snapshots.
+      // Keep the native UUID of each genuinely new visible fragment.
       const key = JSON.stringify([session, apiId]);
       const seen = responseTexts.get(key) ?? new Set<string>();
-      if (seen.has(text) || [...seen].some((previous) => previous.startsWith(text))) continue;
-      const prefix = [...seen].filter((previous) => text.startsWith(previous)).sort((a, b) => b.length - a.length)[0];
-      seen.add(text);
       responseTexts.set(key, seen);
-      if (prefix) text = text.slice(prefix.length).trim();
+      text = unseenReplyText(seen, text);
+      if (!text) continue;
     }
     append(session, cwd, {
       id: messageId,

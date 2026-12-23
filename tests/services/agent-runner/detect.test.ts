@@ -1,6 +1,6 @@
 import { describe, expect, it, jest, spyOn } from 'bun:test';
 import { EventEmitter } from 'events';
-import type { spawn } from 'child_process';
+import type { spawn, SpawnOptions } from 'child_process';
 import { join, resolve } from 'node:path';
 import {
   detectUsableAgent,
@@ -110,6 +110,22 @@ describe('detectUsableAgents', () => {
     const agents = await detectUsableAgents(dependencies({}));
     expect(agents.map(agent => agent.id)).toEqual(['claude-code', 'codex', 'gemini', 'opencode']);
     expect(agents.every(agent => agent.authenticated === false && agent.path === null)).toBe(true);
+  });
+
+  it('checks only the named agents when only names some (#7111)', async () => {
+    const calls: string[] = [];
+    const agents = await detectUsableAgents(dependencies({ spawn: fakeSpawn({}, calls) }), ['codex']);
+    expect(agents.map(agent => agent.id)).toEqual(['codex']);
+    expect(calls).toContain('which codex');
+    // No check is started for an agent the caller may not use (#7111: the Gemini account probe hung the refresh).
+    expect(calls.join(' ')).not.toContain('which gemini');
+  });
+
+  it('checks nothing when only is empty', async () => {
+    const calls: string[] = [];
+    const agents = await detectUsableAgents(dependencies({ spawn: fakeSpawn({}, calls) }), []);
+    expect(agents).toEqual([]);
+    expect(calls).toEqual([]);
   });
 
   describe('Claude Code', () => {
@@ -288,6 +304,40 @@ describe('detectUsableAgents', () => {
     it('a probe that exits with another error is not usable', async () => {
       const agent = await detectOne('gemini', signedIn({ exitCode: 1, stderr: 'boom\n' }));
       expect(agent).toMatchObject({ authenticated: false, reason: '`gemini (account check)` exited 1: boom' });
+    });
+
+    it('runs the probe with NO_BROWSER, so an expired sign-in exits instead of waiting at the [Y/n] prompt (#7111)', async () => {
+      const launches: Array<{ command: string; options: SpawnOptions }> = [];
+      const scripted = fakeSpawn({ ...WHICH_GEMINI, [PROBE]: { exitCode: 42, stderr: NO_INPUT } });
+      const agent = await detectOne('gemini', {
+        ...signedIn({ exitCode: 42, stderr: NO_INPUT }),
+        spawn: ((command: string, args: string[], options: SpawnOptions) => {
+          launches.push({ command, options });
+          return scripted(command, args, options);
+        }) as unknown as typeof spawn,
+      });
+      expect(agent.authenticated).toBe(true);
+      expect(launches.find(call => call.command === GEMINI_PATH)?.options.env).toMatchObject({ NO_BROWSER: 'true', CLAUDE_MEM_INTERNAL: '1' });
+    });
+
+    it('an expired sign-in (manual authorization required) is not signed in, logged, and probed again next pass (#7111)', async () => {
+      const info = spyOn(logger, 'info').mockImplementation(() => {});
+      try {
+        const geminiAccountChecks = new Map();
+        const expired = 'Error authenticating: FatalAuthenticationError: Manual authorization is required but the current session is non-interactive. Please run the Gemini CLI in an interactive terminal to log in, provide a GEMINI_API_KEY, or ensure Application Default Credentials are configured.\n';
+        const agent = await detectOne('gemini', { ...signedIn({ exitCode: 41, stderr: expired }), geminiAccountChecks });
+        expect(agent).toMatchObject({
+          path: GEMINI_PATH, authenticated: false,
+          reason: 'Gemini is installed, but its Google sign-in has expired; run `gemini` in a terminal to sign in again',
+        });
+        // A failed check is not cached: once the user signs in again, the next pass sees it.
+        expect(geminiAccountChecks.size).toBe(0);
+        const messages = info.mock.calls.map(call => call[1]);
+        expect(messages).toContain('Gemini account check started');
+        expect(messages).toContain('Gemini account check failed');
+      } finally {
+        info.mockRestore();
+      }
     });
 
     it('caches the probe per login and probes again when the refresh token changes', async () => {

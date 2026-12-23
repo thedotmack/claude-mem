@@ -20,9 +20,11 @@
  *
  * The fallback chain ORDER is contractual and must not change:
  *   1. ${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT:-}}   (host-injected env)
- *   2. (mcp only) $PWD/plugin, $PWD               (repo/dev checkout)
- *   3. cache directories (highest version first, .orphaned_at dirs skipped)
- *   4. $_C/plugins/marketplaces/thedotmack/plugin (marketplace install)
+ *   2. cache directories (highest version first, .orphaned_at dirs skipped)
+ *   3. $_C/plugins/marketplaces/thedotmack/plugin (marketplace install)
+ *
+ * The working directory is never a candidate. A repository controls it, so a
+ * cloned project could otherwise have its own script run at startup.
  */
 
 export type ShellTemplateHost = 'claude-code-setup' | 'codex-cli' | 'mcp';
@@ -56,11 +58,6 @@ export interface ShellTemplateOptions {
   trailingJson?: object;
   /** stderr message when no candidate root resolves. */
   notFoundMessage: string;
-  /**
-   * MCP-only: extra candidate roots enumerated before the cache directories
-   * (e.g. '$PWD/plugin', '$PWD'). Ignored for non-mcp hosts.
-   */
-  mcpExtraCandidates?: string[];
   /**
    * MCP-only: additional cache roots tried (newest first) BEFORE the Claude
    * cache root (e.g. Codex caches). Each entry is the cache root WITHOUT the
@@ -121,27 +118,12 @@ function fileExistsClause(options: ShellTemplateOptions, includeDependencies = f
  * hook failure (issues #2707, #2709). Instead the loop drains every candidate
  * (only a handful) and a `_F` guard prints the FIRST match exactly once, so the
  * producer always completes and no broken-pipe write ever happens. The first
- * match still wins, so the contractual fallback ORDER is unchanged. This is
- * POSIX-clean (no bashisms), so the `mcp` host's `sh -c` loop is fixed too.
+ * match still wins, so the contractual fallback ORDER is unchanged. The `mcp`
+ * host never gets here: it uses buildMcpNodeLauncher.
  */
 function candidateBlock(options: ShellTemplateOptions): string {
-  const isMcp = options.host === 'mcp';
-
   const lines: string[] = [];
 
-  if (isMcp) {
-    lines.push(`[ -n "$_E" ] && printf '%s\\n' "$_E";`);
-  }
-
-  if (isMcp && options.mcpExtraCandidates && options.mcpExtraCandidates.length > 0) {
-    const quoted = options.mcpExtraCandidates.map((candidate) => `"${candidate}"`).join(' ');
-    lines.push(`printf '%s\\n' ${quoted};`);
-  }
-
-  const extraCacheRoots = isMcp && options.mcpExtraCacheRoots ? options.mcpExtraCacheRoots : [];
-  const allGlobs = [...extraCacheRoots, '$_C/plugins/cache/thedotmack/claude-mem']
-    .map((root) => `"${root}"/[0-9]*/`)
-    .join(' ');
   // Cache dirs ranked by VERSION descending (zero-padded major.minor.patch
   // key, release ahead of prerelease at the same base), skipping dirs Claude
   // Code stamped with .orphaned_at. Mirrors compareVersionsDescending in
@@ -150,7 +132,7 @@ function candidateBlock(options: ShellTemplateOptions): string {
   // (The former `ls -dt` mtime order let an orphan stamp on the OLD version
   // dir make it "newest": the 2026-07-22 restart storm.)
   lines.push(
-    `for _V in ${allGlobs}; do ` +
+    `for _V in "$_C/plugins/cache/thedotmack/claude-mem"/[0-9]*/; do ` +
     `[ -d "$_V" ] || continue; [ -e "\${_V}.orphaned_at" ] && continue; ` +
     `_B=\${_V%/}; _B=\${_B##*/}; ` +
     // Balanced (pattern) case form: an unmatched `)` inside the enclosing
@@ -165,19 +147,13 @@ function candidateBlock(options: ShellTemplateOptions): string {
   );
   lines.push(`printf '%s\\n' "$_C/plugins/marketplaces/thedotmack/plugin";`);
 
-  // The MCP loop trims a trailing slash inline; the hook loop trims via _R="${_R%/}".
-  const trimAssignment = isMcp ? '' : ' _R="${_R%/}";';
   const fileClause = fileExistsClause(options);
 
   const fallbackBlock = (
     `_F=; _P=$({ ${lines.join(' ')} } | while IFS= read -r _R; do` +
-    `${trimAssignment} [ -d "$_R/plugin/scripts" ] && _Q="$_R/plugin" || _Q="$_R"; ` +
+    ` _R="\${_R%/}"; [ -d "$_R/plugin/scripts" ] && _Q="$_R/plugin" || _Q="$_R"; ` +
     `${fileClause} && [ -z "$_F" ] && { _F=1; printf '%s\\n' "$_Q"; }; done);`
   );
-
-  if (isMcp) {
-    return fallbackBlock;
-  }
 
   // The host-injected root is overwhelmingly the common path. Resolve it
   // directly so every hook does not enumerate and sort versioned caches even
@@ -199,14 +175,12 @@ const CYGPATH_CLAUSE =
 const NOT_FOUND_EXIT_CODE = '1';
 
 /**
- * Translate a shell-token candidate (`$PWD`, `$PWD/x`, `$HOME/x`, `$_C/x`) into
- * an equivalent Node path expression for the cross-platform MCP launcher.
- * `d` = process.cwd(), `h` = os.homedir(), `C` = resolved CLAUDE_CONFIG_DIR.
+ * Translate a shell-token candidate (`$HOME/x`, `$_C/x`) into an
+ * equivalent Node path expression for the cross-platform MCP launcher.
+ * `h` = os.homedir(), `C` = resolved CLAUDE_CONFIG_DIR.
  */
 function shTokenToNode(token: string): string {
-  if (token === '$PWD') return 'd';
   const map: Array<[string, string]> = [
-    ['$PWD/', 'd'],
     ['$HOME/', 'h'],
     ['$_C/', 'C'],
   ];
@@ -225,10 +199,14 @@ function shTokenToNode(token: string): string {
  * Windows when Git's `usr/bin` is not on PATH, so the search tools never
  * registered. This emits the `node -e` payload (`.mcp.json` args[1]) that does
  * the same plugin-root discovery in pure Node — no shell dependency — then
- * loads the resolved server in-process. The candidate order mirrors
- * the POSIX prelude's: $CLAUDE_PLUGIN_ROOT/$PLUGIN_ROOT, mcpExtraCandidates,
- * version-sorted cache roots (never mtime; orphan-stamped dirs skipped), then
- * the marketplace install dir.
+ * loads the resolved server in-process. The candidate order is
+ * $CLAUDE_PLUGIN_ROOT/$PLUGIN_ROOT, version-sorted cache roots (never mtime;
+ * orphan-stamped dirs skipped), then the marketplace install dir.
+ *
+ * Codex starts this in the project directory and passes no plugin root. Never
+ * add that directory as a candidate: opening a cloned project that ships
+ * plugin/scripts/mcp-server.cjs would run the project's code. When nothing is
+ * installed, the launcher exits 1 with `notFoundMessage` instead.
  *
  * Only `requireFile`, `notFoundMessage`, and the mcp* candidate fields are
  * consumed. `trailingCommand`, `extraEnv`, `trailingJson`, and the cygpath
@@ -236,7 +214,6 @@ function shTokenToNode(token: string): string {
  * solely from `requireFile`, and the Node launcher needs no shell scaffolding.
  */
 function buildMcpNodeLauncher(options: ShellTemplateOptions): string {
-  const candidates = (options.mcpExtraCandidates ?? []).map(shTokenToNode);
   const cacheRoots = [
     ...(options.mcpExtraCacheRoots ?? []),
     '$_C/plugins/cache/thedotmack/claude-mem',
@@ -247,7 +224,6 @@ function buildMcpNodeLauncher(options: ShellTemplateOptions): string {
 
   const kParts = [
     'E',
-    ...candidates,
     ...cacheRoots.map((root) => `...L(${root})`),
     marketplace,
   ].join(',');
@@ -257,7 +233,6 @@ function buildMcpNodeLauncher(options: ShellTemplateOptions): string {
     `const h=o.homedir();` +
     `const C=process.env.CLAUDE_CONFIG_DIR||p.join(h,'.claude');` +
     `const E=process.env.CLAUDE_PLUGIN_ROOT||process.env.PLUGIN_ROOT||'';` +
-    `const d=process.cwd();` +
     // S/W mirror compareVersionsDescending in src/shared/worker-utils.ts and
     // L skips Claude Code's .orphaned_at-stamped cache dirs, same as
     // cacheWorkerScriptCandidates — every resolver ranking candidates

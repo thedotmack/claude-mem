@@ -3,13 +3,20 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync } from '
 import { join } from 'path';
 import { logger } from './logger.js';
 import { toBmpSafe } from './bmp-safe.js';
-import { parseJsonWithBom } from '../shared/atomic-json.js';
+import { parseJsonWithBom, writeJsonFileAtomic } from '../shared/atomic-json.js';
 
 export interface CursorProjectRegistry {
   [projectName: string]: {
     workspacePath: string;
     installedAt: string;
   };
+}
+
+/** The rule file's body until the first refresh writes the timeline. */
+export const CURSOR_CONTEXT_PENDING = '*No context yet. Complete your first session and context will appear here.*';
+
+export function cursorContextFile(workspacePath: string): string {
+  return join(workspacePath, '.cursor', 'rules', 'claude-mem-context.mdc');
 }
 
 export interface CursorMcpConfig {
@@ -38,7 +45,9 @@ export function readCursorRegistry(registryFile: string): CursorProjectRegistry 
 export function writeCursorRegistry(registryFile: string, registry: CursorProjectRegistry): void {
   const dir = join(registryFile, '..');
   mkdirSync(dir, { recursive: true });
-  writeFileSync(registryFile, JSON.stringify(registry, null, 2));
+  // Temp file + rename, like the rest of the installers: a truncated registry
+  // would lose the list of folders whose context this install keeps updated.
+  writeJsonFileAtomic(registryFile, registry);
 }
 
 export function registerCursorProject(
@@ -110,5 +119,9 @@ export function configureCursorMcp(mcpJsonPath: string, mcpServerScriptPath: str
     args: [mcpServerScriptPath]
   };
 
-  writeFileSync(mcpJsonPath, JSON.stringify(config, null, 2));
+  // Replace the file instead of truncating it in place: mcp.json holds every
+  // MCP server the user configured, and the parse guard above exists so that a
+  // bad write cannot cost them. An interrupted in-place write would do exactly
+  // that, and uninstallCursorHooks already writes the same file atomically.
+  writeJsonFileAtomic(mcpJsonPath, config);
 }

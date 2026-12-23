@@ -15,7 +15,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem,
 import { usePagedRows } from '@/lib/paged-rows'
 import { cn } from '@/lib/utils'
 import { Req } from '@/spec/req'
-import { type FocusArea, type FocusAsk, type Quote } from '@/data'
+import { quoteTimeKey, type FocusArea, type FocusAsk, type Quote } from '@/data'
 import { useStore, useWorkModel } from '@/store'
 import { placeLinkPress, useFocusHref, usePageHref } from '@/lib/place-link'
 import { myWorkPlace } from '../../../app-places'
@@ -64,7 +64,7 @@ export function Quotes({ quotes }: { quotes: Quote[] }) {
     <Req ids={['R16.2', 'R5.11']}>
       <ul data-slot="quotes" className="space-y-2">
         {quotes.map((quote) => (
-          <li key={quote.at + quote.quote} className="grid grid-cols-1 gap-x-4 gap-y-0.5 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-baseline">
+          <li key={quoteTimeKey(quote) + quote.quote} className="grid grid-cols-1 gap-x-4 gap-y-0.5 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-baseline">
             <InlineCitationQuote className="border-border text-foreground/80 not-italic">“{quote.quote}”</InlineCitationQuote>
             <time data-slot="quote-time" className="pl-3 text-xs whitespace-nowrap text-muted-foreground mono-number sm:pl-0 sm:text-right">{displayTime(formatPromptTime(quote.at))}</time>
           </li>

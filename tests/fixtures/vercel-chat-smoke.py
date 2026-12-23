@@ -29,7 +29,7 @@ token = secrets.token_urlsafe(32)
 project = 'chat-fixture'
 (data / 'settings.json').write_text(json.dumps({
     'CLAUDE_MEM_WORKER_PORT': str(worker_port), 'CLAUDE_MEM_OBSERVER_ENABLED': 'false',
-    'CLAUDE_MEM_CHROMA_ENABLED': 'false', 'CLAUDE_MEM_AUTO_UPDATE': 'false', 'CLAUDE_MEM_WORK_VIEW_AGENT': 'off',
+    'CLAUDE_MEM_SEARCH_BY_MEANING': 'false', 'CLAUDE_MEM_AUTO_UPDATE': 'false', 'CLAUDE_MEM_WORK_VIEW_AGENT': 'off',
 }))
 env = {'PATH': os.path.dirname(bun) + ':' + os.environ['PATH'], 'HOME': str(home),
        'CLAUDE_CONFIG_DIR': str(home / '.claude'), 'CLAUDE_MEM_DATA_DIR': str(data),

@@ -31,4 +31,21 @@ describe('viewer theme tokens', () => {
     const missing = [...read].filter(token => !(token in lightTheme) || !(token in darkTheme));
     expect(missing).toEqual([]);
   });
+
+  it('declares color-scheme for light, dark, and system-dark fallback and styles native selects consistently', () => {
+    const ruleBody = (selector: string) => {
+      const escaped = selector.replace(/[.*+?^$()|[\]\\]/g, '\\$&');
+      const match = viewerTemplate.match(new RegExp(`^\\s*${escaped}\\s*\\{([^}]*)\\}`, 'm'));
+      expect(match).not.toBeNull();
+      return match![1];
+    };
+    expect(ruleBody('[data-theme="light"]')).toContain('color-scheme: light;');
+    expect(ruleBody('[data-theme="dark"]')).toContain('color-scheme: dark;');
+    expect(ruleBody(':root:not([data-theme])')).toContain('color-scheme: dark;');
+    for (const selector of ['.mem-select', '.settings-page .form-field select']) {
+      const body = ruleBody(selector);
+      expect(body).toContain('appearance: none;');
+      expect(body).toContain('background-image: var(--select-chevron);');
+    }
+  });
 });
