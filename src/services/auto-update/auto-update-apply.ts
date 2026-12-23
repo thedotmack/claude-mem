@@ -424,6 +424,8 @@ interface AttemptFailure {
 }
 
 interface FinishedAttempt {
+  /** Target installer only. A proven worker can coexist with a failed agent setup step. */
+  installerReturnedZero?: boolean;
   outcome: AutoUpdateAttemptOutcome;
   restoreResult: AutoUpdateRestoreResult | null;
   /**
@@ -468,6 +470,9 @@ async function installProveAndRestore(attempt: AutoUpdateApplyAttempt, deps: Aut
     };
   }
 
+  const installerExit = install.kind === 'exited' && install.exitCode !== null
+    ? { installerReturnedZero: install.exitCode === 0 }
+    : {};
   const installFailure = installerFailure(install, targetVersion);
   let failure: AttemptFailure;
   if (installerNeverStarted(install)) {
@@ -477,6 +482,7 @@ async function installProveAndRestore(attempt: AutoUpdateApplyAttempt, deps: Aut
     const proven = await proveInstalledVersion(targetVersion, workerPidBeforeInstall, deps);
     if (proven.proven) {
       return {
+        ...installerExit,
         outcome: {
           result: 'applied',
           targetVersion,
@@ -505,7 +511,9 @@ async function installProveAndRestore(attempt: AutoUpdateApplyAttempt, deps: Aut
       blocksVersion: true,
     };
   }
-  return restorePreviousVersion(attempt, failure, afterInstall, deps, progress);
+  // A second proof can still succeed while waiting for a migration.
+  const finished = await restorePreviousVersion(attempt, failure, afterInstall, deps, progress);
+  return { ...finished, ...installerExit };
 }
 
 /** No installer process was started, so nothing of the version was written and there is nothing to prove. */
@@ -1191,7 +1199,11 @@ function recordFinalOutcome(
 
 function sendOutcomeTelemetry(attempt: AutoUpdateApplyAttempt, finished: FinishedAttempt, deps: AutoUpdateApplyDeps): void {
   if (finished.outcome.result === 'applied') {
-    deps.captureEvent('auto_update_applied', { from_version: attempt.previousVersion, to_version: attempt.targetVersion });
+    deps.captureEvent('auto_update_applied', {
+      from_version: attempt.previousVersion,
+      to_version: attempt.targetVersion,
+      ...(finished.installerReturnedZero === undefined ? {} : { installer_returned_zero: finished.installerReturnedZero }),
+    });
     return;
   }
   deps.captureEvent('auto_update_failed', {
