@@ -249,6 +249,7 @@ async function enforceRateLimitForModel(
   signal?: AbortSignal,
 ): Promise<void> {
   if (!rateLimitingEnabled) return;
+  signal?.throwIfAborted();
 
   const rpm = GEMINI_RPM_LIMITS[model] || 5;
   const minimumDelayMs = Math.ceil(60000 / rpm) + 100;
@@ -281,7 +282,28 @@ async function enforceRateLimitForModel(
   // A cancelled compression pass never consumes an admission and must not
   // reject the next healthy waiter's chain.
   rateLimitQueue = admission.catch(() => {});
-  await admission;
+  if (!signal) {
+    await admission;
+    return;
+  }
+  await new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      signal.removeEventListener('abort', onAbort);
+      reject(signal.reason ?? new Error('Aborted'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    admission.then(
+      () => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+    if (signal.aborted) onAbort();
+  });
 }
 
 interface GeminiResponse {
