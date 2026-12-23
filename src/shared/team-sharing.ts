@@ -6,6 +6,38 @@
 export const TEAM_APP_CHOICES = ['included', 'left_out'] as const;
 export type TeamAppChoice = (typeof TEAM_APP_CHOICES)[number];
 
+export type TeamAppCategory = 'dev' | 'personal' | 'other';
+
+const DEV_APP_KEYS = new Set([
+  'github', 'linear', 'posthog', 'gitlab', 'jira', 'sentry', 'datadog',
+  'vercel', 'supabase', 'cloudflare', 'stripe', 'figma', 'playwright',
+  'chrome-devtools', 'shortcut', 'asana', 'context7',
+]);
+
+const PERSONAL_APP_KEYS = new Set([
+  'gmail', 'calendar', 'google-calendar', 'gcal', 'google-mail', 'apple-mail',
+  'mail', 'messages', 'imessage', 'contacts', 'google-contacts', 'reminders',
+  'apple-notes', 'notes', 'whatsapp', 'telegram', 'photos', 'outlook',
+  'microsoft-outlook', 'protonmail', 'icloud',
+]);
+
+const PERSONAL_APP_RE = /(?:^|-)(?:gmail|calendar|gcal|mail|imessage|messages|contacts|reminders|whatsapp|telegram|photos|icloud)(?:$|-)/;
+const DEV_APP_RE = /(?:^|-)(?:github|linear|posthog|gitlab|jira|sentry|datadog|vercel|supabase|cloudflare|stripe|figma|playwright)(?:$|-)/;
+
+export function classifyTeamApp(key: string): TeamAppCategory {
+  const normalized = key.trim().toLowerCase();
+  if (PERSONAL_APP_KEYS.has(normalized) || PERSONAL_APP_RE.test(normalized)) return 'personal';
+  if (DEV_APP_KEYS.has(normalized) || DEV_APP_RE.test(normalized)) return 'dev';
+  return 'other';
+}
+
+const TEMP_OR_FIXTURE_FOLDER_RE =
+  /(?:^|\/)(?:tmp|temp|fixtures?|e2e-fixtures?|worktrees?|__my_work__)(?:$|[-_./])|mac-copy-onboarding|onboarding-e2e|\/var\/folders\/|\.claude\/worktrees|\.worktrees?\//i;
+
+export function isTempOrFixtureFolder(name: string): boolean {
+  return TEMP_OR_FIXTURE_FOLDER_RE.test(name);
+}
+
 export interface TeamSharingApp {
   key: string;
   label: string;
@@ -16,12 +48,17 @@ export interface TeamSharingApp {
   /** Set up in a config file on this computer, with no Claude account. */
   local: boolean;
   choice: TeamAppChoice | null;
+  /** Developer tool, personal app, or general tool. */
+  category?: TeamAppCategory;
 }
 
 export interface TeamSharingFolder {
   /** Matches TeamSharingApp.projects. */
   key: string;
   label: string;
+  observationCount?: number;
+  lastObservedAt?: number | null;
+  isTempOrFixture?: boolean;
 }
 
 /** Whether claude-mem adds context by itself in one folder (shared/folder-context.ts). */
@@ -53,6 +90,8 @@ export type TeamSharing =
     apps: TeamSharingApp[];
     /** Absent from a worker that predates the context questions. */
     context?: TeamSharingContext;
+    /** Direct link to this team's workspace sharing screen on cmem.ai / teambrain.dev. */
+    workspaceUrl?: string;
   };
 
 export interface TeamSharingChange {

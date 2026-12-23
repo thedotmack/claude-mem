@@ -73,6 +73,8 @@ export interface SetupStateView extends Omit<SetupStateFile, 'checkout'> {
   memorySynced?: boolean;
   /** The running or last history import (worker memory only). */
   historyImport?: unknown;
+  /** This install is linked to a TeamBrain seat (`teambrain_seat` or `CLAUDE_MEM_TEAMBRAIN_URL` configured). */
+  teambrainSeat?: boolean;
   /** Long work this worker is doing now that a restart would kill: the extraction run (the automatic refresh) and the
    * history import. The installer waits for it to finish before any restart. */
   backgroundWorkRunning?: Array<'extraction' | 'history-import'>;
@@ -183,4 +185,9 @@ export function hasProConfiguration(settings: Record<string, unknown>): boolean 
   const cloudSync = ['CLAUDE_MEM_CLOUD_SYNC_TOKEN', 'CLAUDE_MEM_CLOUD_SYNC_USER_ID', 'CLAUDE_MEM_CLOUD_SYNC_HUB_URL']
     .every((key) => filled(settings[key]));
   return proObserver || cloudSync;
+}
+
+/** Whether this install belongs to a TeamBrain seat (via plan flag or configured TeamBrain URL). */
+export function hasTeamBrainSeat(settings: Record<string, unknown>): boolean {
+  return settings.CLAUDE_MEM_PRO_PLAN === 'teambrain_seat' || filled(settings.CLAUDE_MEM_TEAMBRAIN_URL);
 }
