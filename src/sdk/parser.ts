@@ -511,7 +511,9 @@ function extractUnstructuredObservationText(content: string): string | null {
       /<(type|title|subtitle|narrative|facts|concepts|files_read|files_modified|attachments)(?:[ \t\r\n]*\/>|[ \t\r\n]*>[\s\S]*?<\/\1[ \t\r\n]*>)/gi,
       ' '
     )
-    .replace(/<[^>]+>/g, ' ');
+    // CDATA is literal text, so an example in it keeps its tags and references.
+    .replace(/<!\[CDATA\[[\s\S]*?\]\]>|<[^>]+>/g, markup =>
+      markup.startsWith('<![CDATA[') && markup.slice(9, -3).trim() ? markup : ' ');
   // Decoded after the tags are gone, as in extractField, so an escaped tag stays text.
   const stripped = decodeXmlReferences(withoutMarkup)
     .replace(/\r\n/g, '\n')

@@ -105,8 +105,13 @@ describe('XML character references at the observer boundary', () => {
     expect(parsed.title).toBe('Escape <br/> in A & B');
     expect(parsed.narrative).toBe('Literal &lt;tag&gt; stays escaped');
   });
+  it('keeps a salvaged CDATA example literal, including its own tags', () => {
+    const cdata = '<![CDATA[Return Promise<User> &amp; null]]>';
+    expect(observation(`<observation><detail>A &amp; B ${cdata}</detail></observation>`).title).toBe(`A & B ${cdata}`);
+  });
   it('does not salvage a block that holds only encoded whitespace', () => {
     expect(() => observation('<observation><detail>&#32;&#10;</detail></observation>')).toThrow('Expected one observation');
+    expect(() => observation('<observation><detail><![CDATA[ \n ]]></detail></observation>')).toThrow('Expected one observation');
   });
   it('retains ordinary unescaped values and undeclared names as before', () => {
     const state = ModeManager.getInstance() as unknown as { activeMode: unknown; activeModeId: unknown };
