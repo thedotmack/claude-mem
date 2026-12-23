@@ -649,7 +649,8 @@ function removeJsoncMember(text: string, objStart: number, objEnd: number, key: 
     const lineStart = text.lastIndexOf('\n', member.keyStart - 1) + 1;
     const start = /^\s*$/.test(text.slice(lineStart, member.keyStart)) ? lineStart : member.keyStart;
     let end = member.commaAfter + 1;
-    if (text[end] === '\n') end++;
+    if (text[end] === '\r' && text[end + 1] === '\n') end += 2;
+    else if (text[end] === '\n') end++;
     return text.slice(0, start) + text.slice(end);
   }
   if (index > 0) {
@@ -668,8 +669,9 @@ function removeJsoncMember(text: string, objStart: number, objEnd: number, key: 
   const start = /^\s*$/.test(text.slice(lineStart, member.keyStart)) ? lineStart : member.keyStart;
   let end = member.commaAfter === -1 ? member.valueEnd : member.commaAfter + 1;
   const after = skipJsoncTrivia(text, end, label);
-  if (text[after] === '}' && text.slice(end, after).includes('\n')) {
-    end = text.indexOf('\n', end) + 1;
+  const eol = /^[ \t]*\r?\n/.exec(text.slice(end, after));
+  if (text[after] === '}' && eol) {
+    end += eol[0].length;
   }
   return text.slice(0, start) + text.slice(end);
 }
