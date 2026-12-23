@@ -208,6 +208,13 @@ export const ERROR_CATEGORIES: ErrorCategory[] = [
       'The selected provider needs a personal API key on non-interactive runs. Save it in settings first, or run the installer interactively so it can ask securely.',
   },
   {
+    id: 'provider-sign-in-required',
+    severity: ErrorSeverity.ABORT,
+    match: (_cause, ctx) => ctx.component === 'provider-sign-in',
+    remediation: () =>
+      'Run `npx claude-mem install --provider codex` in an interactive terminal to sign in, or pass `--provider claude` or `--provider host`, which need no claude-mem account.',
+  },
+  {
     id: 'unknown-install-error',
     severity: ErrorSeverity.ABORT,
     match: () => true,
