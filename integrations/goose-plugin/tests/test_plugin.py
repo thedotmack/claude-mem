@@ -292,6 +292,40 @@ class TestHookBridgeWorkerForwarding(unittest.TestCase):
         )
         self.assertEqual([item["path"] for item in RecordingHandler.requests], ["/api/sessions/init"])
 
+    def test_a_utf8_prompt_is_forwarded_intact_whatever_the_locale(self) -> None:
+        # Goose writes raw UTF-8, and Python on Windows opens stdin as cp1252. PYTHONIOENCODING gives
+        # stdin that code page on every platform.
+        env = {**os.environ, "CLAUDE_MEM_WORKER_URL": self.worker_url, "PYTHONUTF8": "0", "PYTHONIOENCODING": "cp1252"}
+        for name in ("GOOSE_MOIM_MESSAGE_FILE", "CLAUDE_MEM_TOM_FILE", "CLAUDE_MEM_LOCAL_API_TOKEN"):
+            env.pop(name, None)
+        # cp1252 has no character for the last byte of a closing curly quote, so that one failed outright.
+        for message in ("rename the café page", "the \u201cquoted\u201d title", "日本語のメモ 🚀"):
+            RecordingHandler.requests = []
+            payload = {
+                "event": "UserPromptSubmit",
+                "session_id": "goose-session-utf8",
+                "working_dir": "/work/repo-alpha",
+                "message": message,
+            }
+            with self.subTest(message=message):
+                result = subprocess.run(
+                    [sys.executable, str(BRIDGE_SCRIPT), "--event", "UserPromptSubmit"],
+                    input=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                    capture_output=True, env=env, check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual([item["body"]["prompt"] for item in RecordingHandler.requests], [message])
+
+    def test_input_that_is_not_utf8_never_fails_the_hook(self) -> None:
+        env = {**os.environ, "CLAUDE_MEM_WORKER_URL": self.worker_url}
+        for name in ("GOOSE_MOIM_MESSAGE_FILE", "CLAUDE_MEM_TOM_FILE", "CLAUDE_MEM_LOCAL_API_TOKEN"):
+            env.pop(name, None)
+        result = subprocess.run(
+            [sys.executable, str(BRIDGE_SCRIPT), "--event", "UserPromptSubmit"],
+            input=b'{"message": "caf\xe9"}', capture_output=True, env=env, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_digest_survives_an_event_without_a_folder(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tom_path = Path(tmp) / "tom.md"

@@ -509,13 +509,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tom-file", help="Override deterministic tom digest file path")
     args = parser.parse_args(argv)
 
-    raw_stdin = sys.stdin.read().strip()
+    # Goose writes UTF-8. Text-mode stdin decodes with the locale's code page, which on
+    # Windows garbles non-ASCII prompts or fails on them.
+    raw_stdin = sys.stdin.buffer.read().strip()
     if raw_stdin:
         try:
             ctx = json.loads(raw_stdin)
             if not isinstance(ctx, dict):
                 ctx = {}
-        except json.JSONDecodeError:
+        except ValueError:  # not JSON, or not UTF-8
             ctx = {}
     else:
         ctx = {}
