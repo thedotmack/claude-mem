@@ -240,13 +240,18 @@ function commitsFrom(command, response, out) {
   return [...unique.values()];
 }
 
-// Quoted text is skipped: a commit message may have a line that starts with "do".
-const SHELL_BLOCK_WORD = /"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s\S]|[;\n][ \t]*(then|do|elif|fi|done)\b/g;
+// Quoted text, comments and heredoc bodies are skipped: a commit message or a
+// note may have a line that starts with "do". A line continuation is not an escape.
+const SHELL_BLOCK_WORD = new RegExp([
+  String.raw`(?<!<)<<-?[ \t]*(['"]?)(\w+)\1[^\n]*\n(?:[\s\S]*?\n)??[ \t]*\2(?=[\s)]|$)`,
+  String.raw`"(?:[^"\\]|\\[\s\S])*"`, String.raw`'[^']*'`, String.raw`\\[^\n]`, String.raw`(?<=^|[\s;&|()])#[^\n]*`,
+  String.raw`[;\n][ \t]*(then|do|elif|fi|done)\b`,
+].join('|'), 'g');
 
 /** Whether the command text ends inside an open `then` or `do` block. */
 function endsInsideShellBlock(text) {
   let depth = 0;
-  for (const [, word] of text.matchAll(SHELL_BLOCK_WORD)) {
+  for (const { 3: word } of text.matchAll(SHELL_BLOCK_WORD)) {
     if (word === 'then' || word === 'do') depth++;
     // `elif` ends the branch before it; its own `then` opens the next one.
     else if (word) depth = Math.max(0, depth - 1);

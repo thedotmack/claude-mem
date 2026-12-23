@@ -148,6 +148,9 @@ test('a push inside a shell block that printed nothing is not credited', () => {
   expect(pushed('if test -f a; then echo a; elif test -f b; then git push -q origin fix/login; fi')).toEqual([]);
   expect(pushed('if test -f ready; then echo ok; fi; git push -q origin fix/login')).toEqual(['fix/login']);
   expect(pushed('if test -f a; then echo a; elif test -f b; then echo b; fi; git push -q origin fix/login')).toEqual(['fix/login']);
+  expect(pushed('if false; \\\nthen git push -q origin fix/login; fi')).toEqual([]);
+  expect(pushed("# Push once; do not retry, it's slow\ngit push -q origin fix/login")).toEqual(['fix/login']);
+  expect(pushed("git commit -qF - <<'EOF'\nfix login\n\ndo not cache what isn't ours\nEOF\ngit push -q origin fix/login")).toEqual(['fix/login']);
   // A line of a commit message is not a shell keyword.
   expect(pushed('git commit -qm "fix login\n\ndo not cache the token" && git push -q origin fix/login')).toEqual(['fix/login']);
 });
