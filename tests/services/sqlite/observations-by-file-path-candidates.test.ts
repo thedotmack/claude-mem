@@ -100,6 +100,17 @@ describe('getObservationsByFilePath — multi-candidate path matching (#2691)', 
     const relativeMatches = getObservationsByFilePath(store.db, ['C:/Users/dev/proj/src/services/win-relative.ts', 'src/services/win-relative.ts']);
     expect(relativeMatches.map(o => o.id)).toContain(relativeId);
   });
+
+  it.each([
+    ['C:\\repo\\src\\a.ts', 'c:/repo/src/a.ts'],
+    ['c:\\repo\\src\\a.ts', 'C:/repo/src/a.ts'],
+    ['c:/repo/src/a.ts', 'C:\\repo\\src\\a.ts'],
+  ])('matches %s from %s: VS Code lowercases the drive letter', (storedPath, queryPath) => {
+    const id = seedObservationWithReadPath(storedPath, 'drive');
+    seedObservationWithReadPath('D:\\repo\\src\\a.ts', 'other-drive');
+    expect(getObservationsByFilePath(store.db, queryPath).map(row => row.id)).toEqual([id]);
+  });
+
   it('keeps a literal backslash in a POSIX absolute filename distinct from a separator', () => {
     const path = String.raw`/repo/src/main\draft.ts`;
     const id = seedObservationWithReadPath(path, 'literal-backslash');
