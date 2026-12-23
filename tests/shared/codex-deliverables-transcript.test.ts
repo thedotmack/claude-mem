@@ -92,6 +92,13 @@ describe('Codex native Stop deliverables', () => {
     expect(paths([...earlier, turn('my-turn'), user('Make a page'), ...patched('1', 'page.html'), user('And a chart'), ...patched('2', 'chart.svg'), end]))
       .toEqual(['page.html', 'chart.svg', '/tmp/map.pdf']);
   });
+  it('starts a new turn at the next message once an answered turn has no task events', () => {
+    const patched = (id: string, file: string) => [call(id), result(id, `Success. Updated the following files:\nA ${file}`)];
+    const context = (id: string) => row('turn_context', { turn_id: id });
+    const answered = row('response_item', { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Done' }] });
+    const next = [user('Make a chart'), context('next'), ...patched('2', 'chart.svg')];
+    expect(scan([context('old'), user('Make a page'), ...patched('1', 'page.html'), answered, ...next], 'next').writes.map(write => write.path)).toEqual(['chart.svg']);
+  });
   it('leaves out what a private message asked for and the files made before it, which it can have changed', () => {
     const patched = (id: string, file: string) => [call(id), result(id, `Success. Updated the following files:\nA ${file}`)];
     const secret = [user('<private>Make letters</private>'), ...patched('private', 'letters.html')];
