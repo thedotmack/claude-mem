@@ -180,8 +180,14 @@ export function extractCodexFileActivity(
 
   for (const entry of codexRolloutItems(lines)) {
     if (entry.boundary) {
-      nextTurn();
-      turnId = undefined;
+      if (entry.sameTurn) {
+        // Stop runs once, at the end of the turn, so files made before the follow-up count too.
+        patchCalls.clear();
+        promptSeen = privateTurn = false;
+      } else {
+        nextTurn();
+        turnId = undefined;
+      }
       continue;
     }
     const { record, item, prompt, answer } = entry;

@@ -84,6 +84,18 @@ describe('Codex native Stop deliverables', () => {
     expect(scan([turn('my-turn'), user('build'), call('patch'), row('event_msg', { type: 'user_message', message: 'build' }),
       result('patch', 'Success. Updated the following files:\nA report.pdf')]).writes).toHaveLength(1);
   });
+  it('keeps the files of the whole turn when a message is sent while Codex works', () => {
+    const patched = (id: string, file: string) => [call(id), result(id, `Success. Updated the following files:\nA ${file}`)];
+    const paths = (rows: string[]) => scan(rows).writes.map(write => write.path);
+    const end = row('event_msg', { type: 'task_complete', turn_id: 'my-turn', last_agent_message: '[Map](/tmp/map.pdf)' });
+    const earlier = [turn('old'), user('Older work'), ...patched('0', 'old.html')];
+    expect(paths([...earlier, turn('my-turn'), user('Make a page'), ...patched('1', 'page.html'), user('And a chart'), ...patched('2', 'chart.svg'), end]))
+      .toEqual(['page.html', 'chart.svg', '/tmp/map.pdf']);
+    // What a private message asked for stays private, whichever message came first.
+    const secret = '<private>Make letters</private>';
+    expect(paths([turn('my-turn'), user(secret), ...patched('1', 'letters.html'), user('Make a chart'), ...patched('2', 'chart.svg')])).toEqual(['chart.svg']);
+    expect(scan([turn('my-turn'), user('Make a chart'), user(secret), ...patched('1', 'letters.html')])).toMatchObject({ privateTurn: true, writes: [] });
+  });
   it('uses the paired Stop final answer when the native message has not been flushed yet', () => {
     const options = { codexTurnId:'my-turn', codexFinalAnswer:{text:'[Deck](/tmp/new.pdf)', at:99} };
     const current = [turn('my-turn'),user('Make a deck')].join('\n');

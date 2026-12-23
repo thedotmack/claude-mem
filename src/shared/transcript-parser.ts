@@ -296,7 +296,7 @@ export function extractCodexAssistantTurn(transcriptPath: string, expectedTurnId
     if (entry.boundary) {
       answer = '';
       answerTurnId = undefined;
-      model = undefined;
+      if (!entry.sameTurn) model = undefined;
       promptSeen = false;
       privateTurn = false;
       continue;

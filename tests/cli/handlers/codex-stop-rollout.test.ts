@@ -40,6 +40,17 @@ describe('Codex Stop live fallback', () => {
     expect(actual).toMatchObject([{ platformSource: 'codex', lastAssistantMessage: 'one\ntwo', observedModel: 'test-model' }]);
   });
 
+  it('keeps the running turn when a message is sent while Codex works', async () => {
+    const lines = [
+      start('old'), user('old'), answer('old'), complete('old', 'old'),
+      start('live'), row('turn_context', { turn_id: 'live', model: 'test-model' }), user('Build the page'), answer('Working', 'commentary'),
+      user('Use blue'), row('event_msg', { type: 'item_completed', turn_id: 'live', item: { type: 'UserMessage' } }),
+      answer('Switching to blue', 'commentary'), answer('The page is blue', 'final_answer'), complete('live', 'The page is blue'),
+    ];
+    expect(await stop(lines, 'live')).toMatchObject([{ lastAssistantMessage: 'The page is blue', observedModel: 'test-model' }]);
+    expect(await stop([...lines, start('next'), user('next')], 'live')).toHaveLength(1);
+  });
+
   it('uses task_complete for a null hook field', async () => {
     expect(await stop([complete('live', 'finished')], 'live', null)).toMatchObject([{ lastAssistantMessage: 'finished' }]);
   });
