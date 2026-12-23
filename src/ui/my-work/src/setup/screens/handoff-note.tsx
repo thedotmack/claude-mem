@@ -1,6 +1,6 @@
 import { useRef, useState, type FormEvent } from 'react'
 import { interpolate, useI18n } from '@/lib/i18n'
-import { PRIMARY_TRIAL_CLIENTS } from '@/live/cloud-trial-clients'
+import { PRIMARY_TRIAL_CLIENTS, withSearchFirst } from '@/live/cloud-trial-clients'
 import type { MemorySaveRefusalReason } from '../../../../../shared/memory-save-refusal.ts'
 import { isAbsoluteFilesystemPath } from '../../../../../shared/project-path.ts'
 import { jsonTextBytes, noteTextMaxBytes, PROJECT_MAX_UTF8_BYTES } from '../../../../../shared/setup-note-limits.ts'
@@ -70,7 +70,7 @@ export function HandoffNote({ branch, save, saving, setSaving, handoff }: {
           ? interpolate(t('Copy the prompt, then choose “{finish}” to finish setup. After sync, paste it in another agent connected to the same Claude-Mem account. Check the answer against your note.'), { finish: t('Open My Work') })
           : t('Paste this prompt in another agent connected to Claude-Mem on this computer. Check its answer against your note.')}</p>
         <CopyText className="connection-copy" statusClassName="connection-status"
-          text={interpolate(t('Search Claude-Mem across projects for {key}. Quote the decision and next action from that note and cite its source. If you can’t find it, say so.'), { key: savedKey })}
+          text={withSearchFirst(interpolate(t('Search Claude-Mem across projects for {key}. Quote the decision and next action from that note and cite its source. If you can’t find it, say so.'), { key: savedKey }), t)}
           label={t('Copy prompt')} copiedStatus={t('Prompt copied')} notCopiedStatus={t('Select and copy the prompt above.')} />
         {branch === 'go' && <div className="handoff-agents">
           {PRIMARY_TRIAL_CLIENTS.map(client => client.open && <a key={client.id} href={client.open} target="_blank" rel="noopener noreferrer">

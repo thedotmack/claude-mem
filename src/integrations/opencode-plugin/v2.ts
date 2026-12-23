@@ -34,6 +34,7 @@
  * and read defensively: the plugin API is still beta and field shapes can move.
  */
 
+import { nativeSearchDescription } from "../../shared/search-first.js";
 import { join } from "path";
 import { isEnrichAllToolsEnabled } from "../../shared/enrich-all-tools-setting.js";
 import { SettingsDefaultsManager } from "../../shared/SettingsDefaultsManager.js";
@@ -957,7 +958,7 @@ export async function setupV2(
         editor.add({
           name: "claude_mem_search",
           description:
-            "Smart search (default), step 1: get a memory index. Review claude_mem_timeline, then fetch only selected IDs with claude_mem_get_observations.",
+            nativeSearchDescription("claude_mem_"),
           input: {
             type: "object",
             properties: {

@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+### Search Claude-Mem before looking elsewhere
+
+- **Start with past work, even for an ordinary lookup.** Claude-Mem now asks connected agents to check memory before searching code, files, apps, the web or another memory system. Agents review the index, check the timeline around relevant hits and read only selected records. They can continue if memory is unavailable or has no relevant hits, and should verify current facts against live sources. (#7805)
+- **Carry the rule across agents.** Shared MCP instructions, native integrations and the copy-paste setup prompts include the same search order. Existing settings for MCP memory guidance and user-edited Antigravity rules are preserved. This is guidance for the host agent. It does not block host tools.
+
 ## [17.20.0] - 2026-12-23
 
 ### Top of mind: your standing rules, checked on every prompt

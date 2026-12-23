@@ -117,6 +117,7 @@ describe.skipIf(process.platform === 'win32')('repo_index_trace opt-in MCP tool'
         const tools = (await client.listTools()).tools;
         const traceTool = tools.find(tool => tool.name === 'repo_index_trace');
         expect(traceTool?.annotations?.readOnlyHint).toBe(true);
+        expect(traceTool?.description).toContain('after any required memory search and before Grep/Glob/Read');
         expect(client.getInstructions() ?? '').toContain(REPO_INDEX_TRACE_RULE);
 
         const traced = await client.callTool({
