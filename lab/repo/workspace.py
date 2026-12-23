@@ -13,7 +13,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from context import candidates, checkout_for, payload, usable
+from context import candidates, checkout_for, payload, usable, valid_query
 from corpus import census_repo
 from graph_trace import format_trace_markdown
 from graph_trace import trace as run_trace
@@ -775,7 +775,7 @@ def trace_mcp(request):
         }
     cwd = request.get("cwd", "")
     query = request.get("query", "")
-    if not isinstance(cwd, str) or not cwd or not usable(query):
+    if not isinstance(cwd, str) or not cwd or not valid_query(query):
         return {
             "status": "not_enrolled",
             "text": "Supply a non-private query of 1-2000 characters, or fall back to built-in file tools.",
@@ -1005,7 +1005,7 @@ def cli(args=None):
             print(json.dumps(trace_mcp(req if isinstance(req, dict) else {})))
             return
         query = " ".join(a.folders).strip() or sys.stdin.read().strip()
-        if not usable(query):
+        if not valid_query(query):
             parser.error("Supply a non-private trace query")
         cfg = settings()
         patterns = exclusions()

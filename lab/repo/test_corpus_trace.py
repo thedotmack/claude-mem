@@ -200,6 +200,47 @@ class CorpusTraceDecisionTests(unittest.TestCase):
             after = list(lessons.entries(c, str(repo), "src/ledger.ts"))
         self.assertEqual(after[0]["status"], "changed")
 
+    def test_explicit_trace_accepts_exact_symbols_without_keyword_tokens(self):
+        repo = self.root / "work" / "exact-symbols"
+        symbols = {"id": "short.py", "get": "getter.py", "隔振控制器": "controller.py"}
+        init_git(repo, {
+            path: f"def {symbol}(): return 1\n"
+            for symbol, path in symbols.items()
+        })
+        workspace.cli(["enable", str(repo), "--recall", "--no-watch"])
+
+        for symbol, path in symbols.items():
+            with self.subTest(symbol=symbol):
+                # The exact declaration was already indexed, even without word tokens.
+                with closing(indexer.db()) as c:
+                    trace = graph_trace.trace(c, str(repo), symbol)
+                self.assertEqual(trace["entry_points"][0]["symbol"], symbol)
+
+                result = workspace.trace_mcp({"cwd": str(repo), "query": symbol})
+                self.assertEqual(result["status"], "ok")
+                self.assertIn(f"`{path}:1` — `{symbol}`", result["text"])
+
+                prev = os.getcwd()
+                try:
+                    os.chdir(repo)
+                    out = io.StringIO()
+                    with redirect_stdout(out):
+                        workspace.cli(["trace", symbol, "--json"])
+                finally:
+                    os.chdir(prev)
+                self.assertEqual(json.loads(out.getvalue())["entry_points"][0]["symbol"], symbol)
+
+                # Passive prompt recall retains its existing keyword gate.
+                self.assertEqual(workspace.build_packet({"cwd": str(repo), "prompt": symbol}), "")
+
+        unknown = workspace.trace_mcp({"cwd": str(repo), "query": "不存在"})
+        self.assertEqual(unknown["status"], "no_match")
+
+        for query in ("", " ", "<private>id</private>", "<system>get</system>", "a" * 2001):
+            with self.subTest(invalid=query[:20]):
+                result = workspace.trace_mcp({"cwd": str(repo), "query": query})
+                self.assertEqual(result["status"], "not_enrolled")
+
     def test_graph_trace_blast_radius_staleness_decisions_and_mcp_boundaries(self):
         repo = self.root / "work" / "payments"
         init_git(
