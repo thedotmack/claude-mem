@@ -77,13 +77,13 @@ function isGlobToken(token: ParsedToken): token is { op: 'glob'; pattern: string
   return isOperatorToken(token) && token.op === 'glob';
 }
 
-/** The commands of a line, with a '(' and a ')' around those that run in a subshell. */
-function splitSegments(tokens: ParsedToken[]): (string[] | '(' | ')')[] {
-  const segments: (string[] | '(' | ')')[] = [];
+/** The commands of a line, as word lists, and the operators between them, as strings. */
+function splitSegments(tokens: ParsedToken[]): (string[] | string)[] {
+  const segments: (string[] | string)[] = [];
   let current: string[] = [];
   let outputTarget = false;
 
-  for (const token of tokens) {
+  for (const [index, token] of tokens.entries()) {
     if (outputTarget) {
       // shell-quote emits >| as two operator tokens.
       if (isOperatorToken(token) && token.op === '|') continue;
@@ -102,10 +102,12 @@ function splitSegments(tokens: ParsedToken[]): (string[] | '(' | ')')[] {
         outputTarget = true;
         continue;
       }
+      // shell-quote emits &> as two operator tokens.
+      const next = tokens[index + 1];
+      if (token.op === '&' && next && isOperatorToken(next) && next.op.startsWith('>')) continue;
       if (current.length > 0) segments.push(current);
       current = [];
-      if (token.op.endsWith('(')) segments.push('(');
-      if (token.op === ')') segments.push(')');
+      segments.push(token.op);
       continue;
     }
     if (typeof token === 'string') {
@@ -221,13 +223,50 @@ export function expandHomeDirectory(candidate: string, homeDirectory: string = h
 
 /** Where `cd` leads from a folder of the same line: '' is the one the line starts in, undefined one that only the shell knows. */
 function changeDirectory(from: string | undefined, args: string[], homeDirectory: string): string | undefined {
-  const operands = args.filter(arg => !/^-(?:-|[LPe@]+)$/.test(arg));
+  const operands = [...args];
+  while (/^-[LPe@]+$/.test(operands[0] ?? '')) operands.shift();
+  if (operands[0] === '--') operands.shift();
   const target = operands.length === 0 ? homeDirectory : operands[0];
   // An unset variable parses as ''. `cd -`, a substitution and a wildcard cannot be resolved here either.
   if (operands.length > 1 || !target || target === '-' || /[$`*?]/.test(target)) return undefined;
   const directory = QUOTED_TILDE_IS_LITERAL ? target : expandHomeDirectory(target, homeDirectory);
   if (path.isAbsolute(directory)) return directory;
-  return from === undefined ? undefined : path.join(from, directory);
+  // The shell looks for a plain name in CDPATH first.
+  if (from === undefined || (process.env.CDPATH && !/^\.{1,2}(?:\/|$)/.test(directory))) return undefined;
+  return path.join(from, directory);
+}
+
+/** Words that can stand before a `cd`. Whether that one runs, or how often, is up to the shell. */
+const BEFORE_COMMAND = /^(?:if|elif|then|else|while|until|do|time|command|builtin|[!{])$/;
+
+/** Each command of a line with the folder it runs in: '' is the one the line starts in, undefined one that only the shell knows. */
+function* commandsWithFolders(segments: (string[] | string)[], homeDirectory: string): Generator<[string[], string | undefined]> {
+  // The commands joined by && and || form a list. It starts in one folder and leaves the shell in another.
+  const newList = (folder: string | undefined) => ({ folder, start: folder, end: folder, onlyCd: true, branched: false });
+  let list = newList('');
+  const outer: (typeof list)[] = [];
+  for (const [index, segment] of segments.entries()) {
+    if (typeof segment === 'string') {
+      // A `cd` in a subshell or in the background ends with it.
+      if (segment.endsWith('(')) { outer.push(list); list = newList(list.folder); }
+      else if (segment === ')') list = { ...(outer.pop() ?? list), onlyCd: false };
+      else if (segment === '&') list = newList(list.start);
+      else if (segment.startsWith(';')) list = newList(list.end);
+      // What follows runs because something before it failed, perhaps the `cd`.
+      else if (segment === '||') list = { ...list, folder: list.folder === list.start ? list.folder : undefined, onlyCd: false, branched: true };
+      continue;
+    }
+    if (!/^(?:cd|pushd|popd)$/.test(segment.find(word => !BEFORE_COMMAND.test(word)) ?? '')) {
+      yield [segment, list.folder];
+      list.onlyCd = false;
+      continue;
+    }
+    // So does one in a pipeline.
+    if ([segments[index - 1], segments[index + 1]].some(operator => operator === '|' || operator === '|&')) continue;
+    list.folder = segment[0] === 'cd' && !list.branched ? changeDirectory(list.folder, segment.slice(1), homeDirectory) : undefined;
+    // After `make && cd api;` the shell is in api only if make worked.
+    list.end = list.onlyCd ? list.folder : undefined;
+  }
 }
 
 /** Only accept sed print scripts and a single PowerShell path. In particular
@@ -265,15 +304,9 @@ export function shellReads(raw: unknown, homeDirectory = homedir()): { files: st
     return [];
   }
   const reads: { files: string[]; pattern?: string }[] = [];
-  let directory: string | undefined = '';
-  const outerDirectories: (string | undefined)[] = [];
-  for (const segment of splitSegments(tokens)) {
-    // A `cd` in a subshell ends with it.
-    if (segment === '(') { outerDirectories.push(directory); continue; }
-    if (segment === ')') { if (outerDirectories.length) directory = outerDirectories.pop(); continue; }
+  for (const [segment, folder] of commandsWithFolders(splitSegments(tokens), homeDirectory)) {
     const name = path.basename(segment[0]);
     const args = segment.slice(1);
-    if (name === 'cd') { directory = changeDirectory(directory, args, homeDirectory); continue; }
     let files: string[] = [];
     let pattern: string | undefined;
     if (name === 'rg' || name === 'grep') {
@@ -298,8 +331,7 @@ export function shellReads(raw: unknown, homeDirectory = homedir()): { files: st
       ? (file.startsWith(homeDirectory) ? path.normalize(file) : file)
       : expandHomeDirectory(file, homeDirectory));
     // `cd api && cat package.json` reads api/package.json, not the package.json next to api.
-    const from = directory;
-    if (from !== '') files = files.flatMap(file => path.isAbsolute(file) ? file : from === undefined ? [] : path.join(from, file));
+    if (folder !== '') files = files.flatMap(file => path.isAbsolute(file) ? file : folder === undefined ? [] : path.join(folder, file));
     if (files.length) reads.push({ files, pattern });
   }
   return reads;

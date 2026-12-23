@@ -156,6 +156,9 @@ describe('reads after a cd', () => {
     ['(cd api && cat notes.txt) && cat notes.txt', [join('api', 'notes.txt'), 'notes.txt'], 'api notesnotes'],
     ['cd api/v1 && (cd .. && cat notes.txt) && cat notes.txt', [join('api', 'notes.txt'), join('api', 'v1', 'notes.txt')], 'api notesv1 notes'],
     ['cd -P -- "api" 2>/dev/null || exit 1; grep -h notes notes.txt', [join('api', 'notes.txt')], 'api notes\n'],
+    ['cd api | cat notes.txt', ['notes.txt'], 'notes'],
+    ['cd api & cat notes.txt', ['notes.txt'], 'notes'],
+    ['cd api && cat notes.txt | cat; cat v1/notes.txt', [join('api', 'notes.txt'), join('api', 'v1', 'notes.txt')], 'api notesv1 notes'],
   ] as const) {
     it.skipIf(process.platform === 'win32')(`follows the shell into the folder: ${command}`, () => {
       expect(execFileSync('sh', ['-c', command], { cwd: tmpDir, encoding: 'utf8' })).toBe(output);
@@ -178,6 +181,30 @@ describe('reads after a cd', () => {
       expect(extractFilePaths('Bash', { command: `${cd}; cat '${absolute}'; cd '${tmpDir}'; cat README.md` }, tmpDir))
         .toEqual([absolute, join(tmpDir, 'README.md')]);
     });
+
+  it.each(['cd api || cd backup; cat notes.txt', 'false && cd api; cat notes.txt', 'cd api || cat notes.txt', '{ cd api; cat notes.txt; }', 'pushd api; cat notes.txt'])(
+    'names no file when the folder depends on what the shell did: %s', command => {
+      expect(extractFilePaths('Bash', { command }, tmpDir)).toEqual([]);
+    });
+
+  it('keeps a folder whose name looks like an option or a pattern', () => {
+    for (const folder of ['-P', '[slug]']) {
+      mkdirSync(join(tmpDir, folder));
+      writeFileSync(join(tmpDir, folder, 'notes.txt'), folder);
+      expect(extractFilePaths('Bash', { command: `cd -- '${folder}' &>/dev/null && cat notes.txt` }, tmpDir)).toEqual([join(folder, 'notes.txt')]);
+    }
+  });
+
+  it('leaves a plain folder name to the shell when CDPATH is set', () => {
+    const before = process.env.CDPATH;
+    process.env.CDPATH = '/elsewhere';
+    try {
+      expect(extractFilePaths('Bash', { command: 'cd api && cat notes.txt' }, tmpDir)).toEqual([]);
+      expect(extractFilePaths('Bash', { command: 'cd ./api && cat notes.txt' }, tmpDir)).toEqual([join('api', 'notes.txt')]);
+    } finally {
+      if (before === undefined) delete process.env.CDPATH; else process.env.CDPATH = before;
+    }
+  });
 
   it.skipIf(process.platform !== 'win32')('reads a backslash folder on Windows, as PowerShell does', () => {
     expect(extractFilePaths('Bash', { command: String.raw`cd api\v1; Get-Content notes.txt` }, tmpDir)).toEqual([join('api', 'v1', 'notes.txt')]);
