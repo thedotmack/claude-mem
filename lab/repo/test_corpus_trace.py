@@ -862,6 +862,18 @@ class CorpusTraceDecisionTests(unittest.TestCase):
         st3 = workspace.ui_state()
         self.assertFalse(st3["enabled"])
 
+        # stop_watcher waits until watch.lock is released before returning so launch_watcher can restart cleanly
+        lock_states = iter([True, True, False, False])
+        with (
+            patch("workspace.watcher_pid", return_value=424242),
+            patch("workspace.os.kill") as mock_kill,
+            patch("workspace.watch_lock_held", side_effect=lambda: next(lock_states, False)),
+            patch("workspace.time.sleep") as mock_sleep,
+        ):
+            workspace.stop_watcher(wait_seconds=1.0)
+        mock_kill.assert_called_once_with(424242, workspace.signal.SIGTERM)
+        self.assertEqual(mock_sleep.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

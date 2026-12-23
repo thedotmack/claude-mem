@@ -137,13 +137,16 @@ def watcher_pid():
         return None
 
 
-def stop_watcher():
+def stop_watcher(wait_seconds=2.0):
     pid = watcher_pid()
     if pid:
         try:
             os.kill(pid, signal.SIGTERM)
         except OSError:
             pass
+        deadline = time.monotonic() + wait_seconds
+        while watch_lock_held() and time.monotonic() < deadline:
+            time.sleep(0.05)
     if not watch_lock_held():
         pid_path().unlink(missing_ok=True)
 
