@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -138,6 +138,49 @@ describe('extractFilePaths', () => {
   it('yields no paths instead of throwing on an unparseable substitution', () => {
     expect(() => extractFilePaths('Bash', { command: 'cat ${}' }, tmpDir)).not.toThrow();
     expect(extractFilePaths('Bash', { command: 'cat ${}' }, tmpDir)).toEqual([]);
+  });
+});
+
+describe('reads after a cd', () => {
+  beforeEach(() => {
+    mkdirSync(join(tmpDir, 'api', 'v1'), { recursive: true });
+    writeFileSync(join(tmpDir, 'api', 'notes.txt'), 'api notes');
+    writeFileSync(join(tmpDir, 'api', 'v1', 'notes.txt'), 'v1 notes');
+  });
+
+  // Every folder here has a notes.txt, so a path resolved against the wrong one still names a real file.
+  for (const [command, expected, output] of [
+    ['cd api && cat notes.txt', [join('api', 'notes.txt')], 'api notes'],
+    ['cd ./api/v1; cat notes.txt ../notes.txt', [join('api', 'v1', 'notes.txt'), join('api', 'notes.txt')], 'v1 notesapi notes'],
+    ['cat notes.txt && cd api && cat notes.txt && cd v1 && cat notes.txt', ['notes.txt', join('api', 'notes.txt'), join('api', 'v1', 'notes.txt')], 'notesapi notesv1 notes'],
+    ['(cd api && cat notes.txt) && cat notes.txt', [join('api', 'notes.txt'), 'notes.txt'], 'api notesnotes'],
+    ['cd api/v1 && (cd .. && cat notes.txt) && cat notes.txt', [join('api', 'notes.txt'), join('api', 'v1', 'notes.txt')], 'api notesv1 notes'],
+    ['cd -P -- "api" 2>/dev/null || exit 1; grep -h notes notes.txt', [join('api', 'notes.txt')], 'api notes\n'],
+  ] as const) {
+    it.skipIf(process.platform === 'win32')(`follows the shell into the folder: ${command}`, () => {
+      expect(execFileSync('sh', ['-c', command], { cwd: tmpDir, encoding: 'utf8' })).toBe(output);
+      expect(extractFilePaths('Bash', { command }, tmpDir)).toEqual([...expected]);
+    });
+  }
+
+  it('follows an absolute folder and the home directory', () => {
+    const api = join(tmpDir, 'api');
+    expect(extractFilePaths('Bash', { command: `cd '${api}' && cat notes.txt` }, '/nonexistent-cwd')).toEqual([join(api, 'notes.txt')]);
+    for (const command of ['cd ~/api && cat notes.txt', 'cd && cat api/notes.txt']) {
+      expect(extractFilePaths('Bash', { command }, '/nonexistent-cwd', tmpDir)).toEqual([join(api, 'notes.txt')]);
+    }
+  });
+
+  it.each(['cd "$(printf api)"', 'cd $(printf api)', 'cd `printf api`', 'cd "$CLAUDE_MEM_TEST_UNSET"', 'cd -', 'cd ap*'])(
+    'names no file relative to a folder that only the shell knows: %s', cd => {
+      expect(extractFilePaths('Bash', { command: `${cd} && cat notes.txt` }, tmpDir)).toEqual([]);
+      const absolute = join(tmpDir, 'notes.txt');
+      expect(extractFilePaths('Bash', { command: `${cd}; cat '${absolute}'; cd '${tmpDir}'; cat README.md` }, tmpDir))
+        .toEqual([absolute, join(tmpDir, 'README.md')]);
+    });
+
+  it.skipIf(process.platform !== 'win32')('reads a backslash folder on Windows, as PowerShell does', () => {
+    expect(extractFilePaths('Bash', { command: String.raw`cd api\v1; Get-Content notes.txt` }, tmpDir)).toEqual([join('api', 'v1', 'notes.txt')]);
   });
 });
 

@@ -77,8 +77,9 @@ function isGlobToken(token: ParsedToken): token is { op: 'glob'; pattern: string
   return isOperatorToken(token) && token.op === 'glob';
 }
 
-function splitSegments(tokens: ParsedToken[]): string[][] {
-  const segments: string[][] = [];
+/** The commands of a line, with a '(' and a ')' around those that run in a subshell. */
+function splitSegments(tokens: ParsedToken[]): (string[] | '(' | ')')[] {
+  const segments: (string[] | '(' | ')')[] = [];
   let current: string[] = [];
   let outputTarget = false;
 
@@ -103,6 +104,8 @@ function splitSegments(tokens: ParsedToken[]): string[][] {
       }
       if (current.length > 0) segments.push(current);
       current = [];
+      if (token.op.endsWith('(')) segments.push('(');
+      if (token.op === ')') segments.push(')');
       continue;
     }
     if (typeof token === 'string') {
@@ -121,7 +124,7 @@ const QUOTED_TILDE_IS_LITERAL = process.platform !== 'win32';
 // PowerShell aliases Get-Content as `gc`, `type` and `cat`. Elsewhere `type` only
 // describes a command and `gc` is not a reader, so the aliases count on Windows alone.
 const GET_CONTENT = process.platform === 'win32' ? /^(?:get-content|gc|type)$/i : /^get-content$/i;
-const BACKSLASH_PATH_READER = process.platform === 'win32' ? /\s*(?:get-content|gc|type|cat)\s/iy : /\s*get-content\s/iy;
+const BACKSLASH_PATH_READER = process.platform === 'win32' ? /\s*(?:get-content|gc|type|cat|cd)\s/iy : /\s*get-content\s/iy;
 
 function startsBackslashPathReader(command: string, index: number): boolean {
   BACKSLASH_PATH_READER.lastIndex = index;
@@ -216,6 +219,17 @@ export function expandHomeDirectory(candidate: string, homeDirectory: string = h
   return candidate;
 }
 
+/** Where `cd` leads from a folder of the same line: '' is the one the line starts in, undefined one that only the shell knows. */
+function changeDirectory(from: string | undefined, args: string[], homeDirectory: string): string | undefined {
+  const operands = args.filter(arg => !/^-(?:-|[LPe@]+)$/.test(arg));
+  const target = operands.length === 0 ? homeDirectory : operands[0];
+  // An unset variable parses as ''. `cd -`, a substitution and a wildcard cannot be resolved here either.
+  if (operands.length > 1 || !target || target === '-' || /[$`*?]/.test(target)) return undefined;
+  const directory = QUOTED_TILDE_IS_LITERAL ? target : expandHomeDirectory(target, homeDirectory);
+  if (path.isAbsolute(directory)) return directory;
+  return from === undefined ? undefined : path.join(from, directory);
+}
+
 /** Only accept sed print scripts and a single PowerShell path. In particular
  * sed -i, w/e scripts, and PowerShell output parameters are never readers. */
 function readOperands(command: string, args: string[]): string[] {
@@ -251,9 +265,15 @@ export function shellReads(raw: unknown, homeDirectory = homedir()): { files: st
     return [];
   }
   const reads: { files: string[]; pattern?: string }[] = [];
+  let directory: string | undefined = '';
+  const outerDirectories: (string | undefined)[] = [];
   for (const segment of splitSegments(tokens)) {
+    // A `cd` in a subshell ends with it.
+    if (segment === '(') { outerDirectories.push(directory); continue; }
+    if (segment === ')') { if (outerDirectories.length) directory = outerDirectories.pop(); continue; }
     const name = path.basename(segment[0]);
     const args = segment.slice(1);
+    if (name === 'cd') { directory = changeDirectory(directory, args, homeDirectory); continue; }
     let files: string[] = [];
     let pattern: string | undefined;
     if (name === 'rg' || name === 'grep') {
@@ -277,6 +297,9 @@ export function shellReads(raw: unknown, homeDirectory = homedir()): { files: st
     files = files.filter(file => file && file !== '-').map(file => QUOTED_TILDE_IS_LITERAL
       ? (file.startsWith(homeDirectory) ? path.normalize(file) : file)
       : expandHomeDirectory(file, homeDirectory));
+    // `cd api && cat package.json` reads api/package.json, not the package.json next to api.
+    const from = directory;
+    if (from !== '') files = files.flatMap(file => path.isAbsolute(file) ? file : from === undefined ? [] : path.join(from, file));
     if (files.length) reads.push({ files, pattern });
   }
   return reads;
