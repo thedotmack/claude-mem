@@ -57,7 +57,8 @@ export function ruleFiles(prompt: string, options: RuleFileContext): string[] {
   const paths = /^[A-Za-z]:\//.test(root) ? path.win32 : path.posix;
   function add(value: string) {
     if (!value) return;
-    let file = slash(value.trim()).replace(/:\d+(?::\d+)?$/, '');
+    // A line reference: `:12`, `:12:8`, `:12-20`, or GitHub's `#L12` and `#L12-L20`.
+    let file = slash(value.trim()).replace(/(?::\d+(?:[:-]\d+)?|#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)$/, '');
     if (/^[a-z]+:\/\//i.test(file) || file.includes('\0') || file.startsWith('~/')) return;
     if (root && paths.isAbsolute(root)) {
       file = slash(paths.relative(root, paths.resolve(cwd, file)));
@@ -72,7 +73,7 @@ export function ruleFiles(prompt: string, options: RuleFileContext): string[] {
     for (const match of prompt.matchAll(promptTokens)) {
       if (match[1]) { add(match[1]); continue; }
       let end = match[0].length;
-      while (end > 0 && '.!:'.includes(match[0][end - 1])) end--;
+      while (end > 0 && '.!?…:'.includes(match[0][end - 1])) end--;
       const word = match[0].slice(match[0].startsWith('@') ? 1 : 0, end);
       if (!/[.\/\\]/.test(word)) continue;
       add(word);

@@ -246,6 +246,9 @@ describe('checkout and file selection', () => {
     expect(ids('edit src/ui/nav/style.css')).toEqual([]);
     expect(ids('edit src/ui/style.css')).toEqual(['ui']);
     expect(ids('src/ui/card.tsx:12:8: error: missing return type')).toEqual(['ui']);
+    expect(ids('Can you fix src/ui/card.tsx?')).toEqual(['ui']);
+    expect(ids('What broke in src/ui/card.tsx?!')).toEqual(['ui']);
+    expect(ids('Look at src/ui/card.tsx…')).toEqual(['ui']);
     expect(ids('edit src/ui/a.tsx', ['/repo/docs/guide.md'])).toEqual(['docs']);
     expect(ids('continue', ['src\\ui\\a.tsx'])).toEqual(['ui']);
     expect(ids('', ['docs/usage.md'])).toEqual(['docs']);
@@ -268,6 +271,12 @@ describe('checkout and file selection', () => {
   it('treats a period after a bracketed filename as punctuation', () => {
     const readme = makeRule({ ...ui, when: 'files: README.md' });
     expect(selectMatchingRules([readme], 'edit [README.md].', options)).toEqual([readme]);
+  });
+
+  it('drops a line range or a GitHub line anchor after the path', () => {
+    for (const lines of [':12-20', '#L12', '#L12-L20', '#L12-20', '#L12C3-L20C8']) {
+      expect(ids(`fix src/ui/card.tsx${lines}`), lines).toEqual(['ui']);
+    }
   });
 
   it('finds every file, not only the first ones', () => {
