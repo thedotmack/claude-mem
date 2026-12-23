@@ -505,6 +505,7 @@ function queryToolUseRows(db: Database, filters: ToolUseQueryFilters, projection
   // created_at_epoch holds seconds on legacy rows and milliseconds on current
   // rows. Read each unit range through its own index-ordered scan, then merge
   // by the instant and id, instead of sorting every row by a CASE expression.
+  // The merge reads ids only, so a deep page never loads the bodies it skips.
   const readRange = (rangeSql: string, msPerUnit: number): Array<{ id: number; created_at_epoch: number }> => {
     const rangeConditions = [...conditions, rangeSql];
     const rangeParams = [...params];
@@ -517,7 +518,7 @@ function queryToolUseRows(db: Database, filters: ToolUseQueryFilters, projection
       rangeParams.push(filters.dateEnd / msPerUnit);
     }
     return db.prepare(`
-      SELECT ${projection} FROM tool_uses
+      SELECT id, created_at_epoch FROM tool_uses
       WHERE ${rangeConditions.join(' AND ')}
       ORDER BY created_at_epoch ${order}, id ${order}
       LIMIT ?
@@ -530,7 +531,12 @@ function queryToolUseRows(db: Database, filters: ToolUseQueryFilters, projection
   const direction = order === 'ASC' ? 1 : -1;
   combined.sort((a, b) => direction * (epochMs(a.created_at_epoch) - epochMs(b.created_at_epoch))
     || direction * (a.id - b.id));
-  return combined.slice(offset, offset + limit);
+  const pageIds = combined.slice(offset, offset + limit).map(row => row.id);
+  if (pageIds.length === 0) return [];
+  const rows = db.prepare(`SELECT ${projection} FROM tool_uses WHERE id IN (${pageIds.map(() => '?').join(',')})`)
+    .all(...pageIds) as Array<{ id: number }>;
+  const position = new Map(pageIds.map((id, index) => [id, index]));
+  return rows.sort((a, b) => position.get(a.id)! - position.get(b.id)!);
 }
 
 /**
