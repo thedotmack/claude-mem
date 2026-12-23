@@ -7,6 +7,8 @@ import { DataRoutes } from '../../../../src/services/worker/http/routes/DataRout
 import { TopOfMindRoutes } from '../../../../src/services/worker/http/routes/TopOfMindRoutes.js';
 import { TOP_OF_MIND_PROMPT_MAX_CHARS, TOP_OF_MIND_SYSTEM_PROMPT } from '../../../../src/services/top-of-mind/ask.js';
 import { markTopOfMind, readTopOfMind } from '../../../../src/services/top-of-mind/top-of-mind.js';
+import { __resetTelemetryForTests } from '../../../../src/services/telemetry/telemetry.js';
+import { postHogCaptureCalls } from '../../../preload';
 
 let store: SessionStore;
 let ids: number[];
@@ -220,6 +222,141 @@ describe('POST /api/top-of-mind/ask', () => {
     for (let i = 0; i < 50 && !signals[0]?.aborted; i++) await Bun.sleep(10);
     expect(signals[0]?.aborted).toBe(true);
     release();
+    // The abandoned request reports its telemetry on a later turn of the loop: let it, or the next test counts it.
+    for (let turn = 0; turn < 2; turn++) await new Promise(resolve => setImmediate(resolve));
+  });
+});
+
+describe('top_of_mind_asked telemetry', () => {
+  const savedTelemetry = process.env.CLAUDE_MEM_TELEMETRY;
+  const savedDoNotTrack = process.env.DO_NOT_TRACK;
+
+  beforeEach(() => {
+    __resetTelemetryForTests();
+    process.env.CLAUDE_MEM_TELEMETRY = '1';
+    delete process.env.DO_NOT_TRACK;
+    postHogCaptureCalls.length = 0;
+  });
+  afterEach(() => {
+    if (savedTelemetry === undefined) delete process.env.CLAUDE_MEM_TELEMETRY;
+    else process.env.CLAUDE_MEM_TELEMETRY = savedTelemetry;
+    if (savedDoNotTrack === undefined) delete process.env.DO_NOT_TRACK;
+    else process.env.DO_NOT_TRACK = savedDoNotTrack;
+    __resetTelemetryForTests();
+  });
+
+  const sent = () => postHogCaptureCalls.filter(call => call.event === 'top_of_mind_asked');
+  const props = (index = 0) => sent()[index].properties as Record<string, unknown>;
+  /** The event goes out after the reply, on the next turn of the loop. */
+  async function settle(count: number): Promise<void> {
+    for (let i = 0; i < 150 && sent().length < count; i++) await Bun.sleep(5);
+    await Bun.sleep(10);
+  }
+
+  it('sends the wait, the outcome and the count of lines shown, and no prompt, rule, item id or project', async () => {
+    const rule = markTopOfMind(store, { observation: ids[0], kind: 'rule', text: 'Never rerun paid experiments' });
+    if (!rule.ok) throw new Error('mark failed');
+    answer = async () => {
+      await Bun.sleep(30);
+      return JSON.stringify({ matches: [{ id: rule.item.itemId, fit: 90 }] });
+    };
+    const body = await (await post('/api/top-of-mind/ask', {
+      prompt: 'rerun the corpus tests SECRET-PROMPT', project: 'secret-project', contentSessionId: 'session-secret',
+      platformSource: 'claude', agentId: 'agent-secret', budgetMs: 5000,
+    })).json();
+    expect(body.shown).toHaveLength(1);
+    await settle(1);
+    expect(sent()).toHaveLength(1);
+    const properties = props();
+    expect(properties.outcome).toBe('answered');
+    expect(properties.shown_count).toBe(1);
+    expect(properties.duration_ms).toBeGreaterThanOrEqual(25);
+    expect(properties.duration_ms).toBeLessThan(5000);
+    expect(properties.wait_under_1s).toBe(1);
+    expect(properties.wait_10s_plus).toBe(0);
+    expect(properties.$process_person_profile).toBe(false);
+    const encoded = JSON.stringify(sent());
+    for (const text of ['SECRET-PROMPT', 'rerun the corpus', 'Never rerun', rule.item.itemId, 'secret-project', 'session-secret', 'agent-secret']) {
+      expect(encoded).not.toContain(text);
+    }
+  });
+
+  it('tells nothing fit, a late answer and a failed one apart', async () => {
+    markTopOfMind(store, { observation: ids[0], kind: 'rule', text: 'Never rerun paid experiments' });
+    answer = async () => '{"matches":[]}';
+    await post('/api/top-of-mind/ask', { prompt: 'rerun the tests', budgetMs: 5000 });
+    await settle(1);
+    answer = () => new Promise(resolve => setTimeout(() => resolve('{"matches":[]}'), 3000));
+    await post('/api/top-of-mind/ask', { prompt: 'rerun the tests', budgetMs: 800 });
+    await settle(2);
+    answer = async () => null;
+    await post('/api/top-of-mind/ask', { prompt: 'rerun the tests', budgetMs: 5000 });
+    await settle(3);
+    answer = async () => 'not json';
+    await post('/api/top-of-mind/ask', { prompt: 'rerun the tests', budgetMs: 5000 });
+    await settle(4);
+    expect(sent().map((_, i) => props(i).outcome)).toEqual(['no_match', 'timed_out', 'error', 'error']);
+    expect(sent().map((_, i) => props(i).shown_count)).toEqual([0, 0, 0, 0]);
+    expect(props(1).duration_ms).toBeGreaterThanOrEqual(250);
+  });
+
+  it('records a budget too small to ask as skipped_budget, with no model call', async () => {
+    markTopOfMind(store, { observation: ids[0], kind: 'rule', text: 'Never rerun paid experiments' });
+    await post('/api/top-of-mind/ask', { prompt: 'rerun the tests', budgetMs: 400 });
+    await settle(1);
+    expect(asked).toEqual([]);
+    expect(sent().map((_, i) => props(i).outcome)).toEqual(['skipped_budget']);
+  });
+
+  it('records a hook that stops waiting as cancelled, once, with its wait', async () => {
+    markTopOfMind(store, { observation: ids[0], kind: 'rule', text: 'Never rerun paid experiments' });
+    answer = (_q, signal) => new Promise((resolve) => {
+      signal?.addEventListener('abort', () => resolve(null), { once: true });
+    });
+    const clientAbort = new AbortController();
+    const requestPromise = fetch(`${base}/api/top-of-mind/ask`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: 'rerun the tests', budgetMs: 10_000 }),
+      signal: clientAbort.signal,
+    }).catch(() => null);
+    for (let i = 0; i < 50 && signals.length === 0; i++) await Bun.sleep(10);
+    await Bun.sleep(40);
+    clientAbort.abort();
+    await requestPromise;
+    await settle(1);
+    expect(sent()).toHaveLength(1);
+    expect(props().outcome).toBe('cancelled');
+    expect(props().shown_count).toBe(0);
+    expect(props().duration_ms).toBeGreaterThanOrEqual(30);
+    expect(props().duration_ms).toBeLessThan(9_000);
+  });
+
+  it('sends nothing for an empty list, an empty prompt, the setting off, or an agent\'s own top_of_mind call', async () => {
+    await post('/api/top-of-mind/ask', { prompt: 'rerun the tests', budgetMs: 5000 });
+    markTopOfMind(store, { observation: ids[0], kind: 'rule', text: 'Never rerun paid experiments' });
+    await post('/api/top-of-mind/ask', { prompt: '   ', budgetMs: 5000 });
+    await post('/api/top-of-mind/ask', { prompt: '<private>only private</private>', budgetMs: 5000 });
+    // The MCP tool sends no budget: an agent asking is not a prompt's wait.
+    await post('/api/top-of-mind/ask', { prompt: 'rerun the tests', format: 'text' });
+    expect(asked).toHaveLength(1);
+    enabled = false;
+    await post('/api/top-of-mind/ask', { prompt: 'rerun the tests', budgetMs: 5000 });
+    await settle(1);
+    expect(sent()).toEqual([]);
+  });
+
+  it('sends nothing when telemetry is off', async () => {
+    markTopOfMind(store, { observation: ids[0], kind: 'rule', text: 'Never rerun paid experiments' });
+    process.env.DO_NOT_TRACK = '1';
+    await post('/api/top-of-mind/ask', { prompt: 'rerun the tests', budgetMs: 5000 });
+    await settle(1);
+    delete process.env.DO_NOT_TRACK;
+    process.env.CLAUDE_MEM_TELEMETRY = '0';
+    await post('/api/top-of-mind/ask', { prompt: 'rerun the tests', budgetMs: 5000 });
+    await settle(1);
+    expect(asked).toHaveLength(2);
+    expect(sent()).toEqual([]);
   });
 });
 
