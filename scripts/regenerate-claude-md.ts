@@ -25,6 +25,7 @@ interface ObservationRow {
   discovery_tokens: number | null;
 }
 
+import { pageMatchingRows } from '../src/services/sqlite/stream-rows.js';
 import { formatTime, groupByDate } from '../src/shared/timeline-formatting.js';
 import { isDirectChild, normalizePath } from '../src/shared/path-utils.js';
 import { replaceTaggedContent } from '../src/utils/claude-md-utils.js';
@@ -129,35 +130,21 @@ function hasDirectChildFile(obs: ObservationRow, folderPath: string): boolean {
 }
 
 function findObservationsByFolder(db: Database, relativeFolderPath: string, project: string, limit: number): ObservationRow[] {
-  const queryLimit = limit * 3;
-
-  let allMatches: ObservationRow[];
-
-  if (relativeFolderPath === '' || relativeFolderPath === '.') {
-    const sql = `
-      SELECT o.*, o.discovery_tokens
-      FROM observations o
-      WHERE o.project = ?
-        AND (o.files_modified IS NOT NULL OR o.files_read IS NOT NULL)
-      ORDER BY o.created_at_epoch DESC
-      LIMIT ?
-    `;
-    allMatches = db.prepare(sql).all(project, queryLimit) as ObservationRow[];
-  } else {
-    const sql = `
-      SELECT o.*, o.discovery_tokens
-      FROM observations o
-      WHERE o.project = ?
-        AND (replace(o.files_modified, '\\\\', '/') LIKE ? OR replace(o.files_read, '\\\\', '/') LIKE ?)
-      ORDER BY o.created_at_epoch DESC
-      LIMIT ?
-    `;
+  const params = [project];
+  let fileFilter = '(o.files_modified IS NOT NULL OR o.files_read IS NOT NULL)';
+  if (relativeFolderPath !== '' && relativeFolderPath !== '.') {
     // On Windows the folder, and some recorded paths (escaped in the JSON), use backslashes.
     const likePattern = `%"${normalizePath(relativeFolderPath)}/%`;
-    allMatches = db.prepare(sql).all(project, likePattern, likePattern, queryLimit) as ObservationRow[];
+    fileFilter = `(replace(o.files_modified, '\\\\', '/') LIKE ? OR replace(o.files_read, '\\\\', '/') LIKE ?)`;
+    params.push(likePattern, likePattern);
   }
 
-  return allMatches.filter(obs => hasDirectChildFile(obs, relativeFolderPath)).slice(0, limit);
+  // Descendants match the SQL prefilter but must not use up the folder's page.
+  return pageMatchingRows<ObservationRow>(db.prepare(`
+    SELECT o.* FROM observations o
+    WHERE o.project = ? AND ${fileFilter}
+    ORDER BY o.created_at_epoch DESC, o.id DESC
+  `), params, obs => hasDirectChildFile(obs, relativeFolderPath), { limit });
 }
 
 function extractRelevantFile(obs: ObservationRow, relativeFolder: string): string {
