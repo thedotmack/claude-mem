@@ -1334,4 +1334,11 @@ export const myworkTr: Record<string, string> = {
   "Account address not known": "Hesap adresi bilinmiyor",
   "Shared folder": "Paylaşılan klasör",
   "Not a shared folder": "Paylaşılmayan klasör",
+  "Context added automatically": "Otomatik eklenen bağlam",
+  "For each folder you share, choose whether its agent sessions start with the team brief, and whether claude-mem keeps a CLAUDE.md of recent work in its subfolders. These choices apply to this computer only.": "Paylaştığınız her klasör için ajan oturumlarının ekip özetiyle başlayıp başlamayacağını ve claude-mem’in alt klasörlerinde son çalışmaların CLAUDE.md dosyasını tutup tutmayacağını seçin. Bu seçimler yalnızca bu bilgisayar için geçerlidir.",
+  "CLAUDE.md files are on for every folder in your settings.": "Ayarlarınızda CLAUDE.md dosyaları tüm klasörler için açık.",
+  "Team brief": "Ekip özeti",
+  "Start sessions in {folder} with the team brief": "{folder} içindeki oturumları ekip özetiyle başlat",
+  "CLAUDE.md files": "CLAUDE.md dosyaları",
+  "Keep CLAUDE.md files of recent work in {folder}": "{folder} içinde son çalışmaların CLAUDE.md dosyalarını tut",
 };

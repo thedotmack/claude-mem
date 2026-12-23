@@ -52,6 +52,8 @@ import { WORKER_REQUEST_TIMEOUT_MS } from '../install/browser-setup.js';
 import { readWorkerJson, restartWorkerForSyncChange } from '../install/worker-sync-restart.js';
 import { logger } from '../../utils/logger.js';
 import { describeApps, parseAppsFlag, promptApps, readWorkerSharing, saveWorkerSharing } from './teambrain-apps.js';
+import { describeAnswers, describeFolderContext, promptFolderContext, type FolderContextAnswers } from './teambrain-context.js';
+import { folderContextOf, saveFolderContext } from '../../shared/folder-context.js';
 import { getProjectContext } from '../../utils/project-name.js';
 import {
   buildSyncConnectionSettings,
@@ -98,7 +100,8 @@ const TEAMBRAIN_OFF: Record<string, string> = {
 const USAGE = [
   `Usage: ${styleText('bold', 'npx claude-mem teambrain <command>')}`,
   '  join <invite-link>  Join a team: sign in, approve this device on the page, then choose which projects and',
-  '                      connected apps to share (without a terminal: --share <a,b> or --share-all, and --apps <a,b>)',
+  '                      connected apps to share, and whether context is added to those folders automatically',
+  '                      (without a terminal: --share <a,b> or --share-all, and --apps <a,b>)',
   '  start               Create a team on cmem.ai (opens the browser)',
   '  status              Show your teams and what this install shares (the default)',
   '  share               Choose again which projects you share (--share <a,b>, --share-all, --team <id>)',
@@ -425,8 +428,14 @@ function describeSyncBacklog(backlog: SyncBacklog): string {
   return styleText('dim', '  Cloud sync: configured; upload backlog unknown');
 }
 
-/** TTY only: a multi-select of local projects, defaulting to what is shared now, else this checkout. */
-async function promptShareChoice(teamName: string, current: TeamBrainMembership | null): Promise<ShareChoice | null> {
+/**
+ * TTY only: a multi-select of local projects, defaulting to what is shared now, else this checkout.
+ * `folders` are the ones the choice covers, for the context questions that follow.
+ */
+async function promptShareChoice(
+  teamName: string,
+  current: TeamBrainMembership | null,
+): Promise<{ choice: ShareChoice; folders: string[] } | null> {
   const checkout = checkoutProjects();
   const listed = await listLocalProjects();
   if (!listed.ok) {
@@ -451,9 +460,22 @@ async function promptShareChoice(teamName: string, current: TeamBrainMembership 
     maxItems: 12,
   });
   if (p.isCancel(picked)) return null;
-  if (picked.includes(SHARE_ALL_OPTION)) return { kind: 'all' };
-  if (picked.length === 0) return { kind: 'none' };
-  return { kind: 'projects', projects: picked };
+  if (picked.includes(SHARE_ALL_OPTION)) return { choice: { kind: 'all' }, folders: projects };
+  if (picked.length === 0) return { choice: { kind: 'none' }, folders: [] };
+  return { choice: { kind: 'projects', projects: picked }, folders: picked };
+}
+
+/** Saves the context answers once sharing is saved, and says what they do. False after saying why it could not. */
+function saveContextAnswers(teamName: string, answers: FolderContextAnswers): boolean {
+  if (Object.keys(answers).length === 0) return true;
+  const saved = saveFolderContext(answers);
+  if (!saved.ok) {
+    log.error(`Could not save which folders get context automatically: ${printable(saved.reason)}. Run npx claude-mem teambrain share again once it can be written.`);
+    return false;
+  }
+  const { folderFilesEverywhere } = folderContextOf(readEffectiveSettings());
+  for (const line of describeAnswers(teamName, answers, folderFilesEverywhere)) log.info(line);
+  return true;
 }
 
 /**
@@ -641,14 +663,17 @@ async function runJoin(argv: string[]): Promise<number> {
   // With a local API token on, the page opens only from a link that carries it, so ask here instead.
   const openPage = !shareFlags.choice && isInteractive && canOpenBrowser() && !readLocalApiToken()
     && await readWorkerSharing(team.id, TEAMBRAIN_REQUEST_TIMEOUT_MS) !== null;
-  const choice = shareFlags.choice ?? (isInteractive && !openPage ? await promptShareChoice(team.name, membership) : null);
+  const prompted = !shareFlags.choice && isInteractive && !openPage ? await promptShareChoice(team.name, membership) : null;
+  const choice = shareFlags.choice ?? prompted?.choice ?? null;
+  const context = prompted ? await promptFolderContext(team.name, prompted.folders, readEffectiveSettings()) : {};
   if (openPage) {
     const page = teamSharingUrl(getWorkerPort());
     log.info(`Choose which folders and connected apps ${team.name} sees: ${page}`);
     openBrowser(page);
     log.info('Nothing is shared until you save that page. To choose here instead: npx claude-mem teambrain share');
-  } else if (choice) {
+  } else if (choice && context) {
     if (!await applyShareChoice(connection, team, choice, { appsFlag: parsed.values.apps, ask: !shareFlags.choice, sharedBefore: false })) return 1;
+    if (!saveContextAnswers(team.name, context)) return 1;
   } else {
     log.info('Not sharing any projects yet. Choose them with: npx claude-mem teambrain share');
   }
@@ -679,13 +704,16 @@ async function runShare(argv: string[]): Promise<number> {
   const chosen = await chooseTeam(connection, parsed.values.team);
   if (!chosen) return 1;
 
-  const choice = shareFlags.choice ?? await promptShareChoice(chosen.team.name, chosen.team);
-  if (!choice) {
+  const prompted = shareFlags.choice ? null : await promptShareChoice(chosen.team.name, chosen.team);
+  const choice = shareFlags.choice ?? prompted?.choice;
+  const context = choice && prompted ? await promptFolderContext(chosen.team.name, prompted.folders, readEffectiveSettings()) : {};
+  if (!choice || !context) {
     log.info('Nothing changed.');
     return 0;
   }
   const apps = { appsFlag: parsed.values.apps, ask: !shareFlags.choice, sharedBefore: chosen.team.broadcasting && chosen.team.projects?.length !== 0 };
-  return await applyShareChoice(connection, chosen.team, choice, apps) ? 0 : 1;
+  if (!await applyShareChoice(connection, chosen.team, choice, apps)) return 1;
+  return saveContextAnswers(chosen.team.name, context) ? 0 : 1;
 }
 
 /**
@@ -772,6 +800,8 @@ async function runStatus(): Promise<number> {
   for (const team of status.value) console.log(describeTeam(team, team.id === connection.teamId));
   const sharing = connection.teamId ? await readWorkerSharing(connection.teamId, TEAMBRAIN_REQUEST_TIMEOUT_MS) : null;
   if (sharing && sharing.projects?.length !== 0) console.log(styleText('dim', describeApps(sharing)));
+  const context = describeFolderContext(folderContextOf(readEffectiveSettings()));
+  if (context) console.log(styleText('dim', context));
   console.log(describeSyncBacklog(await readSyncBacklog()));
   console.log(styleText('dim', 'Change what you share: npx claude-mem teambrain share'));
   return 0;

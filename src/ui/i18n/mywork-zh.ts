@@ -1354,4 +1354,11 @@ export const myworkZh: Record<string, string> = {
   'Account address not known': '账户地址未知',
   'Shared folder': '共享文件夹',
   'Not a shared folder': '非共享文件夹',
+  'Context added automatically': '自动添加的上下文',
+  'For each folder you share, choose whether its agent sessions start with the team brief, and whether claude-mem keeps a CLAUDE.md of recent work in its subfolders. These choices apply to this computer only.': '为每个共享的文件夹选择：智能体会话是否以团队简报开始，以及 claude-mem 是否在其子文件夹中保留最近工作的 CLAUDE.md。这些选择只适用于这台电脑。',
+  'CLAUDE.md files are on for every folder in your settings.': '您的设置已为所有文件夹开启 CLAUDE.md 文件。',
+  'Team brief': '团队简报',
+  'Start sessions in {folder} with the team brief': '在 {folder} 中以团队简报开始会话',
+  'CLAUDE.md files': 'CLAUDE.md 文件',
+  'Keep CLAUDE.md files of recent work in {folder}': '在 {folder} 中保留最近工作的 CLAUDE.md 文件',
 };
