@@ -4311,6 +4311,12 @@ export class SessionStore {
     const sessionClause = resolvedSessionDbId !== null ? 'session_db_id = ?' : 'content_session_id = ?';
     const sessionParam = resolvedSessionDbId !== null ? resolvedSessionDbId : contentSessionId;
     let count: number;
+    // The cutoff can come from a stored row, so it gets the same unit rule as the
+    // rows it is compared with. A seconds cutoff would match no turn at all, and a
+    // private turn's output would then pass the privacy check.
+    if (createdAtOrBeforeEpochMs !== undefined && createdAtOrBeforeEpochMs < MILLIS_EPOCH_FLOOR) {
+      createdAtOrBeforeEpochMs *= 1000;
+    }
     if (createdAtOrBeforeEpochMs !== undefined) {
       const result = this.db.prepare(`
         SELECT COALESCE(MAX(prompt_number), 0) as count FROM user_prompts WHERE ${sessionClause} AND ${asMs('created_at_epoch')} <= ?

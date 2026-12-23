@@ -41,6 +41,16 @@ describe('prompt boundaries across mixed epoch units', () => {
     expect(store.getPromptNumberFromUserPrompts('delayed-event', session, T2 + 60_000)).toBe(2);
   });
 
+  it('resolves a cutoff read from a legacy seconds row to the turn that was current then', () => {
+    const session = store.createSDKSession('seconds-cutoff', 'repo', 'first ask');
+    legacyPrompt('seconds-cutoff', 1, 'first ask', session, T1);
+    store.savePrivatePromptTurn('seconds-cutoff', session, T2);
+
+    expect(store.getPromptNumberFromUserPrompts('seconds-cutoff', session, (T1 - 60_000) / 1000)).toBe(0);
+    expect(store.getPromptNumberFromUserPrompts('seconds-cutoff', session, (T1 + 60_000) / 1000)).toBe(1);
+    expect(store.getPromptNumberFromUserPrompts('seconds-cutoff', session, (T2 + 60_000) / 1000)).toBe(2);
+  });
+
   it('returns the latest prompt boundary as a milliseconds instant', () => {
     const session = store.createSDKSession('legacy-boundary', 'repo', 'ask');
     legacyPrompt('legacy-boundary', 1, 'ask', session, T2);
