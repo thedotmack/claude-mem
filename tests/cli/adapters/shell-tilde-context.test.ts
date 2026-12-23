@@ -53,6 +53,14 @@ test('on Windows a quoted tilde still names the home directory, as PowerShell re
   }
 }));
 
+test('on Windows cat, gc and type read a backslash path, as PowerShell does', { skip: process.platform !== 'win32' }, () => fixture((cwd, home) => {
+  mkdirSync(join(cwd, 'src'), { recursive: true });
+  writeFileSync(join(cwd, 'src', 'a.txt'), 'nested');
+  for (const reader of ['cat', 'gc', 'type', 'Get-Content']) {
+    assert.deepEqual(extractFilePaths('Bash', { command: reader + String.raw` src\a.txt` }, cwd, home), ['src/a.txt']);
+  }
+}));
+
 test('unquoted tilde expansion sees through a shell line continuation', posixOnly, () => fixture((cwd, home) => {
   assert.deepEqual(extractFilePaths('Bash', { command: 'cat \\\n~/notes.txt' }, cwd, home), [join(home, 'notes.txt')]);
   for (const continuation of ['\\\n', '\\\n\\\n']) {

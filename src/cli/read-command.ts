@@ -73,6 +73,10 @@ function isOperatorToken(token: ParsedToken): token is { op: string } {
   return typeof token === 'object' && token !== null && 'op' in token;
 }
 
+function isGlobToken(token: ParsedToken): token is { op: 'glob'; pattern: string } {
+  return isOperatorToken(token) && token.op === 'glob';
+}
+
 function splitSegments(tokens: ParsedToken[]): string[][] {
   const segments: string[][] = [];
   let current: string[] = [];
@@ -83,7 +87,12 @@ function splitSegments(tokens: ParsedToken[]): string[][] {
       // shell-quote emits >| as two operator tokens.
       if (isOperatorToken(token) && token.op === '|') continue;
       outputTarget = false;
-      if (typeof token === 'string') continue;
+      if (typeof token === 'string' || isGlobToken(token)) continue;
+    }
+    // An unquoted wildcard is an ordinary argument, not a command separator.
+    if (isGlobToken(token)) {
+      current.push(token.pattern);
+      continue;
     }
     if (isOperatorToken(token)) {
       // Output redirections remove an output target from argv; they do not
@@ -160,11 +169,15 @@ function prepareShellCommand(command: string, homeDirectory: string): string {
   return result;
 }
 
+// `gc` and `type` are PowerShell aliases of Get-Content; `cat` is one only where the shell is PowerShell.
+const GET_CONTENT = /^(?:get-content|gc|type)$/i;
+const BACKSLASH_PATH_READER = process.platform === 'win32' ? /^\s*(?:Get-Content|gc|type|cat)\s/i : /^\s*(?:Get-Content|gc|type)\s/i;
+
 function normalizeCommand(command: unknown, homeDirectory: string): string | null {
   if (typeof command === 'string') {
     // PowerShell uses backslashes as separators, while shell-quote would
     // consume them as POSIX escapes in an unquoted Get-Content path.
-    const text = /^\s*Get-Content\s/i.test(command) ? command.replace(/\\/g, '/') : command;
+    const text = BACKSLASH_PATH_READER.test(command) ? command.replace(/\\/g, '/') : command;
     return prepareShellCommand(text, homeDirectory);
   }
   if (Array.isArray(command)) {
@@ -197,7 +210,7 @@ function readOperands(command: string, args: string[]): string[] {
     if (args[0] === '--') return args.slice(1);
     return args.some(arg => arg.startsWith('-')) ? [] : args;
   }
-  if (command.toLowerCase() !== 'get-content') return [];
+  if (!GET_CONTENT.test(command)) return [];
   const files: string[] = [];
   for (let index = 0; index < args.length; index++) {
     const token = args[index];
