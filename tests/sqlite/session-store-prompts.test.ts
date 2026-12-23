@@ -91,6 +91,20 @@ describe('SessionStore prompts', () => {
   });
 
   describe('findRecentDuplicateUserPrompt', () => {
+    it('finds the newest matching retry across epoch units and excludes expired prompts', () => {
+      const session = 'mixed-unit-retry';
+      const sessionId = store.createSDKSession(session, 'repo', 'Retry');
+      const now = Math.floor(Date.now() / 1000);
+      for (const [number, epoch] of [[1, (now - 5) * 1000], [2, now - 1], [3, now - 60]]) {
+        const id = store.saveUserPrompt(session, number, number === 3 ? 'Expired' : 'Retry');
+        store.db.run('UPDATE user_prompts SET created_at_epoch = ? WHERE id = ?', [epoch, id]);
+      }
+
+      expect(store.findRecentDuplicateUserPrompt(session, 'Retry', 10_000, sessionId)?.prompt_number).toBe(2);
+      expect(store.findRecentDuplicateUserPrompt(session, 'Retry', 10_000)?.prompt_number).toBe(2);
+      expect(store.findRecentDuplicateUserPrompt(session, 'Expired', 10_000, sessionId)).toBeUndefined();
+    });
+
     it('finds a duplicate within the window', () => {
       const session = createSession('duplicate-prompt-session');
       const id = store.saveUserPrompt(session, 1, 'Repeated prompt');
