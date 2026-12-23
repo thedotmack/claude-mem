@@ -37,7 +37,7 @@ import {
  */
 
 export const HERMES_PLUGIN_NAME = 'claude-mem';
-const OWNED_FILES = ['__init__.py', 'client.py', 'plugin.yaml', 'README.md'];
+const OWNED_FILES = ['__init__.py', 'client.py', 'removed.py', 'plugin.yaml', 'README.md'];
 const RECEIPT_FILE = '.claude-mem-install.json';
 
 interface HermesReceipt {
@@ -289,7 +289,7 @@ export function uninstallHermesIntegration(): number {
     const cache = path.join(directory, '__pycache__');
     if (ownsProviderFiles && existsSync(cache)) {
       for (const name of readdirSync(cache)) {
-        if (/^(__init__|client)\..+\.pyc$/.test(name)) rmSync(path.join(cache, name), { force: true });
+        if (name.endsWith('.pyc') && OWNED_FILES.includes(`${name.split('.')[0]}.py`)) rmSync(path.join(cache, name), { force: true });
       }
       if (readdirSync(cache).length === 0) rmdirSync(cache);
     }

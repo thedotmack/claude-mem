@@ -118,7 +118,8 @@ describe('Hermes installer', () => {
 
     const plugin = hermesPluginDirectory();
     expect(plugin).toBe(join(home, 'plugins', 'claude-mem'));
-    for (const name of ['__init__.py', 'client.py', 'plugin.yaml', 'README.md']) {
+    // Every shipped file: the plugin cannot load if the installer leaves one out.
+    for (const name of readdirSync(source).filter(name => name !== '__pycache__')) {
       expect(readFileSync(join(plugin, name))).toEqual(readFileSync(join(source, name)));
     }
 
@@ -301,7 +302,9 @@ describe('Hermes installer', () => {
     expect(installHermesIntegration()).toBe(0);
     const plugin = hermesPluginDirectory();
     mkdirSync(join(plugin, '__pycache__'));
-    writeFileSync(join(plugin, '__pycache__', 'client.cpython-312.pyc'), 'compiled');
+    for (const name of readdirSync(plugin).filter(name => name.endsWith('.py'))) {
+      writeFileSync(join(plugin, '__pycache__', name.replace(/\.py$/, '.cpython-312.pyc')), 'compiled');
+    }
     writeFileSync(join(plugin, 'notes.txt'), 'mine');
     expect(uninstallHermesIntegration()).toBe(0);
     expect(readdirSync(plugin)).toEqual(['notes.txt']);
