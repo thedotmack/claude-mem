@@ -107,7 +107,10 @@ export const DraggableCardBody = ({
     };
   }, []);
 
-  const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+  // Local fix: the tilt follows a pointer that hovers. A tap sends one mousemove, and its mouseleave only once another
+  // tap lands off the card, so with the demo's mouse events a tapped card on a phone stayed tilted and faded.
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === "touch") return;
     const { clientX, clientY } = e;
     const { width, height, left, top } =
       cardRef.current?.getBoundingClientRect() ?? {
@@ -124,7 +127,7 @@ export const DraggableCardBody = ({
     mouseY.set(deltaY);
   };
 
-  const handleMouseLeave = () => {
+  const handlePointerLeave = () => {
     mouseX.set(0);
     mouseY.set(0);
   };
@@ -193,8 +196,8 @@ export const DraggableCardBody = ({
       }}
       animate={controls}
       whileHover={reduceMotion ? undefined : { scale: 1.02 }}
-      onMouseMove={reduceMotion ? undefined : handleMouseMove}
-      onMouseLeave={reduceMotion ? undefined : handleMouseLeave}
+      onPointerMove={reduceMotion ? undefined : handlePointerMove}
+      onPointerLeave={reduceMotion ? undefined : handlePointerLeave}
       className={cn(
         "relative min-h-96 w-80 overflow-hidden rounded-md bg-neutral-100 p-6 shadow-2xl transform-3d dark:bg-neutral-900",
         className,
