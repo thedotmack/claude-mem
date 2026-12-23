@@ -10,6 +10,9 @@ const CHARS_PER_TOKEN_ESTIMATE = 4;
 
 export const singleLineTitle = (value: string): string => value.replace(/[\r\n\u2028\u2029]+/g, ' ');
 
+/** Text for one Markdown table cell: on one line, with `|` escaped so it does not start another column. */
+export const tableCellText = (value: string): string => singleLineTitle(value).replace(/\|/g, '\\|');
+
 /**
  * Branch-scoped memory: ` [branch name]` after a row's title when the memory
  * was learned on a branch, '' otherwise. Kept on one line and safe inside a
@@ -17,7 +20,7 @@ export const singleLineTitle = (value: string): string => value.replace(/[\r\n\u
  */
 export const branchTag = (branch: unknown): string => {
   if (typeof branch !== 'string' || !branch.trim()) return '';
-  const clean = retainTextHeadTail(singleLineTitle(branch.trim()).replace(/\|/g, '\\|'), 100, 0).head;
+  const clean = retainTextHeadTail(tableCellText(branch.trim()), 100, 0).head;
   return ` [branch ${clean}]`;
 };
 
@@ -47,7 +50,7 @@ Tips:
     const id = `#${obs.id}`;
     const time = formatTime(epochMs(obs.created_at_epoch));
     const icon = ModeManager.getInstance().getTypeIcon(obs.type);
-    const title = singleLineTitle(obs.title || 'Untitled');
+    const title = tableCellText(obs.title || 'Untitled');
     const readTokens = this.estimateReadTokens(obs);
     const workEmoji = ModeManager.getInstance().getWorkEmoji(obs.type);
     const workTokens = obs.discovery_tokens || 0;
@@ -60,7 +63,7 @@ Tips:
     const id = `#S${session.id}`;
     const time = formatTime(epochMs(session.created_at_epoch));
     const icon = '🎯';
-    const title = singleLineTitle(session.request || `Session ${session.memory_session_id?.substring(0, 8) || 'unknown'}`);
+    const title = tableCellText(session.request || `Session ${session.memory_session_id?.substring(0, 8) || 'unknown'}`);
 
     return `| ${id} | ${time} | ${icon} | ${title}${branchTag(session.branch)} | - | - |`;
   }
@@ -70,9 +73,9 @@ Tips:
     const time = formatTime(epochMs(prompt.created_at_epoch));
     const icon = '💬';
     const text = singleLineTitle(prompt.prompt_text);
-    const title = text.length > 60
+    const title = tableCellText(text.length > 60
       ? retainTextHeadTail(text, 57, 0).head + '...'
-      : text;
+      : text);
 
     return `| ${id} | ${time} | ${icon} | ${title} | - | - |`;
   }
@@ -91,7 +94,7 @@ Tips:
     const id = `#${obs.id}`;
     const time = formatTime(epochMs(obs.created_at_epoch));
     const icon = ModeManager.getInstance().getTypeIcon(obs.type);
-    const title = singleLineTitle(obs.title || 'Untitled');
+    const title = tableCellText(obs.title || 'Untitled');
     const readTokens = this.estimateReadTokens(obs);
 
     const timeDisplay = time === lastTime ? '″' : time;
@@ -106,7 +109,7 @@ Tips:
     const id = `#S${session.id}`;
     const time = formatTime(epochMs(session.created_at_epoch));
     const icon = '🎯';
-    const title = singleLineTitle(session.request || `Session ${session.memory_session_id?.substring(0, 8) || 'unknown'}`);
+    const title = tableCellText(session.request || `Session ${session.memory_session_id?.substring(0, 8) || 'unknown'}`);
 
     const timeDisplay = time === lastTime ? '″' : time;
 
@@ -121,9 +124,9 @@ Tips:
     const time = formatTime(epochMs(prompt.created_at_epoch));
     const icon = '💬';
     const text = singleLineTitle(prompt.prompt_text);
-    const title = text.length > 60
+    const title = tableCellText(text.length > 60
       ? retainTextHeadTail(text, 57, 0).head + '...'
-      : text;
+      : text);
 
     const timeDisplay = time === lastTime ? '″' : time;
 
