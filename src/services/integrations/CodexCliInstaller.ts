@@ -383,35 +383,34 @@ function isClaudeMemMcpSearchBlock(block: string): boolean {
 }
 
 export function removeLegacyCodexMcpSearchConfig(content: string): string {
-  const lines = content.split('\n');
+  // Each line keeps its own line ending, so the lines that stay are unchanged.
+  const lines = content.split(/(?<=\n)/);
   const structuralLines = tomlStructuralLines(lines);
-  const blocks: Array<{ header: string[] | null; text: string }> = [];
-  let currentHeader: string[] | null = null;
-  let currentLines: string[] = [];
+  const headers = structuralLines.map(tomlHeaderPath);
+  const legacyLines = new Set<number>();
+  let removeLegacyMcpSearch = false;
 
-  for (const [index, line] of lines.entries()) {
+  for (const [start, header] of headers.entries()) {
+    if (!isInLegacyMcpSearch(header)) continue;
     // Every header ends the block before it. One that is not recognized, such as
     // [[skills.config]], would be removed as part of the claude-mem server.
-    const header = tomlHeaderPath(structuralLines[index]);
-    if (header !== null) {
-      blocks.push({ header: currentHeader, text: currentLines.join('\n') });
-      currentHeader = header;
-      currentLines = [line];
-    } else {
-      currentLines.push(line);
+    let end = start + 1;
+    while (end < lines.length && headers[end] === null) end++;
+    // Comments below the last setting are the user's notes on what follows.
+    while (/^\s*(?:#|$)/.test(lines[end - 1])) end--;
+    // Without comments: one that names claude-mem does not make the server ours.
+    if (header?.length === 2 && isClaudeMemMcpSearchBlock(structuralLines.slice(start, end).join('\n'))) {
+      removeLegacyMcpSearch = true;
     }
+    let first = start;
+    while (first > 0 && lines[first - 1].trim() === '') first--;
+    for (let index = first; index < end; index++) legacyLines.add(index);
   }
-  blocks.push({ header: currentHeader, text: currentLines.join('\n') });
-
-  const removeLegacyMcpSearch = blocks.some(
-    (block) => isInLegacyMcpSearch(block.header) && block.header?.length === 2 && isClaudeMemMcpSearchBlock(block.text),
-  );
   if (!removeLegacyMcpSearch) return content;
 
-  const kept = blocks.filter((block) => !isInLegacyMcpSearch(block.header));
   // The stale claude-mem-owned server can have tool child tables; remove the
   // whole subtree so Codex falls back to the plugin-managed MCP declaration.
-  return kept.map((block) => block.text).join('\n').replace(/^\n+/, '').replace(/\n{3,}/g, '\n\n');
+  return lines.filter((_, index) => !legacyLines.has(index)).join('').replace(/^(?:\r?\n)+/, '');
 }
 
 function writeCodexPluginConfig(enabled: boolean, configPath = CODEX_CONFIG_PATH): boolean {
