@@ -4311,9 +4311,15 @@ export class SessionStore {
     const sessionClause = resolvedSessionDbId !== null ? 'session_db_id = ?' : 'content_session_id = ?';
     const sessionParam = resolvedSessionDbId !== null ? resolvedSessionDbId : contentSessionId;
     let count: number;
+    // The cutoff can come from a stored row, so it gets the same unit rule as the
+    // rows it is compared with. A seconds cutoff would match no turn at all, and a
+    // private turn's output would then pass the privacy check.
+    if (createdAtOrBeforeEpochMs !== undefined && createdAtOrBeforeEpochMs < MILLIS_EPOCH_FLOOR) {
+      createdAtOrBeforeEpochMs *= 1000;
+    }
     if (createdAtOrBeforeEpochMs !== undefined) {
       const result = this.db.prepare(`
-        SELECT COALESCE(MAX(prompt_number), 0) as count FROM user_prompts WHERE ${sessionClause} AND created_at_epoch <= ?
+        SELECT COALESCE(MAX(prompt_number), 0) as count FROM user_prompts WHERE ${sessionClause} AND ${asMs('created_at_epoch')} <= ?
       `).get(sessionParam, createdAtOrBeforeEpochMs) as { count: number };
       count = result.count;
     } else {
@@ -4326,7 +4332,7 @@ export class SessionStore {
       // Anchors are keyed by session_db_id only; a session this resolver
       // cannot name cannot hold one.
       const anchored = createdAtOrBeforeEpochMs !== undefined
-        ? this.db.prepare('SELECT COALESCE(MAX(prompt_number), 0) as count FROM private_prompt_turns WHERE session_db_id = ? AND created_at_epoch <= ?')
+        ? this.db.prepare(`SELECT COALESCE(MAX(prompt_number), 0) as count FROM private_prompt_turns WHERE session_db_id = ? AND ${asMs('created_at_epoch')} <= ?`)
           .get(resolvedSessionDbId, createdAtOrBeforeEpochMs)
         : this.db.prepare('SELECT COALESCE(MAX(prompt_number), 0) as count FROM private_prompt_turns WHERE session_db_id = ?')
           .get(resolvedSessionDbId);
@@ -4376,14 +4382,15 @@ export class SessionStore {
    * newest `user_prompts` row's time and the newest private-turn anchor's
    * time, or null when the session has neither. A legacy re-ask whose source
    * time is strictly newer than this boundary is a genuine new turn, not a
-   * retry of an already-recorded one.
+   * retry of an already-recorded one. Returned in milliseconds, normalizing
+   * legacy seconds rows.
    */
   latestPromptTurnBoundaryAt(sessionDbId: number): number | null {
     const row = this.db.prepare(`
       SELECT MAX(at) AS at FROM (
-        SELECT MAX(created_at_epoch) AS at FROM user_prompts WHERE session_db_id = ?
+        SELECT MAX(${asMs('created_at_epoch')}) AS at FROM user_prompts WHERE session_db_id = ?
         UNION ALL
-        SELECT MAX(created_at_epoch) AS at FROM private_prompt_turns WHERE session_db_id = ?
+        SELECT MAX(${asMs('created_at_epoch')}) AS at FROM private_prompt_turns WHERE session_db_id = ?
       )
     `).get(sessionDbId, sessionDbId) as { at: number | null };
     return row?.at ?? null;
@@ -4422,11 +4429,12 @@ export class SessionStore {
    *
    * Prompts synced from another device (origin_device_id set by SyncApply) are
    * activity on that device, so they are left out; tool_uses is never synced.
-   * Each half reads its created_at_epoch index from the newest end
-   * (idx_user_prompts_created, idx_tool_uses_created_at_epoch), and the prompt
-   * half stops at the first local row. So it is quick when the newest prompt is
-   * local, and otherwise steps past every synced prompt newer than the newest
-   * local one: the cost grows with that count, with no fixed worst case.
+   * Each half reads its created_at_epoch index from the newest end in each
+   * epoch-unit range (idx_user_prompts_created, idx_tool_uses_created_at_epoch),
+   * normalizing legacy seconds, and the prompt half stops at the first local
+   * row. So it is quick when the newest prompt is local, and otherwise steps
+   * past every synced prompt newer than the newest local one: the cost grows
+   * with that count, with no fixed worst case.
    * Measured 2026-11-08 with bun:sqlite on an in-memory database holding
    * 200,000 tool uses: 0.01 ms when the newest prompt is local; 35 ms past
    * 200,000 synced prompts, 90 ms past 500,000 and 176 ms past 1,000,000 (a
@@ -4436,9 +4444,17 @@ export class SessionStore {
   getNewestCapturedActivityEpoch(): number | null {
     const row = this.db.prepare(`
       SELECT MAX(newest) AS newest FROM (
-        SELECT MAX(created_at_epoch) AS newest FROM user_prompts WHERE origin_device_id IS NULL
+        SELECT MAX(created_at_epoch) AS newest FROM user_prompts
+          WHERE origin_device_id IS NULL AND created_at_epoch >= ${MILLIS_EPOCH_FLOOR}
+        UNION ALL
+        SELECT MAX(created_at_epoch) * 1000 AS newest FROM user_prompts
+          WHERE origin_device_id IS NULL AND created_at_epoch < ${MILLIS_EPOCH_FLOOR}
         UNION ALL
         SELECT MAX(created_at_epoch) AS newest FROM tool_uses
+          WHERE created_at_epoch >= ${MILLIS_EPOCH_FLOOR}
+        UNION ALL
+        SELECT MAX(created_at_epoch) * 1000 AS newest FROM tool_uses
+          WHERE created_at_epoch < ${MILLIS_EPOCH_FLOOR}
       )
     `).get() as { newest: number | null } | null;
     return row?.newest ?? null;
@@ -4699,8 +4715,8 @@ export class SessionStore {
       const hookRows = this.db.prepare(`SELECT id, created_at_epoch FROM user_prompts
         WHERE session_db_id = ? AND native_prompt_id IS NULL AND origin_device_id IS NULL
           AND prompt_text IN (${texts.map(() => '?').join(', ')})
-          AND ABS(created_at_epoch - ?) <= ?
-        ORDER BY ABS(created_at_epoch - ?), id`)
+          AND ABS(${asMs('created_at_epoch')} - ?) <= ?
+        ORDER BY ABS(${asMs('created_at_epoch')} - ?), id`)
         .all(sessionDbId, ...texts, prompt.createdAtEpoch, prompt.hookMatchWindowMs, prompt.createdAtEpoch) as Array<{ id: number }>;
       const hookRow = hookRows.find(row => !prompt.claimedHookRowIds.has(row.id));
       if (hookRow) {
