@@ -350,7 +350,7 @@ function createdBranchesFrom(command, out) {
   // A command can be skipped by a shell condition, refused with `error:` (dirty
   // worktree), or succeed before a later command fails. Credit each branch only
   // when Git confirms that particular creation/reset, regardless of later errors.
-  const requested = [...new Set([...command.matchAll(gitPattern(String.raw`(?:checkout\s+-[bB]|switch\s+-[cC])\s+("[^"]+"|'[^']+'|[^\s;&|)]+)`, 'g'))].map((match) => unquote(match[1])))];
+  const requested = [...new Set([...command.matchAll(gitPattern(String.raw`(?:checkout(?:\s+-[-\w=]+)*?\s+-[bB]\s+|switch(?:\s+-[-\w=]+)*?\s+(?:-[cC]\s+|--(?:force-)?create(?:\s+|=)))("[^"]+"|'[^']+'|[^\s;&|)]+)`, 'g'))].map((match) => unquote(match[1])))];
   const confirmed = new Set([...out.matchAll(/^(?:Switched to a new branch|Switched to and reset branch|Reset branch) '(.+)'\r?$/gm)].map((match) => match[1]));
   if (confirmed.size > 0 || /^(?:fatal:|error:|Already on ')/m.test(out)) {
     return requested.filter(branch => confirmed.has(branch)).map(branch => ({ branch, repo: null, heads: [] }));
@@ -632,7 +632,7 @@ const PUBLISHING_PRODUCT_PREDICATE = `(tool_name IN ('Artifact', 'mcp__claude_ai
   OR tool_name = '${GITHUB_CONNECTOR_PULL_REQUEST_TOOL}'
   OR (${SHELL_TOOL_PREDICATE} AND tool_input LIKE '%gh pr create%'))`;
 const GIT_PRODUCT_PREDICATE = `${SHELL_TOOL_PREDICATE} AND tool_input LIKE '%git%' AND tool_input NOT LIKE '%gh pr create%'
-  AND (tool_input LIKE '%commit%' OR tool_input LIKE '%push%' OR tool_input LIKE '%checkout -b%' OR tool_input LIKE '%switch -c%')`;
+  AND (tool_input LIKE '%commit%' OR tool_input LIKE '%push%' OR tool_input LIKE '%checkout %-b%' OR tool_input LIKE '%switch %-c%')`;
 
 const productIndexes = new WeakMap();
 
