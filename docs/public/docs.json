@@ -126,6 +126,7 @@
           "kimi-integration",
           "omo-native-integration",
           "cline",
+          "agent-plugins",
           "copilot-vscode",
           "junie",
           "openhands-agent-canvas",
