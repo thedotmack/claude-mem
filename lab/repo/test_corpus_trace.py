@@ -811,6 +811,53 @@ class CorpusTraceDecisionTests(unittest.TestCase):
         combined_emoji = f"{ec['approach']} | {ec['reason']} | {ec['evidence']}"
         self.assertLessEqual(len(combined_emoji.encode("utf-16-le")) // 2, 220)
 
+        # Already-current observation IDs are reported in alreadyCurrentIds
+        self.assertIn(204, filtered["alreadyCurrentIds"])
+
+    def test_enroll_and_unenroll_manage_individual_repositories_cleanly(self):
+        repo_a = self.root / "work" / "repo-alpha"
+        repo_b = self.root / "work" / "repo-beta"
+        not_git = self.root / "work" / "plain-dir"
+        not_git.mkdir(parents=True)
+        init_git(repo_a, {"src/a.ts": "export const alpha = 1;\n"})
+        init_git(repo_b, {"src/b.ts": "export const beta = 2;\n"})
+
+        # Non-git directory must be rejected
+        bad = workspace.enroll_request({"root": str(not_git), "recall": True, "watch": False})
+        self.assertFalse(bad["ok"])
+
+        # Enroll first repository
+        first = workspace.enroll_request({"root": str(repo_a), "recall": True, "watch": False})
+        self.assertTrue(first["ok"])
+        self.assertEqual(first["folders"], [str(repo_a.resolve())])
+        st1 = workspace.ui_state()
+        self.assertTrue(st1["enabled"])
+        self.assertIn("manage", st1["capabilities"])
+        self.assertEqual([c["root"] for c in st1["checkouts"]], [str(repo_a.resolve())])
+
+        # Enrolling a second repository preserves the first
+        second = workspace.enroll_request({"root": str(repo_b), "recall": True, "watch": False})
+        self.assertTrue(second["ok"])
+        self.assertEqual(
+            second["folders"],
+            [str(repo_a.resolve()), str(repo_b.resolve())],
+        )
+
+        # Unenrolling only repo_a drops repo_a and keeps repo_b active
+        removed = workspace.unenroll_request({"root": str(repo_a)})
+        self.assertTrue(removed["ok"])
+        self.assertFalse(removed["disabled"])
+        self.assertEqual(removed["folders"], [str(repo_b.resolve())])
+        st2 = workspace.ui_state()
+        self.assertEqual([c["root"] for c in st2["checkouts"]], [str(repo_b.resolve())])
+
+        # Disable all turns off workspace cleanly
+        disabled = workspace.unenroll_request({"disableAll": True})
+        self.assertTrue(disabled["ok"])
+        self.assertTrue(disabled["disabled"])
+        st3 = workspace.ui_state()
+        self.assertFalse(st3["enabled"])
+
 
 if __name__ == "__main__":
     unittest.main()

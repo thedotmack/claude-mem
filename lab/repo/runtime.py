@@ -139,6 +139,11 @@ def main():
     ).resolve()
 
     def consent():
+        if (
+            sys.argv[1:4] == ["repo-index", "enroll", "--json-request"]
+            and os.getenv("CMEM_REPO_CONFIRM_RUNTIME_INSTALL") == "1"
+        ):
+            return True
         if sys.argv[1:3] != ["repo-index", "setup"] or not sys.stdin.isatty():
             raise SystemExit(
                 "Run claude-mem repo-index setup interactively to prepare the optional local runtime."
