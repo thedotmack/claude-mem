@@ -5,7 +5,7 @@ import type { Server } from 'node:http';
 import { SessionStore } from '../../../../src/services/sqlite/SessionStore.js';
 import { DataRoutes } from '../../../../src/services/worker/http/routes/DataRoutes.js';
 import { TopOfMindRoutes } from '../../../../src/services/worker/http/routes/TopOfMindRoutes.js';
-import { TOP_OF_MIND_SYSTEM_PROMPT } from '../../../../src/services/top-of-mind/ask.js';
+import { TOP_OF_MIND_PROMPT_MAX_CHARS, TOP_OF_MIND_SYSTEM_PROMPT } from '../../../../src/services/top-of-mind/ask.js';
 import { markTopOfMind, readTopOfMind } from '../../../../src/services/top-of-mind/top-of-mind.js';
 
 let store: SessionStore;
@@ -113,6 +113,14 @@ describe('POST /api/top-of-mind/ask', () => {
     expect(asked[0]).not.toContain('ACME-HIDDEN');
     await post('/api/top-of-mind/ask', { prompt: '<private>ACME-HIDDEN</private>' });
     expect(asked).toHaveLength(1);
+  });
+
+  it('keeps an emoji whole where a long prompt is cut', async () => {
+    markTopOfMind(store, { observation: ids[0], kind: 'rule', text: 'Never rerun paid experiments' });
+    const kept = 'a'.repeat(TOP_OF_MIND_PROMPT_MAX_CHARS - 1);
+    await post('/api/top-of-mind/ask', { prompt: `${kept}🚀 ship it` });
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toStartWith(`Prompt:\n${kept}\n\nTop of mind:\n`);
   });
 
   it('asks as the session: its host and its own Claude account', async () => {

@@ -8,6 +8,7 @@
  * The system text, the question's layout, the fit threshold and the output
  * lines are the shared contract with cmem.ai, word for word.
  */
+import { retainTextHeadTail } from '../../shared/text-truncation.js';
 import { topOfMindLine, type RankedTopOfMindItem, type TopOfMindKind } from './top-of-mind.js';
 
 export const TOP_OF_MIND_SYSTEM_PROMPT = "You check a short list of the user's standing rules and tools against their new prompt. Reply with JSON only, in this shape: {\"matches\":[{\"id\":\"<item id>\",\"fit\":<0-100>}]}. Include an item only if it clearly applies to this prompt. For a rule, fit is how sure you are it applies. For a tool, fit is how sure you are it is the right tool for this job. If nothing applies, reply {\"matches\":[]}.";
@@ -48,7 +49,7 @@ export const TOP_OF_MIND_ANSWER_SCHEMA: Record<string, unknown> = {
 };
 
 export function topOfMindQuestion(prompt: string, items: readonly Pick<RankedTopOfMindItem, 'itemId' | 'kind' | 'text'>[]): string {
-  return `Prompt:\n${prompt.slice(0, TOP_OF_MIND_PROMPT_MAX_CHARS)}\n\nTop of mind:\n${items.map(item => `- ${item.itemId} [${item.kind}] ${item.text}`).join('\n')}`;
+  return `Prompt:\n${retainTextHeadTail(prompt, TOP_OF_MIND_PROMPT_MAX_CHARS, 0).head}\n\nTop of mind:\n${items.map(item => `- ${item.itemId} [${item.kind}] ${item.text}`).join('\n')}`;
 }
 
 export interface TopOfMindMatch<T> {

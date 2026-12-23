@@ -4,6 +4,7 @@ import { describe, expect, it } from 'bun:test';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { SettingsDefaultsManager } from '../../../src/shared/SettingsDefaultsManager.js';
 import { LIVE_OBSERVER_MAX_AGE_MS } from '../../../src/shared/observer-work-policy.js';
+import { observationFieldMaxChars } from '../../../src/services/worker/context-window.js';
 import {
   buildRecoveryManifest, loadRecoveryReconstructionContext, RECOVERY_PRIOR_CONTEXT_MAX_BYTES,
 } from '../../../src/services/sqlite/observer-coverage.js';
@@ -72,6 +73,18 @@ describe('observer-recovery manifest', () => {
     expect(ctx.turns[0].promptNumber).toBe(3);
     expect(ctx.turns[0].promptText).toBe('fix observer gap');
     expect(ctx.turns[0].toolUses.map((t) => t.toolUseId)).toEqual(['tu-gap-1', 'tu-gap-2']);
+    store.close();
+  });
+
+  it('keeps an emoji whole where a long tool input or response is cut', () => {
+    const { store, nowMs, settings } = seedRecoveryStore();
+    const kept = 'a'.repeat(observationFieldMaxChars(undefined) - 1);
+    store.db.prepare("UPDATE tool_uses SET tool_input = ?, tool_response = ? WHERE tool_use_id = 'tu-gap-1'")
+      .run(`${kept}🚀 more`, `${kept}🚀 more`);
+    const manifest = buildRecoveryManifest(store.db, settings, { platformSource: 'claude-code', contentSessionId: 'sess-1', nowMs });
+    const [cut] = loadRecoveryReconstructionContext(store.db, manifest).turns[0].toolUses;
+    expect(cut.toolInput).toBe(kept);
+    expect(cut.toolResponse).toBe(kept);
     store.close();
   });
 

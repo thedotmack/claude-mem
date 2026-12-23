@@ -92,6 +92,22 @@ describe('Drex memory retrieval', () => {
     expect(Object.values(calls[0].questions)[0].instructions).toStartWith('Session summary: Observations: title 0\n');
   });
 
+  it('keeps an emoji whole where a text is cut, in session and memory questions', async () => {
+    const cutAt = (characters: number) => `${'a'.repeat(characters - 1)}🚀 more`;
+    const universe = [
+      observation('titles only', cutAt(120)),
+      { ...observation('s0', cutAt(400), cutAt(800)), subtitle: cutAt(400) },
+      ...Array.from({ length: SESSIONS_KEPT }, (_, n) => observation(`s${n + 1}`, `title ${n}`)),
+    ];
+    const { client, calls } = fakeDrex([]);
+
+    await retrieveWithDrex({ prompt: 'q', candidates: universe.slice(0, 2), universe, summaries: [summary('s0', cutAt(400))], client });
+
+    const texts = calls.flatMap(call => Object.values(call.questions).map(q => q.instructions));
+    expect(texts.filter(text => text.includes('a…'))).toHaveLength(3);
+    expect(texts.filter(text => !text.isWellFormed())).toEqual([]);
+  });
+
   it('splits requests at 512 questions and under the body limit, and maps every answer back to its row', async () => {
     const universe = Array.from({ length: 700 }, (_, n) => observation('one-session', `row ${n}`, 'x'.repeat(700)));
     const { client, calls } = fakeDrex(['row 699']);
