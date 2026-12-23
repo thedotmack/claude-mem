@@ -29,4 +29,81 @@ describe('extractLastMessageFromJsonl — session ended mid-tool-call', () => {
     );
   });
 
+  it('strips <private> and <claude-mem-context> blocks from tool-only commands and paths before 60-char truncation', () => {
+    const transcript = [
+      userTurn('run secret command'),
+      assistantTurn([
+        {
+          type: 'tool_use',
+          name: 'Bash',
+          input: {
+            command:
+              'echo prefix <private>SENSITIVE_TOKEN_EXTENDING_PAST_SIXTY_CHARACTER_BOUNDARY_1234567890</private> suffix',
+          },
+        },
+        {
+          type: 'tool_use',
+          name: 'Bash',
+          input: { command: '<private>ONLY_PRIVATE_SECRET_COMMAND</private>' },
+        },
+        {
+          type: 'tool_use',
+          name: 'Bash',
+          input: {
+            command:
+              'git status <claude-mem-context>CONTEXT_TEXT_EXTENDING_PAST_SIXTY_CHARACTER_BOUNDARY_1234567890</claude-mem-context> --short',
+          },
+        },
+        {
+          type: 'tool_use',
+          name: 'Read',
+          input: { file_path: '/tmp/<private>secret-dir</private>/notes.md' },
+        },
+        {
+          type: 'tool_use',
+          name: 'Read',
+          input: { file_path: '<private>/tmp/only-private.txt</private>' },
+        },
+      ]),
+    ].join('\n');
+
+    const extracted = extractLastMessageFromJsonl(transcript, 'assistant', true);
+    expect(extracted).not.toContain('<private>');
+    expect(extracted).not.toContain('<claude-mem-context>');
+    expect(extracted).not.toContain('SENSITIVE_TOKEN');
+    expect(extracted).not.toContain('ONLY_PRIVATE_SECRET');
+    expect(extracted).not.toContain('CONTEXT_TEXT');
+    expect(extracted).not.toContain('secret-dir');
+    expect(extracted).not.toContain('only-private.txt');
+    expect(extracted).toBe(
+      '[Session ended mid-task. Last tools used: Bash(echo prefix  suffix), Bash, Bash(git status  --short), Read(/tmp//notes.md), Read]',
+    );
+  });
+
+  it('strips <private> blocks past the 60-char cutoff for Cursor role-format transcripts too', () => {
+    const cursorTranscript = [
+      JSON.stringify({ role: 'user', message: { content: 'deploy' } }),
+      JSON.stringify({
+        role: 'assistant',
+        message: {
+          content: [
+            {
+              type: 'tool_use',
+              name: 'Bash',
+              input: {
+                command: 'curl -H "Authorization: Bearer <private>TOP_SECRET_CURSOR_TOKEN_999999999</private>" https://api.example.com',
+              },
+            },
+          ],
+        },
+      }),
+    ].join('\n');
+
+    const extracted = extractLastMessageFromJsonl(cursorTranscript, 'assistant', true);
+    expect(extracted).not.toContain('<private>');
+    expect(extracted).not.toContain('TOP_SECRET_CURSOR_TOKEN');
+    expect(extracted).toBe(
+      '[Session ended mid-task. Last tools used: Bash(curl -H "Authorization: Bearer " https://api.example.com)]',
+    );
+  });
 });
