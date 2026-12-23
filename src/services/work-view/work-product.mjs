@@ -166,6 +166,10 @@ function outputText(call, response) {
 // backslash is literal and stays.
 const BASH_DOUBLE_QUOTE_ESCAPE = /\\([$`"\\])/g;
 
+/** The value of one bash word, which may be quoted in parts: `fix" the "'bug'`. */
+const unquoteShellWord = (word) => word.replace(/"((?:[^"\\]|\\[\s\S])*)"|'([^']*)'|\\([\s\S])/g,
+  (_, double, single, escaped) => double?.replace(BASH_DOUBLE_QUOTE_ESCAPE, '$1') ?? single ?? escaped);
+
 // The subject line of the message each `git commit` in a command passes with
 // -m or a heredoc, in order; null where the message comes from elsewhere.
 function commitSubjects(command) {
@@ -188,9 +192,10 @@ function commitSubjects(command) {
     if (substituted) return short(substituted[1]);
     // Git also takes the value attached (`-m"…"`, `-mwip`) and a single word needs no quotes.
     // Only flags without a value may precede m: in `-Ssam@…` the rest is a signing key.
-    const inline = matchArgument(/\s(?:-[aeinopqsvz]*m\s*|--message(?:=|\s+))(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|([^\s"'\\;&|()<>-][^\s"'\\;&|()<>]*))/);
+    // The whole shell word counts: `fix\ bug` and `fix" bug"` are not the subject `fix`.
+    const inline = matchArgument(/\s(?:-[aeinopqsvz]*m\s*|--message(?:=|\s+))(?!-)((?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s\S]|[^\s"'\\;&|()<>])+)/);
     const heredoc = matchArgument(/\s-F\s+-\s*<<-?\s*['"]?\w+['"]?\n([^\n]*)/);
-    const text = inline ? inline[1]?.replace(BASH_DOUBLE_QUOTE_ESCAPE, '$1') ?? inline[2] ?? inline[3] : heredoc?.[1];
+    const text = inline ? unquoteShellWord(inline[1]) : heredoc?.[1];
     return short(text?.split('\n')[0]);
   });
 }

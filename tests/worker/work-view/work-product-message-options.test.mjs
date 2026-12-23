@@ -82,3 +82,10 @@ test('a quiet commit keeps its subject when -m is unquoted or attached to its va
   assert.deepEqual(gitProductsFromCommand('git commit -q -m wip -m "The body" && git log --oneline -2', {}, 'abc1234 wip\ndef5678 The body\n')
     .map(product => product.sha), ['abc1234']);
 });
+
+test('a quiet commit is matched by its whole message word, never by the start of it', () => {
+  for (const argument of [String.raw`fix\ bug`, 'fix" bug"', `"fix"' bug'`]) {
+    const products = gitProductsFromCommand(`git commit -q -m ${argument} && git log --oneline -2`, {}, 'abc1234 fix bug\ndef5678 fix\n');
+    assert.deepEqual(products.map(product => product.title), ['abc1234 fix bug'], argument);
+  }
+});
