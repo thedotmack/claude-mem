@@ -378,11 +378,17 @@ function pullRequestTitle(command, shell) {
   return title?.[1]?.replace(BASH_DOUBLE_QUOTE_ESCAPE, '$1') ?? title?.[2] ?? title?.[3];
 }
 
+// `gh` takes -R/--repo before or after `pr`, and `new` is an alias of `create`.
+// Variables set for this one command (`GH_TOKEN=… gh pr create`) come first.
+const GH_REPO = String.raw`(?:(?:-R|--repo)(?:=|\s+)\S+\s+)?`;
+const GH_PR_CREATE = new RegExp(String.raw`(?:^|[;&|({\n])\s*(?:env\s+)?(?:[A-Za-z_]\w*=(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|[^\s"';&|()])*\s+)*`
+  + String.raw`(?:rtk\s+)?gh\s+${GH_REPO}pr\s+${GH_REPO}(?:create|new)\b`);
+
 function pullRequestFrom(command, response, out, { atEpoch, sourceRef, shell }) {
   // The command must run `gh pr create` itself. A command that only mentions
   // it (a search, a quoted string) made nothing — Claude Code's recorded
   // gitOperation.pr can name a PR merely printed by such a command.
-  if (!/(?:^|[;&|({\n])\s*(?:rtk\s+)?gh\s+pr\s+create\b/.test(command)) return [];
+  if (!GH_PR_CREATE.test(command)) return [];
   // For a branch that has a pull request, gh fails and names that one.
   const printed = out.match(/(?<!already exists:\r?\n)^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/m)?.[0];
   const url = safeWebUrl(response?.gitOperation?.pr?.url ?? printed);
@@ -626,11 +632,12 @@ export function fileUrl(product) {
 
 const FILE_EXTENSION_PATTERN = Object.keys(FILE_KINDS).map((extension) => `files_modified LIKE '%${extension}"%'`).join(' OR ');
 const SHELL_TOOL_PREDICATE = `tool_name IN (${Object.keys(SHELL_COMMAND_FIELDS).map((name) => `'${name}'`).join(', ')})`;
+const GH_PR_CREATE_PREDICATE = `(tool_input LIKE '%gh %pr %create%' OR tool_input LIKE '%gh %pr new%')`;
 const PUBLISHING_PRODUCT_PREDICATE = `(tool_name IN ('Artifact', 'mcp__claude_ai_Notion__notion-create-pages', 'mcp__claude_ai_Claude_Docs__batch', 'mcp__claude_ai_Claude_Docs__create')
   OR tool_name LIKE '%chatgpt_space__create_page' OR tool_name LIKE '%sites__save_version_and_deploy%'
   OR tool_name = 'create_pull_request' OR tool_name GLOB '*__create_pull_request'
   OR tool_name = '${GITHUB_CONNECTOR_PULL_REQUEST_TOOL}'
-  OR (${SHELL_TOOL_PREDICATE} AND tool_input LIKE '%gh pr create%'))`;
+  OR (${SHELL_TOOL_PREDICATE} AND ${GH_PR_CREATE_PREDICATE}))`;
 const GIT_PRODUCT_PREDICATE = `${SHELL_TOOL_PREDICATE} AND tool_input LIKE '%git%' AND tool_input NOT LIKE '%gh pr create%'
   AND (tool_input LIKE '%commit%' OR tool_input LIKE '%push%' OR tool_input LIKE '%checkout -b%' OR tool_input LIKE '%switch -c%')`;
 
@@ -713,7 +720,7 @@ export function readProductRecords(read, sinceEpoch, limit = 2000, { database } 
     WHERE created_at_epoch >= ? AND ${PUBLISHING_PRODUCT_PREDICATE}
     ORDER BY id DESC LIMIT ?`, [sinceEpoch, limit]);
   const gitCalls = read(`SELECT id, session_db_id, prompt_number, tool_name, tool_input, tool_response, created_at_epoch FROM tool_uses${indexes.git ?? ''}
-    WHERE created_at_epoch >= ? AND ${GIT_PRODUCT_PREDICATE}
+    WHERE created_at_epoch >= ? AND ${GIT_PRODUCT_PREDICATE} AND NOT ${GH_PR_CREATE_PREDICATE}
     ORDER BY id DESC LIMIT ?`, [sinceEpoch, limit]);
   const productCalls = [...publishingCalls, ...gitCalls];
   const productObservations = read(`SELECT id, memory_session_id, prompt_number, files_modified, created_at_epoch FROM observations${indexes.observations ?? ''}
