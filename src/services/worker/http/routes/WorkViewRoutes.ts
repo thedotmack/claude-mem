@@ -69,12 +69,7 @@ import {
 import type { ConversationContinuationRunner } from '../../../work-view/conversation-continuation-runner.js';
 import { WORK_VIEW_USAGE_VIEWS } from '../../../../shared/work-view-pages.js';
 import { WORK_VIEW_FOCUS_ACTIONS } from '../../../../shared/work-view-focus-actions.js';
-
-/** True while a process with this pid exists (signal 0 checks without signalling). */
-function processIsAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try { process.kill(pid, 0); return true; } catch { return false; }
-}
+import { isPidAlive } from '../../../../supervisor/process-registry.js';
 
 /** Recorded files plus the text kinds an agent attaches as a deliverable, served so a browser shows them rather than downloads them. */
 const DELIVERABLE_CONTENT_TYPES: Readonly<Record<string, string>> = {
@@ -1097,7 +1092,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
     const scanPhase = this.setupScan?.state().phase ?? 'idle';
     const scanning = !['idle', 'done', 'failed'].includes(scanPhase)
       && (countScanWaitingForUploadAnswer || scanPhase !== 'awaiting-consent');
-    if (scanning || (refresh?.state === 'running' && processIsAlive(Number((refresh as { pid?: number }).pid)))) backgroundWorkRunning.push('extraction');
+    if (scanning || (refresh?.state === 'running' && isPidAlive(Number((refresh as { pid?: number }).pid)))) backgroundWorkRunning.push('extraction');
     const importState = this.historyImport?.state().state;
     if (importState && historyImportRunning(importState)) backgroundWorkRunning.push('history-import');
     return backgroundWorkRunning;

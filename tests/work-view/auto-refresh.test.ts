@@ -278,6 +278,23 @@ describe('automatic refresh scheduler', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
+  // PID 1 always exists, and for a normal user signal 0 to it is refused with EPERM. Windows has no PID 1.
+  it.skipIf(process.platform === 'win32')('leaves alone a run whose live worker belongs to another user', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'auto-refresh-'));
+    try {
+      const owned = { state: 'running', pid: 1, startedAt: new Date(NOW).toISOString() };
+      writeFileSync(join(dir, 'refresh.json'), JSON.stringify(owned));
+      const worker = new AutoRefreshWorker({
+        localDeviceId: () => '', dir, openDatabase: handle(fixtureDatabase()), enabled: () => false, now: () => NOW,
+        runJob: async () => { throw new Error('must not run'); },
+      });
+      worker.start();
+      expect(worker.status()).toEqual(owned);
+      expect(await worker.runNow({ reason: 'manual' })).toBe('running');
+      worker.close();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   it('records a failed status when opening the database prevents a manual refresh from starting', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'auto-refresh-'));
     try {
