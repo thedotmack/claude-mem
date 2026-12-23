@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
+import { definePluginEntry, type AnyAgentTool } from "openclaw/plugin-sdk/plugin-entry";
 import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
 import { isIncognitoSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
 import {
@@ -12,9 +12,10 @@ import {
   versionWindow,
   embed,
   rank,
+  resolveLoopbackUrl,
   type Vector,
 } from "./retrieval.js";
-import { anchorFor, gateTurn, neighbors, pattern, route } from "./semantic.js";
+import { anchorFor, gateTurn, lexicalGateTurn, neighbors, pattern, route } from "./semantic.js";
 
 const maxDecisions = 512;
 type Ledger = { notes: string[]; receipts: string[] };
@@ -146,6 +147,164 @@ function selection(code: string, size: number) {
   return position > 0 ? ordered.slice(position - 1, position) : [];
 }
 const digest = (key: unknown) => createHash("sha256").update(JSON.stringify(key)).digest("hex");
+
+function defaultClaudeMemUrl(): string {
+  const uid = typeof process.getuid === "function" ? process.getuid() : null;
+  const port = uid !== null ? 37700 + (((uid % 100) + 100) % 100) : 37777;
+  return `http://127.0.0.1:${port}/api/memory/save`;
+}
+
+function deriveClaudeMemProject(projects: readonly string[], configured?: unknown): string {
+  if (typeof configured === "string" && configured.trim()) {
+    return configured.trim();
+  }
+  const first = projects[0]?.trim();
+  if (first) {
+    const segment = first.split(/[\\/]/).filter(Boolean).at(-1);
+    if (segment) {
+      return segment;
+    }
+  }
+  return "openclaw";
+}
+
+async function syncToClaudeMem(
+  text: string,
+  agent: string,
+  projects: readonly string[],
+  pluginConfig: Record<string, unknown> | undefined,
+  logger: { warn: (msg: string) => void },
+  signal: AbortSignal,
+): Promise<void> {
+  if (pluginConfig?.claudeMemSync !== true) {
+    return;
+  }
+  const endpoint = resolveLoopbackUrl(
+    pluginConfig.claudeMemUrl,
+    defaultClaudeMemUrl(),
+    "/api/memory/save",
+  );
+  if (!endpoint) {
+    logger.warn("Claude-Mem Lite sync skipped: claudeMemUrl must be a loopback HTTP URL.");
+    return;
+  }
+  const project = deriveClaudeMemProject(projects, pluginConfig.claudeMemProject);
+  const syncSignal = AbortSignal.any([signal, AbortSignal.timeout(1500)]);
+  try {
+    const response = await fetch(endpoint, {
+      method: "POST",
+      redirect: "error",
+      signal: syncSignal,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        text,
+        title: "OpenClaw decision",
+        project,
+        metadata: { source: "openclaw-claude-mem-lite", agentId: agent },
+      }),
+    });
+    if (!response.ok) {
+      logger.warn(`Claude-Mem Lite sync returned HTTP ${response.status}.`);
+    }
+  } catch {
+    logger.warn("Claude-Mem Lite local sync unavailable. Decision kept in OpenClaw store.");
+  }
+}
+
+type SessionEntryLike = {
+  sessionId?: string;
+  lifecycleRevision?: string;
+  incognito?: boolean;
+  spawnedBy?: unknown;
+  parentSessionKey?: unknown;
+  sandbox?: unknown;
+  chatType?: string;
+  createdVia?: string;
+  createdActor?: { type?: string; source?: string; id?: string; delegatedBy?: unknown };
+  owner?: { actor?: { type?: string; id?: string } };
+  participants?: Array<{ identity?: { type?: string; id?: string } }>;
+  participantCount?: number;
+  delivery?: { kind?: string };
+};
+
+function isValidLegacyDirectOwnerEntry(entry: SessionEntryLike): boolean {
+  const actor = entry.createdActor;
+  const ownerActor = entry.owner?.actor;
+  const nonOwnerParticipant = entry.participants?.some(
+    (p) => p.identity?.type !== "profile" || p.identity?.id !== "gateway-owner",
+  );
+  return !(
+    entry.incognito === true ||
+    Boolean(entry.spawnedBy) ||
+    Boolean(entry.parentSessionKey) ||
+    Boolean(entry.sandbox) ||
+    entry.chatType !== "direct" ||
+    entry.createdVia !== "operator" ||
+    actor?.type !== "human" ||
+    actor.source !== "profile" ||
+    actor.id !== "gateway-owner" ||
+    Boolean(actor.delegatedBy) ||
+    (ownerActor !== undefined &&
+      (ownerActor.type !== "human" || ownerActor.id !== "gateway-owner")) ||
+    Boolean(nonOwnerParticipant) ||
+    (entry.participantCount !== undefined && entry.participantCount > 1) ||
+    entry.delivery?.kind === "external"
+  );
+}
+
+function formatDecisionsMarkdown(notes: readonly string[]): string {
+  if (!notes.length) {
+    return "## Project Decisions (Claude-Mem Lite)\n\n_No saved decisions in this scope._\n";
+  }
+  return (
+    "## Project Decisions (Claude-Mem Lite)\n\n" +
+    notes.map((note, i) => `${i + 1}. ${note}`).join("\n") +
+    "\n"
+  );
+}
+
+const DECISIONS_TOOL_PARAMETERS = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    action: {
+      type: "string",
+      enum: ["list", "history", "forget", "export"],
+      description:
+        "Inspect saved decisions (list), trace chronological versions for a topic (history), remove a decision (forget), or export clean Markdown (export).",
+    },
+    filter: {
+      type: "string",
+      description: "Optional case-insensitive substring filter for list or export.",
+    },
+    query: {
+      type: "string",
+      description: "Topic or setting query for action=history.",
+    },
+    index: {
+      type: "integer",
+      minimum: 1,
+      description: "1-based decision number to remove for action=forget.",
+    },
+    text: {
+      type: "string",
+      description: "Exact decision text to remove for action=forget.",
+    },
+    last: {
+      type: "boolean",
+      description: "Remove the most recently saved decision for action=forget.",
+    },
+    all: {
+      type: "boolean",
+      description: "Clear all decisions in the current scope for action=forget (requires confirm=true).",
+    },
+    confirm: {
+      type: "boolean",
+      description: "Must be true when using action=forget with all=true.",
+    },
+  },
+  required: ["action"],
+} as const;
 
 const wrappedPromptPattern =
   /[<>\r\n]|(?:Untrusted historical notes|No matching Claude-Mem notes|Conversation info:|OpenClaw runtime context|System prompt update|⟦openclaw:|\[System\b)/i;
@@ -286,6 +445,8 @@ export default definePluginEntry({
     api.on(
       "before_prompt_build",
       async (event, ctx) => {
+        const strategy =
+          typeof api.pluginConfig?.strategy === "string" ? api.pluginConfig.strategy : "current";
         const text = extractCurrentUserTurn(event, ctx);
         const authority = ctx.toolAuthority;
         const audience = ctx.memoryAudience;
@@ -307,10 +468,8 @@ export default definePluginEntry({
           /(?:^|:)incognito(?:$|:)/i.test(ctx.sessionKey ?? "") ||
           protectedTurn(
             text,
-            api.pluginConfig?.strategy === "intent" ||
-              api.pluginConfig?.strategy === "durable" ||
-              api.pluginConfig?.strategy === "current",
-            api.pluginConfig?.strategy === "durable" || api.pluginConfig?.strategy === "current",
+            strategy === "intent" || strategy === "durable" || strategy === "current",
+            strategy === "durable" || strategy === "current",
           )
         ) {
           return;
@@ -436,28 +595,7 @@ export default definePluginEntry({
               return;
             }
             if (legacyDirectOwner) {
-              const actor = entry.createdActor;
-              const ownerActor = entry.owner?.actor;
-              const nonOwnerParticipant = entry.participants?.some(
-                (p) => p.identity.type !== "profile" || p.identity.id !== "gateway-owner",
-              );
-              if (
-                entry.incognito === true ||
-                Boolean(entry.spawnedBy) ||
-                Boolean(entry.parentSessionKey) ||
-                Boolean(entry.sandbox) ||
-                entry.chatType !== "direct" ||
-                entry.createdVia !== "operator" ||
-                actor?.type !== "human" ||
-                actor.source !== "profile" ||
-                actor.id !== "gateway-owner" ||
-                Boolean(actor.delegatedBy) ||
-                (ownerActor !== undefined &&
-                  (ownerActor.type !== "human" || ownerActor.id !== "gateway-owner")) ||
-                Boolean(nonOwnerParticipant) ||
-                (entry.participantCount !== undefined && entry.participantCount > 1) ||
-                entry.delivery?.kind === "external"
-              ) {
+              if (!isValidLegacyDirectOwnerEntry(entry as SessionEntryLike)) {
                 return;
               }
             } else {
@@ -479,7 +617,6 @@ export default definePluginEntry({
           if (id && prior?.receipts.includes(id)) {
             return;
           }
-          const strategy = api.pluginConfig?.strategy;
           const current = strategy === "current";
           const durable = current || strategy === "durable";
           const enhanced = durable || strategy === "intent";
@@ -541,6 +678,8 @@ export default definePluginEntry({
             assertCurrent();
             return result.text.trim();
           };
+          const bgeUrl =
+            typeof api.pluginConfig?.bgeUrl === "string" ? api.pluginConfig.bgeUrl : undefined;
           const bgeTimeoutMs = 3500;
           let bgeUnavailable = false;
           const bgeSignal = () => AbortSignal.any([signal, AbortSignal.timeout(bgeTimeoutMs)]);
@@ -553,7 +692,7 @@ export default definePluginEntry({
             }
             assertCurrent();
             try {
-              return await route(shape.query, bgeSignal(), precision, balanced);
+              return await route(shape.query, bgeSignal(), precision, balanced, bgeUrl);
             } catch {
               signal.throwIfAborted();
               bgeUnavailable = true;
@@ -588,23 +727,24 @@ export default definePluginEntry({
             !novel &&
             !/\p{N}/u.test(text) &&
             !/[.!。！]\s+\S/u.test(text);
-          let gate: { action?: "READ"; preferWrite: boolean } | undefined;
-          if (
-            current &&
-            capture &&
-            !direct &&
-            !bgeUnavailable &&
-            api.pluginConfig?.localBge === true
-          ) {
-            assertCurrent();
-            try {
-              gate = await gateTurn(text, bgeSignal());
-            } catch {
-              signal.throwIfAborted();
-              bgeUnavailable = true;
-              api.logger.warn("Claude-Mem Lite routing unavailable. Using normal classification.");
-            } finally {
+          let gate: { action?: "READ" | "SKIP"; preferWrite: boolean } | undefined;
+          if (current && capture && !direct) {
+            if (!bgeUnavailable && api.pluginConfig?.localBge === true) {
               assertCurrent();
+              try {
+                gate = await gateTurn(text, bgeSignal(), 0.075, bgeUrl);
+              } catch {
+                signal.throwIfAborted();
+                bgeUnavailable = true;
+                api.logger.warn(
+                  "Claude-Mem Lite routing unavailable. Using built-in lexical pre-gate.",
+                );
+              } finally {
+                assertCurrent();
+              }
+            }
+            if (!gate) {
+              gate = lexicalGateTurn(text);
             }
           }
           const gated = gate?.action;
@@ -701,6 +841,7 @@ export default definePluginEntry({
                           anchor,
                           bgeSignal(),
                           precision && !balanced,
+                          bgeUrl,
                         );
                       }
                       const pool = semanticIds
@@ -712,6 +853,7 @@ export default definePluginEntry({
                         const batch = await embed(
                           [...pool.map((i) => evidence[i]!), text],
                           bgeSignal(),
+                          bgeUrl,
                         );
                         for (const [j, i] of pool.entries()) {
                           vectors[i] = batch[j]!;
@@ -719,7 +861,7 @@ export default definePluginEntry({
                         vectors[evidence.length] = batch[pool.length]!;
                       }
                     } else {
-                      vectors = await embed([...evidence, text], bgeSignal());
+                      vectors = await embed([...evidence, text], bgeSignal(), bgeUrl);
                     }
                   } catch {
                     signal.throwIfAborted();
@@ -816,6 +958,9 @@ export default definePluginEntry({
               },
             });
             if (applied.status !== "conflict") {
+              if (!same) {
+                await syncToClaudeMem(text, agent, projects, api.pluginConfig, api.logger, signal);
+              }
               return;
             }
             snapshot = applied.current;
@@ -828,5 +973,276 @@ export default definePluginEntry({
       },
       { requiresToolAuthority: true },
     );
+
+    if (typeof api.registerTool === "function") {
+      api.registerTool(
+        (ctx) => {
+          const agent = ctx.agentId;
+          const sessionKey = ctx.sessionKey;
+          const audience = ctx.memoryAudience;
+          if (
+            ctx.sandboxed ||
+            !agent ||
+            !sessionKey ||
+            isIncognitoSessionKey(sessionKey) ||
+            /(?:^|:)incognito(?:$|:)/i.test(sessionKey) ||
+            (audience?.kind === "conversation" && isIncognitoSessionKey(audience.sessionKey))
+          ) {
+            return null;
+          }
+          const projects = [...(ctx.activeProjectKeys ?? [])].toSorted();
+          let baseScope: string;
+          let legacyDirectOwner = false;
+          if (audience?.kind === "owner-private" && audience.agentId === agent) {
+            baseScope = digest(["owner", agent, projects]);
+          } else if (
+            audience?.kind === "conversation" &&
+            audience.agentId === agent &&
+            ctx.sessionId &&
+            ctx.sessionId === audience.sessionId &&
+            sessionKey === audience.sessionKey
+          ) {
+            baseScope = digest(["conversation", agent, sessionKey, ctx.sessionId, projects]);
+          } else if (
+            audience === undefined &&
+            ctx.sessionId &&
+            sessionKey === "agent:" + agent + ":main" &&
+            (!ctx.messageChannel || ctx.messageChannel === "webchat") &&
+            (!ctx.inputProvenance || ctx.inputProvenance.kind === "external_user")
+          ) {
+            baseScope = digest(["local", agent, sessionKey, ctx.sessionId, projects]);
+          } else if (
+            audience === undefined &&
+            ctx.sessionId &&
+            (!ctx.messageChannel || ctx.messageChannel === "webchat") &&
+            sessionKey.startsWith("agent:" + agent + ":direct:") &&
+            sessionKey.split(":").length === 4 &&
+            Boolean(sessionKey.split(":")[3]) &&
+            (!ctx.inputProvenance || ctx.inputProvenance.kind === "external_user")
+          ) {
+            legacyDirectOwner = true;
+            baseScope = digest(["owner", agent, projects]);
+          } else {
+            return null;
+          }
+
+          const assertCurrent = () => {
+            ctx.assertInvocationCurrent?.();
+            ctx.assertMemoryAudienceCurrent?.();
+          };
+
+          const resolveToolScope = async (): Promise<string | undefined> => {
+            assertCurrent();
+            if (audience?.kind === "owner-private") {
+              return baseScope;
+            }
+            const entry = await api.runtime.agent.session.getSessionEntryAsync({
+              agentId: agent,
+              sessionKey,
+              readConsistency: "latest",
+            });
+            assertCurrent();
+            if (!entry?.lifecycleRevision || entry.sessionId !== ctx.sessionId) {
+              return undefined;
+            }
+            if (legacyDirectOwner) {
+              return isValidLegacyDirectOwnerEntry(entry as SessionEntryLike)
+                ? baseScope
+                : undefined;
+            }
+            const hostEntry = entry as SessionEntryLike;
+            if (
+              hostEntry.incognito === true ||
+              Boolean(hostEntry.sandbox) ||
+              hostEntry.delivery?.kind === "external"
+            ) {
+              return undefined;
+            }
+            return digest([baseScope, entry.lifecycleRevision]);
+          };
+
+          const tool: AnyAgentTool = {
+            name: "claude_mem_decisions",
+            label: "Claude-Mem Decisions",
+            description:
+              "Inspect, trace history, forget, or export Claude-Mem Lite decisions saved for the current OpenClaw scope.",
+            parameters: DECISIONS_TOOL_PARAMETERS as unknown as AnyAgentTool["parameters"],
+            execute: async (_toolCallId, rawParams) => {
+              const params = (
+                rawParams && typeof rawParams === "object" ? rawParams : {}
+              ) as Record<string, unknown>;
+              const action = typeof params.action === "string" ? params.action : "";
+              const formatResult = (payload: Record<string, unknown>) => ({
+                content: [{ type: "text" as const, text: JSON.stringify(payload, null, 2) }],
+                details: payload,
+              });
+              const scope = await resolveToolScope();
+              if (!scope) {
+                return formatResult({
+                  ok: false,
+                  error: "Decision store is unavailable for this session scope.",
+                });
+              }
+              const store = api.runtime.state.openKeyedStoreV2<Ledger>(
+                {
+                  namespace: "ordered-decisions",
+                  maxEntries: 256,
+                  defaultTtlMs: 30 * 24 * 60 * 60 * 1000,
+                },
+                { assertCurrent },
+              );
+              let snapshot = await store.observe(scope);
+              assertCurrent();
+              const notes = snapshot.value?.notes ?? [];
+              const filter =
+                typeof params.filter === "string" && params.filter.trim()
+                  ? params.filter.trim().toLowerCase()
+                  : undefined;
+
+              if (action === "list") {
+                const decisions = notes
+                  .map((note, i) => ({ index: i + 1, text: note }))
+                  .filter((row) => !filter || row.text.toLowerCase().includes(filter));
+                return formatResult({
+                  ok: true,
+                  action: "list",
+                  count: decisions.length,
+                  totalCount: notes.length,
+                  decisions,
+                });
+              }
+
+              if (action === "export") {
+                const filtered = filter
+                  ? notes.filter((note) => note.toLowerCase().includes(filter))
+                  : notes;
+                const markdown = formatDecisionsMarkdown(filtered);
+                return formatResult({
+                  ok: true,
+                  action: "export",
+                  count: filtered.length,
+                  markdown,
+                });
+              }
+
+              if (action === "history") {
+                const query = typeof params.query === "string" ? params.query.trim() : "";
+                if (!query) {
+                  return formatResult({
+                    ok: false,
+                    error: "query is required for action=history.",
+                  });
+                }
+                const matchedIds = notes.length
+                  ? (subjectHistory(notes, query, true) ??
+                    coverage(notes, query, [], true, true, true).ids)
+                  : [];
+                const timeline = matchedIds.map((i) => ({ index: i + 1, text: notes[i]! }));
+                return formatResult({
+                  ok: true,
+                  action: "history",
+                  query,
+                  count: timeline.length,
+                  timeline,
+                });
+              }
+
+              if (action === "forget") {
+                const wantsAll = params.all === true;
+                const wantsLast = params.last === true;
+                const targetIndex =
+                  typeof params.index === "number" &&
+                  Number.isInteger(params.index) &&
+                  params.index >= 1
+                    ? params.index
+                    : undefined;
+                const targetText =
+                  typeof params.text === "string" && params.text.trim()
+                    ? params.text.trim()
+                    : undefined;
+
+                if (wantsAll && params.confirm !== true) {
+                  return formatResult({
+                    ok: false,
+                    error: "confirm=true is required to forget all decisions in this scope.",
+                  });
+                }
+                if (!wantsAll && !wantsLast && targetIndex === undefined && !targetText) {
+                  return formatResult({
+                    ok: false,
+                    error: "Specify index, text, last=true, or all=true with confirm=true.",
+                  });
+                }
+
+                for (let attempt = 0; attempt < 4; attempt++) {
+                  assertCurrent();
+                  const currentLedger = snapshot.value ?? { notes: [], receipts: [] };
+                  let nextNotes = currentLedger.notes;
+                  let nextReceipts = currentLedger.receipts;
+                  let removed: string[] = [];
+
+                  if (wantsAll) {
+                    removed = [...currentLedger.notes];
+                    nextNotes = [];
+                    nextReceipts = [];
+                  } else if (wantsLast) {
+                    if (currentLedger.notes.length > 0) {
+                      removed = [currentLedger.notes.at(-1)!];
+                      nextNotes = currentLedger.notes.slice(0, -1);
+                    }
+                  } else if (targetIndex !== undefined) {
+                    if (targetIndex <= currentLedger.notes.length) {
+                      removed = [currentLedger.notes[targetIndex - 1]!];
+                      nextNotes = currentLedger.notes.filter((_, i) => i !== targetIndex - 1);
+                    }
+                  } else if (targetText) {
+                    removed = currentLedger.notes.filter((note) => note === targetText);
+                    nextNotes = currentLedger.notes.filter((note) => note !== targetText);
+                  }
+
+                  if (!removed.length) {
+                    return formatResult({
+                      ok: true,
+                      action: "forget",
+                      removed: [],
+                      remainingCount: currentLedger.notes.length,
+                    });
+                  }
+
+                  const applied = await store.compareAndApply(scope, snapshot.comparison, {
+                    operation: "update",
+                    action: "set",
+                    value: {
+                      notes: nextNotes,
+                      receipts: nextReceipts,
+                    },
+                  });
+                  if (applied.status !== "conflict") {
+                    return formatResult({
+                      ok: true,
+                      action: "forget",
+                      removed,
+                      remainingCount: nextNotes.length,
+                    });
+                  }
+                  snapshot = applied.current;
+                }
+                return formatResult({
+                  ok: false,
+                  error: "Skipped conflicting update; retry action=forget.",
+                });
+              }
+
+              return formatResult({
+                ok: false,
+                error: "Unsupported action. Use list, history, forget, or export.",
+              });
+            },
+          };
+          return tool;
+        },
+        { names: ["claude_mem_decisions"] },
+      );
+    }
   },
 });

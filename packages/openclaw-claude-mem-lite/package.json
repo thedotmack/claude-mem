@@ -1,7 +1,7 @@
 {
   "name": "@claude-mem/claude-mem-lite",
   "type": "module",
-  "version": "0.19.2",
+  "version": "0.20.0",
   "description": "Ordered decision recall alongside OpenClaw Memory Core",
   "license": "MIT",
   "repository": {

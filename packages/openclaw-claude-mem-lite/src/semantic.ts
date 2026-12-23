@@ -211,15 +211,17 @@ export async function gateTurn(
   text: string,
   signal: AbortSignal,
   margin = 0.075,
-): Promise<{ action?: "READ"; preferWrite: boolean }> {
+  bgeUrl?: string,
+): Promise<{ action?: "READ" | "SKIP"; preferWrite: boolean }> {
   const refs =
     cache.get(gateBank) ??
     (await embed(
       gateBank.map((x) => x.text),
       signal,
+      bgeUrl,
     ));
   cache.set(gateBank, refs);
-  const [query] = await embed([text], signal);
+  const [query] = await embed([text], signal, bgeUrl);
   let maxWrite = -Infinity;
   let maxNonWrite = -Infinity;
   for (const [i, item] of gateBank.entries()) {
@@ -234,6 +236,137 @@ export async function gateTurn(
     return { preferWrite: maxWrite > maxNonWrite };
   }
   return { action: "READ", preferWrite: false };
+}
+
+const lexicalGateStopWords = new Set([
+  "a",
+  "an",
+  "the",
+  "is",
+  "are",
+  "was",
+  "were",
+  "for",
+  "of",
+  "to",
+  "in",
+  "on",
+  "at",
+  "by",
+  "with",
+  "this",
+  "that",
+  "it",
+  "its",
+  "our",
+  "we",
+  "and",
+  "or",
+  "as",
+  "option",
+  "component",
+  "setting",
+  "module",
+  "item",
+  "value",
+  "file",
+  "line",
+  "directory",
+]);
+
+function lexicalFeatures(text: string): Map<string, number> {
+  const words = text
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length >= 2 && !lexicalGateStopWords.has(w));
+  const counts = new Map<string, number>();
+  for (const w of words) {
+    counts.set("w:" + w, (counts.get("w:" + w) ?? 0) + 1.5);
+    const stem = w.length > 5 ? w.slice(0, 5) : w;
+    if (stem !== w) {
+      counts.set("s:" + stem, (counts.get("s:" + stem) ?? 0) + 0.8);
+    }
+  }
+  for (let i = 1; i < words.length; i++) {
+    const bigram = "b:" + words[i - 1] + "_" + words[i];
+    counts.set(bigram, (counts.get(bigram) ?? 0) + 2.0);
+  }
+  return counts;
+}
+
+// Static IDF index over the public gateBank only; never caches user text.
+const gateBankFeatures = gateBank.map((item) => lexicalFeatures(item.text));
+const gateBankDf = new Map<string, number>();
+for (const feat of gateBankFeatures) {
+  for (const key of feat.keys()) {
+    gateBankDf.set(key, (gateBankDf.get(key) ?? 0) + 1);
+  }
+}
+const gateBankIdf = (key: string) =>
+  Math.log((gateBank.length + 1) / (1 + (gateBankDf.get(key) ?? 0))) + 1;
+
+function lexicalVector(
+  feat: Map<string, number>,
+  restrictToBank: boolean,
+): { weights: Map<string, number>; norm: number } {
+  const weights = new Map<string, number>();
+  let normSq = 0;
+  for (const [key, count] of feat) {
+    if (restrictToBank && !gateBankDf.has(key)) {
+      continue;
+    }
+    const weight = count * gateBankIdf(key);
+    weights.set(key, weight);
+    normSq += weight * weight;
+  }
+  return { weights, norm: Math.sqrt(normSq) || 1 };
+}
+
+const gateBankVectors = gateBankFeatures.map((feat) => lexicalVector(feat, false));
+
+// Zero-dependency, zero-external-server pre-gate over the public gateBank.
+// Projects turns onto gateBank's domain-neutral vocabulary so repo identifiers
+// never dilute cosine similarity.
+export function lexicalGateTurn(
+  text: string,
+  minScore = 0.4,
+  margin = 0.2,
+): { action?: "READ" | "SKIP"; preferWrite: boolean } {
+  const query = lexicalVector(lexicalFeatures(text), true);
+  if (!query.weights.size) {
+    return { preferWrite: false };
+  }
+  let maxWrite = 0;
+  let maxRead = 0;
+  let maxSkip = 0;
+  for (const [i, item] of gateBank.entries()) {
+    const bankVec = gateBankVectors[i]!;
+    let dot = 0;
+    for (const [key, value] of query.weights) {
+      const bankVal = bankVec.weights.get(key);
+      if (bankVal) {
+        dot += value * bankVal;
+      }
+    }
+    const sim = dot / (query.norm * bankVec.norm);
+    if (item.mode === "WRITE") {
+      if (sim > maxWrite) {
+        maxWrite = sim;
+      }
+    } else if (item.mode === "READ") {
+      if (sim > maxRead) {
+        maxRead = sim;
+      }
+    } else if (sim > maxSkip) {
+      maxSkip = sim;
+    }
+  }
+  const maxNonWrite = Math.max(maxRead, maxSkip);
+  if (maxNonWrite >= minScore && maxNonWrite - maxWrite > margin) {
+    return { action: maxSkip > maxRead ? "SKIP" : "READ", preferWrite: false };
+  }
+  return { preferWrite: maxWrite > maxNonWrite };
 }
 
 // A capitalized subject can be a stronger constraint than an isolated
@@ -284,6 +417,7 @@ export async function route(
   signal: AbortSignal,
   precision = false,
   balanced = false,
+  bgeUrl?: string,
 ) {
   const bank = balanced ? contrast : precision ? expanded : references;
   const refs =
@@ -291,9 +425,10 @@ export async function route(
     (await embed(
       bank.map((x) => x.text),
       signal,
+      bgeUrl,
     ));
   cache.set(bank, refs);
-  const [query] = await embed([text], signal);
+  const [query] = await embed([text], signal, bgeUrl);
   const scored = bank
     .map(({ mode }, i) => ({ mode, score: cosine(refs[i]!, query!) }))
     .toSorted((a, b) => b.score - a.score);
@@ -311,6 +446,7 @@ export async function neighbors(
   anchor: string,
   signal: AbortSignal,
   precision = false,
+  bgeUrl?: string,
 ) {
   const strip = (s: string) =>
     s
@@ -329,7 +465,7 @@ export async function neighbors(
     return undefined;
   }
   const parts = ids.map((i) => strip(notes[i]!) || notes[i]!);
-  const vectors = await embed([...parts, strip(text)], signal);
+  const vectors = await embed([...parts, strip(text)], signal, bgeUrl);
   const q = vectors.at(-1)!;
   const ranked = ids
     .map((id, i) => ({ id, score: cosine(vectors[i]!, q) }))

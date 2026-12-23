@@ -57,11 +57,12 @@ function setup() {
   );
   const openKeyedStoreV2 = vi.fn(() => ({ observe, compareAndApply }));
   const hooks: PluginHookRegistration[] = [];
+  let toolFactory: ((ctx: Record<string, unknown>) => unknown) | undefined;
   const getSessionEntryAsync = vi.fn(async () => ({
     sessionId: "s1",
     lifecycleRevision: "revision-1",
   }));
-  const pluginConfig = { capture: true, recall: true };
+  const pluginConfig: Record<string, unknown> = { capture: true, recall: true, strategy: "classic" };
   plugin.register(
     createTestPluginApi({
       pluginConfig,
@@ -72,6 +73,11 @@ function setup() {
       } as never,
       on(hookName, handler) {
         hooks.push({ pluginId: manifest.id, source: "test", hookName, handler });
+      },
+      registerTool(factory) {
+        if (typeof factory === "function") {
+          toolFactory = factory as (ctx: Record<string, unknown>) => unknown;
+        }
       },
     }),
   );
@@ -90,6 +96,7 @@ function setup() {
     getSessionEntryAsync,
     complete,
     ask,
+    toolFactory,
     pluginConfig,
     openKeyedStoreV2,
     observe,
@@ -100,6 +107,7 @@ function setup() {
 it("ships disabled and requests conversation access without claiming the memory slot", () => {
   expect(manifest.enabledByDefault).toBe(false);
   expect(manifest.contracts.conversationAccess).toEqual(["read"]);
+  expect(manifest.contracts.tools).toEqual(["claude_mem_decisions"]);
   expect(manifest).not.toHaveProperty("kind");
 });
 it("keeps rollbacks, ignores retried messages and respects both switches", async () => {
@@ -896,9 +904,14 @@ it("uses BGE pre-gate only with localBge consent, falls back cleanly on BGE erro
     expect(mock).not.toHaveBeenCalled();
     expect(compareAndApply).toHaveBeenCalledTimes(1);
 
-    // Tentative/pending turns are never rescued even if Pass 1 returns SKIP.
-    complete.mockResolvedValueOnce({ text: "SKIP" });
+    // Pending sign-off turns are skipped at zero LLM cost by the built-in lexical pre-gate.
     await ask("Maybe prefer json over cbor; still pending team sign-off.");
+    expect(complete).toHaveBeenCalledTimes(2);
+    expect(compareAndApply).toHaveBeenCalledTimes(1);
+
+    // Tentative turns that pass the lexical pre-gate are still never rescued on Pass 2.
+    complete.mockResolvedValueOnce({ text: "SKIP" });
+    await ask("Maybe prefer json over cbor for Atlas.");
     expect(complete).toHaveBeenCalledTimes(3);
     expect(compareAndApply).toHaveBeenCalledTimes(1);
 
@@ -1169,3 +1182,199 @@ it("falls back cleanly when local BGE fails mid-session with HTTP 500, empty vec
     vi.unstubAllGlobals();
   }
 }, 15_000);
+
+it("exposes claude_mem_decisions tool for list, history, forget, and export within the exact scope", async () => {
+  const { ask, toolFactory } = setup();
+  assert(toolFactory);
+  await ask(fact, { activeProjectKeys: ["/repo/atlas"] });
+  await ask("Our Atlas database is SQLite.", { activeProjectKeys: ["/repo/atlas"] });
+  await ask("Our Atlas database is Redis.", { activeProjectKeys: ["/repo/other"] });
+
+  const tool = toolFactory({
+    agentId: "main",
+    sessionKey: "agent:main:main",
+    sessionId: "s1",
+    activeProjectKeys: ["/repo/atlas"],
+    memoryAudience: { kind: "owner-private", agentId: "main" },
+  }) as {
+    name: string;
+    execute: (id: string, params: Record<string, unknown>) => Promise<{ details: Record<string, unknown> }>;
+  };
+  expect(tool.name).toBe("claude_mem_decisions");
+
+  const listed = (await tool.execute("t1", { action: "list" })).details;
+  expect(listed).toMatchObject({
+    ok: true,
+    count: 2,
+    decisions: [
+      { index: 1, text: "Our Atlas database is PostgreSQL." },
+      { index: 2, text: "Our Atlas database is SQLite." },
+    ],
+  });
+
+  const hist = (await tool.execute("t2", { action: "history", query: "Atlas database" })).details;
+  expect(hist).toMatchObject({ ok: true, count: 2 });
+
+  const exported = (await tool.execute("t3", { action: "export" })).details;
+  expect(exported.markdown).toContain("## Project Decisions (Claude-Mem Lite)");
+  expect(exported.markdown).toContain("1. Our Atlas database is PostgreSQL.");
+  expect(exported.markdown).toContain("2. Our Atlas database is SQLite.");
+
+  const refusedAll = (await tool.execute("t4", { action: "forget", all: true })).details;
+  expect(refusedAll.ok).toBe(false);
+
+  const forgotOne = (await tool.execute("t5", { action: "forget", index: 1 })).details;
+  expect(forgotOne).toMatchObject({
+    ok: true,
+    removed: ["Our Atlas database is PostgreSQL."],
+    remainingCount: 1,
+  });
+
+  const forgotAll = (await tool.execute("t6", { action: "forget", all: true, confirm: true })).details;
+  expect(forgotAll).toMatchObject({
+    ok: true,
+    removed: ["Our Atlas database is SQLite."],
+    remainingCount: 0,
+  });
+
+  // Other project scope must remain completely untouched.
+  const otherTool = toolFactory({
+    agentId: "main",
+    sessionKey: "agent:main:main",
+    sessionId: "s1",
+    activeProjectKeys: ["/repo/other"],
+    memoryAudience: { kind: "owner-private", agentId: "main" },
+  }) as typeof tool;
+  expect((await otherTool.execute("t7", { action: "list" })).details).toMatchObject({
+    ok: true,
+    count: 1,
+  });
+});
+
+it("refuses claude_mem_decisions tool in incognito, sandboxed, or unauthorized scopes", async () => {
+  const { toolFactory, getSessionEntryAsync } = setup();
+  assert(toolFactory);
+  expect(
+    toolFactory({
+      agentId: "main",
+      sessionKey: "agent:main:incognito:1",
+      sessionId: "s1",
+      memoryAudience: { kind: "owner-private", agentId: "main" },
+    }),
+  ).toBeNull();
+  expect(
+    toolFactory({
+      agentId: "main",
+      sessionKey: "agent:main:main",
+      sessionId: "s1",
+      sandboxed: true,
+      memoryAudience: { kind: "owner-private", agentId: "main" },
+    }),
+  ).toBeNull();
+  expect(
+    toolFactory({
+      agentId: "main",
+      sessionKey: "agent:main:direct:abc",
+      sessionId: "s1",
+      messageChannel: "slack",
+    }),
+  ).toBeNull();
+
+  // Legacy direct owner tool verifies host session metadata before reading.
+  getSessionEntryAsync.mockResolvedValueOnce({
+    sessionId: "s1",
+    lifecycleRevision: "rev-1",
+    chatType: "direct",
+    createdVia: "operator",
+    incognito: true,
+  } as never);
+  const directTool = toolFactory({
+    agentId: "main",
+    sessionKey: "agent:main:direct:abc",
+    sessionId: "s1",
+    messageChannel: "webchat",
+  }) as { execute: (id: string, params: Record<string, unknown>) => Promise<{ details: Record<string, unknown> }> };
+  expect((await directTool.execute("t1", { action: "list" })).details.ok).toBe(false);
+
+  // Live OpenClaw agent:main:main tool contexts include messageChannel="webchat", requesterSenderId, and external_user provenance.
+  const mainTool = toolFactory({
+    agentId: "main",
+    sessionKey: "agent:main:main",
+    sessionId: "s1",
+    messageChannel: "webchat",
+    requesterSenderId: "gateway-owner",
+    inputProvenance: { kind: "external_user" },
+  }) as { execute: (id: string, params: Record<string, unknown>) => Promise<{ details: Record<string, unknown> }> };
+  expect(mainTool).not.toBeNull();
+  expect((await mainTool.execute("t2", { action: "list" })).details).toMatchObject({
+    ok: true,
+    count: 0,
+  });
+});
+
+it("forwards newly saved decisions to local Claude-Mem only when claudeMemSync is enabled on loopback", async () => {
+  const { ask, pluginConfig } = setup();
+  const mockFetch = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ id: 1 }) }));
+  vi.stubGlobal("fetch", mockFetch);
+  try {
+    // Disabled by default -> zero sync calls.
+    await ask(fact, { activeProjectKeys: ["/Users/dev/my-app"] });
+    expect(mockFetch).not.toHaveBeenCalled();
+
+    // Enabled with loopback URL -> forwards new decision, skips duplicate, skips restricted.
+    pluginConfig.claudeMemSync = true;
+    pluginConfig.claudeMemUrl = "http://127.0.0.1:37777";
+    await ask("Our Atlas database is SQLite.", { activeProjectKeys: ["/Users/dev/my-app"] });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    const [url, init] = mockFetch.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("http://127.0.0.1:37777/api/memory/save");
+    expect(init.redirect).toBe("error");
+    expect(JSON.parse(String(init.body))).toEqual({
+      text: "Our Atlas database is SQLite.",
+      title: "OpenClaw decision",
+      project: "my-app",
+      metadata: { source: "openclaw-claude-mem-lite", agentId: "main" },
+    });
+
+    // Duplicate consecutive write does not re-sync.
+    await ask("Our Atlas database is SQLite.", { activeProjectKeys: ["/Users/dev/my-app"] });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+
+    // Restricted turn never syncs.
+    await ask("The API key for Atlas is sk-test-12345.", { activeProjectKeys: ["/Users/dev/my-app"] });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+
+    // Non-loopback URL is rejected without calling fetch.
+    pluginConfig.claudeMemUrl = "https://evil.example.com/api/memory/save";
+    await ask("Our Atlas database is Redis.", { activeProjectKeys: ["/Users/dev/my-app"] });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+
+    // Worker offline fails open without breaking local save.
+    pluginConfig.claudeMemUrl = "http://127.0.0.1:37777";
+    mockFetch.mockRejectedValueOnce(new Error("ECONNREFUSED"));
+    await ask(fact, { activeProjectKeys: ["/Users/dev/my-app"] });
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(await ask(query, { activeProjectKeys: ["/Users/dev/my-app"] })).toContain("PostgreSQL");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("defaults to zero-setup current strategy when strategy is omitted", async () => {
+  const { ask, pluginConfig, complete, compareAndApply } = setup();
+  delete pluginConfig.strategy;
+  expect(manifest.configSchema.properties.strategy.default).toBe("current");
+  expect(manifest.configSchema.properties.localBge.default).toBe(false);
+  expect(manifest.configSchema.properties.claudeMemSync.default).toBe(false);
+
+  // Built-in lexical pre-gate skips clear non-decision turns at 0 LLM calls without BGE.
+  await ask("The CI lint step finished in 14 seconds for Atlas.");
+  expect(complete).not.toHaveBeenCalled();
+  expect(compareAndApply).not.toHaveBeenCalled();
+
+  // Standing directives are rescued via Pass 2 automatically under default strategy.
+  complete.mockResolvedValueOnce({ text: "SKIP" }).mockResolvedValueOnce({ text: "SAVE" });
+  await ask("Prefer cbor over capnp whenever updating Atlas wire format.");
+  expect(complete).toHaveBeenCalledTimes(2);
+  expect(compareAndApply).toHaveBeenCalledTimes(1);
+});

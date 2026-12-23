@@ -15,13 +15,44 @@ export function cosine(a: Vector, b: Vector) {
   return dot / Math.sqrt(aa * bb || 1);
 }
 
-// The optional lab endpoint receives only eligible, scoped text. No embedding
+const DEFAULT_BGE_URL = "http://127.0.0.1:18467/v1/embeddings";
+
+export function resolveLoopbackUrl(
+  raw: unknown,
+  defaultUrl: string,
+  defaultPath?: string,
+): string | undefined {
+  const value = typeof raw === "string" && raw.trim() ? raw.trim() : defaultUrl;
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return undefined;
+  }
+  if (parsed.protocol !== "http:") {
+    return undefined;
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (host !== "127.0.0.1" && host !== "localhost" && host !== "[::1]" && host !== "::1") {
+    return undefined;
+  }
+  if (defaultPath && (parsed.pathname === "/" || parsed.pathname === "")) {
+    parsed.pathname = defaultPath;
+  }
+  return parsed.toString();
+}
+
+// The optional loopback endpoint receives only eligible, scoped text. No embedding
 // cache survives a turn. Inference failures fall back to lexical retrieval.
-export async function embed(texts: string[], signal: AbortSignal) {
+export async function embed(texts: string[], signal: AbortSignal, bgeUrl?: string) {
+  const endpoint = resolveLoopbackUrl(bgeUrl, DEFAULT_BGE_URL, "/v1/embeddings");
+  if (!endpoint) {
+    throw new Error("Local embeddings URL must use loopback HTTP");
+  }
   const vectors: Vector[] = [];
   for (let i = 0; i < texts.length; i += 16) {
     const input = texts.slice(i, i + 16);
-    const response = await fetch("http://127.0.0.1:18467/v1/embeddings", {
+    const response = await fetch(endpoint, {
       method: "POST",
       redirect: "error",
       signal,

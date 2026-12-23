@@ -9,6 +9,7 @@ import {
   embed,
   coverage,
   versionWindow,
+  resolveLoopbackUrl,
 } from "./retrieval.js";
 const facts = [
   "Our Atlas database is PostgreSQL.",
@@ -205,4 +206,20 @@ it("strict subjectHistory ignores high-frequency prepositions and cross-sentence
   expect(
     subjectHistory(rows, "Bring back the accent tones that shipped on Harbor relay.", true),
   ).toEqual([4]);
+});
+
+it("resolveLoopbackUrl allows only loopback HTTP URLs and rejects remote or non-HTTP URLs", () => {
+  expect(
+    resolveLoopbackUrl("http://127.0.0.1:37777", "http://127.0.0.1:37701/api/memory/save", "/api/memory/save"),
+  ).toBe("http://127.0.0.1:37777/api/memory/save");
+  expect(
+    resolveLoopbackUrl("http://localhost:11434/v1/embeddings", "http://127.0.0.1:18467/v1/embeddings"),
+  ).toBe("http://localhost:11434/v1/embeddings");
+  expect(
+    resolveLoopbackUrl("http://[::1]:37777", "http://127.0.0.1:37701/api/memory/save", "/api/memory/save"),
+  ).toBe("http://[::1]:37777/api/memory/save");
+  expect(resolveLoopbackUrl("https://127.0.0.1:37777", "http://127.0.0.1:37701/api/memory/save")).toBeUndefined();
+  expect(resolveLoopbackUrl("http://192.168.1.5:37777", "http://127.0.0.1:37701/api/memory/save")).toBeUndefined();
+  expect(resolveLoopbackUrl("https://example.com/api/memory/save", "http://127.0.0.1:37701/api/memory/save")).toBeUndefined();
+  expect(resolveLoopbackUrl("not-a-url", "http://127.0.0.1:37701/api/memory/save")).toBeUndefined();
 });

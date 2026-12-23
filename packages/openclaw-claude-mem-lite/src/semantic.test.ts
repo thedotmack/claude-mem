@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { anchorFor, gateTurn, neighbors, pattern, route } from "./semantic.js";
+import { anchorFor, gateTurn, lexicalGateTurn, neighbors, pattern, route } from "./semantic.js";
 
 const vector = (i: number) => Array.from({ length: 384 }, (_, j) => Number(i === j));
 function stub() {
@@ -127,4 +127,19 @@ it("gates confident READ and SKIP turns without caching user embeddings", async 
   } finally {
     vi.unstubAllGlobals();
   }
+});
+it("lexicalGateTurn gates clear READ repairs and SKIP turns without external servers while leaving decisions ungated", () => {
+  expect(
+    lexicalGateTurn("Configure Atlas codec according to our approved choice."),
+  ).toEqual({ action: "READ", preferWrite: false });
+  expect(
+    lexicalGateTurn("Hold off on recording Atlas codec; still pending sign-off."),
+  ).toEqual({ action: "SKIP", preferWrite: false });
+  expect(
+    lexicalGateTurn("The CI lint step finished in 14 seconds for Atlas."),
+  ).toEqual({ action: "SKIP", preferWrite: false });
+  expect(lexicalGateTurn("Our Atlas database is PostgreSQL.").action).toBeUndefined();
+  expect(
+    lexicalGateTurn("Prefer cbor over capnp whenever updating Atlas."),
+  ).toEqual({ preferWrite: true });
 });
