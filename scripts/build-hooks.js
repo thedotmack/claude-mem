@@ -1465,6 +1465,7 @@ async function buildHooks() {
       'plugin/skills/mode-creator/scripts/configure-telegram.mjs',
       'plugin/skills/set-mode/SKILL.md',
       'plugin/skills/smart-explore/SKILL.md',
+      'plugin/skills/top-of-mind/SKILL.md',
       'plugin/skills/how-it-works/SKILL.md',
       'plugin/skills/how-it-works/onboarding-explainer.md',
       'plugin/hooks/hooks.json',

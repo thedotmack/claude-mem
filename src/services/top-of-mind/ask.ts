@@ -8,7 +8,7 @@
  * The system text, the question's layout, the fit threshold and the output
  * lines are the shared contract with cmem.ai, word for word.
  */
-import type { RankedTopOfMindItem } from './top-of-mind.js';
+import type { RankedTopOfMindItem, TopOfMindKind } from './top-of-mind.js';
 
 export const TOP_OF_MIND_SYSTEM_PROMPT = "You check a short list of the user's standing rules and tools against their new prompt. Reply with JSON only, in this shape: {\"matches\":[{\"id\":\"<item id>\",\"fit\":<0-100>}]}. Include an item only if it clearly applies to this prompt. For a rule, fit is how sure you are it applies. For a tool, fit is how sure you are it is the right tool for this job. If nothing applies, reply {\"matches\":[]}.";
 
@@ -84,11 +84,17 @@ export function parseTopOfMindAnswer<T extends { itemId: string }>(answer: strin
     .slice(0, TOP_OF_MIND_MAX_SHOWN);
 }
 
-/** The lines the agent sees, or '' when nothing matched. */
+/** How each kind is worded for the agent. */
+const MATCH_LINE: Record<TopOfMindKind, (text: string, fit: number) => string> = {
+  rule: text => `- Rule: ${text}`,
+  tool: (text, fit) => `- Tool (${fit}% fit): ${text}`,
+};
+
+/** The lines the agent sees, or '' when nothing matched. `Steps:` follows only an item with steps. */
 export function formatTopOfMindMatches(matches: readonly TopOfMindMatch<Pick<RankedTopOfMindItem, 'kind' | 'text' | 'skill'>>[]): string {
   if (matches.length === 0) return '';
   return ['Top of mind for this prompt:', ...matches.map(({ item, fit }) => {
-    const head = item.kind === 'rule' ? `- Rule: ${item.text}` : `- Tool (${fit}% fit): ${item.text}`;
+    const head = MATCH_LINE[item.kind](item.text, fit);
     return item.skill ? `${head} Steps: ${item.skill}` : head;
   })].join('\n');
 }

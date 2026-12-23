@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * Top of mind: the owner's standing rules and tools, kept as markers on the
- * observations where he gave them, plus the timeline of what happened to each
+ * observations where they were given, plus the timeline of what happened to each
  * (repeats, corrections, agent opens, hand-outs). Both are work_state rows in
  * the `__top_of_mind__` project (top-of-mind-lists.mjs), so they sync through
  * the existing work_state lane with no new kind, field or migration. This file
@@ -19,35 +19,32 @@ import { getWorkStateEntries, type WorkStateFields } from '../sqlite/work-state.
 import { stableDocumentId } from '../sync/CanonicalContent.js';
 import { ACT_R_DECAY } from '../reinforcement/strength.js';
 import {
+  TOP_OF_MIND_EVENTS,
   TOP_OF_MIND_EVENTS_LIST,
   TOP_OF_MIND_ITEMS_LIST,
+  TOP_OF_MIND_KINDS,
+  TOP_OF_MIND_MARK_EVENTS,
   TOP_OF_MIND_PROJECT,
+  TOP_OF_MIND_SET_BY,
+  TOP_OF_MIND_STATUSES,
 } from '../work-view/top-of-mind-lists.mjs';
 
-export { TOP_OF_MIND_EVENTS_LIST, TOP_OF_MIND_ITEMS_LIST, TOP_OF_MIND_PROJECT };
+export {
+  TOP_OF_MIND_EVENTS, TOP_OF_MIND_EVENTS_LIST, TOP_OF_MIND_ITEMS_LIST, TOP_OF_MIND_KINDS, TOP_OF_MIND_MARK_EVENTS,
+  TOP_OF_MIND_PROJECT, TOP_OF_MIND_SET_BY, TOP_OF_MIND_STATUSES,
+};
 
-/** What a marker points at: a standing rule, or the tool for a job. */
-export const TOP_OF_MIND_KINDS = ['rule', 'tool'] as const;
+/** A standing rule, or the tool for a job. */
 export type TopOfMindKind = typeof TOP_OF_MIND_KINDS[number];
-
 /** `off` takes an item out of top of mind; its observation stays searchable. */
-export const TOP_OF_MIND_STATUSES = ['on', 'off'] as const;
 export type TopOfMindStatus = typeof TOP_OF_MIND_STATUSES[number];
-
-/** Who wrote a marker. */
-export const TOP_OF_MIND_SET_BY = ['owner', 'agent', 'my-rules'] as const;
 export type TopOfMindSetBy = typeof TOP_OF_MIND_SET_BY[number];
-
 /**
- * The timeline's events. `open`: an agent opened the marked observation in
- * full. `repeat`: the owner said it again. `correction`: the owner corrected a
- * reach for it. `shown`: the per-prompt question handed it out.
+ * `open`: an agent opened the marked observation in full. `repeat`: the owner
+ * said it again. `correction`: the owner corrected a reach for it. `shown`:
+ * the per-prompt question handed it out.
  */
-export const TOP_OF_MIND_EVENTS = ['open', 'repeat', 'correction', 'shown'] as const;
 export type TopOfMindEventKind = typeof TOP_OF_MIND_EVENTS[number];
-
-/** The events an owner (or an agent on his word) can add with a mark. */
-export const TOP_OF_MIND_MARK_EVENTS = ['repeat', 'correction'] as const satisfies readonly TopOfMindEventKind[];
 
 /** How each event moves the score: +1, −1 or nothing (being shown isn't being used). */
 const EVENT_WEIGHT: Record<TopOfMindEventKind, 1 | -1 | 0> = { open: 1, repeat: 1, correction: -1, shown: 0 };
