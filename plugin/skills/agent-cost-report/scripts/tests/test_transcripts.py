@@ -106,6 +106,24 @@ class Collector(unittest.TestCase):
         self.assertEqual(r["device"], "local")
         self.assertEqual(r["cache_write_5m"], 0)
 
+    def test_codex_missing_totals_do_not_rebill_previous_usage(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "rollout-gap.jsonl")
+            with open(path, "w", encoding="utf-8") as fh:
+                for info in [
+                    dict(total_token_usage=dict(input_tokens=100, cached_input_tokens=40, output_tokens=10)),
+                    dict(last_token_usage=dict(input_tokens=50)),
+                    dict(total_token_usage=None),
+                    dict(total_token_usage={}),
+                    dict(total_token_usage=dict(input_tokens=125, cached_input_tokens=45, output_tokens=12)),
+                ]:
+                    event = dict(timestamp="2026-09-18T15:00:00Z", type="event_msg",
+                                 payload=dict(type="token_count", info=info))
+                    fh.write(json.dumps(event) + "\n")
+            rows, _ = transcripts.collect_codex(None, None, pattern=path)
+            self.assertEqual([(r["input"], r["cache_read"], r["output"]) for r in rows],
+                             [(60, 40, 10), (20, 5, 2)])
+
     def test_codex_usage_before_the_window_is_subtracted(self):
         d = os.path.join(self.tmp, "codex", "sessions", "2026", "09", "17"); os.makedirs(d, exist_ok=True); self.addCleanup(shutil.rmtree, d, ignore_errors=True)
         ev = lambda t, i, c, o: json.dumps(dict(timestamp=t, type="event_msg", payload=dict(type="token_count", info=dict(total_token_usage=dict(input_tokens=i, cached_input_tokens=c, output_tokens=o)))))
