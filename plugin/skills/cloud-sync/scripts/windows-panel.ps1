@@ -222,6 +222,7 @@ function Confirm-CloudSyncRender([bool]$foreground) {
         $display.Shown = $true
         [Console]::WriteLine('visible')
         [Console]::Out.Flush()
+        $script:startupPhase = $null
     }
 }
 
@@ -236,7 +237,12 @@ $startupPhase = 'window'
 $bounds = [Windows.Forms.Screen]::FromHandle($ownerWindow).WorkingArea
 $helper = [Windows.Interop.WindowInteropHelper]::new($window)
 $handle = $helper.EnsureHandle()
-$scale = [Windows.Interop.HwndSource]::FromHwnd($handle).CompositionTarget.TransformFromDevice.M11
+$hwndSource = [Windows.Interop.HwndSource]::FromHwnd($handle)
+$scale = if ($hwndSource -and $hwndSource.CompositionTarget) {
+    $hwndSource.CompositionTarget.TransformFromDevice.M11
+} else {
+    1.0
+}
 $availWidth = [Math]::Floor($bounds.Width * $scale - 40)
 if ($availWidth -lt 320) { return 'no_window' }
 $panelWidth = [Math]::Min(738.0, $availWidth)
@@ -250,14 +256,29 @@ $window.Height = $panelHeight
 $window.Left = $place.Left
 $window.Top = $place.Top
 
-$parentProcess = if ($ParentId) { [Diagnostics.Process]::GetProcessById($ParentId) }
+$parentProcess = $null
+if ($ParentId) {
+    try {
+        $parentProcess = [System.Diagnostics.Process]::GetProcessById($ParentId)
+    } catch {
+        return 'skip'
+    }
+}
 $timer = [Windows.Threading.DispatcherTimer]::new()
 $timer.Interval = [TimeSpan]::FromMilliseconds(125)
 $timer.Add_Tick({
     [uint32]$currentOwner = 0
     [void][CloudSyncWindow]::GetWindowThreadProcessId($ownerWindow, [ref]$currentOwner)
     $front = [CloudSyncWindow]::GetForegroundWindow()
-    $exists = $currentOwner -eq $ownerId -and (!$parentProcess -or !$parentProcess.HasExited)
+    $parentAlive = $true
+    if ($parentProcess) {
+        try {
+            $parentAlive = !$parentProcess.HasExited
+        } catch {
+            $parentAlive = $false
+        }
+    }
+    $exists = $currentOwner -eq $ownerId -and $parentAlive
     $foreground = $front -eq $ownerWindow -or ($window.IsVisible -and $front -eq $handle)
     Update-CloudSyncWindow ($exists -and ($display.Shown -or $foreground)) $foreground
 })
@@ -272,7 +293,6 @@ $window.Add_ContentRendered({
     $front = [CloudSyncWindow]::GetForegroundWindow()
     Confirm-CloudSyncRender ($front -eq $ownerWindow -or $front -eq $handle)
 })
-$startupPhase = $null
 $window.Show()
 $timer.Start()
 [Windows.Threading.Dispatcher]::PushFrame($loop)

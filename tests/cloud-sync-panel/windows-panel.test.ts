@@ -190,6 +190,49 @@ test('PowerShell script encodes exact Track 1 & Track 2 copy, UTC date formattin
   }
 });
 
+test('PowerShell script hardens startupPhase clearing, parent process lookup/tick, and CompositionTarget null guard', () => {
+  // 1. $startupPhase = 'window' stays active across Show()/Start()/PushFrame() and is cleared
+  // ONLY inside Confirm-CloudSyncRender after 'visible' is flushed.
+  const confirmMatch = ps1.match(/function Confirm-CloudSyncRender\b[\s\S]*?\n\}/);
+  expect(confirmMatch).not.toBeNull();
+  const confirmBody = confirmMatch![0];
+  const visibleIdx = confirmBody.indexOf("[Console]::WriteLine('visible')");
+  const flushIdx = confirmBody.indexOf('[Console]::Out.Flush()');
+  const clearMatch = confirmBody.match(/\$(?:script:)?startupPhase\s*=\s*\$null/);
+  expect(visibleIdx).toBeGreaterThan(-1);
+  expect(flushIdx).toBeGreaterThan(visibleIdx);
+  expect(clearMatch).not.toBeNull();
+  expect(clearMatch!.index!).toBeGreaterThan(flushIdx);
+
+  // Nowhere else in the script may clear $startupPhase (in particular, never before $window.Show()).
+  const allClears = ps1.match(/\$(?:script:)?startupPhase\s*=\s*\$null/g) ?? [];
+  expect(allClears).toHaveLength(1);
+  const windowPhaseIdx = ps1.indexOf("$startupPhase = 'window'");
+  const showIdx = ps1.indexOf('$window.Show()', windowPhaseIdx);
+  const pushFrameIdx = ps1.indexOf('[Windows.Threading.Dispatcher]::PushFrame($loop)', windowPhaseIdx);
+  expect(windowPhaseIdx).toBeGreaterThan(-1);
+  expect(showIdx).toBeGreaterThan(windowPhaseIdx);
+  expect(pushFrameIdx).toBeGreaterThan(showIdx);
+  expect(ps1.slice(windowPhaseIdx, pushFrameIdx)).not.toMatch(/startupPhase\s*=\s*\$null/);
+
+  // 2. GetProcessById and HasExited are wrapped in try/catch so exited/denied parent closes cleanly with skip/0.
+  expect(ps1).toMatch(
+    /try\s*\{[\s\S]*?\[System\.Diagnostics\.Process\]::GetProcessById\(\$ParentId\)[\s\S]*?\}\s*catch\s*\{[\s\S]*?return\s+'skip'[\s\S]*?\}/
+  );
+  const tickMatch = ps1.match(/\$timer\.Add_Tick\(\{[\s\S]*?\n\}\)/);
+  expect(tickMatch).not.toBeNull();
+  const tickBody = tickMatch![0];
+  expect(tickBody).toMatch(
+    /try\s*\{[\s\S]*?\$parentProcess\.HasExited[\s\S]*?\}\s*catch\s*\{[\s\S]*?\$parentAlive\s*=\s*\$false[\s\S]*?\}/
+  );
+
+  // 3. HwndSource.FromHwnd($handle) and .CompositionTarget are null-guarded with 1.0 fallback.
+  expect(ps1).not.toContain('FromHwnd($handle).CompositionTarget.TransformFromDevice');
+  expect(ps1).toMatch(/\$hwndSource\s*=\s*\[Windows\.Interop\.HwndSource\]::FromHwnd\(\$handle\)/);
+  expect(ps1).toMatch(/\$hwndSource\s*-and\s*\$hwndSource\.CompositionTarget/);
+  expect(ps1).toMatch(/else\s*\{\s*1\.0\s*\}/);
+});
+
 test.skipIf(process.platform !== 'win32')('Windows PowerShell executes -CheckLayout, -ConfirmStart rejection, DPI math, and owner checks', () => {
   const ps = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 
