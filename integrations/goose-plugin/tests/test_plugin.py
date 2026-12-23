@@ -296,7 +296,8 @@ class TestHookBridgeWorkerForwarding(unittest.TestCase):
         # Goose writes raw UTF-8, and Python on Windows opens stdin as cp1252. PYTHONIOENCODING gives
         # stdin that code page on every platform.
         env = {**os.environ, "CLAUDE_MEM_WORKER_URL": self.worker_url, "PYTHONUTF8": "0", "PYTHONIOENCODING": "cp1252"}
-        env.pop("CLAUDE_MEM_LOCAL_API_TOKEN", None)
+        for name in ("GOOSE_MOIM_MESSAGE_FILE", "CLAUDE_MEM_TOM_FILE", "CLAUDE_MEM_LOCAL_API_TOKEN"):
+            env.pop(name, None)
         # cp1252 has no character for the last byte of a closing curly quote, so that one failed outright.
         for message in ("rename the café page", "the \u201cquoted\u201d title", "日本語のメモ 🚀"):
             RecordingHandler.requests = []
