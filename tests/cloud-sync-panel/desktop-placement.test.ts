@@ -19,8 +19,9 @@ const {
   shortcut,
   fallbackCardHeight,
   bulletRestText,
+  preventPriceSlashBreak,
 } = runInNewContext(
-  source + '\n;({placement,composerRow,hostFrame,ownerState,parsePayload,shortcut,fallbackCardHeight,bulletRestText})',
+  source + '\n;({placement,composerRow,hostFrame,ownerState,parsePayload,shortcut,fallbackCardHeight,bulletRestText,preventPriceSlashBreak})',
   { ObjC: { import() {}, bindFunction() {} }, $: { AXIsProcessTrusted: () => false } },
 );
 
@@ -33,7 +34,7 @@ const track1Payload = {
   track: 'billing',
   headerArm: 'H1',
   ctaArm: 'keep_syncing',
-  headline: 'Turn 4,210 local memories into one brain across every AI.',
+  headline: 'Turn 4,210 memories into one brain across every AI.',
   bullets: [
     { bold: 'Stop re-teaching every AI how you think', rest: ' — your rules, style, and preferences follow you automatically' },
     { bold: 'One searchable timeline across all your agents', rest: ' — review every decision and fix in Work View from any browser or phone' },
@@ -142,6 +143,11 @@ test('bulletRestText normalizes leading em-dash so bullets never render double e
   for (const width of [320, 520, 738]) {
     expect(fallbackCardHeight(width, track1Payload)).toBe(fallbackCardHeight(width, bareRestPayload));
   }
+});
+
+test('preventPriceSlashBreak keeps $12/mo together across line wraps', () => {
+  expect(preventPriceSlashBreak('$0 today ($12/mo after) in ')).toBe('$0 today ($12\u2060/\u2060mo after) in ');
+  expect(preventPriceSlashBreak('No price here')).toBe('No price here');
 });
 
 test('supports windowed composers on displays above and left of the main monitor', () => {

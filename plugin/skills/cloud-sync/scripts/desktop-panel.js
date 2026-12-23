@@ -110,6 +110,10 @@ function bulletRestText(rest) {
   return stripped ? ' — ' + stripped : '';
 }
 
+function preventPriceSlashBreak(text) {
+  return String(text || '').replace(/\$(\d+)\/mo\b/g, '$$$1\u2060/\u2060mo');
+}
+
 function fallbackCardHeight(width, payload) {
   const wide = width >= 680;
   const padX = wide ? 20 : 16;
@@ -343,10 +347,11 @@ function run(args) {
     { text: bulletRestText(b.rest), font: font(13, 'regular'), color: cBody },
   ], 18.7));
 
-  const footerRuns = [{ text: payload.footerPrefix, font: font(12, 'regular'), color: cFooter }];
+  const footerPrefix = preventPriceSlashBreak(payload.footerPrefix);
+  const footerRuns = [{ text: footerPrefix, font: font(12, 'regular'), color: cFooter }];
   let billingRange = null;
   if (payload.billingLinkLabel) {
-    billingRange = { start: payload.footerPrefix.length, length: payload.billingLinkLabel.length };
+    billingRange = { start: footerPrefix.length, length: payload.billingLinkLabel.length };
     footerRuns.push({ text: payload.billingLinkLabel, font: font(12, 'regular'), color: cBilling, underline: true });
   }
   if (payload.footerSuffix) {
