@@ -10,7 +10,7 @@ import { reduceWorkState } from '../../../src/services/work-view/work-state-redu
 import { publishSharedRecords, readSharedRecords } from '../../../src/services/work-view/shared-record-store.mjs';
 import { applySharedProjection, buildSharedProjectionUpdates, isSharedProjectionValue } from '../../../src/services/work-view/shared-projection.mjs';
 
-const NOW = Date.now();
+const NOW = Math.floor(Date.now() / 1000) * 1000;
 const CONTENT = 'same-content-id';
 const AGENT = 'same-agent-id';
 const databases: Database[] = [];
@@ -78,6 +78,21 @@ function view(source: SessionStore, replica: boolean) {
 
 for (const replica of [false, true]) {
   const location = replica ? 'canonical replica' : 'native reader';
+  test(`${location}: a tool call recorded in seconds resumes a subagent after a millisecond return`, () => {
+    const source = fixture(false, 'claude');
+    source.db.run("UPDATE tool_uses SET created_at_epoch = ? WHERE tool_name = 'Read'", [NOW / 1000]);
+    const claude = view(source, replica).agents.find((agent: any) => agent.platformSource === 'claude' && agent.agentId === AGENT);
+    expect(claude.presence.status).not.toBe('finished');
+  });
+
+  test(`${location}: a foreground return recorded in seconds finishes earlier work`, () => {
+    const source = fixture(false);
+    source.db.run("UPDATE tool_uses SET created_at_epoch = ? WHERE tool_name = 'Agent'", [NOW / 1000]);
+    const claude = view(source, replica).agents.find((agent: any) => agent.platformSource === 'claude' && agent.agentId === AGENT);
+    expect(claude.presence.status).toBe('finished');
+    expect(claude.presence.finishedAt).toBe(new Date(NOW).toISOString());
+  });
+
   test(`${location}: another platform's returned launch does not finish a Claude subagent`, () => {
     const result = view(fixture(true), replica);
     const claude = result.agents.find((agent: any) => agent.platformSource === 'claude' && agent.agentId === AGENT);
