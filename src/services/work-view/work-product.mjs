@@ -183,9 +183,10 @@ function commitSubjects(command) {
     // "..." match below would stop at the first one.
     const substituted = matchArgument(/\s(?:-[a-zA-Z]*m\s+|--message(?:=|\s+))"\$\(\s*cat\s+<<-?\s*['"]?\w+['"]?[^\n]*\n([^\n]*)/);
     if (substituted) return short(substituted[1]);
-    const inline = matchArgument(/\s(?:-[a-zA-Z]*m\s+|--message(?:=|\s+))(?:"((?:[^"\\]|\\.)*)"|'([^']*)')/);
+    // Git also takes the value attached (`-m"…"`, `-mwip`) and a single word needs no quotes.
+    const inline = matchArgument(/\s(?:-[a-ln-zA-Z]*m\s*|--message(?:=|\s+))(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|([^\s"'\\;&|()<>-][^\s"'\\;&|()<>]*))/);
     const heredoc = matchArgument(/\s-F\s+-\s*<<-?\s*['"]?\w+['"]?\n([^\n]*)/);
-    const text = inline ? inline[1]?.replace(BASH_DOUBLE_QUOTE_ESCAPE, '$1') ?? inline[2] : heredoc?.[1];
+    const text = inline ? inline[1]?.replace(BASH_DOUBLE_QUOTE_ESCAPE, '$1') ?? inline[2] ?? inline[3] : heredoc?.[1];
     return short(text?.split('\n')[0]);
   });
 }
