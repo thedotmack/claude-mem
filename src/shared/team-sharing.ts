@@ -24,6 +24,22 @@ export interface TeamSharingFolder {
   label: string;
 }
 
+/** Whether claude-mem adds context by itself in one folder (shared/folder-context.ts). */
+export interface FolderContextAnswer {
+  /** Keep CLAUDE.md files of recent work in its subfolders. */
+  files: boolean;
+  /** Start its sessions with the team brief. */
+  brief: boolean;
+}
+
+/** The context answers so far, by folder key. Folders not listed have the defaults: brief on, files off. */
+export interface TeamSharingContext {
+  /** CLAUDE_MEM_FOLDER_CLAUDEMD_ENABLED: every folder keeps CLAUDE.md files, whatever is answered here. */
+  folderFilesEverywhere: boolean;
+  folderFiles: string[];
+  briefLeftOut: string[];
+}
+
 export type TeamSharing =
   | { configured: false }
   | {
@@ -35,6 +51,8 @@ export type TeamSharing =
     projects: string[] | null;
     folders: TeamSharingFolder[];
     apps: TeamSharingApp[];
+    /** Absent from a worker that predates the context questions. */
+    context?: TeamSharingContext;
   };
 
 export interface TeamSharingChange {
@@ -42,6 +60,8 @@ export interface TeamSharingChange {
   projects: string[] | null;
   /** App key to included. Left out: the app choices stay as they are. */
   apps?: Record<string, boolean>;
+  /** Folder key to its context answer. Left out, or a folder not listed: its context stays as it is. */
+  context?: Record<string, FolderContextAnswer>;
 }
 
 /** My Work's sharing page (WORK_VIEW_SECTIONS). */

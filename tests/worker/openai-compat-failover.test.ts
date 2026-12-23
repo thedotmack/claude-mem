@@ -58,7 +58,7 @@ describe('openai-compat-failover', () => {
       for (const host of ['10.example.com', '192.168.example.com', '172.16.example.com', '10.0.0.5.example.com']) {
         expect(resolveFallback(`https://${host}/v1`)).toBeNull();
       }
-      for (const host of ['10.0.0.5', '192.168.1.10', '172.31.255.1', 'gpu-box.local']) {
+      for (const host of ['10.0.0.5', '192.168.1.10', '172.31.255.1', 'gpu-box.local', 'ollama', 'host.docker.internal', '100.101.102.103']) {
         expect(resolveFallback(`http://${host}:8000/v1`)).toMatchObject({ requiresApiKey: false, model: 'iceman' });
       }
     }

@@ -1,7 +1,8 @@
 // TeamBrain sharing (`?view=teambrain`), reached from Workspace, from `claude-mem teambrain join` and from the line that
 // asks about a new app: which of this computer's folders a team gets, and which connected apps are part of them. It
 // shows every connected app with the chosen folders it was used in, so the person sees what is in the folder before they
-// share it. Every app starts not included. Nothing changes until Save.
+// share it. Every app starts not included. For each shared folder it also asks whether claude-mem adds context there by
+// itself: the team brief at session start, and CLAUDE.md files of recent work. Nothing changes until Save.
 import { useEffect, useId, useState, type ReactNode } from 'react'
 import { Alert, AlertAction, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -15,10 +16,10 @@ import { Panel } from '@/components/panel'
 import { interpolate, useI18n } from '@/lib/i18n'
 import { isServedFromCloud } from '@/live/served-from'
 import {
-  appsByUse, changeOf, chosenFoldersOf, draftOf, readTeamSharing, saveTeamSharing, type JoinedSharing, type SharingDraft,
+  appsByUse, changeOf, chosenFoldersOf, draftOf, readTeamSharing, saveTeamSharing, sharedFoldersOf, type JoinedSharing, type SharingDraft,
 } from '@/live/team-sharing'
 import { useStore } from '@/store'
-import type { TeamSharing, TeamSharingApp } from '../../../../shared/team-sharing.ts'
+import type { FolderContextAnswer, TeamSharing, TeamSharingApp } from '../../../../shared/team-sharing.ts'
 
 const JOIN_COMMAND = 'npx claude-mem teambrain join <invite-link>'
 /** Folders drawn before "Show all": the shared ones come first, then the most recent. */
@@ -91,6 +92,7 @@ function SharingForm({ sharing, onSaved }: { sharing: JoinedSharing; onSaved: (s
         </Alert>
       )}
       <Folders sharing={sharing} draft={draft} onChange={change} />
+      <FolderContext sharing={sharing} draft={draft} onChange={(key, answer) => change({ context: new Map(draft.context).set(key, answer) })} />
       <Apps sharing={sharing} draft={draft} onChange={(key, included) => change({ apps: new Map(draft.apps).set(key, included) })} />
       <div className="flex flex-wrap items-center gap-4">
         <Button onClick={submit} disabled={save.state === 'saving'}>
@@ -152,6 +154,49 @@ function Folders({ sharing, draft, onChange }: { sharing: JoinedSharing; draft: 
       {!draft.allFolders && shown.length < ordered.length && (
         <Button variant="link" size="sm" className="mt-2 px-0" onClick={() => setShowAll(true)}>
           {interpolate(t('Show all {count} folders'), { count: ordered.length })}
+        </Button>
+      )}
+    </Panel>
+  )
+}
+
+/** Whether claude-mem adds context by itself in each folder the team gets. */
+function FolderContext({ sharing, draft, onChange }: {
+  sharing: JoinedSharing; draft: SharingDraft; onChange: (key: string, answer: FolderContextAnswer) => void
+}) {
+  const { t } = useI18n()
+  const [showAll, setShowAll] = useState(false)
+  const folders = sharedFoldersOf(sharing, draft)
+  if (!sharing.context || folders.length === 0) return null
+  const everywhere = sharing.context.folderFilesEverywhere
+  const shown = showAll ? folders : folders.slice(0, FOLDERS_SHOWN)
+  return (
+    <Panel title={t('Context added automatically')}>
+      <p className="mb-2 text-sm text-muted-foreground">
+        {t('For each folder you share, choose whether its agent sessions start with the team brief, and whether claude-mem keeps a CLAUDE.md of recent work in its subfolders. These choices apply to this computer only.')}
+      </p>
+      {everywhere && <p className="mb-2 text-sm text-muted-foreground">{t('CLAUDE.md files are on for every folder in your settings.')}</p>}
+      {shown.map(({ key, label }) => {
+        const answer = draft.context.get(key) ?? { files: false, brief: true }
+        return (
+          <div key={key} className="flex min-h-14 flex-wrap items-center gap-x-6 gap-y-2 border-b border-border py-3 last:border-b-0">
+            <span className="min-w-0 flex-1 break-words">{label}</span>
+            <Label className="flex items-center gap-2 font-normal">
+              {t('Team brief')}
+              <Switch aria-label={interpolate(t('Start sessions in {folder} with the team brief'), { folder: label })}
+                checked={answer.brief} onCheckedChange={(brief) => onChange(key, { ...answer, brief })} />
+            </Label>
+            <Label className="flex items-center gap-2 font-normal">
+              {t('CLAUDE.md files')}
+              <Switch aria-label={interpolate(t('Keep CLAUDE.md files of recent work in {folder}'), { folder: label })}
+                checked={everywhere || answer.files} disabled={everywhere} onCheckedChange={(files) => onChange(key, { ...answer, files })} />
+            </Label>
+          </div>
+        )
+      })}
+      {shown.length < folders.length && (
+        <Button variant="link" size="sm" className="mt-2 px-0" onClick={() => setShowAll(true)}>
+          {interpolate(t('Show all {count} folders'), { count: folders.length })}
         </Button>
       )}
     </Panel>

@@ -222,6 +222,28 @@ describe('ResponseProcessor', () => {
     } as ActiveSession;
   }
 
+  describe('folder CLAUDE.md files', () => {
+    const read = '<observation><type>discovery</type><title>Read</title><narrative>Result</narrative>'
+      + '<files_read><file>src/app/main.ts</file></files_read></observation>';
+    const processIn = (project: string) => {
+      claimedMessages = [{ type: 'observation', tool_name: 'Read', tool_input: { file_path: 'src/app/main.ts' } }];
+      return processAgentResponse(read, createMockSession({ project }), mockDbManager, mockSessionManager, mockWorker, 100, null, 'TestAgent');
+    };
+
+    it('keeps them for a folder chosen when joining a TeamBrain, with the switch for every folder off', async () => {
+      extraMockSettings = { CLAUDE_MEM_FOLDER_MD_PROJECTS: '["test-project"]' };
+      await processIn('test-project');
+      expect(mockUpdateFolderClaudeMdFiles).toHaveBeenCalledTimes(1);
+      expect(mockUpdateFolderClaudeMdFiles.mock.calls[0]?.slice(0, 2)).toEqual([['src/app/main.ts'], 'test-project']);
+    });
+
+    it('keeps none for a folder that was not chosen', async () => {
+      extraMockSettings = { CLAUDE_MEM_FOLDER_MD_PROJECTS: '["test-project"]' };
+      await processIn('other-project');
+      expect(mockUpdateFolderClaudeMdFiles).not.toHaveBeenCalled();
+    });
+  });
+
   it('commits a real claimed tool identity with its stored observation', async () => {
     const store = new SessionStore(':memory:');
     const sessionDbId = store.createSDKSession('content-session-123', 'test-project', 'prompt', undefined, 'codex');

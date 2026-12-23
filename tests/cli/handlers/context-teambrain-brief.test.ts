@@ -154,6 +154,20 @@ describe('SessionStart TeamBrain brief', () => {
     ]);
   });
 
+  it('asks for no brief in a folder chosen to start without it, and still shows no TeamBrain promotion there', async () => {
+    settings = { ...joined(), CLAUDE_MEM_TEAMBRAIN_BRIEF_EXCLUDE: '["repo-project"]', CLAUDE_MEM_CONTEXT_SHOW_TERMINAL_OUTPUT: 'true' };
+    const result = await sessionStart({ platform: 'claude-code', sessionSource: 'startup' });
+    expect(teamBrain.requestsTo('/api/teambrain/brief')).toHaveLength(0);
+    expect(result.hookSpecificOutput?.additionalContext).toBe('context from worker');
+    expect(result.systemMessage ?? '').not.toContain(TEAMBRAIN_DISCOVERY_LINE);
+  });
+
+  it('still adds the brief in a folder that was not left out', async () => {
+    settings = { ...joined(), CLAUDE_MEM_TEAMBRAIN_BRIEF_EXCLUDE: '["other-project"]' };
+    await sessionStart();
+    expect(teamBrain.requestsTo('/api/teambrain/brief')).toHaveLength(1);
+  });
+
   it('asks nothing on a Claude resume, which restores the conversation as it was', async () => {
     settings = joined();
     await sessionStart({ platform: 'claude-code', sessionSource: 'resume' });

@@ -593,6 +593,80 @@ describe('npx claude-mem teambrain status, share, backfill, leave, start', () =>
     expect(output).toContain('Connected apps included: Linear. Left out: Slack.');
   }, 30_000);
 
+  /** `teambrain share` in a real terminal: answers each question once its words show. */
+  async function shareInTerminal(settings: Record<string, string>, answers: Array<[question: string, keys: string]>, until: string) {
+    dataDir = mkdtempSync(join(tmpdir(), 'claude-mem-teambrain-cli-'));
+    homeDir = mkdtempSync(join(tmpdir(), 'claude-mem-teambrain-home-'));
+    tempDirs.push(dataDir, homeDir);
+    writeFileSync(settingsPath(), JSON.stringify(settings));
+    const env: Record<string, string | undefined> = { ...process.env, HOME: homeDir, CLAUDE_MEM_DATA_DIR: dataDir, CMEM_PRO_ORIGIN: server.origin,
+      CLAUDE_MEM_WORKER_PORT: String(server.port), CLAUDE_MEM_WORKER_HOST: '127.0.0.1', CLAUDE_MEM_TELEMETRY: '0', DO_NOT_TRACK: '1', TERM: 'xterm' };
+    for (const key of ['CI', 'CLAUDE_MEM_TEAMBRAIN_URL', 'CLAUDE_MEM_TEAMBRAIN_TEAM_ID', 'CLAUDE_MEM_CLOUD_SYNC_TOKEN', 'CLAUDE_MEM_CLOUD_SYNC_USER_ID']) delete env[key];
+    let screen = '';
+    const child = Bun.spawn([process.execPath, cliEntry, 'teambrain', 'share'], { cwd: repoRoot, env,
+      terminal: { cols: 240, rows: 60, data: (_terminal, bytes) => { screen += new TextDecoder().decode(bytes); } } });
+    const plain = () => screen.replace(ANSI_ESCAPE, '');
+    for (const [question, keys] of answers) {
+      for (let n = 0; n < 200 && !plain().includes(question); n++) await Bun.sleep(50);
+      for (const key of keys) { child.terminal!.write(key); await Bun.sleep(80); }
+    }
+    for (let n = 0; n < 200 && !plain().includes(until); n++) await Bun.sleep(50);
+    await Bun.sleep(200);
+    child.kill();
+    await child.exited;
+    return plain();
+  }
+
+  it.skipIf(process.platform === 'win32')('asks, for each folder it shares, whether its sessions start with the brief and whether it gets folder context, and saves both', async () => {
+    server.state.sharing = { body: SHARING };
+    server.state.teams = [{ ...MOCK_TEAM, broadcasting: true, projects: ['proj-a'] }];
+    const screen = await shareInTerminal(joinedSettings(), [
+      ['Share which projects', '\r'],
+      ['with the Acme Eng brief?', ' \r'],
+      ['Add context to these folders automatically?', ' \r'],
+      ['connected apps were used', '\r'],
+    ], 'CLAUDE.md files of recent work in proj-a');
+    expect(screen).toContain('Sessions in these folders start without the Acme Eng brief.');
+    expect(screen).toContain('claude-mem keeps CLAUDE.md files of recent work in proj-a.');
+    expect(saved()).toEqual([{ teamId: MOCK_TEAM.id, projects: ['proj-a'], apps: { linear: true, slack: false } }]);
+    const settings = readSettingsFile();
+    expect(JSON.parse(settings.CLAUDE_MEM_FOLDER_MD_PROJECTS)).toEqual(['proj-a']);
+    expect(JSON.parse(settings.CLAUDE_MEM_TEAMBRAIN_BRIEF_EXCLUDE)).toEqual(['proj-a']);
+    expect(settings.CLAUDE_MEM_TEAMBRAIN_TEAM_ID).toBe(MOCK_TEAM.id);
+  }, 60_000);
+
+  it.skipIf(process.platform === 'win32')('shares nothing and saves no context when the context question is cancelled', async () => {
+    server.state.sharing = { body: SHARING };
+    server.state.teams = [{ ...MOCK_TEAM, broadcasting: true, projects: ['proj-a'] }];
+    const screen = await shareInTerminal(joinedSettings(), [
+      ['Share which projects', '\r'],
+      ['with the Acme Eng brief?', '\x03'],
+    ], 'Nothing changed.');
+    expect(screen).toContain('Nothing changed.');
+    expect(saved()).toEqual([]);
+    expect(readSettingsFile().CLAUDE_MEM_TEAMBRAIN_BRIEF_EXCLUDE).toBeUndefined();
+  }, 60_000);
+
+  it.skipIf(process.platform === 'win32')('says CLAUDE.md files stay on everywhere while the global switch is on', async () => {
+    server.state.sharing = { body: SHARING };
+    server.state.teams = [{ ...MOCK_TEAM, broadcasting: true, projects: ['proj-a'] }];
+    const screen = await shareInTerminal({ ...joinedSettings(), CLAUDE_MEM_FOLDER_CLAUDEMD_ENABLED: 'true' }, [
+      ['Share which projects', '\r'],
+      ['with the Acme Eng brief?', '\r'],
+      ['connected apps were used', '\r'],
+    ], 'claude-mem keeps CLAUDE.md files of recent work in every folder.');
+    expect(screen).toContain('claude-mem keeps CLAUDE.md files of recent work in every folder.');
+    expect(screen).not.toContain('claude-mem adds no CLAUDE.md files');
+    expect(JSON.parse(readSettingsFile().CLAUDE_MEM_FOLDER_MD_PROJECTS)).toEqual([]);
+  }, 60_000);
+
+  it('status names the folders whose context differs from the defaults', async () => {
+    const { output } = await runCli(['teambrain', 'status'], {
+      ...joinedSettings(), CLAUDE_MEM_TEAMBRAIN_BRIEF_EXCLUDE: '["proj-b"]', CLAUDE_MEM_FOLDER_MD_PROJECTS: '["proj-a"]',
+    });
+    expect(output).toContain('Context: sessions in proj-b start without the team brief; CLAUDE.md files of recent work in proj-a.');
+  }, 30_000);
+
   it('share without a terminal needs a flag', async () => {
     const { exitCode, output } = await runCli(['teambrain', 'share'], joinedSettings());
     expect(exitCode).toBe(1);
