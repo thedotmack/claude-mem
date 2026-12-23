@@ -28,7 +28,7 @@ import { mcpAppFromTool } from '../../shared/mcp-app.js';
 import { readTeamApps, teamAppHold } from '../../shared/team-apps.js';
 import { teamBrainConnection } from '../../shared/teambrain.js';
 import { mcpNames } from '../teambrain/team-app-gate.js';
-import { asMs } from '../telemetry/common.js';
+import { asMs, MILLIS_EPOCH_FLOOR } from '../telemetry/common.js';
 import { isExplicitMemoryWrite, isRecursiveMemoryTool } from '../../shared/memory-retrieval-tools.js';
 import { LIVE_OBSERVER_MAX_AGE_MS } from '../../shared/observer-work-policy.js';
 import { normalizePlatformSource, DEFAULT_PLATFORM_SOURCE } from '../../shared/platform-source.js';
@@ -438,8 +438,9 @@ export function summarizeObserverGaps(
     params.push(query.project);
   }
   if (query.sinceEpochMs !== undefined) {
-    clauses.push(`${asMs('created_at_epoch')} >= ?`);
-    params.push(query.sinceEpochMs);
+    // One range per unit, not asMs(): this can read every session, and a bare column keeps the epoch index usable.
+    clauses.push(`(created_at_epoch >= ? OR (created_at_epoch < ${MILLIS_EPOCH_FLOOR} AND created_at_epoch >= ?))`);
+    params.push(query.sinceEpochMs, query.sinceEpochMs / 1000);
   }
 
   const sessionRows = db

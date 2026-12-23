@@ -151,7 +151,11 @@ describe('observer-coverage', () => {
       save('seconds-only', 'sess-newest', (since + 4 * day) / 1000);
       const settings = SettingsDefaultsManager.getAllDefaults();
       const gaps = inspectSessionObserverCoverage(store.db, settings, { platformSource: 'claude-code', contentSessionId: 'sess-newer' }).gaps;
+      // The bound includes a seconds row's own instant and nothing after it.
+      const newest = since + 4 * day;
+      const sessionsSince = [newest, newest + 1].map(sinceEpochMs => summarizeObserverGaps(store.db, settings, { sinceEpochMs }).sessions.map(s => s.contentSessionId));
       store.close();
+      expect(sessionsSince).toEqual([['sess-newest'], []]);
       expect(gaps.map(gap => [gap.toolUseId, gap.createdAtEpoch])).toEqual([
         ['seconds-before', since - day], ['ms-middle', since + 2 * day], ['seconds-last', since + 3 * day],
       ]);
