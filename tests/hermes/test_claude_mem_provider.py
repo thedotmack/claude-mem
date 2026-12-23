@@ -725,6 +725,20 @@ class CheckoutProjectTest(unittest.TestCase):
         os.makedirs(plain)
         self.assertEqual(client_module.checkout_project(plain), "notes")
 
+    def test_a_non_ascii_checkout_keeps_its_name_whatever_the_locale(self):
+        import subprocess
+        root = tempfile.mkdtemp(prefix="hermes-keys-")
+        self.addCleanup(remove_tree, root)
+        inside = os.path.join(root, "проект", "src")
+        os.makedirs(inside)
+        self.git("init", "-q", os.path.dirname(inside))
+        # Windows Python decodes with its code page there already; the C locale does the same elsewhere.
+        env = {**os.environ, "LC_ALL": "C", "PYTHONCOERCECLOCALE": "0", "PYTHONUTF8": "0"}
+        code = "import client, os; print(ascii(client.checkout_project(os.getcwd())))"
+        found = subprocess.run([sys.executable, "-B", "-c", code], cwd=inside, text=True, capture_output=True,
+                               env={**env, "PYTHONPATH": os.path.join(REPO, "hermes", "claude-mem")})
+        self.assertEqual(found.stdout.strip(), ascii("проект"), found.stderr)
+
     def test_a_cache_entry_expires_at_its_original_deadline(self):
         client_module._PROJECT_KEYS.clear()
         ttl = client_module._PROJECT_KEY_TTL_S
