@@ -259,6 +259,28 @@ function endsInsideShellBlock(text) {
   return depth > 0;
 }
 
+// `bash -lc "…"`, `ssh host '…'`, `bash <<EOF`: the text is itself run by a shell.
+const RUNS_TEXT = /(?:^|[\s/\\(|])(?:eval|(?:ba|z|da|k|s)?sh|pwsh|powershell|cmd)(?:\.exe)?(?:\s|$)|\s-c\s+$/i;
+
+/** Whether the command at an index is only text: quoted, in a comment, or in a heredoc body. */
+function isWrittenText(command, index) {
+  for (const { 0: span, 2: heredoc, index: start } of command.matchAll(SHELL_BLOCK_WORD)) {
+    if (start > index) return false;
+    // The rest of a heredoc's first line is still shell.
+    const bodyAt = heredoc ? start + span.indexOf('\n') : start;
+    if (index < bodyAt || index >= start + span.length || !(heredoc || /^["'#]/.test(span))) continue;
+    if (span[0] === '"') {
+      const inside = command.slice(start, index + 1), substitution = inside.lastIndexOf('$(');
+      if (substitution !== -1 && !inside.slice(substitution).includes(')')) {
+        const from = start + substitution + 1;
+        return isWrittenText(command.slice(from, start + span.length - 1), index - from);
+      }
+    }
+    return span[0] === '#' || !RUNS_TEXT.test(command.slice(0, bodyAt).split(/[;&\n]/).at(-1));
+  }
+  return false;
+}
+
 // The remote and destination branches named in each `git push` command.
 function pushTargets(command) {
   const word = String.raw`(?:[^\s"'<>;&|()]+|"[^"]*"|'[^']*')+`;
@@ -271,6 +293,7 @@ function pushTargets(command) {
     const before = command.slice(0, start + 1);
     const through = command.slice(0, start + push.length);
     const inBlock = before.split('{').length > before.split('}').length || endsInsideShellBlock(through);
+    const written = isWrittenText(command, start);
     const shellTokens = args.match(new RegExp(`${redirection}|${word}`, 'g')) ?? [];
     const tokens = [];
     for (let index = 0; index < shellTokens.length; index++) {
@@ -322,7 +345,7 @@ function pushTargets(command) {
       ref && ref !== 'HEAD' && (!ref.startsWith('refs/') || ref.startsWith('refs/heads/')) ? ref.replace(/^refs\/heads\//, '') : null);
     const deletesOrTags = deleting || tags || destinations.some(ref => ref.startsWith('refs/tags/'));
     // Git lets a positional repository override --repo, otherwise --repo wins.
-    return { repo: githubRepo(remote ?? repoOption), branches, dryRun, deletesOrTags, inBlock };
+    return { repo: githubRepo(remote ?? repoOption), branches, dryRun, deletesOrTags, inBlock, written };
   });
 }
 
@@ -367,8 +390,8 @@ function pushesFrom(command, response, out) {
       if (!target?.deletesOrTags || target.branches.includes(branch) || line.includes('[new branch]')) add(branch, ref[1]);
     }
   }
-  // Without output, a block that was skipped looks like a quiet push.
-  const branch = recorded ?? (target?.inBlock ? undefined : target?.branches.find(Boolean));
+  // Without output, a skipped block or a push that is only quoted looks like a quiet push.
+  const branch = recorded ?? (target?.inBlock || target?.written ? undefined : target?.branches.find(Boolean));
   // A call the host marked failed made only what its output confirms, so its
   // arguments alone never name a pushed branch.
   const failed = response?.isError === true || response?.is_error === true;

@@ -155,6 +155,31 @@ test('a push inside a shell block that printed nothing is not credited', () => {
   expect(pushed('git commit -qm "fix login\n\ndo not cache the token" && git push -q origin fix/login')).toEqual(['fix/login']);
 });
 
+test('a push that is only written down is not credited', () => {
+  const pushed = (command: string, stdout = '') => productsFromToolUse({
+    id: 1, tool_name: 'Bash', tool_input: JSON.stringify({ command }), tool_response: JSON.stringify({ stdout, stderr: '' }), created_at_epoch: 1,
+  }).filter(({ kind }) => kind === 'branch').map(({ branch }) => branch);
+  for (const command of [
+    'echo "run: npm test && git push origin fix/login" >> NOTES.md',
+    "printf '%s\\n' 'example; timeout 60 git push origin fix/login'",
+    "cat > deploy.sh <<'EOF'\n#!/bin/sh\ngit push origin fix/login\nEOF",
+    'git commit -qm "docs: how to release\n\ngit push origin fix/login"',
+    "git commit -qm \"$(cat <<'EOF'\ndocs: how to release\n\ngit push origin fix/login\nEOF\n)\"",
+    'npm test # then; git push origin fix/login',
+  ]) expect(pushed(command)).toEqual([]);
+  // Text handed to a shell, and a substitution, do run.
+  for (const command of [
+    'bash -lc "cd app && git push -q origin fix/login"',
+    "ssh build 'cd app && git push -q origin fix/login'",
+    "bash <<'EOF'\ncd app\ngit push -q origin fix/login\nEOF",
+    'result="$(cd app && git push -q origin fix/login 2>&1)"',
+    "cat > notes.md <<'EOF' && git push -q origin fix/login\nnotes\nEOF",
+    "cat > notes.md <<'EOF'\nnotes\nEOF\ngit push -q origin fix/login",
+  ]) expect(pushed(command)).toEqual(['fix/login']);
+  // Git's own output still proves a push, whatever ran the text.
+  expect(pushed('docker exec app run "cd app; git push origin fix/login"', PUSHED)).toEqual(['fix/login']);
+});
+
 test('a pull request title is not read from a variable set for the command', () => {
   const [product] = productsFromToolUse({
     id: 1, tool_name: 'Bash', tool_input: JSON.stringify({ command: `PR_BODY='Explain --title parsing' gh pr create --title "Fix login"` }),
