@@ -310,6 +310,9 @@ describe('what a session is called (one rule for the list and the session page)'
     const accented = entry({ project: 'Cafe\u0301', summary_title: 'Résumé' });
     expect(matchesSessionSearch(accented, 'CAFÉ re\u0301sume\u0301')).toBe(true);
     expect(matchesSessionSearch(accented, 'resume')).toBe(false);
+    const turkish = entry({ summary_title: 'İstemci hatası', first_prompt: 'iade testini düzelt' });
+    expect(matchesSessionSearch(turkish, 'istemci')).toBe(true);
+    expect(matchesSessionSearch(turkish, 'İade')).toBe(true);
     expect(matchesSessionSearch(row, '   ')).toBe(true);
   });
 });
