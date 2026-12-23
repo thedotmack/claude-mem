@@ -473,7 +473,8 @@ function saveContextAnswers(teamName: string, answers: FolderContextAnswers): bo
     log.error(`Could not save which folders get context automatically: ${printable(saved.reason)}. Run npx claude-mem teambrain share again once it can be written.`);
     return false;
   }
-  for (const line of describeAnswers(teamName, answers)) log.info(line);
+  const { folderFilesEverywhere } = folderContextOf(readEffectiveSettings());
+  for (const line of describeAnswers(teamName, answers, folderFilesEverywhere)) log.info(line);
   return true;
 }
 

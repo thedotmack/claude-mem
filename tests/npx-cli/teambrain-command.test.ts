@@ -647,6 +647,19 @@ describe('npx claude-mem teambrain status, share, backfill, leave, start', () =>
     expect(readSettingsFile().CLAUDE_MEM_TEAMBRAIN_BRIEF_EXCLUDE).toBeUndefined();
   }, 60_000);
 
+  it.skipIf(process.platform === 'win32')('says CLAUDE.md files stay on everywhere while the global switch is on', async () => {
+    server.state.sharing = { body: SHARING };
+    server.state.teams = [{ ...MOCK_TEAM, broadcasting: true, projects: ['proj-a'] }];
+    const screen = await shareInTerminal({ ...joinedSettings(), CLAUDE_MEM_FOLDER_CLAUDEMD_ENABLED: 'true' }, [
+      ['Share which projects', '\r'],
+      ['with the Acme Eng brief?', '\r'],
+      ['connected apps were used', '\r'],
+    ], 'claude-mem keeps CLAUDE.md files of recent work in every folder.');
+    expect(screen).toContain('claude-mem keeps CLAUDE.md files of recent work in every folder.');
+    expect(screen).not.toContain('claude-mem adds no CLAUDE.md files');
+    expect(JSON.parse(readSettingsFile().CLAUDE_MEM_FOLDER_MD_PROJECTS)).toEqual([]);
+  }, 60_000);
+
   it('status names the folders whose context differs from the defaults', async () => {
     const { output } = await runCli(['teambrain', 'status'], {
       ...joinedSettings(), CLAUDE_MEM_TEAMBRAIN_BRIEF_EXCLUDE: '["proj-b"]', CLAUDE_MEM_FOLDER_MD_PROJECTS: '["proj-a"]',

@@ -49,7 +49,7 @@ export async function promptFolderContext(
   } else {
     const picked = await p.multiselect<string>({
       message: 'Add context to these folders automatically? claude-mem keeps a CLAUDE.md of recent work in their subfolders, '
-        + 'not the top folder, and updates it as you work.',
+        + 'not the top folder of a git repository, and updates it as you work.',
       options,
       initialValues: folders.filter(({ key }) => current.folderFiles.includes(key)).map(({ key }) => key),
       required: false,
@@ -65,14 +65,17 @@ function folderList(keys: string[]): string {
   return keys.map(relayedLine).join(', ');
 }
 
-/** What was just answered, in two lines. */
-export function describeAnswers(teamName: string, answers: FolderContextAnswers): string[] {
+/** What was just answered, in two lines. The global switch keeps files on whatever a folder's own answer is. */
+export function describeAnswers(teamName: string, answers: FolderContextAnswers, filesEverywhere: boolean): string[] {
   const folders = Object.entries(answers);
   const brief = folders.filter(([, answer]) => answer.brief).map(([key]) => key);
   const files = folders.filter(([, answer]) => answer.files).map(([key]) => key);
+  const filesLine = files.length > 0
+    ? `claude-mem keeps CLAUDE.md files of recent work in ${folderList(files)}.`
+    : 'claude-mem adds no CLAUDE.md files to these folders.';
   return [
     brief.length > 0 ? `Sessions in ${folderList(brief)} start with the ${teamName} brief.` : `Sessions in these folders start without the ${teamName} brief.`,
-    files.length > 0 ? `claude-mem keeps CLAUDE.md files of recent work in ${folderList(files)}.` : 'claude-mem adds no CLAUDE.md files to these folders.',
+    filesEverywhere ? 'claude-mem keeps CLAUDE.md files of recent work in every folder.' : filesLine,
   ];
 }
 
