@@ -328,6 +328,11 @@ export class SyncHub extends DurableObject<Env> {
 			);
 			CREATE UNIQUE INDEX IF NOT EXISTS canonical_ops_entity_rev
 				ON canonical_ops(entity_id, entity_rev);
+			-- Top-of-mind catch-up (only=top-of-mind) reads work_state rows in
+			-- rowid order without scanning observations and prompts. Partial, so
+			-- only work_state inserts write an index row.
+			CREATE INDEX IF NOT EXISTS canonical_ops_work_state
+				ON canonical_ops(kind) WHERE kind = 'work_state';
 			CREATE TABLE IF NOT EXISTS entity_heads (
 				entity_id           TEXT PRIMARY KEY,
 				kind                TEXT NOT NULL,
@@ -693,7 +698,9 @@ export class SyncHub extends DurableObject<Env> {
 	/**
 	 * The one-time catch-up page: top-of-mind rows after `after`, in seq order.
 	 * A work_state row under the top-of-mind project, or a work_state tombstone
-	 * of an entity that was one.
+	 * of an entity that was one. The outer read walks the partial
+	 * canonical_ops_work_state index (kind, rowid); `+p.kind` keeps the
+	 * tombstone check on the entity_id index.
 	 */
 	private selectTopOfMindRows(after: number, limit: number): PageRow[] {
 		return this.ctx.storage.sql.exec<PageRow>(
@@ -707,7 +714,7 @@ export class SyncHub extends DurableObject<Env> {
 			     OR (o.deleted = 1 AND EXISTS (
 			       SELECT 1 FROM canonical_ops AS p
 			       WHERE p.entity_id = o.entity_id AND p.deleted = 0
-			         AND p.kind = 'work_state' AND json_extract(p.body, '$.payload.project') = ?
+			         AND +p.kind = 'work_state' AND json_extract(p.body, '$.payload.project') = ?
 			     ))
 			   )
 			 ORDER BY o.rowid LIMIT ?`,
@@ -731,11 +738,12 @@ export class SyncHub extends DurableObject<Env> {
 		const topOfMindEntities = new Set<string>();
 		if (tombstones.length > 0) {
 			// One bound array, not one parameter per id (SQLite in a Durable
-			// Object takes at most 100 bound parameters).
+			// Object takes at most 100 bound parameters). `+kind` keeps the
+			// lookup on the entity_id index.
 			const found = this.ctx.storage.sql.exec<{ entity_id: string }>(
 				`SELECT DISTINCT entity_id FROM canonical_ops
 				 WHERE entity_id IN (SELECT value FROM json_each(?)) AND deleted = 0
-				   AND kind = 'work_state' AND json_extract(body, '$.payload.project') = ?`,
+				   AND +kind = 'work_state' AND json_extract(body, '$.payload.project') = ?`,
 				JSON.stringify(tombstones),
 				TOP_OF_MIND_PROJECT,
 			).toArray();

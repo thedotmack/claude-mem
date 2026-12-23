@@ -12,6 +12,7 @@ import {
 	mayBeTopOfMindOpBody,
 	TOP_OF_MIND_HELD_BACK,
 	TOP_OF_MIND_PROJECT,
+	type ChangesOutcome,
 	type PushOutcome,
 	type SyncHub,
 } from "../src/do/SyncHub";
@@ -159,6 +160,38 @@ describe("top-of-mind holdback", () => {
 		const catchUp = await changes(userId, "since=0&only=top-of-mind", "quarantine-unknown-kinds,top-of-mind-lists");
 		expect(catchUp.page.ops.map((op) => op.seq)).toEqual(["2", "4", "6"]);
 		expect(catchUp.page.ops[2].body).toBe(tombstones[0].body);
+	});
+
+	it("reads O(work_state rows) for the catch-up, not the whole log", async () => {
+		const stub = env.SYNC_HUB.getByName("user-tom-only-rows-read");
+		const observations = await Promise.all(
+			Array.from({ length: 200 }, (_, index) => observationOp(String(index + 1))),
+		);
+		pushed(await stub.pushOps("dev-a", [
+			await workStateOp("10", TOP_OF_MIND_PROJECT, "top-of-mind:items"),
+			...observations,
+			await workStateOp("11", TOP_OF_MIND_PROJECT, "top-of-mind:events"),
+		]));
+
+		await runInDurableObject(stub, (instance: SyncHub, state) => {
+			let rowsRead = 0;
+			const sql = state.storage.sql;
+			const originalExec = sql.exec.bind(sql);
+			sql.exec = ((query: string, ...bindings: unknown[]) => {
+				const cursor = originalExec(query, ...bindings);
+				rowsRead += cursor.rowsRead;
+				return cursor;
+			}) as typeof sql.exec;
+			try {
+				const outcome: ChangesOutcome = instance.getChanges("dev-reader", "0", 500, null, Date.now(), "only");
+				if ("refused" in outcome) throw new Error(outcome.error);
+				expect(outcome.ops.map((op) => op.seq)).toEqual(["1", "202"]);
+				expect(outcome.more).toBe(false);
+				expect(rowsRead).toBeLessThan(40);
+			} finally {
+				sql.exec = originalExec;
+			}
+		});
 	});
 
 	it("refuses an unknown only= value", async () => {
