@@ -75,6 +75,9 @@ jobs:
       - name: Check the postinstall allowlist
         run: npm run check:postinstall-allowlist
 
+      - name: Agent Plugins MCP smoke test
+        run: node --test tests/fixtures/agent-plugins-smoke.mjs
+
       - name: Provider import CLI and real-worker smoke
         run: python3 tests/fixtures/import-provider-smoke.py
 
