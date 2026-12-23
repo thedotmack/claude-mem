@@ -111,3 +111,54 @@ test('PowerShell pull request titles keep their quotes', () => {
   expect(recorded([{ toolName: 'Bash', input: { command: 'gh pr create --title "Keep the \\"remember me\\" box" --body x' }, response: { stdout: OPENED, stderr: '' } }])[0]?.title)
     .toBe('Keep the "remember me" box');
 });
+
+test('commits, pushes and pull requests count inside then/else/do and behind time or timeout', () => {
+  const products = (command: string, stdout: string) => productsFromToolUse({
+    id: 1, tool_name: 'Bash', tool_input: JSON.stringify({ command }), tool_response: JSON.stringify({ stdout, stderr: '' }), created_at_epoch: 1,
+  });
+  const committed = '[main abc1234] fix login\n 1 file changed';
+  for (const command of [
+    'if ! git diff --cached --quiet; then git commit -m "fix login"; fi',
+    'if git diff --cached --quiet; then echo clean; else git commit -m "fix login"; fi',
+    'for d in a b; do git -C "$d" commit -m "fix login"; done',
+    'if test -f ready\nthen git commit -m "fix login"\nfi',
+    'timeout 60 git commit -m "fix login"',
+    'git add . && HUSKY=0 timeout -k 5 2m git commit -m "fix login"',
+    'time git commit -m "fix login"',
+  ]) expect(products(command, committed).map(({ kind, sha }) => [kind, sha])).toEqual([['commit', 'abc1234']]);
+  expect(products('timeout 120 git push origin fix/login', 'To github.com:o/r.git\n * [new branch]      fix/login -> fix/login').map(({ kind, branch }) => [kind, branch]))
+    .toEqual([['branch', 'fix/login']]);
+  expect(products('timeout 60 gh pr create --title "Fix login"', 'https://github.com/o/r/pull/9').map(({ title }) => title)).toEqual(['Fix login']);
+  // A long run of options is read in linear time.
+  const startedAt = performance.now();
+  expect(products(`timeout${' -k'.repeat(5_000)} x`, committed)).toEqual([]);
+  expect(performance.now() - startedAt).toBeLessThan(1_000);
+  // Words that only mention git still made nothing.
+  for (const command of ['echo then git commit', 'grep -rn "timeout 60 git commit" docs']) expect(products(command, committed)).toEqual([]);
+});
+
+test('a push inside a shell block that printed nothing is not credited', () => {
+  const pushed = (command: string) => productsFromToolUse({
+    id: 1, tool_name: 'Bash', tool_input: JSON.stringify({ command }), tool_response: JSON.stringify({ stdout: '', stderr: '' }), created_at_epoch: 1,
+  }).map(({ branch }) => branch);
+  expect(pushed('if test -f ready; then git push -q origin fix/login; fi')).toEqual([]);
+  expect(pushed('if test -f ready\nthen\n  git push -q origin fix/login\nfi')).toEqual([]);
+  expect(pushed('for r in a b; do git push -q origin fix/login; done')).toEqual([]);
+  expect(pushed('if test -f ready\nthen git push -q origin fix/login\nfi')).toEqual([]);
+  expect(pushed('if test -f a; then echo a; elif test -f b; then git push -q origin fix/login; fi')).toEqual([]);
+  expect(pushed('if test -f ready; then echo ok; fi; git push -q origin fix/login')).toEqual(['fix/login']);
+  expect(pushed('if test -f a; then echo a; elif test -f b; then echo b; fi; git push -q origin fix/login')).toEqual(['fix/login']);
+  expect(pushed('if false; \\\nthen git push -q origin fix/login; fi')).toEqual([]);
+  expect(pushed("# Push once; do not retry, it's slow\ngit push -q origin fix/login")).toEqual(['fix/login']);
+  expect(pushed("git commit -qF - <<'EOF'\nfix login\n\ndo not cache what isn't ours\nEOF\ngit push -q origin fix/login")).toEqual(['fix/login']);
+  // A line of a commit message is not a shell keyword.
+  expect(pushed('git commit -qm "fix login\n\ndo not cache the token" && git push -q origin fix/login')).toEqual(['fix/login']);
+});
+
+test('a pull request title is not read from a variable set for the command', () => {
+  const [product] = productsFromToolUse({
+    id: 1, tool_name: 'Bash', tool_input: JSON.stringify({ command: `PR_BODY='Explain --title parsing' gh pr create --title "Fix login"` }),
+    tool_response: JSON.stringify({ stdout: 'https://github.com/o/r/pull/9', stderr: '' }), created_at_epoch: 1,
+  });
+  expect(product.title).toBe('Fix login');
+});

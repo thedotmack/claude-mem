@@ -120,7 +120,10 @@ const GIT_GLOBAL_OPTION = String.raw`(?:-[Cc]\s+${GIT_OPTION_VALUE}|--no-pager|-
   + String.raw`|"--(?:git-dir|work-tree)=(?:[^"\\]|\\[\s\S])*"|'--(?:git-dir|work-tree)=[^']*')`;
 // `HUSKY=0 git commit`, `env GIT_AUTHOR_DATE="…" git commit`: variables set for this one command.
 const COMMAND_ENV = String.raw`(?:env\s+)?(?:[A-Za-z_]\w*=(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s\S]|[^\s"'\\;&|()])*\s+)*`;
-const GIT_PREFIX = String.raw`(?:^|[;&|({\n])\s*${COMMAND_ENV}(?:rtk\s+)?(?:\/usr\/bin\/)?git(?:\s+${GIT_GLOBAL_OPTION})*\s+`;
+// `; then git commit`, `; do git push`, `timeout 60 git push`: the command still runs git itself.
+const COMMAND_START = String.raw`(?:^|[;&|({\n]|[;\n]\s*(?:then|else|do)\s)\s*${COMMAND_ENV}`
+  + String.raw`(?:(?:time|timeout(?:\s+(?:-[ks]\s+[^\s-]\S*|-(?![ks]\s)\S+))*\s+[\d.]+[smhd]?)\s+)?`;
+const GIT_PREFIX = String.raw`${COMMAND_START}(?:rtk\s+)?(?:\/usr\/bin\/)?git(?:\s+${GIT_GLOBAL_OPTION})*\s+`;
 const gitPattern = (subcommand, flags = '') => new RegExp(GIT_PREFIX + subcommand, flags);
 // Git's successful push output removes SSH usernames (for example, `To github.com:owner/repo.git`).
 // Accept those recorded spellings as well as configured remotes and GitHub's documented SSH-over-443 endpoint.
@@ -237,6 +240,25 @@ function commitsFrom(command, response, out) {
   return [...unique.values()];
 }
 
+// Quoted text, comments and heredoc bodies are skipped: a commit message or a
+// note may have a line that starts with "do". A line continuation is not an escape.
+const SHELL_BLOCK_WORD = new RegExp([
+  String.raw`(?<!<)<<-?[ \t]*(['"]?)(\w+)\1[^\n]*\n(?:[\s\S]*?\n)??[ \t]*\2(?=[\s)]|$)`,
+  String.raw`"(?:[^"\\]|\\[\s\S])*"`, String.raw`'[^']*'`, String.raw`\\[^\n]`, String.raw`(?<=^|[\s;&|()])#[^\n]*`,
+  String.raw`[;\n][ \t]*(then|do|elif|fi|done)\b`,
+].join('|'), 'g');
+
+/** Whether the command text ends inside an open `then` or `do` block. */
+function endsInsideShellBlock(text) {
+  let depth = 0;
+  for (const { 3: word } of text.matchAll(SHELL_BLOCK_WORD)) {
+    if (word === 'then' || word === 'do') depth++;
+    // `elif` ends the branch before it; its own `then` opens the next one.
+    else if (word) depth = Math.max(0, depth - 1);
+  }
+  return depth > 0;
+}
+
 // The remote and destination branches named in each `git push` command.
 function pushTargets(command) {
   const word = String.raw`(?:[^\s"'<>;&|()]+|"[^"]*"|'[^']*')+`;
@@ -245,9 +267,10 @@ function pushTargets(command) {
   // lone } closes the block the push ran in, so its arguments end there.
   const pattern = gitPattern(String.raw`push\b((?:[ \t]+(?:#[^\n]*)?|${redirection}|(?!\}(?:[\s;)]|$))${word})*)`, 'g');
   const redirect = new RegExp(`^${redirection}$`);
-  return [...command.matchAll(pattern)].map(({ 1: args, index: start }) => {
+  return [...command.matchAll(pattern)].map(({ 0: push, 1: args, index: start }) => {
     const before = command.slice(0, start + 1);
-    const inBlock = before.split('{').length > before.split('}').length;
+    const through = command.slice(0, start + push.length);
+    const inBlock = before.split('{').length > before.split('}').length || endsInsideShellBlock(through);
     const shellTokens = args.match(new RegExp(`${redirection}|${word}`, 'g')) ?? [];
     const tokens = [];
     for (let index = 0; index < shellTokens.length; index++) {
@@ -394,20 +417,20 @@ function pullRequestTitle(command, shell) {
 // `gh` takes -R/--repo before or after `pr`, and `new` is an alias of `create`.
 // Variables set for this one command (`GH_TOKEN=… gh pr create`) come first.
 const GH_REPO = String.raw`(?:(?:-R|--repo)(?:=|\s+)\S+\s+)?`;
-const GH_PR_CREATE = new RegExp(String.raw`(?:^|[;&|({\n])\s*${COMMAND_ENV}(?:rtk\s+)?gh\s+${GH_REPO}pr\s+${GH_REPO}(?:create|new)\b`);
+const GH_PR_CREATE = new RegExp(String.raw`${COMMAND_START}(?:rtk\s+)?gh\s+${GH_REPO}pr\s+${GH_REPO}(?:create|new)\b`);
 
 function pullRequestFrom(command, response, out, { atEpoch, sourceRef, shell }) {
   // The command must run `gh pr create` itself. A command that only mentions
   // it (a search, a quoted string) made nothing — Claude Code's recorded
   // gitOperation.pr can name a PR merely printed by such a command.
-  const creationStart = command.search(GH_PR_CREATE);
-  if (creationStart < 0) return [];
+  const creation = GH_PR_CREATE.exec(command);
+  if (!creation) return [];
   // For a branch that has a pull request, gh fails and names that one.
   const printed = out.match(/(?<!already exists:\r?\n)^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/m)?.[0];
   const url = safeWebUrl(response?.gitOperation?.pr?.url ?? printed);
   if (!url) return [];
   // An earlier `gh issue create --title …` in the same command names the issue.
-  return [{ kind: 'pull-request', title: short(pullRequestTitle(command.slice(creationStart), shell)) ?? `PR #${url.split('/').at(-1)}`, url, atEpoch, sourceRef }];
+  return [{ kind: 'pull-request', title: short(pullRequestTitle(command.slice(creation.index + creation[0].length), shell)) ?? `PR #${url.split('/').at(-1)}`, url, atEpoch, sourceRef }];
 }
 
 /** Both GitHub creation protocols return a persisted identity and browser URL;
