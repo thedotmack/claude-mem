@@ -148,6 +148,7 @@ describe('Codex read-only file context', () => {
     'grep -in -A 2 notes.txt README.md', 'grep -nefoo README.md', 'grep --regexp=notes.txt README.md',
     'Get-Content README.md', 'get-content -Raw -LiteralPath README.md -Encoding utf8',
     'Get-Content -Path README.md -TotalCount 10', 'rg x README.md > notes.txt',
+    'grep --include=*.md foo README.md',
   ])('keeps only the read operand of %s', command => {
     expect(extractFilePaths('Bash', { command }, tmpDir)).toEqual(['README.md']);
   });

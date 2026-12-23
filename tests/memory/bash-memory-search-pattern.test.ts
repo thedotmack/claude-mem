@@ -82,6 +82,22 @@ describe('Bash memory lookup uses the native search pattern', () => {
       .toEqual({ query: 'wanted', memoryPath: path.resolve('/project', '/notes/feedback.md') });
   });
 
+  it.each([
+    ['grep -n timeout /notes/*.md', 'timeout'],
+    ['grep -rn --include=*.md timeout /notes', 'timeout'],
+    ['rg -g *.md timeout /notes', 'timeout'],
+    ['cat /notes/feedback_*.md', 'feedback'],
+    ['cat /notes/*.md', 'preferences decisions corrections'],
+  ])('keeps a memory lookup whose command has an unquoted wildcard: %s', (command, query) => {
+    expect(memorySearchLookup({ sessionId: 'pattern-fixture', cwd: '/project', toolName: 'Bash', toolInput: { command } }, ['/notes'])?.query)
+      .toBe(query);
+  });
+
+  it('does not read a wildcard that is only a redirection target', () => {
+    expect(memorySearchLookup({ sessionId: 'pattern-fixture', cwd: '/project', toolName: 'Bash',
+      toolInput: { command: 'cat src/a.ts > /notes/*.md' } }, ['/notes'])).toBeNull();
+  });
+
   it('leaves a search outside configured memory roots alone', () => {
     expect(memorySearchLookup({ sessionId: 'pattern-fixture', cwd: '/project', toolName: 'Bash',
       toolInput: { command: "rg --glob '*.md' timeout /project/src" } }, ['/notes'])).toBeNull();

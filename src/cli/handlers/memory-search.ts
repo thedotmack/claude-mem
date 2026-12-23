@@ -95,8 +95,8 @@ export function memorySearchLookup(input: NormalizedHookInput, roots: string[] =
   const memoryPath = resolveMemoryPath(candidate, input.cwd);
   if (shellPattern) return { query: boundMemoryQuery(shellPattern), memoryPath };
   if (typeof args.pattern === 'string' && args.pattern.trim()) return { query: boundMemoryQuery(args.pattern), memoryPath };
-  const topic = path.basename(candidate, '.md').replace(/[_-]/g, ' ');
-  return { query: topic === 'MEMORY' || topic === 'memory' || topic === 'memories' ? 'preferences decisions corrections' : boundMemoryQuery(topic), memoryPath };
+  const topic = path.basename(candidate, '.md').replace(/[_*?-]/g, ' ').trim();
+  return { query: !topic || topic === 'MEMORY' || topic === 'memory' || topic === 'memories' ? 'preferences decisions corrections' : boundMemoryQuery(topic), memoryPath };
 }
 
 export function memorySearchQuery(input: NormalizedHookInput, roots: string[] = []): string | null {
