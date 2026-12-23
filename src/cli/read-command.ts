@@ -126,7 +126,7 @@ const QUOTED_TILDE_IS_LITERAL = process.platform !== 'win32';
 // PowerShell aliases Get-Content as `gc`, `type` and `cat`. Elsewhere `type` only
 // describes a command and `gc` is not a reader, so the aliases count on Windows alone.
 const GET_CONTENT = process.platform === 'win32' ? /^(?:get-content|gc|type)$/i : /^get-content$/i;
-const BACKSLASH_PATH_READER = process.platform === 'win32' ? /\s*(?:get-content|gc|type|cat|cd)\s/iy : /\s*get-content\s/iy;
+const BACKSLASH_PATH_READER = process.platform === 'win32' ? /\s*(?:get-content|gc|type|cat|cd|set-location)\s/iy : /\s*(?:get-content|set-location)\s/iy;
 
 function startsBackslashPathReader(command: string, index: number): boolean {
   BACKSLASH_PATH_READER.lastIndex = index;
@@ -236,6 +236,14 @@ function changeDirectory(from: string | undefined, args: string[], homeDirectory
   return path.join(from, directory);
 }
 
+// Only a single filesystem path is predictable. Stack names and other
+// provider-specific parameters leave the working folder unknown.
+function setLocation(from: string | undefined, args: string[], homeDirectory: string): string | undefined {
+  if (/^-(?:literalpath|path)$/i.test(args[0] ?? '')) args = args.slice(1);
+  if (args.length !== 1 || args[0].startsWith('-') || args[0] === '+') return undefined;
+  return changeDirectory(from, [expandHomeDirectory(args[0], homeDirectory)], homeDirectory);
+}
+
 /** Words that can stand before a `cd`. Whether that one runs, or how often, is up to the shell. */
 const BEFORE_COMMAND = /^(?:if|elif|then|else|while|until|do|time|command|builtin|[!{])$/;
 
@@ -256,14 +264,18 @@ function* commandsWithFolders(segments: (string[] | string)[], homeDirectory: st
       else if (segment === '||') list = { ...list, folder: list.folder === list.start ? list.folder : undefined, onlyCd: false, branched: true };
       continue;
     }
-    if (!/^(?:cd|pushd|popd)$/.test(segment.find(word => !BEFORE_COMMAND.test(word)) ?? '')) {
+    const command = segment.find(word => !BEFORE_COMMAND.test(word)) ?? '';
+    if (!/^(?:cd|pushd|popd)$/.test(command) && !/^set-location$/i.test(command)) {
       yield [segment, list.folder];
       list.onlyCd = false;
       continue;
     }
     // So does one in a pipeline.
     if ([segments[index - 1], segments[index + 1]].some(operator => operator === '|' || operator === '|&')) continue;
-    list.folder = segment[0] === 'cd' && !list.branched ? changeDirectory(list.folder, segment.slice(1), homeDirectory) : undefined;
+    if (list.branched) list.folder = undefined;
+    else if (/^set-location$/i.test(segment[0])) list.folder = setLocation(list.folder, segment.slice(1), homeDirectory);
+    else if (segment[0] === 'cd') list.folder = changeDirectory(list.folder, segment.slice(1), homeDirectory);
+    else list.folder = undefined;
     // After `make && cd api;` the shell is in api only if make worked.
     list.end = list.onlyCd ? list.folder : undefined;
   }
@@ -331,7 +343,11 @@ export function shellReads(raw: unknown, homeDirectory = homedir()): { files: st
       ? (file.startsWith(homeDirectory) ? path.normalize(file) : file)
       : expandHomeDirectory(file, homeDirectory));
     // `cd api && cat package.json` reads api/package.json, not the package.json next to api.
-    if (folder !== '') files = files.flatMap(file => path.isAbsolute(file) ? file : folder === undefined ? [] : path.join(folder, file));
+    if (folder !== '') files = files.flatMap(file => {
+      // Use the same Windows separators as paths joined to a known folder.
+      if (path.isAbsolute(file)) return process.platform === 'win32' ? path.normalize(file) : file;
+      return folder === undefined ? [] : path.join(folder, file);
+    });
     if (files.length) reads.push({ files, pattern });
   }
   return reads;
