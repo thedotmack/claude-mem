@@ -16,7 +16,7 @@
  *
  * Routes:
  *   POST /v1/sync/ops      — push a batch of ops
- *   GET  /v1/sync/changes  — cursor read (?since=<seq>&limit=<n≤500>)
+ *   GET  /v1/sync/changes  — cursor read (?since=<seq>&limit=<n≤500>[&only=top-of-mind])
  *   GET  /v1/sync/status   — hub status for this user
  *   GET  /v1/sync/ws       — advisory WebSocket upgrade (Phase 4): the ONE
  *                            path forwarded via stub.fetch(request). Same
@@ -43,6 +43,9 @@ import {
 	PROJECTION_ERROR_PREFIX,
 	SOCKET_AUTH_DEADLINE_HEADER,
 	SyncHub,
+	TOP_OF_MIND_ONLY,
+	hasTopOfMindListsCapability,
+	type TopOfMindPull,
 } from "./do/SyncHub";
 import { readKillSwitch, SYNC_MODE_HEADER, SYNC_MODE_POLL } from "./kill-switch";
 import {
@@ -703,6 +706,7 @@ async function handlePushOps(
 
 async function handleGetChanges(
 	url: URL,
+	capabilities: string | null,
 	env: Env,
 	userId: string,
 	deviceId: string,
@@ -710,9 +714,18 @@ async function handleGetChanges(
 ): Promise<Response> {
 	const sinceRaw = url.searchParams.get("since") ?? "0";
 	const limitRaw = url.searchParams.get("limit");
+	const only = url.searchParams.get("only");
 	if (!CANONICAL_DECIMAL.test(sinceRaw)) {
 		return errorResponse(400, "since must be a canonical unsigned decimal string");
 	}
+	if (only !== null && only !== TOP_OF_MIND_ONLY) {
+		return errorResponse(400, `only must be ${TOP_OF_MIND_ONLY}`);
+	}
+	// Top-of-mind rows reach only clients that keep them out of their lists
+	// (docs: the shared top-of-mind contract). Same as services/sync-api.
+	const topOfMind: TopOfMindPull = only !== null
+		? "only"
+		: hasTopOfMindListsCapability(capabilities) ? "include" : "hold";
 	let limit = 500;
 	if (limitRaw !== null) {
 		const parsedLimit = parseBoundedPositiveInteger(limitRaw, 500);
@@ -724,7 +737,8 @@ async function handleGetChanges(
 
 	const stub = env.SYNC_HUB.getByName(userId);
 	try {
-		const result = await stub.getChanges(deviceId, sinceRaw, limit, deviceName);
+		// `now` stays the hub's own clock (undefined takes the default).
+		const result = await stub.getChanges(deviceId, sinceRaw, limit, deviceName, undefined, topOfMind);
 		if ("refused" in result) return errorResponse(409, result.error);
 		return json(200, result);
 	} catch (e) {
@@ -1428,7 +1442,7 @@ export default {
 			if (pathname === "/v1/sync/changes") {
 				if (request.method !== "GET") return errorResponse(405, "use GET");
 				if (!auth.deviceId) return errorResponse(400, "missing X-Device-Id header");
-				return handleGetChanges(url, env, auth.userId, auth.deviceId, auth.deviceName);
+				return handleGetChanges(url, request.headers.get("X-Sync-Capabilities"), env, auth.userId, auth.deviceId, auth.deviceName);
 			}
 
 			// /v1/sync/status
