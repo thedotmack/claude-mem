@@ -263,6 +263,66 @@ function formatDecisionsMarkdown(notes: readonly string[]): string {
   );
 }
 
+type ToolPolicyLike = {
+  allow?: readonly string[];
+  alsoAllow?: readonly string[];
+  deny?: readonly string[];
+};
+
+function matchesMemorySearchRule(entry: unknown): boolean {
+  if (typeof entry !== "string") {
+    return false;
+  }
+  const normalized = entry.trim().toLowerCase();
+  return normalized === "memory_search" || normalized === "group:memory" || normalized === "*";
+}
+
+function allowsMemorySearchInPolicy(policy: ToolPolicyLike | undefined): boolean {
+  if (!policy || typeof policy !== "object") {
+    return true;
+  }
+  if (Array.isArray(policy.deny) && policy.deny.some(matchesMemorySearchRule)) {
+    return false;
+  }
+  if (Array.isArray(policy.allow) && policy.allow.length > 0) {
+    const allowed =
+      policy.allow.some(matchesMemorySearchRule) ||
+      (Array.isArray(policy.alsoAllow) && policy.alsoAllow.some(matchesMemorySearchRule));
+    if (!allowed) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isMemorySearchAuthorized(
+  ctx: {
+    getRuntimeConfig?: () => unknown;
+    runtimeConfig?: unknown;
+    config?: unknown;
+  },
+  fallbackConfig: unknown,
+  agentId: string,
+): boolean {
+  const cfg = (ctx.getRuntimeConfig?.() ?? ctx.runtimeConfig ?? ctx.config ?? fallbackConfig) as
+    | {
+        tools?: ToolPolicyLike;
+        agents?: { list?: Array<{ id?: string; tools?: ToolPolicyLike }> };
+      }
+    | undefined;
+  if (!cfg || typeof cfg !== "object") {
+    return true;
+  }
+  if (!allowsMemorySearchInPolicy(cfg.tools)) {
+    return false;
+  }
+  const agentEntry = cfg.agents?.list?.find((entry) => entry?.id === agentId);
+  if (agentEntry && !allowsMemorySearchInPolicy(agentEntry.tools)) {
+    return false;
+  }
+  return true;
+}
+
 const DECISIONS_TOOL_PARAMETERS = {
   type: "object",
   additionalProperties: false,
@@ -984,6 +1044,9 @@ export default definePluginEntry({
             ctx.sandboxed ||
             !agent ||
             !sessionKey ||
+            typeof ctx.assertInvocationCurrent !== "function" ||
+            (audience !== undefined && typeof ctx.assertMemoryAudienceCurrent !== "function") ||
+            !isMemorySearchAuthorized(ctx, api.config, agent) ||
             isIncognitoSessionKey(sessionKey) ||
             /(?:^|:)incognito(?:$|:)/i.test(sessionKey) ||
             (audience?.kind === "conversation" && isIncognitoSessionKey(audience.sessionKey))
@@ -1027,8 +1090,26 @@ export default definePluginEntry({
           }
 
           const assertCurrent = () => {
-            ctx.assertInvocationCurrent?.();
-            ctx.assertMemoryAudienceCurrent?.();
+            if (typeof ctx.assertInvocationCurrent !== "function") {
+              throw new Error("Tool invocation authority unavailable");
+            }
+            ctx.assertInvocationCurrent();
+            if (audience !== undefined) {
+              if (typeof ctx.assertMemoryAudienceCurrent !== "function") {
+                throw new Error("Memory audience authority unavailable");
+              }
+              ctx.assertMemoryAudienceCurrent();
+            }
+            if (!isMemorySearchAuthorized(ctx, api.config, agent)) {
+              throw new Error("Memory access denied by tool policy");
+            }
+          };
+
+          const assertMutable = () => {
+            assertCurrent();
+            if (typeof ctx.assertInputCommitAllowed === "function") {
+              ctx.assertInputCommitAllowed();
+            }
           };
 
           const resolveToolScope = async (): Promise<string | undefined> => {
@@ -1076,167 +1157,185 @@ export default definePluginEntry({
                 content: [{ type: "text" as const, text: JSON.stringify(payload, null, 2) }],
                 details: payload,
               });
-              const scope = await resolveToolScope();
-              if (!scope) {
-                return formatResult({
-                  ok: false,
-                  error: "Decision store is unavailable for this session scope.",
-                });
-              }
-              const store = api.runtime.state.openKeyedStoreV2<Ledger>(
-                {
-                  namespace: "ordered-decisions",
-                  maxEntries: 256,
-                  defaultTtlMs: 30 * 24 * 60 * 60 * 1000,
-                },
-                { assertCurrent },
-              );
-              let snapshot = await store.observe(scope);
-              assertCurrent();
-              const notes = snapshot.value?.notes ?? [];
-              const filter =
-                typeof params.filter === "string" && params.filter.trim()
-                  ? params.filter.trim().toLowerCase()
-                  : undefined;
-
-              if (action === "list") {
-                const decisions = notes
-                  .map((note, i) => ({ index: i + 1, text: note }))
-                  .filter((row) => !filter || row.text.toLowerCase().includes(filter));
-                return formatResult({
-                  ok: true,
-                  action: "list",
-                  count: decisions.length,
-                  totalCount: notes.length,
-                  decisions,
-                });
-              }
-
-              if (action === "export") {
-                const filtered = filter
-                  ? notes.filter((note) => note.toLowerCase().includes(filter))
-                  : notes;
-                const markdown = formatDecisionsMarkdown(filtered);
-                return formatResult({
-                  ok: true,
-                  action: "export",
-                  count: filtered.length,
-                  markdown,
-                });
-              }
-
-              if (action === "history") {
-                const query = typeof params.query === "string" ? params.query.trim() : "";
-                if (!query) {
+              try {
+                assertCurrent();
+                if (action === "forget") {
+                  assertMutable();
+                }
+                const scope = await resolveToolScope();
+                if (!scope) {
                   return formatResult({
                     ok: false,
-                    error: "query is required for action=history.",
+                    error: "Decision store is unavailable for this session scope.",
                   });
                 }
-                const matchedIds = notes.length
-                  ? (subjectHistory(notes, query, true) ??
-                    coverage(notes, query, [], true, true, true).ids)
-                  : [];
-                const timeline = matchedIds.map((i) => ({ index: i + 1, text: notes[i]! }));
-                return formatResult({
-                  ok: true,
-                  action: "history",
-                  query,
-                  count: timeline.length,
-                  timeline,
-                });
-              }
-
-              if (action === "forget") {
-                const wantsAll = params.all === true;
-                const wantsLast = params.last === true;
-                const targetIndex =
-                  typeof params.index === "number" &&
-                  Number.isInteger(params.index) &&
-                  params.index >= 1
-                    ? params.index
-                    : undefined;
-                const targetText =
-                  typeof params.text === "string" && params.text.trim()
-                    ? params.text.trim()
+                assertCurrent();
+                const store = api.runtime.state.openKeyedStoreV2<Ledger>(
+                  {
+                    namespace: "ordered-decisions",
+                    maxEntries: 256,
+                    defaultTtlMs: 30 * 24 * 60 * 60 * 1000,
+                  },
+                  { assertCurrent },
+                );
+                let snapshot = await store.observe(scope);
+                assertCurrent();
+                const notes = snapshot.value?.notes ?? [];
+                const filter =
+                  typeof params.filter === "string" && params.filter.trim()
+                    ? params.filter.trim().toLowerCase()
                     : undefined;
 
-                if (wantsAll && params.confirm !== true) {
-                  return formatResult({
-                    ok: false,
-                    error: "confirm=true is required to forget all decisions in this scope.",
-                  });
-                }
-                if (!wantsAll && !wantsLast && targetIndex === undefined && !targetText) {
-                  return formatResult({
-                    ok: false,
-                    error: "Specify index, text, last=true, or all=true with confirm=true.",
-                  });
-                }
-
-                for (let attempt = 0; attempt < 4; attempt++) {
+                if (action === "list") {
+                  const decisions = notes
+                    .map((note, i) => ({ index: i + 1, text: note }))
+                    .filter((row) => !filter || row.text.toLowerCase().includes(filter));
                   assertCurrent();
-                  const currentLedger = snapshot.value ?? { notes: [], receipts: [] };
-                  let nextNotes = currentLedger.notes;
-                  let nextReceipts = currentLedger.receipts;
-                  let removed: string[] = [];
-
-                  if (wantsAll) {
-                    removed = [...currentLedger.notes];
-                    nextNotes = [];
-                    nextReceipts = [];
-                  } else if (wantsLast) {
-                    if (currentLedger.notes.length > 0) {
-                      removed = [currentLedger.notes.at(-1)!];
-                      nextNotes = currentLedger.notes.slice(0, -1);
-                    }
-                  } else if (targetIndex !== undefined) {
-                    if (targetIndex <= currentLedger.notes.length) {
-                      removed = [currentLedger.notes[targetIndex - 1]!];
-                      nextNotes = currentLedger.notes.filter((_, i) => i !== targetIndex - 1);
-                    }
-                  } else if (targetText) {
-                    removed = currentLedger.notes.filter((note) => note === targetText);
-                    nextNotes = currentLedger.notes.filter((note) => note !== targetText);
-                  }
-
-                  if (!removed.length) {
-                    return formatResult({
-                      ok: true,
-                      action: "forget",
-                      removed: [],
-                      remainingCount: currentLedger.notes.length,
-                    });
-                  }
-
-                  const applied = await store.compareAndApply(scope, snapshot.comparison, {
-                    operation: "update",
-                    action: "set",
-                    value: {
-                      notes: nextNotes,
-                      receipts: nextReceipts,
-                    },
+                  return formatResult({
+                    ok: true,
+                    action: "list",
+                    count: decisions.length,
+                    totalCount: notes.length,
+                    decisions,
                   });
-                  if (applied.status !== "conflict") {
+                }
+
+                if (action === "export") {
+                  const filtered = filter
+                    ? notes.filter((note) => note.toLowerCase().includes(filter))
+                    : notes;
+                  const markdown = formatDecisionsMarkdown(filtered);
+                  assertCurrent();
+                  return formatResult({
+                    ok: true,
+                    action: "export",
+                    count: filtered.length,
+                    markdown,
+                  });
+                }
+
+                if (action === "history") {
+                  const query = typeof params.query === "string" ? params.query.trim() : "";
+                  if (!query) {
                     return formatResult({
-                      ok: true,
-                      action: "forget",
-                      removed,
-                      remainingCount: nextNotes.length,
+                      ok: false,
+                      error: "query is required for action=history.",
                     });
                   }
-                  snapshot = applied.current;
+                  const matchedIds = notes.length
+                    ? (subjectHistory(notes, query, true) ??
+                      coverage(notes, query, [], true, true, true).ids)
+                    : [];
+                  const timeline = matchedIds.map((i) => ({ index: i + 1, text: notes[i]! }));
+                  assertCurrent();
+                  return formatResult({
+                    ok: true,
+                    action: "history",
+                    query,
+                    count: timeline.length,
+                    timeline,
+                  });
                 }
+
+                if (action === "forget") {
+                  assertMutable();
+                  const wantsAll = params.all === true;
+                  const wantsLast = params.last === true;
+                  const targetIndex =
+                    typeof params.index === "number" &&
+                    Number.isInteger(params.index) &&
+                    params.index >= 1
+                      ? params.index
+                      : undefined;
+                  const targetText =
+                    typeof params.text === "string" && params.text.trim()
+                      ? params.text.trim()
+                      : undefined;
+
+                  if (wantsAll && params.confirm !== true) {
+                    return formatResult({
+                      ok: false,
+                      error: "confirm=true is required to forget all decisions in this scope.",
+                    });
+                  }
+                  if (!wantsAll && !wantsLast && targetIndex === undefined && !targetText) {
+                    return formatResult({
+                      ok: false,
+                      error: "Specify index, text, last=true, or all=true with confirm=true.",
+                    });
+                  }
+
+                  for (let attempt = 0; attempt < 4; attempt++) {
+                    assertMutable();
+                    const currentLedger = snapshot.value ?? { notes: [], receipts: [] };
+                    let nextNotes = currentLedger.notes;
+                    let nextReceipts = currentLedger.receipts;
+                    let removed: string[] = [];
+
+                    if (wantsAll) {
+                      removed = [...currentLedger.notes];
+                      nextNotes = [];
+                      nextReceipts = [];
+                    } else if (wantsLast) {
+                      if (currentLedger.notes.length > 0) {
+                        removed = [currentLedger.notes.at(-1)!];
+                        nextNotes = currentLedger.notes.slice(0, -1);
+                      }
+                    } else if (targetIndex !== undefined) {
+                      if (targetIndex <= currentLedger.notes.length) {
+                        removed = [currentLedger.notes[targetIndex - 1]!];
+                        nextNotes = currentLedger.notes.filter((_, i) => i !== targetIndex - 1);
+                      }
+                    } else if (targetText) {
+                      removed = currentLedger.notes.filter((note) => note === targetText);
+                      nextNotes = currentLedger.notes.filter((note) => note !== targetText);
+                    }
+
+                    if (!removed.length) {
+                      assertMutable();
+                      return formatResult({
+                        ok: true,
+                        action: "forget",
+                        removed: [],
+                        remainingCount: currentLedger.notes.length,
+                      });
+                    }
+
+                    const applied = await store.compareAndApply(scope, snapshot.comparison, {
+                      operation: "update",
+                      action: "set",
+                      value: {
+                        notes: nextNotes,
+                        receipts: nextReceipts,
+                      },
+                    });
+                    assertMutable();
+                    if (applied.status !== "conflict") {
+                      return formatResult({
+                        ok: true,
+                        action: "forget",
+                        removed,
+                        remainingCount: nextNotes.length,
+                      });
+                    }
+                    snapshot = applied.current;
+                  }
+                  return formatResult({
+                    ok: false,
+                    error: "Skipped conflicting update; retry action=forget.",
+                  });
+                }
+
                 return formatResult({
                   ok: false,
-                  error: "Skipped conflicting update; retry action=forget.",
+                  error: "Unsupported action. Use list, history, forget, or export.",
+                });
+              } catch {
+                return formatResult({
+                  ok: false,
+                  error: "Memory access denied or authority expired.",
                 });
               }
-
-              return formatResult({
-                ok: false,
-                error: "Unsupported action. Use list, history, forget, or export.",
-              });
             },
           };
           return tool;

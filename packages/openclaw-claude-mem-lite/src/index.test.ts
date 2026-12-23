@@ -1196,6 +1196,9 @@ it("exposes claude_mem_decisions tool for list, history, forget, and export with
     sessionId: "s1",
     activeProjectKeys: ["/repo/atlas"],
     memoryAudience: { kind: "owner-private", agentId: "main" },
+    assertInvocationCurrent: () => {},
+    assertMemoryAudienceCurrent: () => {},
+    assertInputCommitAllowed: () => {},
   }) as {
     name: string;
     execute: (id: string, params: Record<string, unknown>) => Promise<{ details: Record<string, unknown> }>;
@@ -1244,6 +1247,8 @@ it("exposes claude_mem_decisions tool for list, history, forget, and export with
     sessionId: "s1",
     activeProjectKeys: ["/repo/other"],
     memoryAudience: { kind: "owner-private", agentId: "main" },
+    assertInvocationCurrent: () => {},
+    assertMemoryAudienceCurrent: () => {},
   }) as typeof tool;
   expect((await otherTool.execute("t7", { action: "list" })).details).toMatchObject({
     ok: true,
@@ -1280,6 +1285,25 @@ it("refuses claude_mem_decisions tool in incognito, sandboxed, or unauthorized s
     }),
   ).toBeNull();
 
+  // Missing invocation or audience authority fails closed.
+  expect(
+    toolFactory({
+      agentId: "main",
+      sessionKey: "agent:main:main",
+      sessionId: "s1",
+      memoryAudience: { kind: "owner-private", agentId: "main" },
+    }),
+  ).toBeNull();
+  expect(
+    toolFactory({
+      agentId: "main",
+      sessionKey: "agent:main:main",
+      sessionId: "s1",
+      memoryAudience: { kind: "owner-private", agentId: "main" },
+      assertInvocationCurrent: () => {},
+    }),
+  ).toBeNull();
+
   // Legacy direct owner tool verifies host session metadata before reading.
   getSessionEntryAsync.mockResolvedValueOnce({
     sessionId: "s1",
@@ -1293,6 +1317,7 @@ it("refuses claude_mem_decisions tool in incognito, sandboxed, or unauthorized s
     sessionKey: "agent:main:direct:abc",
     sessionId: "s1",
     messageChannel: "webchat",
+    assertInvocationCurrent: () => {},
   }) as { execute: (id: string, params: Record<string, unknown>) => Promise<{ details: Record<string, unknown> }> };
   expect((await directTool.execute("t1", { action: "list" })).details.ok).toBe(false);
 
@@ -1304,12 +1329,98 @@ it("refuses claude_mem_decisions tool in incognito, sandboxed, or unauthorized s
     messageChannel: "webchat",
     requesterSenderId: "gateway-owner",
     inputProvenance: { kind: "external_user" },
+    assertInvocationCurrent: () => {},
   }) as { execute: (id: string, params: Record<string, unknown>) => Promise<{ details: Record<string, unknown> }> };
   expect(mainTool).not.toBeNull();
   expect((await mainTool.execute("t2", { action: "list" })).details).toMatchObject({
     ok: true,
     count: 0,
   });
+});
+
+it("enforces memory_search tool policy, dynamic revocation, and mutation guards on claude_mem_decisions", async () => {
+  const { ask, toolFactory, observe, compareAndApply } = setup();
+  assert(toolFactory);
+  await ask(fact, { activeProjectKeys: ["/repo/atlas"] });
+  compareAndApply.mockClear();
+
+  // Upfront denial: global deny, per-agent deny, or allowlist excluding memory_search -> returns null.
+  for (const runtimeConfig of [
+    { tools: { deny: ["memory_search"] } },
+    { tools: { deny: ["group:memory"] } },
+    { tools: { allow: ["claude_mem_decisions"] } },
+    { agents: { list: [{ id: "main", tools: { deny: ["memory_search"] } }] } },
+  ]) {
+    expect(
+      toolFactory({
+        agentId: "main",
+        sessionKey: "agent:main:main",
+        sessionId: "s1",
+        activeProjectKeys: ["/repo/atlas"],
+        memoryAudience: { kind: "owner-private", agentId: "main" },
+        runtimeConfig,
+        assertInvocationCurrent: () => {},
+        assertMemoryAudienceCurrent: () => {},
+      }),
+    ).toBeNull();
+  }
+
+  // Dynamic policy change via getRuntimeConfig blocks list, history, export, and forget with zero disclosure/mutation.
+  let liveConfig: Record<string, unknown> = { tools: { allow: ["memory_search", "claude_mem_decisions"] } };
+  let active = true;
+  let commitAllowed = true;
+  const tool = toolFactory({
+    agentId: "main",
+    sessionKey: "agent:main:main",
+    sessionId: "s1",
+    activeProjectKeys: ["/repo/atlas"],
+    memoryAudience: { kind: "owner-private", agentId: "main" },
+    getRuntimeConfig: () => liveConfig,
+    assertInvocationCurrent: () => {
+      if (!active) {
+        throw new Error("Invocation expired");
+      }
+    },
+    assertMemoryAudienceCurrent: () => {},
+    assertInputCommitAllowed: () => {
+      if (!commitAllowed) {
+        throw new Error("Read-only turn");
+      }
+    },
+  }) as {
+    execute: (id: string, params: Record<string, unknown>) => Promise<{ details: Record<string, unknown> }>;
+  };
+  assert(tool);
+
+  liveConfig = { tools: { deny: ["memory_search"] } };
+  for (const params of [
+    { action: "list" },
+    { action: "history", query: "Atlas database" },
+    { action: "export" },
+    { action: "forget", index: 1 },
+  ]) {
+    const res = (await tool.execute("deny", params)).details;
+    expect(res.ok).toBe(false);
+    expect(JSON.stringify(res)).not.toContain("PostgreSQL");
+  }
+  expect(compareAndApply).not.toHaveBeenCalled();
+
+  // Restore policy, then block forget via host read-only mutation guard.
+  liveConfig = { tools: { allow: ["memory_search", "claude_mem_decisions"] } };
+  commitAllowed = false;
+  expect((await tool.execute("ro-list", { action: "list" })).details).toMatchObject({ ok: true, count: 1 });
+  expect((await tool.execute("ro-forget", { action: "forget", index: 1 })).details.ok).toBe(false);
+  expect(compareAndApply).not.toHaveBeenCalled();
+
+  // Revoking invocation authority mid-execution (during observe) discloses nothing.
+  commitAllowed = true;
+  observe.mockImplementationOnce(async (key: string) => {
+    active = false;
+    return { comparison: "c", value: { notes: [fact], receipts: [] }, key } as never;
+  });
+  const revoked = (await tool.execute("revoked", { action: "list" })).details;
+  expect(revoked.ok).toBe(false);
+  expect(JSON.stringify(revoked)).not.toContain("PostgreSQL");
 });
 
 it("forwards newly saved decisions to local Claude-Mem only when claudeMemSync is enabled on loopback", async () => {
