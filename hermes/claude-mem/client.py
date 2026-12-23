@@ -229,7 +229,8 @@ def checkout_project(cwd: str) -> str:
         found = subprocess.run(
             ["git", "-C", cwd, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir",
              "--git-common-dir"],
-            capture_output=True, text=True, timeout=2.0, check=False)
+            # Git prints paths as UTF-8; the locale encoding is a legacy code page on Windows.
+            capture_output=True, text=True, encoding="utf-8", timeout=2.0, check=False)
         lines = found.stdout.split("\n") if found.returncode == 0 else []
         if len(lines) >= 3 and lines[0]:
             top, git_dir, common = (os.path.normpath(line) for line in lines[:3])
