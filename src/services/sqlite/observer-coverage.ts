@@ -28,6 +28,7 @@ import { mcpAppFromTool } from '../../shared/mcp-app.js';
 import { readTeamApps, teamAppHold } from '../../shared/team-apps.js';
 import { teamBrainConnection } from '../../shared/teambrain.js';
 import { mcpNames } from '../teambrain/team-app-gate.js';
+import { asMs, MILLIS_EPOCH_FLOOR } from '../telemetry/common.js';
 import { isExplicitMemoryWrite, isRecursiveMemoryTool } from '../../shared/memory-retrieval-tools.js';
 import { LIVE_OBSERVER_MAX_AGE_MS } from '../../shared/observer-work-policy.js';
 import { normalizePlatformSource, DEFAULT_PLATFORM_SOURCE } from '../../shared/platform-source.js';
@@ -327,7 +328,7 @@ export function inspectSessionObserverCoverage(
     params.push(query.project);
   }
   if (query.sinceEpochMs !== undefined) {
-    clauses.push('t.created_at_epoch >= ?');
+    clauses.push(`${asMs('t.created_at_epoch')} >= ?`);
     params.push(query.sinceEpochMs);
   }
 
@@ -338,23 +339,23 @@ export function inspectSessionObserverCoverage(
              t.platform_source, t.tool_name, t.tool_input,
              (t.tool_response IS NOT NULL AND t.tool_response != '') AS has_tool_response,
              t.prompt_number, t.agent_id, t.agent_type, t.observation_id,
-             t.created_at_epoch, s.id AS sdk_session_db_id, ${mcpToolName}
+             ${asMs('t.created_at_epoch')} AS created_at_epoch, s.id AS sdk_session_db_id, ${mcpToolName}
       FROM tool_uses t
       LEFT JOIN sdk_sessions s
         ON s.content_session_id = t.content_session_id
         AND COALESCE(NULLIF(s.platform_source, ''), ?) = ?
       WHERE ${clauses.join(' AND ')}
-      ORDER BY t.created_at_epoch ASC, t.id ASC
+      ORDER BY ${asMs('t.created_at_epoch')} ASC, t.id ASC
     `
     : `
       SELECT t.id, t.tool_use_id, t.content_session_id, t.session_db_id, t.project,
              t.platform_source, t.tool_name, t.tool_input,
              (t.tool_response IS NOT NULL AND t.tool_response != '') AS has_tool_response,
              t.prompt_number, t.agent_id, t.agent_type, t.observation_id,
-             t.created_at_epoch, NULL AS sdk_session_db_id, ${mcpToolName}
+             ${asMs('t.created_at_epoch')} AS created_at_epoch, NULL AS sdk_session_db_id, ${mcpToolName}
       FROM tool_uses t
       WHERE ${clauses.join(' AND ')}
-      ORDER BY t.created_at_epoch ASC, t.id ASC
+      ORDER BY ${asMs('t.created_at_epoch')} ASC, t.id ASC
     `;
 
   const rows = (hasSdkSessions
@@ -437,8 +438,9 @@ export function summarizeObserverGaps(
     params.push(query.project);
   }
   if (query.sinceEpochMs !== undefined) {
-    clauses.push('created_at_epoch >= ?');
-    params.push(query.sinceEpochMs);
+    // One range per unit, not asMs(): this can read every session, and a bare column keeps the epoch index usable.
+    clauses.push(`(created_at_epoch >= ? OR (created_at_epoch < ${MILLIS_EPOCH_FLOOR} AND created_at_epoch >= ?))`);
+    params.push(query.sinceEpochMs, query.sinceEpochMs / 1000);
   }
 
   const sessionRows = db
@@ -449,7 +451,7 @@ export function summarizeObserverGaps(
       FROM tool_uses
       WHERE ${clauses.join(' AND ')}
       GROUP BY COALESCE(platform_source, 'claude-code'), content_session_id
-      ORDER BY MAX(created_at_epoch) DESC
+      ORDER BY MAX(${asMs('created_at_epoch')}) DESC
     `)
     .all(...params) as Array<{ platform_source: string; content_session_id: string }>;
 
