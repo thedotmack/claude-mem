@@ -405,7 +405,9 @@ function pullRequestFrom(command, response, out, { atEpoch, sourceRef, shell }) 
   const printed = out.match(/(?<!already exists:\r?\n)^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/m)?.[0];
   const url = safeWebUrl(response?.gitOperation?.pr?.url ?? printed);
   if (!url) return [];
-  return [{ kind: 'pull-request', title: short(pullRequestTitle(command, shell)) ?? `PR #${url.split('/').at(-1)}`, url, atEpoch, sourceRef }];
+  // An earlier `gh issue create --title …` in the same command names the issue.
+  const creation = command.replace(/^[\s\S]*?(?=\bpr\s+create\b)/, '');
+  return [{ kind: 'pull-request', title: short(pullRequestTitle(creation, shell)) ?? `PR #${url.split('/').at(-1)}`, url, atEpoch, sourceRef }];
 }
 
 /** Both GitHub creation protocols return a persisted identity and browser URL;

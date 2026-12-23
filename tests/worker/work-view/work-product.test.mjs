@@ -229,3 +229,11 @@ test('a bucket copy covers the source record only while it is on disk and the so
     assert.deepEqual(unchanged.workProduct.map((product) => product.title), ['Launch report']);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('a pull request takes its own title, not the one of an issue created before it in the same command', () => {
+  const [product] = productsFromToolUse(call({ tool_name: 'Bash',
+    tool_input: JSON.stringify({ command: 'gh issue create --title "Login loops forever" --body x && gh pr create --title "Stop the login loop" --body "Closes #41"' }),
+    tool_response: JSON.stringify({ stdout: 'https://github.com/o/r/issues/41\nhttps://github.com/o/r/pull/42\n' }) }));
+  assert.equal(product.url, 'https://github.com/o/r/pull/42');
+  assert.equal(product.title, 'Stop the login loop');
+});
