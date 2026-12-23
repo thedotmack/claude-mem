@@ -502,8 +502,12 @@ function synthesizeToolDescription(msgContent: any[]): string {
   const labels = toolUses.map((t: any) => {
     const name: string = t.name ?? 'unknown';
     const input = t.input ?? {};
-    if (input.file_path) return `${name}(${input.file_path})`;
-    if (input.command) return `${name}(${String(input.command).slice(0, 60)})`;
+    const filePath = input.file_path ? stripMemoryTags(String(input.file_path)) : '';
+    if (filePath) return `${name}(${filePath})`;
+    // Strip private/memory tags before truncating to 60 chars so a closing
+    // `</private>` tag past the cutoff cannot be sliced off and leak private text.
+    const command = input.command ? stripMemoryTags(String(input.command)) : '';
+    if (command) return `${name}(${command.slice(0, 60)})`;
     return name;
   });
   return `[Session ended mid-task. Last tools used: ${labels.join(', ')}]`;
