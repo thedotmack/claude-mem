@@ -503,7 +503,7 @@ function run(args) {
   }
 
   // Card surface + buttons background
-  paint(width, layout.cardHeight, 0, 0, () => {
+  const cardBgView = paint(width, layout.cardHeight, 0, 0, () => {
     const cardRect = box(0.5, 0.5, width - 1, layout.cardHeight - 1);
     const cardPath = $.NSBezierPath.bezierPathWithRoundedRectXRadiusYRadius(cardRect, 16, 16);
     cCardFill.setFill;
@@ -522,6 +522,7 @@ function run(args) {
     cPriFill.setFill;
     priPath.fill;
   });
+  cardBgView.setAccessibilityElement(false);
 
   // Left CMEM mark (22x22)
   if (payload.markPath && $.NSFileManager.defaultManager.fileExistsAtPath(payload.markPath)) {
@@ -531,11 +532,13 @@ function run(args) {
       const markView = $.NSImageView.alloc.initWithFrame(box(mf.x, mf.y, mf.width, mf.height));
       markView.image = markImg;
       markView.imageScaling = $.NSImageScaleProportionallyUpOrDown;
+      markView.setAccessibilityElement(false);
       body.addSubview(markView);
     }
   }
 
-  // Render measured text directly via NSLayoutManager in a flipped image so line breaks and baseline match 1:1
+  // Render measured text directly via NSLayoutManager in a flipped image so line breaks and baseline match 1:1.
+  // Expose the same plain text through AppKit accessibility so VoiceOver reads headline, bullets, and footer.
   function paintFlipped(w, h, x, y, draw) {
     const image = $.NSImage.alloc.initWithSize($.NSMakeSize(w, h));
     image.lockFocusFlipped(true);
@@ -545,19 +548,31 @@ function run(args) {
     body.addSubview(view);
     return view;
   }
-  function renderTextBlock(frameRect, attr, m) {
-    paintFlipped(frameRect.width, frameRect.height, frameRect.x, frameRect.y, () => {
+  const accessibleViews = [];
+  function renderTextBlock(frameRect, attr, m, a11yText) {
+    const view = paintFlipped(frameRect.width, frameRect.height, frameRect.x, frameRect.y, () => {
       const gr = m.lm.glyphRangeForTextContainer(m.tc);
       m.lm.drawGlyphsForGlyphRangeAtPoint(gr, point(0, 0));
     });
+    if (a11yText) {
+      view.setAccessibilityElement(true);
+      view.setAccessibilityRole($.NSAccessibilityStaticTextRole);
+      view.setAccessibilityLabel(a11yText);
+      view.setAccessibilityValue(a11yText);
+      accessibleViews.push(view);
+    } else {
+      view.setAccessibilityElement(false);
+    }
+    return view;
   }
-  renderTextBlock(layout.headlineFrame, headlineAttr, layout.headM);
+  const fullFooterText = payload.footerPrefix + (payload.billingLinkLabel || '') + (payload.footerSuffix || '');
+  renderTextBlock(layout.headlineFrame, headlineAttr, layout.headM, payload.headline);
   const dotM = measureText(dotAttr, 14);
   layout.bulletFrames.forEach((bf, idx) => {
-    renderTextBlock(bf.dot, dotAttr, dotM);
-    renderTextBlock(bf.text, bulletAttrs[idx], layout.bulletMs[idx]);
+    renderTextBlock(bf.dot, dotAttr, dotM, '');
+    renderTextBlock(bf.text, bulletAttrs[idx], layout.bulletMs[idx], ObjC.unwrap(bulletAttrs[idx].string));
   });
-  renderTextBlock(layout.footerFrame, footerAttr, layout.footerM);
+  renderTextBlock(layout.footerFrame, footerAttr, layout.footerM, fullFooterText);
 
   // Perched pixel mascot (23x17 grid at 42x31pt, 26pt headroom, bottom 5pt on card)
   const pixelImg = $.NSImage.alloc.initWithSize($.NSMakeSize(23, 17));
@@ -571,12 +586,13 @@ function run(args) {
     pixelImg.unlockFocus;
   }
   const mf = layout.mascotFrame;
-  paint(mf.width, mf.height, mf.x, mf.y, () => {
+  const mascotView = paint(mf.width, mf.height, mf.x, mf.y, () => {
     $.NSGraphicsContext.currentContext.imageInterpolation = $.NSImageInterpolationNone;
     pixelImg.drawInRectFromRectOperationFraction(
       box(0, 0, mf.width, mf.height), $.NSZeroRect, $.NSCompositingOperationSourceOver, 1,
     );
   });
+  mascotView.setAccessibilityElement(false);
 
   let result = '';
   ObjC.registerSubclass({
@@ -635,6 +651,10 @@ function run(args) {
       headlineFrame: layout.headlineFrame,
       bulletFrames: layout.bulletFrames,
       bulletTexts: bulletAttrs.map(a => ObjC.unwrap(a.string)),
+      accessibleTexts: accessibleViews.map(v => ({
+        role: ObjC.unwrap(v.accessibilityRole),
+        label: ObjC.unwrap(v.accessibilityLabel),
+      })),
       footerFrame: layout.footerFrame,
       billingButtonFrame: layout.billingButtonFrame,
       billingHidden: !billingBtn,
@@ -657,6 +677,22 @@ function run(args) {
   }
   if (dry === 'keys') {
     return JSON.stringify([shortcut(53), shortcut(36), shortcut(76)]);
+  }
+  if (dry === 'escape') {
+    let clickedKey = false;
+    const handleEvent = (type, winNum, keyCode, mods) => {
+      if (type === Number($.NSEventTypeLeftMouseDown) && winNum === Number(panel.windowNumber)) {
+        panel.makeKeyWindow;
+        clickedKey = true;
+      }
+      if (type === Number($.NSEventTypeKeyDown) && clickedKey &&
+          winNum === Number(panel.windowNumber) && !(mods & 0x1e0000) && keyCode === 53) {
+        result = shortcut(keyCode);
+      }
+    };
+    handleEvent(Number($.NSEventTypeLeftMouseDown), Number(panel.windowNumber), 0, 0);
+    handleEvent(Number($.NSEventTypeKeyDown), Number(panel.windowNumber), 53, 0);
+    return JSON.stringify({ clickedKey, result });
   }
   if (dry === 'render') {
     body.layoutSubtreeIfNeeded;
@@ -714,6 +750,12 @@ function run(args) {
     }
     const e = nextEvent(0.125);
     if (!e || e.isNil()) continue;
+    // Allow a deliberate click on the panel surface to grant key focus (without activating the helper app)
+    // so Escape can dismiss the card while keeping the host app foregrounded.
+    if (Number(e.type) === Number($.NSEventTypeLeftMouseDown) &&
+        Number(e.windowNumber) === Number(panel.windowNumber)) {
+      panel.makeKeyWindow;
+    }
     if (Number(e.type) === Number($.NSEventTypeKeyDown) && panel.isKeyWindow &&
         Number(e.windowNumber) === Number(panel.windowNumber) &&
         !(Number(e.modifierFlags) & 0x1e0000)) {

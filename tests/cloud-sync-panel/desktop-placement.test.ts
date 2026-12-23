@@ -245,6 +245,14 @@ for (const [label, payload] of [['Track 1 billing', track1Payload], ['Track 2 co
         expect(bulletText).not.toContain(' —  — ');
         expect(bulletText.match(/ — /g)?.length).toBe(1);
       }
+      expect(res.accessibleTexts).toEqual([
+        { role: 'AXStaticText', label: payload.headline },
+        ...res.bulletTexts.map((label: string) => ({ role: 'AXStaticText', label })),
+        {
+          role: 'AXStaticText',
+          label: `${payload.footerPrefix}${payload.billingLinkLabel ?? ''}${payload.footerSuffix}`,
+        },
+      ]);
 
       // Mascot sits top-right 24pt from right edge, 26pt headroom, bottom 5pt overlapping card
       expect(res.mascotFrame).toEqual({
@@ -291,6 +299,7 @@ test.skipIf(process.platform !== 'darwin')('AppKit dry-run actions, events, focu
   expect(runDry(track1Payload, 'events')).toBe('received');
   expect(JSON.parse(runDry(track1Payload, 'focus'))).toEqual([true, true, false]);
   expect(JSON.parse(runDry(track1Payload, 'keys'))).toEqual(['dismiss', '', '']);
+  expect(JSON.parse(runDry(track1Payload, 'escape'))).toEqual({ clickedKey: true, result: 'dismiss' });
   expect(runDry(track1Payload, 'cta')).toBe('cta');
   expect(runDry(track1Payload, 'dismiss')).toBe('dismiss');
   expect(runDry(track1Payload, 'billing')).toBe('billing');
