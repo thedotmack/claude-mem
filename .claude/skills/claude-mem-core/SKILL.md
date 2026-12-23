@@ -33,12 +33,12 @@ Capture → observe → store → inject → search. A second agent (the observe
 | Claude Code hook wiring | `plugin/hooks/hooks.json` | SessionStart, UserPromptSubmit, PostToolUse(+Failure), Stop, SubagentStop, SessionEnd, PreToolUse file-context. Note: `plugin/hooks.json` is a different (Devin) wiring |
 | Live handoff | `src/cli/live-observer-event.ts` | direct POST, at-most-once, loss ledgered in `observer-loss.json` |
 | Worker | `src/services/worker-service.ts`, routes in `src/services/worker/http/routes/` | local HTTP service under Bun; ingest gates in `SessionRoutes.ts` + `http/shared.ts` |
-| Observer | prompts in `src/sdk/`, providers in `src/services/worker/` | dispatch order in `provider-dispatch.ts`: Codex → OpenRouter → Gemini → Claude, with overrides |
+| Observer | prompts in `src/sdk/`, providers in `src/services/worker/` | dispatch order in `provider-dispatch.ts` (`globalPrimary`): Codex → OpenRouter → Gemini → OpenAI-compatible → Claude, each only when selected and configured, with overrides |
 | Buffer | `src/services/worker/SessionMessageBuffer.ts` | RAM-only, dedupe by `toolUseId` |
 | Response handling | `src/services/worker/agents/ResponseProcessor.ts`, `src/sdk/parser.ts` | XML observations/summaries; title-less observations dropped; one-transaction commit |
 | Storage (local) | `src/services/sqlite/` (`SessionStore.ts`, `SessionSearch.ts`) | sessions, observations, summaries, user_prompts + satellites; FTS5 |
 | Storage (server/hosted) | `src/storage/sqlite/schema.ts`, `src/storage/postgres/schema.ts` | teams/projects/memory_items; Postgres multi-tenant, pgvector optional |
-| Vectors | `src/services/vector/` | local embeddings, default all-MiniLM-L6-v2, 384-dim, int8 |
+| Vectors | `src/services/vector/` | local embeddings: the worker uses `WORKER_DEFAULT_EMBEDDING_MODEL` (granite-embedding-97m-multilingual-r2, 384-dim, q8); all-MiniLM-L6-v2 is the server path's default (`CLAUDE_MEM_EMBEDDING_MODEL`) |
 | Context injection | `src/services/context/ContextBuilder.ts` | 10,000-char cap (`ContextBudget.ts`), progressive disclosure, branch-scoped option |
 | MCP recall | `src/servers/mcp-server.ts` (local), `src/server/mcp/recall-mcp-server.ts` (remote, read-only, 5 tools) | search → timeline → get_observations discipline |
 | Viewer / My Work | `src/ui/viewer/` (`/viewer`), `src/ui/my-work/` (`/`), backend `src/services/work-view/` | |
@@ -52,7 +52,7 @@ Capture → observe → store → inject → search. A second agent (the observe
 
 ## Integration tiers (state them honestly)
 
-- **Capture + recall** (hooks + MCP or native plugin): Claude Code, Codex, Cursor, Kimi Code, ZCode, Kiro, MiniMax Code, Muse Code, AtomCode, Antigravity, Devin, Gemini CLI, Windsurf, OMP, T3 Code, OpenCode (≥1.3.4 incl. v2), OpenClaw, Hermes, Pi, DeepSeek Harness.
+- **Capture + recall** (hooks + MCP or native plugin): Claude Code, Codex, Cursor, Kimi Code, ZCode, Kiro, MiniMax Code, Muse Code, AtomCode, Antigravity, Devin, Gemini CLI, Windsurf, OMP, T3 Code, OpenCode (≥1.3.4 incl. v2), OpenClaw, Hermes, Pi (capture source-reviewed for 1.0.2 and 1.0.4 only; Pi 0.79.6 is manual recall only, see `PiInstaller.ts`), DeepSeek Harness.
 - **Search-only** (sessions not recorded): Copilot CLI, Goose, Roo Code, Warp, Zed, Amp.
 - **Transcript-watched**: Grok Bot (no host hooks; watches chat logs, default CMEM Pro hosted).
 - Never imply a search-only harness captures. Verify a harness's tier in `ide-detection.ts` + its adapter before claiming it.
@@ -70,7 +70,12 @@ Capture → observe → store → inject → search. A second agent (the observe
 npm run build        # sync manifests + build hooks + cloud work view + plugin lockfile
 npm run typecheck    # root + viewer
 npm test             # fast lane (bun scripts/test-lanes.ts fast)
-npm run test:integration / test:sqlite / test:search / test:context / test:server
+# Narrower suites, one command each:
+npm run test:integration
+npm run test:sqlite
+npm run test:search
+npm run test:context
+npm run test:server
 ```
 
 - Requirements: Node ^20.19 || ≥22.12, Bun ≥1.2.16 (auto-installed by installer), bundled SQLite.
