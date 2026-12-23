@@ -237,10 +237,13 @@ function changeDirectory(from: string | undefined, args: string[], homeDirectory
 }
 
 // Only a single filesystem path is predictable. Stack names and other
-// provider-specific parameters leave the working folder unknown.
+// provider-specific parameters leave the working folder unknown, and so does
+// a wildcard (`*`, `?`, `[ab]`) that PowerShell expands unless -LiteralPath is used.
 function setLocation(from: string | undefined, args: string[], homeDirectory: string): string | undefined {
-  if (/^-(?:literalpath|path)$/i.test(args[0] ?? '')) args = args.slice(1);
+  const literal = /^-literalpath$/i.test(args[0] ?? '');
+  if (literal || /^-path$/i.test(args[0] ?? '')) args = args.slice(1);
   if (args.length !== 1 || args[0].startsWith('-') || args[0] === '+') return undefined;
+  if (!literal && /[*?[]/.test(args[0])) return undefined;
   return changeDirectory(from, [expandHomeDirectory(args[0], homeDirectory)], homeDirectory);
 }
 
