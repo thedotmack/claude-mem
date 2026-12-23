@@ -61,6 +61,7 @@ test('a commit keeps its product when only part of a -c value is quoted', () => 
     'git -c user.name="Fixture Author" -c user.email=a@example.test commit -m "Example subject"',
     "git -c user.name='Fixture Author' commit -m 'Example subject'",
     'git -C "$HOME"/checkout commit -m "Example subject"',
+    String.raw`git -C my\ checkout commit -m "Example subject"`,
   ]) expect(gitProductsFromCommand(input, {}, out), input).toMatchObject([{ kind: 'commit', sha: 'abc1234' }]);
 });
 
@@ -113,6 +114,7 @@ test('a commit or push made with environment variables set for that command is r
     'git add . && GIT_AUTHOR_DATE="2026-01-02 10:00" GIT_COMMITTER_DATE=\'2026-01-02 10:00\' git commit -m "Example subject"',
     'env HUSKY=0 rtk git commit -m "Example subject"',
     'GIT_PAGER= git commit -m "Example subject"',
+    String.raw`GIT_SSH_COMMAND=ssh\ -i\ key git commit -m "Example subject"`,
   ]) {
     expect(gitProductsFromCommand(input, {}, out), input).toMatchObject([{ kind: 'commit', sha: 'abc1234', branch: 'main' }]);
   }

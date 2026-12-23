@@ -113,13 +113,13 @@ function urlsIn(value, found = []) {
 // A block opens a statement too: Windows PowerShell has no `&&`, so a dependent
 // command runs as `git add .; if ($?) { git commit -m "…" }`.
 // A shell word may be quoted in part: `-c user.name="A B"`.
-const GIT_OPTION_VALUE = String.raw`(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|[^\s"';&|()])+`;
+const GIT_OPTION_VALUE = String.raw`(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s\S]|[^\s"'\\;&|()])+`;
 const GIT_GLOBAL_OPTION = String.raw`(?:-[Cc]\s+${GIT_OPTION_VALUE}|--no-pager|-P|--no-optional-locks`
   + String.raw`|--(?:git-dir|work-tree)(?:=|\s+)${GIT_OPTION_VALUE}`
   // A shell may quote the entire --option=value word when a path has spaces.
   + String.raw`|"--(?:git-dir|work-tree)=(?:[^"\\]|\\[\s\S])*"|'--(?:git-dir|work-tree)=[^']*')`;
 // `HUSKY=0 git commit`, `env GIT_AUTHOR_DATE="…" git commit`: variables set for this one command.
-const COMMAND_ENV = String.raw`(?:env\s+)?(?:[A-Za-z_]\w*=(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|[^\s"';&|()])*\s+)*`;
+const COMMAND_ENV = String.raw`(?:env\s+)?(?:[A-Za-z_]\w*=(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s\S]|[^\s"'\\;&|()])*\s+)*`;
 const GIT_PREFIX = String.raw`(?:^|[;&|({\n])\s*${COMMAND_ENV}(?:rtk\s+)?(?:\/usr\/bin\/)?git(?:\s+${GIT_GLOBAL_OPTION})*\s+`;
 const gitPattern = (subcommand, flags = '') => new RegExp(GIT_PREFIX + subcommand, flags);
 // Git's successful push output removes SSH usernames (for example, `To github.com:owner/repo.git`).
@@ -187,7 +187,8 @@ function commitSubjects(command) {
     const substituted = matchArgument(/\s(?:-[a-zA-Z]*m\s+|--message(?:=|\s+))"\$\(\s*cat\s+<<-?\s*['"]?\w+['"]?[^\n]*\n([^\n]*)/);
     if (substituted) return short(substituted[1]);
     // Git also takes the value attached (`-m"…"`, `-mwip`) and a single word needs no quotes.
-    const inline = matchArgument(/\s(?:-[a-ln-zA-Z]*m\s*|--message(?:=|\s+))(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|([^\s"'\\;&|()<>-][^\s"'\\;&|()<>]*))/);
+    // Only flags without a value may precede m: in `-Ssam@…` the rest is a signing key.
+    const inline = matchArgument(/\s(?:-[aeinopqsvz]*m\s*|--message(?:=|\s+))(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|([^\s"'\\;&|()<>-][^\s"'\\;&|()<>]*))/);
     const heredoc = matchArgument(/\s-F\s+-\s*<<-?\s*['"]?\w+['"]?\n([^\n]*)/);
     const text = inline ? inline[1]?.replace(BASH_DOUBLE_QUOTE_ESCAPE, '$1') ?? inline[2] ?? inline[3] : heredoc?.[1];
     return short(text?.split('\n')[0]);
@@ -349,12 +350,15 @@ function pushesFrom(command, response, out) {
   return [...pushes.values()];
 }
 
+// Options before -b/-c; only --conflict takes its value as a separate word.
+const BRANCH_OPTIONS = String.raw`(?:\s+(?:--conflict\s+\w+|(?!--conflict\s)-[-\w=]+))*?`;
+
 /** Branches a recorded `git checkout -b` / `git switch -c` created. */
 function createdBranchesFrom(command, out) {
   // A command can be skipped by a shell condition, refused with `error:` (dirty
   // worktree), or succeed before a later command fails. Credit each branch only
   // when Git confirms that particular creation/reset, regardless of later errors.
-  const requested = [...new Set([...command.matchAll(gitPattern(String.raw`(?:checkout(?:\s+-[-\w=]+)*?\s+-[bB]\s+|switch(?:\s+-[-\w=]+)*?\s+(?:-[cC]\s+|--(?:force-)?create(?:\s+|=)))("[^"]+"|'[^']+'|[^\s;&|)]+)`, 'g'))].map((match) => unquote(match[1])))];
+  const requested = [...new Set([...command.matchAll(gitPattern(String.raw`(?:checkout${BRANCH_OPTIONS}\s+-[bB]\s+|switch${BRANCH_OPTIONS}\s+(?:-[cC]\s+|--(?:force-)?create(?:\s+|=)))("[^"]+"|'[^']+'|[^\s;&|)]+)`, 'g'))].map((match) => unquote(match[1])))];
   const confirmed = new Set([...out.matchAll(/^(?:Switched to a new branch|Switched to and reset branch|Reset branch) '(.+)'\r?$/gm)].map((match) => match[1]));
   if (confirmed.size > 0 || /^(?:fatal:|error:|Already on ')/m.test(out)) {
     return requested.filter(branch => confirmed.has(branch)).map(branch => ({ branch, repo: null, heads: [] }));
@@ -385,8 +389,7 @@ function pullRequestTitle(command, shell) {
 // `gh` takes -R/--repo before or after `pr`, and `new` is an alias of `create`.
 // Variables set for this one command (`GH_TOKEN=… gh pr create`) come first.
 const GH_REPO = String.raw`(?:(?:-R|--repo)(?:=|\s+)\S+\s+)?`;
-const GH_PR_CREATE = new RegExp(String.raw`(?:^|[;&|({\n])\s*(?:env\s+)?(?:[A-Za-z_]\w*=(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|[^\s"';&|()])*\s+)*`
-  + String.raw`(?:rtk\s+)?gh\s+${GH_REPO}pr\s+${GH_REPO}(?:create|new)\b`);
+const GH_PR_CREATE = new RegExp(String.raw`(?:^|[;&|({\n])\s*${COMMAND_ENV}(?:rtk\s+)?gh\s+${GH_REPO}pr\s+${GH_REPO}(?:create|new)\b`);
 
 function pullRequestFrom(command, response, out, { atEpoch, sourceRef, shell }) {
   // The command must run `gh pr create` itself. A command that only mentions
@@ -636,7 +639,7 @@ export function fileUrl(product) {
 
 const FILE_EXTENSION_PATTERN = Object.keys(FILE_KINDS).map((extension) => `files_modified LIKE '%${extension}"%'`).join(' OR ');
 const SHELL_TOOL_PREDICATE = `tool_name IN (${Object.keys(SHELL_COMMAND_FIELDS).map((name) => `'${name}'`).join(', ')})`;
-const GH_PR_CREATE_PREDICATE = `(tool_input LIKE '%gh %pr %create%' OR tool_input LIKE '%gh %pr new%')`;
+const GH_PR_CREATE_PREDICATE = `(tool_input LIKE '%gh %pr %create%' OR tool_input LIKE '%gh %pr %new%')`;
 const PUBLISHING_PRODUCT_PREDICATE = `(tool_name IN ('Artifact', 'mcp__claude_ai_Notion__notion-create-pages', 'mcp__claude_ai_Claude_Docs__batch', 'mcp__claude_ai_Claude_Docs__create')
   OR tool_name LIKE '%chatgpt_space__create_page' OR tool_name LIKE '%sites__save_version_and_deploy%'
   OR tool_name = 'create_pull_request' OR tool_name GLOB '*__create_pull_request'

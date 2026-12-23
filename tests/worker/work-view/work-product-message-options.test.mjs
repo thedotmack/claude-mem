@@ -73,6 +73,7 @@ test('a quiet commit keeps its subject when -m is unquoted or attached to its va
     ['-q -m"fix: attached message"', 'fix: attached message'],
     ["-qm'fix: attached message'", 'fix: attached message'],
     ['-q -mcomment', 'comment'],
+    ['-q -Ssam@example.com -m "Real subject"', 'Real subject'],
   ]) {
     const products = gitProductsFromCommand(`git commit ${argument} && git log --oneline -1`, {}, `abc1234 ${subject}\n`);
     assert.deepEqual(products.map(product => product.title), [`abc1234 ${subject}`], argument);

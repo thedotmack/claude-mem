@@ -29,6 +29,7 @@ test('gh records a pull request opened with -R before the command, with its `new
     'gh -R o/r pr create --title "Add work product"',
     'gh pr --repo o/r create --title "Add work product"',
     'gh pr new --title "Add work product"',
+    'gh pr -R o/r new --title "Add work product"',
     'GH_TOKEN="$TOKEN" gh pr create --title "Add work product"',
   ]) {
     const tool_input = JSON.stringify({ command });

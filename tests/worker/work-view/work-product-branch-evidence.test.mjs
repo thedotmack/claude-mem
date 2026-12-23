@@ -88,6 +88,7 @@ test('a branch created with the long option or with options before it is recorde
     ['forced', ['switch', '--force-create', 'forced']],
     ['equals', ['switch', '--create=equals']],
     ['tracked', ['switch', '--no-track', '-c', 'tracked', 'main']],
+    ['conflicted', ['switch', '--conflict', 'merge', '-c', 'conflicted', 'main']],
     ['checked-out', ['checkout', '--no-track', '-b', 'checked-out', 'main']],
   ]) expect(branches(`git ${args.join(' ')}`, git(...args)), args.join(' ')).toEqual([name]);
 });
