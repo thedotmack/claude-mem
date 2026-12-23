@@ -6,6 +6,7 @@ import { DEFAULT_PLATFORM_SOURCE } from '../../../shared/platform-source.js';
 import type { ThreadPrompt } from '../../../shared/compaction-note.js';
 import { isStoredPromptTextCut, MAIN_THREAD_AGENT_ID } from '../prompt-storage.js';
 import { VISIBLE_USER_PROMPT_SQL } from '../user-prompt-visibility.js';
+import { asMs } from '../../telemetry/common.js';
 
 export function findRecentDuplicateUserPrompt(
   db: Database,
@@ -27,8 +28,8 @@ export function findRecentDuplicateUserPrompt(
     JOIN sdk_sessions s ON up.session_db_id = s.id
     WHERE ${whereClause}
       AND up.prompt_text = ?
-      AND up.created_at_epoch >= ?
-    ORDER BY up.created_at_epoch DESC
+      AND ${asMs('up.created_at_epoch')} >= ?
+    ORDER BY ${asMs('up.created_at_epoch')} DESC, up.id DESC
     LIMIT 1
   `);
 
