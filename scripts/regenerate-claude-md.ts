@@ -26,7 +26,7 @@ interface ObservationRow {
 }
 
 import { formatTime, groupByDate } from '../src/shared/timeline-formatting.js';
-import { isDirectChild } from '../src/shared/path-utils.js';
+import { isDirectChild, normalizePath } from '../src/shared/path-utils.js';
 import { replaceTaggedContent } from '../src/utils/claude-md-utils.js';
 import { toBmpSafe } from '../src/utils/bmp-safe.js';
 
@@ -148,11 +148,12 @@ function findObservationsByFolder(db: Database, relativeFolderPath: string, proj
       SELECT o.*, o.discovery_tokens
       FROM observations o
       WHERE o.project = ?
-        AND (o.files_modified LIKE ? OR o.files_read LIKE ?)
+        AND (replace(o.files_modified, '\\\\', '/') LIKE ? OR replace(o.files_read, '\\\\', '/') LIKE ?)
       ORDER BY o.created_at_epoch DESC
       LIMIT ?
     `;
-    const likePattern = `%"${relativeFolderPath}/%`;
+    // On Windows the folder, and some recorded paths (escaped in the JSON), use backslashes.
+    const likePattern = `%"${normalizePath(relativeFolderPath)}/%`;
     allMatches = db.prepare(sql).all(project, likePattern, likePattern, queryLimit) as ObservationRow[];
   }
 
