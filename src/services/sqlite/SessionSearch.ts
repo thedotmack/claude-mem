@@ -1482,10 +1482,15 @@ export class SessionSearch {
 
     const pathPattern = (value: string) => {
       const literal = value.replace(/[\\%_]/g, '\\$&');
-      // isDirectChild collapses repeated separators. Let folder candidates
-      // through even if the stored path has more than one slash here. The
-      // full direct-child check still runs before ranking or pagination.
-      return isFolder ? literal.replaceAll('/', '/%') : literal;
+      if (!isFolder) return literal;
+
+      // LIKE folds only ASCII. Either path can supply the Windows drive, so
+      // leave case and repeated separators to isDirectChild before pagination.
+      // İ lowercases to two characters and K lowercases to ASCII k.
+      return literal.toLowerCase()
+        .replaceAll('i\u0307', '_%')
+        .replace(/./gu, ch => ch === 'k' || hasUnicodeCase(ch) ? '_' : ch)
+        .replaceAll('/', '/%');
     };
     const variants = [filePath.replaceAll('\\', '/'), normalized];
     const patterns = [...new Set(variants)].map(value => `%${pathPattern(value)}%`);
