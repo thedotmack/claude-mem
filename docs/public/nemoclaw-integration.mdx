@@ -53,7 +53,8 @@ reports that a reload is needed.
    title. Keep the title out of the verification prompt.
 2. Repeat with a newly configured sandbox, a distinct worker data directory,
    project `nemo-demo-b` and a different title. Confirm each agent sees its own
-   marker. The plugin can request both the base project and an agent-specific
+   marker, and that neither sandbox's injected context or answers contain the
+   other sandbox's marker. The plugin can request both the base project and an agent-specific
    project such as `openclaw-main`. Separate workers and data directories
    provide the storage separation even when two sandboxes use the same agent ID.
 3. Stop one sandbox's worker. Start a fresh agent session after the plugin's
