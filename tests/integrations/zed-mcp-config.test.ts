@@ -382,6 +382,20 @@ describe('Zed MCP config', () => {
     expect(parseJsonc(after)).toEqual({ context_servers: {} });
   });
 
+  it('uninstall of a last claude-mem entry keeps the comments on both sides of it apart', () => {
+    for (const comment of ['/* disabled server:\n    "third": {}\n    */', '// our server']) {
+      const original = `{\n  "context_servers": {\n    "other": {}, // theirs\n    "claude-mem": ${claudeMemJsonc} ${comment}\n  }\n}\n`;
+      mkdirSync(path.dirname(configPath), { recursive: true });
+      writeFileSync(configPath, original);
+
+      expect(uninstall().exitCode).toBe(0);
+      const after = readFileSync(configPath, 'utf-8');
+      expect(after).toContain('// theirs\n');
+      expect(after).toContain(comment);
+      expect(parseJsonc(after)).toEqual({ context_servers: { other: {} } });
+    }
+  });
+
   it('uninstall of a middle claude-mem entry in a CRLF JSONC file removes the whole CRLF line cleanly', () => {
     const original = `{\r\n  // Zed settings.\r\n  "context_servers": {\r\n    "claude-mem": ${claudeMemJsonc},\r\n    "other": {},\r\n  },\r\n}\r\n`;
     mkdirSync(path.dirname(configPath), { recursive: true });
