@@ -158,7 +158,7 @@ if ($Track -eq 'connect') {
     $ui.Headline.Text = if ($HeaderArm -eq 'H2') {
         "Give every AI the same $memoriesFormatted memories $clientLabel already has."
     } else {
-        "Turn $memoriesFormatted local memories into one brain across every AI."
+        "Turn $memoriesFormatted memories into one brain across every AI."
     }
     $ui.Bullet1Bold.Text = 'Stop re-teaching every AI how you think'
     $ui.Bullet1Rest.Text = ' — your rules, style, and preferences follow you automatically'

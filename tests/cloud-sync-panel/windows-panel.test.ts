@@ -147,7 +147,7 @@ test('PowerShell script enforces ASCII CLI contract, ConfirmStart handshake, pha
 
 test('PowerShell script encodes exact Track 1 & Track 2 copy, UTC date formatting, and DPI scaling', () => {
   // Track 1 headers & B1 bullets & CTAs & footer
-  expect(ps1).toContain('Turn $memoriesFormatted local memories into one brain across every AI.');
+  expect(ps1).toContain('Turn $memoriesFormatted memories into one brain across every AI.');
   expect(ps1).toContain('Give every AI the same $memoriesFormatted memories $clientLabel already has.');
   expect(ps1).toContain('Stop re-teaching every AI how you think');
   expect(ps1).toContain('One searchable timeline across all your agents');
