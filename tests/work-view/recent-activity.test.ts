@@ -37,3 +37,29 @@ test('My Work picks the newest observation and outcome across seconds and millis
     store.close();
   }
 });
+
+test('My Work limits recent requests by the time asked across seconds and milliseconds', () => {
+  const store = new SessionStore(':memory:');
+  try {
+    const now = Date.UTC(2026, 11, 9, 12);
+    for (const [session, epoch] of [
+      ['newest', (now - 1000) / 1000],
+      ['older', now - 2000],
+      ['expired', (now - 15 * 86400000) / 1000],
+    ] as const) {
+      const ask = `Fix the ${session} deployment script`;
+      const sessionId = store.createSDKSession(session, 'repo', ask);
+      const id = store.saveUserPrompt(session, 1, ask, sessionId);
+      store.db.run('UPDATE user_prompts SET created_at_epoch = ? WHERE id = ?', [epoch, id]);
+    }
+
+    const state = reduceWorkState([], { currentProject: 'repo' });
+    const records = readAgentRecords(store.db, { now, requestSessionLimit: 1 });
+    expect(records.prompts.map(row => row.prompt_text)).toEqual(['Fix the newest deployment script']);
+    const view = buildAgentView(state, records, { now });
+    expect(view.humanRequests[0].original.atEpoch).toBe(now - 1000);
+    expect(readAgentRecords(store.db, { now }).prompts).toHaveLength(2);
+  } finally {
+    store.close();
+  }
+});
