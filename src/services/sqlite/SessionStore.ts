@@ -6,7 +6,7 @@ import { logger } from '../../utils/logger.js';
 import { historyContentId, isHistoryMemorySessionOf } from '../history-import/content-id.js';
 import type { ProjectKeySource } from '../../utils/project-name.js';
 import type { ProjectExclusionCatalog } from '../../shared/project-list.js';
-import { foldSqliteProjectKey, projectReadKeys, projectScopeSql, scopedProjects } from './project-read-keys.js';
+import { foldSqliteProjectKey, projectMergeTargets, projectReadKeys, projectScopeSql, scopedProjects } from './project-read-keys.js';
 import { promptSearchProjectScopeSql, searchProjectScopeSql, type SearchProjectScope } from './search-project-scope.js';
 import { VISIBLE_USER_PROMPT_SQL } from './user-prompt-visibility.js';
 import { projectToolErrorQualification, toolErrorMetadataSqlPredicate } from '../../shared/tool-error-qualification.js';
@@ -3537,7 +3537,8 @@ export class SessionStore {
     return rows.map(row => row.project);
   }
 
-  getProjectCatalog(includeCheckoutPaths = false): Partial<ProjectExclusionCatalog> & {
+  /** With `foldMerged`, a project merged wholesale into another is listed once, under its target. */
+  getProjectCatalog(includeCheckoutPaths = false, { foldMerged = false } = {}): Partial<ProjectExclusionCatalog> & {
     projects: string[];
     sources: string[];
     projectsBySource: Record<string, string[]>;
@@ -3559,13 +3560,24 @@ export class SessionStore {
     const seenProjects = new Set<string>();
     const projectsBySource = new Map<string, Set<string>>();
     const checkoutPaths = new Map<string, Set<string>>();
+    let listedName = (project: string) => project;
+    if (foldMerged) {
+      const targetOf = projectMergeTargets(this.db);
+      // A merge can spell its target differently from the target's own sessions.
+      const newestSpelling = new Map(rows.map(row => [foldSqliteProjectKey(row.project), row.project] as const).reverse());
+      listedName = project => {
+        const target = targetOf(project);
+        return target === project ? project : newestSpelling.get(foldSqliteProjectKey(target)) ?? target;
+      };
+    }
 
     for (const row of rows) {
       const source = normalizePlatformSource(row.platform_source);
+      const project = listedName(row.project);
 
       let sourceProjects = projectsBySource.get(source);
       if (!sourceProjects) projectsBySource.set(source, sourceProjects = new Set());
-      sourceProjects.add(row.project);
+      sourceProjects.add(project);
 
       if (row.cwd) {
         let paths = checkoutPaths.get(row.project);
@@ -3573,9 +3585,9 @@ export class SessionStore {
         paths.add(row.cwd);
       }
 
-      if (!seenProjects.has(row.project)) {
-        seenProjects.add(row.project);
-        projects.push(row.project);
+      if (!seenProjects.has(project)) {
+        seenProjects.add(project);
+        projects.push(project);
       }
     }
 

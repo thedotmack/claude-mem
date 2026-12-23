@@ -756,7 +756,7 @@ export class DataRoutes extends BaseRouteHandler {
       return;
     }
 
-    res.json(store.getProjectCatalog(req.query.includeCheckoutPaths === 'true'));
+    res.json(store.getProjectCatalog(req.query.includeCheckoutPaths === 'true', { foldMerged: req.query.foldMerged === 'true' }));
   });
 
   private handleGetSessions = this.wrapHandler((req: Request, res: Response): void => {
