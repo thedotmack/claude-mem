@@ -103,10 +103,6 @@ function isValidPathForClaudeMd(filePath: string, projectRoot?: string): boolean
 
   if (filePath.startsWith('http://') || filePath.startsWith('https://')) return false;
 
-  if (filePath.includes(' ')) return false;
-
-  if (filePath.includes('#')) return false;
-
   if (projectRoot) {
     const pathApi = getPathApi(filePath, projectRoot);
     const caseInsensitive = pathApi === path.win32;
@@ -126,6 +122,12 @@ function isValidPathForClaudeMd(filePath: string, projectRoot?: string): boolean
     if (hasConsecutiveDuplicateSegments(pathApi.relative(from, to), pathApi.sep)) {
       return false;
     }
+  }
+
+  // A file list can contain prose such as "PR #610 on owner/CLAUDE.md". Real paths have
+  // spaces and '#' too (C:\Users\First Last, OneDrive - Company, C#), but they exist.
+  if (/[ #]/.test(filePath)) {
+    return existsSync(resolveFilePath(filePath, projectRoot, getPathApi(filePath, projectRoot)));
   }
 
   return true;
