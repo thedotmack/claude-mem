@@ -13,8 +13,6 @@ export const CODEX_IMPORTED_TURN_PREFIX = 'external-import-turn-';
 export function* codexRolloutItems(lines: string[]) {
   let forkThread: string | undefined;
   let turnId: string | undefined;
-  /** The turn task_started opened, until a record ends it. */
-  let running: string | undefined;
   let completed = false;
   let aborted = false;
   let lastPrompt: string | undefined;
@@ -23,11 +21,10 @@ export function* codexRolloutItems(lines: string[]) {
   // Scoped to this bounded scan. A terminal record may identify an anonymous
   // turn, but it cannot bring back an id retired by a newer prompt or abort.
   const retired = new Set<string>();
-  function reset(id?: string, open?: string) {
+  function reset(id?: string) {
     if (turnId || lastPrompt !== undefined || answered || completed || aborted) superseded = true;
     if (turnId && turnId !== id) retired.add(turnId);
     turnId = id;
-    running = open;
     completed = aborted = answered = false;
     lastPrompt = undefined;
   }
@@ -51,7 +48,7 @@ export function* codexRolloutItems(lines: string[]) {
     const terminal = event === 'task_complete' || event === 'turn_aborted';
     if (id && retired.has(id)) continue;
     if (id?.startsWith(CODEX_IMPORTED_TURN_PREFIX) || event === 'task_started') {
-      reset(id, id);
+      reset(id);
       yield { boundary: true } as const;
     } else if (terminal) {
       if (aborted || (turnId && id && turnId !== id)) continue;
@@ -67,7 +64,6 @@ export function* codexRolloutItems(lines: string[]) {
         continue;
       }
       completed = true;
-      running = undefined;
     } else if (id && id !== turnId) {
       // turn_context often supplies the first id *after* the user message.
       if (turnId || completed || aborted) {
@@ -87,6 +83,8 @@ export function* codexRolloutItems(lines: string[]) {
       const text = inputs.join('\n').trim();
       if (text || item.content.some((part: { type?: string } | null) => part?.type === 'input_image')) prompt = text;
     }
+    // Codex adds a message sent while it works to the running turn. No task_started follows.
+    const running = completed ? undefined : turnId;
     if (event === 'user_message') {
       const text = typeof item.message === 'string' ? item.message.trim() : '';
       if (CODEX_INJECTED_PREFIXES.some(prefix => text.startsWith(prefix))) continue;
@@ -94,7 +92,7 @@ export function* codexRolloutItems(lines: string[]) {
       // prompt privacy. A partial scan may have missed a large user record.
       if (!text) {
         if (answered || completed) {
-          reset(id ?? running, running);
+          reset(id ?? running);
           yield { boundary: true, sameTurn: running !== undefined } as const;
         }
         continue;
@@ -104,8 +102,7 @@ export function* codexRolloutItems(lines: string[]) {
     if (prompt !== undefined) {
       if (!completed && !answered && prompt === lastPrompt) continue;
       if (completed || aborted || answered || lastPrompt !== undefined) {
-        // Codex adds a message sent while it works to the running turn. No task_started follows.
-        reset(id ?? running, running);
+        reset(id ?? running);
         yield { boundary: true, sameTurn: running !== undefined } as const;
       }
       lastPrompt = prompt;
