@@ -657,6 +657,15 @@ describe('runAutoUpdateInstaller', () => {
     })[STEP_RUN_ENV]).toBeUndefined();
   });
 
+  it('filters the installer and rollback steps independently of worker diagnostics', () => {
+    expect(scrubProperties({
+      worker_failure_reason: 'unknown/private', installer_step: 'runtime', restore_step: 'other/private',
+    })).toEqual({ installer_step: 'runtime' });
+    expect(scrubProperties({
+      installer_step: 'other/private', restore_step: 'runtime', worker_failure_reason: 'unknown/private',
+    })).toEqual({ restore_step: 'runtime' });
+  });
+
   it('uses only a single empty marker from the failed child, without reading its output', async () => {
     const moduleUrl = pathToFileURL(path.join(import.meta.dir, '../../../src/services/auto-update/installer-step.ts')).href;
     const consentKeys = ['DO_NOT_TRACK', 'CLAUDE_MEM_TELEMETRY', 'CLAUDE_MEM_TELEMETRY_ERRORS'];
