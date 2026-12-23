@@ -17,6 +17,7 @@ import { resolveDataDir } from '../shared/data-dir.js';
 import { settingsTarget } from '../shared/settings-document.js';
 import { shouldTrackProject } from '../shared/should-track-project.js';
 import {
+  CONNECT_AGENTS_URL,
   parseCloudSyncAccountStatus,
   trialDaysLeft,
   type CloudSyncAccountStatus,
@@ -25,6 +26,7 @@ import { sanitizeEnv } from '../supervisor/env-sanitizer.js';
 import type { NormalizedHookInput } from './types.js';
 
 export const ADD_CARD_URL = 'https://cmem.ai/add-card';
+export const CONNECT_URL = CONNECT_AGENTS_URL;
 
 const DAY_MS = 86_400_000;
 const LEASE_TTL_MS = 75_000;
@@ -169,6 +171,21 @@ const B1_BULLETS: [CloudSyncPanelBullet, CloudSyncPanelBullet, CloudSyncPanelBul
   {
     bold: 'Own your memory across whatever AI comes next',
     rest: ' — months of context never stay trapped inside one app or laptop',
+  },
+];
+
+const TRACK2_BULLETS: [CloudSyncPanelBullet, CloudSyncPanelBullet, CloudSyncPanelBullet] = [
+  {
+    bold: "Sync this computer's local memories",
+    rest: ' — link this install so your work is backed up to Cloud Sync',
+  },
+  {
+    bold: 'Share context across every agent',
+    rest: ' — search the same timeline in Claude, Codex, ChatGPT, and Work View',
+  },
+  {
+    bold: 'Takes less than a minute',
+    rest: ' — approve this device in your browser to start syncing automatically',
   },
 ];
 
@@ -443,6 +460,22 @@ export function isTrack1BillingEligible(status: CloudSyncAccountStatus, now: num
   return true;
 }
 
+export function isTrack2ConnectEligible(status: CloudSyncAccountStatus): boolean {
+  if (status.plan !== 'trial' && status.plan !== 'paid' && status.plan !== 'included') {
+    return false;
+  }
+  if (status.memories !== null && status.memories >= 50 && (status.devices === null || status.devices > 0)) {
+    return false;
+  }
+  return status.memories === 0 || status.devices === 0;
+}
+
+export function resolvePanelTrack(status: CloudSyncAccountStatus, now: number): PanelTrack | null {
+  if (isTrack2ConnectEligible(status)) return 'connect';
+  if (isTrack1BillingEligible(status, now)) return 'billing';
+  return null;
+}
+
 export function getRunwayBucket(endsAt: string, now: number): RunwayBucket {
   const daysLeft = Math.ceil((Date.parse(endsAt) - now) / DAY_MS);
   if (daysLeft <= 10) return 'le_10d';
@@ -587,7 +620,7 @@ function getOrAssignStickyArms(db: Database, now: number, drawArm: () => number)
 }
 
 type ReserveResult =
-  | { ok: true; token: string; arms: StickyArms }
+  | { ok: true; token: string; arms?: StickyArms }
   | { ok: false; outcome: 'suppressed_cap' | 'suppressed_cooldown' | 'in_flight'; arms?: StickyArms }
   | { ok: false; outcome: 'unavailable' };
 
@@ -599,26 +632,27 @@ interface TrackStateRow {
   stopped_at: number | null;
 }
 
-export function reserveTrack1Lease(
+export function reserveTrackLease(
   dataDir: string,
-  trialEndsAt: string,
+  track: PanelTrack,
+  trialEndsAt: string | null,
   now: number,
   drawArm: () => number = () => randomInt(2),
 ): ReserveResult {
   try {
     const res = withPanelLedger<ReserveResult>(dataDir, db => {
-      const arms = getOrAssignStickyArms(db, now, drawArm);
+      const arms = track === 'billing' ? getOrAssignStickyArms(db, now, drawArm) : undefined;
 
       let state = db
         .query(
           'SELECT trial_ends_at, impression_count, last_shown_at, snooze_until, stopped_at FROM track_state WHERE track = ?',
         )
-        .get('billing') as TrackStateRow | null;
+        .get(track) as TrackStateRow | null;
 
       if (!state) {
         db.run(
           'INSERT INTO track_state (track, trial_ends_at, impression_count, last_shown_at, snooze_until, stopped_at) VALUES (?, ?, 0, NULL, NULL, NULL)',
-          ['billing', trialEndsAt],
+          [track, trialEndsAt],
         );
         state = {
           trial_ends_at: trialEndsAt,
@@ -627,10 +661,10 @@ export function reserveTrack1Lease(
           snooze_until: null,
           stopped_at: null,
         };
-      } else if (state.trial_ends_at !== trialEndsAt) {
+      } else if (track === 'billing' && state.trial_ends_at !== trialEndsAt) {
         db.run(
           'UPDATE track_state SET trial_ends_at = ?, impression_count = 0, last_shown_at = NULL, snooze_until = NULL, stopped_at = NULL WHERE track = ?',
-          [trialEndsAt, 'billing'],
+          [trialEndsAt, track],
         );
         state = {
           trial_ends_at: trialEndsAt,
@@ -639,34 +673,46 @@ export function reserveTrack1Lease(
           snooze_until: null,
           stopped_at: null,
         };
+      } else if (track === 'connect' && state.trial_ends_at !== trialEndsAt) {
+        db.run('UPDATE track_state SET trial_ends_at = ? WHERE track = ?', [trialEndsAt, track]);
+        state.trial_ends_at = trialEndsAt;
       }
 
       if (state.impression_count >= MAX_IMPRESSIONS) {
-        return { ok: false, outcome: 'suppressed_cap', arms };
+        return { ok: false, outcome: 'suppressed_cap', ...(arms ? { arms } : {}) };
       }
 
       if (
         (state.snooze_until !== null && now < state.snooze_until) ||
         (state.last_shown_at !== null && now - state.last_shown_at < DAY_MS)
       ) {
-        return { ok: false, outcome: 'suppressed_cooldown', arms };
+        return { ok: false, outcome: 'suppressed_cooldown', ...(arms ? { arms } : {}) };
       }
 
       const active = db
         .query('SELECT token FROM pending WHERE id = 1 AND stamp BETWEEN ? AND ?')
         .get(now - LEASE_TTL_MS, now) as { token: string } | null;
       if (active) {
-        return { ok: false, outcome: 'in_flight', arms };
+        return { ok: false, outcome: 'in_flight', ...(arms ? { arms } : {}) };
       }
 
       const token = randomUUID();
       db.run('INSERT OR REPLACE INTO pending (id, token, stamp) VALUES (1, ?, ?)', [token, now]);
-      return { ok: true, token, arms };
+      return { ok: true, token, ...(arms ? { arms } : {}) };
     });
     return res ?? { ok: false, outcome: 'unavailable' };
   } catch {
     return { ok: false, outcome: 'in_flight' };
   }
+}
+
+export function reserveTrack1Lease(
+  dataDir: string,
+  trialEndsAt: string,
+  now: number,
+  drawArm: () => number = () => randomInt(2),
+): ReserveResult {
+  return reserveTrackLease(dataDir, 'billing', trialEndsAt, now, drawArm);
 }
 
 export function maintainTrack1Lease(
@@ -701,12 +747,50 @@ export function releasePanelLease(dataDir: string, token: string): void {
   }
 }
 
-export function recordTrack1Visible(dataDir: string, now: number): void {
+export function recordTrackVisible(dataDir: string, track: PanelTrack, now: number): void {
   withPanelLedger(dataDir, db => {
     db.run(
       'UPDATE track_state SET impression_count = impression_count + 1, last_shown_at = ?, snooze_until = ? WHERE track = ?',
-      [now, now + DAY_MS, 'billing'],
+      [now, now + DAY_MS, track],
     );
+  });
+}
+
+export function recordTrack1Visible(dataDir: string, now: number): void {
+  recordTrackVisible(dataDir, 'billing', now);
+}
+
+export function recordTrackAction(
+  dataDir: string,
+  track: PanelTrack,
+  outcome: ActionOutcome,
+  plan: CloudSyncAccountStatus['plan'],
+  trialEndsAt: string | null,
+  now: number,
+  markVisibleIfMissing = false,
+): void {
+  withPanelLedger(dataDir, db => {
+    if (markVisibleIfMissing) {
+      db.run(
+        'UPDATE track_state SET impression_count = impression_count + 1, last_shown_at = ?, snooze_until = ? WHERE track = ?',
+        [now, now + DAY_MS, track],
+      );
+    }
+    db.run(
+      'INSERT INTO impressions (track, outcome, shown_at, trial_ends_at) VALUES (?, ?, ?, ?)',
+      [track, outcome, now, trialEndsAt],
+    );
+    if (outcome === 'dismiss' || outcome === 'cta' || outcome === 'billing') {
+      let cooldownDays = 7;
+      if (plan === 'trial' && trialEndsAt) {
+        const daysLeft = Math.ceil((Date.parse(trialEndsAt) - now) / DAY_MS);
+        if (daysLeft <= 7) cooldownDays = 3;
+      }
+      db.run(
+        'UPDATE track_state SET snooze_until = ? WHERE track = ?',
+        [now + cooldownDays * DAY_MS, track],
+      );
+    }
   });
 }
 
@@ -717,26 +801,7 @@ export function recordTrack1Action(
   now: number,
   markVisibleIfMissing = false,
 ): void {
-  withPanelLedger(dataDir, db => {
-    if (markVisibleIfMissing) {
-      db.run(
-        'UPDATE track_state SET impression_count = impression_count + 1, last_shown_at = ?, snooze_until = ? WHERE track = ?',
-        [now, now + DAY_MS, 'billing'],
-      );
-    }
-    db.run(
-      'INSERT INTO impressions (track, outcome, shown_at, trial_ends_at) VALUES (?, ?, ?, ?)',
-      ['billing', outcome, now, trialEndsAt],
-    );
-    if (outcome === 'dismiss' || outcome === 'cta' || outcome === 'billing') {
-      const daysLeft = Math.ceil((Date.parse(trialEndsAt) - now) / DAY_MS);
-      const cooldownDays = daysLeft <= 7 ? 3 : 7;
-      db.run(
-        'UPDATE track_state SET snooze_until = ? WHERE track = ?',
-        [now + cooldownDays * DAY_MS, 'billing'],
-      );
-    }
-  });
+  recordTrackAction(dataDir, 'billing', outcome, 'trial', trialEndsAt, now, markVisibleIfMissing);
 }
 
 export function buildBillingPayload(
@@ -768,6 +833,29 @@ export function buildBillingPayload(
     billingLinkLabel: 'Billing',
     footerSuffix: '.',
     ctaLabel: arms.cta_arm === 'keep_syncing' ? 'Keep syncing' : 'Add a card',
+    dismissLabel: 'Not now',
+    markPath: join(assetsDir, 'cmem-mark.png'),
+    parentId: process.pid,
+  };
+}
+
+export function buildConnectPayload(
+  host: 'com.anthropic.claudefordesktop' | 'com.openai.codex',
+  clientLabel: CloudSyncPanelClientLabel,
+  assetsDir: string,
+): CloudSyncPanelPayload {
+  return {
+    host,
+    clientLabel,
+    track: 'connect',
+    headerArm: null,
+    ctaArm: null,
+    headline: 'Finish connecting this computer',
+    bullets: TRACK2_BULLETS,
+    footerPrefix: 'Your Cloud Sync account is ready · Local memories always stay free.',
+    billingLinkLabel: null,
+    footerSuffix: '',
+    ctaLabel: 'Finish connecting',
     dismissLabel: 'Not now',
     markPath: join(assetsDir, 'cmem-mark.png'),
     parentId: process.pid,
@@ -925,7 +1013,7 @@ function buildSegmentationProps(
     platform: osPlatform,
     ide,
   };
-  if (status?.trial?.endsAt) {
+  if (status?.plan === 'trial' && status.trial?.endsAt) {
     props.runway_bucket = getRunwayBucket(status.trial.endsAt, now);
     props.trial_era = getTrialEra(status.trial.endsAt);
   }
@@ -1040,7 +1128,8 @@ export async function runCloudSyncPanel(
 
   const now = nowFn();
   const status = readCachedAccountStatus(dataDir);
-  if (!status || !isTrack1BillingEligible(status, now) || !status.trial || status.memories === null) {
+  const activeTrack = status ? resolvePanelTrack(status, now) : null;
+  if (!status || !activeTrack) {
     await emitTelemetry(
       'cloud_sync_panel_delivery',
       {
@@ -1057,7 +1146,7 @@ export async function runCloudSyncPanel(
     await emitTelemetry(
       'cloud_sync_panel_delivery',
       {
-        ...buildSegmentationProps('billing', osPlatform, resolvedHost.ide, status, now),
+        ...buildSegmentationProps(activeTrack, osPlatform, resolvedHost.ide, status, now),
         outcome: 'suppressed_wrapped_collision',
       },
       env,
@@ -1066,14 +1155,14 @@ export async function runCloudSyncPanel(
     return 'suppressed_wrapped_collision';
   }
 
-  const trialEndsAt = status.trial.endsAt;
-  const reservation = reserveTrack1Lease(dataDir, trialEndsAt, now, drawArm);
+  const trialEndsAt = status.trial?.endsAt ?? null;
+  const reservation = reserveTrackLease(dataDir, activeTrack, trialEndsAt, now, drawArm);
   if (!reservation.ok) {
     if (reservation.outcome === 'unavailable') return 'unavailable';
     await emitTelemetry(
       'cloud_sync_panel_delivery',
       {
-        ...buildSegmentationProps('billing', osPlatform, resolvedHost.ide, status, now, reservation.arms),
+        ...buildSegmentationProps(activeTrack, osPlatform, resolvedHost.ide, status, now, reservation.arms),
         outcome: reservation.outcome,
       },
       env,
@@ -1083,7 +1172,7 @@ export async function runCloudSyncPanel(
   }
 
   const { token, arms } = reservation;
-  const segProps = buildSegmentationProps('billing', osPlatform, resolvedHost.ide, status, now, arms);
+  const segProps = buildSegmentationProps(activeTrack, osPlatform, resolvedHost.ide, status, now, arms);
   const scriptsDir = deps.scriptsDir ?? join(__dirname, '..', 'skills', 'cloud-sync', 'scripts');
   const assetsDir = deps.assetsDir ?? join(__dirname, '..', 'skills', 'cloud-sync', 'assets');
 
@@ -1096,10 +1185,6 @@ export async function runCloudSyncPanel(
   let payload: CloudSyncPanelPayload | undefined;
   let args: string[];
   if (isWindows) {
-    const endsMs = Date.parse(trialEndsAt);
-    const daysLeftArg =
-      endsMs - now <= DAY_MS / 2 ? 0 : Math.max(1, Math.ceil((endsMs - now) / DAY_MS));
-    const endsAtDate = formatTrialEndIsoDateUtc(trialEndsAt);
     args = [
       '-NoLogo',
       '-NoProfile',
@@ -1115,28 +1200,42 @@ export async function runCloudSyncPanel(
       '-ParentId',
       String(process.pid),
       '-Track',
-      'billing',
-      '-HeaderArm',
-      arms.header_arm,
-      '-CtaArm',
-      arms.cta_arm,
-      '-Memories',
-      String(status.memories),
-      '-DaysLeft',
-      String(daysLeftArg),
-      '-EndsAtDate',
-      endsAtDate,
+      activeTrack,
     ];
+    if (activeTrack === 'billing' && status.trial && arms && status.memories !== null) {
+      const endsMs = Date.parse(status.trial.endsAt);
+      const daysLeftArg =
+        endsMs - now <= DAY_MS / 2 ? 0 : Math.max(1, Math.ceil((endsMs - now) / DAY_MS));
+      const endsAtDate = formatTrialEndIsoDateUtc(status.trial.endsAt);
+      args.push(
+        '-HeaderArm',
+        arms.header_arm,
+        '-CtaArm',
+        arms.cta_arm,
+        '-Memories',
+        String(status.memories),
+        '-DaysLeft',
+        String(daysLeftArg),
+        '-EndsAtDate',
+        endsAtDate,
+      );
+    } else if (status.memories !== null) {
+      args.push('-Memories', String(status.memories));
+    }
   } else {
-    payload = buildBillingPayload(
-      resolvedHost.host as 'com.anthropic.claudefordesktop' | 'com.openai.codex',
-      resolvedHost.clientLabel,
-      arms,
-      status.memories,
-      trialEndsAt,
-      now,
-      assetsDir,
-    );
+    const macHost = resolvedHost.host as 'com.anthropic.claudefordesktop' | 'com.openai.codex';
+    payload =
+      activeTrack === 'connect'
+        ? buildConnectPayload(macHost, resolvedHost.clientLabel, assetsDir)
+        : buildBillingPayload(
+            macHost,
+            resolvedHost.clientLabel,
+            arms!,
+            status.memories!,
+            status.trial!.endsAt,
+            now,
+            assetsDir,
+          );
     args = ['-l', 'JavaScript', join(scriptsDir, 'desktop-panel.js'), JSON.stringify(payload)];
   }
 
@@ -1151,7 +1250,7 @@ export async function runCloudSyncPanel(
   const onDisplayed = () => {
     visible = true;
     try {
-      recordTrack1Visible(dataDir, nowFn());
+      recordTrackVisible(dataDir, activeTrack, nowFn());
     } catch {
       // Best-effort ledger update; final action also records impression.
     }
@@ -1236,7 +1335,7 @@ export async function runCloudSyncPanel(
     const actionOutcome = choice as ActionOutcome;
     const actionNow = nowFn();
     try {
-      recordTrack1Action(dataDir, actionOutcome, trialEndsAt, actionNow, !visible);
+      recordTrackAction(dataDir, activeTrack, actionOutcome, status.plan, trialEndsAt, actionNow, !visible);
     } catch {
       // Do not block user action if ledger write fails.
     }
@@ -1248,12 +1347,21 @@ export async function runCloudSyncPanel(
       captureEvent,
     );
 
-    if ((actionOutcome === 'cta' || actionOutcome === 'billing') && env.CMEM_CLOUD_SYNC_NO_OPEN !== '1') {
-      const targetUrl = safeCleanBillingUrl(status.trial.addCardUrl);
-      try {
-        openUrl(targetUrl, osPlatform, dataDir);
-      } catch {
-        // Best-effort browser open.
+    if (env.CMEM_CLOUD_SYNC_NO_OPEN !== '1') {
+      const targetUrl =
+        activeTrack === 'connect'
+          ? actionOutcome === 'cta'
+            ? CONNECT_URL
+            : null
+          : actionOutcome === 'cta' || actionOutcome === 'billing'
+            ? safeCleanBillingUrl(status.trial?.addCardUrl ?? null)
+            : null;
+      if (targetUrl) {
+        try {
+          openUrl(targetUrl, osPlatform, dataDir);
+        } catch {
+          // Best-effort browser open.
+        }
       }
     }
 
