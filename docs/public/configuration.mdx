@@ -1019,6 +1019,9 @@ Claude-mem can automatically generate `CLAUDE.md` files in your project folders 
 | Setting | Default | Description |
 |---------|---------|-------------|
 | `CLAUDE_MEM_FOLDER_CLAUDEMD_ENABLED` | `false` | Enable auto-generation of folder CLAUDE.md files |
+| `CLAUDE_MEM_FOLDER_MD_PROJECTS` | `[]` | JSON list of folders (project names) that get CLAUDE.md files while the switch above is off. [TeamBrain](/usage/teambrain#add-context-to-shared-folders) writes it when you answer for a folder you share. |
+
+TeamBrain also writes `CLAUDE_MEM_TEAMBRAIN_BRIEF_EXCLUDE` (default `[]`): a JSON list of folders whose sessions start without the team brief.
 
 ## Grok Bot live INDEX
 
