@@ -244,7 +244,7 @@ See [packages/openclaw-claude-mem-lite/README.md](packages/openclaw-claude-mem-l
 
 ## Works Everywhere
 
-Coming from another agent, workflow tool, or SDK? Every integration below talks to the same [Claude-Mem](https://github.com/thedotmack/claude-mem) memory — either locally on your machine via the worker (`npx claude-mem install`) or hosted over OAuth 2.1 (`https://cmem.ai/api/mcp`).
+Coming from another agent, workflow tool, or SDK? Every integration below talks to the same [Claude-Mem](https://github.com/thedotmack/claude-mem) memory — either locally on your machine via the worker (`npx claude-mem install`) or hosted at `https://cmem.ai/api/mcp`.
 
 ### Connect any MCP client
 
@@ -255,13 +255,13 @@ Coming from another agent, workflow tool, or SDK? Every integration below talks 
   "mcpServers": {
     "claude-mem": {
       "command": "npx",
-      "args": ["-y", "claude-mem@17.18.1", "mcp"]
+      "args": ["-y", "claude-mem", "mcp"]
     }
   }
 }
 ```
 
-- **Hosted Streamable HTTP (OAuth 2.1):** point any remote-capable MCP client at `https://cmem.ai/api/mcp`. It uses OAuth 2.1 PKCE and Dynamic Client Registration, so there is no static API key to copy.
+- **Hosted Streamable HTTP:** point any remote-capable MCP client at `https://cmem.ai/api/mcp`. OAuth-capable clients authenticate interactively via OAuth 2.1 PKCE with Dynamic Client Registration (discovered from `https://cmem.ai/.well-known/oauth-protected-resource`); clients configured with static headers (such as the [Grok Bot](docs/public/grok-bot/index.mdx) and Cursor plugins) send `Authorization: Bearer ${CLAUDE_MEM_MCP_TOKEN}`.
 
 ### Built-in & community integrations
 
@@ -293,7 +293,7 @@ npx claude-mem start && npx claude-mem status
 
 > *"Search Claude-Mem for why we chose SQLite WAL mode."*
 
-Or verify directly from your terminal:
+For local setups (requires `npx claude-mem install` and a running local worker), you can also verify directly from your terminal; for hosted-only connections, use the search prompt above in your connected client:
 
 ```bash
 npx claude-mem search "SQLite WAL"
