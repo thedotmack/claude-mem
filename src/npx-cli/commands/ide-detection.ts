@@ -176,6 +176,13 @@ export function detectInstalledIDEs(): IDEInfo[] {
       hint: 'hooks + MCP integration',
     },
     {
+      id: 'jetbrains-air',
+      label: 'JetBrains Air',
+      // The shared file can exist without Air. Only configure it on explicit selection.
+      detected: false,
+      hint: 'MCP via shared JetBrains settings',
+    },
+    {
       id: 'junie',
       label: 'JetBrains Junie',
       detected: isCommandInPath('junie') || existsSync(join(home, '.junie', 'mcp', 'mcp.json')),

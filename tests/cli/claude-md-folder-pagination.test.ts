@@ -6,8 +6,8 @@ import { cleanupGeneratedProjects, generateIn } from '../helpers/claude-md-gener
 afterEach(cleanupGeneratedProjects);
 
 describe('CLAUDE.md direct-child pagination', () => {
-  it('does not generate observations when the configured count is zero', () => {
-    const project = generateIn({ files: ['src/direct.ts'], settings: { CLAUDE_MEM_CONTEXT_OBSERVATIONS: '0' },
+  it.each(['generate', 'regenerate'] as const)('%s respects a configured observation count of zero', (writer) => {
+    const project = generateIn({ writer, files: ['src/direct.ts'], settings: { CLAUDE_MEM_CONTEXT_OBSERVATIONS: '0' },
       seed: `
       const id = store.createSDKSession('content', project, 'prompt');
       store.ensureMemorySessionIdRegistered(id, 'memory');
@@ -21,8 +21,8 @@ describe('CLAUDE.md direct-child pagination', () => {
     expect(existsSync(join(project, 'src', 'CLAUDE.md'))).toBe(false);
   }, 30_000);
 
-  it('includes an older direct child after the configured page is full of nested candidates', () => {
-    const project = generateIn({ files: ['src/direct.ts'], settings: { CLAUDE_MEM_CONTEXT_OBSERVATIONS: '1' },
+  it.each(['generate', 'regenerate'] as const)('%s finds an older direct child behind newer nested candidates', (writer) => {
+    const project = generateIn({ writer, files: ['src/direct.ts'], settings: { CLAUDE_MEM_CONTEXT_OBSERVATIONS: '1' },
       seed: `
       for (let i = 0; i < 6; i++) {
         const memory = 'memory-' + i;

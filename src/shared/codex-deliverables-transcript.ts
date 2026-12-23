@@ -152,7 +152,19 @@ function patchOutputPaths(output: unknown): string[] {
   });
 }
 
-/** Read the native rollout's user messages, paired patch results and final answer. Reasoning and shell commands provide no file evidence. */
+/** Codex's own record of an applied patch, with full paths: `patch_apply_end`, or a completed FileChange item in its
+ * newer history. A patch made from code mode has no other record: only the surrounding `exec` call is written down. */
+function appliedPatch(event: unknown, item: any): { id: string; paths: string[] } | null {
+  const patch = event === 'patch_apply_end' ? item
+    : event === 'item_completed' && item.item?.type === 'FileChange' ? item.item : null;
+  const id = patch?.call_id ?? patch?.id;
+  if (patch?.status !== 'completed' || typeof id !== 'string') return null;
+  const paths = Object.entries<any>(patch.changes ?? {}).flatMap(([path, change]) =>
+    change?.type === 'add' || change?.type === 'update' ? [change.move_path || path] : []);
+  return { id, paths };
+}
+
+/** Read the native rollout's user messages, applied patches and final answer. Reasoning and shell commands provide no file evidence. */
 export function extractCodexFileActivity(
   lines: string[], currentTurnOnly: boolean, privatePrompt: (value: string) => boolean, expectedTurnId?: string,
   hookAnswer?: { text: string; at: number },
@@ -163,6 +175,7 @@ export function extractCodexFileActivity(
   let promptSeen = false;
   let privateTurn = false;
   let turnId: string | undefined;
+  let turnStartSeen = false;
 
   const nextTurn = () => {
     if (!expectedTurnId && !currentTurnOnly && promptSeen && !privateTurn) {
@@ -180,8 +193,15 @@ export function extractCodexFileActivity(
 
   for (const entry of codexRolloutItems(lines)) {
     if (entry.boundary) {
-      nextTurn();
-      turnId = undefined;
+      if (entry.sameTurn) {
+        // Stop runs once, at the end of the turn, so files made before the follow-up count too.
+        patchCalls.clear();
+        promptSeen = privateTurn = false;
+      } else {
+        nextTurn();
+        turnId = undefined;
+        turnStartSeen = true;
+      }
       continue;
     }
     const { record, item, prompt, answer } = entry;
@@ -192,9 +212,17 @@ export function extractCodexFileActivity(
     if (prompt !== undefined) {
       promptSeen = true;
       privateTurn = privatePrompt(prompt);
+      // Private work can change the files made before it, also with shell commands, which leave no file evidence.
+      if (privateTurn) writes.clear();
     }
     if (answer && (entry.event === 'task_complete' || item.phase === 'final_answer')) {
       add(finalAnswerPaths(answer), 'final_answer', null, at);
+    }
+    const patch = appliedPatch(entry.event, item);
+    if (patch) {
+      // The tool's text result can follow, with paths relative to the patch's own folder.
+      patchCalls.delete(patch.id);
+      add(patch.paths, 'apply_patch', patch.id, at);
     }
     if (record.type !== 'response_item') continue;
     if (typeof item.call_id !== 'string') continue;
@@ -212,5 +240,5 @@ export function extractCodexFileActivity(
     add(finalAnswerPaths(hookAnswer.text).filter(path => !writes.has(path)), 'final_answer', null, hookAnswer.at);
   }
   for (const [path, write] of writes) previous.set(path, write);
-  return { writes: [...previous.values()], workStateWrites: [], promptSeen, privateTurn };
+  return { writes: [...previous.values()], workStateWrites: [], promptSeen, privateTurn, turnStartSeen };
 }

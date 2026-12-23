@@ -347,7 +347,8 @@ export class SettingsRoutes extends BaseRouteHandler {
     };
     const geminiKey = 'CLAUDE_MEM_GEMINI_API_KEY';
     const openRouterKey = 'CLAUDE_MEM_OPENROUTER_API_KEY';
-    const canClear = (key: typeof geminiKey | typeof openRouterKey) => {
+    const drexKey = 'CLAUDE_MEM_DREX_API_KEY';
+    const canClear = (key: typeof geminiKey | typeof openRouterKey | typeof drexKey) => {
       const stored = persisted[key];
       return typeof stored === 'string' && stored.trim() !== '' && !metadata.envOverriddenKeys.includes(key);
     };
@@ -371,6 +372,12 @@ export class SettingsRoutes extends BaseRouteHandler {
     if (remainingOpenRouter.apiKeys.length) metadata.remainingSecretKeys.push(openRouterKey);
 
     if (resolveOpenAICompatConfig(settingsPath, undefined, undefined, effective).apiKeys.length) metadata.configuredSecretKeys.push('CLAUDE_MEM_OPENAI_COMPAT_API_KEY');
+
+    // Drex has one key, from settings.json or the worker environment, so clearing the stored key leaves none.
+    if (typeof effective[drexKey] === 'string' && effective[drexKey].trim()) {
+      metadata.configuredSecretKeys.push(drexKey);
+      (canClear(drexKey) ? metadata.clearableSecretKeys : metadata.remainingSecretKeys).push(drexKey);
+    }
     res.json(metadata);
   });
 

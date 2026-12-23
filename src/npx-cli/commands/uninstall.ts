@@ -489,6 +489,10 @@ export async function runUninstallCommand(): Promise<void> {
     process.exitCode = 1;
   }
 
+  // Resolve the managed Air entry before the marketplace script is removed.
+  const { getMcpServerAbsolutePath } = await import('../../services/integrations/install-paths.js');
+  const airServerPath = getMcpServerAbsolutePath();
+
   // Shell rc files and the Windows user Path are left alone; the hint names the line to remove.
   const launcherRemovalOutcome: { result: LauncherRemovalResult | null } = { result: null };
   await p.tasks([
@@ -598,6 +602,10 @@ export async function runUninstallCommand(): Promise<void> {
     { label: 'Copilot CLI MCP server', fn: async () => {
       const { uninstallCopilotCliMcpIntegration } = await import('../../services/integrations/McpIntegrations.js');
       return uninstallCopilotCliMcpIntegration();
+    }},
+    { label: 'JetBrains Air MCP server', fn: async () => {
+      const { uninstallJetBrainsAirMcpIntegration } = await import('../../services/integrations/McpIntegrations.js');
+      return uninstallJetBrainsAirMcpIntegration(airServerPath);
     }},
     { label: 'Junie MCP server', fn: async () => {
       const { uninstallJunieMcpIntegration } = await import('../../services/integrations/McpIntegrations.js');

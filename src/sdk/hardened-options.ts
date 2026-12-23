@@ -97,6 +97,11 @@ export const OBSERVER_DISALLOWED_TOOLS = [
  *
  * ListAgents rides along because it is how a session finds peers to address.
  * Denying the send while leaving discovery open is half a boundary.
+ *
+ * The deny-list only covers what the Observer sends. Claude Code also gives
+ * every session an inbox, and a message another session drops in it starts a
+ * turn whose reply can be stored as a memory of the wrong work (#6350).
+ * `crossSessionInbound: 'refuse'` in buildHardenedSdkOptions closes that side.
  */
 
 /**
@@ -274,14 +279,19 @@ export function buildHardenedSdkOptions(input: HardenedSdkOptionsInput): Options
     ...(input.spawnClaudeCodeProcess ? { spawnClaudeCodeProcess: input.spawnClaudeCodeProcess } : {}),
     ...(input.systemPrompt ? { systemPrompt: input.systemPrompt } : {}),
     ...(thinking ? { thinking } : {}),
-    ...(pinHaikuThinking
-      ? { settings: JSON.stringify({
-          env: {
+    // This child's own --settings. `settingSources: []` below does not drop it.
+    // Kept on argv: Claude Code before 2.1.327 cannot read it from stdin, and
+    // it holds nothing secret.
+    settingsDelivery: 'argv',
+    settings: JSON.stringify({
+      crossSessionInbound: 'refuse',                  // no messages from other sessions
+      ...(pinHaikuThinking
+        ? { env: {
             CLAUDE_CODE_DISABLE_THINKING: '1',
             CLAUDE_CODE_EXTRA_BODY: JSON.stringify({ thinking }),
-          },
-        }) }
-      : {}),
+          } }
+        : {}),
+    }),
 
     // === Tool lockdown (defense-in-depth) ===
     tools: [],                                        // belt: disable ALL built-in tools

@@ -72,6 +72,12 @@ function installMcpIntegration(config: McpInstallerConfig): () => Promise<number
     const contextPath = config.contextPath;
 
     try {
+      if (config === AIR_CONFIG) {
+        const entry = readAirConfig().mcpServers?.['claude-mem'];
+        if (entry !== undefined && !matchesAirEntry(entry, mcpServerPath)) {
+          throw new Error('A custom claude-mem entry already exists in ' + configPath);
+        }
+      }
       writeMcpConfigAndContext(config, configPath, mcpServerPath, skipWarpConfigWrite, contextPath);
       return 0;
     } catch (error) {
@@ -151,6 +157,38 @@ const ROO_CODE_CONFIG: McpInstallerConfig = {
   configKey: 'mcpServers',
   contextPath: path.join(process.cwd(), '.roo', 'rules', 'claude-mem-context.md'),
 };
+
+const AIR_CONFIG: McpInstallerConfig = {
+  ideId: 'jetbrains-air',
+  ideLabel: 'JetBrains Air',
+  configPath: path.join(homedir(), '.jetbrains', 'mcp', 'mcp.json'),
+  configKey: 'mcpServers',
+};
+
+function readAirConfig() {
+  const config = readJsonSafe<Record<string, any>>(AIR_CONFIG.configPath, {});
+  const servers = config?.mcpServers;
+  if (!config || typeof config !== 'object' || Array.isArray(config)
+    || (servers !== undefined && (!servers || typeof servers !== 'object' || Array.isArray(servers)))) {
+    throw new Error('Invalid JetBrains MCP configuration. Expected an object with an optional mcpServers object.');
+  }
+  return config;
+}
+
+function matchesAirEntry(entry: unknown, serverPath: string): boolean {
+  if (!entry || typeof entry !== 'object') return false;
+  const { command, args } = entry as Record<string, unknown>;
+  return Object.keys(entry).length === 2 && command === getNodeAbsolutePath()
+    && Array.isArray(args) && args.length === 1 && args[0] === serverPath;
+}
+
+export function uninstallJetBrainsAirMcpIntegration(serverPath = getMcpServerAbsolutePath()): number {
+  const config = readAirConfig();
+  if (!serverPath || !matchesAirEntry(config.mcpServers?.['claude-mem'], serverPath)) return 1;
+  delete config.mcpServers['claude-mem'];
+  writeJsonFileAtomic(AIR_CONFIG.configPath, config);
+  return 0;
+}
 
 const JUNIE_CONFIG: McpInstallerConfig = {
   ideId: 'junie',
@@ -978,6 +1016,7 @@ export const MCP_IDE_INSTALLERS: Record<string, () => Promise<number>> = {
   // VS Code's Copilot reads the same file; a separate id keeps the setup name and messages accurate.
   'copilot-vscode': installMcpIntegration({ ...COPILOT_CLI_CONFIG, ideId: 'copilot-vscode', ideLabel: 'Copilot in VS Code', contextPath: undefined }),
   'goose': installGooseMcpIntegration,
+  'jetbrains-air': installMcpIntegration(AIR_CONFIG),
   'junie': installMcpIntegration(JUNIE_CONFIG),
   'roo-code': installMcpIntegration(ROO_CODE_CONFIG),
   'warp': installMcpIntegration(WARP_CONFIG),
