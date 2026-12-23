@@ -577,14 +577,40 @@ function newestGrammarSourceMtime(grammarPath: string): number {
 }
 
 /**
- * Compile `grammarPath` into a reusable dynamic library, or return null when the
- * caller should stay on the `--grammar-path` path.
+ * The compiled grammar a package ships for Windows, or null when it ships none
+ * (Kotlin, SQL, Pascal).
  *
- * A library older than the grammar sources is rebuilt: a plugin update ships new
- * grammar packages, and silently querying with the previous grammar would return
- * wrong symbols instead of an error.
+ * The CLI compiles grammars there with Visual Studio's compiler, which most
+ * machines don't have, so every smart tool call came back empty (#1247). The
+ * package's `.node` file is an ordinary DLL: it exports `tree_sitter_<name>` and
+ * only delay-loads node.exe, so the CLI opens it like a library it built itself.
+ */
+function shippedWindowsGrammarLib(language: string, grammarPath: string): string | null {
+  if (process.platform !== "win32") return null;
+  const packageName = GRAMMAR_PACKAGES[language].match(/^(?:@[^/]+\/)?[^/]+/)![0];
+  // prebuildify writes the slash of a scoped package name as `+`.
+  const fileName = `${packageName.replace("/", "+")}.node`;
+  // TypeScript, PHP and Markdown keep each grammar in a folder of the package.
+  return [grammarPath, dirname(grammarPath)]
+    .map(dir => join(dir, "prebuilds", `win32-${process.arch}`, fileName))
+    .find(libPath => existsSync(libPath)) ?? null;
+}
+
+/**
+ * The library to query `language` with: the one its package ships on Windows,
+ * otherwise `grammarPath` compiled once. Null when the caller should stay on the
+ * `--grammar-path` path.
+ *
+ * A compiled library older than the grammar sources is rebuilt: a plugin update
+ * ships new grammar packages, and silently querying with the previous grammar
+ * would return wrong symbols instead of an error.
  */
 function ensureGrammarLib(language: string, grammarPath: string): string | null {
+  // Ahead of the opt-out: with no compiler to fall back on, one query that timed
+  // out would leave the language without symbols until the process restarts.
+  const shippedLibPath = shippedWindowsGrammarLib(language, grammarPath);
+  if (shippedLibPath) return shippedLibPath;
+
   if (grammarLibOptOut.has(language)) return null;
 
   const libPath = join(GRAMMAR_LIB_DIR, `${language}${GRAMMAR_LIB_EXTENSION}`);
