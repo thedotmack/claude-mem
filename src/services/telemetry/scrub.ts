@@ -311,6 +311,14 @@ export const ALLOWED_PROPERTY_KEYS: Set<string> = new Set([
   'setting',
   'worker_reachable',
   'access',
+  // cloud_sync_panel_delivery / cloud_sync_panel_action — closed enums for
+  // Cloud Sync native panel bucketing and experiment arms (never user content).
+  'runway_bucket',
+  'memory_bucket',
+  'trial_era',
+  'header_arm',
+  'cta_arm',
+  'track',
 ]);
 
 const MAX_STRING_LENGTH = 200;
