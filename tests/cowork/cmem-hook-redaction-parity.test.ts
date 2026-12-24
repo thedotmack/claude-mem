@@ -44,7 +44,7 @@ const SAMPLES: Record<string, Sample[]> = {
   stripe_key: [{ text: 'sk_live_' + rep('S', 24) }, { text: 'whsec_' + rep('W', 32) }],
   google_api_key: [{ text: 'AIza' + rep('g', 35) }],
   google_oauth_token: [{ text: 'ya29.' + rep('y', 30) }],
-  gitlab_token: [{ text: 'glpat-' + rep('L', 20) }, { text: 'gldt-' + rep('D', 20) }],
+  gitlab_token: [{ text: 'glpat-' + rep('L', 20) }, { text: 'gldt-' + rep('D', 20) }, { text: 'glcbt-64_' + rep('J', 20) }],
   huggingface_token: [{ text: 'hf_' + rep('H', 34) }],
   npm_token: [{ text: 'npm_' + rep('n', 36) }],
   docker_pat: [{ text: 'dckr_pat_' + rep('k', 27) }],
