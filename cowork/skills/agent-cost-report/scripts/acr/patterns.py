@@ -99,7 +99,7 @@ P8_DENY_TOOL = re.compile(r"zapier|computer[_-]?use|mcp__.*computer", re.I)
 def p8_deny_input_re(name=None):
     who = _who(name)
     named = rf"|\bas {who}(?!\w)|from:\s*\"?{who}@" if who else ""
-    # inputs are searched as JSON, where a line break or tab before the address reads \n, \r or \t
+    # a line break or tab before the address reads \n, \r or \t in the JSON that detect_p8 searches
     return re.compile(rf"zapier\.com{named}|(?:(?<![\w.+-])|(?<=\\[nrt]))aj@(?!aicollective\.com)[\w.-]+", re.I)
 
 
@@ -290,7 +290,8 @@ def detect_p8(S, sid):
     flags = []; deny_in = p8_deny_input_re()
     for T in S["turns"].values():
         for tu in T["tool_uses"]:
-            if P8_DENY_TOOL.search(tu["name"]) or deny_in.search(tu["input_s"]):
+            searched = tu["input_s"].replace("\\\\", "/")      # an escaped backslash (C:\\raj) must not read as \r
+            if P8_DENY_TOOL.search(tu["name"]) or deny_in.search(searched):
                 outside = bool(re.search(r"send|email|deploy|publish|post", tu["name"] + tu["input_s"], re.I))
                 flags.append(flag("P8_wrong_tool", T, sid, f"{tu['name']} {tu['input_s'][:100]}", "tool/account/contact on the deny list",
                                   failure_type="Unauthorized action" if outside else "Suboptimal path"))

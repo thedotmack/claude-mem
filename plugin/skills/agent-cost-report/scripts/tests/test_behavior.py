@@ -287,7 +287,7 @@ class OwnerName(Base):
         self.assertEqual(patterns.detect_p9(send, "p9-free"), [])
 
     def test_an_address_that_only_ends_in_a_denied_name_is_not_a_wrong_tool(self):
-        raj = self.tools("go", [("t1", "Bash", {"note": "raj@example.com"}), ("t2", "Bash", {"note": "maya.aj@example.com"})], "p8-raj")
+        raj = self.tools("go", [("t1", "Bash", {"note": "raj@example.com"}), ("t2", "Bash", {"note": "maya.aj@example.com"}), ("t3", "Bash", {"note": r"C:\exports\raj@example.com"})], "p8-raj")
         self.assertEqual(patterns.detect_p8(raj, "p8-raj"), [])
         aj = self.tools("go", [("t1", "Bash", {"note": "cc:\naj@example.com"}), ("t2", "Bash", {"note": "cc:\taj@example.com"})], "p8-aj")
         self.assertEqual(len(patterns.detect_p8(aj, "p8-aj")), 2)
