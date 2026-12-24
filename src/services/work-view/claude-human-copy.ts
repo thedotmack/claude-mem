@@ -8,36 +8,36 @@ import { isQuotaCooldownHolding } from '../../shared/quota-cooldown.js';
 import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
 import { HUMAN_COPY_SYSTEM_PROMPT, parseHumanCopyAnswer } from './human-copy-worker.mjs';
 
-function loginId(env: NodeJS.ProcessEnv): string {
-  const token = env.CLAUDE_CODE_OAUTH_TOKEN;
-  return token ? createHash('sha256').update(token).digest('hex') : 'cli-refresh';
-}
-
 // Keep only a digest in memory. Re-signing in can replace the keychain entry
 // without changing the profile path or ever removing the credentials file.
 function loginError(rejectedId?: string) {
   return Object.assign(new Error('My Work requires a Claude Code login.'), {
     status: 401,
     loginChanged: async () => {
-      try { return loginId(await subscriptionEnv()) !== rejectedId; }
+      try { return (await subscriptionLogin()).loginId !== rejectedId; }
       catch { return false; }
     },
   });
 }
 
 /** Only the worker's Claude Code login may pay for this opt-in provider. */
-async function subscriptionEnv(): Promise<NodeJS.ProcessEnv> {
+async function subscriptionLogin(): Promise<{ env: NodeJS.ProcessEnv; loginId: string }> {
   let missingLogin = false;
+  let cliRefreshExpiresAt: number | undefined;
   const env = await buildIsolatedEnvWithFreshOAuth(true, {
     standIn: 'subscription',
     onUnusableLogin: () => { missingLogin = true; },
+    onCliRefresh: expiresAt => { cliRefreshExpiresAt = expiresAt; },
   });
   // The observer can keep an explicit key if OAuth is missing, or honor a gateway.
   // Neither is consent to send a card to that endpoint.
   if (missingLogin || env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_BASE_URL || claudeCloudBackendOf(env)) {
     throw loginError();
   }
-  return sanitizeEnv(env);
+  // With no injected token, Claude Code refreshes the stored login itself. Its
+  // expiry changes on every sign-in and refresh, and normally not when the login lapses.
+  const login = env.CLAUDE_CODE_OAUTH_TOKEN || `cli-refresh:${cliRefreshExpiresAt}`;
+  return { env: sanitizeEnv(env), loginId: createHash('sha256').update(login).digest('hex') };
 }
 
 export function claudeHumanCopyProvider(model: string) {
@@ -52,7 +52,7 @@ export function claudeHumanCopyProvider(model: string) {
     const timer = setTimeout(() => controller.abort(), 90_000);
     try {
       const pathToClaudeCodeExecutable = await findClaudeExecutable('WORKER');
-      const env = await subscriptionEnv();
+      const { env, loginId } = await subscriptionLogin();
       controller.signal.throwIfAborted();
       const stream = query({
         prompt: JSON.stringify(input),
@@ -86,7 +86,7 @@ export function claudeHumanCopyProvider(model: string) {
         const answer = parseHumanCopyAnswer(fenced?.[1] ?? message.result, message.stop_reason);
         return { ...answer, model: servedModel, usage: message.usage };
       }
-      if (status === 401) throw loginError(loginId(env));
+      if (status === 401) throw loginError(loginId);
       throw Object.assign(new Error('Claude Code could not summarize this card.'), { status });
     } finally {
       clearTimeout(timer);
