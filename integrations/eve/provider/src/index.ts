@@ -428,7 +428,7 @@ function redactSecrets(text: string): string {
 // (STRIP_TAGS_RE through stripPrivacyRegions, used by its clean()), for the same
 // reason as the redaction copy above. Change both copies together;
 // tests/cowork/eve-provider-redaction-parity.test.ts holds them equal.
-const STRIP_TAGS_RE = /<(\/?)(private|claude-mem-context|system_instruction|system-instruction|persisted-output|system-reminder)(?![\w-])[^>]*>/g;
+const STRIP_TAGS_RE = /<(\/(?=[\w-]+\s*>))?(private|claude-mem-context|system_instruction|system-instruction|persisted-output|system-reminder)(?![\w-])[^>]*>/g;
 const ESCAPED_PRIVATE_TAG_RE = /&lt;(\/(?=private\s*&gt;))?(private)(?![\w-])(?:\s*&gt;)?/gi;
 
 // Each closing tag ends the earliest region of its name still open, as in

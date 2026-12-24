@@ -104,6 +104,8 @@ const NESTED_PRIVACY_SAMPLES: Array<[string, string]> = [
   ['a<system-reminder>x<private>y</system-reminder>z</private>b', 'ab'],
   ['a <private> left open, <private>drop</private> keep', 'a  keep'],
   ['keep <private>drop <private-note>this</private-note> too</private > keep', 'keep  keep'],
+  // As in tag-stripping.ts, a closing tag has no attributes, so this one ends nothing.
+  ['keep <private>drop</private x> too</private> keep', 'keep  keep'],
 ];
 
 // One input per stripped form: each tag in the list, attributes, multiline

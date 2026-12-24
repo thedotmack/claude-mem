@@ -387,7 +387,7 @@ function redactSecrets(s) {
 // claude-mem's documented privacy convention: <private>…</private> regions are
 // never stored. Same tag list as the local plugin's src/utils/tag-stripping.ts
 // (context/system tags are dropped too so injected blocks don't echo back in).
-const STRIP_TAGS_RE = /<(\/?)(private|claude-mem-context|system_instruction|system-instruction|persisted-output|system-reminder)(?![\w-])[^>]*>/g;
+const STRIP_TAGS_RE = /<(\/(?=[\w-]+\s*>))?(private|claude-mem-context|system_instruction|system-instruction|persisted-output|system-reminder)(?![\w-])[^>]*>/g;
 const ESCAPED_PRIVATE_TAG_RE = /&lt;(\/(?=private\s*&gt;))?(private)(?![\w-])(?:\s*&gt;)?/gi;
 
 // Each closing tag ends the earliest region of its name still open, as in
@@ -816,7 +816,7 @@ async function onSessionStart(input) {
 // anything is cut, and again after decoding; an opening tag with no close
 // drops everything after it.
 function stripPrivate(s) {
-  return removeTagRegions(removeTagRegions(s, /<(\/?)(private)(?![\w-])[^>]*>/gi), ESCAPED_PRIVATE_TAG_RE)
+  return removeTagRegions(removeTagRegions(s, /<(\/(?=[\w-]+\s*>))?(private)(?![\w-])[^>]*>/gi), ESCAPED_PRIVATE_TAG_RE)
     .replace(/(?:<|&lt;)private\b[\s\S]*$/i, ' ');
 }
 

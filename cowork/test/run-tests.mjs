@@ -632,8 +632,10 @@ const q2 = await qOf('d10', 'notes &lt;private&gt;' + 'SECRET-TWO '.repeat(80) +
 check('long escaped private region never cut into the query', !q2.includes('SECRET-TWO') && q2.includes('notes'), q2.slice(0, 120));
 const q3 = await qOf('d11', 'start &lt;private&gt;SECRET-THREE never closed');
 check('unclosed private region drops everything after it', !q3.includes('SECRET-THREE') && q3.includes('start'), q3);
-const q4 = await qOf('d12', 'open &lt;private&gt;one &lt;private&gt;two&lt;/private&gt; SECRET-FIVE&lt;/private&gt; close');
+const q4 = await qOf('d12-nested', 'open &lt;private&gt;one &lt;private&gt;two&lt;/private&gt; SECRET-FIVE&lt;/private&gt; close');
 check('nested private region dropped whole from the query', !q4.includes('SECRET-FIVE') && q4.includes('open') && q4.includes('close'), q4);
+const q5 = await qOf('d12-malformed', 'open <private>one</private x> SECRET-SIX</private> close');
+check('a malformed closing tag does not end a private region in the query', !q5.includes('SECRET-SIX') && q5.includes('open') && q5.includes('close'), q5);
 
 received = [];
 await run('session-init', { session_id: 'd9', cwd: '/home/user', prompt: wake('chan_3Prv', 'Priv', 'cmsg_P', 'ship &lt;private&gt;SECRET-FOUR&lt;/private&gt; it') }, DUET);
