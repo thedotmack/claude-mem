@@ -346,7 +346,7 @@ def _run_rollup(args):
         precision = None
         if getattr(args, "precision", None):
             with open(args.precision, encoding="utf-8-sig") as fh: precision = json.load(fh)
-        cl = dict(enabled=True, cap_usd=getattr(args, "classify_budget", None) or mistakes.classify_mod.CAP_USD, model=getattr(args, "classify_model", None)) if getattr(args, "classify", False) else None
+        cl = dict(enabled=True, cap_usd=getattr(args, "classify_budget", None), model=getattr(args, "classify_model", None)) if getattr(args, "classify", False) else None
         report, evid, review = build(usage, prices, db, scope, window_block, use_gh=not getattr(args, "no_gh", False),
                                      behavior=not getattr(args, "no_behavior", False), classify=cl, rules_dir=getattr(args, "rules_dir", None), device_exports=exports, precision=precision, wins_repos=tuple(getattr(args, "wins_repo", None) or wins.WINS_REPOS))
     finally:

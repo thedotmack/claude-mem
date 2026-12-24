@@ -122,6 +122,7 @@ const PREFILTER_COOKIE = /cookie/i;
 const PREFILTER_AWS_SECRET = /aws_secret_access_key|secretaccesskey/i;
 const PREFILTER_AWS_SESSION = /aws_session_token|sessiontoken/i;
 const PREFILTER_GITHUB_PAT = /gh[oprsu]_|github_pat_/;
+const PREFILTER_GITLAB = /gl(?:pat|dt|rtr?|cbt|jsrt|ptt|ft|imt|agent|wt|soat|ffct|hcat|oas)-/;
 const PREFILTER_SLACK_WEBHOOK = /hooks\.slack\.com/i;
 const PREFILTER_DISCORD_WEBHOOK = /discord(?:app)?\.com/i;
 const PREFILTER_GENERIC_PASSWORD = /passw|_pwd/i;
@@ -148,7 +149,7 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   stripe_key: (t) => t.includes('_live_') || t.includes('_test_') || t.includes('whsec_'),
   google_api_key: (t) => t.includes('AIza'),
   google_oauth_token: (t) => t.includes('ya29.'),
-  gitlab_token: (t) => t.includes('glpat-') || t.includes('gldt-') || t.includes('glrt-'),
+  gitlab_token: (t) => PREFILTER_GITLAB.test(t),
   huggingface_token: (t) => t.includes('hf_'),
   npm_token: (t) => t.includes('npm_'),
   docker_pat: (t) => t.includes('dckr_pat_'),
@@ -162,16 +163,17 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   vault_token: (t) => t.includes('hvs.') || t.includes('hvb.'),
   nvidia_nim_key: (t) => t.includes('nvapi-'),
   runcrate_key: (t) => t.includes('rc_live_'),
+  cloudflare_token: (t) => t.includes('cfk_') || t.includes('cfut_') || t.includes('cfat_'),
   groq_key: (t) => t.includes('gsk_'),
   xai_key: (t) => t.includes('xai-'),
   perplexity_key: (t) => t.includes('pplx-'),
-  supabase_token: (t) => t.includes('sbp_'),
+  supabase_token: (t) => t.includes('sbp_') || t.includes('sb_secret_'),
   sentry_token: (t) => t.includes('sntry'),
   grafana_token: (t) => t.includes('glsa_') || t.includes('glc_'),
   postman_key: (t) => t.includes('PMAK-'),
   new_relic_key: (t) => t.includes('NRAK-'),
   pulumi_token: (t) => t.includes('pul-'),
-  doppler_token: (t) => t.includes('dp.pt.'),
+  doppler_token: (t) => t.includes('dp.'),
   heroku_key: (t) => t.includes('HRKU-AA'),
   atlassian_token: (t) => t.includes('ATATT3'),
   slack_webhook: (t) => PREFILTER_SLACK_WEBHOOK.test(t),
@@ -251,11 +253,13 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   { name: 'google_oauth_token', regex: /\bya29\.(?:c\.)?[0-9A-Za-z_-]{20,}(?!\w)/g },
   // GitLab personal/project/group access tokens (`glpat-`), deploy tokens (`gldt-`),
   // and runner authentication tokens (`glrt-` + 20 chars; newer routable tokens
-  // add dot-separated segments), Hugging Face user access tokens (`hf_` + 34 chars),
+  // add dot-separated segments), CI/CD job tokens (`glcbt-`), trigger tokens
+  // (`glptt-`) and the other prefixes https://docs.gitlab.com/security/tokens/
+  // lists, Hugging Face user access tokens (`hf_` + 34 chars),
   // npm access tokens (`npm_` + 36 chars) and Docker Hub personal access tokens
   // (`dckr_pat_` + 27 chars): credentials printed in config files, CLI commands
   // (`glab`, `huggingface-cli`, `npm`, `docker login`), and env dumps.
-  { name: 'gitlab_token',    regex: /\bgl(?:pat|dt|rt)-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*(?!\w)/g },
+  { name: 'gitlab_token',    regex: /\bgl(?:pat|dt|rtr?|cbt|jsrt|ptt|ft|imt|agent|wt|soat|ffct|hcat|oas)-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*(?!\w)/g },
   { name: 'huggingface_token', regex: /\bhf_[A-Za-z0-9]{30,}\b/g },
   { name: 'npm_token',       regex: /\bnpm_[A-Za-z0-9]{36}\b/g },
   { name: 'docker_pat',     regex: /\bdckr_pat_[A-Za-z0-9_-]{27,}(?!\w)/g },
@@ -294,6 +298,11 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // verbatim. 32+ trailing chars keeps short placeholders out.
   { name: 'nvidia_nim_key',  regex: /\bnvapi-[A-Za-z0-9_-]{32,}(?!\w)/g },
   { name: 'runcrate_key',    regex: /\brc_live_[A-Za-z0-9_-]{24,}(?!\w)/g },
+  // Cloudflare global API keys (`cfk_`), user API tokens (`cfut_`) and account
+  // API tokens (`cfat_`): 40 characters plus a checksum
+  // (https://developers.cloudflare.com/fundamentals/api/get-started/token-formats/),
+  // which CLOUDFLARE_API_TOKEN lines and `curl` commands print.
+  { name: 'cloudflare_token', regex: /\bcf(?:k|ut|at)_[A-Za-z0-9_-]{40,}(?!\w)/g },
   // Groq API keys (`gsk_` + 52 alphanumerics) and xAI API keys (`xai-` + 80
   // chars): LLM provider keys that `.env` files, `export GROQ_API_KEY=…` /
   // `XAI_API_KEY=…` lines and `curl -H "Authorization: Bearer …"` commands
@@ -307,11 +316,12 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // the fixed 48-char alphanumeric body keeps the model ids out.
   { name: 'perplexity_key',  regex: /\bpplx-[A-Za-z0-9]{48}(?!\w)/g },
   // Supabase personal access tokens (`sbp_` + 40 hex, what `supabase login`
-  // stores and SUPABASE_ACCESS_TOKEN holds) and Sentry auth tokens: personal
-  // ones (`sntryu_` + 64 hex) and organization ones (`sntrys_` + a base64
+  // stores and SUPABASE_ACCESS_TOKEN holds), Supabase project secret keys
+  // (`sb_secret_`, which replace the service_role JWT; `sb_publishable_` keys
+  // are public and stay readable) and Sentry auth tokens: personal ones (`sntryu_` + 64 hex) and organization ones (`sntrys_` + a base64
   // payload + `_` + a 43-char base64 secret), which SENTRY_AUTH_TOKEN lines,
   // `.sentryclirc` dumps and source-map upload commands print.
-  { name: 'supabase_token',  regex: /\bsbp_[a-f0-9]{40}(?!\w)/g },
+  { name: 'supabase_token',  regex: /\b(?:sbp_[a-f0-9]{40}|sb_secret_[A-Za-z0-9_-]{20,})(?!\w)/g },
   { name: 'sentry_token',    regex: /\b(?:sntryu_[a-f0-9]{64}(?!\w)|sntrys_[A-Za-z0-9+\/]{20,}={0,2}_[A-Za-z0-9+\/]{43}(?![\w+\/]))/g },
   // Grafana tokens: service account tokens (`glsa_` + 32 alphanumerics + `_`
   // + an 8-hex checksum) and Grafana Cloud access policy / API tokens (`glc_`
@@ -325,11 +335,12 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // add --apiKey …` and `curl -H 'Api-Key: …'` commands print.
   { name: 'new_relic_key', regex: /\bNRAK-[A-Za-z0-9]{27}(?!\w)/g },
   // Pulumi access tokens (`pul-` + 40 hex), which PULUMI_ACCESS_TOKEN lines,
-  // `pulumi login` output and CI configs print. Doppler personal tokens
-  // (`dp.pt.` + 43 alphanumerics), which DOPPLER_TOKEN lines and
-  // `doppler configure` dumps print.
+  // `pulumi login` output and CI configs print. Doppler tokens, which
+  // DOPPLER_TOKEN lines and `doppler configure` dumps print, in the formats
+  // https://docs.doppler.com/reference/auth-token-formats lists; a service
+  // token (`dp.st.`) can name its config before the body.
   { name: 'pulumi_token',    regex: /\bpul-[a-f0-9]{40}(?!\w)/g },
-  { name: 'doppler_token',   regex: /\bdp\.pt\.[A-Za-z0-9]{43}(?!\w)/g },
+  { name: 'doppler_token',   regex: /\bdp\.(?:(?:pt|ct|sa|said|scim|audit)\.|st\.(?:[a-z0-9_-]{2,35}\.)?)[A-Za-z0-9]{40,44}(?!\w)/g },
   // Heroku API keys in the current format (`HRKU-AA` + 58 characters), which
   // HEROKU_API_KEY lines, `heroku auth:token` output and ~/.netrc dumps print.
   // Atlassian API tokens (`ATATT3` + 186 characters), which JIRA_API_TOKEN /
