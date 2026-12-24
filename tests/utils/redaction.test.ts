@@ -73,6 +73,14 @@ describe('redactSensitive built-in patterns', () => {
     expect(Object.keys(result.counts)).toEqual(['slack_token']);
   });
 
+  it('redacts a Telegram bot token on its own and in a Bot API URL', () => {
+    const token = '123456789' + ':AA' + 'aBcDeFgHiJkLmNoPqRsTuVwXyZ-_01234';
+    const marker = "<redacted type='telegram_bot_token'/>";
+    expect(redactSensitive(`TELEGRAM_BOT_TOKEN=${token} tail`, cfg).redacted).toBe(`TELEGRAM_BOT_TOKEN=${marker} tail`);
+    expect(redactSensitive(`curl https://api.telegram.org/bot${token}/getMe`, cfg).redacted)
+      .toBe(`curl https://api.telegram.org/bot${marker}/getMe`);
+  });
+
   // Access tokens of the registries a coding agent talks to; fixtures are
   // split so push protection doesn't flag them.
   it.each([
@@ -1380,6 +1388,7 @@ describe('prefilter parity with unconditional pattern execution', () => {
     { name: 'openai_key', input: 'sk-' + 'a'.repeat(24) },
     { name: 'anthropic_key', input: 'sk-ant-' + 'a'.repeat(24) },
     { name: 'slack_token', input: 'xoxb-' + '1'.repeat(12) + ' xapp-' + '2'.repeat(12) },
+    { name: 'telegram_bot_token', input: '123456789:A' + 'a'.repeat(34) },
     { name: 'jwt', input: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123def456' },
     { name: 'private_key_pem', input: '-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----' },
     { name: 'stripe_key', input: 'sk_live_' + 'a'.repeat(24) + ' whsec_' + 'b'.repeat(32) },
