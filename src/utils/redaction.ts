@@ -133,17 +133,20 @@ const OPTION_GAP = String.raw`(?:[ \t]|\\{1,3}t)`;
 const COMMAND_END = String.raw`(?:(?<![\\^])[;|&]|(?<![\\^\`](?:\\r|\r)?)(?:\\n|\n))`;
 // A `'` after a backslash is an escaped one (`'it'\''s'`, `$'it\'s'`), unless
 // whitespace follows: then it closes a string that ends in a backslash. Inside
-// `$'…'`, bash's string with escapes, it is always an escaped one.
+// `$'…'`, bash's string with escapes, one backslash always escapes it. Two are an
+// escaped backslash in a command but `\'` in JSON text (`$'users\\' choices'`), so
+// there it closes the string only when an option, a quote or a URL follows.
 const ESCAPED_SINGLE_QUOTE = String.raw`(?<=\\)'(?!${WHITESPACE_CHAR})`;
 const SINGLE_QUOTE = String.raw`(?:(?<!\\)'|(?<=\\)'(?=${WHITESPACE_CHAR}))`;
 const NOT_FLAG_B = `(?!${WHITESPACE_CHAR}${FLAG_B})`;
-const ESCAPES_STRING = String.raw`\$'(?:${NOT_FLAG_B}(?:[^']|(?<=\\)'))*(?<!\\)'`;
+const ESCAPES_STRING_END = String.raw`(?<=\\\\)'(?=${WHITESPACE_CHAR}(?:[-\\$'"]|https?:))`;
+const ESCAPES_STRING = String.raw`\$'(?:${NOT_FLAG_B}(?:[^']|(?<=\\)(?!${ESCAPES_STRING_END})'))*(?:(?<!\\)'|${ESCAPES_STRING_END})`;
 const QUOTED_WORD = String.raw`(?:${ESCAPES_STRING}|(?<!\$)${SINGLE_QUOTE}(?:${NOT_FLAG_B}(?:[^']|${ESCAPED_SINGLE_QUOTE}))*${SINGLE_QUOTE}|"(?:${NOT_FLAG_B}[^"])*")`;
 const CURL_WORDS = String.raw`(?:${NOT_FLAG_B}(?!${COMMAND_END})(?:[^'"]|${ESCAPED_SINGLE_QUOTE}|${QUOTED_WORD}))*`;
 // The search back passes at most 2 earlier `-b` options: a real command has one, or
 // one for a cookie file and one for a cookie. Without a limit, text that repeats
 // `-b a=b` is read again from the start for each one; with it, the slowest 1 MB
-// input found takes about 1.4 s in JavaScriptCore, the engine Bun uses. That engine
+// input found takes about 1.5 s in JavaScriptCore, the engine Bun uses. That engine
 // also gives up on a search back over more than about 65 KB of one command.
 const CURL_COOKIE_FLAG = String.raw`\b[Cc][Uu][Rr][Ll]\b${CURL_WORDS}(?:${WHITESPACE_CHAR}(?=${FLAG_B})${CURL_WORDS}){0,2}${WHITESPACE_CHAR}${FLAG_B}${OPTION_GAP}{0,8}`;
 const COOKIE_LONG_OPTION = String.raw`--cookie(?:=|${OPTION_GAP}{1,8})`;
