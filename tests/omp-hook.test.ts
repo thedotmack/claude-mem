@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { execFileSync } from 'child_process';
 import { homedir, tmpdir } from 'os';
 import { basename, join } from 'path';
+import { pathToFileURL } from 'url';
 import registerClaudeMemHook from '../omp/hooks/claude-mem.ts';
 import { getDefaultWorkerPort } from '../src/shared/install-port.js';
 
@@ -202,6 +203,42 @@ describe('OMP Claude Mem hook', () => {
     expect(requests.map(request => request.path)).toContain('/api/context/inject');
     expect(requests.map(request => request.path)).toContain('/api/sessions/init');
     for (const request of requests) expect(request.headers.get('x-claude-mem-token')).toBe(token);
+  });
+
+  it('sends the token from the data folder that the home settings name, as the worker reads it', () => {
+    const home = mkdtempSync(join(tmpdir(), 'omp-hook-home-'));
+    const save = (folder: string, settings: Record<string, unknown>) => {
+      mkdirSync(join(home, folder));
+      writeFileSync(join(home, folder, 'settings.json'), JSON.stringify(settings));
+    };
+    save('.claude-mem', { CLAUDE_MEM_DATA_DIR: '~/memory data', CLAUDE_MEM_LOCAL_API_TOKEN: 'stale' });
+    save('memory data', { CLAUDE_MEM_LOCAL_API_TOKEN: 'omp-secret' });
+    // Bun fixes homedir() when the process starts, so this home needs its own process.
+    const env: Record<string, string | undefined> = { ...process.env, HOME: home, USERPROFILE: home };
+    delete env.CLAUDE_MEM_DATA_DIR;
+    try {
+      const child = Bun.spawnSync([process.execPath, '-e', `
+        import register from ${JSON.stringify(pathToFileURL(join(import.meta.dir, '../omp/hooks/claude-mem.ts')).href)};
+        const tokens = {};
+        globalThis.fetch = async (input, init) => {
+          tokens[new URL(String(input)).pathname] = new Headers(init?.headers).get('x-claude-mem-token');
+          return new Response('{}');
+        };
+        const handlers = {};
+        register({ on(event, handler) { handlers[event] = handler; } });
+        await handlers.session_start();
+        await handlers.context({ messages: [{ role: 'user', content: 'hi' }] }, { cwd: '/tmp/omp-home' });
+        await handlers.before_agent_start({ prompt: 'p' }, { cwd: '/tmp/omp-home' });
+        await new Promise(resolve => setTimeout(resolve, 0));
+        console.log(JSON.stringify(tokens));
+      `], { env, stderr: 'pipe' });
+      expect(child.exitCode, child.stderr.toString()).toBe(0);
+      expect(JSON.parse(child.stdout.toString())).toMatchObject({
+        '/api/context/inject': 'omp-secret', '/api/sessions/init': 'omp-secret',
+      });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
   it('reads a numeric worker port from settings.json', async () => {
