@@ -4,7 +4,7 @@ import { existsSync, realpathSync } from 'fs';
 import { spawn } from 'child_process';
 import { logger } from '../../utils/logger.js';
 import { getPathModeProjectContext, getProjectContext } from '../../utils/project-name.js';
-import { bareRepositoryProjectName } from '../../utils/worktree.js';
+import { bareRepositoryProjectName, resolveWorktreeSubmodule } from '../../utils/worktree.js';
 import { emitRemapProject, hasSyncLane } from '../sync/remap-outbox.js';
 import { paths } from '../../shared/paths.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
@@ -197,6 +197,10 @@ async function resolveMainRepoPath(cwd: string): Promise<string | null> {
   if (modulesIndex !== -1) {
     const superprojectRoot = normalized.slice(0, modulesIndex);
     return existsSync(superprojectRoot) ? superprojectRoot : null;
+  }
+  const worktreeSubmodule = resolveWorktreeSubmodule(commonDir);
+  if (worktreeSubmodule) {
+    return existsSync(worktreeSubmodule.parentRepoPath) ? worktreeSubmodule.parentRepoPath : null;
   }
 
   if (commonDir.endsWith('/.git')) {
@@ -629,8 +633,22 @@ export async function adoptMergedWorktrees(opts: {
     // `--branch` is a targeted squash-merge escape hatch; no orphan sweep.
     let orphanProjects: string[] = [];
     if (!opts.onlyBranch) {
+      // A submodule keys the same in every checkout of the superproject, so one
+      // that is only initialized in a linked worktree is live too (#7819).
       // A bare repository has no index to list submodules from.
-      const submoduleCheckouts = mainRepoIsBare ? [] : await listSubmodulePaths(mainRepo);
+      const superprojectCheckouts = [
+        ...(mainRepoIsBare ? [] : [mainRepo]),
+        ...childWorktrees.map(w => w.path).filter(checkout => existsSync(path.join(checkout, '.git'))),
+      ];
+      let submoduleCheckouts: string[] | null = [];
+      for (const checkout of superprojectCheckouts) {
+        const submodules = await listSubmodulePaths(checkout);
+        if (submodules === null) {
+          submoduleCheckouts = null;
+          break;
+        }
+        submoduleCheckouts.push(...submodules);
+      }
       if (allWorktrees === null || submoduleCheckouts === null) {
         // An unknown inventory must not read as "nothing is live": the sweep
         // would adopt every live checkout and queue that remap for other devices.

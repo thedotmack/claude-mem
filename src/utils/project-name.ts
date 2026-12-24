@@ -424,7 +424,7 @@ export function buildWorktreeProjectKey(parentProjectName: string, worktreeName:
  */
 function submoduleLeaf(info: WorktreeInfo, repoRoot: string): string | null {
   if (!info.isSubmodule || !info.parentRepoPath) return null;
-  const relative = path.relative(info.parentRepoPath, repoRoot);
+  const relative = path.relative(info.superprojectWorktreePath ?? info.parentRepoPath, repoRoot);
   if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return null;
   return relative.split(path.sep).join('/');
 }
