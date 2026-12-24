@@ -1274,8 +1274,8 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
     if (language === "go" && receiverText) receiverText = receiverText.replace(/^\*\s*/, "");
     // `Stack[T].Len` and `Stack<T>.len` can also be asked for as `Stack.Len`.
     let shortName: string | undefined;
-    if (language === "go" && receiverText?.includes("[")) shortName = `${receiverText.replace(/\[[\s\S]*$/, "")}.${name}`;
-    if (kindCapture.tag === "impl_def" && language === "rust" && /^[\w:]+</.test(name)) shortName = name.slice(0, name.indexOf("<"));
+    if (language === "go" && receiverText?.includes("[")) shortName = `${receiverText.replace(/\s*\[[\s\S]*$/, "")}.${name}`;
+    if (kindCapture.tag === "impl_def" && language === "rust" && /^[\p{L}\p{M}\p{N}_:]+\s*</u.test(name)) shortName = name.slice(0, name.indexOf("<")).trimEnd();
     if (receiverText) name = `${receiverText}.${name}`;
 
     let signature: string;

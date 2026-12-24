@@ -15,3 +15,9 @@ test('a method of a generic Rust type unfolds by the plain type name', () => {
   expect(unfoldSymbol(source, 'a.rs', 'Map.len')).toContain('{ 2 }');
   expect(unfoldSymbol(source, 'a.rs', 'Map<K, V>.len')).toContain('{ 2 }');
 }, 120000);
+
+test('spaces and non-ASCII letters in a generic owner do not break the plain name', () => {
+  expect(unfoldSymbol('package a\n\nfunc (s *Stack [T]) Len() int { return 1 }\n', 'a.go', 'Stack.Len')).toContain('return 1');
+  expect(unfoldSymbol('impl<T> Stack <T> {\n    fn len(&self) -> u8 { 1 }\n}\n', 'a.rs', 'Stack.len')).toContain('{ 1 }');
+  expect(unfoldSymbol('impl<T> Café<T> {\n    fn len(&self) -> u8 { 1 }\n}\n', 'a.rs', 'Café.len')).toContain('{ 1 }');
+}, 120000);
