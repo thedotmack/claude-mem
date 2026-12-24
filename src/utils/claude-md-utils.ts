@@ -305,7 +305,7 @@ const EXCLUDED_UNSAFE_DIRECTORIES = new Set([
   '__pycache__'
 ]);
 
-function isExcludedUnsafeDirectory(folderPath: string, projectRoot?: string): boolean {
+export function isExcludedUnsafeDirectory(folderPath: string, projectRoot?: string): boolean {
   const pathApi = getPathApi(folderPath, projectRoot);
   const caseInsensitive = pathApi === path.win32;
   // Only directories inside the project count: a project checked out under
@@ -331,7 +331,7 @@ function isProjectRoot(folderPath: string): boolean {
  * saved as a JSON list (`["/path"]`) as well as the JSON text of one (an env
  * override is always text). Anything else counts as an empty list.
  */
-function parseFolderListSetting(
+export function parseFolderListSetting(
   settings: ReturnType<typeof SettingsDefaultsManager.loadFromFile>,
   key: 'CLAUDE_MEM_FOLDER_MD_EXCLUDE' | 'CLAUDE_MEM_FOLDER_MD_SKELETON_DENYLIST',
 ): string[] {
@@ -347,7 +347,7 @@ function parseFolderListSetting(
   return [];
 }
 
-function isExcludedFolder(folderPath: string, excludePaths: string[]): boolean {
+export function isExcludedFolder(folderPath: string, excludePaths: string[]): boolean {
   const folderPathApi = getPathApi(folderPath);
   const folderIsWin = folderPathApi === path.win32;
   const normalizedFolder = folderPathApi.resolve(folderPath);
