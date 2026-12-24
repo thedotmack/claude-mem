@@ -286,17 +286,19 @@ function worktreeActivityMs(path) {
     if (sec) last = Math.max(last, Number(sec) * 1000);
   } catch {}
   try {
-    const out = execSync("git status --porcelain", {
+    // -z leaves names unquoted; -uall lists each file of an untracked folder,
+    // whose own mtime does not move when a file inside it is edited.
+    const out = execSync("git status --porcelain -z -uall", {
       cwd: path,
       stdio: ["ignore", "pipe", "ignore"],
+      maxBuffer: Infinity, // -uall can pass the 1 MB default, which would throw
     }).toString();
-    for (const line of out.split("\n")) {
-      if (!line.trim()) continue;
-      // porcelain rows are "XY <path>" or, for renames, "XY old -> new".
-      let p = line.slice(3).trim();
-      const arrow = p.indexOf(" -> ");
-      if (arrow >= 0) p = p.slice(arrow + 4);
-      p = p.replace(/^"|"$/g, "");
+    const rows = out.split("\0");
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      if (!row) continue;
+      const p = row.slice(3); // rows are "XY <path>"
+      if (/[RC]/.test(row.slice(0, 2))) i++; // a rename's old path is the next row
       try {
         const mt = statSync(join(path, p)).mtimeMs;
         if (mt > last) last = mt;
