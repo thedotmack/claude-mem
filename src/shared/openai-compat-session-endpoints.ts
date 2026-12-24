@@ -63,7 +63,8 @@ function invalidValueWarning(detail: string): string {
  * its userinfo into the log: `https://user:pass@host/v1` → `https://***@host/v1`
  * (and a scheme-less `user:pass@host` → `***@host`). Mask everything up to the
  * LAST `@` of the authority, so a password that itself contains `@` is not
- * half-left in the line, and stop at the first `/` so an `@` in the path stays
+ * half-left in the line, and stop at the first `/`, `?` or `#` (RFC 3986
+ * authority delimiters) so an `@` in the path, query or fragment stays
  * untouched. Exported for the other lines that echo a provider id, so every
  * log surface masks it the same way.
  */
@@ -71,8 +72,9 @@ export function redactUserinfo(id: string): string {
   // Two slashes may follow a scheme (`https://`) or stand alone (`//host`).
   const scheme = /^(?:[a-z][a-z0-9+.-]*:)?\/\//i.exec(id);
   const authorityStart = scheme ? scheme[0].length : 0;
-  const pathStart = id.indexOf('/', authorityStart);
-  const authorityEnd = pathStart === -1 ? id.length : pathStart;
+  const delimiterOffset = id.slice(authorityStart).search(/[/?#]/);
+  const authorityEnd = delimiterOffset === -1 ? id.length : authorityStart + delimiterOffset;
+  if (authorityEnd === authorityStart) return id;
   const lastAt = id.lastIndexOf('@', authorityEnd - 1);
   if (lastAt < authorityStart) return id;
   return `${id.slice(0, authorityStart)}***${id.slice(lastAt)}`;

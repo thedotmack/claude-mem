@@ -232,10 +232,31 @@ describe('CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS', () => {
     ['https://user:p@ss@host/v1', 'https://***@host/v1'],
     ['//user:pass@host', '//***@host'],
     ['user:pass@ss@host', '***@host'],
-    // An `@` in the path is not userinfo.
+    // An `@` in the path, query, or fragment is not userinfo (RFC 3986 §3.2).
     ['https://host/v1/@me', 'https://host/v1/@me'],
     ['https://host/v1', 'https://host/v1'],
+    ['https://host?email=a@b.com', 'https://host?email=a@b.com'],
+    ['https://host#sec@2', 'https://host#sec@2'],
+    ['https://user:pass@host?email=a@b.com', 'https://***@host?email=a@b.com'],
+    ['https://user:p@ss@host#sec@2', 'https://***@host#sec@2'],
+    ['//host?email=a@b.com', '//host?email=a@b.com'],
+    ['user:pass@host?email=a@b.com', '***@host?email=a@b.com'],
+    ['host?email=a@b.com', 'host?email=a@b.com'],
+    ['https://?email=a@b.com', 'https://?email=a@b.com'],
+    ['?email=a@b.com', '?email=a@b.com'],
+    ['#@top', '#@top'],
   ])('redacts userinfo in %s', (id, expected) => {
     expect(redactUserinfo(id)).toBe(expected);
+  });
+
+  it('preserves host and query/fragment `@` when masking userinfo in warnings', () => {
+    const parsed = parseOpenAICompatSessionEndpoints(JSON.stringify({
+      'https://user:pass@example.com?email=a@b.com': {},
+      'https://example.com#sec@2': {},
+    }));
+    expect(parsed.endpoints.size).toBe(0);
+    expect(parsed.warning).toContain('https://***@example.com?email=a@b.com');
+    expect(parsed.warning).toContain('https://example.com#sec@2');
+    expect(parsed.warning).not.toContain('user:pass');
   });
 });
