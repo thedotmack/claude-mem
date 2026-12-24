@@ -9,3 +9,19 @@ test('Swift subscripts are part of the outline, one per parameter list', () => {
   expect(grid.children?.[0].signature).toBe('subscript(row: Int) -> Int');
   expect(unfoldSymbol(source, 'Grid.swift', 'Grid.subscript(at key: String)')).toContain('{ 2 }');
 }, 120000);
+
+test('subscripts that differ only in their return type have distinct names', () => {
+  const source = 'struct Row {\n  subscript(i: Int) -> Int { 1 }\n  subscript(i: Int) -> String { "two" }\n}\n';
+  expect(parseFile(source, 'Row.swift').symbols[0].children?.map(symbol => symbol.name))
+    .toEqual(['subscript(i: Int) -> Int', 'subscript(i: Int) -> String']);
+  expect(unfoldSymbol(source, 'Row.swift', 'Row.subscript(i: Int) -> String')).toContain('"two"');
+  expect(unfoldSymbol(source, 'Row.swift', 'Row.subscript(i: Int)')).toContain('{ 1 }');
+}, 120000);
+
+test('a subscript requirement does not hide its default implementation', () => {
+  const parts = ['protocol P {\n  subscript(i: Int) -> Int { get }\n}\n', 'extension P {\n  subscript(i: Int) -> Int { 42 }\n}\n'];
+  for (const source of [parts.join(''), parts.reverse().join('')]) {
+    expect(unfoldSymbol(source, 'P.swift', 'P.subscript(i: Int)')).toContain('42');
+    expect(unfoldSymbol(source, 'P.swift', 'P.requirement subscript(i: Int)')).toContain('{ get }');
+  }
+}, 120000);

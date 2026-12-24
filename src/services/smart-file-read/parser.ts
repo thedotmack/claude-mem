@@ -347,7 +347,9 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (init_declaration (parameter) @swift_parameter) @swift_parameters
 (init_declaration (type_parameters) @swift_generics) @swift_header
 (init_declaration (type_constraints) @swift_constraints) @swift_header
-(subscript_declaration "subscript" @name (computed_property) @signature_body) @swift_init @native_signature
+(class_body (subscript_declaration "subscript" @name (computed_property) @signature_body) @swift_init @native_signature)
+(enum_class_body (subscript_declaration "subscript" @name (computed_property) @signature_body) @swift_init @native_signature)
+(protocol_body (subscript_declaration "subscript" @name (computed_property) @signature_body) @swift_init @native_signature @method_requirement)
 (subscript_declaration (parameter) @swift_parameter) @swift_parameters
 (subscript_declaration (type_parameters) @swift_generics) @swift_header
 (subscript_declaration (type_constraints) @swift_constraints) @swift_header
@@ -1572,6 +1574,18 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
       if (sym.kind === "function" && owner.sym.kind !== "namespace" && (language !== "haskell" || owner.sym.kind === "class")) sym.kind = "method";
       owner.sym.children!.push(sym);
       nested.add(sym);
+    }
+  }
+
+  if (language === "swift") {
+    // Subscripts can differ in their return type alone.
+    for (const { children = [] } of symbols) {
+      const subscripts = children.filter(child => /^(?:requirement )?subscript\b/.test(child.name));
+      const repeated = subscripts.filter(child => subscripts.some(other => other !== child && other.name === child.name));
+      for (const child of repeated) {
+        child.shortName = child.name;
+        child.name += ` ${child.signature.slice(child.signature.lastIndexOf("->"))}`;
+      }
     }
   }
 
