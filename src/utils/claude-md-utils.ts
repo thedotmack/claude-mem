@@ -10,6 +10,7 @@ import { workerHttpRequest } from '../shared/worker-utils.js';
 import { paths } from '../shared/paths.js';
 import { expandHome } from '../shared/expand-home.js';
 import { matchesAnyGlob } from './project-filter.js';
+import { detectWorktree } from './worktree.js';
 import { toBmpSafe } from './bmp-safe.js';
 import { parseContextCountValue } from '../shared/context-count.js';
 import { findContextBlockRange, wrapInContextBlock } from './context-injection.js';
@@ -321,9 +322,12 @@ export function isExcludedUnsafeDirectory(folderPath: string, projectRoot?: stri
   return segments.some(segment => EXCLUDED_UNSAFE_DIRECTORIES.has(segment));
 }
 
-function isProjectRoot(folderPath: string): boolean {
+function isProjectRoot(folderPath: string, projectRoot?: string): boolean {
   const gitPath = path.join(folderPath, '.git');
-  return existsSync(gitPath);
+  if (!existsSync(gitPath)) return false;
+  // A submodule is one of its superproject's folders, unless it is the project itself.
+  return !detectWorktree(folderPath).isSubmodule
+    || (projectRoot !== undefined && getFolderComparisonKey(folderPath) === getFolderComparisonKey(projectRoot));
 }
 
 /**
@@ -469,7 +473,7 @@ export async function updateFolderClaudeMdFiles(
     const absoluteFilePath = resolveFilePath(filePath, projectRoot, pathApi);
     const folderPath = pathApi.dirname(absoluteFilePath);
     if (folderPath && folderPath !== '.' && !isRootPath(folderPath, pathApi)) {
-      if (isProjectRoot(folderPath)) {
+      if (isProjectRoot(folderPath, projectRoot)) {
         logger.debug('FOLDER_INDEX', 'Skipping project root CLAUDE.md', { folderPath });
         continue;
       }

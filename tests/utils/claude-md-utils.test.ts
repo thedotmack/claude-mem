@@ -401,6 +401,12 @@ describe('updateFolderClaudeMdFiles', () => {
       mkdirSync(join(root, '.git'), { recursive: true });
       return { paths: [join(root, 'file.ts')], root };
     }],
+    ['should skip a submodule that is itself the project root', () => {
+      const root = join(tempDir, 'libs', 'ui');
+      mkdirSync(root, { recursive: true });
+      writeFileSync(join(root, '.git'), 'gitdir: ../../.git/modules/libs/ui\n');
+      return { paths: ['index.ts'], root };
+    }],
     ['should skip node_modules directories', () => ({ paths: ['node_modules/lodash/index.js'], root: tempDir })],
     ['should skip .git directories', () => ({ paths: ['.git/refs/heads/main'], root: tempDir })],
     ['should skip Android res/ directories', () => ({ paths: ['app/src/main/res/layout/activity_main.xml'], root: tempDir })],
@@ -427,6 +433,12 @@ describe('updateFolderClaudeMdFiles', () => {
     ['should accept absolute paths when no projectRoot is provided', () => ({ paths: ['/home/user/valid/file.ts'], root: undefined, folder: '/home/user/valid' })],
     ['should accept valid relative paths', () => ({ paths: ['src/utils/logger.ts'], root: tempDir, folder: join(tempDir, 'src', 'utils') })],
     ['should allow paths with non-consecutive duplicate segments', () => ({ paths: ['src/components/src/utils/file.ts'], root: tempDir, folder: join(tempDir, 'src', 'components', 'src', 'utils') })],
+    ['should accept a submodule inside the project', () => {
+      const folder = join(tempDir, 'libs', 'ui');
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(join(folder, '.git'), 'gitdir: ../../.git/modules/libs/ui\n');
+      return { paths: ['libs/ui/index.ts'], root: tempDir, folder };
+    }],
     ['should allow safe directories like src/', () => ({ paths: ['src/utils/file.ts'], root: tempDir, folder: join(tempDir, 'src', 'utils') })],
     ...['First Last', 'C#'].flatMap(name => ['absolute', 'relative'].map((kind): [string, () => { paths: string[]; root: string; folder: string }] => [
       `should accept the ${kind} path of an existing file below "${name}"`,
