@@ -619,6 +619,18 @@ function ownsPlugin(): boolean {
   return isDeepStrictEqual(manifest, MANIFEST);
 }
 
+/** The owned Antigravity plugin copy's version, or null when it is absent or user-managed. */
+export function readInstalledAntigravityPluginVersion(manifestPath = PLUGIN_MANIFEST): string | null {
+  if (!existsSync(manifestPath)) return null;
+  try {
+    const parsed = parseJsonWithBom<Record<string, unknown>>(readFileSync(manifestPath, 'utf-8'));
+    const { version, ...manifest } = parsed;
+    return isDeepStrictEqual(manifest, MANIFEST) && typeof version === 'string' && version ? version : null;
+  } catch {
+    return null;
+  }
+}
+
 // Stage outside plugins/ so discovery never sees two live registrations.
 // Keep the old plugin and the exact bytes of changed standalone configs until
 // promotion succeeds. Roll back in reverse order on any write/rename failure.

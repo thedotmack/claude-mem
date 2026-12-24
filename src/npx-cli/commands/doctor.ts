@@ -10,6 +10,8 @@ import { isAbsolute, join, posix as posixPath, win32 as windowsPath } from 'path
 import { homedir } from 'os';
 import { tomlConfigPaths } from '../../shared/codex-toml.js';
 import { registerCodexUserHooks } from '../../services/integrations/codex-user-hooks.js';
+import { hasInstalledCodexPlugin, readInstalledCodexPluginVersions } from '../../services/integrations/CodexCliInstaller.js';
+import { readInstalledAntigravityPluginVersion } from '../../services/integrations/AntigravityCliHooksInstaller.js';
 import { styleText } from 'node:util';
 import { IS_WINDOWS, installedPluginsPath, marketplaceDirectory, pluginCacheRootDirectory, readPluginVersion } from '../utils/paths.js';
 import { getWorkerBaseUrl, resolvePluginRoot, withWorkerAuth, compareVersionsDescending, type PluginRootResolution } from '../../shared/worker-utils.js';
@@ -632,6 +634,37 @@ export function codexHooksCheck(options: {
   } catch (error: unknown) {
     return warn(error instanceof Error ? error.message : String(error));
   }
+}
+
+/** Warn when an installed Codex or Antigravity plugin copy is older than the package. */
+export function agentPluginCopyChecks(options: {
+  codexHome: string;
+  installedVersion: string;
+  antigravityManifestPath?: string;
+}): CheckResult[] {
+  const checks: CheckResult[] = [];
+  if (hasInstalledCodexPlugin(options.codexHome)) {
+    const latest = readInstalledCodexPluginVersions(options.codexHome)
+      .sort(compareVersionsDescending)[0];
+    if (latest && compareVersionsDescending(latest, options.installedVersion) > 0) {
+      checks.push({
+        name: 'Codex plugin',
+        status: 'warn',
+        required: false,
+        detail: `Plugin copy is ${latest}, older than the installed ${options.installedVersion} — run \`npx claude-mem install --ide codex-cli\``,
+      });
+    }
+  }
+  const antigravityVersion = readInstalledAntigravityPluginVersion(options.antigravityManifestPath);
+  if (antigravityVersion && compareVersionsDescending(antigravityVersion, options.installedVersion) > 0) {
+    checks.push({
+      name: 'Antigravity plugin',
+      status: 'warn',
+      required: false,
+      detail: `Plugin copy is ${antigravityVersion}, older than the installed ${options.installedVersion} — run \`npx claude-mem install --ide antigravity\``,
+    });
+  }
+  return checks;
 }
 
 /** Where the auto-update row reads from in production and in tests. */
@@ -1489,12 +1522,16 @@ export async function runDoctorCommand(): Promise<void> {
   checks.push(hookLauncherCheck(currentLauncherHostEnvironment(), process.argv[1], verifyLauncherSignature, bunVersion));
 
   // 3c-2. Codex runs the same launcher from the user's own hooks.json.
+  const doctorCodexHome = process.env.CODEX_HOME || join(homedir(), '.codex');
   const codexHooks = codexHooksCheck({
-    codexHome: process.env.CODEX_HOME || join(homedir(), '.codex'),
+    codexHome: doctorCodexHome,
     hookDefinitionsPath: pluginRoot ? join(pluginRoot.root, 'hooks', 'codex-hooks.json') : undefined,
     launcherPath: resolveLauncherBinaryPath(currentLauncherHostEnvironment()),
   });
   if (codexHooks) checks.push(codexHooks);
+
+  // 3c-3. An installed agent plugin copy can be older than this package.
+  checks.push(...agentPluginCopyChecks({ codexHome: doctorCodexHome, installedVersion: readPluginVersion() }));
 
   // Settings are read once for the remaining rows; readOnly keeps doctor from
   // seeding or migrating the file.
