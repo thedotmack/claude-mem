@@ -350,10 +350,11 @@ export function uninstallWindsurfHooks(): number {
     console.log(`  No hooks.json found`);
   }
 
-  const workspaceRoot = process.cwd();
+  // The hooks are per user, so every workspace that got a context file loses it, not only this one.
+  const workspaceRoots = new Set([process.cwd(), ...Object.keys(readWindsurfRegistry())]);
 
   try {
-    removeWindsurfContextAndUnregister(workspaceRoot);
+    removeWindsurfContextAndUnregister(workspaceRoots);
     return 0;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -397,14 +398,20 @@ function removeClaudeMemHookEntries(): void {
   }
 }
 
-function removeWindsurfContextAndUnregister(workspaceRoot: string): void {
-  const contextFile = path.join(workspaceRoot, '.windsurf', 'rules', 'claude-mem-context.md');
-  if (existsSync(contextFile)) {
-    unlinkSync(contextFile);
-    console.log(`  Removed context file`);
+function removeWindsurfContextAndUnregister(workspaceRoots: Iterable<string>): void {
+  for (const workspaceRoot of workspaceRoots) {
+    const contextFile = path.join(workspaceRoot, '.windsurf', 'rules', 'claude-mem-context.md');
+    try {
+      if (existsSync(contextFile)) {
+        unlinkSync(contextFile);
+        console.log(`  Removed context file: ${contextFile}`);
+      }
+      unregisterWindsurfProject(workspaceRoot);
+    } catch (error) {
+      // One workspace failing must not stop the others.
+      console.warn(`  Could not remove ${contextFile}:`, error instanceof Error ? error.message : String(error));
+    }
   }
-
-  unregisterWindsurfProject(workspaceRoot);
   console.log(`  Unregistered from auto-context updates`);
 
   console.log(`\nUninstallation complete!\n`);
