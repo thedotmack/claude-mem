@@ -18,6 +18,14 @@ export interface SaveMemoryInput extends ObservationProvenance {
   project?: string;
   source?: string;
   metadata?: Record<string, unknown>;
+  /** Optional active session to attach this observation to instead of the synthetic manual session. */
+  memorySessionId?: string;
+  /** Optional prompt number within `memorySessionId`. */
+  promptNumber?: number;
+  /** Optional checkout branch at capture (null when detached). */
+  branch?: string | null;
+  /** Optional checkout HEAD commit SHA at capture (for branch-scoped memory). */
+  commitSha?: string | null;
 }
 
 // Metadata keys that carry replay identity or routing, not content: their
@@ -82,6 +90,10 @@ export function saveMemory(
     platformSource: hasExplicitSource ? label('platformSource') : undefined,
     model: label('model'), provider: label('provider'), producer: label('producer'), transport: label('transport'),
     observedModel: label('observedModel'), agentType: label('agentType'), agentId: label('agentId'),
+    memorySessionId: input.memorySessionId,
+    promptNumber: input.promptNumber,
+    branch: input.branch,
+    commitSha: input.commitSha,
   };
   // A rejected top-level label still overrides its legacy metadata equivalent.
   // Mark the note as versioned so reading it cannot revive the lower-priority label.
@@ -147,7 +159,7 @@ function persistMemory(dbManager: DatabaseManager, defaultProject: string, input
     const alternative = typeof alternativeValue === 'string' ? alternativeValue : undefined;
     const existing = (replayLookup.get(project, platform, sourceFingerprint)
       ?? (alternative ? replayLookup.get(project, platform, alternative) : null)) as { id: number; title: string } | null;
-    if (existing) return { success: true, id: existing.id, title: existing.title, project, duplicate: true, message: `Memory already saved as observation #${existing.id}` };
+    if (existing) return { success: true, id: existing.id, title: existing.title, project, duplicate: true, inserted: false, message: `Memory already saved as observation #${existing.id}` };
   }
   if (refuseOversize) {
     throw new Error('Memory text exceeds the 1M-character redaction limit; shorten the text or disable redaction');
@@ -157,23 +169,30 @@ function persistMemory(dbManager: DatabaseManager, defaultProject: string, input
     ? Object.fromEntries(Object.entries(metadata).filter(([key]) => key !== LOOKUP_ONLY_ALTERNATIVE_FINGERPRINT_KEY))
     : metadata;
   const store = dbManager.getSessionStore();
-  const sessionId = store.getOrCreateManualSession(project, platformSource);
+  const explicitSessionId = input.memorySessionId?.trim();
+  const sessionId = explicitSessionId || store.getOrCreateManualSession(project, platformSource);
   const observation = {
     type: 'discovery', title: title?.trim() || manualMemoryTitle(text),
-    subtitle: 'Manual memory', facts: [] as string[], narrative: text, concepts: [] as string[],
+    subtitle: explicitSessionId ? 'Runtime trace memory' : 'Manual memory',
+    facts: [] as string[], narrative: text, concepts: [] as string[],
     files_read: [] as string[], files_modified: [] as string[],
     agent_type: input.agentType, agent_id: input.agentId,
     metadata: withObservationProvenance(storedMetadata ? JSON.stringify(storedMetadata) : null, input),
+    ...(input.branch !== undefined ? { branch: input.branch } : {}),
+    ...(input.commitSha !== undefined ? { commit_sha: input.commitSha } : {}),
   };
   // A person can reuse a note title while changing its facts. Keep exact
   // content replay detection, but never discard an explicit save by title.
-  const result = store.storeObservation(sessionId, project, observation, 0, 0, undefined, input.model, { skipTitleDedup: true });
+  const promptNum = typeof input.promptNumber === 'number' && Number.isFinite(input.promptNumber)
+    ? Math.trunc(input.promptNumber)
+    : 0;
+  const result = store.storeObservation(sessionId, project, observation, promptNum, 0, undefined, input.model, { skipTitleDedup: true });
   logger.info('HTTP', 'Manual observation saved', { id: result.id, project, title: observation.title });
   dbManager.getCloudSync()?.notify();
   notifyGrokBotIndex();
   if (!result.mergedIntoExisting) notifyNotion({ observations: [observation], observationIds: [result.id], project, memorySessionId: sessionId, createdAtEpoch: result.createdAtEpoch });
   if (!result.mergedIntoExisting) notifyHindsight({ observations: [observation], observationIds: [result.id], project, memorySessionId: sessionId, createdAtEpoch: result.createdAtEpoch });
   if (result.inserted) notifyGbrain({ observations: [observation], observationIds: [result.id], project, memorySessionId: sessionId, createdAtEpoch: result.createdAtEpoch });
-  return { success: true, id: result.id, title: observation.title, project,
+  return { success: true, id: result.id, title: observation.title, project, inserted: result.inserted,
     message: result.mergedIntoExisting ? `Memory matches existing observation #${result.id} (counted as a repeat)` : `Memory saved as observation #${result.id}` };
 }
