@@ -63,6 +63,8 @@ export function unseenReplyText(seen: Set<string>, text: string): string {
   return prefix ? text.slice(prefix.length).trim() : text;
 }
 
+const isCodexInjected = (text: string) => CODEX_INJECTED_PREFIXES.some((prefix) => text.trimStart().startsWith(prefix));
+
 /** A turn whose prompt is entirely private is left out with its replies, as live capture leaves no record of it. */
 export function nativeChats(value: unknown, fallback: string, excluded: string, acceptCwd?: (cwd: string) => boolean) {
   const rows = Array.isArray(value) ? value.map(record) : [];
@@ -129,8 +131,16 @@ export function nativeChats(value: unknown, fallback: string, excluded: string, 
         .filter((b) => b.type === (role === 'user' ? 'input_text' : 'output_text'))
         .map((b) => string(b.text))
         .join('\n');
-      if (role === 'user' && CODEX_INJECTED_PREFIXES.some((prefix) => visible.trim().startsWith(prefix))) continue;
-      if (role === 'user') privateTurn = isPrivatePrompt(visible);
+      if (role === 'user') {
+        // Codex can put its own instructions and the prompt in blocks of one message.
+        const typed = blocks
+          .filter((b) => b.type === 'input_text' && !isCodexInjected(string(b.text)))
+          .map((b) => string(b.text))
+          .join('\n')
+          .trim();
+        if (typed || blocks.some((b) => b.type === 'input_image')) privateTurn = isPrivatePrompt(typed);
+        if (isCodexInjected(visible)) continue;
+      }
       if (acceptCwd && !acceptCwd(cwd)) continue;
       if (privateTurn) {
         skipped++;
@@ -165,14 +175,15 @@ export function nativeChats(value: unknown, fallback: string, excluded: string, 
     if (!role || !session || !messageId) continue;
     const msg = record(row.message);
     const visible = typeof msg.content === 'string' ? msg.content : plainTextBlocks(msg.content);
-    // A typed prompt or command starts a turn. Tool results have no visible text.
-    if (
-      role === 'user' &&
-      visible.trim() &&
-      !/^<(?:local-command-(?:caveat|stdout)|task-notification|system-reminder)>/i.test(visible.trim())
-    ) {
-      if (isPrivatePrompt(stripEditorContext(visible))) privateTurns.add(session);
-      else privateTurns.delete(session);
+    if (role === 'user') {
+      // A prompt or command starts a turn, also one with only an image or document. Tool results have neither.
+      const typed = stripSystemReminderBlocks(visible).trim();
+      const hasMedia =
+        Array.isArray(msg.content) && msg.content.map(record).some((b) => b.type === 'image' || b.type === 'document');
+      if ((typed || hasMedia) && !/^<(?:local-command-(?:caveat|stdout)|task-notification)>/i.test(typed)) {
+        if (isPrivatePrompt(stripEditorContext(typed))) privateTurns.add(session);
+        else privateTurns.delete(session);
+      }
     }
     const cwd = sourceCwd(row.cwd);
     if (acceptCwd && !acceptCwd(cwd)) continue;
