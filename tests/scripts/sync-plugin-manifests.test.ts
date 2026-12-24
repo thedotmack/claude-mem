@@ -22,6 +22,7 @@ const rootVersionManifests = [
   'claude-mem-cursor/.cursor-plugin/plugin.json',
   'claude-mem-cloud/.cursor-plugin/plugin.json',
   'claude-mem-grok-bot/.cursor-plugin/plugin.json',
+  'packages/antigravity-plugin/plugin.json',
 ];
 
 describe('sync-plugin-manifests', () => {

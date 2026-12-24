@@ -58,6 +58,7 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Run Antigravity adapter, packaging, installer, sidecar, MCP App UI, and benchmark tests
+        shell: bash
         run: |
           bun test \
             tests/antigravity-cli-compat.test.ts \
