@@ -189,6 +189,13 @@ describe('redactSensitive built-in patterns', () => {
       .toBe("CLOUDFLARE_API_TOKEN=<redacted type='cloudflare_token'/> tail");
   });
 
+  it('redacts Tailscale keys, and leaves placeholders alone', () => {
+    const key = 'ts' + 'key-auth-k123456CNTRL-' + 'aBcDeFgHiJkLmNoPqRsTuVwXyZ012345';
+    expect(redactSensitive(`tailscale up --auth-key=${key} --ssh`, cfg).redacted)
+      .toBe("tailscale up --auth-key=<redacted type='tailscale_key'/> --ssh");
+    expect(redactSensitive('TS_AUTHKEY=tskey-auth-xxxxx', cfg).redacted).toBe('TS_AUTHKEY=tskey-auth-xxxxx');
+  });
+
   // Linear and Notion keys; split for push protection too.
   const LINEAR_BODY = 'aBcDeFgHiJkLmNoPqRsT' + 'uVwXyZ0123456789aBcD';
   const NOTION_BODY = '1234567890aBcDeFgHiJkLmNoPqRsT' + 'uVwXyZ0123456789';
@@ -1502,6 +1509,7 @@ describe('prefilter parity with unconditional pattern execution', () => {
     { name: 'nvidia_nim_key', input: 'nvapi-' + 'a'.repeat(32) },
     { name: 'runcrate_key', input: 'rc_live_' + 'a'.repeat(24) },
     { name: 'cloudflare_token', input: 'cfut_' + 'a'.repeat(48) },
+    { name: 'tailscale_key', input: 'tskey-auth-' + 'a'.repeat(12) + '-' + 'b'.repeat(32) },
     { name: 'groq_key', input: 'gsk_' + 'a'.repeat(52) },
     { name: 'xai_key', input: 'xai-' + 'a'.repeat(80) },
     { name: 'perplexity_key', input: 'pplx-' + 'a'.repeat(48) },
