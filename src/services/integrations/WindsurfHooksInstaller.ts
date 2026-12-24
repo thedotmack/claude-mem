@@ -4,12 +4,13 @@ import { homedir } from 'os';
 import { existsSync, readFileSync, unlinkSync, mkdirSync } from 'fs';
 import { logger } from '../../utils/logger.js';
 import { getProjectContext } from '../../utils/project-name.js';
-import { getWorkerBaseUrl, withWorkerAuth } from '../../shared/worker-utils.js';
+import { getWorkerBaseUrl, withWorkerAuth, workerHttpRequest } from '../../shared/worker-utils.js';
 import { parseJsonWithBom, writeJsonFileAtomic, writeTextFileAtomic } from '../../shared/atomic-json.js';
 import { retainTextHeadTail } from '../../shared/text-truncation.js';
 import { toBmpSafe } from '../../utils/bmp-safe.js';
 import { DATA_DIR } from '../../shared/paths.js';
 import { getBunAbsolutePath as findBunPath, getWorkerServiceAbsolutePath as findWorkerServicePath } from './install-paths.js';
+import { publishContextRefresh } from './context-refresh.js';
 
 interface WindsurfHookEntry {
   command: string;
@@ -25,6 +26,8 @@ interface WindsurfHooksJson {
 
 interface WindsurfProjectRegistry {
   [workspacePath: string]: {
+    /** Missing in entries written before the rules file was refreshed; filled in on the first refresh. */
+    projectName?: string;
     installedAt: string;
   };
 }
@@ -70,6 +73,7 @@ export function writeWindsurfRegistry(registry: WindsurfProjectRegistry): void {
 export function registerWindsurfProject(workspacePath: string): void {
   const registry = readWindsurfRegistry();
   registry[workspacePath] = {
+    projectName: getProjectContext(workspacePath).primary,
     installedAt: new Date().toISOString(),
   };
   writeWindsurfRegistry(registry);
@@ -85,9 +89,51 @@ export function unregisterWindsurfProject(workspacePath: string): void {
   }
 }
 
+function windsurfRulesFile(workspacePath: string): string {
+  return path.join(workspacePath, '.windsurf', 'rules', 'claude-mem-context.md');
+}
+
+/**
+ * Worker hook: refresh the rules file of every registered workspace of a
+ * project. A workspace without the file is skipped, so a deleted checkout is
+ * not created again. A failed refresh leaves the previous file in place.
+ */
+export async function updateWindsurfContextForProject(projectName: string): Promise<void> {
+  for (const [workspacePath, entry] of Object.entries(readWindsurfRegistry())) {
+    const rulesFile = windsurfRulesFile(workspacePath);
+    if (!existsSync(rulesFile)) continue;
+    try {
+      let registeredProject = entry.projectName;
+      if (!registeredProject) {
+        // Save the name, so git runs once for an old entry and not on every refresh.
+        registerWindsurfProject(workspacePath);
+        registeredProject = readWindsurfRegistry()[workspacePath]?.projectName;
+      }
+      if (registeredProject !== projectName) continue;
+      await publishContextRefresh(
+        rulesFile,
+        async () => {
+          // With only the cwd, the worker returns nothing for an excluded project.
+          const response = await workerHttpRequest(`/api/context/inject?cwd=${encodeURIComponent(workspacePath)}`);
+          return response.ok ? await response.text() : '';
+        },
+        (context) => {
+          // Uninstalled while the request was running: don't bring the file back.
+          if (!readWindsurfRegistry()[workspacePath] || !existsSync(rulesFile)) return false;
+          writeWindsurfContextFile(workspacePath, context);
+          return true;
+        },
+      );
+    } catch (error) {
+      // One workspace failing must not stop the others.
+      logger.warn('WINDSURF', 'Context refresh failed', { workspacePath }, error instanceof Error ? error : new Error(String(error)));
+    }
+  }
+}
+
 export function writeWindsurfContextFile(workspacePath: string, context: string): void {
   const rulesDir = path.join(workspacePath, '.windsurf', 'rules');
-  const rulesFile = path.join(rulesDir, 'claude-mem-context.md');
+  const rulesFile = windsurfRulesFile(workspacePath);
 
   mkdirSync(rulesDir, { recursive: true });
 
