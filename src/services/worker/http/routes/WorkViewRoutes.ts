@@ -60,7 +60,7 @@ import { readHistoryCounts, type HistoryImport } from '../../../setup/history-im
 import { createSetupTelemetry } from '../../../setup/telemetry.js';
 import { createSetupInstallerResumer } from '../../../setup/resume-installer.js';
 import { hasActiveSetupSession, hasHostedObserver, hasProConfiguration, readSetupState, setupStatePath, writeSetupState, type SetupCheckout, type SetupCheckoutServed, type SetupStateFile, type SetupStateView } from '../../../../shared/setup-state.js';
-import { historyImportRunning, SETUP_BRANCHES, SETUP_CHECKOUT_FAILURES, SETUP_CLOUD_SYNC_OFFERS, SETUP_DEVICE_CODE_PATTERN, SETUP_INSTALLER_STAGES, SETUP_MEMORY_BILLINGS, SETUP_REPORTED_CHECKOUT_STATES, setupCloudSyncOffer, setupScanWorking } from '../../../../shared/setup-funnel.js';
+import { historyImportRunning, SETUP_BRANCHES, SETUP_CHECKOUT_FAILURES, SETUP_CLOUD_SYNC_OFFERS, SETUP_DEVICE_CODE_PATTERN, SETUP_INSTALLER_STAGES, SETUP_MEMORY_BILLINGS, setupCloudSyncOffer } from '../../../../shared/setup-funnel.js';
 import { hasPendingInstallSetup, SETUP_DSH_PROFILE_MAX_CHARACTERS, SETUP_INSTALL_NOTE_MAX_CHARACTERS, SETUP_INSTALL_STATUSES } from '../../../../shared/setup-install.js';
 import {
   CONTINUABLE_PLATFORMS, CONVERSATION_CONTINUATION_UNAVAILABLE, CONVERSATION_SEND_SCOPE_PATTERN, CONVERSATION_SESSION_UUID_PATTERN, OPEN_IN_APP_CLICK_ID_PATTERN, type ConversationContinuation, type ConversationContinuationNotice,
@@ -427,7 +427,7 @@ const setupInstallerBody = z.object({
   stage: z.enum(SETUP_INSTALLER_STAGES),
   error: z.string().max(2000).nullable().optional(),
   /** The installer mirrors the pairing checkout it is running (funnel Phase 8). */
-  checkout: z.enum(SETUP_REPORTED_CHECKOUT_STATES).optional(),
+  checkout: z.enum(['waiting', 'paid', 'failed']).optional(),
   /** The pairing's code, sent with `waiting` so the setup page can show it; paid and failed clear it. */
   deviceCode: z.object({
     userCode: z.string().regex(SETUP_DEVICE_CODE_PATTERN),
@@ -761,7 +761,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
     const scanPhase = this.setupScan?.state().phase ?? 'idle';
     // Waiting for the upload answer is not active: a closed tab never answers, and that must not hold local work
     // paused. The installer's session below still covers a setup in progress; reopening the page rejoins the question.
-    if (setupScanWorking(scanPhase)) return true;
+    if (!['idle', 'done', 'failed', 'awaiting-consent'].includes(scanPhase)) return true;
     try {
       const state = readSetupState(statePath);
       const active = hasPendingInstallSetup(state) || (state.status !== 'complete' && hasActiveSetupSession(statePath));
@@ -1090,8 +1090,8 @@ export class WorkViewRoutes extends BaseRouteHandler {
     // A 'running' record whose process is gone was cut off; only a live run counts.
     // The setup scan counts too: when it finishes it starts the extraction run.
     const scanPhase = this.setupScan?.state().phase ?? 'idle';
-    const scanning = setupScanWorking(scanPhase)
-      || (countScanWaitingForUploadAnswer && scanPhase === 'awaiting-consent');
+    const scanning = !['idle', 'done', 'failed'].includes(scanPhase)
+      && (countScanWaitingForUploadAnswer || scanPhase !== 'awaiting-consent');
     if (scanning || (refresh?.state === 'running' && isPidAlive(Number((refresh as { pid?: number }).pid)))) backgroundWorkRunning.push('extraction');
     const importState = this.historyImport?.state().state;
     if (importState && historyImportRunning(importState)) backgroundWorkRunning.push('history-import');
