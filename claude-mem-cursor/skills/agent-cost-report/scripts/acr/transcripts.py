@@ -17,9 +17,10 @@ import re
 from . import snapshot
 from .period import PT, session_block
 
-# copied from parse_transcripts.py:16 and :40 (glob patterns)
-CLAUDE_GLOB = os.path.join("~", ".claude", "projects", "**", "*.jsonl")
-CODEX_GLOB = os.path.join("~", ".codex", "sessions", "**", "*.jsonl")
+# copied from parse_transcripts.py:16 and :40 (glob patterns); each tool keeps its transcripts under its own
+# config folder variable when that is set
+CLAUDE_GLOB = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join("~", ".claude"), "projects", "**", "*.jsonl")
+CODEX_GLOB = os.path.join(os.environ.get("CODEX_HOME") or os.path.join("~", ".codex"), "sessions", "**", "*.jsonl")
 CODEX_ID_RE = re.compile(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$", re.I)
 DEVICE = "local"  # the collector only ever sees the machine it runs on
 

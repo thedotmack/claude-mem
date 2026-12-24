@@ -3,6 +3,8 @@ import json
 import os
 import platform
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -47,6 +49,13 @@ class Collector(unittest.TestCase):
         self.assertEqual(len(claude), 4)
         self.assertEqual(doc["collector"]["dedup_dropped"], 1)
         self.assertEqual(sum(1 for r in claude if r["input"] == 10), 1)
+
+    def test_default_folders_follow_the_config_variables(self):
+        env = dict(os.environ, CLAUDE_CONFIG_DIR=self.tmp, CODEX_HOME=os.path.join(self.tmp, "codex"))
+        code = "from acr import transcripts as t; import json; print(json.dumps(t.collect(session='sess-bbbb')['collector']['files_seen_by_src'])); print(t.CODEX_GLOB)"
+        out = subprocess.run([sys.executable, "-c", code], cwd=_paths.SCRIPTS, env=env, capture_output=True, encoding="utf-8", check=True).stdout.splitlines()
+        self.assertGreater(json.loads(out[0])["claude-code"], 0)
+        self.assertEqual(out[1], self.codex_glob)
 
     def test_distinct_assistant_events_without_api_ids(self):
         with tempfile.TemporaryDirectory() as root:
