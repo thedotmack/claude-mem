@@ -134,22 +134,22 @@ const C_NESTED_TYPEDEFS_QUERY = ["pointer", "array"].flatMap(outer => [
   ...["pointer", "array"].map(inner => `(${outer}_declarator declarator: (${inner}_declarator declarator: (type_identifier) @name))`),
 ]).map(declarator => `(type_definition type: (_) @aliased_type declarator: ${declarator}) @tdef`).join("\n");
 
-const PARENTHESIZED = (value: string) => `(parenthesized_expression ${value})`;
-const AS = (value: string) => `(as_expression ${value})`;
-const SATISFIES = (value: string) => `(satisfies_expression ${value})`;
-
 // Functions kept in an object that a name or an export holds, or one object
-// deeper. Options passed to a call stay out of the outline.
-function objectFunctions(wrappers: Array<(object: string) => string>): string {
-  const pair = `(pair key: (_) @name value: [
+// deeper. Options passed to a call stay out of the outline. Holders and objects
+// are joined in buildSymbols: spelling out every wrapper here more than doubles
+// the time tree-sitter takes to compile the query, which happens for each file.
+function objectFunctions(values: string): string {
+  return `
+(variable_declarator value: [${values}] @object_value)
+(assignment_expression right: [${values}] @object_value)
+(export_statement value: [${values}] @object_value)
+(object (pair value: [${values}] @object_value)) @outer_object
+(object (pair key: (_) @name value: [
   (arrow_function body: (_) @signature_body)
   (function_expression body: (_) @signature_body)
   (generator_function body: (_) @signature_body)
-]) @method @native_signature`;
-  const objects = [`(object ${pair})`, `(object (pair value: (object ${pair})))`];
-  const held = objects.flatMap(object => [object, ...wrappers.map(wrapper => wrapper(object))]);
-  return ["variable_declarator value:", "assignment_expression right:", "export_statement value:"]
-    .flatMap(holder => held.map(value => `(${holder} ${value})`)).join("\n");
+]) @method @native_signature) @holding_object
+`;
 }
 
 const QUERIES: Record<string, string> = {
@@ -195,7 +195,7 @@ const QUERIES: Record<string, string> = {
 (variable_declaration . "var" . (variable_declarator value: [(class) (parenthesized_expression (class))]) @unfold_inner . ";"? .) @unfold_outer
 (assignment_expression left: [(identifier) (member_expression)] @name right: [(class body: (_) @signature_body) @named_class (parenthesized_expression (class body: (_) @signature_body) @named_class)]) @cls @native_signature
 ${functionInitializerBindings(TS_INITIALIZER_VALUES)}
-${objectFunctions([PARENTHESIZED, AS, SATISFIES, value => SATISFIES(AS(value))])}
+${objectFunctions("(object) (parenthesized_expression) (as_expression) (satisfies_expression)")}
 ${FUNCTION_INITIALIZERS_QUERY}
 (class_declaration name: (type_identifier) @name) @cls
 (abstract_class_declaration name: (type_identifier) @name) @cls
@@ -252,7 +252,7 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (variable_declaration . "var" . (variable_declarator value: [(class) (parenthesized_expression (class))]) @unfold_inner . ";"? .) @unfold_outer
 (assignment_expression left: [(identifier) (member_expression)] @name right: [(class body: (_) @signature_body) @named_class (parenthesized_expression (class body: (_) @signature_body) @named_class)]) @cls @native_signature
 ${functionInitializerBindings(JS_INITIALIZER_VALUES)}
-${objectFunctions([PARENTHESIZED])}
+${objectFunctions("(object) (parenthesized_expression)")}
 ${FUNCTION_INITIALIZERS_QUERY}
 (class_declaration name: (identifier) @name) @cls
 (method_definition (["get" "set"] @accessor)? name: [(property_identifier) (private_property_identifier) (string) (number) (computed_property_name)] @name body: (_) @signature_body) @method @native_signature
@@ -1289,7 +1289,27 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
     const tableName = captures.find(c => c.tag === "lua_table_name");
     if (table && tableName) luaTables.set(captureKey(table), { name: captureText(lines, tableName), owner: captures.find(c => c.tag === "lua_owner") });
   }
+  const unwrapInitializer = (capture: RawCapture): RawCapture => {
+    for (let wrapped = initializerWrappers.get(captureKey(capture)); wrapped; wrapped = initializerWrappers.get(captureKey(capture))) capture = wrapped;
+    return capture;
+  };
+  const heldObjects = new Set<string>();
+  const nestedObjects: string[] = [];
+  // Holders first, then the objects one level inside them.
+  for (const nested of [false, true]) {
+    for (const { captures } of matches) {
+      const value = captures.find(c => c.tag === "object_value");
+      const outer = captures.find(c => c.tag === "outer_object");
+      if (!value || nested !== !!outer) continue;
+      const key = captureKey(unwrapInitializer(value));
+      if (!outer) heldObjects.add(key);
+      else if (heldObjects.has(captureKey(outer))) nestedObjects.push(key);
+    }
+  }
+  for (const key of nestedObjects) heldObjects.add(key);
   for (const match of matches) {
+    const holdingObject = match.captures.find(c => c.tag === "holding_object");
+    if (holdingObject && !heldObjects.has(captureKey(holdingObject))) continue;
     const kindCapture = match.captures.find(c => KIND_MAP[c.tag]);
     if (kindCapture?.tag === "anonymous_class" && namedClasses.has(captureKey(kindCapture))) continue;
     const declaration = match.captures.find(c => c.tag === "c_declarator");
@@ -1305,11 +1325,7 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
     let initializer = match.captures.find(c => c.tag === "initializer_value");
     let initializerBody: RawCapture | undefined;
     if (initializer) {
-      let wrapped = initializerWrappers.get(captureKey(initializer));
-      while (wrapped) {
-        initializer = wrapped;
-        wrapped = initializerWrappers.get(captureKey(initializer));
-      }
+      initializer = unwrapInitializer(initializer);
       initializerBody = initializerBodies.get(captureKey(initializer));
       if (!initializerBody) continue;
     }
