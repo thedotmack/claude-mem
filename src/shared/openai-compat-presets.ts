@@ -311,6 +311,14 @@ export const OPENAI_COMPAT_PRESETS: readonly OpenAICompatPreset[] = [
     hint: 'Key from inference.net/dashboard/api-keys; default model deepseek-v4.1-flash-1017 (1.04M context, prompt caching), live catalog with prices at GET api.inference.net/v1/models, no key needed.',
   },
   {
+    id: 'kitool',
+    label: 'Kitool (kitool.ai)',
+    baseUrl: 'https://kitool.ai/v1',
+    defaultModel: 'deepseek-v4.1-flash-1214',
+    requiresApiKey: true,
+    hint: 'Create a key at kitool.ai/keys. Use GET /v1/models with that key to choose an available chat model.',
+  },
+  {
     id: 'sidehop',
     label: 'Sidehop (sidehop.com)',
     baseUrl: 'https://api.sidehop.com/v1',

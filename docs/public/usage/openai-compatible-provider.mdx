@@ -142,6 +142,7 @@ endpoint or model you pinned yourself.
 | `nodecode` | `https://api.nodecode.ai/v1` | yes |
 | `ruapi` | `https://www.ruapi.ai/v1` | yes |
 | `inference` | `https://api.inference.net/v1` | yes |
+| `kitool` | `https://kitool.ai/v1` | yes |
 | `sidehop` | `https://api.sidehop.com/v1` | yes |
 | `atlara` | `https://api.atlara.ai/v1` | yes |
 | `cheaper-inference` | `https://api.cheaperinference.com/v1` | yes |
@@ -1000,6 +1001,35 @@ third-party providers are excluded.
   "CLAUDE_MEM_OPENAI_COMPAT_MODEL": "deepseek-v4.1-flash-1017"
 }
 ```
+
+## Kitool
+
+The `kitool` preset sends observer requests to the [Kitool gateway](https://kitool.ai/products/api-gateway)
+at `https://kitool.ai/v1/chat/completions`. Create a [Kitool API key](https://kitool.ai/keys)
+and use the following settings:
+
+```json
+{
+  "CLAUDE_MEM_PROVIDER": "openai-compatible",
+  "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "kitool",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your Kitool API key>",
+  "CLAUDE_MEM_OPENAI_COMPAT_MODEL": "deepseek-v4.1-flash-1214"
+}
+```
+
+The default model is `deepseek-v4.1-flash-1214`. If your key does not include
+it, send `GET https://kitool.ai/v1/models` with your key as a Bearer token.
+Choose an ID from that response that supports `/v1/chat/completions` in the
+[public catalog](https://kitool.ai/api/v1/models). The public catalog alone
+does not indicate which models your key can use.
+
+This is a paid, hosted service operated by Kitool, Inc. Observer inputs can
+include code and tool output. Kitool forwards them to the selected upstream
+model provider. Kitool keeps usage and billing records and may process request
+content for troubleshooting or abuse prevention. Upstream providers may
+retain content under their own policies. Review the [privacy policy](https://kitool.ai/privacy),
+[model terms](https://kitool.ai/model-terms), and [terms of service](https://kitool.ai/terms)
+before enabling the preset.
 
 ## Sidehop
 
