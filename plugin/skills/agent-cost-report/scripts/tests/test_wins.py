@@ -185,6 +185,23 @@ class Build(Transcripts):
         src = block["sources"][wins.GH_SOURCE]; self.assertEqual((src["status"], src["found"], src["repos"]["o/r"]["status"]), ("ok", 2, "ok"))
         self.assertEqual([d["count"] for d in by_day], [1, 1, 0])
 
+    def test_repository_case_does_not_split_a_merge_across_sources(self):
+        f = self.write("a.jsonl", tool_lines("cs1", S + H, "gh pr merge 17 --repo Org/Widget"))
+        calls = []
+
+        def lister(repo, start, end):
+            calls.append(repo)
+            return [dict(number=17, title="merged", url=f"https://github.com/{repo}/pull/17", ts_ms=S + 26 * H)], "ok"
+
+        block, by_day = self.build([f], gh_list=lister, repos=("org/widget", "ORG/Widget", "other/widget"))
+        self.assertEqual([d["count"] for d in by_day], [0, 2, 0])
+        self.assertEqual(calls, ["org/widget", "other/widget"])
+        self.assertEqual(block["sources"][wins.GH_SOURCE]["found"], 2)
+        first = block["items"][0]
+        self.assertEqual(first["key"], "Org/Widget#17")
+        self.assertEqual(first["sources"], ["transcript", wins.GH_SOURCE])
+        self.assertTrue(first["confirmed"])
+
     def test_gh_list_unavailable_never_zero_and_report_completes(self):
         f = self.write("a.jsonl", tool_lines("cs1", S + 2 * H, "gh pr merge 4125 --repo o/r"))
         for reason in ("gh missing", "unauthenticated", "rate-limited"):
