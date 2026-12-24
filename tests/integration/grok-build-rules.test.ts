@@ -132,6 +132,19 @@ describe('uninstall', () => {
     expect(uninstallAllGrokBuildContexts()).toBe(1);
   });
 
+  test('a full uninstall cleans the other folders and names the one it could not', () => {
+    const stuck = path.join(scratch, 'stuck');
+    mkdirSync(stuck);
+    for (const dir of [stuck, workspace]) installGrokBuildContext(dir);
+    // A folder in the file's place can't be removed as a file.
+    rmSync(grokRulesFile(stuck));
+    mkdirSync(grokRulesFile(stuck));
+
+    expect(() => uninstallAllGrokBuildContexts()).toThrow(grokRulesFile(stuck));
+    expect(existsSync(grokRulesFile(workspace))).toBe(false);
+    expect(grokBuildContextStatus(workspace).registered).toBe(false);
+  });
+
   test('is safe when nothing was installed', () => {
     expect(() => uninstallGrokBuildContext(workspace)).not.toThrow();
   });

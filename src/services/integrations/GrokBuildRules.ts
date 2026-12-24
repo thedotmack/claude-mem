@@ -210,9 +210,10 @@ export function uninstallGrokBuildContext(workspaceRoot: string, excludeFileOf =
   if (!othersNeedIt) setGitExclude(workspaceRoot, false, exclude);
 }
 
-/** Full uninstall: every folder that ran `grok install`. Returns 0 when at least one was cleaned. */
+/** Full uninstall: every folder that ran `grok install`. Returns 0 when at least one was cleaned, and throws when any was not. */
 export function uninstallAllGrokBuildContexts(): number {
   let result = 1;
+  const failures: string[] = [];
   // Each folder is compared with every other one, so ask git only once per folder.
   const excludeFiles = new Map<string, string | null>();
   const excludeFileOf = (workspaceRoot: string): string | null => {
@@ -224,10 +225,11 @@ export function uninstallAllGrokBuildContexts(): number {
       uninstallGrokBuildContext(workspaceRoot, excludeFileOf);
       result = 0;
     } catch (error) {
-      // One folder failing must not stop the others.
-      console.warn(`  Could not remove ${grokRulesFile(workspaceRoot)}:`, error instanceof Error ? error.message : String(error));
+      // One folder failing must not stop the others; the uninstaller prints them all.
+      failures.push(`${grokRulesFile(workspaceRoot)}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
+  if (failures.length > 0) throw new Error(`could not remove ${failures.join('; ')}`);
   return result;
 }
 
