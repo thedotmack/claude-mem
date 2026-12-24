@@ -1,7 +1,7 @@
 import { existsSync } from 'fs';
 import { extractCodexFileActivity } from './codex-deliverables-transcript.js';
 import { readTranscriptTail } from './advisor-transcript.js';
-import { stripMemoryTags, stripSystemReminderBlocks } from '../utils/tag-stripping.js';
+import { stripEditorContext, stripMemoryTags, stripSystemReminderBlocks } from '../utils/tag-stripping.js';
 import { WORK_STATE_WRITE_TOOL } from './work-state-tool.js';
 
 /**
@@ -164,7 +164,7 @@ export function extractTranscriptFileActivityFromJsonl(content: string, options:
         block && typeof block === 'object' && (block.type === 'image' || block.type === 'document'));
       if (text || hasMedia) {
         lastUserLine = i + 1;
-        lastPrompt = text;
+        lastPrompt = stripEditorContext(text);
       }
       continue;
     }

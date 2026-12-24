@@ -1,6 +1,7 @@
 import type { PlatformAdapter, NormalizedHookInput, HookResult } from '../types.js';
 import { AdapterRejectedInput, isValidCwd } from './errors.js';
 import { resolveHookProjectPath } from '../../utils/project-name.js';
+import { stripEditorContext } from '../../utils/tag-stripping.js';
 import { withPersistedOutputTail } from './claude-code-persisted-output.js';
 import { SESSION_START_CARD_FILE_KEY } from '../../shared/session-start-card-slot.js';
 
@@ -87,6 +88,7 @@ export const claudeCodeAdapter: PlatformAdapter = {
     if (!sessionId) {
       throw new AdapterRejectedInput('missing_session_id');
     }
+    const prompt = firstFilledString(r.prompt, r.userPrompt);
     return {
       sessionId,
       cwd,
@@ -94,7 +96,8 @@ export const claudeCodeAdapter: PlatformAdapter = {
         ? source
         : undefined,
       sessionStartCardFile: firstFilledString(r[SESSION_START_CARD_FILE_KEY]),
-      prompt: firstFilledString(r.prompt, r.userPrompt),
+      // '' when only an image was sent; session-init then records a media prompt.
+      prompt: prompt && stripEditorContext(prompt),
       submittedPrompt: normalizeSubmittedPrompt(r),
       toolName,
       toolInput: withGrokReadPath(toolName, firstDefined(r.tool_input, r.toolInput)),
