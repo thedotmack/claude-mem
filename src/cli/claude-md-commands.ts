@@ -18,13 +18,21 @@ import { MILLIS_EPOCH_FLOOR } from '../services/telemetry/common.js';
 import { isDirectChild, normalizePath } from '../shared/path-utils.js';
 import { logger } from '../utils/logger.js';
 import { getProjectContext } from '../utils/project-name.js';
-import { getTargetFilename, isContextFilename, replaceTaggedContent } from '../utils/claude-md-utils.js';
+import {
+  getTargetFilename,
+  isContextFilename,
+  isExcludedFolder,
+  isExcludedUnsafeDirectory,
+  parseFolderListSetting,
+  replaceTaggedContent
+} from '../utils/claude-md-utils.js';
 import { findContextBlockRange } from '../utils/context-injection.js';
 import { toBmpSafe } from '../utils/bmp-safe.js';
 import { ensureDirectoryExists, resolveSymlinkWriteTarget } from '../shared/atomic-json.js';
 import { paths } from '../shared/paths.js';
 import { streamRows } from '../services/sqlite/stream-rows.js';
 import { parseContextCountValue } from '../shared/context-count.js';
+import { tableCellText } from '../services/worker/FormattingService.js';
 
 const DB_PATH = paths.database();
 const SETTINGS_PATH = paths.settings();
@@ -370,7 +378,7 @@ function formatObservationsForClaudeMd(observations: FolderObservation[]): strin
         lastTime = time;
 
         const icon = getTypeIcon(obs.type);
-        const title = obs.title || 'Untitled';
+        const title = tableCellText(obs.title || 'Untitled');
         const tokens = estimateTokens(obs);
 
         lines.push(`| #${obs.id} | ${timeDisplay} | ${icon} | ${title} | ~${tokens} |`);
@@ -461,7 +469,8 @@ function processAllFoldersForGeneration(
   workingDir: string,
   project: string,
   dryRun: boolean,
-  observationLimit: number
+  observationLimit: number,
+  excludePaths: string[]
 ): number {
   const foldersArray = Array.from(trackedFolders).sort();
   const relativeFolders = foldersArray.map(folder => path.relative(workingDir, folder));
@@ -472,10 +481,19 @@ function processAllFoldersForGeneration(
 
   let successCount = 0;
   let skipCount = 0;
+  let excludedCount = 0;
   let errorCount = 0;
 
   for (const [i, absoluteFolder] of foldersArray.entries()) {
     const relativeFolder = relativeFolders[i];
+
+    // Skipped here, not before the scan: without its folder in the scan, an
+    // excluded src/auth edit from another checkout would be filed under auth.
+    if (isExcludedUnsafeDirectory(absoluteFolder, workingDir) || isExcludedFolder(absoluteFolder, excludePaths)) {
+      logger.debug('CLAUDE_MD', `Skipping excluded folder: ${relativeFolder}`);
+      excludedCount++;
+      continue;
+    }
 
     const result = regenerateFolder(
       absoluteFolder,
@@ -504,6 +522,7 @@ function processAllFoldersForGeneration(
     totalFolders: foldersArray.length,
     withObservations: successCount,
     noObservations: skipCount,
+    excluded: excludedCount,
     errors: errorCount,
     dryRun
   });
@@ -515,6 +534,7 @@ export async function generateClaudeMd(dryRun: boolean): Promise<number> {
   const workingDir = process.cwd();
   const settings = SettingsDefaultsManager.loadFromFile(SETTINGS_PATH);
   const observationLimit = parseContextCountValue(settings.CLAUDE_MEM_CONTEXT_OBSERVATIONS) ?? 50;
+  const excludePaths = parseFolderListSetting(settings, 'CLAUDE_MEM_FOLDER_MD_EXCLUDE');
 
   logger.info('CLAUDE_MD', 'Starting CLAUDE.md generation', {
     workingDir,
@@ -538,7 +558,7 @@ export async function generateClaudeMd(dryRun: boolean): Promise<number> {
   }
 
   try {
-    return processAllFoldersForGeneration(trackedFolders, workingDir, project, dryRun, observationLimit);
+    return processAllFoldersForGeneration(trackedFolders, workingDir, project, dryRun, observationLimit, excludePaths);
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
     logger.error('CLAUDE_MD', 'Fatal error during CLAUDE.md generation', {
