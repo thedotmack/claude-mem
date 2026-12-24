@@ -85,6 +85,26 @@ describe('save_goals.py', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
+  it('keeps as many quotes in Russian or Japanese as the worker accepts, and still trims a row over its limit', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'save-goals-length-'));
+    try {
+      const save = (title: string, quote: string) => {
+        const evidence = [0, 1, 2, 3].map(minute => ({ at: `2026-10-20 10:0${minute}`, quote }));
+        writeFileSync(join(dir, 'owner-prompts.md'), '# Owner prompts\n\n' + evidence.map(({ at }) => `## ${at} · claude · repo\nsession \`a\`\n\n${quote}\n`).join('\n'));
+        writeFileSync(join(dir, 'goals.json'), JSON.stringify({ asks: [{ rank: 1, title, focus_area: null, evidence }] }));
+        const result = spawnPython([join(SKILLS, 'owner-goals', 'scripts', 'save_goals.py'), '--goals', join(dir, 'goals.json'), '--prompts', join(dir, 'owner-prompts.md'), '--dry-run']);
+        expect(result.stderr.toString()).toBe('');
+        const row = JSON.parse(result.stdout.toString()).writes.find((write: { title?: string }) => write.title === title);
+        // The worker refuses a row whose JSON.stringify length is over 2,000.
+        expect(JSON.stringify(row).length).toBeLessThanOrEqual(2000);
+        return row.evidence.split('\n').length;
+      };
+      expect(save('Отчёт', 'сделай так, чтобы отчёт по продажам открывался быстрее и показывал итоги за каждую неделю, а не только общую сумму за весь месяц')).toBe(4);
+      expect(save('売上レポート', '売上レポートをもっと速く開けるようにして、月の合計だけでなく毎週の合計も表示してください。グラフの色も見やすくしてください。')).toBe(4);
+      expect(save('Long', '😀'.repeat(239))).toBe(3);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   it('drops quotes that aged out of the prompts window, and items left without one, but still refuses invented quotes', () => {
     const dir = mkdtempSync(join(tmpdir(), 'save-goals-'));
     try {
