@@ -2118,6 +2118,17 @@ export function qualifySymbolName(name: string, parent: string | undefined, lang
   return parent ? `${parent}.${segment}` : segment;
 }
 
+/** The listed name of `Store::fetch`, as Rust, PHP, C++ and Ruby write the path the outline lists as `Store.fetch`. */
+function findScopePath(symbols: CodeSymbol[], path: string, language: string, parent?: string): string | null {
+  for (const sym of symbols) {
+    const qualifiedName = qualifySymbolName(sym.name, parent, language, sym.kind);
+    if (qualifiedName.replaceAll("::", ".") === path) return qualifiedName;
+    const found = sym.children && findScopePath(sym.children, path, language, qualifiedName);
+    if (found) return found;
+  }
+  return null;
+}
+
 /**
  * Lookup hints for a failed unfold. Every miss lands in the agent's context,
  * so the hint stays within 1 KiB: names most like the missed one come first,
@@ -2250,7 +2261,10 @@ export function unfoldSymbol(content: string, filePath: string, symbolName: stri
     ?? (file.language === "go"
       ? file.symbols.find(sym => sym.kind === "method" && sym.name.slice(sym.name.lastIndexOf(".") + 1) === symbolName) ?? null
       : null);
-  if (!symbol) return null;
+  if (!symbol) {
+    const scoped = symbolName.includes("::") ? findScopePath(file.symbols, symbolName.replaceAll("::", "."), file.language) : null;
+    return scoped ? unfoldSymbol(content, filePath, scoped) : null;
+  }
 
   const lines = content.split("\n");
 
