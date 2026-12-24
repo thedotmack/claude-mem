@@ -84,8 +84,7 @@ function gitExcludeFile(workspaceRoot: string): string | null {
  * Keep the generated file out of `git status` without touching the user's
  * .gitignore: Grok skips gitignored files but still loads info/exclude ones.
  */
-function setGitExclude(workspaceRoot: string, present: boolean): boolean {
-  const file = gitExcludeFile(workspaceRoot);
+function setGitExclude(workspaceRoot: string, present: boolean, file = gitExcludeFile(workspaceRoot)): boolean {
   if (!file) return false;
   const current = existsSync(file) ? readFileSync(file, 'utf-8') : '';
   const lines = current.split(/\r?\n/);
@@ -190,7 +189,7 @@ export async function refreshGrokBuildContext(
  * A folder that never installed is left alone, and the exclude line stays while
  * another installed folder in the same repo still relies on it.
  */
-export function uninstallGrokBuildContext(workspaceRoot: string): void {
+export function uninstallGrokBuildContext(workspaceRoot: string, excludeFileOf = gitExcludeFile): void {
   const file = grokRulesFile(workspaceRoot);
   const key = registryKey(workspaceRoot);
   const registry = readRegistry();
@@ -205,18 +204,24 @@ export function uninstallGrokBuildContext(workspaceRoot: string): void {
     try { rmdirSync(dir); } catch { break; }
   }
 
-  const exclude = gitExcludeFile(workspaceRoot);
+  const exclude = excludeFileOf(workspaceRoot);
   const othersNeedIt = exclude !== null && Object.keys(registry).some(other =>
-    existsSync(grokRulesFile(other)) && gitExcludeFile(other) === exclude);
-  if (!othersNeedIt) setGitExclude(workspaceRoot, false);
+    existsSync(grokRulesFile(other)) && excludeFileOf(other) === exclude);
+  if (!othersNeedIt) setGitExclude(workspaceRoot, false, exclude);
 }
 
 /** Full uninstall: every folder that ran `grok install`. Returns 0 when at least one was cleaned. */
 export function uninstallAllGrokBuildContexts(): number {
   let result = 1;
+  // Each folder is compared with every other one, so ask git only once per folder.
+  const excludeFiles = new Map<string, string | null>();
+  const excludeFileOf = (workspaceRoot: string): string | null => {
+    if (!excludeFiles.has(workspaceRoot)) excludeFiles.set(workspaceRoot, gitExcludeFile(workspaceRoot));
+    return excludeFiles.get(workspaceRoot)!;
+  };
   for (const workspaceRoot of Object.keys(readRegistry())) {
     try {
-      uninstallGrokBuildContext(workspaceRoot);
+      uninstallGrokBuildContext(workspaceRoot, excludeFileOf);
       result = 0;
     } catch (error) {
       // One folder failing must not stop the others.
