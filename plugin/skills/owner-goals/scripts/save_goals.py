@@ -176,7 +176,7 @@ def comparable(text):
 def prompts_by_minute(prompts_path):
     sections = {}
     lines = None
-    for line in open(prompts_path, errors="ignore"):
+    for line in open(prompts_path, encoding="utf-8", errors="ignore"):
         header = re.match(r"## (\d{4}-\d{2}-\d{2} \d{2}:\d{2}) · (.+)", line)
         if header:
             lines = []
@@ -410,7 +410,7 @@ def rule_preference(rule):
 def write_json_atomic(path, value):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     temp = f"{path}.tmp"
-    with open(temp, "w") as handle:
+    with open(temp, "w", encoding="utf-8") as handle:
         json.dump(value, handle, indent=2)
     os.replace(temp, path)
 
@@ -420,7 +420,7 @@ def save_rules(ledger_dir, preferences, shared_base_url=None):
     path = os.path.join(ledger_dir, "story.json")
     story = {}
     if os.path.exists(path):
-        with open(path) as handle:
+        with open(path, encoding="utf-8") as handle:
             story = json.load(handle)
     story["preferences"] = [preference for preference in story.get("preferences", []) if preference.get("source") != RULE_SOURCE] + preferences
     if shared_base_url:
@@ -465,7 +465,7 @@ def main():
     list_name = f"{LIST_NAME}/{args.start.isoformat()}" if history else LIST_NAME
     ledger_dir = args.ledger_dir or os.path.join(data_dir(), "work-view")
 
-    goals = json.load(open(args.goals))
+    goals = json.load(open(args.goals, encoding="utf-8"))
     checked_input = json.dumps(goals, sort_keys=True) if args.save_key else None
     problems = shape_problems(goals)
     if problems:
