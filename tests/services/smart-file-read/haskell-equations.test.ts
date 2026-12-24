@@ -1,0 +1,49 @@
+import { describe, expect } from 'bun:test';
+import { nativeTest as test } from './native-prerequisite.js';
+import { parseFile, unfoldSymbol } from '../../../src/services/smart-file-read/parser.js';
+
+describe('Haskell functions written as several equations', () => {
+  const source = [
+    'module Main where',
+    '',
+    'size :: Tree -> Int',
+    'size Leaf = 0',
+    '-- both sides',
+    'size (Node l r) = go l + go r',
+    '  where',
+    '    go Leaf = 1',
+    '    go t = size t',
+    '',
+    'depth :: Tree -> Int',
+    'depth _ = 1',
+  ].join('\n');
+
+  test('are one symbol that covers every equation', () => {
+    const symbols = parseFile(source, 'Tree.hs').symbols;
+    expect(symbols.map(symbol => symbol.name)).toEqual(['size', 'depth']);
+    expect(symbols[0]).toMatchObject({ lineStart: 3, lineEnd: 8 });
+    expect(symbols[0].children?.map(symbol => symbol.name)).toEqual(['go']);
+    const body = unfoldSymbol(source, 'Tree.hs', 'size')!;
+    expect(body).toContain('size Leaf = 0');
+    expect(body).toContain('go t = size t');
+  }, 120000);
+
+  test('keep the methods of two instances apart', () => {
+    const instances = 'instance Show A where\n  show x = "a"\ninstance Show B where\n  show y = "b"\n';
+    expect(parseFile(instances, 'Show.hs').symbols.map(symbol => symbol.lineStart)).toEqual([1, 3]);
+  }, 120000);
+
+  test('keep one-line local helpers of adjacent functions apart', () => {
+    const helpers = 'a z = let { go x = x } in go z\nb z = let { go x = x+1 } in go z\n';
+    const symbols = parseFile(helpers, 'Helpers.hs').symbols;
+    expect(symbols.map(symbol => `${symbol.name} ${symbol.children?.map(child => child.name).join(',')}`)).toEqual(['a go', 'b go']);
+    expect(unfoldSymbol(helpers, 'Helpers.hs', 'b.go')).toContain('go x = x+1');
+  }, 120000);
+
+  test('a class default with several equations stays one method', () => {
+    const typeclass = 'class Size a where\n  size :: Maybe a -> Int\n  size Nothing = 0\n  size (Just _) = 1\n';
+    const [owner] = parseFile(typeclass, 'Size.hs').symbols;
+    expect(owner.children?.map(symbol => symbol.name)).toEqual(['size']);
+    expect(unfoldSymbol(typeclass, 'Size.hs', 'size')).toContain('size (Just _) = 1');
+  }, 120000);
+});
