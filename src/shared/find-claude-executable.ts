@@ -32,6 +32,7 @@ import { SettingsDefaultsManager } from './SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH, expandTilde } from './paths.js';
 import { logger, type Component } from '../utils/logger.js';
 import { withNpmClaudeExe } from './windows-npm-claude.js';
+import { findExecutableOnPath } from '../launcher/install-launcher.js';
 
 /**
  * How long to wait for a probe (`--version` / capability) before giving up (ms).
@@ -273,6 +274,27 @@ function compareVersionKeysDesc(a: [number, number, number], b: [number, number,
   return b[0] - a[0] || b[1] - a[1] || b[2] - a[2];
 }
 
+// The native installer puts the CLI at ~/.local/bin/claude.exe (and the
+// legacy local install at ~/.claude/local/claude.exe), which may not be on
+// the worker's PATH at all — or where.exe may only report garbled lines
+// (#4694). Without these, a perfectly installed CLI wedges the worker in
+// setup_required. The .exe suffix matters: Windows has no shebang, so an
+// extension-less file is not spawnable here.
+function knownClaudePaths(): string[] {
+  const binary = _internals.platform() === 'win32' ? 'claude.exe' : 'claude';
+  return [
+    join(_internals.homedir(), '.local', 'bin', binary),
+    join(_internals.homedir(), '.claude', 'local', binary),
+  ];
+}
+
+/** File-only availability for card rendering. The actual call still probes CLI capabilities. */
+export function hasClaudeExecutableCandidate(configuredPath: string): boolean {
+  if (configuredPath) return _internals.existsSync(expandTilde(configuredPath, _internals.homedir()));
+  return knownClaudePaths().some(path => _internals.existsSync(path))
+    || Boolean(findExecutableOnPath('claude', process.env.PATH ?? '', _internals.platform(), process.env.PATHEXT));
+}
+
 /**
  * All places a Claude CLI might live, best-effort and deduplicated:
  *   - every PATH match (`which -a` / `where`), not just the first — a stale
@@ -319,20 +341,6 @@ async function discoverCandidates(): Promise<string[]> {
     // A global npm install's PATH hits are shims the SDK can't spawn: swap in
     // the package's own claude.exe and drop the extension-less sh script.
     candidates.splice(0, candidates.length, ...withNpmClaudeExe(candidates, (path) => _internals.existsSync(path)));
-    // The native installer puts the CLI at ~/.local/bin/claude.exe (and the
-    // legacy local install at ~/.claude/local/claude.exe), which may not be on
-    // the worker's PATH at all — or where.exe may only report garbled lines
-    // (#4694). Without these, a perfectly installed CLI wedges the worker in
-    // setup_required. The .exe suffix matters: Windows has no shebang, so an
-    // extension-less file is not spawnable here.
-    for (const knownPath of [
-      join(_internals.homedir(), '.local', 'bin', 'claude.exe'),
-      join(_internals.homedir(), '.claude', 'local', 'claude.exe'),
-    ]) {
-      if (_internals.existsSync(knownPath)) {
-        candidates.push(knownPath);
-      }
-    }
   } else {
     try {
       const { stdout: output } = await _internals.exec('which -a claude', {
@@ -343,14 +351,9 @@ async function discoverCandidates(): Promise<string[]> {
     } catch {
       // which -a found nothing — known install locations below still apply.
     }
-    for (const knownPath of [
-      join(_internals.homedir(), '.local', 'bin', 'claude'),
-      join(_internals.homedir(), '.claude', 'local', 'claude'),
-    ]) {
-      if (_internals.existsSync(knownPath)) {
-        candidates.push(knownPath);
-      }
-    }
+  }
+  for (const knownPath of knownClaudePaths()) {
+    if (_internals.existsSync(knownPath)) candidates.push(knownPath);
   }
 
   // Dedupe literal paths, then symlink targets (PATH often repeats dirs, and

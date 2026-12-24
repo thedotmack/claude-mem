@@ -3,6 +3,7 @@
 import { SettingsDefaultsManager } from '../src/shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../src/shared/paths.js';
 import { formatHostForUrl } from '../src/shared/worker-url.js';
+import { withWorkerToken } from './lib/worker-token.js';
 
 const workerSettings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
 const DEFAULT_WORKER_HOST = workerSettings.CLAUDE_MEM_WORKER_HOST;
@@ -55,7 +56,7 @@ async function fetchWithTimeout(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
+    return await fetch(url, withWorkerToken(url, { ...init, signal: controller.signal }));
   } catch (err) {
     if ((err as { name?: string })?.name === 'AbortError') {
       throw new Error(`${timeoutMessage} (timed out after ${timeoutMs}ms)`);

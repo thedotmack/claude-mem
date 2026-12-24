@@ -4,6 +4,64 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [17.20.4] - 2026-12-24
+
+### Pi saves your work again behind an HTTP proxy
+
+- **Pi reaches the local worker directly when a proxy is set.** With `HTTP_PROXY` or Pi's own `httpProxy` setting, the Pi extension asked the proxy for the worker on your own machine. If the proxy could not reach it, no prompt, tool call or summary was saved and no memory was added. Requests to this machine now skip the proxy; everything else still uses it. This is the Pi side of the fix in 17.20.3. (#8037 by @socaseinpoint)
+
+### More secrets are redacted before they are stored
+
+- Replicate API tokens. (#8029 by @KhadeerBasha1232)
+- RubyGems API keys. (#8025 by @KhadeerBasha1232)
+- Netlify tokens. (#8027 by @KhadeerBasha1232)
+- Brevo API and SMTP keys. (#8031 by @KhadeerBasha1232)
+- Airtable personal access tokens. (#8033 by @KhadeerBasha1232)
+
+### Memory, search and rules
+
+- A memory you save by hand appears in the very next session. (#7968 by @ajsai47)
+- Searching by concept returns only matching observations, no longer every summary and prompt in the project. (#7976 by @mmoore950)
+- Rules tied to files also match when your prompt puts the path in bold or italics. (#8035 by @mmoore950)
+- File history shows the right icons for security observations. (#8023 by @KhadeerBasha1232)
+
+### Integrations
+
+- OMP connects and sends the local API token when the worker listens on `0.0.0.0` or `::`. (#8019 by @KhadeerBasha1232)
+- Cowork finds the cloud sync token when `settings.json` keeps its keys in `env`. (#8021 by @KhadeerBasha1232)
+
+### Code outlines and symbol search
+
+- Searching for `Store::reset` finds the method in Rust and PHP projects. (#8034 by @mmoore950)
+- A type alias shows the type it stands for. (#7971 by @LeviReisJs)
+- Haskell functions after `let` or a nested comment are listed once. (#7972 by @LeviReisJs)
+- Methods of a Scala companion object can be opened by name. (#7973 by @LeviReisJs)
+- Methods of generic Go and Rust types open by the plain type name. (#7979 by @LeviReisJs)
+- Swift subscripts are listed. (#7982 by @LeviReisJs)
+- Methods of an anonymous class are no longer listed under the class around it. (#7977 by @LeviReisJs)
+- A local function no longer hides a method with the same name. (#7978 by @LeviReisJs)
+- Haskell bindings without arguments and operators are listed. (#7980 by @LeviReisJs)
+- Scala givens and extensions are listed with their methods. (#7981 by @LeviReisJs)
+- Methods in a Ruby `Struct` or `Class` block stay inside its constant. (#7983 by @LeviReisJs)
+
+### Skills
+
+- Installing a mode keeps the rest of your `settings.json`. (#8001 by @KhadeerBasha1232)
+- `owner-goals` reads and writes prompts as UTF-8 on Windows. (#7974 by @mmoore950)
+- `owner-goals` keeps quotes in Russian, Greek, Japanese and other non-Latin scripts. (#7975 by @mmoore950)
+- `owner-goals` hides only its prompts folder from git. (#7997 by @KhadeerBasha1232)
+- The agent cost report counts what you type in Codex. (#8036 by @mmoore950)
+- The agent cost report matches label keywords as whole words. (#8015 by @KhadeerBasha1232)
+- The agent cost report counts a `git revert` that follows another command. (#8007 by @KhadeerBasha1232)
+- The agent cost report reads transcripts from `CLAUDE_CONFIG_DIR` and `CODEX_HOME`. (#8009 by @KhadeerBasha1232)
+- `standup` keeps headings inside the message that holds them. (#7985 by @KhadeerBasha1232)
+- `standup` stops watching when a summation closes the room. (#7987 by @KhadeerBasha1232)
+- `standup` keeps the old chat when its file has no `.md` ending. (#7989 by @KhadeerBasha1232)
+- `standup` marks the current worktree when run from a subfolder. (#7991 by @KhadeerBasha1232)
+- `standup` counts edits to untracked files and files with non-ASCII names. (#7993 by @KhadeerBasha1232)
+- `standup` accepts a message that starts with `--`. (#7995 by @KhadeerBasha1232)
+- `translate-readme` keeps the closing fence of a final code block. (#8003 by @KhadeerBasha1232)
+
 ## [17.20.3] - 2026-12-24
 
 ### Prompts are saved again when HTTP_PROXY is set
