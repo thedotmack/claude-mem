@@ -609,6 +609,97 @@ describe('WS-2: portable mcp-server.cjs pure-Node builtin MCP protocol', () => {
     expect(cloudCalls[3].body).toMatchObject({ projectId: 'proj-1', kind: 'manual', content: 'Use PostgreSQL', title: 'Decision' });
   });
 
+  it('defaults local worker API timeout to 30000ms, honors CLAUDE_MEM_API_TIMEOUT_MS, and distinguishes timeouts from unreachable workers', async () => {
+    const boot = require(path.join(PLUGIN_ROOT, 'scripts', 'worker-bootstrap.cjs'));
+    const mcpMod = require(MCP_SERVER);
+    const dataDir = makeTempDir('cmem-timeout-cfg-');
+
+    // Default matches main MCP server API_REQUEST (30000ms), and env/settings overrides clamp to [500, 300000].
+    expect(boot.readWorkerConfig({ CLAUDE_MEM_DATA_DIR: dataDir }).apiTimeoutMs).toBe(30000);
+    expect(boot.readWorkerConfig({ CLAUDE_MEM_DATA_DIR: dataDir, CLAUDE_MEM_API_TIMEOUT_MS: '45000' }).apiTimeoutMs).toBe(45000);
+    expect(boot.readWorkerConfig({ CLAUDE_MEM_DATA_DIR: dataDir, CLAUDE_MEM_API_TIMEOUT_MS: '50' }).apiTimeoutMs).toBe(500);
+    expect(boot.readWorkerConfig({ CLAUDE_MEM_DATA_DIR: dataDir, CLAUDE_MEM_API_TIMEOUT_MS: '999999' }).apiTimeoutMs).toBe(300000);
+    writeFileSync(path.join(dataDir, 'settings.json'), JSON.stringify({ CLAUDE_MEM_API_TIMEOUT_MS: '12000' }));
+    expect(boot.readWorkerConfig({ CLAUDE_MEM_DATA_DIR: dataDir }).apiTimeoutMs).toBe(12000);
+
+    // A slow live worker triggers a timeout message (not "unreachable") once the configured budget expires.
+    const pendingTimers: ReturnType<typeof setTimeout>[] = [];
+    const slowStub = await startStubServer((_req, _body, res) => {
+      const timer = setTimeout(() => {
+        if (!res.writableEnded) {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ content: [{ type: 'text', text: 'late' }] }));
+        }
+      }, 2000);
+      timer.unref();
+      pendingTimers.push(timer);
+    });
+
+    try {
+      let caughtError: unknown;
+      try {
+        await mcpMod.executeToolCall(
+          'search',
+          { query: 'cold-start-test', limit: 5 },
+          {
+            env: {
+              CLAUDE_MEM_DATA_DIR: dataDir,
+              CLAUDE_MEM_WORKER_URL: slowStub.url,
+              CLAUDE_MEM_API_TIMEOUT_MS: '500',
+            },
+          },
+        );
+      } catch (err) {
+        caughtError = err;
+      }
+      expect(caughtError).toBeInstanceOf(Error);
+      const timeoutMsg = (caughtError as Error).message;
+      expect(timeoutMsg).toContain('timed out');
+      expect(timeoutMsg).toContain('HTTP timeout after 500ms');
+      expect(timeoutMsg).toContain('CLAUDE_MEM_API_TIMEOUT_MS');
+      expect(timeoutMsg).not.toContain('unreachable');
+
+      // UI panel raw call also surfaces the timeout wording cleanly instead of "unreachable".
+      const panelOutcome = await mcpMod.executeToolCall(
+        'memory_panel',
+        { query: 'cold-start-test', limit: 5 },
+        {
+          env: {
+            CLAUDE_MEM_DATA_DIR: dataDir,
+            CLAUDE_MEM_WORKER_URL: slowStub.url,
+            CLAUDE_MEM_API_TIMEOUT_MS: '500',
+          },
+        },
+      );
+      expect(panelOutcome.structuredContent.status).toBe('unavailable');
+      expect(panelOutcome.structuredContent.reason).toContain('timed out');
+      expect(panelOutcome.structuredContent.reason).not.toContain('unreachable');
+      expect(panelOutcome.text).toContain('timed out');
+      expect(panelOutcome.text).not.toContain('unreachable');
+    } finally {
+      for (const t of pendingTimers) clearTimeout(t);
+    }
+
+    // Connection refused still reports "unreachable".
+    let connErr: unknown;
+    try {
+      await mcpMod.executeToolCall(
+        'search',
+        { query: 'offline-test' },
+        {
+          env: {
+            CLAUDE_MEM_DATA_DIR: dataDir,
+            CLAUDE_MEM_WORKER_PORT: '1',
+          },
+        },
+      );
+    } catch (err) {
+      connErr = err;
+    }
+    expect(connErr).toBeInstanceOf(Error);
+    expect((connErr as Error).message).toContain('unreachable');
+  });
+
   it('resolves worker launch specs cleanly with --no-install for Bun, cached marketplace versions, and valid CLI worker start args', () => {
     const boot = require(path.join(PLUGIN_ROOT, 'scripts', 'worker-bootstrap.cjs'));
     const fakeHome = makeTempDir('cmem-boot-');
