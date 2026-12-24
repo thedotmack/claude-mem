@@ -321,6 +321,16 @@ export const OPENAI_COMPAT_PRESETS: readonly OpenAICompatPreset[] = [
     hint: 'Key from API Keys at cloud.atlara.ai; model ids such as DeepSeek-V4.1-Flash or GLM-5.3, listed with prices by GET api.atlara.ai/v1/model-catalogue, no key needed.',
   },
   {
+    id: 'bullmodel',
+    label: 'BullModel (bullmodel.com)',
+    baseUrl: 'https://api.bullmodel.com/v1',
+    // A fast, low-cost model suited for high-volume memory extraction.
+    // Model ids are unprefixed and passed verbatim.
+    defaultModel: 'deepseek-v4.1-flash',
+    requiresApiKey: true,
+    hint: 'Key from Console at www.bullmodel.com/console/; model ids such as deepseek-v4.1-flash or gpt-5.4-mini, listed without a key at www.bullmodel.com/assets/model-catalog.json and by GET api.bullmodel.com/v1/models with your key.',
+  },
+  {
     id: 'cheaper-inference',
     label: 'Cheaper Inference',
     baseUrl: 'https://api.cheaperinference.com/v1',
