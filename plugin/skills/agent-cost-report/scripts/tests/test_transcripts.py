@@ -58,7 +58,9 @@ class Collector(unittest.TestCase):
             out = subprocess.run([sys.executable, "-c", code], cwd=_paths.SCRIPTS, env=env, capture_output=True, encoding="utf-8", check=True).stdout
         expected = [r for s in ("sess-bbbb", "rollout-codex-1.jsonl") for r in self.collect(window=None, session=s)["rows"]]
         self.assertEqual({r["src"] for r in expected}, {"claude-code", "codex"})
-        self.assertEqual(json.loads(out.replace(home, self.tmp)), expected)
+        rows = json.loads(out)
+        for r in rows: r["file"] = r["file"].replace(home, self.tmp)
+        self.assertEqual(rows, expected)
 
     def test_distinct_assistant_events_without_api_ids(self):
         with tempfile.TemporaryDirectory() as root:
