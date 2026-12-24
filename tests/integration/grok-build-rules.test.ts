@@ -9,6 +9,7 @@ import {
   grokRulesFile,
   installGrokBuildContext,
   refreshGrokBuildContext,
+  uninstallAllGrokBuildContexts,
   uninstallGrokBuildContext,
   updateGrokContextForProject,
 } from '../../src/services/integrations/GrokBuildRules.js';
@@ -112,6 +113,36 @@ describe('uninstall', () => {
     }
     expect(existsSync(grokRulesFile(workspace))).toBe(true);
     expect(grokBuildContextStatus(workspace).registered).toBe(true);
+  });
+
+  test('a full uninstall cleans every registered folder, also past a deleted one', () => {
+    const deleted = path.join(scratch, 'deleted');
+    const plain = path.join(scratch, 'plain');
+    mkdirSync(deleted);
+    mkdirSync(plain);
+    for (const dir of [deleted, workspace, plain]) installGrokBuildContext(dir);
+    rmSync(deleted, { recursive: true });
+
+    expect(uninstallAllGrokBuildContexts()).toBe(0);
+
+    for (const dir of [deleted, workspace, plain]) {
+      expect(grokBuildContextStatus(dir)).toMatchObject({ installed: false, registered: false });
+    }
+    expect(readFileSync(excludeFile(), 'utf-8')).not.toContain(EXCLUDE_LINE);
+    expect(uninstallAllGrokBuildContexts()).toBe(1);
+  });
+
+  test('a full uninstall cleans the other folders and names the one it could not', () => {
+    const stuck = path.join(scratch, 'stuck');
+    mkdirSync(stuck);
+    for (const dir of [stuck, workspace]) installGrokBuildContext(dir);
+    // A folder in the file's place can't be removed as a file.
+    rmSync(grokRulesFile(stuck));
+    mkdirSync(grokRulesFile(stuck));
+
+    expect(() => uninstallAllGrokBuildContexts()).toThrow(grokRulesFile(stuck));
+    expect(existsSync(grokRulesFile(workspace))).toBe(false);
+    expect(grokBuildContextStatus(workspace).registered).toBe(false);
   });
 
   test('is safe when nothing was installed', () => {

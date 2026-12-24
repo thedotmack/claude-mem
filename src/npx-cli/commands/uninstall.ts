@@ -612,6 +612,10 @@ export async function runUninstallCommand(): Promise<void> {
       const { uninstallWindsurfHooks } = await import('../../services/integrations/WindsurfHooksInstaller.js');
       return uninstallWindsurfHooks();
     }},
+    { label: 'Grok Build rules files', fn: async () => {
+      const { uninstallAllGrokBuildContexts } = await import('../../services/integrations/GrokBuildRules.js');
+      return uninstallAllGrokBuildContexts();
+    }},
     { label: 'Goose MCP extension', fn: async () => {
       const { uninstallGooseMcpIntegration } = await import('../../services/integrations/McpIntegrations.js');
       return uninstallGooseMcpIntegration();
