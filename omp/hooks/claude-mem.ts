@@ -157,11 +157,12 @@ type ServerTarget = {
   // Lower-cased CLAUDE_MEM_SKIP_TOOLS entries.
   skipTools: Set<string>;
 };
-type RuntimeTarget = { mode: "worker"; baseUrl: string } | ServerTarget;
+// `token` is the local API token, empty when the worker needs none.
+type RuntimeTarget = { mode: "worker"; baseUrl: string; token: string } | ServerTarget;
 
 /** CLAUDE_MEM_DATA_DIR (default ~/.claude-mem) with a leading ~ expanded, as src/shared/expand-home.ts does it. */
-function claudeMemDataDir(): string {
-  const dataDir = process.env.CLAUDE_MEM_DATA_DIR || join(homedir(), ".claude-mem");
+function claudeMemDataDir(configured = process.env.CLAUDE_MEM_DATA_DIR): string {
+  const dataDir = configured || join(homedir(), ".claude-mem");
   if (dataDir === "~") return homedir();
   return dataDir.startsWith("~/") || (process.platform === "win32" && dataDir.startsWith("~\\"))
     ? join(homedir(), dataDir.slice(2))
@@ -173,9 +174,9 @@ function claudeMemDataDir(): string {
  * CLAUDE_MEM_DATA_DIR (default ~/.claude-mem); its keys sit under `env` when
  * that block holds CLAUDE_MEM_* keys, else at the root. Empty on any error.
  */
-function readClaudeMemSettings(): Record<string, unknown> {
+function readClaudeMemSettings(dataDir = claudeMemDataDir()): Record<string, unknown> {
   try {
-    const doc = JSON.parse(readFileSync(join(claudeMemDataDir(), "settings.json"), "utf8").replace(/^﻿/, ""));
+    const doc = JSON.parse(readFileSync(join(dataDir, "settings.json"), "utf8").replace(/^﻿/, ""));
     const env = doc?.env;
     const nested = env !== null && typeof env === "object" && !Array.isArray(env)
       && Object.keys(env).some(key => key.startsWith("CLAUDE_MEM_"));
@@ -227,6 +228,20 @@ function resolveWorkerBase(settings: Record<string, unknown>): string {
   return `http://${urlHost}:${port}`;
 }
 
+/**
+ * The local API token, from settings.json alone as the worker reads it: the file in the data
+ * directory, which the home settings may point elsewhere. Empty unless the worker is on
+ * loopback, so no other machine is sent it.
+ */
+function resolveWorkerToken(settings: Record<string, unknown>, baseUrl: string): string {
+  if (!/^http:\/\/((?:[\w-]+\.)*localhost|127(?:\.\d{1,3}){3}|\[::1\]):\d+$/i.test(baseUrl)) return "";
+  const redirected = process.env.CLAUDE_MEM_DATA_DIR ? undefined : settings.CLAUDE_MEM_DATA_DIR;
+  const saved = typeof redirected === "string" && redirected
+    ? readClaudeMemSettings(claudeMemDataDir(redirected)) : settings;
+  const token = saved.CLAUDE_MEM_LOCAL_API_TOKEN;
+  return typeof token === "string" ? token.trim() : "";
+}
+
 function resolveRuntime(): RuntimeTarget {
   const settings = readClaudeMemSettings();
   const selected = setting(settings, "CLAUDE_MEM_RUNTIME", "worker").trim().toLowerCase();
@@ -248,7 +263,8 @@ function resolveRuntime(): RuntimeTarget {
       };
     }
   }
-  return { mode: "worker", baseUrl: resolveWorkerBase(settings) };
+  const baseUrl = resolveWorkerBase(settings);
+  return { mode: "worker", baseUrl, token: resolveWorkerToken(settings, baseUrl) };
 }
 
 /** Port of the worker's glob (src/utils/project-filter.ts globToRegex). Keep the two in step. */
@@ -584,6 +600,8 @@ async function request(rt: RuntimeTarget, path: string, init: RequestInit = {}):
   const headers = new Headers(init.headers);
   if (rt.mode === "server") {
     headers.set("Authorization", `Bearer ${rt.apiKey}`);
+  } else if (rt.token) {
+    headers.set("X-Claude-Mem-Token", rt.token);
   }
   const r = await fetch(`${rt.baseUrl}${path}`, {
     ...init,
