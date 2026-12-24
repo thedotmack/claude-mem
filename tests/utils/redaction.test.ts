@@ -1307,6 +1307,21 @@ describe('cookie header values', () => {
     });
   });
 
+  it('redacts cookies passed to curl with -b or --cookie, and leaves file names and other -b options alone', () => {
+    const marker = "<redacted type='cookie_header'/>";
+    for (const [command, stored] of [
+      [`curl 'https://example.com/' \\\n  -H 'accept: */*' \\\n  -b 'sid=abc123def456; theme=dark' \\\n  -H 'dnt: 1'`, `curl 'https://example.com/' \\\n  -H 'accept: */*' \\\n  -b '${marker}' \\\n  -H 'dnt: 1'`],
+      ['curl -sSLb "sid=abc123def456" https://example.com', `curl -sSLb "${marker}" https://example.com`],
+      ['curl --cookie sid=abc123def456 https://example.com', `curl --cookie ${marker} https://example.com`],
+    ]) {
+      expect(redactSensitive(command, cfg).redacted).toBe(stored);
+      expect(JSON.parse(redactSensitive(JSON.stringify({ command }), cfg).redacted)).toEqual({ command: stored });
+    }
+    for (const command of ['curl -b jar.txt -c jar.txt https://example.com', 'git checkout -b "fix=login"']) {
+      expect(redactSensitive(command, cfg).redacted).toBe(command);
+    }
+  });
+
   it('leaves no cookie readable when a vendor token sits in the same header', () => {
     const ghToken = 'ghp_' + 'G'.repeat(36);
     const header = `Cookie: gh=${ghToken}; sessionid=abc123def456ghi789`;

@@ -118,7 +118,19 @@ function matchAfterEscapedWhitespace<T extends RedactionPattern>(pattern: T): T 
 // backslash (an escaped `\n` or `\"` in JSON text) or a `<` (a marker).
 const COOKIE_VALUE_CHAR = String.raw`[^\\\n\r"'\`<]`;
 
-const PREFILTER_COOKIE = /cookie/i;
+// Cookies given to curl as an option: `--cookie`, or `-b` alone or at the end of
+// combined flags (`-sSLb`) of a curl command. DevTools' "Copy as cURL" writes
+// them this way. curl reads a value without a `=` as a file name, so only
+// `name=value` counts. `-b` means other things to other programs, so it needs
+// `curl` before it; the search back is capped and runs last to keep it cheap.
+const COOKIE_OPTION = String.raw`(?:--cookie(?:=|[ \t]{1,8})|[ \t]-[a-z]{0,8}b[ \t]{0,8})`;
+const COOKIE_OPTION_OWNER = String.raw`(?<=--cookie[^-]{1,16}|\bcurl\b[\s\S]{0,2000})`;
+const COOKIE_OPTION_VALUE = [
+  String.raw`(?<=${COOKIE_OPTION}[$^]?\\{0,3}["'])(?=[^\s=;"'\\<]+=)${COOKIE_OPTION_OWNER}${COOKIE_VALUE_CHAR}{4,}`,
+  String.raw`(?<=${COOKIE_OPTION})(?=[^\s=;"'\\<$^]+=)${COOKIE_OPTION_OWNER}[^\\\s"'\`<]{4,}`,
+].join('|');
+
+const PREFILTER_COOKIE = /cookie|curl/i;
 const PREFILTER_AWS_SECRET = /aws_secret_access_key|secretaccesskey/i;
 const PREFILTER_AWS_SESSION = /aws_session_token|sessiontoken/i;
 const PREFILTER_GITHUB_PAT = /gh[oprsu]_|github_pat_/;
@@ -197,7 +209,7 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // 4-char floor keeps a bare `Cookie: x` placeholder out. First in the list:
   // the whole header value goes before a vendor pattern can split it with its
   // marker and leave a later cookie in the same header readable.
-  { name: 'cookie_header',   regex: new RegExp(`(?<=(?:\\b(?:set-)?cookie)${OPTIONAL_QUOTE}${BOUNDED_SPACE}[=:]${BOUNDED_SPACE}(?:\\[${BOUNDED_SPACE})?${OPTIONAL_QUOTE})(?![ \\t])${COOKIE_VALUE_CHAR}{4,}`, 'gi') },
+  { name: 'cookie_header',   regex: new RegExp(`(?<=(?:\\b(?:set-)?cookie)${OPTIONAL_QUOTE}${BOUNDED_SPACE}[=:]${BOUNDED_SPACE}(?:\\[${BOUNDED_SPACE})?${OPTIONAL_QUOTE})(?![ \\t])${COOKIE_VALUE_CHAR}{4,}|${COOKIE_OPTION_VALUE}`, 'gi') },
   // The password in a URL's userinfo: `postgres://app:hunter2@db/prod`,
   // `redis://:hunter2@cache:6379/0`, `https://user:pass@host/repo.git` (what
   // `git remote -v` and a DATABASE_URL print). Only the password is replaced,

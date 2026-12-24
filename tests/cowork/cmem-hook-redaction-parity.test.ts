@@ -27,6 +27,7 @@ const SAMPLES: Record<string, Sample[]> = {
   cookie_header: [
     { text: 'Cookie: sessionid=abc123def456ghi789', secret: 'abc123def456ghi789' },
     { text: 'set-cookie: sid=Zx9Yw8Vu7Ts6Rq5Po4Nn3Mm2', secret: 'Zx9Yw8Vu7Ts6Rq5Po4Nn3Mm2' },
+    { text: "curl -b 'sid=Bb1Cc2Dd3Ee4Ff5Gg6Hh7' https://example.com", secret: 'Bb1Cc2Dd3Ee4Ff5Gg6Hh7' },
   ],
   url_credentials: [{ text: 'postgres://app:hunter2parity@db.internal/prod', secret: 'hunter2parity' }],
   aws_access_key: [{ text: 'AKIA' + rep('Q', 16) }],
