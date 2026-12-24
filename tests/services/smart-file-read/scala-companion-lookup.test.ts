@@ -18,3 +18,9 @@ test('a Scala object keeps its name when no member is shared', () => {
   expect(parseFile('class Id(x: Int) {\n  def show = 1\n}\nobject Id {\n  def parse = 1\n}\n', 'Id.scala').symbols.map(symbol => symbol.name)).toEqual(['Id', 'Id']);
   expect(parseFile('object Main {\n  def run = 1\n}\n', 'Main.scala').symbols.map(symbol => symbol.name)).toEqual(['Main']);
 }, 120000);
+
+test("a companion's method comes before the declaration its trait requires", () => {
+  const source = 'trait Color {\n  def parse: Int\n  def label = "instance"\n}\nobject Color {\n  def label = "companion"\n  def parse: Int = 1\n}\n';
+  expect(unfoldSymbol(source, 'Color.scala', 'Color.parse')).toContain('def parse: Int = 1');
+  expect(unfoldSymbol(source, 'Color.scala', 'Color.label')).toContain('"instance"');
+}, 120000);
