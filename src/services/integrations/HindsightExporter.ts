@@ -91,13 +91,13 @@ export class HindsightHttpError extends Error {
   }
 }
 
-/** Accepts an http(s) base URL with no path, query, userinfo, or trailing slash; returns it normalized, or null. */
+/** Accepts an http(s) base URL with no path, query, fragment, or userinfo; returns it normalized without a trailing slash, or null. */
 export function normalizeHindsightBaseUrl(value: string): string | null {
   const raw = value.trim().replace(/\/+$/, '');
   if (!raw) return null;
   let url: URL;
   try { url = new URL(raw); } catch { return null; }
-  if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password || url.search) return null;
+  if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password || /[?#]/.test(url.href)) return null;
   return url.origin === raw || `${url.protocol}//${url.host}` === raw
     ? raw
     : url.pathname === '' || url.pathname === '/'

@@ -97,13 +97,28 @@ describe('hindsight url and bank id', () => {
     expect(normalizeHindsightBaseUrl('  http://localhost:8888  ')).toBe('http://localhost:8888');
   });
 
-  it('rejects non-http schemes, paths, userinfo, queries, and garbage', () => {
+  it('rejects non-http schemes, paths, userinfo, queries, fragments, and garbage', () => {
     expect(normalizeHindsightBaseUrl('')).toBeNull();
     expect(normalizeHindsightBaseUrl('ftp://localhost:8888')).toBeNull();
     expect(normalizeHindsightBaseUrl('http://localhost:8888/v1')).toBeNull();
     expect(normalizeHindsightBaseUrl('http://user:pass@localhost:8888')).toBeNull();
     expect(normalizeHindsightBaseUrl('http://localhost:8888/?x=1')).toBeNull();
+    expect(normalizeHindsightBaseUrl('http://localhost:8888#section')).toBeNull();
+    expect(normalizeHindsightBaseUrl('http://localhost:8888/#section')).toBeNull();
+    expect(normalizeHindsightBaseUrl('https://hindsight.example.com#section')).toBeNull();
+    expect(normalizeHindsightBaseUrl('http://localhost:8888?')).toBeNull();
+    expect(normalizeHindsightBaseUrl('http://localhost:8888/?')).toBeNull();
+    expect(normalizeHindsightBaseUrl('http://localhost:8888#')).toBeNull();
+    expect(normalizeHindsightBaseUrl('http://localhost:8888/#')).toBeNull();
+    expect(normalizeHindsightBaseUrl('http://localhost:8888?#')).toBeNull();
+    expect(normalizeHindsightBaseUrl('http://localhost:8888/#/')).toBeNull();
+    expect(normalizeHindsightBaseUrl('http://[::1]:8888#frag')).toBeNull();
     expect(normalizeHindsightBaseUrl('not a url')).toBeNull();
+  });
+
+  it('normalizes valid IPv6 and default-port origins', () => {
+    expect(normalizeHindsightBaseUrl('http://[::1]:8888/')).toBe('http://[::1]:8888');
+    expect(normalizeHindsightBaseUrl('http://localhost:80/')).toBe('http://localhost');
   });
 
   it('accepts conservative bank ids and rejects path-hostile ones', () => {
