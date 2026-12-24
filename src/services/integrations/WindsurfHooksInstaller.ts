@@ -337,10 +337,11 @@ async function setupWindsurfProjectContext(workspaceRoot: string): Promise<void>
     }
   }
 
-  if (!contextGenerated) {
-    const rulesDir = path.join(workspaceRoot, '.windsurf', 'rules');
+  const rulesDir = path.join(workspaceRoot, '.windsurf', 'rules');
+  const rulesFile = path.join(rulesDir, 'claude-mem-context.md');
+  // A repeat install must not replace real memory with the placeholder while the worker is down.
+  if (!contextGenerated && !existsSync(rulesFile)) {
     mkdirSync(rulesDir, { recursive: true });
-    const rulesFile = path.join(rulesDir, 'claude-mem-context.md');
     const placeholderContent = `# Memory Context from Past Sessions
 
 *No context yet. Complete your first session and context will appear here.*
