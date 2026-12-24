@@ -465,6 +465,52 @@ describe('export_owner_prompts.py', () => {
   });
 });
 
+// The /owner-goals skill runs these scripts with plain `python3`, so Python picks the locale codec
+// (cp1252 on Windows) unless each open names UTF-8. The other tests here and the worker set PYTHONUTF8.
+describe('owner-goals scripts without PYTHONUTF8', () => {
+  const run = (script: string, args: string[], home: string) => Bun.spawnSync([python.command, ...python.args, join(SKILLS, 'owner-goals', 'scripts', script), ...args], {
+    env: { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: '', CLAUDE_MEM_DATA_DIR: join(home, 'data'), PYTHONUTF8: '0', PYTHONCOERCECLOCALE: '0', LC_ALL: 'C' },
+  });
+  const PROMPT = 'make the \u201cCaf\u00e9\u201d page show na\u00efve totals \u2713';
+
+  it('exports non-ASCII prompts as UTF-8 and saves goals quoted from them', () => {
+    const home = mkdtempSync(join(tmpdir(), 'owner-goals-utf8-'));
+    try {
+      const projectDir = join(home, '.claude', 'projects', '-repo');
+      mkdirSync(projectDir, { recursive: true });
+      writeFileSync(join(projectDir, 'session-1.jsonl'), JSON.stringify({ type: 'user', uuid: 'u1', sessionId: 'session-1', timestamp: new Date().toISOString(), entrypoint: 'cli', origin: { kind: 'human' }, message: { content: PROMPT } }) + '\n');
+      const out = join(home, 'out');
+      const exported = run('export_owner_prompts.py', ['--out', out, '--days', '1'], home);
+      expect(exported.stderr.toString()).toBe('');
+      const markdown = readFileSync(join(out, 'owner-prompts.md'), 'utf8');
+      expect(markdown).toContain(PROMPT);
+      const minute = /## (\S+ \S+) \u00b7 claude \u00b7 -repo/.exec(markdown)?.[1];
+      expect(minute).toBeDefined();
+
+      const ask = { rank: 1, title: 'Caf\u00e9 page', focus_area: null, evidence: [{ at: minute, quote: PROMPT }] };
+      writeFileSync(join(out, 'owner-goals.json'), JSON.stringify({ asks: [ask] }));
+      const saved = run('save_goals.py', ['--goals', join(out, 'owner-goals.json'), '--prompts', join(out, 'owner-prompts.md'), '--dry-run'], home);
+      expect(saved.stderr.toString()).toBe('');
+      expect(JSON.parse(saved.stdout.toString()).goals.asks).toMatchObject([ask]);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a quote the owner never typed when the prompts file is UTF-8', () => {
+    const home = mkdtempSync(join(tmpdir(), 'owner-goals-utf8-'));
+    try {
+      writeFileSync(join(home, 'owner-prompts.md'), `# Owner prompts\n\n## 2026-07-15 08:00 \u00b7 claude \u00b7 -repo\nsession \`session-\`\n\n${PROMPT}\n`);
+      writeFileSync(join(home, 'owner-goals.json'), JSON.stringify({ asks: [{ rank: 1, title: 'Invented', focus_area: null, evidence: [{ at: '2026-07-15 08:00', quote: 'words the owner never typed' }] }] }));
+      const saved = run('save_goals.py', ['--goals', join(home, 'owner-goals.json'), '--prompts', join(home, 'owner-prompts.md'), '--dry-run'], home);
+      expect(saved.exitCode).toBe(1);
+      expect(saved.stderr.toString()).toContain("not the owner's words");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
 // Local API token mode (#5141): the worker refuses save_goals.py's requests without the token.
 describe('save_goals.py local API token', () => {
   const SCRIPTS = join(SKILLS, 'owner-goals', 'scripts');
