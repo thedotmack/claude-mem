@@ -24,6 +24,7 @@ from .period import PT
 KEYS = ("gh pr merge", "npm publish", "gh release create", "git push")
 # a command is split into segments on ; & | and newlines (heredoc bodies dropped); the verb must start the segment
 SEGMENT_SPLIT = re.compile(r"[;&|\n]")
+ENV_PREFIX = re.compile(r"""^(?:[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|[^\s"']*)\s+)+""")      # GH_TOKEN=… gh pr merge 12
 MERGE_CMD = re.compile(r"^gh\s+pr\s+merge\b(?P<rest>.*)")
 PUBLISH_CMD = re.compile(r"^npm\s+publish\b")
 RELEASE_CMD = re.compile(r"^gh\s+release\s+create\s+(?P<tag>[\w.-]+)")
@@ -46,7 +47,7 @@ ATTRIBUTION = "Claude-Session commit trailers (R4); each turn assigned to the fi
 def classify_command(cmd):
     """The first merge/publish verb that starts a command segment (heredoc bodies and quoted prose never count)."""
     for seg in SEGMENT_SPLIT.split(cmd.split("<<")[0]):
-        seg = seg.strip().lstrip("( ").strip()
+        seg = ENV_PREFIX.sub("", seg.strip().lstrip("( ").strip())
         m = MERGE_CMD.match(seg)
         if m:
             rest = m.group("rest"); n = next((a or b for a, b in PR_NUM.findall(rest) if a or b), None)
