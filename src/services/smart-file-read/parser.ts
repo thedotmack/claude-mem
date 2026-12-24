@@ -918,6 +918,12 @@ function isOneLineBlockComment(trimmed: string): boolean {
   return trimmed.startsWith("/*") && trimmed.indexOf("*/", 2) === trimmed.length - 2;
 }
 
+// The last line of a block comment (` */`, ` * text */`). A scan enters the block
+// there, so any other line that starts with `*` is code: a CSS `* { … }` rule.
+function isBlockCommentEnd(trimmed: string): boolean {
+  return trimmed.startsWith("*") && trimmed.endsWith("*/");
+}
+
 // Languages whose decorators sit above the captured declaration. Java, Swift
 // and Scala annotations belong to the declaration itself; a Ruby `@` line is
 // an instance or class variable expression and a CSS one is an at-rule.
@@ -948,7 +954,7 @@ function findCommentAbove(lines: string[], startRow: number, language: string): 
     if (language === "rust" && trimmed.startsWith("#[")) {
       continue;
     }
-    if (trimmed.startsWith("/**") || trimmed.startsWith("*") || trimmed.startsWith("*/") ||
+    if (trimmed.startsWith("/**") || isBlockCommentEnd(trimmed) ||
         trimmed.startsWith("//") || trimmed.startsWith("///") || trimmed.startsWith("//!") ||
         isHashComment(trimmed, i, language) || isDashComment(trimmed, language) || isOneLineBlockComment(trimmed) ||
         (DECORATOR_LANGUAGES.has(language) && trimmed.startsWith("@"))) {
@@ -2420,12 +2426,11 @@ export function unfoldSymbol(content: string, filePath: string, symbolName: stri
           continue;
         }
         // The Kotlin grammar can leave annotations outside the declaration.
-        if (trimmed === "" || trimmed.startsWith("*") || trimmed.startsWith("/**") ||
+        if (trimmed === "" || isBlockCommentEnd(trimmed) || trimmed.startsWith("/**") ||
             trimmed.startsWith("///") || trimmed.startsWith("//") ||
             isHashComment(trimmed, i, file.language) || isDashComment(trimmed, file.language) ||
             isOneLineBlockComment(trimmed) ||
-            ((DECORATOR_LANGUAGES.has(file.language) || file.language === "kotlin") && trimmed.startsWith("@")) ||
-            trimmed === "*/") {
+            ((DECORATOR_LANGUAGES.has(file.language) || file.language === "kotlin") && trimmed.startsWith("@"))) {
           start = i;
           if (trimmed.endsWith("*/") && !trimmed.startsWith("/*") &&
               !trimmed.startsWith("//") && !trimmed.startsWith("#") && !isDashComment(trimmed, file.language)) inBlockComment = true;
