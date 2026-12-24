@@ -86,7 +86,8 @@ export function ruleFiles(prompt: string, options: RuleFileContext): string[] {
       if (quoted) { addQuoted(quoted); continue; }
       let end = match[0].length;
       while (end > 0 && '.!?…:'.includes(match[0][end - 1])) end--;
-      const word = match[0].slice(match[0].startsWith('@') ? 1 : 0, end);
+      // Markdown emphasis around the path or the sentence: `**src/a.ts**`, `**src/a.ts:**`. Globs keep their asterisks.
+      const word = match[0].slice(0, end).replace(/(?<=[^*/.\\]):?\*+$/, '').replace(/^(?:@|\*+(?=[^*/.\\]))/, '');
       if (!/[.\/\\]/.test(word)) continue;
       add(word);
       // e.g. “修改src/ui/card.ts并测试” without spaces around the path.

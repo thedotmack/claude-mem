@@ -7,6 +7,7 @@ import {
   selectStandingRules,
   SessionRuleStore,
 } from '../../src/services/context/RulesContextRenderer.js';
+import { ruleFiles } from '../../src/services/context/RuleFileMatcher.js';
 import { fitRuleSection } from '../../src/services/context/RuleSection.js';
 import { renderContextFromRows } from '../../src/services/context/ContextBuilder.js';
 import { loadContextConfig } from '../../src/services/context/ContextConfigLoader.js';
@@ -282,6 +283,14 @@ describe('checkout and file selection', () => {
   it('treats a period after a bracketed filename as punctuation', () => {
     const readme = makeRule({ ...ui, when: 'files: README.md' });
     expect(selectMatchingRules([readme], 'edit [README.md].', options)).toEqual([readme]);
+  });
+
+  it('reads a bare path in Markdown bold or italics', () => {
+    for (const prompt of [
+      'Change **src/ui/card.tsx** please', 'edit *src/ui/card.tsx*', '**Change src/ui/card.tsx** please',
+      '- **src/ui/card.tsx**: rename it', '- **src/ui/card.tsx:** rename it', '**src/ui/card.tsx:12**',
+    ]) expect(ids(prompt), prompt).toEqual(['ui']);
+    expect(ruleFiles('search src/ui/*, src/**/*.ts and **/card.tsx', options)).toEqual(['src/ui/*', 'src/**/*.ts', '**/card.tsx']);
   });
 
   it('drops a line range or a GitHub line anchor after the path', () => {
