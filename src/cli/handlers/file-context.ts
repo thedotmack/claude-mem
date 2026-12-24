@@ -89,6 +89,9 @@ const TYPE_ICONS: Record<string, string> = {
   refactor: '\uD83D\uDD04',
   discovery: '\uD83D\uDD35',
   change: '\u2705',
+  security_alert: '\uD83D\uDEA8',
+  security_note: '\uD83D\uDD10',
+  sensitive: '\uD83E\uDD2B',
 };
 
 

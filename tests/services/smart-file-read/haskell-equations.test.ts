@@ -46,4 +46,18 @@ describe('Haskell functions written as several equations', () => {
     expect(owner.children?.map(symbol => symbol.name)).toEqual(['size']);
     expect(unfoldSymbol(typeclass, 'Size.hs', 'size')).toContain('size (Just _) = 1');
   }, 120000);
+
+  test('join when the first one follows `let` on its line', () => {
+    const local = 'outer x = let go 0 = 0\n              go n = n\n          in go x\n';
+    expect(parseFile(local, 'Let.hs').symbols[0].children?.map(symbol => symbol.name)).toEqual(['go']);
+    expect(unfoldSymbol(local, 'Let.hs', 'outer.go')).toContain('go n = n');
+  }, 120000);
+
+  test('join across a nested block comment', () => {
+    const nested = 'size Nothing = 0\n{- outer {- inner -} still outer -}\nsize (Just _) = 1\n';
+    expect(parseFile(nested, 'Nested.hs').symbols.map(symbol => symbol.name)).toEqual(['size']);
+    // Removing the inner comment must not join the braces around it into a new marker.
+    const braces = 'size Nothing = 0\n{- {{- inner -}- outer -}\nsize (Just _) = 1\n';
+    expect(parseFile(braces, 'Braces.hs').symbols.map(symbol => symbol.name)).toEqual(['size']);
+  }, 120000);
 });
