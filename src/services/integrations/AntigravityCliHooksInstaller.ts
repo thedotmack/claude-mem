@@ -531,6 +531,23 @@ const MANIFEST = {
   name: HOOK_NAME,
   description: 'Project memory, search and session capture for Antigravity.',
 };
+
+/**
+ * Whether the plugin copy Antigravity loads from PLUGIN_DIR is one claude-mem
+ * published: the manifest exists and matches MANIFEST apart from its version,
+ * the same ownership test the installer and uninstaller apply. Update paths
+ * use it to refresh an existing plugin copy without opting in machines where
+ * Antigravity was never configured (#8041).
+ */
+export function hasInstalledAntigravityPlugin(manifestPath = PLUGIN_MANIFEST): boolean {
+  if (!existsSync(manifestPath)) return false;
+  try {
+    const { version: _installedVersion, ...manifest } = parseJsonWithBom<Record<string, unknown>>(readFileSync(manifestPath, 'utf-8'));
+    return isDeepStrictEqual(manifest, MANIFEST);
+  } catch {
+    return false;
+  }
+}
 // Upgrade only the exact rule we shipped. A user's edits belong to them.
 const PREVIOUS_PROJECT_RULES = `# Project memory
 

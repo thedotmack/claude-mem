@@ -159,6 +159,27 @@ mock.module('../../src/services/integrations/PiInstaller.js', () => ({
 mock.module('../../src/services/integrations/DeepSeekHarnessInstaller.js', () => ({
   installDeepSeekHarness: async () => { integrationCalls++; throw new Error('Unexpected DSH install'); },
 }));
+// Keep the real Codex/Antigravity detection logic under test while pointing it
+// at fixture paths; only the installs themselves are stubbed.
+const codexHome = join(fixture, 'codex');
+const codexConfigPath = join(codexHome, 'config.toml');
+const antigravityManifestPath = join(fixture, 'antigravity', 'config', 'plugins', 'claude-mem', 'plugin.json');
+let codexInstallCalls = 0;
+let antigravityInstallCalls = 0;
+const codex = { ...await import('../../src/services/integrations/CodexCliInstaller.js') };
+let codexCommandAvailable = true;
+mock.module('../../src/services/integrations/CodexCliInstaller.js', () => ({
+  ...codex,
+  hasCodexClaudeMemSetup: (configPath?: string) => codex.hasCodexClaudeMemSetup(configPath ?? codexConfigPath),
+  isCodexCommandAvailable: () => codexCommandAvailable,
+  installCodexCli: async () => { codexInstallCalls++; return 0; },
+}));
+const antigravity = { ...await import('../../src/services/integrations/AntigravityCliHooksInstaller.js') };
+mock.module('../../src/services/integrations/AntigravityCliHooksInstaller.js', () => ({
+  ...antigravity,
+  hasInstalledAntigravityPlugin: (manifestPath?: string) => antigravity.hasInstalledAntigravityPlugin(manifestPath ?? antigravityManifestPath),
+  installAntigravityCliHooks: async () => { antigravityInstallCalls++; return 0; },
+}));
 const http = spyOn(globalThis, 'fetch').mockImplementation(async () => {
   httpCalls++;
   throw new Error('Unexpected HTTP from non-TTY boundary test');
@@ -191,6 +212,7 @@ beforeEach(() => {
   stderr.mockClear(); stdout.mockClear(); lines.length = 0;
   bootstrapCalls = 0; keyPersistenceCalls = 0; taskBoundaryCalls = 0;
   runtimeTaskCalls = 0; integrationCalls = 0; httpCalls = 0;
+  codexInstallCalls = 0; antigravityInstallCalls = 0; codexCommandAvailable = true;
   allowInstall = false;
 });
 afterAll(() => {
@@ -315,6 +337,73 @@ describe('non-TTY update with an OpenCode host', () => {
         expect(readFileSync(statePath, 'utf8')).toBe(state);
       } finally {
         rmSync(openCodeDir, { recursive: true, force: true });
+        rmSync(statePath, { force: true });
+      }
+    });
+  }
+});
+
+describe('non-TTY update with Codex and Antigravity copies', () => {
+  const statePath = join(data, 'setup-state.json');
+  const defaults = { agents: ['claude-code'], skills: [], installClaudeCode: false, disableAutoMemory: false, telemetryEnabled: false };
+
+  for (const { name, codexSetup, codexEnabled, marketplaceRegistered, antigravityInstalled, agents, codexAvailable = true, expectedAgents, expectedCodexRefresh, expectedAntigravityRefresh } of [
+    { name: 'refreshes existing Codex and Antigravity copies when setup is waiting for a selection',
+      codexSetup: true, codexEnabled: true, antigravityInstalled: true, agents: null,
+      expectedAgents: 'claude-code, codex-cli, antigravity', expectedCodexRefresh: 1, expectedAntigravityRefresh: 1 },
+    { name: 'keeps the Claude Code fallback when neither host is set up',
+      codexSetup: false, antigravityInstalled: false, agents: null,
+      expectedAgents: 'claude-code', expectedCodexRefresh: 0, expectedAntigravityRefresh: 0 },
+    { name: 'honors the recorded Claude Code selection when both copies are present',
+      codexSetup: true, codexEnabled: true, antigravityInstalled: true, agents: ['claude-code'],
+      expectedAgents: 'claude-code', expectedCodexRefresh: 0, expectedAntigravityRefresh: 0 },
+    { name: 'skips a Codex integration the user disabled even with the marketplace still registered',
+      codexSetup: true, codexEnabled: false, marketplaceRegistered: true, antigravityInstalled: false, agents: null,
+      expectedAgents: 'claude-code', expectedCodexRefresh: 0, expectedAntigravityRefresh: 0 },
+    { name: 'skips a Codex integration the user disabled with no marketplace registration',
+      codexSetup: true, codexEnabled: false, antigravityInstalled: false, agents: null,
+      expectedAgents: 'claude-code', expectedCodexRefresh: 0, expectedAntigravityRefresh: 0 },
+    { name: 'still refreshes Antigravity when a configured Codex copy has no codex CLI on PATH',
+      codexSetup: true, codexEnabled: true, antigravityInstalled: true, agents: null, codexAvailable: false,
+      expectedAgents: 'claude-code, antigravity', expectedCodexRefresh: 0, expectedAntigravityRefresh: 1 },
+  ]) {
+    it(name, async () => {
+      allowInstall = true;
+      const marketplaceManifest = join(installPaths.marketplaceDirectory(), 'plugin', '.claude-plugin');
+      mkdirSync(marketplaceManifest, { recursive: true });
+      writeFileSync(join(marketplaceManifest, 'plugin.json'), JSON.stringify({ version: '0.0.0-old' }));
+      const state = JSON.stringify({ ...INITIAL_SETUP_STATE, install: {
+        status: agents ? 'ready' : 'waiting',
+        catalog: { agents: [], skills: [], defaults, reinstall: true },
+        selection: agents ? { ...defaults, agents } : null,
+        error: null,
+      } });
+      writeFileSync(statePath, state);
+      if (codexSetup) {
+        mkdirSync(codexHome, { recursive: true });
+        const configLines = [
+          ...(marketplaceRegistered ? ['[marketplaces.claude-mem-local]', 'source_type = "local"', 'source = "/claude-mem/marketplace"', ''] : []),
+          '[plugins."claude-mem@claude-mem-local"]',
+          ...(codexEnabled !== undefined ? [`enabled = ${codexEnabled}`] : []),
+        ];
+        writeFileSync(codexConfigPath, `${configLines.join('\n')}\n`);
+      }
+      codexCommandAvailable = codexAvailable;
+      if (antigravityInstalled) {
+        mkdirSync(join(antigravityManifestPath, '..'), { recursive: true });
+        writeFileSync(antigravityManifestPath, JSON.stringify({ name: 'claude-mem', description: 'Project memory, search and session capture for Antigravity.', version: '17.19.0' }));
+      }
+
+      try {
+        await runInstallCommand({ update: true });
+        const summary = stripVTControlCharacters(lines.join('\n'));
+        expect(summary.split('\n').find(line => line.startsWith('  Agents:'))).toBe(`  Agents:      ${expectedAgents}`);
+        expect(codexInstallCalls).toBe(expectedCodexRefresh);
+        expect(antigravityInstallCalls).toBe(expectedAntigravityRefresh);
+        expect(readFileSync(statePath, 'utf8')).toBe(state);
+      } finally {
+        rmSync(codexHome, { recursive: true, force: true });
+        rmSync(join(antigravityManifestPath, '..', '..'), { recursive: true, force: true });
         rmSync(statePath, { force: true });
       }
     });
