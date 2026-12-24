@@ -116,7 +116,7 @@ function registerHook(): Record<string, HookHandler> {
 
 const ENV_KEYS = [
   'CLAUDE_MEM_DATA_DIR', 'CLAUDE_MEM_WORKER_PORT', 'CLAUDE_MEM_WORKER_HOST',
-  'CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES',
+  'CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES', 'CLAUDE_MEM_RULES_INJECT_MODE',
   'CLAUDE_MEM_RUNTIME',
   'CLAUDE_MEM_SERVER_URL', 'CLAUDE_MEM_SERVER_API_KEY', 'CLAUDE_MEM_SERVER_PROJECT_ID',
   'CLAUDE_MEM_SERVER_BETA_URL', 'CLAUDE_MEM_SERVER_BETA_API_KEY', 'CLAUDE_MEM_SERVER_BETA_PROJECT_ID',
@@ -586,6 +586,88 @@ describe('OMP Claude Mem hook', () => {
     expect(result.messages[3]).toBe(original[2]);
     expect(event.messages).toBe(original);
     await handlers.session_shutdown?.();
+  });
+
+  for (const runtime of ['worker', 'server']) {
+    it(`keeps ${runtime} recall in the sent prefix across tool calls, elapsed time and new prompts`, async () => {
+      let reads = 0;
+      const endpoint = runtime === 'server' ? '/v1/context' : '/api/context/inject';
+      const server = Bun.serve({
+        hostname: '127.0.0.1', port: 0,
+        fetch(request) {
+          if (new URL(request.url).pathname !== endpoint) return new Response(null, { status: 404 });
+          const context = `Work state, updated ${5 + reads++} minutes ago`;
+          return runtime === 'server' ? Response.json({ context }) : new Response(context);
+        },
+      });
+      process.env.CLAUDE_MEM_RUNTIME = runtime;
+      process.env.CLAUDE_MEM_WORKER_PORT = String(server.port);
+      process.env.CLAUDE_MEM_SERVER_URL = server.url.origin;
+      process.env.CLAUDE_MEM_SERVER_API_KEY = 'test-only';
+      process.env.CLAUDE_MEM_SERVER_PROJECT_ID = 'project';
+      const handlers = registerHook();
+      const ctx = { cwd: dataDir };
+      const history = [{ role: 'user', content: 'one' }];
+      const project = async () => {
+        const result = await handlers.context?.({ messages: structuredClone(history) }, ctx) as {
+          messages: Array<{ role: string; customType?: string; content: string }>;
+        };
+        return result.messages;
+      };
+      const clock = spyOn(Date, 'now').mockReturnValue(1_795_000_000_000);
+      try {
+        await handlers.session_start?.();
+        const first = await project();
+        expect(first[0].content).toContain('updated 5 minutes ago');
+        history.push({ role: 'assistant', content: 'reading' }, { role: 'toolResult', content: 'contents' });
+        expect(await project()).toEqual([...first, ...history.slice(1)]);
+        history.push({ role: 'assistant', content: 'answer' }, { role: 'user', content: 'two' });
+        const second = await project();
+        expect(second).toEqual([...first, ...history.slice(1)]);
+        clock.mockReturnValue(Date.now() + 61_000);
+        expect(await project()).toEqual(second);
+        expect(reads).toBe(1);
+
+        await handlers.session_compact?.();
+        const compacted = await project();
+        expect(compacted.at(-2)?.content).toContain('updated 6 minutes ago');
+        expect(compacted.at(-1)).toEqual(history.at(-1));
+        expect(compacted.filter(m => m.customType === 'claude-mem:context')).toHaveLength(1);
+      } finally {
+        clock.mockRestore();
+        await handlers.session_shutdown?.();
+        server.stop(true);
+      }
+    });
+  }
+
+  it('discards a late recall after clear and retries an empty snapshot', async () => {
+    const pending = Promise.withResolvers<Response>();
+    let reads = 0;
+    globalThis.fetch = (async () => {
+      if (++reads === 1) return pending.promise;
+      return new Response(reads === 2 ? '' : 'fresh memory');
+    }) as typeof fetch;
+    const handlers = registerHook();
+    const project = () => handlers.context?.({ messages: [{ role: 'user', content: 'question' }] }, { cwd: dataDir });
+    await handlers.session_start?.();
+    try {
+      const stale = project();
+      await handlers.session_clear?.();
+      expect(await project()).toBeUndefined();
+      const fresh = await project();
+      expect(fresh).toMatchObject({
+        messages: [
+          expect.objectContaining({ content: expect.stringContaining('fresh memory') }),
+          { role: 'user', content: 'question' },
+        ],
+      });
+      pending.resolve(new Response('old memory'));
+      expect(await stale).toBeUndefined();
+      expect(await project()).toEqual(fresh);
+    } finally {
+      await handlers.session_shutdown?.();
+    }
   });
 
   it('inserts memory first when the conversation has no user message', async () => {
