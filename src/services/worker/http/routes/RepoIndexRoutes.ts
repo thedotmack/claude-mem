@@ -410,7 +410,7 @@ export class RepoIndexRoutes extends BaseRouteHandler {
       SELECT id, title, subtitle, facts, files_modified, files_read, created_at_epoch
       FROM observations
       WHERE type = 'decision' AND project IN (${placeholders})
-      ORDER BY created_at_epoch DESC, id DESC
+      ORDER BY ${asMs('created_at_epoch')} DESC, id DESC
       LIMIT 40
     `).all(...projects);
     const filtered = await filterRepoIndexCandidates(
