@@ -27,6 +27,15 @@ describe('syncStatusLine', () => {
     expect(syncStatusLine('teambrain_seat', false, null, now)).toBeNull();
   });
 
+  it('does not present prompt or workspace traffic as a saved memory', () => {
+    const line = syncStatusLine('cloud_sync', true, bar(account({ memories: 0, devices: 1 }), { lastSyncAt: now }), now);
+    expect(line).toContain('Waiting for a saved memory');
+    expect(line).not.toContain('synced just now');
+    expect(line).toContain(addCard);
+    const unknown = syncStatusLine('cloud_sync', true, bar(account({ memories: null })), now);
+    expect(unknown).not.toContain('Waiting for a saved memory');
+  });
+
   it('shows a card-free trial its days, counts and the add-a-card link', () => {
     expect(syncStatusLine('cloud_sync', true, bar(account()), now))
       .toBe(`☁ Cloud Sync trial: 9 days left · 4,210 memories · 2 computers · synced 2 min ago · Add a card, $0 today: ${addCard}`);
