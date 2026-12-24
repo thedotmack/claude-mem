@@ -211,6 +211,21 @@ export function uninstallGrokBuildContext(workspaceRoot: string): void {
   if (!othersNeedIt) setGitExclude(workspaceRoot, false);
 }
 
+/** Full uninstall: every folder that ran `grok install`. Returns 0 when at least one was cleaned. */
+export function uninstallAllGrokBuildContexts(): number {
+  let result = 1;
+  for (const workspaceRoot of Object.keys(readRegistry())) {
+    try {
+      uninstallGrokBuildContext(workspaceRoot);
+      result = 0;
+    } catch (error) {
+      // One folder failing must not stop the others.
+      console.warn(`  Could not remove ${grokRulesFile(workspaceRoot)}:`, error instanceof Error ? error.message : String(error));
+    }
+  }
+  return result;
+}
+
 export function grokBuildContextStatus(workspaceRoot: string): {
   installed: boolean;
   registered: boolean;
