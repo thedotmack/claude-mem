@@ -434,7 +434,8 @@ async function cmdOpen() {
   if (!goal || !prompt) die("open needs --goal and --prompt");
   if (await exists(FILE)) {
     if (!opts.force) die(`channel exists: ${FILE} (use --force to rotate it aside)`);
-    const archived = FILE.replace(/\.md$/, `-${nowIso().replace(/[:T]/g, "-").replace("Z", "")}.md`);
+    // Matches with or without ".md", so the archive never gets the live file's own name.
+    const archived = FILE.replace(/(\.md)?$/, `-${nowIso().replace(/[:T]/g, "-").replace("Z", "")}$1`);
     await rename(FILE, archived);
     console.error(`rotated existing channel → ${archived}`);
   }
