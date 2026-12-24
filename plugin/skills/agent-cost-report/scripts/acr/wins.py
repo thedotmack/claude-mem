@@ -67,7 +67,7 @@ def _arguments(rest, value_opts):
 def classify_command(cmd):
     """The first merge/publish verb that starts a command segment (heredoc bodies and quoted prose never count)."""
     for seg in SEGMENT.findall(COMMENT.sub(r"\1\2", cmd.split("<<")[0])):
-        seg = seg.strip().lstrip("( ").strip()
+        seg = seg.strip().lstrip("( ").rstrip(") ")
         m = MERGE_CMD.match(seg)
         if m:
             pr, repo = _arguments(m.group("rest"), MERGE_VALUE_OPTS)

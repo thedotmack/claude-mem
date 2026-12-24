@@ -61,6 +61,7 @@ class Commands(unittest.TestCase):
         self.assertEqual((c["number"], c["repo"]), (12, None))
         self.assertEqual(wins.classify_command(r"gh pr merge --body Fix\ #500 12 --squash")["number"], 12)
         self.assertEqual(wins.classify_command("gh pr merge --body= 12 --squash # done")["number"], 12)
+        self.assertEqual(wins.classify_command("(cd /x && gh pr merge 12)")["number"], 12)
         self.assertEqual(wins.classify_command("gh pr merge 12 --repo=o/r")["repo"], "o/r")
         self.assertEqual(wins.classify_command("gh pr merge -b 'closes 44' https://github.com/o/r/pull/5")["number"], 5)
         self.assertEqual(wins.classify_command("gh release create --draft --title 'v1 notes' v1.2.0")["tag"], "v1.2.0")
