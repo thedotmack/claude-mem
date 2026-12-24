@@ -1448,6 +1448,7 @@ describe('credential-reader commands', () => {
     'kubectl get pods,secrets -o yaml',
     'aws configure get aws_secret_access_key --profile dev',
     'aws configure get profile.dev.aws_session_token',
+    'aws configure get --profile dev aws_secret_access_key',
     'gcloud secrets versions access latest --secret=db-pass',
     'gcloud --project prod secrets versions access 3 --secret db-pass',
     'az keyvault secret show --vault-name prod --name db-pass --query value -o tsv',
