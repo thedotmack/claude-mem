@@ -46,6 +46,12 @@ describe('Roo Code MCP config', () => {
     expect(readFileSync(configPath, 'utf-8')).toBe(original);
     expect(existsSync(contextPath)).toBe(false);
 
+    // Rules the user added to the same file stay.
+    expect(run(`MCP_IDE_INSTALLERS['roo-code']()`)).toBe(0);
+    writeFileSync(contextPath, 'Use pnpm.\n\n' + readFileSync(contextPath, 'utf-8'));
+    expect(run('uninstallRooCodeMcpIntegration()')).toBe(0);
+    expect(readFileSync(contextPath, 'utf-8')).toBe('Use pnpm.\n');
+
     // Nothing left to remove.
     expect(run('uninstallRooCodeMcpIntegration()')).toBe(1);
   });

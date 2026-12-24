@@ -1,12 +1,12 @@
 
 import path from 'path';
 import { homedir } from 'os';
-import { existsSync, readFileSync, mkdirSync, unlinkSync, writeFileSync } from 'fs';
+import { existsSync, readFileSync, mkdirSync, writeFileSync } from 'fs';
 import { logger } from '../../utils/logger.js';
 import { getMcpServerAbsolutePath, getNodeAbsolutePath } from './install-paths.js';
 import { readJsonSafe } from '../../utils/json-utils.js';
 import { parseJsonWithBom, parseJsonc, stripUtf8Bom, writeJsonFileAtomic, writeTextFileAtomic } from '../../shared/atomic-json.js';
-import { injectContextIntoMarkdownFile } from '../../utils/context-injection.js';
+import { injectContextIntoMarkdownFile, removeContextFromMarkdownFile } from '../../utils/context-injection.js';
 
 export const PLACEHOLDER_CONTEXT = `# claude-mem: Cross-Session Memory
 
@@ -159,26 +159,21 @@ const ROO_CODE_CONFIG: McpInstallerConfig = {
 };
 
 /**
- * Remove claude-mem's MCP server and rules file from the `.roo` folder of the
- * current project, where the installer writes them. Returns 0 when either was
- * removed.
+ * Remove claude-mem's MCP server and rules from the `.roo` folder of the current
+ * project, where the installer writes them. Returns 0 when either was removed.
  */
 export function uninstallRooCodeMcpIntegration(): number {
   const { configPath, contextPath } = ROO_CODE_CONFIG;
-  let removed = false;
-  if (contextPath && existsSync(contextPath)) {
-    unlinkSync(contextPath);
-    console.log(`  Removed context file: ${contextPath}`);
-    removed = true;
-  }
   const config = readJsonSafe<Record<string, any>>(configPath, {});
-  if (config.mcpServers?.['claude-mem']) {
+  const registered = Boolean(config.mcpServers?.['claude-mem']);
+  if (registered) {
     delete config.mcpServers['claude-mem'];
     writeJsonFileAtomic(configPath, config);
     console.log(`  Removed claude-mem from the Roo Code MCP servers in: ${configPath}`);
-    removed = true;
   }
-  return removed ? 0 : 1;
+  const contextRemoved = removeContextFromMarkdownFile(contextPath!);
+  if (contextRemoved) console.log(`  Removed the claude-mem section from: ${contextPath}`);
+  return registered || contextRemoved ? 0 : 1;
 }
 
 const AIR_CONFIG: McpInstallerConfig = {
