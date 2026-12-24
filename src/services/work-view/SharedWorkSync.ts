@@ -111,6 +111,12 @@ export class SharedWorkSync {
     this.fileWatch.refresh();
     // Commit/file notifications and failure retries retain their own timers.
     // Bound the cost of unrelated SQLite commits invalidating the ledger cache.
+    // Why 30s: the adapter's skip check keys on PRAGMA data_version, which any
+    // commit changes, so on a busy database every sweep is a full pass. One pass
+    // was measured at over 5s on a ~5 GB / 145k-observation database (#7815),
+    // which pegged a core at the old 5s cadence. Every in-process change already
+    // wakes the reconciler above, so this only bounds how late an external
+    // writer's change can appear: at most 30s.
     const interval = this.options.intervalMs ?? 30_000;
     // Temporary compatibility sweep for external/Python writers with no
     // process-local commit event and for external pending-file recovery. The live path
