@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
+import { getWorkStateEntries } from '../../src/services/sqlite/work-state.js';
 
 describe('work-state read ordering', () => {
   it('orders native and synced writes using the current local device identity', () => {
@@ -15,6 +16,24 @@ describe('work-state read ordering', () => {
       }
       store.setLocalSyncDeviceId('device-z');
       expect(store.getWorkStateEntries(['app']).map(entry => entry.fields.label)).toEqual(['remote', 'native']);
+    } finally {
+      store.close();
+    }
+  });
+
+  it('sorts without a SQLite temp B-tree', () => {
+    const store = new SessionStore(':memory:');
+    const prepare = store.db.prepare;
+    const queries: string[] = [];
+    try {
+      store.db.prepare = ((...args: Parameters<typeof prepare>) => {
+        queries.push(args[0]);
+        return prepare.apply(store.db, args);
+      }) as typeof prepare;
+      getWorkStateEntries(store.db, ['app']);
+      expect(queries).toHaveLength(1);
+      const plan = store.db.query(`EXPLAIN QUERY PLAN ${queries[0]}`).all('app') as Array<{ detail: string }>;
+      expect(plan.map(row => row.detail)).not.toContain('USE TEMP B-TREE FOR ORDER BY');
     } finally {
       store.close();
     }

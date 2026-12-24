@@ -113,19 +113,42 @@ export function getWorkStateEntries(
   // together match isSharedWorkList's /^__my_work_v\d+:/ exactly: GLOB's '*'
   // alone would also hide an authored name such as '__my_work_v1draft:notes'.
   const statement = db.prepare(`
-    SELECT id, project, list_name, fields, created_at_epoch
+    SELECT id, project, list_name, fields, created_at_epoch, origin_device_id, origin_local_id
     FROM work_state_entries
     WHERE project COLLATE NOCASE IN (${placeholders})${listFilter}
       AND NOT (
         list_name GLOB '__my_work_v[0-9]*:*'
         AND substr(list_name, 12, instr(substr(list_name, 12), ':') - 1) NOT GLOB '*[^0-9]*'
       )
-    ORDER BY created_at_epoch, COALESCE(origin_device_id, ?), COALESCE(CAST(origin_local_id AS INTEGER), id)
   `);
   try {
-    const rows = statement.all(...projects, ...(listName === undefined ? [] : [listName]), localDeviceId) as Array<Omit<WorkStateEntry, 'fields'> & { fields: string }>;
-    return rows.map(row => ({ ...row, fields: JSON.parse(row.fields) as WorkStateFields }));
+    const rows = statement.all(...projects, ...(listName === undefined ? [] : [listName])) as Array<
+      Omit<WorkStateEntry, 'fields'> & { fields: string; origin_device_id: string | null; origin_local_id: string | null }
+    >;
+    // Sort outside SQLite: the ORDER BY has no matching index, so its temp
+    // B-tree spills on every SessionStart cache render (#7942). The keys are
+    // the same as the former ORDER BY: write clock, writing device (a native
+    // row sorts as this device), then that device's rowid.
+    rows.sort((left, right) => {
+      if (left.created_at_epoch !== right.created_at_epoch) return left.created_at_epoch - right.created_at_epoch;
+      const leftDevice = left.origin_device_id ?? localDeviceId;
+      const rightDevice = right.origin_device_id ?? localDeviceId;
+      const deviceOrder = Buffer.compare(Buffer.from(leftDevice), Buffer.from(rightDevice));
+      if (deviceOrder !== 0) return deviceOrder;
+      return sqliteInteger(left.origin_local_id, left.id) - sqliteInteger(right.origin_local_id, right.id);
+    });
+    return rows.map(({ origin_device_id: _device, origin_local_id: _localId, ...row }) => ({
+      ...row,
+      fields: JSON.parse(row.fields) as WorkStateFields,
+    }));
   } finally {
     statement.finalize();
   }
+}
+
+/** SQLite's CAST(value AS INTEGER) for the non-numeric values a pulled row could carry. */
+function sqliteInteger(value: string | null, fallback: number): number {
+  if (value === null) return fallback;
+  const parsed = Number.parseInt(value, 10);
+  return Number.isNaN(parsed) ? 0 : parsed;
 }
