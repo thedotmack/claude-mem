@@ -127,7 +127,49 @@ function matchAfterEscapedWhitespace<T extends RedactionPattern>(pattern: T): T 
 // backslash (an escaped `\n` or `\"` in JSON text) or a `<` (a marker).
 const COOKIE_VALUE_CHAR = String.raw`[^\\\n\r"'\`<]`;
 
+// Cookies given to curl as an option: `--cookie`, or `-b` alone or at the end of
+// combined flags (`-sSLb`). DevTools' "Copy as cURL" writes them this way. curl
+// reads a value without a `=` as a file name, so only `name=value` counts. `-b`
+// means other things to other programs, so it has to be in the curl command
+// itself: the search back goes over whole quoted strings and stops at an unquoted
+// `;`, `|`, `&` or line break. A line break after `\`, `^` (cmd) or a backtick
+// (PowerShell) continues the command. In JSON text a line break or tab is an
+// escaped pair such as `\t`.
+// curl takes what follows the first `b` as the value, so no `b` comes before it.
+const WHITESPACE_CHAR = String.raw`(?:\s|\\{1,3}[nrt])`;
+const FLAG_B = '-[A-Zac-z]{0,8}b';
+const OPTION_GAP = String.raw`(?:[ \t]|\\{1,3}t)`;
+const COMMAND_END = String.raw`(?:(?<![\\^])[;|&]|(?<![\\^\`](?:\\r|\r)?)(?:\\n|\n))`;
+// A `'` after a backslash is an escaped one (`'it'\''s'`, `$'it\'s'`), unless
+// whitespace follows: then it closes a string that ends in a backslash. Inside
+// `$'…'`, bash's string with escapes, one backslash always escapes it. Two are an
+// escaped backslash in a command but `\'` in JSON text (`$'users\\' choices'`), so
+// there it closes the string only when an option, a quote, a URL or one word and
+// then an option (`example.com -b`) follows.
+const ESCAPED_SINGLE_QUOTE = String.raw`(?<=\\)'(?!${WHITESPACE_CHAR})`;
+const SINGLE_QUOTE = String.raw`(?:(?<!\\)'|(?<=\\)'(?=${WHITESPACE_CHAR}))`;
+const NOT_FLAG_B = `(?!${WHITESPACE_CHAR}${FLAG_B})`;
+const ESCAPES_STRING_END = String.raw`(?<=\\\\)'(?=${WHITESPACE_CHAR}(?:[-\\$'"]|https?:|[^\s'"\\]+${WHITESPACE_CHAR}-))`;
+const ESCAPES_STRING = String.raw`\$'(?:${NOT_FLAG_B}(?:[^']|(?<=\\)(?!${ESCAPES_STRING_END})'))*(?:(?<!\\)'|${ESCAPES_STRING_END})`;
+const QUOTED_WORD = String.raw`(?:${ESCAPES_STRING}|(?<!\$)${SINGLE_QUOTE}(?:${NOT_FLAG_B}(?:[^']|${ESCAPED_SINGLE_QUOTE}))*${SINGLE_QUOTE}|"(?:${NOT_FLAG_B}[^"])*")`;
+const CURL_WORDS = String.raw`(?:${NOT_FLAG_B}(?!${COMMAND_END})(?:[^'"]|${ESCAPED_SINGLE_QUOTE}|${QUOTED_WORD}))*`;
+// The search back passes at most 2 earlier `-b` options: a real command has one, or
+// one for a cookie file and one for a cookie. Without a limit, text that repeats
+// `-b a=b` is read again from the start for each one; with it, the slowest 1 MB
+// input found takes about 1.5 s in JavaScriptCore, the engine Bun uses. That engine
+// also gives up on a search back over more than about 65 KB of one command.
+const CURL_COOKIE_FLAG = String.raw`\b[Cc][Uu][Rr][Ll]\b${CURL_WORDS}(?:${WHITESPACE_CHAR}(?=${FLAG_B})${CURL_WORDS}){0,2}${WHITESPACE_CHAR}${FLAG_B}${OPTION_GAP}{0,8}`;
+const COOKIE_LONG_OPTION = String.raw`--cookie(?:=|${OPTION_GAP}{1,8})`;
+const COOKIE_OPTION = `(?:${CURL_COOKIE_FLAG}|${COOKIE_LONG_OPTION})`;
+// Each alternative starts with a short check, so the search back runs only right
+// after an option.
+const CURL_COOKIE_REGEX = new RegExp([
+  String.raw`(?<=["'])(?=[^\s=;"'\\<]+=)(?<=${COOKIE_OPTION}[$^]?\\{0,3}["'])${COOKIE_VALUE_CHAR}{4,}`,
+  String.raw`(?<=${FLAG_B}${OPTION_GAP}{0,8}|${COOKIE_LONG_OPTION})(?=[^\s=;"'\\<$^])(?<=${COOKIE_OPTION})(?=[^\s=;"'\\<$^]+=)[^\\\s"'\`<]{4,}`,
+].join('|'), 'g');
+
 const PREFILTER_COOKIE = /cookie/i;
+const PREFILTER_CURL_COOKIE = /curl|--cookie/i;
 const PREFILTER_AWS_SECRET = /aws_secret_access_key|secretaccesskey/i;
 const PREFILTER_AWS_SESSION = /aws_session_token|sessiontoken/i;
 const PREFILTER_GITHUB_PAT = /gh[oprsu]_|github_pat_/;
@@ -145,6 +187,7 @@ const PREFILTER_BASIC = /basic/i;
 // running the regex.
 const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   cookie_header: (t) => PREFILTER_COOKIE.test(t),
+  curl_cookie: (t) => PREFILTER_CURL_COOKIE.test(t),
   url_credentials: (t) => t.includes('://') && t.includes('@'),
   aws_access_key: (t) => t.includes('AKIA') || t.includes('ASIA'),
   aws_secret_key: (t) => PREFILTER_AWS_SECRET.test(t),
@@ -215,6 +258,8 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // the whole header value goes before a vendor pattern can split it with its
   // marker and leave a later cookie in the same header readable.
   { name: 'cookie_header',   regex: new RegExp(`(?<=(?:\\b(?:set-)?cookie)${OPTIONAL_QUOTE}${BOUNDED_SPACE}[=:]${BOUNDED_SPACE}(?:\\[${BOUNDED_SPACE})?${OPTIONAL_QUOTE})(?![ \\t])${COOKIE_VALUE_CHAR}{4,}`, 'gi') },
+  // Its own pattern because `-b` is case-sensitive: curl's `-B` is `--use-ascii`.
+  { name: 'curl_cookie',     regex: CURL_COOKIE_REGEX },
   // The password in a URL's userinfo: `postgres://app:hunter2@db/prod`,
   // `redis://:hunter2@cache:6379/0`, `https://user:pass@host/repo.git` (what
   // `git remote -v` and a DATABASE_URL print). Only the password is replaced,
