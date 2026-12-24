@@ -497,6 +497,7 @@ describe('npx claude-mem teambrain status, share, backfill, leave, start', () =>
     expect(output).toContain('owner · sharing proj-a · 3 of 10 seats');
     expect(output).toContain('(this install)');
     expect(output).toContain('Cloud sync: current');
+    expect(output).toContain('Hooks:');
     expect(server.requestsTo('/api/teambrain/cli/status')).toHaveLength(1);
     expect(server.requestsTo('/api/sync/status')).toHaveLength(1);
   }, 30_000);
@@ -550,7 +551,9 @@ describe('npx claude-mem teambrain status, share, backfill, leave, start', () =>
     expect(exitCode).toBe(0);
     expect(output).toContain('not joined on this install');
     expect(output).toContain('npx claude-mem teambrain start');
-    expect(server.requests).toHaveLength(0);
+    expect(output).toContain('Hooks:');
+    expect(server.requestsTo('/api/teambrain/cli/status')).toHaveLength(0);
+    expect(server.requestsTo('/api/sync/status')).toHaveLength(0);
   }, 30_000);
 
   it('share --share-all still works without the worker for someone who already shares', async () => {

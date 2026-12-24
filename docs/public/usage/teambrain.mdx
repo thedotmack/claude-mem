@@ -31,6 +31,13 @@ a machine with no browser, the command asks the same questions in the terminal.
 The command keeps your observer and provider settings. It does not switch an
 install that already syncs as a different account.
 
+Join, share and backfill also need this computer's plugin, worker and hook
+launcher to match. Session start refreshes a stale launcher on Claude Code,
+Codex, T3 Code and the other hosts that run `claude-mem hook`. If status says
+the hooks do not match, run `npx claude-mem install` and start a new session
+before sharing. Teammates should each run `npx claude-mem teambrain status`
+and confirm the printed hook stack matches.
+
 Return to the local viewer, choose **TeamBrain**, and refresh the connection.
 The membership summary shows your team and current sharing choice. An empty
 project selection means no projects; it is different from sharing all projects.
@@ -126,6 +133,10 @@ npx claude-mem teambrain status
 npx claude-mem teambrain share
 npx claude-mem teambrain share --share web,api --apps linear,slack
 ```
+
+`teambrain status` prints the plugin version, worker version and launcher
+protocol this computer is using. TeamBrain sharing stays local until that
+stack matches.
 
 To copy observations you already share from before you joined into the team
 feed, choose how many days back to go (1 to 90):

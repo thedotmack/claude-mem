@@ -311,6 +311,34 @@ describe.skipIf(process.platform === 'win32')('npx doctor hook launcher', () => 
     expect(result.detail).toContain(`protocol ${LAUNCHER_PROTOCOL}`);
   });
 
+  it('compares the launcher with the installed plugin protocol, not a newer CLI', () => {
+    executable(join(launcherDir, 'claude-mem'), '8');
+    const result = hookLauncherCheck(
+      host(launcherDir),
+      runningCli,
+      undefined,
+      null,
+      () => 'compiled',
+      8,
+    );
+    expect(result.status).toBe('ok');
+    expect(result.detail).toContain('protocol 8');
+  });
+
+  it('warns when the launcher is older than the installed plugin protocol', () => {
+    executable(join(launcherDir, 'claude-mem'), '8');
+    const result = hookLauncherCheck(
+      host(launcherDir),
+      runningCli,
+      undefined,
+      null,
+      () => 'compiled',
+      9,
+    );
+    expect(result.status).toBe('warn');
+    expect(result.detail).toContain('speaks protocol 8, expected 9');
+  });
+
   it('still fails when another claude-mem that is not the launcher comes first', () => {
     const otherDir = join(root, 'other');
     mkdirSync(otherDir);
