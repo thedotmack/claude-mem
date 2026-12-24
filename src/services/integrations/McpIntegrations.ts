@@ -270,13 +270,29 @@ export function uninstallWarpMcpIntegration(): number {
   return registered || contextRemoved ? 0 : 1;
 }
 
-/** Goose reads config.yaml from %APPDATA%\Block\goose\config on Windows and ~/.config/goose on macOS and Linux (crates/goose/src/config/paths.rs). */
+/**
+ * Goose reads config.yaml from %APPDATA%\Block\goose\config on Windows and
+ * $XDG_CONFIG_HOME/goose, else ~/.config/goose, on macOS and Linux. An absolute
+ * GOOSE_PATH_ROOT moves it to <root>/config on every OS. Goose ignores a
+ * relative value of either variable (crates/goose/src/config/paths.rs).
+ */
 export function getGooseConfigPath(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): string {
+  const { join } = platform === 'win32' ? path.win32 : path.posix;
+  // Rust's Path::is_absolute, which Goose uses, needs a drive or UNC prefix on Windows; Node also accepts a bare `\goose`.
+  const isAbsolute = platform === 'win32'
+    ? (value: string) => /^(?:[a-z]:[\\/]|[\\/]{2})/i.test(value)
+    : path.posix.isAbsolute;
+  if (env.GOOSE_PATH_ROOT && isAbsolute(env.GOOSE_PATH_ROOT)) {
+    return join(env.GOOSE_PATH_ROOT, 'config', 'config.yaml');
+  }
   if (platform === 'win32') {
     const appData = env.APPDATA || path.join(homedir(), 'AppData', 'Roaming');
     return path.win32.join(appData, 'Block', 'goose', 'config', 'config.yaml');
   }
-  return path.join(homedir(), '.config', 'goose', 'config.yaml');
+  const configHome = env.XDG_CONFIG_HOME && isAbsolute(env.XDG_CONFIG_HOME)
+    ? env.XDG_CONFIG_HOME
+    : path.join(homedir(), '.config');
+  return path.join(configHome, 'goose', 'config.yaml');
 }
 
 function buildGooseClaudeMemExtensionLines(mcpServerPath: string, indent: string): string[] {

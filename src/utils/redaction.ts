@@ -163,7 +163,7 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   huggingface_token: (t) => t.includes('hf_'),
   planetscale_token: (t) => t.includes('pscale_'),
   npm_token: (t) => t.includes('npm_'),
-  docker_pat: (t) => t.includes('dckr_pat_'),
+  docker_pat: (t) => t.includes('dckr_'),
   linear_key: (t) => t.includes('lin_api_'),
   notion_token: (t) => t.includes('ntn_') || t.includes('secret_'),
   sendgrid_key: (t) => t.includes('SG.'),
@@ -277,8 +277,8 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // add dot-separated segments), CI/CD job tokens (`glcbt-`), trigger tokens
   // (`glptt-`) and the other prefixes https://docs.gitlab.com/security/tokens/
   // lists, Hugging Face user access tokens (`hf_` + 34 chars),
-  // npm access tokens (`npm_` + 36 chars) and Docker Hub personal access tokens
-  // (`dckr_pat_` + 27 chars): credentials printed in config files, CLI commands
+  // npm access tokens (`npm_` + 36 chars) and Docker Hub personal and organization
+  // access tokens (`dckr_pat_` and `dckr_oat_` + 27 chars): credentials printed in config files, CLI commands
   // (`glab`, `huggingface-cli`, `npm`, `docker login`), and env dumps.
   { name: 'gitlab_token',    regex: /\bgl(?:pat|dt|rtr?|cbt|jsrt|ptt|ft|imt|agent|wt|soat|ffct|hcat|oas)-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*(?!\w)/g },
   { name: 'huggingface_token', regex: /\bhf_[A-Za-z0-9]{30,}\b/g },
@@ -288,7 +288,7 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // wants its password joined to `-p`, where there is no word boundary.
   { name: 'planetscale_token', regex: /(?<=\b|-p)pscale_(?:tkn|oauth|pw)_[A-Za-z0-9_.=-]{32,}(?!\w)/g },
   { name: 'npm_token',       regex: /\bnpm_[A-Za-z0-9]{36}\b/g },
-  { name: 'docker_pat',     regex: /\bdckr_pat_[A-Za-z0-9_-]{27,}(?!\w)/g },
+  { name: 'docker_pat',     regex: /\bdckr_[po]at_[A-Za-z0-9_-]{27,}(?!\w)/g },
   // Linear personal API keys (`lin_api_` + 40 alphanumerics) and Notion
   // integration tokens (`ntn_` + 46 alphanumerics, and the older `secret_` +
   // 43): what `LINEAR_API_KEY=…` / `NOTION_TOKEN=…` lines, MCP server configs
