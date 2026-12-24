@@ -63,7 +63,8 @@ export type SetupInstallerStage = (typeof SETUP_INSTALLER_STAGES)[number];
  * On The Go checkout (funnel Phase 8). The page asks (`requested`, counted so a second ask reopens the checkout);
  * the installer runs the existing pairing checkout and reports `waiting`, then `paid` or `failed`.
  */
-export type SetupCheckoutState = 'requested' | 'waiting' | 'paid' | 'failed';
+export const SETUP_REPORTED_CHECKOUT_STATES = ['waiting', 'paid', 'failed'] as const;
+export type SetupCheckoutState = 'requested' | (typeof SETUP_REPORTED_CHECKOUT_STATES)[number];
 
 /**
  * The device code cmem.ai issues with a pairing: XXXX-XXXX from ABCDEFGHJKMNPQRSTVWXYZ23456789. One definition for
@@ -89,6 +90,20 @@ export type SetupStatus = 'pending' | 'complete';
  * `checking` is entered only when the transcript scan reports it.
  */
 export type SetupScanPhase = 'idle' | 'reading' | 'checking' | 'saving' | 'organizing' | 'awaiting-consent' | 'uploading' | 'done' | 'failed';
+
+/** One entry per phase, so a new phase fails the typecheck here until someone decides whether the scan works in it. */
+const SETUP_SCAN_WORKING: Record<SetupScanPhase, boolean> = {
+  idle: false, reading: true, checking: true, saving: true, organizing: true, 'awaiting-consent': false, uploading: true, done: false, failed: false,
+};
+
+/**
+ * The rule the worker asks: whether the scan is doing work in `phase`. Awaiting the upload answer is not work: the
+ * scan waits for the person. The setup page asks a different question (setup-flow.ts scanRunning): it also waits
+ * through `idle`, because it is about to start the scan.
+ */
+export function setupScanWorking(phase: SetupScanPhase): boolean {
+  return SETUP_SCAN_WORKING[phase];
+}
 
 /**
  * The history upload (services/setup/history-import.ts, the only writer):
