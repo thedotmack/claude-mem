@@ -501,6 +501,23 @@ export function hasCursorIntegration(target: CursorInstallTarget): boolean {
   return Boolean(mcpConfig?.mcpServers?.['claude-mem']);
 }
 
+/** Full uninstall: the context rule of every checkout that registered project recall. Returns how many were cleaned. */
+export function removeCursorProjectRules(): number {
+  let removed = 0;
+  for (const [projectName, { workspacePath }] of Object.entries(readCursorRegistry())) {
+    const rule = cursorContextFile(workspacePath);
+    try {
+      if (existsSync(rule)) unlinkSync(rule);
+      unregisterCursorProject(projectName);
+      removed++;
+    } catch (error) {
+      // One checkout failing must not stop the others.
+      console.warn(`  Could not remove ${rule}:`, error instanceof Error ? error.message : String(error));
+    }
+  }
+  return removed;
+}
+
 export function uninstallCursorHooks(target: CursorInstallTarget): number {
   console.log(`\nUninstalling Claude-Mem Cursor hooks (${target} level)...\n`);
 
