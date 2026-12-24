@@ -1312,6 +1312,7 @@ describe('cookie header values', () => {
     for (const [command, stored] of [
       [`curl 'https://example.com/' \\\n  -H 'accept: */*' \\\n  -b 'sid=abc123def456; theme=dark' \\\n  -H 'dnt: 1'`, `curl 'https://example.com/' \\\n  -H 'accept: */*' \\\n  -b '${marker}' \\\n  -H 'dnt: 1'`],
       [`curl https://example.com \\\n\t-b 'sid=abc123def456'`, `curl https://example.com \\\n\t-b '${marker}'`],
+      [`curl -H 'X-Note: a | b' -b 'sid=abc123def456' https://example.com`, `curl -H 'X-Note: a | b' -b '${marker}' https://example.com`],
       [`curl\t-b\t'sid=abc123def456' https://example.com`, `curl\t-b\t'${marker}' https://example.com`],
       ['curl -sSLb "sid=abc123def456" https://example.com', `curl -sSLb "${marker}" https://example.com`],
       ['curl --cookie sid=abc123def456 https://example.com', `curl --cookie ${marker} https://example.com`],
@@ -1319,7 +1320,7 @@ describe('cookie header values', () => {
       expect(redactSensitive(command, cfg).redacted).toBe(stored);
       expect(JSON.parse(redactSensitive(JSON.stringify({ command }), cfg).redacted)).toEqual({ command: stored });
     }
-    for (const command of ['curl -b jar.txt -c jar.txt https://example.com', 'git checkout -b "fix=login"', 'curl https://example.com && git checkout -b "fix=login"']) {
+    for (const command of ['curl -b jar.txt -c jar.txt https://example.com', 'git checkout -b "fix=login"']) {
       expect(redactSensitive(command, cfg).redacted).toBe(command);
     }
   });

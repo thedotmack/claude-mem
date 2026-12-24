@@ -287,7 +287,7 @@ function webhookHost(host) {
 const SECRET_PATTERNS = [
   /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/g, // PEM key blocks, incl. PGP's PRIVATE KEY BLOCK armor
   /(?<=\\[nrt]|\b)(?:Bearer|Basic|Token)[ \t]+[A-Za-z0-9._~+/=-]{16,512}(?!\w)/gi, // auth scheme credentials
-  /(?<=(?:--cookie(?:=|(?:[ \t]|\\{1,3}t){1,8})|(?:\s|\\{1,3}[nrt])-[a-z]{0,8}b(?:[ \t]|\\{1,3}t){0,8})[$^]?\\{0,3}["'])(?=[^\s=;"'\\<]+=)(?<=--cookie[^-]{1,16}|\bcurl\b(?:(?!\s(?:&&|\|\|?)\s)[\s\S]){0,2000})[^\\\n\r"'`<]{4,}|(?<=(?:--cookie(?:=|(?:[ \t]|\\{1,3}t){1,8})|(?:\s|\\{1,3}[nrt])-[a-z]{0,8}b(?:[ \t]|\\{1,3}t){0,8}))(?=[^\s=;"'\\<$^]+=)(?<=--cookie[^-]{1,16}|\bcurl\b(?:(?!\s(?:&&|\|\|?)\s)[\s\S]){0,2000})[^\\\s"'`<]{4,}/gi, // cookies passed to curl with -b/--cookie
+  /(?<=(?:--cookie(?:=|(?:[ \t]|\\{1,3}t){1,8})|(?:\s|\\{1,3}[nrt])-[a-z]{0,8}b(?:[ \t]|\\{1,3}t){0,8})[$^]?\\{0,3}["'])(?=[^\s=;"'\\<]+=)(?<=--cookie[^-]{1,16}|\bcurl\b[\s\S]{0,2000})[^\\\n\r"'`<]{4,}|(?<=(?:--cookie(?:=|(?:[ \t]|\\{1,3}t){1,8})|(?:\s|\\{1,3}[nrt])-[a-z]{0,8}b(?:[ \t]|\\{1,3}t){0,8}))(?=[^\s=;"'\\<$^]+=)(?<=--cookie[^-]{1,16}|\bcurl\b[\s\S]{0,2000})[^\\\s"'`<]{4,}/gi, // cookies passed to curl with -b/--cookie
   /(?<=\\[nrt]|\b)eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, // JWTs
   /(?<=\\[nrt]|\b)sk-(?:ant-)?[A-Za-z0-9_-]{16,}\b/g,                           // OpenAI/Anthropic-style keys
   /(?<=\\[nrt]|\b)(?:[sprk]k_(?:live|test)_[A-Za-z0-9]{10,}|whsec_[A-Za-z0-9]{32,})\b/g, // Stripe-style keys and webhook signing secrets

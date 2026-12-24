@@ -123,10 +123,10 @@ const COOKIE_VALUE_CHAR = String.raw`[^\\\n\r"'\`<]`;
 // them this way. curl reads a value without a `=` as a file name, so only
 // `name=value` counts. `-b` means other things to other programs, so it needs
 // `curl` before it; the search back is capped and runs last to keep it cheap. It
-// stops at `&&`, `||` and `|`, but not at `;`, which headers contain. In JSON text
+// doesn't stop at `|` or `;`, which quoted headers can contain. In JSON text
 // a line break or tab is an escaped pair such as `\t`.
 const COOKIE_OPTION = String.raw`(?:--cookie(?:=|(?:[ \t]|\\{1,3}t){1,8})|(?:\s|\\{1,3}[nrt])-[a-z]{0,8}b(?:[ \t]|\\{1,3}t){0,8})`;
-const COOKIE_OPTION_OWNER = String.raw`(?<=--cookie[^-]{1,16}|\bcurl\b(?:(?!\s(?:&&|\|\|?)\s)[\s\S]){0,2000})`;
+const COOKIE_OPTION_OWNER = String.raw`(?<=--cookie[^-]{1,16}|\bcurl\b[\s\S]{0,2000})`;
 const COOKIE_OPTION_VALUE = [
   String.raw`(?<=${COOKIE_OPTION}[$^]?\\{0,3}["'])(?=[^\s=;"'\\<]+=)${COOKIE_OPTION_OWNER}${COOKIE_VALUE_CHAR}{4,}`,
   String.raw`(?<=${COOKIE_OPTION})(?=[^\s=;"'\\<$^]+=)${COOKIE_OPTION_OWNER}[^\\\s"'\`<]{4,}`,
