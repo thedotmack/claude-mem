@@ -529,11 +529,19 @@ export async function buildIsolatedEnvWithFreshOAuth(
      * run, so a "Not logged in" reply can be explained per session.
      */
     onUnusableLogin?: (reason: string) => void;
+    /**
+     * Called when no token is injected and the CLI is left to its own login: the
+     * stored one is close to expiry (#6650), or the one read has already lapsed.
+     * The expiry is not secret, normally stays the same while one login lapses,
+     * and is rewritten by every sign-in and refresh, so a caller can tell a
+     * replaced login from the one it tried.
+     */
+    onCliRefresh?: (expiresAt: number | undefined) => void;
     /** Per-session observer account; see IsolatedEnvOptions.sessionConfigDir. */
     sessionConfigDir?: string | null;
   } = {},
 ): Promise<Record<string, string>> {
-  const { standIn, onUnusableLogin, sessionConfigDir } = options;
+  const { standIn, onUnusableLogin, onCliRefresh, sessionConfigDir } = options;
   const hasSessionConfigDir = Object.prototype.hasOwnProperty.call(options, 'sessionConfigDir');
   const isolatedEnv = buildIsolatedEnv(
     includeCredentials,
@@ -663,6 +671,7 @@ export async function buildIsolatedEnvWithFreshOAuth(
           expiresAt: result.expiresAt,
         });
         clearStaleMarker();
+        onCliRefresh?.(result.expiresAt);
         break;
       }
       if (result.source !== 'env-fallback' && isNearExpiry(result.expiresAt)) {
@@ -711,6 +720,7 @@ export async function buildIsolatedEnvWithFreshOAuth(
   if (result.kind === 'present') return isolatedEnv;
   if (result.kind === 'expired' && result.loginEnded === undefined) {
     if (result.keychainLookupFailed) onUnusableLogin?.(result.reason);
+    else onCliRefresh?.(result.expiresAt);
     return isolatedEnv;
   }
   if (hasExplicitCredentials) return restoreExplicitCredentials(result.kind === 'absent' ? 'token absent' : 'login ended');
