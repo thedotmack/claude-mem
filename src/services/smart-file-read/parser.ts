@@ -2329,6 +2329,16 @@ function moveLocalFunctionsLast(symbols: CodeSymbol[], ranges: Map<CodeSymbol, R
   symbols.push(...detach(symbols));
 }
 
+/** An `@overload` only declares types: the function under the same name is the one to read. */
+function moveOverloadsLast(symbols: CodeSymbol[], ranges: Map<CodeSymbol, RawCapture>, lines: string[]): void {
+  const isOverload = (sym: CodeSymbol): boolean => {
+    const range = ranges.get(sym);
+    return !!range && /^(?:@.*\s+)*?@(?:\w+\.)*overload\s/.test(captureLines(lines, range).join("\n"));
+  };
+  symbols.sort((a, b) => Number(isOverload(a)) - Number(isOverload(b)));
+  for (const sym of symbols) if (sym.children) moveOverloadsLast(sym.children, ranges, lines);
+}
+
 /** Haskell writes one operator as `<>` between operands and `(<>)` elsewhere. */
 function bareHaskellOperators(name: string): string {
   return name.replace(/\(\s*([^\w\s()]+)\s*\)/g, "$1");
@@ -2343,6 +2353,7 @@ export function unfoldSymbol(content: string, filePath: string, symbolName: stri
     file.symbols.sort((a, b) => Number(a.kind === "method") - Number(b.kind === "method"));
   }
   moveLocalFunctionsLast(file.symbols, ranges);
+  if (file.language === "python") moveOverloadsLast(file.symbols, ranges, content.split("\n"));
 
   const findSymbol = (symbols: CodeSymbol[], qualified: boolean, parent?: string, shortAlias: boolean | "object" = false, scopePath?: string): CodeSymbol | null => {
     for (const sym of symbols) {
