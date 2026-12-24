@@ -4,6 +4,7 @@ import { unfoldSymbol } from '../../../src/services/smart-file-read/parser.js';
 
 const sources: Record<string, string> = {
   'store.rs': 'impl Store {\n    fn fetch(&self) {}\n}\nimpl api::Remote {\n    fn sync(&self) {}\n}\n',
+  'stack.rs': 'impl<T> Stack<T> {\n    fn len(&self) -> u8 { 1 }\n}\n',
   'shop.php': '<?php\nclass Shop {\n  static function boot() {}\n}\n',
   'cache.rb': 'module App\n  class Cache\n    def reset; end\n  end\nend\n',
   'cart.cpp': 'struct Cart {\n  int total() { return 1; }\n};\n',
@@ -11,6 +12,7 @@ const sources: Record<string, string> = {
 const cases: Array<[file: string, query: string, symbol: string]> = [
   ['store.rs', 'Store::fetch', 'Store.fetch'],
   ['store.rs', 'api::Remote::sync', 'api::Remote.sync'],
+  ['stack.rs', 'Stack::len', 'Stack.len'],
   ['shop.php', 'Shop::boot', 'Shop.boot'],
   ['cache.rb', 'App::Cache', 'App.Cache'],
   ['cart.cpp', 'Cart::total', 'Cart.total'],
