@@ -1272,6 +1272,10 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
     const receiver = match.captures.find(c => c.tag === "receiver");
     let receiverText = receiver && captureLines(lines, receiver).join(" ").trim();
     if (language === "go" && receiverText) receiverText = receiverText.replace(/^\*\s*/, "");
+    // `Stack[T].Len` and `Stack<T>.len` can also be asked for as `Stack.Len`.
+    let shortName: string | undefined;
+    if (language === "go" && receiverText?.includes("[")) shortName = `${receiverText.replace(/\[[\s\S]*$/, "")}.${name}`;
+    if (kindCapture.tag === "impl_def" && language === "rust" && /^[\w:]+</.test(name)) shortName = name.slice(0, name.indexOf("<"));
     if (receiverText) name = `${receiverText}.${name}`;
 
     let signature: string;
@@ -1373,6 +1377,7 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
 
     const sym: CodeSymbol = {
       name,
+      ...(shortName && { shortName }),
       kind,
       signature,
       // A Python docstring goes first, so that it is the summary line: the
