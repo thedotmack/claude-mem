@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { zstdCompressSync, zstdDecompressSync } from 'node:zlib';
-import { scanZstdFramesInFile, decompressZstdFrame } from '../../src/services/transcripts/zstd-frames.js';
+import { scanZstdFramesInFile, scanZstdFramesInFileAsync, decompressZstdFrame } from '../../src/services/transcripts/zstd-frames.js';
 
 // RFC 8878 section 3.1.2: a skippable frame is a magic in 0x184D2A50-0x184D2A5F,
 // a 4-byte little-endian frame size, then that many bytes of user data. It
@@ -71,5 +71,18 @@ it('still rejects a magic that is neither a data frame nor skippable', () => {
     const file = join(root, 'session.jsonl.zstd');
     writeFileSync(file, bogus);
     expect(() => scanZstdFramesInFile(file, 0, bogus.length)).toThrow('invalid Zstandard frame magic');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+it('clamps stale end offsets to actual file size when scanning truncated skippable frames', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'cmem-zstd-skippable-stale-end-'));
+  try {
+    const headerOnly = Buffer.alloc(8);
+    headerOnly.writeUInt32LE(0x184d2a50, 0);
+    headerOnly.writeUInt32LE(4096, 4);
+    const file = join(root, 'session.jsonl.zstd');
+    writeFileSync(file, headerOnly);
+    expect(scanZstdFramesInFile(file, 0, 4104)).toEqual({ frames: [], tornStart: 0 });
+    expect(await scanZstdFramesInFileAsync(file, 0, 4104)).toEqual({ frames: [], tornStart: 0 });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
