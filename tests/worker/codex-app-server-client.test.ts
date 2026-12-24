@@ -1102,13 +1102,16 @@ for (const stop of ['abort', 'timeout'] as const) {
     const receipts: unknown[] = [];
     try {
       const turn = client.runTurn({ codexPath: fake.executable, model: '', reasoningEffort: null,
-        prompt: 'Summarize.', timeoutMs: 1000, signal: controller.signal,
+        // Abort must win, so its limit leaves room for a cold first launch of the fake.
+        prompt: 'Summarize.', timeoutMs: stop === 'abort' ? 4000 : 1000, signal: controller.signal,
         onUsage: usage => receipts.push(usage) })
         .then(value => ({ value, error: null }), error => ({ value: null, error }));
       if (stop === 'abort') {
         const deadline = Date.now() + 5000;
-        while (!readTrace(fake.trace).some(entry => entry.method === 'turn/start')) {
-          if (Date.now() > deadline) throw new Error('fake turn did not start');
+        // The fake traces turn/start before it replies. Aborting before the client
+        // has read the reply takes the no-turn-id path, which sends no interrupt.
+        while (!(client as any).activeTurn?.turnId) {
+          if (Date.now() > deadline) throw new Error('client did not receive the turn id');
           await Bun.sleep(10);
         }
         controller.abort();
