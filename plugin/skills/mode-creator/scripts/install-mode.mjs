@@ -16,6 +16,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { settingsTarget } from './settings-target.mjs';
 
 const MODE_ID_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*(?:--[a-z0-9]+(?:-[a-z0-9]+)*)?$/;
 // Bundled security types use underscores (security_alert and security_note).
@@ -99,9 +100,8 @@ function resolveDataDir() {
   const defaultDir = path.join(homedir(), '.claude-mem');
   const defaultSettings = path.join(defaultDir, 'settings.json');
   if (!existsSync(defaultSettings)) return defaultDir;
-  const parsed = readJson(defaultSettings, 'claude-mem settings');
-  const flat = parsed.env && typeof parsed.env === 'object' ? parsed.env : parsed;
-  return flat.CLAUDE_MEM_DATA_DIR ? expandHome(flat.CLAUDE_MEM_DATA_DIR) : defaultDir;
+  const settings = settingsTarget(readJson(defaultSettings, 'claude-mem settings'));
+  return settings.CLAUDE_MEM_DATA_DIR ? expandHome(settings.CLAUDE_MEM_DATA_DIR) : defaultDir;
 }
 
 function deepMerge(base, override) {
@@ -269,22 +269,22 @@ if (existsSync(destinationPath)) {
 }
 atomicWriteJson(destinationPath, draft);
 
-let settings = {};
+let settingsDocument = {};
 let settingsBackup = null;
 if (existsSync(settingsPath)) {
-  const parsed = readJson(settingsPath, 'claude-mem settings');
-  settings = parsed.env && typeof parsed.env === 'object' ? parsed.env : parsed;
+  settingsDocument = readJson(settingsPath, 'claude-mem settings');
   settingsBackup = `${settingsPath}.backup-${backupStamp}`;
   copyFileSync(settingsPath, settingsBackup);
   chmodSync(settingsBackup, 0o600);
 }
+const settings = settingsTarget(settingsDocument);
 if (!args['no-activate'] && !projectFile) settings.CLAUDE_MEM_MODE = modeId;
 if (telegramTypes.length > 0 || telegramConcepts.length > 0) {
   settings.CLAUDE_MEM_TELEGRAM_ENABLED = 'true';
   settings.CLAUDE_MEM_TELEGRAM_TRIGGER_TYPES = mergeCsv(settings.CLAUDE_MEM_TELEGRAM_TRIGGER_TYPES, telegramTypes);
   settings.CLAUDE_MEM_TELEGRAM_TRIGGER_CONCEPTS = mergeCsv(settings.CLAUDE_MEM_TELEGRAM_TRIGGER_CONCEPTS, telegramConcepts);
 }
-atomicWriteJson(settingsPath, settings);
+atomicWriteJson(settingsPath, settingsDocument);
 
 let projectBackup = null;
 if (projectFile && !args['no-activate']) {
