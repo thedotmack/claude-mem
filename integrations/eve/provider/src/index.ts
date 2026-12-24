@@ -350,8 +350,8 @@ const SECRET_PATTERNS: RegExp[] = [
   /(?<=\\[nrt]|\b)glpat-[A-Za-z0-9_-]{20,}\b/g,                                 // GitLab PATs
   /(?<=\\[nrt]|\b)(?:xox[abeprs]|xapp)-[A-Za-z0-9-]{10,}(?!\w)/g,              // Slack tokens, incl. refresh (xoxe-) and app-level (xapp-)
   /(?<=\\[nrt]|\b)(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA|ANVA|AIPA)[0-9A-Z]{16}\b/g, // AWS access key ids
-  /(?<=(?:aws_secret_access_key|SecretAccessKey)(?:\\{0,3}["'])?(?:\s{0,8}[=:,]\s{0,8}|(?:[ \t]|\\{1,3}t){1,8})(?:\\{0,3}["'])?)[A-Za-z0-9/+=]{40}/gi, // AWS secret access keys
-  /(?<=(?:aws_session_token|SessionToken)(?:\\{0,3}["'])?(?:\s{0,8}[=:,]\s{0,8}|(?:[ \t]|\\{1,3}t){1,8})(?:\\{0,3}["'])?)[A-Za-z0-9/+=]{100,}/gi, // AWS session tokens
+  /(?<=(?:aws_secret_access_key|SecretAccessKey)(?:\\{0,3}["'])?(?:\s{0,8}[=:,]\s{0,8}|(?:[ \t]|\\{1,3}t){1,8})(?:\\{0,3}["'])?)[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=._-])/gi, // AWS secret access keys
+  /(?<=(?:aws_session_token|SessionToken)(?:\\{0,3}["'])?(?:\s{0,8}[=:,]\s{0,8}|(?:[ \t]|\\{1,3}t){1,8})(?:\\{0,3}["'])?)[A-Za-z0-9/+=]{100,}(?![A-Za-z0-9/+=._-])/gi, // AWS session tokens
   /(?<=\\[nrt]|\b)AIza[0-9A-Za-z_-]{35}\b/g,                                    // Google API keys
   /(?<=\\[nrt]|\b)npm_[A-Za-z0-9]{36}\b/g,                                      // npm tokens
   /(?<=\\[nrt]|\b)nvapi-[A-Za-z0-9_-]{32,}(?!\w)/g,                             // NVIDIA NIM keys

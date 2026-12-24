@@ -590,6 +590,17 @@ text after`;
     }
   });
 
+  it('keeps a path or name typed after an AWS key name', () => {
+    for (const command of [
+      'grep -rn aws_secret_access_key src/services/worker/agents/providers/foo.ts',
+      'grep -rn aws_session_token src/services/worker/agents/providers/session-token-refresh-handler/refresh-the-cached-credentials.ts',
+      'rg SecretAccessKey packages/infrastructure-deployment/templates/stack-outputs.yaml',
+    ]) {
+      expect(redactSensitive(command, cfg).redacted).toBe(command);
+      expect(JSON.parse(redactSensitive(JSON.stringify({ command }), cfg).redacted)).toEqual({ command });
+    }
+  });
+
   it('redacts aws_secret_key under the lowercase key of the AWS credentials file', () => {
     const credentials = '[default]\naws_access_key_id = AKIAIOSFODNN7EXAMPLE\naws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\n';
     const result = redactSensitive(credentials, cfg);
