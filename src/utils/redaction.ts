@@ -138,7 +138,11 @@ const COOKIE_VALUE_CHAR = String.raw`[^\\\n\r"'\`<]`;
 // curl takes what follows the first `b` as the value, so no `b` comes before it.
 const WHITESPACE_CHAR = String.raw`(?:\s|\\{1,3}[nrt])`;
 const FLAG_B = '-[A-Zac-z]{0,8}b';
-const OPTION_GAP = String.raw`(?:[ \t]|\\{1,3}t)`;
+// A continued line: `\` in sh, `^` in cmd or a backtick in PowerShell before the line break.
+const LINE_CONTINUATION = String.raw`(?:\\{1,2}|[\^\`])(?:\r?\n|(?:\\r)?\\n)`;
+const OPTION_GAP = String.raw`(?:[ \t]|\\{1,3}t|${LINE_CONTINUATION})`;
+// The quote that closes a quoted path to curl (`"/usr/bin/curl" -b …`).
+const CURL_PATH_END = String.raw`(?:(?<=[\\/].{4})(?:\.[Ee][Xx][Ee])?\\{0,3}["'](?=${WHITESPACE_CHAR}))?`;
 const COMMAND_END = String.raw`(?:(?<![\\^])[;|&]|(?<![\\^\`](?:\\r|\r)?)(?:\\n|\n))`;
 // A `'` after a backslash is an escaped one (`'it'\''s'`, `$'it\'s'`), unless
 // whitespace follows: then it closes a string that ends in a backslash. Inside
@@ -156,16 +160,19 @@ const CURL_WORDS = String.raw`(?:${NOT_FLAG_B}(?!${COMMAND_END})(?:[^'"]|${ESCAP
 // The search back passes at most 2 earlier `-b` options: a real command has one, or
 // one for a cookie file and one for a cookie. Without a limit, text that repeats
 // `-b a=b` is read again from the start for each one; with it, the slowest 1 MB
-// input found takes about 1.5 s in JavaScriptCore, the engine Bun uses. That engine
+// input found takes about 1.7 s in JavaScriptCore, the engine Bun uses. That engine
 // also gives up on a search back over more than about 65 KB of one command.
-const CURL_COOKIE_FLAG = String.raw`\b[Cc][Uu][Rr][Ll]\b${CURL_WORDS}(?:${WHITESPACE_CHAR}(?=${FLAG_B})${CURL_WORDS}){0,2}${WHITESPACE_CHAR}${FLAG_B}${OPTION_GAP}{0,8}`;
+const CURL_COOKIE_FLAG = String.raw`\b[Cc][Uu][Rr][Ll]\b${CURL_PATH_END}${CURL_WORDS}(?:${WHITESPACE_CHAR}(?=${FLAG_B})${CURL_WORDS}){0,2}${WHITESPACE_CHAR}${FLAG_B}${OPTION_GAP}{0,8}`;
 const COOKIE_LONG_OPTION = String.raw`--cookie(?:=|${OPTION_GAP}{1,8})`;
 const COOKIE_OPTION = `(?:${CURL_COOKIE_FLAG}|${COOKIE_LONG_OPTION})`;
+// An unquoted value ends where the command does. cmd passes `;` on to curl, so a `;`
+// with another `name=` right after it still belongs to the value.
+const UNQUOTED_COOKIE_CHAR = String.raw`(?:[^\\\s"'\`<;&|]|(?<=\^)[;&|]|;(?=[^\s=;&|"'\\<]+=))`;
 // Each alternative starts with a short check, so the search back runs only right
 // after an option.
 const CURL_COOKIE_REGEX = new RegExp([
   String.raw`(?<=["'])(?=[^\s=;"'\\<]+=)(?<=${COOKIE_OPTION}[$^]?\\{0,3}["'])${COOKIE_VALUE_CHAR}{4,}`,
-  String.raw`(?<=${FLAG_B}${OPTION_GAP}{0,8}|${COOKIE_LONG_OPTION})(?=[^\s=;"'\\<$^])(?<=${COOKIE_OPTION})(?=[^\s=;"'\\<$^]+=)[^\\\s"'\`<]{4,}`,
+  String.raw`(?<=${FLAG_B}${OPTION_GAP}{0,8}|${COOKIE_LONG_OPTION})(?=[^\s=;"'\\<$^])(?<=${COOKIE_OPTION})(?=[^\s=;"'\\<$^]+=)${UNQUOTED_COOKIE_CHAR}{4,}`,
 ].join('|'), 'g');
 
 const PREFILTER_COOKIE = /cookie/i;

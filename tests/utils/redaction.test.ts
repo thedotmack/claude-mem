@@ -1466,6 +1466,22 @@ describe('cookie header values', () => {
     }
   });
 
+  it('redacts curl cookies after a quoted path or a continued line, and keeps the command after an unquoted one', () => {
+    const marker = "<redacted type='curl_cookie'/>";
+    for (const [command, stored] of [
+      ['"/usr/bin/curl" -b "sid=abc123def456" https://example.com', `"/usr/bin/curl" -b "${marker}" https://example.com`],
+      [`& 'C:\\tools\\curl.exe' -b 'sid=abc123def456'`, `& 'C:\\tools\\curl.exe' -b '${marker}'`],
+      [`curl -b \\\n  'sid=abc123def456' https://example.com`, `curl -b \\\n  '${marker}' https://example.com`],
+      ['curl --cookie \\\r\n  sid=abc123def456 https://example.com', `curl --cookie \\\r\n  ${marker} https://example.com`],
+      ['curl -b sid=abc123def456;echo build=ok', `curl -b ${marker};echo build=ok`],
+      ['curl -b sid=abc123def456&&echo build=ok', `curl -b ${marker}&&echo build=ok`],
+      ['curl.exe -b sid=abc123def456;csrf=def456abc789 https://example.com', `curl.exe -b ${marker} https://example.com`],
+    ]) {
+      expect(redactSensitive(command, cfg).redacted).toBe(stored);
+      expect(JSON.parse(redactSensitive(JSON.stringify({ command }), cfg).redacted)).toEqual({ command: stored });
+    }
+  });
+
   it('looks for curl cookies in time that grows with the text, not faster', () => {
     const time = (size: number): number => Math.min(...[1, 2, 3].map(() => {
       const started = performance.now();
