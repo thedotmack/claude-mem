@@ -1519,7 +1519,7 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
     const signatureRange = ranges.get(signature)!;
     const owner = containing(signatureRange);
     const implementation = symbols.find(candidate => candidate.kind === "function"
-      && candidate.name === signature.name
+      && (candidate.name === signature.name || `(${candidate.name})` === signature.name)
       && haskellDefaults.some(capture => {
         const range = ranges.get(candidate)!;
         return capture.startRow === range.startRow && capture.startCol === range.startCol
@@ -1528,6 +1528,8 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
       && containing(ranges.get(candidate)!, candidate) === owner);
     if (implementation) {
       const implementationRange = ranges.get(implementation)!;
+      // The type names an operator `(<+>)`, its default just `<+>`.
+      implementation.name = signature.name;
       implementation.signature = signature.signature;
       implementation.jsdoc = signature.jsdoc ?? implementation.jsdoc;
       duplicateAliases.add(signature);

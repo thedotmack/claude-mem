@@ -11,3 +11,11 @@ test('Haskell bindings without arguments and infix operators are part of the out
   expect(unfoldSymbol(source, 'Main.hs', 'main')).toContain('print answer');
   expect(unfoldSymbol(source, 'Main.hs', '<+>')).toContain('x <+> y = x');
 }, 120000);
+
+test('an operator of a typeclass is one method with its type and its default', () => {
+  const source = 'class Join a where\n  (<+>) :: a -> a -> a\n  x <+> y = x\n';
+  const [owner] = parseFile(source, 'Join.hs').symbols;
+  expect(owner.children?.map(symbol => symbol.name)).toEqual(['(<+>)']);
+  expect(owner.children?.[0].signature).toBe('(<+>) :: a -> a -> a');
+  expect(unfoldSymbol(source, 'Join.hs', 'Join.(<+>)')).toContain('x <+> y = x');
+}, 120000);
