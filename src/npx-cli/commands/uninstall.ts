@@ -403,13 +403,13 @@ export function preservedDataDirectoryHint(
  */
 export async function removeCursorIntegration(): Promise<number> {
   const { hasCursorIntegration, removeCursorProjectRules, uninstallCursorHooks } = await import('../../services/integrations/CursorHooksInstaller.js');
-  const removedRules = removeCursorProjectRules();
-  if (removedRules > 0) console.log(`  Removed Cursor project recall from ${removedRules} checkout(s)`);
+  const { removed, failed } = removeCursorProjectRules();
+  if (removed > 0) console.log(`  Removed Cursor project recall from ${removed} checkout(s)`);
   if (!hasCursorIntegration('user')) {
     console.log('  Cursor hooks + MCP not installed; nothing to remove.');
-    return 0;
+    return failed > 0 ? 1 : 0;
   }
-  return uninstallCursorHooks('user');
+  return uninstallCursorHooks('user') || (failed > 0 ? 1 : 0);
 }
 
 export async function runUninstallCommand(): Promise<void> {

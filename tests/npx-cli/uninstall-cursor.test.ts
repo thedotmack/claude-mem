@@ -113,7 +113,7 @@ describe('uninstall: Cursor hooks + MCP', () => {
     expect(JSON.parse(readFileSync(path.join(userCursorDir, 'mcp.json'), 'utf-8'))).toEqual(JSON.parse(userMcpJson));
   });
 
-  it('removes the project rule of every registered checkout, and keeps the user\'s rules', () => {
+  it('removes the project rule of every registered checkout, past one that fails, and keeps the user\'s rules', () => {
     const rules = ['one', 'two'].map((name) => path.join(tmp, name, '.cursor', 'rules'));
     for (const dir of rules) {
       mkdirSync(dir, { recursive: true });
@@ -121,11 +121,12 @@ describe('uninstall: Cursor hooks + MCP', () => {
     }
 
     expect(run(`
+      cursor.registerCursorProject('broken', null);
       cursor.registerCursorProject('deleted', ${JSON.stringify(path.join(tmp, 'deleted'))});
       cursor.registerCursorProject('one', ${JSON.stringify(path.join(tmp, 'one'))});
       cursor.registerCursorProject('two', ${JSON.stringify(path.join(tmp, 'two'))});
-      return [await uninstall.removeCursorIntegration(), cursor.readCursorRegistry()];
-    `)).toEqual([0, {}]);
+      return [await uninstall.removeCursorIntegration(), Object.keys(cursor.readCursorRegistry())];
+    `)).toEqual([1, ['broken']]);
 
     for (const dir of rules) expect(readdirSync(dir)).toEqual(['team.mdc']);
   });

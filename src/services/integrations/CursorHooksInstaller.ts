@@ -1,7 +1,7 @@
 
 import path from 'path';
 import { homedir } from 'os';
-import { existsSync, lstatSync, readFileSync, unlinkSync, mkdirSync, statSync } from 'fs';
+import { existsSync, lstatSync, readFileSync, rmSync, unlinkSync, mkdirSync, statSync } from 'fs';
 import { logger } from '../../utils/logger.js';
 import { readJsonSafe } from '../../utils/json-utils.js';
 import { parseJsonWithBom, writeJsonFileAtomic, writeTextFileAtomic } from '../../shared/atomic-json.js';
@@ -501,21 +501,22 @@ export function hasCursorIntegration(target: CursorInstallTarget): boolean {
   return Boolean(mcpConfig?.mcpServers?.['claude-mem']);
 }
 
-/** Full uninstall: the context rule of every checkout that registered project recall. Returns how many were cleaned. */
-export function removeCursorProjectRules(): number {
+/** Full uninstall: the context rule of every checkout that registered project recall. A checkout that fails stays registered. */
+export function removeCursorProjectRules(): { removed: number; failed: number } {
   let removed = 0;
-  for (const [projectName, { workspacePath }] of Object.entries(readCursorRegistry())) {
-    const rule = cursorContextFile(workspacePath);
+  let failed = 0;
+  for (const [projectName, project] of Object.entries(readCursorRegistry())) {
     try {
-      if (existsSync(rule)) unlinkSync(rule);
+      rmSync(cursorContextFile(project.workspacePath), { force: true });
       unregisterCursorProject(projectName);
       removed++;
     } catch (error) {
       // One checkout failing must not stop the others.
-      console.warn(`  Could not remove ${rule}:`, error instanceof Error ? error.message : String(error));
+      failed++;
+      console.warn(`  Could not remove the Cursor rule for ${projectName}:`, error instanceof Error ? error.message : String(error));
     }
   }
-  return removed;
+  return { removed, failed };
 }
 
 export function uninstallCursorHooks(target: CursorInstallTarget): number {
