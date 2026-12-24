@@ -187,6 +187,22 @@ export function buildHindsightItem(record: HindsightObservationRecord, sourceId:
   };
 }
 
+/**
+ * The reason in an error response. Hindsight's validation errors carry a list in
+ * `detail`. Only each entry's place and message are kept: its `input` is the
+ * memory content we sent, which must not reach the logs.
+ */
+function hindsightErrorDetail(body: unknown): string | undefined {
+  const { detail, message, error } = (body ?? {}) as Record<string, unknown>;
+  if (Array.isArray(detail)) {
+    return detail
+      .filter(entry => typeof entry?.msg === 'string')
+      .map(entry => Array.isArray(entry.loc) ? `${entry.loc.join('.')}: ${entry.msg}` : entry.msg)
+      .join('; ');
+  }
+  return [detail, message, error].find(value => typeof value === 'string');
+}
+
 function isRetryableStatus(status: number): boolean {
   // Each retain retry keeps the original async operation identity.
   return status === 409 || status === 429 || status >= 500;
@@ -387,9 +403,9 @@ export class HindsightExporter {
     });
     if (response.ok) return await response.json().catch(() => ({}));
 
-    const errorBody = await response.json().catch(() => ({})) as { detail?: string; message?: string; error?: string };
+    const errorBody: unknown = await response.json().catch(() => ({}));
     const retryAfterMs = response.status === 429 ? parseRetryAfterMs(response.headers.get('retry-after')) : undefined;
-    throw new HindsightHttpError(response.status, errorBody.detail ?? errorBody.message ?? errorBody.error, retryAfterMs);
+    throw new HindsightHttpError(response.status, hindsightErrorDetail(errorBody), retryAfterMs);
   }
 }
 
