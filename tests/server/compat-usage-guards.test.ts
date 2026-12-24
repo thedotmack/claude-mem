@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, setSystemTime } from 'bun:test';
 import type pg from 'pg';
 import { Server } from '../../src/services/server/Server.js';
 import { ServerV1PostgresRoutes } from '../../src/server/routes/v1/ServerV1PostgresRoutes.js';
@@ -73,6 +73,7 @@ describe('compat routes share configured server admission guards', () => {
   });
 
   afterEach(async () => {
+    setSystemTime();
     await server.close();
     try { await pool.query(`DROP SCHEMA IF EXISTS ${quoteIdentifier(schema)} CASCADE`); }
     finally {
@@ -117,6 +118,8 @@ describe('compat routes share configured server admission guards', () => {
   });
 
   it('uses one per-key rate bucket across canonical and compatibility routes', async () => {
+    // The limit counts per clock minute, so a minute that ends between the requests starts a new count.
+    setSystemTime(new Date(Math.floor(Date.now() / 60_000) * 60_000 + 30_000));
     expect((await post('/v1/events', {})).status).toBe(400);
     expect((await post(paths[0], {})).status).toBe(400);
     const response = await post(paths[1], summary);
