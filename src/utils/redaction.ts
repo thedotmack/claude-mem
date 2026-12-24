@@ -185,6 +185,7 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   grafana_token: (t) => t.includes('glsa_') || t.includes('glc_'),
   postman_key: (t) => t.includes('PMAK-'),
   new_relic_key: (t) => t.includes('NRAK-'),
+  figma_token: (t) => t.includes('figd_'),
   pulumi_token: (t) => t.includes('pul-'),
   doppler_token: (t) => t.includes('dp.'),
   heroku_key: (t) => t.includes('HRKU-AA'),
@@ -369,6 +370,10 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // New Relic user API keys (`NRAK-` + 27 characters), which `newrelic profile
   // add --apiKey …` and `curl -H 'Api-Key: …'` commands print.
   { name: 'new_relic_key', regex: /\bNRAK-[A-Za-z0-9]{27}(?!\w)/g },
+  // Figma personal access tokens (`figd_` + 40 or more chars), which
+  // FIGMA_API_KEY lines, Figma MCP server configs and `X-Figma-Token`
+  // headers print.
+  { name: 'figma_token', regex: /\bfigd_[A-Za-z0-9_-]{40,}(?!\w)/g },
   // Pulumi access tokens (`pul-` + 40 hex), which PULUMI_ACCESS_TOKEN lines,
   // `pulumi login` output and CI configs print. Doppler tokens, which
   // DOPPLER_TOKEN lines and `doppler configure` dumps print, in the formats

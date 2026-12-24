@@ -368,6 +368,7 @@ describe('redactSensitive built-in patterns', () => {
   const GRAFANA_SA_BODY = 'aBcDeFgHiJkLmNoP' + 'qRsTuVwXyZ012345';
   const GRAFANA_SA_CHECK = '0a1b' + '2c3d';
   const GRAFANA_CLOUD_BODY = 'eyJvIjoiMTIzNDU2IiwibiI6InN0YWNr' + 'LWRlcGxveSIsImsiOiJhQmNEZUZnSGlK' + 'a0xtTm9QcVJzVHUifQ==';
+  const FIGMA_BODY = 'aBcDeFgHiJkLmNoPqRsT' + 'uVwXyZ0123456789_-aB';
   const POSTMAN_ID = '0123456789abcdef' + '01234567';
   const POSTMAN_SECRET = '0123456789abcdef0' + '123456789abcdef01';
   it.each([
@@ -375,6 +376,7 @@ describe('redactSensitive built-in patterns', () => {
     ['grafana_token', 'curl -H "Authorization: Bearer ' + 'gl' + 'sa_' + GRAFANA_SA_BODY + '_' + GRAFANA_SA_CHECK + '" tail', GRAFANA_SA_BODY],
     ['grafana_token', 'GRAFANA_CLOUD_TOKEN=' + 'gl' + 'c_' + GRAFANA_CLOUD_BODY + ' tail', GRAFANA_CLOUD_BODY],
     ['postman_key', 'POSTMAN_API_KEY=' + 'PM' + 'AK-' + POSTMAN_ID + '-' + POSTMAN_SECRET + ' tail', POSTMAN_SECRET],
+    ['figma_token', 'curl -H "X-Figma-Token: ' + 'fig' + 'd_' + FIGMA_BODY + '" tail', FIGMA_BODY],
     ['postman_key', '{"apiKey": "' + 'PM' + 'AK-' + POSTMAN_ID + '-' + POSTMAN_SECRET + '"} tail', POSTMAN_SECRET],
   ])('redacts a %s in %s', (name, input, body) => {
     const result = redactSensitive(input, cfg);
@@ -1518,6 +1520,7 @@ describe('prefilter parity with unconditional pattern execution', () => {
     { name: 'grafana_token', input: 'glsa_' + 'a'.repeat(32) + '_1234abcd glc_' + 'A'.repeat(40) },
     { name: 'postman_key', input: 'PMAK-' + 'a'.repeat(24) + '-' + 'b'.repeat(34) },
     { name: 'new_relic_key', input: 'NRAK-' + 'A'.repeat(27) },
+    { name: 'figma_token', input: 'figd_' + 'a'.repeat(40) },
     { name: 'pulumi_token', input: 'pul-' + 'a'.repeat(40) },
     { name: 'doppler_token', input: 'dp.pt.' + 'a'.repeat(43) },
     { name: 'heroku_key', input: 'HRKU-AA' + 'a'.repeat(58) },

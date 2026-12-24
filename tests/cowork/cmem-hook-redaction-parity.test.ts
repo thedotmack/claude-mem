@@ -79,6 +79,7 @@ const SAMPLES: Record<string, Sample[]> = {
   grafana_token: [{ text: 'glsa_' + rep('G', 32) + '_' + rep('a', 8) }, { text: 'glc_' + rep('Q', 40) + '==' }],
   postman_key: [{ text: 'PMAK-' + rep('b', 24) + '-' + rep('c', 34) }],
   new_relic_key: [{ text: 'NRAK-' + rep('N', 27) }],
+  figma_token: [{ text: 'figd_' + rep('f', 40) }],
   pulumi_token: [{ text: 'pul-' + rep('d', 40) }],
   doppler_token: [{ text: 'dp.pt.' + rep('D', 43) }, { text: 'dp.st.dev.' + rep('E', 43) }],
   heroku_key: [{ text: 'HRKU-AA' + rep('h', 58) }],
