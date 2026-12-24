@@ -122,6 +122,7 @@ const PREFILTER_COOKIE = /cookie/i;
 const PREFILTER_AWS_SECRET = /aws_secret_access_key|secretaccesskey/i;
 const PREFILTER_AWS_SESSION = /aws_session_token|sessiontoken/i;
 const PREFILTER_GITHUB_PAT = /gh[oprsu]_|github_pat_/;
+const PREFILTER_GITLAB = /gl(?:pat|dt|rtr?|cbt|jsrt|ptt|ft|imt|agent|wt|soat|ffct|hcat|oas)-/;
 const PREFILTER_SLACK_WEBHOOK = /hooks\.slack\.com/i;
 const PREFILTER_DISCORD_WEBHOOK = /discord(?:app)?\.com/i;
 const PREFILTER_GENERIC_PASSWORD = /passw|_pwd/i;
@@ -148,7 +149,7 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   stripe_key: (t) => t.includes('_live_') || t.includes('_test_') || t.includes('whsec_'),
   google_api_key: (t) => t.includes('AIza'),
   google_oauth_token: (t) => t.includes('ya29.'),
-  gitlab_token: (t) => t.includes('glpat-') || t.includes('gldt-') || t.includes('glrt-'),
+  gitlab_token: (t) => PREFILTER_GITLAB.test(t),
   huggingface_token: (t) => t.includes('hf_'),
   npm_token: (t) => t.includes('npm_'),
   docker_pat: (t) => t.includes('dckr_pat_'),
@@ -250,11 +251,13 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   { name: 'google_oauth_token', regex: /\bya29\.(?:c\.)?[0-9A-Za-z_-]{20,}(?!\w)/g },
   // GitLab personal/project/group access tokens (`glpat-`), deploy tokens (`gldt-`),
   // and runner authentication tokens (`glrt-` + 20 chars; newer routable tokens
-  // add dot-separated segments), Hugging Face user access tokens (`hf_` + 34 chars),
+  // add dot-separated segments), CI/CD job tokens (`glcbt-`), trigger tokens
+  // (`glptt-`) and the other prefixes https://docs.gitlab.com/security/tokens/
+  // lists, Hugging Face user access tokens (`hf_` + 34 chars),
   // npm access tokens (`npm_` + 36 chars) and Docker Hub personal access tokens
   // (`dckr_pat_` + 27 chars): credentials printed in config files, CLI commands
   // (`glab`, `huggingface-cli`, `npm`, `docker login`), and env dumps.
-  { name: 'gitlab_token',    regex: /\bgl(?:pat|dt|rt)-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*(?!\w)/g },
+  { name: 'gitlab_token',    regex: /\bgl(?:pat|dt|rtr?|cbt|jsrt|ptt|ft|imt|agent|wt|soat|ffct|hcat|oas)-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*(?!\w)/g },
   { name: 'huggingface_token', regex: /\bhf_[A-Za-z0-9]{30,}\b/g },
   { name: 'npm_token',       regex: /\bnpm_[A-Za-z0-9]{36}\b/g },
   { name: 'docker_pat',     regex: /\bdckr_pat_[A-Za-z0-9_-]{27,}(?!\w)/g },
