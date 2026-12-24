@@ -42,3 +42,15 @@ for (const { file, source, names, signature, body } of cases) {
     expect(unfoldSymbol(source, file, names[0])).toContain(body);
   }, 120000);
 }
+
+test('a Python lambda in parentheses is part of the outline', () => {
+  const source = 'add = (lambda a, b: a + b)\nmul = (\n    lambda a, b: a * b\n)';
+  expect(parseFile(source, 'wrapped.py').symbols.map(symbol => symbol.name)).toEqual(['add', 'mul']);
+  expect(unfoldSymbol(source, 'wrapped.py', 'mul')).toContain('a * b\n)');
+}, 120000);
+
+test('a PHP function variable unfolds with its semicolon', () => {
+  const source = '<?php\n$add = function () {\n    return 1;\n};\n$twice = fn ($a) => $a * 2;';
+  expect(unfoldSymbol(source, 'end.php', '$add')).toEndWith('\n};');
+  expect(unfoldSymbol(source, 'end.php', '$twice')).toEndWith('$a * 2;');
+}, 120000);

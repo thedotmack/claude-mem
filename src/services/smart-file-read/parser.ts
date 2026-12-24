@@ -247,7 +247,7 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (decorated_definition (decorator (identifier) @python_property_factory) definition: (function_definition) @python_accessor_definition)
 (decorated_definition (decorator (attribute attribute: (identifier) @python_property_accessor)) definition: (function_definition) @python_accessor_definition)
 (function_definition name: (identifier) @name type_parameters: (_)? @sig_end parameters: (_) @sig_end return_type: (_)? @sig_end body: (block) @body) @func
-(module (expression_statement (assignment left: (identifier) @name right: (lambda "lambda" @sig_end parameters: (_)? @sig_end)) @const_func))
+(module (expression_statement (assignment left: (identifier) @name right: [(lambda "lambda" @sig_end parameters: (_)? @sig_end) (parenthesized_expression (lambda "lambda" @sig_end parameters: (_)? @sig_end))]) @const_func))
 (class_definition name: (identifier) @name type_parameters: (_)? @sig_end superclasses: (_)? @sig_end body: (block) @body) @cls
 (type_alias_statement left: (type [(identifier) @name (generic_type . (identifier) @name)])) @tdef
 (block . (expression_statement [(string) @python_docstring (concatenated_string (string) @python_docstring)])) @python_docstring_body
@@ -397,6 +397,7 @@ ${C_NESTED_TYPEDEFS_QUERY}
   php: `
 (function_definition name: (name) @name body: (_) @signature_body) @func @native_signature
 (program (expression_statement (assignment_expression left: (variable_name) @name right: [(anonymous_function body: (_) @signature_body) (arrow_function body: (_) @signature_body)]) @const_func @native_signature))
+(program (expression_statement (assignment_expression right: [(anonymous_function) (arrow_function)]) @unfold_inner) @unfold_outer)
 (class_declaration name: (name) @name) @cls
 (interface_declaration name: (name) @name) @iface
 (trait_declaration name: (name) @name) @trait_def
