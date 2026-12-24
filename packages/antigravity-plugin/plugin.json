@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "cmem",
   "displayName": "CMEM — Persistent Agent Memory",
-  "version": "17.19.0",
+  "version": "17.20.1",
   "description": "Automatic cross-session and cross-agent memory by CMEM / Claude-Mem across Antigravity, Claude Code, Codex, and Cursor.",
   "logo": "assets/logo.svg",
   "author": {
