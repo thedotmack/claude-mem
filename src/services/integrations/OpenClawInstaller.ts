@@ -178,11 +178,13 @@ function registerPluginInOpenClawConfig(
   writeOpenClawConfig(config);
 }
 
-function unregisterPluginFromOpenClawConfig(): void {
+/** Returns whether claude-mem was in the config. If not, the file isn't rewritten: that would drop its JSON5 comments. */
+function unregisterPluginFromOpenClawConfig(): boolean {
   const configFilePath = getOpenClawConfigFilePath();
-  if (!existsSync(configFilePath)) return;
+  if (!existsSync(configFilePath)) return false;
 
   const config = readOpenClawConfig();
+  if (!config.plugins?.entries?.['claude-mem'] && config.plugins?.slots?.memory !== 'claude-mem') return false;
   const previousMemorySlot = config.plugins?.entries?.['claude-mem']?.config?.previousMemorySlot;
 
   if (config.plugins?.entries?.['claude-mem']) {
@@ -198,6 +200,7 @@ function unregisterPluginFromOpenClawConfig(): void {
   }
 
   writeOpenClawConfig(config);
+  return true;
 }
 
 export function installOpenClawPlugin(): number {
@@ -285,8 +288,7 @@ export function uninstallOpenClawPlugin(): number {
   }
 
   try {
-    unregisterPluginFromOpenClawConfig();
-    console.log(`  Unregistered from openclaw.json`);
+    if (unregisterPluginFromOpenClawConfig()) console.log(`  Unregistered from openclaw.json`);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.error(`  Failed to update openclaw.json: ${message}`);

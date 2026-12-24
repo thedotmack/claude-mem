@@ -59,7 +59,7 @@ function isRootPath(folderPath: string, pathApi: typeof path.posix): boolean {
   return pathApi.dirname(resolved) === resolved;
 }
 
-function isContextFilename(basename: string, caseInsensitive: boolean): boolean {
+export function isContextFilename(basename: string, caseInsensitive: boolean): boolean {
   if (caseInsensitive) {
     const lower = basename.toLowerCase();
     return lower === CLAUDE_MD_FILENAME.toLowerCase() || lower === CLAUDE_LOCAL_MD_FILENAME.toLowerCase();

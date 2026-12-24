@@ -168,6 +168,19 @@ class ChromeLookup(unittest.TestCase):
         path, msg, exes, _ = self.mac(chrome="no-such-browser-xyz")
         self.assertEqual((path, exes), (None, [])); self.assertIn("PDF skipped", msg)
 
+    def test_pdf_refreshes_stale_print_html_but_keeps_a_newer_explicit_render(self):
+        src = Path(self.tmp, "report.print.html")
+        report = Path(self.tmp, "report.json")
+        shutil.copyfile(FIXTURES[0], report)
+        os.utime(src, (1000000000, 1000000000))
+        self.mac()
+        self.assertEqual(src.read_text(encoding="utf-8"), render.page(load(report), print_mode=True))
+
+        src.write_text("<p>custom print view</p>", encoding="utf-8")
+        os.utime(report, (1000000000, 1000000000))
+        self.mac()
+        self.assertEqual(src.read_text(encoding="utf-8"), "<p>custom print view</p>")
+
     def test_chrome_gets_a_file_uri(self):
         path, msg, _, fake = self.mac()
         self.assertEqual(msg, f"pdf: {path}")

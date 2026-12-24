@@ -150,10 +150,16 @@ function relevance(row: MemoryIndexRow, words: string[]): { score: number; exact
   }
   return { score: exact + prefixes, exact };
 }
+/** Count the query terms this row can contribute to detail selection. */
+export function memoryDetailScore(row: MemoryIndexRow, query: string): number {
+  const candidate = indexRows([row], 1)[0];
+  if (!candidate || candidate.kind === "prompt") return 0;
+  return relevance(candidate, terms(query)).score;
+}
+
 /** Whether title ranking can select this row for a detail fetch. */
 export function isMemoryDetailCandidate(row: MemoryIndexRow, query: string): boolean {
-  const candidate = indexRows([row], 1)[0];
-  return candidate !== undefined && candidate.kind !== "prompt" && relevance(candidate, terms(query)).score > 0;
+  return memoryDetailScore(row, query) > 0;
 }
 
 function ranked(rows: MemoryIndexRow[], query: string, maximum: number): MemoryIndexRow[] {
