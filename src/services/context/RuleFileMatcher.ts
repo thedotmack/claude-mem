@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { UNSEGMENTED_SCRIPT } from '../../shared/search-terms.js';
 
 // Match one path segment at a time. No filesystem traversal or user-generated regex.
 // '*' and '?' stay inside a segment. Only a whole '**' can span directories.
@@ -46,6 +47,10 @@ const pathChar = /[^\s`"'“”‘’<>()[\]{},;，。；、：！？]/u;
 const routeName = /[\p{L}\p{M}\p{N}_.-]+/u.source;
 const group = String.raw`\(${routeName}\)(?=[/\\])`;
 const param = String.raw`\[(?:\[${routeName}\]|${routeName})\](?=[/\\]|\.[\p{L}\p{N}_])`;
+// Scripts written without spaces, and Korean particles, run straight on from a path: `src/a.tsとsrc/b.tsを`.
+// A run right after a slash starts a real name (`src/ui/日本card.tsx`), so a path is never split there.
+const unspacedRun = new RegExp(`(?<![/\\\\]|${UNSEGMENTED_SCRIPT.source})${UNSEGMENTED_SCRIPT.source}+`, 'u');
+const unspacedTail = new RegExp(`(?<=\\w)${UNSEGMENTED_SCRIPT.source}+$`, 'u');
 const promptTokens = new RegExp(`${quotedPath.source}|(?:${pathChar.source}|${group}|${param})+`, 'gu');
 
 // Blank out Markdown emphasis: `**src/a.ts**`, `*Change src/a.ts* please`. As in
@@ -114,6 +119,10 @@ export function ruleFiles(prompt: string, options: RuleFileContext): string[] {
       // e.g. “修改src/ui/card.ts并测试” without spaces around the path.
       const embedded = /^\p{Script=Han}+([\w./\\-]+)\p{Script=Han}*$/u.exec(word)?.[1];
       if (embedded?.includes('.')) add(embedded);
+      if (!UNSEGMENTED_SCRIPT.test(word)) continue;
+      add(word.replace(unspacedTail, ''));
+      // A piece that starts with an extension is the end of a name such as `カード.ts`.
+      for (const piece of word.split(unspacedRun)) if (/^(?!\.\w).*[^/\\]\.\w/.test(piece)) add(piece);
     }
   }
   return [...files];
