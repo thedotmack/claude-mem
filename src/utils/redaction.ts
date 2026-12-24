@@ -169,6 +169,7 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   sentry_token: (t) => t.includes('sntry'),
   grafana_token: (t) => t.includes('glsa_') || t.includes('glc_'),
   postman_key: (t) => t.includes('PMAK-'),
+  new_relic_key: (t) => t.includes('NRAK-'),
   pulumi_token: (t) => t.includes('pul-'),
   doppler_token: (t) => t.includes('dp.pt.'),
   heroku_key: (t) => t.includes('HRKU-AA'),
@@ -320,6 +321,9 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // POSTMAN_API_KEY lines and `newman` / `postman` CLI commands print.
   { name: 'grafana_token',   regex: /\b(?:glsa_[A-Za-z0-9]{32}_[A-Fa-f0-9]{8}(?!\w)|glc_[A-Za-z0-9+\/]{32,400}={0,2}(?![\w+\/=]))/g },
   { name: 'postman_key',     regex: /\bPMAK-[a-f0-9]{24}-[a-f0-9]{34}(?!\w)/g },
+  // New Relic user API keys (`NRAK-` + 27 characters), which `newrelic profile
+  // add --apiKey …` and `curl -H 'Api-Key: …'` commands print.
+  { name: 'new_relic_key', regex: /\bNRAK-[A-Za-z0-9]{27}(?!\w)/g },
   // Pulumi access tokens (`pul-` + 40 hex), which PULUMI_ACCESS_TOKEN lines,
   // `pulumi login` output and CI configs print. Doppler personal tokens
   // (`dp.pt.` + 43 alphanumerics), which DOPPLER_TOKEN lines and
