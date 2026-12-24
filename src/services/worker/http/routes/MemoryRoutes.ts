@@ -13,11 +13,6 @@ import { USER_SETTINGS_PATH } from '../../../../shared/paths.js';
 import { isForeignLoopbackBrowserWrite } from './SettingsRoutes.js';
 import { jsonTextBytes, noteTextMaxBytes, PROJECT_MAX_UTF8_BYTES } from '../../../../shared/setup-note-limits.js';
 import type { MemorySaveRefusalReason } from '../../../../shared/memory-save-refusal.js';
-import type { ContextCacheService } from '../../ContextCacheService.js';
-
-export type MemoryRoutesContextCache =
-  | Pick<ContextCacheService, 'flushPendingRenders'>
-  | (() => Pick<ContextCacheService, 'flushPendingRenders'> | null | undefined);
 
 const saveMemorySchema = z.object({
   text: z.string().trim().min(1),
@@ -30,8 +25,7 @@ const saveMemorySchema = z.object({
 export class MemoryRoutes extends BaseRouteHandler {
   constructor(
     private dbManager: DatabaseManager,
-    private defaultProject: string,
-    private contextCache?: MemoryRoutesContextCache,
+    private defaultProject: string
   ) {
     super();
   }
@@ -109,16 +103,7 @@ export class MemoryRoutes extends BaseRouteHandler {
         return;
       }
     }
-    const result = saveMemory(this.dbManager, this.defaultProject, {
-      ...input,
-      ...(checkout ? { cwd: checkout } : {}),
-    });
-    if (!result.duplicate) {
-      const cache = typeof this.contextCache === 'function' ? this.contextCache() : this.contextCache;
-      if (cache) {
-        await cache.flushPendingRenders();
-      }
-    }
+    const result = saveMemory(this.dbManager, this.defaultProject, input);
     logger.debug('HTTP', 'Explicit memory request completed', { id: result.id });
     res.json(result);
   });

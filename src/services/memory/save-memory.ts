@@ -15,7 +15,6 @@ export interface SaveMemoryInput {
   title?: string;
   project?: string;
   metadata?: Record<string, unknown>;
-  cwd?: string;
 }
 
 // Metadata keys that carry replay identity or routing, not content: their
@@ -67,7 +66,10 @@ export function saveMemory(dbManager: DatabaseManager, defaultProject: string, i
     : persist();
   if (!result.duplicate) {
     if (hasSourceFingerprint) dbManager.getSessionStore().notifySearchDocumentsSaved([result.id]);
-    emitContextInvalidation({ projects: [result.project] }, 'saveMemory', 'removal');
+    // The next session must see an explicit save, so drop the cached block now
+    // instead of serving it until the debounced re-render. The hook takes the
+    // live path until then; the save does not wait for any render.
+    emitContextInvalidation({ projects: [result.project] }, 'saveMemory', 'removal', { kinds: ['observation'] });
   }
   return result;
 }

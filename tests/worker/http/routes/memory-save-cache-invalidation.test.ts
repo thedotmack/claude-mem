@@ -43,7 +43,7 @@ const contextCache = new ContextCacheService({
   renderVariant: keys => searchRoutes.renderContextVariant(keys),
 });
 searchRoutes = new SearchRoutes(searchManager, contextCache);
-const memoryRoutes = new MemoryRoutes(dbManager, project, () => contextCache);
+const memoryRoutes = new MemoryRoutes(dbManager, project);
 
 const app = express();
 app.use(express.json());
@@ -124,7 +124,7 @@ try {
 `;
 
 describe('MemoryRoutes POST /api/memory/save native CONTEXT_CACHE invalidation', () => {
-  it('synchronously evicts stale cache, flushes re-warm, and serves new observation on immediate SessionStart/inject', () => {
+  it('synchronously evicts the stale cache and serves the new observation on the next SessionStart/inject', () => {
     const dir = mkdtempSync(join(tmpdir(), 'cm-play1-cache-inval-'));
     try {
       const run = Bun.spawnSync([process.execPath, '-e', fixture], {
@@ -160,11 +160,12 @@ describe('MemoryRoutes POST /api/memory/save native CONTEXT_CACHE invalidation',
         scope: { projects: [ 'play1-cache-invalidation-proj' ] },
         reason: 'saveMemory',
         kind: 'removal',
+        changes: { kinds: ['observation'] },
       });
       expect(outcome.cachePresentRightAfterRemovalEmit).toBe(false);
 
-      // Immediately after /api/memory/save responds (with 60s debounce!), both disk cache and live inject are fresh.
-      expect(outcome.cachedAfterSave).toContain('Pinpoint cache invalidation fix');
+      // The save answers without waiting for a render (60s debounce here): the stale file is gone and the live path is fresh.
+      expect(outcome.cachedAfterSave).toBeNull();
       expect(outcome.secondInject).toContain('Pinpoint cache invalidation fix');
 
       // Duplicate replay does not emit removal invalidation.
