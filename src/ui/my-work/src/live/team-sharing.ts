@@ -46,13 +46,15 @@ export function appsByUse(sharing: JoinedSharing, draft: SharingDraft): { used: 
 /**
  * Partition folders for display: shared folders come first, then active non-temp
  * folders by recency; temp/worktree/0-note folders and excess folders stay tucked
- * behind "Show more" unless the user searches for them.
+ * behind "Show more" unless the user searches for them. `selectedKeys` is what was shared when the page opened, so rows
+ * don't jump while choosing; a tucked folder in `chosenKeys` is listed after them, so nothing to be shared is hidden.
  */
 export function partitionFolders(
   folders: readonly TeamSharingFolder[],
   selectedKeys: ReadonlySet<string>,
   search: string,
   limit = 8,
+  chosenKeys: ReadonlySet<string> = selectedKeys,
 ): { shown: TeamSharingFolder[]; all: TeamSharingFolder[]; hiddenCount: number } {
   const trimmed = search.trim().toLowerCase()
   if (trimmed) {
@@ -70,9 +72,15 @@ export function partitionFolders(
   )
   const primary = [...selected, ...active]
   const all = [...primary, ...tucked]
-  const shown = primary.slice(0, Math.max(limit, selected.length))
+  const cut = Math.max(limit, selected.length)
+  const shown = [...primary.slice(0, cut), ...[...primary.slice(cut), ...tucked].filter(({ key }) => chosenKeys.has(key))]
   return { shown, all, hiddenCount: Math.max(0, all.length - shown.length) }
 }
+
+/** Newly chosen folders with no notes on this computer, visible or not. One the team already gets may live on another computer. */
+export const newlyChosenEmptyFolders = (sharing: JoinedSharing, draft: SharingDraft): TeamSharingFolder[] =>
+  draft.allFolders ? [] : sharedFoldersOf(sharing, draft).filter(({ key, observationCount }) =>
+    observationCount === 0 && !(sharing.projects?.includes(key) ?? true))
 
 /** Separate suggested developer tools from general tools and personal apps (excluded by default). */
 export function partitionAppsByCategory(apps: readonly TeamSharingApp[]): {

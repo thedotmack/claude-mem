@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  appsByUse, changeOf, chosenFoldersOf, draftOf, partitionAppsByCategory, partitionFolders, type JoinedSharing,
+  appsByUse, changeOf, chosenFoldersOf, draftOf, newlyChosenEmptyFolders, partitionAppsByCategory, partitionFolders, type JoinedSharing,
 } from './team-sharing.ts'
 
 const sharing: JoinedSharing = {
@@ -73,4 +73,20 @@ test('separates suggested developer tools from personal apps', () => {
   assert.deepEqual(keys(grouped.dev), ['github', 'linear'])
   assert.deepEqual(keys(grouped.personal), ['gmail', 'google-calendar'])
   assert.deepEqual(keys(grouped.other), ['slack'])
+})
+
+test('a tucked folder found by search stays listed and warned about once the search is cleared', () => {
+  const folders = [
+    { key: 'web', label: 'Web', observationCount: 5 }, { key: 'elsewhere', label: 'elsewhere', observationCount: 0 },
+    { key: 'empty', label: 'empty', observationCount: 0 }, { key: 'other', label: 'other', observationCount: 0 },
+  ]
+  const joined = { ...sharing, projects: ['web', 'elsewhere'], folders }
+  const opened = draftOf(joined)
+  assert.deepEqual(newlyChosenEmptyFolders(joined, opened), [], 'a folder shared from another computer is not a mistake')
+  const draft = { ...opened, folders: new Set([...opened.folders, 'empty']) }
+  const listed = partitionFolders(folders, opened.folders, '', 8, draft.folders)
+  assert.deepEqual(listed.shown.map((f) => f.key), ['web', 'elsewhere', 'empty'])
+  assert.equal(listed.hiddenCount, 1)
+  assert.deepEqual(newlyChosenEmptyFolders(joined, draft).map((f) => f.key), ['empty'])
+  assert.deepEqual(newlyChosenEmptyFolders(joined, { ...draft, allFolders: true }), [])
 })

@@ -18,7 +18,7 @@ import { Panel } from '@/components/panel'
 import { interpolate, useI18n } from '@/lib/i18n'
 import { isServedFromCloud } from '@/live/served-from'
 import {
-  appsByUse, changeOf, chosenFoldersOf, draftOf, partitionAppsByCategory, partitionFolders,
+  appsByUse, changeOf, chosenFoldersOf, draftOf, newlyChosenEmptyFolders, partitionAppsByCategory, partitionFolders,
   readTeamSharing, saveTeamSharing, sharedFoldersOf, type JoinedSharing, type SharingDraft,
 } from '@/live/team-sharing'
 import { useStore } from '@/store'
@@ -153,13 +153,11 @@ function Folders({ sharing, draft, onChange }: { sharing: JoinedSharing; draft: 
   const [showAll, setShowAll] = useState(false)
   const [initialSelected] = useState(() => new Set(sharing.projects ?? []))
   const { shown, all, hiddenCount } = useMemo(
-    () => partitionFolders(sharing.folders, initialSelected, search, FOLDERS_SHOWN),
-    [sharing.folders, initialSelected, search],
+    () => partitionFolders(sharing.folders, initialSelected, search, FOLDERS_SHOWN, draft.folders),
+    [sharing.folders, initialSelected, search, draft.folders],
   )
   const visible: TeamSharingFolder[] = showAll && !search.trim() ? all : shown
-  const emptySelected = !draft.allFolders
-    ? visible.filter((folder) => draft.folders.has(folder.key) && folder.observationCount === 0)
-    : []
+  const emptySelected = newlyChosenEmptyFolders(sharing, draft)
   const choose = (key: string, chosen: boolean) => {
     const folders = new Set(draft.folders)
     if (chosen) folders.add(key)
@@ -185,7 +183,7 @@ function Folders({ sharing, draft, onChange }: { sharing: JoinedSharing; draft: 
               key={key}
               title={label}
               meta={observationCount !== undefined
-                ? `${observationCount} ${observationCount === 1 ? 'note' : 'notes'}`
+                ? interpolate(observationCount === 1 ? t('{count} note') : t('{count} notes'), { count: observationCount })
                 : undefined}
               checked={draft.folders.has(key)}
               onChange={(chosen) => choose(key, chosen)}
@@ -203,7 +201,7 @@ function Folders({ sharing, draft, onChange }: { sharing: JoinedSharing; draft: 
           {emptySelected.length > 0 && (
             <Alert variant="attention" className="mt-3">
               <AlertDescription>
-                {t('One or more selected folders have 0 local notes — verify exact capitalization before saving.')}
+                {t('One or more folders you chose have no notes on this computer. Check that they are the ones you want to share.')}
               </AlertDescription>
             </Alert>
           )}
@@ -211,7 +209,7 @@ function Folders({ sharing, draft, onChange }: { sharing: JoinedSharing; draft: 
             <Button variant="link" size="sm" className="mt-2 px-0" onClick={() => setShowAll((prev) => !prev)}>
               {showAll
                 ? t('Show fewer folders')
-                : interpolate(t('Show more ({count} folders)'), { count: all.length })}
+                : interpolate(t('Show more ({count} folders)'), { count: hiddenCount })}
             </Button>
           )}
         </>

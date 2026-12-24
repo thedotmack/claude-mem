@@ -15,6 +15,7 @@ import { teamProjectKey } from '../../shared/teambrain.js';
 import type { SessionStore } from '../sqlite/SessionStore.js';
 import { listMcpToolUses, type McpToolUse } from '../sqlite/tool-uses.js';
 import { asMs } from '../telemetry/common.js';
+import { logger } from '../../utils/logger.js';
 
 export interface ConnectedApp extends McpApp {
   /** Project keys (teamProjectKey) the app was used in, most recent first. */
@@ -138,10 +139,11 @@ export interface LocalTeamWork {
   registered: readonly RegisteredServer[];
   used: McpToolUse[];
   connectorNames: ReadonlyMap<string, string>;
+  /** Undefined when the counts could not be read, so a failure is never shown as "0 notes". */
   projectStats?: Record<string, LocalProjectStat>;
 }
 
-export function readLocalProjectStats(db: SessionStore['db']): Record<string, LocalProjectStat> {
+export function readLocalProjectStats(db: SessionStore['db']): Record<string, LocalProjectStat> | undefined {
   const stats: Record<string, LocalProjectStat> = {};
   try {
     const rows = db.prepare(`
@@ -158,8 +160,9 @@ export function readLocalProjectStats(db: SessionStore['db']): Record<string, Lo
           : null,
       };
     }
-  } catch {
-    // Minimal test databases may omit observations; folder catalog still works.
+  } catch (error) {
+    logger.warn('DB', 'Could not count notes per folder; the sharing page lists folders without counts', {}, error as Error);
+    return undefined;
   }
   return stats;
 }

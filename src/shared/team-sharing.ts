@@ -31,8 +31,12 @@ export function classifyTeamApp(key: string): TeamAppCategory {
   return 'other';
 }
 
+/**
+ * A folder name that is exactly a scratch name, or a scratch name with a generated suffix (`tmp-fixture-123`,
+ * `tmp.Xy12abQz`). A real project such as `temp-monitor` or `acme/tmp-login` is not one.
+ */
 const TEMP_OR_FIXTURE_FOLDER_RE =
-  /(?:^|\/)(?:tmp|temp|fixtures?|e2e-fixtures?|worktrees?|__my_work__)(?:$|[-_./])|mac-copy-onboarding|onboarding-e2e|\/var\/folders\/|\.claude\/worktrees|\.worktrees?\//i;
+  /(?:^|\/)(?:tmp|temp|fixtures?|e2e-fixtures?|\.?worktrees?|__my_work__)(?:$|\/)|(?:^|\/)(?:tmp|temp)[-_.](?:[^/]*[-_.])?\d{3,}(?:$|\/)|(?:^|\/)tmp\.(?=[a-z]*\d)[a-z0-9]{8,}(?:$|\/)|mac-copy-onboarding|onboarding-e2e|\/var\/folders\//i;
 
 export function isTempOrFixtureFolder(name: string): boolean {
   return TEMP_OR_FIXTURE_FOLDER_RE.test(name);

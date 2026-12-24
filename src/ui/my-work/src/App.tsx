@@ -256,7 +256,7 @@ function LoadedApp({ focusMainOnMount = false }: { focusMainOnMount?: boolean })
   const above = (
     <>
       {owner && trial.trialEndsAt && <CloudTrialBanner owner={owner} trialEndsAt={trial.trialEndsAt} annualUpgradeAvailable={trial.annualUpgradeAvailable === true} />}
-      {workViewOffer.offer && !(view === 'teambrain' && workViewOffer.offer === 'hosted') && <WorkViewOfferBanner offer={workViewOffer.offer} onDismiss={workViewOffer.dismiss} onViewPlans={workViewOffer.viewPlans} />}
+      {workViewOffer.offer && <WorkViewOfferBanner offer={workViewOffer.offer} onDismiss={workViewOffer.dismiss} onViewPlans={workViewOffer.viewPlans} />}
       {/* The demonstration strip and its At home / On the go switch belong to the sample workspace. */}
       {sample && (
         <StickyBanner hideOnScroll className="min-h-0 flex-wrap justify-start gap-x-3 gap-y-1.5 border-b border-border/70 bg-card/85 px-4 py-1.5 pr-12 text-xs whitespace-nowrap backdrop-blur-md md:px-6 md:pr-10">
