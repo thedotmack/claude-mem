@@ -24,10 +24,11 @@ from .period import PT
 
 KEYS = ("gh pr merge", "npm publish", "gh release create", "git push")
 # a command is split into segments on ; & | and newlines (heredoc bodies dropped); the verb must start the segment
-SEGMENT_SPLIT = re.compile(r"[;&|\n]")
-MERGE_CMD = re.compile(r"^gh\s+pr\s+merge\b(?P<rest>.*)")
+# outside quotes; a quote that never closes is an ordinary character
+SEGMENT = re.compile(r"""(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^;&|\n])+""")
+MERGE_CMD = re.compile(r"^gh\s+pr\s+merge\b(?P<rest>.*)", re.S)
 PUBLISH_CMD = re.compile(r"^npm\s+publish\b")
-RELEASE_CMD = re.compile(r"^gh\s+release\s+create\b(?P<rest>.*)")
+RELEASE_CMD = re.compile(r"^gh\s+release\s+create\b(?P<rest>.*)", re.S)
 # the options of each command that take a value (`gh pr merge --help`, `gh release create --help`)
 MERGE_VALUE_OPTS = {"-A", "--author-email", "-b", "--body", "-F", "--body-file", "--match-head-commit", "-t", "--subject", "-R", "--repo"}
 RELEASE_VALUE_OPTS = {"--discussion-category", "-n", "--notes", "-F", "--notes-file", "--notes-start-tag", "--target", "-t", "--title", "-R", "--repo"}
@@ -51,7 +52,7 @@ ATTRIBUTION = "Claude-Session commit trailers (R4); each turn assigned to the fi
 def _first_argument(rest, value_opts):
     """The command's own argument (the PR or the tag): the first word that is neither an option nor an option's value."""
     try: words = iter(shlex.split(rest))
-    except ValueError: words = iter(rest.split())     # SEGMENT_SPLIT cut a quoted value in half
+    except ValueError: words = iter(rest.split())     # a heredoc body was dropped inside a quoted value
     for word in words:
         if word in value_opts: next(words, None)
         elif not word.startswith("-"): return word
@@ -60,7 +61,7 @@ def _first_argument(rest, value_opts):
 
 def classify_command(cmd):
     """The first merge/publish verb that starts a command segment (heredoc bodies and quoted prose never count)."""
-    for seg in SEGMENT_SPLIT.split(cmd.split("<<")[0]):
+    for seg in SEGMENT.findall(cmd.split("<<")[0]):
         seg = seg.strip().lstrip("( ").strip()
         m = MERGE_CMD.match(seg)
         if m:

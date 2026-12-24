@@ -55,6 +55,7 @@ class Commands(unittest.TestCase):
 
     def test_options_and_their_values_are_not_the_pr_or_the_tag(self):
         self.assertEqual(wins.classify_command("gh pr merge --squash --subject 'Fix 500 error' 12")["number"], 12)
+        self.assertEqual(wins.classify_command("cd /x && gh pr merge --subject 'Fix 500 & retry' --body 'a;\nb' 12; ls")["number"], 12)
         self.assertEqual(wins.classify_command("gh pr merge -b 'closes 44' https://github.com/o/r/pull/5")["number"], 5)
         self.assertEqual(wins.classify_command("gh release create --draft --title 'v1 notes' v1.2.0")["tag"], "v1.2.0")
         self.assertEqual(wins.classify_command("gh release create --repo o/r v1.0.0")["tag"], "v1.0.0")
