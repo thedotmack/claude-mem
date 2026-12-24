@@ -48,6 +48,7 @@ const { HumanCopyWorker } = await import('../../../src/services/work-view/human-
 const directory = mkdtempSync(join(tmpdir(), 'card-provider-'));
 const settingsPath = join(directory, 'settings.json');
 const settings = {
+  CLAUDE_CODE_PATH: process.execPath,
   CLAUDE_MEM_PROVIDER: 'claude', CLAUDE_MEM_MODEL: 'observer-model',
   CLAUDE_MEM_WORK_VIEW_COPY_PROVIDER: 'claude', CLAUDE_MEM_WORK_VIEW_COPY_MODEL: '',
   CLAUDE_MEM_OBSERVER_THINKING: 'adaptive',
@@ -56,6 +57,8 @@ const save = changes => writeFileSync(settingsPath, JSON.stringify({ ...settings
 const previous = new Map();
 beforeEach(() => {
   for (const key of Object.keys(settings)) { previous.set(key, process.env[key]); delete process.env[key]; }
+  previous.set('CLAUDE_CODE_OAUTH_TOKEN', process.env.CLAUDE_CODE_OAUTH_TOKEN);
+  process.env.CLAUDE_CODE_OAUTH_TOKEN = 'fixture-login';
   calls.length = 0;
   sdkError = undefined;
   onHold = false;

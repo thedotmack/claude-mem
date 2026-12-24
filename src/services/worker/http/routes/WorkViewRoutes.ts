@@ -30,6 +30,8 @@ import { MAX_WORK_STATE_FIELDS_JSON_CHARS } from '../../../work-view/work-state-
 import { AGENT_LIFECYCLE_LIST, agentStopFields } from '../../../work-view/agent-lifecycle.mjs';
 import { getProjectContext } from '../../../../utils/project-name.js';
 import { claudeHumanCopyProvider } from '../../../work-view/claude-human-copy.js';
+import { hasClaudeSubscriptionLogin } from '../../../../shared/claude-fallback-readiness.js';
+import { hasClaudeExecutableCandidate } from '../../../../shared/find-claude-executable.js';
 import { resolveTierAlias } from '../../model-aliases.js';
 import { chatCompletionsHumanCopyProvider, HumanCopyWorker } from '../../../work-view/human-copy-worker.mjs';
 import { resolveOpenRouterConfig } from '../../OpenRouterProvider.js';
@@ -474,8 +476,9 @@ function resolveConfiguredHumanCopyProvider(settingsPath: string): HumanCopyProv
 
   if (selection === 'claude') {
     const model = resolveTierAlias(modelOverride || settings.CLAUDE_MEM_MODEL.trim(), settings);
-    if (!model) return null;
-    return withHumanCopyConfigKey(claudeHumanCopyProvider(model), ['claude', model, settings.CLAUDE_MEM_CLAUDE_CONFIG_DIR]);
+    if (!model || !hasClaudeExecutableCandidate(settings.CLAUDE_CODE_PATH) || !hasClaudeSubscriptionLogin()) return null;
+    return withHumanCopyConfigKey(claudeHumanCopyProvider(model),
+      ['claude', model, settings.CLAUDE_MEM_CLAUDE_CONFIG_DIR, settings.CLAUDE_CODE_PATH]);
   }
   if (selection === 'openrouter') {
     const config = resolveOpenRouterConfig(settingsPath);
