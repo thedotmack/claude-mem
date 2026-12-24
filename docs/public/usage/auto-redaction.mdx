@@ -49,7 +49,7 @@ Some commands print a credential with no key name next to it, so no pattern can 
 | `slack_token` | `xoxb-…`, `xoxp-…`, `xoxa-…`, `xoxr-…`, `xoxs-…`, `xoxe-…` (refresh), `xapp-…` (app-level) |
 | `telegram_bot_token` | `<bot id>:A…` Telegram bot tokens (35 characters after the colon), bare or inside an `api.telegram.org/bot<token>/…` URL |
 | `jwt` | `eyJ…[.]eyJ…[.]…` three-segment tokens |
-| `private_key_pem` | `-----BEGIN [RSA\|DSA\|EC\|OPENSSH\|PGP\|ENCRYPTED\|]PRIVATE KEY[ BLOCK]-----` blocks |
+| `private_key_pem` | `-----BEGIN [RSA\|DSA\|EC\|OPENSSH\|PGP\|ENCRYPTED\|]PRIVATE KEY[ BLOCK]-----` blocks, also when the output was cut before the `END` line |
 | `stripe_key` | `sk_live_…`, `pk_live_…`, `rk_test_…`, `whsec_…` |
 | `google_api_key` | `AIza…` (35 trailing chars) |
 | `google_oauth_token` | `ya29.…` Google OAuth access tokens, including the `ya29.c.…` metadata-server form (≥20 trailing chars) |

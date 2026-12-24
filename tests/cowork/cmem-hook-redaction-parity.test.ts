@@ -41,6 +41,8 @@ const SAMPLES: Record<string, Sample[]> = {
   private_key_pem: [
     { text: '-----BEGIN RSA PRIVATE KEY-----\nMIIEparityRsaBody\n-----END RSA PRIVATE KEY-----', secret: 'MIIEparityRsaBody' },
     { text: '-----BEGIN PGP PRIVATE KEY BLOCK-----\nlQOYparityPgpBody\n-----END PGP PRIVATE KEY BLOCK-----', secret: 'lQOYparityPgpBody' },
+    // Cut before its END line.
+    { text: '-----BEGIN PRIVATE KEY-----\n' + rep('K', 64), secret: rep('K', 64) },
   ],
   stripe_key: [{ text: 'sk_live_' + rep('S', 24) }, { text: 'whsec_' + rep('W', 32) }],
   google_api_key: [{ text: 'AIza' + rep('g', 35) }],
