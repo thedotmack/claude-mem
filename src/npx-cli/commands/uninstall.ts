@@ -19,6 +19,7 @@ import {
   forgetClaudeAutoMemoryOwnership,
   ownsClaudeAutoMemoryOverride,
 } from '../utils/claude-auto-memory.js';
+import { resolveNpmCacheRoot } from '../utils/npx-cache.js';
 import { writeTextFileAtomic } from '../../shared/atomic-json.js';
 import { isShellRcSkipRequested, SKIP_SHELL_RC_ENV_VAR } from '../../launcher/install-launcher.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
@@ -279,11 +280,27 @@ export function removeFromClaudeSettings(): string | undefined {
   return notice;
 }
 
-/** Exported for tests; `home` is injectable so tests never touch the real home directory. */
-export function removeStrayClaudeMemPaths(home: string = homedir()): number {
+/** Where Claude Code keeps each project's MCP logs: the `env-paths` cache directory of `claude-cli`. */
+function claudeCodeCacheRoot(home: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string {
+  if (platform === 'darwin') return join(home, 'Library', 'Caches', 'claude-cli-nodejs');
+  if (platform === 'win32') {
+    return join(env.LOCALAPPDATA || join(home, 'AppData', 'Local'), 'claude-cli-nodejs', 'Cache');
+  }
+  return join(env.XDG_CACHE_HOME || join(home, '.cache'), 'claude-cli-nodejs');
+}
+
+/**
+ * Exported for tests; `home` is injectable so tests never touch the real home directory.
+ * `env` can point outside `home`, so it is empty unless the caller passes the real one.
+ */
+export function removeStrayClaudeMemPaths(
+  home: string = homedir(),
+  env: NodeJS.ProcessEnv = {},
+  platform: NodeJS.Platform = process.platform,
+): number {
   let removedCount = 0;
 
-  const npxRoot = join(home, '.npm', '_npx');
+  const npxRoot = join(resolveNpmCacheRoot(env, platform, home), '_npx');
   if (existsSync(npxRoot)) {
     let hashDirs: string[] = [];
     try {
@@ -303,7 +320,7 @@ export function removeStrayClaudeMemPaths(home: string = homedir()): number {
     }
   }
 
-  const cacheRoot = join(home, '.cache', 'claude-cli-nodejs');
+  const cacheRoot = claudeCodeCacheRoot(home, env, platform);
   if (existsSync(cacheRoot)) {
     let projectDirs: string[] = [];
     try {
@@ -569,7 +586,7 @@ export async function runUninstallCommand(): Promise<void> {
     {
       title: 'Removing stray claude-mem caches and logs',
       task: async () => {
-        const removed = removeStrayClaudeMemPaths();
+        const removed = removeStrayClaudeMemPaths(homedir(), process.env);
         return removed > 0
           ? `Stray paths removed: ${removed} ${styleText('green', 'OK')}`
           : `No stray paths found ${styleText('dim', 'skipped')}`;
