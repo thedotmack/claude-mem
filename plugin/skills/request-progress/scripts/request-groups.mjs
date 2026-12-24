@@ -4389,6 +4389,11 @@ function deriveSessionProjects(database, sessions) {
     const chunk = needIds.slice(index, index + 500);
     for (const row of safeAll(database, `SELECT session_db_id, MAX(id) AS head FROM tool_uses WHERE session_db_id IN (${chunk.map(() => "?").join(",")}) GROUP BY session_db_id`, chunk) ?? []) heads.set(row.session_db_id, row.head);
   }
+  let derivedCache = derivedCaches.get(database);
+  if (!derivedCache) {
+    derivedCache = /* @__PURE__ */ new Map();
+    derivedCaches.set(database, derivedCache);
+  }
   for (const id of needIds) {
     const head = heads.get(id) ?? 0;
     const cached2 = derivedCache.get(id);
@@ -4408,7 +4413,7 @@ function withDerivedProjects(database, sessions) {
   if (!derived2.size) return sessions;
   return sessions.map((session) => derived2.has(session.id) ? { ...session, project: derived2.get(session.id), storedProject: session.project } : session);
 }
-var NO_PROJECT, realpathOrSelf4, TEMP_FOLDERS, HOME, TEMP_PROJECT_NAMES, pathKey, CODEX_SCRATCH, PATH_START, AGENT_HOMES, isAgentHome, isAbsoluteOn, checkoutForPath, derivedCache, TOOL_SAMPLE;
+var NO_PROJECT, realpathOrSelf4, TEMP_FOLDERS, HOME, TEMP_PROJECT_NAMES, pathKey, CODEX_SCRATCH, PATH_START, AGENT_HOMES, isAgentHome, isAbsoluteOn, checkoutForPath, derivedCaches, TOOL_SAMPLE;
 var init_session_project = __esm({
   "src/services/work-view/session-project.mjs"() {
     "use strict";
@@ -4435,7 +4440,7 @@ var init_session_project = __esm({
       while (current !== dirname5(current) && !existsSync11(current)) current = dirname5(current);
       return repoRootOf(current, repoRootCache);
     };
-    derivedCache = /* @__PURE__ */ new Map();
+    derivedCaches = /* @__PURE__ */ new WeakMap();
     TOOL_SAMPLE = 400;
   }
 });
@@ -6216,7 +6221,7 @@ __export(request_judge_exports, {
 import { readFileSync as readFileSync9 } from "node:fs";
 import { join as join10 } from "node:path";
 function packageVersion() {
-  if (true) return "17.20.2";
+  if (true) return "17.20.3";
   try {
     return JSON.parse(readFileSync9(new URL("../../../package.json", import.meta.url), "utf8")).version || "0.0.0-dev";
   } catch {
