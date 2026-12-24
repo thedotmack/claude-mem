@@ -79,8 +79,9 @@ there are also sent to claude-mem.
   `/v1` API instead.
 - **Reads outside this folder.** The plugin reads claude-mem environment variables
   and `settings.json` in the claude-mem data directory (`CLAUDE_MEM_DATA_DIR`,
-  default `~/.claude-mem`). That file can contain the hosted server API key. The
-  plugin does not read Hermes `auth.json` or a `.env` file.
+  default `~/.claude-mem`). That file can contain the hosted server API key and the
+  local API token (`CLAUDE_MEM_LOCAL_API_TOKEN`), which is sent only to a worker on
+  this machine. The plugin does not read Hermes `auth.json` or a `.env` file.
 - **Shell.** Hosted mode runs `git rev-parse` in the session's working directory
   to name the project. It does not invoke a shell.
 - **Background work.** Writes use one daemon thread. Each request times out.
