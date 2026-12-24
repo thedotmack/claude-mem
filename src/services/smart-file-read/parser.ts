@@ -505,6 +505,7 @@ ${C_NESTED_TYPEDEFS_QUERY}
 (at_rule (block) @signature_body) @cls @native_signature @css_group
 (keyframes_statement (keyframes_name) @name) @cls
 (import_statement) @imp
+[(use_statement) (forward_statement)] @imp
 (mixin_statement name: (identifier) @name) @mixin_def
 (function_statement name: (identifier) @name) @func
 (include_statement) @imp

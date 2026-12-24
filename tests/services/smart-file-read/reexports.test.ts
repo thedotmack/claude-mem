@@ -7,6 +7,7 @@ const cases: [string, string, string[]][] = [
     ["export * from './a';", "export * as b from './b';", "export { c } from './c';", "export type { D } from './d';"]],
   ['index.js', "import z from './z';\nexport * from './a';\nexport { c } from './c';", ["import z from './z';", "export * from './a';", "export { c } from './c';"]],
   ['future.py', 'from __future__ import annotations\nimport os', ['from __future__ import annotations', 'import os']],
+  ['theme.scss', '@use "colors";\n@forward "mixins";\n@import "legacy";', ['@use "colors";', '@forward "mixins";', '@import "legacy";']],
   ['lib.rs', 'extern crate alloc;\nuse alloc::vec::Vec;', ['extern crate alloc;', 'use alloc::vec::Vec;']],
 ];
 
