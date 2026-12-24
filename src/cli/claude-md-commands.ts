@@ -25,6 +25,7 @@ import { ensureDirectoryExists, resolveSymlinkWriteTarget } from '../shared/atom
 import { paths } from '../shared/paths.js';
 import { streamRows } from '../services/sqlite/stream-rows.js';
 import { parseContextCountValue } from '../shared/context-count.js';
+import { tableCellText } from '../services/worker/FormattingService.js';
 
 const DB_PATH = paths.database();
 const SETTINGS_PATH = paths.settings();
@@ -370,7 +371,7 @@ function formatObservationsForClaudeMd(observations: FolderObservation[]): strin
         lastTime = time;
 
         const icon = getTypeIcon(obs.type);
-        const title = obs.title || 'Untitled';
+        const title = tableCellText(obs.title || 'Untitled');
         const tokens = estimateTokens(obs);
 
         lines.push(`| #${obs.id} | ${timeDisplay} | ${icon} | ${title} | ~${tokens} |`);

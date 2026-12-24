@@ -31,6 +31,7 @@ import { formatTime, groupByDate } from '../src/shared/timeline-formatting.js';
 import { isDirectChild, normalizePath } from '../src/shared/path-utils.js';
 import { replaceTaggedContent } from '../src/utils/claude-md-utils.js';
 import { toBmpSafe } from '../src/utils/bmp-safe.js';
+import { tableCellText } from '../src/services/worker/FormattingService.js';
 
 const TYPE_ICONS: Record<string, string> = {
   'bugfix': '🔴',
@@ -213,7 +214,7 @@ function formatObservationsForClaudeMd(observations: ObservationRow[], folderPat
         lastTime = time;
 
         const icon = getTypeIcon(obs.type);
-        const title = obs.title || 'Untitled';
+        const title = tableCellText(obs.title || 'Untitled');
         const tokens = estimateTokens(obs);
 
         lines.push(`| #${obs.id} | ${timeDisplay} | ${icon} | ${title} | ~${tokens} |`);
