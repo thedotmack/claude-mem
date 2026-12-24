@@ -333,7 +333,7 @@ export class ViewerRoutes extends BaseRouteHandler {
 
     this.sseBroadcaster.addClient(res);
 
-    const projectCatalog = this.dbManager.getSessionStore().getProjectCatalog();
+    const projectCatalog = this.dbManager.getSessionStore().getProjectCatalog(false, { foldMerged: true });
     // Live sync events report changes. A joining tab also needs the current state.
     let sync: ViewerSyncStatus | undefined;
     try {

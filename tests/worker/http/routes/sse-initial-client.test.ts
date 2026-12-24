@@ -24,9 +24,14 @@ function harness(getSyncStatus?: () => ViewerSyncStatus) {
   const broadcaster = new SSEBroadcaster();
   let stream!: (req: Request, res: Response) => void;
   const catalog = { projects: ['project'], sources: ['claude-code'], projectsBySource: {} };
-  const state = { queueDepth: 0 };
+  const state: { queueDepth: number; catalogOptions?: { foldMerged?: boolean } } = { queueDepth: 0 };
   const routes = new ViewerRoutes(broadcaster, {
-    getSessionStore: () => ({ getProjectCatalog: () => catalog }),
+    getSessionStore: () => ({
+      getProjectCatalog: (_includeCheckoutPaths: boolean, options?: { foldMerged?: boolean }) => {
+        state.catalogOptions = options;
+        return catalog;
+      },
+    }),
   } as unknown as DatabaseManager, {
     getTotalQueueDepth: () => state.queueDepth,
     isAnySessionProcessing: async () => state.queueDepth > 0,
@@ -52,6 +57,18 @@ function harness(getSyncStatus?: () => ViewerSyncStatus) {
 const settled = () => new Promise<void>(resolve => setImmediate(resolve));
 
 describe('viewer connection snapshots', () => {
+  it('opens with merged projects listed under their target', async () => {
+    const h = harness();
+    try {
+      const viewer = h.connect();
+      await settled();
+      expect(viewer.frames[1]).toMatchObject({ type: 'initial_load', projects: ['project'] });
+      expect(h.state.catalogOptions).toEqual({ foldMerged: true });
+    } finally {
+      h.close();
+    }
+  });
+
   it('sends unchanged sync eligibility on every cold load and reconnect', async () => {
     const unconfigured = composeViewerSyncStatus(null, null, null);
     const connected: ViewerSyncStatus = { ...unconfigured, configured: true, state: 'offline' };
