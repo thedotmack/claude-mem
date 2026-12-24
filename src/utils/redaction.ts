@@ -126,22 +126,33 @@ const COOKIE_VALUE_CHAR = String.raw`[^\\\n\r"'\`<]`;
 // `;`, `|`, `&` or line break. A line break after `\`, `^` (cmd) or a backtick
 // (PowerShell) continues the command. In JSON text a line break or tab is an
 // escaped pair such as `\t`.
-const CURL_FLAG_B = String.raw`(?:\s|\\{1,3}[nrt])-[A-Za-z]{0,8}b`;
+// curl takes what follows the first `b` as the value, so no `b` comes before it.
+const WHITESPACE_CHAR = String.raw`(?:\s|\\{1,3}[nrt])`;
+const FLAG_B = '-[A-Zac-z]{0,8}b';
 const OPTION_GAP = String.raw`(?:[ \t]|\\{1,3}t)`;
 const COMMAND_END = String.raw`(?:(?<![\\^])[;|&]|(?<![\\^\`](?:\\r|\r)?)(?:\\n|\n))`;
-const QUOTED_WORD = String.raw`(?:(?<!\\)'(?:(?!${CURL_FLAG_B})(?:[^']|(?<=\\)'))*(?<!\\)'|"(?:(?!${CURL_FLAG_B})[^"])*")`;
-const CURL_WORDS = String.raw`(?:(?!${CURL_FLAG_B}|${COMMAND_END})(?:[^'"]|(?<=\\)')|${QUOTED_WORD})*`;
+// A `'` after a backslash is an escaped one (`'it'\''s'`, `$'it\'s'`), unless
+// whitespace follows: then it closes a string that ends in a backslash.
+const ESCAPED_SINGLE_QUOTE = String.raw`(?<=\\)'(?!${WHITESPACE_CHAR})`;
+const SINGLE_QUOTE = String.raw`(?:(?<!\\)'|(?<=\\)'(?=${WHITESPACE_CHAR}))`;
+const NOT_FLAG_B = `(?!${WHITESPACE_CHAR}${FLAG_B})`;
+const QUOTED_WORD = String.raw`(?:${SINGLE_QUOTE}(?:${NOT_FLAG_B}(?:[^']|${ESCAPED_SINGLE_QUOTE}))*${SINGLE_QUOTE}|"(?:${NOT_FLAG_B}[^"])*")`;
+const CURL_WORDS = String.raw`(?:${NOT_FLAG_B}(?!${COMMAND_END})(?:[^'"]|${ESCAPED_SINGLE_QUOTE}|${QUOTED_WORD}))*`;
 // The search back passes at most 10 earlier `-b` options, more than a real command
 // has. Without a limit, text that repeats `-b a=b` is read again from the start for
-// each one; with it, 1 MB of that takes about 70 ms.
-const CURL_COOKIE_FLAG = String.raw`\bcurl\b${CURL_WORDS}(?:${CURL_FLAG_B}${CURL_WORDS}){0,10}${CURL_FLAG_B}${OPTION_GAP}{0,8}`;
-const COOKIE_OPTION = String.raw`(?:${CURL_COOKIE_FLAG}|--cookie(?:=|${OPTION_GAP}{1,8}))`;
+// each one; with it, the slowest 1 MB input found takes about 0.2 s.
+const CURL_COOKIE_FLAG = String.raw`\b[Cc][Uu][Rr][Ll]\b${CURL_WORDS}(?:${WHITESPACE_CHAR}(?=${FLAG_B})${CURL_WORDS}){0,10}${WHITESPACE_CHAR}${FLAG_B}${OPTION_GAP}{0,8}`;
+const COOKIE_LONG_OPTION = String.raw`--cookie(?:=|${OPTION_GAP}{1,8})`;
+const COOKIE_OPTION = `(?:${CURL_COOKIE_FLAG}|${COOKIE_LONG_OPTION})`;
+// Each alternative starts with a short check, so the search back runs only right
+// after an option.
 const CURL_COOKIE_REGEX = new RegExp([
   String.raw`(?<=["'])(?=[^\s=;"'\\<]+=)(?<=${COOKIE_OPTION}[$^]?\\{0,3}["'])${COOKIE_VALUE_CHAR}{4,}`,
-  String.raw`(?<=[ \tbt=])(?=[^\s=;"'\\<$^]+=)(?<=${COOKIE_OPTION})[^\\\s"'\`<]{4,}`,
+  String.raw`(?<=${FLAG_B}${OPTION_GAP}{0,8}|${COOKIE_LONG_OPTION})(?=[^\s=;"'\\<$^])(?<=${COOKIE_OPTION})(?=[^\s=;"'\\<$^]+=)[^\\\s"'\`<]{4,}`,
 ].join('|'), 'g');
 
 const PREFILTER_COOKIE = /cookie/i;
+const PREFILTER_CURL_COOKIE = /curl|--cookie/i;
 const PREFILTER_AWS_SECRET = /aws_secret_access_key|secretaccesskey/i;
 const PREFILTER_AWS_SESSION = /aws_session_token|sessiontoken/i;
 const PREFILTER_GITHUB_PAT = /gh[oprsu]_|github_pat_/;
@@ -158,7 +169,7 @@ const PREFILTER_BASIC = /basic/i;
 // running the regex.
 const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   cookie_header: (t) => PREFILTER_COOKIE.test(t),
-  curl_cookie: (t) => t.includes('curl') || t.includes('--cookie'),
+  curl_cookie: (t) => PREFILTER_CURL_COOKIE.test(t),
   url_credentials: (t) => t.includes('://') && t.includes('@'),
   aws_access_key: (t) => t.includes('AKIA') || t.includes('ASIA'),
   aws_secret_key: (t) => PREFILTER_AWS_SECRET.test(t),
