@@ -7,6 +7,7 @@ Never prices silently at zero: a failed fetch without --prices is an error.
 """
 import datetime as dt
 import json
+import math
 import os
 import re
 import urllib.request
@@ -49,6 +50,18 @@ def load(path):
         raise PriceError(f"--prices file {path} is not valid JSON: {ex}") from ex
     if not isinstance(p, dict) or not isinstance(p.get("models"), dict):
         raise PriceError(f"--prices file {path} has no 'models' table")
+    for model, row in p["models"].items():
+        if not isinstance(row, dict):
+            raise PriceError(f"--prices file {path}: expected a rate table for {model}")
+        for field in ("input", "output", "cache_read", "cache_write", "cache_write_1h"):
+            value = row.get(field)
+            if value is None: continue
+            try:
+                valid = type(value) in (int, float) and math.isfinite(value)
+            except OverflowError:
+                valid = False
+            if not valid:
+                raise PriceError(f"--prices file {path}: {model} {field} must be a finite number or null")
     p.setdefault("source", SOURCE_URL)
     p.setdefault("fetched", None)
     p["loaded_from"] = os.path.abspath(path)
