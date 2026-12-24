@@ -425,12 +425,38 @@ function redactSecrets(text: string): string {
 // filter, which removes a region only when its close is present.
 //
 // Copied from the Cowork hosted client, cowork/scripts/cmem-hook.mjs
-// (STRIP_TAGS_RE and stripPrivacyRegions, used by its clean()), for the same
+// (STRIP_TAGS_RE through stripPrivacyRegions, used by its clean()), for the same
 // reason as the redaction copy above. Change both copies together;
 // tests/cowork/eve-provider-redaction-parity.test.ts holds them equal.
-const STRIP_TAGS_RE = /<(private|claude-mem-context|system_instruction|system-instruction|persisted-output|system-reminder)\b[^>]*>[\s\S]*?<\/\1>/g;
+const STRIP_TAGS_RE = /<(\/(?=[\w-]+\s*>))?(private|claude-mem-context|system_instruction|system-instruction|persisted-output|system-reminder)(?![\w-])[^>]*>/g;
+const ESCAPED_PRIVATE_TAG_RE = /&lt;(\/(?=private\s*&gt;))?(private)(?![\w-])(?:\s*&gt;)?/gi;
+
+// Each closing tag ends the earliest region of its name still open, as in
+// tag-stripping.ts. Ending at the first closing tag instead would keep the rest
+// of a region that holds another one of the same name.
+function removeTagRegions(text: string, tagRe: RegExp) {
+  const openTags = new Map();
+  const regions = [];
+  for (const tag of text.matchAll(tagRe)) {
+    const name = tag[2].toLowerCase();
+    const [start, depth] = openTags.get(name) ?? [0, 0];
+    if (!tag[1]) {
+      openTags.set(name, [depth ? start : tag.index, depth + 1]);
+    } else if (depth) {
+      openTags.set(name, [start, depth - 1]);
+      regions.push([start, tag.index + tag[0].length]);
+    }
+  }
+  let kept = '';
+  let cursor = 0;
+  for (const [start, end] of regions.sort((a, b) => a[0] - b[0])) {
+    if (start > cursor) kept += text.slice(cursor, start);
+    cursor = Math.max(cursor, end);
+  }
+  return kept + text.slice(cursor);
+}
 function stripPrivacyRegions(text: string): string {
-  return text.replace(STRIP_TAGS_RE, '').replace(/&lt;private\b[\s\S]*?&lt;\/private&gt;/gi, '');
+  return removeTagRegions(removeTagRegions(text, STRIP_TAGS_RE), ESCAPED_PRIVATE_TAG_RE);
 }
 
 /**

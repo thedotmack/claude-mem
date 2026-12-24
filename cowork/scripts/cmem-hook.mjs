@@ -387,7 +387,33 @@ function redactSecrets(s) {
 // claude-mem's documented privacy convention: <private>…</private> regions are
 // never stored. Same tag list as the local plugin's src/utils/tag-stripping.ts
 // (context/system tags are dropped too so injected blocks don't echo back in).
-const STRIP_TAGS_RE = /<(private|claude-mem-context|system_instruction|system-instruction|persisted-output|system-reminder)\b[^>]*>[\s\S]*?<\/\1>/g;
+const STRIP_TAGS_RE = /<(\/(?=[\w-]+\s*>))?(private|claude-mem-context|system_instruction|system-instruction|persisted-output|system-reminder)(?![\w-])[^>]*>/g;
+const ESCAPED_PRIVATE_TAG_RE = /&lt;(\/(?=private\s*&gt;))?(private)(?![\w-])(?:\s*&gt;)?/gi;
+
+// Each closing tag ends the earliest region of its name still open, as in
+// tag-stripping.ts. Ending at the first closing tag instead would keep the rest
+// of a region that holds another one of the same name.
+function removeTagRegions(text, tagRe) {
+  const openTags = new Map();
+  const regions = [];
+  for (const tag of text.matchAll(tagRe)) {
+    const name = tag[2].toLowerCase();
+    const [start, depth] = openTags.get(name) ?? [0, 0];
+    if (!tag[1]) {
+      openTags.set(name, [depth ? start : tag.index, depth + 1]);
+    } else if (depth) {
+      openTags.set(name, [start, depth - 1]);
+      regions.push([start, tag.index + tag[0].length]);
+    }
+  }
+  let kept = '';
+  let cursor = 0;
+  for (const [start, end] of regions.sort((a, b) => a[0] - b[0])) {
+    if (start > cursor) kept += text.slice(cursor, start);
+    cursor = Math.max(cursor, end);
+  }
+  return kept + text.slice(cursor);
+}
 
 // strip privacy-tagged regions → truncate → redact secrets. Tag stripping runs
 // FIRST (on the full serialized value) so truncation can never cut off a
@@ -397,7 +423,7 @@ const STRIP_TAGS_RE = /<(private|claude-mem-context|system_instruction|system-in
 // &lt;private&gt;…&lt;/private&gt; and is stripped in that form too. clean()
 // and the image upload gate share this, so they agree on what is private.
 function stripPrivacyRegions(text) {
-  return text.replace(STRIP_TAGS_RE, '').replace(/&lt;private\b[\s\S]*?&lt;\/private&gt;/gi, '');
+  return removeTagRegions(removeTagRegions(text, STRIP_TAGS_RE), ESCAPED_PRIVATE_TAG_RE);
 }
 
 function clean(v, cap) {
@@ -790,9 +816,7 @@ async function onSessionStart(input) {
 // anything is cut, and again after decoding; an opening tag with no close
 // drops everything after it.
 function stripPrivate(s) {
-  return s
-    .replace(/<private\b[^>]*>[\s\S]*?<\/private>/gi, ' ')
-    .replace(/&lt;private\b[\s\S]*?&lt;\/private&gt;/gi, ' ')
+  return removeTagRegions(removeTagRegions(s, /<(\/(?=[\w-]+\s*>))?(private)(?![\w-])[^>]*>/gi), ESCAPED_PRIVATE_TAG_RE)
     .replace(/(?:<|&lt;)private\b[\s\S]*$/i, ' ');
 }
 
