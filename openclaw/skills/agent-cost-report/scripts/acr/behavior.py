@@ -251,7 +251,8 @@ def human_messages(sessions, prompt_rows):
             tags[u["author"]] += 1
             msgs[sid].append(dict(ts_ms=u["ts_ms"], text=u["text"], author=u["author"], source="transcript"))
     for r in prompt_rows:
-        if r["session"] in sessions: continue
+        S = sessions.get(r["session"])
+        if S and S["files"]: continue               # a Codex session joins from usage rows alone, without its prompts
         a = tag_prompt_row(r["text"]); tags[a] += 1
         msgs[r["session"]].append(dict(ts_ms=r["ts_ms"], text=r["text"], author=a, source="user_prompts", device=r["device"]))
     for v in msgs.values(): v.sort(key=lambda m: m["ts_ms"])
