@@ -19,7 +19,7 @@ LABEL_SOURCES = ("keyword", "llm", "human")
 
 # copied from weekly_report.py:109-114
 CAT_RULES = [("Incident", r"emergency|bleed|outage|incident|brake|hotfix|crash-?loop"),
-             ("Experiment", r"a/b|\bab\b|gaia-ab|experiment|benchmark|trial run|compare .* vs"),
+             ("Experiment", r"\ba/b\b|\bab\b|gaia-ab|experiment|benchmark|trial run|compare .* vs"),
              ("Investigation", r"make-plan|plan only|planning only|fact-?check|review|monitor|learn the codebase|learn-code|research|investigat|spec\b|product spec|status\b|dig\b|audit"),
              ("Maintenance", r"release|version bump|cleanup|clean up|disk|upgrade|rename|name new code workspaces|migrat|refactor"),
              ("Bug fix", r"\bfix|bug|broken|regression|timeout"),
@@ -27,7 +27,7 @@ CAT_RULES = [("Incident", r"emergency|bleed|outage|incident|brake|hotfix|crash-?
 DEFAULT_CATEGORY = "Investigation"
 # copied from weekly_report.py:115-118 (failure signals come from the human/orchestrator prompts only).
 # "reset from <owner>" is included only when an owner name is configured; the other phrases are name-free.
-_FAIL_REST = [("Recovery after miss", r"usage[- ]limit|resume the|relaunch|quota|dead token|401\b"),
+_FAIL_REST = [("Recovery after miss", r"usage[- ]limit|resume the|relaunch|\bquotas?\b|dead token|(?<![\d#])401\b"),
               ("Wrong turn", r"not a real|misread|flawed|wrong (approach|path)|abandon|too scoped")]
 LOOP_PREFIX, LOOP_MIN = 80, 3                                                                    # weekly_report.py:126
 
@@ -36,7 +36,7 @@ def fail_rules(name=None):
     if name is None: name = owner.name()
     who = owner.alt(name.lower()) if name else None                       # prompt text is lowercased before matching
     reset = rf"|reset from {who}(?!\w)" if who else ""
-    rework = rf"\bsteer\b{reset}|re-?plan|fix these gaps|verifier found|discard both|too granular|rewrite .* at product altitude|redo"
+    rework = rf"\bsteer\b{reset}|re-?plan|fix these gaps|verifier found|discard both|too granular|rewrite .* at product altitude|\bredo(?:ne|ing)?\b"
     return [("Rework", rework)] + _FAIL_REST
 
 
