@@ -48,14 +48,26 @@ const group = String.raw`\(${routeName}\)(?=[/\\])`;
 const param = String.raw`\[(?:\[${routeName}\]|${routeName})\](?=[/\\]|\.[\p{L}\p{N}_])`;
 const promptTokens = new RegExp(`${quotedPath.source}|(?:${pathChar.source}|${group}|${param})+`, 'gu');
 
-// `**src/a.ts**` and `*src/a.ts*` are Markdown emphasis, and so is one end of a
-// bold sentence (`**Change src/a.ts** please`). Other asterisks belong to a glob.
-function dropEmphasis(word: string): string {
-  const paired = /^(\*+)([^*].*[^*/\\])\1$/u.exec(word);
-  const inner = paired && (paired[1].length > 1 || !/^(?:[/\\]|\.[^./\\])/.test(paired[2]))
-    ? paired[2]
-    : word.replace(/^\*{2,}(?=[^*/\\])/, '').replace(/(?<=[^*/\\])\*{2,}$/, '');
-  return inner === word ? word : inner.replace(/[.!?…:]+$/, '');
+// Blank out Markdown emphasis: `**src/a.ts**`, `*Change src/a.ts* please`. As in
+// Markdown, an opening run of asterisks pairs with an equal closing run in the
+// same paragraph. Any other asterisk belongs to a glob such as `src/ui/card*`.
+function dropEmphasis(prompt: string): string {
+  const opened = new Map<number, number>();
+  const chars = prompt.split('');
+  for (const { 0: run, index } of prompt.matchAll(/\n[ \t\r]*(?=\n)|\*+/g)) {
+    if (run[0] === '\n') { opened.clear(); continue; }
+    const size = run.length;
+    const before = prompt[index - 1] ?? ' ';
+    const after = prompt.slice(index + size, index + size + 2);
+    const start = opened.get(size);
+    if (start !== undefined && /[^\s/\\]/.test(before) && !/^(?:[\p{L}\p{N}_/\\]|\.\S)/u.test(after)) {
+      chars.fill(' ', start, start + size).fill(' ', index, index + size);
+      opened.delete(size);
+    } else if (/[\s([{]/.test(before) && /^\S/.test(after) && !(size === 1 && /^(?:[/\\]|\.[^./\\])/.test(after))) {
+      opened.set(size, index);
+    }
+  }
+  return chars.join('');
 }
 
 // Tool paths take precedence over stale examples in the prompt. In their
@@ -91,12 +103,12 @@ export function ruleFiles(prompt: string, options: RuleFileContext): string[] {
   if (options.files?.length) {
     for (const file of options.files) add(file);
   } else {
-    for (const match of prompt.matchAll(promptTokens)) {
+    for (const match of dropEmphasis(prompt).matchAll(promptTokens)) {
       const quoted = quotedValue(match);
       if (quoted) { addQuoted(quoted); continue; }
       let end = match[0].length;
       while (end > 0 && '.!?…:'.includes(match[0][end - 1])) end--;
-      const word = dropEmphasis(match[0].slice(0, end)).replace(/^@/, '');
+      const word = match[0].slice(match[0].startsWith('@') ? 1 : 0, end);
       if (!/[.\/\\]/.test(word)) continue;
       add(word);
       // e.g. “修改src/ui/card.ts并测试” without spaces around the path.
