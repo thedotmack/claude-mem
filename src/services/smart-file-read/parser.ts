@@ -384,6 +384,9 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (trait_definition name: (identifier) @name) @trait_def
 (enum_definition name: (identifier) @name) @enm
 (type_definition name: (type_identifier) @name) @tdef
+(given_definition name: (identifier) @name) @impl_def
+(given_definition !name return_type: (_) @name) @impl_def
+(extension_definition parameters: (parameters . (parameter type: (_) @name))) @impl_def
 (import_declaration) @imp
 `,
 
