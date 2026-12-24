@@ -8,6 +8,7 @@ import { DEFAULT_PLATFORM_SOURCE, normalizePlatformSource } from '../../shared/p
 import { manualMemoryTitle } from '../../shared/text-truncation.js';
 import { LOOKUP_ONLY_ALTERNATIVE_FINGERPRINT_KEY } from '../../shared/memory-save-replay.js';
 import { getRedactionConfig, redactJsonStrings, redactSensitive } from '../../utils/redaction.js';
+import { emitContextInvalidation } from '../../shared/context-invalidation.js';
 
 export interface SaveMemoryInput {
   text: string;
@@ -59,9 +60,17 @@ export function saveMemory(dbManager: DatabaseManager, defaultProject: string, i
   const cleaned: SaveMemoryInput = { ...input, text: text.redacted, title: cleanTitle, metadata: cleanMetadata };
   const persist = () => persistMemory(dbManager, defaultProject, cleaned, refuseOversize);
   // Take the write lock BEFORE the replay lookup, including across processes.
-  if (typeof cleaned.metadata?.sourceFingerprint !== 'string') return persist();
-  const result = dbManager.getConnection().transaction(persist).immediate();
-  if (!result.duplicate) dbManager.getSessionStore().notifySearchDocumentsSaved([result.id]);
+  const hasSourceFingerprint = typeof cleaned.metadata?.sourceFingerprint === 'string';
+  const result = hasSourceFingerprint
+    ? dbManager.getConnection().transaction(persist).immediate()
+    : persist();
+  if (!result.duplicate) {
+    if (hasSourceFingerprint) dbManager.getSessionStore().notifySearchDocumentsSaved([result.id]);
+    // The next session must see an explicit save, so drop the cached block now
+    // instead of serving it until the debounced re-render. The hook takes the
+    // live path until then; the save does not wait for any render.
+    emitContextInvalidation({ projects: [result.project] }, 'saveMemory', 'removal', { kinds: ['observation'] });
+  }
   return result;
 }
 

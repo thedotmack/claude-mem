@@ -51,53 +51,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 - Linux CI jobs skip an unused CUDA download that kept timing out. (#7941 by @Aashutosh-Mahajan)
 
-## [Unreleased]
-
-### Prompts are saved again when HTTP_PROXY is set
-
-- **Hooks reach the local worker directly behind a proxy.** With `HTTP_PROXY` set and `NO_PROXY` missing `127.0.0.1`, the hooks asked the proxy for the worker on your own machine. No prompt was saved, and Claude was told to restart a worker that was running fine. The hooks, the worker commands and the transcript watcher now keep requests to this machine off the proxy; everything else still uses it. This needs Bun 1.3.12 or newer. On an older Bun, set `NO_PROXY=127.0.0.1` in your shell. (#7967 by @karthikodes)
-- The `owner-goals` skill also sends its local worker requests past the proxy. (#7933 by @Aashutosh-Mahajan)
-
-### Capture keeps going
-
-- Pi keeps recording a turn after it compacts in the middle of a long run, and the summary carries the final answer. (#7963 by @socaseinpoint)
-- When writing to the Codex app-server fails, the next turn starts a fresh process instead of failing against the broken one. (#7962 by @VIOLETee0)
-- With `CLAUDE_MEM_LOCAL_API_TOKEN` set, OpenClaw, Hermes and OMP send the token, so they record and recall again. (#7937, #7931, #7932 by @Aashutosh-Mahajan)
-- With the worker listening on `0.0.0.0` or `::`, Hermes on Windows and the `screenpipe` skill connect to it correctly. (#7935, #7934 by @Aashutosh-Mahajan)
-- The transcript watcher moves past trailing skippable frames in zstd transcripts instead of reading them again. (#7949 by @xqnode)
-
-### Privacy and security
-
-- In Cowork, a `<private>` block that contains another one is removed whole before anything is sent. (#7930 by @Aashutosh-Mahajan)
-- `claude-mem import chats` leaves out Claude's replies to a fully private prompt. (#7940 by @tanmaythanvi)
-- Other web pages open on your machine can no longer read backup status, the snapshot list or capture receipts from the worker. (#7964, #7965 by @DeryFerd)
-- The worker's origin check parses addresses strictly, so look-alikes such as `http://127.0.0.1:37777.evil.com` are refused. (#7943 by @xqnode)
-- The folder Claude credentials are read from can no longer be changed over HTTP. (#7936 by @mcgrapeng)
-- Folder `CLAUDE.md` files and Cursor rules are written through an unpredictable temp file, so a planted symlink is not followed. (#7958 by @LeviReisJs)
-
-### Far fewer disk writes
-
-- Two queries that ran on every context refresh no longer spill sort data to disk. One user measured about 900 GB of writes a day. (#7944, #7947 by @nanami7777777, reported by @forge-it in #7942)
-
-### Search and code outlines
-
-- The repository index picks recent decisions by their actual time, so older ones no longer crowd out the newest. (#7961 by @jaymedcx)
-- Repository traces find an indexed file by its exact name or path. (#7953 by @liuyinchu)
-- Code outlines list type aliases, unions and enums they skipped, keep a Java enum's methods inside it, show a Haskell function once, and drop the closing hashes of a Markdown heading. (#7954, #7955, #7957, #7956 by @LeviReisJs)
-
-### Providers and integrations
-
-- New Flatkey and Kitool presets for the OpenAI-compatible provider. (#7938 by @AM-young-fun, #7946 by @sweetyknight)
-- The MCP HTTP server closes sessions that never finish starting and rejects aborted requests. (#7939 by @VIOLETee0)
-- Editing a Codex config that contains multiline arrays no longer breaks it. (#7952 by @xqnode)
-- Hindsight addresses with a `#` fragment or a bare `?` are rejected. (#7945 by @xqnode)
-- Chat import reads `cleanupPeriodDays` from a `settings.json` saved with a byte order mark. (#7959 by @LeviReisJs)
-- My Work keeps its derived projects separate for each database. (#7951 by @xqnode)
-
-### Maintenance
-
-- Linux CI jobs skip an unused CUDA download that kept timing out. (#7941 by @Aashutosh-Mahajan)
-
 ## [17.20.2] - 2026-12-24
 
 ### MiniMax models work again through a gateway or alias
