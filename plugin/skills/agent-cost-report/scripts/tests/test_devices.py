@@ -83,6 +83,17 @@ class Merge(unittest.TestCase):
         rows = [dict(src="claude-code", session=cs, sidechain=False, model="claude-fable-5-1", ts=tr.ts(tr.ms(1, 8.3 + i * 0.1)), input=inp, output=1000, cache_write=0, cache_write_1h=0, cache_write_5m=0, cache_read=0, cost_usd_reported=None, device="mac") for i in range(n)]
         return dict(device="mac", host_label="alex-mbp", exported_at_pt="x", window=tr.W.block(), rows=rows, sessions={mid: dict(content_session_id=cs, project="claude-mem/wt", started_at_epoch=tr.ms(1, 8))})
 
+    def test_replayed_export_keeps_distinct_charges_at_the_same_instant(self):
+        ex = self.mac_export()
+        base = ex["rows"][0]
+        ex["rows"].extend([dict(base, model="other"), dict(base, cache_write=100, cache_write_5m=100),
+                           dict(base, cache_write=100, cache_write_1h=100)])
+        rows = [dict(base, session="local")]
+        reports = devices.merge(rows, [ex, ex], {"m2": dict(content_session_id="local")}, tr.W.block())
+        self.assertEqual([r["duplicates_skipped"] for r in reports], [1, 4])
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(sum(r["cache_write"] for r in rows), 200)
+
     def test_merge_flips_extrapolated_to_measured(self):
         before = self.build(); li0 = {li["session_ids"][0]: li for li in before["line_items"]}
         self.assertEqual(li0["m2"]["cost_basis"], "extrapolated"); self.assertGreater(before["spend"]["extrapolated_unmeasured_usd"], 0)
