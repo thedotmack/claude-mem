@@ -66,6 +66,7 @@ const SAMPLES: Record<string, Sample[]> = {
   digitalocean_token: [{ text: 'dop_v1_' + rep('d', 64) }],
   shopify_token: [{ text: 'shpat_' + rep('f', 32) }],
   pypi_token: [{ text: 'pypi-AgE' + rep('p', 50) }],
+  rubygems_key: [{ text: 'rubygems_' + rep('c', 48) }],
   databricks_token: [{ text: 'dapi' + rep('b', 32) }],
   vault_token: [{ text: 'hvs.' + rep('V', 90) }],
   nvidia_nim_key: [{ text: 'nvapi-' + rep('v', 32) }],

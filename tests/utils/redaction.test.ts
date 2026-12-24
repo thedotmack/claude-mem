@@ -117,6 +117,12 @@ describe('redactSensitive built-in patterns', () => {
     expect(Object.keys(result.counts)).toEqual(['pypi_token']);
   });
 
+  it('redacts a RubyGems API key', () => {
+    const key = 'ruby' + 'gems_' + '0123456789abcdef'.repeat(3);
+    expect(redactSensitive(`:rubygems_api_key: ${key} tail`, cfg).redacted)
+      .toBe(":rubygems_api_key: <redacted type='rubygems_key'/> tail");
+  });
+
   // Databricks PATs (`dapi` + 32 hex) and HashiCorp Vault service/batch
   // tokens (`hvs.` / `hvb.` + base64url). Fixtures are split for push
   // protection too.
@@ -1570,6 +1576,7 @@ describe('prefilter parity with unconditional pattern execution', () => {
     { name: 'digitalocean_token', input: 'dop_v1_' + 'a'.repeat(64) },
     { name: 'shopify_token', input: 'shpat_' + 'a'.repeat(32) },
     { name: 'pypi_token', input: 'pypi-AgE' + 'a'.repeat(55) },
+    { name: 'rubygems_key', input: 'rubygems_' + 'a'.repeat(48) },
     { name: 'databricks_token', input: 'dapi' + 'a'.repeat(32) },
     { name: 'vault_token', input: 'hvs.' + 'a'.repeat(95) + ' hvb.' + 'b'.repeat(145) },
     { name: 'nvidia_nim_key', input: 'nvapi-' + 'a'.repeat(32) },
