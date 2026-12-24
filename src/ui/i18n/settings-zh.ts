@@ -148,7 +148,7 @@ export const settingsZh: Record<string, string> & MeaningSearchTranslations = {
   'Reasoning': '推理',
   'Off asks the endpoint to disable reasoning. On uses the endpoint default for the initial request. An explicit reasoning effort takes precedence.': '关闭时会请求端点禁用推理。开启时初始请求遵循端点默认设置。单独指定的推理强度优先。',
   'My Work summary provider': '“我的工作”摘要服务商',
-  'Generated card wording uses this endpoint. Empty uses OpenRouter only when it is the primary observer provider; any other endpoint, or a fallback key, is not used unless you select its provider here. Explicit provider selection may incur that provider\'s usual charges.': '生成卡片文本时使用此端点。留空时，仅当 OpenRouter 是主要观察器服务商才使用它；其他端点或备用密钥均不会被使用，除非在此明确选择其服务商。明确选择服务商可能产生该服务商的常规费用。',
+  'Claude Code uses your sign-in and asks to turn thinking off where supported. Leave empty to use OpenRouter only when it is the primary observer provider. Selecting a provider may use quota or incur charges.': 'Claude Code 使用已登录的账号，并在模型支持时关闭思考模式。留空时，仅当 OpenRouter 是主要观察器服务商时才使用它。选择服务商可能会消耗配额或产生费用。',
   'My Work summary model override': '“我的工作”摘要模型覆盖',
   'Optional model id for generated card wording. Empty uses the selected provider\'s configured model.': '可选，填写生成卡片文本使用的模型 ID。留空使用所选服务商已配置的模型。',
   'My Work decision model': '“我的工作”决策模型',

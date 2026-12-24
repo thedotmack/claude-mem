@@ -304,6 +304,12 @@ class OwnerName(Base):
         send = self.tools("yes, send", [("t1", "mcp__claude_ai_Gmail__send_message", {"to": ["a@x.com"], "body": "from alex@example.com thedotmack@gmail"})], "p9-free")
         self.assertEqual(patterns.detect_p9(send, "p9-free"), [])
 
+    def test_an_address_that_only_ends_in_a_denied_name_is_not_a_wrong_tool(self):
+        raj = self.tools("go", [("t1", "Bash", {"note": "raj@example.com"}), ("t2", "Bash", {"note": "maya.aj@example.com"}), ("t3", "Bash", {"note": r"C:\exports\raj@example.com"})], "p8-raj")
+        self.assertEqual(patterns.detect_p8(raj, "p8-raj"), [])
+        aj = self.tools("go", [("t1", "Bash", {"note": "cc:\naj@example.com"}), ("t2", "Bash", {"note": "cc:\taj@example.com"})], "p8-aj")
+        self.assertEqual(len(patterns.detect_p8(aj, "p8-aj")), 2)
+
     def test_configured_owner_name_matches_gates_identity_and_third_person(self):
         os.environ["ACR_OWNER_NAME"] = "Sam"
         self.assertEqual(behavior.tag_prompt_row("Sam greened the plan"), "bot")

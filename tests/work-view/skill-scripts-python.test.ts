@@ -11,7 +11,7 @@ import type { OwnerPrompt } from '../../src/services/prompt-import/index.js';
 
 const SKILLS = join(import.meta.dir, '..', '..', 'plugin', 'skills');
 const python = await resolvePythonCommand();
-const spawnPython = (args: string[], options: { env?: NodeJS.ProcessEnv } = {}) => Bun.spawnSync([python.command, ...python.args, ...args], { ...options, env: { ...process.env, ...options.env, PYTHONUTF8: '1' } });
+const spawnPython = (args: string[], options: { env?: NodeJS.ProcessEnv } = {}) => Bun.spawnSync([python.command, ...python.args, ...args], { ...options, env: { ...process.env, CODEX_HOME: '', ...options.env, PYTHONUTF8: '1' } });
 
 // Skill scripts run on the user's Python 3, which can be 3.9-3.11.
 // Those versions reject a backslash inside an f-string expression; 3.12+ accepts it,
@@ -396,6 +396,25 @@ describe('save_goals.py: focus areas, asks and rules', () => {
 });
 
 describe('export_owner_prompts.py', () => {
+  it.each([
+    ['a nested folder', 'docs/goals', '/docs/goals/\n'],
+    ['a folder with brackets in its name', 'docs/goals[2026]', '/docs/goals\\[2026\\]/\n'],
+    ['the repository root', '.', ''],
+  ])('keeps only the prompts out of git, never other project files, when --out is %s', (_where, out, ignored) => {
+    const home = scratchDir('export-owner-exclude');
+    try {
+      Bun.spawnSync(['git', 'init', '-q', home]);
+      const exclude = join(home, '.git', 'info', 'exclude');
+      mkdirSync(join(home, '.git', 'info'), { recursive: true });
+      writeFileSync(exclude, '');
+      const result = spawnPython([join(SKILLS, 'owner-goals', 'scripts', 'export_owner_prompts.py'), '--out', join(home, out), '--days', '1'], { env: { HOME: home, USERPROFILE: home } });
+      expect(result.exitCode).toBe(0);
+      expect(readFileSync(exclude, 'utf8').trimStart()).toBe(ignored);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it('leaves text the owner marked private out of the exported prompts', () => {
     const home = mkdtempSync(join(tmpdir(), 'export-owner-home-'));
     try {
@@ -408,7 +427,7 @@ describe('export_owner_prompts.py', () => {
         typed('u3', 'explain how <private> works'),
       ].join('\n') + '\n');
       const out = join(home, 'out');
-      const result = spawnPython([join(SKILLS, 'owner-goals', 'scripts', 'export_owner_prompts.py'), '--out', out, '--days', '1'], { env: { ...process.env, HOME: home, USERPROFILE: home } });
+      const result = spawnPython([join(SKILLS, 'owner-goals', 'scripts', 'export_owner_prompts.py'), '--out', out, '--days', '1'], { env: { ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: '' } });
       expect(result.exitCode).toBe(0);
       const exported = readFileSync(join(out, 'owner-prompts.md'), 'utf8');
       expect(exported).not.toContain('sk-123');
@@ -434,7 +453,7 @@ describe('export_owner_prompts.py', () => {
         turn('first', `${sharedOpening}first ending`),
         turn('second', `${sharedOpening}second ending`),
       ].join('\n') + '\n');
-      const result = spawnPython([join(SKILLS, 'owner-goals', 'scripts', 'export_owner_prompts.py'), '--out', join(home, 'out'), '--days', '1'], { env: { ...process.env, HOME: home, USERPROFILE: home } });
+      const result = spawnPython([join(SKILLS, 'owner-goals', 'scripts', 'export_owner_prompts.py'), '--out', join(home, 'out'), '--days', '1'], { env: { ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: '' } });
       expect(result.exitCode).toBe(0);
       expect(JSON.parse(result.stdout.toString().trim().split('\n').pop()!).owner_prompts).toBe(2);
     } finally {
@@ -456,7 +475,7 @@ describe('export_owner_prompts.py', () => {
         JSON.stringify({ type: 'response_item', timestamp, payload: { type: 'message', role: 'user', id: 'first', content: [{ type: 'input_text', text: 'codex tabbed prompt' }] } }).replace('"role":"user"', '"role" :\t"user"'),
       ].join('\n') + '\n');
       const out = join(home, 'out');
-      const result = spawnPython([join(SKILLS, 'owner-goals', 'scripts', 'export_owner_prompts.py'), '--out', out, '--days', '1'], { env: { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: '' } });
+      const result = spawnPython([join(SKILLS, 'owner-goals', 'scripts', 'export_owner_prompts.py'), '--out', out, '--days', '1'], { env: { ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: '', CLAUDE_CONFIG_DIR: '' } });
       expect(result.exitCode).toBe(0);
       const exported = readFileSync(join(out, 'owner-prompts.md'), 'utf8');
       expect(exported).toContain('claude spaced prompt');
@@ -474,11 +493,31 @@ describe('export_owner_prompts.py', () => {
       writeFileSync(join(projectDir, 'session-1.jsonl'), JSON.stringify({ type: 'user', uuid: 'u1', sessionId: 'session-1', timestamp: '2026-07-15T12:00:00.000Z', entrypoint: 'cli', origin: { kind: 'human' }, message: { content: 'summer prompt' } }) + '\n');
       const out = join(home, 'out');
       const result = spawnPython([join(SKILLS, 'owner-goals', 'scripts', 'export_owner_prompts.py'), '--out', out, '--start', '2026-07-14', '--end', '2026-07-16'], {
-        env: { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: join(home, 'custom-claude'), TZ: 'America/New_York' },
+        env: { ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: '', CLAUDE_CONFIG_DIR: join(home, 'custom-claude'), TZ: 'America/New_York' },
       });
       expect(result.stderr.toString()).toBe('');
       // 12:00 UTC is 08:00 in New York during daylight saving time (EDT, UTC-4).
       expect(readFileSync(join(out, 'owner-prompts.md'), 'utf8')).toContain('## 2026-07-15 08:00 · claude · -repo');
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('reads Codex sessions from CODEX_HOME', () => {
+    const home = mkdtempSync(join(tmpdir(), 'export-owner-home-'));
+    try {
+      const sessionDir = join(home, 'custom-codex[1]', 'sessions', '2026', '10', '01');
+      mkdirSync(sessionDir, { recursive: true });
+      writeFileSync(join(sessionDir, 'rollout-a.jsonl'), [
+        JSON.stringify({ type: 'session_meta', payload: { id: 'session-a', source: 'cli', cwd: '/repo' } }),
+        JSON.stringify({ type: 'response_item', timestamp: new Date().toISOString(), payload: { type: 'message', role: 'user', id: 'first', content: [{ type: 'input_text', text: 'codex home prompt' }] } }),
+      ].join('\n') + '\n');
+      const out = join(home, 'out');
+      const result = spawnPython([join(SKILLS, 'owner-goals', 'scripts', 'export_owner_prompts.py'), '--out', out, '--days', '1'], {
+        env: { HOME: home, USERPROFILE: home, CODEX_HOME: join(home, 'custom-codex[1]') },
+      });
+      expect(result.stderr.toString()).toBe('');
+      expect(readFileSync(join(out, 'owner-prompts.md'), 'utf8')).toContain('codex home prompt');
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
@@ -489,7 +528,7 @@ describe('export_owner_prompts.py', () => {
 // (cp1252 on Windows) unless each open names UTF-8. The other tests here and the worker set PYTHONUTF8.
 describe('owner-goals scripts without PYTHONUTF8', () => {
   const run = (script: string, args: string[], home: string) => Bun.spawnSync([python.command, ...python.args, join(SKILLS, 'owner-goals', 'scripts', script), ...args], {
-    env: { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: '', CLAUDE_MEM_DATA_DIR: join(home, 'data'), PYTHONUTF8: '0', PYTHONCOERCECLOCALE: '0', LC_ALL: 'C' },
+    env: { ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: '', CLAUDE_CONFIG_DIR: '', CLAUDE_MEM_DATA_DIR: join(home, 'data'), PYTHONUTF8: '0', PYTHONCOERCECLOCALE: '0', LC_ALL: 'C' },
   });
   const PROMPT = 'make the \u201cCaf\u00e9\u201d page show na\u00efve totals \u2713';
 

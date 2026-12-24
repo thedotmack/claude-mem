@@ -148,7 +148,7 @@ export const settingsKo: Record<string, string> & MeaningSearchTranslations = {
   'Reasoning': '추론',
   'Off asks the endpoint to disable reasoning. On uses the endpoint default for the initial request. An explicit reasoning effort takes precedence.': '끄면 엔드포인트에 추론을 비활성화하도록 요청합니다. 켜면 첫 요청은 엔드포인트 기본값을 사용합니다. 추론 강도를 지정하면 해당 값이 우선합니다.',
   'My Work summary provider': '내 작업 요약 제공업체',
-  'Generated card wording uses this endpoint. Empty uses OpenRouter only when it is the primary observer provider; any other endpoint, or a fallback key, is not used unless you select its provider here. Explicit provider selection may incur that provider\'s usual charges.': '카드 문구를 생성할 때 이 엔드포인트를 사용합니다. 비워 두면 OpenRouter가 주 옵저버 제공업체일 때만 OpenRouter를 사용합니다. 다른 엔드포인트나 대체 키는 여기서 해당 제공업체를 선택하지 않는 한 사용하지 않습니다. 제공업체를 직접 선택하면 해당 제공업체의 일반 요금이 부과될 수 있습니다.',
+  'Claude Code uses your sign-in and asks to turn thinking off where supported. Leave empty to use OpenRouter only when it is the primary observer provider. Selecting a provider may use quota or incur charges.': 'Claude Code는 로그인한 계정을 사용하며 지원되는 모델에서는 사고 기능을 끕니다. 비워 두면 OpenRouter가 주 옵저버 제공업체일 때만 OpenRouter를 사용합니다. 제공업체를 선택하면 할당량이 소모되거나 요금이 발생할 수 있습니다.',
   'My Work summary model override': '내 작업 요약 모델 재정의',
   'Optional model id for generated card wording. Empty uses the selected provider\'s configured model.': '카드 문구 생성에 사용할 모델 ID입니다(선택 사항). 비워 두면 선택한 제공업체에 설정된 모델을 사용합니다.',
   'My Work decision model': '내 작업 결정 모델',

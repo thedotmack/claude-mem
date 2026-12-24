@@ -208,7 +208,7 @@ export const SETTINGS_SCHEMA = {
   CLAUDE_MEM_WORK_VIEW_AGENT: field('advanced', 'My Work refresh agent',
     "Runs the refresh that groups, reviews and titles your work, on that agent's own login. It does not change the AI provider that writes memories. If that provider is an API, following it uses the first signed-in agent.", { kind: 'select', options: WORK_VIEW_AGENT_OPTIONS }),
   CLAUDE_MEM_WORK_VIEW_COPY_PROVIDER: field('advanced', 'My Work summary provider',
-    'Generated card wording uses this endpoint. Empty uses OpenRouter only when it is the primary observer provider; any other endpoint, or a fallback key, is not used unless you select its provider here. Explicit provider selection may incur that provider\'s usual charges.', { kind: 'select', options: options({"": "OpenRouter when it is the primary provider", "openrouter": "OpenRouter", "openai-compatible": "OpenAI-compatible endpoint", "off": "Off (recorded wording only)"}) }),
+    'Claude Code uses your sign-in and asks to turn thinking off where supported. Leave empty to use OpenRouter only when it is the primary observer provider. Selecting a provider may use quota or incur charges.', { kind: 'select', options: options({"": "OpenRouter when it is the primary provider", "claude": "Claude Code", "openrouter": "OpenRouter", "openai-compatible": "OpenAI-compatible endpoint", "off": "Off (recorded wording only)"}) }),
   CLAUDE_MEM_WORK_VIEW_COPY_MODEL: field('advanced', 'My Work summary model override',
     "Optional model id for generated card wording. Empty uses the selected provider's configured model.", { kind: 'text', maxLength: 200 }),
   CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER: field('advanced', 'My Work decision model',
