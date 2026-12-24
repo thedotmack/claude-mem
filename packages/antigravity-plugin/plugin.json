@@ -1,0 +1,19 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "cmem",
+  "displayName": "CMEM — Persistent Agent Memory",
+  "version": "17.20.1",
+  "description": "Automatic cross-session and cross-agent memory by CMEM / Claude-Mem across Antigravity, Claude Code, Codex, and Cursor.",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "CMEM.AI",
+    "url": "https://cmem.ai"
+  },
+  "homepage": "https://docs.claude-mem.ai/antigravity-cli/setup",
+  "repository": "https://github.com/thedotmack/claude-mem",
+  "suggestedPrompts": [
+    "What did we decide about this project in previous sessions?",
+    "Remember our preferred test runner and deployment workflow for this repo",
+    "Search our cross-agent memory for recent architecture decisions in this workspace"
+  ]
+}

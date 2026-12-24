@@ -160,6 +160,11 @@ export const observationWithPendingTimelineHandler: EventHandler = {
 // user turn records the prompt; a follow-up call after a tool step gets
 // memory search and file-context for the reads in that step.
 export async function runAntigravityPreInvocation(input: NormalizedHookInput): Promise<HookResult> {
+  // Antigravity subagents share their parent's conversation via rootConversationId;
+  // do not record subagent task prompts as top-level user prompts or run file-context.
+  if (input.agentId) {
+    return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
+  }
   const resolved = resolveAntigravityPreInvocation(input);
   if (resolved.submittedPrompt !== null) {
     return sessionInitHandler.execute(resolved);

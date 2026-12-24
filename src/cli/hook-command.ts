@@ -37,7 +37,7 @@ import { logger } from '../utils/logger.js';
 import { loadFromFileOnce } from '../shared/hook-settings.js';
 import { isObserverCaptureEnabled } from '../shared/observer-capture.js';
 import { isPluginDisabledInCodexConfig } from '../shared/plugin-state.js';
-import { GROK_BUILD_PLATFORM_SOURCE } from '../shared/platform-source.js';
+import { GROK_BUILD_PLATFORM_SOURCE, isAntigravityHookPlatform } from '../shared/platform-source.js';
 
 export interface HookCommandOptions {
   skipExit?: boolean;
@@ -101,7 +101,9 @@ async function executeHookPipeline(
     : Math.max(1, Math.min(options.stdinSafetyTimeoutMs ?? Infinity, hookDeadlineAt - Date.now()));
   const rawInput = await readJsonFromStdin({ safetyTimeoutMs });
   const input = adapter.normalizeInput(rawInput, event);
-  input.platform = hookHostPlatform(platform);
+  input.platform = isAntigravityHookPlatform(platform) && input.platform
+    ? input.platform
+    : hookHostPlatform(platform);
   if (hookDeadlineAt !== undefined) input.hookDeadlineAt = hookDeadlineAt;
   let finishTimeline: ((delivered: boolean) => void) | undefined;
   if (platform === 'codex') input.onTimelineClaim = finish => { finishTimeline = finish; };

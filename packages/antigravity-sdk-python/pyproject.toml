@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "claude-mem-antigravity"
+version = "17.18.1"
+description = "Persistent cross-session memory hooks and optional OpenTelemetry enricher for the Google Antigravity Python SDK."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+authors = [
+  { name = "CMEM.AI", email = "support@cmem.ai" },
+]
+keywords = [
+  "antigravity",
+  "claude-mem",
+  "cmem",
+  "memory",
+  "hooks",
+  "opentelemetry",
+]
+dependencies = [
+  "google-antigravity>=0.1.23",
+]
+
+[project.optional-dependencies]
+otel = [
+  "opentelemetry-api>=1.20.0",
+  "opentelemetry-sdk>=1.20.0",
+]
+dev = [
+  "pytest>=8.0",
+  "pytest-asyncio>=0.23",
+]
+
+[project.urls]
+Homepage = "https://docs.claude-mem.ai/antigravity-cli/sdk"
+Repository = "https://github.com/thedotmack/claude-mem"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
