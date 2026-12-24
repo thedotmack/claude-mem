@@ -376,6 +376,24 @@ describe('save_goals.py: focus areas, asks and rules', () => {
 });
 
 describe('export_owner_prompts.py', () => {
+  it.each([
+    ['a nested folder', 'docs/goals', '/docs/goals/\n'],
+    ['the repository root', '.', ''],
+  ])('keeps only the prompts out of git, never other project files, when --out is %s', (_where, out, ignored) => {
+    const home = scratchDir('export-owner-exclude');
+    try {
+      Bun.spawnSync(['git', 'init', '-q', home]);
+      const exclude = join(home, '.git', 'info', 'exclude');
+      mkdirSync(join(home, '.git', 'info'), { recursive: true });
+      writeFileSync(exclude, '');
+      const result = spawnPython([join(SKILLS, 'owner-goals', 'scripts', 'export_owner_prompts.py'), '--out', join(home, out), '--days', '1'], { env: { HOME: home, USERPROFILE: home } });
+      expect(result.exitCode).toBe(0);
+      expect(readFileSync(exclude, 'utf8').trimStart()).toBe(ignored);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it('leaves text the owner marked private out of the exported prompts', () => {
     const home = mkdtempSync(join(tmpdir(), 'export-owner-home-'));
     try {
