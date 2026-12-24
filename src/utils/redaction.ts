@@ -399,10 +399,17 @@ const CREDENTIAL_READER_COMMANDS: RegExp[] = [
   reader('gh', String.raw`${OPTIONS}${GAP}auth${GAP}token\b`),
   reader('aws', String.raw`\s${SEGMENT}\bsecretsmanager${GAP}get-secret-value\b`),
   reader('aws', String.raw`\s${SEGMENT}\bssm${GAP}get-parameters?(?:-by-path)?\b(?=${SEGMENT}--with-decryption\b)`),
+  // The access key id is no secret and `aws_access_key` covers it.
+  reader('aws', String.raw`\s${SEGMENT}\bconfigure${GAP}get${GAP}[^\s|;&]*aws_(?:secret_access_key|session_token)\b`),
+  reader('gcloud', String.raw`\s${SEGMENT}\bsecrets${GAP}versions${GAP}access\b`),
+  reader('az', String.raw`\s${SEGMENT}\bkeyvault${GAP}secret${GAP}show\b`),
   reader('op', String.raw`${OPTIONS}${GAP}read\b`),
+  reader('bw', String.raw`${OPTIONS}${GAP}get${GAP}(?:item|notes|password|totp)\b`),
+  reader('doppler', String.raw`${OPTIONS}${GAP}secrets${GAP}(?:get\b|download\b(?=${SEGMENT}--no-file\b))`),
+  reader('secret-tool', String.raw`${GAP}lookup\b`),
   reader('vault', String.raw`${OPTIONS}${GAP}(?:read|kv${OPTIONS}${GAP}get)\b`),
-  reader('kubectl', String.raw`\s${SEGMENT}\bget\s${SEGMENT}(?<![\w-])secrets?(?![\w-])`),
-  reader('pass', String.raw`${GAP}show\b`),
+  reader('(?:kubectl|oc)', String.raw`\s${SEGMENT}\bget\s${SEGMENT}(?<![\w-])secrets?(?![\w-])`),
+  reader('(?:go)?pass', String.raw`${GAP}show\b`),
 ];
 
 /** True when the shell command prints a credential that no text pattern can recognize. */
