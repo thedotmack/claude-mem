@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 
@@ -111,6 +111,24 @@ describe('uninstall: Cursor hooks + MCP', () => {
 
     expect(JSON.parse(readFileSync(path.join(userCursorDir, 'hooks.json'), 'utf-8'))).toEqual(userHooks);
     expect(JSON.parse(readFileSync(path.join(userCursorDir, 'mcp.json'), 'utf-8'))).toEqual(JSON.parse(userMcpJson));
+  });
+
+  it('removes the project rule of every registered checkout, past one that fails, and keeps the user\'s rules', () => {
+    const rules = ['one', 'two'].map((name) => path.join(tmp, name, '.cursor', 'rules'));
+    for (const dir of rules) {
+      mkdirSync(dir, { recursive: true });
+      for (const rule of ['claude-mem-context.mdc', 'team.mdc']) writeFileSync(path.join(dir, rule), 'rule');
+    }
+
+    expect(run(`
+      cursor.registerCursorProject('broken', null);
+      cursor.registerCursorProject('deleted', ${JSON.stringify(path.join(tmp, 'deleted'))});
+      cursor.registerCursorProject('one', ${JSON.stringify(path.join(tmp, 'one'))});
+      cursor.registerCursorProject('two', ${JSON.stringify(path.join(tmp, 'two'))});
+      return [await uninstall.removeCursorIntegration(), Object.keys(cursor.readCursorRegistry())];
+    `)).toEqual([1, ['broken']]);
+
+    for (const dir of rules) expect(readdirSync(dir)).toEqual(['team.mdc']);
   });
 
   it('still removes claude-mem\'s hooks when mcp.json does not parse, and fails', () => {

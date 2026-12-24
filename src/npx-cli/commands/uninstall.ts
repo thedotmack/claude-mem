@@ -414,16 +414,19 @@ export function preservedDataDirectoryHint(
  * `install --ide cursor` adds claude-mem's hooks to ~/.cursor/hooks.json and
  * its server to ~/.cursor/mcp.json. uninstallCursorHooks() also removes hooks
  * and scripts by the legacy script names alone, which the user's own hooks can
- * share, so it runs only when one of claude-mem's entries is there. Exported
- * for tests.
+ * share, so it runs only when one of claude-mem's entries is there. The project
+ * rules come from `claude-mem cursor install`, which adds no hooks, so they are
+ * removed either way. Exported for tests.
  */
 export async function removeCursorIntegration(): Promise<number> {
-  const { hasCursorIntegration, uninstallCursorHooks } = await import('../../services/integrations/CursorHooksInstaller.js');
+  const { hasCursorIntegration, removeCursorProjectRules, uninstallCursorHooks } = await import('../../services/integrations/CursorHooksInstaller.js');
+  const { removed, failed } = removeCursorProjectRules();
+  if (removed > 0) console.log(`  Removed Cursor project recall from ${removed} checkout(s)`);
   if (!hasCursorIntegration('user')) {
     console.log('  Cursor hooks + MCP not installed; nothing to remove.');
-    return 0;
+    return failed > 0 ? 1 : 0;
   }
-  return uninstallCursorHooks('user');
+  return uninstallCursorHooks('user') || (failed > 0 ? 1 : 0);
 }
 
 export async function runUninstallCommand(): Promise<void> {
