@@ -221,6 +221,28 @@ describe('TranscriptWatcher consumes failed live handoffs', () => {
     expect(savedOffset(filePath)).toBe(statSync(filePath).size);
     expect(await tailer.hasBytesPastReadOffset()).toBe(false);
   });
+
+  it('zstd: advances past a skippable frame between a complete frame and a torn frame in one read', async () => {
+    const filePath = join(tmpRoot, 'single-pass-skippable-before-torn.jsonl.zstd');
+    const splitLine = `${turnLine('carried-into-torn')}\n`;
+    const cut = Math.floor(splitLine.length / 2);
+    const firstData = zstdCompressSync(Buffer.from(`${turnLine('first-complete')}\n${splitLine.slice(0, cut)}`, 'utf8'));
+    const midSkip = skippableZstdFrame('{"checkpoint":3}');
+    const secondData = zstdCompressSync(Buffer.from(splitLine.slice(cut), 'utf8'));
+    const tornStart = firstData.length + midSkip.length;
+    writeFileSync(filePath, Buffer.concat([firstData, midSkip, secondData.subarray(0, 6)]));
+
+    const active = await tail(filePath);
+    const tailer = (active.watcher as any).tailers.get(filePath);
+    expect(recorded).toEqual(['first-complete']);
+    expect(savedOffset(filePath)).toBe(tornStart);
+
+    appendFileSync(filePath, secondData.subarray(6));
+    await active.poke();
+    expect(recorded).toEqual(['first-complete', 'carried-into-torn']);
+    expect(savedOffset(filePath)).toBe(statSync(filePath).size);
+    expect(await tailer.hasBytesPastReadOffset()).toBe(false);
+  });
 });
 
 describe('TranscriptWatcher startAtEnd discovery (R5-8)', () => {
