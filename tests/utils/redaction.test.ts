@@ -1458,8 +1458,12 @@ describe('cookie header values', () => {
       return performance.now() - started;
     }));
     time(10_000);
-    expect(time(80_000)).toBeLessThan(time(20_000) * 10 + 50);
-  });
+    // JavaScriptCore turns about 10 times slower once a search back passes some
+    // 20-80 KB, so both sizes are above that. Twice the text takes twice the time
+    // when it grows with the text, and four times when it grows with its square.
+    expect(time(160_000)).toBeLessThan(time(80_000) * 3 + 50);
+    // Takes 3 s on an M-series Mac; Bun's default limit of 5 s is too close for CI.
+  }, 30_000);
 
   it('leaves no cookie readable when a vendor token sits in the same header', () => {
     const ghToken = 'ghp_' + 'G'.repeat(36);
