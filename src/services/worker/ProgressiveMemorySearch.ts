@@ -1,4 +1,4 @@
-import { ProgressiveSearch, projectMemoryContent, isMemoryDetailCandidate, type ProgressiveSearchInput, type MemoryIndexRow, type MemoryDetail } from '../../shared/progressive-search.js';
+import { ProgressiveSearch, projectMemoryContent, memoryDetailScore, type ProgressiveSearchInput, type MemoryIndexRow, type MemoryDetail } from '../../shared/progressive-search.js';
 import type { SearchManager } from './SearchManager.js';
 import type { SessionStore } from '../sqlite/SessionStore.js';
 import { SEARCH_CONSTANTS } from './search/types.js';
@@ -44,22 +44,20 @@ export class ProgressiveMemorySearch {
         const categories: Array<[MemoryIndexRow['kind'], StoredRow[]]> = [
           ['observation', result.observations], ['summary', result.sessions], ['prompt', result.prompts],
         ];
-        // The underlying search has a separate per-kind budget. Merge compact
-        // candidates by title evidence, then round-robin their per-kind ranks;
-        // a full observation page must never hide a stronger summary.
-        // Prompts remain useful index entries, but cannot anchor a detail
-        // fetch. Keep selectable memories ahead of them before truncation.
+        // Rank across kinds by the same term coverage used to select details.
+        // Only break ties with full-title overlap and per-kind position, so
+        // stop words cannot push a better match past the index cutoff.
         return categories.flatMap(([kind, rows]) => rows.map((stored, position) => {
           const row = indexRow(stored, kind);
           // Count whole script terms before the cutoff, just as the detail selector does.
           const title = row.title.normalize('NFC').toLowerCase();
           const titleWords = new Set(title.match(TITLE_TERM) ?? []);
-          const score = terms.filter(term =>
+          const titleOverlap = terms.filter(term =>
             UNSEGMENTED_SCRIPT.test(term) ? title.includes(term) : titleWords.has(term)
           ).length;
-          return { row, position, score, fetchableMatch: isMemoryDetailCandidate(row, query) };
-        })).sort((a, b) => Number(b.fetchableMatch) - Number(a.fetchableMatch)
-          || b.score - a.score || a.position - b.position)
+          return { row, position, titleOverlap, detailScore: memoryDetailScore(row, query) };
+        })).sort((a, b) => b.detailScore - a.detailScore
+          || b.titleOverlap - a.titleOverlap || a.position - b.position)
           .slice(0, limit).map(candidate => candidate.row);
       },
       timeline: async ({ anchor, depthBefore, depthAfter }) => this.timeline(anchor, depthBefore, depthAfter),
