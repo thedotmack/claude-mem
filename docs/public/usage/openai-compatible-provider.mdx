@@ -148,6 +148,7 @@ endpoint or model you pinned yourself.
 | `flatkey` | `https://router.flatkey.ai/v1` | yes |
 | `cheaper-inference` | `https://api.cheaperinference.com/v1` | yes |
 | `deepseek` | `https://api.deepseek.com/v1` | yes |
+| `anubis-router` | `https://api.anubisrouter.com/v1` | yes |
 | `qwencloud` | `https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1` | yes |
 | `opencode-go` | `https://opencode.ai/inference/go/openai/v1` | yes |
 | `opencode-zen` | `https://opencode.ai/inference/openai/v1` | yes |
@@ -1154,6 +1155,26 @@ When switching from another preset, clear any previous explicit base URL
 and model override. To choose a different model, use the same key to query
 `GET https://api.cheaperinference.com/v1/models` and set
 `CLAUDE_MEM_OPENAI_COMPAT_MODEL` to an ID that supports `/v1/chat/completions`.
+
+## Anubis Router
+
+[Anubis Router](https://anubisrouter.com) provides an OpenAI-compatible API.
+Create an API key at the [keys page](https://anubisrouter.com/console/keys).
+The preset uses `https://api.anubisrouter.com/v1` and defaults to
+`anthropic/claude-sonnet-5.5`. Model ids are passed verbatim; set
+`CLAUDE_MEM_OPENAI_COMPAT_MODEL` to select another model.
+
+```json
+{
+  "CLAUDE_MEM_PROVIDER": "openai-compatible",
+  "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "anubis-router",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your Anubis Router key>"
+}
+```
+
+Paste the key into `CLAUDE_MEM_OPENAI_COMPAT_API_KEY` in the worker settings
+(or set `OPENAI_COMPAT_API_KEY` in `~/.claude-mem/.env`). Requests use Bearer
+authentication.
 
 ## QwenCloud
 

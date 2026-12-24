@@ -148,6 +148,7 @@ describe('resolveOpenAICompatConfig', () => {
     ['teamorouter', 'https://api.teamorouter.com/v1', 'glm-5.3-flash'],
     ['llmtr', 'https://llmtr.com/v1', 'qwen/qwen3.8-flash'],
     ['synap', 'https://synap402.com/v1', 'qwen3-coder-30b'],
+    ['anubis-router', 'https://api.anubisrouter.com/v1', 'anthropic/claude-sonnet-5.5'],
     ['qwencloud', 'https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1', 'qwen3.8-flash'],
     ['nodecode', 'https://api.nodecode.ai/v1', 'nodecode-cyber-v1'],
     ['ruapi', 'https://www.ruapi.ai/v1', 'deepseek-flash'],

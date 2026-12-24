@@ -46,6 +46,7 @@ export const OPENAI_COMPAT_PRESET_OPTIONS: readonly OpenAICompatPresetOption[] =
   { id: 'flatkey', label: 'Flatkey (flatkey.ai)', baseUrl: 'https://router.flatkey.ai/v1', defaultModel: 'deepseek-v4-1-flash-1214' },
   { id: 'cheaper-inference', label: 'Cheaper Inference', baseUrl: 'https://api.cheaperinference.com/v1', defaultModel: 'gpt-5.4-mini' },
   { id: 'deepseek', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', defaultModel: 'deepseek-chat' },
+  { id: 'anubis-router', label: 'Anubis Router', baseUrl: 'https://api.anubisrouter.com/v1', defaultModel: 'anthropic/claude-sonnet-5.5' },
   { id: 'qwencloud', label: 'QwenCloud (qwencloud.com)', baseUrl: 'https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1', defaultModel: 'qwen3.8-flash', note: 'A key works only in the region it was created in. The default endpoint is Singapore; keys from another region need that region\'s Base URL.' },
   { id: 'opencode-go', label: 'OpenCode Go (opencode.ai)', baseUrl: 'https://opencode.ai/inference/go/openai/v1', defaultModel: 'kimi-k3' },
   { id: 'opencode-zen', label: 'OpenCode Zen (opencode.ai)', baseUrl: 'https://opencode.ai/inference/openai/v1', defaultModel: '' },

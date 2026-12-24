@@ -368,6 +368,14 @@ export const OPENAI_COMPAT_PRESETS: readonly OpenAICompatPreset[] = [
     hint: 'Answers the case #2622 raised, without borrowing the OpenRouter settings keys.',
   },
   {
+    id: 'anubis-router',
+    label: 'Anubis Router',
+    baseUrl: 'https://api.anubisrouter.com/v1',
+    defaultModel: 'anthropic/claude-sonnet-5.5',
+    requiresApiKey: true,
+    hint: 'Key from anubisrouter.com/console/keys; paste it into CLAUDE_MEM_OPENAI_COMPAT_API_KEY. Model ids are passed verbatim, such as anthropic/claude-sonnet-5.5.',
+  },
+  {
     id: 'qwencloud',
     label: 'QwenCloud (qwencloud.com)',
     // Singapore, the region QwenCloud's own examples use. A key works only in
