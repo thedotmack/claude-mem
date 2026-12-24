@@ -69,7 +69,9 @@ describe('Warp MCP config', () => {
     const rules = path.join(tmp, 'project', 'WARP.md');
     writeFileSync(rules, '# Rules\n\nUse pnpm.\n');
     expect(install().exitCode).toBe(0);
-    expect(readFileSync(rules, 'utf-8')).toContain('claude-mem');
+    // A second copy of the section, as a merge of two edited copies can leave.
+    const installed = readFileSync(rules, 'utf-8');
+    writeFileSync(rules, installed + installed.slice(installed.indexOf('<claude-mem-context>')));
 
     expect(uninstall()).toEqual({ exitCode: 0, stderr: '' });
     expect(readFileSync(rules, 'utf-8')).toBe('# Rules\n\nUse pnpm.\n');

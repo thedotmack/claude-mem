@@ -143,18 +143,20 @@ export function injectContextIntoMarkdownFile(
 }
 
 /**
- * Take the managed block back out of `filePath` and keep the rest. A file that
+ * Take every managed block back out of `filePath` and keep the rest. A file that
  * holds nothing else is deleted. Returns false when there is no block.
  */
 export function removeContextFromMarkdownFile(filePath: string): boolean {
   if (!existsSync(filePath)) return false;
   const content = readFileSync(filePath, 'utf-8');
-  const block = findContextBlockRange(content);
-  if (!block) return false;
+  let remaining = content;
+  for (let block = findContextBlockRange(remaining); block; block = findContextBlockRange(remaining)) {
+    const before = remaining.slice(0, block.start).trimEnd();
+    const after = remaining.slice(block.end).replace(/^(?:[ \t]*\r?\n)+/, '').trimEnd();
+    remaining = [before, after].filter(Boolean).join('\n\n');
+  }
+  if (remaining === content) return false;
 
-  const before = content.slice(0, block.start).trimEnd();
-  const after = content.slice(block.end).replace(/^(?:[ \t]*\r?\n)+/, '').trimEnd();
-  const remaining = [before, after].filter(Boolean).join('\n\n');
   if (remaining) writeTextFileAtomic(filePath, remaining + '\n');
   else unlinkSync(filePath);
   return true;
