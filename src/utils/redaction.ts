@@ -161,6 +161,7 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   google_oauth_token: (t) => t.includes('ya29.'),
   gitlab_token: (t) => PREFILTER_GITLAB.test(t),
   huggingface_token: (t) => t.includes('hf_'),
+  planetscale_token: (t) => t.includes('pscale_'),
   npm_token: (t) => t.includes('npm_'),
   docker_pat: (t) => t.includes('dckr_pat_'),
   linear_key: (t) => t.includes('lin_api_'),
@@ -279,6 +280,11 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // (`glab`, `huggingface-cli`, `npm`, `docker login`), and env dumps.
   { name: 'gitlab_token',    regex: /\bgl(?:pat|dt|rtr?|cbt|jsrt|ptt|ft|imt|agent|wt|soat|ffct|hcat|oas)-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*(?!\w)/g },
   { name: 'huggingface_token', regex: /\bhf_[A-Za-z0-9]{30,}\b/g },
+  // PlanetScale service tokens (`pscale_tkn_`), OAuth tokens (`pscale_oauth_`)
+  // and database passwords (`pscale_pw_`), which `pscale … --service-token` and
+  // `mysql -p…` commands take as an argument with no key name next to them. mysql
+  // wants its password joined to `-p`, where there is no word boundary.
+  { name: 'planetscale_token', regex: /(?<=\b|-p)pscale_(?:tkn|oauth|pw)_[A-Za-z0-9_.=-]{32,}(?!\w)/g },
   { name: 'npm_token',       regex: /\bnpm_[A-Za-z0-9]{36}\b/g },
   { name: 'docker_pat',     regex: /\bdckr_pat_[A-Za-z0-9_-]{27,}(?!\w)/g },
   // Linear personal API keys (`lin_api_` + 40 alphanumerics) and Notion

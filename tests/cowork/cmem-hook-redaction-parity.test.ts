@@ -55,6 +55,7 @@ const SAMPLES: Record<string, Sample[]> = {
   google_oauth_token: [{ text: 'ya29.' + rep('y', 30) }],
   gitlab_token: [{ text: 'glpat-' + rep('L', 20) }, { text: 'gldt-' + rep('D', 20) }, { text: 'glcbt-64_' + rep('J', 20) }],
   huggingface_token: [{ text: 'hf_' + rep('H', 34) }],
+  planetscale_token: [{ text: 'pscale_tkn_' + rep('t', 43) }, { text: 'mysql -ppscale_pw_' + rep('w', 43), secret: 'pscale_pw_' + rep('w', 43) }],
   npm_token: [{ text: 'npm_' + rep('n', 36) }],
   docker_pat: [{ text: 'dckr_pat_' + rep('k', 27) }],
   linear_key: [{ text: 'lin_api_' + rep('l', 40) }],
