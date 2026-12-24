@@ -56,5 +56,8 @@ describe('Haskell functions written as several equations', () => {
   test('join across a nested block comment', () => {
     const nested = 'size Nothing = 0\n{- outer {- inner -} still outer -}\nsize (Just _) = 1\n';
     expect(parseFile(nested, 'Nested.hs').symbols.map(symbol => symbol.name)).toEqual(['size']);
+    // Removing the inner comment must not join the braces around it into a new marker.
+    const braces = 'size Nothing = 0\n{- {{- inner -}- outer -}\nsize (Just _) = 1\n';
+    expect(parseFile(braces, 'Braces.hs').symbols.map(symbol => symbol.name)).toEqual(['size']);
   }, 120000);
 });

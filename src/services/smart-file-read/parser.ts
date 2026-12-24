@@ -1474,10 +1474,11 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
     // end its own: two one-line `let { go x = … }` helpers on adjacent lines
     // belong to different functions. The first can follow `let` or `where`.
     const withoutComments = (text: string) => {
-      // Block comments nest: remove the innermost ones until none is left.
+      // Block comments nest: blank the innermost ones until none is left. A
+      // space keeps the text around one from forming a new comment marker.
       for (let previous = ""; previous !== text;) {
         previous = text;
-        text = text.replace(/\{-(?:(?!\{-|-\})[\s\S])*-\}/g, "");
+        text = text.replace(/\{-(?:(?!\{-|-\})[\s\S])*-\}/g, " ");
       }
       return text.replace(/--.*/g, "").trim();
     };
