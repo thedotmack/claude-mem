@@ -1311,7 +1311,8 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
         .filter(c => c.tag === "sig_end")
         .reduce<RawCapture | undefined>((last, c) => !last || c.endRow > last.endRow
           || (c.endRow === last.endRow && c.endCol > last.endCol) ? c : last, undefined)
-        ?? nameCapture ?? kindCapture;
+        // A type statement has no body: it ends with the type it names.
+        ?? (kindCapture.tag === "tdef" ? kindCapture : nameCapture ?? kindCapture);
       signature = captureText(lines, { ...kindCapture, endRow: end.endRow, endCol: end.endCol });
     } else {
       // Export wrappers start before their direct declaration. Preserve only
@@ -1353,6 +1354,10 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
         // Each comma-separated function variable starts at its own declarator,
         // while retaining the shared const/let/var keyword and export prefix.
         signature = exportPrefix + (prefix ? captureText(lines, prefix) + " " : "") + header;
+      } else if (kindCapture.tag === "tdef" && !captureText(lines, kindCapture).includes("{")) {
+        // An alias without braces has no body to leave out, and the type it
+        // names can start on the next line.
+        signature = exportPrefix + captureText(lines, kindCapture);
       } else {
         signature = exportPrefix + extractSignatureFromLines(lines, startRow, endRow, kindCapture.startCol);
       }
