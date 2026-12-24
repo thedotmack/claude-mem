@@ -70,13 +70,30 @@ describe('resolveChatCompletionsUrl', () => {
   });
 
   it.each([
+    'http://[fc::1]:11434/v1',
+    'http://[fd::1]:11434/v1',
+    'http://[fc0::1]:11434/v1',
+    'http://[fd1::1]:11434/v1',
+    'http://[fe8::1]:11434/v1',
+    'http://[feb::1]:11434/v1',
+    'http://[fbff::1]:11434/v1',
+    'http://[fec0::1]:11434/v1',
+  ])('refuses plain http to non-private IPv6 addresses with short or out-of-range first hextets: %s', (baseUrl) => {
+    expect(resolveChatCompletionsUrl(baseUrl)).toBe('');
+  });
+
+  it.each([
     'http://127.0.0.1:1234/v1',
     'http://localhost:11434/v1',
     'http://192.168.1.20:1234/v1',
     'http://10.0.0.5:8000/v1',
     'http://172.20.0.3:8000/v1',
     'http://100.101.102.103:11434/v1',
+    'http://[fc00::1]:11434/v1',
     'http://[fd12:3456::1]:11434/v1',
+    'http://[fdff::1]:11434/v1',
+    'http://[fe80::1]:11434/v1',
+    'http://[febf::1]:11434/v1',
     'http://ollama:11434/v1',
     'http://host.docker.internal:11434/v1',
     'http://gpu-box.local:1234/v1',
