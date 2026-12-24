@@ -44,7 +44,9 @@ async function withApp(
 it('ranks recent repositories by session instant before limiting working directories', async () => {
   const homeDir = realpathSync(mkdtempSync(join(tmpdir(), 'cmem-recent-repos-')));
   const db = new Database(':memory:');
+  const prevExcluded = process.env.CLAUDE_MEM_EXCLUDED_PROJECTS;
   try {
+    process.env.CLAUDE_MEM_EXCLUDED_PROJECTS = '';
     const newest = join(homeDir, 'newest');
     const older = join(homeDir, 'older');
     for (const root of [newest, older]) mkdirSync(join(root, '.git'), { recursive: true });
@@ -68,6 +70,8 @@ it('ranks recent repositories by session instant before limiting working directo
       ]);
     });
   } finally {
+    if (prevExcluded === undefined) delete process.env.CLAUDE_MEM_EXCLUDED_PROJECTS;
+    else process.env.CLAUDE_MEM_EXCLUDED_PROJECTS = prevExcluded;
     db.close();
     rmSync(homeDir, { recursive: true, force: true });
   }
