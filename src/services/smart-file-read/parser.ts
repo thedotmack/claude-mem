@@ -457,14 +457,18 @@ ${C_NESTED_TYPEDEFS_QUERY}
 
   css: `
 (rule_set (selectors) @name) @func
-(media_statement) @cls
+(media_statement (block) @signature_body) @cls @native_signature @css_group
+(supports_statement (block) @signature_body) @cls @native_signature @css_group
+(at_rule (block) @signature_body) @cls @native_signature @css_group
 (keyframes_statement (keyframes_name) @name) @cls
 (import_statement) @imp
 `,
 
   scss: `
 (rule_set (selectors) @name) @func
-(media_statement) @cls
+(media_statement (block) @signature_body) @cls @native_signature @css_group
+(supports_statement (block) @signature_body) @cls @native_signature @css_group
+(at_rule (block) @signature_body) @cls @native_signature @css_group
 (keyframes_statement (keyframes_name) @name) @cls
 (import_statement) @imp
 (mixin_statement name: (identifier) @name) @mixin_def
@@ -1443,6 +1447,8 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
     // An anonymous class owns its methods, or they would pass for methods of the
     // class around it. Its header (`new Runnable()`) is the only name it has.
     if (kindCapture.tag === "anonymous_class") name = signature;
+    // `@media print` has no name but its condition.
+    if (match.captures.some(c => c.tag === "css_group")) name = signature.replace(/\s+/g, " ");
 
     const commentStartRow = kindCapture.tag === "c_declaration"
       ? decoratedRanges.get(`${startRow}:${kindCapture.startCol}`)?.startRow ?? startRow
