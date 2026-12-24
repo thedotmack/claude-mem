@@ -164,15 +164,21 @@ const ROO_CODE_CONFIG: McpInstallerConfig = {
  */
 export function uninstallRooCodeMcpIntegration(): number {
   const { configPath, contextPath } = ROO_CODE_CONFIG;
-  const config = readJsonSafe<Record<string, any>>(configPath, {});
-  const registered = Boolean(config.mcpServers?.['claude-mem']);
-  if (registered) {
-    delete config.mcpServers['claude-mem'];
-    writeJsonFileAtomic(configPath, config);
-    console.log(`  Removed claude-mem from the Roo Code MCP servers in: ${configPath}`);
+  let registered = false;
+  let contextRemoved = false;
+  try {
+    const config = readJsonSafe<Record<string, any>>(configPath, {});
+    registered = Boolean(config.mcpServers?.['claude-mem']);
+    if (registered) {
+      delete config.mcpServers['claude-mem'];
+      writeJsonFileAtomic(configPath, config);
+      console.log(`  Removed claude-mem from the Roo Code MCP servers in: ${configPath}`);
+    }
+  } finally {
+    // A config that can't be edited still throws, after the project's file is cleaned.
+    contextRemoved = removeContextFromMarkdownFile(contextPath!);
+    if (contextRemoved) console.log(`  Removed the claude-mem section from: ${contextPath}`);
   }
-  const contextRemoved = removeContextFromMarkdownFile(contextPath!);
-  if (contextRemoved) console.log(`  Removed the claude-mem section from: ${contextPath}`);
   return registered || contextRemoved ? 0 : 1;
 }
 
