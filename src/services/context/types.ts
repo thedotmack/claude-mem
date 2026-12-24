@@ -36,6 +36,11 @@ export interface ContextInput {
    */
   workStateSection?: string;
   /**
+   * Living Architecture Map markdown section, placed in the agent block
+   * under its header and measured inside the delivery budget.
+   */
+  livingArchitectureMapSection?: string;
+  /**
    * The person's standing rules (RulesContextRenderer), placed above the work
    * state and fitted here, where what the rest of the block needs is known.
    * Absent unless CLAUDE_MEM_RULES_INJECT_MODE is `smart`.

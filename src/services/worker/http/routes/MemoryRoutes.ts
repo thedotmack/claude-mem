@@ -103,7 +103,10 @@ export class MemoryRoutes extends BaseRouteHandler {
         return;
       }
     }
-    const result = saveMemory(this.dbManager, this.defaultProject, input);
+    const result = saveMemory(this.dbManager, this.defaultProject, {
+      ...input,
+      ...(checkout ? { cwd: checkout } : {}),
+    });
     logger.debug('HTTP', 'Explicit memory request completed', { id: result.id });
     res.json(result);
   });
