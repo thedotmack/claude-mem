@@ -139,8 +139,8 @@ function safeAll(database, sql, params) {
   catch (error) { if (/no such (table|column)/i.test(String(error.message))) return null; throw error; }
 }
 
-// Derived projects stay until the session records another tool call.
-const derivedCache = new Map();
+// Derived projects stay per database until the session records another tool call.
+const derivedCaches = new WeakMap();
 const TOOL_SAMPLE = 400;
 
 /** sessionId → derived project, for the given sessions that need one. Stored rows are not changed. */
@@ -174,6 +174,11 @@ export function deriveSessionProjects(database, sessions) {
   for (let index = 0; index < needIds.length; index += 500) {
     const chunk = needIds.slice(index, index + 500);
     for (const row of safeAll(database, `SELECT session_db_id, MAX(id) AS head FROM tool_uses WHERE session_db_id IN (${chunk.map(() => '?').join(',')}) GROUP BY session_db_id`, chunk) ?? []) heads.set(row.session_db_id, row.head);
+  }
+  let derivedCache = derivedCaches.get(database);
+  if (!derivedCache) {
+    derivedCache = new Map();
+    derivedCaches.set(database, derivedCache);
   }
   for (const id of needIds) {
     const head = heads.get(id) ?? 0;
