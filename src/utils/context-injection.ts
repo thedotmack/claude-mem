@@ -1,6 +1,6 @@
 
 import path from 'path';
-import { existsSync, readFileSync, mkdirSync } from 'fs';
+import { existsSync, readFileSync, mkdirSync, unlinkSync } from 'fs';
 import { toBmpSafe } from './bmp-safe.js';
 import { writeTextFileAtomic } from '../shared/atomic-json.js';
 
@@ -140,4 +140,24 @@ export function injectContextIntoMarkdownFile(
       writeTextFileAtomic(filePath, wrappedContent + '\n');
     }
   }
+}
+
+/**
+ * Take every managed block back out of `filePath` and keep the rest. A file that
+ * holds nothing else is deleted. Returns false when there is no block.
+ */
+export function removeContextFromMarkdownFile(filePath: string): boolean {
+  if (!existsSync(filePath)) return false;
+  const content = readFileSync(filePath, 'utf-8');
+  let remaining = content;
+  for (let block = findContextBlockRange(remaining); block; block = findContextBlockRange(remaining)) {
+    const before = remaining.slice(0, block.start).trimEnd();
+    const after = remaining.slice(block.end).replace(/^(?:[ \t]*\r?\n)+/, '').trimEnd();
+    remaining = [before, after].filter(Boolean).join('\n\n');
+  }
+  if (remaining === content) return false;
+
+  if (remaining) writeTextFileAtomic(filePath, remaining + '\n');
+  else unlinkSync(filePath);
+  return true;
 }

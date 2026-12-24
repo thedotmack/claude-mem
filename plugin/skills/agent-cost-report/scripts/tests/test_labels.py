@@ -57,7 +57,8 @@ class Review(unittest.TestCase):
     def test_generated_review_template_inherits_file_level_reviewer(self):
         li = self.items()
         draft = labels.classify(dict(prompts=["build the feature"], text=[]), dict(project="p", user_prompt=None))
-        template = labels.review_entry(dict(li[0], session_ids=["session-1"], title="Feature work"), draft)
+        li[0].update(session_ids=["session-1"], title="Feature work")
+        template = labels.review_entry(li[0], draft)
         self.assertIsNone(template["reviewed_by"])
         template["category"] = "Feature"
         reviewed = dict(reviewed_by="Alex", items=[template])
