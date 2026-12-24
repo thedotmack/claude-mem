@@ -559,6 +559,10 @@ text after`;
     const stored = "$ head -7 key.pem\n<redacted type='private_key_pem'/>\n$ echo done";
     expect(redactSensitive(text, cfg).redacted).toBe(stored);
     expect(JSON.parse(redactSensitive(JSON.stringify({ stdout: text }), cfg).redacted)).toEqual({ stdout: stored });
+    // The last, shorter line of a key whose END line is missing.
+    const noEnd = `${cut}A1b2+/A1b2+/A1b2+/==\n`;
+    expect(redactSensitive(noEnd, cfg).redacted).toBe("<redacted type='private_key_pem'/>\n");
+    expect(redactSensitive(JSON.stringify(noEnd), cfg).redacted).toBe("\"<redacted type='private_key_pem'/>\\n\"");
     // Later output that starts like base64 stays, and short odd input stays fast.
     const later = `${cut}/home/user/project/output.log`;
     expect(redactSensitive(later, cfg).redacted).toBe("<redacted type='private_key_pem'/>\n/home/user/project/output.log");
