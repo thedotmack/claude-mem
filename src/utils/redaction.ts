@@ -74,9 +74,10 @@ function keyedLookbehind(key: string): string {
 // The AWS key names are also given as an argument with the value after them:
 // `aws configure set aws_secret_access_key …`, `setx AWS_SECRET_ACCESS_KEY "…"`,
 // `set -gx AWS_SECRET_ACCESS_KEY …` in fish, `ENV AWS_SECRET_ACCESS_KEY …` in a
-// Dockerfile, `SetEnvironmentVariable('AWS_SECRET_ACCESS_KEY', '…')`.
+// Dockerfile, `SetEnvironmentVariable('AWS_SECRET_ACCESS_KEY', '…')`. In JSON
+// text a tab between them is the two characters `\t`.
 function awsKeyLookbehind(key: string): string {
-  return `(?<=${key}${OPTIONAL_QUOTE}(?:${BOUNDED_SPACE}[=:,]${BOUNDED_SPACE}|[ \\t]{1,8})${OPTIONAL_QUOTE})`;
+  return `(?<=${key}${OPTIONAL_QUOTE}(?:${BOUNDED_SPACE}[=:,]${BOUNDED_SPACE}|(?:[ \\t]|\\\\{1,3}t){1,8})${OPTIONAL_QUOTE})`;
 }
 
 // generic_token takes any `*_TOKEN` / `*_SECRET` / `*_API_KEY` key in every
