@@ -30,8 +30,14 @@ const SAMPLES: Record<string, Sample[]> = {
   ],
   url_credentials: [{ text: 'postgres://app:hunter2parity@db.internal/prod', secret: 'hunter2parity' }],
   aws_access_key: [{ text: 'AKIA' + rep('Q', 16) }],
-  aws_secret_key: [{ text: 'AWS_SECRET_ACCESS_KEY=' + rep('w', 40), secret: rep('w', 40) }],
-  aws_session_token: [{ text: 'AWS_SESSION_TOKEN=' + rep('t', 120), secret: rep('t', 120) }],
+  aws_secret_key: [
+    { text: 'AWS_SECRET_ACCESS_KEY=' + rep('w', 40), secret: rep('w', 40) },
+    { text: 'aws configure set aws_secret_access_key ' + rep('v', 40), secret: rep('v', 40) },
+  ],
+  aws_session_token: [
+    { text: 'AWS_SESSION_TOKEN=' + rep('t', 120), secret: rep('t', 120) },
+    { text: 'aws configure set aws_session_token ' + rep('u', 120), secret: rep('u', 120) },
+  ],
   github_pat: [{ text: 'ghp_' + rep('G', 36) }],
   openai_key: [{ text: 'sk-proj' + rep('O', 30) }],
   anthropic_key: [{ text: 'sk-ant-api03-' + rep('N', 30) }],

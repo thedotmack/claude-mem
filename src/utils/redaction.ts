@@ -71,6 +71,14 @@ function keyedLookbehind(key: string): string {
   return `(?<=${key}${OPTIONAL_QUOTE}${BOUNDED_SPACE}[=:]${BOUNDED_SPACE}${OPTIONAL_QUOTE})`;
 }
 
+// The AWS key names are also given as an argument with the value after them:
+// `aws configure set aws_secret_access_key …`, `setx AWS_SECRET_ACCESS_KEY "…"`,
+// `set -gx AWS_SECRET_ACCESS_KEY …` in fish, `ENV AWS_SECRET_ACCESS_KEY …` in a
+// Dockerfile, `SetEnvironmentVariable('AWS_SECRET_ACCESS_KEY', '…')`.
+function awsKeyLookbehind(key: string): string {
+  return `(?<=${key}${OPTIONAL_QUOTE}(?:${BOUNDED_SPACE}[=:,]${BOUNDED_SPACE}|[ \\t]{1,8})${OPTIONAL_QUOTE})`;
+}
+
 // generic_token takes any `*_TOKEN` / `*_SECRET` / `*_API_KEY` key in every
 // keyed style. The bare names (`token`, `secret`, `api_key`), the same keys
 // GENERIC_TOKEN_KEY pairs in structured payloads, are also ordinary
@@ -215,15 +223,15 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // `aws_secret_access_key = …` in ~/.aws/credentials and SDK arguments (any
   // letter case), and `"SecretAccessKey": "…"` in `aws sts` / `aws configure
   // export-credentials` JSON, which prints it beside the ASIA key ID and the
-  // session token. keyedLookbehind also takes JSON-style `"KEY": "val"`.
-  { name: 'aws_secret_key',  regex: new RegExp(`${keyedLookbehind(String.raw`(?:aws_secret_access_key|\bSecretAccessKey)`)}[A-Za-z0-9/+=]{40}`, 'gi') },
+  // session token. awsKeyLookbehind also takes JSON-style `"KEY": "val"`.
+  { name: 'aws_secret_key',  regex: new RegExp(`${awsKeyLookbehind(String.raw`(?:aws_secret_access_key|\bSecretAccessKey)`)}[A-Za-z0-9/+=]{40}`, 'gi') },
   // The session token of temporary credentials (STS, SSO, `aws configure
   // export-credentials`) grants access together with the key pair, so it is
   // anchored to its key names the same way: `AWS_SESSION_TOKEN=…` in env
   // output, `aws_session_token = …` in ~/.aws/credentials and
   // `"SessionToken": "…"` in `aws sts` JSON. Real tokens run to hundreds of
   // base64 characters; the 100-char floor keeps short placeholders out.
-  { name: 'aws_session_token', regex: new RegExp(`${keyedLookbehind(String.raw`\b(?:aws_session_token|SessionToken)`)}[A-Za-z0-9/+=]{100,}`, 'gi') },
+  { name: 'aws_session_token', regex: new RegExp(`${awsKeyLookbehind(String.raw`\b(?:aws_session_token|SessionToken)`)}[A-Za-z0-9/+=]{100,}`, 'gi') },
   { name: 'github_pat',      regex: /\bgh[oprsu]_[A-Za-z0-9]{36}\b|\bgithub_pat_[A-Za-z0-9_]{82}\b/g },
   // openai_key, anthropic_key, slack_token, jwt and google_api_key end in a
   // class that includes `-`. A closing `\b` after a `-` needs a word character
