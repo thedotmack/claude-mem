@@ -6,7 +6,8 @@ import { epochMs } from '../../src/shared/epoch-ms.js';
 describe('epochMs', () => {
   it('passes a milliseconds value through unchanged', () => {
     expect(epochMs(1_799_999_999_999)).toBe(1_799_999_999_999);
-    expect(epochMs(Date.now())).toBe(Date.now());
+    const now = Date.now();
+    expect(epochMs(now)).toBe(now);
   });
 
   it('multiplies a legacy seconds value up to milliseconds', () => {

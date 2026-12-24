@@ -24,11 +24,8 @@ const PLUGIN_CACHE_ROOT = join(
 const PLUGIN_MARKETPLACE_PLUGIN_ROOT = join(MARKETPLACE_ROOT, PLUGIN_RUNTIME_DIR_NAME);
 
 function isWithin(child: string, parent: string): boolean {
-  const normChild = normalize(child);
-  const normParent = normalize(parent);
-  if (normChild === normParent) return true;
-  const rel = relative(normParent, normChild);
-  return rel.length > 0 && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+  const rel = relative(normalize(parent), normalize(child));
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 }
 
 export function shouldTrackProject(cwd: string): boolean {

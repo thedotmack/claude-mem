@@ -71,6 +71,15 @@ function keyedLookbehind(key: string): string {
   return `(?<=${key}${OPTIONAL_QUOTE}${BOUNDED_SPACE}[=:]${BOUNDED_SPACE}${OPTIONAL_QUOTE})`;
 }
 
+// The AWS key names are also given as an argument with the value after them:
+// `aws configure set aws_secret_access_key …`, `setx AWS_SECRET_ACCESS_KEY "…"`,
+// `set -gx AWS_SECRET_ACCESS_KEY …` in fish, `ENV AWS_SECRET_ACCESS_KEY …` in a
+// Dockerfile, `SetEnvironmentVariable('AWS_SECRET_ACCESS_KEY', '…')`. In JSON
+// text a tab between them is the two characters `\t`.
+function awsKeyLookbehind(key: string): string {
+  return `(?<=${key}${OPTIONAL_QUOTE}(?:${BOUNDED_SPACE}[=:,]${BOUNDED_SPACE}|(?:[ \\t]|\\\\{1,3}t){1,8})${OPTIONAL_QUOTE})`;
+}
+
 // generic_token takes any `*_TOKEN` / `*_SECRET` / `*_API_KEY` key in every
 // keyed style. The bare names (`token`, `secret`, `api_key`), the same keys
 // GENERIC_TOKEN_KEY pairs in structured payloads, are also ordinary
@@ -144,13 +153,15 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   openai_key: (t) => t.includes('sk-'),
   anthropic_key: (t) => t.includes('sk-ant-'),
   slack_token: (t) => t.includes('xox') || t.includes('xapp-'),
-  jwt: (t) => t.includes('eyJ'),
+  telegram_bot_token: (t) => t.includes(':A'),
+  jwt: (t) =>t.includes('eyJ'),
   private_key_pem: (t) => t.includes('PRIVATE KEY'),
   stripe_key: (t) => t.includes('_live_') || t.includes('_test_') || t.includes('whsec_'),
   google_api_key: (t) => t.includes('AIza'),
   google_oauth_token: (t) => t.includes('ya29.'),
   gitlab_token: (t) => PREFILTER_GITLAB.test(t),
   huggingface_token: (t) => t.includes('hf_'),
+  planetscale_token: (t) => t.includes('pscale_'),
   npm_token: (t) => t.includes('npm_'),
   docker_pat: (t) => t.includes('dckr_'),
   linear_key: (t) => t.includes('lin_api_'),
@@ -219,15 +230,15 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // `aws_secret_access_key = …` in ~/.aws/credentials and SDK arguments (any
   // letter case), and `"SecretAccessKey": "…"` in `aws sts` / `aws configure
   // export-credentials` JSON, which prints it beside the ASIA key ID and the
-  // session token. keyedLookbehind also takes JSON-style `"KEY": "val"`.
-  { name: 'aws_secret_key',  regex: new RegExp(`${keyedLookbehind(String.raw`(?:aws_secret_access_key|\bSecretAccessKey)`)}[A-Za-z0-9/+=]{40}`, 'gi') },
+  // session token. awsKeyLookbehind also takes JSON-style `"KEY": "val"`.
+  { name: 'aws_secret_key',  regex: new RegExp(`${awsKeyLookbehind(String.raw`(?:aws_secret_access_key|\bSecretAccessKey)`)}[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=_-]|[.][A-Za-z0-9])`, 'gi') },
   // The session token of temporary credentials (STS, SSO, `aws configure
   // export-credentials`) grants access together with the key pair, so it is
   // anchored to its key names the same way: `AWS_SESSION_TOKEN=…` in env
   // output, `aws_session_token = …` in ~/.aws/credentials and
   // `"SessionToken": "…"` in `aws sts` JSON. Real tokens run to hundreds of
   // base64 characters; the 100-char floor keeps short placeholders out.
-  { name: 'aws_session_token', regex: new RegExp(`${keyedLookbehind(String.raw`\b(?:aws_session_token|SessionToken)`)}[A-Za-z0-9/+=]{100,}`, 'gi') },
+  { name: 'aws_session_token', regex: new RegExp(`${awsKeyLookbehind(String.raw`\b(?:aws_session_token|SessionToken)`)}[A-Za-z0-9/+=]{100,}(?![A-Za-z0-9/+=_-]|[.][A-Za-z0-9])`, 'gi') },
   { name: 'github_pat',      regex: /\bgh[oprsu]_[A-Za-z0-9]{36}\b|\bgithub_pat_[A-Za-z0-9_]{82}\b/g },
   // openai_key, anthropic_key, slack_token, jwt and google_api_key end in a
   // class that includes `-`. A closing `\b` after a `-` needs a word character
@@ -239,10 +250,17 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // Slack bot/user/legacy tokens (`xoxb-`, `xoxp-`, …), refresh tokens from
   // token rotation (`xoxe-`) and app-level Socket Mode tokens (`xapp-`).
   { name: 'slack_token',     regex: /\b(?:xox[abeprs]|xapp)-[A-Za-z0-9-]{10,}(?!\w)/g },
-  { name: 'jwt',             regex: /\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?!\w)/g },
+  // Telegram bot tokens (`<bot id>:A` + 34 characters), which
+  // CLAUDE_MEM_TELEGRAM_BOT_TOKEN lines and `api.telegram.org/bot<token>/…`
+  // URLs print; the `bot` in the URL is kept.
+  { name: 'telegram_bot_token', regex: /(?<=\b|\bbot)[0-9]{6,16}:A[A-Za-z0-9_-]{34}(?![\w-])/g },
+  { name: 'jwt',            regex: /\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?!\w)/g },
   // A PGP secret key is armored as `PRIVATE KEY BLOCK`, and an encrypted
-  // PKCS#8 key as `ENCRYPTED PRIVATE KEY`.
-  { name: 'private_key_pem', regex: /-----BEGIN (?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----[\s\S]*?-----END (?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----/g },
+  // PKCS#8 key as `ENCRYPTED PRIVATE KEY`. Output cut before the END line (`head
+  // -5 key.pem`, a tool's own limit) still holds key material, so without an END
+  // line the header lines and the full base64 lines after BEGIN go, plus a last line
+  // cut short at the end of the text. Each part is a whole line, so later text stays.
+  { name: 'private_key_pem', regex: /-----BEGIN (?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----(?:(?:(?!-----BEGIN )[\s\S])*?-----END (?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----|(?:(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n)+[A-Za-z-]+: [^\r\n\\]*)*(?:(?:(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n)+[A-Za-z0-9+\/]{60,}={0,2}(?=[\s"'\\]|$))+(?:(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n)+[A-Za-z0-9+\/]{16,}={0,2}(?=(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n){0,4}(?:\\{0,3}["']|$)))?|(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n)+[A-Za-z0-9+\/]{16,}={0,2}(?=(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n){0,4}(?:\\{0,3}["']|$))))/g },
   // API keys (`sk_`/`pk_`/`rk_`) and webhook signing secrets (`whsec_`, what
   // `stripe listen` prints and STRIPE_WEBHOOK_SECRET holds), which forge events.
   { name: 'stripe_key',      regex: /\b(?:(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{24,}|whsec_[A-Za-z0-9]{32,})\b/g },
@@ -262,6 +280,11 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // (`glab`, `huggingface-cli`, `npm`, `docker login`), and env dumps.
   { name: 'gitlab_token',    regex: /\bgl(?:pat|dt|rtr?|cbt|jsrt|ptt|ft|imt|agent|wt|soat|ffct|hcat|oas)-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*(?!\w)/g },
   { name: 'huggingface_token', regex: /\bhf_[A-Za-z0-9]{30,}\b/g },
+  // PlanetScale service tokens (`pscale_tkn_`), OAuth tokens (`pscale_oauth_`)
+  // and database passwords (`pscale_pw_`), which `pscale … --service-token` and
+  // `mysql -p…` commands take as an argument with no key name next to them. mysql
+  // wants its password joined to `-p`, where there is no word boundary.
+  { name: 'planetscale_token', regex: /(?<=\b|-p)pscale_(?:tkn|oauth|pw)_[A-Za-z0-9_.=-]{32,}(?!\w)/g },
   { name: 'npm_token',       regex: /\bnpm_[A-Za-z0-9]{36}\b/g },
   { name: 'docker_pat',     regex: /\bdckr_[po]at_[A-Za-z0-9_-]{27,}(?!\w)/g },
   // Linear personal API keys (`lin_api_` + 40 alphanumerics) and Notion
@@ -412,10 +435,17 @@ const CREDENTIAL_READER_COMMANDS: RegExp[] = [
   reader('gh', String.raw`${OPTIONS}${GAP}auth${GAP}token\b`),
   reader('aws', String.raw`\s${SEGMENT}\bsecretsmanager${GAP}get-secret-value\b`),
   reader('aws', String.raw`\s${SEGMENT}\bssm${GAP}get-parameters?(?:-by-path)?\b(?=${SEGMENT}--with-decryption\b)`),
+  // The access key id is no secret and `aws_access_key` covers it.
+  reader('aws', String.raw`\s${SEGMENT}\bconfigure${GAP}get\b${SEGMENT}aws_(?:secret_access_key|session_token)\b`),
+  reader('gcloud', String.raw`\s${SEGMENT}\bsecrets${GAP}versions${GAP}access\b`),
+  reader('az', String.raw`\s${SEGMENT}\bkeyvault${GAP}secret${GAP}show\b`),
   reader('op', String.raw`${OPTIONS}${GAP}read\b`),
+  reader('bw', String.raw`${OPTIONS}${GAP}get${GAP}(?:item|notes|password|totp)\b`),
+  reader('doppler', String.raw`${OPTIONS}${GAP}secrets${GAP}(?:get\b|download\b(?=${SEGMENT}--no-file\b))`),
+  reader('secret-tool', String.raw`${GAP}lookup\b`),
   reader('vault', String.raw`${OPTIONS}${GAP}(?:read|kv${OPTIONS}${GAP}get)\b`),
-  reader('kubectl', String.raw`\s${SEGMENT}\bget\s${SEGMENT}(?<![\w-])secrets?(?![\w-])`),
-  reader('pass', String.raw`${GAP}show\b`),
+  reader('(?:kubectl|oc)', String.raw`\s${SEGMENT}\bget\s${SEGMENT}(?<![\w-])secrets?(?![\w-])`),
+  reader('(?:go)?pass', String.raw`${GAP}show\b`),
 ];
 
 /** True when the shell command prints a credential that no text pattern can recognize. */

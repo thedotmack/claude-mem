@@ -34,26 +34,28 @@ The 4 [generic patterns](#generic-patterns) are lower confidence and stay opt-in
 
 ## Credential readers
 
-Some commands print a credential with no key name next to it, so no pattern can see it: `gh auth token`, `security find-generic-password -w`, `aws secretsmanager get-secret-value`, `aws ssm get-parameter --with-decryption`, `op read`, `vault read` / `vault kv get`, `kubectl get secret`, `pass show`. For a shell command that matches, the whole tool response is replaced by `<redacted type='credential_reader_output'/>` and the command text is kept. A shell command that only mentions one of these, such as a `grep` for `gh auth token`, loses its output too. Disable it with `credential_reader_output` in `CLAUDE_MEM_REDACT_DISABLED_BUILTINS`.
+Some commands print a credential with no key name next to it, so no pattern can see it: `gh auth token`, `security find-generic-password -w`, `aws secretsmanager get-secret-value`, `aws ssm get-parameter --with-decryption`, `aws configure get aws_secret_access_key`, `gcloud secrets versions access`, `az keyvault secret show`, `op read`, `bw get password`, `doppler secrets get`, `secret-tool lookup`, `vault read` / `vault kv get`, `kubectl get secret` / `oc get secret`, `pass show` / `gopass show`. For a shell command that matches, the whole tool response is replaced by `<redacted type='credential_reader_output'/>` and the command text is kept. A shell command that only mentions one of these, such as a `grep` for `gh auth token`, loses its output too. Disable it with `credential_reader_output` in `CLAUDE_MEM_REDACT_DISABLED_BUILTINS`.
 
 ## Built-in patterns
 
 | Name | Catches |
 |---|---|
 | `aws_access_key` | `AKIA…` and temporary `ASIA…` key IDs (16 trailing alphanumerics) |
-| `aws_secret_key` | 40-char base64 anchored to `AWS_SECRET_ACCESS_KEY=…` in any letter case, as in `~/.aws/credentials`, or JSON `"SecretAccessKey": "…"` (`aws sts` output) |
-| `aws_session_token` | 100+ char base64 anchored to `AWS_SESSION_TOKEN=…`, `aws_session_token = …` or JSON `"SessionToken": "…"` (temporary STS/SSO credentials) |
+| `aws_secret_key` | 40-char base64 anchored to `AWS_SECRET_ACCESS_KEY=…` in any letter case, as in `~/.aws/credentials`, JSON `"SecretAccessKey": "…"` (`aws sts` output), or the argument after the key name (`aws configure set aws_secret_access_key …`, `setx`) |
+| `aws_session_token` | 100+ char base64 anchored to `AWS_SESSION_TOKEN=…`, `aws_session_token = …`, JSON `"SessionToken": "…"` or the argument after the key name (temporary STS/SSO credentials) |
 | `github_pat` | `ghp_…`, `gho_…`, `ghu_…`, `ghs_…`, `ghr_…`, `github_pat_…` |
 | `openai_key` | `sk-…` (≥20 chars) |
 | `anthropic_key` | `sk-ant-…` (≥20 chars) |
 | `slack_token` | `xoxb-…`, `xoxp-…`, `xoxa-…`, `xoxr-…`, `xoxs-…`, `xoxe-…` (refresh), `xapp-…` (app-level) |
+| `telegram_bot_token` | `<bot id>:A…` Telegram bot tokens (35 characters after the colon), bare or inside an `api.telegram.org/bot<token>/…` URL |
 | `jwt` | `eyJ…[.]eyJ…[.]…` three-segment tokens |
-| `private_key_pem` | `-----BEGIN [RSA\|DSA\|EC\|OPENSSH\|PGP\|ENCRYPTED\|]PRIVATE KEY[ BLOCK]-----` blocks |
+| `private_key_pem` | `-----BEGIN [RSA\|DSA\|EC\|OPENSSH\|PGP\|ENCRYPTED\|]PRIVATE KEY[ BLOCK]-----` blocks, also when the output was cut before the `END` line |
 | `stripe_key` | `sk_live_…`, `pk_live_…`, `rk_test_…`, `whsec_…` |
 | `google_api_key` | `AIza…` (35 trailing chars) |
 | `google_oauth_token` | `ya29.…` Google OAuth access tokens, including the `ya29.c.…` metadata-server form (≥20 trailing chars) |
 | `gitlab_token` | `glpat-…`, `gldt-…` and `glrt-…` GitLab personal, project, group, deploy and runner access tokens, and the other prefixes GitLab documents, such as `glcbt-…` CI/CD job and `glptt-…` trigger tokens (≥20 chars, routable `.`-segments included) |
 | `huggingface_token` | `hf_…` Hugging Face access tokens |
+| `planetscale_token` | `pscale_tkn_…`, `pscale_oauth_…` and `pscale_pw_…` PlanetScale service tokens, OAuth tokens and database passwords (≥32 trailing chars) |
 | `npm_token` | `npm_…` npm access tokens (36 trailing alphanumerics) |
 | `docker_pat` | `dckr_pat_…` and `dckr_oat_…` Docker Hub personal and organization access tokens (≥27 trailing chars) |
 | `linear_key` | `lin_api_…` Linear personal API keys (40 trailing alphanumerics) |
