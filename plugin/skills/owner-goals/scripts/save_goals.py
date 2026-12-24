@@ -141,6 +141,10 @@ def worker_base_url():
     return f"http://{host}:{port}"
 
 
+# Every request goes to the local worker, so none may pass through HTTP_PROXY: they carry prompts and the token.
+urllib.request.install_opener(urllib.request.build_opener(urllib.request.ProxyHandler({})))
+
+
 class NothingWritten(Exception):
     """The worker refused a request it validates in full before writing anything (a 400 from the focus route)."""
 
