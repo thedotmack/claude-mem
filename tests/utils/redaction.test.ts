@@ -1590,6 +1590,13 @@ describe('credential-reader commands', () => {
     'secret-tool lookup service github',
     'oc -n prod get secret db-creds -o yaml',
     'gopass show email/work',
+    'lpass show --password github',
+    'aws ecr get-login-password --region us-east-1',
+    'aws --profile dev codeartifact get-authorization-token --domain acme --query authorizationToken --output text',
+    'printf "protocol=https\\nhost=github.com\\n" | git credential fill',
+    'git credential-osxkeychain get',
+    'heroku config:get DATABASE_URL -a my-app',
+    'heroku config --json',
   ];
   const ordinary = [
     'ls -la',
@@ -1613,6 +1620,10 @@ describe('credential-reader commands', () => {
     'bw list folders',
     'doppler secrets download app.json',
     'secret-tool store --label=x service github',
+    'aws ecr describe-repositories',
+    'git config credential.helper',
+    'git credential approve',
+    'heroku config:unset DATABASE_URL',
   ];
 
   it.each(readers)('matches %s', (command) => {
