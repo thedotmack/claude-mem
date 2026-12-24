@@ -386,8 +386,22 @@ async function cmdPRs() {
   }
 }
 
+// The worktree this command runs in, spelled as `git worktree list` spells it:
+// the root even from a subfolder, with forward slashes on Windows.
+function gitToplevel() {
+  try {
+    return execSync("git rev-parse --show-toplevel", {
+      stdio: ["ignore", "pipe", "ignore"],
+    })
+      .toString()
+      .trim();
+  } catch {
+    return null;
+  }
+}
+
 async function cmdWorktrees() {
-  const here = process.cwd();
+  const here = gitToplevel();
   const windowMs = parseWindowMs(opts.since);
   const now = Date.now();
   let rows = gitWorktrees().map((w) => {
