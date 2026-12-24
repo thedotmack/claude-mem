@@ -1,7 +1,7 @@
 
 import path from 'path';
 import { homedir } from 'os';
-import { existsSync, readFileSync, mkdirSync, writeFileSync } from 'fs';
+import { existsSync, readFileSync, mkdirSync, unlinkSync, writeFileSync } from 'fs';
 import { logger } from '../../utils/logger.js';
 import { getMcpServerAbsolutePath, getNodeAbsolutePath } from './install-paths.js';
 import { readJsonSafe } from '../../utils/json-utils.js';
@@ -157,6 +157,29 @@ const ROO_CODE_CONFIG: McpInstallerConfig = {
   configKey: 'mcpServers',
   contextPath: path.join(process.cwd(), '.roo', 'rules', 'claude-mem-context.md'),
 };
+
+/**
+ * Remove claude-mem's MCP server and rules file from the `.roo` folder of the
+ * current project, where the installer writes them. Returns 0 when either was
+ * removed.
+ */
+export function uninstallRooCodeMcpIntegration(): number {
+  const { configPath, contextPath } = ROO_CODE_CONFIG;
+  let removed = false;
+  if (contextPath && existsSync(contextPath)) {
+    unlinkSync(contextPath);
+    console.log(`  Removed context file: ${contextPath}`);
+    removed = true;
+  }
+  const config = readJsonSafe<Record<string, any>>(configPath, {});
+  if (config.mcpServers?.['claude-mem']) {
+    delete config.mcpServers['claude-mem'];
+    writeJsonFileAtomic(configPath, config);
+    console.log(`  Removed claude-mem from the Roo Code MCP servers in: ${configPath}`);
+    removed = true;
+  }
+  return removed ? 0 : 1;
+}
 
 const AIR_CONFIG: McpInstallerConfig = {
   ideId: 'jetbrains-air',
