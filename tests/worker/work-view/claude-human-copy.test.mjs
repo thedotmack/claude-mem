@@ -13,7 +13,7 @@ const input = { original: { text: 'Prepare a garden plan' }, workstreams: [] };
 const copy = { title: 'Plan a garden', summary: 'The sketch is ready.', next: '', workstreams: [] };
 const usage = { input_tokens: 64, output_tokens: 25 };
 const calls = [];
-let env, reply, sdkError, onHold;
+let env, reply, sdkError, onHold, storedExpiresAt, lookups;
 mock.module('@anthropic-ai/claude-agent-sdk', () => ({
   ...sdk,
   query: async function* (call) {
@@ -31,7 +31,9 @@ mock.module('../../../src/shared/EnvManager.js', () => ({
   buildIsolatedEnvWithFreshOAuth: async (includeCredentials, options) => {
     assert.equal(includeCredentials, true);
     assert.equal(options.standIn, 'subscription');
+    lookups++;
     if (!env) options.onUnusableLogin('private diagnostic');
+    else if (!env.CLAUDE_CODE_OAUTH_TOKEN) options.onCliRefresh?.(storedExpiresAt);
     return env ?? {};
   },
 }));
@@ -62,6 +64,8 @@ beforeEach(() => {
   calls.length = 0;
   sdkError = undefined;
   onHold = false;
+  storedExpiresAt = 1000;
+  lookups = 0;
   env = { CLAUDE_MEM_INTERNAL: '1' };
   reply = { type: 'result', subtype: 'success', is_error: false, result: JSON.stringify(copy), usage };
   save({});
@@ -167,39 +171,123 @@ test('Claude authentication and rate limits use the existing card retry policy',
   }
 });
 
-test('a repaired login releases an unchanged card without submitting again on a rejected login', async () => {
-  const provider = configuredHumanCopyProvider(settingsPath);
+/** One unchanged card whose login is checked at most every 100 ms of fake time. */
+async function withCard(run) {
   let now = 100;
-  const worker = new HumanCopyWorker({ provider, quietMs: 0, minIntervalMs: 0, retryMs: 100, now: () => now, warn: () => {} });
+  const worker = new HumanCopyWorker({ provider: configuredHumanCopyProvider(settingsPath),
+    quietMs: 0, minIntervalMs: 0, retryMs: 100, now: () => now, warn: () => {} });
   const view = { humanRequests: [{ id: 'garden', ...input }] };
-  async function refresh() {
+  async function refresh(elapsed = 0) {
+    now += elapsed;
     worker.observe(view);
     for (let n = 0; worker.status().generating && n < 100; n++) await Bun.sleep(2);
     assert.equal(worker.status().generating, 0);
   }
-  try {
-    env = { CLAUDE_CODE_OAUTH_TOKEN: 'rejected-fixture' };
-    sdkError = 'authentication_failed';
-    reply.is_error = true;
-    await refresh();
-    assert.equal(calls.length, 1);
-    assert.equal(worker.status().cached, 0);
-    const rejectedAt = worker.status().failures[0].at;
-    now += 101;
-    await refresh();
-    assert.equal(calls.length, 1);
-    assert.equal(worker.status().failures[0].at, rejectedAt);
-    assert.ok(!JSON.stringify(worker.status()).includes('rejected-fixture'));
-    env = { CLAUDE_CODE_OAUTH_TOKEN: 'repaired-fixture' };
-    sdkError = undefined;
-    reply.is_error = false;
-    now += 101;
-    await refresh();
-    assert.equal(calls.length, 2);
-    assert.equal(worker.status().failures.length, 0);
-    assert.equal(worker.observe(view).humanRequests[0].humanCopy.title, copy.title);
-  } finally { worker.close(); }
-});
+  try { await run({ worker, view, refresh }); } finally { worker.close(); }
+}
+
+function rejectLogin(rejected) {
+  sdkError = rejected ? 'authentication_failed' : undefined;
+  reply.is_error = rejected;
+}
+
+test('a repaired login releases an unchanged card without submitting again on a rejected login', () => withCard(async ({ worker, view, refresh }) => {
+  env = { CLAUDE_CODE_OAUTH_TOKEN: 'rejected-fixture' };
+  rejectLogin(true);
+  await refresh();
+  assert.equal(calls.length, 1);
+  assert.equal(worker.status().cached, 0);
+  const rejectedAt = worker.status().failures[0].at;
+  await refresh(101);
+  assert.equal(calls.length, 1);
+  assert.equal(worker.status().failures[0].at, rejectedAt);
+  assert.ok(!JSON.stringify(worker.status()).includes('rejected-fixture'));
+  env = { CLAUDE_CODE_OAUTH_TOKEN: 'repaired-fixture' };
+  rejectLogin(false);
+  await refresh(101);
+  assert.equal(calls.length, 2);
+  assert.equal(worker.status().failures.length, 0);
+  assert.equal(worker.observe(view).humanRequests[0].humanCopy.title, copy.title);
+}));
+
+test('a login that Claude Code refreshes itself releases a held card once it is replaced', () => withCard(async ({ worker, view, refresh }) => {
+  rejectLogin(true);
+  await refresh();
+  assert.equal(calls.length, 1);
+  const rejectedAt = worker.status().failures[0].at;
+  await refresh(101);
+  assert.equal(calls.length, 1);
+  assert.equal(worker.status().failures[0].at, rejectedAt);
+  // The new login is close to expiry too, so there is still no injected token.
+  storedExpiresAt = 2000;
+  rejectLogin(false);
+  await refresh(101);
+  assert.equal(calls.length, 2);
+  assert.equal(worker.status().failures.length, 0);
+  assert.equal(worker.observe(view).humanRequests[0].humanCopy.title, copy.title);
+}));
+
+test('a replaced login that is rejected again is tried once, then held', () => withCard(async ({ worker, refresh }) => {
+  rejectLogin(true);
+  await refresh();
+  storedExpiresAt = 2000;
+  await refresh(101);
+  assert.equal(calls.length, 2);
+  for (let n = 0; n < 3; n++) await refresh(101);
+  assert.equal(calls.length, 2);
+  assert.equal(worker.status().failures.length, 1);
+}));
+
+test('checking a held login stays within the retry interval', () => withCard(async ({ worker, refresh }) => {
+  rejectLogin(true);
+  await refresh();
+  lookups = 0;
+  for (let n = 0; n < 4; n++) { worker.pump(); await refresh(20); }
+  assert.equal(lookups, 0);
+  await refresh(20);
+  assert.equal(lookups, 1);
+  for (let n = 0; n < 4; n++) { worker.pump(); await refresh(20); }
+  assert.equal(lookups, 1);
+  assert.equal(calls.length, 1);
+}));
+
+test('a full-length sign-in releases a card held on a login that Claude Code refreshes itself', () => withCard(async ({ worker, refresh }) => {
+  rejectLogin(true);
+  await refresh();
+  env = { CLAUDE_CODE_OAUTH_TOKEN: 'repaired-fixture' };
+  rejectLogin(false);
+  await refresh(101);
+  assert.equal(calls.length, 2);
+  assert.equal(worker.status().failures.length, 0);
+}));
+
+test('a login that ended keeps the card held until the next sign-in', () => withCard(async ({ worker, refresh }) => {
+  const signedIn = env;
+  rejectLogin(true);
+  await refresh();
+  env = null;
+  for (let n = 0; n < 3; n++) await refresh(101);
+  assert.equal(calls.length, 1);
+  assert.equal(worker.status().failures.length, 1);
+  env = signedIn;
+  storedExpiresAt = 2000;
+  rejectLogin(false);
+  await refresh(101);
+  assert.equal(calls.length, 2);
+  assert.equal(worker.status().failures.length, 0);
+}));
+
+test('a rejected injected login gets one more try once Claude Code refreshes it itself, then is held', () => withCard(async ({ refresh }) => {
+  const signedIn = env;
+  env = { CLAUDE_CODE_OAUTH_TOKEN: 'rejected-fixture' };
+  rejectLogin(true);
+  await refresh();
+  env = signedIn;
+  await refresh(101);
+  assert.equal(calls.length, 2);
+  for (let n = 0; n < 3; n++) await refresh(101);
+  assert.equal(calls.length, 2);
+}));
 
 test('a single fenced JSON answer is usable and malformed answers still record usage', async () => {
   const provider = configuredHumanCopyProvider(settingsPath);
