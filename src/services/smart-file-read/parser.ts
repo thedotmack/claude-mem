@@ -1280,6 +1280,8 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
       // Its native marker is authoritative even inside a list or block quote;
       // a regex over the whole source line would mistake those headings for H1.
       const marker = match.captures.find(c => c.tag === "atx_marker");
+      // `## Setup ##`: an ATX heading may close with hashes that are not its text.
+      if (marker) name = name.replace(/[ \t]+#+[ \t]*$/, "");
       const level = marker ? captureText(lines, marker).length
         : match.captures.some(c => c.tag === "setext_h2") ? 2 : 1;
       signature = `${"#".repeat(level)} ${name}`;
