@@ -384,6 +384,27 @@ describe('fileContextHandler — #2094 (no Read mutation)', () => {
     expect(pathParams.length).toBeGreaterThanOrEqual(2);
   });
 
+  it('keeps the session that changed the file, stored by its absolute path, over 15 newer ones that read it', async () => {
+    const newest = Date.now() + 60_000;
+    const observations = Array.from({ length: 16 }, (_, index) => ({
+      id: 16 - index,
+      memory_session_id: `session-${index}`,
+      title: index === 15 ? 'Changed the file' : 'Read the file',
+      type: 'discovery',
+      created_at_epoch: newest - index,
+      files_read: JSON.stringify(index === 15 ? [] : [testFile]),
+      files_modified: JSON.stringify(index === 15 ? [testFile] : []),
+    }));
+    fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(JSON.stringify({ observations, count: 16 }), { headers: { 'Content-Type': 'application/json' } }));
+
+    const result = await fileContextHandler.execute({
+      sessionId: 'sess', cwd: tmpDir, toolName: 'Read', toolInput: { file_path: testFile },
+    });
+
+    expect(result.hookSpecificOutput!.additionalContext).toContain('Changed the file');
+  });
+
   it('injects current-directory file evidence through the real indexed lookup', async () => {
     const store = new SessionStore(':memory:');
     try {
