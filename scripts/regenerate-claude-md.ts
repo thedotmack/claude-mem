@@ -27,6 +27,7 @@ interface ObservationRow {
 }
 
 import { pageMatchingRows } from '../src/services/sqlite/stream-rows.js';
+import { projectReadKeys, projectScopeSql } from '../src/services/sqlite/project-read-keys.js';
 import { formatTime, groupByDate } from '../src/shared/timeline-formatting.js';
 import { isDirectChild, normalizePath } from '../src/shared/path-utils.js';
 import { replaceTaggedContent } from '../src/utils/claude-md-utils.js';
@@ -130,8 +131,22 @@ function hasDirectChildFile(obs: ObservationRow, folderPath: string): boolean {
   return checkFiles(obs.files_modified) || checkFiles(obs.files_read);
 }
 
-function findObservationsByFolder(db: Database, relativeFolderPath: string, project: string, limit: number): ObservationRow[] {
-  const params = [project];
+type ProjectScope = ReturnType<typeof projectScopeSql>;
+
+function observationScope(db: Database, project: string): ProjectScope {
+  // This standalone reader opens existing databases without running migrations.
+  const hasMergeColumn = (table: string) => db.query(
+    "SELECT 1 FROM pragma_table_info(?) WHERE name = 'merged_into_project'"
+  ).get(table);
+  const includeMerged = Boolean(hasMergeColumn('observations'));
+  const keys = includeMerged && hasMergeColumn('session_summaries')
+    ? projectReadKeys(db, [project], { includeStoredSpellings: false })
+    : [project];
+  return projectScopeSql('o', keys, { includeMerged });
+}
+
+function findObservationsByFolder(db: Database, relativeFolderPath: string, scope: ProjectScope, limit: number): ObservationRow[] {
+  const params = [...scope.params];
   let fileFilter = '(o.files_modified IS NOT NULL OR o.files_read IS NOT NULL)';
   if (relativeFolderPath !== '' && relativeFolderPath !== '.') {
     // On Windows the folder, and some recorded paths (escaped in the JSON), use backslashes.
@@ -143,7 +158,7 @@ function findObservationsByFolder(db: Database, relativeFolderPath: string, proj
   // Descendants match the SQL prefilter but must not use up the folder's page.
   return pageMatchingRows<ObservationRow>(db.prepare(`
     SELECT o.* FROM observations o
-    WHERE o.project = ? AND ${fileFilter}
+    WHERE ${scope.sql} AND ${fileFilter}
     ORDER BY o.created_at_epoch DESC, o.id DESC
   `), params, obs => hasDirectChildFile(obs, relativeFolderPath), { limit });
 }
@@ -341,11 +356,11 @@ function regenerateFolder(
   db: Database,
   absoluteFolder: string,
   relativeFolder: string,
-  project: string,
+  scope: ProjectScope,
   dryRun: boolean
 ): { success: boolean; observationCount: number; error?: string } {
   try {
-    const observations = findObservationsByFolder(db, relativeFolder, project, OBSERVATION_LIMIT);
+    const observations = findObservationsByFolder(db, relativeFolder, scope, OBSERVATION_LIMIT);
 
     if (observations.length === 0) {
       return { success: false, observationCount: 0, error: 'No observations for folder' };
@@ -404,6 +419,7 @@ async function main() {
 
   console.log('Opening database...');
   const db = new Database(DB_PATH, { readonly: true, create: false });
+  const scope = observationScope(db, project);
 
   if (dryRun) {
     console.log('[DRY RUN] Would regenerate the following folders:\n');
@@ -421,7 +437,7 @@ async function main() {
     const relativeFolder = path.relative(workingDir, absoluteFolder);
 
     if (dryRun) {
-      const observations = findObservationsByFolder(db, relativeFolder, project, OBSERVATION_LIMIT);
+      const observations = findObservationsByFolder(db, relativeFolder, scope, OBSERVATION_LIMIT);
       if (observations.length > 0) {
         console.log(`${progress} ${relativeFolder} (${observations.length} obs)`);
         successCount++;
@@ -431,7 +447,7 @@ async function main() {
       continue;
     }
 
-    const result = regenerateFolder(db, absoluteFolder, relativeFolder, project, dryRun);
+    const result = regenerateFolder(db, absoluteFolder, relativeFolder, scope, dryRun);
 
     if (result.success) {
       console.log(`${progress} ${relativeFolder} - ${result.observationCount} obs`);
