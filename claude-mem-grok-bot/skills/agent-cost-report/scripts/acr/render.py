@@ -41,10 +41,11 @@ def day_label(day, short=False):
 
 
 def date_pill(window, scope):
-    """"Sep 18 – 25, 2026 (PT)"; cross-month "Sep 29 – Oct 2, 2026 (PT)"; one day "Sep 12, 2026 (PT)" (mapping #1)."""
+    """"Sep 18 – 25, 2026 (PT)"; cross-month "Sep 29 – Oct 2, 2026 (PT)"; cross-year "Dec 28, 2026 – Jan 3, 2027 (PT)"; one day "Sep 12, 2026 (PT)" (mapping #1)."""
     if scope.get("kind") == "session" and not window.get("start_pt"): return "one session"
     a = dt.date.fromisoformat(window["start_pt"]); b = dt.date.fromisoformat(window["end_exclusive_pt"]) - dt.timedelta(days=1)
     if a == b: return f"{a:%b} {a.day}, {a.year} (PT)"
+    if a.year != b.year: return f"{a:%b} {a.day}, {a.year} – {b:%b} {b.day}, {b.year} (PT)"
     if a.month == b.month: return f"{a:%b} {a.day} – {b.day}, {b.year} (PT)"
     return f"{a:%b} {a.day} – {b:%b} {b.day}, {b.year} (PT)"
 
