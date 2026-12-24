@@ -613,10 +613,15 @@ function removeManagedMcp(file: string, config: Record<string, any>): void {
   writeJsonFileAtomic(file, config);
 }
 
-function ownsPlugin(): boolean {
-  if (!existsSync(PLUGIN_MANIFEST)) return false;
-  const { version: _installedVersion, ...manifest } = parseJsonWithBom<Record<string, unknown>>(readFileSync(PLUGIN_MANIFEST, 'utf-8'));
+function ownsPlugin(manifestPath = PLUGIN_MANIFEST): boolean {
+  if (!existsSync(manifestPath)) return false;
+  const { version: _installedVersion, ...manifest } = parseJsonWithBom<Record<string, unknown>>(readFileSync(manifestPath, 'utf-8'));
   return isDeepStrictEqual(manifest, MANIFEST);
+}
+
+/** True when an owned Antigravity plugin copy is already installed. */
+export function hasInstalledAntigravityPlugin(manifestPath = PLUGIN_MANIFEST): boolean {
+  return ownsPlugin(manifestPath);
 }
 
 // Stage outside plugins/ so discovery never sees two live registrations.

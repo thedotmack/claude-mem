@@ -42,6 +42,18 @@ const REQUIRED_MARKETPLACE_FILES = [
 ];
 export { readTomlBooleanInTable };
 
+/** True when Codex's own config still has the claude-mem plugin enabled. */
+export function hasInstalledCodexPlugin(homePath = CODEX_DIR): boolean {
+  try {
+    const content = readFileSync(path.join(homePath, 'config.toml'), 'utf8');
+    return [CODEX_PLUGIN_ID, ...LEGACY_CODEX_PLUGIN_IDS].some(pluginId =>
+      readTomlBooleanInTable(content, `[plugins."${pluginId}"]`, 'enabled') === true,
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function hasDeprecatedCodexHooksFlag(configPath = CODEX_CONFIG_PATH): boolean {
   try {
     const lines = tomlStructuralLines(readFileSync(configPath, 'utf8').split(/\r?\n/));

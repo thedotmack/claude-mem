@@ -80,6 +80,10 @@ let keyPersistenceCalls = 0;
 let taskBoundaryCalls = 0;
 let runtimeTaskCalls = 0;
 let integrationCalls = 0;
+let codexUpdates = 0;
+let antigravityUpdates = 0;
+let codexInstalled = false;
+let antigravityInstalled = false;
 let httpCalls = 0;
 let allowInstall = false;
 const lines: string[] = [];
@@ -159,6 +163,18 @@ mock.module('../../src/services/integrations/PiInstaller.js', () => ({
 mock.module('../../src/services/integrations/DeepSeekHarnessInstaller.js', () => ({
   installDeepSeekHarness: async () => { integrationCalls++; throw new Error('Unexpected DSH install'); },
 }));
+const codexInstaller = { ...await import('../../src/services/integrations/CodexCliInstaller.js') };
+const antigravityInstaller = { ...await import('../../src/services/integrations/AntigravityCliHooksInstaller.js') };
+mock.module('../../src/services/integrations/CodexCliInstaller.js', () => ({
+  ...codexInstaller,
+  hasInstalledCodexPlugin: () => codexInstalled,
+  installCodexCli: async () => { codexUpdates++; return 0; },
+}));
+mock.module('../../src/services/integrations/AntigravityCliHooksInstaller.js', () => ({
+  ...antigravityInstaller,
+  hasInstalledAntigravityPlugin: () => antigravityInstalled,
+  installAntigravityCliHooks: async () => { antigravityUpdates++; return 0; },
+}));
 const http = spyOn(globalThis, 'fetch').mockImplementation(async () => {
   httpCalls++;
   throw new Error('Unexpected HTTP from non-TTY boundary test');
@@ -190,7 +206,9 @@ beforeEach(() => {
   loadSettings.mockClear(); exit.mockClear(); http.mockClear();
   stderr.mockClear(); stdout.mockClear(); lines.length = 0;
   bootstrapCalls = 0; keyPersistenceCalls = 0; taskBoundaryCalls = 0;
-  runtimeTaskCalls = 0; integrationCalls = 0; httpCalls = 0;
+  runtimeTaskCalls = 0; integrationCalls = 0;
+  codexUpdates = 0; antigravityUpdates = 0; codexInstalled = false; antigravityInstalled = false;
+  httpCalls = 0;
   allowInstall = false;
 });
 afterAll(() => {
@@ -319,6 +337,36 @@ describe('non-TTY update with an OpenCode host', () => {
       }
     });
   }
+});
+
+describe('non-TTY update with existing Codex and Antigravity plugins', () => {
+  it('refreshes both when no agent selection was recorded', async () => {
+    allowInstall = true;
+    codexInstalled = true;
+    antigravityInstalled = true;
+    const statePath = join(data, 'setup-state.json');
+    const marketplaceManifest = join(installPaths.marketplaceDirectory(), 'plugin', '.claude-plugin');
+    mkdirSync(marketplaceManifest, { recursive: true });
+    writeFileSync(join(marketplaceManifest, 'plugin.json'), JSON.stringify({ version: '0.0.0-old' }));
+    const defaults = { agents: ['claude-code'], skills: [], installClaudeCode: false, disableAutoMemory: false, telemetryEnabled: false };
+    const state = JSON.stringify({ ...INITIAL_SETUP_STATE, install: {
+      status: 'waiting',
+      catalog: { agents: [], skills: [], defaults, reinstall: true },
+      selection: null,
+      error: null,
+    } });
+    writeFileSync(statePath, state);
+    try {
+      await runInstallCommand({ update: true });
+      const summary = stripVTControlCharacters(lines.join('\n'));
+      expect(summary.split('\n').find(line => line.startsWith('  Agents:')))
+        .toBe('  Agents:      claude-code, codex-cli, antigravity');
+      expect(codexUpdates).toBe(1);
+      expect(antigravityUpdates).toBe(1);
+    } finally {
+      rmSync(statePath, { force: true });
+    }
+  });
 });
 
 }

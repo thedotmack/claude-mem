@@ -3630,10 +3630,15 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     const savedAgents = savedSetup.install?.selection?.agents ?? [];
     const savedTools = (savedSetup.tools ?? []).map(tool => FINISH_SETUP_LOCAL_TOOL_IDES[tool]).filter(Boolean);
     selectedIDEs = [...new Set([...savedAgents, ...savedTools].map(canonicalIntegrationId))];
-    // With no recorded agents, refresh the shared plugin and any existing OpenCode copy.
+    // With no recorded agents, refresh the shared plugin and the copies of
+    // integrations that are already installed.
     if (!selectedIDEs.length) {
       selectedIDEs = ['claude-code'];
       if (existsSync(getInstalledPluginPath())) selectedIDEs.push('opencode');
+      const { hasInstalledCodexPlugin } = await import('../../services/integrations/CodexCliInstaller.js');
+      if (hasInstalledCodexPlugin()) selectedIDEs.push('codex-cli');
+      const { hasInstalledAntigravityPlugin } = await import('../../services/integrations/AntigravityCliHooksInstaller.js');
+      if (hasInstalledAntigravityPlugin()) selectedIDEs.push('antigravity');
     }
     options.dshProfile ??= savedSetup.install?.selection?.dshProfile;
   } else if (process.stdin.isTTY) {
