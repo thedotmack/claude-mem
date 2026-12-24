@@ -208,7 +208,7 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // start keeps a `${DB_PASS}` placeholder from being taken for a secret.
   // First in the list, so the whole password goes before a vendor pattern can
   // split it with its marker and leave the rest of it behind.
-  { name: 'url_credentials', regex: /(?<=\b[a-z][a-z0-9+.-]*:\/\/[^\s:\/@'"<>]*:)(?![${<])[^\s\/@'"<>]+(?:@[^\s\/@?#\\'"<>]+)*(?=@)/gi },
+  { name: 'url_credentials', regex: /(?<=\b[a-z][a-z0-9+.-]*:\/\/[^\s:\/@'"<>]*:)(?![${<])(?:[^\s\/@'"<>]+(?:@[^\s\/@?#\\'"<>]*)*|(?:@[^\s\/@?#\\'"<>]*)+)(?=@)/gi },
   // `AKIA` is a long-term access key ID; `ASIA` is the temporary one that STS,
   // SSO and instance roles hand out (`aws sts assume-role`, `aws configure
   // export-credentials`), printed next to its secret and session token.
