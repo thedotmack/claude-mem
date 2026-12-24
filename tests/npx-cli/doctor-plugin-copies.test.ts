@@ -44,6 +44,15 @@ describe('doctor agent plugin copy checks', () => {
     }
   });
 
+  it('says nothing when no install resolves', () => {
+    const home = codexHome('17.19.0');
+    try {
+      expect(agentPluginCopyChecks({ codexHome: home, installedVersion: null, antigravityManifestPath: antigravityManifest('17.11.0') })).toEqual([]);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it('flags an owned Antigravity plugin copy older than the installed version', () => {
     const home = mkdtempSync(join(tmpdir(), 'cmem-doctor-empty-'));
     const manifest = antigravityManifest('17.11.0');

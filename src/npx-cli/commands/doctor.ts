@@ -636,12 +636,13 @@ export function codexHooksCheck(options: {
   }
 }
 
-/** Warn when an installed Codex or Antigravity plugin copy is older than the package. */
+/** Warn when a Codex or Antigravity plugin copy is older than the installed plugin; says nothing when no install resolves. */
 export function agentPluginCopyChecks(options: {
   codexHome: string;
-  installedVersion: string;
+  installedVersion: string | null;
   antigravityManifestPath?: string;
 }): CheckResult[] {
+  if (!options.installedVersion) return [];
   const checks: CheckResult[] = [];
   if (hasInstalledCodexPlugin(options.codexHome)) {
     const latest = readInstalledCodexPluginVersions(options.codexHome)
@@ -1530,8 +1531,9 @@ export async function runDoctorCommand(): Promise<void> {
   });
   if (codexHooks) checks.push(codexHooks);
 
-  // 3c-3. An installed agent plugin copy can be older than this package.
-  checks.push(...agentPluginCopyChecks({ codexHome: doctorCodexHome, installedVersion: readPluginVersion() }));
+  // 3c-3. An agent's plugin copy can be older than the install. Compare with the install, not with the npx package
+  // running doctor, which can be newer.
+  checks.push(...agentPluginCopyChecks({ codexHome: doctorCodexHome, installedVersion: pluginRoot?.version ?? null }));
 
   // Settings are read once for the remaining rows; readOnly keeps doctor from
   // seeding or migrating the file.
