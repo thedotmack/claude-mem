@@ -165,6 +165,7 @@ export const SDK_SESSION_TITLES: Record<HardenedSdkOptionsInput['source'], strin
   Observer: 'claude-mem observer',
   KnowledgeAgent: 'claude-mem knowledge agent',
   TopOfMind: 'claude-mem top of mind',
+  MyWork: 'claude-mem card summary',
 };
 
 export interface HardenedSdkOptionsInput {
