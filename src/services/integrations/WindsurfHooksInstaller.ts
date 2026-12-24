@@ -1,7 +1,7 @@
 
 import path from 'path';
 import { homedir } from 'os';
-import { existsSync, readFileSync, unlinkSync, mkdirSync } from 'fs';
+import { existsSync, readFileSync, rmSync, unlinkSync, mkdirSync } from 'fs';
 import { logger } from '../../utils/logger.js';
 import { getProjectContext } from '../../utils/project-name.js';
 import { getWorkerBaseUrl, withWorkerAuth } from '../../shared/worker-utils.js';
@@ -399,19 +399,22 @@ function removeClaudeMemHookEntries(): void {
 }
 
 function removeWindsurfContextAndUnregister(workspaceRoots: Iterable<string>): void {
+  let failed = 0;
   for (const workspaceRoot of workspaceRoots) {
     const contextFile = path.join(workspaceRoot, '.windsurf', 'rules', 'claude-mem-context.md');
     try {
-      if (existsSync(contextFile)) {
-        unlinkSync(contextFile);
-        console.log(`  Removed context file: ${contextFile}`);
-      }
+      const existed = existsSync(contextFile);
+      // Unlike existsSync, this throws when the folder can't be read, so the workspace stays registered.
+      rmSync(contextFile, { force: true });
+      if (existed) console.log(`  Removed context file: ${contextFile}`);
       unregisterWindsurfProject(workspaceRoot);
     } catch (error) {
       // One workspace failing must not stop the others.
+      failed++;
       console.warn(`  Could not remove ${contextFile}:`, error instanceof Error ? error.message : String(error));
     }
   }
+  if (failed > 0) throw new Error(`${failed} context file(s) could not be removed`);
   console.log(`  Unregistered from auto-context updates`);
 
   console.log(`\nUninstallation complete!\n`);

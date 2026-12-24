@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -17,7 +17,7 @@ describe('Windsurf uninstall across workspaces', () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  it('removes the context file of every registered workspace, and keeps the user\'s rules', () => {
+  it('removes the context file of every registered workspace, past one that fails, and keeps the user\'s rules', () => {
     const dataDir = path.join(root, 'data');
     const registry = path.join(dataDir, 'windsurf-projects.json');
     const rules = ['one', 'two'].map((name) => path.join(root, name, '.windsurf', 'rules'));
@@ -26,15 +26,17 @@ describe('Windsurf uninstall across workspaces', () => {
       for (const rule of ['claude-mem-context.md', 'team.md']) writeFileSync(path.join(dir, rule), 'rule');
     }
     writeFileSync(registry, JSON.stringify(Object.fromEntries(
-      ['deleted', 'one', 'two'].map((name) => [path.join(root, name), { installedAt: '2026-01-01T00:00:00.000Z' }]),
+      ['stuck', 'deleted', 'one', 'two'].map((name) => [path.join(root, name), { installedAt: '2026-01-01T00:00:00.000Z' }]),
     )));
+    // A folder in the file's place can't be removed as a file.
+    mkdirSync(path.join(root, 'stuck', '.windsurf', 'rules', 'claude-mem-context.md'), { recursive: true });
     const script = path.join(root, 'uninstall.mjs');
     writeFileSync(script, `
       const { uninstallWindsurfHooks } = await import(${JSON.stringify(INSTALLER)});
       process.exitCode = uninstallWindsurfHooks();
     `);
 
-    execFileSync(process.execPath, [script], {
+    const { status } = spawnSync(process.execPath, [script], {
       cwd: root,
       env: { ...process.env, HOME: root, USERPROFILE: root, CLAUDE_CONFIG_DIR: path.join(root, '.claude'), CLAUDE_MEM_DATA_DIR: dataDir },
       stdio: 'pipe',
@@ -42,6 +44,7 @@ describe('Windsurf uninstall across workspaces', () => {
     });
 
     for (const dir of rules) expect(readdirSync(dir)).toEqual(['team.md']);
-    expect(JSON.parse(readFileSync(registry, 'utf-8'))).toEqual({});
+    expect(Object.keys(JSON.parse(readFileSync(registry, 'utf-8')))).toEqual([path.join(root, 'stuck')]);
+    expect(status).toBe(1);
   });
 });
