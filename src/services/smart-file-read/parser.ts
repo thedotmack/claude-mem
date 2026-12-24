@@ -209,6 +209,7 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (enum_declaration name: (identifier) @name) @enm
 (internal_module name: (_) @name) @namespace_def
 (module name: (_) @name) @namespace_def
+(interface_body (method_signature (["get" "set"] @accessor)? name: [(property_identifier) (string) (number) (computed_property_name)] @name) @method @native_signature)
 (import_statement) @imp
 (export_statement) @exp
 `,
@@ -285,6 +286,7 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (type_declaration "(" (type_spec name: (type_identifier) @name) @tdef)
 (type_declaration "(" (type_alias name: (type_identifier) @name) @tdef)
 (type_declaration "(") @go_type_group
+(interface_type (method_elem name: (field_identifier) @name) @method @native_signature)
 (import_declaration) @imp
 `,
 
@@ -876,6 +878,7 @@ const LANGUAGE_CONTAINER_KINDS: Partial<Record<string, ReadonlySet<CodeSymbol["k
   rust: new Set(["enum"]),
   scala: new Set(["enum"]),
   haskell: new Set(["function"]),
+  go: new Set(["type"]),
 };
 
 // Outline limits count UTF-16 code units. Leave a split character out of the preview.
@@ -2344,6 +2347,10 @@ export function unfoldSymbol(content: string, filePath: string, symbolName: stri
   }
   moveLocalFunctionsLast(file.symbols, ranges);
 
+  // A bare method name means the code, so an interface that only declares it in Go
+  // or TypeScript answers after every implementation.
+  let skipInterfaces = ["go", "typescript", "tsx"].includes(file.language);
+  const isInterface = (sym: CodeSymbol): boolean => sym.kind === "interface" || (file.language === "go" && sym.kind === "type");
   const findSymbol = (symbols: CodeSymbol[], qualified: boolean, parent?: string, shortAlias: boolean | "object" = false, scopePath?: string): CodeSymbol | null => {
     for (const sym of symbols) {
       let name = shortAlias ? sym.shortName ?? sym.name : sym.name;
@@ -2353,7 +2360,7 @@ export function unfoldSymbol(content: string, filePath: string, symbolName: stri
         && sym.kind === "method" && name.startsWith("requirement ")) name = name.slice("requirement ".length);
       const qualifiedName = qualifySymbolName(name, parent, file.language, sym.kind);
       if (scopePath ? qualifiedName.replaceAll("::", ".") === scopePath : (qualified ? qualifiedName : name) === symbolName) return sym;
-      if (sym.children) {
+      if (sym.children && (qualified || !skipInterfaces || !isInterface(sym))) {
         const found = findSymbol(sym.children, qualified, qualifiedName, shortAlias, scopePath);
         if (found) return found;
       }
@@ -2372,6 +2379,7 @@ export function unfoldSymbol(content: string, filePath: string, symbolName: stri
     // and the distinct identities returned by outlines and search.
     ?? findSymbol(file.symbols, true, undefined, true) ?? findSymbol(file.symbols, false, undefined, true)
     ?? file.symbols.find(sym => file.language === "go" && sym.kind === "method" && sym.name.slice(sym.name.lastIndexOf(".") + 1) === symbolName)
+    ?? (skipInterfaces ? (skipInterfaces = false, findSymbol(file.symbols, false)) : null)
     // Rust, PHP, C++ and Ruby write `Store::fetch` for what the outline lists as `Store.fetch`.
     ?? (scopePath ? findSymbol(file.symbols, true, undefined, false, scopePath) ?? findSymbol(file.symbols, true, undefined, true, scopePath) : null);
   if (!symbol) return null;
