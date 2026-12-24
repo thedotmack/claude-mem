@@ -69,6 +69,24 @@ describe('doctor agent plugin copy checks', () => {
     }
   });
 
+  it('orders numeric prerelease identifiers for Codex copies in both directions', () => {
+    const older = codexHome('18.0.0-beta.9');
+    try {
+      const checks = agentPluginCopyChecks({ codexHome: older, installedVersion: '18.0.0-beta.10', antigravityManifestPath: join(older, 'missing.json') });
+      expect(checks).toHaveLength(1);
+      expect(checks[0].detail).toContain('18.0.0-beta.9');
+    } finally {
+      rmSync(older, { recursive: true, force: true });
+    }
+
+    const newer = codexHome('18.0.0-beta.10');
+    try {
+      expect(agentPluginCopyChecks({ codexHome: newer, installedVersion: '18.0.0-beta.9', antigravityManifestPath: join(newer, 'missing.json') })).toEqual([]);
+    } finally {
+      rmSync(newer, { recursive: true, force: true });
+    }
+  });
+
   it('says nothing when no install resolves', () => {
     const home = codexHome('17.19.0');
     try {
@@ -91,6 +109,22 @@ describe('doctor agent plugin copy checks', () => {
     } finally {
       rmSync(home, { recursive: true, force: true });
       rmSync(manifest, { force: true });
+    }
+  });
+
+  it('orders numeric prerelease identifiers for Antigravity copies in both directions', () => {
+    const home = mkdtempSync(join(tmpdir(), 'cmem-doctor-empty-'));
+    const older = antigravityManifest('18.0.0-beta.9');
+    const newer = antigravityManifest('18.0.0-beta.10');
+    try {
+      const checks = agentPluginCopyChecks({ codexHome: home, installedVersion: '18.0.0-beta.10', antigravityManifestPath: older });
+      expect(checks).toHaveLength(1);
+      expect(checks[0].detail).toContain('18.0.0-beta.9');
+      expect(agentPluginCopyChecks({ codexHome: home, installedVersion: '18.0.0-beta.9', antigravityManifestPath: newer })).toEqual([]);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      rmSync(older, { force: true });
+      rmSync(newer, { force: true });
     }
   });
 

@@ -51,7 +51,7 @@ import { inspectLegacyChroma } from './chroma-cleanup.js';
 import { readableBytes } from '../utils/format-bytes.js';
 import { isVersionDirectoryName, readCacheVersionDirectories } from '../utils/prune-cache.js';
 import { DEFAULT_SIZE_BUDGET_MS, measureDirectoryBytes } from '../utils/directory-size.js';
-import { DEFAULT_NPX_KEEP_VERSIONS, readNpxCacheEntries, resolveNpmCacheRoot } from '../utils/npx-cache.js';
+import { DEFAULT_NPX_KEEP_VERSIONS, compareNpxVersionsDescending, readNpxCacheEntries, resolveNpmCacheRoot } from '../utils/npx-cache.js';
 import { isMeaningSearchState, meaningSearchNotice, type MeaningSearchStatus } from '../../ui/meaning-search-state.js';
 import { getBunVersion, isInstallCurrent } from '../install/setup-runtime.js';
 import { findCodexExecutablePath, isCodexOnPath } from '../install/tool-path.js';
@@ -645,8 +645,8 @@ export function agentPluginCopyChecks(options: {
   if (!options.installedVersion) return [];
   const checks: CheckResult[] = [];
   const latestCodex = readInstalledCodexPluginVersions(options.codexHome)
-    .sort(compareVersionsDescending)[0];
-  if (latestCodex && compareVersionsDescending(latestCodex, options.installedVersion) > 0) {
+    .sort(compareNpxVersionsDescending)[0];
+  if (latestCodex && compareNpxVersionsDescending(latestCodex, options.installedVersion) > 0) {
     checks.push({
       name: 'Codex plugin',
       status: 'warn',
@@ -655,7 +655,7 @@ export function agentPluginCopyChecks(options: {
     });
   }
   const antigravityVersion = readInstalledAntigravityPluginVersion(options.antigravityManifestPath);
-  if (antigravityVersion && compareVersionsDescending(antigravityVersion, options.installedVersion) > 0) {
+  if (antigravityVersion && compareNpxVersionsDescending(antigravityVersion, options.installedVersion) > 0) {
     checks.push({
       name: 'Antigravity plugin',
       status: 'warn',
