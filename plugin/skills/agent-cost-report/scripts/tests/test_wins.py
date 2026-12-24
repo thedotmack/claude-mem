@@ -38,6 +38,14 @@ def fake_gh(table):
 
 
 class Commands(unittest.TestCase):
+    def test_variables_set_before_the_command(self):
+        c = wins.classify_command("cd /x && GH_TOKEN='a b' GH_REPO=o/r gh pr merge 12")
+        self.assertEqual((c["number"], c["repo"]), (12, "o/r"))
+        self.assertEqual(wins.classify_command("GH_REPO=o/r gh pr merge 12 -R o/other")["repo"], "o/other")
+        self.assertIsNone(wins.classify_command("NOTE='GH_REPO=o/r' gh pr merge 12")["repo"])
+        self.assertEqual(wins.classify_command('NPM_CONFIG_USERCONFIG="$HOME"/my\\ npmrc npm publish')["how"], "npm publish")
+        self.assertIsNone(wins.classify_command("NOTE='gh pr merge 12' echo done"))
+
     def test_classify(self):
         c = wins.classify_command("gh pr merge 12 --repo o/r --squash")
         self.assertEqual((c["kind"], c["number"], c["repo"]), ("pr", 12, "o/r"))

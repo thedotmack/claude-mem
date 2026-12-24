@@ -28,6 +28,9 @@ KEYS = ("gh pr merge", "npm publish", "gh release create", "git push")
 SEGMENT = re.compile(r"""(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^;&|\n])+""")
 # a shell comment (the groups keep what is not one: quoted text and escapes that a # may sit in, and the character before it)
 COMMENT = re.compile(r"""("(?:\\.|[^"\\])*"|'[^']*'|\\.)|(^|[\s;&|(])#[^\n]*""")
+# GH_TOKEN=… gh pr merge 12: a value is a run of quoted parts, escapes and plain characters
+ENV_VAR = re.compile(r"""([A-Za-z_]\w*)=((?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s"'\\])*)\s+""")
+ENV_REPO = re.compile(r"""^["']?(?:[\w.-]+/)?([\w.-]+/[\w.-]+)["']?$""")                       # [host/]owner/repo
 MERGE_CMD = re.compile(r"^gh\s+pr\s+merge\b(?P<rest>.*)", re.S)
 PUBLISH_CMD = re.compile(r"^npm\s+publish\b")
 RELEASE_CMD = re.compile(r"^gh\s+release\s+create\b(?P<rest>.*)", re.S)
@@ -68,11 +71,14 @@ def classify_command(cmd):
     """The first merge/publish verb that starts a command segment (heredoc bodies and quoted prose never count)."""
     for seg in SEGMENT.findall(COMMENT.sub(r"\1\2", cmd.split("<<")[0])):
         seg = seg.strip().lstrip("( ").rstrip(") ").strip()
+        env = {}
+        while var := ENV_VAR.match(seg): env[var.group(1)] = var.group(2); seg = seg[var.end():]
         m = MERGE_CMD.match(seg)
         if m:
             pr, repo = _arguments(m.group("rest"), MERGE_VALUE_OPTS)
             n = PR_NUM.search(pr); ru = REPO_URL.search(pr)
-            if ru and not repo: repo = f"{ru.group(1)}/{ru.group(2)}"
+            er = ENV_REPO.match(env.get("GH_REPO", ""))
+            if not repo: repo = f"{ru.group(1)}/{ru.group(2)}" if ru else er.group(1) if er else None
             return dict(kind="pr", number=int(n.group(1) or n.group(2)) if n else None, repo=repo, cmd=cmd[:200])
         if PUBLISH_CMD.match(seg): return dict(kind="publish", how="npm publish", cmd=cmd[:200])
         m = RELEASE_CMD.match(seg)
