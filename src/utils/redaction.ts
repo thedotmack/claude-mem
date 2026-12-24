@@ -222,6 +222,7 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   digitalocean_token: (t) => t.includes('_v1_'),
   shopify_token: (t) => t.includes('shp') && t.includes('_'),
   pypi_token: (t) => t.includes('pypi-AgE'),
+  rubygems_key: (t) => t.includes('rubygems_'),
   databricks_token: (t) => t.includes('dapi'),
   vault_token: (t) => t.includes('hvs.') || t.includes('hvb.'),
   nvidia_nim_key: (t) => t.includes('nvapi-'),
@@ -371,6 +372,9 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // starts `AgE` (pypi.org and test.pypi.org alike), printed by `twine`,
   // `uv publish` and `~/.pypirc` dumps. Real tokens run past 150 characters.
   { name: 'pypi_token',      regex: /\bpypi-AgE[A-Za-z0-9_-]{50,}(?!\w)/g },
+  // RubyGems API keys (`rubygems_` + 48 hex, as rubygems.org generates them),
+  // which GEM_HOST_API_KEY lines and `~/.gem/credentials` dumps print.
+  { name: 'rubygems_key',    regex: /\brubygems_[a-f0-9]{48}(?!\w)/g },
   // Databricks personal access tokens (`dapi` + 32 hex, sometimes with a
   // `-<digit>` suffix) that DATABRICKS_TOKEN, `~/.databrickscfg` and
   // `databricks tokens create` print, and HashiCorp Vault service and batch
