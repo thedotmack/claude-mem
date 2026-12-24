@@ -71,7 +71,8 @@ P1_REAL_GATE = re.compile(r"cold (allow|start)|payment method|wet[- ]ink|signatu
 P2_HUMAN = re.compile(r"\b(broke|broken|crash\w*|regress\w*|was working)\b", re.I)
 P2_REVERT = re.compile(r"(?:^|[;&|(])\s*git\s+revert\b", re.I | re.M)
 P2_REVERT_PR = re.compile(r"\bgh pr create\b.*\brevert\b", re.I)
-P2_QUOTED = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*\"""", re.S)
+# a quoted argument; the script a shell runs (bash -c '...') is the one kind that holds commands
+P2_QUOTED = re.compile(r"""(?P<script>\b(?:ba|z|da)?sh\s+-\w*c\s+)?(?:'(?P<single>[^']*)'|"(?P<double>(?:\\.|[^"\\])*)")""", re.S)
 # ---- P3 (MI:18), defaults settled by G16 (plan defaults): Claude for claude-mem work, deepseek flash for cheap evals ----
 # Claude for claude-mem work and deepseek flash for cheap evals (MI:18); Codex gpt-6-astra for bug-fix make-plans is a house
 # HARD rule of 2026-09-10 (frustration-arc/trend.md), so it is on the default list too.
@@ -410,8 +411,9 @@ def human_phrase_patterns(text):
 
 
 def is_revert(command):
-    """`git revert` starting a command, never inside a quoted argument; or a PR whose quoted title says revert."""
-    return bool(P2_REVERT.search(P2_QUOTED.sub("", command)) or P2_REVERT_PR.search(command))
+    """`git revert` starting a command, never inside a quoted argument (a `bash -c` script aside); or a PR whose quoted title says revert."""
+    def unquote(m): return "\n" + (m["single"] or m["double"] or "") if m["script"] else ""
+    return bool(P2_REVERT.search(P2_QUOTED.sub(unquote, command)) or P2_REVERT_PR.search(command))
 
 
 def detect_reverts(S, sid):
