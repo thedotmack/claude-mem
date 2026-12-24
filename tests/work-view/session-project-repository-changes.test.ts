@@ -133,6 +133,7 @@ describe('project repository discovery across reads', () => {
     const scratchA = directory('scratch-a');
     const scratchB = directory('scratch-b');
     const scratchC = directory('scratch-c');
+    for (const scratch of [scratchA, scratchB, scratchC]) rmSync(scratch, { recursive: true });
     const repoAlpha = directory('alpha');
     const repoBeta = directory('beta');
     const repoGamma = directory('gamma');
