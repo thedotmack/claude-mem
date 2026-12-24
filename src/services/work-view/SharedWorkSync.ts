@@ -109,7 +109,15 @@ export class SharedWorkSync {
     });
     this.fileWatch = new SharedLedgerFileWatch(this.options.directory, () => this.scheduleCommitWake());
     this.fileWatch.refresh();
-    const interval = this.options.intervalMs ?? 5_000;
+    // Commit/file notifications and failure retries retain their own timers.
+    // Bound the cost of unrelated SQLite commits invalidating the ledger cache.
+    // Why 30s: the adapter's skip check keys on PRAGMA data_version, which any
+    // commit changes, so on a busy database every sweep is a full pass. One pass
+    // was measured at over 5s on a ~5 GB / 145k-observation database (#7815),
+    // which pegged a core at the old 5s cadence. Every in-process change already
+    // wakes the reconciler above, so this only bounds how late an external
+    // writer's change can appear: at most 30s.
+    const interval = this.options.intervalMs ?? 30_000;
     // Temporary compatibility sweep for external/Python writers with no
     // process-local commit event and for external pending-file recovery. The live path
     // above does not depend on it. Remove only once those producers and
@@ -119,6 +127,9 @@ export class SharedWorkSync {
       // Until external DB writers and missed filesystem events are covered,
       // retain the existing catch-up sweep, also repairing failed watches.
       this.fileWatch?.refresh();
+      // A sweep has no caller waiting for a fresh snapshot. Never queue a
+      // redundant follow-up behind real work or override retry backoff.
+      if (this.pending || this.commitWake || this.retryWake) return;
       this.reconcile().catch(() => {});
     }, interval);
     this.timer.unref?.();
