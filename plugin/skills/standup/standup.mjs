@@ -45,6 +45,11 @@ import { dirname, join } from "node:path";
 import { execSync } from "node:child_process";
 
 // ----------------------------------------------------------------------- args
+const FLAGS = new Set([
+  "file", "agent", "since", "json", "goal", "prompt", "force", "message",
+  "agree", "deliverable", "timeout", "interval", "tail", "text",
+].map((name) => `--${name}`));
+
 function parseArgs(argv) {
   const cmd = argv[0];
   const opts = {};
@@ -53,7 +58,8 @@ function parseArgs(argv) {
     if (a.startsWith("--")) {
       const key = a.slice(2);
       const next = argv[i + 1];
-      if (next === undefined || next.startsWith("--")) opts[key] = true;
+      // Only one of our own flags ends a value; a message may itself start with "--".
+      if (next === undefined || FLAGS.has(next)) opts[key] = true;
       else {
         opts[key] = next;
         i++;
