@@ -392,6 +392,9 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (trait_definition name: (identifier) @name) @trait_def
 (enum_definition name: (identifier) @name) @enm
 (type_definition name: (type_identifier) @name) @tdef
+(given_definition name: (identifier) @name body: (_)? @signature_body) @impl_def @native_signature
+(given_definition !name return_type: (_) @name body: (_)? @signature_body) @impl_def @native_signature @unnamed_given
+(extension_definition parameters: (parameters . (parameter type: (_) @name)) parameters: (parameters)? . body: (_) @signature_body) @impl_def @native_signature @extension
 (import_declaration) @imp
 `,
 
@@ -1280,6 +1283,9 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
       const header = swiftHeaders.get(key);
       name += `${header?.generics ?? ""}(${(swiftParameters.get(key) ?? []).join(", ")})${header?.constraints ? ` ${header.constraints}` : ""}`;
     }
+    // These have only a type to go by, which already names a trait or class.
+    if (match.captures.some(c => c.tag === "unnamed_given")) name = `given ${name}`;
+    if (match.captures.some(c => c.tag === "extension")) name = `extension ${name}`;
     const receiver = match.captures.find(c => c.tag === "receiver");
     let receiverText = receiver && captureLines(lines, receiver).join(" ").trim();
     if (language === "go" && receiverText) receiverText = receiverText.replace(/^\*\s*/, "");
