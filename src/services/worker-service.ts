@@ -1665,7 +1665,7 @@ export class WorkerService implements WorkerRef {
       // Backup endpoints (pro-backup plan Phase 2). Same late/unconditional
       // registration: status answers {configured: false} when backups are
       // disabled, and list/restore work against snapshots already on disk.
-      this.server.registerRoutes(new BackupRoutes(this.dbManager));
+      this.server.registerRoutes(new BackupRoutes(this.dbManager, {}, this.publicViewerUrl));
       logger.info('WORKER', 'BackupRoutes registered');
 
       this.server.registerRoutes(new RepoIndexRoutes({ dbManager: this.dbManager }));
