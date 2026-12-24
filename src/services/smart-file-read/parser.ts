@@ -134,16 +134,20 @@ const C_NESTED_TYPEDEFS_QUERY = ["pointer", "array"].flatMap(outer => [
   ...["pointer", "array"].map(inner => `(${outer}_declarator declarator: (${inner}_declarator declarator: (type_identifier) @name))`),
 ]).map(declarator => `(type_definition type: (_) @aliased_type declarator: ${declarator}) @tdef`).join("\n");
 
+const PARENTHESIZED = (value: string) => `(parenthesized_expression ${value})`;
+const AS = (value: string) => `(as_expression ${value})`;
+const SATISFIES = (value: string) => `(satisfies_expression ${value})`;
+
 // Functions kept in an object that a name or an export holds, or one object
 // deeper. Options passed to a call stay out of the outline.
-function objectFunctions(wrappers: string[]): string {
+function objectFunctions(wrappers: Array<(object: string) => string>): string {
   const pair = `(pair key: (_) @name value: [
   (arrow_function body: (_) @signature_body)
   (function_expression body: (_) @signature_body)
   (generator_function body: (_) @signature_body)
 ]) @method @native_signature`;
   const objects = [`(object ${pair})`, `(object (pair value: (object ${pair})))`];
-  const held = objects.flatMap(object => [object, ...wrappers.map(wrapper => `(${wrapper} ${object})`)]);
+  const held = objects.flatMap(object => [object, ...wrappers.map(wrapper => wrapper(object))]);
   return ["variable_declarator value:", "assignment_expression right:", "export_statement value:"]
     .flatMap(holder => held.map(value => `(${holder} ${value})`)).join("\n");
 }
@@ -191,7 +195,7 @@ const QUERIES: Record<string, string> = {
 (variable_declaration . "var" . (variable_declarator value: [(class) (parenthesized_expression (class))]) @unfold_inner . ";"? .) @unfold_outer
 (assignment_expression left: [(identifier) (member_expression)] @name right: [(class body: (_) @signature_body) @named_class (parenthesized_expression (class body: (_) @signature_body) @named_class)]) @cls @native_signature
 ${functionInitializerBindings(TS_INITIALIZER_VALUES)}
-${objectFunctions(["as_expression", "satisfies_expression"])}
+${objectFunctions([PARENTHESIZED, AS, SATISFIES, value => SATISFIES(AS(value))])}
 ${FUNCTION_INITIALIZERS_QUERY}
 (class_declaration name: (type_identifier) @name) @cls
 (abstract_class_declaration name: (type_identifier) @name) @cls
@@ -248,7 +252,7 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (variable_declaration . "var" . (variable_declarator value: [(class) (parenthesized_expression (class))]) @unfold_inner . ";"? .) @unfold_outer
 (assignment_expression left: [(identifier) (member_expression)] @name right: [(class body: (_) @signature_body) @named_class (parenthesized_expression (class body: (_) @signature_body) @named_class)]) @cls @native_signature
 ${functionInitializerBindings(JS_INITIALIZER_VALUES)}
-${objectFunctions([])}
+${objectFunctions([PARENTHESIZED])}
 ${FUNCTION_INITIALIZERS_QUERY}
 (class_declaration name: (identifier) @name) @cls
 (method_definition (["get" "set"] @accessor)? name: [(property_identifier) (private_property_identifier) (string) (number) (computed_property_name)] @name body: (_) @signature_body) @method @native_signature
@@ -2272,6 +2276,11 @@ function bareHaskellOperators(name: string): string {
 export function unfoldSymbol(content: string, filePath: string, symbolName: string): string | null {
   const { file, ranges } = parseFileWithRanges(content, filePath);
   if (file.language === "haskell") symbolName = bareHaskellOperators(symbolName);
+  // `const api = { run: () => run() }` lists an ownerless `run`. The function of
+  // that name comes first, wherever the object sits in the file.
+  if (["javascript", "typescript", "tsx"].includes(file.language)) {
+    file.symbols.sort((a, b) => Number(a.kind === "method") - Number(b.kind === "method"));
+  }
   moveLocalFunctionsLast(file.symbols, ranges);
 
   const findSymbol = (symbols: CodeSymbol[], qualified: boolean, parent?: string, shortAlias: boolean | "object" = false, scopePath?: string): CodeSymbol | null => {
