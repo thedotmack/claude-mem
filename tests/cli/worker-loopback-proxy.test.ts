@@ -18,9 +18,9 @@ let proxy: ReturnType<typeof Bun.serve>;
 let workerRequests: string[];
 let proxyRequests: string[];
 
-async function run(entry: string, args: string[], proxyEnvironment: Record<string, string>, stdin = ''): Promise<string> {
+async function run(args: string[], proxyEnvironment: Record<string, string>, stdin = ''): Promise<string> {
   const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => !PROXY_VARIABLES.test(name)));
-  const child = Bun.spawn([process.execPath, join(root, entry), ...args], {
+  const child = Bun.spawn([process.execPath, ...args], {
     cwd: root,
     env: {
       ...(inherited as Record<string, string>),
@@ -80,7 +80,7 @@ describe('worker requests with HTTP_PROXY set', () => {
     ['no_proxy=corp.example', { no_proxy: 'corp.example' }],
   ] as const) {
     it(`saves a prompt without asking the proxy (${label})`, async () => {
-      await run('src/cli/hook-entry.ts', ['hook', 'claude-code', 'session-init'],
+      await run(['src/cli/hook-entry.ts', 'hook', 'claude-code', 'session-init'],
         { HTTP_PROXY: `http://127.0.0.1:${proxy.port}`, ...extra }, prompt);
       expect(proxyRequests).toEqual([]);
       expect(workerRequests).toContain('POST /api/sessions/init');
@@ -88,9 +88,21 @@ describe('worker requests with HTTP_PROXY set', () => {
   }
 
   it('finds the running worker from the worker-service commands', async () => {
-    const stdout = await run('src/services/worker-service.ts', ['start'], { http_proxy: `http://127.0.0.1:${proxy.port}` });
+    const stdout = await run(['src/services/worker-service.ts', 'start'], { http_proxy: `http://127.0.0.1:${proxy.port}` });
     expect(proxyRequests).toEqual([]);
     expect(JSON.parse(stdout.trim().split('\n').pop()!).status).toBe('ready');
+  }, 30_000);
+
+  it('reaches the worker from the client the Pi extension uses', async () => {
+    const script = `
+      const { createHarnessWorkerClient } = await import('./src/integrations/harness-worker.ts');
+      const worker = createHarnessWorkerClient({ startIfNeeded: false });
+      await worker.ready();
+      await worker.post('/api/sessions/init', { prompt: 'keep this on my machine' });
+    `;
+    await run(['-e', script], { HTTP_PROXY: `http://127.0.0.1:${proxy.port}` });
+    expect(proxyRequests).toEqual([]);
+    expect(workerRequests).toEqual(['GET /api/health', 'POST /api/sessions/init']);
   }, 30_000);
 });
 
