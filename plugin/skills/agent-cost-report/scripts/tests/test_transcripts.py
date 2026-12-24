@@ -140,6 +140,19 @@ class Collector(unittest.TestCase):
             self.assertEqual([(r["input"], r["cache_read"], r["output"]) for r in rows],
                              [(60, 40, 10), (20, 5, 2)])
 
+    def test_codex_fork_does_not_rebill_its_parents_history(self):
+        def event(kind, **payload): return json.dumps(dict(timestamp="2026-09-18T16:00:00Z", type=kind, payload=payload)) + "\n"
+        def count(n): return event("event_msg", type="token_count", info=dict(total_token_usage=dict(input_tokens=n)))
+        def settings(thread): return event("event_msg", type="thread_settings_applied", thread_id=thread)
+        parent = event("session_meta", id="parent", cli_version="0.160.0")
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "child.jsonl")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(event("session_meta", id="child", forked_from_id="parent", cli_version="0.160.0")
+                         + parent + settings("parent") + count(100) + count(300) + settings("child") + count(350))
+            rows, _ = transcripts.collect_codex(None, None, pattern=path)
+        self.assertEqual([r["input"] for r in rows], [50])
+
     def test_codex_usage_before_the_window_is_subtracted(self):
         d = os.path.join(self.tmp, "codex", "sessions", "2026", "09", "17"); os.makedirs(d, exist_ok=True); self.addCleanup(shutil.rmtree, d, ignore_errors=True)
         ev = lambda t, i, c, o: json.dumps(dict(timestamp=t, type="event_msg", payload=dict(type="token_count", info=dict(total_token_usage=dict(input_tokens=i, cached_input_tokens=c, output_tokens=o)))))
