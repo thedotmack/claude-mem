@@ -437,9 +437,9 @@ ${C_NESTED_TYPEDEFS_QUERY}
 (class_declarations (signature name: [(variable) (prefix_id)] @name) @haskell_signature)
 (class_declarations (signature names: (binding_list [(variable) (prefix_id)] @name)) @haskell_signature)
 (class_declarations (function) @haskell_default)
-(function name: (variable) @name) @func
+(function name: [(variable) (prefix_id)] @name) @func
 (function (infix operator: (operator) @name)) @func
-(declarations (bind name: (variable) @name) @func)
+(declarations (bind name: [(variable) (prefix_id)] @name) @func)
 (type_synomym name: (name) @name) @tdef
 (newtype name: (name) @name) @tdef
 (data_type name: (name) @name) @tdef
@@ -1576,7 +1576,8 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
       const range = ranges.get(sym)!;
       const first = previousAtColumn.get(range.startCol);
       const firstRange = first && ranges.get(first)!;
-      if (first?.name === sym.name && firstRange
+      // `(<+>) [] ys` and `(x:xs) <+> ys` are equations of one operator.
+      if (first && bareHaskellOperators(first.name) === bareHaskellOperators(sym.name) && firstRange
         && startsLine(range) && endsLine(firstRange)
         && !withoutComments(lines.slice(first.lineEnd + 1, range.startRow).join("\n"))) {
         for (const capture of haskellDefaults) {
@@ -1612,7 +1613,7 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
     const signatureRange = ranges.get(signature)!;
     const owner = containing(signatureRange);
     const implementation = symbols.find(candidate => candidate.kind === "function"
-      && (candidate.name === signature.name || `(${candidate.name})` === signature.name)
+      && bareHaskellOperators(candidate.name) === bareHaskellOperators(signature.name)
       && haskellDefaults.some(capture => {
         const range = ranges.get(candidate)!;
         return capture.startRow === range.startRow && capture.startCol === range.startCol
@@ -2247,13 +2248,20 @@ function moveLocalFunctionsLast(symbols: CodeSymbol[], ranges: Map<CodeSymbol, R
   symbols.push(...detach(symbols));
 }
 
+/** Haskell writes one operator as `<>` between operands and `(<>)` elsewhere. */
+function bareHaskellOperators(name: string): string {
+  return name.replace(/\(\s*([^\w\s()]+)\s*\)/g, "$1");
+}
+
 export function unfoldSymbol(content: string, filePath: string, symbolName: string): string | null {
   const { file, ranges } = parseFileWithRanges(content, filePath);
+  if (file.language === "haskell") symbolName = bareHaskellOperators(symbolName);
   moveLocalFunctionsLast(file.symbols, ranges);
 
   const findSymbol = (symbols: CodeSymbol[], qualified: boolean, parent?: string, shortAlias: boolean | "object" = false, scopePath?: string): CodeSymbol | null => {
     for (const sym of symbols) {
       let name = shortAlias ? sym.shortName ?? sym.name : sym.name;
+      if (file.language === "haskell") name = bareHaskellOperators(name);
       if (shortAlias === true && (sym.kind === "getter" || sym.kind === "setter")) name = name.slice(4);
       if (shortAlias === true && (file.language === "swift" || file.language === "scala")
         && sym.kind === "method" && name.startsWith("requirement ")) name = name.slice("requirement ".length);
