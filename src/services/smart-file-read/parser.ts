@@ -1458,6 +1458,11 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
   // node. Equations with only blank or comment lines between them are one
   // function: extend the first over the rest and drop those.
   if (language === "haskell") {
+    // Only an equation alone on its lines can join another: two one-line
+    // `let { go x = … }` helpers on adjacent lines belong to different functions.
+    const withoutComments = (text: string) => text.replace(/\{-[\s\S]*?-\}|--.*/g, "").trim();
+    const startsLine = (range: RawCapture) => !lines[range.startRow].slice(0, range.startCol).trim();
+    const endsLine = (range: RawCapture) => !withoutComments(lines[range.endRow].slice(range.endCol));
     const previousAtColumn = new Map<number, CodeSymbol>();
     for (const sym of symbols) {
       if (sym.kind !== "function") continue;
@@ -1465,7 +1470,8 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
       const first = previousAtColumn.get(range.startCol);
       const firstRange = first && ranges.get(first)!;
       if (first?.name === sym.name && firstRange
-        && !lines.slice(first.lineEnd + 1, range.startRow).join("\n").replace(/\{-[\s\S]*?-\}|--.*/g, "").trim()) {
+        && startsLine(range) && startsLine(firstRange) && endsLine(firstRange)
+        && !withoutComments(lines.slice(first.lineEnd + 1, range.startRow).join("\n"))) {
         for (const capture of haskellDefaults) {
           if (rangeContains(capture, firstRange) && rangeContains(firstRange, capture)) {
             capture.endRow = range.endRow;
