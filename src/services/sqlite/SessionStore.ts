@@ -5818,6 +5818,7 @@ export class SessionStore {
         request: s.request,
         completed: s.completed,
         next_steps: s.next_steps,
+        branch: s.branch ?? null,
         created_at: s.created_at,
         created_at_epoch: s.created_at_epoch
       })),
