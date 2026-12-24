@@ -25,8 +25,10 @@ class Classify(unittest.TestCase):
         s = dict(project="p", user_prompt=None)
         d = labels.classify(self.ev(["implement data/build for the redoc page, predominantly the quotation form, see #5401"]), s)
         self.assertEqual((d["category"], d["failure_signals"]), ("Feature", []))
-        d = labels.classify(self.ev(["run the a/b test, redoing it after the 401 and the quotas"]), s)
-        self.assertEqual((d["category"], d["failure_signals"]), ("Experiment", ["Rework", "Recovery after miss"]))
+        self.assertEqual(labels.classify(self.ev(["run the a/b test"]), s)["category"], "Experiment")
+        for prompt, signal in (("redo it", "Rework"), ("redone", "Rework"), ("redoing it", "Rework"),
+                               ("it answered 401", "Recovery after miss"), ("over the quotas", "Recovery after miss")):
+            self.assertEqual(labels.classify(self.ev([prompt]), s)["failure_signals"], [signal], prompt)
 
     def test_active_minutes(self):
         m = 60000
