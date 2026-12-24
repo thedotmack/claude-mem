@@ -51,11 +51,14 @@ class Collector(unittest.TestCase):
         self.assertEqual(sum(1 for r in claude if r["input"] == 10), 1)
 
     def test_default_folders_follow_the_config_variables(self):
-        env = dict(os.environ, CLAUDE_CONFIG_DIR=self.tmp, CODEX_HOME=os.path.join(self.tmp, "codex"))
-        code = "from acr import transcripts as t; import json; print(json.dumps(t.collect(session='sess-bbbb')['collector']['files_seen_by_src'])); print(t.CODEX_GLOB)"
-        out = subprocess.run([sys.executable, "-c", code], cwd=_paths.SCRIPTS, env=env, capture_output=True, encoding="utf-8", check=True).stdout.splitlines()
-        self.assertGreater(json.loads(out[0])["claude-code"], 0)
-        self.assertEqual(out[1], self.codex_glob)
+        with tempfile.TemporaryDirectory() as root:
+            home = shutil.copytree(self.tmp, os.path.join(root, "config [1]"))
+            env = dict(os.environ, CLAUDE_CONFIG_DIR=home, CODEX_HOME=os.path.join(home, "codex"))
+            code = "from acr import transcripts as t; import json; print(json.dumps([r for s in ('sess-bbbb', 'rollout-codex-1.jsonl') for r in t.collect(session=s)['rows']]))"
+            out = subprocess.run([sys.executable, "-c", code], cwd=_paths.SCRIPTS, env=env, capture_output=True, encoding="utf-8", check=True).stdout
+        expected = [r for s in ("sess-bbbb", "rollout-codex-1.jsonl") for r in self.collect(window=None, session=s)["rows"]]
+        self.assertEqual({r["src"] for r in expected}, {"claude-code", "codex"})
+        self.assertEqual(json.loads(out.replace(home, self.tmp)), expected)
 
     def test_distinct_assistant_events_without_api_ids(self):
         with tempfile.TemporaryDirectory() as root:
