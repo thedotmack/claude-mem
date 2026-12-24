@@ -59,7 +59,11 @@ function loadConfig() {
   try {
     // Strip a UTF-8 BOM first: an editor that writes one (common on Windows)
     // otherwise makes JSON.parse throw here and silently drops the pairing.
-    local = JSON.parse(readFileSync(join(HOME_DIR, '.claude-mem', 'settings.json'), 'utf8').replace(/^\uFEFF/, ''));
+    const doc = JSON.parse(readFileSync(join(HOME_DIR, '.claude-mem', 'settings.json'), 'utf8').replace(/^\uFEFF/, ''));
+    // The keys sit inside `env` when it holds CLAUDE_MEM_* keys, the same rule viewerPort uses.
+    const nested = doc?.env;
+    local = nested && typeof nested === 'object' && !Array.isArray(nested)
+      && Object.keys(nested).some(key => key.startsWith('CLAUDE_MEM_')) ? nested : doc;
   } catch { /* not a claude-mem host — fine */ }
   const pick = (...vals) => vals.find(v => typeof v === 'string' && v.trim()) || '';
   const cfg = {
@@ -285,8 +289,9 @@ function webhookHost(host) {
   return String.raw`(?:^|\/\/|@|[^\w.\/@%-])${caseInsensitive}`;
 }
 const SECRET_PATTERNS = [
-  /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/g, // PEM key blocks, incl. PGP's PRIVATE KEY BLOCK armor
+  /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:(?:(?!-----BEGIN )[\s\S])*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|(?:(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n)+[A-Za-z-]+: [^\r\n\\]*)*(?:(?:(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n)+[A-Za-z0-9+\/]{60,}={0,2}(?=[\s"'\\]|$))+(?:(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n)+[A-Za-z0-9+\/]{16,}={0,2}(?=(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n){0,4}(?:\\{0,3}["']|$)))?|(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n)+[A-Za-z0-9+\/]{16,}={0,2}(?=(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n){0,4}(?:\\{0,3}["']|$))))/g, // PEM key blocks, incl. PGP's PRIVATE KEY BLOCK armor and output cut before the END line
   /(?<=\\[nrt]|\b)(?:Bearer|Basic|Token)[ \t]+[A-Za-z0-9._~+/=-]{16,512}(?!\w)/gi, // auth scheme credentials
+  /(?<=["'])(?=[^\s=;"'\\<]+=)(?<=(?:(?:(?<=\\[nrt])|\b)[Cc][Uu][Rr][Ll]\b(?:(?<=[\\/].{4})(?:\.[Ee][Xx][Ee])?\\{0,3}[\"'](?=(?:\s|\\{1,3}[nrt])))?(?:(?!(?:\s|\\{1,3}[nrt])-[A-Zac-z]{0,8}b|(?:(?<![\\^])[;|&]|(?<![\\^`](?:\\r|\r)?)(?:\\n|\n)))(?:[^'"]|(?<=\\)'(?!\s|\\{1,3}[nrt]))|(?:\$'(?:(?!(?:\s|\\{1,3}[nrt])-[A-Zac-z]{0,8}b)(?:[^']|(?<=\\)(?!(?<=\\\\)'(?=(?:\s|\\{1,3}[nrt])(?:[-\\$'"]|https?:|[^\s'"\\]+(?:\s|\\{1,3}[nrt])-)))'))*(?:(?<!\\)'|(?<=\\\\)'(?=(?:\s|\\{1,3}[nrt])(?:[-\\$'"]|https?:|[^\s'"\\]+(?:\s|\\{1,3}[nrt])-)))|(?<!\$)(?:(?<!\\)'|(?<=\\)'(?=\s|\\{1,3}[nrt]))(?:(?!(?:\s|\\{1,3}[nrt])-[A-Zac-z]{0,8}b)(?:[^']|(?<=\\)'(?!\s|\\{1,3}[nrt])))*(?:(?<!\\)'|(?<=\\)'(?=\s|\\{1,3}[nrt]))|"(?:(?!(?:\s|\\{1,3}[nrt])-[A-Zac-z]{0,8}b)[^"])*"))*(?:(?:\s|\\{1,3}[nrt])(?=-[A-Zac-z]{0,8}b)(?:(?!(?:\s|\\{1,3}[nrt])-[A-Zac-z]{0,8}b|(?:(?<![\\^])[;|&]|(?<![\\^`](?:\\r|\r)?)(?:\\n|\n)))(?:[^'"]|(?<=\\)'(?!\s|\\{1,3}[nrt]))|(?:\$'(?:(?!(?:\s|\\{1,3}[nrt])-[A-Zac-z]{0,8}b)(?:[^']|(?<=\\)(?!(?<=\\\\)'(?=(?:\s|\\{1,3}[nrt])(?:[-\\$'"]|https?:|[^\s'"\\]+(?:\s|\\{1,3}[nrt])-)))'))*(?:(?<!\\)'|(?<=\\\\)'(?=(?:\s|\\{1,3}[nrt])(?:[-\\$'"]|https?:|[^\s'"\\]+(?:\s|\\{1,3}[nrt])-)))|(?<!\$)(?:(?<!\\)'|(?<=\\)'(?=\s|\\{1,3}[nrt]))(?:(?!(?:\s|\\{1,3}[nrt])-[A-Zac-z]{0,8}b)(?:[^']|(?<=\\)'(?!\s|\\{1,3}[nrt])))*(?:(?<!\\)'|(?<=\\)'(?=\s|\\{1,3}[nrt]))|"(?:(?!(?:\s|\\{1,3}[nrt])-[A-Zac-z]{0,8}b)[^"])*"))*){0,2}(?:\s|\\{1,3}[nrt])-[A-Zac-z]{0,8}b(?:[ \t]|\\{1,3}t|(?:\\{1,2}|[\^`])(?:\r?\n|(?:\\r)?\\n)){0,8}|--cookie(?:=|(?:[ \t]|\\{1,3}t|(?:\\{1,2}|[\^`])(?:\r?\n|(?:\\r)?\\n)){1,8}))[$^]?\\{0,3}["'])[^\\\n\r"'`<]{4,}|(?<=-[A-Zac-z]{0,8}b(?:[ \t]|\\{1,3}t|(?:\\{1,2}|[\^`])(?:\r?\n|(?:\\r)?\\n)){0,8}|--cookie(?:=|(?:[ \t]|\\{1,3}t|(?:\\{1,2}|[\^`])(?:\r?\n|(?:\\r)?\\n)){1,8}))(?=[^\s=;"'\\<$^])(?<=(?:(?<=\\[nrt])|\b)[Cc][Uu][Rr][Ll]\b(?:(?<=[\\/].{4})(?:\.[Ee][Xx][Ee])?\\{0,3}[\"'](?=(?:\s|\\{1,3}[nrt])))?(?:(?!(?:\s|\\{1,3}[nrt])-[A-Zac-z]{0,8}b|(?:(?<![\\^])[;|&]|(?<![\\^`](?:\\r|\r)?)(?:\\n|\n)))(?:[^'"]|(?<=\\)'(?!\s|\\{1,3}[nrt]))|(?:\$'(?:(?!(?:\s|\\{1,3}[nrt])-[A-Zac-z]{0,8}b)(?:[^']|(?<=\\)(?!(?<=\\\\)'(?=(?:\s|\\{1,3}[nrt])(?:[-\\$'"]|https?:|[^\s'"\\]+(?:\s|\\{1,3}[nrt])-)))'))*(?:(?<!\\)'|(?<=\\\\)'(?=(?:\s|\\{1,3}[nrt])(?:[-\\$'"]|https?:|[^\s'"\\]+(?:\s|\\{1,3}[nrt])-)))|(?<!\$)(?:(?<!\\)'|(?<=\\)'(?=\s|\\{1,3}[nrt]))(?:(?!(?:\s|\\{1,3}[nrt])-[A-Zac-z]{0,8}b)(?:[^']|(?<=\\)'(?!\s|\\{1,3}[nrt])))*(?:(?<!\\)'|(?<=\\)'(?=\s|\\{1,3}[nrt]))|"(?:(?!(?:\s|\\{1,3}[nrt])-[A-Zac-z]{0,8}b)[^"])*"))*(?:(?:\s|\\{1,3}[nrt])(?=-[A-Zac-z]{0,8}b)(?:(?!(?:\s|\\{1,3}[nrt])-[A-Zac-z]{0,8}b|(?:(?<![\\^])[;|&]|(?<![\\^`](?:\\r|\r)?)(?:\\n|\n)))(?:[^'"]|(?<=\\)'(?!\s|\\{1,3}[nrt]))|(?:\$'(?:(?!(?:\s|\\{1,3}[nrt])-[A-Zac-z]{0,8}b)(?:[^']|(?<=\\)(?!(?<=\\\\)'(?=(?:\s|\\{1,3}[nrt])(?:[-\\$'"]|https?:|[^\s'"\\]+(?:\s|\\{1,3}[nrt])-)))'))*(?:(?<!\\)'|(?<=\\\\)'(?=(?:\s|\\{1,3}[nrt])(?:[-\\$'"]|https?:|[^\s'"\\]+(?:\s|\\{1,3}[nrt])-)))|(?<!\$)(?:(?<!\\)'|(?<=\\)'(?=\s|\\{1,3}[nrt]))(?:(?!(?:\s|\\{1,3}[nrt])-[A-Zac-z]{0,8}b)(?:[^']|(?<=\\)'(?!\s|\\{1,3}[nrt])))*(?:(?<!\\)'|(?<=\\)'(?=\s|\\{1,3}[nrt]))|"(?:(?!(?:\s|\\{1,3}[nrt])-[A-Zac-z]{0,8}b)[^"])*"))*){0,2}(?:\s|\\{1,3}[nrt])-[A-Zac-z]{0,8}b(?:[ \t]|\\{1,3}t|(?:\\{1,2}|[\^`])(?:\r?\n|(?:\\r)?\\n)){0,8}|--cookie(?:=|(?:[ \t]|\\{1,3}t|(?:\\{1,2}|[\^`])(?:\r?\n|(?:\\r)?\\n)){1,8}))(?=[^\s=;"'\\<$^]+=)(?:[^\\\s"'`<;&|]|(?<=\^)[;&|]|(?:;+[^\s=;&|"'\\<]+)+=){4,}/g, // cookies passed to curl with -b/--cookie
   /(?<=\\[nrt]|\b)eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, // JWTs
   /(?<=\\[nrt]|\b)sk-(?:ant-)?[A-Za-z0-9_-]{16,}\b/g,                           // OpenAI/Anthropic-style keys
   /(?<=\\[nrt]|\b)(?:[sprk]k_(?:live|test)_[A-Za-z0-9]{10,}|whsec_[A-Za-z0-9]{32,})\b/g, // Stripe-style keys and webhook signing secrets
@@ -294,7 +299,10 @@ const SECRET_PATTERNS = [
   /(?<=\\[nrt]|\b)github_pat_[A-Za-z0-9_]{20,}\b/g,                             // GitHub fine-grained PATs
   /(?<=\\[nrt]|\b)glpat-[A-Za-z0-9_-]{20,}\b/g,                                 // GitLab PATs
   /(?<=\\[nrt]|\b)(?:xox[abeprs]|xapp)-[A-Za-z0-9-]{10,}(?!\w)/g,              // Slack tokens, incl. refresh (xoxe-) and app-level (xapp-)
+  /(?<=\\[nrt]|\b|\bbot)[0-9]{6,16}:A[A-Za-z0-9_-]{34}(?![\w-])/g,              // Telegram bot tokens, bare or in api.telegram.org/bot<token>/ URLs
   /(?<=\\[nrt]|\b)(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA|ANVA|AIPA)[0-9A-Z]{16}\b/g, // AWS access key ids
+  /(?<=(?:aws_secret_access_key|SecretAccessKey)(?:\\{0,3}["'])?(?:\s{0,8}[=:,]\s{0,8}|(?:[ \t]|\\{1,3}t){1,8})(?:\\{0,3}["'])?)[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=_-]|[.][A-Za-z0-9])/gi, // AWS secret access keys
+  /(?<=(?:aws_session_token|SessionToken)(?:\\{0,3}["'])?(?:\s{0,8}[=:,]\s{0,8}|(?:[ \t]|\\{1,3}t){1,8})(?:\\{0,3}["'])?)[A-Za-z0-9/+=]{100,}(?![A-Za-z0-9/+=_-]|[.][A-Za-z0-9])/gi, // AWS session tokens
   /(?<=\\[nrt]|\b)AIza[0-9A-Za-z_-]{35}\b/g,                                    // Google API keys
   /(?<=\\[nrt]|\b)npm_[A-Za-z0-9]{36}\b/g,                                      // npm tokens
   // Vendor provider keys, matching the worker's redaction set
@@ -304,6 +312,9 @@ const SECRET_PATTERNS = [
   // "the token ends here" check the worker uses (\b cannot follow a `-`).
   /(?<=\\[nrt]|\b)nvapi-[A-Za-z0-9_-]{32,}(?!\w)/g,                             // NVIDIA NIM keys
   /(?<=\\[nrt]|\b)rc_live_[A-Za-z0-9_-]{24,}(?!\w)/g,                           // Runcrate keys
+  /(?<=\\[nrt]|\b)cf(?:k|ut|at)_[A-Za-z0-9_-]{40,}(?!\w)/g,                     // Cloudflare global keys and API tokens
+  /(?<=\\[nrt]|\b)nf[cop]_(?=[A-Za-z_]{0,35}\d)[A-Za-z0-9_]{36}(?!\w)/g,        // Netlify access, CLI and OAuth tokens
+  /(?<=\\[nrt]|\b)tskey-[a-z]+-[A-Za-z0-9]{6,}-[A-Za-z0-9]{16,}(?!\w)/g, // Tailscale keys
   /(?<=\\[nrt]|\b)gsk_[A-Za-z0-9]{52}(?!\w)/g,                                  // Groq keys
   /(?<=\\[nrt]|\b)xai-[A-Za-z0-9_]{80}(?!\w)/g,                                 // xAI keys
   /(?<=\\[nrt]|\b)pplx-[A-Za-z0-9]{48}(?!\w)/g,                                 // Perplexity keys
@@ -312,23 +323,31 @@ const SECRET_PATTERNS = [
   // so KEYVALUE_RE could not catch a bare key either. Fixed-length bodies keep
   // model ids and short look-alikes out.
   /(?<=\\[nrt]|\b)ya29\.(?:c\.)?[A-Za-z0-9_-]{20,}(?!\w)/g,                     // Google OAuth access tokens
-  /(?<=\\[nrt]|\b)gl(?:dt|rt)-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*(?!\w)/g,  // GitLab deploy/runner tokens (glpat- is above)
+  /(?<=\\[nrt]|\b)GOCSPX-[A-Za-z0-9_-]{28}(?![\w-])/g, // Google OAuth client secrets
+  /(?<=\\[nrt]|\b)gl(?:dt|rtr?|cbt|jsrt|ptt|ft|imt|agent|wt|soat|ffct|hcat|oas)-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*(?!\w)/g, // GitLab deploy, runner, CI job and other tokens (glpat- is above)
   /(?<=\\[nrt]|\b)hf_[A-Za-z0-9]{30,}\b/g,                                      // Hugging Face tokens
-  /(?<=\\[nrt]|\b)dckr_pat_[A-Za-z0-9_-]{27,}(?!\w)/g,                          // Docker Hub personal access tokens
+  /(?<=\\[nrt]|\b)r8_[A-Za-z0-9_-]{37}(?![\w-])/g,                              // Replicate API tokens
+  /(?<=\\[nrt]|\b|-p)pscale_(?:tkn|oauth|pw)_[A-Za-z0-9_.=-]{32,}(?!\w)/g,         // PlanetScale tokens and database passwords
+  /(?<=\\[nrt]|\b)dckr_[po]at_[A-Za-z0-9_-]{27,}(?!\w)/g,                       // Docker Hub personal and organization access tokens
   /(?<=\\[nrt]|\b)lin_api_[A-Za-z0-9]{40}(?!\w)/g,                              // Linear API keys
   /(?<=\\[nrt]|\b)(?:ntn_[A-Za-z0-9]{46}|secret_[A-Za-z0-9]{43})(?!\w)/g,       // Notion integration tokens
   /(?<=\\[nrt]|\b)SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}(?![\w-])/g,          // SendGrid API keys
+  /(?<=\\[nrt]|\b)x(?:key|smtp)sib-[a-f0-9]{64}-[A-Za-z0-9]{16}(?!\w)/g,        // Brevo API and SMTP keys
   /(?<=\\[nrt]|\b)do[opr]_v1_[a-f0-9]{64}\b/g,                                  // DigitalOcean access/OAuth/refresh tokens
   /(?<=\\[nrt]|\b)shp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}\b/g,                       // Shopify admin/app/shared-secret tokens
   /(?<=\\[nrt]|\b)pypi-AgE[A-Za-z0-9_-]{50,}(?!\w)/g,                           // PyPI API tokens
+  /(?<=\\[nrt]|\b)rubygems_[a-f0-9]{48}(?!\w)/g,                                // RubyGems API keys
   /(?<=\\[nrt]|\b)dapi[a-f0-9]{32}(?:-\d)?(?!\w)/g,                             // Databricks personal access tokens
   /(?<=\\[nrt]|\b)(?:hvs\.[\w-]{90,120}|hvb\.[\w-]{138,300})(?![\w-])/g,        // HashiCorp Vault service/batch tokens
-  /(?<=\\[nrt]|\b)sbp_[a-f0-9]{40}(?!\w)/g,                                     // Supabase personal access tokens
+  /(?<=\\[nrt]|\b)(?:sbp_[a-f0-9]{40}|sb_secret_[A-Za-z0-9_-]{20,})(?!\w)/g,    // Supabase access tokens and secret keys
   /(?<=\\[nrt]|\b)(?:sntryu_[a-f0-9]{64}(?!\w)|sntrys_[A-Za-z0-9+/]{20,}={0,2}_[A-Za-z0-9+/]{43}(?![\w+/]))/g, // Sentry auth tokens
   /(?<=\\[nrt]|\b)(?:glsa_[A-Za-z0-9]{32}_[A-Fa-f0-9]{8}(?!\w)|glc_[A-Za-z0-9+/]{32,400}={0,2}(?![\w+/=]))/g, // Grafana service account / Cloud tokens
   /(?<=\\[nrt]|\b)PMAK-[a-f0-9]{24}-[a-f0-9]{34}(?!\w)/g,                     // Postman API keys
+  /(?<=\\[nrt]|\b)NRAK-[A-Za-z0-9]{27}(?!\w)/g,                                    // New Relic user API keys
+  /(?<=\\[nrt]|\b)figd_[A-Za-z0-9_-]{40,}(?!\w)/g, // Figma personal access tokens
+  /(?<=\\[nrt]|\b)pat[A-Za-z0-9]{14}\.[a-f0-9]{64}(?!\w)/g,                      // Airtable personal access tokens
   /(?<=\\[nrt]|\b)pul-[a-f0-9]{40}(?!\w)/g,                                     // Pulumi access tokens
-  /(?<=\\[nrt]|\b)dp\.pt\.[A-Za-z0-9]{43}(?!\w)/g,                              // Doppler personal tokens
+  /(?<=\\[nrt]|\b)dp\.(?:(?:pt|ct|sa|said|scim|audit)\.|st\.(?:[a-z0-9_-]{2,35}\.)?)[A-Za-z0-9]{40,44}(?!\w)/g, // Doppler tokens
   /(?<=\\[nrt]|\b)HRKU-AA[0-9A-Za-z_-]{58}(?![\w-])/g,                          // Heroku API keys
   /(?<=\\[nrt]|\b)ATATT3[A-Za-z0-9_=-]{186}(?![\w=-])/g,                        // Atlassian API tokens
   /(?<=\\[nrt]|\b)cmem_[A-Za-z0-9_-]{32,}(?!\w)/g,                              // claude-mem server API keys
@@ -377,7 +396,33 @@ function redactSecrets(s) {
 // claude-mem's documented privacy convention: <private>…</private> regions are
 // never stored. Same tag list as the local plugin's src/utils/tag-stripping.ts
 // (context/system tags are dropped too so injected blocks don't echo back in).
-const STRIP_TAGS_RE = /<(private|claude-mem-context|system_instruction|system-instruction|persisted-output|system-reminder)\b[^>]*>[\s\S]*?<\/\1>/g;
+const STRIP_TAGS_RE = /<(\/(?=[\w-]+\s*>))?(private|claude-mem-context|system_instruction|system-instruction|persisted-output|system-reminder)(?![\w-])[^>]*>/g;
+const ESCAPED_PRIVATE_TAG_RE = /&lt;(\/(?=private\s*&gt;))?(private)(?![\w-])(?:\s*&gt;)?/gi;
+
+// Each closing tag ends the earliest region of its name still open, as in
+// tag-stripping.ts. Ending at the first closing tag instead would keep the rest
+// of a region that holds another one of the same name.
+function removeTagRegions(text, tagRe) {
+  const openTags = new Map();
+  const regions = [];
+  for (const tag of text.matchAll(tagRe)) {
+    const name = tag[2].toLowerCase();
+    const [start, depth] = openTags.get(name) ?? [0, 0];
+    if (!tag[1]) {
+      openTags.set(name, [depth ? start : tag.index, depth + 1]);
+    } else if (depth) {
+      openTags.set(name, [start, depth - 1]);
+      regions.push([start, tag.index + tag[0].length]);
+    }
+  }
+  let kept = '';
+  let cursor = 0;
+  for (const [start, end] of regions.sort((a, b) => a[0] - b[0])) {
+    if (start > cursor) kept += text.slice(cursor, start);
+    cursor = Math.max(cursor, end);
+  }
+  return kept + text.slice(cursor);
+}
 
 // strip privacy-tagged regions → truncate → redact secrets. Tag stripping runs
 // FIRST (on the full serialized value) so truncation can never cut off a
@@ -387,7 +432,7 @@ const STRIP_TAGS_RE = /<(private|claude-mem-context|system_instruction|system-in
 // &lt;private&gt;…&lt;/private&gt; and is stripped in that form too. clean()
 // and the image upload gate share this, so they agree on what is private.
 function stripPrivacyRegions(text) {
-  return text.replace(STRIP_TAGS_RE, '').replace(/&lt;private\b[\s\S]*?&lt;\/private&gt;/gi, '');
+  return removeTagRegions(removeTagRegions(text, STRIP_TAGS_RE), ESCAPED_PRIVATE_TAG_RE);
 }
 
 function clean(v, cap) {
@@ -780,9 +825,7 @@ async function onSessionStart(input) {
 // anything is cut, and again after decoding; an opening tag with no close
 // drops everything after it.
 function stripPrivate(s) {
-  return s
-    .replace(/<private\b[^>]*>[\s\S]*?<\/private>/gi, ' ')
-    .replace(/&lt;private\b[\s\S]*?&lt;\/private&gt;/gi, ' ')
+  return removeTagRegions(removeTagRegions(s, /<(\/(?=[\w-]+\s*>))?(private)(?![\w-])[^>]*>/gi), ESCAPED_PRIVATE_TAG_RE)
     .replace(/(?:<|&lt;)private\b[\s\S]*$/i, ' ');
 }
 

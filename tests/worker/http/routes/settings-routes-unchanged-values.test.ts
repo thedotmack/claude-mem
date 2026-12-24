@@ -256,7 +256,6 @@ describe('a viewer save never writes an environment override to settings.json', 
 const SETTINGS_CASES: Array<[string, unknown[], unknown[]]> = [
   ['CLAUDE_MEM_CODEX_MODEL', ['test-model'], [42]],
   ['CLAUDE_MEM_CODEX_REASONING_EFFORT', ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'], [42, 'maximum']],
-  ['CLAUDE_MEM_CLAUDE_CONFIG_DIR', ['/Users/matthewdnye/.ccs/instances/iveg50', ''], [42, '   ']],
   ['CLAUDE_MEM_FILE_READ_GATE_ENABLED', ['false'], ['maybe']],
   ['CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER', ['claude', '', 'codex'], ['anthropic']],
   ['CLAUDE_MEM_QUOTA_FALLBACK_MODEL', ['claude-haiku-4-5-20251001'], []],
@@ -281,6 +280,10 @@ const FILE_ONLY_VALUES: Record<string, [string, string]> = {
   CLAUDE_MEM_AUTO_UPDATE: ['false', 'true'],
   CLAUDE_MEM_AUTO_UPDATE_PROMOTED_RELEASE_URL: ['https://updates.example/stored.json', 'https://updates.example/posted.json'],
   CLAUDE_MEM_WORKER_INGEST_TOKEN: ['stored-ingest-token', 'replacement-ingest-token'],
+  // The Claude credential profile names the directory the OAuth token is read
+  // from, so it must not be repointed over HTTP. File/env only.
+  CLAUDE_MEM_CLAUDE_CONFIG_DIR: ['/home/owner/.claude', '/untrusted/claude-profile'],
+  CLAUDE_MEM_OBSERVER_CLAUDE_CONFIG_DIR: ['/home/owner/.claude', '/untrusted/observer-profile'],
 };
 
 const FILE_ONLY_CASES = [...new Set([...FILE_ONLY_SETTING_KEYS, ...Object.keys(FILE_ONLY_VALUES)])]

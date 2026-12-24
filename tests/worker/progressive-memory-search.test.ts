@@ -173,6 +173,8 @@ describe('worker Dumb search with real SQLite fixtures', () => {
   });
 
   it.each([
+    ['What did we do for the embedding cache', 'Embedding cache', 'What did we do for the embedding rollout'],
+    ['Where are the release checklists', 'Release checklist', 'Where are the release notes'],
     ['用户 登录', '修复用户登录失败', '用户'],
     ['ユーザー 認証', 'ユーザー認証の不具合修正', 'ユーザー'],
     ['ข้อมูล ผู้ใช้', 'แก้ไขข้อมูลผู้ใช้', 'ข้อมูล'],

@@ -413,6 +413,21 @@ class TestHookBridgeWorkerForwarding(unittest.TestCase):
             self.assertTrue(any(item["path"].startswith("/api/context/inject") for item in RecordingHandler.requests))
         RecordingHandler.context_body = "Saved note: use PostgreSQL for billing."
 
+    def test_unreadable_digest_size_uses_the_default(self) -> None:
+        RecordingHandler.context_body = "x" * 20_000
+        with tempfile.TemporaryDirectory() as tmp:
+            tom_path = Path(tmp) / "tom.md"
+            for size, stored in (("8k", 8192), ("", 8192), ("4096", 4096)):
+                result = self._run_hook(
+                    "SessionStart",
+                    {"event": "SessionStart", "session_id": "goose-session-size", "working_dir": "/work/repo-alpha"},
+                    tom_path,
+                    extra_env={"CLAUDE_MEM_TOM_MAX_BYTES": size},
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(tom_path.stat().st_size, stored)
+        RecordingHandler.context_body = "Saved note: use PostgreSQL for billing."
+
     def test_missing_session_id_does_not_post(self) -> None:
         result = self._run_hook(
             "UserPromptSubmit",

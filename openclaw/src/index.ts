@@ -1,5 +1,9 @@
 
 
+import { readFileSync } from "fs";
+import { homedir } from "os";
+import { join } from "path";
+
 interface PluginLogger {
   debug?: (message: string) => void;
   info: (message: string) => void;
@@ -295,11 +299,42 @@ function buildGetSourceLabel(
 }
 
 let _workerHost = DEFAULT_WORKER_HOST;
+// The local API token header (#5141), or empty when the worker is not to be sent one.
+let _workerAuth: Record<string, string> = {};
 
 function workerBaseUrl(port: number): string {
   const host = _workerHost.includes(":") && !_workerHost.startsWith("[")
     ? `[${_workerHost}]` : _workerHost;
   return `http://${host}:${port}`;
+}
+
+/** The settings.json of a data directory; its keys may sit under `env`. Empty when it cannot be read. */
+function readClaudeMemSettings(dataDir: string): Record<string, unknown> {
+  try {
+    const doc = JSON.parse(readFileSync(join(dataDir, "settings.json"), "utf8").replace(/^\uFEFF/, ""));
+    const env = doc?.env;
+    const nested = env !== null && typeof env === "object" && !Array.isArray(env)
+      && Object.keys(env).some((key) => key.startsWith("CLAUDE_MEM_"));
+    return nested ? env : (doc ?? {});
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * The local API token as a header, for this machine's worker only: a loopback host at the port
+ * settings.json names. Another loopback port may be an SSH forward to another machine. The token
+ * is read where the worker reads it, in the data directory the home settings may point elsewhere.
+ */
+function resolveWorkerAuth(host: string, port: number): Record<string, string> {
+  if (!/^(?:(?:[\w-]+\.)*localhost|127(?:\.\d{1,3}){3}|::1|\[::1\])$/i.test(host)) return {};
+  const settings = readClaudeMemSettings(join(homedir(), ".claude-mem"));
+  if (Number(settings.CLAUDE_MEM_WORKER_PORT || defaultWorkerPort()) !== port) return {};
+  const dataDir = settings.CLAUDE_MEM_DATA_DIR;
+  const token = (typeof dataDir === "string" && dataDir
+    ? readClaudeMemSettings(dataDir.replace(/^~(?=[\\/]|$)/, () => homedir()))
+    : settings).CLAUDE_MEM_LOCAL_API_TOKEN;
+  return typeof token === "string" && token.trim() ? { "X-Claude-Mem-Token": token.trim() } : {};
 }
 
 const CIRCUIT_BREAKER_THRESHOLD = 3;
@@ -376,7 +411,7 @@ async function workerPost(
   try {
     const response = await fetch(`${workerBaseUrl(port)}${path}`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ..._workerAuth },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(WORKER_REQUEST_TIMEOUT_MS),
     });
@@ -408,7 +443,7 @@ function workerPostFireAndForget(
   if (!circuitAllow(logger)) return;
   fetch(`${workerBaseUrl(port)}${path}`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ..._workerAuth },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(WORKER_REQUEST_TIMEOUT_MS),
   }).then(async (response) => {
@@ -437,6 +472,7 @@ async function workerGetText(
   if (!circuitAllow(logger)) return null;
   try {
     const response = await fetch(`${workerBaseUrl(port)}${path}`, {
+      headers: _workerAuth,
       signal: AbortSignal.timeout(WORKER_REQUEST_TIMEOUT_MS),
     });
     if (!response.ok) {
@@ -643,7 +679,7 @@ async function connectToSSEStream(
 
       const response = await fetch(`${workerBaseUrl(port)}/stream`, {
         signal: abortController.signal,
-        headers: { Accept: "text/event-stream" },
+        headers: { Accept: "text/event-stream", ..._workerAuth },
       });
 
       if (!response.ok) {
@@ -723,6 +759,7 @@ export default function claudeMemPlugin(api: OpenClawPluginApi): void {
   const userConfig = (api.pluginConfig || {}) as ClaudeMemPluginConfig;
   const workerPort = userConfig.workerPort || defaultWorkerPort();
   _workerHost = userConfig.workerHost || DEFAULT_WORKER_HOST;
+  _workerAuth = resolveWorkerAuth(_workerHost, workerPort);
   const baseProjectName = userConfig.project || "openclaw";
   const getSourceLabel = buildGetSourceLabel(userConfig.observationFeed?.emojis);
 

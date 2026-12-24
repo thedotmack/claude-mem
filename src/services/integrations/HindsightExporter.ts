@@ -91,13 +91,13 @@ export class HindsightHttpError extends Error {
   }
 }
 
-/** Accepts an http(s) base URL with no path, query, userinfo, or trailing slash; returns it normalized, or null. */
+/** Accepts an http(s) base URL with no path, query, fragment, or userinfo; returns it normalized without a trailing slash, or null. */
 export function normalizeHindsightBaseUrl(value: string): string | null {
   const raw = value.trim().replace(/\/+$/, '');
   if (!raw) return null;
   let url: URL;
   try { url = new URL(raw); } catch { return null; }
-  if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password || url.search) return null;
+  if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password || /[?#]/.test(url.href)) return null;
   return url.origin === raw || `${url.protocol}//${url.host}` === raw
     ? raw
     : url.pathname === '' || url.pathname === '/'
@@ -185,6 +185,22 @@ export function buildHindsightItem(record: HindsightObservationRecord, sourceId:
       type: observation.type ?? '',
     },
   };
+}
+
+/**
+ * The reason in an error response. Hindsight's validation errors carry a list in
+ * `detail`. Only each entry's place and message are kept: its `input` is the
+ * memory content we sent, which must not reach the logs.
+ */
+function hindsightErrorDetail(body: unknown): string | undefined {
+  const { detail, message, error } = (body ?? {}) as Record<string, unknown>;
+  if (Array.isArray(detail)) {
+    return detail
+      .filter(entry => typeof entry?.msg === 'string')
+      .map(entry => Array.isArray(entry.loc) ? `${entry.loc.join('.')}: ${entry.msg}` : entry.msg)
+      .join('; ');
+  }
+  return [detail, message, error].find(value => typeof value === 'string');
 }
 
 function isRetryableStatus(status: number): boolean {
@@ -387,9 +403,9 @@ export class HindsightExporter {
     });
     if (response.ok) return await response.json().catch(() => ({}));
 
-    const errorBody = await response.json().catch(() => ({})) as { detail?: string; message?: string; error?: string };
+    const errorBody: unknown = await response.json().catch(() => ({}));
     const retryAfterMs = response.status === 429 ? parseRetryAfterMs(response.headers.get('retry-after')) : undefined;
-    throw new HindsightHttpError(response.status, errorBody.detail ?? errorBody.message ?? errorBody.error, retryAfterMs);
+    throw new HindsightHttpError(response.status, hindsightErrorDetail(errorBody), retryAfterMs);
   }
 }
 

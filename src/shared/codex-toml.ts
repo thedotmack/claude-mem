@@ -52,11 +52,21 @@ export function stripTomlComment(line: string): string {
   return line;
 }
 
-/** Preserve line indices while excluding multiline string contents from table/key recognition. */
-export function tomlStructuralLines(lines: string[]): string[] {
+export interface ScannedTomlLine {
+  uncommented: string;
+  startedInMultiline: boolean;
+  startedInContainer: boolean;
+}
+
+/** Scan lines once for multiline strings, multiline containers (`[`/`{`), and `#` comments. */
+export function scanTomlLines(lines: string[]): { lines: ScannedTomlLine[]; unclosed: boolean } {
   let multiline: '"""' | "'''" | null = null;
-  return lines.map((line) => {
+  let arrayDepth = 0;
+  let braceDepth = 0;
+  const scanned = lines.map((line) => {
     const startedInMultiline = multiline !== null;
+    const startedInContainer = arrayDepth > 0 || braceDepth > 0;
+    const trackDelimiters = startedInContainer || !/^\s*\[/.test(line);
     let delimiter: TomlStringDelimiter | null = multiline;
     let commentStart = -1;
     for (let index = 0; index < line.length; index++) {
@@ -64,15 +74,35 @@ export function tomlStructuralLines(lines: string[]): string[] {
       if (stepped !== null) {
         index = stepped.index;
         delimiter = stepped.delimiter;
-      } else if (line[index] === '#') {
+        continue;
+      }
+      const char = line[index];
+      if (char === '#') {
         commentStart = index;
         break;
       }
+      if (trackDelimiters) {
+        if (char === '[') arrayDepth++;
+        else if (char === ']' && arrayDepth > 0) arrayDepth--;
+        else if (char === '{') braceDepth++;
+        else if (char === '}' && braceDepth > 0) braceDepth--;
+      }
     }
     multiline = delimiter === '"""' || delimiter === "'''" ? delimiter : null;
-    if (startedInMultiline) return '';
-    return commentStart === -1 ? line : line.slice(0, commentStart);
+    return {
+      uncommented: commentStart === -1 ? line : line.slice(0, commentStart),
+      startedInMultiline,
+      startedInContainer,
+    };
   });
+  return { lines: scanned, unclosed: multiline !== null || arrayDepth > 0 || braceDepth > 0 };
+}
+
+/** Preserve line indices while excluding multiline string and container continuations from table/key recognition. */
+export function tomlStructuralLines(lines: string[]): string[] {
+  return scanTomlLines(lines).lines.map((entry) => (
+    entry.startedInMultiline || entry.startedInContainer ? '' : entry.uncommented
+  ));
 }
 
 /** Read semantic key names without changing their spelling in the user's document. */

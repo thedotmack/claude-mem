@@ -37,13 +37,38 @@ export interface RuleFileContext {
 
 // Keep (chat)/, [id].tsx and [[...slug]]/ inside a bare path. The separator
 // or extension distinguishes them from punctuation around links and prose.
-// An apostrophe in a contraction must not open a quoted path.
-const quotedPath = /(?:[`"“‘]|(?<!\p{Script=Latin})')([^`"'“”‘’\n]+)[`"'”’]/u;
+// Pair each opening quote with its matching closer so inner quotes/apostrophes
+// do not leave a dangling delimiter that swallows subsequent paths.
+const quotedPath = /`([^`\n]+)`|"([^"\n]+)"|“([^“”\n]+)”|‘([^‘’\n]+)’|(?<!\p{Script=Latin})'([^'\n]+)'/u;
+const quotedPathGlobal = new RegExp(quotedPath.source, 'gu');
+const quotedValue = (match: RegExpMatchArray) => match[1] ?? match[2] ?? match[3] ?? match[4] ?? match[5];
 const pathChar = /[^\s`"'“”‘’<>()[\]{},;，。；、：！？]/u;
 const routeName = /[\p{L}\p{M}\p{N}_.-]+/u.source;
 const group = String.raw`\(${routeName}\)(?=[/\\])`;
 const param = String.raw`\[(?:\[${routeName}\]|${routeName})\](?=[/\\]|\.[\p{L}\p{N}_])`;
 const promptTokens = new RegExp(`${quotedPath.source}|(?:${pathChar.source}|${group}|${param})+`, 'gu');
+
+// Blank out Markdown emphasis: `**src/a.ts**`, `*Change src/a.ts* please`. As in
+// Markdown, an opening run of asterisks pairs with an equal closing run in the
+// same paragraph. Any other asterisk belongs to a glob such as `src/ui/card*`.
+function dropEmphasis(prompt: string): string {
+  const opened = new Map<number, number>();
+  const chars = prompt.split('');
+  for (const { 0: run, index } of prompt.matchAll(/\n[ \t\r]*(?=\n)|\*+/g)) {
+    if (run[0] === '\n') { opened.clear(); continue; }
+    const size = run.length;
+    const before = prompt[index - 1] ?? ' ';
+    const after = prompt.slice(index + size, index + size + 2);
+    const start = opened.get(size);
+    if (start !== undefined && /[^\s/\\]/.test(before) && !/^(?:[\p{L}\p{N}_/\\]|\.\S)/u.test(after)) {
+      chars.fill(' ', start, start + size).fill(' ', index, index + size);
+      opened.delete(size);
+    } else if (/[\s([{>]/.test(before) && /^\S/.test(after) && !(size === 1 && /^(?:[/\\]|\.[^./\\])/.test(after))) {
+      opened.set(size, index);
+    }
+  }
+  return chars.join('');
+}
 
 // Tool paths take precedence over stale examples in the prompt. In their
 // absence accept quoted paths, inline code, and ordinary path-like words. No
@@ -67,11 +92,20 @@ export function ruleFiles(prompt: string, options: RuleFileContext): string[] {
     if (!file || file.includes(':') || file.split('/').some(part => !part || part === '..' || part === '.')) return;
     files.add(file);
   }
+  function addQuoted(value: string) {
+    add(value);
+    if (!/[`"'“‘]/.test(value)) return;
+    for (const inner of value.matchAll(quotedPathGlobal)) {
+      const nested = quotedValue(inner);
+      if (nested) addQuoted(nested);
+    }
+  }
   if (options.files?.length) {
     for (const file of options.files) add(file);
   } else {
-    for (const match of prompt.matchAll(promptTokens)) {
-      if (match[1]) { add(match[1]); continue; }
+    for (const match of dropEmphasis(prompt).matchAll(promptTokens)) {
+      const quoted = quotedValue(match);
+      if (quoted) { addQuoted(quoted); continue; }
       let end = match[0].length;
       while (end > 0 && '.!?…:'.includes(match[0][end - 1])) end--;
       const word = match[0].slice(match[0].startsWith('@') ? 1 : 0, end);

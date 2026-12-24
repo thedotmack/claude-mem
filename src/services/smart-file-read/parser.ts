@@ -160,9 +160,15 @@ const QUERIES: Record<string, string> = {
   ])
 ]) @func @native_signature
 (export_statement "default" @name value: [
-  (class body: (_) @signature_body)
-  (parenthesized_expression (class body: (_) @signature_body))
+  (class body: (_) @signature_body) @named_class
+  (parenthesized_expression (class body: (_) @signature_body) @named_class)
 ]) @cls @native_signature
+(class body: (_) @signature_body) @anonymous_class @native_signature
+(lexical_declaration kind: ["const" "let"] @signature_prefix (variable_declarator name: (identifier) @name value: [(class body: (_) @signature_body) @named_class (parenthesized_expression (class body: (_) @signature_body) @named_class)]) @cls @signature_start) @native_signature
+(variable_declaration "var" @signature_prefix (variable_declarator name: (identifier) @name value: [(class body: (_) @signature_body) @named_class (parenthesized_expression (class body: (_) @signature_body) @named_class)]) @cls @signature_start) @native_signature
+(lexical_declaration . ["const" "let"] . (variable_declarator value: [(class) (parenthesized_expression (class))]) @unfold_inner . ";"? .) @unfold_outer
+(variable_declaration . "var" . (variable_declarator value: [(class) (parenthesized_expression (class))]) @unfold_inner . ";"? .) @unfold_outer
+(assignment_expression left: [(identifier) (member_expression)] @name right: [(class body: (_) @signature_body) @named_class (parenthesized_expression (class body: (_) @signature_body) @named_class)]) @cls @native_signature
 ${functionInitializerBindings(TS_INITIALIZER_VALUES)}
 ${FUNCTION_INITIALIZERS_QUERY}
 (class_declaration name: (type_identifier) @name) @cls
@@ -210,9 +216,15 @@ ${FUNCTION_INITIALIZERS_QUERY}
   ])
 ]) @func @native_signature
 (export_statement "default" @name value: [
-  (class body: (_) @signature_body)
-  (parenthesized_expression (class body: (_) @signature_body))
+  (class body: (_) @signature_body) @named_class
+  (parenthesized_expression (class body: (_) @signature_body) @named_class)
 ]) @cls @native_signature
+(class body: (_) @signature_body) @anonymous_class @native_signature
+(lexical_declaration kind: ["const" "let"] @signature_prefix (variable_declarator name: (identifier) @name value: [(class body: (_) @signature_body) @named_class (parenthesized_expression (class body: (_) @signature_body) @named_class)]) @cls @signature_start) @native_signature
+(variable_declaration "var" @signature_prefix (variable_declarator name: (identifier) @name value: [(class body: (_) @signature_body) @named_class (parenthesized_expression (class body: (_) @signature_body) @named_class)]) @cls @signature_start) @native_signature
+(lexical_declaration . ["const" "let"] . (variable_declarator value: [(class) (parenthesized_expression (class))]) @unfold_inner . ";"? .) @unfold_outer
+(variable_declaration . "var" . (variable_declarator value: [(class) (parenthesized_expression (class))]) @unfold_inner . ";"? .) @unfold_outer
+(assignment_expression left: [(identifier) (member_expression)] @name right: [(class body: (_) @signature_body) @named_class (parenthesized_expression (class body: (_) @signature_body) @named_class)]) @cls @native_signature
 ${functionInitializerBindings(JS_INITIALIZER_VALUES)}
 ${FUNCTION_INITIALIZERS_QUERY}
 (class_declaration name: (identifier) @name) @cls
@@ -229,6 +241,7 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (decorated_definition (decorator (attribute attribute: (identifier) @python_property_accessor)) definition: (function_definition) @python_accessor_definition)
 (function_definition name: (identifier) @name type_parameters: (_)? @sig_end parameters: (_) @sig_end return_type: (_)? @sig_end body: (block) @body) @func
 (class_definition name: (identifier) @name type_parameters: (_)? @sig_end superclasses: (_)? @sig_end body: (block) @body) @cls
+(type_alias_statement left: (type [(identifier) @name (generic_type . (identifier) @name)])) @tdef
 (block . (expression_statement [(string) @python_docstring (concatenated_string (string) @python_docstring)])) @python_docstring_body
 (import_statement) @imp
 (import_from_statement) @imp
@@ -255,6 +268,7 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (function_signature_item name: (identifier) @name) @rust_signature
 (associated_type name: (type_identifier) @name) @tdef
 (type_item name: (type_identifier) @name) @tdef
+(union_item name: (type_identifier) @name) @struct_def
 (trait_item body: (declaration_list (const_item name: (identifier) @name) @const_def))
 (impl_item body: (declaration_list (const_item name: (identifier) @name) @const_def))
 (macro_definition name: (identifier) @name) @macro_def
@@ -271,6 +285,8 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (singleton_class value: (self)) @singleton_scope
 (class name: [(constant) (scope_resolution)] @name superclass: (_)? @sig_end) @cls
 (module name: [(constant) (scope_resolution)] @name) @cls
+((assignment left: [(constant) (scope_resolution)] @name right: (call receiver: [(constant) (scope_resolution)] @class_factory method: (identifier) @class_factory_method @sig_end arguments: (_)? @sig_end block: (_))) @cls
+  (#match? @class_factory "^(::)?(Class|Module|Struct|Data)$") (#match? @class_factory_method "^(new|define)$"))
 ((call !receiver method: (identifier) @name) @imp (#match? @name "^(require|require_relative|load|autoload)$"))
 `,
 
@@ -287,6 +303,8 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (annotation_type_declaration name: (identifier) @name body: (_) @signature_body) @iface @native_signature
 (annotation_type_element_declaration name: (identifier) @name) @method @native_signature
 (enum_declaration name: (identifier) @name) @enm
+(object_creation_expression (class_body) @signature_body) @anonymous_class @native_signature
+(enum_constant body: (class_body) @signature_body) @anonymous_class @native_signature
 (import_declaration) @imp
 `,
 
@@ -315,7 +333,9 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (declaration declarator: (_) @c_declarator) @c_declaration
 (field_declaration declarator: (_) @c_declarator) @c_declaration
 (template_declaration (declaration) @decorated_inner) @decorated_outer
-(template_declaration [(declaration) (function_definition) (template_declaration) (class_specifier) (struct_specifier)] @unfold_inner) @unfold_outer
+(template_declaration [(declaration) (function_definition) (template_declaration) (class_specifier) (struct_specifier) (alias_declaration) (concept_definition)] @unfold_inner) @unfold_outer
+(alias_declaration name: (type_identifier) @name) @tdef
+(concept_definition name: (identifier) @name) @tdef
 (parameter_list) @c_nonfunction_scope
 (init_declarator) @c_nonfunction_scope
 (type_definition type: (_) @aliased_type declarator: (type_identifier) @name) @tdef
@@ -332,6 +352,8 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (function_declaration (simple_identifier) @name (function_body)? @signature_body) @func @native_signature
 (class_declaration (type_identifier) @name) @cls
 (object_declaration (type_identifier) @name) @cls
+(object_literal (class_body) @signature_body) @anonymous_class @native_signature
+(type_alias "typealias" . (type_identifier) @name) @tdef
 (import_header) @imp
 `,
 
@@ -342,12 +364,19 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (init_declaration (parameter) @swift_parameter) @swift_parameters
 (init_declaration (type_parameters) @swift_generics) @swift_header
 (init_declaration (type_constraints) @swift_constraints) @swift_header
+(class_body (subscript_declaration "subscript" @name (computed_property) @signature_body) @swift_init @native_signature)
+(enum_class_body (subscript_declaration "subscript" @name (computed_property) @signature_body) @swift_init @native_signature)
+(protocol_body (subscript_declaration "subscript" @name (computed_property) @signature_body) @swift_init @native_signature @method_requirement)
+(subscript_declaration (parameter) @swift_parameter) @swift_parameters
+(subscript_declaration (type_parameters) @swift_generics) @swift_header
+(subscript_declaration (type_constraints) @swift_constraints) @swift_header
 (deinit_declaration "deinit" @name body: (_) @signature_body) @method @native_signature
 (function_declaration "func" . name: _ @name body: (_) @signature_body) @func @native_signature
 (protocol_function_declaration "func" . name: _ @name) @method @native_signature @method_requirement
 (class_declaration name: (type_identifier) @name) @cls
 (class_declaration declaration_kind: "extension" name: (_) @name) @impl_def
 (protocol_declaration name: (type_identifier) @name) @iface
+(typealias_declaration name: (type_identifier) @name) @tdef
 (import_declaration) @imp
 `,
 
@@ -357,6 +386,7 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (interface_declaration name: (name) @name) @iface
 (trait_declaration name: (name) @name) @trait_def
 (enum_declaration name: (name) @name) @enm
+(anonymous_class body: (_) @signature_body) @anonymous_class @native_signature
 (method_declaration name: (name) @name body: (_)? @signature_body) @method @native_signature
 (namespace_use_declaration) @imp
 `,
@@ -374,8 +404,14 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (function_definition name: (_) @name body: (_) @signature_body) @func @native_signature
 (function_declaration name: (_) @name) @method @native_signature @method_requirement
 (class_definition name: (identifier) @name) @cls
-(object_definition name: (identifier) @name) @cls
+(object_definition name: (identifier) @name) @cls @scala_object
 (trait_definition name: (identifier) @name) @trait_def
+(enum_definition name: (identifier) @name) @enm
+(instance_expression (template_body) @signature_body) @anonymous_class @native_signature
+(type_definition name: (type_identifier) @name) @tdef
+(given_definition name: (identifier) @name body: (_)? @signature_body) @impl_def @native_signature
+(given_definition !name return_type: (_) @name body: (_)? @signature_body) @impl_def @native_signature @unnamed_given
+(extension_definition parameters: (parameters . (parameter type: (_) @name)) parameters: (parameters)? . body: (_) @signature_body) @impl_def @native_signature @extension
 (import_declaration) @imp
 `,
 
@@ -388,6 +424,8 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (class_declarations (signature names: (binding_list [(variable) (prefix_id)] @name)) @haskell_signature)
 (class_declarations (function) @haskell_default)
 (function name: (variable) @name) @func
+(function (infix operator: (operator) @name)) @func
+(declarations (bind name: (variable) @name) @func)
 (type_synomym name: (name) @name) @tdef
 (newtype name: (name) @name) @tdef
 (data_type name: (name) @name) @tdef
@@ -749,6 +787,7 @@ const KIND_MAP: Record<string, CodeSymbol["kind"]> = {
   rust_signature: "function",
   const_func: "function",
   cls: "class",
+  anonymous_class: "class",
   method: "method",
   ctor: "method",
   kotlin_ctor: "method",
@@ -781,8 +820,10 @@ const SIGNATURE_END_LANGUAGES = new Set(["python", "ruby", "lua"]);
 // Kinds that own nested symbols only in some languages: a PHP enum holds its
 // methods, and a Haskell function holds its `where`/`let` helpers.
 const LANGUAGE_CONTAINER_KINDS: Partial<Record<string, ReadonlySet<CodeSymbol["kind"]>>> = {
+  java: new Set(["enum"]),
   php: new Set(["enum"]),
   rust: new Set(["enum"]),
+  scala: new Set(["enum"]),
   haskell: new Set(["function"]),
 };
 
@@ -1069,6 +1110,7 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
   const cppDefinitionNames = new Map<CodeSymbol, string>();
   const haskellDefaults: RawCapture[] = [];
   const ranges = new Map<CodeSymbol, RawCapture>();
+  const scalaObjects = new Set<CodeSymbol>();
   const implementedTraits = new Map<CodeSymbol, string>();
   const aliasedTypes = new Map<CodeSymbol, RawCapture>();
   const containers: SymbolContainer[] = [];
@@ -1200,8 +1242,12 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
     const name = match.captures.find(c => c.tag === "function_name");
     if (declarator && name && declarationNames.has(name)) namedDeclarators.set(name, declarator);
   }
+  // A class bound to a name (`const A = class {}`) is listed under it only.
+  const namedClasses = new Set(matches.flatMap(match => match.captures.filter(c => c.tag === "named_class").map(captureKey)));
+  const anonymousClasses = new Set<CodeSymbol>();
   for (const match of matches) {
     const kindCapture = match.captures.find(c => KIND_MAP[c.tag]);
+    if (kindCapture?.tag === "anonymous_class" && namedClasses.has(captureKey(kindCapture))) continue;
     const declaration = match.captures.find(c => c.tag === "c_declarator");
     const declaredName = declaration && findFunctionName(declaration);
     const namedDeclarator = declaredName && namedDeclarators.get(declaredName);
@@ -1257,11 +1303,18 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
     if (kindCapture.tag === "swift_init") {
       const key = `${startRow}:${kindCapture.startCol}`;
       const header = swiftHeaders.get(key);
-      name = `init${header?.generics ?? ""}(${(swiftParameters.get(key) ?? []).join(", ")})${header?.constraints ? ` ${header.constraints}` : ""}`;
+      name += `${header?.generics ?? ""}(${(swiftParameters.get(key) ?? []).join(", ")})${header?.constraints ? ` ${header.constraints}` : ""}`;
     }
+    // These have only a type to go by, which already names a trait or class.
+    if (match.captures.some(c => c.tag === "unnamed_given")) name = `given ${name}`;
+    if (match.captures.some(c => c.tag === "extension")) name = `extension ${name}`;
     const receiver = match.captures.find(c => c.tag === "receiver");
     let receiverText = receiver && captureLines(lines, receiver).join(" ").trim();
     if (language === "go" && receiverText) receiverText = receiverText.replace(/^\*\s*/, "");
+    // `Stack[T].Len` and `Stack<T>.len` can also be asked for as `Stack.Len`.
+    let shortName: string | undefined;
+    if (language === "go" && receiverText?.includes("[")) shortName = `${receiverText.replace(/\s*\[[\s\S]*$/, "")}.${name}`;
+    if (kindCapture.tag === "impl_def" && language === "rust" && /^[\p{L}\p{M}\p{N}_:]+\s*</u.test(name)) shortName = name.slice(0, name.indexOf("<")).trimEnd();
     if (receiverText) name = `${receiverText}.${name}`;
 
     let signature: string;
@@ -1280,6 +1333,8 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
       // Its native marker is authoritative even inside a list or block quote;
       // a regex over the whole source line would mistake those headings for H1.
       const marker = match.captures.find(c => c.tag === "atx_marker");
+      // `## Setup ##`: an ATX heading may close with hashes that are not its text.
+      if (marker) name = name.replace(/[ \t]+#+[ \t]*$/, "");
       const level = marker ? captureText(lines, marker).length
         : match.captures.some(c => c.tag === "setext_h2") ? 2 : 1;
       signature = `${"#".repeat(level)} ${name}`;
@@ -1299,7 +1354,8 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
         .filter(c => c.tag === "sig_end")
         .reduce<RawCapture | undefined>((last, c) => !last || c.endRow > last.endRow
           || (c.endRow === last.endRow && c.endCol > last.endCol) ? c : last, undefined)
-        ?? nameCapture ?? kindCapture;
+        // A type statement has no body: it ends with the type it names.
+        ?? (kindCapture.tag === "tdef" ? kindCapture : nameCapture ?? kindCapture);
       signature = captureText(lines, { ...kindCapture, endRow: end.endRow, endCol: end.endCol });
     } else {
       // Export wrappers start before their direct declaration. Preserve only
@@ -1308,8 +1364,10 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
       // class must not prefix its methods.
       let exportPrefix = "";
       if (kind !== "method") {
+        // A class variable is captured at its declarator, after `export const`.
+        const start = match.captures.find(c => c.tag === "signature_prefix") ?? kindCapture;
         for (const capture of exportIndex.containing(kindCapture)) {
-          const prefix = captureLines(lines, { ...capture, endRow: startRow, endCol: kindCapture.startCol })
+          const prefix = captureLines(lines, { ...capture, endRow: start.startRow, endCol: start.startCol })
             .join("\n").replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, " ")
             .replace(/\s+/g, " ").trim();
           const exportKeywords = prefix.match(/(?:^|\s)(export(?: default)?(?: declare)?)$/);
@@ -1341,6 +1399,10 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
         // Each comma-separated function variable starts at its own declarator,
         // while retaining the shared const/let/var keyword and export prefix.
         signature = exportPrefix + (prefix ? captureText(lines, prefix) + " " : "") + header;
+      } else if (kindCapture.tag === "tdef" && !captureText(lines, kindCapture).includes("{")) {
+        // An alias without braces has no body to leave out, and the type it
+        // names can start on the next line.
+        signature = exportPrefix + captureText(lines, kindCapture);
       } else {
         signature = exportPrefix + extractSignatureFromLines(lines, startRow, endRow, kindCapture.startCol);
       }
@@ -1348,6 +1410,10 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
     if (language !== "markdown" && signature.length > 200) {
       signature = outlinePrefix(signature, 197) + "...";
     }
+
+    // An anonymous class owns its methods, or they would pass for methods of the
+    // class around it. Its header (`new Runnable()`) is the only name it has.
+    if (kindCapture.tag === "anonymous_class") name = signature;
 
     const commentStartRow = kindCapture.tag === "c_declaration"
       ? decoratedRanges.get(`${startRow}:${kindCapture.startCol}`)?.startRow ?? startRow
@@ -1361,6 +1427,7 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
 
     const sym: CodeSymbol = {
       name,
+      ...(shortName && { shortName }),
       kind,
       signature,
       // A Python docstring goes first, so that it is the summary line: the
@@ -1377,7 +1444,9 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
       containers.push({ sym, range: kindCapture });
     }
 
+    if (kindCapture.tag === "anonymous_class") anonymousClasses.add(sym);
     if (kindCapture.tag === "haskell_signature") haskellSignatures.add(sym);
+    if (match.captures.some(c => c.tag === "scala_object")) scalaObjects.add(sym);
     if (kindCapture.tag === "c_declaration" && namedDeclarator) callableNames.set(sym, captureText(lines, namedDeclarator));
     if (language === "cpp" && kindCapture.tag === "func" && nameCapture) {
       const declarator = namedDeclarators.get(nameCapture);
@@ -1454,6 +1523,51 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
     }
   }
 
+  // A Haskell function is written as one equation per pattern, each its own
+  // node. Equations with only blank or comment lines between them are one
+  // function: extend the first over the rest and drop those.
+  if (language === "haskell") {
+    // Only an equation that starts its line can join the one before, which must
+    // end its own: two one-line `let { go x = … }` helpers on adjacent lines
+    // belong to different functions. The first can follow `let` or `where`.
+    const withoutComments = (text: string) => {
+      // Block comments nest: blank the innermost ones until none is left. A
+      // space keeps the text around one from forming a new comment marker.
+      for (let previous = ""; previous !== text;) {
+        previous = text;
+        text = text.replace(/\{-(?:(?!\{-|-\})[\s\S])*-\}/g, " ");
+      }
+      return text.replace(/--.*/g, "").trim();
+    };
+    const startsLine = (range: RawCapture) => !lines[range.startRow].slice(0, range.startCol).trim();
+    const endsLine = (range: RawCapture) => !withoutComments(lines[range.endRow].slice(range.endCol));
+    const previousAtColumn = new Map<number, CodeSymbol>();
+    for (const sym of symbols) {
+      if (sym.kind !== "function") continue;
+      const range = ranges.get(sym)!;
+      const first = previousAtColumn.get(range.startCol);
+      const firstRange = first && ranges.get(first)!;
+      if (first?.name === sym.name && firstRange
+        && startsLine(range) && endsLine(firstRange)
+        && !withoutComments(lines.slice(first.lineEnd + 1, range.startRow).join("\n"))) {
+        for (const capture of haskellDefaults) {
+          if (rangeContains(capture, firstRange) && rangeContains(firstRange, capture)) {
+            capture.endRow = range.endRow;
+            capture.endCol = range.endCol;
+          }
+        }
+        firstRange.endRow = range.endRow;
+        firstRange.endCol = range.endCol;
+        first.lineEnd = sym.lineEnd;
+        duplicateAliases.add(sym);
+        const index = containers.findIndex(container => container.sym === sym);
+        if (index !== -1) containers.splice(index, 1);
+      } else {
+        previousAtColumn.set(range.startCol, sym);
+      }
+    }
+  }
+
   // The latest containing start is the nearest lexical container, so a nested
   // class's method is attached once instead of also appearing on every ancestor.
   containers.sort((a, b) => b.range.startRow - a.range.startRow
@@ -1469,7 +1583,7 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
     const signatureRange = ranges.get(signature)!;
     const owner = containing(signatureRange);
     const implementation = symbols.find(candidate => candidate.kind === "function"
-      && candidate.name === signature.name
+      && (candidate.name === signature.name || `(${candidate.name})` === signature.name)
       && haskellDefaults.some(capture => {
         const range = ranges.get(candidate)!;
         return capture.startRow === range.startRow && capture.startCol === range.startCol
@@ -1478,6 +1592,8 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
       && containing(ranges.get(candidate)!, candidate) === owner);
     if (implementation) {
       const implementationRange = ranges.get(implementation)!;
+      // The type names an operator `(<+>)`, its default just `<+>`.
+      implementation.name = signature.name;
       implementation.signature = signature.signature;
       implementation.jsdoc = signature.jsdoc ?? implementation.jsdoc;
       duplicateAliases.add(signature);
@@ -1520,6 +1636,18 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
       if (sym.kind === "function" && owner.sym.kind !== "namespace" && (language !== "haskell" || owner.sym.kind === "class")) sym.kind = "method";
       owner.sym.children!.push(sym);
       nested.add(sym);
+    }
+  }
+
+  if (language === "swift") {
+    // Subscripts can differ in their return type alone.
+    for (const { children = [] } of symbols) {
+      const subscripts = children.filter(child => /^(?:requirement )?subscript\b/.test(child.name));
+      const repeated = subscripts.filter(child => subscripts.some(other => other !== child && other.name === child.name));
+      for (const child of repeated) {
+        child.shortName = child.name;
+        child.name += ` ${child.signature.slice(child.signature.lastIndexOf("->"))}`;
+      }
     }
   }
 
@@ -1604,6 +1732,18 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
   }
 
   const roots = symbols.filter(s => !nested.has(s));
+  if (anonymousClasses.size) {
+    // Two `new Runnable()` in one class need two names to stay addressable.
+    for (const siblings of [roots, ...symbols.map(symbol => symbol.children ?? [])]) {
+      const seen = new Map<string, number>();
+      for (const symbol of siblings) {
+        if (!anonymousClasses.has(symbol)) continue;
+        const count = (seen.get(symbol.name) ?? 0) + 1;
+        seen.set(symbol.name, count);
+        if (count > 1) symbol.name += ` #${count}`;
+      }
+    }
+  }
   if (callableNames.size || cppDefinitionNames.size) {
     // Keep the existing bare name when it is unambiguous. Declarations and
     // Java methods sharing a sibling name gain their native parameter spelling:
@@ -1641,6 +1781,22 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
         for (const symbol of siblings) {
           if (symbol.shortName && finalCounts.get(symbol.name)! > 1) symbol.name = `method ${symbol.name}`;
         }
+      }
+    };
+    disambiguate(roots);
+  }
+  if (scalaObjects.size) {
+    // A member that a companion object and its type both have needs two lookup
+    // names. The object's plain name stays as an alias for its other members.
+    const disambiguate = (siblings: CodeSymbol[]) => {
+      const typeMembers = new Set(siblings.filter(symbol => !scalaObjects.has(symbol))
+        .flatMap(symbol => (symbol.children ?? []).map(member => `${symbol.name}.${member.name}`)));
+      for (const symbol of siblings) {
+        if (scalaObjects.has(symbol) && symbol.children?.some(member => typeMembers.has(`${symbol.name}.${member.name}`))) {
+          symbol.shortName = symbol.name;
+          symbol.name = `object ${symbol.name}`;
+        }
+        if (symbol.children) disambiguate(symbol.children);
       }
     };
     disambiguate(roots);
@@ -2036,14 +2192,41 @@ export function matchScore(text: string, queryParts: string[]): number {
   return score;
 }
 
+/**
+ * A function declared inside another one is its sibling in the outline. Move it
+ * to the end of the file's symbols, inside a copy of its owner, so a lookup
+ * finds any member or top-level function of its name first.
+ */
+function moveLocalFunctionsLast(symbols: CodeSymbol[], ranges: Map<CodeSymbol, RawCapture>): void {
+  const detach = (siblings: CodeSymbol[]): CodeSymbol[] => {
+    const locals: CodeSymbol[] = [];
+    const isLocal = new Set<CodeSymbol>();
+    let enclosing: RawCapture | undefined;
+    for (const sym of [...siblings].sort((a, b) => a.lineStart - b.lineStart)) {
+      const inner = sym.children ? detach(sym.children) : [];
+      if (inner.length) locals.push({ ...sym, children: inner });
+      if (!["function", "method", "getter", "setter"].includes(sym.kind)) continue;
+      const range = ranges.get(sym)!;
+      if (enclosing && rangeContains(enclosing, range)) {
+        locals.push(sym);
+        isLocal.add(sym);
+      } else enclosing = range;
+    }
+    if (isLocal.size) siblings.splice(0, siblings.length, ...siblings.filter(sym => !isLocal.has(sym)));
+    return locals;
+  };
+  symbols.push(...detach(symbols));
+}
+
 export function unfoldSymbol(content: string, filePath: string, symbolName: string): string | null {
   const { file, ranges } = parseFileWithRanges(content, filePath);
+  moveLocalFunctionsLast(file.symbols, ranges);
 
-  const findSymbol = (symbols: CodeSymbol[], qualified: boolean, parent?: string, shortAlias = false): CodeSymbol | null => {
+  const findSymbol = (symbols: CodeSymbol[], qualified: boolean, parent?: string, shortAlias: boolean | "object" = false): CodeSymbol | null => {
     for (const sym of symbols) {
       let name = shortAlias ? sym.shortName ?? sym.name : sym.name;
-      if (shortAlias && (sym.kind === "getter" || sym.kind === "setter")) name = name.slice(4);
-      if (shortAlias && (file.language === "swift" || file.language === "scala")
+      if (shortAlias === true && (sym.kind === "getter" || sym.kind === "setter")) name = name.slice(4);
+      if (shortAlias === true && (file.language === "swift" || file.language === "scala")
         && sym.kind === "method" && name.startsWith("requirement ")) name = name.slice("requirement ".length);
       const qualifiedName = qualifySymbolName(name, parent, file.language, sym.kind);
       if ((qualified ? qualifiedName : name) === symbolName) return sym;
@@ -2058,6 +2241,9 @@ export function unfoldSymbol(content: string, filePath: string, symbolName: stri
   // Go methods are named with their receiver (`Local.Reset`), so a bare method
   // name still unfolds the first method with that leaf, as in other languages.
   const symbol = findSymbol(file.symbols, true) ?? findSymbol(file.symbols, false)
+    // A Scala object listed as `object Color` still answers for `Color`. Try that
+    // before the aliases below, where a trait's requirement would come first.
+    ?? findSymbol(file.symbols, true, undefined, "object")
     // Keep short accessor/requirement lookups after trying concrete methods
     // and the distinct identities returned by outlines and search.
     ?? findSymbol(file.symbols, true, undefined, true) ?? findSymbol(file.symbols, false, undefined, true)

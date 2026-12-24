@@ -69,7 +69,10 @@ P1_ANSWER_SHAPE = re.compile(r"sk-[\w-]{6,}|ghp_\w+|https?://\S+|/[\w.-]+/[\w./-
 P1_REAL_GATE = re.compile(r"cold (allow|start)|payment method|wet[- ]ink|signature|2FA|two[- ]factor", re.I)
 # ---- P2 (MI:17) ----
 P2_HUMAN = re.compile(r"\b(broke|broken|crash\w*|regress\w*|was working)\b", re.I)
-P2_REVERT = re.compile(r"^\s*git\s+revert\b|\bgh pr create\b.*\brevert\b", re.I | re.M)
+P2_REVERT = re.compile(r"(?:^|[;&|(])\s*git\s+revert\b", re.I | re.M)
+P2_REVERT_PR = re.compile(r"\bgh pr create\b.*\brevert\b", re.I)
+P2_QUOTED = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*\"""", re.S)
+P2_SCRIPT = re.compile(r"(?:^|[;&|(])\s*(?:ba|z|da)?sh\s+-\w*c\s+\0(\d+)\0", re.M)      # bash -c '...', once is_revert hid the quotes
 # ---- P3 (MI:18), defaults settled by G16 (plan defaults): Claude for claude-mem work, deepseek flash for cheap evals ----
 # Claude for claude-mem work and deepseek flash for cheap evals (MI:18); Codex gpt-6-astra for bug-fix make-plans is a house
 # HARD rule of 2026-09-10 (frustration-arc/trend.md), so it is on the default list too.
@@ -407,11 +410,24 @@ def human_phrase_patterns(text):
     return [k for k, rx in HUMAN_PHRASES if rx.search(text or "")]
 
 
+def is_revert(command):
+    """`git revert` starting a command, here or in a script given to `bash -c`, never in any other quoted argument;
+    or a PR whose title says revert."""
+    quoted = []
+    def hide(m):
+        text = m.group(0)
+        quoted.append(re.sub(r'\\(["\\$`])', r"\1", text[1:-1]) if text[0] == '"' else text[1:-1])
+        return f"\0{len(quoted) - 1}\0"
+    bare = P2_QUOTED.sub(hide, command)
+    if P2_REVERT.search(bare) or P2_REVERT_PR.search(command): return True
+    return any(is_revert(quoted[int(m.group(1))]) for m in P2_SCRIPT.finditer(bare))
+
+
 def detect_reverts(S, sid):
     flags = []
     for T in S["turns"].values():
         for tu in T["tool_uses"]:
-            if tu["name"] == "Bash" and P2_REVERT.search(str(tu["input"].get("command") or "")):
+            if tu["name"] == "Bash" and is_revert(str(tu["input"].get("command") or "")):
                 flags.append(flag("P2_broke_things", T, sid, tu["input_s"][:120], "git revert in the session (objective)"))
     return flags
 

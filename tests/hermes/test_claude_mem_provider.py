@@ -72,6 +72,7 @@ class FakeClaudeMem:
                 owner.requests.append({
                     "method": self.command, "path": self.path, "body": body,
                     "authorization": self.headers.get("authorization"),
+                    "token": self.headers.get("x-claude-mem-token"),
                 })
                 if owner.before_reply:
                     owner.before_reply(owner.requests[-1])
@@ -666,6 +667,13 @@ class SettingsTest(unittest.TestCase):
         config = client_module.Config.resolve({"CLAUDE_MEM_DATA_DIR": directory, "CLAUDE_MEM_WORKER_PORT": "39999"})
         self.assertEqual(config.worker_base, "http://[::1]:39999")
 
+    def test_a_worker_listening_on_every_address_is_reached_on_loopback(self):
+        for host, reached in (("0.0.0.0", "127.0.0.1"), ("::", "[::1]")):
+            with self.subTest(host=host):
+                directory = self.write_settings({"CLAUDE_MEM_WORKER_PORT": "39123", "CLAUDE_MEM_WORKER_HOST": host})
+                config = client_module.Config.resolve({"CLAUDE_MEM_DATA_DIR": directory})
+                self.assertEqual(config.worker_base, "http://%s:39123" % reached)
+
     def test_default_port_matches_the_shared_fallback(self):
         directory = self.write_settings({})
         config = client_module.Config.resolve({"CLAUDE_MEM_DATA_DIR": directory})
@@ -685,6 +693,34 @@ class SettingsTest(unittest.TestCase):
             for directory, expected_port in cases:
                 with self.subTest(directory=directory):
                     self.assertEqual(client_module.default_worker_port(directory), expected_port)
+
+    def test_the_local_api_token_is_sent_to_the_worker_and_never_to_the_hosted_server(self):
+        worker, server = FakeClaudeMem(), FakeClaudeMem()
+        self.addCleanup(worker.close)
+        self.addCleanup(server.close)
+        directory = self.write_settings({
+            "CLAUDE_MEM_WORKER_PORT": worker.base.rsplit(":", 1)[1], "CLAUDE_MEM_LOCAL_API_TOKEN": " secret ",
+            "CLAUDE_MEM_RUNTIME": "server", "CLAUDE_MEM_SERVER_URL": server.base,
+            "CLAUDE_MEM_SERVER_API_KEY": "k", "CLAUDE_MEM_SERVER_PROJECT_ID": "p"})
+        # The worker reads the token from settings.json alone, so the environment cannot replace it.
+        transport = client_module.Transport(client_module.Config.resolve(
+            {"CLAUDE_MEM_DATA_DIR": directory, "CLAUDE_MEM_LOCAL_API_TOKEN": "from-the-environment"}))
+        transport.worker("POST", "/api/sessions/init", {})
+        transport.server("POST", "/v1/events", {})
+        self.assertEqual([r["token"] for r in worker.requests + server.requests], ["secret", None])
+
+    def test_the_local_api_token_stays_on_this_machine(self):
+        for host, token in (("127.0.0.1", "secret"), ("::1", "secret"), ("localhost", "secret"),
+                            ("worker.example.com", ""), ("127.0.0.1.example.com", ""), ("192.168.1.20", "")):
+            with self.subTest(host=host):
+                directory = self.write_settings({"CLAUDE_MEM_WORKER_HOST": host, "CLAUDE_MEM_LOCAL_API_TOKEN": "secret"})
+                self.assertEqual(client_module.Config.resolve({"CLAUDE_MEM_DATA_DIR": directory}).worker_token, token)
+
+    def test_the_local_api_token_comes_from_the_data_directory_the_home_settings_name(self):
+        redirected = self.write_settings({"CLAUDE_MEM_LOCAL_API_TOKEN": "secret"})
+        home = self.write_settings({"CLAUDE_MEM_DATA_DIR": redirected, "CLAUDE_MEM_LOCAL_API_TOKEN": "stale"})
+        with mock.patch.object(client_module, "data_dir", lambda environ=None: (environ or {}).get("CLAUDE_MEM_DATA_DIR") or home):
+            self.assertEqual(client_module.Config.resolve({}).worker_token, "secret")
 
     def test_server_needs_all_three_settings(self):
         partial = self.write_settings({"CLAUDE_MEM_RUNTIME": "server", "CLAUDE_MEM_SERVER_URL": "https://m.example",

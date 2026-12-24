@@ -22,7 +22,7 @@ import { expandHome, paths } from '../../shared/paths.js';
 import { RUNTIME_SKILLS } from '../../shared/runtime-skills.js';
 import { buildSpawnSyncInvocation, lookupWindowsCommandCandidates, type SpawnSyncInvocation } from '../../shared/spawn.js';
 import { currentLauncherHostEnvironment, resolveLauncherBinaryPath } from '../../launcher/install-launcher.js';
-import { findTomlAssignmentInTable, readTomlBooleanInTable, setTomlValueInImplicitTable, stripTomlComment, tomlHeaderPath, tomlStructuralLines, tomlTableKey } from '../../shared/codex-toml.js';
+import { findTomlAssignmentInTable, readTomlBooleanInTable, scanTomlLines, setTomlValueInImplicitTable, stripTomlComment, tomlHeaderPath, tomlStructuralLines, tomlTableKey } from '../../shared/codex-toml.js';
 import { registerCodexUserHooks, removeCodexUserHooks, type CodexUserHooksResult } from './codex-user-hooks.js';
 
 const CODEX_DIR = path.resolve(process.env.CODEX_HOME || path.join(homedir(), '.codex'));
@@ -385,8 +385,12 @@ function isClaudeMemMcpSearchBlock(block: string): boolean {
 export function removeLegacyCodexMcpSearchConfig(content: string): string {
   // Each line keeps its own line ending, so the lines that stay are unchanged.
   const lines = content.split(/(?<=\n)/);
-  const structuralLines = tomlStructuralLines(lines);
-  const headers = structuralLines.map(tomlHeaderPath);
+  const scanned = scanTomlLines(lines);
+  // Refuse destructive removal if an unclosed string/array/table prevents locating table boundaries.
+  if (scanned.unclosed) return content;
+  const headers = scanned.lines.map((entry) => (
+    entry.startedInMultiline || entry.startedInContainer ? null : tomlHeaderPath(entry.uncommented)
+  ));
   const legacyLines = new Set<number>();
   let removeLegacyMcpSearch = false;
 
@@ -398,8 +402,13 @@ export function removeLegacyCodexMcpSearchConfig(content: string): string {
     while (end < lines.length && headers[end] === null) end++;
     // Comments below the last setting are the user's notes on what follows.
     while (/^\s*(?:#|$)/.test(lines[end - 1])) end--;
-    // Without comments: one that names claude-mem does not make the server ours.
-    if (header?.length === 2 && isClaudeMemMcpSearchBlock(structuralLines.slice(start, end).join('\n'))) {
+    // Without comments or multiline-string continuations: a comment or prose block
+    // that mentions claude-mem does not make the server ours, while multiline args arrays still match.
+    const blockText = scanned.lines
+      .slice(start, end)
+      .map((entry) => (entry.startedInMultiline ? '' : entry.uncommented))
+      .join('\n');
+    if (header?.length === 2 && isClaudeMemMcpSearchBlock(blockText)) {
       removeLegacyMcpSearch = true;
     }
     let first = start;

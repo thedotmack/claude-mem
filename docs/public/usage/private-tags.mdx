@@ -90,6 +90,7 @@ The `<private>` tag filters content from automatic capture:
 - **Tool inputs** - Parameters passed to tools are filtered before observation creation
 - **Tool responses** - Output from tools is filtered before observation creation
 - **Search and Cloud Sync** - Private content from these capture paths does not reach the database, search indices or Cloud Sync
+- **Imported chats** - `claude-mem import chats` leaves out a Claude Code or Codex turn whose prompt is entirely private, replies included
 
 **Important**: Tags are stripped when automatic capture stores content, not from the live conversation. Claude sees the full content including `<private>` tags during the session; the tags and their content are absent only from the captured copy.
 

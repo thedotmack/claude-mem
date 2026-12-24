@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
-import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'fs';
+import { mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, rmSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { writeContextFile } from '../src/utils/cursor-utils';
@@ -54,6 +54,19 @@ test context
 
       const tempFile = join(workspacePath, '.cursor', 'rules', 'claude-mem-context.mdc.tmp');
       expect(existsSync(tempFile)).toBe(false);
+    });
+
+    it('leaves a sibling .tmp file that is already there alone', () => {
+      const rulesDir = join(workspacePath, '.cursor', 'rules');
+      mkdirSync(rulesDir, { recursive: true });
+      const sibling = join(rulesDir, 'claude-mem-context.mdc.tmp');
+      writeFileSync(sibling, 'not ours');
+
+      writeContextFile(workspacePath, 'test context');
+
+      expect(readContextFile(workspacePath)).toContain('test context');
+      expect(readFileSync(sibling, 'utf-8')).toBe('not ours');
+      expect(readdirSync(rulesDir)).toHaveLength(2);
     });
 
     it('overwrites existing context file', () => {

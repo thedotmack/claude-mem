@@ -4,6 +4,115 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [17.20.3] - 2026-12-24
+
+### Prompts are saved again when HTTP_PROXY is set
+
+- **Hooks reach the local worker directly behind a proxy.** With `HTTP_PROXY` set and `NO_PROXY` missing `127.0.0.1`, the hooks asked the proxy for the worker on your own machine. No prompt was saved, and Claude was told to restart a worker that was running fine. The hooks, the worker commands and the transcript watcher now keep requests to this machine off the proxy; everything else still uses it. This needs Bun 1.3.12 or newer. On an older Bun, set `NO_PROXY=127.0.0.1` in your shell. (#7967 by @karthikodes)
+- The `owner-goals` skill also sends its local worker requests past the proxy. (#7933 by @Aashutosh-Mahajan)
+
+### Capture keeps going
+
+- Pi keeps recording a turn after it compacts in the middle of a long run, and the summary carries the final answer. (#7963 by @socaseinpoint)
+- When writing to the Codex app-server fails, the next turn starts a fresh process instead of failing against the broken one. (#7962 by @VIOLETee0)
+- With `CLAUDE_MEM_LOCAL_API_TOKEN` set, OpenClaw, Hermes and OMP send the token, so they record and recall again. (#7937, #7931, #7932 by @Aashutosh-Mahajan)
+- With the worker listening on `0.0.0.0` or `::`, Hermes on Windows and the `screenpipe` skill connect to it correctly. (#7935, #7934 by @Aashutosh-Mahajan)
+- The transcript watcher moves past trailing skippable frames in zstd transcripts instead of reading them again. (#7949 by @xqnode)
+
+### Privacy and security
+
+- In Cowork, a `<private>` block that contains another one is removed whole before anything is sent. (#7930 by @Aashutosh-Mahajan)
+- `claude-mem import chats` leaves out Claude's replies to a fully private prompt. (#7940 by @tanmaythanvi)
+- Other web pages open on your machine can no longer read backup status, the snapshot list or capture receipts from the worker. (#7964, #7965 by @DeryFerd)
+- The worker's origin check parses addresses strictly, so look-alikes such as `http://127.0.0.1:37777.evil.com` are refused. (#7943 by @xqnode)
+- The folder Claude credentials are read from can no longer be changed over HTTP. (#7936 by @mcgrapeng)
+- Folder `CLAUDE.md` files and Cursor rules are written through an unpredictable temp file, so a planted symlink is not followed. (#7958 by @LeviReisJs)
+
+### Far fewer disk writes
+
+- Two queries that ran on every context refresh no longer spill sort data to disk. One user measured about 900 GB of writes a day. (#7944, #7947 by @nanami7777777, reported by @forge-it in #7942)
+
+### Search and code outlines
+
+- The repository index picks recent decisions by their actual time, so older ones no longer crowd out the newest. (#7961 by @jaymedcx)
+- Repository traces find an indexed file by its exact name or path. (#7953 by @liuyinchu)
+- Code outlines list type aliases, unions and enums they skipped, keep a Java enum's methods inside it, show a Haskell function once, and drop the closing hashes of a Markdown heading. (#7954, #7955, #7957, #7956 by @LeviReisJs)
+
+### Providers and integrations
+
+- New Flatkey and Kitool presets for the OpenAI-compatible provider. (#7938 by @AM-young-fun, #7946 by @sweetyknight)
+- The MCP HTTP server closes sessions that never finish starting and rejects aborted requests. (#7939 by @VIOLETee0)
+- Editing a Codex config that contains multiline arrays no longer breaks it. (#7952 by @xqnode)
+- Hindsight addresses with a `#` fragment or a bare `?` are rejected. (#7945 by @xqnode)
+- Chat import reads `cleanupPeriodDays` from a `settings.json` saved with a byte order mark. (#7959 by @LeviReisJs)
+- My Work keeps its derived projects separate for each database. (#7951 by @xqnode)
+
+### Maintenance
+
+- Linux CI jobs skip an unused CUDA download that kept timing out. (#7941 by @Aashutosh-Mahajan)
+
+## [17.20.2] - 2026-12-24
+
+### MiniMax models work again through a gateway or alias
+
+- **The observer no longer fails on every request to MiniMax M3.1 or M4.** These models always think, so they refuse a request that turns reasoning off with "requires adaptive thinking". Claude-Mem did not recognize that wording, treated it as a fatal error and dropped every observation. It now resends the request once without the reasoning setting, the same recovery it already used for OpenRouter models whose reasoning cannot be turned off. (#7929 by @mcgrapeng)
+- The Pi extension now honors `CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES`. With it on, a Pi session starts with memories recorded in your other tools too, as Claude Code, OpenCode and OMP already did. (#7929 by @mcgrapeng)
+
+### Providers and sync
+
+- New Sidehop preset for the OpenAI-compatible provider. The guide notes that Sidehop passes requests on to other model companies, some of which may keep request content under their own terms. (by @hotairbag)
+- An IPv6 address only counts as a private local server, which needs no API key, when its whole first group matches a private prefix. (#7875 by @xqnode)
+- Cloud Sync hub URLs with a bare `?` or `#` are rejected. (#7927 by @xqnode)
+
+### More secrets redacted before anything is saved
+
+- New token and key types: all GitLab tokens (#7838), all Doppler tokens (#7841), Supabase secret keys (#7843), Telegram bot tokens (#7845), Cloudflare API keys and tokens (#7847), PlanetScale tokens and database passwords (#7868), New Relic user API keys (#7870), Docker organization access tokens (#7900), Google OAuth client secrets (#7909), Figma personal access tokens (#7911) and Tailscale keys (#7913). By @KhadeerBasha1232.
+- Cookies passed to curl with `-b` or `--cookie`, including after a quoted path or a continued line (#7849, #7923), AWS credentials passed as a command argument (#7851), a URL password that contains an `@` (#7856) and a private key cut off before its END line (#7858). The output of more commands that print credentials is dropped (#7854, #7915). By @KhadeerBasha1232.
+
+### Folder CLAUDE.md files
+
+- `generate` stays out of excluded folders, honors the local-file setting, includes observations from merged worktrees, cleans generated files in tracked folders it skips by name, and writes to a folder named like its parent and to the top folder of a submodule. (#7825, #7827, #7828, #7836, #7917, #7919 by @KhadeerBasha1232)
+- Standalone regeneration includes merged worktree observations, honors local files, handles mixed timestamps and keeps your own Markdown examples during cleanup. (#7829, #7830, #7831, #7832 by @priy-anshugupta)
+- A title with a `|` or a line break stays on one table row. (#7826 by @ryrenz)
+
+### Uninstall removes what it added, and only that
+
+- Uninstall now removes the Roo Code MCP server and rules file (#7861), the context section in `WARP.md` and `copilot-instructions.md` (#7864), caches and logs in the folders each OS really uses (#7880), the Grok Build rules file from every installed folder (#7890), the Cursor context rule from every registered checkout (#7892) and the Windsurf context file from every registered workspace (#7894). OpenClaw and OpenCode configs without Claude-Mem in them are left untouched (#7896). By @KhadeerBasha1232.
+
+### Integrations
+
+- Windsurf refreshes its rules file when new memory is saved and keeps saved context when you reinstall with the worker down. (#7884, #7886 by @KhadeerBasha1232)
+- Goose follows `XDG_CONFIG_HOME` and `GOOSE_PATH_ROOT`, and keeps capturing when the digest size setting is not a number. (#7888, #7903 by @KhadeerBasha1232)
+- Hindsight logs why it rejected an observation. (#7898 by @KhadeerBasha1232)
+- OMP keeps recalled memory in the same place in the prompt across turns, so prompt caching keeps working. (#7878 by @anzhen-tech)
+- In VS Code, the saved prompt is what you typed, not the file you had open. (#7926 by @tanmaythanvi)
+- Hooks recognize internal folders written with a trailing separator or different Windows casing. (#7872 by @xqnode)
+- File paths in prompts are matched only between paired quotes. (#7928 by @xqnode)
+- Codex config parsing rejects non-scalar Unicode escapes in quoted keys. (#7812 by @rtmalikian)
+
+### Search, viewer and My Work
+
+- Stop words no longer crowd out better `dumb_search` matches. (#7852 by @guosh996)
+- File context ranks the sessions that changed a file first, whatever form its path was saved in. (#7921 by @KhadeerBasha1232)
+- The viewer lists a merged project once, under its target, and shows observations and summaries from chained merges. (#7807 by @xfurqan0, #7816 by @HEOJUNFO)
+- Timeline queries keep the session summary's branch, and tool-use search handles seconds and milliseconds alike across date filters and ordering. (#7808, #7810 by @dark13b)
+- Recovered tool uses are ordered and stamped by the actual moment they happened. (#7814 by @shuhuNB515)
+- The repository index ranks recent repositories by normalized session time. (#7881 by @priy-anshugupta)
+- A submodule inside a linked worktree is filed under its superproject. (#7824 by @KhadeerBasha1232)
+- My Work's background sync no longer pegs a CPU core at 100% on large databases. (#7815 by @ajsai47)
+
+### Agent cost report
+
+- Charges are counted correctly: distinct events without API IDs are kept (#7818), distinct model and cache charges survive device imports (#7833), unrelated worktrees stay out of a project's spending (#7839), a merged PR is counted once across repository spellings (#7859) and coverage stops at the provider snapshot time (#7871). By @Afloat16.
+- Safer runs: invalid offline rates are rejected before the price table is copied (#7834), a stale print view is refreshed before a PDF export (#7862), the input database is kept when its snapshot folder is reused (#7865), a zero classifier budget sends no requests (#7866), rule outcomes are compared by Pacific calendar day (#7873) and stale labels for reused work item IDs are rejected (#7874). By @Afloat16.
+- A Codex fork is no longer charged for its parent's tokens, and a report that crosses a year shows both years. (#7905, #7907 by @KhadeerBasha1232)
+
+### Maintenance
+
+- Anonymous usage telemetry records how long the per-prompt top-of-mind check takes. (#7804)
+- Refresh, checkout and scan states each have one definition. (#7809 by @0xArx)
+- Steadier tests. (#7813; #7877, #7925 by @KhadeerBasha1232)
+
 ## [17.20.1] - 2026-12-23
 
 ### Search Claude-Mem before looking elsewhere

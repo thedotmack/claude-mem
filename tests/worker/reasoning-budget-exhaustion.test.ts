@@ -69,7 +69,7 @@ function observationReply(body: Body): Body {
 }
 
 /** Scripted chat-completions endpoint: empty+length unless reasoning is disabled. */
-async function startReasoningServer(mode: 'honor-disable' | 'always-burn' | 'reject-unsupported-parameter' | 'reject-mandatory-reasoning') {
+async function startReasoningServer(mode: 'honor-disable' | 'always-burn' | 'reject-unsupported-parameter' | 'reject-mandatory-reasoning' | 'reject-adaptive-thinking') {
   const bodies: Body[] = [];
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     let raw = '';
@@ -85,9 +85,15 @@ async function startReasoningServer(mode: 'honor-disable' | 'always-burn' | 'rej
       } else if (mode === 'reject-mandatory-reasoning' && 'reasoning' in body) {
         status = 400;
         payload = { error: { message: "Invalid parameter: reasoning.effort 'none' is unsupported for this model", type: 'invalid_request_error' } };
+      } else if (mode === 'reject-adaptive-thinking' && ('reasoning' in body || 'reasoning_effort' in body)) {
+        // MiniMax M3.1/M4: the model always thinks and refuses a request that
+        // asks it not to, in these words.
+        status = 400;
+        payload = { error: { message: 'invalid params, model "MiniMax-M3.1-Flash" requires adaptive thinking; thinking.type="disabled" (including reasoning.effort=none) is not allowed (2013)', type: 'invalid_request_error' } };
       } else if (
         mode !== 'reject-unsupported-parameter'
         && mode !== 'reject-mandatory-reasoning'
+        && mode !== 'reject-adaptive-thinking'
         && (mode === 'always-burn' || !reasoningDisabled(body))
       ) {
         payload = lengthBurn(body);
@@ -323,6 +329,28 @@ describe('reasoning budget exhaustion', () => {
       expect('reasoning' in (server.bodies[1] ?? {})).toBe(false);
       expect(result.content).toContain('Kept the answer');
       expect(endpointRejectsReasoningField(server.url)).toBe(true);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('openai-compatible: a MiniMax adaptive-thinking refusal is retried once without the field', async () => {
+    // MiniMax M3.1/M4 answer a request that asks for no reasoning with
+    // "requires adaptive thinking; thinking.type=\"disabled\" (including
+    // reasoning.effort=none) is not allowed". The endpoint always thinks, so
+    // the request is resent without the field - the same handling as the
+    // OpenRouter "cannot be disabled" refusal (#5265). Before this the
+    // observation was dropped as unrecoverable and the observer failed on
+    // every request.
+    const server = await startReasoningServer('reject-adaptive-thinking');
+    const warnSpy = spyOn(logger, 'warn').mockImplementation(() => {});
+    spies.push(warnSpy);
+    try {
+      const result = await queryCompat(server.url);
+      expect(server.bodies).toHaveLength(2);
+      expect(reasoningDisabled(server.bodies[0] ?? {})).toBe(true);
+      expect('reasoning' in (server.bodies[1] ?? {})).toBe(false);
+      expect(result.content).toContain('Kept the answer');
     } finally {
       await server.close();
     }
@@ -592,6 +620,22 @@ describe('reasoning budget exhaustion', () => {
       expect(isReasoningDisabledRejection(wording)).toBe(true);
       expect(isUnknownReasoningParameter(wording)).toBe(false);
     }
+  });
+
+  it('names the MiniMax refusal that says the model requires adaptive thinking', () => {
+    // MiniMax M3.1/M4 answer a request that asks for no reasoning with
+    // "requires adaptive thinking; thinking.type=\"disabled\" (including
+    // reasoning.effort=none) is not allowed". It is the same refusal as
+    // OpenRouter's "cannot be disabled": the endpoint always thinks, and the
+    // request has to be resent without the field.
+    const minimax = 'invalid params, model "MiniMax-M3.1-Flash" requires adaptive thinking; '
+      + 'thinking.type="disabled" (including reasoning.effort=none) is not allowed (2013)';
+    expect(isReasoningDisabledRejection(minimax)).toBe(true);
+    expect(isUnknownReasoningParameter(minimax)).toBe(false);
+    // The endpoint may name the field it refuses only as thinking.
+    expect(isReasoningDisabledRejection('This model requires adaptive thinking; thinking.type="disabled" is not allowed')).toBe(true);
+    // A refusal about another field is still not this one.
+    expect(isReasoningDisabledRejection('The messages field is mandatory.')).toBe(false);
   });
 
   it('does not take a refusal about another field for the reasoning refusal', () => {

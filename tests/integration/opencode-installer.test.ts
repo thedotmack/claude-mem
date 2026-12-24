@@ -472,6 +472,15 @@ describe('OpenCode installer MCP definition warnings', () => {
     expect(warned()).toContain('mcp.servers.claude-mem');
   });
 
+  it('leaves a config without claude-mem exactly as it was on deregister', () => {
+    const configPath = getOpenCodeConfigPath();
+    const content = '{\n    "plugin": "context-mode",\n    "mcp": { "other": { "type": "local" } }\n}';
+    writeFileSync(configPath, content);
+
+    expect(deregisterOpenCodePluginFromConfig()).toBe(0);
+    expect(readFileSync(configPath, 'utf-8')).toBe(content);
+  });
+
   it('deregister still warns about outside definitions when opencode.json is invalid', () => {
     writeFileSync(jsonPath(), '{broken json', 'utf-8');
     writeFileSync(jsoncPath(), JSON.stringify({ mcp: { servers: { 'claude-mem': pluginEntry } } }), 'utf-8');

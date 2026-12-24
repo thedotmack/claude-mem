@@ -86,6 +86,56 @@ describe('mode-creator skill', () => {
     expect(readdirSync(dataDir).filter(name => name.endsWith('.tmp'))).toEqual([]);
   });
 
+  it.each([
+    ['at the root, beside an env block without claude-mem keys',
+      { CLAUDE_MEM_WORKER_PORT: '45678', env: { FOO: 'bar' } },
+      { CLAUDE_MEM_WORKER_PORT: '45678', env: { FOO: 'bar' }, CLAUDE_MEM_MODE: 'code--studio' }],
+    ['inside env, beside other root keys',
+      { model: 'opus', env: { CLAUDE_MEM_WORKER_PORT: '45678' } },
+      { model: 'opus', env: { CLAUDE_MEM_WORKER_PORT: '45678', CLAUDE_MEM_MODE: 'code--studio' } }],
+  ])('keeps the whole settings file when claude-mem keys sit %s', (_where, before, after) => {
+    const dataDir = makeTempDir();
+    const settingsPath = path.join(dataDir, 'settings.json');
+    writeFileSync(settingsPath, JSON.stringify(before));
+    const draftPath = path.join(dataDir, 'draft.json');
+    writeFileSync(draftPath, JSON.stringify({ name: 'Studio' }));
+
+    const result = spawnSync('node', [
+      path.join(skillDir, 'scripts/install-mode.mjs'),
+      '--mode', draftPath,
+      '--mode-id', 'code--studio',
+    ], {
+      cwd: projectRoot,
+      env: { ...process.env, CLAUDE_MEM_DATA_DIR: dataDir },
+      encoding: 'utf8',
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(readFileSync(settingsPath, 'utf8'))).toEqual(after);
+  });
+
+  it.each([
+    ['at the root, beside an env block without claude-mem keys', { CLAUDE_MEM_WORKER_PORT: '45678', env: { FOO: 'bar' } }],
+    ['inside env, beside other root keys', { model: 'opus', env: { CLAUDE_MEM_WORKER_PORT: '45678' } }],
+  ])('keeps the whole settings file on Telegram setup when claude-mem keys sit %s', (_where, before) => {
+    const dataDir = makeTempDir();
+    const settingsPath = path.join(dataDir, 'settings.json');
+    writeFileSync(settingsPath, JSON.stringify(before));
+    const telegram = 'globalThis.fetch = async () => Response.json({ ok: true, result: { username: "studio_bot" } });';
+
+    const result = spawnSync('node', [
+      '--import', `data:text/javascript,${encodeURIComponent(telegram)}`,
+      path.join(skillDir, 'scripts/configure-telegram.mjs'),
+    ], {
+      cwd: projectRoot,
+      env: { ...process.env, CLAUDE_MEM_DATA_DIR: dataDir, CLAUDE_MEM_TELEGRAM_BOT_TOKEN: 'token', CLAUDE_MEM_TELEGRAM_CHAT_ID: '12345' },
+      encoding: 'utf8',
+    });
+    expect(result.status, result.stderr).toBe(0);
+    const saved = { CLAUDE_MEM_WORKER_PORT: '45678', CLAUDE_MEM_TELEGRAM_ENABLED: 'true', CLAUDE_MEM_TELEGRAM_BOT_TOKEN: 'token', CLAUDE_MEM_TELEGRAM_CHAT_ID: '12345' };
+    expect(JSON.parse(readFileSync(settingsPath, 'utf8')))
+      .toEqual('model' in before ? { model: 'opus', env: saved } : { ...saved, env: { FOO: 'bar' } });
+  });
+
   it('writes settings through an exclusive random temp name, like its hardened sibling', () => {
     const installMode = readFileSync(path.join(skillDir, 'scripts/install-mode.mjs'), 'utf8');
     const configureTelegram = readFileSync(path.join(skillDir, 'scripts/configure-telegram.mjs'), 'utf8');

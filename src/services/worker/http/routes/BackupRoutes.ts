@@ -6,7 +6,7 @@ import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { paths } from '../../../../shared/paths.js';
 import { listSnapshotNames, readLastRestoreResult } from '../../../backup/snapshot-files.js';
 import type { DatabaseManager } from '../../DatabaseManager.js';
-import { isForeignLoopbackBrowserWrite } from './SettingsRoutes.js';
+import { isForeignBrowserRead, isForeignLoopbackBrowserWrite, isOwnViewerOrigin } from './SettingsRoutes.js';
 
 /** Test seam: snapshot and restore-result locations default to the data dir. */
 export interface BackupRoutesOptions {
@@ -35,6 +35,7 @@ export class BackupRoutes extends BaseRouteHandler {
   constructor(
     private dbManager: DatabaseManager,
     private options: BackupRoutesOptions = {},
+    private publicViewerUrl = '',
   ) {
     super();
   }
@@ -49,7 +50,11 @@ export class BackupRoutes extends BaseRouteHandler {
     return path.resolve(this.options.backupsDir ?? paths.backups());
   }
 
-  private handleGetStatus = this.wrapHandler(async (_req: Request, res: Response): Promise<void> => {
+  private handleGetStatus = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
+    if (isForeignBrowserRead(req, origin => isOwnViewerOrigin(req, origin, this.publicViewerUrl))) {
+      res.status(403).json({ error: 'Backup status is only available to the worker\'s own viewer' });
+      return;
+    }
     const lastRestore = readLastRestoreResult(this.options.lastRestorePath);
     const backupManager = this.dbManager.getBackupManager();
     if (!backupManager) {
@@ -81,7 +86,11 @@ export class BackupRoutes extends BaseRouteHandler {
     res.json({ success: true, snapshot });
   });
 
-  private handleList = this.wrapHandler(async (_req: Request, res: Response): Promise<void> => {
+  private handleList = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
+    if (isForeignBrowserRead(req, origin => isOwnViewerOrigin(req, origin, this.publicViewerUrl))) {
+      res.status(403).json({ error: 'Backup list is only available to the worker\'s own viewer' });
+      return;
+    }
     const backupsDir = this.backupsDir();
     if (!existsSync(backupsDir)) {
       res.json({ backupsDir, snapshots: [] });

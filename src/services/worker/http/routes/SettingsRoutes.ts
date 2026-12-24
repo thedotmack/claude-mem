@@ -111,6 +111,18 @@ export const FILE_ONLY_SETTING_KEYS = new Set<string>([
   // a caller that could point it at its own host over HTTP would only have to wait
   // for the next hook to hand it the token (#6390).
   'CLAUDE_MEM_LOCAL_API_TOKEN_REMOTE_HOST',
+  // These two name the Claude credential profile: the directory the OAuth
+  // token is read from and the one the SDK child inherits as
+  // CLAUDE_CONFIG_DIR. On Linux and Windows that directory holds the
+  // credential file itself (src/shared/oauth-token.ts readStoredClaudeCredential);
+  // on macOS the keychain lookup is derived from the path and falls back to the
+  // same file. A caller that could rewrite either over HTTP could point the
+  // credential store at a directory it controls and have the worker inject
+  // that directory's token into every SDK child it spawns, or read a
+  // .credentials.json from any path it names. File/env only, like the token
+  // above.
+  'CLAUDE_MEM_CLAUDE_CONFIG_DIR',
+  'CLAUDE_MEM_OBSERVER_CLAUDE_CONFIG_DIR',
 ]);
 
 // The GET mask set, derived: schema-flagged secrets (incl. the rotation

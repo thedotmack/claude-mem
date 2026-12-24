@@ -958,7 +958,7 @@ function isLocalNetworkHostname(hostname4) {
 function isPrivateNetworkHostname(hostname4) {
   const host = hostname4.toLowerCase().replace(/^\[|\]$/g, "");
   if (isLoopbackHostname(host) || isLocalNetworkHostname(host)) return true;
-  if (host.includes(":")) return /^f[cd][0-9a-f]{0,2}:/.test(host) || /^fe[89ab][0-9a-f]?:/.test(host);
+  if (host.includes(":")) return /^f[cd][0-9a-f]{2}:/.test(host) || /^fe[89ab][0-9a-f]:/.test(host);
   if (IPV4_LITERAL.test(host)) return /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host);
   return !host.includes(".") || /\.(internal|lan|home\.arpa)$/.test(host);
 }
@@ -2101,6 +2101,9 @@ function webhookHost(host) {
 function keyedLookbehind(key) {
   return `(?<=${key}${OPTIONAL_QUOTE}${BOUNDED_SPACE}[=:]${BOUNDED_SPACE}${OPTIONAL_QUOTE})`;
 }
+function awsKeyLookbehind(key) {
+  return `(?<=${key}${OPTIONAL_QUOTE}(?:${BOUNDED_SPACE}[=:,]${BOUNDED_SPACE}|(?:[ \\t]|\\\\{1,3}t){1,8})${OPTIONAL_QUOTE})`;
+}
 function matchAfterEscapedWhitespace(pattern) {
   const source = pattern.regex.source.replace(/(^|\||\(\?:|\(\?<=)\\b/g, `$1${ESCAPED_WHITESPACE_OR_WORD_BOUNDARY}`);
   return { ...pattern, regex: new RegExp(source, pattern.regex.flags) };
@@ -2363,7 +2366,7 @@ function redactJsonStrings(value, config2 = getRedactionConfig()) {
   };
   return walk(value);
 }
-var GENERIC_VALUE_CLASS, GENERIC_VALUE, OPTIONAL_QUOTE, BOUNDED_SPACE, BARE_TOKEN_KEY, ESCAPED_QUOTE, STRING_EDGE, ASSIGNMENT_START, LINE_START, LINE_END, GENERIC_TOKEN_REGEX, ESCAPED_WHITESPACE_OR_WORD_BOUNDARY, COOKIE_VALUE_CHAR, PREFILTER_COOKIE, PREFILTER_AWS_SECRET, PREFILTER_AWS_SESSION, PREFILTER_GITHUB_PAT, PREFILTER_SLACK_WEBHOOK, PREFILTER_DISCORD_WEBHOOK, PREFILTER_GENERIC_PASSWORD, PREFILTER_GENERIC_TOKEN, PREFILTER_AUTHORIZATION, PREFILTER_BEARER, PREFILTER_BASIC, REDACTION_PREFILTERS, BUILTIN_REDACTION_PATTERNS, GENERIC_REDACTION_PATTERNS, BUILTIN_COMPILED_PATTERNS, GENERIC_COMPILED_PATTERNS, CREDENTIAL_READER_PATTERN_NAME, CREDENTIAL_READER_MARKER, SEGMENT, GAP, OPTIONS, CREDENTIAL_READER_COMMANDS, MAX_INPUT_CHARS, OVERLAP_CHARS, MATCH_CONTEXT_CHARS, customPatternCache, warnedCustomPatterns, cachedConfig, cacheStamp, CACHE_TTL_MS, lastLoadedConfig, warnedUnreadableSettings, BUILTINS_ONLY, REDACTION_REQUESTED_IN_RAW, GENERIC_PASSWORD_KEY, GENERIC_TOKEN_KEY, WHOLE_GENERIC_VALUE, AUTHORIZATION_KEY, KEYED_BEARER_VALUE, KEYED_BASIC_VALUE, AWS_SESSION_TOKEN_KEY, WHOLE_AWS_SESSION_TOKEN_VALUE, AWS_SECRET_KEY_KEY, WHOLE_AWS_SECRET_KEY_VALUE, COOKIE_KEY;
+var GENERIC_VALUE_CLASS, GENERIC_VALUE, OPTIONAL_QUOTE, BOUNDED_SPACE, BARE_TOKEN_KEY, ESCAPED_QUOTE, STRING_EDGE, ASSIGNMENT_START, LINE_START, LINE_END, GENERIC_TOKEN_REGEX, ESCAPED_WHITESPACE_OR_WORD_BOUNDARY, COOKIE_VALUE_CHAR, WHITESPACE_CHAR, FLAG_B, LINE_CONTINUATION, OPTION_GAP, CURL_PATH_END, COMMAND_END, ESCAPED_SINGLE_QUOTE, SINGLE_QUOTE, NOT_FLAG_B, ESCAPES_STRING_END, ESCAPES_STRING, QUOTED_WORD, CURL_WORDS, CURL_COOKIE_FLAG, COOKIE_LONG_OPTION, COOKIE_OPTION, UNQUOTED_COOKIE_CHAR, CURL_COOKIE_REGEX, PREFILTER_COOKIE, PREFILTER_CURL_COOKIE, PREFILTER_AWS_SECRET, PREFILTER_AWS_SESSION, PREFILTER_GITHUB_PAT, PREFILTER_GITLAB, PREFILTER_SLACK_WEBHOOK, PREFILTER_DISCORD_WEBHOOK, PREFILTER_GENERIC_PASSWORD, PREFILTER_GENERIC_TOKEN, PREFILTER_AUTHORIZATION, PREFILTER_BEARER, PREFILTER_BASIC, REDACTION_PREFILTERS, BUILTIN_REDACTION_PATTERNS, GENERIC_REDACTION_PATTERNS, BUILTIN_COMPILED_PATTERNS, GENERIC_COMPILED_PATTERNS, CREDENTIAL_READER_PATTERN_NAME, CREDENTIAL_READER_MARKER, SEGMENT, GAP, OPTIONS, CREDENTIAL_READER_COMMANDS, MAX_INPUT_CHARS, OVERLAP_CHARS, MATCH_CONTEXT_CHARS, customPatternCache, warnedCustomPatterns, cachedConfig, cacheStamp, CACHE_TTL_MS, lastLoadedConfig, warnedUnreadableSettings, BUILTINS_ONLY, REDACTION_REQUESTED_IN_RAW, GENERIC_PASSWORD_KEY, GENERIC_TOKEN_KEY, WHOLE_GENERIC_VALUE, AUTHORIZATION_KEY, KEYED_BEARER_VALUE, KEYED_BASIC_VALUE, AWS_SESSION_TOKEN_KEY, WHOLE_AWS_SESSION_TOKEN_VALUE, AWS_SECRET_KEY_KEY, WHOLE_AWS_SECRET_KEY_VALUE, COOKIE_KEY;
 var init_redaction = __esm({
   "src/utils/redaction.ts"() {
     "use strict";
@@ -2390,10 +2393,33 @@ var init_redaction = __esm({
     ].join("|"), "gi");
     ESCAPED_WHITESPACE_OR_WORD_BOUNDARY = String.raw`(?:(?<=\\[nrt])|\b)`;
     COOKIE_VALUE_CHAR = String.raw`[^\\\n\r"'\`<]`;
+    WHITESPACE_CHAR = String.raw`(?:\s|\\{1,3}[nrt])`;
+    FLAG_B = "-[A-Zac-z]{0,8}b";
+    LINE_CONTINUATION = String.raw`(?:\\{1,2}|[\^\`])(?:\r?\n|(?:\\r)?\\n)`;
+    OPTION_GAP = String.raw`(?:[ \t]|\\{1,3}t|${LINE_CONTINUATION})`;
+    CURL_PATH_END = String.raw`(?:(?<=[\\/].{4})(?:\.[Ee][Xx][Ee])?\\{0,3}["'](?=${WHITESPACE_CHAR}))?`;
+    COMMAND_END = String.raw`(?:(?<![\\^])[;|&]|(?<![\\^\`](?:\\r|\r)?)(?:\\n|\n))`;
+    ESCAPED_SINGLE_QUOTE = String.raw`(?<=\\)'(?!${WHITESPACE_CHAR})`;
+    SINGLE_QUOTE = String.raw`(?:(?<!\\)'|(?<=\\)'(?=${WHITESPACE_CHAR}))`;
+    NOT_FLAG_B = `(?!${WHITESPACE_CHAR}${FLAG_B})`;
+    ESCAPES_STRING_END = String.raw`(?<=\\\\)'(?=${WHITESPACE_CHAR}(?:[-\\$'"]|https?:|[^\s'"\\]+${WHITESPACE_CHAR}-))`;
+    ESCAPES_STRING = String.raw`\$'(?:${NOT_FLAG_B}(?:[^']|(?<=\\)(?!${ESCAPES_STRING_END})'))*(?:(?<!\\)'|${ESCAPES_STRING_END})`;
+    QUOTED_WORD = String.raw`(?:${ESCAPES_STRING}|(?<!\$)${SINGLE_QUOTE}(?:${NOT_FLAG_B}(?:[^']|${ESCAPED_SINGLE_QUOTE}))*${SINGLE_QUOTE}|"(?:${NOT_FLAG_B}[^"])*")`;
+    CURL_WORDS = String.raw`(?:${NOT_FLAG_B}(?!${COMMAND_END})(?:[^'"]|${ESCAPED_SINGLE_QUOTE}|${QUOTED_WORD}))*`;
+    CURL_COOKIE_FLAG = String.raw`\b[Cc][Uu][Rr][Ll]\b${CURL_PATH_END}${CURL_WORDS}(?:${WHITESPACE_CHAR}(?=${FLAG_B})${CURL_WORDS}){0,2}${WHITESPACE_CHAR}${FLAG_B}${OPTION_GAP}{0,8}`;
+    COOKIE_LONG_OPTION = String.raw`--cookie(?:=|${OPTION_GAP}{1,8})`;
+    COOKIE_OPTION = `(?:${CURL_COOKIE_FLAG}|${COOKIE_LONG_OPTION})`;
+    UNQUOTED_COOKIE_CHAR = String.raw`(?:[^\\\s"'\`<;&|]|(?<=\^)[;&|]|(?:;+[^\s=;&|"'\\<]+)+=)`;
+    CURL_COOKIE_REGEX = new RegExp([
+      String.raw`(?<=["'])(?=[^\s=;"'\\<]+=)(?<=${COOKIE_OPTION}[$^]?\\{0,3}["'])${COOKIE_VALUE_CHAR}{4,}`,
+      String.raw`(?<=${FLAG_B}${OPTION_GAP}{0,8}|${COOKIE_LONG_OPTION})(?=[^\s=;"'\\<$^])(?<=${COOKIE_OPTION})(?=[^\s=;"'\\<$^]+=)${UNQUOTED_COOKIE_CHAR}{4,}`
+    ].join("|"), "g");
     PREFILTER_COOKIE = /cookie/i;
+    PREFILTER_CURL_COOKIE = /curl|--cookie/i;
     PREFILTER_AWS_SECRET = /aws_secret_access_key|secretaccesskey/i;
     PREFILTER_AWS_SESSION = /aws_session_token|sessiontoken/i;
     PREFILTER_GITHUB_PAT = /gh[oprsu]_|github_pat_/;
+    PREFILTER_GITLAB = /gl(?:pat|dt|rtr?|cbt|jsrt|ptt|ft|imt|agent|wt|soat|ffct|hcat|oas)-/;
     PREFILTER_SLACK_WEBHOOK = /hooks\.slack\.com/i;
     PREFILTER_DISCORD_WEBHOOK = /discord(?:app)?\.com/i;
     PREFILTER_GENERIC_PASSWORD = /passw|_pwd/i;
@@ -2403,6 +2429,7 @@ var init_redaction = __esm({
     PREFILTER_BASIC = /basic/i;
     REDACTION_PREFILTERS = {
       cookie_header: (t) => PREFILTER_COOKIE.test(t),
+      curl_cookie: (t) => PREFILTER_CURL_COOKIE.test(t),
       url_credentials: (t) => t.includes("://") && t.includes("@"),
       aws_access_key: (t) => t.includes("AKIA") || t.includes("ASIA"),
       aws_secret_key: (t) => PREFILTER_AWS_SECRET.test(t),
@@ -2411,15 +2438,18 @@ var init_redaction = __esm({
       openai_key: (t) => t.includes("sk-"),
       anthropic_key: (t) => t.includes("sk-ant-"),
       slack_token: (t) => t.includes("xox") || t.includes("xapp-"),
+      telegram_bot_token: (t) => t.includes(":A"),
       jwt: (t) => t.includes("eyJ"),
       private_key_pem: (t) => t.includes("PRIVATE KEY"),
       stripe_key: (t) => t.includes("_live_") || t.includes("_test_") || t.includes("whsec_"),
       google_api_key: (t) => t.includes("AIza"),
       google_oauth_token: (t) => t.includes("ya29."),
-      gitlab_token: (t) => t.includes("glpat-") || t.includes("gldt-") || t.includes("glrt-"),
+      google_oauth_secret: (t) => t.includes("GOCSPX-"),
+      gitlab_token: (t) => PREFILTER_GITLAB.test(t),
       huggingface_token: (t) => t.includes("hf_"),
+      planetscale_token: (t) => t.includes("pscale_"),
       npm_token: (t) => t.includes("npm_"),
-      docker_pat: (t) => t.includes("dckr_pat_"),
+      docker_pat: (t) => t.includes("dckr_"),
       linear_key: (t) => t.includes("lin_api_"),
       notion_token: (t) => t.includes("ntn_") || t.includes("secret_"),
       sendgrid_key: (t) => t.includes("SG."),
@@ -2430,15 +2460,19 @@ var init_redaction = __esm({
       vault_token: (t) => t.includes("hvs.") || t.includes("hvb."),
       nvidia_nim_key: (t) => t.includes("nvapi-"),
       runcrate_key: (t) => t.includes("rc_live_"),
+      cloudflare_token: (t) => t.includes("cfk_") || t.includes("cfut_") || t.includes("cfat_"),
+      tailscale_key: (t) => t.includes("tskey-"),
       groq_key: (t) => t.includes("gsk_"),
       xai_key: (t) => t.includes("xai-"),
       perplexity_key: (t) => t.includes("pplx-"),
-      supabase_token: (t) => t.includes("sbp_"),
+      supabase_token: (t) => t.includes("sbp_") || t.includes("sb_secret_"),
       sentry_token: (t) => t.includes("sntry"),
       grafana_token: (t) => t.includes("glsa_") || t.includes("glc_"),
       postman_key: (t) => t.includes("PMAK-"),
+      new_relic_key: (t) => t.includes("NRAK-"),
+      figma_token: (t) => t.includes("figd_"),
       pulumi_token: (t) => t.includes("pul-"),
-      doppler_token: (t) => t.includes("dp.pt."),
+      doppler_token: (t) => t.includes("dp."),
       heroku_key: (t) => t.includes("HRKU-AA"),
       atlassian_token: (t) => t.includes("ATATT3"),
       slack_webhook: (t) => PREFILTER_SLACK_WEBHOOK.test(t),
@@ -2465,15 +2499,19 @@ var init_redaction = __esm({
       // the whole header value goes before a vendor pattern can split it with its
       // marker and leave a later cookie in the same header readable.
       { name: "cookie_header", regex: new RegExp(`(?<=(?:\\b(?:set-)?cookie)${OPTIONAL_QUOTE}${BOUNDED_SPACE}[=:]${BOUNDED_SPACE}(?:\\[${BOUNDED_SPACE})?${OPTIONAL_QUOTE})(?![ \\t])${COOKIE_VALUE_CHAR}{4,}`, "gi") },
+      // Its own pattern because `-b` is case-sensitive: curl's `-B` is `--use-ascii`.
+      { name: "curl_cookie", regex: CURL_COOKIE_REGEX },
       // The password in a URL's userinfo: `postgres://app:hunter2@db/prod`,
       // `redis://:hunter2@cache:6379/0`, `https://user:pass@host/repo.git` (what
       // `git remote -v` and a DATABASE_URL print). Only the password is replaced,
-      // so the scheme, user and host stay readable. The value stops at `/`, `@`,
-      // whitespace and quotes; a `<` start keeps an earlier marker and a `$`/`{`
+      // so the scheme, user and host stay readable. The value stops at `/`,
+      // whitespace and quotes. An unescaped `@` in it (`app:p@ss@db`) belongs to the
+      // password, as URL parsers read it: the last `@` before the host's end starts
+      // the host. A `<` start keeps an earlier marker and a `$`/`{`
       // start keeps a `${DB_PASS}` placeholder from being taken for a secret.
       // First in the list, so the whole password goes before a vendor pattern can
       // split it with its marker and leave the rest of it behind.
-      { name: "url_credentials", regex: /(?<=\b[a-z][a-z0-9+.-]*:\/\/[^\s:\/@'"<>]*:)(?![${<])[^\s\/@'"<>]+(?=@)/gi },
+      { name: "url_credentials", regex: /(?<=\b[a-z][a-z0-9+.-]*:\/\/[^\s:\/@'"<>]*:)(?![${<])(?:[^\s\/@'"<>]+(?:@[^\s\/@?#\\'"<>]*)*|(?:@[^\s\/@?#\\'"<>]*)+)(?=@)/gi },
       // `AKIA` is a long-term access key ID; `ASIA` is the temporary one that STS,
       // SSO and instance roles hand out (`aws sts assume-role`, `aws configure
       // export-credentials`), printed next to its secret and session token.
@@ -2482,15 +2520,15 @@ var init_redaction = __esm({
       // `aws_secret_access_key = …` in ~/.aws/credentials and SDK arguments (any
       // letter case), and `"SecretAccessKey": "…"` in `aws sts` / `aws configure
       // export-credentials` JSON, which prints it beside the ASIA key ID and the
-      // session token. keyedLookbehind also takes JSON-style `"KEY": "val"`.
-      { name: "aws_secret_key", regex: new RegExp(`${keyedLookbehind(String.raw`(?:aws_secret_access_key|\bSecretAccessKey)`)}[A-Za-z0-9/+=]{40}`, "gi") },
+      // session token. awsKeyLookbehind also takes JSON-style `"KEY": "val"`.
+      { name: "aws_secret_key", regex: new RegExp(`${awsKeyLookbehind(String.raw`(?:aws_secret_access_key|\bSecretAccessKey)`)}[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=_-]|[.][A-Za-z0-9])`, "gi") },
       // The session token of temporary credentials (STS, SSO, `aws configure
       // export-credentials`) grants access together with the key pair, so it is
       // anchored to its key names the same way: `AWS_SESSION_TOKEN=…` in env
       // output, `aws_session_token = …` in ~/.aws/credentials and
       // `"SessionToken": "…"` in `aws sts` JSON. Real tokens run to hundreds of
       // base64 characters; the 100-char floor keeps short placeholders out.
-      { name: "aws_session_token", regex: new RegExp(`${keyedLookbehind(String.raw`\b(?:aws_session_token|SessionToken)`)}[A-Za-z0-9/+=]{100,}`, "gi") },
+      { name: "aws_session_token", regex: new RegExp(`${awsKeyLookbehind(String.raw`\b(?:aws_session_token|SessionToken)`)}[A-Za-z0-9/+=]{100,}(?![A-Za-z0-9/+=_-]|[.][A-Za-z0-9])`, "gi") },
       { name: "github_pat", regex: /\bgh[oprsu]_[A-Za-z0-9]{36}\b|\bgithub_pat_[A-Za-z0-9_]{82}\b/g },
       // openai_key, anthropic_key, slack_token, jwt and google_api_key end in a
       // class that includes `-`. A closing `\b` after a `-` needs a word character
@@ -2502,10 +2540,17 @@ var init_redaction = __esm({
       // Slack bot/user/legacy tokens (`xoxb-`, `xoxp-`, …), refresh tokens from
       // token rotation (`xoxe-`) and app-level Socket Mode tokens (`xapp-`).
       { name: "slack_token", regex: /\b(?:xox[abeprs]|xapp)-[A-Za-z0-9-]{10,}(?!\w)/g },
+      // Telegram bot tokens (`<bot id>:A` + 34 characters), which
+      // CLAUDE_MEM_TELEGRAM_BOT_TOKEN lines and `api.telegram.org/bot<token>/…`
+      // URLs print; the `bot` in the URL is kept.
+      { name: "telegram_bot_token", regex: /(?<=\b|\bbot)[0-9]{6,16}:A[A-Za-z0-9_-]{34}(?![\w-])/g },
       { name: "jwt", regex: /\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?!\w)/g },
       // A PGP secret key is armored as `PRIVATE KEY BLOCK`, and an encrypted
-      // PKCS#8 key as `ENCRYPTED PRIVATE KEY`.
-      { name: "private_key_pem", regex: /-----BEGIN (?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----[\s\S]*?-----END (?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----/g },
+      // PKCS#8 key as `ENCRYPTED PRIVATE KEY`. Output cut before the END line (`head
+      // -5 key.pem`, a tool's own limit) still holds key material, so without an END
+      // line the header lines and the full base64 lines after BEGIN go, plus a last line
+      // cut short at the end of the text. Each part is a whole line, so later text stays.
+      { name: "private_key_pem", regex: /-----BEGIN (?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----(?:(?:(?!-----BEGIN )[\s\S])*?-----END (?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----|(?:(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n)+[A-Za-z-]+: [^\r\n\\]*)*(?:(?:(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n)+[A-Za-z0-9+\/]{60,}={0,2}(?=[\s"'\\]|$))+(?:(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n)+[A-Za-z0-9+\/]{16,}={0,2}(?=(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n){0,4}(?:\\{0,3}["']|$)))?|(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n)+[A-Za-z0-9+\/]{16,}={0,2}(?=(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n){0,4}(?:\\{0,3}["']|$))))/g },
       // API keys (`sk_`/`pk_`/`rk_`) and webhook signing secrets (`whsec_`, what
       // `stripe listen` prints and STRIPE_WEBHOOK_SECRET holds), which forge events.
       { name: "stripe_key", regex: /\b(?:(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{24,}|whsec_[A-Za-z0-9]{32,})\b/g },
@@ -2515,16 +2560,26 @@ var init_redaction = __esm({
       // print-access-token`, `curl -H "Authorization: Bearer …"` lines and token
       // JSON print them; each grants an hour of the account's API access.
       { name: "google_oauth_token", regex: /\bya29\.(?:c\.)?[0-9A-Za-z_-]{20,}(?!\w)/g },
+      // Google OAuth client secrets (`GOCSPX-` + 28 base64url chars), which
+      // `client_secret_*.json` files, `.env` lines and token requests print.
+      { name: "google_oauth_secret", regex: /\bGOCSPX-[A-Za-z0-9_-]{28}(?![\w-])/g },
       // GitLab personal/project/group access tokens (`glpat-`), deploy tokens (`gldt-`),
       // and runner authentication tokens (`glrt-` + 20 chars; newer routable tokens
-      // add dot-separated segments), Hugging Face user access tokens (`hf_` + 34 chars),
-      // npm access tokens (`npm_` + 36 chars) and Docker Hub personal access tokens
-      // (`dckr_pat_` + 27 chars): credentials printed in config files, CLI commands
+      // add dot-separated segments), CI/CD job tokens (`glcbt-`), trigger tokens
+      // (`glptt-`) and the other prefixes https://docs.gitlab.com/security/tokens/
+      // lists, Hugging Face user access tokens (`hf_` + 34 chars),
+      // npm access tokens (`npm_` + 36 chars) and Docker Hub personal and organization
+      // access tokens (`dckr_pat_` and `dckr_oat_` + 27 chars): credentials printed in config files, CLI commands
       // (`glab`, `huggingface-cli`, `npm`, `docker login`), and env dumps.
-      { name: "gitlab_token", regex: /\bgl(?:pat|dt|rt)-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*(?!\w)/g },
+      { name: "gitlab_token", regex: /\bgl(?:pat|dt|rtr?|cbt|jsrt|ptt|ft|imt|agent|wt|soat|ffct|hcat|oas)-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*(?!\w)/g },
       { name: "huggingface_token", regex: /\bhf_[A-Za-z0-9]{30,}\b/g },
+      // PlanetScale service tokens (`pscale_tkn_`), OAuth tokens (`pscale_oauth_`)
+      // and database passwords (`pscale_pw_`), which `pscale … --service-token` and
+      // `mysql -p…` commands take as an argument with no key name next to them. mysql
+      // wants its password joined to `-p`, where there is no word boundary.
+      { name: "planetscale_token", regex: /(?<=\b|-p)pscale_(?:tkn|oauth|pw)_[A-Za-z0-9_.=-]{32,}(?!\w)/g },
       { name: "npm_token", regex: /\bnpm_[A-Za-z0-9]{36}\b/g },
-      { name: "docker_pat", regex: /\bdckr_pat_[A-Za-z0-9_-]{27,}(?!\w)/g },
+      { name: "docker_pat", regex: /\bdckr_[po]at_[A-Za-z0-9_-]{27,}(?!\w)/g },
       // Linear personal API keys (`lin_api_` + 40 alphanumerics) and Notion
       // integration tokens (`ntn_` + 46 alphanumerics, and the older `secret_` +
       // 43): what `LINEAR_API_KEY=…` / `NOTION_TOKEN=…` lines, MCP server configs
@@ -2560,6 +2615,16 @@ var init_redaction = __esm({
       // verbatim. 32+ trailing chars keeps short placeholders out.
       { name: "nvidia_nim_key", regex: /\bnvapi-[A-Za-z0-9_-]{32,}(?!\w)/g },
       { name: "runcrate_key", regex: /\brc_live_[A-Za-z0-9_-]{24,}(?!\w)/g },
+      // Cloudflare global API keys (`cfk_`), user API tokens (`cfut_`) and account
+      // API tokens (`cfat_`): 40 characters plus a checksum
+      // (https://developers.cloudflare.com/fundamentals/api/get-started/token-formats/),
+      // which CLOUDFLARE_API_TOKEN lines and `curl` commands print.
+      { name: "cloudflare_token", regex: /\bcf(?:k|ut|at)_[A-Za-z0-9_-]{40,}(?!\w)/g },
+      // Tailscale keys: the type, an id and the secret, as in
+      // `tskey-auth-<id>-<secret>`
+      // (https://tailscale.com/docs/reference/key-prefixes), which `tailscale up
+      // --auth-key=…` commands, TS_AUTHKEY lines and Compose files print.
+      { name: "tailscale_key", regex: /\btskey-[a-z]+-[A-Za-z0-9]{6,}-[A-Za-z0-9]{16,}(?!\w)/g },
       // Groq API keys (`gsk_` + 52 alphanumerics) and xAI API keys (`xai-` + 80
       // chars): LLM provider keys that `.env` files, `export GROQ_API_KEY=…` /
       // `XAI_API_KEY=…` lines and `curl -H "Authorization: Bearer …"` commands
@@ -2573,11 +2638,12 @@ var init_redaction = __esm({
       // the fixed 48-char alphanumeric body keeps the model ids out.
       { name: "perplexity_key", regex: /\bpplx-[A-Za-z0-9]{48}(?!\w)/g },
       // Supabase personal access tokens (`sbp_` + 40 hex, what `supabase login`
-      // stores and SUPABASE_ACCESS_TOKEN holds) and Sentry auth tokens: personal
-      // ones (`sntryu_` + 64 hex) and organization ones (`sntrys_` + a base64
+      // stores and SUPABASE_ACCESS_TOKEN holds), Supabase project secret keys
+      // (`sb_secret_`, which replace the service_role JWT; `sb_publishable_` keys
+      // are public and stay readable) and Sentry auth tokens: personal ones (`sntryu_` + 64 hex) and organization ones (`sntrys_` + a base64
       // payload + `_` + a 43-char base64 secret), which SENTRY_AUTH_TOKEN lines,
       // `.sentryclirc` dumps and source-map upload commands print.
-      { name: "supabase_token", regex: /\bsbp_[a-f0-9]{40}(?!\w)/g },
+      { name: "supabase_token", regex: /\b(?:sbp_[a-f0-9]{40}|sb_secret_[A-Za-z0-9_-]{20,})(?!\w)/g },
       { name: "sentry_token", regex: /\b(?:sntryu_[a-f0-9]{64}(?!\w)|sntrys_[A-Za-z0-9+\/]{20,}={0,2}_[A-Za-z0-9+\/]{43}(?![\w+\/]))/g },
       // Grafana tokens: service account tokens (`glsa_` + 32 alphanumerics + `_`
       // + an 8-hex checksum) and Grafana Cloud access policy / API tokens (`glc_`
@@ -2587,12 +2653,20 @@ var init_redaction = __esm({
       // POSTMAN_API_KEY lines and `newman` / `postman` CLI commands print.
       { name: "grafana_token", regex: /\b(?:glsa_[A-Za-z0-9]{32}_[A-Fa-f0-9]{8}(?!\w)|glc_[A-Za-z0-9+\/]{32,400}={0,2}(?![\w+\/=]))/g },
       { name: "postman_key", regex: /\bPMAK-[a-f0-9]{24}-[a-f0-9]{34}(?!\w)/g },
+      // New Relic user API keys (`NRAK-` + 27 characters), which `newrelic profile
+      // add --apiKey …` and `curl -H 'Api-Key: …'` commands print.
+      { name: "new_relic_key", regex: /\bNRAK-[A-Za-z0-9]{27}(?!\w)/g },
+      // Figma personal access tokens (`figd_` + 40 or more chars), which
+      // FIGMA_API_KEY lines, Figma MCP server configs and `X-Figma-Token`
+      // headers print.
+      { name: "figma_token", regex: /\bfigd_[A-Za-z0-9_-]{40,}(?!\w)/g },
       // Pulumi access tokens (`pul-` + 40 hex), which PULUMI_ACCESS_TOKEN lines,
-      // `pulumi login` output and CI configs print. Doppler personal tokens
-      // (`dp.pt.` + 43 alphanumerics), which DOPPLER_TOKEN lines and
-      // `doppler configure` dumps print.
+      // `pulumi login` output and CI configs print. Doppler tokens, which
+      // DOPPLER_TOKEN lines and `doppler configure` dumps print, in the formats
+      // https://docs.doppler.com/reference/auth-token-formats lists; a service
+      // token (`dp.st.`) can name its config before the body.
       { name: "pulumi_token", regex: /\bpul-[a-f0-9]{40}(?!\w)/g },
-      { name: "doppler_token", regex: /\bdp\.pt\.[A-Za-z0-9]{43}(?!\w)/g },
+      { name: "doppler_token", regex: /\bdp\.(?:(?:pt|ct|sa|said|scim|audit)\.|st\.(?:[a-z0-9_-]{2,35}\.)?)[A-Za-z0-9]{40,44}(?!\w)/g },
       // Heroku API keys in the current format (`HRKU-AA` + 58 characters), which
       // HEROKU_API_KEY lines, `heroku auth:token` output and ~/.netrc dumps print.
       // Atlassian API tokens (`ATATT3` + 186 characters), which JIRA_API_TOKEN /
@@ -2643,10 +2717,22 @@ var init_redaction = __esm({
       reader("gh", String.raw`${OPTIONS}${GAP}auth${GAP}token\b`),
       reader("aws", String.raw`\s${SEGMENT}\bsecretsmanager${GAP}get-secret-value\b`),
       reader("aws", String.raw`\s${SEGMENT}\bssm${GAP}get-parameters?(?:-by-path)?\b(?=${SEGMENT}--with-decryption\b)`),
+      // The access key id is no secret and `aws_access_key` covers it.
+      reader("aws", String.raw`\s${SEGMENT}\bconfigure${GAP}get\b${SEGMENT}aws_(?:secret_access_key|session_token)\b`),
+      reader("aws", String.raw`\s${SEGMENT}\becr(?:-public)?${GAP}get-(?:login-password|authorization-token)\b`),
+      reader("aws", String.raw`\s${SEGMENT}\bcodeartifact${GAP}get-authorization-token\b`),
+      reader("gcloud", String.raw`\s${SEGMENT}\bsecrets${GAP}versions${GAP}access\b`),
+      reader("az", String.raw`\s${SEGMENT}\bkeyvault${GAP}secret${GAP}show\b`),
       reader("op", String.raw`${OPTIONS}${GAP}read\b`),
+      reader("bw", String.raw`${OPTIONS}${GAP}get${GAP}(?:item|notes|password|totp)\b`),
+      reader("doppler", String.raw`${OPTIONS}${GAP}secrets${GAP}(?:get\b|download\b(?=${SEGMENT}--no-file\b))`),
+      reader("secret-tool", String.raw`${GAP}lookup\b`),
       reader("vault", String.raw`${OPTIONS}${GAP}(?:read|kv${OPTIONS}${GAP}get)\b`),
-      reader("kubectl", String.raw`\s${SEGMENT}\bget\s${SEGMENT}(?<![\w-])secrets?(?![\w-])`),
-      reader("pass", String.raw`${GAP}show\b`)
+      reader("(?:kubectl|oc)", String.raw`\s${SEGMENT}\bget\s${SEGMENT}(?<![\w-])secrets?(?![\w-])`),
+      reader("(?:go|l)?pass", String.raw`${GAP}show\b`),
+      // `git credential fill` and a helper's own `get`, such as `git credential-osxkeychain get`.
+      reader("git", String.raw`${OPTIONS}${GAP}credential(?:${GAP}fill|-[\w-]+${GAP}get)\b`),
+      reader("heroku", String.raw`${GAP}config(?::get)?(?![\w:.-])`)
     ];
     MAX_INPUT_CHARS = 1024 * 1024;
     OVERLAP_CHARS = 64 * 1024;
@@ -3652,6 +3738,7 @@ function detectWorktree(cwd) {
       parentProjectName: path.basename(parentRepoPath)
     };
   }
+  const submoduleWorktree = existsSync9(path.join(gitdirPath, "commondir")) ? { isSubmoduleWorktree: true } : {};
   const submoduleMatch = gitdirPath.match(/^(.+)[/\\]\.git[/\\]modules[/\\](.+)$/s);
   if (submoduleMatch) {
     const parentRepoPath = submoduleMatch[1];
@@ -3660,7 +3747,8 @@ function detectWorktree(cwd) {
       isSubmodule: true,
       worktreeName: path.basename(cwd),
       parentRepoPath,
-      parentProjectName: path.basename(parentRepoPath)
+      parentProjectName: path.basename(parentRepoPath),
+      ...submoduleWorktree
     };
   }
   const worktreeSubmodule = resolveWorktreeSubmodule(gitdirPath);
@@ -3669,7 +3757,8 @@ function detectWorktree(cwd) {
       isWorktree: false,
       isSubmodule: true,
       worktreeName: path.basename(cwd),
-      ...worktreeSubmodule
+      ...worktreeSubmodule,
+      ...submoduleWorktree
     };
   }
   const bareWorktreeMatch = gitdirPath.match(/^(.+)[/\\]worktrees[/\\]([^/\\]+)$/s);
@@ -4300,6 +4389,11 @@ function deriveSessionProjects(database, sessions) {
     const chunk = needIds.slice(index, index + 500);
     for (const row of safeAll(database, `SELECT session_db_id, MAX(id) AS head FROM tool_uses WHERE session_db_id IN (${chunk.map(() => "?").join(",")}) GROUP BY session_db_id`, chunk) ?? []) heads.set(row.session_db_id, row.head);
   }
+  let derivedCache = derivedCaches.get(database);
+  if (!derivedCache) {
+    derivedCache = /* @__PURE__ */ new Map();
+    derivedCaches.set(database, derivedCache);
+  }
   for (const id of needIds) {
     const head = heads.get(id) ?? 0;
     const cached2 = derivedCache.get(id);
@@ -4319,7 +4413,7 @@ function withDerivedProjects(database, sessions) {
   if (!derived2.size) return sessions;
   return sessions.map((session) => derived2.has(session.id) ? { ...session, project: derived2.get(session.id), storedProject: session.project } : session);
 }
-var NO_PROJECT, realpathOrSelf4, TEMP_FOLDERS, HOME, TEMP_PROJECT_NAMES, pathKey, CODEX_SCRATCH, PATH_START, AGENT_HOMES, isAgentHome, isAbsoluteOn, checkoutForPath, derivedCache, TOOL_SAMPLE;
+var NO_PROJECT, realpathOrSelf4, TEMP_FOLDERS, HOME, TEMP_PROJECT_NAMES, pathKey, CODEX_SCRATCH, PATH_START, AGENT_HOMES, isAgentHome, isAbsoluteOn, checkoutForPath, derivedCaches, TOOL_SAMPLE;
 var init_session_project = __esm({
   "src/services/work-view/session-project.mjs"() {
     "use strict";
@@ -4346,7 +4440,7 @@ var init_session_project = __esm({
       while (current !== dirname5(current) && !existsSync11(current)) current = dirname5(current);
       return repoRootOf(current, repoRootCache);
     };
-    derivedCache = /* @__PURE__ */ new Map();
+    derivedCaches = /* @__PURE__ */ new WeakMap();
     TOOL_SAMPLE = 400;
   }
 });
@@ -6127,7 +6221,7 @@ __export(request_judge_exports, {
 import { readFileSync as readFileSync9 } from "node:fs";
 import { join as join10 } from "node:path";
 function packageVersion() {
-  if (true) return "17.20.1";
+  if (true) return "17.20.3";
   try {
     return JSON.parse(readFileSync9(new URL("../../../package.json", import.meta.url), "utf8")).version || "0.0.0-dev";
   } catch {
@@ -9057,7 +9151,7 @@ var REVIEW_STACK_IMAGE_BYTES = 160 * 1024;
 // src/services/work-view/review-stack-schema.ts
 import { createHash as createHash8 } from "node:crypto";
 
-// ../claude-mem-teambrain/node_modules/zod/v4/classic/external.js
+// node_modules/zod/v4/classic/external.js
 var external_exports = {};
 __export(external_exports, {
   $brand: () => $brand,
@@ -9320,7 +9414,7 @@ __export(external_exports, {
   xor: () => xor
 });
 
-// ../claude-mem-teambrain/node_modules/zod/v4/core/index.js
+// node_modules/zod/v4/core/index.js
 var core_exports2 = {};
 __export(core_exports2, {
   $ZodAny: () => $ZodAny,
@@ -9637,7 +9731,7 @@ __export(core_exports2, {
   withParser: () => withParser
 });
 
-// ../claude-mem-teambrain/node_modules/zod/v4/core/util.js
+// node_modules/zod/v4/core/util.js
 var util_exports = {};
 __export(util_exports, {
   BIGINT_FORMAT_RANGES: () => BIGINT_FORMAT_RANGES,
@@ -10493,7 +10587,7 @@ function constantCatch(value) {
   return fn;
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/core/core.js
+// node_modules/zod/v4/core/core.js
 var _a;
 var NEVER = /* @__PURE__ */ Object.freeze({
   status: "aborted"
@@ -10615,7 +10709,7 @@ function config(newConfig) {
   return globalConfig;
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/core/errors.js
+// node_modules/zod/v4/core/errors.js
 function _getMessage() {
   const internals = this._zod;
   internals.message ?? (internals.message = JSON.stringify(internals.def, jsonStringifyReplacer, 2));
@@ -10807,7 +10901,7 @@ function prettifyError(error62) {
   return lines.join("\n");
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/core/parse.js
+// node_modules/zod/v4/core/parse.js
 function finalizeParams(callee, params) {
   return { callee: params?.callee ?? callee, Err: params?.Err };
 }
@@ -10967,7 +11061,7 @@ var _safeDecodeAsync = (_Err) => async (schema, value, _ctx) => {
 };
 var safeDecodeAsync = /* @__PURE__ */ _safeDecodeAsync($ZodRealError);
 
-// ../claude-mem-teambrain/node_modules/zod/v4/core/regexes.js
+// node_modules/zod/v4/core/regexes.js
 var regexes_exports = {};
 __export(regexes_exports, {
   anyString: () => anyString,
@@ -11139,7 +11233,7 @@ var sha512_hex = /^[0-9a-fA-F]{128}$/;
 var sha512_base64 = /* @__PURE__ */ fixedBase64(86, "==");
 var sha512_base64url = /* @__PURE__ */ fixedBase64url(86);
 
-// ../claude-mem-teambrain/node_modules/zod/v4/core/checks.js
+// node_modules/zod/v4/core/checks.js
 var $ZodCheck = /* @__PURE__ */ $constructor("$ZodCheck", (inst, def) => {
   var _a3;
   inst._zod ?? (inst._zod = {});
@@ -11615,7 +11709,7 @@ var $ZodCheckOverwrite = /* @__PURE__ */ $constructor("$ZodCheckOverwrite", (ins
   };
 });
 
-// ../claude-mem-teambrain/node_modules/zod/v4/core/doc.js
+// node_modules/zod/v4/core/doc.js
 var Doc = class {
   constructor(args = [], closed = {}) {
     this.content = [];
@@ -11656,14 +11750,14 @@ ${content.join("\n")}
   }
 };
 
-// ../claude-mem-teambrain/node_modules/zod/v4/core/versions.js
+// node_modules/zod/v4/core/versions.js
 var version = {
   major: 4,
   minor: 6,
   patch: 7
 };
 
-// ../claude-mem-teambrain/node_modules/zod/v4/core/schemas.js
+// node_modules/zod/v4/core/schemas.js
 var $ZodType = /* @__PURE__ */ $constructor("$ZodType", (inst, def) => {
   var _a3;
   inst ?? (inst = {});
@@ -14105,7 +14199,7 @@ function handleRefineResult(result, payload, input2, inst) {
   }
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/core/memoizer.js
+// node_modules/zod/v4/core/memoizer.js
 var $ZodCyclicError = class extends Error {
   constructor() {
     super(`Cannot parse a reference cycle that closes through a transform`);
@@ -14382,7 +14476,7 @@ function isBackEdge(ctx, value) {
   return backEdges !== void 0 && isRef(value) && backEdges.has(value);
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/index.js
+// node_modules/zod/v4/locales/index.js
 var locales_exports = {};
 __export(locales_exports, {
   ar: () => ar_default,
@@ -14450,7 +14544,7 @@ __export(locales_exports, {
   zhTW: () => zh_TW_default
 });
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/ar.js
+// node_modules/zod/v4/locales/ar.js
 var error = () => {
   const Sizable = {
     string: { unit: "\u062D\u0631\u0641", verb: "\u0623\u0646 \u064A\u062D\u0648\u064A" },
@@ -14562,7 +14656,7 @@ function ar_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/az.js
+// node_modules/zod/v4/locales/az.js
 var error2 = () => {
   const Sizable = {
     string: { unit: "simvol", verb: "olmal\u0131d\u0131r" },
@@ -14673,7 +14767,7 @@ function az_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/be.js
+// node_modules/zod/v4/locales/be.js
 function getBelarusianPlural(count2, one, few, many) {
   const absCount = Math.abs(count2);
   const lastDigit = absCount % 10;
@@ -14842,7 +14936,7 @@ function be_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/bg.js
+// node_modules/zod/v4/locales/bg.js
 var error4 = () => {
   const Sizable = {
     string: { unit: "\u0441\u0438\u043C\u0432\u043E\u043B\u0430", verb: "\u0434\u0430 \u0441\u044A\u0434\u044A\u0440\u0436\u0430" },
@@ -14968,7 +15062,7 @@ function bg_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/bn.js
+// node_modules/zod/v4/locales/bn.js
 var error5 = () => {
   const Sizable = {
     string: { unit: "\u0985\u0995\u09CD\u09B7\u09B0", verb: "\u09A5\u09BE\u0995\u09A4\u09C7 \u09B9\u09AC\u09C7" },
@@ -15082,7 +15176,7 @@ function bn_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/ca.js
+// node_modules/zod/v4/locales/ca.js
 var error6 = () => {
   const Sizable = {
     string: { unit: "car\xE0cters", verb: "contenir" },
@@ -15196,7 +15290,7 @@ function ca_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/ckb.js
+// node_modules/zod/v4/locales/ckb.js
 var error7 = () => {
   const Sizable = {
     string: { unit: "\u067E\u06CC\u062A", verb: "\u0628\u06CE\u062A" },
@@ -15329,7 +15423,7 @@ function ckb_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/cs.js
+// node_modules/zod/v4/locales/cs.js
 var error8 = () => {
   const Sizable = {
     string: { unit: "znak\u016F", verb: "m\xEDt" },
@@ -15446,7 +15540,7 @@ function cs_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/da.js
+// node_modules/zod/v4/locales/da.js
 var error9 = () => {
   const Sizable = {
     string: { unit: "tegn", verb: "havde" },
@@ -15567,7 +15661,7 @@ function da_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/de.js
+// node_modules/zod/v4/locales/de.js
 var error10 = () => {
   const Sizable = {
     string: { unit: "Zeichen", verb: "zu haben" },
@@ -15681,7 +15775,7 @@ function de_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/el.js
+// node_modules/zod/v4/locales/el.js
 var error11 = () => {
   const Sizable = {
     string: { unit: "\u03C7\u03B1\u03C1\u03B1\u03BA\u03C4\u03AE\u03C1\u03B5\u03C2", verb: "\u03BD\u03B1 \u03AD\u03C7\u03B5\u03B9" },
@@ -15794,7 +15888,7 @@ function el_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/en.js
+// node_modules/zod/v4/locales/en.js
 var error12 = () => {
   const Sizable = {
     string: { unit: "characters", verb: "to have" },
@@ -15919,7 +16013,7 @@ function en_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/eo.js
+// node_modules/zod/v4/locales/eo.js
 var error13 = () => {
   const Sizable = {
     string: { unit: "karaktrojn", verb: "havi" },
@@ -16034,7 +16128,7 @@ function eo_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/es.js
+// node_modules/zod/v4/locales/es.js
 var error14 = () => {
   const Sizable = {
     string: { unit: "caracteres", verb: "tener" },
@@ -16171,7 +16265,7 @@ function es_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/fa.js
+// node_modules/zod/v4/locales/fa.js
 var error15 = () => {
   const Sizable = {
     string: { unit: "\u06A9\u0627\u0631\u0627\u06A9\u062A\u0631", verb: "\u062F\u0627\u0634\u062A\u0647 \u0628\u0627\u0634\u062F" },
@@ -16291,7 +16385,7 @@ function fa_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/fi.js
+// node_modules/zod/v4/locales/fi.js
 var error16 = () => {
   const Sizable = {
     string: { unit: "merkki\xE4", subject: "merkkijonon" },
@@ -16409,7 +16503,7 @@ function fi_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/fr.js
+// node_modules/zod/v4/locales/fr.js
 var error17 = () => {
   const Sizable = {
     string: { unit: "caract\xE8res", verb: "avoir" },
@@ -16539,7 +16633,7 @@ function fr_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/fr-CA.js
+// node_modules/zod/v4/locales/fr-CA.js
 var error18 = () => {
   const Sizable = {
     string: { unit: "caract\xE8res", verb: "avoir" },
@@ -16652,7 +16746,7 @@ function fr_CA_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/gu.js
+// node_modules/zod/v4/locales/gu.js
 var error19 = () => {
   const Sizable = {
     string: { unit: "\u0A85\u0A95\u0ACD\u0AB7\u0AB0", verb: "\u0AB9\u0ACB\u0AB5\u0ABE \u0A9C\u0ACB\u0A88\u0A8F" },
@@ -16766,7 +16860,7 @@ function gu_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/he.js
+// node_modules/zod/v4/locales/he.js
 var error20 = () => {
   const TypeNames = {
     string: { label: "\u05DE\u05D7\u05E8\u05D5\u05D6\u05EA", gender: "f" },
@@ -16968,7 +17062,7 @@ function he_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/hi.js
+// node_modules/zod/v4/locales/hi.js
 var error21 = () => {
   const Sizable = {
     string: { unit: "\u0905\u0915\u094D\u0937\u0930", verb: "\u0930\u0916\u0928\u0947 \u0915\u0947 \u0932\u093F\u090F" },
@@ -17080,7 +17174,7 @@ function hi_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/hr.js
+// node_modules/zod/v4/locales/hr.js
 var error22 = () => {
   const Sizable = {
     string: { unit: "znakova", verb: "imati" },
@@ -17207,7 +17301,7 @@ function hr_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/hu.js
+// node_modules/zod/v4/locales/hu.js
 var error23 = () => {
   const Sizable = {
     string: { unit: "karakter", verb: "legyen" },
@@ -17321,7 +17415,7 @@ function hu_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/hy.js
+// node_modules/zod/v4/locales/hy.js
 function getArmenianPlural(count2, one, many) {
   return Math.abs(count2) === 1 ? one : many;
 }
@@ -17480,7 +17574,7 @@ function hy_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/id.js
+// node_modules/zod/v4/locales/id.js
 var error25 = () => {
   const Sizable = {
     string: { unit: "karakter", verb: "memiliki" },
@@ -17592,7 +17686,7 @@ function id_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/is.js
+// node_modules/zod/v4/locales/is.js
 var error26 = () => {
   const Sizable = {
     string: { unit: "stafi", verb: "a\xF0 hafa" },
@@ -17707,7 +17801,7 @@ function is_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/it.js
+// node_modules/zod/v4/locales/it.js
 var error27 = () => {
   const Sizable = {
     string: { unit: "caratteri", verb: "avere" },
@@ -17821,7 +17915,7 @@ function it_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/ja.js
+// node_modules/zod/v4/locales/ja.js
 var error28 = () => {
   const Sizable = {
     string: { unit: "\u6587\u5B57", verb: "\u3067\u3042\u308B" },
@@ -17934,7 +18028,7 @@ function ja_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/ka.js
+// node_modules/zod/v4/locales/ka.js
 var error29 = () => {
   const Sizable = {
     string: { unit: "\u10E1\u10D8\u10DB\u10D1\u10DD\u10DA\u10DD", verb: "\u10E3\u10DC\u10D3\u10D0 \u10E8\u10D4\u10D8\u10EA\u10D0\u10D5\u10D3\u10D4\u10E1" },
@@ -18052,7 +18146,7 @@ function ka_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/km.js
+// node_modules/zod/v4/locales/km.js
 var error30 = () => {
   const Sizable = {
     string: { unit: "\u178F\u17BD\u17A2\u1780\u17D2\u179F\u179A", verb: "\u1782\u17BD\u179A\u1798\u17B6\u1793" },
@@ -18168,12 +18262,12 @@ function km_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/kh.js
+// node_modules/zod/v4/locales/kh.js
 function kh_default() {
   return km_default();
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/kn.js
+// node_modules/zod/v4/locales/kn.js
 var error31 = () => {
   const Sizable = {
     string: { unit: "\u0C85\u0C95\u0CCD\u0CB7\u0CB0\u0C97\u0CB3\u0CC1", verb: "\u0CB9\u0CCA\u0C82\u0CA6\u0CB2\u0CC1" },
@@ -18289,7 +18383,7 @@ function kn_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/ko.js
+// node_modules/zod/v4/locales/ko.js
 var error32 = () => {
   const Sizable = {
     string: { unit: "\uBB38\uC790", verb: "to have" },
@@ -18406,7 +18500,7 @@ function ko_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/lt.js
+// node_modules/zod/v4/locales/lt.js
 var capitalizeFirstCharacter = (text6) => {
   return text6.charAt(0).toUpperCase() + text6.slice(1);
 };
@@ -18614,7 +18708,7 @@ function lt_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/mk.js
+// node_modules/zod/v4/locales/mk.js
 var error34 = () => {
   const Sizable = {
     string: { unit: "\u0437\u043D\u0430\u0446\u0438", verb: "\u0434\u0430 \u0438\u043C\u0430\u0430\u0442" },
@@ -18729,7 +18823,7 @@ function mk_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/ms.js
+// node_modules/zod/v4/locales/ms.js
 var error35 = () => {
   const Sizable = {
     string: { unit: "aksara", verb: "mempunyai" },
@@ -18842,7 +18936,7 @@ function ms_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/ne.js
+// node_modules/zod/v4/locales/ne.js
 var error36 = () => {
   const Sizable = {
     string: { unit: "\u0905\u0915\u094D\u0937\u0930", verb: "\u0939\u0941\u0928\u0941\u092A\u0930\u094D\u091B" },
@@ -18954,7 +19048,7 @@ function ne_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/nl.js
+// node_modules/zod/v4/locales/nl.js
 var error37 = () => {
   const Sizable = {
     string: { unit: "tekens", verb: "heeft" },
@@ -19070,7 +19164,7 @@ function nl_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/nn.js
+// node_modules/zod/v4/locales/nn.js
 var error38 = () => {
   const Sizable = {
     string: { unit: "teikn", verb: "\xE5 ha" },
@@ -19184,7 +19278,7 @@ function nn_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/no.js
+// node_modules/zod/v4/locales/no.js
 var error39 = () => {
   const Sizable = {
     string: { unit: "tegn", verb: "\xE5 ha" },
@@ -19298,7 +19392,7 @@ function no_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/ota.js
+// node_modules/zod/v4/locales/ota.js
 var error40 = () => {
   const Sizable = {
     string: { unit: "harf", verb: "olmal\u0131d\u0131r" },
@@ -19413,7 +19507,7 @@ function ota_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/ps.js
+// node_modules/zod/v4/locales/ps.js
 var error41 = () => {
   const Sizable = {
     string: { unit: "\u062A\u0648\u06A9\u064A", verb: "\u0648\u0644\u0631\u064A" },
@@ -19533,7 +19627,7 @@ function ps_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/pl.js
+// node_modules/zod/v4/locales/pl.js
 var error42 = () => {
   const Sizable = {
     string: { unit: "znak\xF3w", verb: "mie\u0107" },
@@ -19648,7 +19742,7 @@ function pl_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/pt.js
+// node_modules/zod/v4/locales/pt.js
 var error43 = () => {
   const Sizable = {
     string: { unit: "caracteres" },
@@ -19792,7 +19886,7 @@ function pt_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/pt-BR.js
+// node_modules/zod/v4/locales/pt-BR.js
 var error44 = () => {
   const Sizable = {
     string: { unit: "caracteres" },
@@ -19937,7 +20031,7 @@ function pt_BR_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/ro.js
+// node_modules/zod/v4/locales/ro.js
 var error45 = () => {
   const Sizable = {
     string: { unit: "caractere", verb: "s\u0103 aib\u0103" },
@@ -20060,7 +20154,7 @@ function ro_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/ru.js
+// node_modules/zod/v4/locales/ru.js
 function getRussianPlural(count2, one, few, many) {
   const absCount = Math.abs(count2);
   const lastDigit = absCount % 10;
@@ -20229,7 +20323,7 @@ function ru_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/sk.js
+// node_modules/zod/v4/locales/sk.js
 var error47 = () => {
   const Sizable = {
     string: { unit: "znakov", verb: "ma\u0165" },
@@ -20346,7 +20440,7 @@ function sk_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/sl.js
+// node_modules/zod/v4/locales/sl.js
 var error48 = () => {
   const Sizable = {
     string: { unit: "znakov", verb: "imeti" },
@@ -20461,7 +20555,7 @@ function sl_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/sv.js
+// node_modules/zod/v4/locales/sv.js
 var error49 = () => {
   const Sizable = {
     string: { unit: "tecken", verb: "att ha" },
@@ -20577,7 +20671,7 @@ function sv_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/ta.js
+// node_modules/zod/v4/locales/ta.js
 var error50 = () => {
   const Sizable = {
     string: { unit: "\u0B8E\u0BB4\u0BC1\u0BA4\u0BCD\u0BA4\u0BC1\u0B95\u0BCD\u0B95\u0BB3\u0BCD", verb: "\u0B95\u0BCA\u0BA3\u0BCD\u0B9F\u0BBF\u0BB0\u0BC1\u0B95\u0BCD\u0B95 \u0BB5\u0BC7\u0BA3\u0BCD\u0B9F\u0BC1\u0BAE\u0BCD" },
@@ -20693,7 +20787,7 @@ function ta_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/tg.js
+// node_modules/zod/v4/locales/tg.js
 var error51 = () => {
   const Sizable = {
     string: { unit: "\u0430\u043B\u043E\u043C\u0430\u0442", verb: "\u0434\u043E\u0448\u0442\u0430 \u0431\u043E\u0448\u0430\u0434" },
@@ -20810,7 +20904,7 @@ function tg_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/th.js
+// node_modules/zod/v4/locales/th.js
 var error52 = () => {
   const Sizable = {
     string: { unit: "\u0E15\u0E31\u0E27\u0E2D\u0E31\u0E01\u0E29\u0E23", verb: "\u0E04\u0E27\u0E23\u0E21\u0E35" },
@@ -20926,7 +21020,7 @@ function th_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/tk.js
+// node_modules/zod/v4/locales/tk.js
 var error53 = () => {
   const Sizable = {
     string: { unit: "simwol", verb: "bolmaly" },
@@ -21034,7 +21128,7 @@ function tk_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/tr.js
+// node_modules/zod/v4/locales/tr.js
 var error54 = () => {
   const Sizable = {
     string: { unit: "karakter", verb: "olmal\u0131" },
@@ -21145,7 +21239,7 @@ function tr_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/uk.js
+// node_modules/zod/v4/locales/uk.js
 var error55 = () => {
   const Sizable = {
     string: { unit: "\u0441\u0438\u043C\u0432\u043E\u043B\u0456\u0432", verb: "\u043C\u0430\u0442\u0438\u043C\u0435" },
@@ -21259,12 +21353,12 @@ function uk_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/ua.js
+// node_modules/zod/v4/locales/ua.js
 function ua_default() {
   return uk_default();
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/ur.js
+// node_modules/zod/v4/locales/ur.js
 var error56 = () => {
   const Sizable = {
     string: { unit: "\u062D\u0631\u0648\u0641", verb: "\u06C1\u0648\u0646\u0627" },
@@ -21380,7 +21474,7 @@ function ur_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/uz.js
+// node_modules/zod/v4/locales/uz.js
 var error57 = () => {
   const Sizable = {
     string: { unit: "belgi", verb: "bo\u2018lishi kerak" },
@@ -21494,7 +21588,7 @@ function uz_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/vi.js
+// node_modules/zod/v4/locales/vi.js
 var error58 = () => {
   const Sizable = {
     string: { unit: "k\xFD t\u1EF1", verb: "c\xF3" },
@@ -21608,7 +21702,7 @@ function vi_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/zh-CN.js
+// node_modules/zod/v4/locales/zh-CN.js
 var error59 = () => {
   const Sizable = {
     string: { unit: "\u5B57\u7B26", verb: "\u5305\u542B" },
@@ -21723,7 +21817,7 @@ function zh_CN_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/zh-TW.js
+// node_modules/zod/v4/locales/zh-TW.js
 var error60 = () => {
   const Sizable = {
     string: { unit: "\u5B57\u5143", verb: "\u64C1\u6709" },
@@ -21836,7 +21930,7 @@ function zh_TW_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/locales/yo.js
+// node_modules/zod/v4/locales/yo.js
 var error61 = () => {
   const Sizable = {
     string: { unit: "\xE0mi", verb: "n\xED" },
@@ -21949,7 +22043,7 @@ function yo_default() {
   };
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/core/registries.js
+// node_modules/zod/v4/core/registries.js
 var _a2;
 var $output = /* @__PURE__ */ Symbol("ZodOutput");
 var $input = /* @__PURE__ */ Symbol("ZodInput");
@@ -21999,7 +22093,7 @@ function registry() {
 (_a2 = globalThis).__zod_globalRegistry ?? (_a2.__zod_globalRegistry = registry());
 var globalRegistry = globalThis.__zod_globalRegistry;
 
-// ../claude-mem-teambrain/node_modules/zod/v4/core/compile.js
+// node_modules/zod/v4/core/compile.js
 var INVALID = /* @__PURE__ */ Symbol.for("zod.compile.invalid");
 var FALLBACK_FLAG = /* @__PURE__ */ Symbol.for("zod.compile.fallback");
 var ZodCompileAsyncError = class extends Error {
@@ -23609,7 +23703,7 @@ function generateTransformCheck(doc, ctx, schema, accessor) {
   return accessor;
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/core/api.js
+// node_modules/zod/v4/core/api.js
 function snapshotChecks(def) {
   if (def.checks)
     def.checks = [...def.checks];
@@ -24668,7 +24762,7 @@ function _stringFormat(Class2, format, fnOrRegex, _params = {}) {
   return inst;
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/core/to-json-schema.js
+// node_modules/zod/v4/core/to-json-schema.js
 function assignProps(target, ...sources) {
   for (const source of sources) {
     for (const key of Reflect.ownKeys(source)) {
@@ -25198,7 +25292,7 @@ var createStandardJSONSchemaMethod = (schema, io, processors = {}) => (params) =
   return finalize(ctx, schema);
 };
 
-// ../claude-mem-teambrain/node_modules/zod/v4/core/json-schema-processors.js
+// node_modules/zod/v4/core/json-schema-processors.js
 var narrowMin = (agg, key, value) => {
   if (agg[key] === void 0 || value > agg[key])
     agg[key] = value;
@@ -25946,7 +26040,7 @@ function toJSONSchema(input2, params) {
   return finalize(ctx, input2);
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/core/json-schema-generator.js
+// node_modules/zod/v4/core/json-schema-generator.js
 var JSONSchemaGenerator = class {
   /** @deprecated Access via ctx instead */
   get metadataRegistry() {
@@ -26024,10 +26118,10 @@ var JSONSchemaGenerator = class {
   }
 };
 
-// ../claude-mem-teambrain/node_modules/zod/v4/core/json-schema.js
+// node_modules/zod/v4/core/json-schema.js
 var json_schema_exports = {};
 
-// ../claude-mem-teambrain/node_modules/zod/v4/classic/schemas.js
+// node_modules/zod/v4/classic/schemas.js
 var schemas_exports2 = {};
 __export(schemas_exports2, {
   ZodAny: () => ZodAny,
@@ -26208,7 +26302,7 @@ __export(schemas_exports2, {
   xor: () => xor
 });
 
-// ../claude-mem-teambrain/node_modules/zod/v4/classic/checks.js
+// node_modules/zod/v4/classic/checks.js
 var checks_exports2 = {};
 __export(checks_exports2, {
   endsWith: () => _endsWith,
@@ -26243,7 +26337,7 @@ __export(checks_exports2, {
   uppercase: () => _uppercase
 });
 
-// ../claude-mem-teambrain/node_modules/zod/v4/classic/errors.js
+// node_modules/zod/v4/classic/errors.js
 var _installedErrorProtos = /* @__PURE__ */ new WeakSet([Object.prototype, Error.prototype]);
 function _lazyMethod(proto, key, make) {
   Object.defineProperty(proto, key, {
@@ -26289,7 +26383,7 @@ var ZodRealError = /* @__PURE__ */ $constructor("ZodError", initializer2, void 0
   Parent: Error
 });
 
-// ../claude-mem-teambrain/node_modules/zod/v4/classic/parse.js
+// node_modules/zod/v4/classic/parse.js
 var parse3 = /* @__PURE__ */ _parse(ZodRealError);
 var parseAsync2 = /* @__PURE__ */ _parseAsync(ZodRealError);
 var safeParse2 = /* @__PURE__ */ _safeParse(ZodRealError);
@@ -26303,7 +26397,7 @@ var safeDecode2 = /* @__PURE__ */ _safeDecode(ZodRealError);
 var safeEncodeAsync2 = /* @__PURE__ */ _safeEncodeAsync(ZodRealError);
 var safeDecodeAsync2 = /* @__PURE__ */ _safeDecodeAsync(ZodRealError);
 
-// ../claude-mem-teambrain/node_modules/zod/v4/classic/schemas.js
+// node_modules/zod/v4/classic/schemas.js
 function _ensureDefaultLocale() {
   if (!globalConfig.localeError)
     config(en_default());
@@ -27768,7 +27862,7 @@ function preprocess(fn, schema) {
   });
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/classic/compat.js
+// node_modules/zod/v4/classic/compat.js
 var ZodIssueCode = {
   invalid_type: "invalid_type",
   too_big: "too_big",
@@ -27794,7 +27888,7 @@ var ZodFirstPartyTypeKind;
 /* @__PURE__ */ (function(ZodFirstPartyTypeKind2) {
 })(ZodFirstPartyTypeKind || (ZodFirstPartyTypeKind = {}));
 
-// ../claude-mem-teambrain/node_modules/zod/v4/classic/iso.js
+// node_modules/zod/v4/classic/iso.js
 var iso_exports = {};
 __export(iso_exports, {
   ZodISODate: () => ZodISODate,
@@ -27819,7 +27913,7 @@ function duration2(params) {
   return _isoDuration(ZodISODuration, params);
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/classic/from-json-schema.js
+// node_modules/zod/v4/classic/from-json-schema.js
 var z = {
   ...schemas_exports2,
   ...checks_exports2,
@@ -28552,7 +28646,7 @@ function fromJSONSchema(schema, params) {
   return convertSchema(normalized, ctx);
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/core/visit.js
+// node_modules/zod/v4/core/visit.js
 var RESOLVING = /* @__PURE__ */ Symbol("z.visit/resolving");
 function visit(schema, fnOrHandlers) {
   const fn = typeof fnOrHandlers === "function" ? fnOrHandlers : (node2, rewritten) => {
@@ -28707,7 +28801,7 @@ function visit(schema, fnOrHandlers) {
   return run(schema);
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/classic/deep-partial.js
+// node_modules/zod/v4/classic/deep-partial.js
 function deepPartial(schema) {
   return visit(schema, {
     object: (s) => s.partial(),
@@ -28719,7 +28813,7 @@ function deepPartial(schema) {
   });
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/classic/in-out.js
+// node_modules/zod/v4/classic/in-out.js
 function withChecks(side, checks) {
   if (!checks?.length)
     return side;
@@ -28749,7 +28843,7 @@ function output(schema) {
   });
 }
 
-// ../claude-mem-teambrain/node_modules/zod/v4/classic/coerce.js
+// node_modules/zod/v4/classic/coerce.js
 var coerce_exports = {};
 __export(coerce_exports, {
   bigint: () => bigint3,

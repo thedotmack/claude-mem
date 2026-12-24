@@ -6,7 +6,7 @@ import { logger } from '../../utils/logger.js';
 import { getMcpServerAbsolutePath, getNodeAbsolutePath } from './install-paths.js';
 import { readJsonSafe } from '../../utils/json-utils.js';
 import { parseJsonWithBom, parseJsonc, stripUtf8Bom, writeJsonFileAtomic, writeTextFileAtomic } from '../../shared/atomic-json.js';
-import { injectContextIntoMarkdownFile } from '../../utils/context-injection.js';
+import { injectContextIntoMarkdownFile, removeContextFromMarkdownFile } from '../../utils/context-injection.js';
 
 export const PLACEHOLDER_CONTEXT = `# claude-mem: Cross-Session Memory
 
@@ -141,13 +141,23 @@ const COPILOT_CLI_CONFIG: McpInstallerConfig = {
 
 /** Remove claude-mem from Copilot CLI's MCP servers so Copilot stops launching a deleted MCP server. Returns 0 when an entry was removed. */
 export function uninstallCopilotCliMcpIntegration(): number {
-  const { configPath } = COPILOT_CLI_CONFIG;
-  const config = readJsonSafe<Record<string, any>>(configPath, {});
-  if (!config.mcpServers?.['claude-mem']) return 1;
-  delete config.mcpServers['claude-mem'];
-  writeJsonFileAtomic(configPath, config);
-  console.log(`  Removed claude-mem from the Copilot (CLI and VS Code) MCP servers in: ${configPath}`);
-  return 0;
+  const { configPath, contextPath } = COPILOT_CLI_CONFIG;
+  let registered = false;
+  let contextRemoved = false;
+  try {
+    const config = readJsonSafe<Record<string, any>>(configPath, {});
+    registered = Boolean(config.mcpServers?.['claude-mem']);
+    if (registered) {
+      delete config.mcpServers['claude-mem'];
+      writeJsonFileAtomic(configPath, config);
+      console.log(`  Removed claude-mem from the Copilot (CLI and VS Code) MCP servers in: ${configPath}`);
+    }
+  } finally {
+    // A config that can't be edited still throws, after the project's file is cleaned.
+    contextRemoved = removeContextFromMarkdownFile(contextPath!);
+    if (contextRemoved) console.log(`  Removed the claude-mem section from: ${contextPath}`);
+  }
+  return registered || contextRemoved ? 0 : 1;
 }
 
 const ROO_CODE_CONFIG: McpInstallerConfig = {
@@ -157,6 +167,30 @@ const ROO_CODE_CONFIG: McpInstallerConfig = {
   configKey: 'mcpServers',
   contextPath: path.join(process.cwd(), '.roo', 'rules', 'claude-mem-context.md'),
 };
+
+/**
+ * Remove claude-mem's MCP server and rules from the `.roo` folder of the current
+ * project, where the installer writes them. Returns 0 when either was removed.
+ */
+export function uninstallRooCodeMcpIntegration(): number {
+  const { configPath, contextPath } = ROO_CODE_CONFIG;
+  let registered = false;
+  let contextRemoved = false;
+  try {
+    const config = readJsonSafe<Record<string, any>>(configPath, {});
+    registered = Boolean(config.mcpServers?.['claude-mem']);
+    if (registered) {
+      delete config.mcpServers['claude-mem'];
+      writeJsonFileAtomic(configPath, config);
+      console.log(`  Removed claude-mem from the Roo Code MCP servers in: ${configPath}`);
+    }
+  } finally {
+    // A config that can't be edited still throws, after the project's file is cleaned.
+    contextRemoved = removeContextFromMarkdownFile(contextPath!);
+    if (contextRemoved) console.log(`  Removed the claude-mem section from: ${contextPath}`);
+  }
+  return registered || contextRemoved ? 0 : 1;
+}
 
 const AIR_CONFIG: McpInstallerConfig = {
   ideId: 'jetbrains-air',
@@ -217,22 +251,48 @@ const WARP_CONFIG: McpInstallerConfig = {
 
 /** Remove claude-mem from Warp's global MCP servers so Warp stops launching a deleted MCP server. Returns 0 when an entry was removed. */
 export function uninstallWarpMcpIntegration(): number {
-  const { configPath } = WARP_CONFIG;
-  const config = readJsonSafe<Record<string, any>>(configPath, {});
-  if (!config.mcpServers?.['claude-mem']) return 1;
-  delete config.mcpServers['claude-mem'];
-  writeJsonFileAtomic(configPath, config);
-  console.log(`  Removed claude-mem from the Warp MCP servers in: ${configPath}`);
-  return 0;
+  const { configPath, contextPath } = WARP_CONFIG;
+  let registered = false;
+  let contextRemoved = false;
+  try {
+    const config = readJsonSafe<Record<string, any>>(configPath, {});
+    registered = Boolean(config.mcpServers?.['claude-mem']);
+    if (registered) {
+      delete config.mcpServers['claude-mem'];
+      writeJsonFileAtomic(configPath, config);
+      console.log(`  Removed claude-mem from the Warp MCP servers in: ${configPath}`);
+    }
+  } finally {
+    // A config that can't be edited still throws, after the project's file is cleaned.
+    contextRemoved = removeContextFromMarkdownFile(contextPath!);
+    if (contextRemoved) console.log(`  Removed the claude-mem section from: ${contextPath}`);
+  }
+  return registered || contextRemoved ? 0 : 1;
 }
 
-/** Goose reads config.yaml from %APPDATA%\Block\goose\config on Windows and ~/.config/goose on macOS and Linux (crates/goose/src/config/paths.rs). */
+/**
+ * Goose reads config.yaml from %APPDATA%\Block\goose\config on Windows and
+ * $XDG_CONFIG_HOME/goose, else ~/.config/goose, on macOS and Linux. An absolute
+ * GOOSE_PATH_ROOT moves it to <root>/config on every OS. Goose ignores a
+ * relative value of either variable (crates/goose/src/config/paths.rs).
+ */
 export function getGooseConfigPath(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): string {
+  const { join } = platform === 'win32' ? path.win32 : path.posix;
+  // Rust's Path::is_absolute, which Goose uses, needs a drive or UNC prefix on Windows; Node also accepts a bare `\goose`.
+  const isAbsolute = platform === 'win32'
+    ? (value: string) => /^(?:[a-z]:[\\/]|[\\/]{2})/i.test(value)
+    : path.posix.isAbsolute;
+  if (env.GOOSE_PATH_ROOT && isAbsolute(env.GOOSE_PATH_ROOT)) {
+    return join(env.GOOSE_PATH_ROOT, 'config', 'config.yaml');
+  }
   if (platform === 'win32') {
     const appData = env.APPDATA || path.join(homedir(), 'AppData', 'Roaming');
     return path.win32.join(appData, 'Block', 'goose', 'config', 'config.yaml');
   }
-  return path.join(homedir(), '.config', 'goose', 'config.yaml');
+  const configHome = env.XDG_CONFIG_HOME && isAbsolute(env.XDG_CONFIG_HOME)
+    ? env.XDG_CONFIG_HOME
+    : path.join(homedir(), '.config');
+  return path.join(configHome, 'goose', 'config.yaml');
 }
 
 function buildGooseClaudeMemExtensionLines(mcpServerPath: string, indent: string): string[] {

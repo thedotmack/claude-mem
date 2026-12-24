@@ -102,7 +102,7 @@ def read_owner_typed_prompts(cutoff_seconds):
     prompts, seen_keys = [], set()
     for transcript_path in recent_files(os.path.join(CLAUDE_PROJECTS, "*", "*.jsonl"), cutoff_seconds):
         project_folder = os.path.basename(os.path.dirname(transcript_path))
-        for line in open(transcript_path, errors="ignore"):
+        for line in open(transcript_path, encoding="utf-8", errors="ignore"):
             if not re.search(r'"type"\s*:\s*"user"', line):
                 continue
             try:
@@ -123,7 +123,7 @@ def read_owner_typed_prompts(cutoff_seconds):
             prompts.append((iso_to_epoch(timestamp), "claude", project_folder, record.get("sessionId", ""), text, record.get("cwd") or ""))
 
     for session_path in recent_files("~/.codex/sessions/*/*/*/*.jsonl", cutoff_seconds):
-        with open(session_path, errors="ignore") as session_file:
+        with open(session_path, encoding="utf-8", errors="ignore") as session_file:
             try:
                 meta = json.loads(session_file.readline()).get("payload", {})
             except ValueError:
@@ -162,7 +162,7 @@ def read_agent_authored_text(cutoff_seconds):
     claude_paths = (recent_files(os.path.join(CLAUDE_PROJECTS, "*", "*.jsonl"), cutoff_seconds)
                     + recent_files(os.path.join(CLAUDE_PROJECTS, "*", "*", "subagents", "*.jsonl"), cutoff_seconds))
     for path in claude_paths:
-        for line in open(path, errors="ignore"):
+        for line in open(path, encoding="utf-8", errors="ignore"):
             if not re.search(r'"type"\s*:\s*"assistant"', line):
                 continue
             try:
@@ -180,7 +180,7 @@ def read_agent_authored_text(cutoff_seconds):
             if pieces and record.get("timestamp"):
                 chunks.append((iso_to_epoch(record["timestamp"]), normalize(" ".join(pieces))))
     for path in recent_files("~/.codex/sessions/*/*/*/*.jsonl", cutoff_seconds):
-        for line in open(path, errors="ignore"):
+        for line in open(path, encoding="utf-8", errors="ignore"):
             try:
                 record = json.loads(line)
             except ValueError:
@@ -218,12 +218,16 @@ def keep_out_of_git(out_dir):
             return
         if subprocess.run(["git", "-C", out_dir, "check-ignore", "-q", "."], capture_output=True).returncode == 0:
             return
-        top = subprocess.run(["git", "-C", out_dir, "rev-parse", "--show-toplevel"], capture_output=True, text=True, check=True).stdout.strip()
-        exclude = subprocess.run(["git", "-C", out_dir, "rev-parse", "--git-path", "info/exclude"], capture_output=True, text=True, check=True).stdout.strip()
+        top = subprocess.run(["git", "-C", out_dir, "rev-parse", "--show-toplevel"], capture_output=True, encoding="utf-8", check=True).stdout.strip()
+        exclude = subprocess.run(["git", "-C", out_dir, "rev-parse", "--git-path", "info/exclude"], capture_output=True, encoding="utf-8", check=True).stdout.strip()
         exclude = exclude if os.path.isabs(exclude) else os.path.join(out_dir, exclude)
-        relative = os.path.relpath(os.path.realpath(out_dir), os.path.realpath(top)).split(os.sep)[0]
+        relative = os.path.relpath(os.path.realpath(out_dir), os.path.realpath(top)).replace(os.sep, "/")
+        if relative == ".":  # ignoring the root would hide every new file in the project
+            print("--out is the root of a git repository, so git will list these files; use a subfolder to keep them out", file=sys.stderr)
+            return
+        relative = re.sub(r"[\\*?\[\]]", r"\\\g<0>", relative)  # a folder name is not a pattern
         os.makedirs(os.path.dirname(exclude), exist_ok=True)
-        with open(exclude, "a") as exclude_file:
+        with open(exclude, "a", encoding="utf-8") as exclude_file:
             exclude_file.write(f"\n/{relative}/\n")
         print(f"added /{relative}/ to {exclude} so the map stays out of git")
     except (OSError, subprocess.CalledProcessError) as error:
@@ -276,7 +280,7 @@ def main():
             new_since.append(owner_written[-1])
 
     def write(filename, title, sections):
-        with open(os.path.join(out_dir, filename), "w") as markdown_file:
+        with open(os.path.join(out_dir, filename), "w", encoding="utf-8") as markdown_file:
             markdown_file.write(f"# {title}\n\n{len(sections)} prompts, oldest first.\n\n" + "\n---\n\n".join(sections))
 
     # Only the local review page reads this index. Never include it in the model input.

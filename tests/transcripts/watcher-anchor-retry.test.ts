@@ -60,6 +60,15 @@ const turnLine = (text: string, padding = ''): string =>
 const zstdFrame = (texts: string[]): Buffer =>
   zstdCompressSync(Buffer.from(`${texts.map(text => turnLine(text)).join('\n')}\n`, 'utf8'));
 
+const skippableZstdFrame = (payload: string, magic = 0x184d2a50): Buffer => {
+  const body = Buffer.from(payload, 'utf8');
+  const frame = Buffer.alloc(8 + body.length);
+  frame.writeUInt32LE(magic, 0);
+  frame.writeUInt32LE(body.length, 4);
+  body.copy(frame, 8);
+  return frame;
+};
+
 async function waitFor(predicate: () => boolean, timeoutMs = 3000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (!predicate()) {
@@ -181,6 +190,59 @@ describe('TranscriptWatcher consumes failed live handoffs', () => {
     await settle();
     expect(recorded).toEqual(texts);
   }, HEAVY_TEST_TIMEOUT_MS + 5_000);
+
+  it('zstd: advances past trailing and torn-adjacent skippable frames while preserving partial JSONL lines', async () => {
+    const filePath = join(tmpRoot, 'trailing-skippable.jsonl.zstd');
+    const splitLine = `${turnLine('split-across-skippable')}\n`;
+    const cut = Math.floor(splitLine.length / 2);
+    const firstData = zstdCompressSync(Buffer.from(`${turnLine('before-skip')}\n${splitLine.slice(0, cut)}`, 'utf8'));
+    const trailingSkip = skippableZstdFrame('{"checkpoint":1}');
+    writeFileSync(filePath, Buffer.concat([firstData, trailingSkip]));
+
+    const active = await tail(filePath);
+    const tailer = (active.watcher as any).tailers.get(filePath);
+    expect(recorded).toEqual(['before-skip']);
+    expect(savedOffset(filePath)).toBe(statSync(filePath).size);
+    expect(await tailer.hasBytesPastReadOffset()).toBe(false);
+
+    // Complete skippable frame followed by a torn data frame advances right up
+    // to tornStart and finishes cleanly once the remaining bytes arrive.
+    const nextSkip = skippableZstdFrame('{"checkpoint":2}', 0x184d2a5f);
+    const secondData = zstdCompressSync(Buffer.from(splitLine.slice(cut), 'utf8'));
+    const tornStart = statSync(filePath).size + nextSkip.length;
+    appendFileSync(filePath, Buffer.concat([nextSkip, secondData.subarray(0, 6)]));
+    await active.poke();
+    expect(savedOffset(filePath)).toBe(tornStart);
+    expect(recorded).toEqual(['before-skip']);
+
+    appendFileSync(filePath, secondData.subarray(6));
+    await active.poke();
+    expect(recorded).toEqual(['before-skip', 'split-across-skippable']);
+    expect(savedOffset(filePath)).toBe(statSync(filePath).size);
+    expect(await tailer.hasBytesPastReadOffset()).toBe(false);
+  });
+
+  it('zstd: advances past a skippable frame between a complete frame and a torn frame in one read', async () => {
+    const filePath = join(tmpRoot, 'single-pass-skippable-before-torn.jsonl.zstd');
+    const splitLine = `${turnLine('carried-into-torn')}\n`;
+    const cut = Math.floor(splitLine.length / 2);
+    const firstData = zstdCompressSync(Buffer.from(`${turnLine('first-complete')}\n${splitLine.slice(0, cut)}`, 'utf8'));
+    const midSkip = skippableZstdFrame('{"checkpoint":3}');
+    const secondData = zstdCompressSync(Buffer.from(splitLine.slice(cut), 'utf8'));
+    const tornStart = firstData.length + midSkip.length;
+    writeFileSync(filePath, Buffer.concat([firstData, midSkip, secondData.subarray(0, 6)]));
+
+    const active = await tail(filePath);
+    const tailer = (active.watcher as any).tailers.get(filePath);
+    expect(recorded).toEqual(['first-complete']);
+    expect(savedOffset(filePath)).toBe(tornStart);
+
+    appendFileSync(filePath, secondData.subarray(6));
+    await active.poke();
+    expect(recorded).toEqual(['first-complete', 'carried-into-torn']);
+    expect(savedOffset(filePath)).toBe(statSync(filePath).size);
+    expect(await tailer.hasBytesPastReadOffset()).toBe(false);
+  });
 });
 
 describe('TranscriptWatcher startAtEnd discovery (R5-8)', () => {
@@ -255,6 +317,40 @@ describe('TranscriptWatcher startAtEnd discovery (R5-8)', () => {
       scanSpy.mockRestore();
     }
     expect(recorded).toEqual([]);
+  });
+
+  it('advances startAtEnd offset past trailing and standalone skippable zstd frames without rescanning on restart', async () => {
+    const withTrailing = join(tmpRoot, 'trailing.jsonl.zstd');
+    const onlySkippable = join(tmpRoot, 'only-skippable.jsonl.zstd');
+    writeFileSync(withTrailing, Buffer.concat([zstdFrame(['old-1']), skippableZstdFrame('{"checkpoint":1}')]));
+    writeFileSync(onlySkippable, skippableZstdFrame('{"checkpoint":0}'));
+
+    const first = await startWatching(join(tmpRoot, '*.jsonl.zstd'));
+    await settle();
+    expect(savedOffsets()[withTrailing]).toBe(statSync(withTrailing).size);
+    expect(savedOffsets()[onlySkippable]).toBe(statSync(onlySkippable).size);
+    expect(await (first as any).tailers.get(withTrailing).hasBytesPastReadOffset()).toBe(false);
+    expect(await (first as any).tailers.get(onlySkippable).hasBytesPastReadOffset()).toBe(false);
+    first.stop();
+
+    const scanSpy = spyOn(zstdFrames, 'scanZstdFramesInFile');
+    let second: TranscriptWatcher;
+    try {
+      second = await startWatching(join(tmpRoot, '*.jsonl.zstd'));
+      await settle();
+      expect(scanSpy).not.toHaveBeenCalled();
+    } finally {
+      scanSpy.mockRestore();
+    }
+    expect(recorded).toEqual([]);
+
+    appendFileSync(withTrailing, zstdFrame(['after-trailing']));
+    appendFileSync(onlySkippable, zstdFrame(['after-standalone']));
+    (second! as any).tailers.get(withTrailing).poke();
+    (second! as any).tailers.get(onlySkippable).poke();
+    await waitFor(() => recorded.length >= 2);
+    await settle();
+    expect([...recorded].sort()).toEqual(['after-standalone', 'after-trailing']);
   });
 
   it('starts a large file with a fresh mtime at EOF when it appears after startup (a copied history)', async () => {

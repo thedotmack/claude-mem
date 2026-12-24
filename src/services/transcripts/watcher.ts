@@ -122,8 +122,16 @@ async function zstdResumeOffset(filePath: string, size: number): Promise<number>
     let position = 0;
     while (position < size) {
       const scan = scanZstdFramesInFile(filePath, position, size, RESUME_SCAN_BYTES_PER_STEP);
-      if (scan.tornStart !== null) return scan.tornStart;
-      if (scan.frames.length === 0) break;
+      if (scan.tornStart !== null) {
+        return statSync(filePath).size >= scan.tornStart ? scan.tornStart : position;
+      }
+      // scanZstdFramesInFile clamps `end` to fstat size, so an empty scan with
+      // tornStart === null only reaches `size` after complete skippable frames
+      // (unless the file shrank below `position` before open).
+      if (scan.frames.length === 0) {
+        if (statSync(filePath).size >= size) return size;
+        break;
+      }
       position = scan.frames[scan.frames.length - 1].end;
       await yieldToEventLoop();
     }
@@ -538,7 +546,16 @@ class FileTailer {
     let bytesStart: number;
     try {
       scan = scanZstdFramesInFile(this.filePath, start, size, MAX_BYTES_PER_PASS);
-      if (scan.frames.length === 0) return;
+      if (scan.frames.length === 0) {
+        const skippedTo = scan.tornStart ?? size;
+        if (skippedTo > start && statSync(this.filePath).size >= skippedTo) {
+          this.frameLinesDone = 0;
+          this.tailState.offset = skippedTo;
+          this.tailState.readOffset = skippedTo;
+          this.checkpoint(this.tailState.offset, this.tailState.partial);
+        }
+        return;
+      }
       // Read from the first data frame, not from the offset: skippable frames
       // before it can be any size, and MAX_BYTES_PER_PASS does not bound them.
       bytesStart = scan.frames[0].start;
@@ -622,6 +639,16 @@ class FileTailer {
 
     // A frame can end mid-record, and the offset is resumable only at frame
     // boundaries, so the unterminated prefix is persisted with it.
+    if (scan.tornStart !== null && scan.tornStart > this.tailState.offset) {
+      try {
+        if (statSync(this.filePath).size >= scan.tornStart) {
+          this.tailState.offset = scan.tornStart;
+          this.tailState.readOffset = scan.tornStart;
+        }
+      } catch {
+        // File vanished or became unreadable; keep the last decoded data frame boundary.
+      }
+    }
     this.checkpoint(this.tailState.offset, this.tailState.partial);
     if (scan.tornStart === null && this.tailState.offset < size) this.readPending = true;
   }

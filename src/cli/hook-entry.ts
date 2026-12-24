@@ -11,6 +11,7 @@
  * runHookSubcommand, the same function worker-service.ts runs for `hook`.
  */
 import { isHookStdoutClosed } from '../shared/hook-io.js';
+import { bypassProxyForLoopback } from '../shared/loopback-proxy-bypass.js';
 import { runHookSubcommand } from './run-hook-subcommand.js';
 import { logger } from '../utils/logger.js';
 import { reportDelivery, runWrappedPanel } from './wrapped-panel.js';
@@ -25,6 +26,7 @@ function dispatch() {
   }
 }
 
+bypassProxyForLoopback();
 const task = dispatch();
 task.catch((error) => {
   if (isHookStdoutClosed(error)) {

@@ -31,9 +31,9 @@ for (const host of ['pi', 'omp']) describe(`${host} transient rules`, () => {
     const result = host === 'pi'
       ? await emit('context_with_system', { messages: [{ role: 'system', content: 'base' }, user] })
       : await emit('context', { messages: [user] });
-    return host === 'pi'
-      ? result?.messages[0]?.content ?? ''
-      : result?.messages.find((message: any) => message.customType === 'claude-mem:context')?.content ?? '';
+    if (host === 'pi') return result?.messages[0]?.content ?? '';
+    const messages: { role: string; content: string }[] = result?.messages ?? [];
+    return messages.filter(message => message.role === 'custom').map(message => message.content).join('\n\n');
   }
   const tool = (toolName: string, input: object, extra = {}) =>
     emit('tool_result', { toolName, input, content: 'unrelated.ts', ...extra });
@@ -214,6 +214,27 @@ for (const host of ['pi', 'omp']) describe(`${host} transient rules`, () => {
       expect(await stale).not.toContain('- stale');
       expect(await context()).not.toContain('- stale');
     }
+  });
+
+  if (host === 'omp') it('keeps historical memory stable while replacing rules beside the current prompt', async () => {
+    const project = async () => (await emit('context', { messages: branch.map(entry => entry.message) })).messages;
+    await turn('review');
+    const first = await project();
+    expect(first[0].content).toContain('memory');
+    expect(first[0].content).not.toContain(HEADING);
+    expect(first[1].content).toContain('- general');
+    await tool('read', { path: 'a.ts' });
+    const file = await project();
+    expect(file[0]).toEqual(first[0]);
+    expect(file[1].content).toContain('- use a.ts');
+    await turn('continue');
+    const next = await project();
+    expect(next[0]).toEqual(first[0]);
+    expect(next.slice(1)).toEqual([
+      branch[0].message,
+      expect.objectContaining({ customType: 'claude-mem:rules', content: expect.stringContaining('- general') }),
+      branch[1].message,
+    ]);
   });
 
   if (host === 'omp') it('uses the resolved read path and drops directories and URLs', async () => {

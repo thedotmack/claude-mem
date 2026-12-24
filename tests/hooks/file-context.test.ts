@@ -384,6 +384,46 @@ describe('fileContextHandler — #2094 (no Read mutation)', () => {
     expect(pathParams.length).toBeGreaterThanOrEqual(2);
   });
 
+  it.each([
+    ['its absolute path', () => testFile],
+    ['a ./ path', () => './test.md'],
+  ])('keeps the session that changed the file, stored by %s, over 15 newer ones that read it', async (_form, storedPath) => {
+    const newest = Date.now() + 60_000;
+    const observations = Array.from({ length: 16 }, (_, index) => ({
+      id: 16 - index,
+      memory_session_id: `session-${index}`,
+      title: index === 15 ? 'Changed the file' : 'Read the file',
+      type: 'discovery',
+      created_at_epoch: newest - index,
+      files_read: JSON.stringify(index === 15 ? [] : [testFile]),
+      files_modified: JSON.stringify(index === 15 ? [storedPath()] : []),
+    }));
+    fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(JSON.stringify({ observations, count: 16 }), { headers: { 'Content-Type': 'application/json' } }));
+
+    const result = await fileContextHandler.execute({
+      sessionId: 'sess', cwd: tmpDir, toolName: 'Read', toolInput: { file_path: testFile },
+    });
+
+    expect(result.hookSpecificOutput!.additionalContext).toContain('Changed the file');
+  });
+
+  it('gives the security types their own icons, not the unknown-type one', async () => {
+    const newest = Date.now() + 60_000;
+    fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async () => makeObservationsResponse([
+      { id: 1, created_at_epoch: newest, type: 'security_alert', title: 'Key leaked' },
+      { id: 2, created_at_epoch: newest, type: 'security_note', title: 'Key rotated' },
+      { id: 3, created_at_epoch: newest, type: 'sensitive', title: 'Private detail' },
+    ]));
+
+    const result = await fileContextHandler.execute({
+      sessionId: 'sess', cwd: tmpDir, toolName: 'Read', toolInput: { file_path: testFile },
+    });
+
+    const timeline = result.hookSpecificOutput!.additionalContext;
+    for (const entry of ['🚨 Key leaked', '🔐 Key rotated', '🤫 Private detail']) expect(timeline).toContain(entry);
+  });
+
   it('injects current-directory file evidence through the real indexed lookup', async () => {
     const store = new SessionStore(':memory:');
     try {

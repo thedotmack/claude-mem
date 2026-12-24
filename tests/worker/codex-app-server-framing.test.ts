@@ -134,3 +134,133 @@ describe('Codex app-server stdout line framing', () => {
     expect(driver.errors).toEqual([]);
   });
 });
+
+interface StdinFailureDriver {
+  child: {
+    killed: boolean;
+    stdin: { writable: boolean; write: (chunk: string) => boolean };
+    kill: (signal?: string) => boolean;
+  } | null;
+  pending: Map<number, {
+    resolve: (value: unknown) => void;
+    reject: (error: Error) => void;
+    timer: ReturnType<typeof setTimeout>;
+  }>;
+  activeTurn: {
+    threadId: string;
+    turnId: string | null;
+    finalText: string | null;
+    completedItems: number;
+    agentMessages: number;
+    terminalItems: number;
+    tokenUsage: Record<string, unknown> | null;
+    terminalTurn: Record<string, unknown> | null;
+    protocolError: Error | null;
+    completion: Promise<void>;
+    complete: () => void;
+  } | null;
+  onStdout(child: object, chunk: string): void;
+  request(method: string, params: unknown, timeoutMs: number, signal?: AbortSignal): Promise<unknown>;
+}
+
+describe('Codex app-server synchronous stdin write failures', () => {
+  function createMockChild(options: { writable: boolean; writeError?: Error }) {
+    let killed = false;
+    const child = {
+      get killed() { return killed; },
+      stdin: {
+        writable: options.writable,
+        write: () => {
+          if (options.writeError) throw options.writeError;
+          return true;
+        },
+      },
+      kill: () => {
+        killed = true;
+        return true;
+      },
+    };
+    return child;
+  }
+
+  it('invalidates the child without throwing out of stdout when replying to a server request fails synchronously', async () => {
+    const client = new CodexAppServerClient() as unknown as StdinFailureDriver;
+    const writeError = Object.assign(new Error('write EPIPE'), { code: 'EPIPE' });
+    const child = createMockChild({ writable: true, writeError });
+    client.child = child;
+
+    let completeTurn!: () => void;
+    const completion = new Promise<void>(resolve => { completeTurn = resolve; });
+    client.activeTurn = {
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      finalText: null,
+      completedItems: 0,
+      agentMessages: 0,
+      terminalItems: 0,
+      tokenUsage: null,
+      terminalTurn: null,
+      protocolError: null,
+      completion,
+      complete: completeTurn,
+    };
+
+    const pendingError = new Promise<Error>(resolve => {
+      const timer = setTimeout(() => {}, 60_000);
+      timer.unref?.();
+      client.pending.set(8, {
+        resolve: () => resolve(new Error('unexpected resolve')),
+        reject: error => resolve(error),
+        timer,
+      });
+    });
+
+    // Server request triggers writeMessage inside stdout.on('data'); a trailing response in the same chunk must be skipped.
+    expect(() => {
+      client.onStdout(
+        child,
+        '{"id":7,"method":"item/permissions/requestApproval"}\n{"id":8,"result":"stale"}\n',
+      );
+    }).not.toThrow();
+
+    expect(client.child).toBeNull();
+    expect(child.killed).toBe(true);
+    expect(client.pending.size).toBe(0);
+    await completion;
+    expect(client.activeTurn.protocolError).toBe(writeError);
+    expect(await pendingError).toBe(writeError);
+  });
+
+  it('invalidates the child without throwing out of stdout when stdin is unwritable during a server request', () => {
+    const client = new CodexAppServerClient() as unknown as StdinFailureDriver;
+    const child = createMockChild({ writable: false });
+    client.child = child;
+
+    expect(() => {
+      client.onStdout(child, '{"id":"srv-1","method":"mcpServer/elicitation/request"}\n');
+    }).not.toThrow();
+
+    expect(client.child).toBeNull();
+    expect(child.killed).toBe(true);
+  });
+
+  it('invalidates the cached child when request() hits a synchronous write throw or an unwritable stdin', async () => {
+    const clientA = new CodexAppServerClient() as unknown as StdinFailureDriver;
+    const writeError = Object.assign(new Error('write EPIPE'), { code: 'EPIPE' });
+    const childA = createMockChild({ writable: true, writeError });
+    clientA.child = childA;
+
+    await expect(clientA.request('turn/start', {}, 5000)).rejects.toBe(writeError);
+    expect(clientA.pending.size).toBe(0);
+    expect(clientA.child).toBeNull();
+    expect(childA.killed).toBe(true);
+
+    const clientB = new CodexAppServerClient() as unknown as StdinFailureDriver;
+    const childB = createMockChild({ writable: false });
+    clientB.child = childB;
+
+    await expect(clientB.request('turn/start', {}, 5000)).rejects.toThrow('Codex app-server is not running');
+    expect(clientB.child).toBeNull();
+    expect(childB.killed).toBe(true);
+  });
+});

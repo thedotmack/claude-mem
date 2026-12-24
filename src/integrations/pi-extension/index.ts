@@ -242,7 +242,15 @@ export default function claudeMemPi(pi: PiExtensionAPI): void {
     worker.reset();
     try {
       await worker.ready();
-      const query = new URLSearchParams({ cwd: session.cwd, platform_source: 'pi', sessionId: session.id });
+      // Session-start context is source-scoped by default: the worker filters
+      // observations to the harness that recorded them. CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES
+      // opts out of that (#4251); the Claude Code hook path, the OpenCode plugin and
+      // the OMP hook honor it, so read it per request here too or a user who moves
+      // between harnesses sees their earlier memories disappear.
+      const query = new URLSearchParams({ cwd: session.cwd, sessionId: session.id });
+      if (!readHarnessBooleanSetting('CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES', false)) {
+        query.set('platform_source', 'pi');
+      }
       session.memory = (await worker.context(query)).trim();
     } catch (error) { warn(ctx, error); }
   };
@@ -302,6 +310,10 @@ export default function claudeMemPi(pi: PiExtensionAPI): void {
       const stamped = entry.message?.timestamp;
       if (typeof stamped !== 'number' || !Number.isFinite(stamped)) return;
       const prompt = extractTextContent(entry.message?.content);
+      // Compaction in the middle of a run can replace the prompt with a summary.
+      // The turn was matched when it was admitted, so its entry ID is enough then.
+      const compacted = branch.slice(branch.indexOf(entry) + 1).some(item => item.type === 'compaction');
+      if (compacted && session.initialized && session.entryId === entry.id) return { entry, prompt };
       const user = [...messages].reverse().find(message => message.role === 'user' && message.timestamp === stamped
         && extractTextContent(message.content).startsWith(prompt));
       if (!user) return;
@@ -446,7 +458,8 @@ export default function claudeMemPi(pi: PiExtensionAPI): void {
     if (!session || !ownsCapture(session, ctx)) return;
     const message = event.message;
     if (message?.role === 'assistant') {
-      session.lastAssistant = extractTextContent(message.content);
+      // An interrupted reply has no text; keep the last text the turn produced.
+      session.lastAssistant = extractTextContent(message.content) || session.lastAssistant;
       return;
     }
     if (message?.role !== 'toolResult' || message.isError !== true) return;
@@ -495,7 +508,6 @@ export default function claudeMemPi(pi: PiExtensionAPI): void {
     });
   };
   pi.on('agent_end', summarize);
-  pi.on('session_before_compact', summarize);
   pi.on('session_shutdown', (_event, ctx) => summarize(_event, ctx));
 
   const tool = (name: string, label: string, description: string, parameters: TSchema,
