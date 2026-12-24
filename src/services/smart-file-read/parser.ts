@@ -395,6 +395,7 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (assignment_statement
   (variable_list . name: [(identifier) (dot_index_expression) (bracket_index_expression)] @name .)
   (expression_list . value: (function_definition parameters: (_) @sig_end) .)) @const_func
+(table_constructor (field name: (identifier) @name value: (function_definition parameters: (_) @sig_end)) @const_func)
 (function_declaration name: (identifier) @name parameters: (_) @sig_end) @func
 (function_declaration name: (dot_index_expression) @name parameters: (_) @sig_end) @func
 (function_declaration name: (method_index_expression) @name parameters: (_) @sig_end) @func
