@@ -173,6 +173,11 @@ const QUERIES: Record<string, string> = {
 ]) @func @native_signature
 (function_declaration name: (identifier) @name body: (_) @signature_body) @func @native_signature
 (ambient_declaration (function_signature name: (identifier) @name)) @ts_signature
+([(program (function_signature name: (identifier) @name) @ts_signature)
+  (statement_block (function_signature name: (identifier) @name) @ts_signature)
+  (export_statement declaration: (function_signature name: (identifier) @name) @ts_signature)]) @ts_overload
+(class_body (method_signature (["get" "set"] @accessor)? name: [(property_identifier) (private_property_identifier) (string) (number) (computed_property_name)] @name) @method @native_signature) @ts_overload
+(class_body (method_signature) @terminated_signature . (comment)* . [";" ","] @signature_terminator)
 (generator_function_declaration name: (identifier) @name body: (_) @signature_body) @func @native_signature
 (export_statement "default" @name value: [
   (arrow_function body: (_) @signature_body)
@@ -1157,6 +1162,15 @@ function indexContainers(containers: SymbolContainer[]): (range: RawCapture, exc
 
 function buildSymbols(matches: RawMatch[], lines: string[], language: string): { symbols: CodeSymbol[]; imports: string[]; ranges: Map<CodeSymbol, RawCapture> } {
   const symbols: CodeSymbol[] = [];
+  // A signature without a body is a declaration of its own in an ambient module,
+  // class or `.d.ts` file. Beside an implementation of its name it is an overload.
+  const implementedKey = (captures: RawCapture[]) => {
+    const name = captures.find(c => c.tag === "name");
+    return name && `${captures.some(c => c.tag === "method")}:${captureText(lines, name)}`;
+  };
+  const mayOverload = matches.some(({ captures }) => captures.some(c => c.tag === "ts_overload"));
+  const implemented = new Set(matches.filter(({ captures }) => mayOverload && captures.some(c => c.tag === "signature_body"))
+    .map(({ captures }) => implementedKey(captures)));
   const imports: string[] = [];
   const exportRanges: RawCapture[] = [];
   const singletonScopes: RawCapture[] = [];
@@ -1345,6 +1359,7 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
     if (holdingObject && !heldObjects.has(captureKey(holdingObject))) continue;
     const kindCapture = match.captures.find(c => KIND_MAP[c.tag]);
     if (kindCapture?.tag === "anonymous_class" && namedClasses.has(captureKey(kindCapture))) continue;
+    if (match.captures.some(c => c.tag === "ts_overload") && implemented.has(implementedKey(match.captures))) continue;
     const declaration = match.captures.find(c => c.tag === "c_declarator");
     const declaredName = declaration && findFunctionName(declaration);
     const namedDeclarator = declaredName && namedDeclarators.get(declaredName);
