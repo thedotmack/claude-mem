@@ -93,7 +93,8 @@ function validateField(key: SettingKey, value: unknown): Rejection | undefined {
       const options = field.options.filter(option => option.value).map(option => option.value).join(', ');
       const prefix = key === 'CLAUDE_MEM_CODEX_REASONING_EFFORT' ? "must be empty (Codex's default) or one of:"
         : key === 'CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER' || key === 'CLAUDE_MEM_WORK_VIEW_COPY_PROVIDER' ? 'must be empty (default) or one of:'
-        : key === 'CLAUDE_MEM_OPENROUTER_REASONING_EFFORT' || key === 'CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT' ? 'must be empty or one of:'
+        : key === 'CLAUDE_MEM_OPENROUTER_REASONING_EFFORT' || key === 'CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT'
+          || key === 'CLAUDE_MEM_OBSERVER_EFFORT' || key === 'CLAUDE_MEM_WORK_VIEW_CLAUDE_EFFORT' ? 'must be empty or one of:'
         : 'must be one of:';
       return refuse(key, 'option', `${key} ${legacyOptionErrors[key] ?? `${prefix} ${options}`}`, { options });
     }

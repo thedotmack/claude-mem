@@ -231,6 +231,7 @@ describe('F1: the empty tool list reaches the Claude CLI', () => {
             env: { ...process.env },
             pathToClaudeCodeExecutable: fakeCliPath,
             spawnClaudeCodeProcess: createSdkSpawnFactory(sessionDbId),
+            effort: 'low',
           }),
         });
         try {
@@ -256,6 +257,7 @@ describe('F1: the empty tool list reaches the Claude CLI', () => {
         };
         expect(flagValue('--disallowedTools')?.split(',')).toEqual([...OBSERVER_DISALLOWED_TOOLS]);
         expect(flagValue('--permission-mode')).toBe('dontAsk');
+        expect(flagValue('--effort')).toBe('low');
         expect(JSON.parse(flagValue('--settings') ?? '{}').crossSessionInbound).toBe('refuse');
       } finally {
         rmSync(fakeCliDir, { recursive: true, force: true });

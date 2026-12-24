@@ -6,6 +6,7 @@ import { findClaudeExecutable } from '../../shared/find-claude-executable.js';
 import { claudeCloudBackendOf } from '../../shared/observed-billing.js';
 import { isQuotaCooldownHolding } from '../../shared/quota-cooldown.js';
 import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
+import type { ClaudeEffort } from '../../ui/provider-options.js';
 import { HUMAN_COPY_SYSTEM_PROMPT, parseHumanCopyAnswer } from './human-copy-worker.mjs';
 
 // Keep only a digest in memory. Re-signing in can replace the keychain entry
@@ -40,10 +41,11 @@ async function subscriptionLogin(): Promise<{ env: NodeJS.ProcessEnv; loginId: s
   return { env: sanitizeEnv(env), loginId: createHash('sha256').update(login).digest('hex') };
 }
 
-export function claudeHumanCopyProvider(model: string) {
-  // These releases reject disabled thinking. Do not send effort to older models
-  // that reject it (#2357). See platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration.
+export function claudeHumanCopyProvider(model: string, configuredEffort?: ClaudeEffort) {
+  // These releases reject disabled thinking. Without a configured effort, do not
+  // send one to older models that reject it (#2357). See platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration.
   const adaptiveOnly = /^claude-(?:opus|sonnet)-5-[56](?:-\d{8})?(?:\[1m\])?$/i.test(model);
+  const effort = configuredEffort ?? (adaptiveOnly ? 'low' : undefined);
   return async (input: unknown) => {
     if (isQuotaCooldownHolding('claude')) {
       throw Object.assign(new Error('Claude Code quota is on hold.'), { status: 429 });
@@ -61,8 +63,8 @@ export function claudeHumanCopyProvider(model: string) {
             source: 'MyWork', model, env, pathToClaudeCodeExecutable, abortController: controller,
             systemPrompt: HUMAN_COPY_SYSTEM_PROMPT,
             thinking: resolveObserverThinkingOption(adaptiveOnly ? 'adaptive' : 'disabled'),
+            effort,
           }),
-          ...(adaptiveOnly ? { effort: 'low' as const } : {}),
           maxTurns: 1,
           persistSession: false,
         },

@@ -271,6 +271,18 @@ describe('Claude condense streaming hard cap (#6503)', () => {
     }
   });
 
+  it('sends CLAUDE_MEM_OBSERVER_EFFORT on condense and Telegram calls, and nothing by default (#8040)', async () => {
+    for (const run of [compress, wrapup]) {
+      settings.CLAUDE_MEM_OBSERVER_EFFORT = SettingsDefaultsManager.getAllDefaults().CLAUDE_MEM_OBSERVER_EFFORT;
+      await run();
+      expect(lastQueryOptions).toBeDefined();
+      expect(lastQueryOptions).not.toHaveProperty('effort');
+      settings.CLAUDE_MEM_OBSERVER_EFFORT = 'low';
+      await run();
+      expect(lastQueryOptions?.effort).toBe('low');
+    }
+  });
+
   it('sets includePartialMessages on the condense call and omits it on the Telegram wrap-up', async () => {
     streamFactory = async function* () {
       yield { type: 'assistant', message: { model: 'claude-haiku-5-5', content: [{ type: 'text', text: 'reply' }], stop_reason: null } };

@@ -45,6 +45,9 @@ describe('classifyClaudeError — HTTP 400 handling (#2357)', () => {
     expect(component).toBe('SDK');
     expect(hintMessage).toMatch(/effort/i);
     expect(hintMessage).toMatch(/2357/);
+    // Both sources of an effort: claude-mem's own setting (#8040) and the leaked variable.
+    expect(hintMessage).toMatch(/CLAUDE_MEM_OBSERVER_EFFORT/);
+    expect(hintMessage).toMatch(/CLAUDE_CODE_EFFORT_LEVEL/);
   });
 
   it('classifies 400 with effort marker in a structured body field', () => {

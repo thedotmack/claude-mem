@@ -37,6 +37,7 @@ import { chatCompletionsHumanCopyProvider, HumanCopyWorker } from '../../../work
 import { resolveOpenRouterConfig } from '../../OpenRouterProvider.js';
 import { resolveOpenAICompatConfig } from '../../OpenAICompatProvider.js';
 import { resolveOpenAICompatReasoning } from '../../reasoning-budget.js';
+import { parseClaudeEffort } from '../../../../ui/provider-options.js';
 import { AutoRefreshWorker, OWNER_REFRESH_REASON, refreshIntervalMs } from '../../../work-view/auto-refresh-worker.mjs';
 import { readNeedsOffThread, readRefreshOffThread, type RefreshReadRequest } from '../../../work-view/refresh-needs-reader.mjs';
 import { buildRefreshTask } from '../../../work-view/refresh-task.js';
@@ -478,8 +479,10 @@ function resolveConfiguredHumanCopyProvider(settingsPath: string): HumanCopyProv
   if (selection === 'claude') {
     const model = resolveTierAlias(modelOverride || settings.CLAUDE_MEM_MODEL.trim(), settings);
     if (!model || !hasClaudeExecutableCandidate(settings.CLAUDE_CODE_PATH) || !hasClaudeSubscriptionLogin()) return null;
-    return withHumanCopyConfigKey(claudeHumanCopyProvider(model),
-      ['claude', model, settings.CLAUDE_MEM_CLAUDE_CONFIG_DIR, settings.CLAUDE_CODE_PATH]);
+    // Silent on a bad value: the config key is read on every observe, so a warning here would flood the log.
+    const effort = parseClaudeEffort(settings.CLAUDE_MEM_WORK_VIEW_CLAUDE_EFFORT);
+    return withHumanCopyConfigKey(claudeHumanCopyProvider(model, effort),
+      ['claude', model, settings.CLAUDE_MEM_CLAUDE_CONFIG_DIR, settings.CLAUDE_CODE_PATH, effort ?? '']);
   }
   if (selection === 'openrouter') {
     const config = resolveOpenRouterConfig(settingsPath);
