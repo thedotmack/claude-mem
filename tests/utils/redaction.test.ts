@@ -398,6 +398,12 @@ describe('redactSensitive built-in patterns', () => {
     expect(redactSensitive(input, cfg).redacted).toBe(input);
   });
 
+  it('redacts an Airtable personal access token', () => {
+    const token = 'pa' + 'tAbCdEfGhIjK012' + '.' + '0123456789abcdef'.repeat(4);
+    expect(redactSensitive(`AIRTABLE_API_KEY=${token} tail`, cfg).redacted)
+      .toBe("AIRTABLE_API_KEY=<redacted type='airtable_token'/> tail");
+  });
+
   // Pulumi access tokens and Doppler personal tokens; split for push
   // protection too.
   const PULUMI_BODY = '0123456789abcdef0123' + '456789abcdef01234567';
@@ -1585,6 +1591,7 @@ describe('prefilter parity with unconditional pattern execution', () => {
     { name: 'postman_key', input: 'PMAK-' + 'a'.repeat(24) + '-' + 'b'.repeat(34) },
     { name: 'new_relic_key', input: 'NRAK-' + 'A'.repeat(27) },
     { name: 'figma_token', input: 'figd_' + 'a'.repeat(40) },
+    { name: 'airtable_token', input: 'pat' + 'a'.repeat(14) + '.' + 'b'.repeat(64) },
     { name: 'pulumi_token', input: 'pul-' + 'a'.repeat(40) },
     { name: 'doppler_token', input: 'dp.pt.' + 'a'.repeat(43) },
     { name: 'heroku_key', input: 'HRKU-AA' + 'a'.repeat(58) },
