@@ -247,6 +247,7 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (decorated_definition (decorator (identifier) @python_property_factory) definition: (function_definition) @python_accessor_definition)
 (decorated_definition (decorator (attribute attribute: (identifier) @python_property_accessor)) definition: (function_definition) @python_accessor_definition)
 (function_definition name: (identifier) @name type_parameters: (_)? @sig_end parameters: (_) @sig_end return_type: (_)? @sig_end body: (block) @body) @func
+(module (expression_statement (assignment left: (identifier) @name right: [(lambda "lambda" @sig_end parameters: (_)? @sig_end) (parenthesized_expression (lambda "lambda" @sig_end parameters: (_)? @sig_end))]) @const_func))
 (class_definition name: (identifier) @name type_parameters: (_)? @sig_end superclasses: (_)? @sig_end body: (block) @body) @cls
 (type_alias_statement left: (type [(identifier) @name (generic_type . (identifier) @name)])) @tdef
 (block . (expression_statement [(string) @python_docstring (concatenated_string (string) @python_docstring)])) @python_docstring_body
@@ -256,6 +257,8 @@ ${FUNCTION_INITIALIZERS_QUERY}
 
   go: `
 (function_declaration name: (identifier) @name body: (_)? @signature_body) @func @native_signature
+(source_file (var_declaration (var_spec name: (identifier) @name value: (expression_list . (func_literal body: (_) @signature_body) .))) @const_func @native_signature)
+(source_file (var_declaration (var_spec_list (var_spec name: (identifier) @name value: (expression_list . (func_literal body: (_) @signature_body) .)) @const_func @native_signature)))
 (method_declaration receiver: (parameter_list (parameter_declaration type: (_) @receiver)) name: (field_identifier) @name body: (_)? @signature_body) @method @native_signature
 (type_declaration (type_spec name: (type_identifier) @name)) @tdef
 (type_declaration (type_alias name: (type_identifier) @name)) @tdef
@@ -343,6 +346,8 @@ ${C_NESTED_TYPEDEFS_QUERY}
 (field_declaration declarator: (_) @c_declarator) @c_declaration
 (template_declaration (declaration) @decorated_inner) @decorated_outer
 (template_declaration [(declaration) (function_definition) (template_declaration) (class_specifier) (struct_specifier) (alias_declaration) (concept_definition)] @unfold_inner) @unfold_outer
+(translation_unit (declaration declarator: (init_declarator declarator: (identifier) @name value: (lambda_expression body: (_) @signature_body))) @const_func @native_signature)
+(namespace_definition body: (declaration_list (declaration declarator: (init_declarator declarator: (identifier) @name value: (lambda_expression body: (_) @signature_body))) @const_func @native_signature))
 (alias_declaration name: (type_identifier) @name) @tdef
 (concept_definition name: (identifier) @name) @tdef
 (parameter_list) @c_nonfunction_scope
@@ -391,6 +396,8 @@ ${C_NESTED_TYPEDEFS_QUERY}
 
   php: `
 (function_definition name: (name) @name body: (_) @signature_body) @func @native_signature
+(program (expression_statement (assignment_expression left: (variable_name) @name right: [(anonymous_function body: (_) @signature_body) (arrow_function body: (_) @signature_body)]) @const_func @native_signature))
+(program (expression_statement (assignment_expression right: [(anonymous_function) (arrow_function)]) @unfold_inner) @unfold_outer)
 (class_declaration name: (name) @name) @cls
 (interface_declaration name: (name) @name) @iface
 (trait_declaration name: (name) @name) @trait_def
