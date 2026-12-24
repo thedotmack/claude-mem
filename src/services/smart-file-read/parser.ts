@@ -1454,6 +1454,36 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
     }
   }
 
+  // A Haskell function is written as one equation per pattern, each its own
+  // node. Equations with only blank or comment lines between them are one
+  // function: extend the first over the rest and drop those.
+  if (language === "haskell") {
+    const previousAtColumn = new Map<number, CodeSymbol>();
+    for (const sym of symbols) {
+      if (sym.kind !== "function") continue;
+      const range = ranges.get(sym)!;
+      const first = previousAtColumn.get(range.startCol);
+      const firstRange = first && ranges.get(first)!;
+      if (first?.name === sym.name && firstRange
+        && !lines.slice(first.lineEnd + 1, range.startRow).join("\n").replace(/\{-[\s\S]*?-\}|--.*/g, "").trim()) {
+        for (const capture of haskellDefaults) {
+          if (rangeContains(capture, firstRange) && rangeContains(firstRange, capture)) {
+            capture.endRow = range.endRow;
+            capture.endCol = range.endCol;
+          }
+        }
+        firstRange.endRow = range.endRow;
+        firstRange.endCol = range.endCol;
+        first.lineEnd = sym.lineEnd;
+        duplicateAliases.add(sym);
+        const index = containers.findIndex(container => container.sym === sym);
+        if (index !== -1) containers.splice(index, 1);
+      } else {
+        previousAtColumn.set(range.startCol, sym);
+      }
+    }
+  }
+
   // The latest containing start is the nearest lexical container, so a nested
   // class's method is attached once instead of also appearing on every ancestor.
   containers.sort((a, b) => b.range.startRow - a.range.startRow
