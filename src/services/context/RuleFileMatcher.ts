@@ -48,7 +48,8 @@ const routeName = /[\p{L}\p{M}\p{N}_.-]+/u.source;
 const group = String.raw`\(${routeName}\)(?=[/\\])`;
 const param = String.raw`\[(?:\[${routeName}\]|${routeName})\](?=[/\\]|\.[\p{L}\p{N}_])`;
 // Scripts written without spaces, and Korean particles, run straight on from a path: `src/a.tsとsrc/b.tsを`.
-const unspacedRun = new RegExp(`${UNSEGMENTED_SCRIPT.source}+`, 'u');
+// A run right after a slash starts a real name (`src/ui/日本card.tsx`), so a path is never split there.
+const unspacedRun = new RegExp(`(?<![/\\\\]|${UNSEGMENTED_SCRIPT.source})${UNSEGMENTED_SCRIPT.source}+`, 'u');
 const unspacedTail = new RegExp(`(?<=\\w)${UNSEGMENTED_SCRIPT.source}+$`, 'u');
 const promptTokens = new RegExp(`${quotedPath.source}|(?:${pathChar.source}|${group}|${param})+`, 'gu');
 
@@ -121,7 +122,7 @@ export function ruleFiles(prompt: string, options: RuleFileContext): string[] {
       if (!UNSEGMENTED_SCRIPT.test(word)) continue;
       add(word.replace(unspacedTail, ''));
       // A piece that starts with an extension is the end of a name such as `カード.ts`.
-      for (const piece of word.split(unspacedRun)) if (/^(?!\.\w).*\w\.\w/.test(piece)) add(piece);
+      for (const piece of word.split(unspacedRun)) if (/^(?!\.\w).*[^/\\]\.\w/.test(piece)) add(piece);
     }
   }
   return [...files];
