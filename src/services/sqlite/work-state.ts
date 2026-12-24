@@ -135,7 +135,9 @@ export function getWorkStateEntries(
       const rightDevice = right.origin_device_id ?? localDeviceId;
       const deviceOrder = Buffer.compare(Buffer.from(leftDevice), Buffer.from(rightDevice));
       if (deviceOrder !== 0) return deviceOrder;
-      return sqliteInteger(left.origin_local_id, left.id) - sqliteInteger(right.origin_local_id, right.id);
+      const leftLocal = sqliteInteger(left.origin_local_id, left.id);
+      const rightLocal = sqliteInteger(right.origin_local_id, right.id);
+      return leftLocal < rightLocal ? -1 : leftLocal > rightLocal ? 1 : 0;
     });
     return rows.map(({ origin_device_id: _device, origin_local_id: _localId, ...row }) => ({
       ...row,
@@ -146,9 +148,17 @@ export function getWorkStateEntries(
   }
 }
 
-/** SQLite's CAST(value AS INTEGER) for the non-numeric values a pulled row could carry. */
-function sqliteInteger(value: string | null, fallback: number): number {
-  if (value === null) return fallback;
-  const parsed = Number.parseInt(value, 10);
-  return Number.isNaN(parsed) ? 0 : parsed;
+const SQLITE_MIN_INTEGER = -(1n << 63n);
+const SQLITE_MAX_INTEGER = (1n << 63n) - 1n;
+const SQLITE_INTEGER_PREFIX = /^\s*([+-]?\d+)/;
+
+/** SQLite's CAST(value AS INTEGER), including its 64-bit clamp and numeric prefix. */
+function sqliteInteger(value: string | null, fallback: number): bigint {
+  if (value === null) return BigInt(fallback);
+  const match = SQLITE_INTEGER_PREFIX.exec(value);
+  if (!match) return 0n;
+  const parsed = BigInt(match[1]);
+  if (parsed > SQLITE_MAX_INTEGER) return SQLITE_MAX_INTEGER;
+  if (parsed < SQLITE_MIN_INTEGER) return SQLITE_MIN_INTEGER;
+  return parsed;
 }
