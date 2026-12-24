@@ -229,6 +229,7 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   nvidia_nim_key: (t) => t.includes('nvapi-'),
   runcrate_key: (t) => t.includes('rc_live_'),
   cloudflare_token: (t) => t.includes('cfk_') || t.includes('cfut_') || t.includes('cfat_'),
+  netlify_token: (t) => t.includes('nfp_') || t.includes('nfc_') || t.includes('nfo_'),
   tailscale_key: (t) => t.includes('tskey-'),
   groq_key: (t) => t.includes('gsk_'),
   xai_key: (t) => t.includes('xai-'),
@@ -401,6 +402,11 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // (https://developers.cloudflare.com/fundamentals/api/get-started/token-formats/),
   // which CLOUDFLARE_API_TOKEN lines and `curl` commands print.
   { name: 'cloudflare_token', regex: /\bcf(?:k|ut|at)_[A-Za-z0-9_-]{40,}(?!\w)/g },
+  // Netlify personal access, CLI and OAuth tokens (`nfp_`, `nfc_`, `nfo_` + 36
+  // characters; https://answers.netlify.com/t/change-to-the-netlify-authentication-token-format/106146),
+  // which NETLIFY_AUTH_TOKEN lines and `netlify deploy --auth …` commands print.
+  // The digit keeps out long snake_case names such as `nfc_…` kernel functions.
+  { name: 'netlify_token', regex: /\bnf[cop]_(?=[A-Za-z_]{0,35}\d)[A-Za-z0-9_]{36}(?!\w)/g },
   // Tailscale keys: the type, an id and the secret, as in
   // `tskey-auth-<id>-<secret>`
   // (https://tailscale.com/docs/reference/key-prefixes), which `tailscale up
