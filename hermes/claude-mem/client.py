@@ -279,6 +279,8 @@ class Config:
         settings = load_settings(environ)
         port = setting(settings, "CLAUDE_MEM_WORKER_PORT", default_worker_port(data_dir(environ)), environ)
         host = setting(settings, "CLAUDE_MEM_WORKER_HOST", "127.0.0.1", environ)
+        # The worker listens on these; Windows refuses a connection to them.
+        host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
         if ":" in host and not host.startswith("["):
             host = "[" + host + "]"
         worker_base = "http://" + host + ":" + port
