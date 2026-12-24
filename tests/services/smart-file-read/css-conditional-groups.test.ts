@@ -31,3 +31,9 @@ for (const file of ['page.css', 'page.scss']) {
     expect(unfoldSymbol(source, file, '@media print.\\.page')).toContain('color: black');
   }, 120000);
 }
+
+test('long conditions that differ only at the end keep their own names', () => {
+  const condition = `@media ${'(min-width: 600px) and '.repeat(10)}`;
+  const long = `${condition}(orientation: landscape) {\n  .a { color: red }\n}\n${condition}(orientation: portrait) {\n  .b { color: blue }\n}`;
+  expect(unfoldSymbol(long, 'long.css', `${condition}(orientation: portrait)`)).toContain('color: blue');
+}, 120000);

@@ -1440,6 +1440,9 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
         signature = exportPrefix + extractSignatureFromLines(lines, startRow, endRow, kindCapture.startCol);
       }
     }
+    // `@media print` has no name but its condition, read whole: long ones can differ
+    // only past the signature budget.
+    if (match.captures.some(c => c.tag === "css_group")) name = signature.replace(/\s+/g, " ");
     if (language !== "markdown" && signature.length > 200) {
       signature = outlinePrefix(signature, 197) + "...";
     }
@@ -1447,8 +1450,6 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
     // An anonymous class owns its methods, or they would pass for methods of the
     // class around it. Its header (`new Runnable()`) is the only name it has.
     if (kindCapture.tag === "anonymous_class") name = signature;
-    // `@media print` has no name but its condition.
-    if (match.captures.some(c => c.tag === "css_group")) name = signature.replace(/\s+/g, " ");
 
     const commentStartRow = kindCapture.tag === "c_declaration"
       ? decoratedRanges.get(`${startRow}:${kindCapture.startCol}`)?.startRow ?? startRow
