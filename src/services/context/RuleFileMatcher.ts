@@ -48,6 +48,28 @@ const group = String.raw`\(${routeName}\)(?=[/\\])`;
 const param = String.raw`\[(?:\[${routeName}\]|${routeName})\](?=[/\\]|\.[\p{L}\p{N}_])`;
 const promptTokens = new RegExp(`${quotedPath.source}|(?:${pathChar.source}|${group}|${param})+`, 'gu');
 
+// Blank out Markdown emphasis: `**src/a.ts**`, `*Change src/a.ts* please`. As in
+// Markdown, an opening run of asterisks pairs with an equal closing run in the
+// same paragraph. Any other asterisk belongs to a glob such as `src/ui/card*`.
+function dropEmphasis(prompt: string): string {
+  const opened = new Map<number, number>();
+  const chars = prompt.split('');
+  for (const { 0: run, index } of prompt.matchAll(/\n[ \t\r]*(?=\n)|\*+/g)) {
+    if (run[0] === '\n') { opened.clear(); continue; }
+    const size = run.length;
+    const before = prompt[index - 1] ?? ' ';
+    const after = prompt.slice(index + size, index + size + 2);
+    const start = opened.get(size);
+    if (start !== undefined && /[^\s/\\]/.test(before) && !/^(?:[\p{L}\p{N}_/\\]|\.\S)/u.test(after)) {
+      chars.fill(' ', start, start + size).fill(' ', index, index + size);
+      opened.delete(size);
+    } else if (/[\s([{>]/.test(before) && /^\S/.test(after) && !(size === 1 && /^(?:[/\\]|\.[^./\\])/.test(after))) {
+      opened.set(size, index);
+    }
+  }
+  return chars.join('');
+}
+
 // Tool paths take precedence over stale examples in the prompt. In their
 // absence accept quoted paths, inline code, and ordinary path-like words. No
 // count or length limit: the worker's JSON body limit bounds the input, and a
@@ -81,7 +103,7 @@ export function ruleFiles(prompt: string, options: RuleFileContext): string[] {
   if (options.files?.length) {
     for (const file of options.files) add(file);
   } else {
-    for (const match of prompt.matchAll(promptTokens)) {
+    for (const match of dropEmphasis(prompt).matchAll(promptTokens)) {
       const quoted = quotedValue(match);
       if (quoted) { addQuoted(quoted); continue; }
       let end = match[0].length;
