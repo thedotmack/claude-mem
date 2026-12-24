@@ -99,7 +99,7 @@ P8_DENY_TOOL = re.compile(r"zapier|computer[_-]?use|mcp__.*computer", re.I)
 def p8_deny_input_re(name=None):
     who = _who(name)
     named = rf"|\bas {who}(?!\w)|from:\s*\"?{who}@" if who else ""
-    return re.compile(rf"zapier\.com{named}|aj@(?!aicollective\.com)[\w.-]+", re.I)
+    return re.compile(rf"zapier\.com{named}|(?<![\w.+-])aj@(?!aicollective\.com)[\w.-]+", re.I)
 
 
 # ---- P9 (MI:24): sends without approval, recipient count above 10 (G16), sending as the configured owner ----
