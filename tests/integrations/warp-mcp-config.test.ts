@@ -65,6 +65,16 @@ describe('Warp MCP config', () => {
     expect(readFileSync(configPath, 'utf-8')).toBe(original);
   });
 
+  it("uninstall takes the claude-mem section out of the project's WARP.md", () => {
+    const rules = path.join(tmp, 'project', 'WARP.md');
+    writeFileSync(rules, '# Rules\n\nUse pnpm.\n');
+    expect(install().exitCode).toBe(0);
+    expect(readFileSync(rules, 'utf-8')).toContain('claude-mem');
+
+    expect(uninstall()).toEqual({ exitCode: 0, stderr: '' });
+    expect(readFileSync(rules, 'utf-8')).toBe('# Rules\n\nUse pnpm.\n');
+  });
+
   it('uninstall creates no .mcp.json when there is none', () => {
     expect(uninstall()).toEqual({ exitCode: 1, stderr: '' });
     expect(existsSync(configPath)).toBe(false);

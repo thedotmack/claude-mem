@@ -6,7 +6,7 @@ import { logger } from '../../utils/logger.js';
 import { getMcpServerAbsolutePath, getNodeAbsolutePath } from './install-paths.js';
 import { readJsonSafe } from '../../utils/json-utils.js';
 import { parseJsonWithBom, parseJsonc, stripUtf8Bom, writeJsonFileAtomic, writeTextFileAtomic } from '../../shared/atomic-json.js';
-import { injectContextIntoMarkdownFile } from '../../utils/context-injection.js';
+import { injectContextIntoMarkdownFile, removeContextFromMarkdownFile } from '../../utils/context-injection.js';
 
 export const PLACEHOLDER_CONTEXT = `# claude-mem: Cross-Session Memory
 
@@ -141,9 +141,11 @@ const COPILOT_CLI_CONFIG: McpInstallerConfig = {
 
 /** Remove claude-mem from Copilot CLI's MCP servers so Copilot stops launching a deleted MCP server. Returns 0 when an entry was removed. */
 export function uninstallCopilotCliMcpIntegration(): number {
-  const { configPath } = COPILOT_CLI_CONFIG;
+  const { configPath, contextPath } = COPILOT_CLI_CONFIG;
+  const contextRemoved = removeContextFromMarkdownFile(contextPath!);
+  if (contextRemoved) console.log(`  Removed the claude-mem section from: ${contextPath}`);
   const config = readJsonSafe<Record<string, any>>(configPath, {});
-  if (!config.mcpServers?.['claude-mem']) return 1;
+  if (!config.mcpServers?.['claude-mem']) return contextRemoved ? 0 : 1;
   delete config.mcpServers['claude-mem'];
   writeJsonFileAtomic(configPath, config);
   console.log(`  Removed claude-mem from the Copilot (CLI and VS Code) MCP servers in: ${configPath}`);
@@ -217,9 +219,11 @@ const WARP_CONFIG: McpInstallerConfig = {
 
 /** Remove claude-mem from Warp's global MCP servers so Warp stops launching a deleted MCP server. Returns 0 when an entry was removed. */
 export function uninstallWarpMcpIntegration(): number {
-  const { configPath } = WARP_CONFIG;
+  const { configPath, contextPath } = WARP_CONFIG;
+  const contextRemoved = removeContextFromMarkdownFile(contextPath!);
+  if (contextRemoved) console.log(`  Removed the claude-mem section from: ${contextPath}`);
   const config = readJsonSafe<Record<string, any>>(configPath, {});
-  if (!config.mcpServers?.['claude-mem']) return 1;
+  if (!config.mcpServers?.['claude-mem']) return contextRemoved ? 0 : 1;
   delete config.mcpServers['claude-mem'];
   writeJsonFileAtomic(configPath, config);
   console.log(`  Removed claude-mem from the Warp MCP servers in: ${configPath}`);
