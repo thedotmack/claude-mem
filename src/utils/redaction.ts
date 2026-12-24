@@ -159,6 +159,7 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   stripe_key: (t) => t.includes('_live_') || t.includes('_test_') || t.includes('whsec_'),
   google_api_key: (t) => t.includes('AIza'),
   google_oauth_token: (t) => t.includes('ya29.'),
+  google_oauth_secret: (t) => t.includes('GOCSPX-'),
   gitlab_token: (t) => PREFILTER_GITLAB.test(t),
   huggingface_token: (t) => t.includes('hf_'),
   planetscale_token: (t) => t.includes('pscale_'),
@@ -271,6 +272,9 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // print-access-token`, `curl -H "Authorization: Bearer …"` lines and token
   // JSON print them; each grants an hour of the account's API access.
   { name: 'google_oauth_token', regex: /\bya29\.(?:c\.)?[0-9A-Za-z_-]{20,}(?!\w)/g },
+  // Google OAuth client secrets (`GOCSPX-` + 28 base64url chars), which
+  // `client_secret_*.json` files, `.env` lines and token requests print.
+  { name: 'google_oauth_secret', regex: /\bGOCSPX-[A-Za-z0-9_-]{28}(?![\w-])/g },
   // GitLab personal/project/group access tokens (`glpat-`), deploy tokens (`gldt-`),
   // and runner authentication tokens (`glrt-` + 20 chars; newer routable tokens
   // add dot-separated segments), CI/CD job tokens (`glcbt-`), trigger tokens

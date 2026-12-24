@@ -494,6 +494,14 @@ describe('redactSensitive built-in patterns', () => {
     expect(Object.keys(result.counts)).toEqual(['google_oauth_token']);
   });
 
+  it('redacts a Google OAuth client secret, also in JSON text after a line break', () => {
+    const secret = 'GOC' + 'SPX-aBcDeFgHiJkLmNoPqRsTuVwX_Y-Z';
+    const marker = "<redacted type='google_oauth_secret'/>";
+    expect(redactSensitive(`gcloud login ${secret} tail`, cfg).redacted).toBe(`gcloud login ${marker} tail`);
+    expect(redactSensitive(JSON.stringify(`id\n${secret}`), cfg).redacted).toBe(JSON.stringify(`id\n${marker}`));
+    expect(redactSensitive('GOCSPX-your-client-secret', cfg).redacted).toBe('GOCSPX-your-client-secret');
+  });
+
   it.each(['ya29.short', 'the ya29. prefix'])('leaves %s alone', (input) => {
     expect(redactSensitive(input, cfg).redacted).toBe(input);
   });
@@ -1477,6 +1485,7 @@ describe('prefilter parity with unconditional pattern execution', () => {
     { name: 'stripe_key', input: 'sk_live_' + 'a'.repeat(24) + ' whsec_' + 'b'.repeat(32) },
     { name: 'google_api_key', input: 'AIza' + 'a'.repeat(35) },
     { name: 'google_oauth_token', input: 'ya29.' + 'a'.repeat(24) },
+    { name: 'google_oauth_secret', input: 'GOCSPX-' + 'a'.repeat(28) },
     { name: 'gitlab_token', input: 'glpat-' + 'a'.repeat(24) + ' glrt-' + 'b'.repeat(24) },
     { name: 'huggingface_token', input: 'hf_' + 'a'.repeat(32) },
     { name: 'planetscale_token', input: 'pscale_tkn_' + 'a'.repeat(43) },
