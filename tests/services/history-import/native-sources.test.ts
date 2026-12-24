@@ -24,6 +24,70 @@ describe('Claude Code native row provenance', () => {
   });
 });
 
+describe('a turn whose prompt is entirely private', () => {
+  const OPEN_FILE = '<ide_opened_file>The user opened the file /app/a.ts in the IDE.</ide_opened_file>\n';
+  const PRIVATE = '<private>draft the layoff letter for Ann</private>';
+  const imported = (rows: unknown[]) => nativeChats(rows, '', '').chats.flatMap(chat => chat.messages.map(message => message.text));
+  const at = (i: number) => new Date(Date.UTC(2026, 11, 20, 10, i)).toISOString();
+
+  const claude = (...turns: Array<[role: string, content: string | unknown[]]>) => turns.map(([type, content], i) => ({
+    type, sessionId: 's', uuid: `u${i}`, cwd: '/app', timestamp: at(i), message: { role: type, content },
+  }));
+  const codex = (...turns: Array<[role: string, content: string | unknown[]]>) => [
+    { type: 'session_meta', payload: { id: 's', source: 'cli', cwd: '/app' } },
+    ...turns.map(([role, content], i) => ({ type: 'response_item', timestamp: at(i), payload: {
+      type: 'message', id: `m${i}`, role,
+      content: Array.isArray(content) ? content : [{ type: role === 'user' ? 'input_text' : 'output_text', text: content }],
+    } })),
+  ];
+  const TOOL_RESULT = [{ type: 'tool_result', tool_use_id: 't', content: 'saved' }];
+  const REMINDER = '<system-reminder>Today is Sunday.</system-reminder>';
+
+  test.each([
+    PRIVATE,
+    OPEN_FILE + PRIVATE,
+    REMINDER + PRIVATE,
+  ])('is left out of a Claude Code chat with its replies: %s', prompt => {
+    expect(imported(claude(
+      ['user', prompt], ['assistant', 'Here is the layoff letter for Ann.'],
+      ['user', TOOL_RESULT], ['assistant', 'Saved it as ann.md.'],
+      ['user', '<task-notification>done</task-notification>'], ['assistant', 'The letter is printed.'],
+      ['user', 'Fix the login test.'], ['assistant', 'Fixed.'],
+    ))).toEqual(['Fix the login test.', 'Fixed.']);
+  });
+
+  test('ends at the next slash command', () => {
+    expect(imported(claude(
+      ['user', PRIVATE], ['assistant', 'Here is the layoff letter for Ann.'],
+      ['user', '<command-name>/review</command-name>'], ['assistant', 'The change looks good.'],
+    ))).toEqual(['The change looks good.']);
+  });
+
+  test.each([[[PRIVATE]], [['# AGENTS.md instructions for /app', PRIVATE]]])(
+    'is left out of a Codex chat with its replies: %j', blocks => {
+      expect(imported(codex(
+        ['user', blocks.map(text => ({ type: 'input_text', text }))], ['assistant', 'Here is the layoff letter for Ann.'],
+        ['user', '<environment_context>\n  <cwd>/app</cwd>\n</environment_context>'], ['assistant', 'Saved it as ann.md.'],
+        ['user', 'Fix the login test.'], ['assistant', 'Fixed.'],
+      ))).toEqual(['Fix the login test.', 'Fixed.']);
+    });
+
+  test('ends at the next prompt, also at one with only an image or document', () => {
+    for (const type of ['image', 'document'])
+      expect(imported(claude(['user', PRIVATE], ['assistant', 'Done.'], ['user', [{ type }]], ['assistant', 'A login page.'])))
+        .toEqual(['A login page.']);
+    expect(imported(codex(
+      ['user', PRIVATE], ['assistant', 'Done.'], ['user', [{ type: 'input_image' }]], ['assistant', 'A login page.'],
+    ))).toEqual(['A login page.']);
+  });
+
+  test('is not one with other words in it', () => {
+    const rows: Array<[string, string]> = [['user', `Fix the letter. ${PRIVATE}`], ['user', REMINDER], ['assistant', 'Fixed.']];
+    expect(imported(claude(...rows))).toEqual(['Fix the letter.', 'Fixed.']);
+    expect(imported(codex(rows[0], rows[2])).map(text => text.trim())).toEqual(['Fix the letter.', 'Fixed.']);
+  });
+});
+
 test('only the typed words of a VS Code prompt are evidence, and a turn imported with the open file is still recognized', async () => {
   const openFile = '<ide_opened_file>The user opened the file /app/a.ts in the IDE. This may or may not be related to the current task.</ide_opened_file>';
   const typed = 'Keep the orders in Postgres.';
