@@ -205,7 +205,7 @@ describe('OMP Claude Mem hook', () => {
     for (const request of requests) expect(request.headers.get('x-claude-mem-token')).toBe(token);
   });
 
-  it.each(['0.0.0.0', '::'])('reaches a worker bound to %s over loopback, with the token', async host => {
+  it.each([['0.0.0.0', '127.0.0.1:45678'], ['::', '[::1]:45678']])('reaches a worker bound to %s over loopback, with the token', async (host, reached) => {
     writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
       CLAUDE_MEM_WORKER_PORT: '45678', CLAUDE_MEM_WORKER_HOST: host, CLAUDE_MEM_LOCAL_API_TOKEN: 'omp-secret',
     }));
@@ -219,7 +219,7 @@ describe('OMP Claude Mem hook', () => {
 
     expect(requests.map(request => request.path)).toContain('/api/sessions/init');
     for (const request of requests) {
-      expect(request.url.host).toBe('127.0.0.1:45678');
+      expect(request.url.host).toBe(reached);
       expect(request.headers.get('x-claude-mem-token')).toBe('omp-secret');
     }
   });
