@@ -107,6 +107,9 @@ def apply_review(line_items, reviewed, reviewed_at_pt):
             en["reviewed_by"] = default_by
         li = by_id.get(en.get("work_item_id"))
         if li is None or not en.get("category") or not en.get("reviewed_by"): continue
+        # Work item numbers restart on each rollup. Older hand-written reviews may omit the IDs.
+        if "session_ids" in en and en["session_ids"] != li["session_ids"]:
+            raise ReviewError(f"{en['work_item_id']}: session IDs differ from the current report. Check the review file.")
         if en["category"] not in CATEGORIES: raise ReviewError(f"{en['work_item_id']}: unknown category {en['category']!r}")
         fails = en.get("failure_signals")
         if fails is None and en.get("failure_type"): fails = [en["failure_type"]]
