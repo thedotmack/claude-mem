@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeEach, mock, test } from 'bun:test';
+import { afterAll, afterEach, beforeEach, mock, spyOn, test } from 'bun:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -45,13 +45,14 @@ afterAll(() => {
 const { configuredHumanCopyProvider } = await import('../../../src/services/worker/http/routes/WorkViewRoutes.js');
 const { validateSettings } = await import('../../../src/services/worker/http/routes/settings-validation.js');
 const { HumanCopyWorker } = await import('../../../src/services/work-view/human-copy-worker.mjs');
+const { logger } = await import('../../../src/utils/logger.js');
 const directory = mkdtempSync(join(tmpdir(), 'card-provider-'));
 const settingsPath = join(directory, 'settings.json');
 const settings = {
   CLAUDE_CODE_PATH: process.execPath,
   CLAUDE_MEM_PROVIDER: 'claude', CLAUDE_MEM_MODEL: 'observer-model',
   CLAUDE_MEM_WORK_VIEW_COPY_PROVIDER: 'claude', CLAUDE_MEM_WORK_VIEW_COPY_MODEL: '',
-  CLAUDE_MEM_OBSERVER_THINKING: 'adaptive',
+  CLAUDE_MEM_OBSERVER_THINKING: 'adaptive', CLAUDE_MEM_WORK_VIEW_CLAUDE_EFFORT: '',
 };
 const save = changes => writeFileSync(settingsPath, JSON.stringify({ ...settings, ...changes }));
 const previous = new Map();
@@ -135,6 +136,36 @@ test('adaptive-only Opus and Sonnet releases get low effort without enabling eff
   await provider(input);
   assert.equal(calls.at(-1).options.effort, undefined);
   assert.deepEqual(calls.at(-1).options.thinking, { type: 'disabled' });
+});
+
+test('CLAUDE_MEM_WORK_VIEW_CLAUDE_EFFORT wins for every summary model and applies without a restart', async () => {
+  const provider = configuredHumanCopyProvider(settingsPath);
+  const ask = async changes => {
+    save(changes);
+    await provider(input);
+    return calls.at(-1).options;
+  };
+  const opus = { CLAUDE_MEM_WORK_VIEW_COPY_MODEL: 'claude-opus-5-6' };
+  assert.equal((await ask(opus)).effort, 'low');
+  const unset = provider.getConfigKey();
+
+  const chosen = await ask({ ...opus, CLAUDE_MEM_WORK_VIEW_CLAUDE_EFFORT: 'medium' });
+  assert.equal(chosen.effort, 'medium');
+  assert.deepEqual(chosen.thinking, { type: 'adaptive' });
+  assert.notEqual(provider.getConfigKey(), unset);
+
+  const haiku = await ask({ CLAUDE_MEM_WORK_VIEW_COPY_MODEL: 'claude-haiku-5-5', CLAUDE_MEM_WORK_VIEW_CLAUDE_EFFORT: 'medium' });
+  assert.equal(haiku.effort, 'medium');
+  assert.deepEqual(haiku.thinking, { type: 'disabled' });
+
+  // An unrecognized stored value behaves as empty, and the frequent config key check stays silent.
+  const warn = spyOn(logger, 'warn').mockImplementation(() => {});
+  try {
+    assert.equal((await ask({ ...opus, CLAUDE_MEM_WORK_VIEW_CLAUDE_EFFORT: 'ultra' })).effort, 'low');
+    assert.equal(provider.getConfigKey(), unset);
+    assert.equal('effort' in await ask({ CLAUDE_MEM_WORK_VIEW_COPY_MODEL: 'claude-haiku-5-5', CLAUDE_MEM_WORK_VIEW_CLAUDE_EFFORT: 'ultra' }), false);
+    assert.equal(warn.mock.calls.filter(call => String(call[1]).includes('CLAUDE_MEM_WORK_VIEW_CLAUDE_EFFORT')).length, 0);
+  } finally { warn.mockRestore(); }
 });
 
 test('a failed Claude turn cannot publish partial assistant text or use another provider', async () => {
