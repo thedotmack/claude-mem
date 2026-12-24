@@ -582,6 +582,9 @@ text after`;
       ["[Environment]::SetEnvironmentVariable('AWS_SECRET_ACCESS_KEY', '", secret, "', 'User')", 'aws_secret_key'],
       ['aws configure set aws_session_token ', token, '', 'aws_session_token'],
       ['aws configure set aws_secret_access_key\t', secret, '', 'aws_secret_key'],
+      // A full stop after the value ends a sentence.
+      ['Use AWS_SECRET_ACCESS_KEY=', secret, '.', 'aws_secret_key'],
+      ['Use AWS_SESSION_TOKEN=', token, '. Then retry.', 'aws_session_token'],
     ]) {
       const command = prefix + value + suffix;
       const stored = `${prefix}<redacted type='${type}'/>${suffix}`;
