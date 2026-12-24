@@ -378,6 +378,7 @@ describe('save_goals.py: focus areas, asks and rules', () => {
 describe('export_owner_prompts.py', () => {
   it.each([
     ['a nested folder', 'docs/goals', '/docs/goals/\n'],
+    ['a folder with brackets in its name', 'docs/goals[2026]', '/docs/goals\\[2026\\]/\n'],
     ['the repository root', '.', ''],
   ])('keeps only the prompts out of git, never other project files, when --out is %s', (_where, out, ignored) => {
     const home = scratchDir('export-owner-exclude');

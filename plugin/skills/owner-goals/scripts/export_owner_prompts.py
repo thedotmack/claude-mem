@@ -225,6 +225,7 @@ def keep_out_of_git(out_dir):
         if relative == ".":  # ignoring the root would hide every new file in the project
             print("--out is the root of a git repository, so git will list these files; use a subfolder to keep them out", file=sys.stderr)
             return
+        relative = re.sub(r"[\\*?\[\]]", r"\\\g<0>", relative)  # a folder name is not a pattern
         os.makedirs(os.path.dirname(exclude), exist_ok=True)
         with open(exclude, "a") as exclude_file:
             exclude_file.write(f"\n/{relative}/\n")
