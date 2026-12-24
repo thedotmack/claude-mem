@@ -10,6 +10,8 @@ export interface WorktreeInfo {
   worktreeName: string | null;
   parentRepoPath: string | null;
   parentProjectName: string | null;
+  /** The superproject checkout holding a submodule, when that is a linked worktree and not `parentRepoPath` (#7819). */
+  superprojectWorktreePath?: string;
 }
 
 const NOT_A_WORKTREE: WorktreeInfo = {
@@ -81,6 +83,16 @@ export function detectWorktree(cwd: string): WorktreeInfo {
     };
   }
 
+  const worktreeSubmodule = resolveWorktreeSubmodule(gitdirPath);
+  if (worktreeSubmodule) {
+    return {
+      isWorktree: false,
+      isSubmodule: true,
+      worktreeName: path.basename(cwd),
+      ...worktreeSubmodule
+    };
+  }
+
   // A worktree of a bare repository: `<repo>.git/worktrees/<name>`, or
   // `<project>/.bare/worktrees/<name>`. There is no `.git` directory in that
   // path, so without this every bare-repo worktree keyed on its own folder name
@@ -103,6 +115,35 @@ export function detectWorktree(cwd: string): WorktreeInfo {
   }
 
   return NOT_A_WORKTREE;
+}
+
+/**
+ * A submodule checked out inside a linked worktree keeps its git directory
+ * under the worktree's own: `<git dir>/worktrees/<name>/modules/<submodule>`
+ * (#7819). `parentRepoPath` is the main checkout, or the bare repository. Git
+ * records where the worktree is checked out in `worktrees/<name>/gitdir`; no
+ * such file means the path only looks like a worktree's.
+ */
+export function resolveWorktreeSubmodule(
+  submoduleGitDir: string
+): { parentRepoPath: string; parentProjectName: string | null; superprojectWorktreePath: string } | null {
+  const match = submoduleGitDir.match(/^((.+)[/\\]worktrees[/\\][^/\\]+)[/\\]modules[/\\].+$/s);
+  if (!match) return null;
+  const [, worktreeGitDir, repoGitDir] = match;
+
+  let checkoutGitFile: string;
+  try {
+    checkoutGitFile = readFileSync(path.join(worktreeGitDir, 'gitdir'), 'utf-8').trim();
+  } catch {
+    return null;
+  }
+  const isBare = path.basename(repoGitDir) !== '.git';
+  const parentRepoPath = isBare ? repoGitDir : path.dirname(repoGitDir);
+  return {
+    parentRepoPath,
+    parentProjectName: isBare ? bareRepositoryProjectName(parentRepoPath) : path.basename(parentRepoPath),
+    superprojectWorktreePath: path.dirname(path.resolve(worktreeGitDir, checkoutGitFile))
+  };
 }
 
 /**
