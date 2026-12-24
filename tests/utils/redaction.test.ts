@@ -169,6 +169,12 @@ describe('redactSensitive built-in patterns', () => {
     expect(Object.keys(result.counts)).toEqual([name]);
   });
 
+  it('redacts a New Relic user API key', () => {
+    const key = 'NRAK-' + 'A1B2C3D4E5F6G7H8J9K0L1M2N3P';
+    expect(redactSensitive(`newrelic profile add --apiKey ${key} --region us`, cfg).redacted)
+      .toBe("newrelic profile add --apiKey <redacted type='new_relic_key'/> --region us");
+  });
+
   it.each(['tkn', 'oauth', 'pw'])('redacts a PlanetScale pscale_%s_ secret', (kind) => {
     const secret = 'pscale_' + kind + '_' + 'aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789-_aBcDe';
     expect(redactSensitive(`mysql -h db.example.com -p${secret} main`, cfg).redacted)
@@ -1494,6 +1500,7 @@ describe('prefilter parity with unconditional pattern execution', () => {
     { name: 'sentry_token', input: 'sntryu_' + 'a'.repeat(64) + ' sntrys_' + 'A'.repeat(24) + '_' + 'B'.repeat(43) },
     { name: 'grafana_token', input: 'glsa_' + 'a'.repeat(32) + '_1234abcd glc_' + 'A'.repeat(40) },
     { name: 'postman_key', input: 'PMAK-' + 'a'.repeat(24) + '-' + 'b'.repeat(34) },
+    { name: 'new_relic_key', input: 'NRAK-' + 'A'.repeat(27) },
     { name: 'pulumi_token', input: 'pul-' + 'a'.repeat(40) },
     { name: 'doppler_token', input: 'dp.pt.' + 'a'.repeat(43) },
     { name: 'heroku_key', input: 'HRKU-AA' + 'a'.repeat(58) },
