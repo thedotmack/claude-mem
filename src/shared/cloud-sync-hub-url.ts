@@ -21,7 +21,7 @@ export function checkCloudSyncHubUrl(raw: unknown): { url: string; refusal: stri
   if (url.protocol !== 'https:' && url.protocol !== 'http:') {
     return { url: '', refusal: 'Cloud Sync hub URL refused: only https (or http to this machine) is allowed' };
   }
-  if (url.username || url.password || url.search || url.hash) {
+  if (url.username || url.password || /[?#]/.test(url.href)) {
     return { url: '', refusal: 'Cloud Sync hub URL refused: it carries credentials, a query or a fragment' };
   }
   if (url.protocol === 'http:' && !isLoopbackHostname(url.hostname)) {
