@@ -29,9 +29,9 @@
 
 import { Database } from 'bun:sqlite';
 import { createHash } from 'crypto';
-import { readFileSync } from 'fs';
 import { homedir } from 'os';
 import { basename, dirname, join } from 'path';
+import { readJsonFileWithBom } from '../../shared/atomic-json.js';
 import { OBSERVER_SESSIONS_DIR } from '../../shared/paths.js';
 import { logger } from '../../utils/logger.js';
 import { streamRows } from '../sqlite/stream-rows.js';
@@ -111,7 +111,7 @@ const count = (value: unknown): number => (typeof value === 'number' && Number.i
 
 function claudeRetentionDays(homeDirectory: string): number {
   try {
-    const days = JSON.parse(readFileSync(join(claudeConfigDirectory(homeDirectory), 'settings.json'), 'utf8')).cleanupPeriodDays;
+    const days = readJsonFileWithBom<{ cleanupPeriodDays?: unknown }>(join(claudeConfigDirectory(homeDirectory), 'settings.json')).cleanupPeriodDays;
     return typeof days === 'number' ? days : 30;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') logger.warn('IMPORT', 'Could not read Claude Code settings.json', { error: String(error) });
