@@ -21,6 +21,15 @@ class Classify(unittest.TestCase):
         d = labels.classify(self.ev(["redo this, verifier found gaps", "x"] + ["same prompt prefix"] * 3), dict(project="p", user_prompt=None))
         self.assertEqual(d["failure_signals"], ["Rework", "Looping"])
 
+    def test_keywords_match_whole_words(self):
+        s = dict(project="p", user_prompt=None)
+        d = labels.classify(self.ev(["implement data/build for the redoc page, predominantly the quotation form, see #5401"]), s)
+        self.assertEqual((d["category"], d["failure_signals"]), ("Feature", []))
+        self.assertEqual(labels.classify(self.ev(["run the a/b test"]), s)["category"], "Experiment")
+        for prompt, signal in (("redo it", "Rework"), ("redone", "Rework"), ("redoing it", "Rework"),
+                               ("it answered 401", "Recovery after miss"), ("over the quotas", "Recovery after miss")):
+            self.assertEqual(labels.classify(self.ev([prompt]), s)["failure_signals"], [signal], prompt)
+
     def test_active_minutes(self):
         m = 60000
         self.assertEqual(labels.active_minutes([0, 5 * m, 10 * m, 60 * m, 61 * m]), 11)

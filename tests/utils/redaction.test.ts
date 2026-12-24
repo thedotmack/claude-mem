@@ -104,6 +104,12 @@ describe('redactSensitive built-in patterns', () => {
     expect(Object.keys(result.counts)).toEqual([name]);
   });
 
+  it('redacts a Replicate API token', () => {
+    const token = 'r' + '8_' + 'aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789a';
+    expect(redactSensitive(`REPLICATE_API_TOKEN=${token} tail`, cfg).redacted)
+      .toBe("REPLICATE_API_TOKEN=<redacted type='replicate_token'/> tail");
+  });
+
   // A PyPI token is the macaroon after `pypi-`; split for push protection too.
   const pypiMacaroon = 'AgE' + 'IcHlwaS5vcmcCJGQ1ZjE2NzBkLTk0NWUtNGNhYS1iMDhkLTI5ZDc2ZTA1MWQ2YwACKlsz-_9';
   it.each([
@@ -115,6 +121,12 @@ describe('redactSensitive built-in patterns', () => {
     expect(result.redacted).toContain("<redacted type='pypi_token'/> tail");
     expect(result.redacted).not.toContain('AgEIcHlwaS5vcmc');
     expect(Object.keys(result.counts)).toEqual(['pypi_token']);
+  });
+
+  it('redacts a RubyGems API key', () => {
+    const key = 'ruby' + 'gems_' + '0123456789abcdef'.repeat(3);
+    expect(redactSensitive(`:rubygems_api_key: ${key} tail`, cfg).redacted)
+      .toBe(":rubygems_api_key: <redacted type='rubygems_key'/> tail");
   });
 
   // Databricks PATs (`dapi` + 32 hex) and HashiCorp Vault service/batch
@@ -187,6 +199,15 @@ describe('redactSensitive built-in patterns', () => {
     const token = 'cf' + kind + '_' + 'aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789aBcD' + '1a2b3c4d';
     expect(redactSensitive(`CLOUDFLARE_API_TOKEN=${token} tail`, cfg).redacted)
       .toBe("CLOUDFLARE_API_TOKEN=<redacted type='cloudflare_token'/> tail");
+  });
+
+  it.each(['p', 'c', 'o'])('redacts a Netlify nf%s_ token, and leaves a function name of the same length alone', (kind) => {
+    const token = 'nf' + kind + '_' + 'aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789';
+    expect(redactSensitive(`NETLIFY_AUTH_TOKEN=${token} tail`, cfg).redacted)
+      .toBe("NETLIFY_AUTH_TOKEN=<redacted type='netlify_token'/> tail");
+    const name = 'nf' + kind + '_' + 'register_unregister_target_device_cb';
+    expect(name).toHaveLength(token.length);
+    expect(redactSensitive(name, cfg).redacted).toBe(name);
   });
 
   it('redacts Tailscale keys, and leaves placeholders alone', () => {
@@ -398,6 +419,12 @@ describe('redactSensitive built-in patterns', () => {
     expect(redactSensitive(input, cfg).redacted).toBe(input);
   });
 
+  it('redacts an Airtable personal access token', () => {
+    const token = 'pa' + 'tAbCdEfGhIjK012' + '.' + '0123456789abcdef'.repeat(4);
+    expect(redactSensitive(`AIRTABLE_API_KEY=${token} tail`, cfg).redacted)
+      .toBe("AIRTABLE_API_KEY=<redacted type='airtable_token'/> tail");
+  });
+
   // Pulumi access tokens and Doppler personal tokens; split for push
   // protection too.
   const PULUMI_BODY = '0123456789abcdef0123' + '456789abcdef01234567';
@@ -486,6 +513,12 @@ describe('redactSensitive built-in patterns', () => {
     expect(result.redacted).toMatch(/^.*'\/> tail$/);
     expect(result.redacted).not.toMatch(/SG\.a|_v1_|shp(?:at|ss)_/);
     expect(Object.keys(result.counts)).toEqual([name]);
+  });
+
+  it.each(['key', 'smtp'])('redacts a Brevo x%ssib- key', (kind) => {
+    const key = 'x' + kind + 'sib-' + '0123456789abcdef'.repeat(4) + '-' + 'aBcDeFgHiJkL0123';
+    expect(redactSensitive(`BREVO_KEY=${key} tail`, cfg).redacted)
+      .toBe("BREVO_KEY=<redacted type='brevo_key'/> tail");
   });
 
   // Google OAuth 2.0 access tokens (`ya29.`), what `gcloud auth
@@ -1561,20 +1594,24 @@ describe('prefilter parity with unconditional pattern execution', () => {
     { name: 'google_oauth_secret', input: 'GOCSPX-' + 'a'.repeat(28) },
     { name: 'gitlab_token', input: 'glpat-' + 'a'.repeat(24) + ' glrt-' + 'b'.repeat(24) },
     { name: 'huggingface_token', input: 'hf_' + 'a'.repeat(32) },
+    { name: 'replicate_token', input: 'r8_' + 'a'.repeat(37) },
     { name: 'planetscale_token', input: 'pscale_tkn_' + 'a'.repeat(43) },
     { name: 'npm_token', input: 'npm_' + 'a'.repeat(36) },
     { name: 'docker_pat', input: 'dckr_pat_' + 'a'.repeat(27) },
     { name: 'linear_key', input: 'lin_api_' + 'a'.repeat(40) },
     { name: 'notion_token', input: 'ntn_' + 'a'.repeat(46) + ' secret_' + 'b'.repeat(43) },
     { name: 'sendgrid_key', input: 'SG.' + 'a'.repeat(22) + '.' + 'b'.repeat(43) },
+    { name: 'brevo_key', input: 'xkeysib-' + 'a'.repeat(64) + '-' + 'b'.repeat(16) },
     { name: 'digitalocean_token', input: 'dop_v1_' + 'a'.repeat(64) },
     { name: 'shopify_token', input: 'shpat_' + 'a'.repeat(32) },
     { name: 'pypi_token', input: 'pypi-AgE' + 'a'.repeat(55) },
+    { name: 'rubygems_key', input: 'rubygems_' + 'a'.repeat(48) },
     { name: 'databricks_token', input: 'dapi' + 'a'.repeat(32) },
     { name: 'vault_token', input: 'hvs.' + 'a'.repeat(95) + ' hvb.' + 'b'.repeat(145) },
     { name: 'nvidia_nim_key', input: 'nvapi-' + 'a'.repeat(32) },
     { name: 'runcrate_key', input: 'rc_live_' + 'a'.repeat(24) },
     { name: 'cloudflare_token', input: 'cfut_' + 'a'.repeat(48) },
+    { name: 'netlify_token', input: 'nfp_' + 'a1'.repeat(18) },
     { name: 'tailscale_key', input: 'tskey-auth-' + 'a'.repeat(12) + '-' + 'b'.repeat(32) },
     { name: 'groq_key', input: 'gsk_' + 'a'.repeat(52) },
     { name: 'xai_key', input: 'xai-' + 'a'.repeat(80) },
@@ -1585,6 +1622,7 @@ describe('prefilter parity with unconditional pattern execution', () => {
     { name: 'postman_key', input: 'PMAK-' + 'a'.repeat(24) + '-' + 'b'.repeat(34) },
     { name: 'new_relic_key', input: 'NRAK-' + 'A'.repeat(27) },
     { name: 'figma_token', input: 'figd_' + 'a'.repeat(40) },
+    { name: 'airtable_token', input: 'pat' + 'a'.repeat(14) + '.' + 'b'.repeat(64) },
     { name: 'pulumi_token', input: 'pul-' + 'a'.repeat(40) },
     { name: 'doppler_token', input: 'dp.pt.' + 'a'.repeat(43) },
     { name: 'heroku_key', input: 'HRKU-AA' + 'a'.repeat(58) },

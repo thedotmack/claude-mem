@@ -56,20 +56,24 @@ Some commands print a credential with no key name next to it, so no pattern can 
 | `google_oauth_secret` | `GOCSPX-…` Google OAuth client secrets (28 trailing chars) |
 | `gitlab_token` | `glpat-…`, `gldt-…` and `glrt-…` GitLab personal, project, group, deploy and runner access tokens, and the other prefixes GitLab documents, such as `glcbt-…` CI/CD job and `glptt-…` trigger tokens (≥20 chars, routable `.`-segments included) |
 | `huggingface_token` | `hf_…` Hugging Face access tokens |
+| `replicate_token` | `r8_…` Replicate API tokens (37 trailing chars) |
 | `planetscale_token` | `pscale_tkn_…`, `pscale_oauth_…` and `pscale_pw_…` PlanetScale service tokens, OAuth tokens and database passwords (≥32 trailing chars) |
 | `npm_token` | `npm_…` npm access tokens (36 trailing alphanumerics) |
 | `docker_pat` | `dckr_pat_…` and `dckr_oat_…` Docker Hub personal and organization access tokens (≥27 trailing chars) |
 | `linear_key` | `lin_api_…` Linear personal API keys (40 trailing alphanumerics) |
 | `notion_token` | `ntn_…` Notion integration tokens (46 trailing alphanumerics) and the older `secret_…` form (43) |
 | `sendgrid_key` | `SG.…` SendGrid API keys (`SG.` + 22 + `.` + 43 chars) |
+| `brevo_key` | `xkeysib-…` and `xsmtpsib-…` Brevo (Sendinblue) API and SMTP keys (64 hex + `-` + 16 alphanumerics) |
 | `digitalocean_token` | `dop_v1_…`, `doo_v1_…`, `dor_v1_…` DigitalOcean personal access, OAuth and refresh tokens (64 hex chars) |
 | `shopify_token` | `shpat_…`, `shpca_…`, `shppa_…`, `shpss_…` Shopify access tokens and shared secrets (32 hex chars) |
 | `pypi_token` | `pypi-AgE…` PyPI API tokens (≥50 trailing chars) |
+| `rubygems_key` | `rubygems_…` RubyGems API keys (48 hex chars) |
 | `databricks_token` | `dapi…` Databricks personal access tokens (32 hex chars, optional `-<digit>` suffix) |
 | `vault_token` | `hvs.…` HashiCorp Vault service tokens (90-120 trailing chars) and `hvb.…` batch tokens (138-300 trailing chars) |
 | `nvidia_nim_key` | `nvapi-…` NVIDIA NIM keys from build.nvidia.com (≥32 trailing chars) |
 | `runcrate_key` | `rc_live_…` Runcrate keys (≥24 trailing chars) |
 | `cloudflare_token` | `cfk_…`, `cfut_…` and `cfat_…` Cloudflare global API keys, user API tokens and account API tokens (40 chars plus a checksum). Older keys and tokens have no prefix, so only the generic patterns catch them |
+| `netlify_token` | `nfp_…`, `nfc_…` and `nfo_…` Netlify personal access, CLI and OAuth tokens (36 trailing chars) |
 | `tailscale_key` | `tskey-auth-…`, `tskey-api-…`, `tskey-client-…`, `tskey-scim-…` and `tskey-webhook-…` Tailscale keys |
 | `groq_key` | `gsk_…` Groq API keys (52 trailing alphanumerics) |
 | `xai_key` | `xai-…` xAI API keys (80 trailing chars) |
@@ -80,6 +84,7 @@ Some commands print a credential with no key name next to it, so no pattern can 
 | `postman_key` | `PMAK-…` Postman API keys (24 hex + `-` + 34 hex) |
 | `new_relic_key` | `NRAK-…` New Relic user API keys (27 trailing characters) |
 | `figma_token` | `figd_…` Figma personal access tokens (≥40 trailing chars) |
+| `airtable_token` | `pat….…` Airtable personal access tokens (`pat` + 14 alphanumerics + `.` + 64 hex chars) |
 | `pulumi_token` | `pul-…` Pulumi access tokens (40 hex chars) |
 | `doppler_token` | `dp.pt.…`, `dp.st.…`, `dp.ct.…`, `dp.sa.…`, `dp.said.…`, `dp.scim.…` and `dp.audit.…` Doppler personal, service, CLI, service account, SCIM and audit tokens (40-44 trailing alphanumerics) |
 | `heroku_key` | `HRKU-AA…` Heroku API keys (58 trailing chars) |
