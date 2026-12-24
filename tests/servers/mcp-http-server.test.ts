@@ -318,4 +318,73 @@ describe('mcp http server', () => {
         .rejects.toThrow('loopback only');
     }
   });
+
+  it('closes the created Server and transport when initialize is rejected before session registration', async () => {
+    let created = 0;
+    let closed = 0;
+    const tracked = await startMcpHttpServer({
+      host: '127.0.0.1',
+      port: 0,
+      originPolicy,
+      maxSessions: 1,
+      createServer: (resolveCwd) => {
+        created++;
+        const server = createFakeServer(resolveCwd);
+        server.onclose = () => { closed++; };
+        return server;
+      },
+    });
+    try {
+      // Missing text/event-stream in Accept makes StreamableHTTPServerTransport answer 406 before onsessioninitialized.
+      const rejected = await raw(tracked, {
+        headers: { Accept: 'application/json' },
+        body: INITIALIZE,
+      });
+      expect(rejected.status).toBe(406);
+      expect(tracked.sessionCount()).toBe(0);
+      expect(created).toBe(1);
+      expect(closed).toBe(1);
+
+      // The failed initialize must not consume the maxSessions=1 slot.
+      const ok = await raw(tracked, { body: INITIALIZE });
+      expect(ok.status).toBe(200);
+      expect(tracked.sessionCount()).toBe(1);
+    } finally {
+      await tracked.close();
+    }
+  });
+
+  it('closes an in-flight initializing session if handle.close() runs concurrently', async () => {
+    let closed = 0;
+    let enteredConnect!: () => void;
+    let releaseConnect!: () => void;
+    const connectEntered = new Promise<void>((resolve) => { enteredConnect = resolve; });
+    const connectGate = new Promise<void>((resolve) => { releaseConnect = resolve; });
+
+    const racing = await startMcpHttpServer({
+      host: '127.0.0.1',
+      port: 0,
+      originPolicy,
+      createServer: (resolveCwd) => {
+        const server = createFakeServer(resolveCwd);
+        server.onclose = () => { closed++; };
+        const originalConnect = server.connect.bind(server);
+        server.connect = async (transport) => {
+          await originalConnect(transport);
+          enteredConnect();
+          await connectGate;
+        };
+        return server;
+      },
+    });
+
+    const initAttempt = raw(racing, { body: INITIALIZE }).catch(() => null);
+    await connectEntered;
+    const closing = racing.close();
+    releaseConnect();
+    await Promise.all([initAttempt, closing]);
+
+    expect(racing.sessionCount()).toBe(0);
+    expect(closed).toBe(1);
+  });
 });
