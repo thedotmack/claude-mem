@@ -806,6 +806,7 @@ export function makeIDETask(ideId: string, summary: InstallSummary, dshProfile?:
     case 'copilot-cli':
     case 'copilot-vscode':
     case 'goose':
+    case 'jetbrains-air':
     case 'junie':
     case 'roo-code':
     case 'warp':

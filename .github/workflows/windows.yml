@@ -113,9 +113,11 @@ jobs:
         shell: pwsh
         run: |
           $bun = Join-Path $env:USERPROFILE '.bun\bin\bun.exe'
-          & $bun test tests/services/smart-file-read/path-search.test.ts tests/services/agent-runner/detect.test.ts tests/services/integrations/spawn-contract-windows.test.ts tests/antigravity-cli-compat.test.ts --timeout 120000
+          & $bun test tests/services/smart-file-read/path-search.test.ts tests/services/smart-file-read/windows-shipped-grammars.test.ts tests/services/agent-runner/detect.test.ts tests/services/integrations/spawn-contract-windows.test.ts tests/antigravity-cli-compat.test.ts --timeout 120000
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $bun test tests/work-view/request-first.test.ts --test-name-pattern 'built request-progress skill'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $bun test tests/work-view/session-project-repository-changes.test.ts --test-name-pattern 'Windows path spellings'
 
       - name: Launcher and uninstall Windows behavior
         shell: pwsh
@@ -135,7 +137,7 @@ jobs:
         shell: pwsh
         run: |
           $bun = Join-Path $env:USERPROFILE '.bun\\bin\\bun.exe'
-          & $bun test tests/hooks/file-context.test.ts tests/cli/adapters/shell-tilde-context.test.ts tests/shared/windows-listen-socket.test.ts tests/npm-install-windows-timeout.test.ts tests/scripts/resolve-data-dir-parity.test.ts tests/services/history-import/workspace.test.ts tests/utils/project-filter.test.ts tests/services/server/exit-worker-process.test.ts tests/services/server/windows-hard-exit.test.ts tests/cli/claude-md-folder-matcher.test.ts --timeout 60000
+          & $bun test tests/hooks/file-context.test.ts tests/cli/adapters/shell-tilde-context.test.ts tests/shared/windows-listen-socket.test.ts tests/npm-install-windows-timeout.test.ts tests/scripts/resolve-data-dir-parity.test.ts tests/services/history-import/workspace.test.ts tests/utils/project-filter.test.ts tests/services/server/exit-worker-process.test.ts tests/services/server/windows-hard-exit.test.ts tests/cli/claude-md-folder-matcher.test.ts tests/cli/deliverables-capture.test.ts tests/cli/handlers/summarize-deliverables.test.ts --timeout 60000
 
       - name: Context reader responsiveness and packaging
         shell: pwsh

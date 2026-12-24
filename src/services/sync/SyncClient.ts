@@ -63,7 +63,8 @@ import { isLoopbackHostname } from '../../shared/worker-url.js';
 import { ResponseBodyTooLargeError } from '../../shared/capped-error-body.js';
 import type { SyncDownloadStatus } from '../../shared/viewer-sync-status.js';
 import type { SyncApply, SyncOp, UndecodableOp } from './SyncApply.js';
-import { SYNC_CAPABILITIES, SYNC_CAPABILITIES_HEADER } from './sync-capabilities.js';
+import { SYNC_CAPABILITIES, SYNC_CAPABILITIES_HEADER, TOP_OF_MIND_CATCH_UP_ONLY } from './sync-capabilities.js';
+import { TOP_OF_MIND_PROJECT } from '../work-view/top-of-mind-lists.mjs';
 import { readSyncErrorBody, readSyncJson } from './http-body.js';
 import {
   assertCanonicalDecimal,
@@ -137,6 +138,23 @@ export function decodeChanges(values: unknown[]): Array<SyncOp | UndecodableOp> 
       };
     }
   });
+}
+
+/**
+ * True for an op an `only=top-of-mind` page may carry: a work_state row under
+ * the top-of-mind project, a work_state tombstone (its payload is gone), or a
+ * change this build cannot decode (set aside like any other).
+ */
+function isTopOfMindCatchUpOp(op: SyncOp | UndecodableOp): boolean {
+  if ('undecodable' in op) return true;
+  if (op.kind !== 'work_state') return false;
+  if (op.deleted === true) return true;
+  try {
+    const payload = JSON.parse(op.body) as { project?: unknown } | null;
+    return payload !== null && typeof payload === 'object' && payload.project === TOP_OF_MIND_PROJECT;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -287,6 +305,11 @@ export interface SyncClientOptions {
   random?: () => number;
   /** After realtime-token answers 404 (no Realtime on the server), re-probe this often. Default 1h. */
   realtimeUnavailableRetryMs?: number;
+  /**
+   * The one-time top-of-mind catch-up waits this long after the first
+   * successful pull of the process (off the hot path). Default 15 s.
+   */
+  topOfMindCatchUpDelayMs?: number;
 }
 
 /** Replica-only workers have no active sessions, so their safety poll must still be prompt. */
@@ -335,6 +358,16 @@ export class SyncClient {
   private readonly onRealtimeCaughtUpChange: ((caughtUp: boolean) => void) | null;
   private readonly random: () => number;
   private readonly realtimeUnavailableRetryMs: number;
+  private readonly topOfMindCatchUpDelayMs: number;
+
+  /**
+   * The one-time top-of-mind catch-up, per process: `unchecked` until the
+   * first pull reads the marker, `pending` while this database still needs
+   * it, `done` once it finished or this process already tried (a failed or
+   * unsupported attempt waits for the next start).
+   */
+  private topOfMindCatchUp: 'unchecked' | 'pending' | 'done' = 'unchecked';
+  private topOfMindCatchUpTimer: ReturnType<typeof setTimeout> | null = null;
 
   private timer: ReturnType<typeof setTimeout> | null = null;
   /** Pending min-gap follow-up pull (page cap, unmet announced head, pre-join cycle). */
@@ -442,6 +475,7 @@ export class SyncClient {
     this.onRealtimeCaughtUpChange = options.onRealtimeCaughtUpChange ?? null;
     this.random = options.random ?? Math.random;
     this.realtimeUnavailableRetryMs = options.realtimeUnavailableRetryMs ?? 3_600_000;
+    this.topOfMindCatchUpDelayMs = options.topOfMindCatchUpDelayMs ?? 15_000;
   }
 
   /** Pure status evidence: never schedules work or changes the cursor. */
@@ -514,6 +548,10 @@ export class SyncClient {
     if (this.followUpPullTimer) {
       clearTimeout(this.followUpPullTimer);
       this.followUpPullTimer = null;
+    }
+    if (this.topOfMindCatchUpTimer) {
+      clearTimeout(this.topOfMindCatchUpTimer);
+      this.topOfMindCatchUpTimer = null;
     }
     this.setSocketLive(false);
     this.teardownSocket();
@@ -722,6 +760,9 @@ export class SyncClient {
     if (this.authPausedUntil > this.now()) return;
     this.pulling = true;
     this.lastAttemptAt = this.now();
+    // Before this cycle moves the cursor: a database still at cursor 0 gets
+    // every top-of-mind row from the main pull itself.
+    this.checkTopOfMindCatchUp();
     // Catch-up accounting: only a cycle that began after the current join
     // can prove the gap since the socket was down is closed.
     const liveGenerationAtStart = this.socketLive ? this.liveGeneration : null;
@@ -825,6 +866,112 @@ export class SyncClient {
       this.lastPullFinishedAt = this.now();
       this.httpCaughtUp = succeeded && reachedHead;
       this.settleRealtimeCatchUp(liveGenerationAtStart, succeeded, reachedHead, hitPageCap);
+      if (succeeded) this.scheduleTopOfMindCatchUp();
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // One-time top-of-mind catch-up (docs: the shared top-of-mind contract,
+  // "Older computers never see these rows")
+  //
+  // The hub holds top-of-mind rows back from a pull without the
+  // `top-of-mind-lists` capability, and the cursor moves past them. A
+  // database that pulled under an older build therefore lacks rows below its
+  // cursor. Once per database, after the first successful pull of a process
+  // and a short delay, page `only=top-of-mind` from 0 and apply those ops
+  // without moving the cursor. Pull-only: it never pushes and never blocks a
+  // prompt. An older hub (400/404, or a page that is not only top-of-mind
+  // ops) and any failure leave the marker unset: the next start tries again.
+  // -------------------------------------------------------------------------
+
+  private checkTopOfMindCatchUp(): void {
+    if (this.topOfMindCatchUp !== 'unchecked') return;
+    try {
+      if (this.apply.hasTopOfMindCatchUp()) {
+        this.topOfMindCatchUp = 'done';
+      } else if (this.apply.getCursor() === '0') {
+        // Nothing pulled yet: every pull from here carries the capability.
+        this.apply.markTopOfMindCatchUp();
+        this.topOfMindCatchUp = 'done';
+      } else {
+        this.topOfMindCatchUp = 'pending';
+      }
+    } catch (error) {
+      this.topOfMindCatchUp = 'done';
+      logger.debug('SYNC_CLIENT', 'Top-of-mind catch-up check failed; the next start retries', {},
+        error instanceof Error ? error : new Error(String(error)));
+    }
+  }
+
+  private scheduleTopOfMindCatchUp(): void {
+    if (this.stopped || this.topOfMindCatchUp !== 'pending' || this.topOfMindCatchUpTimer) return;
+    const timer = setTimeout(() => {
+      this.topOfMindCatchUpTimer = null;
+      void this.runTopOfMindCatchUp();
+    }, this.topOfMindCatchUpDelayMs);
+    (timer as unknown as { unref?: () => void }).unref?.();
+    this.topOfMindCatchUpTimer = timer;
+  }
+
+  /** Never throws. One attempt per process; the marker is set only when every page applied. */
+  private async runTopOfMindCatchUp(): Promise<void> {
+    if (this.stopped || this.topOfMindCatchUp !== 'pending') return;
+    if (this.authPausedUntil > this.now() || this.transientRetryAt > this.now()) {
+      // The pull lane is waiting out a failure; try after its next success.
+      return;
+    }
+    this.topOfMindCatchUp = 'done';
+    let since = '0';
+    let applied = 0;
+    let pages = 0;
+    try {
+      for (;;) {
+        if (this.stopped) return;
+        const res = await this.fetchImpl(
+          `${this.hubUrl}/v1/sync/changes?since=${since}&limit=${this.pageLimit}&only=${TOP_OF_MIND_CATCH_UP_ONLY}`,
+          {
+            method: 'GET',
+            redirect: 'error',
+            headers: this.hubHeaders(),
+            signal: AbortSignal.timeout(this.requestTimeoutMs),
+          },
+        );
+        if (res.status === 400 || res.status === 404) {
+          await readSyncErrorBody(res).catch(() => '');
+          logger.debug('SYNC_CLIENT', 'Sync hub has no top-of-mind catch-up yet; the next start asks again', { status: res.status });
+          return;
+        }
+        if (!res.ok) {
+          const body = await readSyncErrorBody(res).catch(() => '');
+          throw new SyncRequestError(res.status, 'sync hub top-of-mind catch-up', body);
+        }
+        const page = await readSyncJson<ChangesPage | null>(res);
+        if (!page || page.protocol_version !== 2 || !Array.isArray(page.ops) || typeof page.more !== 'boolean') {
+          throw new Error('sync hub top-of-mind catch-up: malformed /changes response');
+        }
+        const epoch = assertCanonicalDecimal(page.epoch);
+        if (this.stopped) return;
+        const ops = decodeChanges(page.ops);
+        if (!ops.every(isTopOfMindCatchUpOp)) {
+          // A hub that ignores `only` answers with the ordinary log.
+          logger.debug('SYNC_CLIENT', 'Sync hub ignored only=top-of-mind; the next start asks again');
+          return;
+        }
+        // Fails (nothing applied) when the hub's epoch is not the stored one:
+        // the main pull's reset re-pulls everything with the capability.
+        applied += this.apply.applyOps(ops, { epoch, keepCursor: true }).applied;
+        pages++;
+        if (!page.more) break;
+        if (ops.length === 0) throw new Error('sync hub top-of-mind catch-up: empty page with more=true');
+        since = ops[ops.length - 1].seq;
+      }
+      this.apply.markTopOfMindCatchUp();
+      logger.info('SYNC_CLIENT', 'Fetched the top-of-mind rows the sync hub held back from this computer', { pages, applied });
+    } catch (error) {
+      try {
+        logger.warn('SYNC_CLIENT', 'Top-of-mind catch-up failed; the next start retries', { pages, applied },
+          error instanceof Error ? error : new Error(String(error)));
+      } catch { /* never propagate */ }
     }
   }
 

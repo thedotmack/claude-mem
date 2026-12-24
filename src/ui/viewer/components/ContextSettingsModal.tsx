@@ -16,7 +16,7 @@ import { useObserverUsage } from '../hooks/useObserverUsage';
 import { useBackupStatus } from '../hooks/useBackupStatus';
 import { formatCount, formatShortTime } from '../utils/formatters';
 import { SETTINGS_SECTIONS, findSettingKeys, isHostedObserverReasoningSetting, numericSettingIssue, presetDiff, savedCount, settingOptionLabel, settingVisible, settingsFooterState, type PresetChange, type SettingsFooterState, type SettingsSection } from '../utils/settings-form';
-import { contextPreviewHash, settingsHash, timelineHash, type ViewRoute } from '../utils/memory-route';
+import { contextPreviewHash, repoIndexHash, settingsHash, timelineHash, type ViewRoute } from '../utils/memory-route';
 import { isPlainClick } from '../utils/links';
 import { isLoopbackHttpOrigin } from '../../../shared/viewer-url';
 
@@ -94,6 +94,7 @@ export const SECTION_SUBGROUPS: Partial<Record<SettingsSection, readonly Setting
         'CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED',
         'CLAUDE_MEM_CONTEXT_SHOW_TERMINAL_OUTPUT',
         'CLAUDE_MEM_WELCOME_HINT_ENABLED',
+        'CLAUDE_MEM_TOP_OF_MIND',
       ],
     },
   ],
@@ -611,6 +612,17 @@ export function SettingsPage({
                 {t('Open preview')}<ArrowRightIcon size={18} />
               </a>
             </section>
+            {typeof window !== 'undefined' && isLoopbackHttpOrigin(window.location) && (
+              <section className="settings-preview-link" aria-labelledby={`${idPrefix}-repo-index`}>
+                <h2 className="settings-preview-link-title" id={`${idPrefix}-repo-index`}>{t('Repository index')}</h2>
+                <p className="visually-hidden" id={`${idPrefix}-repo-index-text`}>
+                  {t('Manage enrolled repositories, reviewed checkout decisions, and local recall preview.')}
+                </p>
+                <a className="mem-textbtn" href={repoIndexHash()} aria-describedby={`${idPrefix}-repo-index-text`}>
+                  {t('Open repository index')}<ArrowRightIcon size={18} />
+                </a>
+              </section>
+            )}
           </div>
 
           {activeSection === 'appearance' ? <div className="settings-column">

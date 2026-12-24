@@ -42,6 +42,28 @@ describe('openai-compat-failover', () => {
     }
   });
 
+  it('needs a fallback key for a public name that only starts like a private address', () => {
+    const base = SettingsDefaultsManager.getAllDefaults();
+    const flatFallback = (baseUrl: string) => resolveOpenAICompatFallbackConfig({
+      ...base,
+      CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_BASE_URL: baseUrl,
+      CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODEL: 'iceman',
+    });
+    const profileFallback = (baseUrl: string) => resolveOpenAICompatFallbackConfig({
+      ...base,
+      CLAUDE_MEM_OPENAI_COMPAT_PROFILES: JSON.stringify({ spare: { baseUrl, model: 'iceman' } }),
+      CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE: 'spare',
+    });
+    for (const resolveFallback of [flatFallback, profileFallback]) {
+      for (const host of ['10.example.com', '192.168.example.com', '172.16.example.com', '10.0.0.5.example.com']) {
+        expect(resolveFallback(`https://${host}/v1`)).toBeNull();
+      }
+      for (const host of ['10.0.0.5', '192.168.1.10', '172.31.255.1', 'gpu-box.local', 'ollama', 'host.docker.internal', '100.101.102.103']) {
+        expect(resolveFallback(`http://${host}:8000/v1`)).toMatchObject({ requiresApiKey: false, model: 'iceman' });
+      }
+    }
+  });
+
   it('isolates cooldownTargetKey by keyPoolId and caps targetCooldowns at 64 entries (FIFO)', () => {
     armFailoverTargetCooldown('https://ep.example/v1/chat/completions', 'beam', 'primary-pool', 60_000, 'rate_limit', 1_000);
     expect(isFailoverTargetCoolingDown('https://ep.example/v1/chat/completions', 'beam', 'primary-pool', 2_000)).toBe(true);

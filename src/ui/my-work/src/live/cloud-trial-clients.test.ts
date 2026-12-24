@@ -11,6 +11,8 @@ test('each card copies a task first and gives a usable, credential-free setup pa
     for (const task of [TRIAL_CONNECT_TASK, ...TRIAL_GUIDE_STEPS.map(step => step.prompt)]) {
       const prompt = clientHandoffPrompt(client, task, english)
       assert.ok(prompt.startsWith(task))
+      assert.match(prompt, /search Claude-Mem first before searching files, code, apps, the web or other memory.*index.*timeline.*selected records/)
+      assert.equal(prompt.split('search Claude-Mem first').length - 1, 1)
       assert.ok(prompt.includes(CMEM_MCP_URL))
       assert.ok(prompt.includes('Wait for me to authorize'))
       assert.doesNotMatch(prompt, /\{(?:command|login|setup|url|settings)\}|Bearer |cm_pro_/)

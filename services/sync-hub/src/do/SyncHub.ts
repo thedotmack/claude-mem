@@ -53,6 +53,53 @@ export const AUTH_EXPIRED_CLOSE_CODE = 4401;
 export const SOCKET_AUTH_DEADLINE_HEADER = "X-Sync-Auth-Expires-At";
 const encoder = new TextEncoder();
 
+/**
+ * Top of mind (docs: the shared top-of-mind contract, "Older computers never
+ * see these rows"): work_state rows under this project are system lists that
+ * released clients before `top-of-mind-lists` would show as to-dos.
+ * Same holdback as services/sync-api and cmem.ai.
+ */
+export const TOP_OF_MIND_PROJECT = "__top_of_mind__";
+/** X-Sync-Capabilities value of a client that keeps top-of-mind rows out of its lists. */
+export const TOP_OF_MIND_LISTS_CAPABILITY = "top-of-mind-lists";
+/** `only=` value: return just the ops the holdback hides. */
+export const TOP_OF_MIND_ONLY = "top-of-mind";
+/** `held_back` of the stand-in change sent in place of a held-back op. */
+export const TOP_OF_MIND_HELD_BACK = "top-of-mind";
+
+/**
+ * How a pull treats top-of-mind ops: `include` (the client understands them),
+ * `hold` (a stand-in keeps each one's seq: from v17.17.0 a client refuses a
+ * page with a gap, and an older one sets the undecodable stand-in aside), or
+ * `only` (the one-time catch-up: just those ops, in seq order).
+ */
+export type TopOfMindPull = "include" | "hold" | "only";
+
+/** True when a comma-separated X-Sync-Capabilities value names `top-of-mind-lists`. */
+export function hasTopOfMindListsCapability(header: string | null): boolean {
+	return (header ?? "").split(",").some((value) => value.trim() === TOP_OF_MIND_LISTS_CAPABILITY);
+}
+
+/** The parts of a stored canonical body the top-of-mind holdback reads. */
+function parseOpBody(body: string): { kind?: unknown; deleted?: unknown; id?: unknown; payload?: { project?: unknown } | null } | null {
+	try {
+		const parsed = JSON.parse(body) as unknown;
+		return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as never : null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * A stored op body that may be top of mind: a work_state row under that
+ * project, or a work_state tombstone (its payload is gone, so the project is
+ * not in the body). The socket fan-out sends only an `advance` for these.
+ */
+export function mayBeTopOfMindOpBody(body: string): boolean {
+	const parsed = parseOpBody(body);
+	return parsed?.kind === "work_state" && (parsed.deleted === true || parsed.payload?.project === TOP_OF_MIND_PROJECT);
+}
+
 export type PushOp = CanonicalWireOp;
 
 export interface AckedOp {
@@ -81,6 +128,8 @@ export interface ChangeOp {
 	body: string;
 	operation_sha256: string;
 	server_ts: string;
+	/** Only on the stand-in for a held-back top-of-mind op (TOP_OF_MIND_HELD_BACK). */
+	held_back?: string;
 }
 
 export interface ChangesResult {
@@ -204,6 +253,20 @@ function toChange(row: {
 	};
 }
 
+/** The stand-in for a held-back op: its seq, and nothing a client can decode. */
+function heldBack(row: { seq: string; server_ts: string }): ChangeOp {
+	return { seq: String(row.seq), body: "", operation_sha256: "", server_ts: String(row.server_ts), held_back: TOP_OF_MIND_HELD_BACK };
+}
+
+/** A type, not an interface: `sql.exec<T>` needs the implicit index signature. */
+type PageRow = {
+	rowid: number;
+	seq: string;
+	body: string;
+	operation_sha256: string;
+	server_ts: string;
+};
+
 /**
  * Hibernation-safe per-socket state. `auth_expires_at_ms` is the expiry of the
  * cached verdict that authorized the upgrade; a socket past it may no longer
@@ -265,6 +328,11 @@ export class SyncHub extends DurableObject<Env> {
 			);
 			CREATE UNIQUE INDEX IF NOT EXISTS canonical_ops_entity_rev
 				ON canonical_ops(entity_id, entity_rev);
+			-- Top-of-mind catch-up (only=top-of-mind) reads work_state rows in
+			-- rowid order without scanning observations and prompts. Partial, so
+			-- only work_state inserts write an index row.
+			CREATE INDEX IF NOT EXISTS canonical_ops_work_state
+				ON canonical_ops(kind) WHERE kind = 'work_state';
 			CREATE TABLE IF NOT EXISTS entity_heads (
 				entity_id           TEXT PRIMARY KEY,
 				kind                TEXT NOT NULL,
@@ -414,7 +482,13 @@ export class SyncHub extends DurableObject<Env> {
 					after,
 				).toArray();
 				frame = JSON.stringify({ type: "op", epoch, ops: rows.map(toChange) });
-				if (encoder.encode(frame).length > ADVANCE_MAX_FRAME_BYTES) {
+				// Socket clients don't say what they understand, so a batch that
+				// may carry a top-of-mind row goes out as `advance` only: the pull
+				// holds the row back from a client without top-of-mind-lists.
+				if (
+					rows.some((row) => mayBeTopOfMindOpBody(row.body))
+					|| encoder.encode(frame).length > ADVANCE_MAX_FRAME_BYTES
+				) {
 					frame = JSON.stringify({ type: "advance", epoch, head_seq: head });
 				}
 			}
@@ -567,12 +641,14 @@ export class SyncHub extends DurableObject<Env> {
 		limit = MAX_PAGE,
 		deviceName: string | null = null,
 		now = Date.now(),
+		topOfMind: TopOfMindPull = "include",
 	): ChangesOutcome {
 		if (typeof deviceId !== "string" || deviceId.length === 0) throw invalid("deviceId must be non-empty");
 		const since = assertCanonicalDecimal(sinceSeq);
 		const lim = Number.isFinite(limit) ? Math.min(MAX_PAGE, Math.max(1, Math.floor(limit))) : MAX_PAGE;
 		const head = this.headSeq();
-		const acknowledged = decimalMin(since, head);
+		// The catch-up reads below the device's cursor and never acknowledges anything.
+		const acknowledged = topOfMind === "only" ? "0" : decimalMin(since, head);
 		const sql = this.ctx.storage.sql;
 		try {
 			this.ctx.storage.transactionSync(() => {
@@ -583,13 +659,18 @@ export class SyncHub extends DurableObject<Env> {
 			throw error;
 		}
 		const after = this.rowidAfterCursor(since);
-		const rows = sql.exec<{
-			rowid: number;
-			seq: string;
-			body: string;
-			operation_sha256: string;
-			server_ts: string;
-		}>(
+		if (topOfMind === "only") {
+			const found = this.selectTopOfMindRows(after, lim + 1);
+			const more = found.length > lim;
+			return {
+				protocol_version: 2,
+				epoch: this.meta("epoch"),
+				ops: (more ? found.slice(0, lim) : found).map(toChange),
+				head_seq: head,
+				more,
+			};
+		}
+		const rows = sql.exec<PageRow>(
 			`SELECT rowid, seq, body, operation_sha256, server_ts
 			 FROM canonical_ops
 			 WHERE rowid > ?
@@ -597,7 +678,9 @@ export class SyncHub extends DurableObject<Env> {
 			after,
 			lim,
 		).toArray();
-		const ops = rows.map(toChange);
+		// Same seqs, head and `more` either way, so the cursor moves as usual.
+		const held = topOfMind === "hold" ? this.topOfMindSeqs(rows) : new Set<string>();
+		const ops = rows.map((row) => held.has(String(row.seq)) ? heldBack(row) : toChange(row));
 		const lastRowid = rows.length > 0 ? Number(rows[rows.length - 1].rowid) : after;
 		const more = sql.exec<{ n: number }>(
 			`SELECT EXISTS(SELECT 1 FROM canonical_ops WHERE rowid > ?) AS n`,
@@ -610,6 +693,71 @@ export class SyncHub extends DurableObject<Env> {
 			head_seq: head,
 			more,
 		};
+	}
+
+	/**
+	 * The one-time catch-up page: top-of-mind rows after `after`, in seq order.
+	 * A work_state row under the top-of-mind project, or a work_state tombstone
+	 * of an entity that was one. The outer read walks the partial
+	 * canonical_ops_work_state index (kind, rowid); `+p.kind` keeps the
+	 * tombstone check on the entity_id index.
+	 */
+	private selectTopOfMindRows(after: number, limit: number): PageRow[] {
+		return this.ctx.storage.sql.exec<PageRow>(
+			`SELECT o.rowid AS rowid, o.seq AS seq, o.body AS body,
+			        o.operation_sha256 AS operation_sha256, o.server_ts AS server_ts
+			 FROM canonical_ops AS o
+			 WHERE o.rowid > ?
+			   AND o.kind = 'work_state'
+			   AND (
+			     (o.deleted = 0 AND json_extract(o.body, '$.payload.project') = ?)
+			     OR (o.deleted = 1 AND EXISTS (
+			       SELECT 1 FROM canonical_ops AS p
+			       WHERE p.entity_id = o.entity_id AND p.deleted = 0
+			         AND +p.kind = 'work_state' AND json_extract(p.body, '$.payload.project') = ?
+			     ))
+			   )
+			 ORDER BY o.rowid LIMIT ?`,
+			after,
+			TOP_OF_MIND_PROJECT,
+			TOP_OF_MIND_PROJECT,
+			limit,
+		).toArray();
+	}
+
+	/**
+	 * Seqs of the page rows the holdback replaces: work_state rows under the
+	 * top-of-mind project, and work_state tombstones of entities that were.
+	 * The tombstone lookup runs only for a page that has work_state tombstones.
+	 */
+	private topOfMindSeqs(rows: PageRow[]): Set<string> {
+		const flagged = rows.map((row) => ({ row, body: parseOpBody(row.body) }));
+		const tombstones = [...new Set(flagged
+			.filter(({ body }) => body?.kind === "work_state" && body.deleted === true && typeof body.id === "string")
+			.map(({ body }) => body!.id as string))];
+		const topOfMindEntities = new Set<string>();
+		if (tombstones.length > 0) {
+			// One bound array, not one parameter per id (SQLite in a Durable
+			// Object takes at most 100 bound parameters). `+kind` keeps the
+			// lookup on the entity_id index.
+			const found = this.ctx.storage.sql.exec<{ entity_id: string }>(
+				`SELECT DISTINCT entity_id FROM canonical_ops
+				 WHERE entity_id IN (SELECT value FROM json_each(?)) AND deleted = 0
+				   AND +kind = 'work_state' AND json_extract(body, '$.payload.project') = ?`,
+				JSON.stringify(tombstones),
+				TOP_OF_MIND_PROJECT,
+			).toArray();
+			for (const { entity_id } of found) topOfMindEntities.add(String(entity_id));
+		}
+		const seqs = new Set<string>();
+		for (const { row, body } of flagged) {
+			if (body?.kind !== "work_state") continue;
+			const topOfMind = body.deleted === true
+				? typeof body.id === "string" && topOfMindEntities.has(body.id)
+				: body.payload?.project === TOP_OF_MIND_PROJECT;
+			if (topOfMind) seqs.add(String(row.seq));
+		}
+		return seqs;
 	}
 
 	getStatus(deviceId: string | null = null, deviceName: string | null = null): StatusOutcome {

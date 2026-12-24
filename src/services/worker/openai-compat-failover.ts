@@ -4,6 +4,7 @@ import { createHash } from 'crypto';
 import type { SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
 import { keysForEndpoint } from '../../shared/cmem-gateway.js';
 import { resolveOpenAICompatPreset, type OpenAICompatPreset } from '../../shared/openai-compat-presets.js';
+import { isLocalEndpointUrl } from '../../shared/local-endpoint-url.js';
 import { configuredOpenAICompatKeyPool } from '../../shared/openai-compat-key-pool.js';
 import {
   describeProfileKeySelectionProblem,
@@ -67,24 +68,6 @@ export function cooldownTargetKey(apiUrl: string, model: string, keyPoolId: stri
 
 function endpointPoolKey(apiUrl: string, keyPoolId: string): string {
   return `${normalizeEndpointForScope(apiUrl)}\n${keyPoolId}`;
-}
-
-function isLocalFallbackUrl(rawUrl: string): boolean {
-  try {
-    const host = new URL(rawUrl).hostname.toLowerCase();
-    if (host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]') return true;
-    if (host.endsWith('.local')) return true;
-    if (/^10\./.test(host) || /^192\.168\./.test(host)) return true;
-    const m = /^172\.(\d+)\./.exec(host);
-    if (m) {
-      const second = Number(m[1]);
-      if (second >= 16 && second <= 31) return true;
-    }
-    return false;
-  } catch (err) {
-    logger.debug('SDK', 'Failed to parse fallback endpoint URL', {}, err as Error);
-    return false;
-  }
 }
 
 function parseKeyList(single: string | undefined, multi: string | undefined): string[] {
@@ -206,7 +189,7 @@ export function resolveOpenAICompatFallbackConfig(
     const model = profile.model || preset.defaultModel;
     if (!model) return null;
 
-    const requiresApiKey = profile.baseUrl ? !isLocalFallbackUrl(apiUrl) : preset.requiresApiKey;
+    const requiresApiKey = profile.baseUrl ? !isLocalEndpointUrl(apiUrl) : preset.requiresApiKey;
     const pool = configuredOpenAICompatKeyPool(settings);
     // A fallback profile receives only the pool positions it names. Unlike a
     // primary profile it never takes a one-key pool by default: that key belongs
@@ -280,7 +263,7 @@ export function resolveOpenAICompatFallbackConfig(
   const model = modelSetting || preset.defaultModel;
   if (!model) return null;
 
-  const requiresApiKey = !isLocalFallbackUrl(apiUrl);
+  const requiresApiKey = !isLocalEndpointUrl(apiUrl);
   const rawKeys = parseKeyList(keySetting, keysSetting);
   const filteredKeys = keysForEndpoint(apiUrl, rawKeys);
   if (requiresApiKey && filteredKeys.length === 0) {

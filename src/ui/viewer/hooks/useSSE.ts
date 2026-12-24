@@ -82,7 +82,7 @@ export function useSSE(handlers: StreamHandlers) {
     const version = nextLiveVersionRef.current;
     const timeout = setTimeout(() => controller.abort(), 10_000);
     try {
-      const response = await fetch('/api/projects', { cache: 'no-store', signal: controller.signal });
+      const response = await fetch('/api/projects?foldMerged=true', { cache: 'no-store', signal: controller.signal });
       if (!response.ok) return;
       const data = await response.json();
       if (!mountedRef.current || controller.signal.aborted || projectRequestRef.current !== controller || !Array.isArray(data.projects)) return;

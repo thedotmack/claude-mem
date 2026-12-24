@@ -1,6 +1,7 @@
 import { closeSync, existsSync, fstatSync, openSync, readSync, statSync } from 'fs';
 import path from 'path';
 import { logger } from './logger.js';
+import { parseJsonWithBom } from '../shared/atomic-json.js';
 import { isValidModeId } from '../services/domain/mode-validation.js';
 import { markerWalkStops, realpathOrSelf } from './project-name.js';
 
@@ -48,7 +49,7 @@ function readModeFrom(file: string): string | undefined {
     }
     // An empty file is a project-root marker, not a mode choice (#3194).
     if (!text.trim()) return undefined;
-    const parsed: unknown = JSON.parse(text);
+    const parsed = parseJsonWithBom<unknown>(text);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       logger.warn('PROJECT_MODE', `Ignoring ${file}: not a JSON object`);
       return undefined;

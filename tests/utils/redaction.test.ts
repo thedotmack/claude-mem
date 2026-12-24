@@ -1,5 +1,5 @@
 import { describe, it, expect, spyOn } from 'bun:test';
-import { redactSensitive, redactJsonStrings, loadRedactionConfig, hasRedactionMarker, _resetRedactionConfigCache, BUILTIN_REDACTION_PATTERNS, GENERIC_REDACTION_PATTERNS } from '../../src/utils/redaction.js';
+import { redactSensitive, redactJsonStrings, loadRedactionConfig, hasRedactionMarker, isCredentialReaderCommand, redactCredentialReaderResponse, CREDENTIAL_READER_MARKER, _resetRedactionConfigCache, BUILTIN_REDACTION_PATTERNS, GENERIC_REDACTION_PATTERNS } from '../../src/utils/redaction.js';
 import { logger } from '../../src/utils/logger.js';
 
 describe('redactSensitive', () => {
@@ -623,10 +623,23 @@ text after`;
 
     // JSON-escaped, as the worker scans JSON.stringify(toolInput).
     expect(redactSensitive(JSON.stringify(stsJson), cfg).counts.aws_session_token).toBe(1);
+    for (const separator of ['\n', '\t', '\r\n']) {
+      const credsOutput = `[default]${separator}aws_session_token = ${token}\n`;
+      const credsResult = redactSensitive(JSON.stringify({ stdout: credsOutput }), cfg);
+      expect(credsResult.counts.aws_session_token).toBe(1);
+      expect(credsResult.redacted).not.toContain(token);
+      expect(JSON.parse(credsResult.redacted).stdout).toBe(`[default]${separator}aws_session_token = ${marker}\n`);
 
-    // Short placeholders and unanchored base64 stay as written.
+      const namedOutput = `env${separator}SessionToken: ${token}\n`;
+      const namedResult = redactSensitive(JSON.stringify({ stdout: namedOutput }), cfg);
+      expect(namedResult.counts.aws_session_token).toBe(1);
+      expect(JSON.parse(namedResult.redacted).stdout).toBe(`env${separator}SessionToken: ${marker}\n`);
+    }
+
+    // Short placeholders, unanchored base64, and word-internal lookalikes stay as written.
     expect(redactSensitive('AWS_SESSION_TOKEN=changeme', cfg).counts.aws_session_token).toBeUndefined();
     expect(redactSensitive(`random ${token} here`, cfg).counts.aws_session_token).toBeUndefined();
+    expect(redactSensitive(JSON.stringify({ stdout: `myaws_session_token = ${token}` }), cfg).counts.aws_session_token).toBeUndefined();
   });
 
   describe('AWS session token in structured payloads (generic patterns off)', () => {
@@ -727,6 +740,29 @@ describe('redactSensitive generic built-in patterns', () => {
     const result = redactSensitive(input, cfg);
     expect(result.counts.bearer_token).toBe(1);
     expect(result.redacted).not.toContain(secret);
+  });
+
+  it('bearer_token and basic_auth redact Authorization headers right after escaped whitespace in JSON tool output', () => {
+    for (const separator of ['\n', '\t', '\r\n']) {
+      const bearerRaw = `GET /api HTTP/1.1${separator}Authorization: Bearer abc12345defghi\n`;
+      const bearerResult = redactSensitive(JSON.stringify({ stdout: bearerRaw }), cfg);
+      expect(bearerResult.counts.bearer_token).toBe(1);
+      expect(bearerResult.redacted).not.toContain('abc12345defghi');
+      expect(JSON.parse(bearerResult.redacted).stdout).toBe(
+        `GET /api HTTP/1.1${separator}Authorization: Bearer <redacted type='bearer_token'/>\n`,
+      );
+
+      const basicRaw = `GET /api HTTP/1.1${separator}Authorization: Basic dXNlcjpodW50ZXIy\n`;
+      const basicResult = redactSensitive(JSON.stringify({ stdout: basicRaw }), cfg);
+      expect(basicResult.counts.basic_auth).toBe(1);
+      expect(basicResult.redacted).not.toContain('dXNlcjpodW50ZXIy');
+      expect(JSON.parse(basicResult.redacted).stdout).toBe(
+        `GET /api HTTP/1.1${separator}Authorization: Basic <redacted type='basic_auth'/>\n`,
+      );
+    }
+
+    expect(redactSensitive(JSON.stringify({ stdout: 'myAuthorization: Bearer abc12345defghi' }), cfg).counts).toEqual({});
+    expect(redactSensitive(JSON.stringify({ stdout: 'myAuthorization: Basic dXNlcjpodW50ZXIy' }), cfg).counts).toEqual({});
   });
 
   it.each([
@@ -1376,5 +1412,80 @@ describe('prefilter parity with unconditional pattern execution', () => {
       expect(actual.counts).toEqual(expected.counts);
       expect(actual.counts[sample.name]).toBeGreaterThan(0);
     }
+  });
+});
+
+describe('credential-reader commands', () => {
+  const readers = [
+    'security find-generic-password -s my-service -w',
+    'security find-internet-password -a me -s example.com -g',
+    'gh auth token',
+    'cd repo && gh auth token | pbcopy',
+    'aws secretsmanager get-secret-value --secret-id prod/db',
+    'aws --profile dev secretsmanager get-secret-value --secret-id x',
+    'aws ssm get-parameter --name /prod/key --with-decryption',
+    'aws ssm get-parameters-by-path --path /prod --recursive --with-decryption',
+    'op read op://vault/item/password',
+    'vault read secret/data/app',
+    'vault kv get -field=token secret/app',
+    'kubectl get secret db-creds -o jsonpath={.data.password}',
+    'kubectl -n prod get secrets -o yaml',
+    '/usr/bin/security find-generic-password -s x -w',
+    'pass show email/work',
+    'gh.exe auth token',
+    'GH.EXE Auth Token',
+    '& "C:\\Program Files\\GitHub CLI\\gh.exe" auth token',
+    'op --account work read op://vault/item/password',
+    'op --account "My Team; EU" read op://vault/item/password',
+    `op --account 'My Team' read op://vault/item/password`,
+    'sh -c "gh auth token"',
+    'op --debug read op://vault/item/password',
+    'vault -address=https://vault.example.com kv get secret/app',
+    'security -q find-generic-password -s x -w',
+    'aws secretsmanager \\\n  get-secret-value --secret-id prod/db',
+    'aws ssm get-parameter --name /prod/key `\r\n  --with-decryption',
+    'kubectl get secret/db-creds -o yaml',
+    'kubectl get pods,secrets -o yaml',
+  ];
+  const ordinary = [
+    'ls -la',
+    'git status',
+    'security find-generic-password -s my-service',
+    'gh auth status',
+    'gh pr list',
+    'aws ssm get-parameter --name /prod/key',
+    'aws s3 ls',
+    'op item list',
+    'op --version; read answer',
+    'op item list | read answer',
+    'kubectl get pods -n prod',
+    'kubectl describe secret db-creds',
+    'kubectl get pods -n secret-store',
+    'bypass show me',
+    'vault status',
+  ];
+
+  it.each(readers)('matches %s', (command) => {
+    expect(isCredentialReaderCommand(command)).toBe(true);
+  });
+
+  it.each(ordinary)('leaves %s alone', (command) => {
+    expect(isCredentialReaderCommand(command)).toBe(false);
+  });
+
+  it('returns the marker only while redaction is on and the built-in is not disabled', () => {
+    expect(redactCredentialReaderResponse('gh auth token', { enabled: true })).toBe(CREDENTIAL_READER_MARKER);
+    expect(redactCredentialReaderResponse('gh auth token', { enabled: false })).toBeNull();
+    expect(redactCredentialReaderResponse('gh auth token', { enabled: true, disabledBuiltinPatterns: ['credential_reader_output'] })).toBeNull();
+    expect(redactCredentialReaderResponse('git status', { enabled: true })).toBeNull();
+  });
+
+  it('stays fast on a long chained command line', () => {
+    const start = performance.now();
+    isCredentialReaderCommand(`kubectl ${'x '.repeat(5000)}`);
+    isCredentialReaderCommand('kubectl get '.repeat(1000));
+    isCredentialReaderCommand(`op ${'-a x '.repeat(20000)}`);
+    isCredentialReaderCommand('op -a '.repeat(20000));
+    expect(performance.now() - start).toBeLessThan(200);
   });
 });

@@ -238,6 +238,7 @@ import { DataRoutes } from './worker/http/routes/DataRoutes.js';
 import { MediaRoutes } from './worker/http/routes/MediaRoutes.js';
 import { AdvisorRoutes } from './worker/http/routes/AdvisorRoutes.js';
 import { WorkStateRoutes } from './worker/http/routes/WorkStateRoutes.js';
+import { TopOfMindRoutes } from './worker/http/routes/TopOfMindRoutes.js';
 import { SearchRoutes } from './worker/http/routes/SearchRoutes.js';
 import { HarnessCaptureRoutes } from './worker/http/routes/HarnessCaptureRoutes.js';
 import { ObserverUsageRoutes } from './worker/http/routes/ObserverUsageRoutes.js';
@@ -262,6 +263,7 @@ import { TeamBrainRoutes } from './worker/http/routes/TeamBrainRoutes.js';
 import { TeamSharingRoutes } from './worker/http/routes/TeamSharingRoutes.js';
 import { readLocalTeamWork } from './teambrain/connected-apps.js';
 import { BackupRoutes } from './worker/http/routes/BackupRoutes.js';
+import { RepoIndexRoutes } from './worker/http/routes/RepoIndexRoutes.js';
 import { applyPendingRestore } from './backup/restore-swap.js';
 import { restoreCatchUpScope } from './sync/restore-catch-up.js';
 
@@ -1159,6 +1161,7 @@ export class WorkerService implements WorkerRef {
     ));
     this.server.registerRoutes(new AdvisorRoutes(this.dbManager));
     this.server.registerRoutes(new WorkStateRoutes(this.dbManager));
+    this.server.registerRoutes(new TopOfMindRoutes(this.dbManager));
     this.server.registerRoutes(new SettingsRoutes(this.settingsManager, () => this.bootSettings, publicViewerUrl));
     this.server.registerRoutes(new ObserverUsageRoutes(this.dbManager));
     this.server.registerRoutes(new HarnessCaptureRoutes(this.dbManager, this.sessionManager));
@@ -1664,6 +1667,9 @@ export class WorkerService implements WorkerRef {
       // disabled, and list/restore work against snapshots already on disk.
       this.server.registerRoutes(new BackupRoutes(this.dbManager));
       logger.info('WORKER', 'BackupRoutes registered');
+
+      this.server.registerRoutes(new RepoIndexRoutes({ dbManager: this.dbManager }));
+      logger.info('WORKER', 'RepoIndexRoutes registered');
 
       // Install the terminal 404 and error handlers after the last route.
       // Without them the worker keeps Express's default handler, which answers a

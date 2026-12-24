@@ -59,7 +59,7 @@
     <img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="License">
   </a>
   <a href="package.json">
-    <img src="https://img.shields.io/badge/version-17.18.1-green.svg" alt="Version">
+    <img src="https://img.shields.io/badge/version-17.20.1-green.svg" alt="Version">
   </a>
   <a href="package.json">
     <img src="https://img.shields.io/badge/node-%5E20.19%20%7C%7C%20%3E%3D22.12-brightgreen.svg" alt="Node">
@@ -114,6 +114,7 @@
 
 <p align="center">
   <a href="#quick-start">Quick Start</a> •
+  <a href="#works-everywhere">Works Everywhere</a> •
   <a href="#what-you-get">What You Get</a> •
   <a href="#how-it-works">How It Works</a> •
   <a href="#mcp-search-tools">Search Tools</a> •
@@ -224,6 +225,84 @@ curl -fsSL https://install.cmem.ai/openclaw.sh | bash
 
 The installer handles dependencies, plugin setup, AI provider configuration, worker startup, and optional real-time observation feeds to Telegram, Discord, Slack, and more. See the [OpenClaw Integration Guide](https://docs.claude-mem.ai/openclaw-integration) for details.
 
+##### OpenClaw Plugin (Claude-Mem Lite)
+
+Want lightweight, ordered decision recall in OpenClaw with **zero runtime dependencies, zero extra local servers, and zero install scripts**? Install [Claude-Mem Lite](packages/openclaw-claude-mem-lite/README.md) alongside OpenClaw's built-in Memory Core (`plugins.slots.memory` stays unchanged):
+
+```bash
+openclaw plugins install @claude-mem/claude-mem-lite --accept-capabilities
+openclaw gateway restart
+```
+
+- **Zero-setup `"current"` default alongside Memory Core:** Starts disabled (`enabledByDefault: false`), requires explicit `--accept-capabilities` (`conversationAccess: ["read"]`, `tools: ["claude_mem_decisions"]`), and leaves Memory Core in place for file/markdown indexing. Uses a built-in zero-dependency lexical pre-gate with `localBge: false` so no separate embedding server is needed.
+- **Inspect, forget, export & optional full Claude-Mem sync:** Includes the `claude_mem_decisions` tool (`list`, `history`, `forget`, Markdown `export`) plus opt-in `"claudeMemSync": true` to forward verified decisions over loopback to a local Claude-Mem worker (`/api/memory/save`).
+- **Verified results (`v0.20.0`, zero-setup default `localBge: false`):** On a 90-task (372-turn) real-repo evaluation across 3 pinned repositories (Nemotron 4B, empty start, zero BGE server), default `"current"` passed **88.9% (`80/90`)** vs Memory Core 3-note **51.1% (`46/90`)** (`+37.8 pp`, *p* < `1e-7`), **86.1% (`62/72`)** vs **48.6% (`35/72`)** on changed/reversed/earlier decisions, with **0.0% (`0/246`)** non-decision false writes and **0 (`0/24`)** secret/restricted writes. Also passed **11/11** live OpenClaw `2026.12.16` Gateway E2E checks (including cross-session recall, live `claude_mem_decisions`, live `claudeMemSync`, and incognito/reset/project/credential isolation). *(Evaluation scope: tasks were programmatically generated around real repo symbols; optional `localBge: true` remains available for an extra boost on unusual unseen phrasings.)*
+
+See [packages/openclaw-claude-mem-lite/README.md](packages/openclaw-claude-mem-lite/README.md) for controls, privacy guarantees, and honest limits.
+
+---
+
+## Works Everywhere
+
+Coming from another agent, workflow tool, or SDK? Every integration below talks to the same [Claude-Mem](https://github.com/thedotmack/claude-mem) memory — either locally on your machine via the worker (`npx claude-mem install`) or hosted at `https://cmem.ai/api/mcp`.
+
+### Connect any MCP client
+
+- **Local stdio (no cloud account or API key):** run `npx claude-mem install` once, then add this server to any MCP client:
+
+```json
+{
+  "mcpServers": {
+    "claude-mem": {
+      "command": "npx",
+      "args": ["-y", "claude-mem", "mcp"]
+    }
+  }
+}
+```
+
+- **Hosted Streamable HTTP:** point any remote-capable MCP client at `https://cmem.ai/api/mcp`. OAuth-capable clients authenticate interactively via OAuth 2.1 PKCE with Dynamic Client Registration (discovered from `https://cmem.ai/.well-known/oauth-protected-resource`); clients configured with static headers (such as the [Grok Bot](docs/public/grok-bot/index.mdx) and Cursor plugins) send `Authorization: Bearer ${CLAUDE_MEM_MCP_TOKEN}`.
+
+### Built-in & community integrations
+
+| Platform | How to connect | Package / Link |
+| --- | --- | --- |
+| **Dify** | Install `ajsai47/claude-mem` from the Official Plugin Marketplace (connects to `https://cmem.ai/api/mcp` via OAuth 2.1) | [Dify Marketplace](https://marketplace.dify.ai/plugin/ajsai47/claude-mem) |
+| **TanStack AI** | Official memory adapter guide (local stdio or `https://cmem.ai/api/mcp`) | [TanStack AI Docs](https://tanstack.com/ai/latest/docs/community-adapters/claude-mem) · [`@ajsai47/tanstack-ai-claude-mem`](https://github.com/ajsai47/tanstack-ai-claude-mem) |
+| **DeepChat** | Enable the built-in `claude-mem` MCP preset in MCP Settings after `npx claude-mem install` | [DeepChat](https://github.com/ThinkInAIXYZ/deepchat) ([preset PR](https://github.com/ThinkInAIXYZ/deepchat/pull/2761)) |
+| **MCPHub** | Add `claude-mem` from the built-in MCP Market (local stdio or hosted HTTP) | [MCPHub](https://github.com/samanhappy/mcphub) ([market PR](https://github.com/samanhappy/mcphub/pull/1949)) |
+| **Vercel AI SDK** | Community memory adapter for `generateText`, `streamText`, and `ToolLoopAgent` via `@ai-sdk/mcp` | [`@ajsai47/claude-mem-ai-sdk`](https://github.com/ajsai47/claude-mem-ai-sdk) |
+| **n8n** | Community node (**Settings → Community Nodes** → `n8n-nodes-claude-mem`, points at your local worker) | [`n8n-nodes-claude-mem`](https://github.com/ajsai47/n8n-nodes-claude-mem) |
+| **Gemini CLI** | Community extension: `gemini extensions install https://github.com/ajsai47/gemini-cli-extension-claude-mem` | [`ajsai47/gemini-cli-extension-claude-mem`](https://github.com/ajsai47/gemini-cli-extension-claude-mem) |
+| **OpenCode** | Community V2 Effect plugin (alternative to `npx claude-mem install --ide opencode` above) | [`claude-mem-opencode-plugin`](https://github.com/ajsai47/claude-mem-opencode-plugin) |
+| **OpenClaw** | Community memory-slot plugin (alternative to the Gateway installer and Claude-Mem Lite above) | [`openclaw-claude-mem`](https://github.com/ajsai47/openclaw-claude-mem) |
+
+### 30-second proof it works
+
+1. Make sure your local worker is running (skip this if you connected via `https://cmem.ai/api/mcp`):
+
+```bash
+npx claude-mem start && npx claude-mem status
+```
+
+2. In any connected client, save a test note (calls `save_memory`):
+
+> *"Save to Claude-Mem: we chose SQLite WAL mode for local persistence."*
+
+3. Start a **new** session — in the same client or a different one — and ask:
+
+> *"Search Claude-Mem for why we chose SQLite WAL mode."*
+
+For local setups (requires `npx claude-mem install` and a running local worker), you can also verify directly from your terminal; for hosted-only connections, use the search prompt above in your connected client:
+
+```bash
+npx claude-mem search "SQLite WAL"
+```
+
+Your note comes back across sessions and across clients.
+
+---
+
 ## What You Get
 
 ### My Work: see what your agents did, and what waits on you
@@ -245,7 +324,7 @@ Read the [My Work guide](https://docs.claude-mem.ai/usage/my-work) for every scr
 - 🧠 **The next session starts where the last one left off.** Each session opens with a compact index of past observations, layered so the agent opens full details only when it needs them, and the header can show what each layer costs in tokens.
 - ✨ **[Replay your 2026](docs/year-in-review.md).** Try `/2026` in Claude Code or Grok Build, `$2026` in Codex (fallback `$claude-mem:2026`), or `npx claude-mem@latest 2026` in a local terminal. Your recap plays automatically and ends with three shareable cards. No account needed.
 - 🔍 **Find anything you worked on.** The mem-search skill searches your project history in three steps (index, timeline, details), so the agent spends tokens only on what it opens.
-- 👥 **Share with your team, if you want.** TeamBrain is an optional shared workspace beside My Work, with real team work lists, member attribution and linked findings. Each person chooses which folders to share and which connected apps (Linear, Slack, Granola and other MCP connections) are part of them. When you join, every app starts left out until you include it. Personal requests and review notes stay separate. [Set up a team](https://cmem.ai/teambrain/start).
+- 👥 **Share with your team, if you want.** TeamBrain is an optional shared workspace beside My Work, with real team work lists, member attribution and linked findings. Each person chooses which folders to share and which connected apps (Linear, Slack, Granola and other MCP connections) are part of them. When you join, every app starts left out until you include it. Copying older notes to the team (`teambrain backfill`) goes back only to when those choices took effect, on the computer where you made them. Personal requests and review notes stay separate. [Set up a team](https://cmem.ai/teambrain/start).
 - 💻 **Search from Claude Desktop.** Search your memory from Claude Desktop conversations.
 - 🔒 **Keep secrets out of automatic capture.** `<private>` blocks in prompt text, tool inputs and tool results are removed before storage, search and Cloud Sync. On the local worker (the default runtime), explicit saves keep the text as sent.
 - 🖼️ **Screenshots, kept by default.** Keep converted copies of tool screenshots under `~/.claude-mem/media-v1/` and show them in My Work, upload them to cmem.ai only when Cloud Sync is on, and send them to the observer model only when image inference is separately enabled. Turn it off with the "Keep images" switch in Settings ([details](https://docs.claude-mem.ai/configuration#screenshots-and-images)).

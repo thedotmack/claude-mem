@@ -13,6 +13,7 @@
 import { Database } from 'bun:sqlite';
 import { existsSync } from 'fs';
 import { SettingsDefaultsManager, type SettingsDefaults } from '../shared/SettingsDefaultsManager.js';
+import { localApiTokenHeadersFor } from '../shared/local-api-token.js';
 import { formatHostForUrl } from '../shared/worker-url.js';
 import { paths } from '../shared/paths.js';
 import { logger } from '../utils/logger.js';
@@ -275,7 +276,21 @@ async function runRecoverSubcommand(args: string[], deps: ObserverCommandDeps): 
 
   const settingsPath = deps.settingsPath ?? paths.settings();
   const settings = SettingsDefaultsManager.loadFromFile(settingsPath);
-  const workerBaseUrl = (deps.workerBaseUrl ?? `http://${formatHostForUrl(settings.CLAUDE_MEM_WORKER_HOST)}:${settings.CLAUDE_MEM_WORKER_PORT}`).replace(/\/+$/, '');
+  const localOrigin = `http://${formatHostForUrl(settings.CLAUDE_MEM_WORKER_HOST)}:${settings.CLAUDE_MEM_WORKER_PORT}`;
+  const workerBaseUrl = (deps.workerBaseUrl ?? localOrigin).replace(/\/+$/, '');
+  const fileSettings = SettingsDefaultsManager.loadFromFile(settingsPath, false, { readOnly: true });
+  let authHeaders: Record<string, string> = {};
+  try {
+    authHeaders = localApiTokenHeadersFor({
+      token: fileSettings.CLAUDE_MEM_LOCAL_API_TOKEN,
+      workerOrigin: new URL(workerBaseUrl).origin,
+      localOrigin: new URL(localOrigin).origin,
+      configuredHost: settings.CLAUDE_MEM_WORKER_HOST,
+      remoteTokenHost: fileSettings.CLAUDE_MEM_LOCAL_API_TOKEN_REMOTE_HOST,
+    });
+  } catch {
+    // Malformed workerBaseUrl fails in fetch below without sending credentials.
+  }
   const pollIntervalMs = Math.max(1, Math.min(deps.pollIntervalMs ?? RECOVERY_POLL_INTERVAL_MS, RECOVERY_POLL_TIMEOUT_MS));
   const pollTimeoutMs = Math.max(1, Math.min(deps.pollTimeoutMs ?? RECOVERY_POLL_TIMEOUT_MS, 600_000));
 
@@ -291,7 +306,7 @@ async function runRecoverSubcommand(args: string[], deps: ObserverCommandDeps): 
   try {
     const res = await fetch(`${workerBaseUrl}/api/observer/recovery/preview`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders },
       body: JSON.stringify(requestBody),
     });
     if (!res.ok) {
@@ -326,7 +341,7 @@ async function runRecoverSubcommand(args: string[], deps: ObserverCommandDeps): 
   try {
     const res = await fetch(`${workerBaseUrl}/api/observer/recovery/start`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders },
       body: JSON.stringify({ ...requestBody, previewToken: preview.previewToken }),
     });
     if (!res.ok) {
@@ -361,7 +376,10 @@ async function runRecoverSubcommand(args: string[], deps: ObserverCommandDeps): 
     }
     await new Promise<void>((resolve) => { setTimeout(resolve, Math.min(pollIntervalMs, pollTimeoutMs)); });
     try {
-      const res = await fetch(`${workerBaseUrl}/api/observer/recovery/${encodeURIComponent(run.runId)}`);
+      const res = await fetch(
+        `${workerBaseUrl}/api/observer/recovery/${encodeURIComponent(run.runId)}`,
+        Object.keys(authHeaders).length > 0 ? { headers: authHeaders } : undefined,
+      );
       if (!res.ok) {
         process.stderr.write(`Observer recovery status poll failed (HTTP ${res.status}).\n`);
         return 1;

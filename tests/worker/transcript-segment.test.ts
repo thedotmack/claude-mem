@@ -142,6 +142,18 @@ describe('readTranscriptSegment', () => {
     expect(segment.chunks.map(chunk => chunk.text)).toEqual([source]);
   });
 
+  it('matches a lowercase query against a word that starts with the Turkish İ', () => {
+    const source = 'İade testi geçti.';
+    saveTranscriptText(store.db, { sessionDbId, promptNumber: 1, role: 'user', text: 'Test ne durumda?' });
+    saveTranscriptText(store.db, { sessionDbId, promptNumber: 1, role: 'assistant', text: source });
+
+    const segment = readTranscriptSegment(store.db, observation(1), 'iade');
+
+    expect(segment.mode).toBe('scoped');
+    expect(segment.chunks.map(chunk => chunk.text)).toEqual([source]);
+    expect(segment.omitted_chunks).toBe(1);
+  });
+
   it('ranks chunks by how often they mention a query word written without spaces around it', () => {
     const chunkOf = (text: string) => text.padEnd(TRANSCRIPT_CHUNK_CHARS, '。');
     const mentions = [1, 1, 1, 1, 1, 3, 2];

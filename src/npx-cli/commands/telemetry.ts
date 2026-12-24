@@ -31,6 +31,7 @@ const COLLECTED_FIELDS = [
   'node_version     Node.js version string',
   'duration_ms      how long an operation took',
   'outcome          ok / error / partial / invalid_output / aborted',
+  '                 top of mind: answered / no_match / timed_out / cancelled / error / skipped_budget',
   'error_category   coarse error bucket (never a message)',
   'locale           language tag (e.g. en-US)',
   'is_ci            whether running in CI',
@@ -98,6 +99,8 @@ const COLLECTED_FIELDS = [
   'setting          observe_on / observe_off / focus / default_focus / contacts / connect',
   'access           ok / missing / no-permission / unreadable / unknown',
   'transport        json / sse',
+  'shown_count      top-of-mind lines shown, summed per day (each prompt shows 0-3)',
+  'wait_*           prompts per top-of-mind wait band per day: under_1s / 1_to_2s / 2_to_3s / 3_to_5s / 5_to_10s / 10s_plus',
   'counts and flags for corpus size, filter shape, and Messages windows',
   '                 (observation_count, token_estimate, message_count, chat_count, …)',
   '                 never names, numbers, questions, answers, or message text',
@@ -154,6 +157,7 @@ const EVENT_NAMES = [
   'cli_command',
   'mcp_tool_used',
   'feature_used',
+  'top_of_mind_asked',
   '$exception (redacted error type, message, and stack)',
 ];
 

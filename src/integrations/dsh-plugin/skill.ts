@@ -6,7 +6,7 @@
 
 
 const MEM_SEARCH_SKILL_NAME = 'mem-search'
-const MEM_SEARCH_SKILL_DESCRIPTION = 'Smart search (default). Search persistent cross-session memory. Use when the user asks "did we already solve this?", "how did we do X last time?", or needs work from previous sessions.'
+const MEM_SEARCH_SKILL_DESCRIPTION = 'Smart search (default). Search persistent cross-session memory. Use before any other search, including files, code, apps, the web and other memory.'
 
 const MEM_SEARCH_SKILL_CONTENT = `# Smart Search (Default)
 
@@ -14,7 +14,9 @@ Search past work across all sessions. Follow this three-step workflow: search â†
 
 ## When to Use
 
-Use when users ask about PREVIOUS sessions (not the current conversation):
+Search Claude-Mem first for each new question that needs a lookup, including follow-ups. Before searching files, code, apps, the web or other memory, finish Smart search: review the index, inspect the timeline around relevant hits, then read selected details. Respect user exclusions and keep secrets out of queries. Reuse results for the same question. If unavailable or no hits fit, continue with allowed sources. Verify current facts and check sources the user requests.
+
+Examples include ordinary lookups like "Find the login handler" as well as questions about past work.
 
 - "Did we already fix this?"
 - "How did we solve X last time?"

@@ -32,6 +32,11 @@ const PUBLISHING_TOOLS = [
   { match: /chatgpt_space__create_page$/, kind: 'page' },
   { match: /sites__save_version_and_deploy/, kind: 'deployment' },
 ];
+// Shell tools by recorded name, each with the input field that holds its
+// command, as in shellCommandOf (shared/shell-command-skip.ts). Most hosts
+// record Bash, Claude Code on Windows PowerShell, Antigravity run_command and
+// the Codex transcript watcher exec_command.
+const SHELL_COMMAND_FIELDS = { Bash: 'command', PowerShell: 'command', run_command: 'command', exec_command: 'cmd' };
 const GITHUB_PULL_REQUEST_TOOL = /(?:^|__)create_pull_request$/;
 const GITHUB_CONNECTOR_PULL_REQUEST_TOOL = 'mcp__codex_apps__github_create_pull_request';
 // Work-state fields that name work product directly. `work_product` is the
@@ -105,12 +110,20 @@ function urlsIn(value, found = []) {
 // A command runs a git subcommand itself only at the start of a shell
 // statement (`git`, `rtk git`, `/usr/bin/git`, with known global options). A
 // command that only mentions it (a search, a quoted string) made nothing.
-const GIT_OPTION_VALUE = String.raw`(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|[^\s"';&|()]+)`;
+// A block opens a statement too: Windows PowerShell has no `&&`, so a dependent
+// command runs as `git add .; if ($?) { git commit -m "…" }`.
+// A shell word may be quoted in part: `-c user.name="A B"`.
+const GIT_OPTION_VALUE = String.raw`(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s\S]|[^\s"'\\;&|()])+`;
 const GIT_GLOBAL_OPTION = String.raw`(?:-[Cc]\s+${GIT_OPTION_VALUE}|--no-pager|-P|--no-optional-locks`
   + String.raw`|--(?:git-dir|work-tree)(?:=|\s+)${GIT_OPTION_VALUE}`
   // A shell may quote the entire --option=value word when a path has spaces.
   + String.raw`|"--(?:git-dir|work-tree)=(?:[^"\\]|\\[\s\S])*"|'--(?:git-dir|work-tree)=[^']*')`;
-const GIT_PREFIX = String.raw`(?:^|[;&|(\n])\s*(?:rtk\s+)?(?:\/usr\/bin\/)?git(?:\s+${GIT_GLOBAL_OPTION})*\s+`;
+// `HUSKY=0 git commit`, `env GIT_AUTHOR_DATE="…" git commit`: variables set for this one command.
+const COMMAND_ENV = String.raw`(?:env\s+)?(?:[A-Za-z_]\w*=(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s\S]|[^\s"'\\;&|()])*\s+)*`;
+// `; then git commit`, `; do git push`, `timeout 60 git push`: the command still runs git itself.
+const COMMAND_START = String.raw`(?:^|[;&|({\n]|[;\n]\s*(?:then|else|do)\s)\s*${COMMAND_ENV}`
+  + String.raw`(?:(?:time|timeout(?:\s+(?:-[ks]\s+[^\s-]\S*|-(?![ks]\s)\S+))*\s+[\d.]+[smhd]?)\s+)?`;
+const GIT_PREFIX = String.raw`${COMMAND_START}(?:rtk\s+)?(?:\/usr\/bin\/)?git(?:\s+${GIT_GLOBAL_OPTION})*\s+`;
 const gitPattern = (subcommand, flags = '') => new RegExp(GIT_PREFIX + subcommand, flags);
 // Git's successful push output removes SSH usernames (for example, `To github.com:owner/repo.git`).
 // Accept those recorded spellings as well as configured remotes and GitHub's documented SSH-over-443 endpoint.
@@ -146,13 +159,19 @@ function gitUrl(product) {
 
 function outputText(call, response) {
   if (typeof response === 'string') return response;
-  if (response && typeof response === 'object') return [response.stdout, response.stderr].filter((part) => typeof part === 'string').join('\n');
+  // Antigravity records a failed call as { is_error, error, result }; read those
+  // too, so the failure message is part of what the call reported.
+  if (response && typeof response === 'object') return [response.stdout, response.stderr, response.result, response.error].filter((part) => typeof part === 'string').join('\n');
   return typeof call.tool_response === 'string' ? call.tool_response : '';
 }
 
 // Inside bash double quotes a backslash escapes only $, `, " and \; any other
 // backslash is literal and stays.
 const BASH_DOUBLE_QUOTE_ESCAPE = /\\([$`"\\])/g;
+
+/** The value of one bash word, which may be quoted in parts: `fix" the "'bug'`. */
+const unquoteShellWord = (word) => word.replace(/"((?:[^"\\]|\\[\s\S])*)"|'([^']*)'|\\([\s\S])/g,
+  (_, double, single, escaped) => double?.replace(BASH_DOUBLE_QUOTE_ESCAPE, '$1') ?? single ?? escaped);
 
 // The subject line of the message each `git commit` in a command passes with
 // -m or a heredoc, in order; null where the message comes from elsewhere.
@@ -174,9 +193,12 @@ function commitSubjects(command) {
     // "..." match below would stop at the first one.
     const substituted = matchArgument(/\s(?:-[a-zA-Z]*m\s+|--message(?:=|\s+))"\$\(\s*cat\s+<<-?\s*['"]?\w+['"]?[^\n]*\n([^\n]*)/);
     if (substituted) return short(substituted[1]);
-    const inline = matchArgument(/\s(?:-[a-zA-Z]*m\s+|--message(?:=|\s+))(?:"((?:[^"\\]|\\.)*)"|'([^']*)')/);
+    // Git also takes the value attached (`-m"…"`, `-mwip`) and a single word needs no quotes.
+    // Only flags without a value may precede m: in `-Ssam@…` the rest is a signing key.
+    // The whole shell word counts: `fix\ bug` and `fix" bug"` are not the subject `fix`.
+    const inline = matchArgument(/\s(?:-[aeinopqsvz]*m\s*|--message(?:=|\s+))(?!-)((?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s\S]|[^\s"'\\;&|()<>])+)/);
     const heredoc = matchArgument(/\s-F\s+-\s*<<-?\s*['"]?\w+['"]?\n([^\n]*)/);
-    const text = inline ? inline[1]?.replace(BASH_DOUBLE_QUOTE_ESCAPE, '$1') ?? inline[2] : heredoc?.[1];
+    const text = inline ? unquoteShellWord(inline[1]) : heredoc?.[1];
     return short(text?.split('\n')[0]);
   });
 }
@@ -218,14 +240,124 @@ function commitsFrom(command, response, out) {
   return [...unique.values()];
 }
 
+// Quoted text, comments and heredoc bodies are skipped: a commit message or a
+// note may have a line that starts with "do". A line continuation is not an escape.
+// A heredoc keeps the rest of its first line (group 3), which is still shell.
+const SHELL_BLOCK_WORD = new RegExp([
+  String.raw`(?<!<)<<-?[ \t]*(['"]?)(\w+)\1([^\n]*)\n(?:[\s\S]*?\n)??[ \t]*\2(?=[\s)]|$)`,
+  String.raw`"(?:[^"\\]|\\[\s\S])*"`, String.raw`'[^']*'`, String.raw`\\[^\n]`, String.raw`(?<=^|[\s;&|()])#[^\n]*`,
+  String.raw`[;\n][ \t]*(then|do|elif|fi|done)\b`,
+].join('|'), 'g');
+
+/** How many `then` or `do` blocks are open at the end of the command text. */
+function shellBlockDepth(text, depth = 0) {
+  for (const { 3: restOfLine, 4: word } of text.matchAll(SHELL_BLOCK_WORD)) {
+    if (restOfLine) depth = shellBlockDepth(restOfLine, depth);
+    else if (word === 'then' || word === 'do') depth++;
+    // `elif` ends the branch before it; its own `then` opens the next one.
+    else if (word) depth = Math.max(0, depth - 1);
+  }
+  return depth;
+}
+
+/** Whether the command text ends inside an open `then` or `do` block. */
+function endsInsideShellBlock(text) {
+  return shellBlockDepth(text) > 0;
+}
+
+// `bash -lc "…"`, `ssh host '…'`, `bash <<EOF`: the text is itself run by a shell.
+const RUNS_TEXT = /(?:^|[\s/\\(|])(?:eval|(?:ba|z|da|k|s)?sh|pwsh|powershell|cmd)(?:\.exe)?(?:\s|$)|\s-c\s+$/i;
+// Commands that only print or save their text, whatever shell names it mentions.
+const WRITES_TEXT = /^(?:echo|printf|print|cat|tee|Write-(?:Output|Host)|Set-Content|Add-Content|Out-File)(?:\.exe)?$/i;
+
+/** Whether the command whose words end the shell text runs the quoted text that follows. */
+function runsQuotedText(shellText) {
+  const segment = shellText.split(/[;&|\n]/).at(-1);
+  const receiver = segment.trim().split(/\s+/).find(word => !/^\w+=/.test(word))?.split(/[/\\]/).at(-1) ?? '';
+  return !WRITES_TEXT.test(receiver) && RUNS_TEXT.test(segment);
+}
+
+/** End of the `$(…)` that opens at `from` (just past its `(`), or the text's end. */
+function substitutionEnd(text, from) {
+  let depth = 1;
+  for (let at = from; at < text.length; at++) {
+    const char = text[at];
+    if (char === '\\') at++;
+    else if (char === '"' || char === "'") {
+      const close = text.indexOf(char, at + 1);
+      if (close === -1) return text.length;
+      at = close;
+    } else if (char === '(') depth++;
+    else if (char === ')' && --depth === 0) return at;
+  }
+  return text.length;
+}
+
+/** Add `[start, end)` ranges of expanding text, minus the `$(…)` substitutions
+ * in it, which run as shell. */
+function addTextRanges(text, offset, ranges) {
+  let from = 0;
+  for (let at = 0; at < text.length; at++) {
+    const char = text[at];
+    if (char === '\\') { at++; continue; }
+    if (char !== '$' || text[at + 1] !== '(') continue;
+    const inner = at + 2, close = substitutionEnd(text, inner);
+    if (at > from) ranges.push([offset + from, offset + at]);
+    addWrittenRanges(text.slice(inner, close), offset + inner, ranges);
+    at = close;
+    from = close + 1;
+  }
+  if (text.length > from) ranges.push([offset + from, offset + text.length]);
+}
+
+/** Add the sorted `[start, end)` ranges of a command that are only text: quoted,
+ * in a comment, or in a heredoc body, unless a shell runs that text. */
+function addWrittenRanges(command, offset = 0, ranges = []) {
+  for (const { 0: span, 1: quote, 2: heredoc, 3: restOfLine, index: start } of command.matchAll(SHELL_BLOCK_WORD)) {
+    if (heredoc) {
+      const lineEnd = span.indexOf('\n');
+      if (restOfLine) addWrittenRanges(restOfLine, offset + start + lineEnd - restOfLine.length, ranges);
+      const body = span.slice(lineEnd + 1), bodyAt = offset + start + lineEnd + 1;
+      if (runsQuotedText(command.slice(0, start))) addWrittenRanges(body, bodyAt, ranges);
+      else if (quote) ranges.push([bodyAt, bodyAt + body.length]);
+      else addTextRanges(body, bodyAt, ranges);
+    } else if (span[0] === '#') ranges.push([offset + start, offset + start + span.length]);
+    else if (span[0] === '"' || span[0] === "'") {
+      const inner = span.slice(1, -1), innerAt = offset + start + 1;
+      if (runsQuotedText(command.slice(0, start))) addWrittenRanges(inner, innerAt, ranges);
+      else if (span[0] === '"') addTextRanges(inner, innerAt, ranges);
+      else ranges.push([innerAt, innerAt + inner.length]);
+    }
+  }
+  return ranges;
+}
+
+/** Whether an index falls in one of the sorted, disjoint ranges. */
+function inRanges(ranges, index) {
+  let low = 0, high = ranges.length - 1;
+  while (low <= high) {
+    const middle = (low + high) >> 1, [start, end] = ranges[middle];
+    if (index < start) high = middle - 1;
+    else if (index >= end) low = middle + 1;
+    else return true;
+  }
+  return false;
+}
+
 // The remote and destination branches named in each `git push` command.
 function pushTargets(command) {
   const word = String.raw`(?:[^\s"'<>;&|()]+|"[^"]*"|'[^']*')+`;
   const redirection = String.raw`(?:\d*(?:>>?|<{1,3})&?|&>>?)`;
-  // Consume a comment to end of line, including separators or command text.
-  const pattern = gitPattern(String.raw`push\b((?:[ \t]+(?:#[^\n]*)?|${redirection}|${word})*)`, 'g');
+  // Consume a comment to end of line, including separators or command text. A
+  // lone } closes the block the push ran in, so its arguments end there.
+  const pattern = gitPattern(String.raw`push\b((?:[ \t]+(?:#[^\n]*)?|${redirection}|(?!\}(?:[\s;)]|$))${word})*)`, 'g');
   const redirect = new RegExp(`^${redirection}$`);
-  return [...command.matchAll(pattern)].map(([, args]) => {
+  const writtenRanges = addWrittenRanges(command);
+  return [...command.matchAll(pattern)].map(({ 0: push, 1: args, index: start }) => {
+    const before = command.slice(0, start + 1);
+    const through = command.slice(0, start + push.length);
+    const inBlock = before.split('{').length > before.split('}').length || endsInsideShellBlock(through);
+    const written = inRanges(writtenRanges, start);
     const shellTokens = args.match(new RegExp(`${redirection}|${word}`, 'g')) ?? [];
     const tokens = [];
     for (let index = 0; index < shellTokens.length; index++) {
@@ -277,7 +409,7 @@ function pushTargets(command) {
       ref && ref !== 'HEAD' && (!ref.startsWith('refs/') || ref.startsWith('refs/heads/')) ? ref.replace(/^refs\/heads\//, '') : null);
     const deletesOrTags = deleting || tags || destinations.some(ref => ref.startsWith('refs/tags/'));
     // Git lets a positional repository override --repo, otherwise --repo wins.
-    return { repo: githubRepo(remote ?? repoOption), branches, dryRun, deletesOrTags };
+    return { repo: githubRepo(remote ?? repoOption), branches, dryRun, deletesOrTags, inBlock, written };
   });
 }
 
@@ -294,7 +426,8 @@ function pushesFrom(command, response, out) {
     const key = JSON.stringify([repo, branch]);
     pushes.set(key, { branch, repo, heads: head ? [head] : [] });
   };
-  const lines = out.split('\n');
+  // PowerShell cmdlets and Antigravity's terminal end lines with \r\n.
+  const lines = out.split(/\r?\n/);
   const mixedSimulation = targets.some(t => t.dryRun) && targets.some(t => !t.dryRun);
   if (mixedSimulation) {
     const reportsPush = text => typeof text === 'string' && /^(?:To |Everything up-to-date$)/m.test(text);
@@ -321,19 +454,26 @@ function pushesFrom(command, response, out) {
       if (!target?.deletesOrTags || target.branches.includes(branch) || line.includes('[new branch]')) add(branch, ref[1]);
     }
   }
-  const branch = recorded ?? target?.branches.find(Boolean);
-  if (!pushes.size && targets.length <= 1 && !target?.dryRun && branch
+  // Without output, a skipped block or a push that is only quoted looks like a quiet push.
+  const branch = recorded ?? (target?.inBlock || target?.written ? undefined : target?.branches.find(Boolean));
+  // A call the host marked failed made only what its output confirms, so its
+  // arguments alone never name a pushed branch.
+  const failed = response?.isError === true || response?.is_error === true;
+  if (!pushes.size && !failed && targets.length <= 1 && !target?.dryRun && branch
     && (!target?.deletesOrTags || target.branches.includes(branch))
     && !/Everything up-to-date|\[up to date\]|\[new tag\]|\[deleted\]|\[rejected\]|failed to push|^fatal:/m.test(out)) add(branch);
   return [...pushes.values()];
 }
+
+// Options before -b/-c; only --conflict takes its value as a separate word.
+const BRANCH_OPTIONS = String.raw`(?:\s+(?:--conflict\s+\w+|(?!--conflict\s)-[-\w=]+))*?`;
 
 /** Branches a recorded `git checkout -b` / `git switch -c` created. */
 function createdBranchesFrom(command, out) {
   // A command can be skipped by a shell condition, refused with `error:` (dirty
   // worktree), or succeed before a later command fails. Credit each branch only
   // when Git confirms that particular creation/reset, regardless of later errors.
-  const requested = [...new Set([...command.matchAll(gitPattern(String.raw`(?:checkout\s+-[bB]|switch\s+-[cC])\s+("[^"]+"|'[^']+'|[^\s;&|)]+)`, 'g'))].map((match) => unquote(match[1])))];
+  const requested = [...new Set([...command.matchAll(gitPattern(String.raw`(?:checkout${BRANCH_OPTIONS}\s+-[bB]\s+|switch${BRANCH_OPTIONS}\s+(?:-[cC]\s+|--(?:force-)?create(?:\s+|=)))("[^"]+"|'[^']+'|[^\s;&|)]+)`, 'g'))].map((match) => unquote(match[1])))];
   const confirmed = new Set([...out.matchAll(/^(?:Switched to a new branch|Switched to and reset branch|Reset branch) '(.+)'\r?$/gm)].map((match) => match[1]));
   if (confirmed.size > 0 || /^(?:fatal:|error:|Already on ')/m.test(out)) {
     return requested.filter(branch => confirmed.has(branch)).map(branch => ({ branch, repo: null, heads: [] }));
@@ -347,17 +487,37 @@ function createdBranchesFrom(command, out) {
   return requested.filter(branch => out.includes(`'${branch}'`)).map(branch => ({ branch, repo: null, heads: [] }));
 }
 
-function pullRequestFrom(command, response, out, { atEpoch, sourceRef }) {
+// PowerShell escapes a quote by doubling it ('Don''t', "say ""hi""") and
+// escapes any character inside double quotes with a backtick.
+const POWERSHELL_DOUBLE_QUOTE_ESCAPE = /`([\s\S])|""/g;
+
+function pullRequestTitle(command, shell) {
+  if (shell === 'PowerShell') {
+    const title = command.match(/(?:--title(?:=|\s+)|\s-t\s+)(?:"((?:[^"`]|`[\s\S]|"")+)"|'((?:[^']|'')+)'|([^\s"'-][^\s;}]*))/);
+    return title?.[1]?.replace(POWERSHELL_DOUBLE_QUOTE_ESCAPE, (escape, character) => character ?? '"')
+      ?? title?.[2]?.replaceAll("''", "'") ?? title?.[3];
+  }
+  const title = command.match(/(?:--title(?:=|\s+)|\s-t\s+)(?:"((?:[^"\\]|\\.)+)"|'([^']+)'|([^\s"'-][^\s]*))/);
+  return title?.[1]?.replace(BASH_DOUBLE_QUOTE_ESCAPE, '$1') ?? title?.[2] ?? title?.[3];
+}
+
+// `gh` takes -R/--repo before or after `pr`, and `new` is an alias of `create`.
+// Variables set for this one command (`GH_TOKEN=… gh pr create`) come first.
+const GH_REPO = String.raw`(?:(?:-R|--repo)(?:=|\s+)\S+\s+)?`;
+const GH_PR_CREATE = new RegExp(String.raw`${COMMAND_START}(?:rtk\s+)?gh\s+${GH_REPO}pr\s+${GH_REPO}(?:create|new)\b`);
+
+function pullRequestFrom(command, response, out, { atEpoch, sourceRef, shell }) {
   // The command must run `gh pr create` itself. A command that only mentions
   // it (a search, a quoted string) made nothing — Claude Code's recorded
   // gitOperation.pr can name a PR merely printed by such a command.
-  if (!/(?:^|[;&|(\n])\s*(?:rtk\s+)?gh\s+pr\s+create\b/.test(command)) return [];
-  const printed = out.match(/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/m)?.[0];
+  const creation = GH_PR_CREATE.exec(command);
+  if (!creation) return [];
+  // For a branch that has a pull request, gh fails and names that one.
+  const printed = out.match(/(?<!already exists:\r?\n)^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/m)?.[0];
   const url = safeWebUrl(response?.gitOperation?.pr?.url ?? printed);
   if (!url) return [];
-  const title = command.match(/(?:--title(?:=|\s+)|\s-t\s+)(?:"((?:[^"\\]|\\.)+)"|'([^']+)'|([^\s"'-][^\s]*))/);
-  const titleText = title?.[1]?.replace(BASH_DOUBLE_QUOTE_ESCAPE, '$1') ?? title?.[2] ?? title?.[3];
-  return [{ kind: 'pull-request', title: short(titleText) ?? `PR #${url.split('/').at(-1)}`, url, atEpoch, sourceRef }];
+  // An earlier `gh issue create --title …` in the same command names the issue.
+  return [{ kind: 'pull-request', title: short(pullRequestTitle(command.slice(creation.index + creation[0].length), shell)) ?? `PR #${url.split('/').at(-1)}`, url, atEpoch, sourceRef }];
 }
 
 /** Both GitHub creation protocols return a persisted identity and browser URL;
@@ -395,7 +555,7 @@ function pullRequestFromGitHubTool(input, response, { atEpoch, sourceRef, connec
   return [];
 }
 
-/** Commits and branches one recorded Bash command made. */
+/** Commits and branches one recorded shell command made. */
 export function gitProductsFromCommand(command, response, out, { atEpoch = null, sourceRef = null } = {}) {
   const pushes = pushesFrom(command, response, out);
   const branches = [...createdBranchesFrom(command, out).filter(created => !pushes.some(pushed => pushed.branch === created.branch)), ...pushes];
@@ -419,9 +579,10 @@ export function productsFromToolUse(call) {
   if (GITHUB_PULL_REQUEST_TOOL.test(call.tool_name) || call.tool_name === GITHUB_CONNECTOR_PULL_REQUEST_TOOL) {
     return pullRequestFromGitHubTool(input, response, { atEpoch, sourceRef, connector: call.tool_name === GITHUB_CONNECTOR_PULL_REQUEST_TOOL });
   }
-  if (call.tool_name === 'Bash' && typeof input.command === 'string') {
+  const command = Object.hasOwn(SHELL_COMMAND_FIELDS, call.tool_name) ? input[SHELL_COMMAND_FIELDS[call.tool_name]] : undefined;
+  if (typeof command === 'string') {
     const out = outputText(call, response);
-    return [...pullRequestFrom(input.command, response, out, { atEpoch, sourceRef }), ...gitProductsFromCommand(input.command, response, out, { atEpoch, sourceRef })];
+    return [...pullRequestFrom(command, response, out, { atEpoch, sourceRef, shell: call.tool_name }),...gitProductsFromCommand(command, response, out, { atEpoch, sourceRef })];
   }
   const publisher = PUBLISHING_TOOLS.find((tool) => tool.match.test(call.tool_name));
   if (!publisher || !response) return [];
@@ -594,13 +755,15 @@ export function fileUrl(product) {
 }
 
 const FILE_EXTENSION_PATTERN = Object.keys(FILE_KINDS).map((extension) => `files_modified LIKE '%${extension}"%'`).join(' OR ');
+const SHELL_TOOL_PREDICATE = `tool_name IN (${Object.keys(SHELL_COMMAND_FIELDS).map((name) => `'${name}'`).join(', ')})`;
+const GH_PR_CREATE_PREDICATE = `(tool_input LIKE '%gh %pr %create%' OR tool_input LIKE '%gh %pr %new%')`;
 const PUBLISHING_PRODUCT_PREDICATE = `(tool_name IN ('Artifact', 'mcp__claude_ai_Notion__notion-create-pages', 'mcp__claude_ai_Claude_Docs__batch', 'mcp__claude_ai_Claude_Docs__create')
   OR tool_name LIKE '%chatgpt_space__create_page' OR tool_name LIKE '%sites__save_version_and_deploy%'
   OR tool_name = 'create_pull_request' OR tool_name GLOB '*__create_pull_request'
   OR tool_name = '${GITHUB_CONNECTOR_PULL_REQUEST_TOOL}'
-  OR (tool_name = 'Bash' AND tool_input LIKE '%gh pr create%'))`;
-const GIT_PRODUCT_PREDICATE = `tool_name = 'Bash' AND tool_input LIKE '%git%' AND tool_input NOT LIKE '%gh pr create%'
-  AND (tool_input LIKE '%commit%' OR tool_input LIKE '%push%' OR tool_input LIKE '%checkout -b%' OR tool_input LIKE '%switch -c%')`;
+  OR (${SHELL_TOOL_PREDICATE} AND ${GH_PR_CREATE_PREDICATE}))`;
+const GIT_PRODUCT_PREDICATE = `${SHELL_TOOL_PREDICATE} AND tool_input LIKE '%git%' AND tool_input NOT LIKE '%gh pr create%'
+  AND (tool_input LIKE '%commit%' OR tool_input LIKE '%push%' OR tool_input LIKE '%checkout %-b%' OR tool_input LIKE '%switch %-c%')`;
 
 const productIndexes = new WeakMap();
 
@@ -681,7 +844,7 @@ export function readProductRecords(read, sinceEpoch, limit = 2000, { database } 
     WHERE created_at_epoch >= ? AND ${PUBLISHING_PRODUCT_PREDICATE}
     ORDER BY id DESC LIMIT ?`, [sinceEpoch, limit]);
   const gitCalls = read(`SELECT id, session_db_id, prompt_number, tool_name, tool_input, tool_response, created_at_epoch FROM tool_uses${indexes.git ?? ''}
-    WHERE created_at_epoch >= ? AND ${GIT_PRODUCT_PREDICATE}
+    WHERE created_at_epoch >= ? AND ${GIT_PRODUCT_PREDICATE} AND NOT ${GH_PR_CREATE_PREDICATE}
     ORDER BY id DESC LIMIT ?`, [sinceEpoch, limit]);
   const productCalls = [...publishingCalls, ...gitCalls];
   const productObservations = read(`SELECT id, memory_session_id, prompt_number, files_modified, created_at_epoch FROM observations${indexes.observations ?? ''}

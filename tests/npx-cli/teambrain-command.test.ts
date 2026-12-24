@@ -3,13 +3,16 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'os';
 import { join } from 'path';
 import {
+  backfillFailureMessage,
   buildTeamBrainJoinSettings,
   differentSyncAccountRefusal,
   membershipForChoice,
   parseShareFlags,
   parseTeamBrainInvite,
   resolveTeamBrainUrl,
+  TEAMBRAIN_BACKFILL_TIMEOUT_MS,
 } from '../../src/npx-cli/commands/teambrain.js';
+import { backfillTeamBrain } from '../../src/shared/teambrain.js';
 import { joinFailedMessage } from '../../src/npx-cli/commands/install.js';
 import {
   MOCK_HUB_URL,
@@ -157,6 +160,7 @@ beforeEach(() => {
   server.state.syncConfigured = false;
   server.state.membership = {};
   server.state.leave = {};
+  server.state.backfill = {};
   server.state.poll = null;
   server.state.status = null;
   server.state.health = null;
@@ -477,7 +481,7 @@ describe('npx claude-mem teambrain join', () => {
   });
 });
 
-describe('npx claude-mem teambrain status, share, leave, start', () => {
+describe('npx claude-mem teambrain status, share, backfill, leave, start', () => {
   const joinedSettings = () => ({
     ...JOINED,
     CLAUDE_MEM_TEAMBRAIN_URL: server.origin,
@@ -589,11 +593,201 @@ describe('npx claude-mem teambrain status, share, leave, start', () => {
     expect(output).toContain('Connected apps included: Linear. Left out: Slack.');
   }, 30_000);
 
+  /** `teambrain share` in a real terminal: answers each question once its words show. */
+  async function shareInTerminal(settings: Record<string, string>, answers: Array<[question: string, keys: string]>, until: string) {
+    dataDir = mkdtempSync(join(tmpdir(), 'claude-mem-teambrain-cli-'));
+    homeDir = mkdtempSync(join(tmpdir(), 'claude-mem-teambrain-home-'));
+    tempDirs.push(dataDir, homeDir);
+    writeFileSync(settingsPath(), JSON.stringify(settings));
+    const env: Record<string, string | undefined> = { ...process.env, HOME: homeDir, CLAUDE_MEM_DATA_DIR: dataDir, CMEM_PRO_ORIGIN: server.origin,
+      CLAUDE_MEM_WORKER_PORT: String(server.port), CLAUDE_MEM_WORKER_HOST: '127.0.0.1', CLAUDE_MEM_TELEMETRY: '0', DO_NOT_TRACK: '1', TERM: 'xterm' };
+    for (const key of ['CI', 'CLAUDE_MEM_TEAMBRAIN_URL', 'CLAUDE_MEM_TEAMBRAIN_TEAM_ID', 'CLAUDE_MEM_CLOUD_SYNC_TOKEN', 'CLAUDE_MEM_CLOUD_SYNC_USER_ID']) delete env[key];
+    let screen = '';
+    const child = Bun.spawn([process.execPath, cliEntry, 'teambrain', 'share'], { cwd: repoRoot, env,
+      terminal: { cols: 240, rows: 60, data: (_terminal, bytes) => { screen += new TextDecoder().decode(bytes); } } });
+    const plain = () => screen.replace(ANSI_ESCAPE, '');
+    for (const [question, keys] of answers) {
+      for (let n = 0; n < 200 && !plain().includes(question); n++) await Bun.sleep(50);
+      for (const key of keys) { child.terminal!.write(key); await Bun.sleep(80); }
+    }
+    for (let n = 0; n < 200 && !plain().includes(until); n++) await Bun.sleep(50);
+    await Bun.sleep(200);
+    child.kill();
+    await child.exited;
+    return plain();
+  }
+
+  it.skipIf(process.platform === 'win32')('asks, for each folder it shares, whether its sessions start with the brief and whether it gets folder context, and saves both', async () => {
+    server.state.sharing = { body: SHARING };
+    server.state.teams = [{ ...MOCK_TEAM, broadcasting: true, projects: ['proj-a'] }];
+    const screen = await shareInTerminal(joinedSettings(), [
+      ['Share which projects', '\r'],
+      ['with the Acme Eng brief?', ' \r'],
+      ['Add context to these folders automatically?', ' \r'],
+      ['connected apps were used', '\r'],
+    ], 'CLAUDE.md files of recent work in proj-a');
+    expect(screen).toContain('Sessions in these folders start without the Acme Eng brief.');
+    expect(screen).toContain('claude-mem keeps CLAUDE.md files of recent work in proj-a.');
+    expect(saved()).toEqual([{ teamId: MOCK_TEAM.id, projects: ['proj-a'], apps: { linear: true, slack: false } }]);
+    const settings = readSettingsFile();
+    expect(JSON.parse(settings.CLAUDE_MEM_FOLDER_MD_PROJECTS)).toEqual(['proj-a']);
+    expect(JSON.parse(settings.CLAUDE_MEM_TEAMBRAIN_BRIEF_EXCLUDE)).toEqual(['proj-a']);
+    expect(settings.CLAUDE_MEM_TEAMBRAIN_TEAM_ID).toBe(MOCK_TEAM.id);
+  }, 60_000);
+
+  it.skipIf(process.platform === 'win32')('shares nothing and saves no context when the context question is cancelled', async () => {
+    server.state.sharing = { body: SHARING };
+    server.state.teams = [{ ...MOCK_TEAM, broadcasting: true, projects: ['proj-a'] }];
+    const screen = await shareInTerminal(joinedSettings(), [
+      ['Share which projects', '\r'],
+      ['with the Acme Eng brief?', '\x03'],
+    ], 'Nothing changed.');
+    expect(screen).toContain('Nothing changed.');
+    expect(saved()).toEqual([]);
+    expect(readSettingsFile().CLAUDE_MEM_TEAMBRAIN_BRIEF_EXCLUDE).toBeUndefined();
+  }, 60_000);
+
+  it.skipIf(process.platform === 'win32')('says CLAUDE.md files stay on everywhere while the global switch is on', async () => {
+    server.state.sharing = { body: SHARING };
+    server.state.teams = [{ ...MOCK_TEAM, broadcasting: true, projects: ['proj-a'] }];
+    const screen = await shareInTerminal({ ...joinedSettings(), CLAUDE_MEM_FOLDER_CLAUDEMD_ENABLED: 'true' }, [
+      ['Share which projects', '\r'],
+      ['with the Acme Eng brief?', '\r'],
+      ['connected apps were used', '\r'],
+    ], 'claude-mem keeps CLAUDE.md files of recent work in every folder.');
+    expect(screen).toContain('claude-mem keeps CLAUDE.md files of recent work in every folder.');
+    expect(screen).not.toContain('claude-mem adds no CLAUDE.md files');
+    expect(JSON.parse(readSettingsFile().CLAUDE_MEM_FOLDER_MD_PROJECTS)).toEqual([]);
+  }, 60_000);
+
+  it('status names the folders whose context differs from the defaults', async () => {
+    const { output } = await runCli(['teambrain', 'status'], {
+      ...joinedSettings(), CLAUDE_MEM_TEAMBRAIN_BRIEF_EXCLUDE: '["proj-b"]', CLAUDE_MEM_FOLDER_MD_PROJECTS: '["proj-a"]',
+    });
+    expect(output).toContain('Context: sessions in proj-b start without the team brief; CLAUDE.md files of recent work in proj-a.');
+  }, 30_000);
+
   it('share without a terminal needs a flag', async () => {
     const { exitCode, output } = await runCli(['teambrain', 'share'], joinedSettings());
     expect(exitCode).toBe(1);
     expect(output).toContain('--share <a,b>');
     expect(server.requestsTo('/api/teambrain/cli/membership')).toHaveLength(0);
+  }, 30_000);
+
+  it('backfill --days copies recent shared observations for the install team', async () => {
+    server.state.teams = [{ ...MOCK_TEAM, role: 'member', broadcasting: true, projects: ['proj-a'], seats_used: 2, seat_limit: 5 }];
+    server.state.backfill = { body: { ok: true, run_id: 7, copied: 2, truncated: false, since: '2026-11-01T00:00:00.000Z', until: '2026-12-01T00:00:00.000Z' } };
+    const { exitCode, output } = await runCli(['teambrain', 'backfill', '--days', '30'], joinedSettings());
+    expect(exitCode, output).toBe(0);
+    expect(server.requestsTo('/api/teambrain/cli/backfill')[0].body).toEqual({ team_id: MOCK_TEAM.id, days: 30 });
+    expect(output).toContain('Copied 2 observations from the last 30 days');
+  }, 30_000);
+
+  it('backfill requires a whole number of days from 1 to 90 before contacting TeamBrain', async () => {
+    for (const args of [[], ['--days', '0'], ['--days', '91'], ['--days', 'x']]) {
+      const { exitCode, output } = await runCli(['teambrain', 'backfill', ...args], joinedSettings());
+      expect(exitCode).toBe(1);
+      expect(output).toContain('--days');
+    }
+    expect(server.requests).toHaveLength(0);
+  }, 30_000);
+
+  it('backfill refuses when the team is not sharing and relays the server not_sharing answer', async () => {
+    const notSharing = await runCli(['teambrain', 'backfill', '--days', '7'], joinedSettings());
+    expect(notSharing.exitCode).toBe(1);
+    expect(notSharing.output).toContain('is not sharing projects');
+    expect(server.requestsTo('/api/teambrain/cli/backfill')).toHaveLength(0);
+
+    server.state.teams = [{ ...MOCK_TEAM, role: 'member', broadcasting: true, projects: ['proj-a'], seats_used: 2, seat_limit: 5 }];
+    server.state.backfill = { status: 409, body: { error: 'Turn on sharing for this team before backfilling recent work.', code: 'not_sharing' } };
+    const refused = await runCli(['teambrain', 'backfill', '--days', '7'], joinedSettings());
+    expect(refused.exitCode).toBe(1);
+    expect(refused.output).toContain('turn on sharing for this team before backfilling recent work');
+  }, 30_000);
+
+  it('backfill waits past the 15 s limit of other TeamBrain calls, up to the server\'s 120 s', async () => {
+    expect(TEAMBRAIN_BACKFILL_TIMEOUT_MS).toBe(120_000);
+    server.state.teams = [{ ...MOCK_TEAM, role: 'member', broadcasting: true, projects: ['proj-a'], seats_used: 2, seat_limit: 5 }];
+    server.state.backfill = {
+      delayMs: 15_500,
+      body: { ok: true, run_id: 8, copied: 500, truncated: false, since: '2026-11-01T00:00:00.000Z', until: '2026-12-01T00:00:00.000Z' },
+    };
+    const { exitCode, output } = await runCli(['teambrain', 'backfill', '--days', '30'], joinedSettings());
+    expect(exitCode, output).toBe(0);
+    expect(output).toContain('Copied 500 observations from the last 30 days');
+  }, 45_000);
+
+  it('backfill timeout says the copy may still finish and that re-running is safe', async () => {
+    server.state.backfill = { delayMs: 1_000 };
+    const connection = { teambrainUrl: server.origin, syncToken: MOCK_SEAT_SETUP_TOKEN, syncUserId: MOCK_SEAT_USER_ID, teamId: MOCK_TEAM.id };
+    const result = await backfillTeamBrain(connection, { teamId: MOCK_TEAM.id, days: 30 }, 150);
+    if (result.ok) throw new Error('expected a timeout');
+    expect(result.kind).toBe('timeout');
+    const message = backfillFailureMessage('Acme', result);
+    expect(message).toContain('did not answer within');
+    expect(message).toContain('may still be finishing on the server');
+    expect(message).toContain('Running the same command again is safe');
+    expect(backfillFailureMessage('Acme', { ok: false, kind: 'http_error', reason: 'boom', status: 500 })).toBe('Could not backfill Acme: boom');
+  });
+
+  describe('backfill after app choices', () => {
+    const DAY = 24 * 60 * 60_000;
+    const choice = (change: Record<string, unknown>) => ({ 'teambrain-apps.json': JSON.stringify({
+      version: 1, teams: [MOCK_TEAM.id], projects: ['proj-a'], checkedAt: 1, asks: {},
+      apps: { slack: { label: 'Slack', included: false } }, ...change }) });
+    const backfill = (days: string, files: Record<string, string>) =>
+      runCli(['teambrain', 'backfill', '--days', days], joinedSettings(), {}, files);
+    const sentDays = () => server.requestsTo('/api/teambrain/cli/backfill').map(request => (request.body as { days: number }).days);
+
+    beforeEach(() => {
+      server.state.teams = [{ ...MOCK_TEAM, role: 'member', broadcasting: true, projects: ['proj-a'], seats_used: 2, seat_limit: 5 }];
+      server.state.backfill = { body: { ok: true, run_id: 7, copied: 2, truncated: false, since: '2026-11-01T00:00:00.000Z', until: '2026-12-01T00:00:00.000Z' } };
+    });
+
+    it('copies only whole days since left-out apps were held back', async () => {
+      const { exitCode, output } = await backfill('30', choice({ heldSince: Date.now() - 5.5 * DAY }));
+      expect(exitCode, output).toBe(0);
+      expect(sentDays()).toEqual([5]);
+      expect(output).toContain('Copying 5 days instead of 30');
+      expect(output).toContain('from the last 5 days');
+    }, 30_000);
+
+    it('copies the days asked for when the choices are older than that', async () => {
+      const { output } = await backfill('3', choice({ heldSince: Date.now() - 5.5 * DAY }));
+      expect(sentDays()).toEqual([3]);
+      expect(output).not.toContain('instead of');
+    }, 30_000);
+
+    it('copies nothing when the cutoff is under a day old, and says when to try again', async () => {
+      const { exitCode, output } = await backfill('30', choice({ heldSince: Date.now() - 0.5 * DAY }));
+      expect(exitCode, output).toBe(1);
+      expect(output).toContain('Nothing can be copied yet');
+      expect(output).toContain('try again a day after the last change');
+      expect(sentDays()).toEqual([]);
+    }, 30_000);
+
+    it('asks for a save when waiting alone would never help: the cutoff is unknown, unreadable, or misses a folder cmem.ai shares', async () => {
+      for (const files of [
+        choice({}),
+        { 'teambrain-apps.json': '{broken' },
+        choice({ heldSince: Date.now() - 50 * DAY, projects: ['other'] }),
+      ]) {
+        const { exitCode, output } = await backfill('30', files);
+        expect(exitCode, output).toBe(1);
+        expect(output).toContain('Nothing can be copied yet');
+        expect(output).toContain('npx claude-mem teambrain share');
+        expect(output).not.toContain('a day after the last change');
+      }
+      expect(sentDays()).toEqual([]);
+    }, 60_000);
+  });
+
+  it('backfill relays a rate-limited answer plainly', async () => {
+    server.state.teams = [{ ...MOCK_TEAM, role: 'member', broadcasting: true, projects: ['proj-a'], seats_used: 2, seat_limit: 5 }];
+    server.state.backfill = { status: 429, body: { error: 'Too many backfills.', code: 'rate_limited' } };
+    const { exitCode, output } = await runCli(['teambrain', 'backfill', '--days', '7'], joinedSettings());
+    expect(exitCode).toBe(1);
+    expect(output).toContain('a backfill for this team ran in the last 30 seconds; try again shortly');
   }, 30_000);
 
   it('leave posts the team and switches TeamBrain off when no team is left', async () => {

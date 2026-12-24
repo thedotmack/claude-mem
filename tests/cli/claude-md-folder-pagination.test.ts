@@ -6,8 +6,8 @@ import { cleanupGeneratedProjects, generateIn } from '../helpers/claude-md-gener
 afterEach(cleanupGeneratedProjects);
 
 describe('CLAUDE.md direct-child pagination', () => {
-  it('does not generate observations when the configured count is zero', () => {
-    const project = generateIn({ files: ['src/direct.ts'], settings: { CLAUDE_MEM_CONTEXT_OBSERVATIONS: '0' },
+  it.each(['generate', 'regenerate'] as const)('%s respects a configured observation count of zero', (writer) => {
+    const project = generateIn({ writer, files: ['src/direct.ts'], settings: { CLAUDE_MEM_CONTEXT_OBSERVATIONS: '0' },
       seed: `
       const id = store.createSDKSession('content', project, 'prompt');
       store.ensureMemorySessionIdRegistered(id, 'memory');
@@ -21,8 +21,8 @@ describe('CLAUDE.md direct-child pagination', () => {
     expect(existsSync(join(project, 'src', 'CLAUDE.md'))).toBe(false);
   }, 30_000);
 
-  it('includes an older direct child after the configured page is full of nested candidates', () => {
-    const project = generateIn({ files: ['src/direct.ts'], settings: { CLAUDE_MEM_CONTEXT_OBSERVATIONS: '1' },
+  it.each(['generate', 'regenerate'] as const)('%s finds an older direct child behind newer nested candidates', (writer) => {
+    const project = generateIn({ writer, files: ['src/direct.ts'], settings: { CLAUDE_MEM_CONTEXT_OBSERVATIONS: '1' },
       seed: `
       for (let i = 0; i < 6; i++) {
         const memory = 'memory-' + i;
@@ -173,6 +173,24 @@ describe('CLAUDE.md direct-child pagination', () => {
     expect(context.indexOf('Newer day edit')).toBeLessThan(context.indexOf('Older day edit'));
     expect(context.indexOf(`### ${dayHeaders[0]}`)).toBeLessThan(context.indexOf('Newer day edit'));
     expect(context.indexOf('Older day edit')).toBeGreaterThan(context.indexOf(`### ${dayHeaders[1]}`));
+  }, 30_000);
+  it('finds a nested folder for `npm run claude-md:regenerate`, whichever separator the paths use', () => {
+    const project = generateIn({ files: ['src/services/a.ts'], writer: 'regenerate',
+      seed: `
+      [['Slash edit', 'src/services/a.ts'], ['Backslash edit', String.raw\`src\\services\\a.ts\`]].forEach(([title, file], i) => {
+        const memory = 'memory-' + i;
+        const id = store.createSDKSession('content-' + i, project, 'prompt');
+        store.ensureMemorySessionIdRegistered(id, memory);
+        store.storeObservation(memory, project, {
+          type: 'discovery', title, subtitle: null, narrative: 'native fixture', facts: [], concepts: [],
+          files_read: [], files_modified: [file]
+        }, 1, 0, 100 + i);
+      });
+      `,
+    });
+    const context = readFileSync(join(project, 'src', 'services', 'CLAUDE.md'), 'utf8');
+    expect(context).toContain('Slash edit');
+    expect(context).toContain('Backslash edit');
   }, 30_000);
   it('heads each row with a file that is in the folder, not a same-named folder in another package', () => {
     const project = generateIn({ files: ['src/b.ts'],

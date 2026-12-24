@@ -1,0 +1,41 @@
+---
+title: Agent Plugins
+description: Install a portable MCP-only package and check its registration in GitHub Copilot CLI.
+---
+
+The [Claude-Mem package](https://github.com/thedotmack/claude-mem/tree/main/integrations/agent-plugins) targets [Agent Plugins 1.0.0](https://github.com/agentplugins/agent-plugins-spec/blob/main/spec/1.0.0.md). It uses the standard plugin manifest and stdio MCP configuration. It has no hooks, background capture or automatic context injection.
+
+## Install
+
+Use an Agent Plugins client that supports stdio MCP servers. [GitHub documents support](https://blog.github.com/changelog/2026-08-12-agent-plugins-1-0-in-vs-code-copilot-cli-and-the-copilot-app/) in VS Code, Copilot CLI and the Copilot app. The following steps target Copilot CLI 1.0.129. Local directory installs are deprecated in this client and may disappear in later versions.
+
+Install Claude-Mem first. Check that `claude-mem` resolves on the client's PATH and start the worker with `claude-mem start`. The package invokes `claude-mem mcp` without installing anything at startup. Check `copilot mcp list` and `copilot plugin list` before installing. If Claude-Mem is already present, keep your existing connection or use an isolated test profile.
+
+From a trusted checkout, supply the absolute path to the directory containing both JSON files.
+
+```bash
+copilot plugin install "$PWD/integrations/agent-plugins"
+copilot mcp get claude-mem
+```
+
+In PowerShell use `copilot plugin install (Resolve-Path ./integrations/agent-plugins).Path`. Expect an enabled local server with command `claude-mem mcp` and source plugin `claude-mem`. If discovery fails, check the client version, the package root and the executable path visible to the client.
+
+## Check recall
+
+Use only public test data. Tools run with your local user's access. Project filters narrow results but do not enforce permissions. Tool results can reach your agent provider. Check its usage terms before using a model. Explicit saves follow your worker's sync settings.
+
+1. Call `save_memory` with project `plugin-fixture` and text `Restore the blue canary plugin-fixture`. Record the returned ID.
+2. Call `search` with query `restore` and project `plugin-fixture`. Look for the ID in the index.
+3. Call `get_observations` with that ID in `ids` and the same project. Check the returned phrase.
+
+On Windows, Copilot CLI 1.0.129 installed the package, listed the server and removed both on uninstall. A separate MCP client ran the installed configuration against an isolated Claude-Mem 17.19.0 worker using Node.js 22.18.0 and Bun 1.4.4. Search found the saved note and retrieval returned its text. The test did not use a Copilot model. To check the stdio command with a simulated worker after building, run `node --test tests/fixtures/agent-plugins-smoke.mjs` at the repository root.
+
+## Uninstall
+
+```bash
+copilot plugin uninstall claude-mem
+copilot plugin list
+copilot mcp list
+```
+
+Check that the plugin and its server disappeared. This leaves the local worker, other clients and stored notes intact.

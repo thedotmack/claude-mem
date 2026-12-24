@@ -15,6 +15,7 @@
  * https://gist.github.com/chichengmessi/41370d864513254328d9d48f81d76a95
  */
 import { epochMs } from '../../shared/epoch-ms.js';
+import { retainTextHeadTail } from '../../shared/text-truncation.js';
 import { MAX_DECISION_BODY_BYTES, type DecisionClient } from '../work-view/request-judge.mjs';
 import type { ObservationSearchResult, SessionSummarySearchResult } from '../sqlite/types.js';
 
@@ -76,7 +77,7 @@ export interface DrexRetrievalResult {
 
 const clip = (value: string | null | undefined, chars: number): string => {
   const text = (value ?? '').trim().replace(/\s+/g, ' ');
-  return text.length > chars ? `${text.slice(0, chars)}…` : text;
+  return text.length > chars ? `${retainTextHeadTail(text, chars, 0).head}…` : text;
 };
 
 export function summaryText(summary: SessionSummarySearchResult): string {

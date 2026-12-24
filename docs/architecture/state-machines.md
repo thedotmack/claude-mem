@@ -42,7 +42,7 @@ what the program does at run time.
 | Setup flow: branch, billing, installer stage, checkout, scan phase, history import | `src/shared/setup-funnel.ts` | installer, worker files and request checks, setup page |
 | Dependency status and its wording | `DEPENDENCY_STATUS_LABELS` in `src/shared/dependency-health.ts` | `claude-mem status`, `claude-mem doctor` |
 | Which work-state statuses close an item | `isClosedWorkStateStatus` in `src/services/work-view/work-state-status.mjs` | SessionStart section, work-state tool replies, My Work, owner-goals readers, the write route |
-| Refresh run state | `WorkViewRefreshState` in `src/ui/my-work/src/live/work-view-api-types.ts` | every My Work screen that shows a run |
+| Refresh run state | `REFRESH_STATES` in `src/services/work-view/refresh-states.mjs` | the worker's `RefreshStatus`, the shared record check in `shared-projection.mjs`, and `WorkViewRefreshState` in My Work's wire types, which every screen that shows a run uses |
 | Rule status, focus area status | `SavedRule['status']` in `my-rules.d.mts`, `FocusAreaStatus` in `my-focus.d.mts` | My Work wire types and UI model |
 | How saved rules reach agents | `RULES_INJECT_MODES` in `src/shared/rules-inject-mode.ts` | the hook handlers, the worker's inject and rules routes, the capability reply |
 | Request progress state (a review's `state`) | `PROGRESS_STATES` in `src/services/work-view/progress-states.mjs` | the review check in `request-groups.mjs`, the cloud check in `shared-projection.mjs`, `WorkViewProgress` in My Work's wire types |
@@ -50,6 +50,7 @@ what the program does at run time.
 | The top bar's places and My Work's page ids | `MY_WORK_PLACE_IDS` in `src/ui/app-places.ts`, then `WORK_VIEW_SECTIONS` in `src/shared/work-view-pages.ts` | My Work's bar and routes, Memory's bar, the worker's usage check (`WORK_VIEW_USAGE_VIEWS`) |
 | My Work's request groups (Needs you, Working, Idle, Shipped), a request page's doors, My Rules' tabs | `CARD_GROUPS` in `live/card-groups.ts`, `REQUEST_PARTS` in `live/request-page.ts`, `RULES_TABS` in `live/rules-page.ts` (all under `src/ui/my-work/src`) | the route (`?status=`, `?part=`, `?tab=`), the tabs and their words |
 | Where a Memory session's name comes from | `SESSION_NAME_SOURCES` in `src/ui/viewer/utils/sessions.ts` | the session list and page, and the words in `SESSION_NAME_SOURCE_WORDS` |
+| Top of mind: item kind, item status, who set it, timeline event | `TOP_OF_MIND_KINDS`, `TOP_OF_MIND_STATUSES`, `TOP_OF_MIND_SET_BY`, `TOP_OF_MIND_EVENTS` in `src/services/work-view/top-of-mind-lists.mjs` (the shared top-of-mind contract with cmem.ai) | the worker's request checks in `TopOfMindRoutes.ts`, the fold and score, and the agent's lines in `MATCH_LINE` (`top-of-mind/ask.ts`) |
 | Observer recovery run status and its wording | `RECOVERY_RUN_STATUSES` and `RECOVERY_RUN_STATUS_LABELS` in `src/services/worker/observer-recovery.ts` | `ObserverRecoveryRunner` (its one writer), `GET /api/observer/recovery/:id`, and `claude-mem observer recover` |
 
 My Work compiles on its own settings and cannot load every worker file. A

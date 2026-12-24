@@ -39,6 +39,7 @@ describe('Rules + Tools file', () => {
       expect(header[1]).toStartWith(`This project's mode: ${gstack.name} (code--gstack). Legend: 🎯session `);
       expect(header[1]).toContain('shipped');
       const text = readFileSync(rulesAndToolsFilePath(), 'utf-8');
+      expect(text).toContain('Search Claude-Mem first');
       expect(text).toContain('Mode: ');
       expect(text).toContain('(code)');
       // A render in the global mode itself adds no line and leaves the file as it is,

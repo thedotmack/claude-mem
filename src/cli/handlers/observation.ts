@@ -5,6 +5,7 @@
 import type { EventHandler, NormalizedHookInput, HookResult } from '../types.js';
 import { spoolHookEvent } from '../spool-hook-event.js';
 import { logger } from '../../utils/logger.js';
+import { getRedactionConfig, redactCredentialReaderResponse } from '../../utils/redaction.js';
 import { logSafeToolSummary } from '../../utils/tag-stripping.js';
 import { HOOK_EXIT_CODES } from '../../shared/hook-constants.js';
 import { shouldTrackProject } from '../../shared/should-track-project.js';
@@ -12,7 +13,7 @@ import { shouldSkipAgentObservation } from '../../shared/should-skip-agent-obser
 import { loadFromFileOnce } from '../../shared/hook-settings.js';
 import { observerConfigDirForHook } from '../../shared/observer-account.js';
 import { isToolSkipped } from '../../shared/is-tool-skipped.js';
-import { isShellCommandSkipped } from '../../shared/shell-command-skip.js';
+import { isShellCommandSkipped, shellCommandOf } from '../../shared/shell-command-skip.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
 import { resolveRuntimeContext, logServerFallback } from '../../services/hooks/runtime-selector.js';
 import { isServerClientError, type ServerRecordEventRequest } from '../../services/hooks/server-client.js';
@@ -132,7 +133,7 @@ export const observationHandler: EventHandler = {
         payload: boundObservationDispatch({
           tool_name: toolName,
           tool_input: toolInput,
-          tool_response: toolResponse,
+          tool_response: redactCredentialReaderResponse(shellCommandOf(toolName, toolInput), getRedactionConfig()) ?? toolResponse,
           cwd,
           agentId: input.agentId,
           agentType: input.agentType,

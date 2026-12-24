@@ -110,7 +110,7 @@ const GENERIC_TOKEN_REGEX = new RegExp([
 // for the generic patterns.
 const ESCAPED_WHITESPACE_OR_WORD_BOUNDARY = String.raw`(?:(?<=\\[nrt])|\b)`;
 function matchAfterEscapedWhitespace<T extends RedactionPattern>(pattern: T): T {
-  const source = pattern.regex.source.replace(/(^|\||\(\?:)\\b/g, `$1${ESCAPED_WHITESPACE_OR_WORD_BOUNDARY}`);
+  const source = pattern.regex.source.replace(/(^|\||\(\?:|\(\?<=)\\b/g, `$1${ESCAPED_WHITESPACE_OR_WORD_BOUNDARY}`);
   return { ...pattern, regex: new RegExp(source, pattern.regex.flags) };
 }
 
@@ -363,7 +363,7 @@ export const GENERIC_REDACTION_PATTERNS: RedactionPattern[] = [
   // `Authorization: Basic …` carries base64(user:password), a password anyone
   // can decode, as in `curl -H "Authorization: Basic dXNlcjpodW50ZXIy"`.
   { name: 'basic_auth',       regex: genericBuiltinRegex(`(?<=\\bAuthorization${OPTIONAL_QUOTE}${BOUNDED_SPACE}:${BOUNDED_SPACE}${OPTIONAL_QUOTE}Basic${BOUNDED_SPACE})`) },
-];
+].map(matchAfterEscapedWhitespace);
 
 const BUILTIN_COMPILED_PATTERNS: CompiledRedactionPattern[] = BUILTIN_REDACTION_PATTERNS.map((pattern) => ({
   ...pattern,
@@ -374,6 +374,57 @@ const GENERIC_COMPILED_PATTERNS: CompiledRedactionPattern[] = GENERIC_REDACTION_
   ...pattern,
   prefilter: REDACTION_PREFILTERS[pattern.name],
 }));
+
+// Commands that print a credential as a bare value with no key name, so no
+// text pattern above can see it: the output of `gh auth token` is just the
+// token. When a captured shell command matches, the whole tool response is
+// replaced by CREDENTIAL_READER_MARKER (see redactCredentialReaderResponse).
+// SEGMENT stays inside one command (`[^|;&\n]`) and is capped, so a long
+// command line cannot make the scan expensive.
+export const CREDENTIAL_READER_PATTERN_NAME = 'credential_reader_output';
+export const CREDENTIAL_READER_MARKER = `<redacted type='${CREDENTIAL_READER_PATTERN_NAME}'/>`;
+const SEGMENT = String.raw`[^|;&\n]{0,500}`;
+const GAP = String.raw`[ \t]+`;
+// Options before the subcommand, each with an optional value: `op --account work read`.
+// At most 20, more than any of these programs has: without a limit, a line that
+// repeats the program name rescans the rest each time (0.8 s for 120 KB).
+const OPTIONS = String.raw`(?:${GAP}-[^\s|;&]+(?:${GAP}[^\s|;&-][^\s|;&]*)?){0,20}`;
+/** `program` run by name or path, in any letter case (Windows ignores case), then `rest`. */
+function reader(program: string, rest: string): RegExp {
+  return new RegExp(String.raw`(?<![\w.-])${program}(?:\.exe)?${rest}`, 'i');
+}
+const CREDENTIAL_READER_COMMANDS: RegExp[] = [
+  // `-w` prints only the password, `-g` prints it to stderr.
+  reader('security', String.raw`${OPTIONS}${GAP}find-(?:generic|internet)-password\b(?=${SEGMENT}\s-[a-z]*[wg]\b)`),
+  reader('gh', String.raw`${OPTIONS}${GAP}auth${GAP}token\b`),
+  reader('aws', String.raw`\s${SEGMENT}\bsecretsmanager${GAP}get-secret-value\b`),
+  reader('aws', String.raw`\s${SEGMENT}\bssm${GAP}get-parameters?(?:-by-path)?\b(?=${SEGMENT}--with-decryption\b)`),
+  reader('op', String.raw`${OPTIONS}${GAP}read\b`),
+  reader('vault', String.raw`${OPTIONS}${GAP}(?:read|kv${OPTIONS}${GAP}get)\b`),
+  reader('kubectl', String.raw`\s${SEGMENT}\bget\s${SEGMENT}(?<![\w-])secrets?(?![\w-])`),
+  reader('pass', String.raw`${GAP}show\b`),
+];
+
+/** True when the shell command prints a credential that no text pattern can recognize. */
+export function isCredentialReaderCommand(command: string): boolean {
+  // A continued line (`\` in Bash, a backtick in PowerShell, `^` in cmd) is one command.
+  const line = command.replace(/[\\`^]\r?\n/g, ' ');
+  // Quotes can hold a command (`sh -c "gh auth token"`) or one value with
+  // spaces (`op --account "My Team" read`), so both readings are checked.
+  const quotedAsCommand = line.replace(/["']/g, '');
+  const quotedAsValue = line.replace(/"([^"]*)"|'([^']*)'/g, (_, a, b) => (a ?? b).replace(/[\s|;&]/g, '_'));
+  return CREDENTIAL_READER_COMMANDS.some((pattern) => pattern.test(quotedAsCommand) || pattern.test(quotedAsValue));
+}
+
+/**
+ * The marker standing in for the whole response of a credential-reader
+ * command, or null when the command is not one, redaction is off, or the
+ * `credential_reader_output` built-in is disabled by name.
+ */
+export function redactCredentialReaderResponse(command: string, config: RedactionConfig): string | null {
+  if (!config.enabled || config.disabledBuiltinPatterns?.includes(CREDENTIAL_READER_PATTERN_NAME)) return null;
+  return isCredentialReaderCommand(command) ? CREDENTIAL_READER_MARKER : null;
+}
 
 // Measured in UTF-16 code units (string.length). Bounds the text one regex pass
 // sees: a longer field is scanned in overlapping windows of this size (see the

@@ -107,12 +107,10 @@ describe('ClaudeProvider thinking-param rejection (#4732)', () => {
     await harness.provider.startSession(session);
 
     expect(capturedSdkOptions[0].thinking).toEqual({ type: 'disabled' });
-    expect(capturedSdkOptions[0].settings).toBe(JSON.stringify({
-      env: {
-        CLAUDE_CODE_DISABLE_THINKING: '1',
-        CLAUDE_CODE_EXTRA_BODY: '{"thinking":{"type":"disabled"}}',
-      },
-    }));
+    expect(JSON.parse(capturedSdkOptions[0].settings).env).toEqual({
+      CLAUDE_CODE_DISABLE_THINKING: '1',
+      CLAUDE_CODE_EXTRA_BODY: '{"thinking":{"type":"disabled"}}',
+    });
     expect(capturedSdkOptions[0].env.DISABLE_PROMPT_CACHING).toBeUndefined();
     expect(session.observerThinkingStripped).toBe(true);
     expect(session.abortReason).toBe('transport:thinking_rejected');
@@ -121,7 +119,7 @@ describe('ClaudeProvider thinking-param rejection (#4732)', () => {
 
     const nextOptions = await runNextGeneration(harness.provider, session);
     expect('thinking' in nextOptions).toBe(false);
-    expect(nextOptions.settings).toBeUndefined();
+    expect(JSON.parse(nextOptions.settings).env).toBeUndefined();
   });
 
   it('strips the param when the rejection is thrown with a structured HTTP status', async () => {

@@ -28,11 +28,13 @@ import { mcpAppFromTool } from '../../shared/mcp-app.js';
 import { readTeamApps, teamAppHold } from '../../shared/team-apps.js';
 import { teamBrainConnection } from '../../shared/teambrain.js';
 import { mcpNames } from '../teambrain/team-app-gate.js';
+import { asMs, MILLIS_EPOCH_FLOOR } from '../telemetry/common.js';
 import { isExplicitMemoryWrite, isRecursiveMemoryTool } from '../../shared/memory-retrieval-tools.js';
 import { LIVE_OBSERVER_MAX_AGE_MS } from '../../shared/observer-work-policy.js';
 import { normalizePlatformSource, DEFAULT_PLATFORM_SOURCE } from '../../shared/platform-source.js';
 import { isShellCommandSkipped } from '../../shared/shell-command-skip.js';
 import { shouldSkipAgentObservation } from '../../shared/should-skip-agent-observation.js';
+import { retainTextHeadTail } from '../../shared/text-truncation.js';
 import { logger } from '../../utils/logger.js';
 import { isProjectExcluded } from '../../utils/project-filter.js';
 
@@ -327,7 +329,7 @@ export function inspectSessionObserverCoverage(
     params.push(query.project);
   }
   if (query.sinceEpochMs !== undefined) {
-    clauses.push('t.created_at_epoch >= ?');
+    clauses.push(`${asMs('t.created_at_epoch')} >= ?`);
     params.push(query.sinceEpochMs);
   }
 
@@ -338,23 +340,23 @@ export function inspectSessionObserverCoverage(
              t.platform_source, t.tool_name, t.tool_input,
              (t.tool_response IS NOT NULL AND t.tool_response != '') AS has_tool_response,
              t.prompt_number, t.agent_id, t.agent_type, t.observation_id,
-             t.created_at_epoch, s.id AS sdk_session_db_id, ${mcpToolName}
+             ${asMs('t.created_at_epoch')} AS created_at_epoch, s.id AS sdk_session_db_id, ${mcpToolName}
       FROM tool_uses t
       LEFT JOIN sdk_sessions s
         ON s.content_session_id = t.content_session_id
         AND COALESCE(NULLIF(s.platform_source, ''), ?) = ?
       WHERE ${clauses.join(' AND ')}
-      ORDER BY t.created_at_epoch ASC, t.id ASC
+      ORDER BY ${asMs('t.created_at_epoch')} ASC, t.id ASC
     `
     : `
       SELECT t.id, t.tool_use_id, t.content_session_id, t.session_db_id, t.project,
              t.platform_source, t.tool_name, t.tool_input,
              (t.tool_response IS NOT NULL AND t.tool_response != '') AS has_tool_response,
              t.prompt_number, t.agent_id, t.agent_type, t.observation_id,
-             t.created_at_epoch, NULL AS sdk_session_db_id, ${mcpToolName}
+             ${asMs('t.created_at_epoch')} AS created_at_epoch, NULL AS sdk_session_db_id, ${mcpToolName}
       FROM tool_uses t
       WHERE ${clauses.join(' AND ')}
-      ORDER BY t.created_at_epoch ASC, t.id ASC
+      ORDER BY ${asMs('t.created_at_epoch')} ASC, t.id ASC
     `;
 
   const rows = (hasSdkSessions
@@ -437,8 +439,9 @@ export function summarizeObserverGaps(
     params.push(query.project);
   }
   if (query.sinceEpochMs !== undefined) {
-    clauses.push('created_at_epoch >= ?');
-    params.push(query.sinceEpochMs);
+    // One range per unit, not asMs(): this can read every session, and a bare column keeps the epoch index usable.
+    clauses.push(`(created_at_epoch >= ? OR (created_at_epoch < ${MILLIS_EPOCH_FLOOR} AND created_at_epoch >= ?))`);
+    params.push(query.sinceEpochMs, query.sinceEpochMs / 1000);
   }
 
   const sessionRows = db
@@ -449,7 +452,7 @@ export function summarizeObserverGaps(
       FROM tool_uses
       WHERE ${clauses.join(' AND ')}
       GROUP BY COALESCE(platform_source, 'claude-code'), content_session_id
-      ORDER BY MAX(created_at_epoch) DESC
+      ORDER BY MAX(${asMs('created_at_epoch')}) DESC
     `)
     .all(...params) as Array<{ platform_source: string; content_session_id: string }>;
 
@@ -622,7 +625,7 @@ function truncateUtf8Bytes(text: string, maxBytes: number): string {
 
 function boundField(raw: string | null, maxChars: number): string | null {
   if (raw === null) return null;
-  return raw.length > maxChars ? raw.slice(0, maxChars) : raw;
+  return raw.length > maxChars ? retainTextHeadTail(raw, maxChars, 0).head : raw;
 }
 
 export function buildRecoveryManifest(
@@ -807,10 +810,11 @@ export function loadRecoveryReconstructionContext(
     const placeholders = chunk.map(() => '?').join(', ');
     rows.push(...db
       .prepare(`
-        SELECT id, tool_use_id, tool_name, tool_input, tool_response, prompt_number, created_at_epoch
+        SELECT id, tool_use_id, tool_name, tool_input, tool_response, prompt_number,
+               ${asMs('created_at_epoch')} AS created_at_epoch
         FROM tool_uses
         WHERE id IN (${placeholders})
-        ORDER BY prompt_number ASC, created_at_epoch ASC, id ASC
+        ORDER BY prompt_number ASC, ${asMs('created_at_epoch')} ASC, id ASC
       `)
       .all(...chunk) as typeof rows);
   }

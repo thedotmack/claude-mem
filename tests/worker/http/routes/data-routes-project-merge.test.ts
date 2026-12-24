@@ -234,3 +234,84 @@ describe('GET /api/prompts after a project merge', () => {
     expect(await searchPromptIds('archive', true)).toEqual(expected);
   });
 });
+
+describe('GET /api/projects?foldMerged=true after a project merge', () => {
+  async function catalog(query = '?foldMerged=true'): Promise<{ projects: string[]; projectsBySource: Record<string, string[]> }> {
+    const response = await fetch(`http://127.0.0.1:${port}/api/projects${query}`);
+    expect(response.status).toBe(200);
+    return response.json();
+  }
+
+  function openSession(content: string, project: string, startedAt: number, platformSource = 'claude'): void {
+    const session = store.createSDKSession(content, project, content, undefined, platformSource);
+    store.ensureMemorySessionIdRegistered(session, `memory-${content}`);
+    store.db.run('UPDATE sdk_sessions SET started_at_epoch = ? WHERE id = ?', [startedAt, session]);
+  }
+
+  it('lists a merged worktree once, under its repository', async () => {
+    openSession('repo', 'work', epoch - 1, 'codex');
+    openSession('outside', 'unrelated', epoch - 2);
+
+    expect((await catalog()).projects).toEqual(['frontend', 'work', 'unrelated']);
+    expect((await postMerge({ from: 'frontend', into: 'work' })).status).toBe(200);
+
+    expect(await catalog()).toMatchObject({
+      projects: ['work', 'unrelated'],
+      projectsBySource: { claude: ['work', 'unrelated'], codex: ['work'] },
+    });
+    // Readers that need every stored key (exclusions, sharing, the context cache) still get them.
+    expect((await catalog('')).projects).toEqual(['frontend', 'work', 'unrelated']);
+  });
+
+  it('lists a target that has no session of its own', async () => {
+    expect((await postMerge({ from: 'frontend', into: 'work' })).status).toBe(200);
+    expect((await catalog()).projects).toEqual(['work']);
+  });
+
+  it('folds the list of one platform too, even when the target has no session there', async () => {
+    openSession('repo', 'work', epoch - 1, 'codex');
+    openSession('outside', 'archive', epoch - 2);
+    expect((await postMerge({ from: 'frontend', into: 'work' })).status).toBe(200);
+
+    expect(await catalog('?platformSource=claude&foldMerged=true')).toEqual({
+      projects: ['archive', 'work'], sources: ['claude'], projectsBySource: { claude: ['archive', 'work'] },
+    });
+    expect((await catalog('?platformSource=codex&foldMerged=true')).projects).toEqual(['work']);
+    expect((await catalog('?platformSource=claude')).projects).toEqual(['archive', 'frontend']);
+  });
+
+  it('names the target once when the merge spelled it differently', async () => {
+    openSession('repo', 'work', epoch - 1);
+    expect((await postMerge({ from: 'frontend', into: 'Work' })).status).toBe(200);
+    expect((await catalog()).projects).toEqual(['work']);
+  });
+
+  it('follows chained merges to the last target', async () => {
+    openSession('repo', 'work', epoch - 1);
+    store.storeSummary('memory-repo', 'work', {
+      request: 'work summary', investigated: '', learned: '', completed: '', next_steps: '', notes: null,
+    }, 1, 0, epoch);
+    expect((await postMerge({ from: 'frontend', into: 'work' })).status).toBe(200);
+    expect((await postMerge({ from: 'work', into: 'archive' })).status).toBe(200);
+    expect((await catalog()).projects).toEqual(['archive']);
+  });
+
+  it('keeps a partly merged project in the list, since its other rows are only there', async () => {
+    openSession('repo', 'work', epoch - 1);
+    expect((await postMerge({ from: 'frontend', into: 'work' })).status).toBe(200);
+    store.storeSummary('memory-frontend', 'frontend', {
+      request: 'work after the merge', investigated: '', learned: '', completed: '', next_steps: '', notes: null,
+    }, 1, 0, epoch);
+    expect((await catalog()).projects).toEqual(['frontend', 'work']);
+  });
+
+  it('keeps both of two projects merged into each other', async () => {
+    openSession('repo', 'work', epoch - 1);
+    store.storeSummary('memory-repo', 'work', {
+      request: 'work summary', investigated: '', learned: '', completed: '', next_steps: '', notes: null,
+    }, 1, 0, epoch);
+    expect((await postMerge({ from: 'frontend', into: 'work' })).status).toBe(200);
+    expect((await postMerge({ from: 'work', into: 'frontend' })).status).toBe(200);
+    expect((await catalog()).projects).toEqual(['frontend', 'work']);
+  });
+});

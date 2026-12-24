@@ -479,18 +479,33 @@ class TagScanTest(unittest.TestCase):
 class FailSoftTest(unittest.TestCase):
     def test_truncated_http_response_counts_toward_breaker(self):
         transport = client_module.Transport(client_module.Config("http://localhost"))
-        with mock.patch("urllib.request.urlopen") as urlopen:
+        with mock.patch.object(client_module.WORKER_OPENER, "open") as urlopen:
             urlopen.return_value.__enter__.return_value.read.side_effect = client_module.http.client.IncompleteRead(b"", 2)
             for _ in range(client_module.BREAKER_FAILURES):
                 with self.assertRaises(client_module.RequestFailed):
                     transport.worker("GET", "/test")
         self.assertTrue(transport.breaker.open())
 
+    def test_only_the_hosted_server_is_reached_through_the_environment_proxy(self):
+        worker, server, proxy = FakeClaudeMem(), FakeClaudeMem(), FakeClaudeMem()
+        for fake in (worker, server, proxy):
+            self.addCleanup(fake.close)
+        transport = client_module.Transport(client_module.Config(worker.base, server.base, "key", "project"))
+        # urlopen builds its opener, proxies included, on first use and keeps it.
+        with mock.patch.dict(os.environ, {"HTTP_PROXY": proxy.base, "http_proxy": proxy.base,
+                                          "NO_PROXY": "", "no_proxy": ""}), \
+                mock.patch.object(client_module.urllib.request, "_opener", None):
+            transport.worker("POST", "/api/sessions/init", {"prompt": "stays on this machine"})
+            self.assertEqual(proxy.requests, [])
+            self.assertEqual(worker.paths(), ["/api/sessions/init"])
+            transport.server("POST", "/v1/events", {})
+        self.assertEqual(proxy.paths(), [server.base + "/v1/events"])
+
     def test_a_client_error_does_not_open_the_breaker(self):
         # HTTPError subclasses OSError, so a 4xx used to count as a transport
         # failure: three bad requests silenced every later call for 30 seconds.
         transport = client_module.Transport(client_module.Config("http://localhost"))
-        with mock.patch("urllib.request.urlopen") as urlopen:
+        with mock.patch.object(client_module.WORKER_OPENER, "open") as urlopen:
             urlopen.side_effect = urllib.error.HTTPError(
                 "http://localhost/test", 400, "Bad Request", {}, None)
             for _ in range(client_module.BREAKER_FAILURES * 2):
@@ -500,7 +515,7 @@ class FailSoftTest(unittest.TestCase):
 
     def test_a_server_error_still_counts_toward_the_breaker(self):
         transport = client_module.Transport(client_module.Config("http://localhost"))
-        with mock.patch("urllib.request.urlopen") as urlopen:
+        with mock.patch.object(client_module.WORKER_OPENER, "open") as urlopen:
             urlopen.side_effect = urllib.error.HTTPError(
                 "http://localhost/test", 503, "Service Unavailable", {}, None)
             for _ in range(client_module.BREAKER_FAILURES):
@@ -709,6 +724,20 @@ class CheckoutProjectTest(unittest.TestCase):
         plain = os.path.join(root, "notes")
         os.makedirs(plain)
         self.assertEqual(client_module.checkout_project(plain), "notes")
+
+    def test_a_non_ascii_checkout_keeps_its_name_whatever_the_locale(self):
+        import subprocess
+        root = tempfile.mkdtemp(prefix="hermes-keys-")
+        self.addCleanup(remove_tree, root)
+        inside = os.path.join(root, "проект", "src")
+        os.makedirs(inside)
+        self.git("init", "-q", os.path.dirname(inside))
+        # Windows Python decodes with its code page there already; the C locale does the same elsewhere.
+        env = {**os.environ, "LC_ALL": "C", "PYTHONCOERCECLOCALE": "0", "PYTHONUTF8": "0"}
+        code = "import client, os; print(ascii(client.checkout_project(os.getcwd())))"
+        found = subprocess.run([sys.executable, "-B", "-c", code], cwd=inside, text=True, capture_output=True,
+                               env={**env, "PYTHONPATH": os.path.join(REPO, "hermes", "claude-mem")})
+        self.assertEqual(found.stdout.strip(), ascii("проект"), found.stderr)
 
     def test_a_cache_entry_expires_at_its_original_deadline(self):
         client_module._PROJECT_KEYS.clear()

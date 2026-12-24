@@ -5,6 +5,8 @@ import { buildFTSMatchQuery, buildSubstringClause, substringTerms, UNSEGMENTED_S
 import { projectScopeSql, scopedProjects } from './project-read-keys.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
 import { resolveDateBound } from '../../shared/date-bounds.js';
+import { epochMs } from '../../shared/epoch-ms.js';
+import { asMs, MILLIS_EPOCH_FLOOR } from '../telemetry/common.js';
 import type { SearchOptions } from './types.js';
 
 // A derived, optional index: its version does not change the tool_uses writer schema.
@@ -192,41 +194,104 @@ export function searchToolUses(db: Database, query: string, options: SearchOptio
   if (options.platformSource) {
     conditions.push('t.platform_source = ?'); params.push(normalizePlatformSource(options.platformSource));
   }
-  for (const [bound, operator] of [['start', '>='], ['end', '<=']] as const) {
-    if (options.dateRange?.[bound] != null && options.dateRange[bound] !== '') {
-      conditions.push(`t.created_at_epoch ${operator} ?`);
-      params.push(resolveDateBound(options.dateRange[bound], bound));
-    }
-  }
+  const dateStart = options.dateRange?.start != null && options.dateRange.start !== ''
+    ? resolveDateBound(options.dateRange.start, 'start') : undefined;
+  const dateEnd = options.dateRange?.end != null && options.dateRange.end !== ''
+    ? resolveDateBound(options.dateRange.end, 'end') : undefined;
   // FTS cannot tokenize a query with no letter or digit (e.g. "->", "&&"):
   // buildFTSMatchQuery would return it as a quoted phrase that tokenizes to
   // an empty phrase matching no row. Search those literally, like
   // unsegmented scripts, instead of silently returning zero results.
   const literal = UNSEGMENTED_SCRIPT.test(query) || !/[\p{L}\p{N}]/u.test(query);
-  const match = literal
-    ? buildSubstringClause(query, ['t.tool_input', 't.tool_response'])
-    : { clause: 'tool_uses_fts MATCH ?', params: [buildFTSMatchQuery(query)] };
   // LIMIT+1 is a bounded probe, not an exact corpus count or a second paging cursor.
   const limit = Math.min(10, Math.max(1, Math.floor(Number(options.limit) || 5)));
-  const order = options.orderBy === 'date_asc' ? 't.created_at_epoch ASC, t.id ASC'
-    : options.orderBy === 'date_desc' || literal ? 't.created_at_epoch DESC, t.id DESC'
-    : 'tool_uses_fts.rank, t.created_at_epoch DESC, t.id DESC';
-  // Random delimiters cannot be confused with ordinary stored text. Bind them
-  // so the prepared query remains reusable. Only bounded snippets leave the reader.
-  const nonce = randomUUID();
-  const markers: [string, string] = [`\u0001${nonce}\u0002`, `\u0003${nonce}\u0004`];
-  const excerpt = literal ? "COALESCE(t.tool_input, '') AS input_excerpt, COALESCE(t.tool_response, '') AS response_excerpt"
-    : "snippet(tool_uses_fts, 0, ?, ?, ' … ', 24) AS input_excerpt, snippet(tool_uses_fts, 1, ?, ?, ' … ', 24) AS response_excerpt";
-  const rows = db.query(`SELECT t.id, t.tool_use_id, t.tool_name, t.project,
-    t.content_session_id, t.platform_source, t.created_at_epoch, ${excerpt}
-    FROM tool_uses t ${literal ? '' : 'JOIN tool_uses_fts ON tool_uses_fts.rowid = t.id'}
-    WHERE ${[...conditions, match.clause].join(' AND ')} ORDER BY ${order} LIMIT ?
-  `).all(...(literal ? [] : [...markers, ...markers]), ...params, ...match.params, limit + 1) as Array<
-    Omit<ToolUseHit, 'snippet'> & { input_excerpt: string | null; response_excerpt: string | null }
-  >;
+
+  type RawToolUseHit = Omit<ToolUseHit, 'snippet'> & {
+    input_excerpt: string | null;
+    response_excerpt: string | null;
+  };
+
+  let rows: RawToolUseHit[];
+  let markers: [string, string] | undefined;
+
+  if (literal) {
+    // created_at_epoch holds seconds on legacy rows and milliseconds on current
+    // rows, and tool_uses indexes the bare column (not an asMs() expression).
+    // Query each unit range through its own index-ordered scan and merge the
+    // bounded top-(limit + 1) candidates in JS so literal search never falls
+    // back to a full table scan + temp B-tree sort.
+    const match = buildSubstringClause(query, ['t.tool_input', 't.tool_response']);
+    const dir = options.orderBy === 'date_asc' ? 'ASC' : 'DESC';
+    const sign = dir === 'ASC' ? 1 : -1;
+    const readUnitRange = (msPerUnit: 1 | 1000): RawToolUseHit[] => {
+      if (dateStart !== undefined && dateEnd !== undefined && dateStart > dateEnd) return [];
+      const rangeConditions = [...conditions];
+      const rangeParams = [...params];
+      if (msPerUnit === 1) {
+        if (dateEnd !== undefined && dateEnd < MILLIS_EPOCH_FLOOR) return [];
+        const lower = dateStart !== undefined ? Math.max(MILLIS_EPOCH_FLOOR, dateStart) : MILLIS_EPOCH_FLOOR;
+        rangeConditions.push('t.created_at_epoch >= ?');
+        rangeParams.push(lower);
+        if (dateEnd !== undefined) {
+          rangeConditions.push('t.created_at_epoch <= ?');
+          rangeParams.push(dateEnd);
+        }
+      } else {
+        if (dateStart !== undefined && dateStart / 1000 >= MILLIS_EPOCH_FLOOR) return [];
+        if (dateStart !== undefined) {
+          rangeConditions.push('t.created_at_epoch >= ?');
+          rangeParams.push(dateStart / 1000);
+        }
+        if (dateEnd !== undefined && dateEnd / 1000 < MILLIS_EPOCH_FLOOR) {
+          rangeConditions.push('t.created_at_epoch <= ?');
+          rangeParams.push(dateEnd / 1000);
+        } else {
+          rangeConditions.push(`t.created_at_epoch < ${MILLIS_EPOCH_FLOOR}`);
+        }
+      }
+      rangeConditions.push(match.clause);
+      return db.query(`SELECT t.id, t.tool_use_id, t.tool_name, t.project,
+        t.content_session_id, t.platform_source, t.created_at_epoch,
+        COALESCE(t.tool_input, '') AS input_excerpt, COALESCE(t.tool_response, '') AS response_excerpt
+        FROM tool_uses t
+        WHERE ${rangeConditions.join(' AND ')}
+        ORDER BY t.created_at_epoch ${dir}, t.id ${dir} LIMIT ?
+      `).all(...rangeParams, ...match.params, limit + 1) as RawToolUseHit[];
+    };
+    rows = [...readUnitRange(1), ...readUnitRange(1000)];
+    rows.sort((a, b) => sign * (epochMs(a.created_at_epoch) - epochMs(b.created_at_epoch))
+      || sign * (a.id - b.id));
+  } else {
+    const epoch = asMs('t.created_at_epoch');
+    const ftsConditions = [...conditions];
+    const ftsParams = [...params];
+    if (dateStart !== undefined) {
+      ftsConditions.push(`${epoch} >= ?`);
+      ftsParams.push(dateStart);
+    }
+    if (dateEnd !== undefined) {
+      ftsConditions.push(`${epoch} <= ?`);
+      ftsParams.push(dateEnd);
+    }
+    ftsConditions.push('tool_uses_fts MATCH ?');
+    const order = options.orderBy === 'date_asc' ? `${epoch} ASC, t.id ASC`
+      : options.orderBy === 'date_desc' ? `${epoch} DESC, t.id DESC`
+      : `tool_uses_fts.rank, ${epoch} DESC, t.id DESC`;
+    // Random delimiters cannot be confused with ordinary stored text. Bind them
+    // so the prepared query remains reusable. Only bounded snippets leave the reader.
+    const nonce = randomUUID();
+    markers = [`\u0001${nonce}\u0002`, `\u0003${nonce}\u0004`];
+    rows = db.query(`SELECT t.id, t.tool_use_id, t.tool_name, t.project,
+      t.content_session_id, t.platform_source, t.created_at_epoch,
+      snippet(tool_uses_fts, 0, ?, ?, ' … ', 24) AS input_excerpt,
+      snippet(tool_uses_fts, 1, ?, ?, ' … ', 24) AS response_excerpt
+      FROM tool_uses t JOIN tool_uses_fts ON tool_uses_fts.rowid = t.id
+      WHERE ${ftsConditions.join(' AND ')} ORDER BY ${order} LIMIT ?
+    `).all(...markers, ...markers, ...ftsParams, buildFTSMatchQuery(query), limit + 1) as RawToolUseHit[];
+  }
   const terms = substringTerms(query);
   const toolUses = rows.slice(0, limit).map(({input_excerpt, response_excerpt, ...row}) => ({ ...row,
-    snippet: matchingSnippet([input_excerpt ?? '', response_excerpt ?? ''], terms, literal ? undefined : markers),
+    snippet: matchingSnippet([input_excerpt ?? '', response_excerpt ?? ''], terms, markers),
   }));
   return { deep: { status: 'ok', complete: true, count: toolUses.length, hasMore: rows.length > limit }, toolUses };
 }

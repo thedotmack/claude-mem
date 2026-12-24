@@ -76,10 +76,34 @@ describe('Bash memory lookup uses the native search pattern', () => {
     }
   });
 
+  it('finds a memory file named from inside its folder', () => {
+    expect(memorySearchLookup({ sessionId: 'cd', cwd: '/project', toolName: 'Bash',
+      toolInput: { command: 'cd /notes && grep -n timeout feedback.md' } }, ['/notes']))
+      .toEqual({ query: 'timeout', memoryPath: path.resolve('/project', '/notes/feedback.md') });
+    expect(memorySearchLookup({ sessionId: 'cd', cwd: '/notes', toolName: 'Bash',
+      toolInput: { command: 'cd /project && grep -n timeout feedback.md' } }, ['/notes'])).toBeNull();
+  });
+
   it('uses the pattern belonging to the memory operand across commands and redirects', () => {
     expect(memorySearchLookup({ sessionId: 'segments', cwd: '/project', toolName: 'Bash',
       toolInput: { command: 'grep other src.ts > /notes/log.md && rg -e wanted > /notes/out.md /notes/feedback.md' } }, ['/notes']))
       .toEqual({ query: 'wanted', memoryPath: path.resolve('/project', '/notes/feedback.md') });
+  });
+
+  it.each([
+    ['grep -n timeout /notes/*.md', 'timeout'],
+    ['grep -rn --include=*.md timeout /notes', 'timeout'],
+    ['rg -g *.md timeout /notes', 'timeout'],
+    ['cat /notes/feedback_*.md', 'feedback'],
+    ['cat /notes/*.md', 'preferences decisions corrections'],
+  ])('keeps a memory lookup whose command has an unquoted wildcard: %s', (command, query) => {
+    expect(memorySearchLookup({ sessionId: 'pattern-fixture', cwd: '/project', toolName: 'Bash', toolInput: { command } }, ['/notes'])?.query)
+      .toBe(query);
+  });
+
+  it('does not read a wildcard that is only a redirection target', () => {
+    expect(memorySearchLookup({ sessionId: 'pattern-fixture', cwd: '/project', toolName: 'Bash',
+      toolInput: { command: 'cat src/a.ts > /notes/*.md' } }, ['/notes'])).toBeNull();
   });
 
   it('leaves a search outside configured memory roots alone', () => {

@@ -4,6 +4,7 @@ import fcntl
 import hashlib
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import venv
@@ -112,6 +113,7 @@ def prepare(source, base, *, install=None, consent=None):
                         *deps,
                     ],
                     check=True,
+                    stdout=sys.stderr,
                     cwd=dest,
                 )
                 subprocess.run(
@@ -128,6 +130,13 @@ def prepare(source, base, *, install=None, consent=None):
     return runner
 
 
+def stop_setup(_signum, _frame):
+    """Stop pip with us, then let prepare() remove its half-built directory."""
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    os.killpg(os.getpgrp(), signal.SIGTERM)
+    raise SystemExit("Local setup was stopped before it finished.")
+
+
 def main():
     if sys.version_info < (3, 12):
         raise SystemExit(
@@ -139,6 +148,16 @@ def main():
     ).resolve()
 
     def consent():
+        if (
+            sys.argv[1:4] == ["repo-index", "enroll", "--json-request"]
+            and os.getenv("CMEM_REPO_CONFIRM_RUNTIME_INSTALL") == "1"
+        ):
+            # The worker stops a setup that runs too long. Use our own process
+            # group so stop_setup() reaches pip and never the worker.
+            if os.getpgrp() != os.getpid():
+                os.setpgrp()
+            signal.signal(signal.SIGTERM, stop_setup)
+            return True
         if sys.argv[1:3] != ["repo-index", "setup"] or not sys.stdin.isatty():
             raise SystemExit(
                 "Run claude-mem repo-index setup interactively to prepare the optional local runtime."

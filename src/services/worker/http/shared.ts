@@ -9,7 +9,8 @@ import { isProjectExcluded } from '../../../utils/project-filter.js';
 import { shouldSkipAgentObservation } from '../../../shared/should-skip-agent-observation.js';
 import { isToolSkipped } from '../../../shared/is-tool-skipped.js';
 import { teamAppGate } from '../../teambrain/team-app-gate.js';
-import { isShellCommandSkipped } from '../../../shared/shell-command-skip.js';
+import { isShellCommandSkipped, shellCommandOf } from '../../../shared/shell-command-skip.js';
+import { getRedactionConfig, redactCredentialReaderResponse } from '../../../utils/redaction.js';
 import { GSTACK_MODE_ID, isGstackCommand, isGstackModeId } from '../../../shared/gstack-detection.js';
 import { ModeManager } from '../../domain/ModeManager.js';
 import { resolveSessionMode } from '../session/session-mode.js';
@@ -329,9 +330,16 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
   const cleanedToolInput = media.toolInput !== undefined
     ? stripMemoryTags(JSON.stringify(media.toolInput))
     : '{}';
-  const cleanedToolResponse = media.toolResponse !== undefined
-    ? stripMemoryTags(JSON.stringify(media.toolResponse))
-    : '{}';
+  // A credential reader (`gh auth token`, `security find-generic-password -w`,
+  // ...) prints a bare value no text pattern can recognize, so its response is
+  // dropped whole. Before the tool_uses write and the observer queue below.
+  const credentialReaderMarker = redactCredentialReaderResponse(
+    shellCommandOf(filterToolName, payload.toolInput), getRedactionConfig());
+  const cleanedToolResponse = credentialReaderMarker !== null
+    ? JSON.stringify(credentialReaderMarker)
+    : media.toolResponse !== undefined
+      ? stripMemoryTags(JSON.stringify(media.toolResponse))
+      : '{}';
 
   // Dual-write: the durable `tool_uses` side index (v51) alongside — never
   // instead of — the pending_messages → generator queue below. This is the one

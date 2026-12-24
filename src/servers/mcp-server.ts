@@ -18,6 +18,7 @@ import { mcpToolFeature } from '../services/telemetry/usage.js';
 import { spoolWorkStateMcpInstruction, spoolWorkStateMcpResult } from '../cli/work-state-telemetry.js';
 import { MAX_WORK_STATE_FIELDS_JSON_CHARS } from '../shared/work-state-fields.js';
 import { ModeManager } from '../services/domain/ModeManager.js';
+import { SEARCH_FIRST_HINT } from '../shared/search-first.js';
 import { mcpServerInstructions } from '../shared/memory-instructions.js';
 import { claudeCodeAlreadyLoadsInstructions } from '../shared/claude-code-rules-import.js';
 
@@ -85,6 +86,7 @@ import { withWorkerRestartOnRefusedConnection } from './worker-restart.js';
 import { ProgressiveSearchError, progressiveSearchToolError } from '../shared/progressive-search.js';
 import { formatMcpPayload, formatWorkerMcpResponse, formatWorkStateMcpResponse, mcpTextResult, workerFailureText, serverFailureText, type McpTextPurpose, type McpTextResult } from './mcp-text-format.js';
 import { getRequestCwd, runWithCwd } from './request-context.js';
+import { TOP_OF_MIND_KINDS, TOP_OF_MIND_MARK_EVENTS, TOP_OF_MIND_STATUSES } from '../services/work-view/top-of-mind-lists.mjs';
 import { readBranchHead } from '../utils/git-head.js';
 import { parseHttpArgs, startMcpHttpServer, type CwdResolver, type McpHttpOptions } from './mcp-http.js';
 import { createStdioCwdResolver } from './mcp-project-cwd.js';
@@ -1055,6 +1057,53 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
     }),
   },
   {
+    name: 'top_of_mind',
+    description: "Top of mind: the user's standing rules and the tools for their jobs, kept as marks on the observations where they gave them; repeats and use push an item up, time pushes it down. With a prompt (a task you are about to start, or a helper's brief), asks which items fit it and returns only those lines, or says nothing fits. Without a prompt, lists top of mind ranked, with score, kind, text, steps, observation id and item id. Params: prompt, project.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        prompt: { type: 'string', description: 'The task or brief to check top of mind against. Leave out to list top of mind.' },
+        project: { type: 'string', description: 'The project the work is in (defaults to this checkout); recorded with what is shown.' },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    handler: async (args: any) => {
+      const prompt = typeof args?.prompt === 'string' ? args.prompt.trim() : '';
+      if (!prompt) return callWorker('/api/top-of-mind', { query: { format: 'text' }, text: true });
+      const project = typeof args?.project === 'string' && args.project.trim() ? args.project.trim() : currentCheckout().primary;
+      return callWorker('/api/top-of-mind/ask', { body: { prompt, project, format: 'text' }, text: true });
+    },
+  },
+  {
+    name: 'top_of_mind_mark',
+    description: "Mark an observation as one of the user's standing rules or the tool for a job, so it is checked on every prompt (see the top-of-mind skill for when). observation: its observation:<43> id, or a local observation id from search. kind: rule or tool. text: one line, the rule in the user's words or what the tool is for. skill: where the steps are (a skill name, an observation:<43> id or an https link). Marking an item again records a repeat; pass event \"correction\" when the user corrected a reach for it, and status \"off\" to take it out of top of mind (it stays searchable). One strong reaction is not a repeat. Params: observation, kind, text (required), skill, status, event.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        observation: { type: ['string', 'number'], description: 'The observation: observation:<43 characters> id, or a local observation id' },
+        kind: { type: 'string', enum: [...TOP_OF_MIND_KINDS], description: 'rule: a standing rule. tool: the tool or steps for a job' },
+        text: { type: 'string', description: "One line, at most 280 characters: the rule in the user's words, or what the tool is for" },
+        skill: { type: 'string', description: 'Where the steps are: a skill name, an observation:<43> id, or an https link' },
+        status: { type: 'string', enum: [...TOP_OF_MIND_STATUSES], description: 'on (default) keeps it in top of mind; off takes it out' },
+        event: { type: 'string', enum: [...TOP_OF_MIND_MARK_EVENTS], description: 'For an item already marked: repeat (default) when the user said it again, correction when they corrected a reach for it' },
+      },
+      required: ['observation', 'kind', 'text'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    handler: async (args: any) => callWorker('/api/top-of-mind/mark', {
+      body: {
+        observation: args?.observation, kind: args?.kind, text: args?.text,
+        ...(args?.skill !== undefined ? { skill: args.skill } : {}),
+        ...(args?.status !== undefined ? { status: args.status } : {}),
+        ...(args?.event !== undefined ? { event: args.event } : {}),
+        format: 'text',
+      },
+      text: true,
+    }),
+  },
+  {
     name: 'team_brief',
     description: "TeamBrain brief for a project: where teammates' work collides with yours, recent plans and decisions, who is active in it now, and work delegated to you. Params: project (defaults to this checkout).",
     inputSchema: {
@@ -1452,7 +1501,7 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
   },
   {
     name: 'repo_index_trace',
-    description: 'Opt-in one-shot structural trace for an enrolled local repository: returns current reviewed checkout decisions, ranked entry points (real code ahead of generated/fixture files), multi-hop import blast radius and dependencies, per-file staleness notices, and line-numbered snippets. Call first when exploring or assessing impact in an enrolled checkout; skip in unenrolled repos.',
+    description: 'Opt-in one-shot structural trace for an enrolled local repository: returns current reviewed checkout decisions, ranked entry points (real code ahead of generated/fixture files), multi-hop import blast radius and dependencies, per-file staleness notices, and line-numbered snippets. In an enrolled checkout, use this after any required memory search and before Grep/Glob/Read. Skip in unenrolled repos.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1507,11 +1556,12 @@ function createMcpServer(getCwd?: CwdResolver): Server {
     isWorkStateBatchEnabled(loadFromFileOnce().CLAUDE_MEM_WORK_STATE_BATCH_ENABLED) ? 'true' : 'false'
   ];
   const runtime = selectRuntime();
+  const memoryInstructionsEnabled = loadFromFileOnce().CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED !== 'false';
   const toolInstructions = mcpServerInstructions({
     language: ModeManager.getInstance().languageForMode(loadFromFileOnce().CLAUDE_MEM_MODE),
     runtime,
     workStateEnabled: workStateRuleIncluded,
-    memoryInstructionsEnabled: loadFromFileOnce().CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED !== 'false',
+    memoryInstructionsEnabled,
     repoIndexEnabled: runtime === 'worker' && repoIndexTraceEnabled(),
   });
   const instructions = claudeCodeAlreadyLoadsInstructions(toolInstructions) ? '' : toolInstructions;
@@ -1549,7 +1599,9 @@ function createMcpServer(getCwd?: CwdResolver): Server {
         const tool = advertised.name === 'work_state_write' ? workStateWriteForm : advertised;
         return {
           name: tool.name,
-          description: tool.description,
+          description: memoryInstructionsEnabled && tool.name === 'search'
+            ? `${tool.description} ${SEARCH_FIRST_HINT}`
+            : tool.description,
           inputSchema: tool.inputSchema,
           annotations: tool.annotations
         };

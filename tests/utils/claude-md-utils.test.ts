@@ -428,6 +428,16 @@ describe('updateFolderClaudeMdFiles', () => {
     ['should accept valid relative paths', () => ({ paths: ['src/utils/logger.ts'], root: tempDir, folder: join(tempDir, 'src', 'utils') })],
     ['should allow paths with non-consecutive duplicate segments', () => ({ paths: ['src/components/src/utils/file.ts'], root: tempDir, folder: join(tempDir, 'src', 'components', 'src', 'utils') })],
     ['should allow safe directories like src/', () => ({ paths: ['src/utils/file.ts'], root: tempDir, folder: join(tempDir, 'src', 'utils') })],
+    ...['First Last', 'C#'].flatMap(name => ['absolute', 'relative'].map((kind): [string, () => { paths: string[]; root: string; folder: string }] => [
+      `should accept the ${kind} path of an existing file below "${name}"`,
+      () => {
+        const root = kind === 'absolute' ? join(tempDir, name) : tempDir;
+        const folder = join(tempDir, name, 'src');
+        mkdirSync(folder, { recursive: true });
+        writeFileSync(join(folder, 'file.ts'), '');
+        return { paths: [kind === 'absolute' ? join(folder, 'file.ts') : `${name}/src/file.ts`], root, folder };
+      },
+    ])),
   ])('%s', async (_name, fixture) => {
     const { paths, root, folder } = fixture();
     const fetchMock = mock(() => Promise.resolve({

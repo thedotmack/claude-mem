@@ -263,6 +263,7 @@ describe('native Pi capture', () => {
 
   it('offers progressive recall, validates timeline anchoring, and excludes image data', async () => {
     expect([...tools.keys()]).toEqual(['mem_search', 'mem_timeline', 'mem_get_observations']);
+    expect(tools.get('mem_search').description).toMatch(/Search Claude-Mem first.*mem_timeline.*mem_get_observations/);
     const result = await tools.get('mem_search').execute('id', { query: 'test', limit: 3 });
     expect(result.content[0].text).toBe('Found memory');
     expect(calls.at(-1)?.url.searchParams.get('limit')).toBe('3');

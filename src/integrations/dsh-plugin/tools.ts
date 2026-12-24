@@ -4,6 +4,7 @@
  * @module dsh-claude-mem/tools
  */
 
+import { nativeSearchDescription } from '../../shared/search-first.js'
 import type { Context } from './sdk-contract.js'
 import { defineTool } from './vendor/sdk.mjs'
 import type { WorkerClient } from './worker.js'
@@ -145,7 +146,7 @@ export function applyMemoryTools(ctx: Context, worker: WorkerClient, config: Too
 function applySearchTool(ctx: Context, worker: WorkerClient, timeoutMs: number): void {
   ctx.tools.register(defineTool<QueryOutput>({
     name: 'mem_search',
-    description: 'Smart search (default), step 1: search persistent memory for an index with ids, titles, and types. Then inspect mem_timeline and fetch only selected ids with mem_get_observations.',
+    description: nativeSearchDescription('mem_'),
     parameters: {
       query: { type: 'string', required: true, description: 'Free-text search query.' },
       limit: { type: 'integer', description: 'Max results (default 20).' },

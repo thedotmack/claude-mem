@@ -430,7 +430,7 @@ describe('setup state endpoints', () => {
     const testRoutes = routes as unknown as { setupScan: unknown; setupIsActive: () => boolean };
     let phase = 'reading';
     testRoutes.setupScan = { state: () => ({ phase }) };
-    for (phase of ['reading', 'checking', 'saving', 'uploading']) expect(testRoutes.setupIsActive()).toBe(true);
+    for (phase of ['reading', 'checking', 'saving', 'organizing', 'uploading']) expect(testRoutes.setupIsActive()).toBe(true);
     // A closed tab leaves the scan waiting for an answer forever, so waiting must not hold local work paused.
     for (phase of ['idle', 'done', 'failed', 'awaiting-consent']) expect(testRoutes.setupIsActive()).toBe(false);
   });
@@ -476,7 +476,7 @@ describe('setup state endpoints', () => {
     const testRoutes = routes as unknown as { setupScan: unknown };
     let phase = 'reading';
     testRoutes.setupScan = { state: () => ({ phase }) };
-    for (phase of ['reading', 'checking', 'saving', 'awaiting-consent', 'uploading']) expect((await state()).backgroundWorkRunning).toEqual(['extraction']);
+    for (phase of ['reading', 'checking', 'saving', 'organizing', 'awaiting-consent', 'uploading']) expect((await state()).backgroundWorkRunning).toEqual(['extraction']);
     for (phase of ['idle', 'done', 'failed']) expect((await state()).backgroundWorkRunning).toEqual([]);
   });
 
@@ -487,6 +487,11 @@ describe('setup state endpoints', () => {
     // A 'running' record left by a worker process that is gone.
     status = { state: 'running', pid: 2 ** 22 + 12345 };
     expect((await state()).backgroundWorkRunning).toEqual([]);
+    // PID 1 belongs to another user (signal 0 gives EPERM), so its run is live. Windows has no PID 1.
+    if (process.platform !== 'win32') {
+      status = { state: 'running', pid: 1 };
+      expect((await state()).backgroundWorkRunning).toEqual(['extraction']);
+    }
     status = { state: 'ok', pid: process.pid };
     expect((await state()).backgroundWorkRunning).toEqual([]);
   });

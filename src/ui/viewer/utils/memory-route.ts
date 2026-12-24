@@ -21,6 +21,7 @@ export type ViewRoute =
   | { view: 'session'; session: SessionRef }
   | { view: 'settings'; section: SettingsSection; setting?: string }
   | { view: 'context-preview' }
+  | { view: 'repo-index' }
   | { view: 'logs' };
 
 /** Memory's pages, by the route that names them. */
@@ -41,6 +42,7 @@ const FIND_PARAMETER = 'find';
 const SESSIONS_HASH = '#/sessions';
 const SETTINGS_HASH = '#/settings';
 const CONTEXT_PREVIEW_HASH = '#/context-preview';
+const REPO_INDEX_HASH = '#/repo-index';
 const LOGS_HASH = '#/logs';
 
 /** The timeline's address, with words in its find box when there are any. */
@@ -66,6 +68,10 @@ export function settingsHash(section: SettingsSection | null = null, setting?: s
 
 export function contextPreviewHash(): string {
   return CONTEXT_PREVIEW_HASH;
+}
+
+export function repoIndexHash(): string {
+  return REPO_INDEX_HASH;
 }
 
 export function logsHash(): string {
@@ -133,6 +139,7 @@ export function parseViewRoute(hash: string): ViewRoute {
     return { view: 'settings', section: resolveSettingsSection(asked), ...(setting ? { setting } : {}) };
   }
   if (hash === CONTEXT_PREVIEW_HASH) return { view: 'context-preview' };
+  if (hash === REPO_INDEX_HASH) return { view: 'repo-index' };
   if (hash === LOGS_HASH) return { view: 'logs' };
   return { view: 'timeline', find: findWords(hash) };
 }
@@ -145,6 +152,7 @@ export function routeHash(route: ViewRoute): string {
     case 'session': return sessionHash(route.session);
     case 'settings': return settingsHash(route.section, route.setting);
     case 'context-preview': return contextPreviewHash();
+    case 'repo-index': return repoIndexHash();
     case 'logs': return logsHash();
   }
 }

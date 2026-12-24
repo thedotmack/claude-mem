@@ -11,6 +11,16 @@ import {
 } from '../../src/shared/memory-instructions.js';
 
 describe('runtime-specific memory instructions', () => {
+  for (const runtime of ['worker', 'server'] as const) {
+    it(`puts full recall before other searches in ${runtime} sessions`, () => {
+      const text = memoryInstructionsForRuntime(runtime);
+      expect(text).toContain('Search Claude-Mem first for each new question');
+      expect(text).toMatch(/Before searching files, code, apps, the web or other memory.*index.*timeline.*selected details/);
+      expect(text).toContain('If unavailable or no hits fit, continue with allowed sources');
+      expect(memoryInstructionsForRuntime(runtime, 'zh')).toMatch(/先搜索 Claude-Mem.*索引.*时间线.*详情/);
+    });
+  }
+
   it('keeps worker recall on the three-step Smart workflow without server-runtime instructions', () => {
     const text = memoryInstructionsForRuntime('worker');
     expect(text).toContain('Smart search by default');

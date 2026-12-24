@@ -4,7 +4,9 @@ import { logger } from '../../../../utils/logger.js';
 import {
   clearTeamApps, heldSince, readTeamApps, sharedProjects, withMemberships, writeTeamApps, type TeamApps,
 } from '../../../../shared/team-apps.js';
-import type { TeamSharing, TeamSharingChange } from '../../../../shared/team-sharing.js';
+import type { FolderContextAnswer, TeamSharing, TeamSharingChange } from '../../../../shared/team-sharing.js';
+import { folderContextOf, saveFolderContext } from '../../../../shared/folder-context.js';
+import type { SettingsDefaults } from '../../../../shared/SettingsDefaultsManager.js';
 import {
   fetchTeamBrainStatus, teamBrainConnection, teamProjectKey, updateTeamBrainMembership,
   type TeamBrainConnection, type TeamBrainFailure, type TeamBrainMembership, type TeamBrainSettings,
@@ -19,6 +21,7 @@ const changeSchema = z.object({
   teamId: z.string().trim().min(1),
   projects: z.array(z.string().trim().min(1)).nullable(),
   apps: z.record(z.string(), z.boolean()).optional(),
+  context: z.record(z.string().trim().min(1), z.object({ files: z.boolean(), brief: z.boolean() }).strict()).optional(),
 }).strict();
 
 const NOTHING_CHOSEN: TeamApps = { version: 1, teams: [], projects: [], checkedAt: 0, apps: {}, asks: {} };
@@ -29,9 +32,10 @@ export class TeamSharingRoutes extends BaseRouteHandler {
   private saving: Promise<unknown> = Promise.resolve();
 
   constructor(
-    private readSettings: () => Partial<TeamBrainSettings>,
+    private readSettings: () => Partial<TeamBrainSettings & SettingsDefaults>,
     private readLocalWork: () => LocalTeamWork,
     private timeoutMs: number = TEAMBRAIN_PROXY_TIMEOUT_MS,
+    private saveContext: (answers: Record<string, FolderContextAnswer>) => { ok: true } | { ok: false; reason: string } = saveFolderContext,
   ) {
     super();
   }
@@ -92,6 +96,12 @@ export class TeamSharingRoutes extends BaseRouteHandler {
     const result = await updateTeamBrainMembership(connection, { teamId: team.id, broadcasting, projects: change.projects }, this.timeoutMs);
     if (result.ok) {
       if (keep) writeTeamApps(withAsksSince(after));
+      // Which folders get context is this computer's own choice, saved once the team has the folders.
+      const context = change.context ? this.saveContext(change.context) : { ok: true as const };
+      if (!context.ok) {
+        res.status(500).json({ error: `The folders were shared, but which of them get context automatically was not saved: ${context.reason}` });
+        return;
+      }
       res.json(this.describe(team, readTeamApps(), work));
       return;
     }
@@ -152,6 +162,7 @@ export class TeamSharingRoutes extends BaseRouteHandler {
         const choice = saved?.teams.includes(team.id) ? saved.apps[app.key] : undefined;
         return { ...app, choice: choice ? (choice.included ? 'included' : 'left_out') : null };
       }),
+      context: folderContextOf(this.readSettings()),
     };
   }
 

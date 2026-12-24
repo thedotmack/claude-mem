@@ -770,6 +770,26 @@ describe("before_prompt_build context injection", () => {
     assert.ok(contextRequest!.url!.includes("projects=my-bot"), "should use custom project name");
   });
 
+  it("uses its own project context in each separately configured plugin instance", async () => {
+    const first = createMockApi({ workerPort, project: "nemo-demo-a" });
+    const second = createMockApi({ workerPort, project: "nemo-demo-b" });
+    const prompt = { currentUserMessage: "", prompt: "Continue with the project" };
+    const session = { sessionKey: "same-session-name", agentId: "main" };
+
+    claudeMemPlugin(first.api);
+    contextResponse = "Synthetic title A";
+    assert.equal((await first.fireEvent("before_prompt_build", prompt, session))?.appendSystemContext, contextResponse);
+
+    claudeMemPlugin(second.api);
+    contextResponse = "Synthetic title B";
+    assert.equal((await second.fireEvent("before_prompt_build", prompt, session))?.appendSystemContext, contextResponse);
+    assert.equal((await first.fireEvent("before_prompt_build", prompt, session))?.appendSystemContext, "Synthetic title A");
+
+    const requests = receivedRequests.filter(request => request.url?.startsWith("/api/context/inject?"));
+    assert.deepEqual(requests.map(request => new URL(request.url!, "http://127.0.0.1").searchParams.get("projects")),
+      ["nemo-demo-a,openclaw-main", "nemo-demo-b,openclaw-main"]);
+  });
+
   it("includes agent-scoped project in context request", async () => {
     const { api, fireEvent } = createMockApi({ workerPort });
     claudeMemPlugin(api);

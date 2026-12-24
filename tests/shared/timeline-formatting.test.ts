@@ -60,6 +60,12 @@ describe('toRelativePath', () => {
     expect(toRelativePath(`${cwd}/src/index.ts`, cwd, home)).toBe('src/index.ts');
   });
 
+  it('labels the project directory itself as .', () => {
+    expect(toRelativePath(cwd, cwd, home)).toBe('.');
+    expect(toRelativePath(`${cwd}/`, cwd, home)).toBe('.');
+    expect(extractFirstFile(JSON.stringify([cwd]), cwd)).toBe('.');
+  });
+
   it('uses forward slashes for native nested project paths on every OS', () => {
     const root = path.parse(process.cwd()).root;
     const project = path.join(root, 'Users', 'test', 'project');

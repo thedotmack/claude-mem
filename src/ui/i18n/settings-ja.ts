@@ -1,6 +1,8 @@
 import { MEANING_SEARCH_STATE_WORDS, type MeaningSearchTranslations } from '../meaning-search-state';
 
 export const settingsJa: Record<string, string> & MeaningSearchTranslations = {
+  "Top of mind": "トップ・オブ・マインド",
+  "Before each prompt, check the rules and tools you marked as top of mind against it with one quick call to your memory model, and add the ones that fit. Nothing is marked, nothing is asked. Turn this off to skip the check on every prompt.": "各プロンプトの前に、トップ・オブ・マインドとして印を付けたルールとツールを、記憶用モデルへの短い呼び出し1回でプロンプトと照合し、当てはまるものを追加します。印がなければ呼び出しは行いません。オフにすると、毎回のプロンプトでこの確認を省きます。",
   'Pause repository recall': 'リポジトリ検索結果の挿入を一時停止',
   'Stop adding local paths and symbols to model prompts. Indexing continues. Enroll folders with claude-mem repo-index setup or stop maintenance with claude-mem repo-index disable.': 'モデルのプロンプトへのローカルパスとシンボルの追加を停止します。インデックス作成は続行されます。claude-mem repo-index setup でフォルダーを登録するか、claude-mem repo-index disable でメンテナンスを停止してください。',
   'Search by meaning': '意味で探す',

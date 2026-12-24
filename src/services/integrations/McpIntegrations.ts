@@ -72,6 +72,12 @@ function installMcpIntegration(config: McpInstallerConfig): () => Promise<number
     const contextPath = config.contextPath;
 
     try {
+      if (config === AIR_CONFIG) {
+        const entry = readAirConfig().mcpServers?.['claude-mem'];
+        if (entry !== undefined && !matchesAirEntry(entry, mcpServerPath)) {
+          throw new Error('A custom claude-mem entry already exists in ' + configPath);
+        }
+      }
       writeMcpConfigAndContext(config, configPath, mcpServerPath, skipWarpConfigWrite, contextPath);
       return 0;
     } catch (error) {
@@ -151,6 +157,38 @@ const ROO_CODE_CONFIG: McpInstallerConfig = {
   configKey: 'mcpServers',
   contextPath: path.join(process.cwd(), '.roo', 'rules', 'claude-mem-context.md'),
 };
+
+const AIR_CONFIG: McpInstallerConfig = {
+  ideId: 'jetbrains-air',
+  ideLabel: 'JetBrains Air',
+  configPath: path.join(homedir(), '.jetbrains', 'mcp', 'mcp.json'),
+  configKey: 'mcpServers',
+};
+
+function readAirConfig() {
+  const config = readJsonSafe<Record<string, any>>(AIR_CONFIG.configPath, {});
+  const servers = config?.mcpServers;
+  if (!config || typeof config !== 'object' || Array.isArray(config)
+    || (servers !== undefined && (!servers || typeof servers !== 'object' || Array.isArray(servers)))) {
+    throw new Error('Invalid JetBrains MCP configuration. Expected an object with an optional mcpServers object.');
+  }
+  return config;
+}
+
+function matchesAirEntry(entry: unknown, serverPath: string): boolean {
+  if (!entry || typeof entry !== 'object') return false;
+  const { command, args } = entry as Record<string, unknown>;
+  return Object.keys(entry).length === 2 && command === getNodeAbsolutePath()
+    && Array.isArray(args) && args.length === 1 && args[0] === serverPath;
+}
+
+export function uninstallJetBrainsAirMcpIntegration(serverPath = getMcpServerAbsolutePath()): number {
+  const config = readAirConfig();
+  if (!serverPath || !matchesAirEntry(config.mcpServers?.['claude-mem'], serverPath)) return 1;
+  delete config.mcpServers['claude-mem'];
+  writeJsonFileAtomic(AIR_CONFIG.configPath, config);
+  return 0;
+}
 
 const JUNIE_CONFIG: McpInstallerConfig = {
   ideId: 'junie',
@@ -649,7 +687,8 @@ function removeJsoncMember(text: string, objStart: number, objEnd: number, key: 
     const lineStart = text.lastIndexOf('\n', member.keyStart - 1) + 1;
     const start = /^\s*$/.test(text.slice(lineStart, member.keyStart)) ? lineStart : member.keyStart;
     let end = member.commaAfter + 1;
-    if (text[end] === '\n') end++;
+    if (text[end] === '\r' && text[end + 1] === '\n') end += 2;
+    else if (text[end] === '\n') end++;
     return text.slice(0, start) + text.slice(end);
   }
   if (index > 0) {
@@ -659,7 +698,13 @@ function removeJsoncMember(text: string, objStart: number, objEnd: number, key: 
     // with the member, or the file is left with `,,` and no longer parses.
     const keepUntil = endOfSameLineComments(text, members[index - 1].commaAfter + 1, member.keyStart);
     const afterMember = member.commaAfter === -1 ? member.valueEnd : member.commaAfter + 1;
-    return text.slice(0, keepUntil) + text.slice(afterMember);
+    // A `//` comment kept after the previous member runs to the end of its line,
+    // so a comment that followed this member needs a line of its own.
+    const kept = text.slice(members[index - 1].commaAfter + 1, keepUntil).replace(/\/\*[\s\S]*?\*\//g, '');
+    const ownLine = kept.includes('//') && /^[ \t]*\//.test(text.slice(afterMember))
+      ? (text[keepUntil] === '\r' ? '\r\n' : '\n') + jsoncLineIndent(text, member.keyStart)
+      : '';
+    return text.slice(0, keepUntil) + ownLine + text.slice(afterMember);
   }
   // Only member: take its line too, plus the newline after its value —
   // and the comma after it when there is one, or the file is left with
@@ -668,8 +713,9 @@ function removeJsoncMember(text: string, objStart: number, objEnd: number, key: 
   const start = /^\s*$/.test(text.slice(lineStart, member.keyStart)) ? lineStart : member.keyStart;
   let end = member.commaAfter === -1 ? member.valueEnd : member.commaAfter + 1;
   const after = skipJsoncTrivia(text, end, label);
-  if (text[after] === '}' && text.slice(end, after).includes('\n')) {
-    end = text.indexOf('\n', end) + 1;
+  const eol = /^[ \t]*\r?\n/.exec(text.slice(end, after));
+  if (text[after] === '}' && eol) {
+    end += eol[0].length;
   }
   return text.slice(0, start) + text.slice(end);
 }
@@ -970,6 +1016,7 @@ export const MCP_IDE_INSTALLERS: Record<string, () => Promise<number>> = {
   // VS Code's Copilot reads the same file; a separate id keeps the setup name and messages accurate.
   'copilot-vscode': installMcpIntegration({ ...COPILOT_CLI_CONFIG, ideId: 'copilot-vscode', ideLabel: 'Copilot in VS Code', contextPath: undefined }),
   'goose': installGooseMcpIntegration,
+  'jetbrains-air': installMcpIntegration(AIR_CONFIG),
   'junie': installMcpIntegration(JUNIE_CONFIG),
   'roo-code': installMcpIntegration(ROO_CODE_CONFIG),
   'warp': installMcpIntegration(WARP_CONFIG),

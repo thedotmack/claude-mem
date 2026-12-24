@@ -24,7 +24,8 @@ function fixture({ count = 8, ranking = Array.from({ length: count }, (_, index)
   store = new SessionStore(':memory:');
   const sessionId = store.createSDKSession('content', 'auth-service', 'Authentication');
   store.ensureMemorySessionIdRegistered(sessionId, 'memory');
-  const epoch = Date.now();
+  // Yesterday noon, local time: results are grouped by day, so rows must not straddle midnight.
+  const epoch = new Date().setHours(-12, 0, 0, 0);
   for (let n = 1; n <= count; n++) {
     const timestamp = ties ? epoch : epoch - n * 1000;
     store.storeObservation('memory', 'auth-service', {
@@ -592,6 +593,47 @@ describe('semantic memory pagination', () => {
         pages.push({ offset, resultCount: telemetry.result_count, header: text.split('\n')[0], ids: textRowIds(text) });
       }
       expect(pages).toEqual(cases.map(([offset, resultCount, header, ids]) => ({ offset, resultCount, header, ids })));
+    });
+  }
+
+  it('pages the default text search across kinds past the relevance voting window', async () => {
+    const count = 104;
+    const { manager } = fixture({ count });
+    for (const kind of DOC_KINDS) {
+      for (let id = 1; id <= count; id++) insertTestVectors(store.db, kind, id, Float32Array.of(1, 0));
+    }
+    await withSearchRoute(manager(sqliteVectorSearch(store.db)), async url => {
+      const ids: string[] = [];
+      for (let offset = 0; offset < 3 * count; offset += 20) {
+        const page = await fetchTextPage(url, { query: 'Authentication', offset: String(offset) });
+        const pageIds = textRowIds(page);
+        expect(pageIds).toHaveLength(Math.min(20, 3 * count - offset));
+        ids.push(...pageIds);
+      }
+      // Formatting groups each page by day and file, so compare membership with multiplicity.
+      const expected = Array.from({ length: count }, (_, i) => [String(i + 1), `S${i + 1}`, `P${i + 1}`]).flat();
+      expect(ids.sort()).toEqual(expected.sort());
+    });
+  });
+
+  for (const mode of ['ranked', 'empty', 'unavailable'] as const) {
+    it(`applies the text offset once across kinds in relevance order (${mode})`, async () => {
+      const { manager, vectors } = fixture();
+      if (mode === 'empty') vectors.searchByMeaning = async () => [];
+      if (mode === 'unavailable') vectors.searchByMeaning = async () => {
+        throw new MeaningSearchUnavailableError('Controlled vector outage');
+      };
+      const search = manager();
+      const args = { query: 'Authentication', project: 'auth-service', orderBy: 'relevance', limit: 5 };
+      const telemetry: SearchTelemetryEnvelope = {};
+      const page = await search.search({ ...args, offset: 20 }, telemetry);
+      expect(page.content[0].text).toContain('Found 4 result(s) matching "Authentication" (0 obs, 0 sessions, 4 prompts)');
+      expect(textRowIds(page.content[0].text)).toHaveLength(4);
+      expect(telemetry.result_count).toBe(4);
+      expect(telemetry.fallback_reason).toBe(mode === 'empty' ? 'vector_zero_results' : mode === 'unavailable' ? 'vector_unavailable' : 'none');
+      const exhausted = await search.search({ ...args, offset: 25 }, telemetry);
+      expect(exhausted.content[0].text).toContain('No results found');
+      expect(telemetry.result_count).toBe(0);
     });
   }
 

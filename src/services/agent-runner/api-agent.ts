@@ -96,11 +96,12 @@ export function resolveSelectedApiProvider(settingsPath: string = paths.settings
 /**
  * The endpoint, key and model of the selected provider, or null with the reason
  * there is none. Read from the settings file the worker uses, so a key or model
- * changed there applies to the next step.
+ * changed there applies to the next step. `selectedProvider` replaces the
+ * settings' provider for a caller that dispatch already routed.
  */
-export function resolveApiTarget(settingsPath: string = paths.settings()): ApiTargetResolution {
+export function resolveApiTarget(settingsPath: string = paths.settings(), selectedProvider?: string): ApiTargetResolution {
   const settings = SettingsDefaultsManager.loadFromFile(settingsPath);
-  const provider = String(settings.CLAUDE_MEM_PROVIDER ?? '').trim();
+  const provider = String(selectedProvider ?? settings.CLAUDE_MEM_PROVIDER ?? '').trim();
   const { extraBody, warning } = parseChatCompletionsExtraBody(settings.CLAUDE_MEM_API_AGENT_EXTRA_BODY, 'CLAUDE_MEM_API_AGENT_EXTRA_BODY');
   if (warning) logger.warn('WORKER', warning);
   const extra = extraBody ? { extraBody } : {};

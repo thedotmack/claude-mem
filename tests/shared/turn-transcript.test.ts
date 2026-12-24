@@ -57,6 +57,16 @@ describe('Stop transcript source', () => {
     expect(JSON.stringify(turn)).not.toContain('secret');
   });
 
+  it('drops what a credential reader printed and keeps the output of the call after it', () => {
+    write(claude('user', 'Check the login'),
+      claude('assistant', [call('a', 'Bash', { command: 'op read op://vault/item/field' }), call('b')]),
+      result('a', 'k3Jx9QpLm2VbN7tRzW4yHc8D'), result('b', 'tests pass'), reply);
+    const turn = readTurnTranscript(path, opts)!;
+    expect(turn.events.map(e => e.text)).toEqual(['Check the login', '{"command":"op read op://vault/item/field"}',
+      '{"command":"make test"}', "<redacted type='credential_reader_output'/>", 'tests pass', 'Done.']);
+    expect(turn.partial).toBe(false);
+  });
+
   it('keeps meta tool acknowledgements, excluding notices, and strips tags across adjacent text blocks', () => {
     write(claude('user', 'Run'), claude('assistant', [call('a')]),
       claude('user', [{ type: 'tool_result', tool_use_id: 'a', content: 'success' },
@@ -114,5 +124,20 @@ describe('Stop transcript source', () => {
       event('user_message', { message: '<private>private prompt</private>' }),
       event('task_complete', { turn_id: 'next', last_agent_message: 'Done.' }));
     expect(readTurnTranscript(path, { ...options, turnId: 'next' })).toBeUndefined();
+  });
+
+  it('reads a Codex turn from the last message sent while it was running', () => {
+    const event = (type: string, payload: object) => ({ type: 'event_msg', payload: { type, ...payload } });
+    const message = (role: string, text: string, phase?: string) => ({ type: 'response_item', payload: {
+      type: 'message', role, phase, content: [{ type: role === 'user' ? 'input_text' : 'output_text', text }],
+    } });
+    write({ type: 'session_meta', payload: { id: 'one' } }, event('task_started', { turn_id: 'now' }),
+      message('user', 'Build the page'), message('assistant', 'Building', 'commentary'),
+      message('user', 'Use blue'), message('assistant', 'Switching', 'commentary'), message('assistant', 'Done.', 'final_answer'),
+      event('task_complete', { turn_id: 'now', last_agent_message: 'Done.' }));
+    const turn = readTurnTranscript(path, { ...opts, platformSource: 'codex', turnId: 'now' });
+    // The prompt hook runs for each message, so the worker pairs the turn with the last one.
+    expect(turn?.events.map(e => [e.role, e.text])).toEqual([['user', 'Use blue'], ['assistant', 'Switching'], ['assistant', 'Done.']]);
+    expect(turn?.partial).toBe(false);
   });
 });
