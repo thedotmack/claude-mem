@@ -250,7 +250,10 @@ export class HumanCopyWorker {
     const ready = [...this.pending.values()].filter(job => {
       const entry = this.cache.get(job.id), failure = this.failures.get(job.id);
       const failureMatches = failure?.fingerprint === job.fingerprint;
-      const retryReady = !failureMatches || (!failure.waitForChange && now - failure.at >= failure.retryAfterMs);
+      // A rejected subscription can be repaired in place. Check the login at
+      // most once per retry interval without retrying inference on the same login.
+      const retryReady = !failureMatches || (!failure.waitForChange && now - failure.at >= failure.retryAfterMs)
+        || (failure.loginChanged && now - Math.max(failure.at, this.lastAttempt.get(job.id) ?? 0) >= failure.retryAfterMs);
       return !this.running.has(job.id) && (!entry || now - entry.generatedAt >= this.minIntervalMs)
         && (!this.lastAttempt.has(job.id) || now - this.lastAttempt.get(job.id) >= this.minIntervalMs)
         && retryReady
@@ -275,6 +278,12 @@ export class HumanCopyWorker {
       }
       this.lastAttempt.set(job.id, this.now());
       if (typeof this.provider !== 'function') throw new Error('No summary provider is configured.');
+      const failure = this.failures.get(job.id);
+      if (failure?.fingerprint === job.fingerprint && failure.loginChanged) {
+        if (!await failure.loginChanged()) return;
+        if (this.closed || this.shouldPause() || this.refreshProviderConfigKey() !== configKeyAtStart
+          || this.pending.get(job.id)?.fingerprint !== job.fingerprint) return;
+      }
       const result = await this.provider(job.input);
       if (this.refreshProviderConfigKey() !== configKeyAtStart || this.pending.get(job.id)?.fingerprint !== job.fingerprint) return;
       if (this.cachePath) {
@@ -319,6 +328,7 @@ export class HumanCopyWorker {
         ? Math.min(this.retryMs * 2 ** Math.min((isOutputRejection ? outputRejectionAttempts : attempt) - 1, 20), this.maxRetryMs)
         : this.retryMs;
       const failure = { fingerprint: job.fingerprint, at, reason, attempt, outputRejectionAttempts, waitForChange, retryAfterMs };
+      if (status === 401 && typeof error.loginChanged === 'function') failure.loginChanged = error.loginChanged;
       this.failures.set(job.id, failure); this.revision++;
       this.warnFailure(reason, waitForChange, retryAfterMs);
       await this.recordFailure(job, failure);

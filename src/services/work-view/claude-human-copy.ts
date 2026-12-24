@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { buildHardenedSdkOptions, resolveObserverThinkingOption } from '../../sdk/hardened-options.js';
 import { buildIsolatedEnvWithFreshOAuth } from '../../shared/EnvManager.js';
@@ -7,8 +8,25 @@ import { isQuotaCooldownHolding } from '../../shared/quota-cooldown.js';
 import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
 import { HUMAN_COPY_SYSTEM_PROMPT, parseHumanCopyAnswer } from './human-copy-worker.mjs';
 
+function loginId(env: NodeJS.ProcessEnv): string {
+  const token = env.CLAUDE_CODE_OAUTH_TOKEN;
+  return token ? createHash('sha256').update(token).digest('hex') : 'cli-refresh';
+}
+
+// Keep only a digest in memory. Re-signing in can replace the keychain entry
+// without changing the profile path or ever removing the credentials file.
+function loginError(rejectedId?: string) {
+  return Object.assign(new Error('My Work requires a Claude Code login.'), {
+    status: 401,
+    loginChanged: async () => {
+      try { return loginId(await subscriptionEnv()) !== rejectedId; }
+      catch { return false; }
+    },
+  });
+}
+
 /** Only the worker's Claude Code login may pay for this opt-in provider. */
-async function subscriptionEnv() {
+async function subscriptionEnv(): Promise<NodeJS.ProcessEnv> {
   let missingLogin = false;
   const env = await buildIsolatedEnvWithFreshOAuth(true, {
     standIn: 'subscription',
@@ -17,7 +35,7 @@ async function subscriptionEnv() {
   // The observer can keep an explicit key if OAuth is missing, or honor a gateway.
   // Neither is consent to send a card to that endpoint.
   if (missingLogin || env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_BASE_URL || claudeCloudBackendOf(env)) {
-    throw Object.assign(new Error('My Work requires a Claude Code login.'), { status: 401 });
+    throw loginError();
   }
   return sanitizeEnv(env);
 }
@@ -68,6 +86,7 @@ export function claudeHumanCopyProvider(model: string) {
         const answer = parseHumanCopyAnswer(fenced?.[1] ?? message.result, message.stop_reason);
         return { ...answer, model: servedModel, usage: message.usage };
       }
+      if (status === 401) throw loginError(loginId(env));
       throw Object.assign(new Error('Claude Code could not summarize this card.'), { status });
     } finally {
       clearTimeout(timer);

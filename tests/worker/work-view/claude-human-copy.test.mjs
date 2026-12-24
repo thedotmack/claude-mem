@@ -167,6 +167,40 @@ test('Claude authentication and rate limits use the existing card retry policy',
   }
 });
 
+test('a repaired login releases an unchanged card without submitting again on a rejected login', async () => {
+  const provider = configuredHumanCopyProvider(settingsPath);
+  let now = 100;
+  const worker = new HumanCopyWorker({ provider, quietMs: 0, minIntervalMs: 0, retryMs: 100, now: () => now, warn: () => {} });
+  const view = { humanRequests: [{ id: 'garden', ...input }] };
+  async function refresh() {
+    worker.observe(view);
+    for (let n = 0; worker.status().generating && n < 100; n++) await Bun.sleep(2);
+    assert.equal(worker.status().generating, 0);
+  }
+  try {
+    env = { CLAUDE_CODE_OAUTH_TOKEN: 'rejected-fixture' };
+    sdkError = 'authentication_failed';
+    reply.is_error = true;
+    await refresh();
+    assert.equal(calls.length, 1);
+    assert.equal(worker.status().cached, 0);
+    const rejectedAt = worker.status().failures[0].at;
+    now += 101;
+    await refresh();
+    assert.equal(calls.length, 1);
+    assert.equal(worker.status().failures[0].at, rejectedAt);
+    assert.ok(!JSON.stringify(worker.status()).includes('rejected-fixture'));
+    env = { CLAUDE_CODE_OAUTH_TOKEN: 'repaired-fixture' };
+    sdkError = undefined;
+    reply.is_error = false;
+    now += 101;
+    await refresh();
+    assert.equal(calls.length, 2);
+    assert.equal(worker.status().failures.length, 0);
+    assert.equal(worker.observe(view).humanRequests[0].humanCopy.title, copy.title);
+  } finally { worker.close(); }
+});
+
 test('a single fenced JSON answer is usable and malformed answers still record usage', async () => {
   const provider = configuredHumanCopyProvider(settingsPath);
   reply.result = '```json\n' + JSON.stringify(copy) + '\n```';
