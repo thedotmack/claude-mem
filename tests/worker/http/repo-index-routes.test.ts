@@ -413,6 +413,11 @@ describe.skipIf(process.platform === 'win32')('RepoIndexRoutes', () => {
       null,
       1766270000,
     );
+    // Without normalization these 40 millisecond timestamps crowd out every seconds row.
+    insert.run(100, 'billing-demo', 'decision', 'Same instant as 101', null, null, null, null, 1766300000000);
+    for (let id = 1; id <= 39; id++) {
+      insert.run(id, 'billing-demo', 'decision', 'Older decision', null, null, null, null, 1766260000000 + id);
+    }
 
     const dbManager = { getSessionStore: () => ({ db: sqlite }) } as unknown as DatabaseManager;
 
@@ -464,7 +469,7 @@ describe.skipIf(process.platform === 'win32')('RepoIndexRoutes', () => {
       '  exit 0',
       'fi',
       'if [ "$1" = repo-index ] && [ "$2" = filter-candidates ] && [ "$3" = --json-request ]; then',
-      '  IFS= read -r _payload || :',
+      '  cat > "$HOME/candidates.json"',
       `  printf '%s' '${filterPayload.replace(/'/g, "'\\''")}'`,
       '  exit 0',
       'fi',
@@ -504,6 +509,11 @@ describe.skipIf(process.platform === 'win32')('RepoIndexRoutes', () => {
         });
         expect(res.status).toBe(200);
         expect(res.headers.get('cache-control')).toBe('no-store');
+        const { observations } = JSON.parse(readFileSync(join(homeDir, 'candidates.json'), 'utf8')) as {
+          observations: { id: number }[];
+        };
+        expect(observations).toHaveLength(40);
+        expect(observations.slice(0, 5).map(row => row.id)).toEqual([101, 100, 102, 103, 104]);
         const body = await res.json() as { candidates: RepoIndexFilteredCandidate[]; upgradeRequired?: boolean };
         expect(body.upgradeRequired).toBe(false);
         expect(body.candidates).toHaveLength(1);
