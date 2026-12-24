@@ -110,7 +110,7 @@ const GENERIC_TOKEN_REGEX = new RegExp([
 // for the generic patterns.
 const ESCAPED_WHITESPACE_OR_WORD_BOUNDARY = String.raw`(?:(?<=\\[nrt])|\b)`;
 function matchAfterEscapedWhitespace<T extends RedactionPattern>(pattern: T): T {
-  const source = pattern.regex.source.replace(/(^|\||\(\?:)\\b/g, `$1${ESCAPED_WHITESPACE_OR_WORD_BOUNDARY}`);
+  const source = pattern.regex.source.replace(/(^|\||\(\?:|\(\?<=)\\b/g, `$1${ESCAPED_WHITESPACE_OR_WORD_BOUNDARY}`);
   return { ...pattern, regex: new RegExp(source, pattern.regex.flags) };
 }
 
@@ -363,7 +363,7 @@ export const GENERIC_REDACTION_PATTERNS: RedactionPattern[] = [
   // `Authorization: Basic …` carries base64(user:password), a password anyone
   // can decode, as in `curl -H "Authorization: Basic dXNlcjpodW50ZXIy"`.
   { name: 'basic_auth',       regex: genericBuiltinRegex(`(?<=\\bAuthorization${OPTIONAL_QUOTE}${BOUNDED_SPACE}:${BOUNDED_SPACE}${OPTIONAL_QUOTE}Basic${BOUNDED_SPACE})`) },
-];
+].map(matchAfterEscapedWhitespace);
 
 const BUILTIN_COMPILED_PATTERNS: CompiledRedactionPattern[] = BUILTIN_REDACTION_PATTERNS.map((pattern) => ({
   ...pattern,

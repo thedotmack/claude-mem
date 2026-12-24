@@ -11,6 +11,7 @@ type SchemaNode = {
 }
 
 interface RegisteredTool {
+  description: string
   name: string
   output: {
     schema: SchemaNode
@@ -101,6 +102,11 @@ function schemaViolations(schema: SchemaNode, value: unknown, path = '$'): strin
 }
 
 describe('DSH memory tool output contracts', () => {
+  it('advertises search first with native tool names', () => {
+    const search = registerTools(stubWorker()).get('mem_search')
+    expect(search?.description).toMatch(/Search Claude-Mem first.*mem_timeline.*mem_get_observations/)
+  })
+
   it('mem_timeline declares createdAtEpoch, which its executor returns', async () => {
     const timeline = registerTools(stubWorker()).get('mem_timeline')
     expect(timeline).toBeDefined()

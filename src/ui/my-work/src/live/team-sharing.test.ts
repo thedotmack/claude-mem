@@ -30,3 +30,19 @@ test('saving leaves out what was shown and not included, and keeps an untouched 
   assert.equal(changeOf(sharing, { ...draft, allFolders: true }).projects, null)
   assert.deepEqual(changeOf(sharing, { ...draft, folders: new Set() }).projects, [])
 })
+
+test('saving answers the context of each shared folder, and only of those', () => {
+  const withContext: JoinedSharing = { ...sharing, context: { folderFilesEverywhere: false, folderFiles: ['api'], briefLeftOut: ['web'] } }
+  const draft = draftOf(withContext)
+  assert.deepEqual(draft.context.get('web'), { files: false, brief: false })
+  assert.deepEqual(draft.context.get('api'), { files: true, brief: true })
+  assert.deepEqual(changeOf(withContext, draft).context, { web: { files: false, brief: false } })
+  const changed = { ...draft, folders: new Set(['web', 'api']), context: new Map(draft.context).set('web', { files: true, brief: true }) }
+  assert.deepEqual(changeOf(withContext, changed).context, { web: { files: true, brief: true }, api: { files: true, brief: true } })
+  assert.equal('context' in changeOf(sharing, draftOf(sharing)), false)
+})
+
+test('a folder keeps its own CLAUDE.md answer while the settings turn the files on everywhere', () => {
+  const everywhere: JoinedSharing = { ...sharing, context: { folderFilesEverywhere: true, folderFiles: [], briefLeftOut: [] } }
+  assert.deepEqual(changeOf(everywhere, draftOf(everywhere)).context, { web: { files: false, brief: true } })
+})

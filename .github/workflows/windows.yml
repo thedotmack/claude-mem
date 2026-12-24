@@ -113,9 +113,11 @@ jobs:
         shell: pwsh
         run: |
           $bun = Join-Path $env:USERPROFILE '.bun\bin\bun.exe'
-          & $bun test tests/services/smart-file-read/path-search.test.ts tests/services/agent-runner/detect.test.ts tests/services/integrations/spawn-contract-windows.test.ts tests/antigravity-cli-compat.test.ts --timeout 120000
+          & $bun test tests/services/smart-file-read/path-search.test.ts tests/services/smart-file-read/windows-shipped-grammars.test.ts tests/services/agent-runner/detect.test.ts tests/services/integrations/spawn-contract-windows.test.ts tests/antigravity-cli-compat.test.ts --timeout 120000
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $bun test tests/work-view/request-first.test.ts --test-name-pattern 'built request-progress skill'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $bun test tests/work-view/session-project-repository-changes.test.ts --test-name-pattern 'Windows path spellings'
 
       - name: Launcher and uninstall Windows behavior
         shell: pwsh

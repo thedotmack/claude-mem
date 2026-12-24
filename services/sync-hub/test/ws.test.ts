@@ -9,9 +9,10 @@ import {
 	type ChangesResult,
 	type PushOutcome,
 	type PushResult,
+	TOP_OF_MIND_PROJECT,
 	type SyncHub,
 } from "../src/do/SyncHub";
-import { observationOp } from "./content-v2-helpers";
+import { observationOp, workStateOp, workStateTombstoneOp } from "./content-v2-helpers";
 
 const base = "https://sync-hub.test";
 
@@ -161,6 +162,32 @@ describe("canonical advisory fan-out", () => {
 		const result = ok(await env.SYNC_HUB.getByName(user).pushOps("dev-a", ops));
 		await waitFor(() => replica.messages.length === 1, "byte-budget advance frame");
 		expect(JSON.parse(replica.messages[0])).toMatchObject({ type: "advance", head_seq: result.head_seq });
+		replica.ws.close();
+	});
+
+	it("sends only `advance` for a push that carries a top-of-mind row or a work_state tombstone", async () => {
+		const user = "user-ws-top-of-mind";
+		const replica = await connect(user, "dev-b");
+		const stub = env.SYNC_HUB.getByName(user);
+
+		ok(await stub.pushOps("dev-a", [await observationOp("1")]));
+		await waitFor(() => replica.messages.length === 1, "plain op frame");
+		expect((JSON.parse(replica.messages[0]) as OpFrame).type).toBe("op");
+
+		const marker = ok(await stub.pushOps("dev-a", [await workStateOp("10", TOP_OF_MIND_PROJECT, "top-of-mind:items")]));
+		await waitFor(() => replica.messages.length === 2, "top-of-mind frame");
+		expect(JSON.parse(replica.messages[1])).toMatchObject({ type: "advance", head_seq: marker.head_seq });
+		expect(replica.messages[1]).not.toContain(TOP_OF_MIND_PROJECT);
+
+		// A tombstone carries no project, so it may be top of mind: advance only.
+		const tombstone = ok(await stub.pushOps("dev-a", [await workStateTombstoneOp("10")]));
+		await waitFor(() => replica.messages.length === 3, "tombstone frame");
+		expect(JSON.parse(replica.messages[2])).toEqual({ type: "advance", epoch: expect.any(String), head_seq: tombstone.head_seq });
+
+		// An ordinary to-do still goes out as an op frame.
+		ok(await stub.pushOps("dev-a", [await workStateOp("11", "/real/project", "todo")]));
+		await waitFor(() => replica.messages.length === 4, "to-do op frame");
+		expect((JSON.parse(replica.messages[3]) as OpFrame).type).toBe("op");
 		replica.ws.close();
 	});
 

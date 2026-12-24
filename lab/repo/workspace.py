@@ -13,7 +13,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from context import candidates, checkout_for, payload, usable
+from context import candidates, checkout_for, payload, usable, valid_query
 from corpus import census_repo
 from graph_trace import format_trace_markdown
 from graph_trace import trace as run_trace
@@ -137,13 +137,16 @@ def watcher_pid():
         return None
 
 
-def stop_watcher():
+def stop_watcher(wait_seconds=2.0):
     pid = watcher_pid()
     if pid:
         try:
             os.kill(pid, signal.SIGTERM)
         except OSError:
             pass
+        deadline = time.monotonic() + wait_seconds
+        while watch_lock_held() and time.monotonic() < deadline:
+            time.sleep(0.05)
     if not watch_lock_held():
         pid_path().unlink(missing_ok=True)
 
@@ -528,6 +531,7 @@ def filter_candidates_request(req):
         }
         seen = set()
         results = []
+        already_current_ids = []
         for row in observations[:100]:
             if len(results) >= MAX_CANDIDATES:
                 break
@@ -581,7 +585,10 @@ def filter_candidates_request(req):
                 continue
 
             dedup_key = (matched_path, approach.casefold())
-            if dedup_key in current_keys or dedup_key in seen:
+            if dedup_key in current_keys:
+                already_current_ids.append(obs_id)
+                continue
+            if dedup_key in seen:
                 continue
             seen.add(dedup_key)
 
@@ -596,7 +603,162 @@ def filter_candidates_request(req):
                     "date": _format_obs_date(row.get("created_at_epoch")),
                 }
             )
-    return {"ok": True, "candidates": results}
+    return {"ok": True, "candidates": results, "alreadyCurrentIds": already_current_ids}
+
+
+def enroll_request(req):
+    """Add a single local Git repository to the opt-in workspace from stdin JSON."""
+    if not isinstance(req, dict):
+        return {"ok": False, "error": "Expected a JSON request object"}
+    raw_root = req.get("root", "")
+    if not isinstance(raw_root, str) or not raw_root.strip():
+        return {"ok": False, "error": "Choose an existing Git repository folder"}
+    patterns = exclusions()
+    try:
+        target = Path(raw_root.strip()).expanduser().resolve()
+    except OSError:
+        return {"ok": False, "error": "Choose an existing Git repository folder"}
+    home_dir = Path.home().resolve()
+    if (
+        not target.is_dir()
+        or str(target) == "/"
+        or target == home_dir
+        or not (target / ".git").exists()
+        or denied(target, patterns)
+    ):
+        return {"ok": False, "error": "Choose an existing, non-excluded Git repository folder"}
+
+    target_str = str(target)
+    HOME.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (HOME / "workspace.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        # Scan only the newly enrolled repository BEFORE touching workspace.json or the watcher,
+        # so a slow/interrupted scan never corrupts saved settings or stops automatic updates.
+        scanned = 0
+        errors = 0
+        with closing(db()) as c:
+            try:
+                scan(c, target, fingerprints=True)
+                scanned = 1
+            except (OSError, subprocess.SubprocessError, ValueError):
+                errors = 1
+                return {"ok": False, "error": "Could not index this repository right now."}
+
+        existing = settings()
+        folders = []
+        for folder in existing.get("folders", []):
+            if not isinstance(folder, str) or not folder.strip():
+                continue
+            try:
+                resolved = str(Path(folder).expanduser().resolve())
+            except OSError:
+                continue
+            if resolved not in folders and not denied(resolved, patterns):
+                folders.append(resolved)
+        if target_str not in folders:
+            folders.append(target_str)
+
+        has_existing = bool(existing.get("folders"))
+        if has_existing:
+            recall = existing.get("recall") is True
+            watch_enabled = existing.get("watch", True) is not False
+        else:
+            recall = req["recall"] if isinstance(req.get("recall"), bool) else False
+            watch_enabled = req["watch"] if isinstance(req.get("watch"), bool) else True
+
+        cfg = {
+            "runner": str(RUN),
+            "folders": folders,
+            "recall": recall,
+            "watch": watch_enabled,
+            "capabilities": ["recall", "trace", "ui", "candidates", "manage"],
+            "generation": time.time_ns(),
+        }
+        save_settings(cfg)
+        stop_watcher()
+        if cfg["watch"]:
+            launch_watcher()
+    return {
+        "ok": True,
+        "root": target_str,
+        "folders": folders,
+        "recall": recall,
+        "watch": watch_enabled,
+        "scanned": scanned,
+        "errors": errors,
+    }
+
+
+def unenroll_request(req):
+    """Remove one repository or disable the local workspace from stdin JSON."""
+    if not isinstance(req, dict):
+        return {"ok": False, "error": "Expected a JSON request object"}
+    forget_index = req.get("forget") is True
+    HOME.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (HOME / "workspace.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        cfg = settings()
+        if not cfg.get("folders"):
+            if forget_index:
+                for suffix in ("map.sqlite", "map.sqlite-wal", "map.sqlite-shm"):
+                    (HOME / suffix).unlink(missing_ok=True)
+            return {"ok": True, "disabled": True, "folders": []}
+
+        if req.get("disableAll") is True:
+            stop_watcher()
+            config_path().unlink(missing_ok=True)
+            if forget_index:
+                for suffix in ("map.sqlite", "map.sqlite-wal", "map.sqlite-shm"):
+                    (HOME / suffix).unlink(missing_ok=True)
+            return {"ok": True, "disabled": True, "folders": []}
+
+        raw_root = req.get("root", "")
+        if not isinstance(raw_root, str) or not raw_root.strip():
+            return {"ok": False, "error": "Choose an enrolled repository to remove"}
+        try:
+            target = str(Path(raw_root.strip()).expanduser().resolve())
+        except OSError:
+            return {"ok": False, "error": "Choose an enrolled repository to remove"}
+
+        current_folders = []
+        for folder in cfg.get("folders", []):
+            if isinstance(folder, str) and folder.strip():
+                try:
+                    current_folders.append(str(Path(folder).expanduser().resolve()))
+                except OSError:
+                    continue
+        if target not in current_folders:
+            return {
+                "ok": False,
+                "error": "This checkout is covered by a parent folder enrollment. Disable all or update folders in setup.",
+            }
+
+        remaining = [f for f in current_folders if f != target]
+        stop_watcher()
+        if not remaining:
+            config_path().unlink(missing_ok=True)
+            if forget_index:
+                for suffix in ("map.sqlite", "map.sqlite-wal", "map.sqlite-shm"):
+                    (HOME / suffix).unlink(missing_ok=True)
+            elif (HOME / "map.sqlite").is_file():
+                with closing(db()) as c:
+                    forget(c, target)
+            return {"ok": True, "disabled": True, "folders": []}
+
+        new_cfg = {
+            **cfg,
+            "runner": str(RUN),
+            "folders": remaining,
+            "capabilities": ["recall", "trace", "ui", "candidates", "manage"],
+            "generation": time.time_ns(),
+        }
+        save_settings(new_cfg)
+        if (HOME / "map.sqlite").is_file():
+            with closing(db()) as c:
+                forget(c, target)
+        if new_cfg.get("watch") is True:
+            launch_watcher()
+        return {"ok": True, "disabled": False, "folders": remaining}
 
 
 def trace_mcp(request):
@@ -613,7 +775,7 @@ def trace_mcp(request):
         }
     cwd = request.get("cwd", "")
     query = request.get("query", "")
-    if not isinstance(cwd, str) or not cwd or not usable(query):
+    if not isinstance(cwd, str) or not cwd or not valid_query(query):
         return {
             "status": "not_enrolled",
             "text": "Supply a non-private query of 1-2000 characters, or fall back to built-in file tools.",
@@ -718,6 +880,8 @@ def cli(args=None):
             "setup",
             "enable",
             "disable",
+            "enroll",
+            "unenroll",
             "status",
             "state",
             "refresh",
@@ -805,6 +969,24 @@ def cli(args=None):
         print(json.dumps(filter_candidates_request(req)))
         return
 
+    if a.action == "enroll":
+        raw = sys.stdin.read().strip()
+        try:
+            req = json.loads(raw) if raw else {}
+        except ValueError:
+            req = None
+        print(json.dumps(enroll_request(req)))
+        return
+
+    if a.action == "unenroll":
+        raw = sys.stdin.read().strip()
+        try:
+            req = json.loads(raw) if raw else {}
+        except ValueError:
+            req = None
+        print(json.dumps(unenroll_request(req)))
+        return
+
     if a.action == "census":
         target = Path(a.folders[0]).expanduser().resolve() if a.folders else Path.cwd().resolve()
         patterns = exclusions()
@@ -823,7 +1005,7 @@ def cli(args=None):
             print(json.dumps(trace_mcp(req if isinstance(req, dict) else {})))
             return
         query = " ".join(a.folders).strip() or sys.stdin.read().strip()
-        if not usable(query):
+        if not valid_query(query):
             parser.error("Supply a non-private trace query")
         cfg = settings()
         patterns = exclusions()
@@ -998,7 +1180,7 @@ def cli(args=None):
         "folders": folders,
         "recall": bool(a.recall),
         "watch": not a.no_watch,
-        "capabilities": ["recall", "trace", "ui", "candidates"],
+        "capabilities": ["recall", "trace", "ui", "candidates", "manage"],
         "generation": time.time_ns(),
     }
     stop_watcher()

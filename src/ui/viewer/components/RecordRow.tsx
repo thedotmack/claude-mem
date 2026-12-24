@@ -12,6 +12,7 @@ import { ObservationMediaSection } from './ObservationMedia';
 import { DELETE_ITEM_LABELS, DeleteConfirmation } from './DeleteButton';
 import { MenuButton, MenuItem, MenuSeparator } from './MenuButton';
 import { CopyButton, CopyMenuItem } from './CopyButton';
+import { PinRepoRuleButton } from './PinRepoRuleButton';
 import { KIND_LOOK, KindMark } from './RecordKind';
 import { ChevronRightIcon, MoreHorizontalIcon, TrashIcon } from './icons';
 
@@ -321,6 +322,7 @@ export function RecordRow({ item, open, onToggle, showProject = true, repeats = 
           </p>
           <div className="mem-record-actions">
             <CopyButton className="mem-textbtn" label={t('Copy text')} text={() => recordText(item, t)} />
+            <PinRepoRuleButton key={item.id} item={item} />
             <MenuButton label={t('Record actions')} align="start" triggerClassName="mem-textbtn mem-record-menu"
               icon={<><MoreHorizontalIcon size={18} /><span>{t('Record actions')}</span></>}>
               {close => (

@@ -1,6 +1,8 @@
 import { MEANING_SEARCH_STATE_WORDS, type MeaningSearchTranslations } from '../meaning-search-state';
 
 export const settingsRu: Record<string, string> & MeaningSearchTranslations = {
+  "Top of mind": "На виду",
+  "Before each prompt, check the rules and tools you marked as top of mind against it with one quick call to your memory model, and add the ones that fit. Nothing is marked, nothing is asked. Turn this off to skip the check on every prompt.": "Перед каждым запросом одним быстрым вызовом модели памяти сверяет с ним правила и инструменты, которые вы отметили «на виду», и добавляет подходящие. Если ничего не отмечено, вызова нет. Выключите, чтобы пропускать эту проверку.",
   'Pause repository recall': 'Приостановить подсказки по репозиторию',
   'Stop adding local paths and symbols to model prompts. Indexing continues. Enroll folders with claude-mem repo-index setup or stop maintenance with claude-mem repo-index disable.': 'Не добавлять локальные пути и символы в запросы к модели. Индексация продолжится. Добавьте папки командой claude-mem repo-index setup или остановите обновление командой claude-mem repo-index disable.',
   'never': 'никогда',

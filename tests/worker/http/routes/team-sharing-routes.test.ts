@@ -5,6 +5,8 @@ import { TeamSharingRoutes } from '../../../../src/services/worker/http/routes/T
 import type { TeamSharing } from '../../../../src/shared/team-sharing.js';
 import { clearTeamApps, readTeamApps, recordTeamAppAsk, teamAppHold, writeTeamApps, type TeamApps } from '../../../../src/shared/team-apps.js';
 import { teamProjectKey, type TeamBrainSettings } from '../../../../src/shared/teambrain.js';
+import { folderContextUpdates } from '../../../../src/shared/folder-context.js';
+import type { SettingsDefaults } from '../../../../src/shared/SettingsDefaultsManager.js';
 import { MOCK_SEAT_SETUP_TOKEN, MOCK_SEAT_USER_ID, startTeamBrainMock, type TeamBrainMock } from '../../../helpers/teambrain-mock-server.js';
 
 const TEAM = { id: 'team_1', name: 'Acme', role: 'member', broadcasting: false, projects: null as string[] | null };
@@ -12,7 +14,12 @@ const folders = ['acme-web/feature', 'acme-web', 'Acme-API', 'personal-site', 'o
 let upstream: TeamBrainMock;
 let worker: Server;
 let url: string;
-let settings: Partial<TeamBrainSettings>;
+let settings: Partial<TeamBrainSettings & SettingsDefaults>;
+/** Stands in for settings.json: what the route saves is what it reads next. */
+let saveContext = (answers: Parameters<typeof folderContextUpdates>[1]) => {
+  settings = { ...settings, ...folderContextUpdates(settings, answers) };
+  return { ok: true } as { ok: true } | { ok: false; reason: string };
+};
 
 beforeAll(async () => {
   upstream = await startTeamBrainMock();
@@ -23,7 +30,7 @@ beforeAll(async () => {
     registered: [{ name: 'Linear', account: 'me@example.com', local: false }, { name: 'Granola', local: true }],
     used: [{ project: 'acme-web', toolName: 'mcp__linear__get', lastUsedAt: 9 }, { project: 'acme-api', toolName: 'mcp__slack__read', lastUsedAt: 5 }],
     connectorNames: new Map(),
-  }), 300).setupRoutes(app);
+  }), 300, answers => saveContext(answers)).setupRoutes(app);
   worker = app.listen(0, '127.0.0.1');
   await new Promise<void>(resolve => worker.once('listening', () => resolve()));
   url = `http://127.0.0.1:${(worker.address() as { port: number }).port}/api/teambrain/sharing`;
@@ -59,6 +66,7 @@ describe('reading what a TeamBrain gets from this computer', () => {
         { key: 'slack', label: 'slack', projects: ['acme-api'], accounts: [], local: false, choice: null },
         { key: 'granola', label: 'Granola', projects: [], accounts: [], local: true, choice: null },
       ],
+      context: { folderFilesEverywhere: false, folderFiles: [], briefLeftOut: [] },
     });
   });
 
@@ -189,8 +197,39 @@ describe('saving what a TeamBrain gets', () => {
     expect(readTeamApps()!.heldSince).toBeGreaterThanOrEqual(start);
   });
 
+  it('saves which folders get context automatically once the team has the folders, and reads it back', async () => {
+    const response = await save({ teamId: 'team_1', projects: ['acme-web', 'Acme-API'], apps: {},
+      context: { 'acme-web': { files: true, brief: true }, 'acme-api': { files: false, brief: false } } });
+    expect(response.status).toBe(200);
+    const sharing = await response.json() as Extract<TeamSharing, { configured: true }>;
+    expect(sharing.context).toEqual({ folderFilesEverywhere: false, folderFiles: ['acme-web'], briefLeftOut: ['acme-api'] });
+    expect((await read() as Extract<TeamSharing, { configured: true }>).context).toEqual(sharing.context);
+  });
+
+  it('saves no context when cmem.ai refuses the folders', async () => {
+    upstream.state.membership = { status: 403, body: { error: 'forbidden' } };
+    const response = await save({ teamId: 'team_1', projects: ['acme-web'], apps: {}, context: { 'acme-web': { files: true, brief: false } } });
+    expect(response.status).toBe(403);
+    expect(settings.CLAUDE_MEM_FOLDER_MD_PROJECTS).toBeUndefined();
+  });
+
+  it('says the folders were shared when their context could not be saved', async () => {
+    const before = saveContext;
+    saveContext = () => ({ ok: false, reason: 'settings.json could not be updated (EACCES)' });
+    try {
+      const response = await save({ teamId: 'team_1', projects: ['acme-web'], apps: {}, context: { 'acme-web': { files: true, brief: true } } });
+      expect(response.status).toBe(500);
+      expect((await response.json() as { error: string }).error)
+        .toBe('The folders were shared, but which of them get context automatically was not saved: settings.json could not be updated (EACCES)');
+      expect(upstream.requestsTo('/api/teambrain/cli/membership')).toHaveLength(1);
+    } finally {
+      saveContext = before;
+    }
+  });
+
   it('refuses an app or body it does not know', async () => {
-    for (const body of [{ teamId: 'team_1', projects: null, apps: { nope: true } }, { teamId: 'team_1', projects: 'all' }, { projects: null }]) {
+    for (const body of [{ teamId: 'team_1', projects: null, apps: { nope: true } }, { teamId: 'team_1', projects: 'all' }, { projects: null },
+      { teamId: 'team_1', projects: null, context: { web: { files: 'yes', brief: true } } }]) {
       expect((await save(body)).status).toBe(400);
     }
     expect(upstream.requestsTo('/api/teambrain/cli/membership')).toHaveLength(0);

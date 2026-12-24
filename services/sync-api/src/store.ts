@@ -37,6 +37,42 @@ import { AUTH_EXPIRED_CLOSE_CODE, type SocketRegistry } from "./sockets";
 import { CLIENT_CLOSED_REQUEST_ERROR, UserQueue } from "./user-queue";
 
 const MAX_PAGE = 500;
+
+/**
+ * Top of mind (docs: the shared top-of-mind contract, "Older computers never
+ * see these rows"): work_state rows under this project are system lists that
+ * released clients before `top-of-mind-lists` would show as to-dos.
+ */
+export const TOP_OF_MIND_PROJECT = "__top_of_mind__";
+/** X-Sync-Capabilities value of a client that keeps top-of-mind rows out of its lists. */
+export const TOP_OF_MIND_LISTS_CAPABILITY = "top-of-mind-lists";
+/** `only=` value: return just the ops the holdback hides. */
+export const TOP_OF_MIND_ONLY = "top-of-mind";
+/** `held_back` of the stand-in change sent in place of a held-back op. */
+export const TOP_OF_MIND_HELD_BACK = "top-of-mind";
+
+/**
+ * How a pull treats top-of-mind ops: `include` (the client understands them),
+ * `hold` (a stand-in keeps each one's seq: from v17.17.0 a client refuses a
+ * page with a gap, and an older one sets the undecodable stand-in aside), or
+ * `only` (the one-time catch-up: just those ops, in seq order).
+ */
+export type TopOfMindPull = "include" | "hold" | "only";
+
+/** True when a comma-separated X-Sync-Capabilities value names `top-of-mind-lists`. */
+export function hasTopOfMindListsCapability(header: string | null): boolean {
+	return (header ?? "").split(",").some((value) => value.trim() === TOP_OF_MIND_LISTS_CAPABILITY);
+}
+
+/**
+ * A pushed op body that may be top of mind: a work_state row under that
+ * project, or a work_state tombstone (its payload is gone, so the project is
+ * not in the body). The socket fan-out sends only an `advance` for these.
+ */
+export function mayBeTopOfMindOpBody(body: string): boolean {
+	const parsed = parseOpBody(body);
+	return parsed?.kind === "work_state" && (parsed.deleted === true || parsed.payload?.project === TOP_OF_MIND_PROJECT);
+}
 const ADVANCE_MAX_OPS = 100;
 const ADVANCE_MAX_FRAME_BYTES = 262_144;
 export const MAX_DEVICES_PER_USER = 64;
@@ -89,6 +125,8 @@ export interface ChangeOp {
 	body: string;
 	operation_sha256: string;
 	server_ts: string;
+	/** Only on the stand-in for a held-back top-of-mind op (TOP_OF_MIND_HELD_BACK). */
+	held_back?: string;
 }
 
 export interface ChangesResult {
@@ -226,16 +264,41 @@ function toChange(row: {
 	};
 }
 
-function changesPage(epoch: string, headSeq: string, rows: ChangeOp[], limit: number): ChangesResult {
+/** The parts of a stored canonical body the top-of-mind holdback reads. */
+function parseOpBody(body: string): { kind?: unknown; deleted?: unknown; id?: unknown; payload?: { project?: unknown } | null } | null {
+	try {
+		const parsed = JSON.parse(body) as unknown;
+		return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as never : null;
+	} catch {
+		return null;
+	}
+}
+
+/** A page row, with whether it is top of mind (a tombstone counts when its entity was). */
+type ChangeRow = ChangeOp & { top_of_mind: boolean };
+
+function changesPage(
+	epoch: string,
+	headSeq: string,
+	rows: ChangeRow[],
+	limit: number,
+	topOfMind: TopOfMindPull = "include",
+): ChangesResult {
 	const more = rows.length > limit;
 	const page = more ? rows.slice(0, limit) : rows;
 	return {
 		protocol_version: 2 as const,
 		epoch,
-		ops: page.map(toChange),
+		// Same seqs, head and `more` either way, so the cursor moves as usual.
+		ops: page.map((row) => topOfMind === "hold" && row.top_of_mind ? heldBack(row) : toChange(row)),
 		head_seq: headSeq,
 		more,
 	};
+}
+
+/** The stand-in for a held-back op: its seq, and nothing a client can decode. */
+function heldBack(row: { seq: string; server_ts: string }): ChangeOp {
+	return { seq: String(row.seq), body: "", operation_sha256: "", server_ts: String(row.server_ts), held_back: TOP_OF_MIND_HELD_BACK };
 }
 
 type Tx = postgres.TransactionSql;
@@ -356,8 +419,12 @@ export class HubStore {
 			if (sockets.length === 0) return;
 			if (ops.length === 0) return;
 			let frame: string;
+			// Every socket client predates top of mind (current clients use
+			// Supabase Realtime), so a batch that may carry a top-of-mind row goes
+			// out as `advance` only: the pull holds the row back for them.
+			const holdBack = ops.some((op) => mayBeTopOfMindOpBody(op.body));
 			const bodyLen = ops.reduce((sum, op) => sum + encoder.encode(op.body).length, 0);
-			if (ops.length > ADVANCE_MAX_OPS || bodyLen > ADVANCE_MAX_FRAME_BYTES) {
+			if (holdBack || ops.length > ADVANCE_MAX_OPS || bodyLen > ADVANCE_MAX_FRAME_BYTES) {
 				frame = JSON.stringify({ type: "advance", epoch, head_seq: head });
 			} else {
 				frame = JSON.stringify({ type: "op", epoch, ops });
@@ -586,9 +653,12 @@ export class HubStore {
 		limit = MAX_PAGE,
 		deviceName: string | null = null,
 		signal?: AbortSignal,
+		topOfMind: TopOfMindPull = "include",
 	): Promise<ChangesOutcome> {
 		if (typeof deviceId !== "string" || deviceId.length === 0) throw invalid("deviceId must be non-empty");
 		const since = assertCanonicalDecimal(sinceSeq);
+		// The catch-up reads below the device's cursor and never acknowledges anything.
+		const acknowledge = (headSeq: string): string => topOfMind === "only" ? "0" : decimalMin(since, headSeq);
 		const lim = Number.isFinite(limit) ? Math.min(MAX_PAGE, Math.max(1, Math.floor(limit))) : MAX_PAGE;
 		const normalizedId = this.normalizeDeviceId(deviceId);
 		const name = normalizeDeviceName(deviceName);
@@ -599,22 +669,22 @@ export class HubStore {
 			`;
 			const user = users[0];
 			if (!user) return null;
-			return { user, rows: await this.selectChangesPage(tx, userId, since, lim) };
+			return { user, rows: await this.selectChangesPage(tx, userId, since, lim, topOfMind) };
 		});
 		if (snapshot !== null) {
-			const acknowledged = decimalMin(since, snapshot.user.head_seq);
+			const acknowledged = acknowledge(snapshot.user.head_seq);
 			if (await this.advanceDeviceCursor(this.sql, userId, normalizedId, name, acknowledged, snapshot.user.epoch)) {
-				return changesPage(snapshot.user.epoch, snapshot.user.head_seq, snapshot.rows, lim);
+				return changesPage(snapshot.user.epoch, snapshot.user.head_seq, snapshot.rows, lim, topOfMind);
 			}
 		}
 		try {
 			return await this.withUserLock(userId, async (tx) => {
 				const user = await this.loadUser(tx, userId);
 				await this.touchDevice(tx, userId, normalizedId, name);
-				const acknowledged = decimalMin(since, user.head_seq);
+				const acknowledged = acknowledge(user.head_seq);
 				await this.advanceDeviceCursor(tx, userId, normalizedId, name, acknowledged, user.epoch);
-				const rows = await this.selectChangesPage(tx, userId, since, lim);
-				return changesPage(user.epoch, user.head_seq, rows, lim);
+				const rows = await this.selectChangesPage(tx, userId, since, lim, topOfMind);
+				return changesPage(user.epoch, user.head_seq, rows, lim, topOfMind);
 			}, signal);
 		} catch (error) {
 			if (isDeviceLimitError(error)) return { refused: true, error: DEVICE_LIMIT_ERROR };
@@ -622,8 +692,32 @@ export class HubStore {
 		}
 	}
 
-	private async selectChangesPage(db: Db, userId: string, since: string, limit: number): Promise<ChangeOp[]> {
-		return db<ChangeOp[]>`
+	/**
+	 * One page after `since`, each row flagged `top_of_mind`: a work_state row
+	 * under the top-of-mind project, or a work_state tombstone of an entity that
+	 * was one. `only` keeps just those rows (the catch-up); `hold` needs the flag.
+	 */
+	private async selectChangesPage(db: Db, userId: string, since: string, limit: number, topOfMind: TopOfMindPull): Promise<ChangeRow[]> {
+		if (topOfMind === "only") {
+			return db<ChangeRow[]>`
+				SELECT o.seq, o.body, o.operation_sha256, o.server_ts, true AS top_of_mind
+				FROM sync_ops AS o
+				WHERE o.user_id = ${userId}
+				  AND (length(o.seq), o.seq) > (length(${since}), ${since})
+				  AND o.kind = 'work_state'
+				  AND (
+				    (o.deleted = 0 AND (o.body::jsonb -> 'payload' ->> 'project') = ${TOP_OF_MIND_PROJECT})
+				    OR (o.deleted = 1 AND EXISTS (
+				      SELECT 1 FROM sync_ops AS p
+				      WHERE p.user_id = o.user_id AND p.entity_id = o.entity_id AND p.deleted = 0
+				        AND p.kind = 'work_state' AND (p.body::jsonb -> 'payload' ->> 'project') = ${TOP_OF_MIND_PROJECT}
+				    ))
+				  )
+				ORDER BY length(o.seq), o.seq
+				LIMIT ${limit + 1}
+			`;
+		}
+		const rows = await db<ChangeOp[]>`
 			SELECT seq, body, operation_sha256, server_ts
 			FROM sync_ops
 			WHERE user_id = ${userId}
@@ -631,6 +725,26 @@ export class HubStore {
 			ORDER BY length(seq), seq
 			LIMIT ${limit + 1}
 		`;
+		if (topOfMind === "include") return rows.map((row) => ({ ...row, top_of_mind: false }));
+		const flagged = rows.map((row) => ({ row, body: parseOpBody(row.body) }));
+		const tombstones = [...new Set(flagged
+			.filter(({ body }) => body?.kind === "work_state" && body.deleted === true && typeof body.id === "string")
+			.map(({ body }) => body!.id as string))];
+		const topOfMindEntities = new Set<string>();
+		if (tombstones.length > 0) {
+			const found = await db<{ entity_id: string }[]>`
+				SELECT DISTINCT entity_id FROM sync_ops
+				WHERE user_id = ${userId} AND entity_id = ANY(${tombstones}::text[]) AND deleted = 0
+				  AND kind = 'work_state' AND (body::jsonb -> 'payload' ->> 'project') = ${TOP_OF_MIND_PROJECT}
+			`;
+			for (const { entity_id } of found) topOfMindEntities.add(entity_id);
+		}
+		return flagged.map(({ row, body }) => ({
+			...row,
+			top_of_mind: body?.kind === "work_state" && (body.deleted === true
+				? typeof body.id === "string" && topOfMindEntities.has(body.id)
+				: body.payload?.project === TOP_OF_MIND_PROJECT),
+		}));
 	}
 
 	/**

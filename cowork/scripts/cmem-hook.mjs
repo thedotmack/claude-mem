@@ -70,6 +70,7 @@ function loadConfig() {
     inject: {
       sessionStart: file.inject?.sessionStart !== false,   // default on
       agents: file.inject?.agents !== false,               // default on
+      topOfMind: file.inject?.topOfMind !== false,         // default on: the top-of-mind check on every prompt
       maxChars: Number(file.inject?.maxChars) || 6000
     },
     capture: {
@@ -743,9 +744,10 @@ function emptyNotice(project) {
 
 // Emit the block first, then record it: a marker saved before output that
 // never reached the session would skip injection for the rest of it.
-function emitContext(hookEventName, text, cwd, project) {
+function emitContext(hookEventName, text, cwd, project, topOfMind = null) {
+  const block = contextBlock(text || emptyNotice(project), cwd);
   process.stdout.write(JSON.stringify({
-    hookSpecificOutput: { hookEventName, additionalContext: contextBlock(text || emptyNotice(project), cwd) }
+    hookSpecificOutput: { hookEventName, additionalContext: topOfMind ? `${block}\n\n${topOfMind}` : block }
   }));
   updateSession(SESSION.id, { injectedFor: project });
 }
@@ -787,7 +789,7 @@ function stripPrivate(s) {
 // What the person asked, without the envelope around it: the triggering
 // message, quoted user messages and the relay note, falling back to the whole
 // prompt with every tag stripped. Used as the relevance query for injection.
-function promptQuery(prompt) {
+function promptQuery(prompt, cap = 500) {
   if (typeof prompt !== 'string' || !prompt) return '';
   const body = stripPrivate(prompt).replace(/<(system-note|system-reminder|project-instructions|claude-mem-context)\b[^>]*>[\s\S]*?<\/\1>/g, ' ');
   const parts = [];
@@ -796,7 +798,27 @@ function promptQuery(prompt) {
     parts.push(m[3]);
   }
   const text = stripPrivate(decodeEntities(parts.length ? parts.join(' ') : body)).replace(/<[^>]+>/g, ' ');
-  return text.replace(/\s+/g, ' ').trim().slice(0, 500);
+  return text.replace(/\s+/g, ' ').trim().slice(0, cap);
+}
+
+// Top of mind (scope=top-of-mind): cmem.ai checks the owner's marked rules and
+// tools against this prompt and answers only the lines that fit, or an empty
+// context. Asked on every prompt, inside the hook's budget. Anything but a
+// usable answer shows nothing: a 404 or 400 is an older cmem.ai without the
+// scope, and a timeout or an outage never holds the prompt or adds a notice.
+async function fetchTopOfMind(prompt, cwd) {
+  if (!CFG.apiKey || !CFG.inject.topOfMind) return null;
+  // the prompt leaves the machine: <private> regions out and secrets redacted first
+  const query = clean(promptQuery(prompt, PROMPT_CAP), PROMPT_CAP);
+  if (!query) return null;
+  try {
+    const url = `${CFG.apiBase}/api/hooks/context?project=${encodeURIComponent(currentProject(cwd))}&scope=top-of-mind` +
+      `&q=${encodeURIComponent(query)}`;
+    const res = await http('GET', url, undefined, HTTP_TIMEOUT_MS.context);
+    if (!res.ok) return null;
+    const context = JSON.parse(res.text)?.context;
+    return typeof context === 'string' && context.trim() ? context.trim() : null;
+  } catch { return null; }
 }
 
 // UserPromptSubmit, synchronous: the first prompt of a session (or the first
@@ -814,12 +836,16 @@ async function onPromptContext(input) {
     updateSession(SESSION.id, { deferredStart: null });
   }
   // On Duet, memory waits for the channel: the folder project is shared by
-  // every channel, so it is never injected there.
+  // every channel, so it is never injected there. Top of mind is the owner's
+  // own list, not a project's memory, so it is asked on every prompt.
   const waiting = isDuetHost() && !state.channelId;
-  if (CFG.inject.sessionStart && CFG.apiKey && !waiting && state.injectedFor !== project) {
-    const text = await fetchContext('session-start', promptQuery(input.prompt), input.cwd);
-    emitContext('UserPromptSubmit', text, input.cwd, project);
-  }
+  const injectMemory = CFG.inject.sessionStart && CFG.apiKey && !waiting && state.injectedFor !== project;
+  const [memory, topOfMind] = await Promise.all([
+    injectMemory ? fetchContext('session-start', promptQuery(input.prompt), input.cwd) : null,
+    fetchTopOfMind(input.prompt, input.cwd),
+  ]);
+  if (injectMemory) emitContext('UserPromptSubmit', memory, input.cwd, project, topOfMind);
+  else if (topOfMind) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: topOfMind } }));
   await registered;
 }
 

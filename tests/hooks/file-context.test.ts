@@ -272,6 +272,22 @@ describe('fileContextHandler — #2094 (no Read mutation)', () => {
     expect(result.hookSpecificOutput!.permissionDecision).toBeUndefined();
   });
 
+  it('keeps an emoji whole where a long title is cut', async () => {
+    const kept = 'a'.repeat(159);
+    fetchSpy = spyOn(globalThis, 'fetch').mockResolvedValue(
+      makeObservationsResponse([{ id: 1, created_at_epoch: Date.now() + 60_000, title: `${kept}🚀 launch notes` }])
+    );
+
+    const result = await fileContextHandler.execute({
+      sessionId: 'sess',
+      cwd: tmpDir,
+      toolName: 'Read',
+      toolInput: { file_path: testFile },
+    });
+
+    expect(result.hookSpecificOutput!.additionalContext).toEndWith(kept);
+  });
+
   it('skips entirely when file mtime is newer than newest observation (#1719 still honored)', async () => {
     const stale = Date.now() - 3_600_000;
     fetchSpy = spyOn(globalThis, 'fetch').mockResolvedValue(

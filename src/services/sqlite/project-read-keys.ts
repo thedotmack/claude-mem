@@ -77,6 +77,73 @@ export function projectReadKeys(
   })();
 }
 
+/**
+ * Every distinct (source, target) merge stamp in `table`, plus (source, NULL)
+ * for each project that still has a row of its own. Both levels step from one
+ * distinct value to the next in the v64 covering index, so the cost follows the
+ * number of projects and not the number of rows.
+ */
+function mergeStamps(db: Database, table: 'observations' | 'session_summaries'): Array<{ source: string; target: string | null }> {
+  return db.query<{ source: string; target: string | null }, []>(`
+    WITH RECURSIVE targets(target) AS (
+      SELECT (SELECT merged_into_project FROM ${table} WHERE merged_into_project COLLATE NOCASE IS NOT NULL
+        ORDER BY merged_into_project COLLATE NOCASE LIMIT 1)
+      UNION ALL
+      SELECT (SELECT merged_into_project FROM ${table} WHERE merged_into_project COLLATE NOCASE > targets.target
+        ORDER BY merged_into_project COLLATE NOCASE LIMIT 1)
+      FROM targets WHERE target IS NOT NULL
+    ), stamps(source, target) AS (
+      SELECT (SELECT MIN(project) FROM ${table} WHERE merged_into_project COLLATE NOCASE IS targets.target), target
+      FROM targets
+      UNION ALL
+      SELECT (SELECT MIN(project) FROM ${table}
+        WHERE merged_into_project COLLATE NOCASE IS stamps.target AND project > stamps.source), target
+      FROM stamps WHERE source IS NOT NULL
+    )
+    SELECT source, target FROM stamps WHERE source IS NOT NULL
+  `).all();
+}
+
+/**
+ * The project each stored project is read through, for a list people pick
+ * from. Same rule as projectReadKeys, read from the source's side: only a whole
+ * merge moves a project, chains are followed to the end, and every other
+ * project (partly merged, or merged in a circle) is read through itself.
+ */
+export function projectMergeTargets(db: Database): (project: string) => string {
+  const targetsOf = new Map<string, Set<string | null>>();
+  const spelling = new Map<string, string>();
+  db.transaction(() => {
+    for (const { source, target } of [...mergeStamps(db, 'observations'), ...mergeStamps(db, 'session_summaries')]) {
+      const key = foldSqliteProjectKey(source);
+      const targetKey = target?.trim() ? foldSqliteProjectKey(target) : null;
+      // A row merged into another spelling of its own project never left it.
+      targetsOf.set(key, (targetsOf.get(key) ?? new Set()).add(targetKey === key ? null : targetKey));
+      if (target && targetKey) spelling.set(targetKey, target);
+    }
+  })();
+  const ends = new Map<string, string | null>();
+  const follow = (key: string): string | null => {
+    const known = ends.get(key);
+    if (known !== undefined) return known;
+    ends.set(key, null); // Reached again below only through a circle of merges.
+    const targets = targetsOf.get(key);
+    let end: string | null = key;
+    if (targets && !targets.has(null)) {
+      const reached = new Set([...targets].map(target => follow(target!)));
+      if (reached.has(null)) end = null;
+      else if (reached.size === 1) [end] = reached;
+    }
+    ends.set(key, end);
+    return end;
+  };
+  return project => {
+    const key = foldSqliteProjectKey(project);
+    const end = follow(key);
+    return end === null || end === key ? project : spelling.get(end)!;
+  };
+}
+
 function readProjectKeyPass(db: Database, requested: string[], includeStoredSpellings: boolean): string[] {
   // Every lookup uses the same list; reuse its bind slots across the compound query.
   const placeholders = requested.map((_, i) => `?${i + 1}`).join(',');

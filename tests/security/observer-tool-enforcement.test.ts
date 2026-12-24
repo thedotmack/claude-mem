@@ -60,6 +60,14 @@ describe('Observer/KnowledgeAgent SDK tool enforcement (hardened-options)', () =
       expect(denied).toContain('ListAgents');
     });
 
+    // haiku also carries the thinking env in the same settings value; 'm' does not.
+    it.each(['Observer', 'KnowledgeAgent', 'TopOfMind'] as const)('%s refuses messages from other sessions (#6350)', source => {
+      for (const model of ['m', 'haiku']) {
+        const opts = buildHardenedSdkOptions({ ...BASE_INPUT, source, model });
+        expect(JSON.parse(opts.settings as string).crossSessionInbound).toBe('refuse');
+      }
+    });
+
     it("uses the most restrictive non-interactive permissionMode ('dontAsk')", () => {
       const opts = buildHardenedSdkOptions({ ...BASE_INPUT });
       expect(opts.permissionMode).toBe('dontAsk');
@@ -248,6 +256,7 @@ describe('F1: the empty tool list reaches the Claude CLI', () => {
         };
         expect(flagValue('--disallowedTools')?.split(',')).toEqual([...OBSERVER_DISALLOWED_TOOLS]);
         expect(flagValue('--permission-mode')).toBe('dontAsk');
+        expect(JSON.parse(flagValue('--settings') ?? '{}').crossSessionInbound).toBe('refuse');
       } finally {
         rmSync(fakeCliDir, { recursive: true, force: true });
       }

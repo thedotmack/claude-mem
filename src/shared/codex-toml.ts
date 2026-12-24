@@ -82,11 +82,23 @@ export function tomlKeyPath(input: string): { keys: string[]; rest: string } | n
   while (true) {
     const part = /^[ \t]*(?:([A-Za-z0-9_-]+)|"((?:[^"\\\r\n]|\\(?:["\\btnfr]|u[\da-fA-F]{4}|U[\da-fA-F]{8}))*)"|'([^'\r\n]*)')[ \t]*/.exec(input);
     if (!part) return null;
+    let invalidEscape = false;
     const name = part[1] ?? part[3] ?? part[2].replace(
       /\\(?:u([\da-fA-F]{4})|U([\da-fA-F]{8})|(["\\btnfr]))/g,
-      (_escape, short: string | undefined, long: string | undefined, simple: string) =>
-        short || long ? String.fromCodePoint(Number.parseInt(short ?? long!, 16)) : escapes[simple],
+      (_escape, short: string | undefined, long: string | undefined, simple: string) => {
+        if (!short && !long) return escapes[simple];
+        const codePoint = Number.parseInt(short ?? long!, 16);
+        // TOML escapes name Unicode scalar values only. A non-scalar escape
+        // makes the key malformed like any other: return null below instead
+        // of throwing RangeError out of the whole config scan.
+        if (codePoint > 0x10ffff || (codePoint >= 0xd800 && codePoint <= 0xdfff)) {
+          invalidEscape = true;
+          return '';
+        }
+        return String.fromCodePoint(codePoint);
+      },
     );
+    if (invalidEscape) return null;
     keys.push(name);
     input = input.slice(part[0].length);
     if (!input.startsWith('.')) return { keys, rest: input };

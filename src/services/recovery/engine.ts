@@ -6,6 +6,7 @@ import { isProjectExcluded } from '../../utils/project-filter.js';
 import type { WorkStateFields } from '../sqlite/work-state.js';
 import type { SessionStore } from '../sqlite/SessionStore.js';
 import { isMyFocusList } from '../work-view/my-focus.mjs';
+import { isTopOfMindList } from '../work-view/top-of-mind-lists.mjs';
 import { isMyRulesList } from '../work-view/my-rules.mjs';
 import { isSharedWorkList } from '../work-view/shared-records.mjs';
 import { buildWorkStateGuardContext, checkWorkStateWrite } from '../worker/http/work-state-write-guard.js';
@@ -41,7 +42,7 @@ function isReservedWorkStateListName(rawArgs: unknown): boolean {
   const list = (rawArgs as Record<string, unknown>).list;
   if (typeof list !== 'string') return false;
   const trimmed = list.trim();
-  return isSharedWorkList(trimmed) || isMyRulesList(trimmed) || isMyFocusList(trimmed);
+  return isSharedWorkList(trimmed) || isMyRulesList(trimmed) || isMyFocusList(trimmed) || isTopOfMindList(trimmed);
 }
 
 function makeSkipOutcome(

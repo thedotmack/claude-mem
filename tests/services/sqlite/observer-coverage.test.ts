@@ -134,6 +134,43 @@ describe('observer-coverage', () => {
     store.close();
   });
 
+  it('dates, filters and orders legacy rows saved in seconds by the instant they name', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'observer-gaps-epochs-'));
+    try {
+      const dbPath = join(dir, 'claude-mem.db');
+      const settingsPath = join(dir, 'settings.json');
+      const day = 24 * 60 * 60 * 1000;
+      const since = Date.UTC(2026, 8, 10);
+      const store = new SessionStore(dbPath);
+      const save = (toolUseId: string, contentSessionId: string, created_at_epoch: number) =>
+        insertToolUse(store.db, { tool_use_id: toolUseId, content_session_id: contentSessionId, created_at_epoch });
+      save('ms-first', 'sess-older', since + day);
+      save('seconds-before', 'sess-newer', (since - day) / 1000);
+      save('ms-middle', 'sess-newer', since + 2 * day);
+      save('seconds-last', 'sess-newer', (since + 3 * day) / 1000);
+      save('seconds-only', 'sess-newest', (since + 4 * day) / 1000);
+      const settings = SettingsDefaultsManager.getAllDefaults();
+      const gaps = inspectSessionObserverCoverage(store.db, settings, { platformSource: 'claude-code', contentSessionId: 'sess-newer' }).gaps;
+      // The bound includes a seconds row's own instant and nothing after it.
+      const newest = since + 4 * day;
+      const sessionsSince = [newest, newest + 1].map(sinceEpochMs => summarizeObserverGaps(store.db, settings, { sinceEpochMs }).sessions.map(s => s.contentSessionId));
+      store.close();
+      expect(sessionsSince).toEqual([['sess-newest'], []]);
+      expect(gaps.map(gap => [gap.toolUseId, gap.createdAtEpoch])).toEqual([
+        ['seconds-before', since - day], ['ms-middle', since + 2 * day], ['seconds-last', since + 3 * day],
+      ]);
+
+      const recent = await observerGapsJson(['--since-ms', String(since)], dbPath, settingsPath);
+      expect(recent.sessions.map((s: any) => [s.contentSessionId, s.gapCount, s.earliestGapEpochMs, s.latestGapEpochMs])).toEqual([
+        ['sess-newest', 1, since + 4 * day, since + 4 * day],
+        ['sess-newer', 2, since + 2 * day, since + 3 * day],
+        ['sess-older', 1, since + day, since + day],
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('counts only the gaps inside --since-ms and --project, not the rest of a session that has one row inside them', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'observer-gaps-'));
     try {

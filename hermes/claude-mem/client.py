@@ -229,7 +229,8 @@ def checkout_project(cwd: str) -> str:
         found = subprocess.run(
             ["git", "-C", cwd, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir",
              "--git-common-dir"],
-            capture_output=True, text=True, timeout=2.0, check=False)
+            # Git prints paths as UTF-8; the locale encoding is a legacy code page on Windows.
+            capture_output=True, text=True, encoding="utf-8", timeout=2.0, check=False)
         lines = found.stdout.split("\n") if found.returncode == 0 else []
         if len(lines) >= 3 and lines[0]:
             top, git_dir, common = (os.path.normpath(line) for line in lines[:3])
@@ -325,6 +326,11 @@ class RequestFailed(Exception):
     pass
 
 
+# Like the other claude-mem clients, never route worker requests through
+# HTTP_PROXY: they carry prompts and tool output.
+WORKER_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 class Transport:
     """One bounded HTTP request at a time; a failure counts toward the breaker."""
 
@@ -333,7 +339,7 @@ class Transport:
         self.breaker = breaker or Breaker()
 
     def _send(self, method: str, url: str, body: Any, timeout: float,
-              headers: Dict[str, str]) -> bytes:
+              headers: Dict[str, str], open_url: Callable[..., Any]) -> bytes:
         if self.breaker.open():
             raise RequestFailed("breaker open")
         data = None if body is None else json.dumps(body).encode("utf-8")
@@ -342,7 +348,7 @@ class Transport:
             request.add_header("content-type", "application/json")
             for name, value in headers.items():
                 request.add_header(name, value)
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with open_url(request, timeout=timeout) as response:
                 payload = response.read()
         except urllib.error.HTTPError as error:
             # A 4xx is a permanent client error: the same request fails the same
@@ -360,12 +366,12 @@ class Transport:
 
     def worker(self, method: str, path: str, body: Any = None,
                timeout: float = WRITE_TIMEOUT_S) -> bytes:
-        return self._send(method, self.config.worker_base + path, body, timeout, {})
+        return self._send(method, self.config.worker_base + path, body, timeout, {}, WORKER_OPENER.open)
 
     def server(self, method: str, path: str, body: Any = None,
                timeout: float = WRITE_TIMEOUT_S) -> bytes:
         return self._send(method, self.config.server_url + path, body, timeout,
-                          {"authorization": "Bearer " + self.config.api_key})
+                          {"authorization": "Bearer " + self.config.api_key}, urllib.request.urlopen)
 
 
 def as_json(payload: bytes) -> Dict[str, Any]:

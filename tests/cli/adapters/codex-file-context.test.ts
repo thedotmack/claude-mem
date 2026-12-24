@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -141,6 +141,103 @@ describe('extractFilePaths', () => {
   });
 });
 
+describe('reads after a cd', () => {
+  beforeEach(() => {
+    mkdirSync(join(tmpDir, 'api', 'v1'), { recursive: true });
+    writeFileSync(join(tmpDir, 'api', 'notes.txt'), 'api notes');
+    writeFileSync(join(tmpDir, 'api', 'v1', 'notes.txt'), 'v1 notes');
+  });
+
+  // Every folder here has a notes.txt, so a path resolved against the wrong one still names a real file.
+  for (const [command, expected, output] of [
+    ['cd api && cat notes.txt', [join('api', 'notes.txt')], 'api notes'],
+    ['cd ./api/v1; cat notes.txt ../notes.txt', [join('api', 'v1', 'notes.txt'), join('api', 'notes.txt')], 'v1 notesapi notes'],
+    ['cat notes.txt && cd api && cat notes.txt && cd v1 && cat notes.txt', ['notes.txt', join('api', 'notes.txt'), join('api', 'v1', 'notes.txt')], 'notesapi notesv1 notes'],
+    ['(cd api && cat notes.txt) && cat notes.txt', [join('api', 'notes.txt'), 'notes.txt'], 'api notesnotes'],
+    ['cd api/v1 && (cd .. && cat notes.txt) && cat notes.txt', [join('api', 'notes.txt'), join('api', 'v1', 'notes.txt')], 'api notesv1 notes'],
+    ['cd -P -- "api" 2>/dev/null || exit 1; grep -h notes notes.txt', [join('api', 'notes.txt')], 'api notes\n'],
+    ['cd api | cat notes.txt', ['notes.txt'], 'notes'],
+    ['cd api & cat notes.txt', ['notes.txt'], 'notes'],
+    ['cd api && cat notes.txt | cat; cat v1/notes.txt', [join('api', 'notes.txt'), join('api', 'v1', 'notes.txt')], 'api notesv1 notes'],
+  ] as const) {
+    it.skipIf(process.platform === 'win32')(`follows the shell into the folder: ${command}`, () => {
+      expect(execFileSync('sh', ['-c', command], { cwd: tmpDir, encoding: 'utf8' })).toBe(output);
+      expect(extractFilePaths('Bash', { command }, tmpDir)).toEqual([...expected]);
+    });
+  }
+
+  it('follows an absolute folder and the home directory', () => {
+    const api = join(tmpDir, 'api');
+    expect(extractFilePaths('Bash', { command: `cd '${api}' && cat notes.txt` }, '/nonexistent-cwd')).toEqual([join(api, 'notes.txt')]);
+    for (const command of ['cd ~/api && cat notes.txt', 'cd && cat api/notes.txt']) {
+      expect(extractFilePaths('Bash', { command }, '/nonexistent-cwd', tmpDir)).toEqual([join(api, 'notes.txt')]);
+    }
+  });
+
+  it.each(['cd "$(printf api)"', 'cd $(printf api)', 'cd `printf api`', 'cd "$CLAUDE_MEM_TEST_UNSET"', 'cd -', 'cd ap*'])(
+    'names no file relative to a folder that only the shell knows: %s', cd => {
+      expect(extractFilePaths('Bash', { command: `${cd} && cat notes.txt` }, tmpDir)).toEqual([]);
+      const absolute = join(tmpDir, 'notes.txt');
+      expect(extractFilePaths('Bash', { command: `${cd}; cat '${absolute}'; cd '${tmpDir}'; cat README.md` }, tmpDir))
+        .toEqual([absolute, join(tmpDir, 'README.md')]);
+    });
+
+  it.each(['cd api || cd backup; cat notes.txt', 'false && cd api; cat notes.txt', 'cd api || cat notes.txt', '{ cd api; cat notes.txt; }', 'pushd api; cat notes.txt'])(
+    'names no file when the folder depends on what the shell did: %s', command => {
+      expect(extractFilePaths('Bash', { command }, tmpDir)).toEqual([]);
+    });
+
+  it('keeps a folder whose name looks like an option or a pattern', () => {
+    for (const folder of ['-P', '[slug]']) {
+      mkdirSync(join(tmpDir, folder));
+      writeFileSync(join(tmpDir, folder, 'notes.txt'), folder);
+      expect(extractFilePaths('Bash', { command: `cd -- '${folder}' &>/dev/null && cat notes.txt` }, tmpDir)).toEqual([join(folder, 'notes.txt')]);
+    }
+  });
+
+  it('leaves a plain folder name to the shell when CDPATH is set', () => {
+    const before = process.env.CDPATH;
+    process.env.CDPATH = '/elsewhere';
+    try {
+      expect(extractFilePaths('Bash', { command: 'cd api && cat notes.txt' }, tmpDir)).toEqual([]);
+      expect(extractFilePaths('Bash', { command: 'cd ./api && cat notes.txt' }, tmpDir)).toEqual([join('api', 'notes.txt')]);
+    } finally {
+      if (before === undefined) delete process.env.CDPATH; else process.env.CDPATH = before;
+    }
+  });
+
+  it.skipIf(process.platform !== 'win32')('reads a backslash folder on Windows, as PowerShell does', () => {
+    expect(extractFilePaths('Bash', { command: String.raw`cd api\v1; Get-Content notes.txt` }, tmpDir)).toEqual([join('api', 'v1', 'notes.txt')]);
+  });
+
+  it.each([
+    'Set-Location api',
+    'set-location -Path api',
+    'Set-Location -LiteralPath api',
+  ])('follows %s before reading a file also present in the starting folder', location => {
+    const command = `${location}; Get-Content notes.txt`;
+    expect(extractFilePaths('Bash', { command }, tmpDir)).toEqual([join('api', 'notes.txt')]);
+  });
+
+  it('keeps backslash paths and declines unknown PowerShell locations', () => {
+    const command = String.raw`Set-Location -LiteralPath api\v1; Get-Content notes.txt`;
+    expect(extractFilePaths('Bash', { command }, tmpDir)).toEqual([join('api', 'v1', 'notes.txt')]);
+    const absolute = join(tmpDir, 'README.md');
+    const unknown = `Set-Location -StackName other; Get-Content notes.txt; Get-Content '${absolute}'`;
+    expect(extractFilePaths('Bash', { command: unknown }, tmpDir)).toEqual([absolute]);
+  });
+
+  it('treats a wildcard location as unknown unless it is a literal path', () => {
+    mkdirSync(join(tmpDir, 'api', '[ab]'), { recursive: true });
+    writeFileSync(join(tmpDir, 'api', '[ab]', 'notes.txt'), 'notes');
+    for (const location of [`Set-Location -Path 'api/[ab]'`, `Set-Location 'api/[ab]'`, 'Set-Location api/*']) {
+      expect(extractFilePaths('Bash', { command: `${location}; Get-Content notes.txt` }, tmpDir)).toEqual([]);
+    }
+    const literal = `Set-Location -LiteralPath 'api/[ab]'; Get-Content notes.txt`;
+    expect(extractFilePaths('Bash', { command: literal }, tmpDir)).toEqual([join('api', '[ab]', 'notes.txt')]);
+  });
+});
+
 describe('Codex read-only file context', () => {
   it.each([
     "sed -n '1,20p' README.md", "sed -n -e '5,$p' -- README.md", "sed -n '/TODO/p' README.md",
@@ -148,6 +245,7 @@ describe('Codex read-only file context', () => {
     'grep -in -A 2 notes.txt README.md', 'grep -nefoo README.md', 'grep --regexp=notes.txt README.md',
     'Get-Content README.md', 'get-content -Raw -LiteralPath README.md -Encoding utf8',
     'Get-Content -Path README.md -TotalCount 10', 'rg x README.md > notes.txt',
+    'grep --include=*.md foo README.md',
   ])('keeps only the read operand of %s', command => {
     expect(extractFilePaths('Bash', { command }, tmpDir)).toEqual(['README.md']);
   });

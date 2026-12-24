@@ -200,6 +200,47 @@ class CorpusTraceDecisionTests(unittest.TestCase):
             after = list(lessons.entries(c, str(repo), "src/ledger.ts"))
         self.assertEqual(after[0]["status"], "changed")
 
+    def test_explicit_trace_accepts_exact_symbols_without_keyword_tokens(self):
+        repo = self.root / "work" / "exact-symbols"
+        symbols = {"id": "short.py", "get": "getter.py", "隔振控制器": "controller.py"}
+        init_git(repo, {
+            path: f"def {symbol}(): return 1\n"
+            for symbol, path in symbols.items()
+        })
+        workspace.cli(["enable", str(repo), "--recall", "--no-watch"])
+
+        for symbol, path in symbols.items():
+            with self.subTest(symbol=symbol):
+                # The exact declaration was already indexed, even without word tokens.
+                with closing(indexer.db()) as c:
+                    trace = graph_trace.trace(c, str(repo), symbol)
+                self.assertEqual(trace["entry_points"][0]["symbol"], symbol)
+
+                result = workspace.trace_mcp({"cwd": str(repo), "query": symbol})
+                self.assertEqual(result["status"], "ok")
+                self.assertIn(f"`{path}:1` — `{symbol}`", result["text"])
+
+                prev = os.getcwd()
+                try:
+                    os.chdir(repo)
+                    out = io.StringIO()
+                    with redirect_stdout(out):
+                        workspace.cli(["trace", symbol, "--json"])
+                finally:
+                    os.chdir(prev)
+                self.assertEqual(json.loads(out.getvalue())["entry_points"][0]["symbol"], symbol)
+
+                # Passive prompt recall retains its existing keyword gate.
+                self.assertEqual(workspace.build_packet({"cwd": str(repo), "prompt": symbol}), "")
+
+        unknown = workspace.trace_mcp({"cwd": str(repo), "query": "不存在"})
+        self.assertEqual(unknown["status"], "no_match")
+
+        for query in ("", " ", "<private>id</private>", "<system>get</system>", "a" * 2001):
+            with self.subTest(invalid=query[:20]):
+                result = workspace.trace_mcp({"cwd": str(repo), "query": query})
+                self.assertEqual(result["status"], "not_enrolled")
+
     def test_graph_trace_blast_radius_staleness_decisions_and_mcp_boundaries(self):
         repo = self.root / "work" / "payments"
         init_git(
@@ -810,6 +851,69 @@ class CorpusTraceDecisionTests(unittest.TestCase):
         ec = emoji_res["candidates"][0]
         combined_emoji = f"{ec['approach']} | {ec['reason']} | {ec['evidence']}"
         self.assertLessEqual(len(combined_emoji.encode("utf-16-le")) // 2, 220)
+
+        # Already-current observation IDs are reported in alreadyCurrentIds
+        self.assertIn(204, filtered["alreadyCurrentIds"])
+
+    def test_enroll_and_unenroll_manage_individual_repositories_cleanly(self):
+        repo_a = self.root / "work" / "repo-alpha"
+        repo_b = self.root / "work" / "repo-beta"
+        not_git = self.root / "work" / "plain-dir"
+        not_git.mkdir(parents=True)
+        init_git(repo_a, {"src/a.ts": "export const alpha = 1;\n"})
+        init_git(repo_b, {"src/b.ts": "export const beta = 2;\n"})
+
+        # Non-git directory must be rejected
+        bad = workspace.enroll_request({"root": str(not_git), "recall": True, "watch": False})
+        self.assertFalse(bad["ok"])
+
+        # Enroll first repository with recall=False, watch=False
+        first = workspace.enroll_request({"root": str(repo_a), "recall": False, "watch": False})
+        self.assertTrue(first["ok"])
+        self.assertEqual(first["folders"], [str(repo_a.resolve())])
+        self.assertFalse(first["recall"])
+        self.assertFalse(first["watch"])
+        st1 = workspace.ui_state()
+        self.assertTrue(st1["enabled"])
+        self.assertIn("manage", st1["capabilities"])
+        self.assertEqual([c["root"] for c in st1["checkouts"]], [str(repo_a.resolve())])
+
+        # Enrolling a second repository preserves the first AND preserves existing recall/watch choices
+        second = workspace.enroll_request({"root": str(repo_b), "recall": True, "watch": True})
+        self.assertTrue(second["ok"])
+        self.assertEqual(
+            second["folders"],
+            [str(repo_a.resolve()), str(repo_b.resolve())],
+        )
+        self.assertFalse(second["recall"])
+        self.assertFalse(second["watch"])
+
+        # Unenrolling only repo_a drops repo_a and keeps repo_b active
+        removed = workspace.unenroll_request({"root": str(repo_a)})
+        self.assertTrue(removed["ok"])
+        self.assertFalse(removed["disabled"])
+        self.assertEqual(removed["folders"], [str(repo_b.resolve())])
+        st2 = workspace.ui_state()
+        self.assertEqual([c["root"] for c in st2["checkouts"]], [str(repo_b.resolve())])
+
+        # Disable all turns off workspace cleanly
+        disabled = workspace.unenroll_request({"disableAll": True})
+        self.assertTrue(disabled["ok"])
+        self.assertTrue(disabled["disabled"])
+        st3 = workspace.ui_state()
+        self.assertFalse(st3["enabled"])
+
+        # stop_watcher waits until watch.lock is released before returning so launch_watcher can restart cleanly
+        lock_states = iter([True, True, False, False])
+        with (
+            patch("workspace.watcher_pid", return_value=424242),
+            patch("workspace.os.kill") as mock_kill,
+            patch("workspace.watch_lock_held", side_effect=lambda: next(lock_states, False)),
+            patch("workspace.time.sleep") as mock_sleep,
+        ):
+            workspace.stop_watcher(wait_seconds=1.0)
+        mock_kill.assert_called_once_with(424242, workspace.signal.SIGTERM)
+        self.assertEqual(mock_sleep.call_count, 2)
 
 
 if __name__ == "__main__":

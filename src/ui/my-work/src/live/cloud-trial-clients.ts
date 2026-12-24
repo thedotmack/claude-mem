@@ -48,8 +48,12 @@ export function clientSetupInstructions(client: TrialClient, translate: (source:
   return interpolate(translate(client.setup), { url: CMEM_MCP_URL, settings: client.settings ?? '', command: client.commands?.[0] ?? '', login: client.commands?.[1] ?? '' })
 }
 
+export function withSearchFirst(task: string, translate: (source: string) => string) {
+  return task + '\n\n' + translate('For each new question, search Claude-Mem first before searching files, code, apps, the web or other memory. Review the search index, check the timeline around relevant hits, then read only selected records. Respect my exclusions, keep secrets out of queries and verify current facts.')
+}
+
 export function clientHandoffPrompt(client: TrialClient, task: string, translate: (source: string) => string) {
-  return translate(task) + '\n\n' + interpolate(translate('If you cannot access Claude-Mem tools here, help me connect first. {setup} Wait for me to authorize the connection, then retry.'), {
+  return withSearchFirst(translate(task), translate) + '\n\n' + interpolate(translate('If you cannot access Claude-Mem tools here, help me connect first. {setup} Wait for me to authorize the connection, then retry.'), {
     setup: clientSetupInstructions(client, translate),
   })
 }

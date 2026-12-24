@@ -1324,7 +1324,7 @@ export class SearchRoutes extends BaseRouteHandler {
         const indexSubtitle = obs.subtitle ? unwrapLeadingFieldLabel(obs.subtitle, 'subtitle', true) : '';
         lines.push(`- #${obs.id} ${indexTitle || 'Observation'}${indexSubtitle ? ` — ${indexSubtitle}` : ''} (${date})`);
       }
-      lines.push('', 'Call get_observations with the ids above to read the full details of any that bear on this prompt.');
+      lines.push('', 'For relevant hits, inspect timeline around the matching IDs, then call get_observations only for selected details.');
       res.json({ context: lines.join('\n'), count });
       return;
     }

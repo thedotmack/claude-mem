@@ -4,6 +4,7 @@ import { relativeTimePlaceholder } from '../../../shared/context-cache.js';
 import { isOwnerGoalsList } from '../../work-view/owner-goals.mjs';
 import { isMyRulesList } from '../../work-view/my-rules.mjs';
 import { isMyFocusList } from '../../work-view/my-focus.mjs';
+import { isTopOfMindList } from '../../work-view/top-of-mind-lists.mjs';
 import { isSharedWorkList } from '../../work-view/shared-records.mjs';
 import { isClosedWorkStateStatus } from '../../work-view/work-state-status.mjs';
 
@@ -143,7 +144,7 @@ export function renderWorkStateLines(entries: WorkStateEntry[], nowEpoch: WorkSt
  * ~/.claude-mem/MY-RULES.md instead. Shared My Work records never show.
  */
 export function isSessionStartWorkStateList(listName: string): boolean {
-  return !isOwnerGoalsList(listName) && !isMyRulesList(listName) && !isMyFocusList(listName) && !isSharedWorkList(listName);
+  return !isOwnerGoalsList(listName) && !isMyRulesList(listName) && !isMyFocusList(listName) && !isTopOfMindList(listName) && !isSharedWorkList(listName);
 }
 
 /**

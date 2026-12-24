@@ -9,7 +9,7 @@ import { SessionStore } from '../sqlite/SessionStore.js';
 import { slowContextReadFields, type ContextReadWorkerClient } from '../context/ContextReadWorkerClient.js';
 import type { VectorSearchSource } from './search/strategies/VectorSearchStrategy.js';
 import type { ReplayEmbeddings } from '../vector/EmbeddingService.js';
-import { FormattingService, branchTag, singleLineTitle } from './FormattingService.js';
+import { FormattingService, branchTag, tableCellText } from './FormattingService.js';
 import { TimelineService } from './TimelineService.js';
 import type { TimelineItem } from './TimelineService.js';
 import type { ObservationSearchResult, SessionSummarySearchResult, UserPromptSearchResult } from '../sqlite/types.js';
@@ -237,7 +237,7 @@ export class SearchManager {
           const icon = ModeManager.getInstance().getTypeIcon(obs.type);
 
           const time = formatTime(item.epoch);
-          const title = singleLineTitle(obs.title || 'Untitled');
+          const title = tableCellText(obs.title || 'Untitled');
           const tokens = estimateTokens(obs.narrative);
 
           const showTime = time !== lastTime;
@@ -566,10 +566,11 @@ export class SearchManager {
       options.offset = 0;
       options.limit = pageOffset + pageLimit;
     }
-    // DatabaseManager supplies null when search by meaning is off. Decide
-    // before retrieving candidates; a failed or empty vector read must not
-    // change page boundaries.
-    const pagesMergedIndex = (!textSearch || this.vectorSearch === null)
+    // Relevance uses a fixed voting window. Date-ordered vector searches
+    // expand their candidate pool on deeper pages and still page per kind.
+    // Choose before retrieval so keyword fallback uses the same page boundary.
+    const dateOrdered = options.orderBy === 'date_desc' || options.orderBy === 'date_asc';
+    const pagesMergedIndex = (!textSearch || this.vectorSearch === null || !dateOrdered)
       && format !== 'json' && format !== 'export' && !exactId && pageOffset > 0
       && [searchObservations, searchSessions, searchPrompts].filter(Boolean).length > 1;
     const sqliteOptions = pagesMergedIndex ? { ...options, offset: 0, limit: pageOffset + pageLimit } : options;
@@ -591,7 +592,6 @@ export class SearchManager {
       // HTTP pagination values can be strings. Keep enough filtered rows to
       // reach the page, and apply the offset only after supplementation/union.
       const offset = Number(options.offset || 0);
-      const dateOrdered = options.orderBy === 'date_desc' || options.orderBy === 'date_asc';
       const limit = options.limit ? Number(options.limit) : (dateOrdered ? SEARCH_CONSTANTS.DEFAULT_LIMIT : undefined);
       const end = limit === undefined ? undefined : offset + limit;
       const candidates = {
@@ -652,9 +652,12 @@ export class SearchManager {
             { ...pageOptions, files }, { searchObservations, searchSessions, searchPrompts },
           ));
         }
-        observations = observations.slice(offset, end);
-        sessions = sessions.slice(offset, end);
-        prompts = prompts.slice(offset, end);
+        // The mixed text index needs each ranked prefix until the kinds are combined.
+        if (!pagesMergedIndex) {
+          observations = observations.slice(offset, end);
+          sessions = sessions.slice(offset, end);
+          prompts = prompts.slice(offset, end);
+        }
       }
     }
 

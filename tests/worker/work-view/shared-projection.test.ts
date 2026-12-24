@@ -9,6 +9,7 @@ import { reduceWorkState } from '../../../src/services/work-view/work-state-redu
 import { buildAgentView, readAgentRecords } from '../../../src/services/work-view/agent-view.mjs';
 import { conversationKey } from '../../../src/services/work-view/request-projection.mjs';
 import { groupIdFor } from '../../../src/services/work-view/request-groups.mjs';
+import { REFRESH_STATES } from '../../../src/services/work-view/refresh-states.mjs';
 import { publishSharedRecords, readSharedRecords } from '../../../src/services/work-view/shared-record-store.mjs';
 import { applySharedProjection, buildSharedProjectionUpdates, decorateSharedView, isSharedProjectionValue, portableWorkValue, resolveEvidenceRef, sharedProjectKey, sharedPublishedUrl, stableEvidenceRef } from '../../../src/services/work-view/shared-projection.mjs';
 import { createHumanCopyInput, humanCopyFingerprint } from '../../../src/services/work-view/human-copy.mjs';
@@ -356,6 +357,11 @@ test('malformed nested shared values cannot replace valid state or carry private
   const conversation = JSON.stringify(['conversation', 'claude', 'x']);
   expect(isSharedProjectionValue('provenance', conversation, { session: { platform_source: 'claude', content_session_id: 'x' }, attributions: [], products: [{ kind: 'file', title: 'Report', url: 'file:///private/report' }], launches: [], activity: [] })).toBe(false);
   expect(isSharedProjectionValue('group', key, { group: { title: 'Group', anchor: conversation }, members: [conversation], suggestions: { [conversation]: null } })).toBe(false);
+});
+
+test('a shared refresh record takes every refresh state and no other', () => {
+  for (const state of REFRESH_STATES) expect(isSharedProjectionValue('refresh', 'a', { originDeviceId: 'a', state })).toBe(true);
+  expect(isSharedProjectionValue('refresh', 'a', { originDeviceId: 'a', state: 'queued' })).toBe(false);
 });
 
 test('the actual read-only data source consumes complete shared state without local ledger files', () => {

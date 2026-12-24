@@ -358,6 +358,55 @@ describe('Zed MCP config', () => {
     expect(parseJsonc(after)).toEqual({ context_servers: {} });
   });
 
+  it('uninstall of an only claude-mem entry keeps a trailing multiline block comment and leaves valid JSONC', () => {
+    for (const comma of ['', ',']) {
+      const original = `{\n  "context_servers": {\n    "claude-mem": ${claudeMemJsonc}${comma} /* disabled server:\n    "other": {}\n    */\n  }\n}\n`;
+      mkdirSync(path.dirname(configPath), { recursive: true });
+      writeFileSync(configPath, original);
+
+      expect(uninstall().exitCode).toBe(0);
+      const after = readFileSync(configPath, 'utf-8');
+      expect(after).toContain('/* disabled server:\n    "other": {}\n    */');
+      expect(parseJsonc(after)).toEqual({ context_servers: {} });
+    }
+  });
+
+  it('uninstall of an only claude-mem entry keeps a same-line trailing comment and leaves valid JSONC', () => {
+    const original = `{\n  "context_servers": {\n    "claude-mem": ${claudeMemJsonc}, // our server\n  },\n}\n`;
+    mkdirSync(path.dirname(configPath), { recursive: true });
+    writeFileSync(configPath, original);
+
+    expect(uninstall().exitCode).toBe(0);
+    const after = readFileSync(configPath, 'utf-8');
+    expect(after).toContain('// our server');
+    expect(parseJsonc(after)).toEqual({ context_servers: {} });
+  });
+
+  it('uninstall of a last claude-mem entry keeps the comments on both sides of it apart', () => {
+    for (const comment of ['/* disabled server:\n    "third": {}\n    */', '// our server']) {
+      const original = `{\n  "context_servers": {\n    "other": {}, // theirs\n    "claude-mem": ${claudeMemJsonc} ${comment}\n  }\n}\n`;
+      mkdirSync(path.dirname(configPath), { recursive: true });
+      writeFileSync(configPath, original);
+
+      expect(uninstall().exitCode).toBe(0);
+      const after = readFileSync(configPath, 'utf-8');
+      expect(after).toContain('// theirs\n');
+      expect(after).toContain(comment);
+      expect(parseJsonc(after)).toEqual({ context_servers: { other: {} } });
+    }
+  });
+
+  it('uninstall of a middle claude-mem entry in a CRLF JSONC file removes the whole CRLF line cleanly', () => {
+    const original = `{\r\n  // Zed settings.\r\n  "context_servers": {\r\n    "claude-mem": ${claudeMemJsonc},\r\n    "other": {},\r\n  },\r\n}\r\n`;
+    mkdirSync(path.dirname(configPath), { recursive: true });
+    writeFileSync(configPath, original);
+
+    expect(uninstall().exitCode).toBe(0);
+    const after = readFileSync(configPath, 'utf-8');
+    expect(after).toBe('{\r\n  // Zed settings.\r\n  "context_servers": {\r\n    "other": {},\r\n  },\r\n}\r\n');
+    expect(parseJsonc(after)).toEqual({ context_servers: { other: {} } });
+  });
+
   it('uninstall of a middle claude-mem entry with a trailing comma leaves its neighbours intact', () => {
     const original = `{\n  "context_servers": {\n    "claude-mem": ${claudeMemJsonc},\n    "other": {},\n  },\n}\n`;
     mkdirSync(path.dirname(configPath), { recursive: true });

@@ -53,7 +53,8 @@ const MAX_FAILURE_BACKOFF_MS = 4 * 60 * 60000;
 const MAX_FAILED_RUNS = 3;
 const PAUSED_AFTER_FAILURES = `Scheduled refresh is paused after ${MAX_FAILED_RUNS} failed runs in a row. Press Refresh to try again.`;
 
-const processIsAlive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+// EPERM: the process exists but belongs to another user.
+const processIsAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; } };
 
 export class AutoRefreshWorker {
   /**

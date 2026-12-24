@@ -3,7 +3,7 @@
   "name": "ai.cmem/claude-mem",
   "title": "Claude-Mem",
   "description": "Persistent local and cloud memory for AI coding agents and MCP clients. Local use needs Bun.",
-  "version": "17.19.0",
+  "version": "17.20.1",
   "repository": {
     "url": "https://github.com/thedotmack/claude-mem",
     "source": "github"
@@ -23,7 +23,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "claude-mem",
-      "version": "17.19.0",
+      "version": "17.20.1",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"

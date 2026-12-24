@@ -7,6 +7,7 @@
  * capture queue records its prompt before its tools and summary. Identity
  * comes from Pi's session manager: session_start carries a reason, not an ID.
  */
+import { nativeSearchDescription } from '../../shared/search-first.js';
 import { Type, type TSchema } from 'typebox';
 import { canonicalCaptureToolName } from '../../shared/capture-tool-names.js';
 import { createHarnessWorkerClient, readHarnessBooleanSetting } from '../harness-worker.js';
@@ -518,7 +519,7 @@ export default function claudeMemPi(pi: PiExtensionAPI): void {
     });
   };
   const limit = Type.Optional(Type.Integer({ minimum: 1, maximum: 50 }));
-  tool('mem_search', 'Smart search (default)', 'Step 1 of Smart search: search memory for an index of IDs; reason about mem_timeline context, then fetch only selected IDs with mem_get_observations.',
+  tool('mem_search', 'Smart search (default)', nativeSearchDescription('mem_'),
     Type.Object({ query: Type.String(), limit }), (params, signal) => {
       const query = new URLSearchParams({ query: String(params.query), limit: String(params.limit ?? 10) });
       return worker.request('/api/search?' + query, { signal }, MEMORY_SEARCH_CALLER_TIMEOUT_MS);

@@ -117,6 +117,7 @@ describe.skipIf(process.platform === 'win32')('repo_index_trace opt-in MCP tool'
         const tools = (await client.listTools()).tools;
         const traceTool = tools.find(tool => tool.name === 'repo_index_trace');
         expect(traceTool?.annotations?.readOnlyHint).toBe(true);
+        expect(traceTool?.description).toContain('after any required memory search and before Grep/Glob/Read');
         expect(client.getInstructions() ?? '').toContain(REPO_INDEX_TRACE_RULE);
 
         const traced = await client.callTool({
@@ -228,6 +229,7 @@ describe.skipIf(process.platform === 'win32')('repo_index_trace opt-in MCP tool'
     mkdirSync(join(repo, 'src'), { recursive: true });
 
     writeFileSync(join(repo, 'src', 'ledger.ts'), 'export function writeLedgerEntry(n: number) {\n  return n * 100;\n}\n');
+    writeFileSync(join(repo, 'src', 'controller.py'), 'def 隔振控制器(): return 1\n');
     writeFileSync(join(repo, 'src', 'checkout.ts'), "import { writeLedgerEntry } from './ledger';\nexport function pay(n: number) {\n  return writeLedgerEntry(n);\n}\n");
     const gitEnv = {
       ...process.env,
@@ -279,6 +281,14 @@ with closing(indexer.db(Path(${JSON.stringify(riDir)}))) as c:
         expect(body).toContain('### Blast Radius (Dependents)');
         expect(body).toContain('src/checkout.ts');
         expect(body).toContain('1 | export function writeLedgerEntry');
+
+        const exact = await client.callTool({
+          name: 'repo_index_trace',
+          arguments: { query: '隔振控制器' },
+        }) as CallToolResult;
+        expect(exact.isError).toBeFalsy();
+        expect(text(exact)).toContain('src/controller.py:1');
+        expect(text(exact)).toContain('1 | def 隔振控制器()');
       });
     } finally {
       rmSync(tmp, { recursive: true, force: true });

@@ -1,7 +1,8 @@
+import type { RefreshState } from './refresh-states.mjs';
 import type { LedgerDatabase, RefreshNeeds } from './request-groups.mjs';
 import type { LabelRunResult } from './work-state-labels.mjs';
 
-export type RefreshState = 'idle' | 'running' | 'ok' | 'failed' | 'waiting-for-agent';
+export type { RefreshState };
 export interface RefreshStepTiming { step: string; agent: string; startedAt: string; finishedAt: string; groups?: number }
 export interface RefreshJobOutcome {
   state: 'ok' | 'failed' | 'waiting-for-agent'; agent: string | null; result: string | null; error: string | null; steps?: RefreshStepTiming[];

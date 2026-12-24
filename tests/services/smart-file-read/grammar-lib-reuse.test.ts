@@ -39,7 +39,9 @@ function typescriptLib(): string {
 // fresh temp data dir (pinned by tests/preload.ts). On CI runners this can take
 // 10-30 s, so each test carries a generous per-test timeout. The first test
 // naturally warms the compiled artifact; the second benefits from the cache.
-describe.if(treeSitterAvailable())('compiled grammar reuse', () => {
+// On Windows the parser uses the library the TypeScript package ships instead
+// (windows-shipped-grammars.test.ts), so there is no artifact to reuse.
+describe.if(process.platform !== 'win32' && treeSitterAvailable())('compiled grammar reuse', () => {
   beforeEach(() => {
     _resetGrammarLibOptOut();
   });
