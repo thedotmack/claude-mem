@@ -26,6 +26,8 @@ KEYS = ("gh pr merge", "npm publish", "gh release create", "git push")
 # a command is split into segments on ; & | and newlines (heredoc bodies dropped); the verb must start the segment
 # outside quotes; a quote that never closes is an ordinary character
 SEGMENT = re.compile(r"""(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^;&|\n])+""")
+# a shell comment (group 1 keeps the quoted text and escapes that a # may sit in)
+COMMENT = re.compile(r"""("(?:\\.|[^"\\])*"|'[^']*'|\\.)|(?:^|(?<=[\s;&|(]))#[^\n]*""")
 MERGE_CMD = re.compile(r"^gh\s+pr\s+merge\b(?P<rest>.*)", re.S)
 PUBLISH_CMD = re.compile(r"^npm\s+publish\b")
 RELEASE_CMD = re.compile(r"^gh\s+release\s+create\b(?P<rest>.*)", re.S)
@@ -36,7 +38,6 @@ TAG_PUSH_CMD = re.compile(r"^git\s+push\b(?P<rest>.*)")
 FAILED = re.compile(r"^\W{0,3}(error|fatal|failed|graphql:|npm err!|could not|permission denied|rejected|x pull request)", re.I | re.M)
 PR_NUM = re.compile(r"/pull/(\d+)|^(\d+)$")
 RELEASE_TAG = re.compile(r"^[\w.-]+")
-REPO_FLAG = re.compile(r"(?:--repo|-R)[ =](\S+)")
 PR_IN_TITLE = re.compile(r"(?:\bPR|pull request)\s*#\s*(\d+)", re.I)
 PUBLISH_TITLE = re.compile(r"\b(published|released|npm publish|tagged)\b", re.I)
 PKG_VER = re.compile(r"(@?[\w][\w./-]*)@(\d+\.\d+\.\d+[\w.-]*)")
@@ -49,29 +50,33 @@ ATTRIBUTION = "Claude-Session commit trailers (R4); each turn assigned to the fi
 
 
 # ---------- transcripts ----------
-def _first_argument(rest, value_opts):
-    """The command's own argument (the PR or the tag): the first word that is neither an option nor an option's value."""
+def _arguments(rest, value_opts):
+    """(argument, repo): the PR or the tag, the first word that is neither an option nor an option's value; and --repo."""
+    first = repo = None
     try: words = iter(shlex.split(rest))
     except ValueError: words = iter(rest.split())     # a heredoc body was dropped inside a quoted value
     for word in words:
-        if word in value_opts: next(words, None)
-        elif not word.startswith("-"): return word
-    return ""
+        name, _, value = word.partition("=")
+        if name in value_opts:
+            value = value or next(words, "")
+            if name in ("-R", "--repo"): repo = value
+        elif not word.startswith("-"): first = first or word
+    return first or "", repo
 
 
 def classify_command(cmd):
     """The first merge/publish verb that starts a command segment (heredoc bodies and quoted prose never count)."""
-    for seg in SEGMENT.findall(cmd.split("<<")[0]):
+    for seg in SEGMENT.findall(COMMENT.sub(r"\1", cmd.split("<<")[0])):
         seg = seg.strip().lstrip("( ").strip()
         m = MERGE_CMD.match(seg)
         if m:
-            rest = m.group("rest"); n = PR_NUM.search(_first_argument(rest, MERGE_VALUE_OPTS))
-            rf = REPO_FLAG.search(rest); ru = REPO_URL.search(rest)
-            repo = rf.group(1) if rf else (f"{ru.group(1)}/{ru.group(2)}" if ru else None)
+            pr, repo = _arguments(m.group("rest"), MERGE_VALUE_OPTS)
+            n = PR_NUM.search(pr); ru = REPO_URL.search(pr)
+            if ru and not repo: repo = f"{ru.group(1)}/{ru.group(2)}"
             return dict(kind="pr", number=int(n.group(1) or n.group(2)) if n else None, repo=repo, cmd=cmd[:200])
         if PUBLISH_CMD.match(seg): return dict(kind="publish", how="npm publish", cmd=cmd[:200])
         m = RELEASE_CMD.match(seg)
-        tag = RELEASE_TAG.match(_first_argument(m.group("rest"), RELEASE_VALUE_OPTS)) if m else None
+        tag = RELEASE_TAG.match(_arguments(m.group("rest"), RELEASE_VALUE_OPTS)[0]) if m else None
         if tag: return dict(kind="publish", how="gh release create", tag=tag.group(0), cmd=cmd[:200])
         m = TAG_PUSH_CMD.match(seg)
         if m:
