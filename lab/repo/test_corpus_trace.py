@@ -241,6 +241,65 @@ class CorpusTraceDecisionTests(unittest.TestCase):
                 result = workspace.trace_mcp({"cwd": str(repo), "query": query})
                 self.assertEqual(result["status"], "not_enrolled")
 
+    def test_explicit_trace_resolves_indexed_file_names_and_paths(self):
+        repo = self.root / "work" / "file-trace"
+        init_git(repo, {
+            "src/file.ts": "export function readValue() { return 1; }\n",
+            "tests/file.ts": "export function testValue() { return 2; }\n",
+            "src/file-helper.ts": "export function helper() { return 3; }\n",
+            "src/隔振控制器.py": "def controller(): return 4\n",
+            "src/app.ts": "import { readValue } from './file';\n",
+            "src/app-helper.ts": "export function appHelper() { return 5; }\n",
+        })
+        workspace.cli(["enable", str(repo), "--recall", "--no-watch"])
+
+        with closing(indexer.db()) as c:
+            lessons.record(c, str(repo), "src/file.ts", "decision", {
+                "approach": "Keep measurement units in SI",
+                "reason": "Consistent inputs",
+                "evidence": "Reviewed design",
+            }, share=True)
+            for query, paths in (
+                ("file.ts", ["src/file.ts", "tests/file.ts"]),
+                ("src/file.ts", ["src/file.ts"]),
+                ("./tests/file.ts", ["tests/file.ts"]),
+                ("隔振控制器.py", ["src/隔振控制器.py"]),
+                ("src/隔振控制器.py", ["src/隔振控制器.py"]),
+                ("src/app.ts", ["src/app.ts"]),
+            ):
+                with self.subTest(query=query):
+                    result = graph_trace.trace(c, str(repo), query)
+                    self.assertEqual([ep["path"] for ep in result["entry_points"]], paths)
+
+            result = graph_trace.trace(c, str(repo), "src/file.ts")
+            self.assertEqual(len(result["reviewed_decisions"]), 1)
+            self.assertIn("Keep measurement units in SI", result["reviewed_decisions"][0]["rule"])
+            self.assertIn("src/app.ts", [item["path"] for item in result["blast_radius"]])
+            self.assertIn("export function readValue", result["snippets"][0]["content"])
+
+        mcp = workspace.trace_mcp({"cwd": str(repo), "query": "隔振控制器.py"})
+        self.assertEqual(mcp["status"], "ok")
+        self.assertIn("src/隔振控制器.py", mcp["text"])
+        self.assertIn("def controller()", mcp["text"])
+
+        prev = os.getcwd()
+        try:
+            os.chdir(repo)
+            out = io.StringIO()
+            with redirect_stdout(out):
+                workspace.cli(["trace", "src/file.ts", "--json"])
+        finally:
+            os.chdir(prev)
+        self.assertEqual([ep["path"] for ep in json.loads(out.getvalue())["entry_points"]], ["src/file.ts"])
+        self.assertEqual(workspace.build_packet({"cwd": str(repo), "prompt": "file.ts"}), "")
+
+        (repo / "src/file.ts").write_text("export function readValue() { return 100; }\n")
+        with closing(indexer.db()) as c:
+            drifted = graph_trace.trace(c, str(repo), "src/file.ts")
+        self.assertEqual(drifted["stale_files"], ["src/file.ts"])
+        self.assertTrue(drifted["entry_points"][0]["stale"])
+        self.assertEqual(drifted["snippets"], [])
+
     def test_graph_trace_blast_radius_staleness_decisions_and_mcp_boundaries(self):
         repo = self.root / "work" / "payments"
         init_git(
