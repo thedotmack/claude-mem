@@ -166,7 +166,7 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   groq_key: (t) => t.includes('gsk_'),
   xai_key: (t) => t.includes('xai-'),
   perplexity_key: (t) => t.includes('pplx-'),
-  supabase_token: (t) => t.includes('sbp_'),
+  supabase_token: (t) => t.includes('sbp_') || t.includes('sb_secret_'),
   sentry_token: (t) => t.includes('sntry'),
   grafana_token: (t) => t.includes('glsa_') || t.includes('glc_'),
   postman_key: (t) => t.includes('PMAK-'),
@@ -309,11 +309,12 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // the fixed 48-char alphanumeric body keeps the model ids out.
   { name: 'perplexity_key',  regex: /\bpplx-[A-Za-z0-9]{48}(?!\w)/g },
   // Supabase personal access tokens (`sbp_` + 40 hex, what `supabase login`
-  // stores and SUPABASE_ACCESS_TOKEN holds) and Sentry auth tokens: personal
-  // ones (`sntryu_` + 64 hex) and organization ones (`sntrys_` + a base64
+  // stores and SUPABASE_ACCESS_TOKEN holds), Supabase project secret keys
+  // (`sb_secret_`, which replace the service_role JWT; `sb_publishable_` keys
+  // are public and stay readable) and Sentry auth tokens: personal ones (`sntryu_` + 64 hex) and organization ones (`sntrys_` + a base64
   // payload + `_` + a 43-char base64 secret), which SENTRY_AUTH_TOKEN lines,
   // `.sentryclirc` dumps and source-map upload commands print.
-  { name: 'supabase_token',  regex: /\bsbp_[a-f0-9]{40}(?!\w)/g },
+  { name: 'supabase_token',  regex: /\b(?:sbp_[a-f0-9]{40}|sb_secret_[A-Za-z0-9_-]{20,})(?!\w)/g },
   { name: 'sentry_token',    regex: /\b(?:sntryu_[a-f0-9]{64}(?!\w)|sntrys_[A-Za-z0-9+\/]{20,}={0,2}_[A-Za-z0-9+\/]{43}(?![\w+\/]))/g },
   // Grafana tokens: service account tokens (`glsa_` + 32 alphanumerics + `_`
   // + an 8-hex checksum) and Grafana Cloud access policy / API tokens (`glc_`
