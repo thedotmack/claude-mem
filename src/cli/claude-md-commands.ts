@@ -31,6 +31,7 @@ import { toBmpSafe } from '../utils/bmp-safe.js';
 import { ensureDirectoryExists, resolveSymlinkWriteTarget } from '../shared/atomic-json.js';
 import { paths } from '../shared/paths.js';
 import { streamRows } from '../services/sqlite/stream-rows.js';
+import { foldSqliteProjectKey, projectReadKeys } from '../services/sqlite/project-read-keys.js';
 import { parseContextCountValue } from '../shared/context-count.js';
 import { tableCellText } from '../services/worker/FormattingService.js';
 
@@ -299,22 +300,45 @@ function findObservationsByFolders(
 }
 
 /**
- * Stream one project's observations newest first across both epoch units.
+ * Stream one project's observations newest first across both epoch units:
+ * its own rows and the rows merged into it, through every key the project
+ * reads (`projectReadKeys`: stored spellings, and whole merges followed down
+ * the chain, as the viewer and search read it).
  * Each prepared statement walks one indexed range (`>= MILLIS_EPOCH_FLOOR` or
  * `< MILLIS_EPOCH_FLOOR`) in `created_at_epoch DESC, id DESC` order; merging
- * the two heads by normalized time yields the true newest-first order while
- * still stopping as soon as the folder pages are full. Both statements are
+ * the heads by normalized time yields the true newest-first order while
+ * still stopping as soon as the folder pages are full. All statements are
  * finalized when the generator finishes, including on an early break.
  */
 function* mergeObservationsNewestFirst(db: Database, project: string): Generator<ObservationRow> {
-  const statements = [`>= ${MILLIS_EPOCH_FLOOR}`, `< ${MILLIS_EPOCH_FLOOR}`].map(range => db.prepare(`
+  // generate opens the database read-only without running migrations, so a
+  // database without merge stamps reads the project's own rows only.
+  const hasMergeStamps = ['observations', 'session_summaries'].every(table =>
+    db.query("SELECT 1 FROM pragma_table_info(?) WHERE name = 'merged_into_project'").get(table) !== null);
+  // One key per case-folded spelling: the queries compare COLLATE NOCASE, so
+  // two spellings of one key would stream the same rows twice.
+  const keys = hasMergeStamps
+    ? [...new Map(projectReadKeys(db, [project]).map(key => [foldSqliteProjectKey(key), key])).values()]
+    : [project];
+  const keyList = keys.map(() => '?').join(', ');
+  // Merged rows get their own statements: one `project IN (...) OR merged_into_project IN (...)`
+  // query cannot walk either index in order, so it would sort the whole project.
+  // A row stored under a read key is listed by its own key's statement only.
+  const scopes = keys.flatMap(key => [
+    { sql: 'o.project COLLATE NOCASE = ?', params: [key] },
+    ...(hasMergeStamps
+      ? [{ sql: `o.merged_into_project COLLATE NOCASE = ? AND o.project COLLATE NOCASE NOT IN (${keyList})`, params: [key, ...keys] }]
+      : []),
+  ]);
+  const ranges = [`>= ${MILLIS_EPOCH_FLOOR}`, `< ${MILLIS_EPOCH_FLOOR}`];
+  const statements = scopes.flatMap(scope => ranges.map(range => ({ params: scope.params, statement: db.prepare(`
     SELECT o.*
     FROM observations o
-    WHERE o.project COLLATE NOCASE = ? AND o.created_at_epoch ${range}
+    WHERE ${scope.sql} AND o.created_at_epoch ${range}
     ORDER BY o.created_at_epoch DESC, o.id DESC
-  `));
+  `) })));
   try {
-    const streams = statements.map(statement => (streamRows(statement, project) as Iterable<ObservationRow>)[Symbol.iterator]());
+    const streams = statements.map(({ statement, params }) => (streamRows(statement, ...params) as Iterable<ObservationRow>)[Symbol.iterator]());
     const heads = streams.map(stream => stream.next());
     while (true) {
       let pick = -1;
@@ -337,7 +361,7 @@ function* mergeObservationsNewestFirst(db: Database, project: string): Generator
       heads[pick] = streams[pick].next();
     }
   } finally {
-    for (const statement of statements) statement.finalize();
+    for (const { statement } of statements) statement.finalize();
   }
 }
 
