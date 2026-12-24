@@ -119,7 +119,10 @@ function isValidPathForClaudeMd(filePath: string, projectRoot?: string): boolean
     // ~/code/app/app does not reject every path.
     const from = normalizeForComparison(pathApi.dirname(normalizedRoot), caseInsensitive);
     const to = normalizeForComparison(resolved, caseInsensitive);
-    if (hasConsecutiveDuplicateSegments(pathApi.relative(from, to), pathApi.sep)) {
+    // A Python project usually holds a package of the same name (mysite/mysite),
+    // so a doubled folder that exists is a real one.
+    if (hasConsecutiveDuplicateSegments(pathApi.relative(from, to), pathApi.sep)
+      && !existsSync(pathApi.dirname(resolved))) {
       return false;
     }
   }

@@ -649,6 +649,19 @@ describe('issue #814 - reject consecutive duplicate path segments', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(readFileSync(join(projectRoot, 'src', 'utils', 'CLAUDE.md'), 'utf-8')).toContain('#123');
   });
+
+  it('writes to a folder that has the same name as its parent when it exists', async () => {
+    global.fetch = mock(() => Promise.resolve({
+      ok: true,
+      json: () => Promise.resolve({ content: [{ text: '| #123 | 4:30 PM | 🔵 | Test | ~100 |' }] })
+    } as Response));
+    const packageFolder = join(tempDir, 'mysite', 'mysite');
+    mkdirSync(packageFolder, { recursive: true });
+
+    await updateFolderClaudeMdFiles(['mysite/settings.py'], 'test-project', join(tempDir, 'mysite'));
+
+    expect(readFileSync(join(packageFolder, 'CLAUDE.md'), 'utf-8')).toContain('#123');
+  });
 });
 
 describe('issue #859 - skip folders with active CLAUDE.md', () => {
