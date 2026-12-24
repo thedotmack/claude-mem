@@ -129,6 +129,49 @@ describe('project repository discovery across reads', () => {
     } finally { db.close(); }
   });
 
+  it('isolates derived-project caches across separate database instances with overlapping session IDs', () => {
+    const scratchA = directory('scratch-a');
+    const scratchB = directory('scratch-b');
+    const scratchC = directory('scratch-c');
+    for (const scratch of [scratchA, scratchB, scratchC]) rmSync(scratch, { recursive: true });
+    const repoAlpha = directory('alpha');
+    const repoBeta = directory('beta');
+    const repoGamma = directory('gamma');
+    init(repoAlpha);
+    init(repoBeta);
+    init(repoGamma);
+
+    const openDb = (scratchDir: string, repoDir: string) => {
+      const db = new Database(':memory:');
+      db.exec(`CREATE TABLE sdk_sessions(id INTEGER PRIMARY KEY, project TEXT, cwd TEXT);
+        CREATE TABLE tool_uses(id INTEGER PRIMARY KEY, session_db_id INTEGER, tool_input TEXT, cwd TEXT);`);
+      db.prepare('INSERT INTO sdk_sessions VALUES (?, ?, ?)').run(1, 'scratch', scratchDir);
+      db.prepare('INSERT INTO tool_uses(id, session_db_id, tool_input, cwd) VALUES (?, ?, ?, ?)').run(1, 1, input(repoDir), null);
+      return db;
+    };
+
+    const dbA = openDb(scratchA, repoAlpha);
+    const dbB = openDb(scratchB, repoBeta);
+    try {
+      const sessions = [{ id: 1, project: 'scratch' }];
+      expect(withDerivedProjects(dbA, sessions)[0]).toMatchObject({ project: 'alpha', storedProject: 'scratch' });
+      expect(withDerivedProjects(dbB, sessions)[0]).toMatchObject({ project: 'beta', storedProject: 'scratch' });
+      // Re-reading dbA still resolves its own cached project, not dbB's.
+      expect(withDerivedProjects(dbA, sessions)[0]).toMatchObject({ project: 'alpha', storedProject: 'scratch' });
+    } finally {
+      dbA.close();
+      dbB.close();
+    }
+
+    // Reopening a fresh database with the same session and tool_use IDs must not reuse closed-DB entries.
+    const dbC = openDb(scratchC, repoGamma);
+    try {
+      expect(withDerivedProjects(dbC, [{ id: 1, project: 'scratch' }])[0]).toMatchObject({ project: 'gamma', storedProject: 'scratch' });
+    } finally {
+      dbC.close();
+    }
+  });
+
   it('keeps sibling paths outside the newly discovered repository', () => {
     const repo = directory('repo');
     const sibling = directory('repo-copy');
