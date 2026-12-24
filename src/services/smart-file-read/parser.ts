@@ -458,14 +458,18 @@ ${C_NESTED_TYPEDEFS_QUERY}
 
   css: `
 (rule_set (selectors) @name) @func
-(media_statement) @cls
+(media_statement (block) @signature_body) @cls @native_signature @css_group
+(supports_statement (block) @signature_body) @cls @native_signature @css_group
+(at_rule (block) @signature_body) @cls @native_signature @css_group
 (keyframes_statement (keyframes_name) @name) @cls
 (import_statement) @imp
 `,
 
   scss: `
 (rule_set (selectors) @name) @func
-(media_statement) @cls
+(media_statement (block) @signature_body) @cls @native_signature @css_group
+(supports_statement (block) @signature_body) @cls @native_signature @css_group
+(at_rule (block) @signature_body) @cls @native_signature @css_group
 (keyframes_statement (keyframes_name) @name) @cls
 (import_statement) @imp
 (mixin_statement name: (identifier) @name) @mixin_def
@@ -1448,6 +1452,9 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
         signature = exportPrefix + extractSignatureFromLines(lines, startRow, endRow, kindCapture.startCol);
       }
     }
+    // `@media print` has no name but its condition, read whole: long ones can differ
+    // only past the signature budget.
+    if (match.captures.some(c => c.tag === "css_group")) name = signature.replace(/\s+/g, " ");
     if (language !== "markdown" && signature.length > 200) {
       signature = outlinePrefix(signature, 197) + "...";
     }
