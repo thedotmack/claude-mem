@@ -11,10 +11,12 @@ export function withWorkerToken(url: string, init: RequestInit = {}): RequestIni
   const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, true, { readOnly: true });
   // The token and its remote host come from the file alone, as in workerAuthHeaders.
   const file = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, false, { readOnly: true });
+  const local = `http://${formatHostForUrl(settings.CLAUDE_MEM_WORKER_HOST)}:${settings.CLAUDE_MEM_WORKER_PORT}`;
   const token = localApiTokenHeadersFor({
     token: file.CLAUDE_MEM_LOCAL_API_TOKEN,
     workerOrigin: new URL(url).origin,
-    localOrigin: `http://${formatHostForUrl(settings.CLAUDE_MEM_WORKER_HOST)}:${settings.CLAUDE_MEM_WORKER_PORT}`,
+    // Both as origins, which leave out port 80. A malformed host or port matches nothing.
+    localOrigin: URL.canParse(local) ? new URL(local).origin : local,
     configuredHost: settings.CLAUDE_MEM_WORKER_HOST,
     remoteTokenHost: file.CLAUDE_MEM_LOCAL_API_TOKEN_REMOTE_HOST,
   });

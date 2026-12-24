@@ -58,6 +58,11 @@ it.each([
   expect(requests.every(line => line.startsWith('local-secret '))).toBe(true);
 });
 
+it('sends the token to a worker on port 80', () => {
+  saveSettings({ CLAUDE_MEM_WORKER_PORT: '80' });
+  expect(requestsOf('check-pending-queue.ts', [])[0]).toBe('local-secret GET http://127.0.0.1/api/health');
+});
+
 it('keeps the token from a remote worker the user has not named', () => {
   saveSettings({ CLAUDE_MEM_WORKER_HOST: 'worker.example' });
   writeFileSync(join(home, 'in.json'), JSON.stringify({ observations: [{ title: 'fixture' }] }));
