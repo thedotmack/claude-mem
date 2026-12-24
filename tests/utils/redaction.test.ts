@@ -1475,7 +1475,7 @@ describe('cookie header values', () => {
       ['curl --cookie \\\r\n  sid=abc123def456 https://example.com', `curl --cookie \\\r\n  ${marker} https://example.com`],
       ['curl -b sid=abc123def456;echo build=ok', `curl -b ${marker};echo build=ok`],
       ['curl -b sid=abc123def456&&echo build=ok', `curl -b ${marker}&&echo build=ok`],
-      ['curl.exe -b sid=abc123def456;csrf=def456abc789 https://example.com', `curl.exe -b ${marker} https://example.com`],
+      ['curl.exe -b sid=abc123def456;;secure;csrf=def456abc789 https://example.com', `curl.exe -b ${marker} https://example.com`],
     ]) {
       expect(redactSensitive(command, cfg).redacted).toBe(stored);
       expect(JSON.parse(redactSensitive(JSON.stringify({ command }), cfg).redacted)).toEqual({ command: stored });

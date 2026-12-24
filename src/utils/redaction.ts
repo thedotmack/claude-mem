@@ -165,9 +165,9 @@ const CURL_WORDS = String.raw`(?:${NOT_FLAG_B}(?!${COMMAND_END})(?:[^'"]|${ESCAP
 const CURL_COOKIE_FLAG = String.raw`\b[Cc][Uu][Rr][Ll]\b${CURL_PATH_END}${CURL_WORDS}(?:${WHITESPACE_CHAR}(?=${FLAG_B})${CURL_WORDS}){0,2}${WHITESPACE_CHAR}${FLAG_B}${OPTION_GAP}{0,8}`;
 const COOKIE_LONG_OPTION = String.raw`--cookie(?:=|${OPTION_GAP}{1,8})`;
 const COOKIE_OPTION = `(?:${CURL_COOKIE_FLAG}|${COOKIE_LONG_OPTION})`;
-// An unquoted value ends where the command does. cmd passes `;` on to curl, so a `;`
-// with another `name=` right after it still belongs to the value.
-const UNQUOTED_COOKIE_CHAR = String.raw`(?:[^\\\s"'\`<;&|]|(?<=\^)[;&|]|;(?=[^\s=;&|"'\\<]+=))`;
+// An unquoted value ends where the command does. cmd passes `;` on to curl, so
+// `;` belongs to the value while another `name=` follows without a space.
+const UNQUOTED_COOKIE_CHAR = String.raw`(?:[^\\\s"'\`<;&|]|(?<=\^)[;&|]|(?:;+[^\s=;&|"'\\<]+)+=)`;
 // Each alternative starts with a short check, so the search back runs only right
 // after an option.
 const CURL_COOKIE_REGEX = new RegExp([
