@@ -42,6 +42,7 @@ export const OPENAI_COMPAT_PRESET_OPTIONS: readonly OpenAICompatPresetOption[] =
   { id: 'inference', label: 'Inference.net (inference.net)', baseUrl: 'https://api.inference.net/v1', defaultModel: 'deepseek-v4.1-flash-1017' },
   { id: 'kitool', label: 'Kitool (kitool.ai)', baseUrl: 'https://kitool.ai/v1', defaultModel: 'deepseek-v4.1-flash-1214' },
   { id: 'sidehop', label: 'Sidehop (sidehop.com)', baseUrl: 'https://api.sidehop.com/v1', defaultModel: 'minimax-m3.1-flash' },
+  { id: 'scenepond', label: 'Scenepond (open.scenepond.ai)', baseUrl: 'https://api.scenepond.ai/v1', defaultModel: 'deepseek-flash' },
   { id: 'atlara', label: 'Atlara (atlara.ai)', baseUrl: 'https://api.atlara.ai/v1', defaultModel: 'DeepSeek-V4.1-Flash' },
   { id: 'flatkey', label: 'Flatkey (flatkey.ai)', baseUrl: 'https://router.flatkey.ai/v1', defaultModel: 'deepseek-v4-1-flash-1214' },
   { id: 'cheaper-inference', label: 'Cheaper Inference', baseUrl: 'https://api.cheaperinference.com/v1', defaultModel: 'gpt-5.4-mini' },

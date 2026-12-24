@@ -329,6 +329,16 @@ export const OPENAI_COMPAT_PRESETS: readonly OpenAICompatPreset[] = [
     hint: 'Key from sidehop.com/dashboard/keys; default model minimax-m3.1-flash (1M context), live catalog with prices at GET api.sidehop.com/v1/models, no key needed.',
   },
   {
+    id: 'scenepond',
+    label: 'Scenepond (open.scenepond.ai)',
+    baseUrl: 'https://api.scenepond.ai/v1',
+    // Fast, low-cost model suited for high-volume observer memory extraction.
+    // Model ids are passed verbatim as returned by GET /v1/models.
+    defaultModel: 'deepseek-flash',
+    requiresApiKey: true,
+    hint: 'Key from open.scenepond.ai/keys; default model deepseek-flash, live catalog and per-token pricing at open.scenepond.ai/models.',
+  },
+  {
     id: 'atlara',
     label: 'Atlara (atlara.ai)',
     baseUrl: 'https://api.atlara.ai/v1',

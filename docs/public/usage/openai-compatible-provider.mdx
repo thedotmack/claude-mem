@@ -144,6 +144,7 @@ endpoint or model you pinned yourself.
 | `inference` | `https://api.inference.net/v1` | yes |
 | `kitool` | `https://kitool.ai/v1` | yes |
 | `sidehop` | `https://api.sidehop.com/v1` | yes |
+| `scenepond` | `https://api.scenepond.ai/v1` | yes |
 | `atlara` | `https://api.atlara.ai/v1` | yes |
 | `flatkey` | `https://router.flatkey.ai/v1` | yes |
 | `cheaper-inference` | `https://api.cheaperinference.com/v1` | yes |
@@ -1066,6 +1067,36 @@ your prompts or outputs and does not sell or rent personal data.
   "CLAUDE_MEM_OPENAI_COMPAT_MODEL": "minimax-m3.1-flash"
 }
 ```
+
+## Scenepond
+
+[Scenepond](https://open.scenepond.ai) is a pay-as-you-go OpenAI-compatible API
+gateway at `https://api.scenepond.ai/v1` serving chat and reasoning models
+behind one prepaid balance with no monthly fee. Model IDs are passed verbatim,
+such as `deepseek-flash` (the preset's default), `deepseek-v4-pro`,
+`gpt-6-luna`, and `gpt-6.1-sol`. Browse enabled models and per-token pricing in
+the [Scenepond model catalog](https://open.scenepond.ai/en/models), create a
+key on the [API keys page](https://open.scenepond.ai/en/keys), and see setup
+details in the [Scenepond documentation](https://open.scenepond.ai/en/docs).
+
+```json
+{
+  "CLAUDE_MEM_PROVIDER": "openai-compatible",
+  "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "scenepond",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your Scenepond API key>",
+  "CLAUDE_MEM_OPENAI_COMPAT_MODEL": "deepseek-flash"
+}
+```
+
+This is a paid, hosted service. Observer inputs can include code and tool
+output; Scenepond forwards request inputs needed to serve the call to the
+selected model provider and records usage metadata (model, timestamp, token
+usage, request ID, and cost) for billing and troubleshooting. Upstream model
+providers process and may retain request content under their own terms, so do
+not enable it for content that must not leave your machine. Review the
+[Scenepond Privacy Policy](https://open.scenepond.ai/en/privacy-policy) and
+[User Agreement](https://open.scenepond.ai/en/user-agreement) before enabling
+the preset.
 
 ## Atlara
 
