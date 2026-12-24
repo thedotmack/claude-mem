@@ -48,3 +48,9 @@ xs <++> [] = xs
     expect(unfoldSymbol(mixed, 'Mixed.hs', operator)).toContain('( |> ) x f = f x');
   }
 }, 120000);
+
+test('a class operator signature keeps its default however it is spaced', () => {
+  const spaced = 'class Join a where\n  ( <+> ) :: a -> a -> a\n  x <+> y = x\n';
+  expect(parseFile(spaced, 'Join.hs').symbols[0].children).toHaveLength(1);
+  expect(unfoldSymbol(spaced, 'Join.hs', '<+>')).toContain('x <+> y = x');
+}, 120000);
