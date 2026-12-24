@@ -75,6 +75,12 @@ describe('Warp MCP config', () => {
 
     expect(uninstall()).toEqual({ exitCode: 0, stderr: '' });
     expect(readFileSync(rules, 'utf-8')).toBe('# Rules\n\nUse pnpm.\n');
+
+    // Also when the server's config can't be edited.
+    writeFileSync(rules, installed);
+    writeFileSync(configPath, '{ not json');
+    expect(uninstall().exitCode).not.toBe(0);
+    expect(readFileSync(rules, 'utf-8')).toBe('# Rules\n\nUse pnpm.\n');
   });
 
   it('uninstall creates no .mcp.json when there is none', () => {
