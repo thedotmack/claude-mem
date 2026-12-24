@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { appsByUse, changeOf, chosenFoldersOf, draftOf, type JoinedSharing } from './team-sharing.ts'
+import {
+  appsByUse, changeOf, chosenFoldersOf, draftOf, newlyChosenEmptyFolders, partitionAppsByCategory, partitionFolders, type JoinedSharing,
+} from './team-sharing.ts'
 
 const sharing: JoinedSharing = {
   configured: true, chosen: true, team: { id: 'team_1', name: 'Acme' }, projects: ['web'],
@@ -45,4 +47,46 @@ test('saving answers the context of each shared folder, and only of those', () =
 test('a folder keeps its own CLAUDE.md answer while the settings turn the files on everywhere', () => {
   const everywhere: JoinedSharing = { ...sharing, context: { folderFilesEverywhere: true, folderFiles: [], briefLeftOut: [] } }
   assert.deepEqual(changeOf(everywhere, draftOf(everywhere)).context, { web: { files: false, brief: true } })
+})
+
+test('tucks temp and zero-note folders behind show more while search finds them', () => {
+  const folders = [
+    { key: 'cmem', label: 'CMEM', observationCount: 42, lastObservedAt: 200, isTempOrFixture: false },
+    { key: 'tmp-e2e', label: 'tmp-e2e-fixture', observationCount: 5, lastObservedAt: 190, isTempOrFixture: true },
+    { key: 'empty', label: 'empty-repo', observationCount: 0, lastObservedAt: null, isTempOrFixture: false },
+    { key: 'web', label: 'web', observationCount: 10, lastObservedAt: 100, isTempOrFixture: false },
+  ]
+  const initial = partitionFolders(folders, new Set(['web']), '', 8)
+  assert.deepEqual(initial.shown.map((f) => f.key), ['web', 'cmem'])
+  assert.equal(initial.hiddenCount, 2)
+  assert.deepEqual(partitionFolders(folders, new Set(['web']), 'fixture', 8).shown.map((f) => f.key), ['tmp-e2e'])
+})
+
+test('separates suggested developer tools from personal apps', () => {
+  const grouped = partitionAppsByCategory([
+    { key: 'github', label: 'GitHub', projects: [], accounts: [], local: false, choice: null, category: 'dev' },
+    { key: 'linear', label: 'Linear', projects: [], accounts: [], local: false, choice: null, category: 'dev' },
+    { key: 'gmail', label: 'Gmail', projects: [], accounts: [], local: false, choice: null, category: 'personal' },
+    { key: 'google-calendar', label: 'Google Calendar', projects: [], accounts: [], local: false, choice: null, category: 'personal' },
+    { key: 'slack', label: 'Slack', projects: [], accounts: [], local: false, choice: null, category: 'other' },
+  ])
+  assert.deepEqual(keys(grouped.dev), ['github', 'linear'])
+  assert.deepEqual(keys(grouped.personal), ['gmail', 'google-calendar'])
+  assert.deepEqual(keys(grouped.other), ['slack'])
+})
+
+test('a tucked folder found by search stays listed and warned about once the search is cleared', () => {
+  const folders = [
+    { key: 'web', label: 'Web', observationCount: 5 }, { key: 'elsewhere', label: 'elsewhere', observationCount: 0 },
+    { key: 'empty', label: 'empty', observationCount: 0 }, { key: 'other', label: 'other', observationCount: 0 },
+  ]
+  const joined = { ...sharing, projects: ['web', 'elsewhere'], folders }
+  const opened = draftOf(joined)
+  assert.deepEqual(newlyChosenEmptyFolders(joined, opened), [], 'a folder shared from another computer is not a mistake')
+  const draft = { ...opened, folders: new Set([...opened.folders, 'empty']) }
+  const listed = partitionFolders(folders, opened.folders, '', 8, draft.folders)
+  assert.deepEqual(listed.shown.map((f) => f.key), ['web', 'elsewhere', 'empty'])
+  assert.equal(listed.hiddenCount, 1)
+  assert.deepEqual(newlyChosenEmptyFolders(joined, draft).map((f) => f.key), ['empty'])
+  assert.deepEqual(newlyChosenEmptyFolders(joined, { ...draft, allFolders: true }), [])
 })

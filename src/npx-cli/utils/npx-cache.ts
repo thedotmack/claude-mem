@@ -175,7 +175,7 @@ function comparePrereleaseIdentifiers(a: readonly string[], b: readonly string[]
 
 // Descending (newest first), matching compareVersionsDescending on release
 // bases but ranking numeric prerelease identifiers (beta.10 before beta.9).
-function compareNpxVersionsDescending(a: string, b: string): number {
+export function compareNpxVersionsDescending(a: string, b: string): number {
   const left = parseNpxVersion(a);
   const right = parseNpxVersion(b);
   for (let i = 0; i < 3; i++) {

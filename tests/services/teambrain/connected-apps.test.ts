@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
-import { connectedApps, desktopConnectorNames, registeredServers } from '../../../src/services/teambrain/connected-apps.js';
+import { Database } from 'bun:sqlite';
+import { connectedApps, desktopConnectorNames, readLocalProjectStats, registeredServers } from '../../../src/services/teambrain/connected-apps.js';
 
 const SLACK = '079af4b6-e7ac-4b50-ad43-f74c59bcca56';
 const GRANOLA = '1ca9ae3b-177e-4d53-a8a8-64c3f259ca22';
@@ -93,5 +94,23 @@ describe('connected apps with the folders they were used in', () => {
       { key: 'slack', label: 'Slack', projects: ['acme-web'], accounts: [], local: false },
       { key: 'granola', label: 'Granola', projects: [], accounts: [], local: false },
     ]);
+  });
+});
+
+describe('readLocalProjectStats', () => {
+  it('counts notes per project, and says nothing when the counts cannot be read', () => {
+    const db = new Database(':memory:');
+    const read = () => readLocalProjectStats(db as unknown as Parameters<typeof readLocalProjectStats>[0]);
+    try {
+      expect(read()).toBeUndefined();
+      db.run('CREATE TABLE observations (project TEXT, created_at_epoch INTEGER)');
+      db.run("INSERT INTO observations VALUES ('web', 1700000000000), ('web', 1700000001000), ('api', 1700000000500), ('', 1)");
+      expect(read()).toEqual({
+        web: { observationCount: 2, lastObservedAt: 1700000001000 },
+        api: { observationCount: 1, lastObservedAt: 1700000000500 },
+      });
+    } finally {
+      db.close();
+    }
   });
 });

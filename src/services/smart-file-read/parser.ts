@@ -348,8 +348,8 @@ ${C_NESTED_TYPEDEFS_QUERY}
 (parameter_list) @c_nonfunction_scope
 (init_declarator) @c_nonfunction_scope
 (type_definition type: (_) @aliased_type declarator: (type_identifier) @name) @tdef
-(class_specifier name: (type_identifier) @name body: (field_declaration_list)) @cls
-(struct_specifier name: (type_identifier) @name body: (field_declaration_list)) @struct_def
+(class_specifier name: [(type_identifier) (template_type)] @name body: (field_declaration_list)) @cls
+(struct_specifier name: [(type_identifier) (template_type)] @name body: (field_declaration_list)) @struct_def
 (union_specifier name: (type_identifier) @name body: (field_declaration_list)) @struct_def
 (enum_specifier name: (type_identifier) @name body: (enumerator_list)) @enm
 (namespace_definition name: (_) @name) @namespace_def
@@ -404,6 +404,11 @@ ${C_NESTED_TYPEDEFS_QUERY}
 (assignment_statement
   (variable_list . name: [(identifier) (dot_index_expression) (bracket_index_expression)] @name .)
   (expression_list . value: (function_definition parameters: (_) @sig_end) .)) @const_func
+(table_constructor (field name: (identifier) @name value: (function_definition parameters: (_) @sig_end)) @const_func) @lua_owner
+(table_constructor (field name: (identifier) @lua_table_name value: (table_constructor) @lua_table)) @lua_owner
+(assignment_statement
+  (variable_list . name: [(identifier) (dot_index_expression) (bracket_index_expression)] @lua_table_name .)
+  (expression_list . value: (table_constructor) @lua_table .))
 (function_declaration name: (identifier) @name parameters: (_) @sig_end) @func
 (function_declaration name: (dot_index_expression) @name parameters: (_) @sig_end) @func
 (function_declaration name: (method_index_expression) @name parameters: (_) @sig_end) @func
@@ -484,6 +489,9 @@ ${C_NESTED_TYPEDEFS_QUERY}
 (create_table (object_reference) @name) @cls
 (create_function (object_reference) @name) @func
 (create_view (object_reference) @name) @cls
+(create_materialized_view (object_reference) @name) @cls
+(create_type (keyword_type) . (object_reference) @name) @tdef
+(create_trigger (keyword_trigger) . (object_reference) @name) @func
 `,
 
   pascal: `
@@ -1254,6 +1262,13 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
   // A class bound to a name (`const A = class {}`) is listed under it only.
   const namedClasses = new Set(matches.flatMap(match => match.captures.filter(c => c.tag === "named_class").map(captureKey)));
   const anonymousClasses = new Set<CodeSymbol>();
+  // `local M = { open = function() end }` defines `M.open`, as `function M.open()` does.
+  const luaTables = new Map<string, { name: string; owner?: RawCapture }>();
+  for (const { captures } of matches) {
+    const table = captures.find(c => c.tag === "lua_table");
+    const tableName = captures.find(c => c.tag === "lua_table_name");
+    if (table && tableName) luaTables.set(captureKey(table), { name: captureText(lines, tableName), owner: captures.find(c => c.tag === "lua_owner") });
+  }
   for (const match of matches) {
     const kindCapture = match.captures.find(c => KIND_MAP[c.tag]);
     if (kindCapture?.tag === "anonymous_class" && namedClasses.has(captureKey(kindCapture))) continue;
@@ -1296,6 +1311,11 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
     // backtick, so names come from the source range. A zero-width MISSING node
     // from error recovery leaves nothing to read and stays `anonymous`.
     let name = (nameCapture && captureText(lines, nameCapture)) || "anonymous";
+    for (let table = match.captures.find(c => c.tag === "lua_owner"); table;) {
+      const named = luaTables.get(captureKey(table));
+      if (named) name = `${named.name}.${name}`;
+      table = named?.owner;
+    }
     if (accessorKeyword) name = `${accessorKeyword} ${name}`;
     // A protocol/trait and its extension/companion can share an owner name.
     // Keep a new requirement independently addressable without shadowing an

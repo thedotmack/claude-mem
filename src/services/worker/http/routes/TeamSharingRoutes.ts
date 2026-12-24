@@ -4,7 +4,10 @@ import { logger } from '../../../../utils/logger.js';
 import {
   clearTeamApps, heldSince, readTeamApps, sharedProjects, withMemberships, writeTeamApps, type TeamApps,
 } from '../../../../shared/team-apps.js';
-import type { FolderContextAnswer, TeamSharing, TeamSharingChange } from '../../../../shared/team-sharing.js';
+import {
+  classifyTeamApp, isTempOrFixtureFolder,
+  type FolderContextAnswer, type TeamSharing, type TeamSharingChange, type TeamSharingFolder,
+} from '../../../../shared/team-sharing.js';
 import { folderContextOf, saveFolderContext } from '../../../../shared/folder-context.js';
 import type { SettingsDefaults } from '../../../../shared/SettingsDefaultsManager.js';
 import {
@@ -50,7 +53,7 @@ export class TeamSharingRoutes extends BaseRouteHandler {
     const connection = teamBrainConnection(this.readSettings());
     if (!connection) { res.json({ configured: false } satisfies TeamSharing); return; }
     const found = await this.findTeam(res, connection, BaseRouteHandler.firstString(req.query.team_id) || connection.teamId);
-    if (found) res.json(this.describe(found.team, readTeamApps(), this.readLocalWork()));
+    if (found) res.json(this.describe(found.team, readTeamApps(), this.readLocalWork(), connection));
   });
 
   private handleSave = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
@@ -102,7 +105,7 @@ export class TeamSharingRoutes extends BaseRouteHandler {
         res.status(500).json({ error: `The folders were shared, but which of them get context automatically was not saved: ${context.reason}` });
         return;
       }
-      res.json(this.describe(team, readTeamApps(), work));
+      res.json(this.describe(team, readTeamApps(), work, connection));
       return;
     }
     if (keep) {
@@ -138,29 +141,68 @@ export class TeamSharingRoutes extends BaseRouteHandler {
     return apps;
   }
 
-  private describe(team: TeamBrainMembership, saved: TeamApps | null, work: LocalTeamWork): TeamSharing {
+  private describe(
+    team: TeamBrainMembership,
+    saved: TeamApps | null,
+    work: LocalTeamWork,
+    connection: TeamBrainConnection,
+  ): TeamSharing {
     const shared = team.broadcasting ? team.projects : [];
     // cmem.ai counts a repository's worktrees (repo/branch) as the repository, so they are one folder here.
-    const folders = new Map<string, string>();
+    const folders = new Map<string, { label: string; observationCount: number; lastObservedAt: number | null; order: number }>();
+    let order = 0;
+    const seenNames = new Set<string>();
     for (const name of [...work.projects, ...(shared ?? [])]) {
+      if (seenNames.has(name)) continue;
+      seenNames.add(name);
       const key = teamProjectKey(name);
       if (!key) continue;
-      const label = folders.get(key);
+      const existing = folders.get(key);
       const repository = name.split('/')[0].trim();
-      // The label is sent back as the folder to share, so it must still stand for this one.
-      if (label === undefined) folders.set(key, name);
-      else if (label !== name && teamProjectKey(repository) === key) folders.set(key, repository);
+      const stat = work.projectStats?.[name];
+      if (!existing) {
+        folders.set(key, {
+          label: name,
+          observationCount: stat?.observationCount ?? 0,
+          lastObservedAt: stat?.lastObservedAt ?? null,
+          order: order++,
+        });
+      } else {
+        if (existing.label !== name && teamProjectKey(repository) === key) existing.label = repository;
+        if (stat) {
+          existing.observationCount += stat.observationCount;
+          if (stat.lastObservedAt !== null && (existing.lastObservedAt === null || stat.lastObservedAt > existing.lastObservedAt)) {
+            existing.lastObservedAt = stat.lastObservedAt;
+          }
+        }
+      }
     }
+    const sortedFolders: TeamSharingFolder[] = [...folders]
+      .sort(([, a], [, b]) => {
+        if (a.lastObservedAt !== null && b.lastObservedAt !== null && a.lastObservedAt !== b.lastObservedAt) {
+          return b.lastObservedAt - a.lastObservedAt;
+        }
+        if (a.lastObservedAt !== null && b.lastObservedAt === null) return -1;
+        if (a.lastObservedAt === null && b.lastObservedAt !== null) return 1;
+        return a.order - b.order;
+      })
+      .map(([key, entry]) => ({
+        key,
+        label: entry.label,
+        ...(work.projectStats ? { observationCount: entry.observationCount, lastObservedAt: entry.lastObservedAt } : {}),
+        ...(isTempOrFixtureFolder(entry.label) ? { isTempOrFixture: true } : {}),
+      }));
     return {
       configured: true,
       chosen: saved !== null,
       team: { id: team.id, name: team.name },
       projects: shared && [...new Set(shared.map(teamProjectKey))],
-      folders: [...folders].map(([key, label]) => ({ key, label })),
+      folders: sortedFolders,
+      workspaceUrl: `${connection.teambrainUrl}/teambrain/app?team=${encodeURIComponent(team.id)}&view=projects`,
       apps: this.apps(saved, work).map(app => {
         // Choices made for other teams are not this team's: saving for a new team starts over (withMemberships).
         const choice = saved?.teams.includes(team.id) ? saved.apps[app.key] : undefined;
-        return { ...app, choice: choice ? (choice.included ? 'included' : 'left_out') : null };
+        return { ...app, category: classifyTeamApp(app.key), choice: choice ? (choice.included ? 'included' : 'left_out') : null };
       }),
       context: folderContextOf(this.readSettings()),
     };

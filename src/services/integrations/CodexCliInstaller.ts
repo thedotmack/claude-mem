@@ -12,6 +12,7 @@ import {
   constants,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
 } from 'fs';
 import { fileURLToPath } from 'url';
@@ -41,6 +42,43 @@ const REQUIRED_MARKETPLACE_FILES = [
   path.join('plugin', 'skills', RUNTIME_SKILLS.memSearch, 'SKILL.md'),
 ];
 export { readTomlBooleanInTable };
+
+function enabledCodexPluginIds(homePath = CODEX_DIR): string[] {
+  try {
+    const content = readFileSync(path.join(homePath, 'config.toml'), 'utf8');
+    return [CODEX_PLUGIN_ID, ...LEGACY_CODEX_PLUGIN_IDS].filter(pluginId =>
+      readTomlBooleanInTable(content, `[plugins."${pluginId}"]`, 'enabled') === true,
+    );
+  } catch {
+    return [];
+  }
+}
+
+/** Versions of the enabled claude-mem plugin copies in this Codex home's plugin cache. */
+export function readInstalledCodexPluginVersions(homePath = CODEX_DIR): string[] {
+  const versions = new Set<string>();
+  const marketplaces = enabledCodexPluginIds(homePath)
+    .map(pluginId => pluginId.split('@')[1])
+    .filter((name): name is string => Boolean(name));
+  for (const marketplace of new Set(marketplaces)) {
+    const root = path.join(homePath, 'plugins', 'cache', marketplace, 'claude-mem');
+    let entries: string[];
+    try {
+      entries = readdirSync(root);
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      try {
+        const manifest = JSON.parse(readFileSync(path.join(root, entry, '.codex-plugin', 'plugin.json'), 'utf8')) as { version?: unknown };
+        if (typeof manifest.version === 'string') versions.add(manifest.version);
+      } catch {
+        // Not a readable plugin copy; the hooks row still reports capture health.
+      }
+    }
+  }
+  return [...versions];
+}
 
 export function hasDeprecatedCodexHooksFlag(configPath = CODEX_CONFIG_PATH): boolean {
   try {
