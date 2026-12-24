@@ -271,6 +271,14 @@ describe('getGooseConfigPath', () => {
     expect(getGooseConfigPath('linux', {})).toBe(expected);
   });
 
+  it('follows XDG_CONFIG_HOME and GOOSE_PATH_ROOT, and ignores relative values like Goose does', () => {
+    const fallback = path.join(homedir(), '.config', 'goose', 'config.yaml');
+    expect(getGooseConfigPath('linux', { XDG_CONFIG_HOME: '/xdg' })).toBe(path.join('/xdg', 'goose', 'config.yaml'));
+    expect(getGooseConfigPath('darwin', { XDG_CONFIG_HOME: '/xdg', GOOSE_PATH_ROOT: '/root' })).toBe('/root/config/config.yaml');
+    expect(getGooseConfigPath('win32', { GOOSE_PATH_ROOT: 'D:\\goose' })).toBe('D:\\goose\\config\\config.yaml');
+    expect(getGooseConfigPath('linux', { XDG_CONFIG_HOME: 'xdg', GOOSE_PATH_ROOT: 'root' })).toBe(fallback);
+  });
+
   it('uses %APPDATA%\\Block\\goose\\config on Windows', () => {
     expect(getGooseConfigPath('win32', { APPDATA: 'C:\\Users\\a\\AppData\\Roaming' }))
       .toBe('C:\\Users\\a\\AppData\\Roaming\\Block\\goose\\config\\config.yaml');
