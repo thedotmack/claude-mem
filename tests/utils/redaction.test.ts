@@ -1311,6 +1311,7 @@ describe('cookie header values', () => {
     const marker = "<redacted type='cookie_header'/>";
     for (const [command, stored] of [
       [`curl 'https://example.com/' \\\n  -H 'accept: */*' \\\n  -b 'sid=abc123def456; theme=dark' \\\n  -H 'dnt: 1'`, `curl 'https://example.com/' \\\n  -H 'accept: */*' \\\n  -b '${marker}' \\\n  -H 'dnt: 1'`],
+      [`curl https://example.com \\\n\t-b 'sid=abc123def456'`, `curl https://example.com \\\n\t-b '${marker}'`],
       ['curl -sSLb "sid=abc123def456" https://example.com', `curl -sSLb "${marker}" https://example.com`],
       ['curl --cookie sid=abc123def456 https://example.com', `curl --cookie ${marker} https://example.com`],
     ]) {
