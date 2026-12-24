@@ -45,6 +45,7 @@ import { readLegacyTvToken, resolveWorkerBindHost, warnOnPlainHttpRemoteTokenHos
 import { describeObserverAuthMethod } from './worker/observer-auth-method.js';
 import { logger } from '../utils/logger.js';
 import { isHookStdoutClosed } from '../shared/hook-io.js';
+import { bypassProxyForLoopback } from '../shared/loopback-proxy-bypass.js';
 import { openConfiguredSqliteDatabase } from './sqlite/connection.js';
 import { pruneExpiredObserverCallUsage } from './sqlite/observer-usage-store.js';
 import { configureSupervisorSignalHandlers, getSupervisor, startSupervisor } from '../supervisor/index.js';
@@ -2351,6 +2352,7 @@ function runServerApiKeyCli(args: string[]): never {
 }
 
 export async function main() {
+  bypassProxyForLoopback();
   const { command, args: commandArgs } = parseWorkerServiceCommand(process.argv.slice(2));
   // Load the bundle without binding a port or depending on a running worker.
   if (command === '--version') {
