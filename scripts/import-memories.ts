@@ -4,6 +4,7 @@ import { existsSync } from 'fs';
 import { SettingsDefaultsManager } from '../src/shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../src/shared/paths.js';
 import { formatHostForUrl, normalizeWorkerBaseUrl } from '../src/shared/worker-url.js';
+import { withWorkerAuth } from '../src/shared/worker-utils.js';
 import { readJsonFileWithBom } from '../src/shared/atomic-json.js';
 import { WORKER_JSON_BODY_LIMIT_BYTES } from '../src/shared/worker-http-limits.js';
 import { REJECTED_PARENT_REASON, promptHasRejectedParent } from '../src/shared/import-session-rejections.js';
@@ -13,9 +14,9 @@ const IMPORT_KINDS = ['sessions', 'summaries', 'observations', 'prompts'] as con
 type ImportKind = typeof IMPORT_KINDS[number];
 
 async function postImport(baseUrl: string, body: string) {
-  const response = await fetch(`${baseUrl}/api/import`, {
+  const response = await fetch(`${baseUrl}/api/import`, withWorkerAuth({
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
-  });
+  }));
   if (!response.ok) {
     throw new Error(`${response.status} ${response.statusText}\n${await response.text()}`);
   }
@@ -150,7 +151,7 @@ async function importMemories(inputFile: string) {
   console.log('');
 
   try {
-    const healthCheck = await fetch(`${baseUrl}/api/stats`);
+    const healthCheck = await fetch(`${baseUrl}/api/stats`, withWorkerAuth());
     if (!healthCheck.ok) {
       throw new Error('Worker not responding');
     }
