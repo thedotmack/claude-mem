@@ -43,22 +43,21 @@ const REQUIRED_MARKETPLACE_FILES = [
 ];
 export { readTomlBooleanInTable };
 
-/** True when Codex's own config still has the claude-mem plugin enabled. */
-export function hasInstalledCodexPlugin(homePath = CODEX_DIR): boolean {
+function enabledCodexPluginIds(homePath = CODEX_DIR): string[] {
   try {
     const content = readFileSync(path.join(homePath, 'config.toml'), 'utf8');
-    return [CODEX_PLUGIN_ID, ...LEGACY_CODEX_PLUGIN_IDS].some(pluginId =>
+    return [CODEX_PLUGIN_ID, ...LEGACY_CODEX_PLUGIN_IDS].filter(pluginId =>
       readTomlBooleanInTable(content, `[plugins."${pluginId}"]`, 'enabled') === true,
     );
   } catch {
-    return false;
+    return [];
   }
 }
 
-/** Versions of the claude-mem plugin copy in this Codex home's plugin cache. */
+/** Versions of the enabled claude-mem plugin copies in this Codex home's plugin cache. */
 export function readInstalledCodexPluginVersions(homePath = CODEX_DIR): string[] {
   const versions = new Set<string>();
-  const marketplaces = [CODEX_PLUGIN_ID, ...LEGACY_CODEX_PLUGIN_IDS]
+  const marketplaces = enabledCodexPluginIds(homePath)
     .map(pluginId => pluginId.split('@')[1])
     .filter((name): name is string => Boolean(name));
   for (const marketplace of new Set(marketplaces)) {

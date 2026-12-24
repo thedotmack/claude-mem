@@ -621,8 +621,11 @@ function ownsPlugin(): boolean {
 
 /** The owned Antigravity plugin copy's version, or null when it is absent or user-managed. */
 export function readInstalledAntigravityPluginVersion(manifestPath = PLUGIN_MANIFEST): string | null {
-  if (!existsSync(manifestPath)) return null;
   try {
+    const directory = lstatSync(path.dirname(manifestPath), { throwIfNoEntry: false });
+    if (!directory || directory.isSymbolicLink() || !directory.isDirectory()) return null;
+    const file = lstatSync(manifestPath, { throwIfNoEntry: false });
+    if (!file || file.isSymbolicLink() || !file.isFile()) return null;
     const parsed = parseJsonWithBom<Record<string, unknown>>(readFileSync(manifestPath, 'utf-8'));
     const { version, ...manifest } = parsed;
     return isDeepStrictEqual(manifest, MANIFEST) && typeof version === 'string' && version ? version : null;

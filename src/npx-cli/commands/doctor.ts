@@ -10,7 +10,7 @@ import { isAbsolute, join, posix as posixPath, win32 as windowsPath } from 'path
 import { homedir } from 'os';
 import { tomlConfigPaths } from '../../shared/codex-toml.js';
 import { registerCodexUserHooks } from '../../services/integrations/codex-user-hooks.js';
-import { hasInstalledCodexPlugin, readInstalledCodexPluginVersions } from '../../services/integrations/CodexCliInstaller.js';
+import { readInstalledCodexPluginVersions } from '../../services/integrations/CodexCliInstaller.js';
 import { readInstalledAntigravityPluginVersion } from '../../services/integrations/AntigravityCliHooksInstaller.js';
 import { styleText } from 'node:util';
 import { IS_WINDOWS, installedPluginsPath, marketplaceDirectory, pluginCacheRootDirectory, readPluginVersion } from '../utils/paths.js';
@@ -644,17 +644,15 @@ export function agentPluginCopyChecks(options: {
 }): CheckResult[] {
   if (!options.installedVersion) return [];
   const checks: CheckResult[] = [];
-  if (hasInstalledCodexPlugin(options.codexHome)) {
-    const latest = readInstalledCodexPluginVersions(options.codexHome)
-      .sort(compareVersionsDescending)[0];
-    if (latest && compareVersionsDescending(latest, options.installedVersion) > 0) {
-      checks.push({
-        name: 'Codex plugin',
-        status: 'warn',
-        required: false,
-        detail: `Plugin copy is ${latest}, older than the installed ${options.installedVersion} — run \`npx claude-mem install --ide codex-cli\``,
-      });
-    }
+  const latestCodex = readInstalledCodexPluginVersions(options.codexHome)
+    .sort(compareVersionsDescending)[0];
+  if (latestCodex && compareVersionsDescending(latestCodex, options.installedVersion) > 0) {
+    checks.push({
+      name: 'Codex plugin',
+      status: 'warn',
+      required: false,
+      detail: `Plugin copy is ${latestCodex}, older than the installed ${options.installedVersion} — run \`npx claude-mem install --ide codex-cli\``,
+    });
   }
   const antigravityVersion = readInstalledAntigravityPluginVersion(options.antigravityManifestPath);
   if (antigravityVersion && compareVersionsDescending(antigravityVersion, options.installedVersion) > 0) {
