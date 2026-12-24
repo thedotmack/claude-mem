@@ -205,6 +205,25 @@ describe('OMP Claude Mem hook', () => {
     for (const request of requests) expect(request.headers.get('x-claude-mem-token')).toBe(token);
   });
 
+  it.each([['0.0.0.0', '127.0.0.1:45678'], ['::', '[::1]:45678']])('reaches a worker bound to %s over loopback, with the token', async (host, reached) => {
+    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
+      CLAUDE_MEM_WORKER_PORT: '45678', CLAUDE_MEM_WORKER_HOST: host, CLAUDE_MEM_LOCAL_API_TOKEN: 'omp-secret',
+    }));
+    const requests: CapturedRequest[] = [];
+    installFetchCapture(requests);
+    const handlers = registerHook();
+
+    await handlers.session_start?.();
+    await handlers.before_agent_start?.({ prompt: 'p' }, { cwd: '/tmp/omp-wildcard' });
+    await drainMicrotasks();
+
+    expect(requests.map(request => request.path)).toContain('/api/sessions/init');
+    for (const request of requests) {
+      expect(request.url.host).toBe(reached);
+      expect(request.headers.get('x-claude-mem-token')).toBe('omp-secret');
+    }
+  });
+
   it('sends the token from the data folder that the home settings name, as the worker reads it', () => {
     const home = mkdtempSync(join(tmpdir(), 'omp-hook-home-'));
     const save = (folder: string, settings: Record<string, unknown>) => {

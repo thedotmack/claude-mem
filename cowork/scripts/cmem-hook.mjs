@@ -59,7 +59,11 @@ function loadConfig() {
   try {
     // Strip a UTF-8 BOM first: an editor that writes one (common on Windows)
     // otherwise makes JSON.parse throw here and silently drops the pairing.
-    local = JSON.parse(readFileSync(join(HOME_DIR, '.claude-mem', 'settings.json'), 'utf8').replace(/^\uFEFF/, ''));
+    const doc = JSON.parse(readFileSync(join(HOME_DIR, '.claude-mem', 'settings.json'), 'utf8').replace(/^\uFEFF/, ''));
+    // The keys sit inside `env` when it holds CLAUDE_MEM_* keys, the same rule viewerPort uses.
+    const nested = doc?.env;
+    local = nested && typeof nested === 'object' && !Array.isArray(nested)
+      && Object.keys(nested).some(key => key.startsWith('CLAUDE_MEM_')) ? nested : doc;
   } catch { /* not a claude-mem host — fine */ }
   const pick = (...vals) => vals.find(v => typeof v === 'string' && v.trim()) || '';
   const cfg = {
@@ -309,6 +313,7 @@ const SECRET_PATTERNS = [
   /(?<=\\[nrt]|\b)nvapi-[A-Za-z0-9_-]{32,}(?!\w)/g,                             // NVIDIA NIM keys
   /(?<=\\[nrt]|\b)rc_live_[A-Za-z0-9_-]{24,}(?!\w)/g,                           // Runcrate keys
   /(?<=\\[nrt]|\b)cf(?:k|ut|at)_[A-Za-z0-9_-]{40,}(?!\w)/g,                     // Cloudflare global keys and API tokens
+  /(?<=\\[nrt]|\b)nf[cop]_(?=[A-Za-z_]{0,35}\d)[A-Za-z0-9_]{36}(?!\w)/g,        // Netlify access, CLI and OAuth tokens
   /(?<=\\[nrt]|\b)tskey-[a-z]+-[A-Za-z0-9]{6,}-[A-Za-z0-9]{16,}(?!\w)/g, // Tailscale keys
   /(?<=\\[nrt]|\b)gsk_[A-Za-z0-9]{52}(?!\w)/g,                                  // Groq keys
   /(?<=\\[nrt]|\b)xai-[A-Za-z0-9_]{80}(?!\w)/g,                                 // xAI keys
@@ -321,14 +326,17 @@ const SECRET_PATTERNS = [
   /(?<=\\[nrt]|\b)GOCSPX-[A-Za-z0-9_-]{28}(?![\w-])/g, // Google OAuth client secrets
   /(?<=\\[nrt]|\b)gl(?:dt|rtr?|cbt|jsrt|ptt|ft|imt|agent|wt|soat|ffct|hcat|oas)-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*(?!\w)/g, // GitLab deploy, runner, CI job and other tokens (glpat- is above)
   /(?<=\\[nrt]|\b)hf_[A-Za-z0-9]{30,}\b/g,                                      // Hugging Face tokens
+  /(?<=\\[nrt]|\b)r8_[A-Za-z0-9_-]{37}(?![\w-])/g,                              // Replicate API tokens
   /(?<=\\[nrt]|\b|-p)pscale_(?:tkn|oauth|pw)_[A-Za-z0-9_.=-]{32,}(?!\w)/g,         // PlanetScale tokens and database passwords
   /(?<=\\[nrt]|\b)dckr_[po]at_[A-Za-z0-9_-]{27,}(?!\w)/g,                       // Docker Hub personal and organization access tokens
   /(?<=\\[nrt]|\b)lin_api_[A-Za-z0-9]{40}(?!\w)/g,                              // Linear API keys
   /(?<=\\[nrt]|\b)(?:ntn_[A-Za-z0-9]{46}|secret_[A-Za-z0-9]{43})(?!\w)/g,       // Notion integration tokens
   /(?<=\\[nrt]|\b)SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}(?![\w-])/g,          // SendGrid API keys
+  /(?<=\\[nrt]|\b)x(?:key|smtp)sib-[a-f0-9]{64}-[A-Za-z0-9]{16}(?!\w)/g,        // Brevo API and SMTP keys
   /(?<=\\[nrt]|\b)do[opr]_v1_[a-f0-9]{64}\b/g,                                  // DigitalOcean access/OAuth/refresh tokens
   /(?<=\\[nrt]|\b)shp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}\b/g,                       // Shopify admin/app/shared-secret tokens
   /(?<=\\[nrt]|\b)pypi-AgE[A-Za-z0-9_-]{50,}(?!\w)/g,                           // PyPI API tokens
+  /(?<=\\[nrt]|\b)rubygems_[a-f0-9]{48}(?!\w)/g,                                // RubyGems API keys
   /(?<=\\[nrt]|\b)dapi[a-f0-9]{32}(?:-\d)?(?!\w)/g,                             // Databricks personal access tokens
   /(?<=\\[nrt]|\b)(?:hvs\.[\w-]{90,120}|hvb\.[\w-]{138,300})(?![\w-])/g,        // HashiCorp Vault service/batch tokens
   /(?<=\\[nrt]|\b)(?:sbp_[a-f0-9]{40}|sb_secret_[A-Za-z0-9_-]{20,})(?!\w)/g,    // Supabase access tokens and secret keys
@@ -337,6 +345,7 @@ const SECRET_PATTERNS = [
   /(?<=\\[nrt]|\b)PMAK-[a-f0-9]{24}-[a-f0-9]{34}(?!\w)/g,                     // Postman API keys
   /(?<=\\[nrt]|\b)NRAK-[A-Za-z0-9]{27}(?!\w)/g,                                    // New Relic user API keys
   /(?<=\\[nrt]|\b)figd_[A-Za-z0-9_-]{40,}(?!\w)/g, // Figma personal access tokens
+  /(?<=\\[nrt]|\b)pat[A-Za-z0-9]{14}\.[a-f0-9]{64}(?!\w)/g,                      // Airtable personal access tokens
   /(?<=\\[nrt]|\b)pul-[a-f0-9]{40}(?!\w)/g,                                     // Pulumi access tokens
   /(?<=\\[nrt]|\b)dp\.(?:(?:pt|ct|sa|said|scim|audit)\.|st\.(?:[a-z0-9_-]{2,35}\.)?)[A-Za-z0-9]{40,44}(?!\w)/g, // Doppler tokens
   /(?<=\\[nrt]|\b)HRKU-AA[0-9A-Za-z_-]{58}(?![\w-])/g,                          // Heroku API keys

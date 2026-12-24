@@ -125,6 +125,16 @@ class Tagger(Base):
         b = Tx("b", "cli"); b.user(BASE, "<system-reminder>x"); b.user(BASE + 5000, "[Cross-session idle notice] y"); b.assistant(BASE + 6000, "ok")
         self.write(b); s = self.scan(); self.assertEqual(s["b"]["tag"], "agent_relayed")      # nothing but relays
 
+    def test_codex_prompts_count_when_the_session_has_only_usage_rows(self):
+        _db.add_session(self.db, "codex-1", "m1", "shop", BASE, platform="codex")
+        for i, text in enumerate(("fix the cart total", "no, that is still wrong. I told you to use cents")):
+            _db.add_prompt(self.db, "codex-1", i + 1, text, BASE + i * 60000)
+        usage = dict.fromkeys(behavior.FIELDS, 0) | dict(src="codex", session="codex-1", ts=iso(BASE + 30000), model="claude-fable-5.1", input=1000)
+        block, spend, _ = mistakes.run(self.db, evidence.Scope("period", S=S_MS, E=E_MS), W.block(), self.pricer, {}, [self.item("codex-1")],
+                                       glob_pattern=self.pat, usage_rows=[usage])
+        self.assertEqual(block["author_tags"]["human"], 2)
+        self.assertEqual(spend["mistakes_episodes_n"], 1)
+
     def test_scrub_redacts_key_value_credentials(self):
         t = behavior.scrub("log in with password=hunter2 then Token: abc123 and api_key=\"q9\" ok", 300)
         self.assertNotIn("hunter2", t); self.assertNotIn("abc123", t); self.assertNotIn("q9", t)

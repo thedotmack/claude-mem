@@ -223,7 +223,9 @@ function defaultWorkerPort(): number {
 function resolveWorkerBase(settings: Record<string, unknown>): string {
   const defaultPort = String(defaultWorkerPort());
   const port = setting(settings, "CLAUDE_MEM_WORKER_PORT", defaultPort);
-  const host = setting(settings, "CLAUDE_MEM_WORKER_HOST", "127.0.0.1");
+  const bindHost = setting(settings, "CLAUDE_MEM_WORKER_HOST", "127.0.0.1");
+  // A worker bound to every address is reached over loopback, in the same address family.
+  const host = bindHost === "0.0.0.0" ? "127.0.0.1" : bindHost === "::" ? "::1" : bindHost;
   const urlHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
   return `http://${urlHost}:${port}`;
 }
