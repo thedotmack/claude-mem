@@ -362,6 +362,11 @@ def evidence_lines(item):
     return lines
 
 
+def saved_length(fields):
+    """The length the worker checks: JSON.stringify(fields).length, where a non-ASCII letter counts once, not as \\uXXXX."""
+    return len(json.dumps(fields, ensure_ascii=False, separators=(",", ":")).encode("utf-16-le", "surrogatepass")) // 2
+
+
 def item_fields(kind, item, snapshot, status, focus_area_id):
     title = str(item["title"]).strip()
     evidence = evidence_lines(item)
@@ -374,10 +379,10 @@ def item_fields(kind, item, snapshot, status, focus_area_id):
         "snapshot": snapshot, "evidence": "\n".join(evidence),
     }
     # One write holds at most 2,000 characters; the newest quotes come first, so trim from the end.
-    while len(json.dumps(fields)) > MAX_FIELDS_JSON_CHARS and len(evidence) > 1:
+    while saved_length(fields) > MAX_FIELDS_JSON_CHARS and len(evidence) > 1:
         evidence.pop()
         fields["evidence"] = "\n".join(evidence)
-    if len(json.dumps(fields)) > MAX_FIELDS_JSON_CHARS:
+    if saved_length(fields) > MAX_FIELDS_JSON_CHARS:
         sys.exit(f"item too large to save even with one quote: {title}")
     return fields
 
