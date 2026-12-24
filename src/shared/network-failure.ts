@@ -47,7 +47,7 @@ function isLocalNetworkHostname(hostname: string): boolean {
 export function isPrivateNetworkHostname(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (isLoopbackHostname(host) || isLocalNetworkHostname(host)) return true;
-  if (host.includes(':')) return /^f[cd][0-9a-f]{0,2}:/.test(host) || /^fe[89ab][0-9a-f]?:/.test(host);
+  if (host.includes(':')) return /^f[cd][0-9a-f]{2}:/.test(host) || /^fe[89ab][0-9a-f]:/.test(host);
   if (IPV4_LITERAL.test(host)) return /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host);
   return !host.includes('.') || /\.(internal|lan|home\.arpa)$/.test(host);
 }

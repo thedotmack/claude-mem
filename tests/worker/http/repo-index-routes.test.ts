@@ -41,6 +41,42 @@ async function withApp(
   }
 }
 
+it('ranks recent repositories by session instant before limiting working directories', async () => {
+  const homeDir = realpathSync(mkdtempSync(join(tmpdir(), 'cmem-recent-repos-')));
+  const db = new Database(':memory:');
+  const prevExcluded = process.env.CLAUDE_MEM_EXCLUDED_PROJECTS;
+  try {
+    process.env.CLAUDE_MEM_EXCLUDED_PROJECTS = '';
+    const newest = join(homeDir, 'newest');
+    const older = join(homeDir, 'older');
+    for (const root of [newest, older]) mkdirSync(join(root, '.git'), { recursive: true });
+    db.run('CREATE TABLE sdk_sessions (project TEXT, cwd TEXT, started_at_epoch INTEGER)');
+    const session = db.prepare("INSERT INTO sdk_sessions VALUES ('repo', ?, ?)");
+    const now = Date.UTC(2026, 11, 1);
+    session.run(newest, now / 1000);
+    session.run(older, (now - 1000) / 1000);
+    session.run(older, now - 2000);
+    // Stale directories are discarded only after SQLite selects its 40 candidates.
+    for (let i = 0; i < 39; i++) session.run(join(homeDir, 'gone-' + i), now - 3000 - i);
+
+    const dbManager = { getSessionStore: () => ({ db }) } as unknown as DatabaseManager;
+    await withApp({ homeDir, dbManager }, async base => {
+      const response = await fetch(`${base}/api/repo-index/recent-repos`);
+      expect(response.status).toBe(200);
+      const { repos } = await response.json() as { repos: RecentRepoCandidate[] };
+      expect(repos.map(repo => [repo.name, repo.lastSeenEpoch, repo.sessionCount])).toEqual([
+        ['newest', now, 1],
+        ['older', now - 1000, 2],
+      ]);
+    });
+  } finally {
+    if (prevExcluded === undefined) delete process.env.CLAUDE_MEM_EXCLUDED_PROJECTS;
+    else process.env.CLAUDE_MEM_EXCLUDED_PROJECTS = prevExcluded;
+    db.close();
+    rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
 describe.skipIf(process.platform === 'win32')('RepoIndexRoutes', () => {
   it('returns unenrolled state by default, blocks foreign browser reads, and reports upgradeRequired for legacy runners', async () => {
     const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'cmem-ri-routes-off-')));
