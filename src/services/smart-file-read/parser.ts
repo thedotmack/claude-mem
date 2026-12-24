@@ -2248,9 +2248,7 @@ export function unfoldSymbol(content: string, filePath: string, symbolName: stri
     // Keep short accessor/requirement lookups after trying concrete methods
     // and the distinct identities returned by outlines and search.
     ?? findSymbol(file.symbols, true, undefined, true) ?? findSymbol(file.symbols, false, undefined, true)
-    ?? (file.language === "go"
-      ? file.symbols.find(sym => sym.kind === "method" && sym.name.slice(sym.name.lastIndexOf(".") + 1) === symbolName) ?? null
-      : null)
+    ?? file.symbols.find(sym => file.language === "go" && sym.kind === "method" && sym.name.slice(sym.name.lastIndexOf(".") + 1) === symbolName)
     // Rust, PHP, C++ and Ruby write `Store::fetch` for what the outline lists as `Store.fetch`.
     ?? (scopePath ? findSymbol(file.symbols, true, undefined, false, scopePath) ?? findSymbol(file.symbols, true, undefined, true, scopePath) : null);
   if (!symbol) return null;
