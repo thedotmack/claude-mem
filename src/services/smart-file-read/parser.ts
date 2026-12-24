@@ -380,7 +380,7 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (function_definition name: (_) @name body: (_) @signature_body) @func @native_signature
 (function_declaration name: (_) @name) @method @native_signature @method_requirement
 (class_definition name: (identifier) @name) @cls
-(object_definition name: (identifier) @name) @cls
+(object_definition name: (identifier) @name) @cls @scala_object
 (trait_definition name: (identifier) @name) @trait_def
 (enum_definition name: (identifier) @name) @enm
 (type_definition name: (type_identifier) @name) @tdef
@@ -1079,6 +1079,7 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
   const cppDefinitionNames = new Map<CodeSymbol, string>();
   const haskellDefaults: RawCapture[] = [];
   const ranges = new Map<CodeSymbol, RawCapture>();
+  const scalaObjects = new Set<CodeSymbol>();
   const implementedTraits = new Map<CodeSymbol, string>();
   const aliasedTypes = new Map<CodeSymbol, RawCapture>();
   const containers: SymbolContainer[] = [];
@@ -1395,6 +1396,7 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
     }
 
     if (kindCapture.tag === "haskell_signature") haskellSignatures.add(sym);
+    if (match.captures.some(c => c.tag === "scala_object")) scalaObjects.add(sym);
     if (kindCapture.tag === "c_declaration" && namedDeclarator) callableNames.set(sym, captureText(lines, namedDeclarator));
     if (language === "cpp" && kindCapture.tag === "func" && nameCapture) {
       const declarator = namedDeclarators.get(nameCapture);
@@ -1703,6 +1705,22 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
         for (const symbol of siblings) {
           if (symbol.shortName && finalCounts.get(symbol.name)! > 1) symbol.name = `method ${symbol.name}`;
         }
+      }
+    };
+    disambiguate(roots);
+  }
+  if (scalaObjects.size) {
+    // A member that a companion object and its type both have needs two lookup
+    // names. The object's plain name stays as an alias for its other members.
+    const disambiguate = (siblings: CodeSymbol[]) => {
+      const typeMembers = new Set(siblings.filter(symbol => !scalaObjects.has(symbol))
+        .flatMap(symbol => (symbol.children ?? []).map(member => `${symbol.name}.${member.name}`)));
+      for (const symbol of siblings) {
+        if (scalaObjects.has(symbol) && symbol.children?.some(member => typeMembers.has(`${symbol.name}.${member.name}`))) {
+          symbol.shortName = symbol.name;
+          symbol.name = `object ${symbol.name}`;
+        }
+        if (symbol.children) disambiguate(symbol.children);
       }
     };
     disambiguate(roots);
@@ -2101,11 +2119,11 @@ export function matchScore(text: string, queryParts: string[]): number {
 export function unfoldSymbol(content: string, filePath: string, symbolName: string): string | null {
   const { file, ranges } = parseFileWithRanges(content, filePath);
 
-  const findSymbol = (symbols: CodeSymbol[], qualified: boolean, parent?: string, shortAlias = false): CodeSymbol | null => {
+  const findSymbol = (symbols: CodeSymbol[], qualified: boolean, parent?: string, shortAlias: boolean | "object" = false): CodeSymbol | null => {
     for (const sym of symbols) {
       let name = shortAlias ? sym.shortName ?? sym.name : sym.name;
-      if (shortAlias && (sym.kind === "getter" || sym.kind === "setter")) name = name.slice(4);
-      if (shortAlias && (file.language === "swift" || file.language === "scala")
+      if (shortAlias === true && (sym.kind === "getter" || sym.kind === "setter")) name = name.slice(4);
+      if (shortAlias === true && (file.language === "swift" || file.language === "scala")
         && sym.kind === "method" && name.startsWith("requirement ")) name = name.slice("requirement ".length);
       const qualifiedName = qualifySymbolName(name, parent, file.language, sym.kind);
       if ((qualified ? qualifiedName : name) === symbolName) return sym;
@@ -2120,6 +2138,9 @@ export function unfoldSymbol(content: string, filePath: string, symbolName: stri
   // Go methods are named with their receiver (`Local.Reset`), so a bare method
   // name still unfolds the first method with that leaf, as in other languages.
   const symbol = findSymbol(file.symbols, true) ?? findSymbol(file.symbols, false)
+    // A Scala object listed as `object Color` still answers for `Color`. Try that
+    // before the aliases below, where a trait's requirement would come first.
+    ?? findSymbol(file.symbols, true, undefined, "object")
     // Keep short accessor/requirement lookups after trying concrete methods
     // and the distinct identities returned by outlines and search.
     ?? findSymbol(file.symbols, true, undefined, true) ?? findSymbol(file.symbols, false, undefined, true)
