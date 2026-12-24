@@ -1567,7 +1567,8 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
       const range = ranges.get(sym)!;
       const first = previousAtColumn.get(range.startCol);
       const firstRange = first && ranges.get(first)!;
-      if (first?.name === sym.name && firstRange
+      // `(<+>) [] ys` and `(x:xs) <+> ys` are equations of one operator.
+      if (first && bareHaskellOperators(first.name) === bareHaskellOperators(sym.name) && firstRange
         && startsLine(range) && endsLine(firstRange)
         && !withoutComments(lines.slice(first.lineEnd + 1, range.startRow).join("\n"))) {
         for (const capture of haskellDefaults) {
@@ -2240,7 +2241,7 @@ function moveLocalFunctionsLast(symbols: CodeSymbol[], ranges: Map<CodeSymbol, R
 
 /** Haskell writes one operator as `<>` between operands and `(<>)` elsewhere. */
 function bareHaskellOperators(name: string): string {
-  return name.replace(/\(([^\w\s()]+)\)/g, "$1");
+  return name.replace(/\(\s*([^\w\s()]+)\s*\)/g, "$1");
 }
 
 export function unfoldSymbol(content: string, filePath: string, symbolName: string): string | null {
