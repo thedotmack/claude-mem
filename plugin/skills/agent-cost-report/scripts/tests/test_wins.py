@@ -53,6 +53,12 @@ class Commands(unittest.TestCase):
         self.assertIsNone(wins.classify_command("cat > f.py <<'PY'\nnpm publish\ngh pr merge 1\nPY"))    # heredoc body
         self.assertIsNone(wins.classify_command("echo done"))
 
+    def test_options_and_their_values_are_not_the_pr_or_the_tag(self):
+        self.assertEqual(wins.classify_command("gh pr merge --squash --subject 'Fix 500 error' 12")["number"], 12)
+        self.assertEqual(wins.classify_command("gh pr merge -b 'closes 44' https://github.com/o/r/pull/5")["number"], 5)
+        self.assertEqual(wins.classify_command("gh release create --draft --title 'v1 notes' v1.2.0")["tag"], "v1.2.0")
+        self.assertEqual(wins.classify_command("gh release create --repo o/r v1.0.0")["tag"], "v1.0.0")
+
     def test_trailers(self):
         msg = "feat: x\n\nbody\n\nClaude-Session: 0e3f6cc9-3feb-4e4a-b20e-cc3704ef868d\nCo-Authored-By: x"
         self.assertEqual(wins.session_trailers(msg), ["0e3f6cc9-3feb-4e4a-b20e-cc3704ef868d"])
