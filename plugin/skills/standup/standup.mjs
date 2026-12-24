@@ -514,8 +514,9 @@ async function cmdWatch() {
   if (!(await exists(FILE))) die(`no channel at ${FILE}`);
   const timeout = Number(opts.timeout || 1800) * 1000;
   const interval = Number(opts.interval || 5) * 1000;
-  const baselineText = await read();
-  let baseTurns = parseTurns(splitDoc(baselineText).body).length;
+  const baseline = splitDoc(await read());
+  const wasOpen = yamlScalar(baseline.yaml, "status") !== "agreed";
+  let baseTurns = parseTurns(baseline.body).length;
   const start = Date.now();
   process.stderr.write(
     `watching ${FILE} as "${agent}" (every ${interval / 1000}s, timeout ${
@@ -534,13 +535,20 @@ async function cmdWatch() {
     } catch {
       continue;
     }
-    const turns = parseTurns(splitDoc(text).body);
-    if (turns.length <= baseTurns) continue;
+    const { yaml, body } = splitDoc(text);
+    const turns = parseTurns(body);
     const fresh = turns.slice(baseTurns);
     baseTurns = turns.length;
     // ignore our own turns — keep listening for someone ELSE
     const others = fresh.filter((t) => t.agent !== agent);
-    if (!others.length) continue;
+    if (!others.length) {
+      // A summation closes the room without adding a turn, so nobody else will post.
+      if (wasOpen && yamlScalar(yaml, "status") === "agreed") {
+        console.log(body.slice(body.lastIndexOf("\n## SUMMATION")).trim());
+        process.exit(0);
+      }
+      continue;
+    }
     console.log(`NEW (${others.length}) after ${Math.round((Date.now() - start) / 1000)}s:\n`);
     for (const t of others) {
       console.log(`### ${t.agent} — ${t.ts}\n${t.text}\n`);
