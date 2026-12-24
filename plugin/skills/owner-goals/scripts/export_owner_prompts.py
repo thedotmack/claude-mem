@@ -221,7 +221,11 @@ def keep_out_of_git(out_dir):
         top = subprocess.run(["git", "-C", out_dir, "rev-parse", "--show-toplevel"], capture_output=True, encoding="utf-8", check=True).stdout.strip()
         exclude = subprocess.run(["git", "-C", out_dir, "rev-parse", "--git-path", "info/exclude"], capture_output=True, encoding="utf-8", check=True).stdout.strip()
         exclude = exclude if os.path.isabs(exclude) else os.path.join(out_dir, exclude)
-        relative = os.path.relpath(os.path.realpath(out_dir), os.path.realpath(top)).split(os.sep)[0]
+        relative = os.path.relpath(os.path.realpath(out_dir), os.path.realpath(top)).replace(os.sep, "/")
+        if relative == ".":  # ignoring the root would hide every new file in the project
+            print("--out is the root of a git repository, so git will list these files; use a subfolder to keep them out", file=sys.stderr)
+            return
+        relative = re.sub(r"[\\*?\[\]]", r"\\\g<0>", relative)  # a folder name is not a pattern
         os.makedirs(os.path.dirname(exclude), exist_ok=True)
         with open(exclude, "a", encoding="utf-8") as exclude_file:
             exclude_file.write(f"\n/{relative}/\n")
