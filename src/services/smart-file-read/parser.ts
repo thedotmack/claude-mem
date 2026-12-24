@@ -134,6 +134,20 @@ const C_NESTED_TYPEDEFS_QUERY = ["pointer", "array"].flatMap(outer => [
   ...["pointer", "array"].map(inner => `(${outer}_declarator declarator: (${inner}_declarator declarator: (type_identifier) @name))`),
 ]).map(declarator => `(type_definition type: (_) @aliased_type declarator: ${declarator}) @tdef`).join("\n");
 
+// Functions kept in an object that a name or an export holds, or one object
+// deeper. Options passed to a call stay out of the outline.
+function objectFunctions(wrappers: string[]): string {
+  const pair = `(pair key: (_) @name value: [
+  (arrow_function body: (_) @signature_body)
+  (function_expression body: (_) @signature_body)
+  (generator_function body: (_) @signature_body)
+]) @method @native_signature`;
+  const objects = [`(object ${pair})`, `(object (pair value: (object ${pair})))`];
+  const held = objects.flatMap(object => [object, ...wrappers.map(wrapper => `(${wrapper} ${object})`)]);
+  return ["variable_declarator value:", "assignment_expression right:", "export_statement value:"]
+    .flatMap(holder => held.map(value => `(${holder} ${value})`)).join("\n");
+}
+
 const QUERIES: Record<string, string> = {
   jsts: `
 (export_statement declaration: (_) @unfold_inner) @unfold_outer
@@ -177,6 +191,7 @@ const QUERIES: Record<string, string> = {
 (variable_declaration . "var" . (variable_declarator value: [(class) (parenthesized_expression (class))]) @unfold_inner . ";"? .) @unfold_outer
 (assignment_expression left: [(identifier) (member_expression)] @name right: [(class body: (_) @signature_body) @named_class (parenthesized_expression (class body: (_) @signature_body) @named_class)]) @cls @native_signature
 ${functionInitializerBindings(TS_INITIALIZER_VALUES)}
+${objectFunctions(["as_expression", "satisfies_expression"])}
 ${FUNCTION_INITIALIZERS_QUERY}
 (class_declaration name: (type_identifier) @name) @cls
 (abstract_class_declaration name: (type_identifier) @name) @cls
@@ -233,6 +248,7 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (variable_declaration . "var" . (variable_declarator value: [(class) (parenthesized_expression (class))]) @unfold_inner . ";"? .) @unfold_outer
 (assignment_expression left: [(identifier) (member_expression)] @name right: [(class body: (_) @signature_body) @named_class (parenthesized_expression (class body: (_) @signature_body) @named_class)]) @cls @native_signature
 ${functionInitializerBindings(JS_INITIALIZER_VALUES)}
+${objectFunctions([])}
 ${FUNCTION_INITIALIZERS_QUERY}
 (class_declaration name: (identifier) @name) @cls
 (method_definition (["get" "set"] @accessor)? name: [(property_identifier) (private_property_identifier) (string) (number) (computed_property_name)] @name body: (_) @signature_body) @method @native_signature
