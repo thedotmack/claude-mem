@@ -63,7 +63,7 @@ function dropEmphasis(prompt: string): string {
     if (start !== undefined && /[^\s/\\]/.test(before) && !/^(?:[\p{L}\p{N}_/\\]|\.\S)/u.test(after)) {
       chars.fill(' ', start, start + size).fill(' ', index, index + size);
       opened.delete(size);
-    } else if (/[\s([{]/.test(before) && /^\S/.test(after) && !(size === 1 && /^(?:[/\\]|\.[^./\\])/.test(after))) {
+    } else if (/[\s([{>]/.test(before) && /^\S/.test(after) && !(size === 1 && /^(?:[/\\]|\.[^./\\])/.test(after))) {
       opened.set(size, index);
     }
   }

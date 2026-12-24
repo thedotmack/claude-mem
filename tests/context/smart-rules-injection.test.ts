@@ -293,6 +293,7 @@ describe('checkout and file selection', () => {
       `**${options.repoRoot}/src/ui/card.tsx**`, '**Change src/ui/card.tsx.**',
       '*Change src/ui/card.tsx* please', '*src/ui/card.tsx is broken*, fix it', '(*see src/ui/card.tsx*)',
       '**Change *src/ui/card.tsx* now**', '**Two lines:\nsrc/ui/card.tsx**', 'Move src/* here, then *fix src/ui/card.tsx*.',
+      '>**src/ui/card.tsx** is broken', '> *Change\n> src/ui/card.tsx* please',
     ]) expect(ids(prompt), prompt).toEqual(['ui']);
     expect(ruleFiles('fix **.github/ci.yml**', options)).toEqual(['.github/ci.yml']);
   });
