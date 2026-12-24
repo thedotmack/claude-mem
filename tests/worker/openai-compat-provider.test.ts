@@ -152,6 +152,7 @@ describe('resolveOpenAICompatConfig', () => {
     ['nodecode', 'https://api.nodecode.ai/v1', 'nodecode-cyber-v1'],
     ['ruapi', 'https://www.ruapi.ai/v1', 'deepseek-flash'],
     ['inference', 'https://api.inference.net/v1', 'deepseek-v4.1-flash-1017'],
+    ['kitool', 'https://kitool.ai/v1', 'deepseek-v4.1-flash-1214'],
     ['sidehop', 'https://api.sidehop.com/v1', 'minimax-m3.1-flash'],
     ['cheaper-inference', 'https://api.cheaperinference.com/v1', 'gpt-5.4-mini'],
     ['atlara', 'https://api.atlara.ai/v1', 'DeepSeek-V4.1-Flash'],
