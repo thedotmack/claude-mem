@@ -1344,7 +1344,7 @@ describe('cookie header values', () => {
       return performance.now() - started;
     }));
     time(10_000);
-    expect(time(200_000)).toBeLessThan(time(50_000) * 10 + 50);
+    expect(time(80_000)).toBeLessThan(time(20_000) * 10 + 50);
   });
 
   it('leaves no cookie readable when a vendor token sits in the same header', () => {

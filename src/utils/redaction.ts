@@ -138,10 +138,12 @@ const SINGLE_QUOTE = String.raw`(?:(?<!\\)'|(?<=\\)'(?=${WHITESPACE_CHAR}))`;
 const NOT_FLAG_B = `(?!${WHITESPACE_CHAR}${FLAG_B})`;
 const QUOTED_WORD = String.raw`(?:${SINGLE_QUOTE}(?:${NOT_FLAG_B}(?:[^']|${ESCAPED_SINGLE_QUOTE}))*${SINGLE_QUOTE}|"(?:${NOT_FLAG_B}[^"])*")`;
 const CURL_WORDS = String.raw`(?:${NOT_FLAG_B}(?!${COMMAND_END})(?:[^'"]|${ESCAPED_SINGLE_QUOTE}|${QUOTED_WORD}))*`;
-// The search back passes at most 10 earlier `-b` options, more than a real command
-// has. Without a limit, text that repeats `-b a=b` is read again from the start for
-// each one; with it, the slowest 1 MB input found takes about 0.2 s.
-const CURL_COOKIE_FLAG = String.raw`\b[Cc][Uu][Rr][Ll]\b${CURL_WORDS}(?:${WHITESPACE_CHAR}(?=${FLAG_B})${CURL_WORDS}){0,10}${WHITESPACE_CHAR}${FLAG_B}${OPTION_GAP}{0,8}`;
+// The search back passes at most 2 earlier `-b` options: a real command has one, or
+// one for a cookie file and one for a cookie. Without a limit, text that repeats
+// `-b a=b` is read again from the start for each one; with it, the slowest 1 MB
+// input found takes about 0.8 s in JavaScriptCore, the engine Bun uses. That engine
+// also gives up on a search back over more than about 65 KB of one command.
+const CURL_COOKIE_FLAG = String.raw`\b[Cc][Uu][Rr][Ll]\b${CURL_WORDS}(?:${WHITESPACE_CHAR}(?=${FLAG_B})${CURL_WORDS}){0,2}${WHITESPACE_CHAR}${FLAG_B}${OPTION_GAP}{0,8}`;
 const COOKIE_LONG_OPTION = String.raw`--cookie(?:=|${OPTION_GAP}{1,8})`;
 const COOKIE_OPTION = `(?:${CURL_COOKIE_FLAG}|${COOKIE_LONG_OPTION})`;
 // Each alternative starts with a short check, so the search back runs only right
