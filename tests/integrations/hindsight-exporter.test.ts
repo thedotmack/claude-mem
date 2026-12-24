@@ -319,6 +319,18 @@ describe('hindsight exporter', () => {
     expect(errorSpy.mock.calls[0][2]).toMatchObject({ observationId: 42, reason: 'HTTP 400: bad item' });
   });
 
+  it.each([
+    ['a validation list, without the content it echoes', [{ loc: ['body', 'items', 0, 'content'], msg: 'Too long', input: 'memory text' }], 'HTTP 422: body.items.0.content: Too long'],
+    ['an object', { code: 'invalid' }, 'HTTP 422'],
+  ])('reports a 422 whose detail is %s', async (_name, detail, reason) => {
+    const { exporter, calls } = harness(() => json({ detail }, 422));
+    exporter.enqueue(record());
+    await exporter.idle();
+
+    expect(calls.length).toBe(1);
+    expect(errorSpy.mock.calls[0][2]).toMatchObject({ observationId: 42, reason });
+  });
+
   it('creates a missing bank on the first 404 and then retains', async () => {
     let retains = 0;
     const { exporter, calls } = harness(call => {

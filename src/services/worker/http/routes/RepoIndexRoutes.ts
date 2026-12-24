@@ -5,6 +5,7 @@ import { basename, dirname, isAbsolute, join } from 'node:path';
 import { z } from 'zod';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { validateBody } from '../middleware/validateBody.js';
+import { asMs } from '../../../telemetry/common.js';
 import type { DatabaseManager } from '../../DatabaseManager.js';
 import { isForeignBrowserRead, isForeignLoopbackBrowserWrite, isOwnViewerOrigin } from './SettingsRoutes.js';
 import {
@@ -246,7 +247,7 @@ export class RepoIndexRoutes extends BaseRouteHandler {
       return;
     }
     const rows = db.prepare(`
-      SELECT cwd, MAX(started_at_epoch) AS last_seen, COUNT(*) AS session_count
+      SELECT cwd, MAX(${asMs('started_at_epoch')}) AS last_seen, COUNT(*) AS session_count
       FROM sdk_sessions
       WHERE cwd IS NOT NULL AND TRIM(cwd) != '' AND project != ?
       GROUP BY cwd
