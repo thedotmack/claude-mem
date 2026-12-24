@@ -53,6 +53,21 @@ class Commands(unittest.TestCase):
         self.assertIsNone(wins.classify_command("cat > f.py <<'PY'\nnpm publish\ngh pr merge 1\nPY"))    # heredoc body
         self.assertIsNone(wins.classify_command("echo done"))
 
+    def test_options_and_their_values_are_not_the_pr_or_the_tag(self):
+        self.assertEqual(wins.classify_command("gh pr merge --squash --subject 'Fix 500 error' 12")["number"], 12)
+        self.assertEqual(wins.classify_command("cd /x && gh pr merge --subject 'Fix 500 & retry' --body 'a;\nb' 12; ls")["number"], 12)
+        self.assertEqual(wins.classify_command("# Don't forget\ngh pr merge 12 --subject 'Fix bug #3' --squash")["number"], 12)
+        c = wins.classify_command("gh pr merge 12 --body 'Details\nUse --repo other/project or github.com/a/b' --squash")
+        self.assertEqual((c["number"], c["repo"]), (12, None))
+        self.assertEqual(wins.classify_command(r"gh pr merge --body Fix\ #500 12 --squash")["number"], 12)
+        self.assertEqual(wins.classify_command("gh pr merge --body= 12 --squash # done")["number"], 12)
+        self.assertEqual(wins.classify_command("(cd /x && gh pr merge 12)")["number"], 12)
+        self.assertEqual(wins.classify_command("(\tgh pr merge 12)")["number"], 12)
+        self.assertEqual(wins.classify_command("gh pr merge 12 --repo=o/r")["repo"], "o/r")
+        self.assertEqual(wins.classify_command("gh pr merge -b 'closes 44' https://github.com/o/r/pull/5")["number"], 5)
+        self.assertEqual(wins.classify_command("gh release create --draft --title 'v1 notes' v1.2.0")["tag"], "v1.2.0")
+        self.assertEqual(wins.classify_command("gh release create --repo o/r v1.0.0")["tag"], "v1.0.0")
+
     def test_trailers(self):
         msg = "feat: x\n\nbody\n\nClaude-Session: 0e3f6cc9-3feb-4e4a-b20e-cc3704ef868d\nCo-Authored-By: x"
         self.assertEqual(wins.session_trailers(msg), ["0e3f6cc9-3feb-4e4a-b20e-cc3704ef868d"])
