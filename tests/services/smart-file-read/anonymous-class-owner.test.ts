@@ -26,3 +26,25 @@ test('a class assigned to a variable is still listed once', () => {
   expect(parseFile(source, 'a.ts').symbols.map(symbol => [symbol.name, symbol.children?.map(child => child.name)]))
     .toEqual([['A', ['run']], ['default', ['go']]]);
 }, 120000);
+
+test('classes in parentheses, var bindings and assignments keep their own methods', () => {
+  const source = 'class A {\n  up() { return (class { run() { inner(); } }); }\n  run() { real(); }\n}\nvar B = (class { b() {} });\nexports.C = class { c() {} };\n';
+  expect(unfoldSymbol(source, 'a.js', 'A.run')).toContain('real()');
+  expect(parseFile(source, 'a.js').symbols.map(symbol => [symbol.name, symbol.children?.map(child => child.name)]))
+    .toEqual([['A', ['up', 'class', 'run']], ['B', ['b']], ['exports.C', ['c']]]);
+}, 120000);
+
+test('classes declared together are both listed', () => {
+  const source = 'export const A = class { a() {} }, B = class { b() {} };\nexport const C = class { c() {} };\n';
+  const symbols = parseFile(source, 'a.ts').symbols;
+  expect(symbols.map(symbol => [symbol.name, symbol.exported, symbol.children?.map(child => child.name)]))
+    .toEqual([['A', true, ['a']], ['B', true, ['b']], ['C', true, ['c']]]);
+  expect(symbols[2].signature).toBe('export const C = class');
+  expect(unfoldSymbol(source, 'a.ts', 'C')).toContain('export const C = class { c() {} }');
+}, 120000);
+
+test('anonymous classes with the same header have distinct names', () => {
+  const source = 'class A {\n  Runnable x = new Runnable() { public void run() { one(); } };\n  Runnable y = new Runnable() { public void run() { two(); } };\n}\n';
+  expect(unfoldSymbol(source, 'A.java', 'A.new Runnable().run')).toContain('one()');
+  expect(unfoldSymbol(source, 'A.java', 'A.new Runnable() #2.run')).toContain('two()');
+}, 120000);
