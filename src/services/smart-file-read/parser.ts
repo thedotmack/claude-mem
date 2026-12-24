@@ -2249,7 +2249,7 @@ export function unfoldSymbol(content: string, filePath: string, symbolName: stri
   if (file.language === "haskell") symbolName = bareHaskellOperators(symbolName);
   moveLocalFunctionsLast(file.symbols, ranges);
 
-  const findSymbol = (symbols: CodeSymbol[], qualified: boolean, parent?: string, shortAlias: boolean | "object" = false): CodeSymbol | null => {
+  const findSymbol = (symbols: CodeSymbol[], qualified: boolean, parent?: string, shortAlias: boolean | "object" = false, scopePath?: string): CodeSymbol | null => {
     for (const sym of symbols) {
       let name = shortAlias ? sym.shortName ?? sym.name : sym.name;
       if (file.language === "haskell") name = bareHaskellOperators(name);
@@ -2257,9 +2257,9 @@ export function unfoldSymbol(content: string, filePath: string, symbolName: stri
       if (shortAlias === true && (file.language === "swift" || file.language === "scala")
         && sym.kind === "method" && name.startsWith("requirement ")) name = name.slice("requirement ".length);
       const qualifiedName = qualifySymbolName(name, parent, file.language, sym.kind);
-      if ((qualified ? qualifiedName : name) === symbolName) return sym;
+      if (scopePath ? qualifiedName.replaceAll("::", ".") === scopePath : (qualified ? qualifiedName : name) === symbolName) return sym;
       if (sym.children) {
-        const found = findSymbol(sym.children, qualified, qualifiedName, shortAlias);
+        const found = findSymbol(sym.children, qualified, qualifiedName, shortAlias, scopePath);
         if (found) return found;
       }
     }
@@ -2268,6 +2268,7 @@ export function unfoldSymbol(content: string, filePath: string, symbolName: stri
 
   // Go methods are named with their receiver (`Local.Reset`), so a bare method
   // name still unfolds the first method with that leaf, as in other languages.
+  const scopePath = symbolName.includes("::") ? symbolName.replaceAll("::", ".") : undefined;
   const symbol = findSymbol(file.symbols, true) ?? findSymbol(file.symbols, false)
     // A Scala object listed as `object Color` still answers for `Color`. Try that
     // before the aliases below, where a trait's requirement would come first.
@@ -2275,9 +2276,9 @@ export function unfoldSymbol(content: string, filePath: string, symbolName: stri
     // Keep short accessor/requirement lookups after trying concrete methods
     // and the distinct identities returned by outlines and search.
     ?? findSymbol(file.symbols, true, undefined, true) ?? findSymbol(file.symbols, false, undefined, true)
-    ?? (file.language === "go"
-      ? file.symbols.find(sym => sym.kind === "method" && sym.name.slice(sym.name.lastIndexOf(".") + 1) === symbolName) ?? null
-      : null);
+    ?? file.symbols.find(sym => file.language === "go" && sym.kind === "method" && sym.name.slice(sym.name.lastIndexOf(".") + 1) === symbolName)
+    // Rust, PHP, C++ and Ruby write `Store::fetch` for what the outline lists as `Store.fetch`.
+    ?? (scopePath ? findSymbol(file.symbols, true, undefined, false, scopePath) ?? findSymbol(file.symbols, true, undefined, true, scopePath) : null);
   if (!symbol) return null;
 
   const lines = content.split("\n");
