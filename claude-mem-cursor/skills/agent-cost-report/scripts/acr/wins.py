@@ -25,8 +25,8 @@ KEYS = ("gh pr merge", "npm publish", "gh release create", "git push")
 # a command is split into segments on ; & | and newlines (heredoc bodies dropped); the verb must start the segment
 SEGMENT_SPLIT = re.compile(r"[;&|\n]")
 # GH_TOKEN=… gh pr merge 12: a value is a run of quoted parts, escapes and plain characters
-ENV_PREFIX = re.compile(r"""^(?:[A-Za-z_]\w*=(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s"'\\])*\s+)+""")
-ENV_REPO = re.compile(r"""\bGH_REPO=["']?(?:[\w.-]+/)?([\w.-]+/[\w.-]+)""")                  # [host/]owner/repo
+ENV_VAR = re.compile(r"""([A-Za-z_]\w*)=((?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s"'\\])*)\s+""")
+ENV_REPO = re.compile(r"""^["']?(?:[\w.-]+/)?([\w.-]+/[\w.-]+)["']?$""")                       # [host/]owner/repo
 MERGE_CMD = re.compile(r"^gh\s+pr\s+merge\b(?P<rest>.*)")
 PUBLISH_CMD = re.compile(r"^npm\s+publish\b")
 RELEASE_CMD = re.compile(r"^gh\s+release\s+create\s+(?P<tag>[\w.-]+)")
@@ -50,13 +50,13 @@ def classify_command(cmd):
     """The first merge/publish verb that starts a command segment (heredoc bodies and quoted prose never count)."""
     for seg in SEGMENT_SPLIT.split(cmd.split("<<")[0]):
         seg = seg.strip().lstrip("( ").strip()
-        env = ENV_PREFIX.match(seg)
-        if env: seg = seg[env.end():]
+        env = {}
+        while var := ENV_VAR.match(seg): env[var.group(1)] = var.group(2); seg = seg[var.end():]
         m = MERGE_CMD.match(seg)
         if m:
             rest = m.group("rest"); n = next((a or b for a, b in PR_NUM.findall(rest) if a or b), None)
             rf = REPO_FLAG.search(rest); ru = REPO_URL.search(rest)
-            er = ENV_REPO.search(env.group(0)) if env else None
+            er = ENV_REPO.match(env.get("GH_REPO", ""))
             repo = rf.group(1) if rf else (f"{ru.group(1)}/{ru.group(2)}" if ru else er.group(1) if er else None)
             return dict(kind="pr", number=int(n) if n else None, repo=repo, cmd=cmd[:200])
         if PUBLISH_CMD.match(seg): return dict(kind="publish", how="npm publish", cmd=cmd[:200])
