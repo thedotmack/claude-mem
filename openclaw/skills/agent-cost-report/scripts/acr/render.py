@@ -530,9 +530,12 @@ def pdf(outdir, chrome="google-chrome"):
     import os, shutil
     from pathlib import Path
     src = os.path.join(outdir, "report.print.html")
-    if not os.path.exists(src):
-        rp = os.path.join(outdir, "report.json")
-        if not os.path.exists(rp): raise FileNotFoundError(f"{src} not found and no report.json to render it from")
+    rp = os.path.join(outdir, "report.json")
+    # A new rollup may reuse an output directory that already holds an older print view.
+    has_view, has_report = os.path.exists(src), os.path.exists(rp)
+    if not has_view and not has_report:
+        raise FileNotFoundError(f"{src} not found and no report.json to render it from")
+    if not has_view or (has_report and os.stat(rp).st_mtime_ns > os.stat(src).st_mtime_ns):
         render_file(rp, outdir, print_mode=True)
     exe = _default_chrome() if chrome == "google-chrome" else shutil.which(chrome)
     if not exe: return None, "PDF skipped, HTML is canonical (google-chrome not found)"
