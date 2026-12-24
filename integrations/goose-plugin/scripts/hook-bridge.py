@@ -449,6 +449,11 @@ def write_tom_digest_if_changed(tom_path: Path, content: str) -> bool:
     return True
 
 
+def configured_tom_max_bytes() -> int:
+    raw = os.environ.get("CLAUDE_MEM_TOM_MAX_BYTES", "").strip()
+    return int(raw) if raw.isdecimal() else DEFAULT_TOM_MAX_BYTES
+
+
 def resolve_tom_path(cli_tom_file: str | None) -> Path | None:
     raw = cli_tom_file or os.environ.get("CLAUDE_MEM_TOM_FILE") or os.environ.get("GOOSE_MOIM_MESSAGE_FILE")
     if not raw or not raw.strip():
@@ -522,13 +527,12 @@ def main(argv: list[str] | None = None) -> int:
     else:
         ctx = {}
 
-    tom_max_bytes = int(os.environ.get("CLAUDE_MEM_TOM_MAX_BYTES", str(DEFAULT_TOM_MAX_BYTES)))
     try:
         result = handle_hook(
             ctx,
             event_override=args.event,
             tom_path=resolve_tom_path(args.tom_file),
-            tom_max_bytes=tom_max_bytes,
+            tom_max_bytes=configured_tom_max_bytes(),
         )
         if result["event"] == "SessionStart" and result["banner"]:
             print(json.dumps({"banner": result["banner"]}))
