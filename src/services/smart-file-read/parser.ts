@@ -396,6 +396,8 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (class_declarations (signature names: (binding_list [(variable) (prefix_id)] @name)) @haskell_signature)
 (class_declarations (function) @haskell_default)
 (function name: (variable) @name) @func
+(function (infix operator: (operator) @name)) @func
+(declarations (bind name: (variable) @name) @func)
 (type_synomym name: (name) @name) @tdef
 (newtype name: (name) @name) @tdef
 (data_type name: (name) @name) @tdef
