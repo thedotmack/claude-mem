@@ -658,6 +658,8 @@ export async function cleanClaudeMd(dryRun: boolean): Promise<number> {
   });
 
   const filesToProcess: string[] = [];
+  // `generate` writes to every tracked folder, a committed `.vscode` or `dist` too.
+  const trackedFolders = getTrackedFolders(workingDir);
 
   function walkForClaudeMd(dir: string): void {
     const ignorePatterns = [
@@ -672,7 +674,7 @@ export async function cleanClaudeMd(dryRun: boolean): Promise<number> {
         const fullPath = path.join(dir, entry.name);
 
         if (entry.isDirectory()) {
-          if (!ignorePatterns.includes(entry.name)) {
+          if (!ignorePatterns.includes(entry.name) || trackedFolders.has(fullPath)) {
             walkForClaudeMd(fullPath);
           }
         } else if (isContextFilename(entry.name, false)) {
