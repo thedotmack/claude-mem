@@ -59,7 +59,11 @@ function loadConfig() {
   try {
     // Strip a UTF-8 BOM first: an editor that writes one (common on Windows)
     // otherwise makes JSON.parse throw here and silently drops the pairing.
-    local = JSON.parse(readFileSync(join(HOME_DIR, '.claude-mem', 'settings.json'), 'utf8').replace(/^\uFEFF/, ''));
+    const doc = JSON.parse(readFileSync(join(HOME_DIR, '.claude-mem', 'settings.json'), 'utf8').replace(/^\uFEFF/, ''));
+    // The keys sit inside `env` when it holds CLAUDE_MEM_* keys, the same rule viewerPort uses.
+    const nested = doc?.env;
+    local = nested && typeof nested === 'object' && !Array.isArray(nested)
+      && Object.keys(nested).some(key => key.startsWith('CLAUDE_MEM_')) ? nested : doc;
   } catch { /* not a claude-mem host — fine */ }
   const pick = (...vals) => vals.find(v => typeof v === 'string' && v.trim()) || '';
   const cfg = {
