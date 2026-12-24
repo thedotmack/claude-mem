@@ -148,7 +148,7 @@ export const settingsJa: Record<string, string> & MeaningSearchTranslations = {
   'Reasoning': '推論',
   'Off asks the endpoint to disable reasoning. On uses the endpoint default for the initial request. An explicit reasoning effort takes precedence.': 'オフにすると接続先に推論の無効化を要求します。オンにすると最初のリクエストは接続先の既定動作に従います。推論の強さを個別に指定した場合は、そちらが優先されます。',
   'My Work summary provider': 'My Work の要約に使う AI の提供元',
-  'Generated card wording uses this endpoint. Empty uses OpenRouter only when it is the primary observer provider; any other endpoint, or a fallback key, is not used unless you select its provider here. Explicit provider selection may incur that provider\'s usual charges.': 'カードの文面を生成するエンドポイントです。未選択の場合は、記録係の AI の主な提供元が OpenRouter のときだけ OpenRouter を使います。ほかのエンドポイントや代替キーを使うには、ここで提供元を選んでください。明示的に選ぶと、その AI の提供元の通常料金が発生する場合があります。',
+  'Claude Code uses your sign-in and asks to turn thinking off where supported. Leave empty to use OpenRouter only when it is the primary observer provider. Selecting a provider may use quota or incur charges.': 'Claude Code はログイン中のアカウントを使い、対応モデルでは思考をオフにします。未選択の場合は、記録係の AI の主な提供元が OpenRouter のときだけ OpenRouter を使います。提供元を選ぶと利用枠を消費したり、料金が発生したりする場合があります。',
   'My Work summary model override': 'My Work の要約モデルの上書き',
   'Optional model id for generated card wording. Empty uses the selected provider\'s configured model.': 'カードの文面の生成に使うモデル ID（任意）。空欄の場合は、選択した AI の提供元で設定されているモデルを使います。',
   'My Work decision model': 'My Work の判断モデル',

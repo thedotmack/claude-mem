@@ -46,10 +46,12 @@ describe('the hosted offer after Cloud Sync', () => {
     assert.equal(hostedOfferDue({ ...cloud, choice: { ...cloud.choice!, branch: 'home' } }), false)
     assert.equal(hostedOfferDue({ ...cloud, choice: null }), false)
   })
-  it('is not due for someone who kept an existing plan, or whose observer already writes on cmem.ai', () => {
+  it('is not due for someone who kept an existing plan, whose observer already writes on cmem.ai, or who holds a TeamBrain seat', () => {
     assert.equal(hostedOfferDue({ ...cloud, choice: { ...cloud.choice!, keptExistingPro: true } }), false)
     assert.equal(hostedOfferDue({ ...cloud, choice: { ...cloud.choice!, hostedObserver: true } }), false)
+    assert.equal(hostedOfferDue({ ...cloud, choice: { ...cloud.choice!, teambrainSeat: true } }), false)
     assert.equal(workViewOffer({ ...cloud, choice: { ...cloud.choice!, keptExistingPro: true } }, none), null)
+    assert.equal(workViewOffer({ ...cloud, choice: { ...cloud.choice!, teambrainSeat: true } }, none), null)
   })
 })
 
@@ -86,8 +88,8 @@ describe('reading the worker', () => {
     assert.deepEqual(offerChoiceIn({ status: 'complete', choice: { branch: 'home', memoryBilling: 'existing', chosenAt, usage: {} } }),
       { branch: 'home', memoryBilling: 'existing', chosenAt, ...plain })
     assert.deepEqual(offerChoiceIn({ choice: { branch: 'go', memoryBilling: 'existing', chosenAt, cloudSyncOffer: 'cloud_sync_annual' },
-      installer: { stage: 'go-kept-existing-pro' }, hostedObserver: true }),
-      { branch: 'go', memoryBilling: 'existing', chosenAt, cloudSyncOffer: 'cloud_sync_annual', keptExistingPro: true, hostedObserver: true })
+      installer: { stage: 'go-kept-existing-pro' }, hostedObserver: true, teambrainSeat: true }),
+      { branch: 'go', memoryBilling: 'existing', chosenAt, cloudSyncOffer: 'cloud_sync_annual', keptExistingPro: true, hostedObserver: true, teambrainSeat: true })
     // An unknown plan is dropped, and an older worker that names neither flag reads as neither.
     assert.deepEqual(offerChoiceIn({ choice: { branch: 'go', memoryBilling: 'existing', chosenAt, cloudSyncOffer: 'lifetime' }, installer: null }),
       { branch: 'go', memoryBilling: 'existing', chosenAt, ...plain })
@@ -105,6 +107,7 @@ describe('when to read the worker again', () => {
     assert.equal(nextOfferCheckAt({ ...cloud, choice: { ...cloud.choice!, memoryBilling: 'hosted' } }, none), Infinity)
     assert.equal(nextOfferCheckAt({ ...cloud, choice: { ...cloud.choice!, keptExistingPro: true } }, none), Infinity)
     assert.equal(nextOfferCheckAt({ ...cloud, choice: { ...cloud.choice!, hostedObserver: true } }, none), Infinity)
+    assert.equal(nextOfferCheckAt({ ...cloud, choice: { ...cloud.choice!, teambrainSeat: true } }, none), Infinity)
     assert.equal(nextOfferCheckAt(cloud, dismissed('hosted')), Infinity)
     assert.equal(nextOfferCheckAt(home, dismissed('cloud-sync')), Infinity)
     assert.equal(nextOfferCheckAt({ ...home, choice: { ...home.choice!, chosenAt: 'yesterday' } }, none), Infinity)

@@ -4,7 +4,7 @@ Step 1, owner-typed prompts, from the transcripts' own labels:
   Claude Code ($CLAUDE_CONFIG_DIR or ~/.claude, projects/*/*.jsonl): user messages with origin.kind == "human", entrypoint cli or
     claude-desktop, not sidechain, not meta. Agent-launched runs (claude -p, SDK, subagents, observers) never
     carry origin "human".
-  Codex (~/.codex/sessions): user messages from interactive sessions only. codex_exec runs and spawned
+  Codex ($CODEX_HOME or ~/.codex, sessions/*/*/*/*.jsonl): user messages from interactive sessions only. codex_exec runs and spawned
     subagents (whose source is an object) are agent-launched and skipped.
 
 Step 2, provenance: a prompt counts as agent-written when its opening text appears earlier in agent-authored
@@ -80,6 +80,8 @@ def iso_to_epoch(timestamp):
 
 # Claude Code keeps transcripts under CLAUDE_CONFIG_DIR when it is set, like claude-mem's own paths.ts.
 CLAUDE_PROJECTS = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"), "projects")
+# Codex does the same with CODEX_HOME.
+CODEX_SESSION_FILES = os.path.join(glob.escape(os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")), "sessions", "*", "*", "*", "*.jsonl")
 
 
 def text_of(content, text_types):
@@ -122,7 +124,7 @@ def read_owner_typed_prompts(cutoff_seconds):
             seen_keys.add(dedupe_key)
             prompts.append((iso_to_epoch(timestamp), "claude", project_folder, record.get("sessionId", ""), text, record.get("cwd") or ""))
 
-    for session_path in recent_files("~/.codex/sessions/*/*/*/*.jsonl", cutoff_seconds):
+    for session_path in recent_files(CODEX_SESSION_FILES, cutoff_seconds):
         with open(session_path, encoding="utf-8", errors="ignore") as session_file:
             try:
                 meta = json.loads(session_file.readline()).get("payload", {})
@@ -179,7 +181,7 @@ def read_agent_authored_text(cutoff_seconds):
                     pieces.append(json.dumps(block.get("input", {}), ensure_ascii=False).replace("\\n", "\n").replace('\\"', '"'))
             if pieces and record.get("timestamp"):
                 chunks.append((iso_to_epoch(record["timestamp"]), normalize(" ".join(pieces))))
-    for path in recent_files("~/.codex/sessions/*/*/*/*.jsonl", cutoff_seconds):
+    for path in recent_files(CODEX_SESSION_FILES, cutoff_seconds):
         for line in open(path, encoding="utf-8", errors="ignore"):
             try:
                 record = json.loads(line)

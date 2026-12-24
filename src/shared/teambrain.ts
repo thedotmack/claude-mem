@@ -70,6 +70,11 @@ export interface TeamBrainConnection {
   teamId: string;
 }
 
+/** Whether this install belongs to a TeamBrain seat: its plan says so, or it joined a team. */
+export function hasTeamBrainSeat(settings: Record<string, unknown>): boolean {
+  return settings.CLAUDE_MEM_PRO_PLAN === 'teambrain_seat' || teamBrainConnection(settings) !== null;
+}
+
 /** TeamBrain is on exactly when CLAUDE_MEM_TEAMBRAIN_URL is set. Null means off. */
 export function teamBrainConnection(settings: Partial<TeamBrainSettings>): TeamBrainConnection | null {
   const teambrainUrl = String(settings.CLAUDE_MEM_TEAMBRAIN_URL ?? '').trim().replace(/\/+$/, '');

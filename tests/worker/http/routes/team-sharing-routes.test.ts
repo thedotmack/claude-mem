@@ -60,14 +60,62 @@ describe('reading what a TeamBrain gets from this computer', () => {
   it('lists each folder once and each app with the folders it was used in, none chosen', async () => {
     expect(await read()).toEqual({
       configured: true, chosen: false, team: { id: 'team_1', name: 'Acme' }, projects: [],
+      workspaceUrl: `${upstream.origin}/teambrain/app?team=team_1&view=projects`,
       folders: [{ key: 'acme-web', label: 'acme-web' }, { key: 'acme-api', label: 'Acme-API' }, { key: 'personal-site', label: 'personal-site' }, { key: 'owner', label: 'owner/repo' }],
       apps: [
-        { key: 'linear', label: 'Linear', projects: ['acme-web'], accounts: ['me@example.com'], local: false, choice: null },
-        { key: 'slack', label: 'slack', projects: ['acme-api'], accounts: [], local: false, choice: null },
-        { key: 'granola', label: 'Granola', projects: [], accounts: [], local: true, choice: null },
+        { key: 'linear', label: 'Linear', projects: ['acme-web'], accounts: ['me@example.com'], local: false, category: 'dev', choice: null },
+        { key: 'slack', label: 'slack', projects: ['acme-api'], accounts: [], local: false, category: 'other', choice: null },
+        { key: 'granola', label: 'Granola', projects: [], accounts: [], local: true, category: 'other', choice: null },
       ],
       context: { folderFilesEverywhere: false, folderFiles: [], briefLeftOut: [] },
     });
+  });
+
+  it('sorts folders by recency, includes observation counts, flags temp fixtures, and classifies dev vs personal apps', async () => {
+    const customApp = express();
+    customApp.use(express.json());
+    new TeamSharingRoutes(() => settings, () => ({
+      projects: ['old-repo', 'tmp-fixture-123', 'active-repo/branch', 'active-repo'],
+      projectStats: {
+        'old-repo': { observationCount: 3, lastObservedAt: 1_000 },
+        'tmp-fixture-123': { observationCount: 1, lastObservedAt: 2_000 },
+        'active-repo/branch': { observationCount: 4, lastObservedAt: 5_000 },
+        'active-repo': { observationCount: 10, lastObservedAt: 4_000 },
+      },
+      registered: [
+        { name: 'GitHub', local: true },
+        { name: 'PostHog', local: false },
+        { name: 'Gmail', local: false },
+        { name: 'Google Calendar', local: false },
+      ],
+      used: [],
+      connectorNames: new Map(),
+    }), 300).setupRoutes(customApp);
+    const server = customApp.listen(0, '127.0.0.1');
+    await new Promise<void>(resolve => server.once('listening', () => resolve()));
+    try {
+      const port = (server.address() as { port: number }).port;
+      const body = await (await fetch(`http://127.0.0.1:${port}/api/teambrain/sharing`)).json() as Extract<TeamSharing, { configured: true }>;
+      expect(body.folders).toEqual([
+        { key: 'active-repo', label: 'active-repo', observationCount: 14, lastObservedAt: 5_000 },
+        { key: 'tmp-fixture-123', label: 'tmp-fixture-123', observationCount: 1, lastObservedAt: 2_000, isTempOrFixture: true },
+        { key: 'old-repo', label: 'old-repo', observationCount: 3, lastObservedAt: 1_000 },
+      ]);
+      expect(body.apps.map(a => [a.key, a.category, a.choice])).toEqual([
+        ['github', 'dev', null],
+        ['gmail', 'personal', null],
+        ['google-calendar', 'personal', null],
+        ['posthog', 'dev', null],
+      ]);
+
+      // Overlapping names between work.projects and team.projects must not double-count observationCount.
+      upstream.state.teams = [{ ...TEAM, broadcasting: true, projects: ['active-repo', 'remote-only'] }];
+      const overlapped = await (await fetch(`http://127.0.0.1:${port}/api/teambrain/sharing`)).json() as Extract<TeamSharing, { configured: true }>;
+      expect(overlapped.folders.find(f => f.key === 'active-repo')?.observationCount).toBe(14);
+      expect(overlapped.folders.find(f => f.key === 'remote-only')?.observationCount).toBe(0);
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
   });
 
   it('shows saved choices, folders shared from another computer, and an app that was held before it was chosen', async () => {

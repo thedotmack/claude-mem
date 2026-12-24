@@ -10,6 +10,8 @@ import { isAbsolute, join, posix as posixPath, win32 as windowsPath } from 'path
 import { homedir } from 'os';
 import { tomlConfigPaths } from '../../shared/codex-toml.js';
 import { registerCodexUserHooks } from '../../services/integrations/codex-user-hooks.js';
+import { readInstalledCodexPluginVersions } from '../../services/integrations/CodexCliInstaller.js';
+import { readInstalledAntigravityPluginVersion } from '../../services/integrations/AntigravityCliHooksInstaller.js';
 import { styleText } from 'node:util';
 import { IS_WINDOWS, installedPluginsPath, marketplaceDirectory, pluginCacheRootDirectory, readPluginVersion } from '../utils/paths.js';
 import { getWorkerBaseUrl, resolvePluginRoot, withWorkerAuth, compareVersionsDescending, type PluginRootResolution } from '../../shared/worker-utils.js';
@@ -49,7 +51,7 @@ import { inspectLegacyChroma } from './chroma-cleanup.js';
 import { readableBytes } from '../utils/format-bytes.js';
 import { isVersionDirectoryName, readCacheVersionDirectories } from '../utils/prune-cache.js';
 import { DEFAULT_SIZE_BUDGET_MS, measureDirectoryBytes } from '../utils/directory-size.js';
-import { DEFAULT_NPX_KEEP_VERSIONS, readNpxCacheEntries, resolveNpmCacheRoot } from '../utils/npx-cache.js';
+import { DEFAULT_NPX_KEEP_VERSIONS, compareNpxVersionsDescending, readNpxCacheEntries, resolveNpmCacheRoot } from '../utils/npx-cache.js';
 import { isMeaningSearchState, meaningSearchNotice, type MeaningSearchStatus } from '../../ui/meaning-search-state.js';
 import { getBunVersion, isInstallCurrent } from '../install/setup-runtime.js';
 import { findCodexExecutablePath, isCodexOnPath } from '../install/tool-path.js';
@@ -632,6 +634,36 @@ export function codexHooksCheck(options: {
   } catch (error: unknown) {
     return warn(error instanceof Error ? error.message : String(error));
   }
+}
+
+/** Warn when a Codex or Antigravity plugin copy is older than the installed plugin; says nothing when no install resolves. */
+export function agentPluginCopyChecks(options: {
+  codexHome: string;
+  installedVersion: string | null;
+  antigravityManifestPath?: string;
+}): CheckResult[] {
+  if (!options.installedVersion) return [];
+  const checks: CheckResult[] = [];
+  const latestCodex = readInstalledCodexPluginVersions(options.codexHome)
+    .sort(compareNpxVersionsDescending)[0];
+  if (latestCodex && compareNpxVersionsDescending(latestCodex, options.installedVersion) > 0) {
+    checks.push({
+      name: 'Codex plugin',
+      status: 'warn',
+      required: false,
+      detail: `Plugin copy is ${latestCodex}, older than the installed ${options.installedVersion} — run \`npx claude-mem install --ide codex-cli\``,
+    });
+  }
+  const antigravityVersion = readInstalledAntigravityPluginVersion(options.antigravityManifestPath);
+  if (antigravityVersion && compareNpxVersionsDescending(antigravityVersion, options.installedVersion) > 0) {
+    checks.push({
+      name: 'Antigravity plugin',
+      status: 'warn',
+      required: false,
+      detail: `Plugin copy is ${antigravityVersion}, older than the installed ${options.installedVersion} — run \`npx claude-mem install --ide antigravity\``,
+    });
+  }
+  return checks;
 }
 
 /** Where the auto-update row reads from in production and in tests. */
@@ -1489,12 +1521,17 @@ export async function runDoctorCommand(): Promise<void> {
   checks.push(hookLauncherCheck(currentLauncherHostEnvironment(), process.argv[1], verifyLauncherSignature, bunVersion));
 
   // 3c-2. Codex runs the same launcher from the user's own hooks.json.
+  const doctorCodexHome = process.env.CODEX_HOME || join(homedir(), '.codex');
   const codexHooks = codexHooksCheck({
-    codexHome: process.env.CODEX_HOME || join(homedir(), '.codex'),
+    codexHome: doctorCodexHome,
     hookDefinitionsPath: pluginRoot ? join(pluginRoot.root, 'hooks', 'codex-hooks.json') : undefined,
     launcherPath: resolveLauncherBinaryPath(currentLauncherHostEnvironment()),
   });
   if (codexHooks) checks.push(codexHooks);
+
+  // 3c-3. An agent's plugin copy can be older than the install. Compare with the install, not with the npx package
+  // running doctor, which can be newer.
+  checks.push(...agentPluginCopyChecks({ codexHome: doctorCodexHome, installedVersion: pluginRoot?.version ?? null }));
 
   // Settings are read once for the remaining rows; readOnly keeps doctor from
   // seeding or migrating the file.
