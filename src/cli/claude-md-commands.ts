@@ -291,20 +291,28 @@ function findObservationsByFolders(
 }
 
 /**
- * Stream one project's observations newest first across both epoch units.
+ * Stream one project's observations, its own and those merged into it from a
+ * worktree, newest first across both epoch units.
  * Each prepared statement walks one indexed range (`>= MILLIS_EPOCH_FLOOR` or
  * `< MILLIS_EPOCH_FLOOR`) in `created_at_epoch DESC, id DESC` order; merging
- * the two heads by normalized time yields the true newest-first order while
- * still stopping as soon as the folder pages are full. Both statements are
+ * the heads by normalized time yields the true newest-first order while
+ * still stopping as soon as the folder pages are full. All statements are
  * finalized when the generator finishes, including on an early break.
  */
 function* mergeObservationsNewestFirst(db: Database, project: string): Generator<ObservationRow> {
-  const statements = [`>= ${MILLIS_EPOCH_FLOOR}`, `< ${MILLIS_EPOCH_FLOOR}`].map(range => db.prepare(`
+  // Merged rows get their own statements: one `project = ? OR merged_into_project = ?`
+  // query cannot walk either index in order, so it would sort the whole project.
+  const scopes = [
+    'o.project COLLATE NOCASE = ?1',
+    'o.merged_into_project COLLATE NOCASE = ?1 AND o.project COLLATE NOCASE <> ?1',
+  ];
+  const ranges = [`>= ${MILLIS_EPOCH_FLOOR}`, `< ${MILLIS_EPOCH_FLOOR}`];
+  const statements = scopes.flatMap(scope => ranges.map(range => db.prepare(`
     SELECT o.*
     FROM observations o
-    WHERE o.project COLLATE NOCASE = ? AND o.created_at_epoch ${range}
+    WHERE ${scope} AND o.created_at_epoch ${range}
     ORDER BY o.created_at_epoch DESC, o.id DESC
-  `));
+  `)));
   try {
     const streams = statements.map(statement => (streamRows(statement, project) as Iterable<ObservationRow>)[Symbol.iterator]());
     const heads = streams.map(stream => stream.next());
