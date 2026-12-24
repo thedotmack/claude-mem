@@ -22,13 +22,15 @@ afterEach(async () => {
   Bun.gc(true); // Finalize fixture statements before unlinking SQLite files on Windows.
   dirs.splice(0).forEach(d => rmSync(d, { recursive: true, force: true }));
 });
+// A real millisecond instant: values below 10^12 are read as legacy epoch seconds.
+const CREATED_AT_MS = 1_735_689_600_000;
 function fixture() {
   const dir = mkdtempSync(join(tmpdir(), 'cm-deep-process-')); dirs.push(dir);
   const dbPath = join(dir, 'memory.db');
   const store = new SessionStore(dbPath); stores.push(store);
   const write = (id: string, project = 'one', response = 'unique_marker 中文🧪', source = 'claude-code') => store.upsertToolUse({
     toolUseId: id, contentSessionId: 'session', project, toolName: 'Read', toolInput: '{}', toolResponse: response,
-    createdAtEpoch: 1000, platformSource: source as any });
+    createdAtEpoch: CREATED_AT_MS, platformSource: source as any });
   const client = (deadlineMs = 1000, program?: () => Promise<string>, spawnFn?: typeof spawn) => {
     const c = new DeepSearchClient(dbPath, { deadlineMs, program, spawn: spawnFn }); clients.push(c); return c;
   };
@@ -87,7 +89,7 @@ describe('real deep search process', () => {
     configureToolUseIndex(f.store.db, true);
     const before = f.store.db.query('SELECT total_changes() AS n').get();
     const c = f.client();
-    const result = await c.search('unique_marker', { projects: ['one'], platformSource: 'claude-code', dateRange: { start: 0, end: 2000 } });
+    const result = await c.search('unique_marker', { projects: ['one'], platformSource: 'claude-code', dateRange: { start: CREATED_AT_MS - 1000, end: CREATED_AT_MS + 1000 } });
     expect(result.deep).toEqual({ status: 'ok', complete: true, count: 1, hasMore: false });
     expect(result.toolUses[0].id).toBe(id!);
     expect((await c.search('中文', { projects: ['one'] })).toolUses[0].snippet).toContain('中文');
