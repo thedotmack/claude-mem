@@ -171,7 +171,7 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   grafana_token: (t) => t.includes('glsa_') || t.includes('glc_'),
   postman_key: (t) => t.includes('PMAK-'),
   pulumi_token: (t) => t.includes('pul-'),
-  doppler_token: (t) => t.includes('dp.pt.'),
+  doppler_token: (t) => t.includes('dp.'),
   heroku_key: (t) => t.includes('HRKU-AA'),
   atlassian_token: (t) => t.includes('ATATT3'),
   slack_webhook: (t) => PREFILTER_SLACK_WEBHOOK.test(t),
@@ -324,11 +324,12 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   { name: 'grafana_token',   regex: /\b(?:glsa_[A-Za-z0-9]{32}_[A-Fa-f0-9]{8}(?!\w)|glc_[A-Za-z0-9+\/]{32,400}={0,2}(?![\w+\/=]))/g },
   { name: 'postman_key',     regex: /\bPMAK-[a-f0-9]{24}-[a-f0-9]{34}(?!\w)/g },
   // Pulumi access tokens (`pul-` + 40 hex), which PULUMI_ACCESS_TOKEN lines,
-  // `pulumi login` output and CI configs print. Doppler personal tokens
-  // (`dp.pt.` + 43 alphanumerics), which DOPPLER_TOKEN lines and
-  // `doppler configure` dumps print.
+  // `pulumi login` output and CI configs print. Doppler tokens, which
+  // DOPPLER_TOKEN lines and `doppler configure` dumps print, in the formats
+  // https://docs.doppler.com/reference/auth-token-formats lists; a service
+  // token (`dp.st.`) can name its config before the body.
   { name: 'pulumi_token',    regex: /\bpul-[a-f0-9]{40}(?!\w)/g },
-  { name: 'doppler_token',   regex: /\bdp\.pt\.[A-Za-z0-9]{43}(?!\w)/g },
+  { name: 'doppler_token',   regex: /\bdp\.(?:(?:pt|ct|sa|said|scim|audit)\.|st\.(?:[a-z0-9_-]{2,35}\.)?)[A-Za-z0-9]{40,44}(?!\w)/g },
   // Heroku API keys in the current format (`HRKU-AA` + 58 characters), which
   // HEROKU_API_KEY lines, `heroku auth:token` output and ~/.netrc dumps print.
   // Atlassian API tokens (`ATATT3` + 186 characters), which JIRA_API_TOKEN /

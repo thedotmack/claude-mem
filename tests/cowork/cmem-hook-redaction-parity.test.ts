@@ -66,7 +66,7 @@ const SAMPLES: Record<string, Sample[]> = {
   grafana_token: [{ text: 'glsa_' + rep('G', 32) + '_' + rep('a', 8) }, { text: 'glc_' + rep('Q', 40) + '==' }],
   postman_key: [{ text: 'PMAK-' + rep('b', 24) + '-' + rep('c', 34) }],
   pulumi_token: [{ text: 'pul-' + rep('d', 40) }],
-  doppler_token: [{ text: 'dp.pt.' + rep('D', 43) }],
+  doppler_token: [{ text: 'dp.pt.' + rep('D', 43) }, { text: 'dp.st.dev.' + rep('E', 43) }],
   heroku_key: [{ text: 'HRKU-AA' + rep('h', 58) }],
   atlassian_token: [{ text: 'ATATT3' + rep('A', 186) }],
   slack_webhook: [{ text: 'https://hooks.slack.com/services/T0000000/B0000000/' + rep('K', 24), secret: rep('K', 24) }],
