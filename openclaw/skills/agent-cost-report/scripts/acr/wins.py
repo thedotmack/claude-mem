@@ -170,8 +170,10 @@ def gh_merged_prs(repo, s_ms, e_ms, run=subprocess.run):
 
 def gh_list_candidates(repos, s_ms, e_ms, lister=gh_merged_prs):
     """Candidates from the merged-PR list per repo plus a per-repo status for the report."""
-    cands = []; status = {}
+    cands = []; status = {}; seen = set()
     for repo in repos:
+        if repo.casefold() in seen: continue
+        seen.add(repo.casefold())
         rows, st = lister(repo, s_ms, e_ms)
         status[repo] = dict(status=st, found=len(rows) if st == "ok" else None)
         for x in rows:
@@ -260,9 +262,11 @@ def build(files, s_ms, e_ms, ship_obs, sessions_by_cs, rows_by_cs, ratio, days, 
     for c in cands:
         key = _key(c, dropped)
         if key is None: continue
-        w = merged.get(key)
+        # GitHub repository names ignore case. Keep the first spelling for display.
+        identity = key.casefold() if c["kind"] == "pr" and c.get("repo") else key
+        w = merged.get(identity)
         if w is None:
-            w = merged[key] = dict(win_id=None, kind=c["kind"], key=key, title=c.get("title") or key, url=None, ts_ms=c["ts_ms"],
+            w = merged[identity] = dict(win_id=None, kind=c["kind"], key=key, title=c.get("title") or key, url=None, ts_ms=c["ts_ms"],
                                    project=c.get("project"), repo=c.get("repo"), number=c.get("number"), evidence_ids=[], sessions=[],
                                    sources=[], confirmed=False, linked_sessions=[], gh_listed=False)
         for eid in c.get("evidence_ids", []):
@@ -274,7 +278,8 @@ def build(files, s_ms, e_ms, ship_obs, sessions_by_cs, rows_by_cs, ratio, days, 
             w["gh_listed"] = True; w["confirmed"] = True; w["ts_ms"] = c["ts_ms"]; w["url"] = w["url"] or c.get("url"); w["title"] = c.get("title") or w["title"]
         elif c["ts_ms"] and (w["ts_ms"] is None or c["ts_ms"] < w["ts_ms"]): w["ts_ms"] = c["ts_ms"]
     items = []
-    for key, w in merged.items():
+    for w in merged.values():
+        key = w["key"]
         if w["kind"] == "pr" and use_gh and gh and w.get("repo") and w.get("number") and not (w["gh_listed"] and w["sources"] == [GH_SOURCE]):   # listed-only wins need no second call
             info = gh(w["number"], w["repo"])
             if info is not None:
