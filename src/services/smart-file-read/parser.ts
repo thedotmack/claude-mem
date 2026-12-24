@@ -450,6 +450,7 @@ ${C_NESTED_TYPEDEFS_QUERY}
   zig: `
 (function_declaration name: (identifier) @name body: (_)? @signature_body) @func @native_signature
 (variable_declaration (identifier) @name [(struct_declaration) (enum_declaration) (union_declaration) (opaque_declaration)]) @cls
+(variable_declaration (identifier) @name (error_set_declaration)) @enm
 (test_declaration (string) @name (block) @signature_body) @func @native_signature
 (test_declaration (identifier) @name (block) @signature_body) @doctest @native_signature
 (test_declaration . (block) @signature_body) @func @native_signature
