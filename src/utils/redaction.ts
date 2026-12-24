@@ -175,6 +175,7 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   nvidia_nim_key: (t) => t.includes('nvapi-'),
   runcrate_key: (t) => t.includes('rc_live_'),
   cloudflare_token: (t) => t.includes('cfk_') || t.includes('cfut_') || t.includes('cfat_'),
+  tailscale_key: (t) => t.includes('tskey-'),
   groq_key: (t) => t.includes('gsk_'),
   xai_key: (t) => t.includes('xai-'),
   perplexity_key: (t) => t.includes('pplx-'),
@@ -327,6 +328,11 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // (https://developers.cloudflare.com/fundamentals/api/get-started/token-formats/),
   // which CLOUDFLARE_API_TOKEN lines and `curl` commands print.
   { name: 'cloudflare_token', regex: /\bcf(?:k|ut|at)_[A-Za-z0-9_-]{40,}(?!\w)/g },
+  // Tailscale keys: the type, an id and the secret, as in
+  // `tskey-auth-<id>-<secret>`
+  // (https://tailscale.com/docs/reference/key-prefixes), which `tailscale up
+  // --auth-key=…` commands, TS_AUTHKEY lines and Compose files print.
+  { name: 'tailscale_key', regex: /\btskey-[a-z]+-[A-Za-z0-9]{6,}-[A-Za-z0-9]{16,}(?!\w)/g },
   // Groq API keys (`gsk_` + 52 alphanumerics) and xAI API keys (`xai-` + 80
   // chars): LLM provider keys that `.env` files, `export GROQ_API_KEY=…` /
   // `XAI_API_KEY=…` lines and `curl -H "Authorization: Bearer …"` commands
