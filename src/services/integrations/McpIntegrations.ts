@@ -277,7 +277,11 @@ export function uninstallWarpMcpIntegration(): number {
  * relative value of either variable (crates/goose/src/config/paths.rs).
  */
 export function getGooseConfigPath(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): string {
-  const { isAbsolute, join } = platform === 'win32' ? path.win32 : path.posix;
+  const { join } = platform === 'win32' ? path.win32 : path.posix;
+  // Rust's Path::is_absolute, which Goose uses, needs a drive or UNC prefix on Windows; Node also accepts a bare `\goose`.
+  const isAbsolute = platform === 'win32'
+    ? (value: string) => /^(?:[a-z]:[\\/]|[\\/]{2})/i.test(value)
+    : path.posix.isAbsolute;
   if (env.GOOSE_PATH_ROOT && isAbsolute(env.GOOSE_PATH_ROOT)) {
     return join(env.GOOSE_PATH_ROOT, 'config', 'config.yaml');
   }
