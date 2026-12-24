@@ -3,6 +3,8 @@ import json
 import os
 import platform
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -47,6 +49,18 @@ class Collector(unittest.TestCase):
         self.assertEqual(len(claude), 4)
         self.assertEqual(doc["collector"]["dedup_dropped"], 1)
         self.assertEqual(sum(1 for r in claude if r["input"] == 10), 1)
+
+    def test_default_folders_follow_the_config_variables(self):
+        with tempfile.TemporaryDirectory() as root:
+            home = shutil.copytree(self.tmp, os.path.join(root, "config [1]"))
+            env = dict(os.environ, CLAUDE_CONFIG_DIR=home, CODEX_HOME=os.path.join(home, "codex"))
+            code = "from acr import transcripts as t; import json; print(json.dumps([r for s in ('sess-bbbb', 'rollout-codex-1.jsonl') for r in t.collect(session=s)['rows']]))"
+            out = subprocess.run([sys.executable, "-c", code], cwd=_paths.SCRIPTS, env=env, capture_output=True, encoding="utf-8", check=True).stdout
+        expected = [r for s in ("sess-bbbb", "rollout-codex-1.jsonl") for r in self.collect(window=None, session=s)["rows"]]
+        self.assertEqual({r["src"] for r in expected}, {"claude-code", "codex"})
+        rows = json.loads(out)
+        for r in rows: r["file"] = r["file"].replace(home, self.tmp)
+        self.assertEqual(rows, expected)
 
     def test_distinct_assistant_events_without_api_ids(self):
         with tempfile.TemporaryDirectory() as root:
