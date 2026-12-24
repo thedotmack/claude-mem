@@ -463,6 +463,26 @@ describe('export_owner_prompts.py', () => {
       rmSync(home, { recursive: true, force: true });
     }
   });
+
+  it('reads Codex sessions from CODEX_HOME', () => {
+    const home = mkdtempSync(join(tmpdir(), 'export-owner-home-'));
+    try {
+      const sessionDir = join(home, 'custom-codex', 'sessions', '2026', '10', '01');
+      mkdirSync(sessionDir, { recursive: true });
+      writeFileSync(join(sessionDir, 'rollout-a.jsonl'), [
+        JSON.stringify({ type: 'session_meta', payload: { id: 'session-a', source: 'cli', cwd: '/repo' } }),
+        JSON.stringify({ type: 'response_item', timestamp: new Date().toISOString(), payload: { type: 'message', role: 'user', id: 'first', content: [{ type: 'input_text', text: 'codex home prompt' }] } }),
+      ].join('\n') + '\n');
+      const out = join(home, 'out');
+      const result = spawnPython([join(SKILLS, 'owner-goals', 'scripts', 'export_owner_prompts.py'), '--out', out, '--days', '1'], {
+        env: { HOME: home, USERPROFILE: home, CODEX_HOME: join(home, 'custom-codex') },
+      });
+      expect(result.stderr.toString()).toBe('');
+      expect(readFileSync(join(out, 'owner-prompts.md'), 'utf8')).toContain('codex home prompt');
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
 });
 
 // Local API token mode (#5141): the worker refuses save_goals.py's requests without the token.
