@@ -218,6 +218,7 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   linear_key: (t) => t.includes('lin_api_'),
   notion_token: (t) => t.includes('ntn_') || t.includes('secret_'),
   sendgrid_key: (t) => t.includes('SG.'),
+  brevo_key: (t) => t.includes('sib-'),
   digitalocean_token: (t) => t.includes('_v1_'),
   shopify_token: (t) => t.includes('shp') && t.includes('_'),
   pypi_token: (t) => t.includes('pypi-AgE'),
@@ -353,6 +354,10 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // `secret_` words and short look-alikes out.
   { name: 'linear_key',      regex: /\blin_api_[A-Za-z0-9]{40}(?!\w)/g },
   { name: 'notion_token',    regex: /\b(?:ntn_[A-Za-z0-9]{46}|secret_[A-Za-z0-9]{43})(?!\w)/g },
+  // Brevo (formerly Sendinblue) API keys (`xkeysib-`) and SMTP keys
+  // (`xsmtpsib-`), both + 64 hex + `-` + 16 alphanumerics, which BREVO_API_KEY
+  // lines, mailer configs and `curl -H 'api-key: …'` commands print.
+  { name: 'brevo_key',       regex: /\bx(?:key|smtp)sib-[a-f0-9]{64}-[A-Za-z0-9]{16}(?!\w)/g },
   // SendGrid API keys (`SG.` + 22 + `.` + 43 base64url chars), DigitalOcean
   // personal access, OAuth and refresh tokens (`dop_v1_`/`doo_v1_`/`dor_v1_` +
   // 64 hex) and Shopify Admin API, app and shared-secret tokens (`shpat_`,

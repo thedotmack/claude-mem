@@ -326,6 +326,7 @@ const SECRET_PATTERNS = [
   /(?<=\\[nrt]|\b)lin_api_[A-Za-z0-9]{40}(?!\w)/g,                              // Linear API keys
   /(?<=\\[nrt]|\b)(?:ntn_[A-Za-z0-9]{46}|secret_[A-Za-z0-9]{43})(?!\w)/g,       // Notion integration tokens
   /(?<=\\[nrt]|\b)SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}(?![\w-])/g,          // SendGrid API keys
+  /(?<=\\[nrt]|\b)x(?:key|smtp)sib-[a-f0-9]{64}-[A-Za-z0-9]{16}(?!\w)/g,        // Brevo API and SMTP keys
   /(?<=\\[nrt]|\b)do[opr]_v1_[a-f0-9]{64}\b/g,                                  // DigitalOcean access/OAuth/refresh tokens
   /(?<=\\[nrt]|\b)shp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}\b/g,                       // Shopify admin/app/shared-secret tokens
   /(?<=\\[nrt]|\b)pypi-AgE[A-Za-z0-9_-]{50,}(?!\w)/g,                           // PyPI API tokens

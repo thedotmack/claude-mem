@@ -63,6 +63,7 @@ const SAMPLES: Record<string, Sample[]> = {
   linear_key: [{ text: 'lin_api_' + rep('l', 40) }],
   notion_token: [{ text: 'ntn_' + rep('T', 46) }],
   sendgrid_key: [{ text: 'SG.' + rep('x', 22) + '.' + rep('z', 43) }],
+  brevo_key: [{ text: 'xkeysib-' + rep('e', 64) + '-' + rep('V', 16) }],
   digitalocean_token: [{ text: 'dop_v1_' + rep('d', 64) }],
   shopify_token: [{ text: 'shpat_' + rep('f', 32) }],
   pypi_token: [{ text: 'pypi-AgE' + rep('p', 50) }],
