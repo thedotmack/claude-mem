@@ -2084,8 +2084,26 @@ export function matchScore(text: string, queryParts: string[]): number {
   return score;
 }
 
+/**
+ * A function declared inside another one is its sibling in the outline. Move it
+ * last, so a lookup finds the member or top-level function of its name first.
+ */
+function moveLocalFunctionsLast(symbols: CodeSymbol[], ranges: Map<CodeSymbol, RawCapture>): void {
+  const locals = new Set<CodeSymbol>();
+  let enclosing: RawCapture | undefined;
+  for (const sym of [...symbols].sort((a, b) => a.lineStart - b.lineStart)) {
+    if (sym.children) moveLocalFunctionsLast(sym.children, ranges);
+    if (sym.kind !== "function" && sym.kind !== "method") continue;
+    const range = ranges.get(sym)!;
+    if (enclosing && rangeContains(enclosing, range)) locals.add(sym);
+    else enclosing = range;
+  }
+  if (locals.size) symbols.splice(0, symbols.length, ...symbols.filter(sym => !locals.has(sym)), ...locals);
+}
+
 export function unfoldSymbol(content: string, filePath: string, symbolName: string): string | null {
   const { file, ranges } = parseFileWithRanges(content, filePath);
+  moveLocalFunctionsLast(file.symbols, ranges);
 
   const findSymbol = (symbols: CodeSymbol[], qualified: boolean, parent?: string, shortAlias = false): CodeSymbol | null => {
     for (const sym of symbols) {
