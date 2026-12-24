@@ -615,6 +615,10 @@ export async function runUninstallCommand(): Promise<void> {
       const { uninstallWarpMcpIntegration } = await import('../../services/integrations/McpIntegrations.js');
       return uninstallWarpMcpIntegration();
     }},
+    { label: 'Roo Code MCP server', fn: async () => {
+      const { uninstallRooCodeMcpIntegration } = await import('../../services/integrations/McpIntegrations.js');
+      return uninstallRooCodeMcpIntegration();
+    }},
     { label: 'Zed MCP server', fn: async () => {
       const { uninstallZedMcpIntegration } = await import('../../services/integrations/McpIntegrations.js');
       return uninstallZedMcpIntegration();

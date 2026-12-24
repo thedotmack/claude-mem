@@ -6,7 +6,7 @@ import { logger } from '../../utils/logger.js';
 import { getMcpServerAbsolutePath, getNodeAbsolutePath } from './install-paths.js';
 import { readJsonSafe } from '../../utils/json-utils.js';
 import { parseJsonWithBom, parseJsonc, stripUtf8Bom, writeJsonFileAtomic, writeTextFileAtomic } from '../../shared/atomic-json.js';
-import { injectContextIntoMarkdownFile } from '../../utils/context-injection.js';
+import { injectContextIntoMarkdownFile, removeContextFromMarkdownFile } from '../../utils/context-injection.js';
 
 export const PLACEHOLDER_CONTEXT = `# claude-mem: Cross-Session Memory
 
@@ -157,6 +157,30 @@ const ROO_CODE_CONFIG: McpInstallerConfig = {
   configKey: 'mcpServers',
   contextPath: path.join(process.cwd(), '.roo', 'rules', 'claude-mem-context.md'),
 };
+
+/**
+ * Remove claude-mem's MCP server and rules from the `.roo` folder of the current
+ * project, where the installer writes them. Returns 0 when either was removed.
+ */
+export function uninstallRooCodeMcpIntegration(): number {
+  const { configPath, contextPath } = ROO_CODE_CONFIG;
+  let registered = false;
+  let contextRemoved = false;
+  try {
+    const config = readJsonSafe<Record<string, any>>(configPath, {});
+    registered = Boolean(config.mcpServers?.['claude-mem']);
+    if (registered) {
+      delete config.mcpServers['claude-mem'];
+      writeJsonFileAtomic(configPath, config);
+      console.log(`  Removed claude-mem from the Roo Code MCP servers in: ${configPath}`);
+    }
+  } finally {
+    // A config that can't be edited still throws, after the project's file is cleaned.
+    contextRemoved = removeContextFromMarkdownFile(contextPath!);
+    if (contextRemoved) console.log(`  Removed the claude-mem section from: ${contextPath}`);
+  }
+  return registered || contextRemoved ? 0 : 1;
+}
 
 const AIR_CONFIG: McpInstallerConfig = {
   ideId: 'jetbrains-air',
