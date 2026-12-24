@@ -66,6 +66,7 @@ Some commands print a credential with no key name next to it, so no pattern can 
 | `vault_token` | `hvs.…` HashiCorp Vault service tokens (90-120 trailing chars) and `hvb.…` batch tokens (138-300 trailing chars) |
 | `nvidia_nim_key` | `nvapi-…` NVIDIA NIM keys from build.nvidia.com (≥32 trailing chars) |
 | `runcrate_key` | `rc_live_…` Runcrate keys (≥24 trailing chars) |
+| `cloudflare_token` | `cfk_…`, `cfut_…` and `cfat_…` Cloudflare global API keys, user API tokens and account API tokens (40 chars plus a checksum). Older keys and tokens have no prefix, so only the generic patterns catch them |
 | `groq_key` | `gsk_…` Groq API keys (52 trailing alphanumerics) |
 | `xai_key` | `xai-…` xAI API keys (80 trailing chars) |
 | `perplexity_key` | `pplx-…` Perplexity API keys (48 trailing alphanumerics) |

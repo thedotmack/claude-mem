@@ -162,6 +162,7 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   vault_token: (t) => t.includes('hvs.') || t.includes('hvb.'),
   nvidia_nim_key: (t) => t.includes('nvapi-'),
   runcrate_key: (t) => t.includes('rc_live_'),
+  cloudflare_token: (t) => t.includes('cfk_') || t.includes('cfut_') || t.includes('cfat_'),
   groq_key: (t) => t.includes('gsk_'),
   xai_key: (t) => t.includes('xai-'),
   perplexity_key: (t) => t.includes('pplx-'),
@@ -293,6 +294,11 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // verbatim. 32+ trailing chars keeps short placeholders out.
   { name: 'nvidia_nim_key',  regex: /\bnvapi-[A-Za-z0-9_-]{32,}(?!\w)/g },
   { name: 'runcrate_key',    regex: /\brc_live_[A-Za-z0-9_-]{24,}(?!\w)/g },
+  // Cloudflare global API keys (`cfk_`), user API tokens (`cfut_`) and account
+  // API tokens (`cfat_`): 40 characters plus a checksum
+  // (https://developers.cloudflare.com/fundamentals/api/get-started/token-formats/),
+  // which CLOUDFLARE_API_TOKEN lines and `curl` commands print.
+  { name: 'cloudflare_token', regex: /\bcf(?:k|ut|at)_[A-Za-z0-9_-]{40,}(?!\w)/g },
   // Groq API keys (`gsk_` + 52 alphanumerics) and xAI API keys (`xai-` + 80
   // chars): LLM provider keys that `.env` files, `export GROQ_API_KEY=…` /
   // `XAI_API_KEY=…` lines and `curl -H "Authorization: Bearer …"` commands
