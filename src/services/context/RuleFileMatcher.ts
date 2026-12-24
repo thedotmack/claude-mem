@@ -48,6 +48,16 @@ const group = String.raw`\(${routeName}\)(?=[/\\])`;
 const param = String.raw`\[(?:\[${routeName}\]|${routeName})\](?=[/\\]|\.[\p{L}\p{N}_])`;
 const promptTokens = new RegExp(`${quotedPath.source}|(?:${pathChar.source}|${group}|${param})+`, 'gu');
 
+// `**src/a.ts**` and `*src/a.ts*` are Markdown emphasis, and so is one end of a
+// bold sentence (`**Change src/a.ts** please`). Other asterisks belong to a glob.
+function dropEmphasis(word: string): string {
+  const paired = /^(\*+)([^*].*[^*/\\])\1$/u.exec(word);
+  const inner = paired && (paired[1].length > 1 || !/^(?:[/\\]|\.[^./\\])/.test(paired[2]))
+    ? paired[2]
+    : word.replace(/^\*{2,}(?=[^*/\\])/, '').replace(/(?<=[^*/\\])\*{2,}$/, '');
+  return inner === word ? word : inner.replace(/[.!?…:]+$/, '');
+}
+
 // Tool paths take precedence over stale examples in the prompt. In their
 // absence accept quoted paths, inline code, and ordinary path-like words. No
 // count or length limit: the worker's JSON body limit bounds the input, and a
@@ -86,8 +96,7 @@ export function ruleFiles(prompt: string, options: RuleFileContext): string[] {
       if (quoted) { addQuoted(quoted); continue; }
       let end = match[0].length;
       while (end > 0 && '.!?…:'.includes(match[0][end - 1])) end--;
-      // Markdown emphasis around the path or the sentence: `**src/a.ts**`, `**src/a.ts:**`. Globs keep their asterisks.
-      const word = match[0].slice(0, end).replace(/(?<=[^*/.\\]):?\*+$/, '').replace(/^(?:@|\*+(?=[^*/.\\]))/, '');
+      const word = dropEmphasis(match[0].slice(0, end)).replace(/^@/, '');
       if (!/[.\/\\]/.test(word)) continue;
       add(word);
       // e.g. “修改src/ui/card.ts并测试” without spaces around the path.

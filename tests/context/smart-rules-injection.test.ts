@@ -289,8 +289,15 @@ describe('checkout and file selection', () => {
     for (const prompt of [
       'Change **src/ui/card.tsx** please', 'edit *src/ui/card.tsx*', '**Change src/ui/card.tsx** please',
       '- **src/ui/card.tsx**: rename it', '- **src/ui/card.tsx:** rename it', '**src/ui/card.tsx:12**',
+      '**./src/ui/card.tsx**', '*./src/ui/card.tsx*', '**@src/ui/card.tsx**', '**src/ui/card.tsx is broken**',
+      `**${options.repoRoot}/src/ui/card.tsx**`, '**Change src/ui/card.tsx.**',
     ]) expect(ids(prompt), prompt).toEqual(['ui']);
-    expect(ruleFiles('search src/ui/*, src/**/*.ts and **/card.tsx', options)).toEqual(['src/ui/*', 'src/**/*.ts', '**/card.tsx']);
+    expect(ruleFiles('fix **.github/ci.yml**', options)).toEqual(['.github/ci.yml']);
+  });
+
+  it('keeps the asterisks of a glob typed in the prompt', () => {
+    const globs = ['src/ui/*', 'src/**/*.ts', '**/card.tsx', '**/ui/**', 'src/ui/card*', 'src/ui/card.tsx*', '*card.tsx', '*.test*'];
+    expect(ruleFiles(`search ${globs.join(' ')}`, options)).toEqual(globs);
   });
 
   it('drops a line range or a GitHub line anchor after the path', () => {
