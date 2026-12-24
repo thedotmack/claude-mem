@@ -1341,4 +1341,5 @@ export const myworkKo: Record<string, string> = {
   'Start sessions in {folder} with the team brief': '{folder}의 세션을 팀 브리핑으로 시작',
   'CLAUDE.md files': 'CLAUDE.md 파일',
   'Keep CLAUDE.md files of recent work in {folder}': '{folder}에 최근 작업의 CLAUDE.md 파일 유지',
+  'Runtime Fix Receipts': '런타임 수정 영수증',
 };

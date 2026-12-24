@@ -1331,4 +1331,5 @@ export const myworkPtBr: Record<string, string> = {
   "Start sessions in {folder} with the team brief": "Começar as sessões em {folder} com o resumo da equipe",
   "CLAUDE.md files": "Arquivos CLAUDE.md",
   "Keep CLAUDE.md files of recent work in {folder}": "Manter arquivos CLAUDE.md do trabalho recente em {folder}",
+  "Runtime Fix Receipts": "Comprovantes de correção em execução",
 };

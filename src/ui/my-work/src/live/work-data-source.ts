@@ -5,7 +5,7 @@ import type { Agent, CurrentPeriod, Device, FocusArea, FocusAsk, FocusChange, Pa
 import type { OwnerRule, RuleChange, RulesFile, RulesLearning, RuleScope } from '../data-rules.ts'
 import type { ConnectionStatus } from './connection-status.ts'
 import type { ReviewResult, SaveReceipt } from './review-response.ts'
-import type { WorkViewRefreshState } from './work-view-api-types.ts'
+import type { FixReceipt, WorkViewRefreshState } from './work-view-api-types.ts'
 import type {
   ContinuablePlatform, ConversationContinuation, ConversationContinuationNotice, ConversationContinuationTarget, ConversationOpenedInApp, ConversationSend,
 } from '../../../../shared/conversation-continuation.ts'
@@ -57,6 +57,8 @@ export interface WorkModel {
   sharedState?: import('./work-view-api-types.ts').WorkViewSharedState
   /** The live feed's health (getConnectionStatus). Only SSE messages renew "live"; an HTTP read never does. */
   connection: ConnectionStatus
+  /** Verified runtime fix receipts from the opt-in Pinpoint bridge, newest first. */
+  fixReceipts?: FixReceipt[]
 }
 
 /** What the automatic refresh is doing. `finishedAt` is display text. */

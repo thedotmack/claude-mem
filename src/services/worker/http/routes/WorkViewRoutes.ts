@@ -2,7 +2,7 @@ import { safeReviewBucketPath } from '../../../work-view/automatic-deliverable-r
 import type express from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, extname, join } from 'node:path';
 import { z } from 'zod';
@@ -43,6 +43,8 @@ import { cmemProOrigin } from '../../../../shared/cmem-gateway.js';
 import { isOpenRouterApiUrl } from '../../../../shared/openrouter-base-url.js';
 import { FOCUS_CHANGED_MESSAGE, focusChangeVersion } from '../../../../shared/focus-change-version.js';
 import { REFRESH_START_REFUSAL } from '../../../../shared/work-view-refresh-reasons.js';
+import { isPinpointBridgeEnabled } from '../../../integrations/pinpoint-bridge.js';
+import { parseFixReceiptFromObservationRow, type FixReceipt, type ObservationReceiptRow } from '../../../../shared/fix-receipt.js';
 import { runAgentTask } from '../../../agent-runner/run.js';
 import { ledgerSignature, readLedger } from '../../../work-view/request-groups.mjs';
 import { configuredDecisionClient, configuredJudge, decideSuggestion } from '../../../work-view/request-judge.mjs';
@@ -625,6 +627,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
   private unsubscribeSetupScan: (() => void) | null = null;
   private ledgerDir: string | null;
   private databasePath: string;
+  private fixReceiptsCache: { key: string; receipts: FixReceipt[] } | null = null;
   private setupWorkCache: { signature: string; work: SetupWorkItem[] | null } | null = null;
   private historyImport: HistoryImport | null;
   private unsubscribeHistoryImport: (() => void) | null = null;
@@ -1339,6 +1342,80 @@ export class WorkViewRoutes extends BaseRouteHandler {
     return promise;
   }
 
+  private databaseFileSignature(): string {
+    const parts: string[] = [];
+    for (const suffix of ['', '-wal', '-shm']) {
+      const filePath = `${this.databasePath}${suffix}`;
+      try {
+        const st = statSync(filePath);
+        parts.push(`${st.mtimeMs}:${st.size}`);
+      } catch {
+        parts.push('missing');
+      }
+    }
+    return parts.join('|');
+  }
+
+  private readFixReceipts(limit = 20): FixReceipt[] {
+    let settings: Partial<Record<string, string>> | undefined;
+    try {
+      settings = SettingsDefaultsManager.loadFromFile(this.settingsPath, true, { readOnly: true }) as unknown as Partial<Record<string, string>>;
+    } catch {
+      settings = undefined;
+    }
+    if (!isPinpointBridgeEnabled(process.env, settings)) {
+      this.fixReceiptsCache = null;
+      return [];
+    }
+    if (!this.databasePath || !existsSync(this.databasePath)) {
+      this.fixReceiptsCache = null;
+      return [];
+    }
+
+    // Cache by context generation + SQLite file/WAL/SHM metadata so quiet 1s ticks
+    // never open SQLite or rescan observations when nothing changed.
+    const cacheKey = `${limit}:${currentContextGeneration()}:${this.databaseFileSignature()}`;
+    if (this.fixReceiptsCache?.key === cacheKey) {
+      return this.fixReceiptsCache.receipts;
+    }
+
+    let db: Database | null = null;
+    try {
+      db = new Database(this.databasePath, { readonly: true });
+      const rows = db.query(`
+        SELECT id, project, title, narrative, metadata, created_at_epoch
+        FROM observations
+        WHERE metadata IS NOT NULL
+          AND json_valid(metadata)
+          AND json_extract(metadata, '$.source') = 'pinpoint-bridge'
+          AND (
+            json_type(metadata, '$.pinpointBridge.verified') = 'true'
+            OR (
+              json_type(metadata, '$.pinpointBridge.verified') IS NULL
+              AND json_type(metadata, '$.verified') = 'true'
+            )
+          )
+        ORDER BY created_at_epoch DESC, id DESC
+        LIMIT ?
+      `).all(limit) as ObservationReceiptRow[];
+      const receipts: FixReceipt[] = [];
+      for (const row of rows) {
+        const parsed = parseFixReceiptFromObservationRow(row);
+        if (parsed) receipts.push(parsed);
+      }
+      this.fixReceiptsCache = { key: cacheKey, receipts };
+      return receipts;
+    } catch {
+      return [];
+    } finally {
+      try {
+        db?.close();
+      } catch {
+        // Ignore close error on readonly handle
+      }
+    }
+  }
+
   private async snapshot(maxActivityAgeMs = 0, purpose: WorkViewReadPurpose = 'snapshot'): Promise<WorkViewSnapshot> {
     const read = await this.sourceReader.read(maxActivityAgeMs, this.getLocalDeviceId(), purpose);
     const startedAt = process.hrtime.bigint();
@@ -1380,11 +1457,16 @@ export class WorkViewRoutes extends BaseRouteHandler {
     const reviewRevision = createHash('sha256').update(JSON.stringify(snapshot.humanRequests.map(request => [request.id, request.contentFingerprint, request.review]))).digest('hex').slice(0, 16);
     // Generated wording is display only: it never changes what was reviewed.
     const view = this.humanCopy ? this.humanCopy.observe(snapshot) as WorkViewSnapshot : snapshot;
+    const fixReceipts = this.readFixReceipts();
+    const receiptsDigest = fixReceipts.length > 0
+      ? `:${createHash('sha256').update(fixReceipts.map(r => r.id ?? '').join(',')).digest('hex').slice(0, 8)}`
+      : '';
     const result = { ...view,
+      ...(fixReceipts.length > 0 ? { fixReceipts } : {}),
       sharedState: { ...((view.sharedState && typeof view.sharedState === 'object') ? view.sharedState : {}),
         ...(this.getSharedStatus?.() ?? { enabled: false }) },
       ...(this.saveSharedLedgerFile ? { sharedPersistenceVersion: 1 } : {}),
-      rulesFile: this.rulesFileStatus(snapshot), setup: this.setupView(view), revision: `${snapshot.revision}:${reviewRevision}:${this.humanCopy?.revision ?? 0}` };
+      rulesFile: this.rulesFileStatus(snapshot), setup: this.setupView(view), revision: `${snapshot.revision}:${reviewRevision}:${this.humanCopy?.revision ?? 0}${receiptsDigest}` };
     this.lastSnapshotDiagnostic = { purpose, postprocessMs: boundedDurationMs(Number(process.hrtime.bigint() - startedAt) / 1e6) };
     return this.getSyncStatus ? { ...result, sync: this.getSyncStatus() } : result;
   }
