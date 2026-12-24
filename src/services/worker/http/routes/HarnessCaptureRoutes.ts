@@ -5,6 +5,7 @@ import { readHarnessCaptureReceipt } from '../../../sqlite/harness-capture-recei
 import type { SessionManager } from '../../SessionManager.js';
 import type { DatabaseManager } from '../../DatabaseManager.js';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
+import { isForeignBrowserRead, isOwnViewerOrigin } from './SettingsRoutes.js';
 
 const receiptQuery = z.object({
   project: z.string().trim().min(1),
@@ -17,12 +18,17 @@ export class HarnessCaptureRoutes extends BaseRouteHandler {
   constructor(
     private dbManager: DatabaseManager,
     private sessionManager: SessionManager,
+    private publicViewerUrl = '',
   ) {
     super();
   }
 
   setupRoutes(app: Application): void {
     app.get('/api/connections/capture', this.wrapHandler((req, res) => {
+      if (isForeignBrowserRead(req, origin => isOwnViewerOrigin(req, origin, this.publicViewerUrl))) {
+        res.status(403).json({ error: 'Capture receipts are only available to the worker\'s own viewer' });
+        return;
+      }
       const query = receiptQuery.safeParse(req.query);
       if (!query.success) {
         this.badRequest(res, 'Expected project, platformSource and since (epoch milliseconds), and optional contentSessionId');
