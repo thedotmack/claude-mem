@@ -9,6 +9,7 @@ import { HOOK_TIMEOUTS, getTimeout } from '../shared/hook-constants.js';
 import { getDefaultWorkerPort, parseWorkerPortValue } from '../shared/install-port.js';
 import { SettingsDefaultsManager } from '../shared/SettingsDefaultsManager.js';
 import { localApiTokenHeadersFor, normalizeLocalApiToken } from '../shared/local-api-token.js';
+import { bypassProxyForLoopback } from '../shared/loopback-proxy-bypass.js';
 import { isLoopbackHostname, normalizeWorkerBaseUrl } from '../shared/worker-url.js';
 
 const TIMEOUT_MS = 5_000;
@@ -175,6 +176,8 @@ export function startHarnessWorker(): Promise<void> {
 
 /** A bounded client shared by the native Pi extension and DSH plugin. */
 export function createHarnessWorkerClient({ startIfNeeded = true }: { startIfNeeded?: boolean } = {}) {
+  // Pi installs a global fetch dispatcher that sends 127.0.0.1 through HTTP_PROXY too.
+  bypassProxyForLoopback();
   let baseUrl = resolveHarnessWorkerUrl();
   let contextTimeoutMs = resolveHarnessContextTimeoutMs();
   let auth = resolveHarnessAuthHeaders(baseUrl);
