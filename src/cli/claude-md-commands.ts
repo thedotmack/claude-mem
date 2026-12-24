@@ -18,7 +18,7 @@ import { MILLIS_EPOCH_FLOOR } from '../services/telemetry/common.js';
 import { isDirectChild, normalizePath } from '../shared/path-utils.js';
 import { logger } from '../utils/logger.js';
 import { getProjectContext } from '../utils/project-name.js';
-import { replaceTaggedContent } from '../utils/claude-md-utils.js';
+import { getTargetFilename, isContextFilename, replaceTaggedContent } from '../utils/claude-md-utils.js';
 import { findContextBlockRange } from '../utils/context-injection.js';
 import { toBmpSafe } from '../utils/bmp-safe.js';
 import { ensureDirectoryExists, resolveSymlinkWriteTarget } from '../shared/atomic-json.js';
@@ -388,7 +388,7 @@ function writeClaudeMdToFolder(folderPath: string, newContent: string): void {
 
   if (resolvedPath.includes('/.git/') || resolvedPath.includes('\\.git\\') || resolvedPath.endsWith('/.git') || resolvedPath.endsWith('\\.git')) return;
 
-  const claudeMdPath = path.join(folderPath, 'CLAUDE.md');
+  const claudeMdPath = path.join(folderPath, getTargetFilename());
 
   if (!existsSync(folderPath)) {
     throw new Error(`Folder does not exist: ${folderPath}`);
@@ -631,7 +631,7 @@ export async function cleanClaudeMd(dryRun: boolean): Promise<number> {
           if (!ignorePatterns.includes(entry.name)) {
             walkForClaudeMd(fullPath);
           }
-        } else if (entry.name === 'CLAUDE.md') {
+        } else if (isContextFilename(entry.name, false)) {
           try {
             const content = readFileSync(fullPath, 'utf-8');
             if (findContextBlockRange(content)) {
