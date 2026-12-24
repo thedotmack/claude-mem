@@ -48,6 +48,22 @@ class Collector(unittest.TestCase):
         self.assertEqual(doc["collector"]["dedup_dropped"], 1)
         self.assertEqual(sum(1 for r in claude if r["input"] == 10), 1)
 
+    def test_distinct_assistant_events_without_api_ids(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "events.jsonl")
+            with open(path, "w", encoding="utf-8") as fh:
+                for uuid, tokens in [("a", 10), ("b", 20), ("a", 10), (None, 30), (None, 40)]:
+                    event = dict(type="assistant", sessionId="s", timestamp="2026-09-18T16:00:00Z",
+                                 message=dict(usage=dict(input_tokens=tokens)))
+                    if uuid: event["uuid"] = uuid
+                    print(json.dumps(event), file=fh)
+            pattern = os.path.join(root, "**", "*.jsonl")
+            rows, stats = transcripts.collect_claude(None, None, pattern=pattern)
+            self.assertEqual([r["input"] for r in rows], [10, 20, 30, 40])
+            self.assertEqual(stats["dedup_dropped"], 1)
+            sessions, _ = behavior.scan(None, None, pattern=pattern)
+            self.assertEqual(len(sessions["s"]["turns"]), 4)
+
     def test_window_edges_start_included_end_excluded(self):
         doc = self.collect()
         inputs = sorted(r["input"] for r in doc["rows"] if r["src"] == "claude-code")

@@ -57,8 +57,17 @@ def claude_files(s, pattern=CLAUDE_GLOB):
     return files
 
 
+def assistant_key(event, message, path, line_no):
+    """Keep streamed replies together without collapsing unrelated anonymous events."""
+    pair = (message.get("id"), event.get("requestId"))
+    if any(pair): return pair
+    uuid = event.get("uuid")
+    if isinstance(uuid, str) and uuid: return ("event:" + uuid, None)
+    return (f"line:{path}:{line_no}", None)
+
+
 def collect_claude(s, e, session=None, pattern=CLAUDE_GLOB):
-    """Claude Code assistant lines in [s, e) deduped on (message.id, requestId).
+    """Claude Code assistant lines in [s, e) deduped by assistant_key.
 
     s/e: aware datetimes (end exclusive), or None when `session` is given (no period filter,
     plan 1.2). Returns (rows, stats)."""
@@ -69,7 +78,7 @@ def collect_claude(s, e, session=None, pattern=CLAUDE_GLOB):
         proj = _project_dir(f, pattern)
         with open(f, encoding="utf-8", errors="ignore") as fh:
             # copied from parse_transcripts.py:21-38, with the extensions marked (+)
-            for line in fh:
+            for line_no, line in enumerate(fh, 1):
                 if '"usage"' not in line: continue
                 if session is not None and session not in line: continue  # (+) cheap --session prefilter
                 try: d = json.loads(line)
@@ -81,7 +90,7 @@ def collect_claude(s, e, session=None, pattern=CLAUDE_GLOB):
                 if session is not None and sid != session: continue  # (+) --session filter
                 t = ts(d["timestamp"])
                 if s is not None and not (s <= t < e): continue
-                key = (m.get("id"), d.get("requestId"))
+                key = assistant_key(d, m, f, line_no)
                 if key in seen: dropped += 1; continue
                 seen.add(key)
                 cc = u.get("cache_creation") or {}
