@@ -214,7 +214,8 @@ class Detectors(Base):
         for command in ("git revert abc", "cd '/w/p' && git revert abc", "git fetch; git revert abc", "gh pr create --title 'Revert abc'",
                         "bash -c 'git revert abc'", "bash -lc 'cd /w/p\ngit revert abc'"):
             self.assertTrue(patterns.is_revert(command), command)
-        for command in ("grep -rnE '(git revert)' docs", "grep -c '(git revert)' notes", "echo never git revert"):
+        for command in ("grep -rnE '(git revert)' docs", "grep -c '(git revert)' notes",
+                        """bash -c "grep -E '(git revert)' docs\"""", r'''bash -c "grep -E \"(git revert)\" docs"''', "echo bash -c 'git revert abc'", "echo never git revert"):
             self.assertFalse(patterns.is_revert(command), command)
 
     def test_claimed_skill_without_skill_call_is_p6(self):
