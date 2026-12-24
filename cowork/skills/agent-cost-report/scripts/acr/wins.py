@@ -26,8 +26,8 @@ KEYS = ("gh pr merge", "npm publish", "gh release create", "git push")
 # a command is split into segments on ; & | and newlines (heredoc bodies dropped); the verb must start the segment
 # outside quotes; a quote that never closes is an ordinary character
 SEGMENT = re.compile(r"""(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^;&|\n])+""")
-# a shell comment (group 1 keeps the quoted text and escapes that a # may sit in)
-COMMENT = re.compile(r"""("(?:\\.|[^"\\])*"|'[^']*'|\\.)|(?:^|(?<=[\s;&|(]))#[^\n]*""")
+# a shell comment (the groups keep what is not one: quoted text and escapes that a # may sit in, and the character before it)
+COMMENT = re.compile(r"""("(?:\\.|[^"\\])*"|'[^']*'|\\.)|(^|[\s;&|(])#[^\n]*""")
 MERGE_CMD = re.compile(r"^gh\s+pr\s+merge\b(?P<rest>.*)", re.S)
 PUBLISH_CMD = re.compile(r"^npm\s+publish\b")
 RELEASE_CMD = re.compile(r"^gh\s+release\s+create\b(?P<rest>.*)", re.S)
@@ -56,9 +56,9 @@ def _arguments(rest, value_opts):
     try: words = iter(shlex.split(rest))
     except ValueError: words = iter(rest.split())     # a heredoc body was dropped inside a quoted value
     for word in words:
-        name, _, value = word.partition("=")
+        name, equals, value = word.partition("=")
         if name in value_opts:
-            value = value or next(words, "")
+            value = value if equals else next(words, "")
             if name in ("-R", "--repo"): repo = value
         elif not word.startswith("-"): first = first or word
     return first or "", repo
@@ -66,7 +66,7 @@ def _arguments(rest, value_opts):
 
 def classify_command(cmd):
     """The first merge/publish verb that starts a command segment (heredoc bodies and quoted prose never count)."""
-    for seg in SEGMENT.findall(COMMENT.sub(r"\1", cmd.split("<<")[0])):
+    for seg in SEGMENT.findall(COMMENT.sub(r"\1\2", cmd.split("<<")[0])):
         seg = seg.strip().lstrip("( ").strip()
         m = MERGE_CMD.match(seg)
         if m:
