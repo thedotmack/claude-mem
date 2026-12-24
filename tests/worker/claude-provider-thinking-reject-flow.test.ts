@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterAll, mock } from 'bun:test';
+import { describe, it, expect, beforeEach, afterAll, afterEach, mock } from 'bun:test';
 import { installScriptedClaudeSdk, createScriptedSession } from '../fixtures/worker/scripted-claude-sdk.js';
 import type { ActiveSession } from '../../src/services/worker-types.js';
 
@@ -15,8 +15,12 @@ const previousThinkingSetting = process.env.CLAUDE_MEM_OBSERVER_THINKING;
 // Pin the operator setting so a developer's own settings.json can't change the
 // shipped default this suite asserts.
 process.env.CLAUDE_MEM_OBSERVER_THINKING = 'disabled';
+const previousEffortSetting = process.env.CLAUDE_MEM_OBSERVER_EFFORT;
+delete process.env.CLAUDE_MEM_OBSERVER_EFFORT;
 
 afterAll(() => {
+  if (previousEffortSetting === undefined) delete process.env.CLAUDE_MEM_OBSERVER_EFFORT;
+  else process.env.CLAUDE_MEM_OBSERVER_EFFORT = previousEffortSetting;
   if (previousThinkingSetting === undefined) delete process.env.CLAUDE_MEM_OBSERVER_THINKING;
   else process.env.CLAUDE_MEM_OBSERVER_THINKING = previousThinkingSetting;
   sdkFixture.restore();
@@ -168,5 +172,56 @@ describe('ClaudeProvider thinking-param rejection (#4732)', () => {
     // rejected turn's empty reply never reached the skip contract.
     expect(harness.resetProcessingToPending).toHaveBeenCalledTimes(2);
     expect(harness.confirmClaimedMessages).not.toHaveBeenCalled();
+  });
+});
+
+describe('ClaudeProvider observer effort (#8040)', () => {
+  beforeEach(() => {
+    sdkFixture.messages = [];
+    capturedSdkOptions.length = 0;
+  });
+
+  afterEach(() => {
+    delete process.env.CLAUDE_MEM_OBSERVER_EFFORT;
+  });
+
+  it('sends no effort while the setting is empty', async () => {
+    const session = createSession();
+    await createHarness(session).provider.startSession(session);
+    expect(capturedSdkOptions).toHaveLength(1);
+    expect('effort' in capturedSdkOptions[0]).toBe(false);
+  });
+
+  it('keeps the effort when a rejection strips the thinking param', async () => {
+    process.env.CLAUDE_MEM_OBSERVER_EFFORT = 'low';
+    const session = createSession();
+    const harness = createHarness(session);
+    sdkFixture.messages = [thinkingRejectedResultFrame()];
+
+    await harness.provider.startSession(session);
+    expect(capturedSdkOptions[0].effort).toBe('low');
+    expect(session.observerThinkingStripped).toBe(true);
+
+    const nextOptions = await runNextGeneration(harness.provider, session);
+    expect('thinking' in nextOptions).toBe(false);
+    expect(nextOptions.effort).toBe('low');
+  });
+
+  it('applies a changed value to the next generation of the same provider', async () => {
+    process.env.CLAUDE_MEM_OBSERVER_EFFORT = 'low';
+    const session = createSession();
+    const { provider } = createHarness(session);
+    await provider.startSession(session);
+    expect(capturedSdkOptions[0].effort).toBe('low');
+
+    process.env.CLAUDE_MEM_OBSERVER_EFFORT = 'high';
+    expect((await runNextGeneration(provider, session)).effort).toBe('high');
+  });
+
+  it('treats an unrecognized value as empty', async () => {
+    process.env.CLAUDE_MEM_OBSERVER_EFFORT = 'ultra';
+    const session = createSession();
+    await createHarness(session).provider.startSession(session);
+    expect('effort' in capturedSdkOptions[0]).toBe(false);
   });
 });
