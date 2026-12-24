@@ -666,6 +666,13 @@ class SettingsTest(unittest.TestCase):
         config = client_module.Config.resolve({"CLAUDE_MEM_DATA_DIR": directory, "CLAUDE_MEM_WORKER_PORT": "39999"})
         self.assertEqual(config.worker_base, "http://[::1]:39999")
 
+    def test_a_worker_listening_on_every_address_is_reached_on_loopback(self):
+        for host, reached in (("0.0.0.0", "127.0.0.1"), ("::", "[::1]")):
+            with self.subTest(host=host):
+                directory = self.write_settings({"CLAUDE_MEM_WORKER_PORT": "39123", "CLAUDE_MEM_WORKER_HOST": host})
+                config = client_module.Config.resolve({"CLAUDE_MEM_DATA_DIR": directory})
+                self.assertEqual(config.worker_base, "http://%s:39123" % reached)
+
     def test_default_port_matches_the_shared_fallback(self):
         directory = self.write_settings({})
         config = client_module.Config.resolve({"CLAUDE_MEM_DATA_DIR": directory})
