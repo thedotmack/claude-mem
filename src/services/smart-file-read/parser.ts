@@ -320,6 +320,8 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (singleton_class value: (self)) @singleton_scope
 (class name: [(constant) (scope_resolution)] @name superclass: (_)? @sig_end) @cls
 (module name: [(constant) (scope_resolution)] @name) @cls
+(assignment left: [(constant) (scope_resolution)] @name right: (lambda "->" @sig_end parameters: (_)? @sig_end)) @const_func
+((assignment left: [(constant) (scope_resolution)] @name right: (call !receiver method: (identifier) @lambda_method @sig_end block: (_))) @const_func (#match? @lambda_method "^(lambda|proc)$"))
 ((assignment left: [(constant) (scope_resolution)] @name right: (call receiver: [(constant) (scope_resolution)] @class_factory method: (identifier) @class_factory_method @sig_end arguments: (_)? @sig_end block: (_))) @cls
   (#match? @class_factory "^(::)?(Class|Module|Struct|Data)$") (#match? @class_factory_method "^(new|define)$"))
 ((call !receiver method: (identifier) @name) @imp (#match? @name "^(require|require_relative|load|autoload)$"))
@@ -397,6 +399,8 @@ ${C_NESTED_TYPEDEFS_QUERY}
 (class_declaration (type_identifier) @name) @cls
 (object_declaration (type_identifier) @name) @cls
 (object_literal (class_body) @signature_body) @anonymous_class @native_signature
+(source_file (property_declaration (variable_declaration . (simple_identifier) @name) [(lambda_literal (statements)? @signature_body) (anonymous_function (function_body) @signature_body)]) @const_func @native_signature)
+(class_body (property_declaration (variable_declaration . (simple_identifier) @name) [(lambda_literal (statements)? @signature_body) (anonymous_function (function_body) @signature_body)]) @const_func @native_signature)
 (type_alias "typealias" . (type_identifier) @name) @tdef
 (import_header) @imp
 `,
@@ -415,6 +419,8 @@ ${C_NESTED_TYPEDEFS_QUERY}
 (subscript_declaration (type_parameters) @swift_generics) @swift_header
 (subscript_declaration (type_constraints) @swift_constraints) @swift_header
 (deinit_declaration "deinit" @name body: (_) @signature_body) @method @native_signature
+(source_file (property_declaration (value_binding_pattern) . name: (pattern bound_identifier: (simple_identifier) @name) . (type_annotation)? . value: (lambda_literal (statements)? @signature_body) .) @const_func @native_signature)
+(class_body (property_declaration (value_binding_pattern) . name: (pattern bound_identifier: (simple_identifier) @name) . (type_annotation)? . value: (lambda_literal (statements)? @signature_body) .) @const_func @native_signature)
 (function_declaration "func" . name: _ @name body: (_) @signature_body) @func @native_signature
 (protocol_function_declaration "func" . name: _ @name) @method @native_signature @method_requirement
 (class_declaration name: (type_identifier) @name) @cls
@@ -459,6 +465,8 @@ ${C_NESTED_TYPEDEFS_QUERY}
 (trait_definition name: (identifier) @name) @trait_def
 (enum_definition name: (identifier) @name) @enm
 (instance_expression (template_body) @signature_body) @anonymous_class @native_signature
+(compilation_unit (val_definition pattern: (identifier) @name value: (lambda_expression parameters: (_) . (_) @signature_body)) @const_func @native_signature)
+(template_body (val_definition pattern: (identifier) @name value: (lambda_expression parameters: (_) . (_) @signature_body)) @const_func @native_signature)
 (type_definition name: (type_identifier) @name) @tdef
 (given_definition name: (identifier) @name body: (_)? @signature_body) @impl_def @native_signature
 (given_definition !name return_type: (_) @name body: (_)? @signature_body) @impl_def @native_signature @unnamed_given
