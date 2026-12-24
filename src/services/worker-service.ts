@@ -1168,7 +1168,7 @@ export class WorkerService implements WorkerRef {
     this.logsRoutes = new LogsRoutes(publicViewerUrl);
     this.server.registerRoutes(this.logsRoutes);
     this.server.registerRoutes(new MessagesTelemetryRoutes());
-    this.server.registerRoutes(new MemoryRoutes(this.dbManager, 'claude-mem'));
+    this.server.registerRoutes(new MemoryRoutes(this.dbManager, 'claude-mem', () => this.contextCacheService));
     this.server.registerRoutes(new MemoryIngestRoutes(this.dbManager));
     this.server.registerRoutes(new DedupRoutes(this.dbManager));
     this.server.registerRoutes(new ServerV1Routes({
