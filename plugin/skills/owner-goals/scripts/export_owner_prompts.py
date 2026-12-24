@@ -81,7 +81,7 @@ def iso_to_epoch(timestamp):
 # Claude Code keeps transcripts under CLAUDE_CONFIG_DIR when it is set, like claude-mem's own paths.ts.
 CLAUDE_PROJECTS = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"), "projects")
 # Codex does the same with CODEX_HOME.
-CODEX_SESSION_FILES = os.path.join(os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex"), "sessions", "*", "*", "*", "*.jsonl")
+CODEX_SESSION_FILES = os.path.join(glob.escape(os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")), "sessions", "*", "*", "*", "*.jsonl")
 
 
 def text_of(content, text_types):

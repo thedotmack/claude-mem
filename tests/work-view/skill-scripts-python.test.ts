@@ -11,7 +11,7 @@ import type { OwnerPrompt } from '../../src/services/prompt-import/index.js';
 
 const SKILLS = join(import.meta.dir, '..', '..', 'plugin', 'skills');
 const python = await resolvePythonCommand();
-const spawnPython = (args: string[], options: { env?: NodeJS.ProcessEnv } = {}) => Bun.spawnSync([python.command, ...python.args, ...args], { ...options, env: { ...process.env, ...options.env, PYTHONUTF8: '1' } });
+const spawnPython = (args: string[], options: { env?: NodeJS.ProcessEnv } = {}) => Bun.spawnSync([python.command, ...python.args, ...args], { ...options, env: { ...process.env, CODEX_HOME: '', ...options.env, PYTHONUTF8: '1' } });
 
 // Skill scripts run on the user's Python 3, which can be 3.9-3.11.
 // Those versions reject a backslash inside an f-string expression; 3.12+ accepts it,
