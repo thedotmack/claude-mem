@@ -179,10 +179,11 @@ function yamlList(yaml, key) {
     .filter(Boolean);
 }
 
-// Parse chat turns: each starts with "### <agent> — <iso>".
+// Parse chat turns: each starts with "### <agent> — <iso>". A heading inside a
+// message ("### Plan — done") has no timestamp, so it stays part of that turn.
 function parseTurns(body) {
   const turns = [];
-  const re = /^###\s+(.+?)\s+—\s+(\S+)\s*$/gm;
+  const re = /^###\s+(.+?)\s+—\s+(\d{4}-\d{2}-\d{2}T\S+)\s*$/gm;
   let m;
   const heads = [];
   while ((m = re.exec(body))) {
