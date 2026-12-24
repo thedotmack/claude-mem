@@ -104,6 +104,11 @@ interface ObservationRow {
   metadata?: string | null;
 }
 
+/** A path as the by-file lookup matches it: either slash, with or without `./`, either case of a drive letter. */
+function comparableFilePath(filePath: string): string {
+  return normalizeLineAnchorPath(filePath).replace(/^[A-Z]:/, drive => drive.toLowerCase());
+}
+
 function deduplicateObservations(
   observations: ObservationRow[],
   targetPaths: string[],
@@ -119,11 +124,12 @@ function deduplicateObservations(
     }
   }
 
+  const targets = new Set(targetPaths.map(comparableFilePath));
   const scored = dedupedBySession.map(obs => {
     const filesRead = parseJsonArray(obs.files_read);
     const filesModified = parseJsonArray(obs.files_modified);
     const totalFiles = filesRead.length + filesModified.length;
-    const inModified = filesModified.some(f => targetPaths.includes(f.replace(/\\/g, '/')));
+    const inModified = filesModified.some(f => targets.has(comparableFilePath(f)));
 
     let specificityScore = 0;
     if (inModified) specificityScore += 2;

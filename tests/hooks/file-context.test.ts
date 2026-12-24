@@ -384,7 +384,10 @@ describe('fileContextHandler — #2094 (no Read mutation)', () => {
     expect(pathParams.length).toBeGreaterThanOrEqual(2);
   });
 
-  it('keeps the session that changed the file, stored by its absolute path, over 15 newer ones that read it', async () => {
+  it.each([
+    ['its absolute path', () => testFile],
+    ['a ./ path', () => './test.md'],
+  ])('keeps the session that changed the file, stored by %s, over 15 newer ones that read it', async (_form, storedPath) => {
     const newest = Date.now() + 60_000;
     const observations = Array.from({ length: 16 }, (_, index) => ({
       id: 16 - index,
@@ -393,7 +396,7 @@ describe('fileContextHandler — #2094 (no Read mutation)', () => {
       type: 'discovery',
       created_at_epoch: newest - index,
       files_read: JSON.stringify(index === 15 ? [] : [testFile]),
-      files_modified: JSON.stringify(index === 15 ? [testFile] : []),
+      files_modified: JSON.stringify(index === 15 ? [storedPath()] : []),
     }));
     fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async () =>
       new Response(JSON.stringify({ observations, count: 16 }), { headers: { 'Content-Type': 'application/json' } }));
