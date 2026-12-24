@@ -15,6 +15,7 @@ import { settingsFr } from '../../src/ui/i18n/settings-fr';
 import { settingsPtBr } from '../../src/ui/i18n/settings-pt-BR';
 import { settingsRu } from '../../src/ui/i18n/settings-ru';
 import { MEANING_SEARCH_STATE_WORDS } from '../../src/ui/meaning-search-state';
+import { SECTION_SUBGROUPS } from '../../src/ui/viewer/components/ContextSettingsModal';
 import type { Settings } from '../../src/ui/viewer/types';
 import {
   SETTINGS_FOOTER_STATES, changedSettingKeys, numericSettingIssue, settingVisible, settingsFooterState,
@@ -38,6 +39,19 @@ describe('provider fields', () => {
     expect(settingVisible('CLAUDE_MEM_OPENROUTER_MODEL', settings)).toBe(true);
     expect(settingVisible('CLAUDE_MEM_CLAUDE_AUTH_METHOD', settings)).toBe(true);
     expect(settingVisible('CLAUDE_MEM_QUOTA_FALLBACK_MODEL', settings)).toBe(false);
+  });
+
+  it('shows the Claude observer effort only while some provider choice names Claude', () => {
+    const codexOnly = { CLAUDE_MEM_PROVIDER: 'codex', CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER: 'off' };
+    expect(settingVisible('CLAUDE_MEM_OBSERVER_EFFORT', codexOnly)).toBe(false);
+    expect(settingVisible('CLAUDE_MEM_OBSERVER_EFFORT', { ...codexOnly, CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER: 'claude' })).toBe(true);
+    expect(settingVisible('CLAUDE_MEM_OBSERVER_EFFORT', { ...codexOnly, CLAUDE_MEM_PROVIDER_BY_SOURCE: '{"claude":"claude"}' })).toBe(true);
+  });
+
+  it('lists each Claude effort setting beside the provider it belongs to', () => {
+    const keysOf = (title: string) => Object.values(SECTION_SUBGROUPS).flat().find(group => group?.title === title)?.keys;
+    expect(keysOf('Capture and AI provider')).toContain('CLAUDE_MEM_OBSERVER_EFFORT');
+    expect(keysOf('My Work AI models')).toContain('CLAUDE_MEM_WORK_VIEW_CLAUDE_EFFORT');
   });
 });
 

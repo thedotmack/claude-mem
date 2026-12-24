@@ -256,6 +256,8 @@ describe('a viewer save never writes an environment override to settings.json', 
 const SETTINGS_CASES: Array<[string, unknown[], unknown[]]> = [
   ['CLAUDE_MEM_CODEX_MODEL', ['test-model'], [42]],
   ['CLAUDE_MEM_CODEX_REASONING_EFFORT', ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'], [42, 'maximum']],
+  ['CLAUDE_MEM_OBSERVER_EFFORT', ['', 'low', 'medium', 'high', 'xhigh', 'max'], [42, 'none', 'maximum']],
+  ['CLAUDE_MEM_WORK_VIEW_CLAUDE_EFFORT', ['', 'low', 'medium', 'high', 'xhigh', 'max'], [42, 'none', 'maximum']],
   ['CLAUDE_MEM_FILE_READ_GATE_ENABLED', ['false'], ['maybe']],
   ['CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER', ['claude', '', 'codex'], ['anthropic']],
   ['CLAUDE_MEM_QUOTA_FALLBACK_MODEL', ['claude-haiku-4-5-20251001'], []],

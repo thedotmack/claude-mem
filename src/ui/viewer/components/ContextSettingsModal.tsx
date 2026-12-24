@@ -106,6 +106,7 @@ export const SECTION_SUBGROUPS: Partial<Record<SettingsSection, readonly Setting
         'CLAUDE_MEM_PROVIDER',
         'CLAUDE_MEM_MODEL',
         'CLAUDE_MEM_CLAUDE_AUTH_METHOD',
+        'CLAUDE_MEM_OBSERVER_EFFORT',
         'CLAUDE_MEM_CODEX_MODEL',
         'CLAUDE_MEM_CODEX_REASONING_EFFORT',
         'CLAUDE_MEM_GEMINI_API_KEY',
@@ -153,6 +154,7 @@ export const SECTION_SUBGROUPS: Partial<Record<SettingsSection, readonly Setting
       title: 'My Work AI models',
       keys: [
         'CLAUDE_MEM_WORK_VIEW_AGENT',
+        'CLAUDE_MEM_WORK_VIEW_CLAUDE_EFFORT',
         'CLAUDE_MEM_WORK_VIEW_COPY_PROVIDER',
         'CLAUDE_MEM_WORK_VIEW_COPY_MODEL',
         'CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER',
