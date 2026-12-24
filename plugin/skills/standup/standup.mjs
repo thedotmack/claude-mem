@@ -514,7 +514,7 @@ async function cmdWatch() {
   if (!(await exists(FILE))) die(`no channel at ${FILE}`);
   const timeout = Number(opts.timeout || 1800) * 1000;
   const interval = Number(opts.interval || 5) * 1000;
-  const baseline = splitDoc(await read());
+  const baseline = splitDoc(await withLock(read));
   const wasOpen = yamlScalar(baseline.yaml, "status") !== "agreed";
   let baseTurns = parseTurns(baseline.body).length;
   const start = Date.now();
@@ -531,20 +531,22 @@ async function cmdWatch() {
     await sleep(interval);
     let text;
     try {
-      text = await read();
+      // Under the writers' lock, so a half-written file is never read.
+      text = await withLock(read);
     } catch {
       continue;
     }
     const { yaml, body } = splitDoc(text);
     const turns = parseTurns(body);
     const fresh = turns.slice(baseTurns);
-    baseTurns = turns.length;
+    baseTurns = Math.max(baseTurns, turns.length);
     // ignore our own turns — keep listening for someone ELSE
     const others = fresh.filter((t) => t.agent !== agent);
     if (!others.length) {
       // A summation closes the room without adding a turn, so nobody else will post.
       if (wasOpen && yamlScalar(yaml, "status") === "agreed") {
-        console.log(body.slice(body.lastIndexOf("\n## SUMMATION")).trim());
+        // The heading cmdSummation writes; the summary may have headings of its own.
+        console.log(body.slice(body.search(/^## SUMMATION\n\n_by /m)).trim());
         process.exit(0);
       }
       continue;

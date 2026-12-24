@@ -19,10 +19,9 @@ it('standup watch returns with the summation when the room closes', async () => 
     const exited = new Promise(resolve => watch!.on('close', resolve));
     // "watching …" is printed once the baseline is read.
     await new Promise(resolve => watch!.stderr.once('data', resolve));
-    spawnSync('node', [STANDUP, 'summation', '--agent', 'main', '--text', 'Build on main.', ...room]);
+    spawnSync('node', [STANDUP, 'summation', '--agent', 'main', '--text', 'Build on main.\n\n## SUMMATION details\nRun tests.', ...room]);
     expect(await exited).toBe(0);
-    expect(output).toContain('## SUMMATION');
-    expect(output).toContain('Build on main.');
+    expect(output).toMatch(/^## SUMMATION\n\n_by main — \S+_\n\nBuild on main\.\n\n## SUMMATION details\nRun tests\.\n$/);
   } finally {
     watch?.kill();
     rmSync(dir, { recursive: true, force: true });
