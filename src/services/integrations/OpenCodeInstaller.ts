@@ -144,10 +144,9 @@ export function addOpenCodePluginReference(config: OpenCodeConfig): OpenCodeConf
 export function removeOpenCodePluginReference(config: OpenCodeConfig): OpenCodeConfig {
   const next: OpenCodeConfig = { ...config };
   for (const key of ['plugin', 'plugins'] as const) {
-    if (config[key] === undefined) continue;
-    next[key] = getOpenCodePluginEntries(config, key).filter(
-      (plugin) => plugin !== OPENCODE_PLUGIN_CONFIG_PATH,
-    );
+    const plugins = getOpenCodePluginEntries(config, key);
+    if (!plugins.includes(OPENCODE_PLUGIN_CONFIG_PATH)) continue;
+    next[key] = plugins.filter((plugin) => plugin !== OPENCODE_PLUGIN_CONFIG_PATH);
   }
   return next;
 }
@@ -574,6 +573,9 @@ export function deregisterOpenCodePluginFromConfig(): number {
       scriptPath,
       configDir: getOpenCodeConfigDirectory(),
     });
+
+    // Not ours to rewrite when claude-mem isn't in it: that would reformat the user's file.
+    if (JSON.stringify(updatedConfig) === JSON.stringify(config)) return 0;
 
     writeJsonFileAtomic(configPath, updatedConfig);
     console.log(`  Plugin deregistered from: ${configPath}`);
