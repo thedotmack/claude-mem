@@ -958,7 +958,7 @@ function isLocalNetworkHostname(hostname4) {
 function isPrivateNetworkHostname(hostname4) {
   const host = hostname4.toLowerCase().replace(/^\[|\]$/g, "");
   if (isLoopbackHostname(host) || isLocalNetworkHostname(host)) return true;
-  if (host.includes(":")) return /^f[cd][0-9a-f]{0,2}:/.test(host) || /^fe[89ab][0-9a-f]?:/.test(host);
+  if (host.includes(":")) return /^f[cd][0-9a-f]{2}:/.test(host) || /^fe[89ab][0-9a-f]:/.test(host);
   if (IPV4_LITERAL.test(host)) return /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host);
   return !host.includes(".") || /\.(internal|lan|home\.arpa)$/.test(host);
 }
@@ -2101,6 +2101,9 @@ function webhookHost(host) {
 function keyedLookbehind(key) {
   return `(?<=${key}${OPTIONAL_QUOTE}${BOUNDED_SPACE}[=:]${BOUNDED_SPACE}${OPTIONAL_QUOTE})`;
 }
+function awsKeyLookbehind(key) {
+  return `(?<=${key}${OPTIONAL_QUOTE}(?:${BOUNDED_SPACE}[=:,]${BOUNDED_SPACE}|(?:[ \\t]|\\\\{1,3}t){1,8})${OPTIONAL_QUOTE})`;
+}
 function matchAfterEscapedWhitespace(pattern) {
   const source = pattern.regex.source.replace(/(^|\||\(\?:|\(\?<=)\\b/g, `$1${ESCAPED_WHITESPACE_OR_WORD_BOUNDARY}`);
   return { ...pattern, regex: new RegExp(source, pattern.regex.flags) };
@@ -2363,7 +2366,7 @@ function redactJsonStrings(value, config2 = getRedactionConfig()) {
   };
   return walk(value);
 }
-var GENERIC_VALUE_CLASS, GENERIC_VALUE, OPTIONAL_QUOTE, BOUNDED_SPACE, BARE_TOKEN_KEY, ESCAPED_QUOTE, STRING_EDGE, ASSIGNMENT_START, LINE_START, LINE_END, GENERIC_TOKEN_REGEX, ESCAPED_WHITESPACE_OR_WORD_BOUNDARY, COOKIE_VALUE_CHAR, PREFILTER_COOKIE, PREFILTER_AWS_SECRET, PREFILTER_AWS_SESSION, PREFILTER_GITHUB_PAT, PREFILTER_SLACK_WEBHOOK, PREFILTER_DISCORD_WEBHOOK, PREFILTER_GENERIC_PASSWORD, PREFILTER_GENERIC_TOKEN, PREFILTER_AUTHORIZATION, PREFILTER_BEARER, PREFILTER_BASIC, REDACTION_PREFILTERS, BUILTIN_REDACTION_PATTERNS, GENERIC_REDACTION_PATTERNS, BUILTIN_COMPILED_PATTERNS, GENERIC_COMPILED_PATTERNS, CREDENTIAL_READER_PATTERN_NAME, CREDENTIAL_READER_MARKER, SEGMENT, GAP, OPTIONS, CREDENTIAL_READER_COMMANDS, MAX_INPUT_CHARS, OVERLAP_CHARS, MATCH_CONTEXT_CHARS, customPatternCache, warnedCustomPatterns, cachedConfig, cacheStamp, CACHE_TTL_MS, lastLoadedConfig, warnedUnreadableSettings, BUILTINS_ONLY, REDACTION_REQUESTED_IN_RAW, GENERIC_PASSWORD_KEY, GENERIC_TOKEN_KEY, WHOLE_GENERIC_VALUE, AUTHORIZATION_KEY, KEYED_BEARER_VALUE, KEYED_BASIC_VALUE, AWS_SESSION_TOKEN_KEY, WHOLE_AWS_SESSION_TOKEN_VALUE, AWS_SECRET_KEY_KEY, WHOLE_AWS_SECRET_KEY_VALUE, COOKIE_KEY;
+var GENERIC_VALUE_CLASS, GENERIC_VALUE, OPTIONAL_QUOTE, BOUNDED_SPACE, BARE_TOKEN_KEY, ESCAPED_QUOTE, STRING_EDGE, ASSIGNMENT_START, LINE_START, LINE_END, GENERIC_TOKEN_REGEX, ESCAPED_WHITESPACE_OR_WORD_BOUNDARY, COOKIE_VALUE_CHAR, WHITESPACE_CHAR, FLAG_B, LINE_CONTINUATION, OPTION_GAP, CURL_PATH_END, COMMAND_END, ESCAPED_SINGLE_QUOTE, SINGLE_QUOTE, NOT_FLAG_B, ESCAPES_STRING_END, ESCAPES_STRING, QUOTED_WORD, CURL_WORDS, CURL_COOKIE_FLAG, COOKIE_LONG_OPTION, COOKIE_OPTION, UNQUOTED_COOKIE_CHAR, CURL_COOKIE_REGEX, PREFILTER_COOKIE, PREFILTER_CURL_COOKIE, PREFILTER_AWS_SECRET, PREFILTER_AWS_SESSION, PREFILTER_GITHUB_PAT, PREFILTER_GITLAB, PREFILTER_SLACK_WEBHOOK, PREFILTER_DISCORD_WEBHOOK, PREFILTER_GENERIC_PASSWORD, PREFILTER_GENERIC_TOKEN, PREFILTER_AUTHORIZATION, PREFILTER_BEARER, PREFILTER_BASIC, REDACTION_PREFILTERS, BUILTIN_REDACTION_PATTERNS, GENERIC_REDACTION_PATTERNS, BUILTIN_COMPILED_PATTERNS, GENERIC_COMPILED_PATTERNS, CREDENTIAL_READER_PATTERN_NAME, CREDENTIAL_READER_MARKER, SEGMENT, GAP, OPTIONS, CREDENTIAL_READER_COMMANDS, MAX_INPUT_CHARS, OVERLAP_CHARS, MATCH_CONTEXT_CHARS, customPatternCache, warnedCustomPatterns, cachedConfig, cacheStamp, CACHE_TTL_MS, lastLoadedConfig, warnedUnreadableSettings, BUILTINS_ONLY, REDACTION_REQUESTED_IN_RAW, GENERIC_PASSWORD_KEY, GENERIC_TOKEN_KEY, WHOLE_GENERIC_VALUE, AUTHORIZATION_KEY, KEYED_BEARER_VALUE, KEYED_BASIC_VALUE, AWS_SESSION_TOKEN_KEY, WHOLE_AWS_SESSION_TOKEN_VALUE, AWS_SECRET_KEY_KEY, WHOLE_AWS_SECRET_KEY_VALUE, COOKIE_KEY;
 var init_redaction = __esm({
   "src/utils/redaction.ts"() {
     "use strict";
@@ -2390,10 +2393,33 @@ var init_redaction = __esm({
     ].join("|"), "gi");
     ESCAPED_WHITESPACE_OR_WORD_BOUNDARY = String.raw`(?:(?<=\\[nrt])|\b)`;
     COOKIE_VALUE_CHAR = String.raw`[^\\\n\r"'\`<]`;
+    WHITESPACE_CHAR = String.raw`(?:\s|\\{1,3}[nrt])`;
+    FLAG_B = "-[A-Zac-z]{0,8}b";
+    LINE_CONTINUATION = String.raw`(?:\\{1,2}|[\^\`])(?:\r?\n|(?:\\r)?\\n)`;
+    OPTION_GAP = String.raw`(?:[ \t]|\\{1,3}t|${LINE_CONTINUATION})`;
+    CURL_PATH_END = String.raw`(?:(?<=[\\/].{4})(?:\.[Ee][Xx][Ee])?\\{0,3}["'](?=${WHITESPACE_CHAR}))?`;
+    COMMAND_END = String.raw`(?:(?<![\\^])[;|&]|(?<![\\^\`](?:\\r|\r)?)(?:\\n|\n))`;
+    ESCAPED_SINGLE_QUOTE = String.raw`(?<=\\)'(?!${WHITESPACE_CHAR})`;
+    SINGLE_QUOTE = String.raw`(?:(?<!\\)'|(?<=\\)'(?=${WHITESPACE_CHAR}))`;
+    NOT_FLAG_B = `(?!${WHITESPACE_CHAR}${FLAG_B})`;
+    ESCAPES_STRING_END = String.raw`(?<=\\\\)'(?=${WHITESPACE_CHAR}(?:[-\\$'"]|https?:|[^\s'"\\]+${WHITESPACE_CHAR}-))`;
+    ESCAPES_STRING = String.raw`\$'(?:${NOT_FLAG_B}(?:[^']|(?<=\\)(?!${ESCAPES_STRING_END})'))*(?:(?<!\\)'|${ESCAPES_STRING_END})`;
+    QUOTED_WORD = String.raw`(?:${ESCAPES_STRING}|(?<!\$)${SINGLE_QUOTE}(?:${NOT_FLAG_B}(?:[^']|${ESCAPED_SINGLE_QUOTE}))*${SINGLE_QUOTE}|"(?:${NOT_FLAG_B}[^"])*")`;
+    CURL_WORDS = String.raw`(?:${NOT_FLAG_B}(?!${COMMAND_END})(?:[^'"]|${ESCAPED_SINGLE_QUOTE}|${QUOTED_WORD}))*`;
+    CURL_COOKIE_FLAG = String.raw`\b[Cc][Uu][Rr][Ll]\b${CURL_PATH_END}${CURL_WORDS}(?:${WHITESPACE_CHAR}(?=${FLAG_B})${CURL_WORDS}){0,2}${WHITESPACE_CHAR}${FLAG_B}${OPTION_GAP}{0,8}`;
+    COOKIE_LONG_OPTION = String.raw`--cookie(?:=|${OPTION_GAP}{1,8})`;
+    COOKIE_OPTION = `(?:${CURL_COOKIE_FLAG}|${COOKIE_LONG_OPTION})`;
+    UNQUOTED_COOKIE_CHAR = String.raw`(?:[^\\\s"'\`<;&|]|(?<=\^)[;&|]|(?:;+[^\s=;&|"'\\<]+)+=)`;
+    CURL_COOKIE_REGEX = new RegExp([
+      String.raw`(?<=["'])(?=[^\s=;"'\\<]+=)(?<=${COOKIE_OPTION}[$^]?\\{0,3}["'])${COOKIE_VALUE_CHAR}{4,}`,
+      String.raw`(?<=${FLAG_B}${OPTION_GAP}{0,8}|${COOKIE_LONG_OPTION})(?=[^\s=;"'\\<$^])(?<=${COOKIE_OPTION})(?=[^\s=;"'\\<$^]+=)${UNQUOTED_COOKIE_CHAR}{4,}`
+    ].join("|"), "g");
     PREFILTER_COOKIE = /cookie/i;
+    PREFILTER_CURL_COOKIE = /curl|--cookie/i;
     PREFILTER_AWS_SECRET = /aws_secret_access_key|secretaccesskey/i;
     PREFILTER_AWS_SESSION = /aws_session_token|sessiontoken/i;
     PREFILTER_GITHUB_PAT = /gh[oprsu]_|github_pat_/;
+    PREFILTER_GITLAB = /gl(?:pat|dt|rtr?|cbt|jsrt|ptt|ft|imt|agent|wt|soat|ffct|hcat|oas)-/;
     PREFILTER_SLACK_WEBHOOK = /hooks\.slack\.com/i;
     PREFILTER_DISCORD_WEBHOOK = /discord(?:app)?\.com/i;
     PREFILTER_GENERIC_PASSWORD = /passw|_pwd/i;
@@ -2403,6 +2429,7 @@ var init_redaction = __esm({
     PREFILTER_BASIC = /basic/i;
     REDACTION_PREFILTERS = {
       cookie_header: (t) => PREFILTER_COOKIE.test(t),
+      curl_cookie: (t) => PREFILTER_CURL_COOKIE.test(t),
       url_credentials: (t) => t.includes("://") && t.includes("@"),
       aws_access_key: (t) => t.includes("AKIA") || t.includes("ASIA"),
       aws_secret_key: (t) => PREFILTER_AWS_SECRET.test(t),
@@ -2411,15 +2438,18 @@ var init_redaction = __esm({
       openai_key: (t) => t.includes("sk-"),
       anthropic_key: (t) => t.includes("sk-ant-"),
       slack_token: (t) => t.includes("xox") || t.includes("xapp-"),
+      telegram_bot_token: (t) => t.includes(":A"),
       jwt: (t) => t.includes("eyJ"),
       private_key_pem: (t) => t.includes("PRIVATE KEY"),
       stripe_key: (t) => t.includes("_live_") || t.includes("_test_") || t.includes("whsec_"),
       google_api_key: (t) => t.includes("AIza"),
       google_oauth_token: (t) => t.includes("ya29."),
-      gitlab_token: (t) => t.includes("glpat-") || t.includes("gldt-") || t.includes("glrt-"),
+      google_oauth_secret: (t) => t.includes("GOCSPX-"),
+      gitlab_token: (t) => PREFILTER_GITLAB.test(t),
       huggingface_token: (t) => t.includes("hf_"),
+      planetscale_token: (t) => t.includes("pscale_"),
       npm_token: (t) => t.includes("npm_"),
-      docker_pat: (t) => t.includes("dckr_pat_"),
+      docker_pat: (t) => t.includes("dckr_"),
       linear_key: (t) => t.includes("lin_api_"),
       notion_token: (t) => t.includes("ntn_") || t.includes("secret_"),
       sendgrid_key: (t) => t.includes("SG."),
@@ -2430,15 +2460,19 @@ var init_redaction = __esm({
       vault_token: (t) => t.includes("hvs.") || t.includes("hvb."),
       nvidia_nim_key: (t) => t.includes("nvapi-"),
       runcrate_key: (t) => t.includes("rc_live_"),
+      cloudflare_token: (t) => t.includes("cfk_") || t.includes("cfut_") || t.includes("cfat_"),
+      tailscale_key: (t) => t.includes("tskey-"),
       groq_key: (t) => t.includes("gsk_"),
       xai_key: (t) => t.includes("xai-"),
       perplexity_key: (t) => t.includes("pplx-"),
-      supabase_token: (t) => t.includes("sbp_"),
+      supabase_token: (t) => t.includes("sbp_") || t.includes("sb_secret_"),
       sentry_token: (t) => t.includes("sntry"),
       grafana_token: (t) => t.includes("glsa_") || t.includes("glc_"),
       postman_key: (t) => t.includes("PMAK-"),
+      new_relic_key: (t) => t.includes("NRAK-"),
+      figma_token: (t) => t.includes("figd_"),
       pulumi_token: (t) => t.includes("pul-"),
-      doppler_token: (t) => t.includes("dp.pt."),
+      doppler_token: (t) => t.includes("dp."),
       heroku_key: (t) => t.includes("HRKU-AA"),
       atlassian_token: (t) => t.includes("ATATT3"),
       slack_webhook: (t) => PREFILTER_SLACK_WEBHOOK.test(t),
@@ -2465,15 +2499,19 @@ var init_redaction = __esm({
       // the whole header value goes before a vendor pattern can split it with its
       // marker and leave a later cookie in the same header readable.
       { name: "cookie_header", regex: new RegExp(`(?<=(?:\\b(?:set-)?cookie)${OPTIONAL_QUOTE}${BOUNDED_SPACE}[=:]${BOUNDED_SPACE}(?:\\[${BOUNDED_SPACE})?${OPTIONAL_QUOTE})(?![ \\t])${COOKIE_VALUE_CHAR}{4,}`, "gi") },
+      // Its own pattern because `-b` is case-sensitive: curl's `-B` is `--use-ascii`.
+      { name: "curl_cookie", regex: CURL_COOKIE_REGEX },
       // The password in a URL's userinfo: `postgres://app:hunter2@db/prod`,
       // `redis://:hunter2@cache:6379/0`, `https://user:pass@host/repo.git` (what
       // `git remote -v` and a DATABASE_URL print). Only the password is replaced,
-      // so the scheme, user and host stay readable. The value stops at `/`, `@`,
-      // whitespace and quotes; a `<` start keeps an earlier marker and a `$`/`{`
+      // so the scheme, user and host stay readable. The value stops at `/`,
+      // whitespace and quotes. An unescaped `@` in it (`app:p@ss@db`) belongs to the
+      // password, as URL parsers read it: the last `@` before the host's end starts
+      // the host. A `<` start keeps an earlier marker and a `$`/`{`
       // start keeps a `${DB_PASS}` placeholder from being taken for a secret.
       // First in the list, so the whole password goes before a vendor pattern can
       // split it with its marker and leave the rest of it behind.
-      { name: "url_credentials", regex: /(?<=\b[a-z][a-z0-9+.-]*:\/\/[^\s:\/@'"<>]*:)(?![${<])[^\s\/@'"<>]+(?=@)/gi },
+      { name: "url_credentials", regex: /(?<=\b[a-z][a-z0-9+.-]*:\/\/[^\s:\/@'"<>]*:)(?![${<])(?:[^\s\/@'"<>]+(?:@[^\s\/@?#\\'"<>]*)*|(?:@[^\s\/@?#\\'"<>]*)+)(?=@)/gi },
       // `AKIA` is a long-term access key ID; `ASIA` is the temporary one that STS,
       // SSO and instance roles hand out (`aws sts assume-role`, `aws configure
       // export-credentials`), printed next to its secret and session token.
@@ -2482,15 +2520,15 @@ var init_redaction = __esm({
       // `aws_secret_access_key = …` in ~/.aws/credentials and SDK arguments (any
       // letter case), and `"SecretAccessKey": "…"` in `aws sts` / `aws configure
       // export-credentials` JSON, which prints it beside the ASIA key ID and the
-      // session token. keyedLookbehind also takes JSON-style `"KEY": "val"`.
-      { name: "aws_secret_key", regex: new RegExp(`${keyedLookbehind(String.raw`(?:aws_secret_access_key|\bSecretAccessKey)`)}[A-Za-z0-9/+=]{40}`, "gi") },
+      // session token. awsKeyLookbehind also takes JSON-style `"KEY": "val"`.
+      { name: "aws_secret_key", regex: new RegExp(`${awsKeyLookbehind(String.raw`(?:aws_secret_access_key|\bSecretAccessKey)`)}[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=_-]|[.][A-Za-z0-9])`, "gi") },
       // The session token of temporary credentials (STS, SSO, `aws configure
       // export-credentials`) grants access together with the key pair, so it is
       // anchored to its key names the same way: `AWS_SESSION_TOKEN=…` in env
       // output, `aws_session_token = …` in ~/.aws/credentials and
       // `"SessionToken": "…"` in `aws sts` JSON. Real tokens run to hundreds of
       // base64 characters; the 100-char floor keeps short placeholders out.
-      { name: "aws_session_token", regex: new RegExp(`${keyedLookbehind(String.raw`\b(?:aws_session_token|SessionToken)`)}[A-Za-z0-9/+=]{100,}`, "gi") },
+      { name: "aws_session_token", regex: new RegExp(`${awsKeyLookbehind(String.raw`\b(?:aws_session_token|SessionToken)`)}[A-Za-z0-9/+=]{100,}(?![A-Za-z0-9/+=_-]|[.][A-Za-z0-9])`, "gi") },
       { name: "github_pat", regex: /\bgh[oprsu]_[A-Za-z0-9]{36}\b|\bgithub_pat_[A-Za-z0-9_]{82}\b/g },
       // openai_key, anthropic_key, slack_token, jwt and google_api_key end in a
       // class that includes `-`. A closing `\b` after a `-` needs a word character
@@ -2502,10 +2540,17 @@ var init_redaction = __esm({
       // Slack bot/user/legacy tokens (`xoxb-`, `xoxp-`, …), refresh tokens from
       // token rotation (`xoxe-`) and app-level Socket Mode tokens (`xapp-`).
       { name: "slack_token", regex: /\b(?:xox[abeprs]|xapp)-[A-Za-z0-9-]{10,}(?!\w)/g },
+      // Telegram bot tokens (`<bot id>:A` + 34 characters), which
+      // CLAUDE_MEM_TELEGRAM_BOT_TOKEN lines and `api.telegram.org/bot<token>/…`
+      // URLs print; the `bot` in the URL is kept.
+      { name: "telegram_bot_token", regex: /(?<=\b|\bbot)[0-9]{6,16}:A[A-Za-z0-9_-]{34}(?![\w-])/g },
       { name: "jwt", regex: /\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?!\w)/g },
       // A PGP secret key is armored as `PRIVATE KEY BLOCK`, and an encrypted
-      // PKCS#8 key as `ENCRYPTED PRIVATE KEY`.
-      { name: "private_key_pem", regex: /-----BEGIN (?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----[\s\S]*?-----END (?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----/g },
+      // PKCS#8 key as `ENCRYPTED PRIVATE KEY`. Output cut before the END line (`head
+      // -5 key.pem`, a tool's own limit) still holds key material, so without an END
+      // line the header lines and the full base64 lines after BEGIN go, plus a last line
+      // cut short at the end of the text. Each part is a whole line, so later text stays.
+      { name: "private_key_pem", regex: /-----BEGIN (?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----(?:(?:(?!-----BEGIN )[\s\S])*?-----END (?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----|(?:(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n)+[A-Za-z-]+: [^\r\n\\]*)*(?:(?:(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n)+[A-Za-z0-9+\/]{60,}={0,2}(?=[\s"'\\]|$))+(?:(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n)+[A-Za-z0-9+\/]{16,}={0,2}(?=(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n){0,4}(?:\\{0,3}["']|$)))?|(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n)+[A-Za-z0-9+\/]{16,}={0,2}(?=(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n){0,4}(?:\\{0,3}["']|$))))/g },
       // API keys (`sk_`/`pk_`/`rk_`) and webhook signing secrets (`whsec_`, what
       // `stripe listen` prints and STRIPE_WEBHOOK_SECRET holds), which forge events.
       { name: "stripe_key", regex: /\b(?:(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{24,}|whsec_[A-Za-z0-9]{32,})\b/g },
@@ -2515,16 +2560,26 @@ var init_redaction = __esm({
       // print-access-token`, `curl -H "Authorization: Bearer …"` lines and token
       // JSON print them; each grants an hour of the account's API access.
       { name: "google_oauth_token", regex: /\bya29\.(?:c\.)?[0-9A-Za-z_-]{20,}(?!\w)/g },
+      // Google OAuth client secrets (`GOCSPX-` + 28 base64url chars), which
+      // `client_secret_*.json` files, `.env` lines and token requests print.
+      { name: "google_oauth_secret", regex: /\bGOCSPX-[A-Za-z0-9_-]{28}(?![\w-])/g },
       // GitLab personal/project/group access tokens (`glpat-`), deploy tokens (`gldt-`),
       // and runner authentication tokens (`glrt-` + 20 chars; newer routable tokens
-      // add dot-separated segments), Hugging Face user access tokens (`hf_` + 34 chars),
-      // npm access tokens (`npm_` + 36 chars) and Docker Hub personal access tokens
-      // (`dckr_pat_` + 27 chars): credentials printed in config files, CLI commands
+      // add dot-separated segments), CI/CD job tokens (`glcbt-`), trigger tokens
+      // (`glptt-`) and the other prefixes https://docs.gitlab.com/security/tokens/
+      // lists, Hugging Face user access tokens (`hf_` + 34 chars),
+      // npm access tokens (`npm_` + 36 chars) and Docker Hub personal and organization
+      // access tokens (`dckr_pat_` and `dckr_oat_` + 27 chars): credentials printed in config files, CLI commands
       // (`glab`, `huggingface-cli`, `npm`, `docker login`), and env dumps.
-      { name: "gitlab_token", regex: /\bgl(?:pat|dt|rt)-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*(?!\w)/g },
+      { name: "gitlab_token", regex: /\bgl(?:pat|dt|rtr?|cbt|jsrt|ptt|ft|imt|agent|wt|soat|ffct|hcat|oas)-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*(?!\w)/g },
       { name: "huggingface_token", regex: /\bhf_[A-Za-z0-9]{30,}\b/g },
+      // PlanetScale service tokens (`pscale_tkn_`), OAuth tokens (`pscale_oauth_`)
+      // and database passwords (`pscale_pw_`), which `pscale … --service-token` and
+      // `mysql -p…` commands take as an argument with no key name next to them. mysql
+      // wants its password joined to `-p`, where there is no word boundary.
+      { name: "planetscale_token", regex: /(?<=\b|-p)pscale_(?:tkn|oauth|pw)_[A-Za-z0-9_.=-]{32,}(?!\w)/g },
       { name: "npm_token", regex: /\bnpm_[A-Za-z0-9]{36}\b/g },
-      { name: "docker_pat", regex: /\bdckr_pat_[A-Za-z0-9_-]{27,}(?!\w)/g },
+      { name: "docker_pat", regex: /\bdckr_[po]at_[A-Za-z0-9_-]{27,}(?!\w)/g },
       // Linear personal API keys (`lin_api_` + 40 alphanumerics) and Notion
       // integration tokens (`ntn_` + 46 alphanumerics, and the older `secret_` +
       // 43): what `LINEAR_API_KEY=…` / `NOTION_TOKEN=…` lines, MCP server configs
@@ -2560,6 +2615,16 @@ var init_redaction = __esm({
       // verbatim. 32+ trailing chars keeps short placeholders out.
       { name: "nvidia_nim_key", regex: /\bnvapi-[A-Za-z0-9_-]{32,}(?!\w)/g },
       { name: "runcrate_key", regex: /\brc_live_[A-Za-z0-9_-]{24,}(?!\w)/g },
+      // Cloudflare global API keys (`cfk_`), user API tokens (`cfut_`) and account
+      // API tokens (`cfat_`): 40 characters plus a checksum
+      // (https://developers.cloudflare.com/fundamentals/api/get-started/token-formats/),
+      // which CLOUDFLARE_API_TOKEN lines and `curl` commands print.
+      { name: "cloudflare_token", regex: /\bcf(?:k|ut|at)_[A-Za-z0-9_-]{40,}(?!\w)/g },
+      // Tailscale keys: the type, an id and the secret, as in
+      // `tskey-auth-<id>-<secret>`
+      // (https://tailscale.com/docs/reference/key-prefixes), which `tailscale up
+      // --auth-key=…` commands, TS_AUTHKEY lines and Compose files print.
+      { name: "tailscale_key", regex: /\btskey-[a-z]+-[A-Za-z0-9]{6,}-[A-Za-z0-9]{16,}(?!\w)/g },
       // Groq API keys (`gsk_` + 52 alphanumerics) and xAI API keys (`xai-` + 80
       // chars): LLM provider keys that `.env` files, `export GROQ_API_KEY=…` /
       // `XAI_API_KEY=…` lines and `curl -H "Authorization: Bearer …"` commands
@@ -2573,11 +2638,12 @@ var init_redaction = __esm({
       // the fixed 48-char alphanumeric body keeps the model ids out.
       { name: "perplexity_key", regex: /\bpplx-[A-Za-z0-9]{48}(?!\w)/g },
       // Supabase personal access tokens (`sbp_` + 40 hex, what `supabase login`
-      // stores and SUPABASE_ACCESS_TOKEN holds) and Sentry auth tokens: personal
-      // ones (`sntryu_` + 64 hex) and organization ones (`sntrys_` + a base64
+      // stores and SUPABASE_ACCESS_TOKEN holds), Supabase project secret keys
+      // (`sb_secret_`, which replace the service_role JWT; `sb_publishable_` keys
+      // are public and stay readable) and Sentry auth tokens: personal ones (`sntryu_` + 64 hex) and organization ones (`sntrys_` + a base64
       // payload + `_` + a 43-char base64 secret), which SENTRY_AUTH_TOKEN lines,
       // `.sentryclirc` dumps and source-map upload commands print.
-      { name: "supabase_token", regex: /\bsbp_[a-f0-9]{40}(?!\w)/g },
+      { name: "supabase_token", regex: /\b(?:sbp_[a-f0-9]{40}|sb_secret_[A-Za-z0-9_-]{20,})(?!\w)/g },
       { name: "sentry_token", regex: /\b(?:sntryu_[a-f0-9]{64}(?!\w)|sntrys_[A-Za-z0-9+\/]{20,}={0,2}_[A-Za-z0-9+\/]{43}(?![\w+\/]))/g },
       // Grafana tokens: service account tokens (`glsa_` + 32 alphanumerics + `_`
       // + an 8-hex checksum) and Grafana Cloud access policy / API tokens (`glc_`
@@ -2587,12 +2653,20 @@ var init_redaction = __esm({
       // POSTMAN_API_KEY lines and `newman` / `postman` CLI commands print.
       { name: "grafana_token", regex: /\b(?:glsa_[A-Za-z0-9]{32}_[A-Fa-f0-9]{8}(?!\w)|glc_[A-Za-z0-9+\/]{32,400}={0,2}(?![\w+\/=]))/g },
       { name: "postman_key", regex: /\bPMAK-[a-f0-9]{24}-[a-f0-9]{34}(?!\w)/g },
+      // New Relic user API keys (`NRAK-` + 27 characters), which `newrelic profile
+      // add --apiKey …` and `curl -H 'Api-Key: …'` commands print.
+      { name: "new_relic_key", regex: /\bNRAK-[A-Za-z0-9]{27}(?!\w)/g },
+      // Figma personal access tokens (`figd_` + 40 or more chars), which
+      // FIGMA_API_KEY lines, Figma MCP server configs and `X-Figma-Token`
+      // headers print.
+      { name: "figma_token", regex: /\bfigd_[A-Za-z0-9_-]{40,}(?!\w)/g },
       // Pulumi access tokens (`pul-` + 40 hex), which PULUMI_ACCESS_TOKEN lines,
-      // `pulumi login` output and CI configs print. Doppler personal tokens
-      // (`dp.pt.` + 43 alphanumerics), which DOPPLER_TOKEN lines and
-      // `doppler configure` dumps print.
+      // `pulumi login` output and CI configs print. Doppler tokens, which
+      // DOPPLER_TOKEN lines and `doppler configure` dumps print, in the formats
+      // https://docs.doppler.com/reference/auth-token-formats lists; a service
+      // token (`dp.st.`) can name its config before the body.
       { name: "pulumi_token", regex: /\bpul-[a-f0-9]{40}(?!\w)/g },
-      { name: "doppler_token", regex: /\bdp\.pt\.[A-Za-z0-9]{43}(?!\w)/g },
+      { name: "doppler_token", regex: /\bdp\.(?:(?:pt|ct|sa|said|scim|audit)\.|st\.(?:[a-z0-9_-]{2,35}\.)?)[A-Za-z0-9]{40,44}(?!\w)/g },
       // Heroku API keys in the current format (`HRKU-AA` + 58 characters), which
       // HEROKU_API_KEY lines, `heroku auth:token` output and ~/.netrc dumps print.
       // Atlassian API tokens (`ATATT3` + 186 characters), which JIRA_API_TOKEN /
@@ -2643,10 +2717,22 @@ var init_redaction = __esm({
       reader("gh", String.raw`${OPTIONS}${GAP}auth${GAP}token\b`),
       reader("aws", String.raw`\s${SEGMENT}\bsecretsmanager${GAP}get-secret-value\b`),
       reader("aws", String.raw`\s${SEGMENT}\bssm${GAP}get-parameters?(?:-by-path)?\b(?=${SEGMENT}--with-decryption\b)`),
+      // The access key id is no secret and `aws_access_key` covers it.
+      reader("aws", String.raw`\s${SEGMENT}\bconfigure${GAP}get\b${SEGMENT}aws_(?:secret_access_key|session_token)\b`),
+      reader("aws", String.raw`\s${SEGMENT}\becr(?:-public)?${GAP}get-(?:login-password|authorization-token)\b`),
+      reader("aws", String.raw`\s${SEGMENT}\bcodeartifact${GAP}get-authorization-token\b`),
+      reader("gcloud", String.raw`\s${SEGMENT}\bsecrets${GAP}versions${GAP}access\b`),
+      reader("az", String.raw`\s${SEGMENT}\bkeyvault${GAP}secret${GAP}show\b`),
       reader("op", String.raw`${OPTIONS}${GAP}read\b`),
+      reader("bw", String.raw`${OPTIONS}${GAP}get${GAP}(?:item|notes|password|totp)\b`),
+      reader("doppler", String.raw`${OPTIONS}${GAP}secrets${GAP}(?:get\b|download\b(?=${SEGMENT}--no-file\b))`),
+      reader("secret-tool", String.raw`${GAP}lookup\b`),
       reader("vault", String.raw`${OPTIONS}${GAP}(?:read|kv${OPTIONS}${GAP}get)\b`),
-      reader("kubectl", String.raw`\s${SEGMENT}\bget\s${SEGMENT}(?<![\w-])secrets?(?![\w-])`),
-      reader("pass", String.raw`${GAP}show\b`)
+      reader("(?:kubectl|oc)", String.raw`\s${SEGMENT}\bget\s${SEGMENT}(?<![\w-])secrets?(?![\w-])`),
+      reader("(?:go|l)?pass", String.raw`${GAP}show\b`),
+      // `git credential fill` and a helper's own `get`, such as `git credential-osxkeychain get`.
+      reader("git", String.raw`${OPTIONS}${GAP}credential(?:${GAP}fill|-[\w-]+${GAP}get)\b`),
+      reader("heroku", String.raw`${GAP}config(?::get)?(?![\w:.-])`)
     ];
     MAX_INPUT_CHARS = 1024 * 1024;
     OVERLAP_CHARS = 64 * 1024;
@@ -3652,6 +3738,7 @@ function detectWorktree(cwd) {
       parentProjectName: path.basename(parentRepoPath)
     };
   }
+  const submoduleWorktree = existsSync9(path.join(gitdirPath, "commondir")) ? { isSubmoduleWorktree: true } : {};
   const submoduleMatch = gitdirPath.match(/^(.+)[/\\]\.git[/\\]modules[/\\](.+)$/s);
   if (submoduleMatch) {
     const parentRepoPath = submoduleMatch[1];
@@ -3660,7 +3747,18 @@ function detectWorktree(cwd) {
       isSubmodule: true,
       worktreeName: path.basename(cwd),
       parentRepoPath,
-      parentProjectName: path.basename(parentRepoPath)
+      parentProjectName: path.basename(parentRepoPath),
+      ...submoduleWorktree
+    };
+  }
+  const worktreeSubmodule = resolveWorktreeSubmodule(gitdirPath);
+  if (worktreeSubmodule) {
+    return {
+      isWorktree: false,
+      isSubmodule: true,
+      worktreeName: path.basename(cwd),
+      ...worktreeSubmodule,
+      ...submoduleWorktree
     };
   }
   const bareWorktreeMatch = gitdirPath.match(/^(.+)[/\\]worktrees[/\\]([^/\\]+)$/s);
@@ -3678,6 +3776,24 @@ function detectWorktree(cwd) {
     }
   }
   return NOT_A_WORKTREE;
+}
+function resolveWorktreeSubmodule(submoduleGitDir) {
+  const match = submoduleGitDir.match(/^((.+)[/\\]worktrees[/\\][^/\\]+)[/\\]modules[/\\].+$/s);
+  if (!match) return null;
+  const [, worktreeGitDir, repoGitDir] = match;
+  let checkoutGitFile;
+  try {
+    checkoutGitFile = readFileSync7(path.join(worktreeGitDir, "gitdir"), "utf-8").trim();
+  } catch {
+    return null;
+  }
+  const isBare = path.basename(repoGitDir) !== ".git";
+  const parentRepoPath = isBare ? repoGitDir : path.dirname(repoGitDir);
+  return {
+    parentRepoPath,
+    parentProjectName: isBare ? bareRepositoryProjectName(parentRepoPath) : path.basename(parentRepoPath),
+    superprojectWorktreePath: path.dirname(path.resolve(worktreeGitDir, checkoutGitFile))
+  };
 }
 function bareRepositoryProjectName(bareRepoPath) {
   const name = path.basename(bareRepoPath).replace(/\.git$/, "");
@@ -4037,7 +4153,7 @@ function buildWorktreeProjectKey(parentProjectName, worktreeName) {
 }
 function submoduleLeaf(info, repoRoot) {
   if (!info.isSubmodule || !info.parentRepoPath) return null;
-  const relative = path2.relative(info.parentRepoPath, repoRoot);
+  const relative = path2.relative(info.superprojectWorktreePath ?? info.parentRepoPath, repoRoot);
   if (!relative || relative === ".." || relative.startsWith(`..${path2.sep}`) || path2.isAbsolute(relative)) return null;
   return relative.split(path2.sep).join("/");
 }
@@ -6100,7 +6216,7 @@ __export(request_judge_exports, {
 import { readFileSync as readFileSync9 } from "node:fs";
 import { join as join10 } from "node:path";
 function packageVersion() {
-  if (true) return "17.20.1";
+  if (true) return "17.20.2";
   try {
     return JSON.parse(readFileSync9(new URL("../../../package.json", import.meta.url), "utf8")).version || "0.0.0-dev";
   } catch {
@@ -28861,6 +28977,11 @@ function isReviewStackValue(kind, key, value, deleted = false) {
 
 // src/services/work-view/shared-projection.mjs
 init_progress_states();
+
+// src/services/work-view/refresh-states.mjs
+var REFRESH_STATES = ["idle", "running", "ok", "failed", "waiting-for-agent"];
+
+// src/services/work-view/shared-projection.mjs
 var TABLES = { observation: "observations", summary: "session_summaries", prompt: "user_prompts", "work-state": "work_state_entries" };
 var SOURCE_KINDS = { "user-prompt": "prompt", "session-summary-request": "summary", "session-summary": "summary", "session-initial-request": "session", "work-state": "work-state", observation: "observation" };
 var values = (shared) => [...shared?.records?.values?.() ?? []];
@@ -28951,7 +29072,7 @@ function isSharedProjectionValue(kind, key, value, deleted = false, writer = voi
   if (kind === "group") return object3(value.group) && string4(value.group.title, 120) && value.group.title.trim().length > 0 && conversation(value.group.anchor) && list(value.members, conversation) && value.members.length > 0 && new Set(value.members).size === value.members.length && value.members.includes(value.group.anchor) && optional2(value.group.projectRoot, (root) => string4(root, 2e3)) && optional2(value.group.rootNamed, (root) => typeof root === "boolean") && optional2(value.group.product, (product) => string4(product, 48e3)) && optional2(value.group.anchorAsk, (ask) => object3(ask) && string4(ask.text, 2e3) && optional2(ask.atEpoch, epoch)) && optional2(value.group.links, (links) => list(links, (link) => object3(link) && string4(link.kind, 80) && string4(link.evidence, 48e3) && list(link.conversations, conversation))) && optional2(value.suggestions, (suggestions) => object3(suggestions) && Object.entries(suggestions).every(([candidate, suggestion]) => conversation(candidate) && object3(suggestion) && suggestion.requestId === key && optional2(suggestion.confidence, (score) => typeof score === "number" && score >= 0 && score <= 1) && optional2(suggestion.evidence, (evidence2) => string4(evidence2, 4e3)) && optional2(suggestion.status, (status) => ["open", "joined", "declined", "dismissed"].includes(status))));
   if (kind === "progress") return value.groupId === key && PROGRESS_STATES.includes(value.state) && Number.isInteger(value.percent) && value.percent >= 0 && value.percent <= 100 && ["summary", "narrative", "title"].every((key2) => optional2(value[key2], (text6) => string4(text6, 12e3))) && ["startedAt", "shippedAt", "lastActivityAt", "reviewedThrough", "checkedAt", "changedAt"].every((key2) => optional2(value[key2], date5)) && optional2(value.milestones, (milestones) => list(milestones, (item) => object3(item) && string4(item.text, 4e3) && optional2(item.at, date5) && optional2(item.evidence, evidence), 100)) && optional2(value.preferences, (preferences) => list(preferences, preference, 100)) && optional2(value.readings, (readings) => list(readings, (item) => object3(item) && date5(item.at) && Number.isInteger(item.percent) && item.percent >= 0 && item.percent <= 100, 100)) && optional2(value.reviewedConversations, (keys) => list(keys, conversation)) && optional2(value.coercedFields, (fields) => list(fields, (field) => string4(field, 200))) && optional2(value.evidence, evidence) && optional2(value.outcome, outcome) && optional2(value.ownerMove, (move) => object3(move) && string4(move.what, 200) && move.what.trim().length > 0 && optional2(move.since, date5));
   if (kind === "story") return optional2(value.narrative, (narrative) => string4(narrative, 48e3)) && list(value.preferences, preference, 100) && optional2(value.ruleMergePairs, (pairs) => list(pairs, (pair) => typeof pair === "string" && /^pref_[a-f0-9]{12}:pref_[a-f0-9]{12}$/.test(pair), 20)) && optional2(value.writtenAt, date5) && optional2(value.generatedAt, (at) => date5(at) || epoch(at)) && optional2(value.source, (source) => string4(source, 80));
-  if (kind === "refresh") return value.originDeviceId === key && ["idle", "running", "ok", "failed", "waiting-for-agent"].includes(value.state) && ["reason", "agent", "result"].every((key2) => optional2(value[key2], (text6) => string4(text6, 12e3))) && ["startedAt", "finishedAt", "checkedAt"].every((key2) => optional2(value[key2], date5));
+  if (kind === "refresh") return value.originDeviceId === key && REFRESH_STATES.includes(value.state) && ["reason", "agent", "result"].every((key2) => optional2(value[key2], (text6) => string4(text6, 12e3))) && ["startedAt", "finishedAt", "checkedAt"].every((key2) => optional2(value[key2], date5));
   if (kind === "exclusion") {
     let identity;
     try {
