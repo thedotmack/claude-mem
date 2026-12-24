@@ -49,7 +49,8 @@ function runInstaller(missingKey: boolean) {
         readPluginVersion: () => '0.0.0-test',
       }));
       mock.module('@clack/prompts', () => ({ password: async () => { console.log('PASSWORD_CALLED'); throw new Error('Unexpected password prompt'); } }));
-      mock.module(at('npx-cli/install/setup-runtime.js'), () => ({
+      const runtime = { ...await import(at('npx-cli/install/setup-runtime.js')) };
+      mock.module(at('npx-cli/install/setup-runtime.js'), () => ({ ...runtime,
         ensureBun: async () => ({ bunPath: process.execPath, version: '1-test' }),
         runtimeFailureStage: () => undefined, ensureUv: async () => { throw new Error('uv is unavailable; core installation must not require it'); }, getBunPath: () => process.execPath,
         isInstallCurrent: () => false,
@@ -62,7 +63,8 @@ function runInstaller(missingKey: boolean) {
         ensureLauncherOnPath: () => ({ status: 'already-current', binaryPath: '/fixture/claude-mem' }),
         ensureLocalBinOnShellPath: () => ({ alreadyOnPath: true }),
       }));
-      mock.module(at('npx-cli/utils/prune-cache.js'), () => ({ prunePluginCacheSafely: async () => ({ removed: [], failed: [], keptByProcessNameOverride: [] }), describePrunedVersion: version => version, describeProcessNameOverride: () => '' }));
+      const pruneCache = { ...await import(at('npx-cli/utils/prune-cache.js')) };
+      mock.module(at('npx-cli/utils/prune-cache.js'), () => ({ ...pruneCache, prunePluginCacheSafely: async () => ({ removed: [], failed: [], keptByProcessNameOverride: [] }), describePrunedVersion: version => version, describeProcessNameOverride: () => '' }));
       mock.module(at('npx-cli/install/usage-summary.js'), () => ({ readUsageSummary: async () => null, formatUsageSummaryLines: () => [] }));
       mock.module(at('npx-cli/install/claude-code-version.js'), () => ({ detectClaudeCodeVersion: () => undefined, claudeCodeVersionTooOldWarning: () => null }));
       mock.module(at('shared/worker-spawn-gate.js'), () => ({ holdSpawnLock: async () => () => {}, SPAWN_LOCK_STALE_MS: 1 }));
