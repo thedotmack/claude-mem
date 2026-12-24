@@ -6,6 +6,8 @@ import { existsSync, mkdirSync, writeFileSync, readFileSync, renameSync, unlinkS
 import { execSync } from 'child_process';
 import { SettingsDefaultsManager } from '../src/shared/SettingsDefaultsManager.js';
 import { parseContextCountValue } from '../src/shared/context-count.js';
+import { epochMs } from '../src/shared/epoch-ms.js';
+import { asMs } from '../src/services/telemetry/common.js';
 import { DB_PATH, USER_SETTINGS_PATH } from '../src/shared/paths.js';
 
 const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
@@ -144,7 +146,7 @@ function findObservationsByFolder(db: Database, relativeFolderPath: string, proj
   return pageMatchingRows<ObservationRow>(db.prepare(`
     SELECT o.* FROM observations o
     WHERE o.project = ? AND ${fileFilter}
-    ORDER BY o.created_at_epoch DESC, o.id DESC
+    ORDER BY ${asMs('o.created_at_epoch')} DESC, o.id DESC
   `), params, obs => hasDirectChildFile(obs, relativeFolderPath), { limit });
 }
 
@@ -187,7 +189,7 @@ function formatObservationsForClaudeMd(observations: ObservationRow[], folderPat
     return '';
   }
 
-  // Rows arrive newest-first (ORDER BY created_at_epoch DESC); keep days in the same order.
+  // Rows arrive newest-first across epoch units. Keep days in the same order.
   const byDate = groupByDate(observations, obs => obs.created_at, { order: 'desc' });
 
   for (const [day, dayObs] of byDate) {
@@ -208,7 +210,7 @@ function formatObservationsForClaudeMd(observations: ObservationRow[], folderPat
 
       let lastTime = '';
       for (const obs of fileObs) {
-        const time = formatTime(obs.created_at_epoch);
+        const time = formatTime(epochMs(obs.created_at_epoch));
         const timeDisplay = time === lastTime ? '"' : time;
         lastTime = time;
 
