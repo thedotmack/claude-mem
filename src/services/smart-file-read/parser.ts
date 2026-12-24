@@ -321,7 +321,8 @@ ${FUNCTION_INITIALIZERS_QUERY}
   c: `
 (_ [(struct_specifier) (union_specifier) (enum_specifier)] @terminated_signature . (comment)* . ";" @signature_terminator)
 (function_definition body: (_)? @signature_body) @func @native_signature
-(function_declarator declarator: (identifier) @function_name) @c_named_function
+(function_declarator declarator: [(identifier) @function_name (parenthesized_declarator (identifier) @function_name)]) @c_named_function
+(function_declarator declarator: (function_declarator declarator: (identifier) @macro_return_type parameters: (parameter_list . (parameter_declaration . type: (type_identifier) @function_name .) .))) @c_named_function
 (declaration declarator: (_) @c_declarator) @c_declaration
 (parameter_list) @c_nonfunction_scope
 (init_declarator) @c_nonfunction_scope
@@ -338,7 +339,9 @@ ${C_NESTED_TYPEDEFS_QUERY}
   cpp: `
 (_ [(class_specifier) (struct_specifier) (union_specifier) (enum_specifier)] @terminated_signature . (comment)* . ";" @signature_terminator)
 (function_definition body: (_)? @signature_body) @func @native_signature
-(function_declarator declarator: [(identifier) (field_identifier) (qualified_identifier) (destructor_name) (operator_name)] @function_name) @c_named_function
+(function_declarator declarator: [(identifier) (field_identifier) (qualified_identifier) (destructor_name) (operator_name) (template_function) (template_method)] @function_name) @c_named_function
+(function_declarator declarator: (parenthesized_declarator [(identifier) (field_identifier) (qualified_identifier)] @function_name)) @c_named_function
+(function_declarator declarator: (function_declarator declarator: (identifier) @macro_return_type parameters: (parameter_list . (parameter_declaration . type: (type_identifier) @function_name .) .))) @c_named_function
 (operator_cast) @function_name @c_named_function
 ${C_NESTED_TYPEDEFS_QUERY}
 (function_definition declarator: (qualified_identifier) @function_name @c_named_function)
@@ -1240,7 +1243,12 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
   // Names are captured independently of the surrounding pointer/reference
   // wrappers. The first native function declarator inside a definition names
   // that function, before any callback parameters or nested definitions.
-  const functionNames = matches.flatMap(match => match.captures.filter(c => c.tag === "function_name"))
+  // `LUA_API int (lua_gettop)(…)` and `int EXPORTED(area)(…)` parse as a function
+  // that returns a function, which C does not have: the parameter is the name.
+  const macroMatches = matches.filter(match => match.captures.some(c => c.tag === "macro_return_type"));
+  const misreadNames = new Set(macroMatches.flatMap(match => match.captures.filter(c => c.tag === "macro_return_type").map(captureKey)));
+  const macroNames = new Set(macroMatches.flatMap(match => match.captures.filter(c => c.tag === "function_name")));
+  const functionNames = matches.flatMap(match => match.captures.filter(c => c.tag === "function_name" && !misreadNames.has(captureKey(c))))
     .sort((a, b) => a.startRow - b.startRow || a.startCol - b.startCol);
   const findFunctionName = (definition: RawCapture): RawCapture | undefined => {
     let low = 0;
@@ -1273,7 +1281,7 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
         || (scope.endRow === farthestScope.endRow && scope.endCol > farthestScope.endCol)) farthestScope = scope;
       scopeIndex++;
     }
-    if (!farthestScope || !rangeContains(farthestScope, name)) declarationNames.add(name);
+    if (!farthestScope || !rangeContains(farthestScope, name) || macroNames.has(name)) declarationNames.add(name);
   }
   const exportIndex = indexExportRanges(exportRanges);
   const namedDeclarators = new Map<RawCapture, RawCapture>();
