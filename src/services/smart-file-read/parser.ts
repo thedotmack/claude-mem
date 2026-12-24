@@ -160,9 +160,15 @@ const QUERIES: Record<string, string> = {
   ])
 ]) @func @native_signature
 (export_statement "default" @name value: [
-  (class body: (_) @signature_body)
-  (parenthesized_expression (class body: (_) @signature_body))
+  (class body: (_) @signature_body) @named_class
+  (parenthesized_expression (class body: (_) @signature_body) @named_class)
 ]) @cls @native_signature
+(class body: (_) @signature_body) @anonymous_class @native_signature
+(lexical_declaration kind: ["const" "let"] @signature_prefix (variable_declarator name: (identifier) @name value: [(class body: (_) @signature_body) @named_class (parenthesized_expression (class body: (_) @signature_body) @named_class)]) @cls @signature_start) @native_signature
+(variable_declaration "var" @signature_prefix (variable_declarator name: (identifier) @name value: [(class body: (_) @signature_body) @named_class (parenthesized_expression (class body: (_) @signature_body) @named_class)]) @cls @signature_start) @native_signature
+(lexical_declaration . ["const" "let"] . (variable_declarator value: [(class) (parenthesized_expression (class))]) @unfold_inner . ";"? .) @unfold_outer
+(variable_declaration . "var" . (variable_declarator value: [(class) (parenthesized_expression (class))]) @unfold_inner . ";"? .) @unfold_outer
+(assignment_expression left: [(identifier) (member_expression)] @name right: [(class body: (_) @signature_body) @named_class (parenthesized_expression (class body: (_) @signature_body) @named_class)]) @cls @native_signature
 ${functionInitializerBindings(TS_INITIALIZER_VALUES)}
 ${FUNCTION_INITIALIZERS_QUERY}
 (class_declaration name: (type_identifier) @name) @cls
@@ -210,9 +216,15 @@ ${FUNCTION_INITIALIZERS_QUERY}
   ])
 ]) @func @native_signature
 (export_statement "default" @name value: [
-  (class body: (_) @signature_body)
-  (parenthesized_expression (class body: (_) @signature_body))
+  (class body: (_) @signature_body) @named_class
+  (parenthesized_expression (class body: (_) @signature_body) @named_class)
 ]) @cls @native_signature
+(class body: (_) @signature_body) @anonymous_class @native_signature
+(lexical_declaration kind: ["const" "let"] @signature_prefix (variable_declarator name: (identifier) @name value: [(class body: (_) @signature_body) @named_class (parenthesized_expression (class body: (_) @signature_body) @named_class)]) @cls @signature_start) @native_signature
+(variable_declaration "var" @signature_prefix (variable_declarator name: (identifier) @name value: [(class body: (_) @signature_body) @named_class (parenthesized_expression (class body: (_) @signature_body) @named_class)]) @cls @signature_start) @native_signature
+(lexical_declaration . ["const" "let"] . (variable_declarator value: [(class) (parenthesized_expression (class))]) @unfold_inner . ";"? .) @unfold_outer
+(variable_declaration . "var" . (variable_declarator value: [(class) (parenthesized_expression (class))]) @unfold_inner . ";"? .) @unfold_outer
+(assignment_expression left: [(identifier) (member_expression)] @name right: [(class body: (_) @signature_body) @named_class (parenthesized_expression (class body: (_) @signature_body) @named_class)]) @cls @native_signature
 ${functionInitializerBindings(JS_INITIALIZER_VALUES)}
 ${FUNCTION_INITIALIZERS_QUERY}
 (class_declaration name: (identifier) @name) @cls
@@ -291,6 +303,8 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (annotation_type_declaration name: (identifier) @name body: (_) @signature_body) @iface @native_signature
 (annotation_type_element_declaration name: (identifier) @name) @method @native_signature
 (enum_declaration name: (identifier) @name) @enm
+(object_creation_expression (class_body) @signature_body) @anonymous_class @native_signature
+(enum_constant body: (class_body) @signature_body) @anonymous_class @native_signature
 (import_declaration) @imp
 `,
 
@@ -338,6 +352,7 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (function_declaration (simple_identifier) @name (function_body)? @signature_body) @func @native_signature
 (class_declaration (type_identifier) @name) @cls
 (object_declaration (type_identifier) @name) @cls
+(object_literal (class_body) @signature_body) @anonymous_class @native_signature
 (type_alias "typealias" . (type_identifier) @name) @tdef
 (import_header) @imp
 `,
@@ -371,6 +386,7 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (interface_declaration name: (name) @name) @iface
 (trait_declaration name: (name) @name) @trait_def
 (enum_declaration name: (name) @name) @enm
+(anonymous_class body: (_) @signature_body) @anonymous_class @native_signature
 (method_declaration name: (name) @name body: (_)? @signature_body) @method @native_signature
 (namespace_use_declaration) @imp
 `,
@@ -391,6 +407,7 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (object_definition name: (identifier) @name) @cls @scala_object
 (trait_definition name: (identifier) @name) @trait_def
 (enum_definition name: (identifier) @name) @enm
+(instance_expression (template_body) @signature_body) @anonymous_class @native_signature
 (type_definition name: (type_identifier) @name) @tdef
 (given_definition name: (identifier) @name body: (_)? @signature_body) @impl_def @native_signature
 (given_definition !name return_type: (_) @name body: (_)? @signature_body) @impl_def @native_signature @unnamed_given
@@ -770,6 +787,7 @@ const KIND_MAP: Record<string, CodeSymbol["kind"]> = {
   rust_signature: "function",
   const_func: "function",
   cls: "class",
+  anonymous_class: "class",
   method: "method",
   ctor: "method",
   kotlin_ctor: "method",
@@ -1224,8 +1242,12 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
     const name = match.captures.find(c => c.tag === "function_name");
     if (declarator && name && declarationNames.has(name)) namedDeclarators.set(name, declarator);
   }
+  // A class bound to a name (`const A = class {}`) is listed under it only.
+  const namedClasses = new Set(matches.flatMap(match => match.captures.filter(c => c.tag === "named_class").map(captureKey)));
+  const anonymousClasses = new Set<CodeSymbol>();
   for (const match of matches) {
     const kindCapture = match.captures.find(c => KIND_MAP[c.tag]);
+    if (kindCapture?.tag === "anonymous_class" && namedClasses.has(captureKey(kindCapture))) continue;
     const declaration = match.captures.find(c => c.tag === "c_declarator");
     const declaredName = declaration && findFunctionName(declaration);
     const namedDeclarator = declaredName && namedDeclarators.get(declaredName);
@@ -1342,8 +1364,10 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
       // class must not prefix its methods.
       let exportPrefix = "";
       if (kind !== "method") {
+        // A class variable is captured at its declarator, after `export const`.
+        const start = match.captures.find(c => c.tag === "signature_prefix") ?? kindCapture;
         for (const capture of exportIndex.containing(kindCapture)) {
-          const prefix = captureLines(lines, { ...capture, endRow: startRow, endCol: kindCapture.startCol })
+          const prefix = captureLines(lines, { ...capture, endRow: start.startRow, endCol: start.startCol })
             .join("\n").replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, " ")
             .replace(/\s+/g, " ").trim();
           const exportKeywords = prefix.match(/(?:^|\s)(export(?: default)?(?: declare)?)$/);
@@ -1387,6 +1411,10 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
       signature = outlinePrefix(signature, 197) + "...";
     }
 
+    // An anonymous class owns its methods, or they would pass for methods of the
+    // class around it. Its header (`new Runnable()`) is the only name it has.
+    if (kindCapture.tag === "anonymous_class") name = signature;
+
     const commentStartRow = kindCapture.tag === "c_declaration"
       ? decoratedRanges.get(`${startRow}:${kindCapture.startCol}`)?.startRow ?? startRow
       : startRow;
@@ -1416,6 +1444,7 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
       containers.push({ sym, range: kindCapture });
     }
 
+    if (kindCapture.tag === "anonymous_class") anonymousClasses.add(sym);
     if (kindCapture.tag === "haskell_signature") haskellSignatures.add(sym);
     if (match.captures.some(c => c.tag === "scala_object")) scalaObjects.add(sym);
     if (kindCapture.tag === "c_declaration" && namedDeclarator) callableNames.set(sym, captureText(lines, namedDeclarator));
@@ -1703,6 +1732,18 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
   }
 
   const roots = symbols.filter(s => !nested.has(s));
+  if (anonymousClasses.size) {
+    // Two `new Runnable()` in one class need two names to stay addressable.
+    for (const siblings of [roots, ...symbols.map(symbol => symbol.children ?? [])]) {
+      const seen = new Map<string, number>();
+      for (const symbol of siblings) {
+        if (!anonymousClasses.has(symbol)) continue;
+        const count = (seen.get(symbol.name) ?? 0) + 1;
+        seen.set(symbol.name, count);
+        if (count > 1) symbol.name += ` #${count}`;
+      }
+    }
+  }
   if (callableNames.size || cppDefinitionNames.size) {
     // Keep the existing bare name when it is unambiguous. Declarations and
     // Java methods sharing a sibling name gain their native parameter spelling:
