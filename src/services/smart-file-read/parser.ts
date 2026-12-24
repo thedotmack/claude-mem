@@ -873,6 +873,17 @@ function isHashComment(trimmed: string, row: number, language: string): boolean 
   return HASH_COMMENT_LANGUAGES.has(language) && trimmed.startsWith("#") && !(row === 0 && trimmed.startsWith("#!"));
 }
 
+const DASH_COMMENT_LANGUAGES = new Set(["lua", "sql", "haskell"]);
+
+function isDashComment(trimmed: string, language: string): boolean {
+  return DASH_COMMENT_LANGUAGES.has(language) && trimmed.startsWith("--");
+}
+
+// A `/* … */` that opens and closes on one line, with no code after it.
+function isOneLineBlockComment(trimmed: string): boolean {
+  return trimmed.startsWith("/*") && trimmed.indexOf("*/", 2) === trimmed.length - 2;
+}
+
 // Languages whose decorators sit above the captured declaration. Java, Swift
 // and Scala annotations belong to the declaration itself; a Ruby `@` line is
 // an instance or class variable expression and a CSS one is an at-rule.
@@ -905,12 +916,12 @@ function findCommentAbove(lines: string[], startRow: number, language: string): 
     }
     if (trimmed.startsWith("/**") || trimmed.startsWith("*") || trimmed.startsWith("*/") ||
         trimmed.startsWith("//") || trimmed.startsWith("///") || trimmed.startsWith("//!") ||
-        isHashComment(trimmed, i, language) ||
+        isHashComment(trimmed, i, language) || isDashComment(trimmed, language) || isOneLineBlockComment(trimmed) ||
         (DECORATOR_LANGUAGES.has(language) && trimmed.startsWith("@"))) {
       commentLines.unshift(lines[i]);
       foundComment = true;
       if (trimmed.endsWith("*/") && !trimmed.startsWith("/*") &&
-          !trimmed.startsWith("//") && !trimmed.startsWith("#")) inBlockComment = true;
+          !trimmed.startsWith("//") && !trimmed.startsWith("#") && !isDashComment(trimmed, language)) inBlockComment = true;
     } else {
       break;
     }
@@ -2090,7 +2101,7 @@ export function docCommentSummary(comment: string): string | undefined {
   // Only a block comment has a closer; a line comment can end in `*/` as text.
   const blockComment = comment.trimStart().startsWith("/*");
   for (const line of comment.split("\n")) {
-    let text = line.replace(/^[\s*/]+/, "").replace(/^['"`]{3}/, "").replace(/['"`]{3}$/, "").trim();
+    let text = line.replace(/^[\s*/]+/, "").replace(/^--+\s*\|?\s*/, "").replace(/^['"`]{3}/, "").replace(/['"`]{3}$/, "").trim();
     if (blockComment) text = text.replace(/\s*\*+\/$/, "");
     if (text) return text;
   }
@@ -2336,12 +2347,13 @@ export function unfoldSymbol(content: string, filePath: string, symbolName: stri
         // The Kotlin grammar can leave annotations outside the declaration.
         if (trimmed === "" || trimmed.startsWith("*") || trimmed.startsWith("/**") ||
             trimmed.startsWith("///") || trimmed.startsWith("//") ||
-            isHashComment(trimmed, i, file.language) ||
+            isHashComment(trimmed, i, file.language) || isDashComment(trimmed, file.language) ||
+            isOneLineBlockComment(trimmed) ||
             ((DECORATOR_LANGUAGES.has(file.language) || file.language === "kotlin") && trimmed.startsWith("@")) ||
             trimmed === "*/") {
           start = i;
           if (trimmed.endsWith("*/") && !trimmed.startsWith("/*") &&
-              !trimmed.startsWith("//") && !trimmed.startsWith("#")) inBlockComment = true;
+              !trimmed.startsWith("//") && !trimmed.startsWith("#") && !isDashComment(trimmed, file.language)) inBlockComment = true;
         } else break;
       }
     }
