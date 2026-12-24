@@ -17,9 +17,10 @@ import re
 from . import snapshot
 from .period import PT, session_block
 
-# copied from parse_transcripts.py:16 and :40 (glob patterns)
-CLAUDE_GLOB = os.path.join("~", ".claude", "projects", "**", "*.jsonl")
-CODEX_GLOB = os.path.join("~", ".codex", "sessions", "**", "*.jsonl")
+# copied from parse_transcripts.py:16 and :40 (glob patterns); each tool keeps its transcripts under its own
+# config folder variable when that is set
+CLAUDE_GLOB = os.path.join(glob.escape(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join("~", ".claude")), "projects", "**", "*.jsonl")
+CODEX_GLOB = os.path.join(glob.escape(os.environ.get("CODEX_HOME") or os.path.join("~", ".codex")), "sessions", "**", "*.jsonl")
 CODEX_ID_RE = re.compile(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$", re.I)
 DEVICE = "local"  # the collector only ever sees the machine it runs on
 
@@ -39,7 +40,7 @@ def _project_dir(f, pattern):
     For a non-default glob root (tests) the first segment relative to the root is the same thing."""
     if "/.claude/projects/" in f:
         return f.split("/.claude/projects/")[1].split("/")[0]  # copied from parse_transcripts.py:20
-    root = os.path.expanduser(pattern).split("**")[0]
+    root = re.sub(r"\[([*?[])\]", r"\1", os.path.expanduser(pattern).split("**")[0])  # undo glob.escape
     return os.path.relpath(f, root).split(os.sep)[0]
 
 
