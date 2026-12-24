@@ -173,4 +173,27 @@ describe('observer-recovery manifest', () => {
     expect(ctx.turns[0].toolUses).toHaveLength(501);
     store.close();
   });
+
+  it('orders and stamps recovered tool uses by epoch instant across seconds and milliseconds', () => {
+    const { store, nowMs, settings, sdkSessionId } = seedRecoveryStore();
+    const expiredMs = nowMs - LIVE_OBSERVER_MAX_AGE_MS - 60_000;
+    const secondsInstant = expiredMs + 30_000;
+    const secondsEpoch = Math.floor(secondsInstant / 1000);
+    // A legacy seconds row written after tu-gap-2 (raw value ~1000x smaller).
+    store.db.prepare(`INSERT INTO tool_uses (tool_use_id, content_session_id, session_db_id, project, platform_source, tool_name, tool_input, tool_response, prompt_number, created_at, created_at_epoch)
+      VALUES ('tu-gap-seconds', 'sess-1', ?, 'proj', 'claude-code', 'Read', '{"path":"s"}', '{"ok":true}', 3, '2026-12-05T00:00:00Z', ?)`)
+      .run(sdkSessionId, secondsEpoch);
+
+    const manifest = buildRecoveryManifest(store.db, settings, {
+      platformSource: 'claude-code',
+      contentSessionId: 'sess-1',
+      maxPaidSends: 10,
+      nowMs,
+    });
+    expect(manifest.candidateCount).toBe(3);
+    const ctx = loadRecoveryReconstructionContext(store.db, manifest);
+    expect(ctx.turns[0].toolUses.map((t) => t.toolUseId)).toEqual(['tu-gap-1', 'tu-gap-2', 'tu-gap-seconds']);
+    expect(ctx.turns[0].toolUses.map((t) => t.createdAtEpoch)).toEqual([expiredMs, expiredMs + 10, secondsEpoch * 1000]);
+    store.close();
+  });
 });
