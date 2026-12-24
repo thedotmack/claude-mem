@@ -154,6 +154,121 @@ describe('optional raw-tool content index (#4060)', () => {
     }
   });
 
+  it('filters and orders mixed legacy-seconds and millisecond rows by instant across FTS and literal queries', () => {
+    const h = fixture(); h.enable();
+    const oldest = Date.UTC(2024, 0, 10, 9, 0);
+    const middle = Date.UTC(2025, 0, 1, 12, 0);
+    const newest = Date.UTC(2025, 5, 15, 14, 30);
+
+    h.write('ms-oldest', 'DB_CONN_1042 连接池', { createdAtEpoch: oldest });
+    h.write('ms-middle', 'DB_CONN_1042 连接池', { createdAtEpoch: middle });
+    const newestId = h.write('legacy-newest', 'DB_CONN_1042 连接池', { createdAtEpoch: newest })!;
+    h.db.run('UPDATE tool_uses SET created_at_epoch = ? WHERE id = ?', [Math.floor(newest / 1000), newestId]);
+
+    const ids = (query: string, options = {}) => h.find(query, options).toolUses.map(r => r.tool_use_id);
+
+    // Date bounds apply to the instant a legacy-seconds row represents (start, end, and both).
+    for (const query of ['DB_CONN_1042', '连接池']) {
+      expect(ids(query, { dateRange: { start: Date.UTC(2025, 4, 1) } })).toEqual(['legacy-newest']);
+      expect(ids(query, { dateRange: { end: Date.UTC(2025, 2, 1) }, orderBy: 'date_desc' }))
+        .toEqual(['ms-middle', 'ms-oldest']);
+      expect(ids(query, { dateRange: { start: Date.UTC(2025, 4, 1), end: Date.UTC(2025, 6, 1) } }))
+        .toEqual(['legacy-newest']);
+      expect(ids(query, { dateRange: { start: Date.UTC(2024, 6, 1), end: Date.UTC(2025, 2, 1) } }))
+        .toEqual(['ms-middle']);
+    }
+
+    // Explicit date ordering and limit=1 rank newer legacy-seconds row above older millisecond rows.
+    expect(ids('DB_CONN_1042', { orderBy: 'date_desc' })).toEqual(['legacy-newest', 'ms-middle', 'ms-oldest']);
+    expect(ids('DB_CONN_1042', { orderBy: 'date_desc', limit: 1 })).toEqual(['legacy-newest']);
+    expect(ids('DB_CONN_1042', { orderBy: 'date_asc' })).toEqual(['ms-oldest', 'ms-middle', 'legacy-newest']);
+    expect(ids('DB_CONN_1042', { orderBy: 'date_asc', limit: 1 })).toEqual(['ms-oldest']);
+
+    // Default FTS relevance tie-breaker also orders by instant when bodies/ranks tie.
+    expect(ids('DB_CONN_1042')).toEqual(['legacy-newest', 'ms-middle', 'ms-oldest']);
+
+    // Literal CJK query defaults to newest-first and respects explicit date_asc/limit.
+    expect(ids('连接池')).toEqual(['legacy-newest', 'ms-middle', 'ms-oldest']);
+    expect(ids('连接池', { limit: 1 })).toEqual(['legacy-newest']);
+    expect(ids('连接池', { orderBy: 'date_asc', limit: 1 })).toEqual(['ms-oldest']);
+
+    // Sub-second millisecond boundaries and date-only strings match asMs() semantics identically.
+    for (const query of ['DB_CONN_1042', '连接池']) {
+      expect(ids(query, { dateRange: { start: newest } })).toEqual(['legacy-newest']);
+      expect(ids(query, { dateRange: { start: newest + 1 } })).toEqual([]);
+      expect(ids(query, { dateRange: { end: newest } })).toEqual(['legacy-newest', 'ms-middle', 'ms-oldest']);
+      expect(ids(query, { dateRange: { end: newest - 1 } })).toEqual(['ms-middle', 'ms-oldest']);
+      expect(ids(query, { dateRange: { start: '2025-06-15', end: '2025-06-15' } })).toEqual(['legacy-newest']);
+    }
+
+    // hasMore across mixed unit boundaries: 2 ms + 1 legacy with limit=2 -> true; 1 ms + 1 legacy with limit=2 -> false.
+    for (const query of ['DB_CONN_1042', '连接池']) {
+      const more = h.find(query, { limit: 2, orderBy: 'date_desc' });
+      expect(more.toolUses.map(r => r.tool_use_id)).toEqual(['legacy-newest', 'ms-middle']);
+      expect(more.deep.hasMore).toBe(true);
+
+      const exact = h.find(query, { limit: 2, orderBy: 'date_desc', dateRange: { start: middle } });
+      expect(exact.toolUses.map(r => r.tool_use_id)).toEqual(['legacy-newest', 'ms-middle']);
+      expect(exact.deep.hasMore).toBe(false);
+    }
+  });
+
+  it('breaks same-instant mixed-unit ties by id across FTS and literal queries', () => {
+    const h = fixture(); h.enable();
+    const instant = Date.UTC(2025, 5, 15, 14, 30, 0);
+    const legacyId = h.write('legacy-first', 'DB_CONN_1042 连接池', { createdAtEpoch: instant })!;
+    h.db.run('UPDATE tool_uses SET created_at_epoch = ? WHERE id = ?', [Math.floor(instant / 1000), legacyId]);
+    h.write('ms-second', 'DB_CONN_1042 连接池', { createdAtEpoch: instant });
+
+    for (const query of ['DB_CONN_1042', '连接池']) {
+      expect(h.find(query, { orderBy: 'date_desc' }).toolUses.map(r => r.tool_use_id))
+        .toEqual(['ms-second', 'legacy-first']);
+      expect(h.find(query, { orderBy: 'date_asc' }).toolUses.map(r => r.tool_use_id))
+        .toEqual(['legacy-first', 'ms-second']);
+    }
+    expect(h.find('连接池').toolUses.map(r => r.tool_use_id)).toEqual(['ms-second', 'legacy-first']);
+    expect(h.find('DB_CONN_1042').toolUses.map(r => r.tool_use_id)).toEqual(['ms-second', 'legacy-first']);
+  });
+
+  it('keeps literal queries index-ordered without temp B-tree sorts or bare table scans', () => {
+    const h = fixture(); h.enable();
+    h.write('row-1', '连接池', { createdAtEpoch: Date.UTC(2025, 0, 1) });
+    const legacyId = h.write('row-2', '连接池', { createdAtEpoch: Date.UTC(2025, 5, 1) })!;
+    h.db.run('UPDATE tool_uses SET created_at_epoch = ? WHERE id = ?', [Math.floor(Date.UTC(2025, 5, 1) / 1000), legacyId]);
+
+    const cases: Array<{ label: string; options: Record<string, unknown>; expectedIndex: string }> = [
+      { label: 'all-projects desc', options: {}, expectedIndex: 'idx_tool_uses_created_at_epoch' },
+      { label: 'all-projects asc', options: { orderBy: 'date_asc' }, expectedIndex: 'idx_tool_uses_created_at_epoch' },
+      { label: 'date-bounded', options: { dateRange: { start: Date.UTC(2024, 0, 1), end: Date.UTC(2026, 0, 1) } }, expectedIndex: 'idx_tool_uses_created_at_epoch' },
+      { label: 'single-project desc', options: { project: 'shop-api' }, expectedIndex: 'idx_tool_uses_project_nocase_created' },
+      { label: 'single-project asc', options: { project: 'shop-api', orderBy: 'date_asc' }, expectedIndex: 'idx_tool_uses_project_nocase_created' },
+      { label: 'single-project date-bounded', options: { project: 'shop-api', dateRange: { start: Date.UTC(2024, 0, 1), end: Date.UTC(2026, 0, 1) } }, expectedIndex: 'idx_tool_uses_project_nocase_created' },
+    ];
+
+    for (const { label, options, expectedIndex } of cases) {
+      const captured: string[] = [];
+      const originalQuery = h.db.query.bind(h.db);
+      const querySpy = spyOn(h.db, 'query').mockImplementation(((sql: string) => {
+        if (sql.includes('FROM tool_uses t')) captured.push(sql);
+        return originalQuery(sql);
+      }) as typeof h.db.query);
+      try {
+        h.find('连接池', options);
+      } finally {
+        querySpy.mockRestore();
+      }
+      expect(captured.length, label).toBeGreaterThan(0);
+      for (const sql of captured) {
+        const plan = (h.db.query(`EXPLAIN QUERY PLAN ${sql}`).all() as Array<{ detail: string }>)
+          .map(row => row.detail)
+          .join('\n');
+        expect(plan, `${label}: ${plan}`).toContain(expectedIndex);
+        expect(plan, `${label}: ${plan}`).not.toContain('USE TEMP B-TREE FOR ORDER BY');
+        expect(plan, `${label}: ${plan}`).not.toMatch(/\bSCAN t\b(?! USING)/);
+      }
+    }
+  });
+
   it('requires every FTS term and treats operators and punctuation as literal input', () => {
     const h = fixture(); h.enable(); h.write('one');
     expect(h.find('DB_CONN_1042 30').toolUses).toHaveLength(1);
