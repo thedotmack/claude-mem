@@ -268,6 +268,18 @@ describe('GET /api/projects?foldMerged=true after a project merge', () => {
     expect((await catalog()).projects).toEqual(['work']);
   });
 
+  it('folds the list of one platform too, even when the target has no session there', async () => {
+    openSession('repo', 'work', epoch - 1, 'codex');
+    openSession('outside', 'archive', epoch - 2);
+    expect((await postMerge({ from: 'frontend', into: 'work' })).status).toBe(200);
+
+    expect(await catalog('?platformSource=claude&foldMerged=true')).toEqual({
+      projects: ['archive', 'work'], sources: ['claude'], projectsBySource: { claude: ['archive', 'work'] },
+    });
+    expect((await catalog('?platformSource=codex&foldMerged=true')).projects).toEqual(['work']);
+    expect((await catalog('?platformSource=claude')).projects).toEqual(['archive', 'frontend']);
+  });
+
   it('names the target once when the merge spelled it differently', async () => {
     openSession('repo', 'work', epoch - 1);
     expect((await postMerge({ from: 'frontend', into: 'Work' })).status).toBe(200);
