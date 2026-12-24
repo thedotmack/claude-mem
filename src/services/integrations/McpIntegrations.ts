@@ -141,13 +141,23 @@ const COPILOT_CLI_CONFIG: McpInstallerConfig = {
 
 /** Remove claude-mem from Copilot CLI's MCP servers so Copilot stops launching a deleted MCP server. Returns 0 when an entry was removed. */
 export function uninstallCopilotCliMcpIntegration(): number {
-  const { configPath } = COPILOT_CLI_CONFIG;
-  const config = readJsonSafe<Record<string, any>>(configPath, {});
-  if (!config.mcpServers?.['claude-mem']) return 1;
-  delete config.mcpServers['claude-mem'];
-  writeJsonFileAtomic(configPath, config);
-  console.log(`  Removed claude-mem from the Copilot (CLI and VS Code) MCP servers in: ${configPath}`);
-  return 0;
+  const { configPath, contextPath } = COPILOT_CLI_CONFIG;
+  let registered = false;
+  let contextRemoved = false;
+  try {
+    const config = readJsonSafe<Record<string, any>>(configPath, {});
+    registered = Boolean(config.mcpServers?.['claude-mem']);
+    if (registered) {
+      delete config.mcpServers['claude-mem'];
+      writeJsonFileAtomic(configPath, config);
+      console.log(`  Removed claude-mem from the Copilot (CLI and VS Code) MCP servers in: ${configPath}`);
+    }
+  } finally {
+    // A config that can't be edited still throws, after the project's file is cleaned.
+    contextRemoved = removeContextFromMarkdownFile(contextPath!);
+    if (contextRemoved) console.log(`  Removed the claude-mem section from: ${contextPath}`);
+  }
+  return registered || contextRemoved ? 0 : 1;
 }
 
 const ROO_CODE_CONFIG: McpInstallerConfig = {
@@ -241,13 +251,23 @@ const WARP_CONFIG: McpInstallerConfig = {
 
 /** Remove claude-mem from Warp's global MCP servers so Warp stops launching a deleted MCP server. Returns 0 when an entry was removed. */
 export function uninstallWarpMcpIntegration(): number {
-  const { configPath } = WARP_CONFIG;
-  const config = readJsonSafe<Record<string, any>>(configPath, {});
-  if (!config.mcpServers?.['claude-mem']) return 1;
-  delete config.mcpServers['claude-mem'];
-  writeJsonFileAtomic(configPath, config);
-  console.log(`  Removed claude-mem from the Warp MCP servers in: ${configPath}`);
-  return 0;
+  const { configPath, contextPath } = WARP_CONFIG;
+  let registered = false;
+  let contextRemoved = false;
+  try {
+    const config = readJsonSafe<Record<string, any>>(configPath, {});
+    registered = Boolean(config.mcpServers?.['claude-mem']);
+    if (registered) {
+      delete config.mcpServers['claude-mem'];
+      writeJsonFileAtomic(configPath, config);
+      console.log(`  Removed claude-mem from the Warp MCP servers in: ${configPath}`);
+    }
+  } finally {
+    // A config that can't be edited still throws, after the project's file is cleaned.
+    contextRemoved = removeContextFromMarkdownFile(contextPath!);
+    if (contextRemoved) console.log(`  Removed the claude-mem section from: ${contextPath}`);
+  }
+  return registered || contextRemoved ? 0 : 1;
 }
 
 /** Goose reads config.yaml from %APPDATA%\Block\goose\config on Windows and ~/.config/goose on macOS and Linux (crates/goose/src/config/paths.rs). */
