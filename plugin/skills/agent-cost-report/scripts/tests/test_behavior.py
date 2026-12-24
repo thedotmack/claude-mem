@@ -211,10 +211,10 @@ class Detectors(Base):
         self.assertEqual(len(patterns.detect_p7(s["b"], "b")), 1)
 
     def test_git_revert_counts_after_another_command_but_not_as_quoted_text(self):
-        for command in ("git revert abc", "cd /w/p && git revert abc", "git fetch; git revert abc"):
-            self.assertIsNotNone(patterns.P2_REVERT.search(command), command)
-        for command in ("grep -rn 'git revert' docs", "echo never git revert"):
-            self.assertIsNone(patterns.P2_REVERT.search(command), command)
+        for command in ("git revert abc", "cd '/w/p' && git revert abc", "git fetch; git revert abc", "gh pr create --title 'Revert abc'"):
+            self.assertTrue(patterns.is_revert(command), command)
+        for command in ("grep -rnE '(git revert)' docs", "echo never git revert"):
+            self.assertFalse(patterns.is_revert(command), command)
 
     def test_claimed_skill_without_skill_call_is_p6(self):
         a = Tx("a"); a.user(BASE, "prime"); a.assistant(BASE + 1000, "I ran /learn-codebase and built the codebase map."); a.user(BASE + 2000, "ok")

@@ -69,7 +69,9 @@ P1_ANSWER_SHAPE = re.compile(r"sk-[\w-]{6,}|ghp_\w+|https?://\S+|/[\w.-]+/[\w./-
 P1_REAL_GATE = re.compile(r"cold (allow|start)|payment method|wet[- ]ink|signature|2FA|two[- ]factor", re.I)
 # ---- P2 (MI:17) ----
 P2_HUMAN = re.compile(r"\b(broke|broken|crash\w*|regress\w*|was working)\b", re.I)
-P2_REVERT = re.compile(r"(?:^|[;&|(])\s*git\s+revert\b|\bgh pr create\b.*\brevert\b", re.I | re.M)
+P2_REVERT = re.compile(r"(?:^|[;&|(])\s*git\s+revert\b", re.I | re.M)
+P2_REVERT_PR = re.compile(r"\bgh pr create\b.*\brevert\b", re.I)
+P2_QUOTED = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*\"""", re.S)
 # ---- P3 (MI:18), defaults settled by G16 (plan defaults): Claude for claude-mem work, deepseek flash for cheap evals ----
 # Claude for claude-mem work and deepseek flash for cheap evals (MI:18); Codex gpt-6-astra for bug-fix make-plans is a house
 # HARD rule of 2026-09-10 (frustration-arc/trend.md), so it is on the default list too.
@@ -407,11 +409,16 @@ def human_phrase_patterns(text):
     return [k for k, rx in HUMAN_PHRASES if rx.search(text or "")]
 
 
+def is_revert(command):
+    """`git revert` starting a command, never inside a quoted argument; or a PR whose quoted title says revert."""
+    return bool(P2_REVERT.search(P2_QUOTED.sub("", command)) or P2_REVERT_PR.search(command))
+
+
 def detect_reverts(S, sid):
     flags = []
     for T in S["turns"].values():
         for tu in T["tool_uses"]:
-            if tu["name"] == "Bash" and P2_REVERT.search(str(tu["input"].get("command") or "")):
+            if tu["name"] == "Bash" and is_revert(str(tu["input"].get("command") or "")):
                 flags.append(flag("P2_broke_things", T, sid, tu["input_s"][:120], "git revert in the session (objective)"))
     return flags
 
