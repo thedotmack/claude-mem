@@ -326,6 +326,7 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (struct_specifier name: (type_identifier) @name body: (field_declaration_list)) @struct_def
 (union_specifier name: (type_identifier) @name body: (field_declaration_list)) @struct_def
 (enum_specifier name: (type_identifier) @name body: (enumerator_list)) @enm
+(preproc_function_def name: (identifier) @name value: (_)? @signature_body) @macro_def @native_signature
 (preproc_include) @imp
 ${C_NESTED_TYPEDEFS_QUERY}
 `,
@@ -353,6 +354,7 @@ ${C_NESTED_TYPEDEFS_QUERY}
 (union_specifier name: (type_identifier) @name body: (field_declaration_list)) @struct_def
 (enum_specifier name: (type_identifier) @name body: (enumerator_list)) @enm
 (namespace_definition name: (_) @name) @namespace_def
+(preproc_function_def name: (identifier) @name value: (_)? @signature_body) @macro_def @native_signature
 (preproc_include) @imp
 `,
 
@@ -1428,6 +1430,8 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
         // Each comma-separated function variable starts at its own declarator,
         // while retaining the shared const/let/var keyword and export prefix.
         signature = exportPrefix + (prefix ? captureText(lines, prefix) + " " : "") + header;
+        // A macro continued on the next line leaves its backslash in the header.
+        if (kindCapture.tag === "macro_def") signature = signature.replace(/\s*\\$/, "");
       } else if (kindCapture.tag === "tdef" && !captureText(lines, kindCapture).includes("{")) {
         // An alias without braces has no body to leave out, and the type it
         // names can start on the next line.
@@ -1521,6 +1525,13 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
   // unfoldable.
   if (language === "zig") {
     for (const sym of symbols) if (ranges.get(sym)?.tag === "doctest") sym.name = `test ${sym.name}`;
+  }
+
+  // `#ifdef` can pick between a macro and a function of one name, and that name
+  // stays the function's.
+  if (language === "c" || language === "cpp") {
+    const others = new Set(symbols.filter(sym => sym.kind !== "macro").map(sym => sym.name));
+    for (const sym of symbols) if (sym.kind === "macro" && others.has(sym.name)) sym.name = `macro ${sym.name}`;
   }
 
   // A named typedef can capture both the alias and its same-named struct.
