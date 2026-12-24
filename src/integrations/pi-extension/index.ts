@@ -242,7 +242,15 @@ export default function claudeMemPi(pi: PiExtensionAPI): void {
     worker.reset();
     try {
       await worker.ready();
-      const query = new URLSearchParams({ cwd: session.cwd, platform_source: 'pi', sessionId: session.id });
+      // Session-start context is source-scoped by default: the worker filters
+      // observations to the harness that recorded them. CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES
+      // opts out of that (#4251); the Claude Code hook path, the OpenCode plugin and
+      // the OMP hook honor it, so read it per request here too or a user who moves
+      // between harnesses sees their earlier memories disappear.
+      const query = new URLSearchParams({ cwd: session.cwd, sessionId: session.id });
+      if (!readHarnessBooleanSetting('CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES', false)) {
+        query.set('platform_source', 'pi');
+      }
       session.memory = (await worker.context(query)).trim();
     } catch (error) { warn(ctx, error); }
   };

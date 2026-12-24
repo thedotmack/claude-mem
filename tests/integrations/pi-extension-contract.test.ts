@@ -591,4 +591,43 @@ describe('native Pi capture', () => {
     expect(observations[0].tool_response).not.toContain(secret);
     expect(observations[0].tool_response).toContain("<redacted type='anthropic_key'/>");
   });
+
+  it("scopes injected context to Pi's own memory by default", async () => {
+    // The worker filters observations by the platform that recorded them, so
+    // the source parameter decides what a session can see. Pi must ask for its
+    // own source unless the user opted into every source (#4251).
+    const originalAllSources = process.env.CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES;
+    delete process.env.CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES;
+    writeFileSync(join(tempDataDir, 'settings.json'), JSON.stringify({}));
+    try {
+      await emit('session_start');
+      const inject = calls.find(call => call.route === '/api/context/inject');
+      expect(inject).toBeDefined();
+      expect(inject!.url.searchParams.get('platform_source')).toBe('pi');
+    } finally {
+      if (originalAllSources === undefined) delete process.env.CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES;
+      else process.env.CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES = originalAllSources;
+    }
+  });
+
+  it('injects context from every source when CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES is true', async () => {
+    // The Claude Code hook path, the OpenCode plugin and the OMP hook honor
+    // this switch; the Pi extension must too, or a user who moves between
+    // harnesses sees their earlier memories disappear. The settings file is
+    // the switch under test, so the env var is cleared first.
+    const originalAllSources = process.env.CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES;
+    delete process.env.CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES;
+    writeFileSync(join(tempDataDir, 'settings.json'), JSON.stringify({
+      CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES: 'true',
+    }));
+    try {
+      await emit('session_start');
+      const inject = calls.find(call => call.route === '/api/context/inject');
+      expect(inject).toBeDefined();
+      expect(inject!.url.searchParams.get('platform_source')).toBeNull();
+    } finally {
+      if (originalAllSources === undefined) delete process.env.CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES;
+      else process.env.CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES = originalAllSources;
+    }
+  });
 });

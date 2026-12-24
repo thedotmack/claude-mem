@@ -161,7 +161,7 @@ describe('which prompts a trigger applies to', () => {
 
   it('stays fast on a pasted megabyte', () => {
     const files = makeRule({ ruleId: 'f', scopeTier: 'project', scopeName: 'p', when: 'files: src/**', then: 'x' });
-    for (const paste of ['“'.repeat(1e6), 'a'.repeat(1e6), '图' + 'a'.repeat(1e6) + '/', '.'.repeat(1e6) + 'x', 'fix src/a.ts 写项目周报时 '.repeat(5e4)]) {
+    for (const paste of ['“'.repeat(1e6), '"' + "'a".repeat(250_000) + '"', 'a'.repeat(1e6), '图' + 'a'.repeat(1e6) + '/', '.'.repeat(1e6) + 'x', 'fix src/a.ts 写项目周报时 '.repeat(5e4)]) {
       const startedAt = performance.now();
       selectMatchingRules([files, makeRule({ ruleId: 'w', when: '写项目周报时', then: 'x' })], paste, { projects: ['p'] });
       // Anything quadratic takes minutes here; one linear pass took under 0.3 s.
@@ -244,6 +244,16 @@ describe('checkout and file selection', () => {
     expect(ids('edit `src/ui/nav/item.tsx` and "docs/user guide.md"').sort()).toEqual(['docs', 'ui']);
     expect(ids("I'm updating src/ui/card.tsx and I'll add tests.")).toEqual(['ui']);
     expect(ids("Don't skip 'docs/user guide.md' when it's ready.")).toEqual(['docs']);
+    expect(ids(`Fix "can't save" in src/ui/card.tsx so it's fast`)).toEqual(['ui']);
+    expect(ids('When `mode="dark"` update src/ui/card.tsx so it\'s clear')).toEqual(['ui']);
+    expect(ids('Fix "don\'t retry" in `src/ui/my card.tsx`')).toEqual(['ui']);
+    expect(ids(`Check "docs/bob's notes.md"`)).toEqual(['docs']);
+    expect(ids('Fix "won’t load" in src/ui/card.tsx so it’s fixed')).toEqual(['ui']);
+    expect(ids('The error says "Cannot find `src/ui/card.tsx`"')).toEqual(['ui']);
+    expect(ids(`The error says "Cannot find 'docs/user guide.md' or \`src/ui/card.tsx\`"`).sort()).toEqual(['docs', 'ui']);
+    expect(ids('The error says “He said "open `src/ui/card.tsx`"”')).toEqual(['ui']);
+    const rootGuide = makeRule({ ...ui, ruleId: 'root-guide', when: 'files: guide.md' });
+    expect(selectMatchingRules([docs, rootGuide], 'edit "docs/user guide.md"', options).map(rule => rule.ruleId)).toEqual(['docs']);
     expect(ids('edit src/ui/nav/style.css')).toEqual([]);
     expect(ids('edit src/ui/style.css')).toEqual(['ui']);
     expect(ids('src/ui/card.tsx:12:8: error: missing return type')).toEqual(['ui']);
