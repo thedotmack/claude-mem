@@ -148,7 +148,7 @@ export const settingsPtBr: Record<string, string> & MeaningSearchTranslations = 
   'Reasoning': 'Raciocínio',
   'Off asks the endpoint to disable reasoning. On uses the endpoint default for the initial request. An explicit reasoning effort takes precedence.': 'Desativado pede ao endpoint que desabilite o raciocínio. Ativado usa o padrão do endpoint na primeira requisição. Um esforço de raciocínio explícito tem prioridade.',
   'My Work summary provider': 'Provedor dos resumos de Meu trabalho',
-  'Claude Code uses your sign-in with thinking off. Leave empty to use OpenRouter only when it is the primary observer provider. Selecting a provider may use quota or incur charges.': 'O Claude Code usa seu login com o raciocínio desativado. Se deixar em branco, o OpenRouter só será usado quando for o provedor principal do observador. Selecionar um provedor pode consumir sua cota ou gerar cobranças.',
+  'Claude Code uses your sign-in and asks to turn thinking off where supported. Leave empty to use OpenRouter only when it is the primary observer provider. Selecting a provider may use quota or incur charges.': 'O Claude Code usa seu login e desativa o raciocínio quando o modelo permite. Se deixar em branco, o OpenRouter só será usado quando for o provedor principal do observador. Selecionar um provedor pode consumir sua cota ou gerar cobranças.',
   'My Work summary model override': 'Modelo alternativo para os resumos de Meu trabalho',
   "Optional model id for generated card wording. Empty uses the selected provider's configured model.": 'ID opcional do modelo que gera o texto dos cartões. Deixe em branco para usar o modelo configurado para o provedor selecionado.',
   'My Work decision model': 'Modelo de decisão de Meu trabalho',

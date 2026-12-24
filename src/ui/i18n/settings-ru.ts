@@ -148,7 +148,7 @@ export const settingsRu: Record<string, string> & MeaningSearchTranslations = {
   'Reasoning': 'Рассуждения',
   'Off asks the endpoint to disable reasoning. On uses the endpoint default for the initial request. An explicit reasoning effort takes precedence.': 'В выключенном состоянии запрашивает отключение рассуждений на эндпоинте. Во включённом состоянии первый запрос следует настройкам эндпоинта. Явно заданный уровень рассуждений имеет приоритет.',
   'My Work summary provider': 'Провайдер сводок My Work',
-  'Claude Code uses your sign-in with thinking off. Leave empty to use OpenRouter only when it is the primary observer provider. Selecting a provider may use quota or incur charges.': 'Claude Code использует ваш аккаунт с отключённым режимом размышления. Если поле пустое, OpenRouter используется только тогда, когда он основной провайдер наблюдателя. Выбор провайдера может расходовать квоту или повлечь расходы.',
+  'Claude Code uses your sign-in and asks to turn thinking off where supported. Leave empty to use OpenRouter only when it is the primary observer provider. Selecting a provider may use quota or incur charges.': 'Claude Code использует ваш аккаунт и отключает режим размышления, если модель это поддерживает. Если поле пустое, OpenRouter используется только тогда, когда он основной провайдер наблюдателя. Выбор провайдера может расходовать квоту или повлечь расходы.',
   'My Work summary model override': 'Своя модель сводок My Work',
   'Optional model id for generated card wording. Empty uses the selected provider\'s configured model.': 'Необязательный ID модели для текста карточек. Пусто — модель, настроенная у выбранного провайдера.',
   'My Work decision model': 'Модель решений My Work',

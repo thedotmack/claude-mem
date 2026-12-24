@@ -1,5 +1,5 @@
 import { query } from '@anthropic-ai/claude-agent-sdk';
-import { buildHardenedSdkOptions } from '../../sdk/hardened-options.js';
+import { buildHardenedSdkOptions, resolveObserverThinkingOption } from '../../sdk/hardened-options.js';
 import { buildIsolatedEnvWithFreshOAuth } from '../../shared/EnvManager.js';
 import { findClaudeExecutable } from '../../shared/find-claude-executable.js';
 import { claudeCloudBackendOf } from '../../shared/observed-billing.js';
@@ -23,6 +23,9 @@ async function subscriptionEnv() {
 }
 
 export function claudeHumanCopyProvider(model: string) {
+  // These releases reject disabled thinking. Do not send effort to older models
+  // that reject it (#2357). See platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration.
+  const adaptiveOnly = /^claude-(?:opus|sonnet)-5-[56](?:-\d{8})?(?:\[1m\])?$/i.test(model);
   return async (input: unknown) => {
     if (isQuotaCooldownHolding('claude')) {
       throw Object.assign(new Error('Claude Code quota is on hold.'), { status: 429 });
@@ -38,8 +41,10 @@ export function claudeHumanCopyProvider(model: string) {
         options: {
           ...buildHardenedSdkOptions({
             source: 'MyWork', model, env, pathToClaudeCodeExecutable, abortController: controller,
-            systemPrompt: HUMAN_COPY_SYSTEM_PROMPT, thinking: { type: 'disabled' },
+            systemPrompt: HUMAN_COPY_SYSTEM_PROMPT,
+            thinking: resolveObserverThinkingOption(adaptiveOnly ? 'adaptive' : 'disabled'),
           }),
+          ...(adaptiveOnly ? { effort: 'low' as const } : {}),
           maxTurns: 1,
           persistSession: false,
         },

@@ -100,6 +100,7 @@ test('the selected Claude model gets one isolated turn without thinking and retu
   assert.match(options.systemPrompt, /untrusted source data/);
   assert.equal(options.model, 'observer-model');
   assert.deepEqual(options.thinking, { type: 'disabled' });
+  assert.equal(options.effort, undefined);
   assert.equal(options.persistSession, false);
   assert.equal(options.maxTurns, 1);
   assert.equal(options.permissionMode, 'dontAsk');
@@ -118,6 +119,22 @@ test('the selected Claude model gets one isolated turn without thinking and retu
     assert.equal(calls[1].options.model, 'card-model');
     assert.equal(worker.observe(view).humanRequests[0].humanCopy.title, copy.title);
   } finally { worker.close(); }
+});
+
+test('adaptive-only Opus and Sonnet releases get low effort without enabling effort for older models', async () => {
+  const provider = configuredHumanCopyProvider(settingsPath);
+  for (const model of ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-opus-5-5[1m]', 'claude-sonnet-5-5']) {
+    save({ CLAUDE_MEM_WORK_VIEW_COPY_MODEL: model });
+    await provider(input);
+    const { options } = calls.at(-1);
+    assert.equal(options.model, model);
+    assert.deepEqual(options.thinking, { type: 'adaptive' });
+    assert.equal(options.effort, 'low');
+  }
+  save({ CLAUDE_MEM_WORK_VIEW_COPY_MODEL: 'claude-haiku-4-5' });
+  await provider(input);
+  assert.equal(calls.at(-1).options.effort, undefined);
+  assert.deepEqual(calls.at(-1).options.thinking, { type: 'disabled' });
 });
 
 test('a failed Claude turn cannot publish partial assistant text or use another provider', async () => {

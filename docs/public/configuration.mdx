@@ -359,7 +359,7 @@ When `CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_HOST=true`, the host configuration is 
 
 By default, My Work generates card summaries only when OpenRouter is the primary observer. Selecting another provider can use subscription quota or incur charges. Card summaries do not change recorded work, status, the observer or the refresh agent.
 
-To use your Claude Code sign-in, choose **Claude Code** under **My Work summary provider**. Each summary runs in one turn with tools and thinking disabled. You can set **My Work summary model override** to a model available to your account. If the login is unavailable, My Work keeps the recorded wording or a cached summary without switching to an API key or another provider.
+To use your Claude Code sign-in, choose **Claude Code** under **My Work summary provider**. Each summary runs in one turn with tools disabled. My Work asks Claude Code to turn off thinking where supported. Explicit Opus and Sonnet 5.5 and 5.6 model IDs use low effort because [those models require adaptive thinking](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration). You can set **My Work summary model override** to a model available to your account. If the login is unavailable, My Work keeps the recorded wording or a cached summary without switching to an API key or another provider.
 
 | Setting | Default | Description |
 |---------|---------|-------------|
