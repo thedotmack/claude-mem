@@ -160,6 +160,12 @@ describe('redactSensitive built-in patterns', () => {
     expect(Object.keys(result.counts)).toEqual([name]);
   });
 
+  it.each(['k', 'ut', 'at'])('redacts a Cloudflare cf%s_ token', (kind) => {
+    const token = 'cf' + kind + '_' + 'aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789aBcD' + '1a2b3c4d';
+    expect(redactSensitive(`CLOUDFLARE_API_TOKEN=${token} tail`, cfg).redacted)
+      .toBe("CLOUDFLARE_API_TOKEN=<redacted type='cloudflare_token'/> tail");
+  });
+
   // Linear and Notion keys; split for push protection too.
   const LINEAR_BODY = 'aBcDeFgHiJkLmNoPqRsT' + 'uVwXyZ0123456789aBcD';
   const NOTION_BODY = '1234567890aBcDeFgHiJkLmNoPqRsT' + 'uVwXyZ0123456789';
@@ -1387,6 +1393,7 @@ describe('prefilter parity with unconditional pattern execution', () => {
     { name: 'vault_token', input: 'hvs.' + 'a'.repeat(95) + ' hvb.' + 'b'.repeat(145) },
     { name: 'nvidia_nim_key', input: 'nvapi-' + 'a'.repeat(32) },
     { name: 'runcrate_key', input: 'rc_live_' + 'a'.repeat(24) },
+    { name: 'cloudflare_token', input: 'cfut_' + 'a'.repeat(48) },
     { name: 'groq_key', input: 'gsk_' + 'a'.repeat(52) },
     { name: 'xai_key', input: 'xai-' + 'a'.repeat(80) },
     { name: 'perplexity_key', input: 'pplx-' + 'a'.repeat(48) },
