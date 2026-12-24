@@ -1532,6 +1532,14 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
   if (language === "c" || language === "cpp") {
     const others = new Set(symbols.filter(sym => sym.kind !== "macro").map(sym => sym.name));
     for (const sym of symbols) if (sym.kind === "macro" && others.has(sym.name)) sym.name = `macro ${sym.name}`;
+    // Each branch can define the macro its own way; number the later ones.
+    const defined = new Map<string, number>();
+    for (const sym of symbols) {
+      if (sym.kind !== "macro") continue;
+      const count = (defined.get(sym.name) ?? 0) + 1;
+      defined.set(sym.name, count);
+      if (count > 1) sym.name = `${sym.name} (${count})`;
+    }
   }
 
   // A named typedef can capture both the alias and its same-named struct.

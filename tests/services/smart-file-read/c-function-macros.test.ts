@@ -31,3 +31,11 @@ test('a macro does not hide a function of the same name', () => {
   expect(unfoldSymbol(wrapped, 'area.c', 'area')).toContain('return w * h;');
   expect(unfoldSymbol(wrapped, 'area.c', 'macro area')).toContain('#define area');
 }, 120000);
+
+test('each definition of a macro under a conditional can be unfolded', () => {
+  const branches = '#ifdef FAST\n#define PICK(x) (x)\n#elif SAFE\n#define PICK(x) check(x)\n#else\n#define PICK(x) slow(x)\n#endif';
+  expect(parseFile(branches, 'pick.h').symbols.map(symbol => symbol.name)).toEqual(['PICK', 'PICK (2)', 'PICK (3)']);
+  expect(unfoldSymbol(branches, 'pick.h', 'PICK')).toContain('PICK(x) (x)');
+  expect(unfoldSymbol(branches, 'pick.h', 'PICK (2)')).toContain('check(x)');
+  expect(unfoldSymbol(branches, 'pick.h', 'PICK (3)')).toContain('slow(x)');
+}, 120000);
