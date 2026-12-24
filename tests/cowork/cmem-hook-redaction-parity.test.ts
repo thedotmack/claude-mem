@@ -47,7 +47,7 @@ const SAMPLES: Record<string, Sample[]> = {
   gitlab_token: [{ text: 'glpat-' + rep('L', 20) }, { text: 'gldt-' + rep('D', 20) }, { text: 'glcbt-64_' + rep('J', 20) }],
   huggingface_token: [{ text: 'hf_' + rep('H', 34) }],
   npm_token: [{ text: 'npm_' + rep('n', 36) }],
-  docker_pat: [{ text: 'dckr_pat_' + rep('k', 27) }],
+  docker_pat: [{ text: 'dckr_pat_' + rep('k', 27) }, { text: 'dckr_oat_' + rep('k', 27) }],
   linear_key: [{ text: 'lin_api_' + rep('l', 40) }],
   notion_token: [{ text: 'ntn_' + rep('T', 46) }],
   sendgrid_key: [{ text: 'SG.' + rep('x', 22) + '.' + rep('z', 43) }],
