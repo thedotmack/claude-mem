@@ -40,6 +40,8 @@ export interface RuleFileContext {
 // Pair each opening quote with its matching closer so inner quotes/apostrophes
 // do not leave a dangling delimiter that swallows subsequent paths.
 const quotedPath = /`([^`\n]+)`|"([^"\n]+)"|“([^“”\n]+)”|‘([^‘’\n]+)’|(?<!\p{Script=Latin})'([^'\n]+)'/u;
+const quotedPathGlobal = new RegExp(quotedPath.source, 'gu');
+const quotedValue = (match: RegExpMatchArray) => match[1] ?? match[2] ?? match[3] ?? match[4] ?? match[5];
 const pathChar = /[^\s`"'“”‘’<>()[\]{},;，。；、：！？]/u;
 const routeName = /[\p{L}\p{M}\p{N}_.-]+/u.source;
 const group = String.raw`\(${routeName}\)(?=[/\\])`;
@@ -68,12 +70,20 @@ export function ruleFiles(prompt: string, options: RuleFileContext): string[] {
     if (!file || file.includes(':') || file.split('/').some(part => !part || part === '..' || part === '.')) return;
     files.add(file);
   }
+  function addQuoted(value: string) {
+    add(value);
+    if (!/[`"'“‘]/.test(value)) return;
+    for (const inner of value.matchAll(quotedPathGlobal)) {
+      const nested = quotedValue(inner);
+      if (nested) addQuoted(nested);
+    }
+  }
   if (options.files?.length) {
     for (const file of options.files) add(file);
   } else {
     for (const match of prompt.matchAll(promptTokens)) {
-      const quoted = match[1] ?? match[2] ?? match[3] ?? match[4] ?? match[5];
-      if (quoted) { add(quoted); continue; }
+      const quoted = quotedValue(match);
+      if (quoted) { addQuoted(quoted); continue; }
       let end = match[0].length;
       while (end > 0 && '.!?…:'.includes(match[0][end - 1])) end--;
       const word = match[0].slice(match[0].startsWith('@') ? 1 : 0, end);
