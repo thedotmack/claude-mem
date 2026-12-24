@@ -1476,6 +1476,18 @@ describe('credential-reader commands', () => {
     'aws ssm get-parameter --name /prod/key `\r\n  --with-decryption',
     'kubectl get secret/db-creds -o yaml',
     'kubectl get pods,secrets -o yaml',
+    'aws configure get aws_secret_access_key --profile dev',
+    'aws configure get profile.dev.aws_session_token',
+    'aws configure get --profile dev aws_secret_access_key',
+    'gcloud secrets versions access latest --secret=db-pass',
+    'gcloud --project prod secrets versions access 3 --secret db-pass',
+    'az keyvault secret show --vault-name prod --name db-pass --query value -o tsv',
+    'bw get password github',
+    'doppler secrets get DB_PASS --plain',
+    'doppler secrets download --no-file --format env',
+    'secret-tool lookup service github',
+    'oc -n prod get secret db-creds -o yaml',
+    'gopass show email/work',
   ];
   const ordinary = [
     'ls -la',
@@ -1493,6 +1505,12 @@ describe('credential-reader commands', () => {
     'kubectl get pods -n secret-store',
     'bypass show me',
     'vault status',
+    'aws configure get region',
+    'gcloud secrets versions list db-pass',
+    'az keyvault secret list --vault-name prod',
+    'bw list folders',
+    'doppler secrets download app.json',
+    'secret-tool store --label=x service github',
   ];
 
   it.each(readers)('matches %s', (command) => {
