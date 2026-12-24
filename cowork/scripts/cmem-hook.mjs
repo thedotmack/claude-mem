@@ -285,7 +285,7 @@ function webhookHost(host) {
   return String.raw`(?:^|\/\/|@|[^\w.\/@%-])${caseInsensitive}`;
 }
 const SECRET_PATTERNS = [
-  /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:[\s\S]*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|(?:(?:\\{1,3}[nr]|\s)+[A-Za-z-]+: [^\n\\]*)*(?:(?:\\{1,3}[nr]|\s)+[A-Za-z0-9+\/]{16,}={0,2})+)/g, // PEM key blocks, incl. PGP's PRIVATE KEY BLOCK armor and output cut before the END line
+  /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:[\s\S]*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|(?:(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n)+[A-Za-z-]+: [^\r\n\\]*)*(?:(?:(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n)+[A-Za-z0-9+\/]{60,}={0,2}(?=[\s"'\\]|$))+(?:(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n)+[A-Za-z0-9+\/]{16,}={0,2}(?=\\{0,3}["']|$))?|(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n)+[A-Za-z0-9+\/]{16,}={0,2}(?=\\{0,3}["']|$)))/g, // PEM key blocks, incl. PGP's PRIVATE KEY BLOCK armor and output cut before the END line
   /(?<=\\[nrt]|\b)(?:Bearer|Basic|Token)[ \t]+[A-Za-z0-9._~+/=-]{16,512}(?!\w)/gi, // auth scheme credentials
   /(?<=\\[nrt]|\b)eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, // JWTs
   /(?<=\\[nrt]|\b)sk-(?:ant-)?[A-Za-z0-9_-]{16,}\b/g,                           // OpenAI/Anthropic-style keys

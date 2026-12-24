@@ -559,6 +559,11 @@ text after`;
     const stored = "$ head -7 key.pem\n<redacted type='private_key_pem'/>\n$ echo done";
     expect(redactSensitive(text, cfg).redacted).toBe(stored);
     expect(JSON.parse(redactSensitive(JSON.stringify({ stdout: text }), cfg).redacted)).toEqual({ stdout: stored });
+    // Later output that starts like base64 stays, and short odd input stays fast.
+    const later = `${cut}/home/user/project/output.log`;
+    expect(redactSensitive(later, cfg).redacted).toBe("<redacted type='private_key_pem'/>\n/home/user/project/output.log");
+    const headers = `-----BEGIN PRIVATE KEY-----${' A: '.repeat(200)}!`;
+    expect(redactSensitive(headers, cfg).redacted).toBe(headers);
     const prose = 'The file starts with -----BEGIN PRIVATE KEY----- and is read once.';
     expect(redactSensitive(prose, cfg).redacted).toBe(prose);
   });
