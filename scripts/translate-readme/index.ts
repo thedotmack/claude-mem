@@ -3,6 +3,7 @@ import * as fs from "fs/promises";
 import * as path from "path";
 import { createHash } from "crypto";
 import { rewriteRelativeLinks } from "./links";
+import { stripWrapperFence } from "./wrapper-fence";
 
 interface TranslationCache {
   sourceHash: string;
@@ -233,20 +234,7 @@ Always output only the translated content without any surrounding explanation.`,
     process.stdout.write("\r" + " ".repeat(60) + "\r");
   }
 
-  let cleaned = translation.trim();
-  if (cleaned.startsWith("```markdown")) {
-    cleaned = cleaned.slice("```markdown".length);
-  } else if (cleaned.startsWith("```md")) {
-    cleaned = cleaned.slice("```md".length);
-  } else if (cleaned.startsWith("```")) {
-    cleaned = cleaned.slice(3);
-  }
-  if (cleaned.endsWith("```")) {
-    cleaned = cleaned.slice(0, -3);
-  }
-  cleaned = cleaned.trim();
-
-  return { translation: cleaned, costUsd };
+  return { translation: stripWrapperFence(translation), costUsd };
 }
 
 export async function translateReadme(
