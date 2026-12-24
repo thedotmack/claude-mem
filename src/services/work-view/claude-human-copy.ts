@@ -1,0 +1,72 @@
+import { query } from '@anthropic-ai/claude-agent-sdk';
+import { buildHardenedSdkOptions } from '../../sdk/hardened-options.js';
+import { buildIsolatedEnvWithFreshOAuth } from '../../shared/EnvManager.js';
+import { findClaudeExecutable } from '../../shared/find-claude-executable.js';
+import { claudeCloudBackendOf } from '../../shared/observed-billing.js';
+import { isQuotaCooldownHolding } from '../../shared/quota-cooldown.js';
+import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
+import { HUMAN_COPY_SYSTEM_PROMPT, parseHumanCopyAnswer } from './human-copy-worker.mjs';
+
+/** Only the worker's Claude Code login may pay for this opt-in provider. */
+async function subscriptionEnv() {
+  let missingLogin = false;
+  const env = await buildIsolatedEnvWithFreshOAuth(true, {
+    standIn: 'subscription',
+    onUnusableLogin: () => { missingLogin = true; },
+  });
+  // The observer can keep an explicit key if OAuth is missing, or honor a gateway.
+  // Neither is consent to send a card to that endpoint.
+  if (missingLogin || env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_BASE_URL || claudeCloudBackendOf(env)) {
+    throw Object.assign(new Error('My Work requires a Claude Code login.'), { status: 401 });
+  }
+  return sanitizeEnv(env);
+}
+
+export function claudeHumanCopyProvider(model: string) {
+  return async (input: unknown) => {
+    if (isQuotaCooldownHolding('claude')) {
+      throw Object.assign(new Error('Claude Code quota is on hold.'), { status: 429 });
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 90_000);
+    try {
+      const pathToClaudeCodeExecutable = await findClaudeExecutable('WORKER');
+      const env = await subscriptionEnv();
+      controller.signal.throwIfAborted();
+      const stream = query({
+        prompt: JSON.stringify(input),
+        options: {
+          ...buildHardenedSdkOptions({
+            source: 'MyWork', model, env, pathToClaudeCodeExecutable, abortController: controller,
+            systemPrompt: HUMAN_COPY_SYSTEM_PROMPT, thinking: { type: 'disabled' },
+          }),
+          maxTurns: 1,
+          persistSession: false,
+        },
+      });
+
+      let servedModel = model;
+      let status: number | undefined;
+      for await (const message of stream) {
+        controller.signal.throwIfAborted();
+        if (message.type === 'assistant') {
+          servedModel = message.message.model || model;
+          // Match the worker's retry policy without passing through CLI diagnostics.
+          if (message.error === 'authentication_failed') status = 401;
+          if (message.error === 'model_not_found') status = 404;
+          if (message.error === 'rate_limit') status = 429;
+        }
+        // Assistant text can precede an error. Only publish a successful terminal result.
+        if (message.type !== 'result') continue;
+        if (message.subtype !== 'success' || message.is_error) break;
+        const fenced = message.result.match(/^\s*```(?:json)?\s*\n([\s\S]*?)\n```\s*$/i);
+        const answer = parseHumanCopyAnswer(fenced?.[1] ?? message.result, message.stop_reason);
+        return { ...answer, model: servedModel, usage: message.usage };
+      }
+      throw Object.assign(new Error('Claude Code could not summarize this card.'), { status });
+    } finally {
+      clearTimeout(timer);
+      controller.abort();
+    }
+  };
+}

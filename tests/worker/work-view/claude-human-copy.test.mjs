@@ -1,0 +1,159 @@
+import { afterAll, afterEach, beforeEach, mock, test } from 'bun:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+// Replace the external SDK and credential lookup only. Never start a real CLI or read an account in tests.
+const sdk = { ...await import('@anthropic-ai/claude-agent-sdk') };
+const executable = { ...await import('../../../src/shared/find-claude-executable.js') };
+const environment = { ...await import('../../../src/shared/EnvManager.js') };
+const quota = { ...await import('../../../src/shared/quota-cooldown.js') };
+const input = { original: { text: 'Prepare a garden plan' }, workstreams: [] };
+const copy = { title: 'Plan a garden', summary: 'The sketch is ready.', next: '', workstreams: [] };
+const usage = { input_tokens: 64, output_tokens: 25 };
+const calls = [];
+let env, reply, sdkError, onHold;
+mock.module('@anthropic-ai/claude-agent-sdk', () => ({
+  ...sdk,
+  query: async function* (call) {
+    calls.push(call);
+    yield { type: 'assistant', error: sdkError, message: { model: 'served-model', content: [{ type: 'text', text: JSON.stringify(copy) }] } };
+    yield reply;
+  },
+}));
+mock.module('../../../src/shared/find-claude-executable.js', () => ({ ...executable, findClaudeExecutable: async () => '/mock/claude' }));
+mock.module('../../../src/shared/quota-cooldown.js', () => ({
+  ...quota, isQuotaCooldownHolding: provider => onHold && provider === 'claude',
+}));
+mock.module('../../../src/shared/EnvManager.js', () => ({
+  ...environment,
+  buildIsolatedEnvWithFreshOAuth: async (includeCredentials, options) => {
+    assert.equal(includeCredentials, true);
+    assert.equal(options.standIn, 'subscription');
+    if (!env) options.onUnusableLogin('private diagnostic');
+    return env ?? {};
+  },
+}));
+afterAll(() => {
+  mock.module('@anthropic-ai/claude-agent-sdk', () => sdk);
+  mock.module('../../../src/shared/find-claude-executable.js', () => executable);
+  mock.module('../../../src/shared/EnvManager.js', () => environment);
+  mock.module('../../../src/shared/quota-cooldown.js', () => quota);
+});
+
+const { configuredHumanCopyProvider } = await import('../../../src/services/worker/http/routes/WorkViewRoutes.js');
+const { validateSettings } = await import('../../../src/services/worker/http/routes/settings-validation.js');
+const { HumanCopyWorker } = await import('../../../src/services/work-view/human-copy-worker.mjs');
+const directory = mkdtempSync(join(tmpdir(), 'card-provider-'));
+const settingsPath = join(directory, 'settings.json');
+const settings = {
+  CLAUDE_MEM_PROVIDER: 'claude', CLAUDE_MEM_MODEL: 'observer-model',
+  CLAUDE_MEM_WORK_VIEW_COPY_PROVIDER: 'claude', CLAUDE_MEM_WORK_VIEW_COPY_MODEL: '',
+  CLAUDE_MEM_OBSERVER_THINKING: 'adaptive',
+};
+const save = changes => writeFileSync(settingsPath, JSON.stringify({ ...settings, ...changes }));
+const previous = new Map();
+beforeEach(() => {
+  for (const key of Object.keys(settings)) { previous.set(key, process.env[key]); delete process.env[key]; }
+  calls.length = 0;
+  sdkError = undefined;
+  onHold = false;
+  env = { CLAUDE_MEM_INTERNAL: '1' };
+  reply = { type: 'result', subtype: 'success', is_error: false, result: JSON.stringify(copy), usage };
+  save({});
+});
+afterEach(() => {
+  for (const [key, value] of previous) {
+    if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  }
+});
+afterAll(() => rmSync(directory, { recursive: true, force: true }));
+
+test('Claude card summaries require explicit selection, including with a Claude observer', () => {
+  assert.equal(validateSettings({ CLAUDE_MEM_WORK_VIEW_COPY_PROVIDER: 'claude' }).valid, true);
+  const invalid = validateSettings({ CLAUDE_MEM_WORK_VIEW_COPY_PROVIDER: 'unknown' });
+  assert.match(invalid.error, /empty.*claude.*openrouter.*openai-compatible.*off/);
+  const provider = configuredHumanCopyProvider(settingsPath);
+  for (const choice of ['', 'off']) {
+    save({ CLAUDE_MEM_WORK_VIEW_COPY_PROVIDER: choice });
+    assert.equal(provider.isAvailable(), false);
+  }
+  save({});
+  assert.equal(provider.isAvailable(), true);
+  assert.equal(calls.length, 0);
+});
+
+test('the selected Claude model gets one isolated turn without thinking and returns validated card copy', async () => {
+  const provider = configuredHumanCopyProvider(settingsPath);
+  const key = provider.getConfigKey();
+  const result = await provider(input);
+  assert.deepEqual(result.output, copy);
+  assert.equal(result.model, 'served-model');
+  assert.deepEqual(result.usage, usage);
+  assert.equal(calls.length, 1);
+  const { prompt, options } = calls[0];
+  assert.deepEqual(JSON.parse(prompt), input);
+  assert.match(options.systemPrompt, /untrusted source data/);
+  assert.equal(options.model, 'observer-model');
+  assert.deepEqual(options.thinking, { type: 'disabled' });
+  assert.equal(options.persistSession, false);
+  assert.equal(options.maxTurns, 1);
+  assert.equal(options.permissionMode, 'dontAsk');
+  assert.deepEqual(options.tools, []);
+  assert.deepEqual(options.settingSources, []);
+  assert.equal(options.strictMcpConfig, true);
+  assert.equal(options.abortController.signal.aborted, true);
+
+  save({ CLAUDE_MEM_WORK_VIEW_COPY_MODEL: 'card-model', CLAUDE_MEM_PROVIDER: 'codex' });
+  assert.notEqual(provider.getConfigKey(), key);
+  const worker = new HumanCopyWorker({ provider, quietMs: 0 });
+  try {
+    const view = { humanRequests: [{ id: 'garden', ...input }] };
+    worker.observe(view);
+    for (let n = 0; worker.status().generating && n < 100; n++) await Bun.sleep(2);
+    assert.equal(calls[1].options.model, 'card-model');
+    assert.equal(worker.observe(view).humanRequests[0].humanCopy.title, copy.title);
+  } finally { worker.close(); }
+});
+
+test('a failed Claude turn cannot publish partial assistant text or use another provider', async () => {
+  reply = { type: 'result', subtype: 'success', is_error: true, result: 'private diagnostic' };
+  await assert.rejects(configuredHumanCopyProvider(settingsPath)(input), error => !error.message.includes('private diagnostic'));
+  assert.equal(calls.length, 1);
+});
+
+test('a missing login, key, gateway or cloud backend cannot trigger a paid fallback', async () => {
+  const provider = configuredHumanCopyProvider(settingsPath);
+  for (env of [null, { ANTHROPIC_API_KEY: 'fixture' }, { ANTHROPIC_AUTH_TOKEN: 'fixture' },
+    { ANTHROPIC_BASE_URL: 'https://gateway.invalid' }, { CLAUDE_CODE_USE_VERTEX: '1' }]) {
+    await assert.rejects(provider(input), { status: 401, message: 'My Work requires a Claude Code login.' });
+  }
+  assert.equal(calls.length, 0);
+  env = { CLAUDE_CODE_USE_VERTEX: '0' };
+  assert.deepEqual((await provider(input)).output, copy);
+});
+
+test('Claude authentication and rate limits use the existing card retry policy', async () => {
+  const provider = configuredHumanCopyProvider(settingsPath);
+  onHold = true;
+  await assert.rejects(provider(input), { status: 429 });
+  assert.equal(calls.length, 0);
+  onHold = false;
+  reply = { type: 'result', subtype: 'success', is_error: true, result: 'private diagnostic' };
+  for (const [code, status] of [['authentication_failed', 401], ['rate_limit', 429], ['model_not_found', 404]]) {
+    sdkError = code;
+    await assert.rejects(provider(input), { status });
+  }
+});
+
+test('a single fenced JSON answer is usable and malformed answers still record usage', async () => {
+  const provider = configuredHumanCopyProvider(settingsPath);
+  reply.result = '```json\n' + JSON.stringify(copy) + '\n```';
+  assert.deepEqual((await provider(input)).output, copy);
+  reply.result = 'some prose before ' + reply.result;
+  const malformed = await provider(input);
+  assert.equal(malformed.output, null);
+  assert.equal(malformed.error, 'Invalid summary JSON.');
+  assert.deepEqual(malformed.usage, usage);
+});

@@ -29,6 +29,8 @@ import { focusAreaRowFields, MY_FOCUS_LIST, navWordIn, OTHER_FOCUS_AREA_ID, owne
 import { MAX_WORK_STATE_FIELDS_JSON_CHARS } from '../../../work-view/work-state-limits.mjs';
 import { AGENT_LIFECYCLE_LIST, agentStopFields } from '../../../work-view/agent-lifecycle.mjs';
 import { getProjectContext } from '../../../../utils/project-name.js';
+import { claudeHumanCopyProvider } from '../../../work-view/claude-human-copy.js';
+import { resolveTierAlias } from '../../model-aliases.js';
 import { chatCompletionsHumanCopyProvider, HumanCopyWorker } from '../../../work-view/human-copy-worker.mjs';
 import { resolveOpenRouterConfig } from '../../OpenRouterProvider.js';
 import { resolveOpenAICompatConfig } from '../../OpenAICompatProvider.js';
@@ -470,6 +472,11 @@ function resolveConfiguredHumanCopyProvider(settingsPath: string): HumanCopyProv
   const selection = settings.CLAUDE_MEM_WORK_VIEW_COPY_PROVIDER?.trim() || (settings.CLAUDE_MEM_PROVIDER === 'openrouter' ? 'openrouter' : '');
   const modelOverride = settings.CLAUDE_MEM_WORK_VIEW_COPY_MODEL?.trim();
 
+  if (selection === 'claude') {
+    const model = resolveTierAlias(modelOverride || settings.CLAUDE_MEM_MODEL.trim(), settings);
+    if (!model) return null;
+    return withHumanCopyConfigKey(claudeHumanCopyProvider(model), ['claude', model, settings.CLAUDE_MEM_CLAUDE_CONFIG_DIR]);
+  }
   if (selection === 'openrouter') {
     const config = resolveOpenRouterConfig(settingsPath);
     const model = modelOverride || config.model;
