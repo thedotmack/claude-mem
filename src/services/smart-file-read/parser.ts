@@ -781,6 +781,7 @@ const SIGNATURE_END_LANGUAGES = new Set(["python", "ruby", "lua"]);
 // Kinds that own nested symbols only in some languages: a PHP enum holds its
 // methods, and a Haskell function holds its `where`/`let` helpers.
 const LANGUAGE_CONTAINER_KINDS: Partial<Record<string, ReadonlySet<CodeSymbol["kind"]>>> = {
+  java: new Set(["enum"]),
   php: new Set(["enum"]),
   rust: new Set(["enum"]),
   haskell: new Set(["function"]),
