@@ -320,6 +320,8 @@ Check what OpenClaw registered with `openclaw plugins inspect claude-mem --runti
 The claude-mem worker service must be running on the same machine as the OpenClaw gateway. The plugin communicates with it via HTTP on `localhost:37777`.
 </Note>
 
+If the worker has a [local API token](/configuration#local-api-token), the plugin reads it from `settings.json` in `~/.claude-mem`, or in the data directory that file names, and sends it with every worker request. It does so only when `workerHost` is a loopback address and `workerPort` is the `CLAUDE_MEM_WORKER_PORT` in `~/.claude-mem/settings.json`. The plugin reads the file when the gateway starts, so restart the gateway after you change the token.
+
 ## Configuration
 
 <ParamField body="project" type="string" default="openclaw">
