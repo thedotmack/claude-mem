@@ -326,7 +326,8 @@ function isProjectRoot(folderPath: string, projectRoot?: string): boolean {
   const gitPath = path.join(folderPath, '.git');
   if (!existsSync(gitPath)) return false;
   // A submodule is one of its superproject's folders, unless it is the project itself.
-  return !detectWorktree(folderPath).isSubmodule
+  const { isSubmodule, isSubmoduleWorktree } = detectWorktree(folderPath);
+  return !isSubmodule || isSubmoduleWorktree === true
     || (projectRoot !== undefined && getFolderComparisonKey(folderPath) === getFolderComparisonKey(projectRoot));
 }
 

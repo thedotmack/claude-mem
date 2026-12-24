@@ -407,6 +407,15 @@ describe('updateFolderClaudeMdFiles', () => {
       writeFileSync(join(root, '.git'), 'gitdir: ../../.git/modules/libs/ui\n');
       return { paths: ['index.ts'], root };
     }],
+    ['should skip a linked worktree of a submodule', () => {
+      const folder = join(tempDir, 'libs', 'ui-linked');
+      const gitDir = join(tempDir, '.git', 'modules', 'libs', 'ui', 'worktrees', 'ui-linked');
+      mkdirSync(folder, { recursive: true });
+      mkdirSync(gitDir, { recursive: true });
+      writeFileSync(join(gitDir, 'commondir'), '../..\n');
+      writeFileSync(join(folder, '.git'), `gitdir: ${gitDir}\n`);
+      return { paths: ['libs/ui-linked/index.ts'], root: tempDir };
+    }],
     ['should skip node_modules directories', () => ({ paths: ['node_modules/lodash/index.js'], root: tempDir })],
     ['should skip .git directories', () => ({ paths: ['.git/refs/heads/main'], root: tempDir })],
     ['should skip Android res/ directories', () => ({ paths: ['app/src/main/res/layout/activity_main.xml'], root: tempDir })],
