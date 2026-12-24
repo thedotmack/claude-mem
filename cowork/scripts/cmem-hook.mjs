@@ -338,6 +338,7 @@ const SECRET_PATTERNS = [
   /(?<=\\[nrt]|\b)PMAK-[a-f0-9]{24}-[a-f0-9]{34}(?!\w)/g,                     // Postman API keys
   /(?<=\\[nrt]|\b)NRAK-[A-Za-z0-9]{27}(?!\w)/g,                                    // New Relic user API keys
   /(?<=\\[nrt]|\b)figd_[A-Za-z0-9_-]{40,}(?!\w)/g, // Figma personal access tokens
+  /(?<=\\[nrt]|\b)pat[A-Za-z0-9]{14}\.[a-f0-9]{64}(?!\w)/g,                      // Airtable personal access tokens
   /(?<=\\[nrt]|\b)pul-[a-f0-9]{40}(?!\w)/g,                                     // Pulumi access tokens
   /(?<=\\[nrt]|\b)dp\.(?:(?:pt|ct|sa|said|scim|audit)\.|st\.(?:[a-z0-9_-]{2,35}\.)?)[A-Za-z0-9]{40,44}(?!\w)/g, // Doppler tokens
   /(?<=\\[nrt]|\b)HRKU-AA[0-9A-Za-z_-]{58}(?![\w-])/g,                          // Heroku API keys

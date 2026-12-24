@@ -237,6 +237,7 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   postman_key: (t) => t.includes('PMAK-'),
   new_relic_key: (t) => t.includes('NRAK-'),
   figma_token: (t) => t.includes('figd_'),
+  airtable_token: (t) => t.includes('pat'),
   pulumi_token: (t) => t.includes('pul-'),
   doppler_token: (t) => t.includes('dp.'),
   heroku_key: (t) => t.includes('HRKU-AA'),
@@ -431,6 +432,9 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // FIGMA_API_KEY lines, Figma MCP server configs and `X-Figma-Token`
   // headers print.
   { name: 'figma_token', regex: /\bfigd_[A-Za-z0-9_-]{40,}(?!\w)/g },
+  // Airtable personal access tokens (`pat` + 14 alphanumerics + `.` + 64 hex),
+  // which AIRTABLE_API_KEY lines and Airtable MCP server configs print.
+  { name: 'airtable_token', regex: /\bpat[A-Za-z0-9]{14}\.[a-f0-9]{64}(?!\w)/g },
   // Pulumi access tokens (`pul-` + 40 hex), which PULUMI_ACCESS_TOKEN lines,
   // `pulumi login` output and CI configs print. Doppler tokens, which
   // DOPPLER_TOKEN lines and `doppler configure` dumps print, in the formats
