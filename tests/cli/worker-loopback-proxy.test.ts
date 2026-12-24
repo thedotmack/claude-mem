@@ -24,6 +24,7 @@ async function run(entry: string, args: string[], proxyEnvironment: Record<strin
     cwd: root,
     env: {
       ...(inherited as Record<string, string>),
+      CLAUDE_CONFIG_DIR: dataDirectory,
       CLAUDE_MEM_DATA_DIR: dataDirectory,
       CLAUDE_MEM_WORKER_URL: `http://127.0.0.1:${worker.port}`,
       CLAUDE_MEM_RUNTIME: 'worker',
