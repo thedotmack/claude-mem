@@ -104,6 +104,12 @@ describe('redactSensitive built-in patterns', () => {
     expect(Object.keys(result.counts)).toEqual([name]);
   });
 
+  it('redacts a Replicate API token', () => {
+    const token = 'r' + '8_' + 'aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789a';
+    expect(redactSensitive(`REPLICATE_API_TOKEN=${token} tail`, cfg).redacted)
+      .toBe("REPLICATE_API_TOKEN=<redacted type='replicate_token'/> tail");
+  });
+
   // A PyPI token is the macaroon after `pypi-`; split for push protection too.
   const pypiMacaroon = 'AgE' + 'IcHlwaS5vcmcCJGQ1ZjE2NzBkLTk0NWUtNGNhYS1iMDhkLTI5ZDc2ZTA1MWQ2YwACKlsz-_9';
   it.each([
@@ -1561,6 +1567,7 @@ describe('prefilter parity with unconditional pattern execution', () => {
     { name: 'google_oauth_secret', input: 'GOCSPX-' + 'a'.repeat(28) },
     { name: 'gitlab_token', input: 'glpat-' + 'a'.repeat(24) + ' glrt-' + 'b'.repeat(24) },
     { name: 'huggingface_token', input: 'hf_' + 'a'.repeat(32) },
+    { name: 'replicate_token', input: 'r8_' + 'a'.repeat(37) },
     { name: 'planetscale_token', input: 'pscale_tkn_' + 'a'.repeat(43) },
     { name: 'npm_token', input: 'npm_' + 'a'.repeat(36) },
     { name: 'docker_pat', input: 'dckr_pat_' + 'a'.repeat(27) },
