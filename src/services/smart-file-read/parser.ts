@@ -127,6 +127,13 @@ const FUNCTION_INITIALIZERS_QUERY = `
 (parenthesized_expression (expression) @wrapped_initializer) @initializer_wrapper
 `;
 
+// A pointer or array typedef nests its name one level per `*` or `[]`. Function
+// pointer typedefs stay out of the outline.
+const C_NESTED_TYPEDEFS_QUERY = ["pointer", "array"].flatMap(outer => [
+  `(${outer}_declarator declarator: (type_identifier) @name)`,
+  ...["pointer", "array"].map(inner => `(${outer}_declarator declarator: (${inner}_declarator declarator: (type_identifier) @name))`),
+]).map(declarator => `(type_definition type: (_) @aliased_type declarator: ${declarator}) @tdef`).join("\n");
+
 const QUERIES: Record<string, string> = {
   jsts: `
 (export_statement declaration: (_) @unfold_inner) @unfold_outer
@@ -320,6 +327,7 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (union_specifier name: (type_identifier) @name body: (field_declaration_list)) @struct_def
 (enum_specifier name: (type_identifier) @name body: (enumerator_list)) @enm
 (preproc_include) @imp
+${C_NESTED_TYPEDEFS_QUERY}
 `,
 
   // Conversion functions use operator_cast, not function_declarator. Keep
@@ -329,6 +337,7 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (function_definition body: (_)? @signature_body) @func @native_signature
 (function_declarator declarator: [(identifier) (field_identifier) (qualified_identifier) (destructor_name) (operator_name)] @function_name) @c_named_function
 (operator_cast) @function_name @c_named_function
+${C_NESTED_TYPEDEFS_QUERY}
 (function_definition declarator: (qualified_identifier) @function_name @c_named_function)
 (declaration declarator: (_) @c_declarator) @c_declaration
 (field_declaration declarator: (_) @c_declarator) @c_declaration
