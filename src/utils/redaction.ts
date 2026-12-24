@@ -237,8 +237,10 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   { name: 'slack_token',     regex: /\b(?:xox[abeprs]|xapp)-[A-Za-z0-9-]{10,}(?!\w)/g },
   { name: 'jwt',             regex: /\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?!\w)/g },
   // A PGP secret key is armored as `PRIVATE KEY BLOCK`, and an encrypted
-  // PKCS#8 key as `ENCRYPTED PRIVATE KEY`.
-  { name: 'private_key_pem', regex: /-----BEGIN (?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----[\s\S]*?-----END (?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----/g },
+  // PKCS#8 key as `ENCRYPTED PRIVATE KEY`. Output cut before the END line (`head
+  // -5 key.pem`, a tool's own limit) still holds key material, so without an END
+  // line the header lines and the base64 lines after BEGIN go, and later text stays.
+  { name: 'private_key_pem', regex: /-----BEGIN (?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----(?:[\s\S]*?-----END (?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----|(?:(?:\\{1,3}[nr]|\s)+[A-Za-z-]+: [^\n\\]*)*(?:(?:\\{1,3}[nr]|\s)+[A-Za-z0-9+\/]{16,}={0,2})+)/g },
   // API keys (`sk_`/`pk_`/`rk_`) and webhook signing secrets (`whsec_`, what
   // `stripe listen` prints and STRIPE_WEBHOOK_SECRET holds), which forge events.
   { name: 'stripe_key',      regex: /\b(?:(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{24,}|whsec_[A-Za-z0-9]{32,})\b/g },

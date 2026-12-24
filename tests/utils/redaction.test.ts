@@ -553,6 +553,16 @@ text after`;
     expect(result.counts.private_key_pem).toBe(1);
   });
 
+  it('redacts a private key that was cut before its END line', () => {
+    const cut = `-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123456789ABCDEF\n\n${('A1b2+/'.repeat(10) + 'wxyz\n').repeat(3)}`;
+    const text = `$ head -7 key.pem\n${cut}$ echo done`;
+    const stored = "$ head -7 key.pem\n<redacted type='private_key_pem'/>\n$ echo done";
+    expect(redactSensitive(text, cfg).redacted).toBe(stored);
+    expect(JSON.parse(redactSensitive(JSON.stringify({ stdout: text }), cfg).redacted)).toEqual({ stdout: stored });
+    const prose = 'The file starts with -----BEGIN PRIVATE KEY----- and is read once.';
+    expect(redactSensitive(prose, cfg).redacted).toBe(prose);
+  });
+
   it('redacts a PGP private key block and an encrypted PKCS#8 key', () => {
     const pgp = '-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nlQOYBF8wP0sBCADH\n=abcd\n-----END PGP PRIVATE KEY BLOCK-----';
     const pkcs8 = '-----BEGIN ENCRYPTED PRIVATE KEY-----\nMIIFHDBOBgkqhkiG\n-----END ENCRYPTED PRIVATE KEY-----';
