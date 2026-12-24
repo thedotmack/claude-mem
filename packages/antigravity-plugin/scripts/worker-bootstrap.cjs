@@ -23,6 +23,9 @@ const { spawn } = require('node:child_process');
 const DEFAULT_WORKER_HOST = '127.0.0.1';
 const DEFAULT_WORKER_PORT = 37701;
 const DEFAULT_CLOUD_URL = 'https://api.cmem.ai';
+const DEFAULT_API_TIMEOUT_MS = 30000;
+const MIN_API_TIMEOUT_MS = 500;
+const MAX_API_TIMEOUT_MS = 300000;
 const BOOTSTRAP_COOLDOWN_MS = 10 * 60 * 1000;
 
 function stripBom(text) {
@@ -72,6 +75,13 @@ function loadUserSettings(dataDir = resolveDataDir()) {
 function parsePort(value, fallback = DEFAULT_WORKER_PORT) {
   const n = Number(value);
   return Number.isInteger(n) && n > 0 && n <= 65535 ? n : fallback;
+}
+
+function parseApiTimeoutMs(value, fallback = DEFAULT_API_TIMEOUT_MS) {
+  if (value === undefined || value === null || value === '') return fallback;
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.min(MAX_API_TIMEOUT_MS, Math.max(MIN_API_TIMEOUT_MS, Math.floor(n)));
 }
 
 function readWorkerConfig(env = process.env) {
@@ -133,6 +143,10 @@ function readWorkerConfig(env = process.env) {
 
   const cloudOnly = env.CMEM_CLOUD_ONLY === '1' || env.CMEM_CLOUD_ONLY === 'true';
   const cloudSyncEnabled = Boolean(cloudApiKey);
+  const apiTimeoutMs = parseApiTimeoutMs(
+    env.CLAUDE_MEM_API_TIMEOUT_MS !== undefined ? env.CLAUDE_MEM_API_TIMEOUT_MS : settings.CLAUDE_MEM_API_TIMEOUT_MS,
+    DEFAULT_API_TIMEOUT_MS,
+  );
 
   return {
     dataDir,
@@ -141,6 +155,7 @@ function readWorkerConfig(env = process.env) {
     host,
     port,
     baseUrl,
+    apiTimeoutMs,
     localApiToken,
     cloudApiKey,
     cloudBaseUrl,
@@ -422,7 +437,9 @@ function httpJsonRequest(urlString, options = {}) {
     };
 
     req.setTimeout(timeoutMs, () => {
-      req.destroy(new Error(`HTTP timeout after ${timeoutMs}ms`));
+      const timeoutErr = new Error(`HTTP timeout after ${timeoutMs}ms`);
+      timeoutErr.code = 'ETIMEDOUT';
+      req.destroy(timeoutErr);
     });
     req.on('error', fail);
 
@@ -541,6 +558,8 @@ module.exports = {
   DEFAULT_WORKER_HOST,
   DEFAULT_WORKER_PORT,
   DEFAULT_CLOUD_URL,
+  DEFAULT_API_TIMEOUT_MS,
+  parseApiTimeoutMs,
   stripBom,
   readJsonFileSafe,
   resolveDataDir,

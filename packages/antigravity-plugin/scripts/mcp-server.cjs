@@ -19,6 +19,7 @@
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const {
+  DEFAULT_API_TIMEOUT_MS,
   readWorkerConfig,
   resolveInstalledScript,
   buildSanitizedChildEnv,
@@ -142,15 +143,38 @@ function extractHttpErrorDetail(res) {
   return `HTTP ${res.status}`;
 }
 
+function resolveApiTimeoutMs(config) {
+  return typeof config?.apiTimeoutMs === 'number' && Number.isFinite(config.apiTimeoutMs) && config.apiTimeoutMs > 0
+    ? config.apiTimeoutMs
+    : DEFAULT_API_TIMEOUT_MS;
+}
+
+function isTimeoutError(error) {
+  if (!error) return false;
+  if (typeof error === 'object' && error.code === 'ETIMEDOUT') return true;
+  const msg = error instanceof Error ? error.message : String(error);
+  return /\bHTTP timeout after \d+ms\b/i.test(msg);
+}
+
+function formatLocalFailureMessage(baseUrl, localFailure, timedOut) {
+  const suffix = localFailure ? ` (${localFailure})` : '';
+  if (timedOut) {
+    return `CMEM local worker at ${baseUrl} timed out${suffix}. The worker may be busy or warming up its local search model — retry the request or increase CLAUDE_MEM_API_TIMEOUT_MS.`;
+  }
+  return `CMEM local worker unreachable at ${baseUrl}${suffix}. Start the worker or configure CMEM_API_KEY for Cloud Sync.`;
+}
+
 async function callBackend(config, localSpec, cloudSpec) {
+  const timeoutMs = resolveApiTimeoutMs(config);
   let localFailure = null;
+  let localTimedOut = false;
   if (!config.cloudOnly && localSpec) {
     try {
       const res = await httpJsonRequest(`${config.baseUrl}${localSpec.path}`, {
         method: localSpec.method,
         headers: authHeaders(config),
         body: localSpec.body,
-        timeoutMs: 5000,
+        timeoutMs,
       });
       if (res.ok) return res.json ?? { text: res.text };
       // 4xx (other than 429) is a real client/policy rejection from a live worker;
@@ -163,6 +187,7 @@ async function callBackend(config, localSpec, cloudSpec) {
       if (error instanceof Error && error.message.startsWith('CMEM worker rejected request')) {
         throw error;
       }
+      localTimedOut = isTimeoutError(error);
       localFailure = error instanceof Error ? error.message : String(error);
     }
   }
@@ -175,25 +200,26 @@ async function callBackend(config, localSpec, cloudSpec) {
         Authorization: `Bearer ${config.cloudApiKey}`,
       },
       body: cloudSpec.body,
-      timeoutMs: 8000,
+      timeoutMs,
     });
     if (res.ok) return res.json ?? { text: res.text };
     throw new Error(`CMEM Cloud returned HTTP ${res.status}: ${extractHttpErrorDetail(res)}`);
   }
 
-  const suffix = localFailure ? ` (${localFailure})` : '';
-  throw new Error(`CMEM local worker unreachable at ${config.baseUrl}${suffix}. Start the worker or configure CMEM_API_KEY for Cloud Sync.`);
+  throw new Error(formatLocalFailureMessage(config.baseUrl, localFailure, localTimedOut));
 }
 
 async function callBackendRaw(config, localSpec, cloudSpec) {
+  const timeoutMs = resolveApiTimeoutMs(config);
   let localFailure = null;
+  let localTimedOut = false;
   if (!config.cloudOnly && localSpec) {
     try {
       const res = await httpJsonRequest(`${config.baseUrl}${localSpec.path}`, {
         method: localSpec.method,
         headers: authHeaders(config),
         body: localSpec.body,
-        timeoutMs: 5000,
+        timeoutMs,
       });
       if (res.ok) {
         return { ok: true, mode: 'worker', status: res.status, data: res.json ?? { text: res.text } };
@@ -209,6 +235,7 @@ async function callBackendRaw(config, localSpec, cloudSpec) {
       }
       localFailure = `HTTP ${res.status}`;
     } catch (error) {
+      localTimedOut = isTimeoutError(error);
       localFailure = error instanceof Error ? error.message : String(error);
     }
   }
@@ -222,7 +249,7 @@ async function callBackendRaw(config, localSpec, cloudSpec) {
           Authorization: `Bearer ${config.cloudApiKey}`,
         },
         body: cloudSpec.body,
-        timeoutMs: 8000,
+        timeoutMs,
       });
       if (res.ok) {
         return { ok: true, mode: 'cloud', status: res.status, data: res.json ?? { text: res.text } };
@@ -243,14 +270,13 @@ async function callBackendRaw(config, localSpec, cloudSpec) {
     }
   }
 
-  const suffix = localFailure ? ` (${localFailure})` : '';
   return {
     ok: false,
     mode: config.cloudOnly ? 'cloud' : 'worker',
     status: 0,
     error: config.cloudOnly
       ? 'CMEM_CLOUD_ONLY is enabled but CMEM_API_KEY is not configured.'
-      : `CMEM local worker unreachable at ${config.baseUrl}${suffix}. Start the worker or configure CMEM_API_KEY for Cloud Sync.`,
+      : formatLocalFailureMessage(config.baseUrl, localFailure, localTimedOut),
   };
 }
 
@@ -782,7 +808,7 @@ async function executeToolCall(name, args = {}, options = {}) {
       const res = await httpJsonRequest(`${config.baseUrl}/api/observation/${encodeURIComponent(idStr)}`, {
         method: 'DELETE',
         headers: authHeaders(config),
-        timeoutMs: 5000,
+        timeoutMs: resolveApiTimeoutMs(config),
       });
       if (res.ok) {
         return {
