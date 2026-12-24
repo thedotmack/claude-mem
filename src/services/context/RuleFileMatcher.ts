@@ -37,8 +37,9 @@ export interface RuleFileContext {
 
 // Keep (chat)/, [id].tsx and [[...slug]]/ inside a bare path. The separator
 // or extension distinguishes them from punctuation around links and prose.
-// An apostrophe in a contraction must not open a quoted path.
-const quotedPath = /(?:[`"“‘]|(?<!\p{Script=Latin})')([^`"'“”‘’\n]+)[`"'”’]/u;
+// Pair each opening quote with its matching closer so inner quotes/apostrophes
+// do not leave a dangling delimiter that swallows subsequent paths.
+const quotedPath = /`([^`\n]+)`|"([^"\n]+)"|“([^“”\n]+)”|‘([^‘’\n]+)’|(?<!\p{Script=Latin})'([^'\n]+)'/u;
 const pathChar = /[^\s`"'“”‘’<>()[\]{},;，。；、：！？]/u;
 const routeName = /[\p{L}\p{M}\p{N}_.-]+/u.source;
 const group = String.raw`\(${routeName}\)(?=[/\\])`;
@@ -71,7 +72,8 @@ export function ruleFiles(prompt: string, options: RuleFileContext): string[] {
     for (const file of options.files) add(file);
   } else {
     for (const match of prompt.matchAll(promptTokens)) {
-      if (match[1]) { add(match[1]); continue; }
+      const quoted = match[1] ?? match[2] ?? match[3] ?? match[4] ?? match[5];
+      if (quoted) { add(quoted); continue; }
       let end = match[0].length;
       while (end > 0 && '.!?…:'.includes(match[0][end - 1])) end--;
       const word = match[0].slice(match[0].startsWith('@') ? 1 : 0, end);

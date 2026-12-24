@@ -244,6 +244,11 @@ describe('checkout and file selection', () => {
     expect(ids('edit `src/ui/nav/item.tsx` and "docs/user guide.md"').sort()).toEqual(['docs', 'ui']);
     expect(ids("I'm updating src/ui/card.tsx and I'll add tests.")).toEqual(['ui']);
     expect(ids("Don't skip 'docs/user guide.md' when it's ready.")).toEqual(['docs']);
+    expect(ids(`Fix "can't save" in src/ui/card.tsx so it's fast`)).toEqual(['ui']);
+    expect(ids('When `mode="dark"` update src/ui/card.tsx so it\'s clear')).toEqual(['ui']);
+    expect(ids('Fix "don\'t retry" in `src/ui/my card.tsx`')).toEqual(['ui']);
+    expect(ids(`Check "docs/bob's notes.md"`)).toEqual(['docs']);
+    expect(ids('Fix "won’t load" in src/ui/card.tsx so it’s fixed')).toEqual(['ui']);
     expect(ids('edit src/ui/nav/style.css')).toEqual([]);
     expect(ids('edit src/ui/style.css')).toEqual(['ui']);
     expect(ids('src/ui/card.tsx:12:8: error: missing return type')).toEqual(['ui']);
