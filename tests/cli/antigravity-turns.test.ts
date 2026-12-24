@@ -460,7 +460,7 @@ describe('Antigravity invocation counters', () => {
   });
 
   it('keeps shell patterns on mixed reads and dispatches even a pathless grep', async () => {
-    const command = `rg 'build cache' ${fakeHome}`;
+    const command = `rg 'build cache' '${fakeHome}'`;
     const grep = { name: 'run_command', args: { CommandLine: JSON.stringify(command) } };
     const read = { name: 'read_file', args: { Path: absoluteFile } };
     const memory = spyOn(memorySearchHandler, 'execute').mockResolvedValue({

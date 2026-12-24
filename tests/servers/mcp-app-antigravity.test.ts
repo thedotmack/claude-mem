@@ -160,7 +160,10 @@ async function startStubWorker(): Promise<StubWorker> {
   await new Promise<void>(resolve => server.once('listening', resolve));
   const { port } = server.address() as { port: number };
   activeCleanups.push(
-    () => new Promise<void>((resolve, reject) => server.close(err => (err ? reject(err) : resolve()))),
+    () => new Promise<void>((resolve, reject) => {
+      server.closeAllConnections?.();
+      server.close(err => (err ? reject(err) : resolve()));
+    }),
   );
 
   return {
@@ -175,7 +178,13 @@ async function startStubWorker(): Promise<StubWorker> {
 
 function makeIsolatedDataDir(prefix: string): string {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
-  activeCleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  activeCleanups.push(() => {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // Ignore transient Windows EBUSY on temp dir cleanup.
+    }
+  });
   return dir;
 }
 
@@ -190,11 +199,12 @@ async function withMainMcpServer<T>(
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [MAIN_MCP_SERVER_PATH],
-    cwd: dataDir,
+    cwd: process.cwd(),
     stderr: 'pipe',
     env: {
       ...process.env,
       HOME: dataDir,
+      USERPROFILE: dataDir,
       CLAUDE_MEM_DATA_DIR: dataDir,
       CLAUDE_MEM_WORKER_HOST: '127.0.0.1',
       CLAUDE_MEM_WORKER_PORT: String(worker.port),
@@ -218,8 +228,22 @@ async function withMainMcpServer<T>(
     await client.connect(transport);
     return await fn(client);
   } finally {
-    await client.close().catch(() => {});
-    await transport.close().catch(() => {});
+    const pid = transport.pid;
+    await Promise.race([
+      (async () => {
+        await client.close().catch(() => {});
+        await transport.close().catch(() => {});
+      })(),
+      new Promise<void>(resolve => {
+        const t = setTimeout(() => {
+          if (pid) {
+            try { process.kill(pid, 'SIGKILL'); } catch {}
+          }
+          resolve();
+        }, 3_000);
+        t.unref();
+      }),
+    ]);
   }
 }
 
@@ -306,12 +330,17 @@ async function withPluginMcpServer<T>(
   fn: (rpc: RawJsonRpcStdioClient, initResult: any) => Promise<T>,
 ): Promise<T> {
   const dataDir = makeIsolatedDataDir('cmem-plugin-mcp-ui-');
+  const systemEnv: Record<string, string> = {};
+  for (const key of ['PATH', 'Path', 'SYSTEMROOT', 'SystemRoot', 'COMSPEC', 'ComSpec', 'WINDIR', 'TEMP', 'TMP', 'TMPDIR']) {
+    if (process.env[key]) systemEnv[key] = process.env[key]!;
+  }
   const rpc = new RawJsonRpcStdioClient(
     'node',
     [PLUGIN_MCP_SERVER_PATH],
     {
-      PATH: process.env.PATH || '',
+      ...systemEnv,
       HOME: dataDir,
+      USERPROFILE: dataDir,
       CLAUDE_MEM_DATA_DIR: join(dataDir, '.claude-mem'),
       CMEM_PLUGIN_DATA: join(dataDir, 'plugin-data'),
       CLAUDE_MEM_WORKER_HOST: '127.0.0.1',
