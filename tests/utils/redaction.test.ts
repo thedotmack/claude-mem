@@ -1320,6 +1320,7 @@ describe('cookie header values', () => {
       [`CURL.EXE -o 'out\\' -b 'sid=abc123def456' https://example.com`, `CURL.EXE -o 'out\\' -b '${marker}' https://example.com`],
       [`curl -H $'X-Note: users\\' choices' -b 'sid=abc123def456' https://example.com`, `curl -H $'X-Note: users\\' choices' -b '${marker}' https://example.com`],
       [`curl -o $'out\\\\' -b 'sid=abc123def456' https://example.com`, `curl -o $'out\\\\' -b '${marker}' https://example.com`],
+      [`curl -o $'out\\\\' example.com -b 'sid=abc123def456'`, `curl -o $'out\\\\' example.com -b '${marker}'`],
       ['curl --cookie sid=abc123def456 https://example.com', `curl --cookie ${marker} https://example.com`],
     ]) {
       expect(redactSensitive(command, cfg).redacted).toBe(stored);
