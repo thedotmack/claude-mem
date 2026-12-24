@@ -1308,10 +1308,12 @@ describe('cookie header values', () => {
   });
 
   it('redacts cookies passed to curl with -b or --cookie, and leaves file names and other -b options alone', () => {
-    const marker = "<redacted type='cookie_header'/>";
+    const marker = "<redacted type='curl_cookie'/>";
     for (const [command, stored] of [
       [`curl 'https://example.com/' \\\n  -H 'accept: */*' \\\n  -b 'sid=abc123def456; theme=dark' \\\n  -H 'dnt: 1'`, `curl 'https://example.com/' \\\n  -H 'accept: */*' \\\n  -b '${marker}' \\\n  -H 'dnt: 1'`],
       [`curl https://example.com \\\n\t-b 'sid=abc123def456'`, `curl https://example.com \\\n\t-b '${marker}'`],
+      // More than 2,000 characters of headers before the cookie.
+      [`curl https://example.com -H 'x-long: ${'v'.repeat(3000)}' -b 'sid=abc123def456'`, `curl https://example.com -H 'x-long: ${'v'.repeat(3000)}' -b '${marker}'`],
       [`curl -H 'X-Note: a | b' -b 'sid=abc123def456' https://example.com`, `curl -H 'X-Note: a | b' -b '${marker}' https://example.com`],
       [`curl\t-b\t'sid=abc123def456' https://example.com`, `curl\t-b\t'${marker}' https://example.com`],
       ['curl -sSLb "sid=abc123def456" https://example.com', `curl -sSLb "${marker}" https://example.com`],
@@ -1320,8 +1322,15 @@ describe('cookie header values', () => {
       expect(redactSensitive(command, cfg).redacted).toBe(stored);
       expect(JSON.parse(redactSensitive(JSON.stringify({ command }), cfg).redacted)).toEqual({ command: stored });
     }
-    for (const command of ['curl -b jar.txt -c jar.txt https://example.com', 'git checkout -b "fix=login"']) {
+    for (const command of [
+      'curl -b jar.txt -c jar.txt https://example.com',
+      'curl -B "data=ascii" https://example.com',
+      'curl https://example.com; git checkout -b "fix=login"',
+      'curl https://example.com\nsort -b key=value',
+      'curl https://example.com && python train.py -b batch=large',
+    ]) {
       expect(redactSensitive(command, cfg).redacted).toBe(command);
+      expect(JSON.parse(redactSensitive(JSON.stringify({ command }), cfg).redacted)).toEqual({ command });
     }
   });
 
@@ -1370,6 +1379,7 @@ describe('prefilter parity with unconditional pattern execution', () => {
 
   const samples: Array<{ name: string; input: string; generic?: boolean }> = [
     { name: 'cookie_header', input: 'SET-COOKIE: sid=abcd1234efgh5678' },
+    { name: 'curl_cookie', input: 'curl -b sid=abcd1234efgh5678' },
     { name: 'url_credentials', input: 'POSTGRES://user:secretpass@db.example.com/app' },
     { name: 'aws_access_key', input: 'AKIA1234567890ABCDEF and ASIA1234567890ABCDEF' },
     { name: 'aws_secret_key', input: 'AWS_SECRET_ACCESS_KEY=' + 'A'.repeat(40) + ' SecretAccessKey="' + 'B'.repeat(40) + '"' },
