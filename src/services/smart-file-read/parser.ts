@@ -2086,19 +2086,28 @@ export function matchScore(text: string, queryParts: string[]): number {
 
 /**
  * A function declared inside another one is its sibling in the outline. Move it
- * last, so a lookup finds the member or top-level function of its name first.
+ * to the end of the file's symbols, inside a copy of its owner, so a lookup
+ * finds any member or top-level function of its name first.
  */
 function moveLocalFunctionsLast(symbols: CodeSymbol[], ranges: Map<CodeSymbol, RawCapture>): void {
-  const locals = new Set<CodeSymbol>();
-  let enclosing: RawCapture | undefined;
-  for (const sym of [...symbols].sort((a, b) => a.lineStart - b.lineStart)) {
-    if (sym.children) moveLocalFunctionsLast(sym.children, ranges);
-    if (sym.kind !== "function" && sym.kind !== "method") continue;
-    const range = ranges.get(sym)!;
-    if (enclosing && rangeContains(enclosing, range)) locals.add(sym);
-    else enclosing = range;
-  }
-  if (locals.size) symbols.splice(0, symbols.length, ...symbols.filter(sym => !locals.has(sym)), ...locals);
+  const detach = (siblings: CodeSymbol[]): CodeSymbol[] => {
+    const locals: CodeSymbol[] = [];
+    const isLocal = new Set<CodeSymbol>();
+    let enclosing: RawCapture | undefined;
+    for (const sym of [...siblings].sort((a, b) => a.lineStart - b.lineStart)) {
+      const inner = sym.children ? detach(sym.children) : [];
+      if (inner.length) locals.push({ ...sym, children: inner });
+      if (!["function", "method", "getter", "setter"].includes(sym.kind)) continue;
+      const range = ranges.get(sym)!;
+      if (enclosing && rangeContains(enclosing, range)) {
+        locals.push(sym);
+        isLocal.add(sym);
+      } else enclosing = range;
+    }
+    if (isLocal.size) siblings.splice(0, siblings.length, ...siblings.filter(sym => !isLocal.has(sym)));
+    return locals;
+  };
+  symbols.push(...detach(symbols));
 }
 
 export function unfoldSymbol(content: string, filePath: string, symbolName: string): string | null {

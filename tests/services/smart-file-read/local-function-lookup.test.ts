@@ -21,3 +21,14 @@ test('a top-level function wins over a local one, which stays reachable when it 
   expect(unfoldSymbol(source, 'top.py', 'run')).toContain('real()');
   expect(unfoldSymbol(source, 'top.py', 'only')).toContain('return 1');
 }, 120000);
+
+test('a local function of a getter does not hide a method either', () => {
+  const source = 'class A {\n  get value() {\n    function run() { inner(); }\n    return run;\n  }\n  run() { real(); }\n}\n';
+  expect(unfoldSymbol(source, 'getter.ts', 'A.run')).toContain('real()');
+}, 120000);
+
+test('a local function gives way to a method of a later class, and stays reachable through its owner', () => {
+  const source = 'class A:\n    def up(self):\n        def run():\n            return inner()\n        return run\n\nclass B:\n    def run(self):\n        return real()\n';
+  expect(unfoldSymbol(source, 'later.py', 'run')).toContain('real()');
+  expect(unfoldSymbol(source, 'later.py', 'A.run')).toContain('inner()');
+}, 120000);
