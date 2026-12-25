@@ -2333,7 +2333,13 @@ function moveLocalFunctionsLast(symbols: CodeSymbol[], ranges: Map<CodeSymbol, R
 function moveOverloadsLast(symbols: CodeSymbol[], ranges: Map<CodeSymbol, RawCapture>, lines: string[]): void {
   const isOverload = (sym: CodeSymbol): boolean => {
     const range = ranges.get(sym);
-    return !!range && /^(?:@.*\s+)*?@(?:\w+\.)*overload\s/.test(captureLines(lines, range).join("\n"));
+    if (!range) return false;
+    // Line by line: one pattern over every decorator backtracks exponentially on `# @a @b @c …`.
+    for (const line of captureLines(lines, range)) {
+      if (/^\s*@(?:\w+\.)*overload\s*(?:#.*)?$/.test(line)) return true;
+      if (/^\s*(?:async\s+)?(?:def|class)\s/.test(line)) return false;
+    }
+    return false;
   };
   symbols.sort((a, b) => Number(isOverload(a)) - Number(isOverload(b)));
   for (const sym of symbols) if (sym.children) moveOverloadsLast(sym.children, ranges, lines);

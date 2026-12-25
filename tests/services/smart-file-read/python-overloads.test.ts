@@ -27,3 +27,20 @@ test('a Python function unfolds to its implementation, not to an overload', () =
   expect(unfoldSymbol(source, 'store.py', 'stub')).toContain('def stub');
   expect(parseFile(source, 'store.py').symbols.map(symbol => symbol.name)).toEqual(['Store', 'load', 'load', 'stub']);
 }, 120000);
+
+test('an overload is found below other decorators, however many `@` a line holds', () => {
+  const noise = '@a '.repeat(40);
+  const source = [
+    `@route("/x")  # ${noise}`,
+    'def load(path: str) -> str: ...',
+    '@route(',
+    '    "/x",',
+    ')',
+    '@typing.overload  # types only',
+    'async def fetch(path: str) -> str: ...',
+    'async def fetch(path):',
+    '    return read(path)',
+  ].join('\n');
+  expect(unfoldSymbol(source, 'store.py', 'fetch')).toContain('return read(path)');
+  expect(unfoldSymbol(source, 'store.py', 'load')).toContain('def load');
+}, 120000);
