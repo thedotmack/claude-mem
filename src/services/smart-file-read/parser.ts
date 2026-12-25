@@ -557,6 +557,7 @@ ${C_NESTED_TYPEDEFS_QUERY}
   sql: `
 (create_table (object_reference) @name) @cls
 (create_function (object_reference) @name) @func
+(create_procedure (object_reference) @name) @func
 (create_view (object_reference) @name) @cls
 (create_materialized_view (object_reference) @name) @cls
 (create_type (keyword_type) . (object_reference) @name) @tdef
