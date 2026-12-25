@@ -51,6 +51,7 @@ export const setupKo: Record<string, string> = {
   "Show all agents": "모든 에이전트 보기",
   "Choose fewer tools or turn off recent conversations to continue.": "도구 수를 줄이거나 최근 대화 포함을 끄고 계속하세요.",
   "Choose fewer tools or turn off recent conversations to upload.": "업로드하려면 도구 수를 줄이거나 최근 대화 포함을 끄세요.",
+  "Choose fewer tools to upload.": "업로드하려면 도구 수를 줄이세요.",
   "Find your focus areas": "집중하고 있는 일 찾기",
   "Find my focus areas": "내가 집중하고 있는 일 찾기",
   "Include recent conversations": "최근 대화 포함",

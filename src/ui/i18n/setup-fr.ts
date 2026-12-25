@@ -51,6 +51,7 @@ export const setupFr: Record<string, string> = {
   "Show all agents": "Afficher tous les agents",
   "Choose fewer tools or turn off recent conversations to continue.": "Sélectionnez moins d’outils ou désactivez les conversations récentes pour continuer.",
   "Choose fewer tools or turn off recent conversations to upload.": "Sélectionnez moins d’outils ou désactivez les conversations récentes pour envoyer.",
+  "Choose fewer tools to upload.": "Sélectionnez moins d’outils pour envoyer.",
   "Find your focus areas": "Retrouvez vos priorités",
   "Find my focus areas": "Trouver mes priorités",
   "Include recent conversations": "Inclure les conversations récentes",

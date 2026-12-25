@@ -328,7 +328,8 @@ describe('hosted setup scan control', () => {
     // The over-cap line appears only after tools are ticked, which this static render cannot do.
     // Continue stays available, so the line must not say setup itself is blocked.
     const scanScreen = readFileSync(resolve(import.meta.dir, '../../../src/ui/my-work/src/setup/screens/scan-screen.tsx'), 'utf8');
-    expect(scanScreen).toContain('Choose fewer tools or turn off recent conversations to upload.');
+    expect(scanScreen).toContain('Choose fewer tools to upload.');
+    expect(scanScreen).not.toContain('Choose fewer tools or turn off recent conversations to upload.');
     expect(scanScreen).not.toContain('Choose fewer tools or turn off recent conversations to continue.');
   });
 

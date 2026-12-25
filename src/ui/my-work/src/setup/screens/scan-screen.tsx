@@ -62,7 +62,7 @@ export function ScanScreen({ scan, organizingStep, back, onImproveProductChange,
   // At 98% the line follows the refresh as each part lands instead of holding one sentence (#6615).
   const status = scan.phase === 'organizing' ? organizingStatus(organizingStep ?? null) : STATUS[scan.phase]
   // While the scan runs, Back waits (the page moves on by itself); the 98% Continue below is the one way forward.
-  const waiting = tooLarge ? t('Choose fewer tools or turn off recent conversations to upload.') : undefined
+  const waiting = tooLarge ? t('Choose fewer tools to upload.') : undefined
   const uploading = chosen.length > 0
   return (
     <section aria-labelledby="scan-title">

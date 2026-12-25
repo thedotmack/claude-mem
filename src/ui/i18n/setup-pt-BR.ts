@@ -49,6 +49,7 @@ export const setupPtBr: Record<string, string> = {
   'Show all agents': 'Mostrar todos os agentes',
   'Choose fewer tools or turn off recent conversations to continue.': 'Selecione menos ferramentas ou desative a inclusão de conversas recentes para continuar.',
   'Choose fewer tools or turn off recent conversations to upload.': 'Selecione menos ferramentas ou desative a inclusão de conversas recentes para enviar.',
+  'Choose fewer tools to upload.': 'Selecione menos ferramentas para enviar.',
   'Find your focus areas': 'Encontre suas áreas de foco',
   'Find my focus areas': 'Encontrar minhas áreas de foco',
   'Include recent conversations': 'Incluir conversas recentes',
