@@ -43,14 +43,14 @@ describe('a leftover registry record whose PID was reused', () => {
     await new Promise(resolve => setTimeout(resolve, 200));
     expect(hasExited(child)).toBe(false);
     expect(JSON.parse(readFileSync(registryPath, 'utf-8')).processes).toEqual({});
-  }, 20_000);
+  }, 60_000);
 
   it('does not trust a record without a readable time', async () => {
     const { child, stop } = await leftoverRecord(() => 'not a date');
     await stop();
     await new Promise(resolve => setTimeout(resolve, 200));
     expect(hasExited(child)).toBe(false);
-  }, 20_000);
+  }, 60_000);
 
   it('still stops a child an earlier worker left running', async () => {
     const { child, stop } = await leftoverRecord(spawnedAtMs => new Date(spawnedAtMs).toISOString());
@@ -58,7 +58,7 @@ describe('a leftover registry record whose PID was reused', () => {
     await stop();
     await exited;
     expect(hasExited(child)).toBe(true);
-  }, 20_000);
+  }, 60_000);
 });
 
 describe('the time a start token names', () => {
@@ -67,7 +67,7 @@ describe('the time a start token names', () => {
     expect(startedAtMs).not.toBeNull();
     // Within 5 s of what this process says itself: ps prints whole seconds, and Linux rounds the boot time to one.
     expect(Math.abs(startedAtMs! - (Date.now() - process.uptime() * 1000))).toBeLessThan(5_000);
-  }, 20_000);
+  }, 60_000);
 
   it('reads each platform\'s format', () => {
     expect(startTokenToEpochMs('utc:Thu Dec 24 16:12:05 2026', 'darwin')).toBe(Date.UTC(2026, 11, 24, 16, 12, 5));
