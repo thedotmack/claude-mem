@@ -31,6 +31,12 @@ a machine with no browser, the command asks the same questions in the terminal.
 The command keeps your observer and provider settings. It does not switch an
 install that already syncs as a different account.
 
+Teammates capture the same way when each computer's plugin, worker and hook
+launcher match. Session start refreshes a stale launcher on Claude Code, Codex,
+T3 Code and the other hosts that run `claude-mem hook`. Join, share and backfill
+warn when they still do not match: run `npx claude-mem install` and start a new
+session.
+
 Return to the local viewer, choose **TeamBrain**, and refresh the connection.
 The membership summary shows your team and current sharing choice. An empty
 project selection means no projects; it is different from sharing all projects.
@@ -126,6 +132,9 @@ npx claude-mem teambrain status
 npx claude-mem teambrain share
 npx claude-mem teambrain share --share web,api --apps linear,slack
 ```
+
+`teambrain status` also prints the plugin version, worker version and launcher
+protocol this computer is using.
 
 To copy observations you already share from before you joined into the team
 feed, choose how many days back to go (1 to 90):

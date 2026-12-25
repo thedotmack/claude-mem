@@ -17,6 +17,8 @@ import { SettingsDefaultsManager } from '../src/shared/SettingsDefaultsManager.j
 import { resetHookSettingsCacheForTesting } from '../src/shared/hook-settings.js';
 import { normalizePlatformSource } from '../src/shared/platform-source.js';
 
+process.env.CLAUDE_MEM_HOOK_LAUNCHER_HEAL = '0';
+
 const realStdoutWrite = process.stdout.write;
 
 function captureStdout(chunks: string[] = []): void {

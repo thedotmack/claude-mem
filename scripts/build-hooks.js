@@ -1251,6 +1251,14 @@ async function buildHooks() {
     const ensureLauncherStats = fs.statSync(`${hooksDir}/${ENSURE_LAUNCHER.name}.cjs`);
     console.log(`✓ ensure-launcher built (${(ensureLauncherStats.size / 1024).toFixed(2)} KB)`);
 
+    const launcherProtocolSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'launcher', 'launcher-protocol.ts'), 'utf8');
+    const launcherProtocolMatch = launcherProtocolSource.match(/export const LAUNCHER_PROTOCOL = (\d+)/);
+    if (!launcherProtocolMatch) {
+      throw new Error('src/launcher/launcher-protocol.ts does not export LAUNCHER_PROTOCOL');
+    }
+    fs.writeFileSync(path.join(hooksDir, 'launcher-protocol'), `${launcherProtocolMatch[1]}\n`);
+    console.log(`✓ launcher protocol ${launcherProtocolMatch[1]}`);
+
     console.log(`\n🔧 Building the Claude Code hooks module...`);
     await build({
       entryPoints: [HOOKS_MODULE.source],

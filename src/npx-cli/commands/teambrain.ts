@@ -48,6 +48,12 @@ import { backfillDays, clearTeamApps, isCutoffSaved, readTeamApps } from '../../
 import { readLocalApiToken } from '../../shared/hook-settings.js';
 import { teamSharingUrl } from '../../shared/team-sharing.js';
 import { getWorkerPort, workerHttpRequest } from '../../shared/worker-utils.js';
+import {
+  describeHookStack,
+  hookStackFixHint,
+  hookStackProblems,
+  readHookStack,
+} from '../../shared/hook-stack.js';
 import { WORKER_REQUEST_TIMEOUT_MS } from '../install/browser-setup.js';
 import { readWorkerJson, restartWorkerForSyncChange } from '../install/worker-sync-restart.js';
 import { logger } from '../../utils/logger.js';
@@ -595,6 +601,7 @@ async function runJoin(argv: string[]): Promise<number> {
     log.error(settingsFileProblemMessage(settingsProblem, 'the join'));
     return 1;
   }
+  await warnMismatchedHookStack();
 
   const pairing = await startInstallerOAuthPairing({ source: 'teambrain_join', teamInvite: invite.token });
   if (!pairing) {
@@ -701,6 +708,7 @@ async function runShare(argv: string[]): Promise<number> {
   }
   const connection = requireJoined(readEffectiveSettings());
   if (!connection) return 1;
+  await warnMismatchedHookStack();
   const chosen = await chooseTeam(connection, parsed.values.team);
   if (!chosen) return 1;
 
@@ -747,6 +755,7 @@ async function runBackfill(argv: string[]): Promise<number> {
   }
   const connection = requireJoined(readEffectiveSettings());
   if (!connection) return 1;
+  await warnMismatchedHookStack();
   const chosen = await chooseTeam(connection, parsed.values.team);
   if (!chosen) return 1;
   const { team, teams } = chosen;
@@ -779,22 +788,41 @@ async function runBackfill(argv: string[]): Promise<number> {
   return 0;
 }
 
+async function printHookStack(): Promise<string[]> {
+  const stack = await readHookStack();
+  console.log(styleText('dim', describeHookStack(stack)));
+  const problems = hookStackProblems(stack);
+  if (problems.length > 0) {
+    console.log(styleText('yellow', `Hooks do not match: ${problems.join('; ')}. ${hookStackFixHint()}`));
+  }
+  return problems;
+}
+
+/** A warning, not a refusal: old hooks change what is captured, not who may join or share. */
+async function warnMismatchedHookStack(): Promise<void> {
+  const problems = hookStackProblems(await readHookStack());
+  if (problems.length > 0) log.warn(`This install's hooks do not match: ${problems.join('; ')}. ${hookStackFixHint()}`);
+}
+
 async function runStatus(): Promise<number> {
   const connection = teamBrainConnection(readEffectiveSettings());
   if (!connection) {
     console.log(`${styleText('bold', 'TeamBrain:')} not joined on this install`);
     console.log(`  Start a team:  ${styleText('cyan', 'npx claude-mem teambrain start')}`);
     console.log(`  Join a team:   ${styleText('cyan', 'npx claude-mem teambrain join <invite-link>')}`);
+    await printHookStack();
     return 0;
   }
   console.log(`${styleText('bold', 'TeamBrain:')} ${printable(connection.teambrainUrl)}`);
   const status = await fetchTeamBrainStatus(connection, TEAMBRAIN_REQUEST_TIMEOUT_MS);
   if (!status.ok) {
     console.error(styleText('red', `Could not read your teams: ${status.reason}`));
+    await printHookStack();
     return 1;
   }
   if (status.value.length === 0) {
     console.log('  This account is not in a team. Join one: npx claude-mem teambrain join <invite-link>');
+    await printHookStack();
     return 0;
   }
   for (const team of status.value) console.log(describeTeam(team, team.id === connection.teamId));
@@ -803,6 +831,7 @@ async function runStatus(): Promise<number> {
   const context = describeFolderContext(folderContextOf(readEffectiveSettings()));
   if (context) console.log(styleText('dim', context));
   console.log(describeSyncBacklog(await readSyncBacklog()));
+  await printHookStack();
   console.log(styleText('dim', 'Change what you share: npx claude-mem teambrain share'));
   return 0;
 }

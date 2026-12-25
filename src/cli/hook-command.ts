@@ -38,6 +38,7 @@ import { loadFromFileOnce } from '../shared/hook-settings.js';
 import { isObserverCaptureEnabled } from '../shared/observer-capture.js';
 import { isPluginDisabledInCodexConfig } from '../shared/plugin-state.js';
 import { GROK_BUILD_PLATFORM_SOURCE } from '../shared/platform-source.js';
+import { healSessionLauncher } from './heal-session-launcher.js';
 
 export interface HookCommandOptions {
   skipExit?: boolean;
@@ -174,6 +175,10 @@ export async function hookCommand(rawPlatform: string, event: string, options: H
   // src/shared/hook-io.ts. Direct process.stderr.write calls are buffered.
   const adapter = getPlatformAdapter(platform);
   const handler = getEventHandler(event);
+
+  // Codex, T3 Code and other hosts have no Claude SessionStart
+  // ensure-launcher hook. Refresh a stale launcher here, fail-open.
+  healSessionLauncher(platform, event);
 
   try {
     return await executeHookPipeline(adapter, handler, platform, event, options, hookDeadlineAt);
