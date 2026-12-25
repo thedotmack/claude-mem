@@ -88,6 +88,20 @@ describe('connected apps in folders shared with a TeamBrain', () => {
     expect(listMcpToolUses(store.db).map(row => row.toolName)).toEqual(['mcp__linear__get']);
   });
 
+  it('holds a left-out app in an initialized shared project even with a blank cwd', async () => {
+    writeTeamApps(apps());
+    const contentSessionId = 'shared-no-checkout';
+    store.createSDKSession(contentSessionId, getProjectContext(shared).primary, 'prompt', undefined, 'claude');
+    const result = await ingestObservation({
+      contentSessionId, platformSource: 'claude', cwd: '   ', toolName: 'mcp__slack__read',
+      toolUseId: 'slack-read', toolInput: {}, toolResponse: { text: 'private channel' },
+    });
+
+    expect(result).toEqual({ ok: true, status: 'skipped', reason: 'team_app_left_out' });
+    expect(store.queryToolUses({ contentSessionId })).toEqual([]);
+    expect(queued).toEqual([]);
+  });
+
   it('lists the apps used from coding tools that name them differently', async () => {
     await use('mcp_github_search', other, 'kiro');
     await use('linear_list_issues', other, 'opencode');
@@ -119,6 +133,7 @@ describe('connected apps in folders shared with a TeamBrain', () => {
   it('holds an app nobody chose yet and remembers to ask about it', async () => {
     writeTeamApps(apps());
     expect(await use('mcp__granola__list')).toMatchObject({ reason: 'team_app_undecided' });
+    expect(store.findSessionDbIdByContentSessionId('session-acme-web', 'claude')).toBeNull();
     expect(readTeamApps()!.asks.granola).toMatchObject({ label: 'granola', told: false });
   });
 

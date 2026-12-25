@@ -16,6 +16,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
@@ -26,6 +28,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: Osmantic/ODS
+          persist-credentials: false
           ref: c99f52822f2c37813fd880004f964ca83dfc5a35
           path: fixtures/ods
           sparse-checkout: |
@@ -35,6 +38,10 @@ jobs:
         env:
           ODS_TEST_REPO: ${{ github.workspace }}/fixtures/ods
         run: node --test ods/test/native.test.mjs ods/test/install.test.mjs
+      - name: Build the worker from this checkout
+        run: |
+          npm install --ignore-scripts --no-audit --no-fund
+          node scripts/build-hooks.js
       - name: ODS worker smoke test
         run: node --test ods/test/worker-smoke.mjs
       - name: Prepare native ODS sources
