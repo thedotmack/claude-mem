@@ -203,7 +203,11 @@ def trace(
     if "/" in literal:
         path = literal.removeprefix("./")
         exact_paths = [path] if path in idx.stamps else []
-    elif "." in literal:
+    elif "." in literal or not any(
+        visible(p) for p in idx.exact.get(literal.lower(), {})
+    ):
+        # Bare extensionless names can also be symbols. Keep an exact visible
+        # declaration ahead of a basename; "./name" explicitly selects a file.
         exact_paths = [p for p in idx.stamps if p.rsplit("/", 1)[-1] == literal]
     else:
         exact_paths = []
