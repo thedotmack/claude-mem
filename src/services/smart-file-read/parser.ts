@@ -475,6 +475,7 @@ ${C_NESTED_TYPEDEFS_QUERY}
 (function_declaration name: (_) @name) @method @native_signature @method_requirement
 (class_definition name: (identifier) @name body: (_)? @signature_body) @cls @native_signature
 (object_definition name: (identifier) @name body: (_)? @signature_body) @cls @native_signature @scala_object
+(package_object name: (identifier) @name body: (_)? @signature_body) @cls @native_signature @scala_object
 (trait_definition name: (identifier) @name body: (_)? @signature_body) @trait_def @native_signature
 (enum_definition name: (identifier) @name body: (_)? @signature_body) @enm @native_signature
 (instance_expression (template_body) @signature_body) @anonymous_class @native_signature
