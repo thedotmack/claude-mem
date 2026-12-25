@@ -570,11 +570,17 @@ const CREDENTIAL_READER_COMMANDS: RegExp[] = [
   reader('gcloud', String.raw`\s${SEGMENT}\bsecrets${GAP}versions${GAP}access\b`),
   reader('az', String.raw`\s${SEGMENT}\bkeyvault${GAP}secret${GAP}show\b`),
   reader('op', String.raw`${OPTIONS}${GAP}read\b`),
+  // Without `--reveal` a password field prints as a placeholder.
+  reader('op', String.raw`${OPTIONS}${GAP}item${GAP}get\b(?=${SEGMENT}\s--reveal\b)`),
   reader('bw', String.raw`${OPTIONS}${GAP}get${GAP}(?:item|notes|password|totp)\b`),
   reader('doppler', String.raw`${OPTIONS}${GAP}secrets${GAP}(?:get\b|download\b(?=${SEGMENT}--no-file\b))`),
   reader('secret-tool', String.raw`${GAP}lookup\b`),
   reader('vault', String.raw`${OPTIONS}${GAP}(?:read|kv${OPTIONS}${GAP}get)\b`),
   reader('(?:kubectl|oc)', String.raw`\s${SEGMENT}\bget\s${SEGMENT}(?<![\w-])secrets?(?![\w-])`),
+  // `config view` prints REDACTED for keys and tokens unless `--raw` is given.
+  reader('(?:kubectl|oc)', String.raw`${OPTIONS}${GAP}config${GAP}view\b(?=${SEGMENT}\s--raw\b)`),
+  reader('sops', String.raw`(?:\s${SEGMENT})?\s(?:decrypt|--decrypt|-d)(?![\w-])`),
+  reader('ansible-vault', String.raw`${GAP}view\b`),
   reader('(?:go|l)?pass', String.raw`${GAP}show\b`),
   // `git credential fill` and a helper's own `get`, such as `git credential-osxkeychain get`.
   reader('git', String.raw`${OPTIONS}${GAP}credential(?:${GAP}fill|-[\w-]+${GAP}get)\b`),
