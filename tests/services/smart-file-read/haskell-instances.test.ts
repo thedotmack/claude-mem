@@ -24,3 +24,16 @@ test('Haskell instances are listed by class and type, and own their methods', ()
   expect(symbols[0].signature).toBe('instance Show a => Show (Tree a) where');
   expect(unfoldSymbol(source, 'Tree.hs', 'Show Color.show')).toContain('show = name');
 }, 120000);
+
+test('a local helper of a class or instance method stays a function', () => {
+  const source = [
+    'class Size a where',
+    '  size x = count x',
+    '    where count y = 1',
+    'instance Size Int where',
+    '  size x = count x',
+    '    where count y = 1',
+  ].join('\n');
+  const kinds = parseFile(source, 'Size.hs').symbols.map(symbol => symbol.children?.map(method => [method.kind, method.children?.map(local => `${local.kind} ${local.name}`)]));
+  expect(kinds).toEqual([[['method', ['function count']]], [['method', ['function count']]]]);
+}, 120000);

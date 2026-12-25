@@ -1850,7 +1850,7 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
       sym.kind = "method";
     }
     if (owner) {
-      if (sym.kind === "function" && owner.sym.kind !== "namespace" && (language !== "haskell" || owner.sym.kind !== "function")) sym.kind = "method";
+      if (sym.kind === "function" && owner.sym.kind !== "namespace" && (language !== "haskell" || owner.sym.kind === "class" || owner.sym.kind === "impl")) sym.kind = "method";
       owner.sym.children!.push(sym);
       nested.add(sym);
     }
