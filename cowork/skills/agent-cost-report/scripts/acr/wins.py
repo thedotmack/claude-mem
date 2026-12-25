@@ -20,6 +20,7 @@ import shlex
 import subprocess
 
 from .labels import active_minutes
+from .patterns import shell_command
 from .period import PT
 
 KEYS = ("gh pr merge", "npm publish", "gh release create", "git push")
@@ -38,7 +39,8 @@ RELEASE_CMD = re.compile(r"^gh\s+release\s+create\b(?P<rest>.*)", re.S)
 MERGE_VALUE_OPTS = {"-A", "--author-email", "-b", "--body", "-F", "--body-file", "--match-head-commit", "-t", "--subject", "-R", "--repo"}
 RELEASE_VALUE_OPTS = {"--discussion-category", "-n", "--notes", "-F", "--notes-file", "--notes-start-tag", "--target", "-t", "--title", "-R", "--repo"}
 TAG_PUSH_CMD = re.compile(r"^git\s+push\b(?P<rest>.*)")
-FAILED = re.compile(r"^\W{0,3}(error|fatal|failed|graphql:|npm err!|could not|permission denied|rejected|x pull request)", re.I | re.M)
+# PowerShell puts the program's name before its error: "gh.exe : GraphQL: ..."
+FAILED = re.compile(r"^(?:[\w.-]+ : )?\W{0,3}(error|fatal|failed|graphql:|npm err!|could not|permission denied|rejected|x pull request)", re.I | re.M)
 PR_NUM = re.compile(r"/pull/(\d+)|^(\d+)$")
 RELEASE_TAG = re.compile(r"^[\w.-]+")
 PR_IN_TITLE = re.compile(r"(?:\bPR|pull request)\s*#\s*(\d+)", re.I)
@@ -121,8 +123,8 @@ def scan_transcripts(files, s_ms=None, e_ms=None):
                 if not isinstance(content, list): continue
                 if d.get("type") == "assistant":
                     for c in content:
-                        if isinstance(c, dict) and c.get("type") == "tool_use" and c.get("name") == "Bash":
-                            cand = classify_command(str((c.get("input") or {}).get("command") or ""))
+                        if isinstance(c, dict) and c.get("type") == "tool_use":
+                            cand = classify_command(shell_command(c.get("name"), c.get("input")))
                             if cand:
                                 cand.update(tool_use_id=c.get("id"), ts_ms=_ts_ms(d.get("timestamp") or ""), session=d.get("sessionId"),
                                             cwd=d.get("cwd"), file=f, source="transcript")

@@ -95,6 +95,13 @@ def normalize(text):
     return re.sub(r"[\W_]+", " ", text.lower()).strip()
 
 
+def codex_fork_id(meta):
+    """The rollout's own thread id when it starts with history copied from the thread it was forked from
+    (the same rule as codexForkThreadId in src/services/prompt-import/readers.ts), else None."""
+    version = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", str(meta.get("cli_version")))
+    return meta.get("id") if meta.get("forked_from_id") and version and tuple(map(int, version.groups())) >= (0, 154, 0) else None
+
+
 def recent_files(pattern, cutoff_seconds):
     return [path for path in glob.glob(os.path.expanduser(pattern)) if os.path.getmtime(path) >= cutoff_seconds]
 
@@ -135,14 +142,20 @@ def read_owner_typed_prompts(cutoff_seconds):
             if not is_interactive_session:
                 continue
             project_folder = os.path.basename(meta.get("cwd") or "?")
+            fork_id = codex_fork_id(meta)
             for line in session_file:
-                if not re.search(r'"role"\s*:\s*"user"', line):
+                if not (fork_id and '"thread_settings_applied"' in line) and not re.search(r'"role"\s*:\s*"user"', line):
                     continue
                 try:
                     record = json.loads(line)
                 except ValueError:
                     continue
                 payload = record.get("payload") or {}
+                if fork_id:
+                    # Copied prompts carry new timestamps; the fork's own settings event ends them.
+                    if payload.get("type") == "thread_settings_applied" and payload.get("thread_id") == fork_id:
+                        fork_id = None
+                    continue
                 if record.get("type") != "response_item" or payload.get("role") != "user":
                     continue
                 text = strip_memory_tags(text_of(payload.get("content"), {"input_text"}).strip())

@@ -7,13 +7,13 @@ import { logger } from "../../utils/logger.js";
 
 const CODE_EXTENSIONS = new Set([
   ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts",
-  ".py", ".pyw",
+  ".py", ".pyw", ".pyi",
   ".go",
   ".rs",
   ".rb",
   ".java",
   ".cs",
-  ".cpp", ".cc", ".cxx", ".c", ".h", ".hpp", ".hh",
+  ".cpp", ".cc", ".cxx", ".c", ".h", ".hpp", ".hh", ".hxx",
   ".swift",
   ".kt", ".kts",
   ".php",
