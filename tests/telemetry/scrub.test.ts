@@ -31,6 +31,15 @@ describe('scrubProperties', () => {
     }
   });
 
+  it('accepts only a boolean for the target installer exit', () => {
+    for (const value of [true, false]) {
+      expect(scrubProperties({ installer_returned_zero: value })).toEqual({ installer_returned_zero: value });
+    }
+    for (const value of [0, 1, 127, 'false', 'installer output', null, { exitCode: 0 }]) {
+      expect(scrubProperties({ installer_returned_zero: value })).toEqual({});
+    }
+  });
+
   it('drops unknown keys silently', () => {
     const result = scrubProperties({
       version: '1.0.0',
