@@ -503,6 +503,32 @@ describe('export_owner_prompts.py', () => {
     }
   });
 
+  it('leaves out the prompts a forked Codex thread copied from its parent', () => {
+    const home = mkdtempSync(join(tmpdir(), 'export-owner-home-'));
+    try {
+      const sessionDir = join(home, '.codex', 'sessions', '2026', '10', '01');
+      mkdirSync(sessionDir, { recursive: true });
+      const timestamp = new Date().toISOString();
+      const meta = (id: string, version: string) => JSON.stringify({ type: 'session_meta', timestamp, payload: { id, forked_from_id: 'parent', cli_version: version, source: 'cli', cwd: '/repo' } });
+      const settings = (id: string) => JSON.stringify({ type: 'event_msg', timestamp, payload: { type: 'thread_settings_applied', thread_id: id } });
+      const turn = (id: string, text: string) => JSON.stringify({ type: 'response_item', timestamp, payload: { type: 'message', role: 'user', id, content: [{ type: 'input_text', text }] } });
+      writeFileSync(join(sessionDir, 'rollout-a.jsonl'), [
+        meta('child', '0.160.0'), settings('parent'), turn('old', 'the old parent task'), settings('child'), turn('new', 'the new child task'),
+      ].join('\n') + '\n');
+      // Codex before 0.154.0 wrote no settings event to end the copy, so every prompt stays.
+      writeFileSync(join(sessionDir, 'rollout-b.jsonl'), [meta('legacy', '0.153.0'), turn('kept', 'a prompt from an older Codex')].join('\n') + '\n');
+      const out = join(home, 'out');
+      const result = spawnPython([join(SKILLS, 'owner-goals', 'scripts', 'export_owner_prompts.py'), '--out', out, '--days', '1'], { env: { ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: '', CLAUDE_CONFIG_DIR: '' } });
+      expect(result.stderr.toString()).toBe('');
+      const exported = readFileSync(join(out, 'owner-prompts.md'), 'utf8');
+      expect(exported).not.toContain('the old parent task');
+      expect(exported).toContain('the new child task');
+      expect(exported).toContain('a prompt from an older Codex');
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it('reads Codex sessions from CODEX_HOME', () => {
     const home = mkdtempSync(join(tmpdir(), 'export-owner-home-'));
     try {
