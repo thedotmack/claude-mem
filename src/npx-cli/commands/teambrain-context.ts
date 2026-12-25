@@ -10,15 +10,16 @@ import { folderContextOf } from '../../shared/folder-context.js';
 import { relayedLine } from '../../shared/relayed-text.js';
 import type { SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
 import type { FolderContextAnswer, TeamSharingContext } from '../../shared/team-sharing.js';
-import { teamProjectKey } from '../../shared/teambrain.js';
+import { singleSegmentProjects, teamProjectFolderKey } from '../../shared/teambrain.js';
 
 export type FolderContextAnswers = Record<string, FolderContextAnswer>;
 
 /** One row per folder; a repository's worktrees are one folder. */
 function foldersOf(projects: string[]): Array<{ key: string; label: string }> {
+  const knownSingles = singleSegmentProjects(projects);
   const folders = new Map<string, string>();
   for (const project of projects) {
-    const key = teamProjectKey(project);
+    const key = teamProjectFolderKey(project, knownSingles);
     if (key && !folders.has(key)) folders.set(key, relayedLine(project));
   }
   return [...folders].map(([key, label]) => ({ key, label }));

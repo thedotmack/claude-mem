@@ -6,7 +6,7 @@
 import * as p from '@clack/prompts';
 import { relayedLine } from '../../shared/relayed-text.js';
 import type { TeamSharing, TeamSharingApp, TeamSharingChange } from '../../shared/team-sharing.js';
-import { teamProjectKey } from '../../shared/teambrain.js';
+import { singleSegmentProjects, teamProjectFolderKey } from '../../shared/teambrain.js';
 import { workerHttpRequest } from '../../shared/worker-utils.js';
 import { logger } from '../../utils/logger.js';
 import { readWorkerJson } from '../install/worker-sync-restart.js';
@@ -42,8 +42,16 @@ export async function saveWorkerSharing(change: TeamSharingChange, timeoutMs: nu
 
 /** The apps used in the projects about to be shared; null projects is all of them. */
 export function appsUsedIn(sharing: JoinedSharing, projects: string[] | null): TeamSharingApp[] {
-  const keys = projects && new Set(projects.map(teamProjectKey));
-  return sharing.apps.filter(app => app.projects.some(project => !keys || keys.has(project)));
+  if (!projects) return sharing.apps;
+  const knownSingles = singleSegmentProjects([
+    ...sharing.folders.map(folder => folder.key),
+    ...sharing.apps.flatMap(app => app.projects),
+    ...projects,
+  ]);
+  const keys = new Set(projects.map(project => teamProjectFolderKey(project, knownSingles)));
+  return sharing.apps.filter(app =>
+    app.projects.some(project => keys.has(teamProjectFolderKey(project, knownSingles))),
+  );
 }
 
 /** `--apps <a,b>` includes those and leaves out every other app used in the projects; `--apps none` includes none. */

@@ -11,9 +11,10 @@
  * writes the sync keys, the device name, the plan the sign-in reported and the
  * two TeamBrain keys, and nothing else.
  *
- * One sync account per install: an install that already syncs as another
- * account is refused, never switched, and a settings file this command cannot
- * read is never written over or moved aside.
+ * One sync account per install by default: switching an install that already
+ * syncs as another account requires explicit confirmation (interactive prompt
+ * or --switch-account), and a settings file this command cannot read is never
+ * written over or moved aside.
  */
 
 import * as p from '@clack/prompts';
@@ -107,7 +108,7 @@ const USAGE = [
   `Usage: ${styleText('bold', 'npx claude-mem teambrain <command>')}`,
   '  join <invite-link>  Join a team: sign in, approve this device on the page, then choose which projects and',
   '                      connected apps to share, and whether context is added to those folders automatically',
-  '                      (without a terminal: --share <a,b> or --share-all, and --apps <a,b>)',
+  '                      (without a terminal: --share <a,b> or --share-all, --apps <a,b>, --switch-account)',
   '  start               Create a team on cmem.ai (opens the browser)',
   '  status              Show your teams and what this install shares (the default)',
   '  share               Choose again which projects you share (--share <a,b>, --share-all, --team <id>)',
@@ -194,7 +195,8 @@ export function differentSyncAccountRefusal(
   return [
     `This install already syncs memory as another cmem.ai account (user ${printable(other)}); you signed in as user ${printable(joiningUserId)}.`,
     'One install syncs one account, so nothing on this install was changed.',
-    'To join from here, run the join again and sign in with the account this install already syncs.',
+    `To switch this install to user ${printable(joiningUserId)}, run again with --switch-account (local memories stay on this machine; previous TeamBrain app choices are cleared).`,
+    'Or run the join again and sign in with the account this install already syncs.',
     `If the browser account was added to the team, you can leave it at ${origin}/teambrain/app.`,
   ].join('\n');
 }
@@ -580,7 +582,12 @@ function parseFlags<T>(parse: () => T): T | null {
 async function runJoin(argv: string[]): Promise<number> {
   const parsed = parseFlags(() => parseArgs({
     args: argv,
-    options: { share: { type: 'string' }, 'share-all': { type: 'boolean' }, apps: { type: 'string' } },
+    options: {
+      share: { type: 'string' },
+      'share-all': { type: 'boolean' },
+      apps: { type: 'string' },
+      'switch-account': { type: 'boolean' },
+    },
     allowPositionals: true,
     strict: true,
   }));
@@ -632,8 +639,29 @@ async function runJoin(argv: string[]): Promise<number> {
     outcome.userId,
   );
   if (refusal) {
-    log.error(refusal);
-    return 1;
+    const envUser = process.env.CLAUDE_MEM_CLOUD_SYNC_USER_ID?.trim() ?? '';
+    const envConflict = envUser !== '' && envUser !== outcome.userId;
+    if (envConflict) {
+      log.error(`${refusal}\nCLAUDE_MEM_CLOUD_SYNC_USER_ID is set in your environment to user ${printable(envUser)}; unset it before switching accounts.`);
+      return 1;
+    }
+    const previousUser = [saved.CLAUDE_MEM_CLOUD_SYNC_USER_ID, effective.CLAUDE_MEM_CLOUD_SYNC_USER_ID]
+      .map(id => id.trim())
+      .find(id => id !== '' && id !== outcome.userId) ?? '';
+    let switchConfirmed = parsed.values['switch-account'] === true;
+    if (!switchConfirmed && isInteractive) {
+      const answer = await p.confirm({
+        message: `This install currently syncs as user ${printable(previousUser)}. Switch this install to user ${printable(outcome.userId)}? (Local memories stay on this machine.)`,
+        initialValue: false,
+      });
+      switchConfirmed = !p.isCancel(answer) && answer === true;
+    }
+    if (!switchConfirmed) {
+      log.error(refusal);
+      return 1;
+    }
+    clearTeamApps();
+    log.info(`Switching this install from user ${printable(previousUser)} to user ${printable(outcome.userId)}. Local memories stay on this machine.`);
   }
   const teambrainUrl = resolveTeamBrainUrl(outcome.teambrainUrl);
   if (!teambrainUrl.ok) {

@@ -31,6 +31,28 @@ describe('folder context settings', () => {
     expect(teamBriefOn(settings, 'web')).toBe(true);
   });
 
+  it('keeps distinct org/repo slugs isolated while folding single-segment worktrees', () => {
+    const settings = {
+      ...NOTHING_CHOSEN,
+      CLAUDE_MEM_FOLDER_MD_PROJECTS: '["web","acme/web"]',
+      CLAUDE_MEM_TEAMBRAIN_BRIEF_EXCLUDE: '["acme/api"]',
+    };
+    expect(folderFilesOn(settings, 'Web/feature-branch')).toBe(true);
+    expect(folderFilesOn(settings, 'acme/web')).toBe(true);
+    expect(folderFilesOn(settings, 'acme/web/wt-1')).toBe(true);
+    expect(folderFilesOn(settings, 'acme/api')).toBe(false);
+    expect(teamBriefOn(settings, 'acme/api')).toBe(false);
+    expect(teamBriefOn(settings, 'acme/api/wt-1')).toBe(false);
+    expect(teamBriefOn(settings, 'acme/web')).toBe(true);
+
+    const updates = folderContextUpdates(settings, {
+      'acme/api': { files: true, brief: true },
+      'Web/feature-branch': { files: false, brief: true },
+    });
+    expect(JSON.parse(updates.CLAUDE_MEM_FOLDER_MD_PROJECTS)).toEqual(['acme/web', 'acme/api']);
+    expect(JSON.parse(updates.CLAUDE_MEM_TEAMBRAIN_BRIEF_EXCLUDE)).toEqual([]);
+  });
+
   it('keeps folder files on everywhere when the global switch is on', () => {
     const settings = { ...NOTHING_CHOSEN, CLAUDE_MEM_FOLDER_CLAUDEMD_ENABLED: 'true' };
     expect(folderFilesOn(settings, 'anything')).toBe(true);
