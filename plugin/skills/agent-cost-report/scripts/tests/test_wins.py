@@ -23,8 +23,8 @@ def usage_row(cs, ms, x1e6, out=100):
     return dict(session=cs, ts_ms=ms, x1e6=x1e6, input=1000, output=out, cache_write_5m=0, cache_write_1h=0, cache_read=0)
 
 
-def tool_lines(session, ms, cmd, result="", is_error=False, tid="toolu_1"):
-    a = dict(type="assistant", timestamp=iso(ms), sessionId=session, cwd="/w/p", message=dict(role="assistant", content=[dict(type="tool_use", id=tid, name="Bash", input=dict(command=cmd))]))
+def tool_lines(session, ms, cmd, result="", is_error=False, tid="toolu_1", tool="Bash"):
+    a = dict(type="assistant", timestamp=iso(ms), sessionId=session, cwd="/w/p", message=dict(role="assistant", content=[dict(type="tool_use", id=tid, name=tool, input=dict(command=cmd))]))
     u = dict(type="user", timestamp=iso(ms + 1000), sessionId=session, message=dict(role="user", content=[dict(type="tool_result", tool_use_id=tid, content=result, is_error=is_error)]),
              toolUseResult=dict(stdout=result, stderr=""))
     return [json.dumps(a), json.dumps(u)]
@@ -109,6 +109,17 @@ class Transcripts(unittest.TestCase):
         got = list(wins.scan_transcripts([f], S, E))
         self.assertEqual([(c["kind"], c.get("number")) for c in got], [("pr", 5), ("publish", None)])
         self.assertIn("claude-mem@13.25.3", got[1]["result"])
+
+    def test_scan_reads_the_powershell_tool_as_it_reads_bash(self):
+        f = self.write("a.jsonl", tool_lines("cs1", S + H, "Set-Location C:\\w\\p; gh pr merge 5 --repo o/r --squash", tid="t1", tool="PowerShell")
+                       + tool_lines("cs1", S + 2 * H, "npm publish", "+ claude-mem@13.25.3", tid="t2", tool="PowerShell")
+                       + tool_lines("cs1", S + 3 * H, "gh pr merge 6 --repo o/r", is_error=True, tid="t3", tool="PowerShell")
+                       + tool_lines("cs1", S + 4 * H, "gh pr merge 7 --repo o/r", tid="t4", tool="Write")
+                       + tool_lines("cs1", S + 5 * H, "gh pr merge 8 --repo o/r 2>&1; git status", "gh.exe : GraphQL: Pull Request is not mergeable", tid="t5", tool="PowerShell")
+                       + tool_lines("cs1", S + 6 * H, "git commit -m @'\nfix: don't lose the merge\n\ngh pr merge 9 broke it\n'@", tid="t6", tool="PowerShell")
+                       + tool_lines("cs1", S + 7 * H, "<#\ngh pr merge 10\n#>\ngit status", tid="t7", tool="PowerShell"))
+        got = list(wins.scan_transcripts([f], S, E))
+        self.assertEqual([(c["kind"], c.get("number")) for c in got], [("pr", 5), ("publish", None)])
 
 
 class Build(Transcripts):

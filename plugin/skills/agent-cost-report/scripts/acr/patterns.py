@@ -14,6 +14,9 @@ import re
 
 from . import behavior, costs, owner, prices
 
+# PowerShell text that is not a command: <# comments #> and here-strings, whose quotes the Bash rules would misread
+PS_TEXT = re.compile(r"""<#.*?#>|@(['"])[ \t]*\r?\n(?:.*?\n)?\1@""", re.S)
+
 FAILURE_TYPES = ("Looping", "Hedging", "Wrong turn", "Rework", "Regression", "Premature completion", "Unauthorized action",
                  "Suboptimal path", "Duplicate work", "Blocked work", "Missed requirement", "Unnecessary escalation",
                  "Context re-read", "Model thrash", "Fan-out waste", "Recovery after miss")   # SKILL.md:80
@@ -425,11 +428,17 @@ def is_revert(command):
     return any(is_revert(quoted[int(m.group(1))]) for m in P2_SCRIPT.finditer(bare))
 
 
+def shell_command(name, inp):
+    """The command of a shell tool call, else "". On Windows Claude Code's shell tool can be `PowerShell`."""
+    command = str((inp or {}).get("command") or "")
+    return command if name == "Bash" else PS_TEXT.sub("''", command) if name == "PowerShell" else ""
+
+
 def detect_reverts(S, sid):
     flags = []
     for T in S["turns"].values():
         for tu in T["tool_uses"]:
-            if tu["name"] == "Bash" and is_revert(str(tu["input"].get("command") or "")):
+            if is_revert(shell_command(tu["name"], tu["input"])):
                 flags.append(flag("P2_broke_things", T, sid, tu["input_s"][:120], "git revert in the session (objective)"))
     return flags
 

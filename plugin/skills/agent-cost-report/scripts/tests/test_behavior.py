@@ -252,6 +252,13 @@ class Detectors(Base):
                         """bash -c "grep -E '(git revert)' docs\"""", r'''bash -c "grep -E \"(git revert)\" docs"''', "echo bash -c 'git revert abc'", "echo never git revert"):
             self.assertFalse(patterns.is_revert(command), command)
 
+    def test_git_revert_counts_from_either_shell_tool(self):
+        a = Tx("a"); a.user(BASE, "undo it")
+        for i, tool in enumerate(("Bash", "PowerShell", "Write")): a.assistant(BASE + 1000 * (i + 1), None, tools=[(f"t{i}", tool, dict(command="git revert abc"))])
+        a.assistant(BASE + 9000, None, tools=[("t9", "PowerShell", dict(command="git commit -m @'\nfix: don't lose it\n\ngit revert abc was wrong\n'@"))])
+        self.write(a)
+        self.assertEqual(len(patterns.detect_reverts(self.scan()["a"], "a")), 2)
+
     def test_claimed_skill_without_skill_call_is_p6(self):
         a = Tx("a"); a.user(BASE, "prime"); a.assistant(BASE + 1000, "I ran /learn-codebase and built the codebase map."); a.user(BASE + 2000, "ok")
         self.write(a); s = self.scan()
