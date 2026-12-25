@@ -3,8 +3,8 @@
 // There is no overall time limit for the person: the URL is printed once the worker answers, and if the browser
 // never connects the wait goes on. Individual worker requests are bounded so an unresponsive connection cannot pin
 // a poll or keep the installer waiting after checkout has finished.
-import type { SetupCheckoutState, SetupChoice, SetupDeviceCode, SetupInstallerStage, SetupStateView } from '../../shared/setup-state.js';
-import type { SetupCheckoutFailure } from '../../shared/setup-funnel.js';
+import type { SetupChoice, SetupDeviceCode, SetupInstallerStage, SetupStateView } from '../../shared/setup-state.js';
+import type { SetupCheckoutFailure, SetupCheckoutReportState } from '../../shared/setup-funnel.js';
 import type { SetupInstallCatalog, SetupInstallSelection, SetupInstallStatus } from '../../shared/setup-install.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { settingsTarget, type SettingsDocument } from '../../shared/settings-document.js';
@@ -265,7 +265,7 @@ export async function runBrowserSetup(deps: BrowserSetupDeps): Promise<BrowserSe
       await sleep(pollIntervalMs);
     }
   };
-  const report = async (stage: SetupInstallerStage, error: string | null = null, checkout?: Exclude<SetupCheckoutState, 'requested'>, deviceCode?: SetupDeviceCode | null, checkoutFailure?: SetupCheckoutFailure): Promise<void> => {
+  const report = async (stage: SetupInstallerStage, error: string | null = null, checkout?: SetupCheckoutReportState, deviceCode?: SetupDeviceCode | null, checkoutFailure?: SetupCheckoutFailure): Promise<void> => {
     const response = await request(`${deps.workerBaseUrl}/api/setup/installer`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
