@@ -1077,8 +1077,13 @@ export class CodexAppServerClient {
       return Promise.reject(new Error(`Codex app-server ${method} aborted`));
     }
     const child = this.child;
-    if (!child || child.killed || !child.stdin.writable) {
+    if (!child) {
       return Promise.reject(new Error('Codex app-server is not running'));
+    }
+    if (child.killed || !child.stdin.writable) {
+      const error = new Error('Codex app-server is not running');
+      void this.invalidate(error, child);
+      return Promise.reject(error);
     }
 
     const id = this.nextRequestId++;
@@ -1110,10 +1115,12 @@ export class CodexAppServerClient {
       try {
         this.writeMessage({ id, method, params });
       } catch (error) {
+        const writeError = error instanceof Error ? error : new Error(String(error));
         this.pending.delete(id);
         clearTimeout(timer);
         pending.removeAbort?.();
-        reject(error);
+        void this.invalidate(writeError, child);
+        reject(writeError);
       }
     });
   }
@@ -1153,12 +1160,12 @@ export class CodexAppServerClient {
         this.invalidate(new Error(`Codex app-server emitted malformed JSON: ${error instanceof Error ? error.message : String(error)}`));
         return;
       }
-      this.handleMessage(message);
+      this.handleMessage(message, child);
       if (this.child !== child) return;
     }
   }
 
-  private handleMessage(message: unknown): void {
+  private handleMessage(message: unknown, expectedChild?: ChildProcessWithoutNullStreams): void {
     if (!isObject(message)) return;
     if (typeof message.id === 'number' && !message.method) {
       const pending = this.pending.get(message.id);
@@ -1175,26 +1182,34 @@ export class CodexAppServerClient {
     }
 
     if ((typeof message.id === 'number' || typeof message.id === 'string') && typeof message.method === 'string') {
-      this.handleServerRequest(message.id, message.method);
+      this.handleServerRequest(message.id, message.method, expectedChild);
       return;
     }
     if (typeof message.method === 'string') this.handleNotification(message.method, message.params);
   }
 
-  private handleServerRequest(id: number | string, method: string): void {
-    if (method === 'item/permissions/requestApproval') {
-      this.writeMessage({ id, result: { permissions: {}, scope: 'turn' } });
-      return;
+  private handleServerRequest(
+    id: number | string,
+    method: string,
+    expectedChild?: ChildProcessWithoutNullStreams,
+  ): void {
+    try {
+      if (method === 'item/permissions/requestApproval') {
+        this.writeMessage({ id, result: { permissions: {}, scope: 'turn' } });
+        return;
+      }
+      if (method.includes('requestApproval')) {
+        this.writeMessage({ id, result: { decision: 'decline', reason: 'claude-mem does not permit tools' } });
+        return;
+      }
+      if (method === 'mcpServer/elicitation/request') {
+        this.writeMessage({ id, result: { action: 'decline', content: null } });
+        return;
+      }
+      this.writeMessage({ id, error: { code: -32601, message: `Unsupported server request: ${method}` } });
+    } catch (error) {
+      void this.invalidate(error instanceof Error ? error : new Error(String(error)), expectedChild);
     }
-    if (method.includes('requestApproval')) {
-      this.writeMessage({ id, result: { decision: 'decline', reason: 'claude-mem does not permit tools' } });
-      return;
-    }
-    if (method === 'mcpServer/elicitation/request') {
-      this.writeMessage({ id, result: { action: 'decline', content: null } });
-      return;
-    }
-    this.writeMessage({ id, error: { code: -32601, message: `Unsupported server request: ${method}` } });
   }
 
   private handleNotification(method: string, params: unknown): void {

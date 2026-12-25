@@ -358,6 +358,8 @@ search(query="API", project="my-app", limit=15)
 
 ### Pagination
 
+With the default relevance order, `offset` skips rows in the combined index of observations, session summaries, and prompts. For example, if the first page shows 10 results across those categories, use `offset=10` for the next page.
+
 ```
 # First page
 search(query="refactor", limit=10, offset=0)

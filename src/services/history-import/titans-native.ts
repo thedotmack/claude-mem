@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { codexRolloutItems } from '../../shared/codex-rollout.js';
 import { isProjectExcluded } from '../../utils/project-filter.js';
-import { isCodexInternalPrompt, isInternalProtocolPayload, stripMemoryTags } from '../../utils/tag-stripping.js';
+import { isCodexInternalPrompt, isInternalProtocolPayload, stripEditorContext, stripMemoryTags } from '../../utils/tag-stripping.js';
 import { claudeConfigDirectory, createClaudeCodeReader, createCodexReader, readLines } from '../prompt-import/readers.js';
 import { HOOK_MATCH_WINDOW_MS } from '../prompt-import/setup-scan.js';
 import { isStoredPromptTextCut, normalizeStoredPromptText } from '../sqlite/prompt-storage.js';
@@ -47,7 +47,8 @@ async function exchanges(path: string, platform: string, session: string, allowe
     const userText = stripMemoryTags(text);
     const at = messageTime(time);
     current = undefined;
-    if (!userText || !Number.isSafeInteger(at) || isInternalProtocolPayload(userText)
+    // A private prompt from VS Code still has its editor context here.
+    if (!stripEditorContext(userText) || !Number.isSafeInteger(at) || isInternalProtocolPayload(userText)
       || (platform === 'codex' && isCodexInternalPrompt(userText))) return;
     current = { userText, at, id: string(id), replies: [], untagged, finished: platform !== 'codex' };
     turns.push(current);
@@ -139,7 +140,7 @@ async function exchanges(path: string, platform: string, session: string, allowe
  * known local prompt, never import new sessions or infer a turn by position. */
 export async function* nativeTitansTurns(store: SessionStore, excluded: string, home = homedir(),
   wanted?: ReadonlySet<number>, stop: () => boolean = () => false) {
-  const find = store.db.prepare(`SELECT p.id, p.native_prompt_hash, p.native_prompt_id,
+  const find = store.db.prepare(`SELECT p.id, p.prompt_text, p.native_prompt_hash, p.native_prompt_id,
       p.origin_device_id, p.submitted_by_agent_id,
       EXISTS (SELECT 1 FROM private_prompt_turns WHERE session_db_id=s.id AND prompt_number=p.prompt_number) AS private,
       EXISTS (SELECT 1 FROM transcript_segments WHERE session_db_id=s.id AND prompt_number=p.prompt_number
@@ -149,7 +150,7 @@ export async function* nativeTitansTurns(store: SessionStore, excluded: string, 
         AND prompt_number=p.prompt_number) AS possibly_deleted
     FROM sdk_sessions s JOIN user_prompts p ON p.session_db_id=s.id AND p.content_session_id=s.content_session_id
     WHERE s.id=? AND s.content_session_id=? AND s.platform_source=?
-      AND p.prompt_text=? AND p.created_at_epoch BETWEEN ? AND ? LIMIT 2`);
+      AND p.prompt_text IN (?, ?) AND p.created_at_epoch BETWEEN ? AND ? LIMIT 2`);
   for (const reader of [createClaudeCodeReader(), createCodexReader()]) {
     const platform = reader.platformSource;
     const profile = platform === 'claude' ? claudeConfigDirectory(home)
@@ -183,15 +184,16 @@ export async function* nativeTitansTurns(store: SessionStore, excluded: string, 
 
       const match = (turn: Exchange) => {
         if (store.isBeforeSessionDeletion(platform, id, turn.at)) return;
-        const stored = normalizeStoredPromptText(turn.userText);
-        const rows = find.all(dbId, id, platform, stored, turn.at - HOOK_MATCH_WINDOW_MS, turn.at + HOOK_MATCH_WINDOW_MS) as
-          { id: number; native_prompt_hash: string | null; native_prompt_id: string | null; origin_device_id: string | null;
+        // Older installs recorded the prompt with VS Code's editor context.
+        const spellings = [turn.userText, stripEditorContext(turn.userText)].map(normalizeStoredPromptText);
+        const rows = find.all(dbId, id, platform, ...spellings, turn.at - HOOK_MATCH_WINDOW_MS, turn.at + HOOK_MATCH_WINDOW_MS) as
+          { id: number; prompt_text: string; native_prompt_hash: string | null; native_prompt_id: string | null; origin_device_id: string | null;
             submitted_by_agent_id: string | null; private: number; reply: number; possibly_deleted: number }[];
         const [p] = rows;
         if (rows.length !== 1 || p.origin_device_id !== null || p.submitted_by_agent_id || p.private || p.reply || p.possibly_deleted) return;
         if (p.native_prompt_id && p.native_prompt_id !== turn.id && p.native_prompt_id !== 'transcript:' + turn.id) return;
         if (p.native_prompt_hash ? p.native_prompt_hash !== createHash('sha256').update(turn.userText).digest('hex')
-          : isStoredPromptTextCut(stored)) return;
+          : isStoredPromptTextCut(p.prompt_text)) return;
         return p.id;
       };
       // The mapping must be unique in both directions, even if the second
@@ -206,7 +208,7 @@ export async function* nativeTitansTurns(store: SessionStore, excluded: string, 
         // An unfinished turn still counts above, as a second occurrence of its prompt.
         const assistantText = turn.finished ? stripMemoryTags(turn.replies.join('\n')) : '';
         const valid = () => file.valid() && match(turn) === promptId;
-        if (assistantText && valid()) yield { promptId, userText: turn.userText, assistantText, valid };
+        if (assistantText && valid()) yield { promptId, userText: stripEditorContext(turn.userText), assistantText, valid };
       }
     }
   }

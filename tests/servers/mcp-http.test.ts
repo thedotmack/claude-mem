@@ -1,5 +1,7 @@
 import { afterAll, describe, expect, it } from 'bun:test';
+import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import type { IncomingMessage } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -9,6 +11,7 @@ import {
   headerCwd,
   normalizeCwd,
   parseHttpArgs,
+  readJsonBody,
 } from '../../src/servers/mcp-http.js';
 
 const temp = mkdtempSync(join(tmpdir(), 'cm-'));
@@ -135,5 +138,60 @@ describe('headerCwd', () => {
     expect(headerCwd({ 'x-claude-mem-cwd': 'relative' })).toBeNull();
     expect(headerCwd({ other: firstDir })).toBeNull();
     expect(headerCwd(undefined)).toBeNull();
+  });
+});
+
+describe('readJsonBody', () => {
+  function fakeRequest(complete = false, destroyed = false): EventEmitter & {
+    complete: boolean;
+    destroyed: boolean;
+    resume: () => void;
+  } {
+    const req = new EventEmitter() as EventEmitter & {
+      complete: boolean;
+      destroyed: boolean;
+      resume: () => void;
+    };
+    req.complete = complete;
+    req.destroyed = destroyed;
+    req.resume = () => {};
+    return req;
+  }
+
+  it('rejects and removes listeners when the request closes mid-body without end', async () => {
+    const req = fakeRequest(false);
+    const bodyPromise = readJsonBody(req as unknown as IncomingMessage);
+    req.emit('data', Buffer.from('{"jsonrpc":"2.0"'));
+    req.emit('close');
+
+    await expect(bodyPromise).rejects.toThrow('aborted before completion');
+    for (const event of ['data', 'end', 'error', 'aborted', 'close']) {
+      expect(req.listenerCount(event)).toBe(0);
+    }
+  });
+
+  it('rejects and removes listeners on aborted or already-destroyed incomplete requests', async () => {
+    const abortedReq = fakeRequest(false);
+    const abortedPromise = readJsonBody(abortedReq as unknown as IncomingMessage);
+    abortedReq.emit('aborted');
+    await expect(abortedPromise).rejects.toThrow('aborted before completion');
+    expect(abortedReq.listenerCount('aborted')).toBe(0);
+
+    const destroyedReq = fakeRequest(false, true);
+    await expect(readJsonBody(destroyedReq as unknown as IncomingMessage))
+      .rejects.toThrow('aborted before completion');
+  });
+
+  it('resolves valid JSON and cleans up listeners after end', async () => {
+    const req = fakeRequest(false);
+    const bodyPromise = readJsonBody(req as unknown as IncomingMessage);
+    req.emit('data', Buffer.from('{"ok":true}'));
+    req.complete = true;
+    req.emit('end');
+
+    await expect(bodyPromise).resolves.toEqual({ ok: true });
+    for (const event of ['data', 'end', 'error', 'aborted', 'close']) {
+      expect(req.listenerCount(event)).toBe(0);
+    }
   });
 });

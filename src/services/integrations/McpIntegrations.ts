@@ -6,7 +6,7 @@ import { logger } from '../../utils/logger.js';
 import { getMcpServerAbsolutePath, getNodeAbsolutePath } from './install-paths.js';
 import { readJsonSafe } from '../../utils/json-utils.js';
 import { parseJsonWithBom, parseJsonc, stripUtf8Bom, writeJsonFileAtomic, writeTextFileAtomic } from '../../shared/atomic-json.js';
-import { injectContextIntoMarkdownFile } from '../../utils/context-injection.js';
+import { injectContextIntoMarkdownFile, removeContextFromMarkdownFile } from '../../utils/context-injection.js';
 
 export const PLACEHOLDER_CONTEXT = `# claude-mem: Cross-Session Memory
 
@@ -72,6 +72,12 @@ function installMcpIntegration(config: McpInstallerConfig): () => Promise<number
     const contextPath = config.contextPath;
 
     try {
+      if (config === AIR_CONFIG) {
+        const entry = readAirConfig().mcpServers?.['claude-mem'];
+        if (entry !== undefined && !matchesAirEntry(entry, mcpServerPath)) {
+          throw new Error('A custom claude-mem entry already exists in ' + configPath);
+        }
+      }
       writeMcpConfigAndContext(config, configPath, mcpServerPath, skipWarpConfigWrite, contextPath);
       return 0;
     } catch (error) {
@@ -135,13 +141,23 @@ const COPILOT_CLI_CONFIG: McpInstallerConfig = {
 
 /** Remove claude-mem from Copilot CLI's MCP servers so Copilot stops launching a deleted MCP server. Returns 0 when an entry was removed. */
 export function uninstallCopilotCliMcpIntegration(): number {
-  const { configPath } = COPILOT_CLI_CONFIG;
-  const config = readJsonSafe<Record<string, any>>(configPath, {});
-  if (!config.mcpServers?.['claude-mem']) return 1;
-  delete config.mcpServers['claude-mem'];
-  writeJsonFileAtomic(configPath, config);
-  console.log(`  Removed claude-mem from the Copilot (CLI and VS Code) MCP servers in: ${configPath}`);
-  return 0;
+  const { configPath, contextPath } = COPILOT_CLI_CONFIG;
+  let registered = false;
+  let contextRemoved = false;
+  try {
+    const config = readJsonSafe<Record<string, any>>(configPath, {});
+    registered = Boolean(config.mcpServers?.['claude-mem']);
+    if (registered) {
+      delete config.mcpServers['claude-mem'];
+      writeJsonFileAtomic(configPath, config);
+      console.log(`  Removed claude-mem from the Copilot (CLI and VS Code) MCP servers in: ${configPath}`);
+    }
+  } finally {
+    // A config that can't be edited still throws, after the project's file is cleaned.
+    contextRemoved = removeContextFromMarkdownFile(contextPath!);
+    if (contextRemoved) console.log(`  Removed the claude-mem section from: ${contextPath}`);
+  }
+  return registered || contextRemoved ? 0 : 1;
 }
 
 const ROO_CODE_CONFIG: McpInstallerConfig = {
@@ -151,6 +167,62 @@ const ROO_CODE_CONFIG: McpInstallerConfig = {
   configKey: 'mcpServers',
   contextPath: path.join(process.cwd(), '.roo', 'rules', 'claude-mem-context.md'),
 };
+
+/**
+ * Remove claude-mem's MCP server and rules from the `.roo` folder of the current
+ * project, where the installer writes them. Returns 0 when either was removed.
+ */
+export function uninstallRooCodeMcpIntegration(): number {
+  const { configPath, contextPath } = ROO_CODE_CONFIG;
+  let registered = false;
+  let contextRemoved = false;
+  try {
+    const config = readJsonSafe<Record<string, any>>(configPath, {});
+    registered = Boolean(config.mcpServers?.['claude-mem']);
+    if (registered) {
+      delete config.mcpServers['claude-mem'];
+      writeJsonFileAtomic(configPath, config);
+      console.log(`  Removed claude-mem from the Roo Code MCP servers in: ${configPath}`);
+    }
+  } finally {
+    // A config that can't be edited still throws, after the project's file is cleaned.
+    contextRemoved = removeContextFromMarkdownFile(contextPath!);
+    if (contextRemoved) console.log(`  Removed the claude-mem section from: ${contextPath}`);
+  }
+  return registered || contextRemoved ? 0 : 1;
+}
+
+const AIR_CONFIG: McpInstallerConfig = {
+  ideId: 'jetbrains-air',
+  ideLabel: 'JetBrains Air',
+  configPath: path.join(homedir(), '.jetbrains', 'mcp', 'mcp.json'),
+  configKey: 'mcpServers',
+};
+
+function readAirConfig() {
+  const config = readJsonSafe<Record<string, any>>(AIR_CONFIG.configPath, {});
+  const servers = config?.mcpServers;
+  if (!config || typeof config !== 'object' || Array.isArray(config)
+    || (servers !== undefined && (!servers || typeof servers !== 'object' || Array.isArray(servers)))) {
+    throw new Error('Invalid JetBrains MCP configuration. Expected an object with an optional mcpServers object.');
+  }
+  return config;
+}
+
+function matchesAirEntry(entry: unknown, serverPath: string): boolean {
+  if (!entry || typeof entry !== 'object') return false;
+  const { command, args } = entry as Record<string, unknown>;
+  return Object.keys(entry).length === 2 && command === getNodeAbsolutePath()
+    && Array.isArray(args) && args.length === 1 && args[0] === serverPath;
+}
+
+export function uninstallJetBrainsAirMcpIntegration(serverPath = getMcpServerAbsolutePath()): number {
+  const config = readAirConfig();
+  if (!serverPath || !matchesAirEntry(config.mcpServers?.['claude-mem'], serverPath)) return 1;
+  delete config.mcpServers['claude-mem'];
+  writeJsonFileAtomic(AIR_CONFIG.configPath, config);
+  return 0;
+}
 
 const JUNIE_CONFIG: McpInstallerConfig = {
   ideId: 'junie',
@@ -179,22 +251,48 @@ const WARP_CONFIG: McpInstallerConfig = {
 
 /** Remove claude-mem from Warp's global MCP servers so Warp stops launching a deleted MCP server. Returns 0 when an entry was removed. */
 export function uninstallWarpMcpIntegration(): number {
-  const { configPath } = WARP_CONFIG;
-  const config = readJsonSafe<Record<string, any>>(configPath, {});
-  if (!config.mcpServers?.['claude-mem']) return 1;
-  delete config.mcpServers['claude-mem'];
-  writeJsonFileAtomic(configPath, config);
-  console.log(`  Removed claude-mem from the Warp MCP servers in: ${configPath}`);
-  return 0;
+  const { configPath, contextPath } = WARP_CONFIG;
+  let registered = false;
+  let contextRemoved = false;
+  try {
+    const config = readJsonSafe<Record<string, any>>(configPath, {});
+    registered = Boolean(config.mcpServers?.['claude-mem']);
+    if (registered) {
+      delete config.mcpServers['claude-mem'];
+      writeJsonFileAtomic(configPath, config);
+      console.log(`  Removed claude-mem from the Warp MCP servers in: ${configPath}`);
+    }
+  } finally {
+    // A config that can't be edited still throws, after the project's file is cleaned.
+    contextRemoved = removeContextFromMarkdownFile(contextPath!);
+    if (contextRemoved) console.log(`  Removed the claude-mem section from: ${contextPath}`);
+  }
+  return registered || contextRemoved ? 0 : 1;
 }
 
-/** Goose reads config.yaml from %APPDATA%\Block\goose\config on Windows and ~/.config/goose on macOS and Linux (crates/goose/src/config/paths.rs). */
+/**
+ * Goose reads config.yaml from %APPDATA%\Block\goose\config on Windows and
+ * $XDG_CONFIG_HOME/goose, else ~/.config/goose, on macOS and Linux. An absolute
+ * GOOSE_PATH_ROOT moves it to <root>/config on every OS. Goose ignores a
+ * relative value of either variable (crates/goose/src/config/paths.rs).
+ */
 export function getGooseConfigPath(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): string {
+  const { join } = platform === 'win32' ? path.win32 : path.posix;
+  // Rust's Path::is_absolute, which Goose uses, needs a drive or UNC prefix on Windows; Node also accepts a bare `\goose`.
+  const isAbsolute = platform === 'win32'
+    ? (value: string) => /^(?:[a-z]:[\\/]|[\\/]{2})/i.test(value)
+    : path.posix.isAbsolute;
+  if (env.GOOSE_PATH_ROOT && isAbsolute(env.GOOSE_PATH_ROOT)) {
+    return join(env.GOOSE_PATH_ROOT, 'config', 'config.yaml');
+  }
   if (platform === 'win32') {
     const appData = env.APPDATA || path.join(homedir(), 'AppData', 'Roaming');
     return path.win32.join(appData, 'Block', 'goose', 'config', 'config.yaml');
   }
-  return path.join(homedir(), '.config', 'goose', 'config.yaml');
+  const configHome = env.XDG_CONFIG_HOME && isAbsolute(env.XDG_CONFIG_HOME)
+    ? env.XDG_CONFIG_HOME
+    : path.join(homedir(), '.config');
+  return path.join(configHome, 'goose', 'config.yaml');
 }
 
 function buildGooseClaudeMemExtensionLines(mcpServerPath: string, indent: string): string[] {
@@ -649,7 +747,8 @@ function removeJsoncMember(text: string, objStart: number, objEnd: number, key: 
     const lineStart = text.lastIndexOf('\n', member.keyStart - 1) + 1;
     const start = /^\s*$/.test(text.slice(lineStart, member.keyStart)) ? lineStart : member.keyStart;
     let end = member.commaAfter + 1;
-    if (text[end] === '\n') end++;
+    if (text[end] === '\r' && text[end + 1] === '\n') end += 2;
+    else if (text[end] === '\n') end++;
     return text.slice(0, start) + text.slice(end);
   }
   if (index > 0) {
@@ -659,7 +758,13 @@ function removeJsoncMember(text: string, objStart: number, objEnd: number, key: 
     // with the member, or the file is left with `,,` and no longer parses.
     const keepUntil = endOfSameLineComments(text, members[index - 1].commaAfter + 1, member.keyStart);
     const afterMember = member.commaAfter === -1 ? member.valueEnd : member.commaAfter + 1;
-    return text.slice(0, keepUntil) + text.slice(afterMember);
+    // A `//` comment kept after the previous member runs to the end of its line,
+    // so a comment that followed this member needs a line of its own.
+    const kept = text.slice(members[index - 1].commaAfter + 1, keepUntil).replace(/\/\*[\s\S]*?\*\//g, '');
+    const ownLine = kept.includes('//') && /^[ \t]*\//.test(text.slice(afterMember))
+      ? (text[keepUntil] === '\r' ? '\r\n' : '\n') + jsoncLineIndent(text, member.keyStart)
+      : '';
+    return text.slice(0, keepUntil) + ownLine + text.slice(afterMember);
   }
   // Only member: take its line too, plus the newline after its value —
   // and the comma after it when there is one, or the file is left with
@@ -668,8 +773,9 @@ function removeJsoncMember(text: string, objStart: number, objEnd: number, key: 
   const start = /^\s*$/.test(text.slice(lineStart, member.keyStart)) ? lineStart : member.keyStart;
   let end = member.commaAfter === -1 ? member.valueEnd : member.commaAfter + 1;
   const after = skipJsoncTrivia(text, end, label);
-  if (text[after] === '}' && text.slice(end, after).includes('\n')) {
-    end = text.indexOf('\n', end) + 1;
+  const eol = /^[ \t]*\r?\n/.exec(text.slice(end, after));
+  if (text[after] === '}' && eol) {
+    end += eol[0].length;
   }
   return text.slice(0, start) + text.slice(end);
 }
@@ -970,6 +1076,7 @@ export const MCP_IDE_INSTALLERS: Record<string, () => Promise<number>> = {
   // VS Code's Copilot reads the same file; a separate id keeps the setup name and messages accurate.
   'copilot-vscode': installMcpIntegration({ ...COPILOT_CLI_CONFIG, ideId: 'copilot-vscode', ideLabel: 'Copilot in VS Code', contextPath: undefined }),
   'goose': installGooseMcpIntegration,
+  'jetbrains-air': installMcpIntegration(AIR_CONFIG),
   'junie': installMcpIntegration(JUNIE_CONFIG),
   'roo-code': installMcpIntegration(ROO_CODE_CONFIG),
   'warp': installMcpIntegration(WARP_CONFIG),

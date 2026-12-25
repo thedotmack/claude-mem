@@ -34,7 +34,12 @@ export interface TopOfMindAskSource {
   observerClaudeConfigDir?: string | null;
 }
 
-export type TopOfMindAsk = (question: string, budgetMs: number, source?: TopOfMindAskSource) => Promise<string | null>;
+export type TopOfMindAsk = (
+  question: string,
+  budgetMs: number,
+  source?: TopOfMindAskSource,
+  signal?: AbortSignal,
+) => Promise<string | null>;
 
 /**
  * The provider the settings name: 'api' (OpenRouter, the cmem.ai gateway or an
@@ -61,8 +66,8 @@ export function topOfMindProvider(source: TopOfMindAskSource): string | null {
 }
 
 /** Ask with the session's provider; null when it is held, has no answer inside the budget, or has no one-shot path. */
-export const askTopOfMindModel: TopOfMindAsk = async (question, budgetMs, source = {}) => {
-  if (budgetMs <= 0) return null;
+export const askTopOfMindModel: TopOfMindAsk = async (question, budgetMs, source = {}, signal) => {
+  if (budgetMs <= 0 || signal?.aborted) return null;
   const provider = topOfMindProvider(source);
   if (provider === null) return null;
   const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
@@ -73,13 +78,21 @@ export const askTopOfMindModel: TopOfMindAsk = async (question, budgetMs, source
       logger.debug('WORKER', 'top of mind: no API target', { reason });
       return null;
     }
-    return askApiTarget(target, question, {
-      systemPrompt: TOP_OF_MIND_SYSTEM_PROMPT,
-      answerSchema: TOP_OF_MIND_ANSWER_SCHEMA,
-      limits: { timeoutMs: budgetMs, maxOutputTokens: MAX_OUTPUT_TOKENS },
-    });
+    try {
+      return await askApiTarget(target, question, {
+        systemPrompt: TOP_OF_MIND_SYSTEM_PROMPT,
+        answerSchema: TOP_OF_MIND_ANSWER_SCHEMA,
+        limits: { timeoutMs: budgetMs, maxOutputTokens: MAX_OUTPUT_TOKENS },
+        abortSignal: signal,
+      });
+    } catch (error) {
+      if (!signal?.aborted) {
+        logger.debug('WORKER', 'top of mind: API one-shot failed', { error: error instanceof Error ? error.message : String(error) });
+      }
+      return null;
+    }
   }
-  if (path === 'claude') return askClaudeOneShot(question, budgetMs, resolveTierAlias(settings.CLAUDE_MEM_MODEL, settings), sessionObserverConfigDir(source, settings));
+  if (path === 'claude') return askClaudeOneShot(question, budgetMs, resolveTierAlias(settings.CLAUDE_MEM_MODEL, settings), sessionObserverConfigDir(source, settings), signal);
   return null;
 };
 
@@ -88,9 +101,18 @@ export const askTopOfMindModel: TopOfMindAsk = async (question, budgetMs, source
  * no saved session, the top-of-mind system text, and the user's model. The
  * child is stopped when the budget runs out, and the answer is then null.
  */
-export async function askClaudeOneShot(question: string, budgetMs: number, model: string, sessionConfigDir?: string | null): Promise<string | null> {
+export async function askClaudeOneShot(
+  question: string,
+  budgetMs: number,
+  model: string,
+  sessionConfigDir?: string | null,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  if (budgetMs <= 0 || signal?.aborted) return null;
   const deadlineAt = Date.now() + budgetMs;
   const controller = new AbortController();
+  const onAbort = () => controller.abort(signal?.reason);
+  signal?.addEventListener('abort', onAbort, { once: true });
   const timer = setTimeout(() => controller.abort(), budgetMs);
   try {
     const claudePath = await findClaudeExecutable('WORKER');
@@ -134,6 +156,7 @@ export async function askClaudeOneShot(question: string, budgetMs: number, model
     }
     return null;
   } finally {
+    signal?.removeEventListener('abort', onAbort);
     clearTimeout(timer);
     controller.abort();
   }

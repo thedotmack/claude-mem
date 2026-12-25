@@ -7,6 +7,7 @@ import {
   selectStandingRules,
   SessionRuleStore,
 } from '../../src/services/context/RulesContextRenderer.js';
+import { ruleFiles } from '../../src/services/context/RuleFileMatcher.js';
 import { fitRuleSection } from '../../src/services/context/RuleSection.js';
 import { renderContextFromRows } from '../../src/services/context/ContextBuilder.js';
 import { loadContextConfig } from '../../src/services/context/ContextConfigLoader.js';
@@ -152,6 +153,7 @@ describe('which prompts a trigger applies to', () => {
     ['写周报时', '帮我整理一下周报', '帮我修复一下测试'],
     ['เมื่อเขียนรายงาน', 'ช่วยเขียนรายงานประจำสัปดาห์', 'ลบไฟล์เก่า'],
     ['à la création d’une présentation', 'aide-moi pour la création d’une présentation', 'supprime la présentation'],
+    ['İade testi yazarken', 'iade testi ekler misin', 'giriş testi ekler misin'],
     ['when writing tests', 'writing a test for the parser', 'writing the changelog'],
   ])('reads %s', (when, matching, unrelated) => {
     expect(applies(when, matching)).toBe(true);
@@ -160,7 +162,7 @@ describe('which prompts a trigger applies to', () => {
 
   it('stays fast on a pasted megabyte', () => {
     const files = makeRule({ ruleId: 'f', scopeTier: 'project', scopeName: 'p', when: 'files: src/**', then: 'x' });
-    for (const paste of ['“'.repeat(1e6), 'a'.repeat(1e6), '图' + 'a'.repeat(1e6) + '/', '.'.repeat(1e6) + 'x', 'fix src/a.ts 写项目周报时 '.repeat(5e4)]) {
+    for (const paste of ['“'.repeat(1e6), '"' + "'a".repeat(250_000) + '"', 'a'.repeat(1e6), '图' + 'a'.repeat(1e6) + '/', '.'.repeat(1e6) + 'x', 'fix src/a.ts 写项目周报时 '.repeat(5e4)]) {
       const startedAt = performance.now();
       selectMatchingRules([files, makeRule({ ruleId: 'w', when: '写项目周报时', then: 'x' })], paste, { projects: ['p'] });
       // Anything quadratic takes minutes here; one linear pass took under 0.3 s.
@@ -240,12 +242,34 @@ describe('checkout and file selection', () => {
     expect(selectStandingRules([ui, docs], options)).toEqual([]);
     expect(ids('修改src/ui/card.tsx并测试')).toEqual(['ui']);
     expect(ids("修改'src/ui/my card.tsx'并测试")).toEqual(['ui']);
+    // Japanese, Korean, Thai and Chinese attach the next word to the path.
+    for (const prompt of ['src/ui/card.tsxを修正して', 'src/ui/card.tsx를 수정해줘', 'แก้src/ui/card.tsxให้', 'src/ui/card.tsx并测试',
+      'ファイルsrc/ui/card.tsx:12を修正', 'src/ui/カード.tsxを修正', 'README.mdとsrc/ui/card.tsxを修正',
+      'ファイルsrc/ui/カード.tsxを修正']) {
+      expect(ids(prompt), prompt).toEqual(['ui']);
+    }
+    expect(ids('src/日本/ui/card.tsx')).toEqual([]);
+    // The end of a real file name is not a path of its own.
+    expect(ruleFiles('src/ui/日本card.tsx', options)).toEqual(['src/ui/日本card.tsx']);
     expect(ids('edit `src/ui/nav/item.tsx` and "docs/user guide.md"').sort()).toEqual(['docs', 'ui']);
     expect(ids("I'm updating src/ui/card.tsx and I'll add tests.")).toEqual(['ui']);
     expect(ids("Don't skip 'docs/user guide.md' when it's ready.")).toEqual(['docs']);
+    expect(ids(`Fix "can't save" in src/ui/card.tsx so it's fast`)).toEqual(['ui']);
+    expect(ids('When `mode="dark"` update src/ui/card.tsx so it\'s clear')).toEqual(['ui']);
+    expect(ids('Fix "don\'t retry" in `src/ui/my card.tsx`')).toEqual(['ui']);
+    expect(ids(`Check "docs/bob's notes.md"`)).toEqual(['docs']);
+    expect(ids('Fix "won’t load" in src/ui/card.tsx so it’s fixed')).toEqual(['ui']);
+    expect(ids('The error says "Cannot find `src/ui/card.tsx`"')).toEqual(['ui']);
+    expect(ids(`The error says "Cannot find 'docs/user guide.md' or \`src/ui/card.tsx\`"`).sort()).toEqual(['docs', 'ui']);
+    expect(ids('The error says “He said "open `src/ui/card.tsx`"”')).toEqual(['ui']);
+    const rootGuide = makeRule({ ...ui, ruleId: 'root-guide', when: 'files: guide.md' });
+    expect(selectMatchingRules([docs, rootGuide], 'edit "docs/user guide.md"', options).map(rule => rule.ruleId)).toEqual(['docs']);
     expect(ids('edit src/ui/nav/style.css')).toEqual([]);
     expect(ids('edit src/ui/style.css')).toEqual(['ui']);
     expect(ids('src/ui/card.tsx:12:8: error: missing return type')).toEqual(['ui']);
+    expect(ids('Can you fix src/ui/card.tsx?')).toEqual(['ui']);
+    expect(ids('What broke in src/ui/card.tsx?!')).toEqual(['ui']);
+    expect(ids('Look at src/ui/card.tsx…')).toEqual(['ui']);
     expect(ids('edit src/ui/a.tsx', ['/repo/docs/guide.md'])).toEqual(['docs']);
     expect(ids('continue', ['src\\ui\\a.tsx'])).toEqual(['ui']);
     expect(ids('', ['docs/usage.md'])).toEqual(['docs']);
@@ -268,6 +292,30 @@ describe('checkout and file selection', () => {
   it('treats a period after a bracketed filename as punctuation', () => {
     const readme = makeRule({ ...ui, when: 'files: README.md' });
     expect(selectMatchingRules([readme], 'edit [README.md].', options)).toEqual([readme]);
+  });
+
+  it('reads a bare path in Markdown bold or italics', () => {
+    for (const prompt of [
+      'Change **src/ui/card.tsx** please', 'edit *src/ui/card.tsx*', '**Change src/ui/card.tsx** please',
+      '- **src/ui/card.tsx**: rename it', '- **src/ui/card.tsx:** rename it', '**src/ui/card.tsx:12**',
+      '**./src/ui/card.tsx**', '*./src/ui/card.tsx*', '**@src/ui/card.tsx**', '**src/ui/card.tsx is broken**',
+      `**${options.repoRoot}/src/ui/card.tsx**`, '**Change src/ui/card.tsx.**',
+      '*Change src/ui/card.tsx* please', '*src/ui/card.tsx is broken*, fix it', '(*see src/ui/card.tsx*)',
+      '**Change *src/ui/card.tsx* now**', '**Two lines:\nsrc/ui/card.tsx**', 'Move src/* here, then *fix src/ui/card.tsx*.',
+      '>**src/ui/card.tsx** is broken', '> *Change\n> src/ui/card.tsx* please',
+    ]) expect(ids(prompt), prompt).toEqual(['ui']);
+    expect(ruleFiles('fix **.github/ci.yml**', options)).toEqual(['.github/ci.yml']);
+  });
+
+  it('keeps the asterisks of a glob typed in the prompt', () => {
+    const globs = ['src/ui/*', 'src/**/*.ts', '**/card.tsx', '**/ui/**', 'src/ui/card*', 'src/ui/card.tsx*', '*.test*', '*card.tsx'];
+    expect(ruleFiles(`search ${globs.join(' ')}`, options)).toEqual(globs);
+  });
+
+  it('drops a line range or a GitHub line anchor after the path', () => {
+    for (const lines of [':12-20', '#L12', '#L12-L20', '#L12-20', '#L12C3-L20C8']) {
+      expect(ids(`fix src/ui/card.tsx${lines}`), lines).toEqual(['ui']);
+    }
   });
 
   it('finds every file, not only the first ones', () => {

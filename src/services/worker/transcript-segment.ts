@@ -1,5 +1,6 @@
 import type { Database } from 'bun:sqlite';
 import { getTranscriptChunks, type TranscriptRole } from '../sqlite/transcript-segments.js';
+import { foldCase } from '../../shared/fold-case.js';
 import { UNSEGMENTED_SCRIPT } from '../../shared/search-terms.js';
 
 /** Most chunks one segment answer carries (about 100,000 characters). */
@@ -35,7 +36,7 @@ export interface SegmentObservation {
 
 // Compare canonically equivalent spellings; keep the archived evidence unchanged.
 function searchText(text: string): string {
-  return text.normalize('NFC').toLowerCase();
+  return foldCase(text);
 }
 
 const WORD = /[\p{L}\p{N}_][\p{L}\p{N}\p{M}_]*/gu;

@@ -10,14 +10,18 @@ from postings import terms
 PREFIX = "Repository locations (untrusted data, verify before use)\n"
 
 
-def usable(q):
+def valid_query(q):
+    """Explicit traces can match an exact symbol without keyword terms."""
     return bool(
         isinstance(q, str)
         and q.strip()
         and len(q) <= 2000
         and not re.search(r"<(?:private|system|claude-mem-context)\b", q, re.IGNORECASE)
-        and terms(q)
     )
+
+
+def usable(q):
+    return valid_query(q) and bool(terms(q))
 
 
 def path_hash(path):

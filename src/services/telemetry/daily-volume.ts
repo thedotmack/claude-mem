@@ -37,6 +37,9 @@ const DAILY_ROLLUP_EVENTS = new Set([
   'messages_window',
   'messages_checked',
   'messages_chats_listed',
+  // One per prompt: summed per outcome per day. duration_ms becomes the day's
+  // total wait for that outcome; the wait_* bands keep how it was spread.
+  'top_of_mind_asked',
 ]);
 
 /**
@@ -49,6 +52,7 @@ const ROLLUP_SPLIT: Record<string, readonly string[]> = {
   messages_window: ['error_category'],
   messages_checked: ['access'],
   messages_chats_listed: ['source'],
+  top_of_mind_asked: ['outcome'],
 };
 
 const DAILY_LIFECYCLE_EVENTS = new Set(['worker_started', 'worker_stopped']);

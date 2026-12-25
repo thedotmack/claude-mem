@@ -227,6 +227,10 @@ await run('observation', {
   tool_input: { command: 'echo before <private>SSN 123-45-6789</private> after' },
   tool_response: 'ok <private>\nmulti\nline secret\n</private> done'
 });
+await run('observation', {
+  session_id: 's1', cwd: '/home/claude', tool_name: 'Bash', tool_use_id: 'tu_2c_nested',
+  tool_input: { command: 'ls' }, tool_response: 'ok <private>one <private>two</private> SECRET-REST</private> done'
+});
 await run('session-init', { session_id: 's1', prompt: 'plan the launch <private>budget is $40k</private> by friday' });
 const ing2c = received.find(r => r.body?.payload?.tool_use_id === 'tu_2c');
 const init2c = received.find(r => r.body?.event === 'session-init');
@@ -236,6 +240,8 @@ check('private region gone from tool_input', !in2c.includes('123-45-6789') && !i
 check('multi-line private region gone from tool_response', !out2c.includes('line secret') && out2c.includes('ok') && out2c.includes('done'), out2c);
 check('private region gone from session-init prompt', init2c?.body.payload.prompt === 'plan the launch  by friday', init2c?.body.payload.prompt);
 check('surrounding signal kept', in2c.includes('before') && in2c.includes('after'), in2c);
+const nested2c = String(received.find(r => r.body?.payload?.tool_use_id === 'tu_2c_nested')?.body.payload.tool_response || '');
+check('a private region holding another one is gone whole', !nested2c.includes('SECRET-REST') && nested2c.includes('ok') && nested2c.includes('done'), nested2c);
 
 // ---- 3. memory-tool feedback guard ----
 console.log('\n[3] skip guard');
@@ -626,6 +632,10 @@ const q2 = await qOf('d10', 'notes &lt;private&gt;' + 'SECRET-TWO '.repeat(80) +
 check('long escaped private region never cut into the query', !q2.includes('SECRET-TWO') && q2.includes('notes'), q2.slice(0, 120));
 const q3 = await qOf('d11', 'start &lt;private&gt;SECRET-THREE never closed');
 check('unclosed private region drops everything after it', !q3.includes('SECRET-THREE') && q3.includes('start'), q3);
+const q4 = await qOf('d12-nested', 'open &lt;private&gt;one &lt;private&gt;two&lt;/private&gt; SECRET-FIVE&lt;/private&gt; close');
+check('nested private region dropped whole from the query', !q4.includes('SECRET-FIVE') && q4.includes('open') && q4.includes('close'), q4);
+const q5 = await qOf('d12-malformed', 'open <private>one</private x> SECRET-SIX</private> close');
+check('a malformed closing tag does not end a private region in the query', !q5.includes('SECRET-SIX') && q5.includes('open') && q5.includes('close'), q5);
 
 received = [];
 await run('session-init', { session_id: 'd9', cwd: '/home/user', prompt: wake('chan_3Prv', 'Priv', 'cmsg_P', 'ship &lt;private&gt;SECRET-FOUR&lt;/private&gt; it') }, DUET);

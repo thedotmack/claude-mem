@@ -887,6 +887,23 @@ describe('agent runner', () => {
     } finally { rmSync(cwd, { recursive: true, force: true }); }
   });
 
+  it("sends a Claude Code step's own effort, never the Codex level beside it (#8040)", async () => {
+    const seen: any[] = [];
+    const query = ((input: any) => { seen.push(input); return (async function* () { yield { type: 'result', subtype: 'success', is_error: false, result: 'ok' }; })(); }) as never;
+    for (const models of [
+      { 'claude-code': { model: 'sonnet', reasoningEffort: 'low' } },
+      LIGHT_MODELS,
+      // A level only Codex takes sends nothing.
+      { 'claude-code': { model: 'sonnet', reasoningEffort: 'minimal' } },
+      {},
+    ]) {
+      await runTask(task('/data', [], models), { detect: async () => agents('claude-code'), query, spawn: fakeSpawn([], () => {}), buildEnv: env });
+    }
+    expect(seen).toHaveLength(4);
+    expect(seen[0].options).toMatchObject({ model: 'sonnet', effort: 'low' });
+    for (const { options } of seen.slice(1)) expect('effort' in options).toBe(false);
+  });
+
   it('each step gets a freshly built environment, so a long run never reuses an old OAuth token', async () => {
     let built = 0;
     const query = ((input: any) => (async function* () { yield { type: 'result', subtype: 'success', is_error: false, result: input.options.env.TOKEN }; })()) as never;

@@ -5,6 +5,7 @@ import type { FocusAreaStatus, SubFocusDecidedBy } from '../../../../services/wo
 import type { SavedRule } from '../../../../services/work-view/my-rules.mjs'
 import type { RulesLearning } from '../data-rules.ts'
 import type { ProgressState } from '../../../../services/work-view/progress-states.mjs'
+import type { RefreshState } from '../../../../services/work-view/refresh-states.mjs'
 
 /** One image ref, as src/shared/media-contract.ts MediaAttachmentRef defines it. Restated because My Work's tsconfig
  * (erasableSyntaxOnly) cannot load that file; src/services/work-view/overview.ts fails the root typecheck if they differ. */
@@ -370,9 +371,9 @@ export interface WorkViewSharedState {
 /**
  * A refresh run's state, as the worker reports it in refresh.json and in the setup extraction view.
  * `waiting-for-agent`: no logged-in agent could run it yet, and the next check tries again. Every screen that shows
- * a run uses this one list.
+ * a run uses this one list, which the worker defines (refresh-states.mjs).
  */
-export type WorkViewRefreshState = 'idle' | 'running' | 'ok' | 'failed' | 'waiting-for-agent'
+export type WorkViewRefreshState = RefreshState
 
 /** refresh.json, written by the worker's automatic refresh (auto-refresh-worker.mjs). */
 export interface WorkViewRefresh {

@@ -45,6 +45,7 @@ import { readLegacyTvToken, resolveWorkerBindHost, warnOnPlainHttpRemoteTokenHos
 import { describeObserverAuthMethod } from './worker/observer-auth-method.js';
 import { logger } from '../utils/logger.js';
 import { isHookStdoutClosed } from '../shared/hook-io.js';
+import { bypassProxyForLoopback } from '../shared/loopback-proxy-bypass.js';
 import { openConfiguredSqliteDatabase } from './sqlite/connection.js';
 import { pruneExpiredObserverCallUsage } from './sqlite/observer-usage-store.js';
 import { configureSupervisorSignalHandlers, getSupervisor, startSupervisor } from '../supervisor/index.js';
@@ -1164,7 +1165,7 @@ export class WorkerService implements WorkerRef {
     this.server.registerRoutes(new TopOfMindRoutes(this.dbManager));
     this.server.registerRoutes(new SettingsRoutes(this.settingsManager, () => this.bootSettings, publicViewerUrl));
     this.server.registerRoutes(new ObserverUsageRoutes(this.dbManager));
-    this.server.registerRoutes(new HarnessCaptureRoutes(this.dbManager, this.sessionManager));
+    this.server.registerRoutes(new HarnessCaptureRoutes(this.dbManager, this.sessionManager, this.publicViewerUrl));
     this.logsRoutes = new LogsRoutes(publicViewerUrl);
     this.server.registerRoutes(this.logsRoutes);
     this.server.registerRoutes(new MessagesTelemetryRoutes());
@@ -1665,7 +1666,7 @@ export class WorkerService implements WorkerRef {
       // Backup endpoints (pro-backup plan Phase 2). Same late/unconditional
       // registration: status answers {configured: false} when backups are
       // disabled, and list/restore work against snapshots already on disk.
-      this.server.registerRoutes(new BackupRoutes(this.dbManager));
+      this.server.registerRoutes(new BackupRoutes(this.dbManager, {}, this.publicViewerUrl));
       logger.info('WORKER', 'BackupRoutes registered');
 
       this.server.registerRoutes(new RepoIndexRoutes({ dbManager: this.dbManager }));
@@ -2351,6 +2352,7 @@ function runServerApiKeyCli(args: string[]): never {
 }
 
 export async function main() {
+  bypassProxyForLoopback();
   const { command, args: commandArgs } = parseWorkerServiceCommand(process.argv.slice(2));
   // Load the bundle without binding a port or depending on a running worker.
   if (command === '--version') {

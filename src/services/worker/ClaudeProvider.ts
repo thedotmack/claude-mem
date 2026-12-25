@@ -36,7 +36,7 @@ import {
 
 // @ts-ignore - Agent SDK types may not be available
 import { query } from '@anthropic-ai/claude-agent-sdk';
-import { buildHardenedSdkOptions, resolveObserverThinkingOption } from '../../sdk/hardened-options.js';
+import { buildHardenedSdkOptions, resolveClaudeEffort, resolveObserverThinkingOption } from '../../sdk/hardened-options.js';
 import { describeObserverOutputShape, formatEmptyOutputReason, isContextOverflowObserverOutput, isRateLimitedObserverOutput } from '../../sdk/output-classifier.js';
 import { ClassifiedProviderError, isClassified, PAID_SEND_BUDGET_EXHAUSTED_CODE } from './provider-errors.js';
 import { resolveSummaryTierModel, resolveTierAlias } from './model-aliases.js';
@@ -72,8 +72,9 @@ import { resolveSessionMode } from './session/session-mode.js';
 
 /**
  * Module-scoped guard so the "effort parameter" hint only fires once per
- * worker process. The underlying cause (a leaked CLAUDE_CODE_EFFORT_LEVEL in
- * ~/.claude-mem/.env, see #2357) is environmental — re-logging it on every
+ * worker process. The underlying cause (CLAUDE_MEM_OBSERVER_EFFORT set for a
+ * model without effort support, or a leaked CLAUDE_CODE_EFFORT_LEVEL in
+ * ~/.claude-mem/.env, see #2357) is configuration — re-logging it on every
  * SDK call would spam the logs without adding signal.
  *
  * Exported solely for tests to reset the latch between cases.
@@ -266,7 +267,9 @@ export function classifyClaudeError(err: unknown): ClassifiedProviderError {
   // (see #2357: the SDK forwards `effort` to the Messages API when
   // CLAUDE_CODE_EFFORT_LEVEL leaks into the subprocess env, and models like
   // Haiku/Sonnet 4.5 reject with 400 — without this branch the default
-  // `transient` classification retried indefinitely).
+  // `transient` classification retried indefinitely). CLAUDE_MEM_OBSERVER_EFFORT
+  // can cause the same 400 on a model Claude Code does not recognise, such as
+  // a gateway model.
   if (errAny.status === 400) {
     // Inspect both the message and any structured body for the effort marker.
     const bodyText = (() => {
@@ -283,7 +286,8 @@ export function classifyClaudeError(err: unknown): ClassifiedProviderError {
       logger.warn(
         'SDK',
         'Anthropic API rejected request with HTTP 400: this model does not support the `effort` parameter. ' +
-          'CLAUDE_CODE_EFFORT_LEVEL is likely leaking into the SDK subprocess env via ~/.claude-mem/.env — ' +
+          'If CLAUDE_MEM_OBSERVER_EFFORT is set, clear it or choose a model that supports effort. ' +
+          'Otherwise CLAUDE_CODE_EFFORT_LEVEL is likely leaking into the SDK subprocess env via ~/.claude-mem/.env — ' +
           'remove it or scope it to models that support effort. See https://github.com/thedotmack/claude-mem/issues/2357.',
         { status: 400 }
       );
@@ -700,6 +704,11 @@ export class ClaudeProvider {
             session.observerThinkingStripped
               ? 'omit'
               : SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH).CLAUDE_MEM_OBSERVER_THINKING,
+          ),
+          // #8040: independent of thinking, so a stripped param keeps it.
+          effort: resolveClaudeEffort(
+            SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH).CLAUDE_MEM_OBSERVER_EFFORT,
+            'CLAUDE_MEM_OBSERVER_EFFORT',
           ),
           ...(shouldResume && session.memorySessionId ? { resume: session.memorySessionId } : {}),
           spawnClaudeCodeProcess: createSdkSpawnFactory(session.sessionDbId, slotReservation, observerExtraArgs),
@@ -1448,6 +1457,10 @@ export class ClaudeProvider {
               context.thinkingStripped
                 ? 'omit'
                 : SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH).CLAUDE_MEM_OBSERVER_THINKING,
+            ),
+            effort: resolveClaudeEffort(
+              SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH).CLAUDE_MEM_OBSERVER_EFFORT,
+              'CLAUDE_MEM_OBSERVER_EFFORT',
             ),
             // Register the child so the shutdown cascade reaches it. A
             // standalone record takes no slot and stops no other SDK child:

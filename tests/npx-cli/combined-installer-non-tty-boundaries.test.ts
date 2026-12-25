@@ -108,6 +108,9 @@ mock.module('../../src/npx-cli/utils/prune-cache.js', () => ({
   prunePluginCacheSafely: async () => ({ removed: [], failed: [], retainedForLiveWorker: false, keptByProcessNameOverride: [] }),
   describePrunedVersion: (version: string) => version,
   describeProcessNameOverride: () => '',
+  // npx-cache.ts, which uninstall.ts loads, imports these two.
+  isDirectChildPath: () => false,
+  isVersionDirectoryName: () => false,
 }));
 mock.module('@clack/prompts', () => ({
   ...prompts,

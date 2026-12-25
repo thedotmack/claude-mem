@@ -10,6 +10,7 @@ import { isSharedReviewValue } from './shared-review-value.mjs';
 import { isReviewStackKind } from '../../shared/review-stack.js';
 import { isReviewStackValue } from './review-stack-schema.js';
 import { PROGRESS_STATES } from './progress-states.mjs';
+import { REFRESH_STATES } from './refresh-states.mjs';
 
 const TABLES = { observation: 'observations', summary: 'session_summaries', prompt: 'user_prompts', 'work-state': 'work_state_entries' };
 const SOURCE_KINDS = { 'user-prompt': 'prompt', 'session-summary-request': 'summary', 'session-summary': 'summary', 'session-initial-request': 'session', 'work-state': 'work-state', observation: 'observation' };
@@ -146,7 +147,7 @@ export function isSharedProjectionValue(kind, key, value, deleted = false, write
   if (kind === 'story') return optional(value.narrative, narrative => string(narrative, 48000)) && list(value.preferences, preference, 100)
     && optional(value.ruleMergePairs, pairs => list(pairs, pair => typeof pair === 'string' && /^pref_[a-f0-9]{12}:pref_[a-f0-9]{12}$/.test(pair), 20))
     && optional(value.writtenAt, date) && optional(value.generatedAt, at => date(at) || epoch(at)) && optional(value.source, source => string(source, 80));
-  if (kind === 'refresh') return value.originDeviceId === key && ['idle', 'running', 'ok', 'failed', 'waiting-for-agent'].includes(value.state)
+  if (kind === 'refresh') return value.originDeviceId === key && REFRESH_STATES.includes(value.state)
     && ['reason', 'agent', 'result'].every(key => optional(value[key], text => string(text, 12000)))
     && ['startedAt', 'finishedAt', 'checkedAt'].every(key => optional(value[key], date));
   if (kind === 'exclusion') {

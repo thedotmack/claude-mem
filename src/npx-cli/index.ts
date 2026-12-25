@@ -130,7 +130,7 @@ ${styleText('bold', 'Claude Code Hooks')}:
 
 ${styleText('bold', 'Agent IDs')} (for --ide):
   claude-code, cursor, grok-bot, opencode, openclaw, omp, hermes, pi, dsh,
-  windsurf, codex-cli, t3code (aliases: t3, t3-code), kimi, devin, copilot-cli, copilot-vscode, junie, antigravity, goose,
+  windsurf, codex-cli, t3code (aliases: t3, t3-code), kimi, devin, copilot-cli, copilot-vscode, jetbrains-air, junie, antigravity, goose,
   roo-code, warp, zed, amp, zcode, kiro, mcode, muse-code, atomcode
 `);
 }

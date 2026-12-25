@@ -8,7 +8,7 @@ import { isWorkProductField, productsFromFields, readProductRecords } from './wo
 import { agentStopFor, readAgentStops } from './agent-lifecycle.mjs';
 import { withDerivedProjects } from './session-project.mjs';
 import { observationMediaFromMetadata } from '../media/feed.js';
-import { asMs } from '../telemetry/common.js';
+import { asMs, MILLIS_EPOCH_FLOOR } from '../telemetry/common.js';
 import { appliedLabel, workStateItems } from './work-state-labels.mjs';
 import { GROK_BUILD_PLATFORM_SOURCE } from '../../shared/platform-source.js';
 const PROJECT_KEY = (value) => String(value ?? '').replace(/[A-Z]/g, (c) => c.toLowerCase());
@@ -119,8 +119,12 @@ export function readAgentRecords(database, { observationLimit = 300, summaryLimi
   const hasCwd = safeRead(database, 'PRAGMA table_info(sdk_sessions)').some(column => column.name === 'cwd');
   const columns = 'id, project, platform_source, content_session_id, memory_session_id, user_prompt, custom_title, status, started_at_epoch, completed_at_epoch' + (hasCwd ? ', cwd' : '');
   const loaded = new Map((predicates.length ? safeRead(database, `SELECT ${columns} FROM sdk_sessions WHERE ${predicates.join(' OR ')}`, args) : []).map((session) => [session.id, session]));
+  // Keep both ranges searchable via idx_user_prompts_created, then rank sessions by instant.
+  const since = now - REQUEST_WINDOW_MS;
   const recentAsks = safeRead(database, `SELECT ${columns} FROM sdk_sessions WHERE id IN (
-    SELECT session_db_id FROM user_prompts WHERE created_at_epoch >= ? GROUP BY session_db_id ORDER BY MAX(created_at_epoch) DESC LIMIT ?)`, [now - REQUEST_WINDOW_MS, requestSessionLimit]);
+    SELECT session_db_id FROM user_prompts
+    WHERE created_at_epoch >= ? OR (created_at_epoch >= ? AND created_at_epoch < ${MILLIS_EPOCH_FLOOR})
+    GROUP BY session_db_id ORDER BY MAX(${createdMs}) DESC LIMIT ?)`, [since, Math.ceil(since / 1000), requestSessionLimit]);
   const grouped = Object.keys(ledger?.groups?.conversations ?? {}).flatMap((key) => {
     try { const parsed = JSON.parse(key); return parsed?.[0] === 'conversation' && parsed.length === 3 ? [[parsed[1], parsed[2]]] : []; } catch { return []; }
   });
@@ -138,7 +142,7 @@ export function readAgentRecords(database, { observationLimit = 300, summaryLimi
   // A session started from an agent scratch folder takes the repo its tool calls touched.
   const sessions = withDerivedProjects(database, [...loaded.values()]);
   const sessionIds = sessions.map((session) => session.id);
-  const prompts = sessionIds.length ? safeRead(database, `SELECT id, session_db_id, prompt_number, substr(prompt_text, 1, 1200) AS prompt_text, created_at_epoch
+  const prompts = sessionIds.length ? safeRead(database, `SELECT id, session_db_id, prompt_number, substr(prompt_text, 1, 1200) AS prompt_text, ${createdMs} AS created_at_epoch
     FROM user_prompts WHERE session_db_id IN (${sessionIds.map(() => '?')}) ORDER BY id DESC LIMIT 12000`, sessionIds) : [];
   // Subagent lifecycle evidence: the parent's Agent call that launched each one
   // (and, for a foreground agent, returned when it finished), and the time of
@@ -154,14 +158,14 @@ export function readAgentRecords(database, { observationLimit = 300, summaryLimi
   const contentArgs = contentIds.map(() => '?').join(', ');
   // Fields are pulled out in SQL: a launch response embeds the whole prompt,
   // so a truncated copy would not parse.
-  const agentLaunches = contentIds.length ? safeRead(database, `SELECT id, session_db_id, content_session_id, platform_source, prompt_number, created_at_epoch,
+  const agentLaunches = contentIds.length ? safeRead(database, `SELECT id, session_db_id, content_session_id, platform_source, prompt_number, ${createdMs} AS created_at_epoch,
     json_extract(tool_response, '$.agentId') AS agent_id, json_extract(tool_response, '$.status') AS status,
     json_extract(tool_response, '$.isAsync') AS is_async,
     coalesce(json_extract(tool_input, '$.description'), json_extract(tool_response, '$.description')) AS description,
     substr(coalesce(json_extract(tool_input, '$.prompt'), json_extract(tool_response, '$.prompt')), 1, 600) AS prompt
     FROM tool_uses WHERE tool_name IN ('Agent', 'Task') AND json_valid(tool_response) AND json_valid(coalesce(tool_input, '{}'))
     AND content_session_id IN (${contentArgs}) ORDER BY id DESC LIMIT 2000`, contentIds) : [];
-  const agentToolActivity = contentIds.length ? safeRead(database, `SELECT platform_source, content_session_id, agent_id, MAX(created_at_epoch) AS last_epoch
+  const agentToolActivity = contentIds.length ? safeRead(database, `SELECT platform_source, content_session_id, agent_id, MAX(${createdMs}) AS last_epoch
     FROM tool_uses WHERE agent_id IS NOT NULL AND content_session_id IN (${contentArgs}) GROUP BY platform_source, content_session_id, agent_id`, contentIds) : [];
   return { calls, observations, summaries, sessions, prompts, productCalls, productObservations, productDeliverables, agentLaunches, agentToolActivity };
 }

@@ -64,3 +64,28 @@ for (const [name, argument, subject, followup = ' && '] of cases) {
     }
   });
 }
+
+test('a quiet commit keeps its subject when -m is unquoted or attached to its value', () => {
+  for (const [argument, subject] of [
+    ['-q -m wip', 'wip'],
+    ['-qam wip', 'wip'],
+    ['-q --message=wip', 'wip'],
+    ['-q -m"fix: attached message"', 'fix: attached message'],
+    ["-qm'fix: attached message'", 'fix: attached message'],
+    ['-q -mcomment', 'comment'],
+    ['-q -Ssam@example.com -m "Real subject"', 'Real subject'],
+  ]) {
+    const products = gitProductsFromCommand(`git commit ${argument} && git log --oneline -1`, {}, `abc1234 ${subject}\n`);
+    assert.deepEqual(products.map(product => product.title), [`abc1234 ${subject}`], argument);
+  }
+  // The first message is the subject; the second one is the body.
+  assert.deepEqual(gitProductsFromCommand('git commit -q -m wip -m "The body" && git log --oneline -2', {}, 'abc1234 wip\ndef5678 The body\n')
+    .map(product => product.sha), ['abc1234']);
+});
+
+test('a quiet commit is matched by its whole message word, never by the start of it', () => {
+  for (const argument of [String.raw`fix\ bug`, 'fix" bug"', `"fix"' bug'`]) {
+    const products = gitProductsFromCommand(`git commit -q -m ${argument} && git log --oneline -2`, {}, 'abc1234 fix bug\ndef5678 fix\n');
+    assert.deepEqual(products.map(product => product.title), ['abc1234 fix bug'], argument);
+  }
+});

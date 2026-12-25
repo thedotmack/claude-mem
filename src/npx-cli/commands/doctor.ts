@@ -10,6 +10,8 @@ import { isAbsolute, join, posix as posixPath, win32 as windowsPath } from 'path
 import { homedir } from 'os';
 import { tomlConfigPaths } from '../../shared/codex-toml.js';
 import { registerCodexUserHooks } from '../../services/integrations/codex-user-hooks.js';
+import { readInstalledCodexPluginVersions } from '../../services/integrations/CodexCliInstaller.js';
+import { readInstalledAntigravityPluginVersion } from '../../services/integrations/AntigravityCliHooksInstaller.js';
 import { styleText } from 'node:util';
 import { IS_WINDOWS, installedPluginsPath, marketplaceDirectory, pluginCacheRootDirectory, readPluginVersion } from '../utils/paths.js';
 import { getWorkerBaseUrl, resolvePluginRoot, withWorkerAuth, compareVersionsDescending, type PluginRootResolution } from '../../shared/worker-utils.js';
@@ -49,7 +51,7 @@ import { inspectLegacyChroma } from './chroma-cleanup.js';
 import { readableBytes } from '../utils/format-bytes.js';
 import { isVersionDirectoryName, readCacheVersionDirectories } from '../utils/prune-cache.js';
 import { DEFAULT_SIZE_BUDGET_MS, measureDirectoryBytes } from '../utils/directory-size.js';
-import { DEFAULT_NPX_KEEP_VERSIONS, readNpxCacheEntries, resolveNpmCacheRoot } from '../utils/npx-cache.js';
+import { DEFAULT_NPX_KEEP_VERSIONS, compareNpxVersionsDescending, readNpxCacheEntries, resolveNpmCacheRoot } from '../utils/npx-cache.js';
 import { isMeaningSearchState, meaningSearchNotice, type MeaningSearchStatus } from '../../ui/meaning-search-state.js';
 import { getBunVersion, isInstallCurrent } from '../install/setup-runtime.js';
 import { findCodexExecutablePath, isCodexOnPath } from '../install/tool-path.js';
@@ -109,6 +111,7 @@ import {
 } from '../../launcher/bun-be-bun-support.js';
 import { LAUNCHER_PROTOCOL } from '../../launcher/launcher-protocol.js';
 import { readLauncherMode } from '../../shared/hooks-launcher-selection.js';
+import { expectedProtocolOrPackage } from '../../shared/hook-stack.js';
 
 type CheckStatus = 'ok' | 'warn' | 'fail';
 
@@ -462,9 +465,11 @@ function realPathOrNull(path: string): string | null {
  * form, so a missing launcher surfaces in Claude Code as
  * `Executable not found in $PATH: "claude-mem"` on every hook. Required: a
  * missing launcher, a launcher macOS killed for its signature, or a
- * `claude-mem` on PATH that is not the launcher fails doctor. An older protocol
- * only warns, because the SessionStart self-heal (ensure-launcher.cjs) replaces
- * it on the next startup.
+ * `claude-mem` on PATH that is not the launcher fails doctor. A protocol
+ * mismatch only warns: Claude Code's SessionStart self-heal and the shared
+ * context hook both replace a stale launcher on the next startup. The expected
+ * protocol is the installed plugin's, not this CLI's, because `npx claude-mem`
+ * can be newer than the plugin the hooks run.
  *
  * On macOS the launcher also gets `codesign --verify --strict` (#5247). A
  * launcher that still answers but fails it only warns: it works on this OS, and
@@ -484,6 +489,7 @@ export function hookLauncherCheck(
   verifySignature: LauncherCodesignRunner = verifyLauncherSignature,
   bunVersion: string | null = null,
   launcherMode: () => 'node' | 'compiled' = readLauncherMode,
+  expectedProtocol: number = LAUNCHER_PROTOCOL,
 ): CheckResult {
   const name = 'Hook launcher';
   const reinstallHint = 'run `npx claude-mem install`';
@@ -547,7 +553,7 @@ export function hookLauncherCheck(
     // The installer keeps a launcher that answers the current protocol or a
     // newer one, so that one has to be moved aside before it is rebuilt; an
     // older protocol is rebuilt on its own.
-    const rebuildHint = printedProtocol >= LAUNCHER_PROTOCOL ? `move it aside, then ${reinstallHint}` : reinstallHint;
+    const rebuildHint = printedProtocol >= expectedProtocol ? `move it aside, then ${reinstallHint}` : reinstallHint;
     return {
       name,
       status: 'warn',
@@ -563,11 +569,11 @@ export function hookLauncherCheck(
       required: true,
     };
   }
-  if (printedProtocol !== LAUNCHER_PROTOCOL) {
+  if (printedProtocol !== expectedProtocol) {
     return {
       name,
       status: 'warn',
-      detail: `${launcherOnPath} speaks protocol ${printedProtocol}, expected ${LAUNCHER_PROTOCOL}; ${reinstallHint}`,
+      detail: `${launcherOnPath} speaks protocol ${printedProtocol}, expected ${expectedProtocol}; ${reinstallHint}`,
       required: true,
     };
   }
@@ -597,6 +603,7 @@ export function codexHooksCheck(options: {
   hookDefinitionsPath?: string;
   launcherPath: string;
   platform?: NodeJS.Platform;
+  expectedProtocol?: number;
 }): CheckResult | null {
   const name = 'Codex hooks';
   const configPath = join(options.codexHome, 'config.toml');
@@ -617,11 +624,18 @@ export function codexHooksCheck(options: {
     if (hooks.changed) {
       return warn(`Global Codex lifecycle hooks are missing or out of date in ${hooks.hooksPath}. Codex chats are not being captured`);
     }
-    // The registered hooks match, so they name exactly this launcher. Codex has
-    // no SessionStart self-heal (ensure-launcher.cjs is Claude Code's), so a
+    // The registered hooks match, so they name exactly this launcher. A
     // missing launcher fails every Codex hook until it is reinstalled.
     if (!existsSync(options.launcherPath)) {
       return warn(`The hooks in ${hooks.hooksPath} run ${options.launcherPath}, which is missing. Codex chats are not being captured`);
+    }
+    if (options.expectedProtocol !== undefined) {
+      const printedProtocol = probeLauncherVersion(options.launcherPath).protocol;
+      if (printedProtocol !== null && printedProtocol !== options.expectedProtocol) {
+        return warn(
+          `The hooks in ${hooks.hooksPath} run ${options.launcherPath}, which speaks protocol ${printedProtocol}; the installed plugin expects ${options.expectedProtocol}. The next Codex session refreshes it; until then teammates can capture differently`,
+        );
+      }
     }
     return {
       name,
@@ -632,6 +646,36 @@ export function codexHooksCheck(options: {
   } catch (error: unknown) {
     return warn(error instanceof Error ? error.message : String(error));
   }
+}
+
+/** Warn when a Codex or Antigravity plugin copy is older than the installed plugin; says nothing when no install resolves. */
+export function agentPluginCopyChecks(options: {
+  codexHome: string;
+  installedVersion: string | null;
+  antigravityManifestPath?: string;
+}): CheckResult[] {
+  if (!options.installedVersion) return [];
+  const checks: CheckResult[] = [];
+  const latestCodex = readInstalledCodexPluginVersions(options.codexHome)
+    .sort(compareNpxVersionsDescending)[0];
+  if (latestCodex && compareNpxVersionsDescending(latestCodex, options.installedVersion) > 0) {
+    checks.push({
+      name: 'Codex plugin',
+      status: 'warn',
+      required: false,
+      detail: `Plugin copy is ${latestCodex}, older than the installed ${options.installedVersion} — run \`npx claude-mem install --ide codex-cli\``,
+    });
+  }
+  const antigravityVersion = readInstalledAntigravityPluginVersion(options.antigravityManifestPath);
+  if (antigravityVersion && compareNpxVersionsDescending(antigravityVersion, options.installedVersion) > 0) {
+    checks.push({
+      name: 'Antigravity plugin',
+      status: 'warn',
+      required: false,
+      detail: `Plugin copy is ${antigravityVersion}, older than the installed ${options.installedVersion} — run \`npx claude-mem install --ide antigravity\``,
+    });
+  }
+  return checks;
 }
 
 /** Where the auto-update row reads from in production and in tests. */
@@ -1486,15 +1530,29 @@ export async function runDoctorCommand(): Promise<void> {
   if (pluginRoot) checks.push(await treeSitterCliCheck(pluginRoot.root));
 
   // 3c. The on-PATH `claude-mem` hook launcher (plan-17 #3605).
-  checks.push(hookLauncherCheck(currentLauncherHostEnvironment(), process.argv[1], verifyLauncherSignature, bunVersion));
+  const expectedLauncherProtocol = expectedProtocolOrPackage(pluginRoot?.root ?? null);
+  checks.push(hookLauncherCheck(
+    currentLauncherHostEnvironment(),
+    process.argv[1],
+    verifyLauncherSignature,
+    bunVersion,
+    readLauncherMode,
+    expectedLauncherProtocol,
+  ));
 
   // 3c-2. Codex runs the same launcher from the user's own hooks.json.
+  const doctorCodexHome = process.env.CODEX_HOME || join(homedir(), '.codex');
   const codexHooks = codexHooksCheck({
-    codexHome: process.env.CODEX_HOME || join(homedir(), '.codex'),
+    codexHome: doctorCodexHome,
     hookDefinitionsPath: pluginRoot ? join(pluginRoot.root, 'hooks', 'codex-hooks.json') : undefined,
     launcherPath: resolveLauncherBinaryPath(currentLauncherHostEnvironment()),
+    expectedProtocol: pluginRoot ? expectedLauncherProtocol : undefined,
   });
   if (codexHooks) checks.push(codexHooks);
+
+  // 3c-3. An agent's plugin copy can be older than the install. Compare with the install, not with the npx package
+  // running doctor, which can be newer.
+  checks.push(...agentPluginCopyChecks({ codexHome: doctorCodexHome, installedVersion: pluginRoot?.version ?? null }));
 
   // Settings are read once for the remaining rows; readOnly keeps doctor from
   // seeding or migrating the file.

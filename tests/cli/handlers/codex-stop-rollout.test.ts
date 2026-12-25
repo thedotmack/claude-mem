@@ -40,6 +40,33 @@ describe('Codex Stop live fallback', () => {
     expect(actual).toMatchObject([{ platformSource: 'codex', lastAssistantMessage: 'one\ntwo', observedModel: 'test-model' }]);
   });
 
+  it('keeps the running turn when a message is sent while Codex works', async () => {
+    const lines = [
+      start('old'), user('old'), answer('old'), complete('old', 'old'),
+      start('live'), row('turn_context', { turn_id: 'live', model: 'test-model' }), user('Build the page'), answer('Working', 'commentary'),
+      user('Use blue'), row('event_msg', { type: 'item_completed', turn_id: 'live', item: { type: 'UserMessage' } }),
+      answer('Switching to blue', 'commentary'), answer('The page is blue', 'final_answer'), complete('live', 'The page is blue'),
+    ];
+    expect(await stop(lines, 'live')).toMatchObject([{ lastAssistantMessage: 'The page is blue', observedModel: 'test-model' }]);
+    expect(await stop([...lines, start('next'), user('next')], 'live')).toHaveLength(1);
+  });
+
+  it('keeps the running turn when its start is outside the tail', () => {
+    writeFileSync(transcript, [start('live'), user('Build the page'), 'x'.repeat(2 * 1024 * 1024),
+      row('turn_context', { turn_id: 'live', model: 'test-model' }), user('Use blue'), answer('Working', 'commentary'),
+      user('Make it bigger'), answer('The page is bigger', 'final_answer'), complete('live', 'The page is bigger')].join('\n'));
+    expect(extractCodexAssistantTurn(transcript, 'live')).toEqual({ text: 'The page is bigger', model: 'test-model' });
+  });
+
+  it('finds a file made before a follow-up message when the first read starts after it', () => {
+    const patched = (id: string, file: string) => [row('response_item', { type: 'custom_tool_call', call_id: id, name: 'apply_patch', input: '' }),
+      row('response_item', { type: 'custom_tool_call_output', call_id: id, output: `Success. Updated the following files:\nA ${file}` })];
+    const followUp = [row('turn_context', { turn_id: 'live' }), user('Add a chart'), ...patched('2', 'chart.svg')];
+    writeFileSync(transcript, [start('live'), user('Build the page'), ...patched('1', 'page.html'), ...followUp].join('\n'));
+    const activity = extractTranscriptFileActivity(transcript, { codexTurnId: 'live', maxTailBytes: followUp.join('\n').length + 1 });
+    expect(activity.writes.map(write => write.path)).toEqual(['page.html', 'chart.svg']);
+  });
+
   it('uses task_complete for a null hook field', async () => {
     expect(await stop([complete('live', 'finished')], 'live', null)).toMatchObject([{ lastAssistantMessage: 'finished' }]);
   });

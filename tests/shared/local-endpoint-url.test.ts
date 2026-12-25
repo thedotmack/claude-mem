@@ -21,6 +21,33 @@ describe('isLocalEndpointUrl', () => {
     }
   });
 
+  it('returns true for docker service names, Tailscale, and other private hosts', () => {
+    const privateUrls = [
+      'http://ollama:11434/v1',
+      'http://host.docker.internal:11434/v1',
+      'http://gpu-box.lan:8000/v1',
+      'http://nas.home.arpa:8000/v1',
+      'http://100.101.102.103:11434/v1',
+      'http://[fc00::1]:11434/v1',
+      'http://[fd7a:115c:a1e0::1]:11434/v1',
+      'http://[fe80::1]:11434/v1',
+      'http://[febf::1]:11434/v1',
+    ];
+    for (const url of privateUrls) {
+      expect(isLocalEndpointUrl(url)).toBe(true);
+    }
+    expect(isLocalEndpointUrl('http://100.128.0.1/v1')).toBe(false);
+    expect(isLocalEndpointUrl('file:///models')).toBe(false);
+    for (const url of [
+      'http://[fc::1]:11434/v1',
+      'http://[fd1::1]:11434/v1',
+      'http://[fe8::1]:11434/v1',
+      'http://[fec0::1]:11434/v1',
+    ]) {
+      expect(isLocalEndpointUrl(url)).toBe(false);
+    }
+  });
+
   it('returns false for remote hosts and invalid URLs', () => {
     const remoteOrInvalidUrls = [
       'https://integrate.api.nvidia.com/v1',

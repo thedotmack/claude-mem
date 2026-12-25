@@ -60,6 +60,43 @@ describe('Codex native Stop deliverables', () => {
     ]);
     expect(scan(batch,'a-different-turn').writes).toEqual([]);
   });
+  describe('patches Codex records itself', () => {
+    const added = { type: 'add', content: '' };
+    const updated = { type: 'update', unified_diff: '', move_path: null as string | null };
+    const item = (id: string, changes: object, status = 'completed', turn_id = 'my-turn') =>
+      row('event_msg', { type: 'item_completed', turn_id, item: { type: 'FileChange', id, changes, status } });
+    const end = (call_id: string, changes: object, status = 'completed') =>
+      row('event_msg', { type: 'patch_apply_end', call_id, turn_id: 'my-turn', success: status === 'completed', changes, status });
+    const found = (...rows: string[]) => scan([turn('my-turn'), user('Make a page'), ...rows]).writes.map(write => [write.path, write.toolUseId]);
+
+    it('finds the files of a patch made from code mode, where only the exec call is written down', () => {
+      expect(found(
+        call('code', 'exec'),
+        item('exec-1', { '/work/page.html': added, '/work/map.svg': updated }),
+        item('exec-2', { '/work/draft.html': { ...updated, move_path: '/work/final.html' }, '/work/old.csv': { type: 'delete', content: '' } }),
+        result('code', 'Script completed'),
+      )).toEqual([['/work/page.html', 'exec-1'], ['/work/map.svg', 'exec-1'], ['/work/final.html', 'exec-2']]);
+    });
+
+    it('finds the files when the text result starts with the exit code', () => {
+      expect(found(call('patch'), end('patch', { '/work/docs/page.html': added }),
+        result('patch', 'Exit code: 0\nWall time: 0 seconds\nOutput:\nSuccess. Updated the following files:\nA page.html\n')))
+        .toEqual([['/work/docs/page.html', 'patch']]);
+    });
+
+    it('takes the full path when the text result names the same file by a relative one', () => {
+      expect(found(call('patch'), end('patch', { '/work/docs/page.html': added }), result('patch', 'Success. Updated the following files:\nA page.html')))
+        .toEqual([['/work/docs/page.html', 'patch']]);
+    });
+
+    it('leaves out patches that failed or were declined, other turns and private ones', () => {
+      const page = { '/work/page.html': added };
+      expect(found(item('1', page, 'failed'), item('2', page, 'declined'), end('3', page, 'failed'), end('4', page, 'declined'))).toEqual([]);
+      const old = [turn('old'), user('Older work'), item('1', page, 'completed', 'old')];
+      expect(scan([...old, turn('my-turn'), user('Make a page')]).writes).toEqual([]);
+      expect(scan([turn('my-turn'), user('<private>Make a page</private>'), item('1', page)])).toMatchObject({ privateTurn: true, writes: [] });
+    });
+  });
   it('never attributes an ambiguous completion to a newer prompt or task', () => {
     const completed = (turn_id?: string, file = 'stale') => row('event_msg', {
       type: 'task_complete', turn_id, last_agent_message: `[Download](/tmp/${file}.pdf)`,
@@ -83,6 +120,30 @@ describe('Codex native Stop deliverables', () => {
     expect(scan([turn('my-turn'), user('public'), row('event_msg', { type: 'user_message', message: privatePrompt }), link]).writes).toEqual([]);
     expect(scan([turn('my-turn'), user('build'), call('patch'), row('event_msg', { type: 'user_message', message: 'build' }),
       result('patch', 'Success. Updated the following files:\nA report.pdf')]).writes).toHaveLength(1);
+  });
+  it('keeps the files of the whole turn when a message is sent while Codex works', () => {
+    const patched = (id: string, file: string) => [call(id), result(id, `Success. Updated the following files:\nA ${file}`)];
+    const paths = (rows: string[]) => scan(rows).writes.map(write => write.path);
+    const end = row('event_msg', { type: 'task_complete', turn_id: 'my-turn', last_agent_message: '[Map](/tmp/map.pdf)' });
+    const earlier = [turn('old'), user('Older work'), ...patched('0', 'old.html')];
+    expect(paths([...earlier, turn('my-turn'), user('Make a page'), ...patched('1', 'page.html'), user('And a chart'), ...patched('2', 'chart.svg'), end]))
+      .toEqual(['page.html', 'chart.svg', '/tmp/map.pdf']);
+  });
+  it('starts a new turn at the next message once an answered turn has no task events', () => {
+    const patched = (id: string, file: string) => [call(id), result(id, `Success. Updated the following files:\nA ${file}`)];
+    const context = (id: string) => row('turn_context', { turn_id: id });
+    const answered = row('response_item', { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Done' }] });
+    const next = [user('Make a chart'), context('next'), ...patched('2', 'chart.svg')];
+    expect(scan([context('old'), user('Make a page'), ...patched('1', 'page.html'), answered, ...next], 'next').writes.map(write => write.path)).toEqual(['chart.svg']);
+  });
+  it('leaves out what a private message asked for and the files made before it, which it can have changed', () => {
+    const patched = (id: string, file: string) => [call(id), result(id, `Success. Updated the following files:\nA ${file}`)];
+    const secret = [user('<private>Make letters</private>'), ...patched('private', 'letters.html')];
+    const page = [user('Make a page'), ...patched('1', 'page.html')];
+    const chart = [user('Make a chart'), ...patched('2', 'chart.svg')];
+    expect(scan([turn('my-turn'), ...secret, ...chart]).writes.map(write => write.path)).toEqual(['chart.svg']);
+    expect(scan([turn('my-turn'), ...page, ...secret, ...chart]).writes.map(write => write.path)).toEqual(['chart.svg']);
+    expect(scan([turn('my-turn'), ...page, ...secret])).toMatchObject({ privateTurn: true, writes: [] });
   });
   it('uses the paired Stop final answer when the native message has not been flushed yet', () => {
     const options = { codexTurnId:'my-turn', codexFinalAnswer:{text:'[Deck](/tmp/new.pdf)', at:99} };

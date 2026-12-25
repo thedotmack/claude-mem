@@ -596,6 +596,47 @@ describe('semantic memory pagination', () => {
     });
   }
 
+  it('pages the default text search across kinds past the relevance voting window', async () => {
+    const count = 104;
+    const { manager } = fixture({ count });
+    for (const kind of DOC_KINDS) {
+      for (let id = 1; id <= count; id++) insertTestVectors(store.db, kind, id, Float32Array.of(1, 0));
+    }
+    await withSearchRoute(manager(sqliteVectorSearch(store.db)), async url => {
+      const ids: string[] = [];
+      for (let offset = 0; offset < 3 * count; offset += 20) {
+        const page = await fetchTextPage(url, { query: 'Authentication', offset: String(offset) });
+        const pageIds = textRowIds(page);
+        expect(pageIds).toHaveLength(Math.min(20, 3 * count - offset));
+        ids.push(...pageIds);
+      }
+      // Formatting groups each page by day and file, so compare membership with multiplicity.
+      const expected = Array.from({ length: count }, (_, i) => [String(i + 1), `S${i + 1}`, `P${i + 1}`]).flat();
+      expect(ids.sort()).toEqual(expected.sort());
+    });
+  });
+
+  for (const mode of ['ranked', 'empty', 'unavailable'] as const) {
+    it(`applies the text offset once across kinds in relevance order (${mode})`, async () => {
+      const { manager, vectors } = fixture();
+      if (mode === 'empty') vectors.searchByMeaning = async () => [];
+      if (mode === 'unavailable') vectors.searchByMeaning = async () => {
+        throw new MeaningSearchUnavailableError('Controlled vector outage');
+      };
+      const search = manager();
+      const args = { query: 'Authentication', project: 'auth-service', orderBy: 'relevance', limit: 5 };
+      const telemetry: SearchTelemetryEnvelope = {};
+      const page = await search.search({ ...args, offset: 20 }, telemetry);
+      expect(page.content[0].text).toContain('Found 4 result(s) matching "Authentication" (0 obs, 0 sessions, 4 prompts)');
+      expect(textRowIds(page.content[0].text)).toHaveLength(4);
+      expect(telemetry.result_count).toBe(4);
+      expect(telemetry.fallback_reason).toBe(mode === 'empty' ? 'vector_zero_results' : mode === 'unavailable' ? 'vector_unavailable' : 'none');
+      const exhausted = await search.search({ ...args, offset: 25 }, telemetry);
+      expect(exhausted.content[0].text).toContain('No results found');
+      expect(telemetry.result_count).toBe(0);
+    });
+  }
+
   for (const vector of ['flapping', 'zero vectors'] as const) {
     it(`preserves per-kind text pages with search by meaning on (${vector})`, async () => {
       const { vectors, manager } = fixture({ count: 24 });

@@ -1,0 +1,71 @@
+---
+title: OutSystems Agent Workbench
+description: Save a project note and recall it through the Claude-Mem Server Runtime
+---
+
+This example maps two OutSystems server actions to the existing Claude-Mem
+[Server Runtime](/hosted-server). An explicit action saves a synthetic release
+checklist. An imported MCP action reads the exact observation by ID. The flow
+does not install capture hooks or send historical events for inference.
+
+You need an OutSystems Developer Cloud environment with Agent Workbench and
+access to an authenticated Claude-Mem Server Runtime over HTTPS. The
+[ODC MCP guide](https://success.outsystems.com/documentation/outsystems_developer_cloud/enterprise_context_in_odc/tools_and_connectors/use_mcp_servers/)
+describes importing tools as server actions. This walkthrough has not yet been
+run from a live ODC tenant.
+
+## Configure the connections
+
+Create a test project on your Claude-Mem server. Use project-scoped credentials
+with `memories:read` for the MCP connection and `memories:write` for the explicit
+save action. Store the credentials in the ODC connections and pass them as
+`Authorization: Bearer <key>`. Bind the server's project ID to application
+configuration rather than exposing it as a model-selected input.
+
+In ODC Portal create a Streamable HTTP MCP connection to
+`https://YOUR_SERVER/v1/mcp`. Import `get_observations` into the ODC app. You
+can also import `search` and `timeline` for recall when the observation ID is
+unknown. The local worker's loopback MCP endpoint is for clients on the same
+machine. This walkthrough uses the Server Runtime's authenticated endpoint.
+
+In ODC Studio consume `POST https://YOUR_SERVER/v1/memories` as a REST server
+action with an application-owned write credential. Import the successful
+response shape with `memory.id` and accept HTTP 201 for a new note or 200 for
+an existing note. Map `projectId` from the application configuration and pass
+the same `generationKey` for an explicit repeat of the same save.
+
+```json
+{
+  "projectId": "TEST_PROJECT_ID",
+  "kind": "manual",
+  "content": "OutSystems demo checklist: run smoke tests before publishing the release.",
+  "generationKey": "outsystems-demo-checklist-1"
+}
+```
+
+Choose a new generation key for a distinct note. The endpoint saves the note
+directly and creates no observer generation job. Server-side indexing follows
+the deployment's configuration. Treat a timeout as an unconfirmed write and
+show the failure to the caller. If the operator chooses to repeat the same
+save, preserve its original key.
+
+## Run the workflow
+
+1. Create a server action that calls the REST save with the sample body. Require
+   a successful response and a nonempty `memory.id` before continuing.
+2. Call the imported `get_observations` action with the configured `projectId`
+   and `ids` as a one-element Text List containing `memory.id`. In Agent
+   Workbench, this action can be used as a recall tool. Keep the write action
+   attached to the app's explicit Save operation.
+3. Verify that the returned text includes the saved checklist. Run the same
+   save again with the same generation key and verify it returns the same ID.
+4. Against a disposable test project, verify that the read key rejects another
+   project and that an invalid credential or unavailable endpoint surfaces an
+   error. Keep the model-facing action bound to the configured project after
+   this check.
+
+If the connection fails during tool discovery, check HTTPS reachability from
+ODC, the `/v1/mcp` path and the read key. If recall succeeds without returning
+the note, check the configured project and the returned save ID. To disconnect,
+remove the imported actions and ODC connections, and revoke the dedicated keys.
+The saved notes stay on the Claude-Mem server.

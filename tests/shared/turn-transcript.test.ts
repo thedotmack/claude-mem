@@ -21,6 +21,8 @@ const result = (id: string, content: unknown, is_error = false) =>
   claude('user', [{ type: 'tool_result', tool_use_id: id, content, is_error }]);
 const reply = claude('assistant', 'Done.');
 const write = (...rows: unknown[]) => writeFileSync(path, rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+// What VS Code puts in front of the typed prompt, as a block of its own.
+const openFile = { type: 'text', text: '<ide_opened_file>The user opened the file /app/a.ts in the IDE. This may or may not be related to the current task.</ide_opened_file>' };
 
 describe('Stop transcript source', () => {
   it('reads the full current turn in order, including intermediate text, an error and a large successful retry', () => {
@@ -77,8 +79,13 @@ describe('Stop transcript source', () => {
     expect(turn.events.map(e => e.text)).toEqual(['Run', '{"command":"make test"}', 'success', 'Done.']);
   });
 
+  it('reads the prompt as typed, without the file open in VS Code', () => {
+    write(claude('user', [openFile, { type: 'text', text: 'Run tests' }]), reply);
+    expect(readTurnTranscript(path, opts)?.events.map(e => e.text)).toEqual(['Run tests', 'Done.']);
+  });
+
   it('does not cross private turns, image-only prompts or session and reply mismatches', () => {
-    for (const prompt of ['<private>secret</private>', [{ type: 'image' }]]) {
+    for (const prompt of ['<private>secret</private>', [openFile, { type: 'text', text: '<private>secret</private>' }], [{ type: 'image' }]]) {
       write(claude('user', 'public'), reply, claude('user', prompt), reply);
       expect(readTurnTranscript(path, opts)).toBeUndefined();
     }
@@ -124,5 +131,20 @@ describe('Stop transcript source', () => {
       event('user_message', { message: '<private>private prompt</private>' }),
       event('task_complete', { turn_id: 'next', last_agent_message: 'Done.' }));
     expect(readTurnTranscript(path, { ...options, turnId: 'next' })).toBeUndefined();
+  });
+
+  it('reads a Codex turn from the last message sent while it was running', () => {
+    const event = (type: string, payload: object) => ({ type: 'event_msg', payload: { type, ...payload } });
+    const message = (role: string, text: string, phase?: string) => ({ type: 'response_item', payload: {
+      type: 'message', role, phase, content: [{ type: role === 'user' ? 'input_text' : 'output_text', text }],
+    } });
+    write({ type: 'session_meta', payload: { id: 'one' } }, event('task_started', { turn_id: 'now' }),
+      message('user', 'Build the page'), message('assistant', 'Building', 'commentary'),
+      message('user', 'Use blue'), message('assistant', 'Switching', 'commentary'), message('assistant', 'Done.', 'final_answer'),
+      event('task_complete', { turn_id: 'now', last_agent_message: 'Done.' }));
+    const turn = readTurnTranscript(path, { ...opts, platformSource: 'codex', turnId: 'now' });
+    // The prompt hook runs for each message, so the worker pairs the turn with the last one.
+    expect(turn?.events.map(e => [e.role, e.text])).toEqual([['user', 'Use blue'], ['assistant', 'Switching'], ['assistant', 'Done.']]);
+    expect(turn?.partial).toBe(false);
   });
 });

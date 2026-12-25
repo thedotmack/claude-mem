@@ -60,7 +60,6 @@ const legacyOptionErrors: Partial<Record<SettingKey, string>> = {
   CLAUDE_MEM_CONTEXT_FULL_FIELD: 'must be "narrative" or "facts"',
   CLAUDE_MEM_QUOTA_FALLBACK_AUTH_METHOD: 'must be "subscription", "api-key", or empty (off, the default)',
   CLAUDE_MEM_OPENAI_COMPAT_REASONING: 'must be "off" (default) or "on"',
-  CLAUDE_MEM_WORK_VIEW_COPY_PROVIDER: 'must be empty (follow the primary provider), "openrouter", "openai-compatible", or "off"',
 };
 
 function selectValueAllowed(key: SettingKey, value: unknown, options: readonly { value: string }[]): boolean {
@@ -93,8 +92,9 @@ function validateField(key: SettingKey, value: unknown): Rejection | undefined {
       if (field.allowCustom ? typeof value === 'string' : selectValueAllowed(key, value, field.options)) return;
       const options = field.options.filter(option => option.value).map(option => option.value).join(', ');
       const prefix = key === 'CLAUDE_MEM_CODEX_REASONING_EFFORT' ? "must be empty (Codex's default) or one of:"
-        : key === 'CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER' ? 'must be empty (default) or one of:'
-        : key === 'CLAUDE_MEM_OPENROUTER_REASONING_EFFORT' || key === 'CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT' ? 'must be empty or one of:'
+        : key === 'CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER' || key === 'CLAUDE_MEM_WORK_VIEW_COPY_PROVIDER' ? 'must be empty (default) or one of:'
+        : key === 'CLAUDE_MEM_OPENROUTER_REASONING_EFFORT' || key === 'CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT'
+          || key === 'CLAUDE_MEM_OBSERVER_EFFORT' || key === 'CLAUDE_MEM_WORK_VIEW_CLAUDE_EFFORT' ? 'must be empty or one of:'
         : 'must be one of:';
       return refuse(key, 'option', `${key} ${legacyOptionErrors[key] ?? `${prefix} ${options}`}`, { options });
     }

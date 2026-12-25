@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { closeSync, existsSync, fstatSync, openSync, readSync } from 'fs';
-import { stripSystemReminderBlocks } from '../utils/tag-stripping.js';
+import { stripEditorContext, stripSystemReminderBlocks } from '../utils/tag-stripping.js';
 
 /**
  * Extraction of `advisor` tool calls from a Claude Code transcript.
@@ -184,7 +184,7 @@ export function extractAdvisorCallsFromJsonl(
       const hasMedia = Array.isArray(msgContent) && msgContent.some(block =>
         block && typeof block === 'object' && (block.type === 'image' || block.type === 'document'));
       if (text || hasMedia) {
-        lastUserMessage = text || null;
+        lastUserMessage = stripEditorContext(text) || null;
         lastUserLine = i + 1;
       }
       continue;

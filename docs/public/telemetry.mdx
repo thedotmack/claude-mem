@@ -63,7 +63,7 @@ Every event property passes through a strict whitelist scrubber — any key not 
 | `runtime_version` | `1.2.0` | Runtime version string |
 | `node_version` | `22.14.0` | Node.js version string |
 | `duration_ms` | `1843` | How long an operation took |
-| `outcome` | `ok` | Coarse result — a closed enum: ok / error / partial / invalid_output / aborted |
+| `outcome` | `ok` | Coarse result — a closed enum: ok / error / partial / invalid_output / aborted. On `top_of_mind_asked`: answered / no_match / timed_out / cancelled / error / skipped_budget |
 | `error_category` | `provider_error` | Coarse error bucket — never an error message |
 | `locale` | `en-US` | Language tag |
 | `is_ci` | `false` | Whether running in CI |
@@ -135,6 +135,8 @@ Every event property passes through a strict whitelist scrubber — any key not 
 | `threshold_tripped` | `true` | Whether the consecutive-failure count reached the fail-loud threshold |
 | `worker_failure_reason` | `port_occupied_unknown` | Optional observation at the failure threshold. Values are `port_occupied_unknown`, `port_unbindable`, `worker_ownership_unverified`, `recovery_budget_exhausted`, `worker_not_ready` and `worker_spawn_failed`. An unknown listener can be a worker or another program. No port, command, PID or error message is sent. |
 | `pre_latch_state` | `false` | Whether a claude-mem version older than the fail-loud latch (before 13.24.18) wrote the counter last. When `true`, `consecutive_failures` can include failures from that older version |
+| `shown_count` | `5` | On `top_of_mind_asked`: the day's total top-of-mind lines shown for that outcome (each prompt shows 0–3); `shown_count` ÷ `count` is the average per prompt — a count only, never the lines |
+| `wait_under_1s`, `wait_1_to_2s`, `wait_2_to_3s`, `wait_3_to_5s`, `wait_5_to_10s`, `wait_10s_plus` | `0`, `0`, `1`, `0`, `0`, `0` | On `top_of_mind_asked`: which band the question's wait fell in. Each event sets one band to `1`, so the daily sum is how many prompts waited that long |
 | `skill_id` | `mem-search` | Which bundled skill was invoked — a closed enum of `plugin/skills/` directory names, or `other`. Third-party skill names are never sent. |
 | `skill_source` | `first_party` | `first_party` (a shipped `plugin/skills/` skill) or `third_party` (collapsed to `skill_id: other`) |
 | `skill_trigger` | `tool` | How the skill was invoked: `tool` (host Skill tool) or `prompt` (typed `/skill` at session-init). Never the prompt body. |
@@ -211,6 +213,7 @@ One value is derived server-side rather than sent by the client: PostHog resolve
 | `cli_command` | A person ran a `claude-mem` command that did not already have its own event. Not sent for install, update, uninstall, `hook`, `start`, `telemetry`, help, or version | `feature` (the command name: doctor, search, backup, imessage, …) |
 | `mcp_tool_used` | An agent called an MCP tool. Summed per tool per day | `feature` (the tool name, or `other`), `outcome`, `duration_ms` |
 | `feature_used` | A worker route that is a feature of its own ran (settings, memory save, timeline, team search, My Work edits, and the rest of the coverage table). Summed per feature per day. Capture, search, corpus, setup, and work-state routes are not included; they already have events | `feature`, `outcome`, `duration_ms` |
+| `top_of_mind_asked` | The prompt hook asked whether anything in top of mind fits a new prompt. Summed per outcome per day. Not sent when top of mind is off, the list is empty, or the prompt is empty, and not for an agent's own `top_of_mind` tool call | `outcome` (answered / no_match / timed_out / cancelled / error / skipped_budget), `duration_ms` (the day's total wait for that outcome; ÷ `count` for the average), `shown_count` (the day's total lines shown), the `wait_*` band counts. Never the prompt, the rules or tools, their ids, the project, or the session |
 | `error_occurred` | The worker returns an HTTP 5xx | `error_category` |
 | `$exception` | A real error is captured for [error tracking](#error-tracking) — consent-gated and independently kill-switchable | Redacted `error_type` / `error_message` / `error_stack`, `occurrence_count`, plus whitelisted context. See [Error tracking](#error-tracking) for exactly what is kept vs. redacted |
 
@@ -334,6 +337,7 @@ A few things worth knowing:
 | Corpus names, descriptions, questions, or answers | `corpus_used` sends the action, size, and filter shape |
 | Contact names, phone numbers, chat ids, or message text | Messages events send counts, a source, and a closed setting name |
 | MCP tool arguments | `mcp_tool_used` sends the tool's own name, the outcome, and how long it took |
+| Top-of-mind rules, tools, item ids, or the prompt they were checked against | `top_of_mind_asked` sends how the question ended, how long it took, and how many lines were shown |
 
 **One honest exception: error messages.** Since the addition of [error tracking](#error-tracking), redacted error **messages and stack traces** ARE collected (as `$exception` events) — that is a deliberate change from the previous coarse-category-only posture, and it is consent-gated with its own [kill-switch](#how-to-opt-out-four-ways). Raw paths, prompts, project names, source code, and model output are still **never** collected — they are stripped from the error text before it leaves your machine.
 
@@ -439,7 +443,7 @@ Do not add it to the route event.
 | Hook | Before | Now |
 |---|---|---|
 | SessionStart `context` | `context_injected_rollup` | unchanged |
-| UserPromptSubmit `session-init` | `observer_turn_rollup` once the session is compressed; `skill_invoked` for a typed skill | unchanged |
+| UserPromptSubmit `session-init` | `observer_turn_rollup` once the session is compressed; `skill_invoked` for a typed skill | also `top_of_mind_asked` (from the worker's `POST /api/top-of-mind/ask`) when the top-of-mind question is asked |
 | PostToolUse and PostToolUseFailure `observation` | `observer_turn_rollup` | unchanged |
 | Stop `summarize`, SessionEnd `session-end` | `observer_turn_rollup` at session end | unchanged |
 | PreToolUse `file-context`, file edit, user message, subagent hooks | no success event; a hard failure is `hook_failed` when the handler is one of context, session-init, observation, summarize, session-end, file-context | unchanged |

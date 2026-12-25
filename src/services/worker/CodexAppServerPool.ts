@@ -68,8 +68,10 @@ export class CodexAppServerPool {
         return job.run(client, signal);
       }).catch(job.reject).finally(() => {
         this.active.delete(work);
-        this.idle.push(client);
-        this.drain();
+        if (!this.closed) {
+          this.idle.push(client);
+          this.drain();
+        }
       });
       this.active.add(work);
     }
@@ -86,10 +88,26 @@ export class CodexAppServerPool {
    * written new tokens while the running app-server still holds the old ones.
    */
   async recycleIdle(): Promise<void> {
-    const toRecycle = [...this.idle];
-    if (toRecycle.length === 0) return;
+    if (this.closed || this.idle.length === 0) return;
+    const toRecycle = this.idle.splice(0);
     logger.debug('SDK', 'Recycling idle app-server clients for credential refresh', { count: toRecycle.length });
-    await Promise.allSettled(toRecycle.map(client => client.recycle()));
+    await Promise.allSettled(toRecycle.map((client) => {
+      let recyclePromise: Promise<void>;
+      try {
+        recyclePromise = Promise.resolve(client.recycle());
+      } catch (error) {
+        recyclePromise = Promise.reject(error);
+      }
+      const work = recyclePromise.catch(() => {}).finally(() => {
+        this.active.delete(work);
+        if (!this.closed) {
+          this.idle.push(client);
+          this.drain();
+        }
+      });
+      this.active.add(work);
+      return work;
+    }));
   }
 
   close(): Promise<void> {

@@ -149,6 +149,53 @@ export function corpusUsageProperties(input: CorpusUsageInput): Record<string, s
   return props;
 }
 
+/**
+ * How one per-prompt top-of-mind question ended, as the worker's ask route
+ * decides it (TopOfMindRoutes.ts). A closed list:
+ * - answered: matches were shown
+ * - no_match: the model answered and nothing fit
+ * - timed_out: the prompt's budget ran out before an answer
+ * - cancelled: the prompt hook stopped waiting before the budget ran out
+ * - error: the provider failed, is held, has no one-shot path, or the answer was not the JSON asked for
+ * - skipped_budget: the hook's budget left nothing after the reply margin, so no model was asked
+ */
+export const TOP_OF_MIND_ASK_OUTCOMES = ['answered', 'no_match', 'timed_out', 'cancelled', 'error', 'skipped_budget'] as const;
+export type TopOfMindAskOutcome = (typeof TOP_OF_MIND_ASK_OUTCOMES)[number];
+
+/**
+ * Wait bands, upper bound exclusive. Every event carries all of them (one is 1,
+ * the rest 0), so the daily sum is a count per band and the spread of the wait
+ * survives the rollup, not only its average.
+ */
+const TOP_OF_MIND_WAIT_BANDS: ReadonlyArray<readonly [number, string]> = [
+  [1_000, 'wait_under_1s'],
+  [2_000, 'wait_1_to_2s'],
+  [3_000, 'wait_2_to_3s'],
+  [5_000, 'wait_3_to_5s'],
+  [10_000, 'wait_5_to_10s'],
+  [Number.POSITIVE_INFINITY, 'wait_10s_plus'],
+];
+export const TOP_OF_MIND_WAIT_BAND_KEYS: readonly string[] = TOP_OF_MIND_WAIT_BANDS.map(([, key]) => key);
+
+/**
+ * Properties for one `top_of_mind_asked` event: the outcome, how long the
+ * question took, and how many lines were shown. The prompt, the rules and
+ * tools, their ids, the project and the session are not parameters here, so
+ * they cannot be sent.
+ */
+export function topOfMindAskProperties(
+  outcome: TopOfMindAskOutcome,
+  durationMs: number,
+  shownCount = 0,
+): Record<string, string | number> {
+  const duration = Math.max(0, Math.round(finite(durationMs) ? durationMs : 0));
+  const shown = finite(shownCount) ? Math.min(3, Math.max(0, Math.round(shownCount))) : 0;
+  const props: Record<string, string | number> = { outcome, duration_ms: duration, shown_count: shown };
+  const band = TOP_OF_MIND_WAIT_BANDS.find(([below]) => duration < below)![1];
+  for (const key of TOP_OF_MIND_WAIT_BAND_KEYS) props[key] = key === band ? 1 : 0;
+  return props;
+}
+
 /** MCP tools the server advertises. Anything else collapses to `other`. */
 export const MCP_TOOL_FEATURES = [
   'work_state_write', 'dumb_search', 'save_memory', 'important_workflow', 'search', 'timeline',
@@ -225,7 +272,8 @@ export function workerFeature(method: string, path: string): string | null {
   if (verb === 'POST' && route === '/api/memory/ingest') return 'memory_ingest';
   if (verb === 'POST' && route === '/api/import') return 'memory_import';
   if (verb === 'POST' && route === '/api/backup/run') return 'backup';
-  if (verb === 'POST' && route === '/api/repo-index/decisions') return 'repo_index_decision';
+  if (verb === 'POST' && (route === '/api/repo-index/decisions' || route === '/api/repo-index/pin-observation')) return 'repo_index_decision';
+  if (verb === 'POST' && (route === '/api/repo-index/enroll' || route === '/api/repo-index/unenroll')) return 'repo_index_manage';
   if (verb === 'POST' && route === '/api/repo-index/preview') return 'repo_index_preview';
   if (verb === 'POST' && route === '/api/dedup/scan') return 'dedup_scan';
   if (verb === 'POST' && /^\/api\/dedup\/candidates\/[^/]+\/resolve$/.test(route)) return 'dedup_resolve';

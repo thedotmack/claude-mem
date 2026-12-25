@@ -7,6 +7,7 @@
  * ./v2.ts); the entry module serves both.
  */
 
+import { nativeSearchDescription } from "../../shared/search-first.js";
 import { z } from "zod";
 import { createCore, type ClaudeMemCore, type CoreContext } from "./core.js";
 import { CONTEXT_TAG_CLOSE, CONTEXT_TAG_OPEN } from "../../utils/context-injection.js";
@@ -250,7 +251,7 @@ export function createV1Hooks(ctx: OpenCodePluginContextV1) {
     tool: {
       claude_mem_search: {
         description:
-          "Smart search (default), step 1: get a memory index. Review claude_mem_timeline, then fetch only selected IDs with claude_mem_get_observations.",
+          nativeSearchDescription("claude_mem_"),
         args: {
           query: z.string().describe("Search query for memory observations"),
         },

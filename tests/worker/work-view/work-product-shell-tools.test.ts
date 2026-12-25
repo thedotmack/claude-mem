@@ -111,3 +111,95 @@ test('PowerShell pull request titles keep their quotes', () => {
   expect(recorded([{ toolName: 'Bash', input: { command: 'gh pr create --title "Keep the \\"remember me\\" box" --body x' }, response: { stdout: OPENED, stderr: '' } }])[0]?.title)
     .toBe('Keep the "remember me" box');
 });
+
+test('commits, pushes and pull requests count inside then/else/do and behind time or timeout', () => {
+  const products = (command: string, stdout: string) => productsFromToolUse({
+    id: 1, tool_name: 'Bash', tool_input: JSON.stringify({ command }), tool_response: JSON.stringify({ stdout, stderr: '' }), created_at_epoch: 1,
+  });
+  const committed = '[main abc1234] fix login\n 1 file changed';
+  for (const command of [
+    'if ! git diff --cached --quiet; then git commit -m "fix login"; fi',
+    'if git diff --cached --quiet; then echo clean; else git commit -m "fix login"; fi',
+    'for d in a b; do git -C "$d" commit -m "fix login"; done',
+    'if test -f ready\nthen git commit -m "fix login"\nfi',
+    'timeout 60 git commit -m "fix login"',
+    'git add . && HUSKY=0 timeout -k 5 2m git commit -m "fix login"',
+    'time git commit -m "fix login"',
+  ]) expect(products(command, committed).map(({ kind, sha }) => [kind, sha])).toEqual([['commit', 'abc1234']]);
+  expect(products('timeout 120 git push origin fix/login', 'To github.com:o/r.git\n * [new branch]      fix/login -> fix/login').map(({ kind, branch }) => [kind, branch]))
+    .toEqual([['branch', 'fix/login']]);
+  expect(products('timeout 60 gh pr create --title "Fix login"', 'https://github.com/o/r/pull/9').map(({ title }) => title)).toEqual(['Fix login']);
+  // A long run of options is read in linear time.
+  const startedAt = performance.now();
+  expect(products(`timeout${' -k'.repeat(5_000)} x`, committed)).toEqual([]);
+  expect(performance.now() - startedAt).toBeLessThan(1_000);
+  // Words that only mention git still made nothing.
+  for (const command of ['echo then git commit', 'grep -rn "timeout 60 git commit" docs']) expect(products(command, committed)).toEqual([]);
+});
+
+test('a push inside a shell block that printed nothing is not credited', () => {
+  const pushed = (command: string) => productsFromToolUse({
+    id: 1, tool_name: 'Bash', tool_input: JSON.stringify({ command }), tool_response: JSON.stringify({ stdout: '', stderr: '' }), created_at_epoch: 1,
+  }).map(({ branch }) => branch);
+  expect(pushed('if test -f ready; then git push -q origin fix/login; fi')).toEqual([]);
+  expect(pushed('if test -f ready\nthen\n  git push -q origin fix/login\nfi')).toEqual([]);
+  expect(pushed('for r in a b; do git push -q origin fix/login; done')).toEqual([]);
+  expect(pushed('if test -f ready\nthen git push -q origin fix/login\nfi')).toEqual([]);
+  expect(pushed('if test -f a; then echo a; elif test -f b; then git push -q origin fix/login; fi')).toEqual([]);
+  expect(pushed('if test -f ready; then echo ok; fi; git push -q origin fix/login')).toEqual(['fix/login']);
+  expect(pushed('if test -f a; then echo a; elif test -f b; then echo b; fi; git push -q origin fix/login')).toEqual(['fix/login']);
+  expect(pushed('if false; \\\nthen git push -q origin fix/login; fi')).toEqual([]);
+  expect(pushed("# Push once; do not retry, it's slow\ngit push -q origin fix/login")).toEqual(['fix/login']);
+  expect(pushed("git commit -qF - <<'EOF'\nfix login\n\ndo not cache what isn't ours\nEOF\ngit push -q origin fix/login")).toEqual(['fix/login']);
+  // A line of a commit message is not a shell keyword.
+  expect(pushed('git commit -qm "fix login\n\ndo not cache the token" && git push -q origin fix/login')).toEqual(['fix/login']);
+});
+
+test('a push that is only written down is not credited', () => {
+  const pushed = (command: string, stdout = '') => productsFromToolUse({
+    id: 1, tool_name: 'Bash', tool_input: JSON.stringify({ command }), tool_response: JSON.stringify({ stdout, stderr: '' }), created_at_epoch: 1,
+  }).filter(({ kind }) => kind === 'branch').map(({ branch }) => branch);
+  for (const command of [
+    'echo "run: npm test && git push origin fix/login" >> NOTES.md',
+    "printf '%s\\n' 'example; timeout 60 git push origin fix/login'",
+    "cat > deploy.sh <<'EOF'\n#!/bin/sh\ngit push origin fix/login\nEOF",
+    'git commit -qm "docs: how to release\n\ngit push origin fix/login"',
+    "git commit -qm \"$(cat <<'EOF'\ndocs: how to release\n\ngit push origin fix/login\nEOF\n)\"",
+    'npm test # then; git push origin fix/login',
+  ]) expect(pushed(command)).toEqual([]);
+  // Text handed to a shell, and a substitution, do run.
+  for (const command of [
+    'bash -lc "cd app && git push -q origin fix/login"',
+    "ssh build 'cd app && git push -q origin fix/login'",
+    "bash <<'EOF'\ncd app\ngit push -q origin fix/login\nEOF",
+    'result="$(cd app && git push -q origin fix/login 2>&1)"',
+    "cat > notes.md <<'EOF' && git push -q origin fix/login\nnotes\nEOF",
+    "cat > notes.md <<'EOF'\nnotes\nEOF\ngit push -q origin fix/login",
+  ]) expect(pushed(command)).toEqual(['fix/login']);
+  // Git's own output still proves a push, whatever ran the text.
+  expect(pushed('docker exec app run "cd app; git push origin fix/login"', PUSHED)).toEqual(['fix/login']);
+});
+
+test('written text follows the command that receives it', () => {
+  const pushed = (command: string) => productsFromToolUse({
+    id: 1, tool_name: 'Bash', tool_input: JSON.stringify({ command }), tool_response: JSON.stringify({ stdout: '', stderr: '' }), created_at_epoch: 1,
+  }).filter(({ kind }) => kind === 'branch').map(({ branch }) => branch);
+  // A shell name that echo only prints, and an escaped substitution, are text.
+  expect(pushed('echo bash "npm test && git push origin fix/login" >> NOTES.md')).toEqual([]);
+  expect(pushed('echo "run \\$(git push origin fix/login)" >> NOTES.md')).toEqual([]);
+  // Nested substitutions and an unquoted heredoc's substitutions run.
+  expect(pushed('result="$(cd $(git rev-parse --show-toplevel) && git push -q origin fix/login 2>&1)"')).toEqual(['fix/login']);
+  expect(pushed('cat > NOTES.md <<EOF\n$(git push -q origin fix/login)\nEOF')).toEqual(['fix/login']);
+  expect(pushed("cat > NOTES.md <<'EOF'\n$(git push -q origin fix/login)\nEOF")).toEqual([]);
+  // The rest of a heredoc's first line is shell, so its `fi` closes the block.
+  expect(pushed('if true; then cat > notes.md <<EOF; fi\nnotes\nEOF\ngit push -q origin fix/login')).toEqual(['fix/login']);
+  expect(pushed('cat > notes.md <<EOF; echo "git push origin fix/login"\nnotes\nEOF')).toEqual([]);
+});
+
+test('a pull request title is not read from a variable set for the command', () => {
+  const [product] = productsFromToolUse({
+    id: 1, tool_name: 'Bash', tool_input: JSON.stringify({ command: `PR_BODY='Explain --title parsing' gh pr create --title "Fix login"` }),
+    tool_response: JSON.stringify({ stdout: 'https://github.com/o/r/pull/9', stderr: '' }), created_at_epoch: 1,
+  });
+  expect(product.title).toBe('Fix login');
+});

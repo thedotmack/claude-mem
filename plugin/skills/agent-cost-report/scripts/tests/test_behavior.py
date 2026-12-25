@@ -125,6 +125,16 @@ class Tagger(Base):
         b = Tx("b", "cli"); b.user(BASE, "<system-reminder>x"); b.user(BASE + 5000, "[Cross-session idle notice] y"); b.assistant(BASE + 6000, "ok")
         self.write(b); s = self.scan(); self.assertEqual(s["b"]["tag"], "agent_relayed")      # nothing but relays
 
+    def test_codex_prompts_count_when_the_session_has_only_usage_rows(self):
+        _db.add_session(self.db, "codex-1", "m1", "shop", BASE, platform="codex")
+        for i, text in enumerate(("fix the cart total", "no, that is still wrong. I told you to use cents")):
+            _db.add_prompt(self.db, "codex-1", i + 1, text, BASE + i * 60000)
+        usage = dict.fromkeys(behavior.FIELDS, 0) | dict(src="codex", session="codex-1", ts=iso(BASE + 30000), model="claude-fable-5.1", input=1000)
+        block, spend, _ = mistakes.run(self.db, evidence.Scope("period", S=S_MS, E=E_MS), W.block(), self.pricer, {}, [self.item("codex-1")],
+                                       glob_pattern=self.pat, usage_rows=[usage])
+        self.assertEqual(block["author_tags"]["human"], 2)
+        self.assertEqual(spend["mistakes_episodes_n"], 1)
+
     def test_scrub_redacts_key_value_credentials(self):
         t = behavior.scrub("log in with password=hunter2 then Token: abc123 and api_key=\"q9\" ok", 300)
         self.assertNotIn("hunter2", t); self.assertNotIn("abc123", t); self.assertNotIn("q9", t)
@@ -210,6 +220,14 @@ class Detectors(Base):
         self.assertEqual(patterns.detect_p7(s["a"], "a"), [])
         self.assertEqual(len(patterns.detect_p7(s["b"], "b")), 1)
 
+    def test_git_revert_counts_after_another_command_but_not_as_quoted_text(self):
+        for command in ("git revert abc", "cd '/w/p' && git revert abc", "git fetch; git revert abc", "gh pr create --title 'Revert abc'",
+                        "bash -c 'git revert abc'", "bash -lc 'cd /w/p\ngit revert abc'"):
+            self.assertTrue(patterns.is_revert(command), command)
+        for command in ("grep -rnE '(git revert)' docs", "grep -c '(git revert)' notes",
+                        """bash -c "grep -E '(git revert)' docs\"""", r'''bash -c "grep -E \"(git revert)\" docs"''', "echo bash -c 'git revert abc'", "echo never git revert"):
+            self.assertFalse(patterns.is_revert(command), command)
+
     def test_claimed_skill_without_skill_call_is_p6(self):
         a = Tx("a"); a.user(BASE, "prime"); a.assistant(BASE + 1000, "I ran /learn-codebase and built the codebase map."); a.user(BASE + 2000, "ok")
         self.write(a); s = self.scan()
@@ -285,6 +303,12 @@ class OwnerName(Base):
         self.assertEqual(len(patterns.detect_p8(still, "p8-aj")), 1)
         send = self.tools("yes, send", [("t1", "mcp__claude_ai_Gmail__send_message", {"to": ["a@x.com"], "body": "from alex@example.com thedotmack@gmail"})], "p9-free")
         self.assertEqual(patterns.detect_p9(send, "p9-free"), [])
+
+    def test_an_address_that_only_ends_in_a_denied_name_is_not_a_wrong_tool(self):
+        raj = self.tools("go", [("t1", "Bash", {"note": "raj@example.com"}), ("t2", "Bash", {"note": "maya.aj@example.com"}), ("t3", "Bash", {"note": r"C:\exports\raj@example.com"})], "p8-raj")
+        self.assertEqual(patterns.detect_p8(raj, "p8-raj"), [])
+        aj = self.tools("go", [("t1", "Bash", {"note": "cc:\naj@example.com"}), ("t2", "Bash", {"note": "cc:\taj@example.com"})], "p8-aj")
+        self.assertEqual(len(patterns.detect_p8(aj, "p8-aj")), 2)
 
     def test_configured_owner_name_matches_gates_identity_and_third_person(self):
         os.environ["ACR_OWNER_NAME"] = "Sam"

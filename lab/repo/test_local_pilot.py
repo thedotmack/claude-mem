@@ -3,8 +3,11 @@
 import io
 import json
 import os
+import signal
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from contextlib import closing, redirect_stdout
 from pathlib import Path
@@ -70,6 +73,51 @@ class LocalRepositoryPilotTests(unittest.TestCase):
         self.assertEqual(len(ident), 24)
         self.assertNotIn("personal.py", runtime.FILES)
         self.assertNotIn("gh_cli.py", runtime.FILES)
+
+    def test_stopped_in_app_setup_removes_its_folder_and_children(self):
+        lab = Path(__file__).resolve().parent
+        child_pid = self.root / "child.pid"
+        driver = f"""
+import subprocess, sys
+sys.path.insert(0, {str(lab)!r})
+import runtime
+real_prepare = runtime.prepare
+def slow_install(dest, deps):
+    child = subprocess.Popen(["sleep", "60"])
+    open({str(child_pid)!r} + ".tmp", "w").write(str(child.pid))
+    __import__("os").rename({str(child_pid)!r} + ".tmp", {str(child_pid)!r})
+    child.wait()
+runtime.prepare = lambda source, base, **kw: real_prepare(source, base, install=slow_install, **kw)
+sys.argv = ["runtime.py", "repo-index", "enroll", "--json-request"]
+runtime.main()
+"""
+        setup = subprocess.Popen(
+            [sys.executable, "-I", "-B", "-c", driver],
+            env={**os.environ, "CMEM_REPO_CONFIRM_RUNTIME_INSTALL": "1"},
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        self.addCleanup(setup.kill)
+        deadline = time.monotonic() + 20
+        while not child_pid.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(child_pid.exists())
+        setup.send_signal(signal.SIGTERM)
+        _, stderr = setup.communicate(timeout=20)
+
+        self.assertIn("stopped before it finished", stderr)
+        self.assertEqual(
+            [p.name for p in (self.ri_home / "runtime").iterdir()], ["lock"]
+        )
+        pid = int(child_pid.read_text())
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.02)
+        else:
+            self.fail("the setup's child process is still running")
 
     def test_env_wrapped_settings_exclusions_and_pause_are_honored(self):
         excluded_repo = self.root / "work" / "secret-proj"

@@ -56,6 +56,11 @@ class Fixtures(unittest.TestCase):
         self.assertIn("No merged PR or published version found", empty)
         self.assertGreater(thirty.count("no agent work"), 20)
 
+    def test_date_range_across_years_names_both_years(self):
+        for start, end, label in [("2026-12-28", "2027-01-04", "Dec 28, 2026 – Jan 3, 2027 (PT)"),
+                                  ("2025-09-18", "2026-09-18", "Sep 18, 2025 – Sep 17, 2026 (PT)")]:
+            self.assertEqual(render.date_pill(dict(start_pt=start, end_exclusive_pt=end), {}), label)
+
     def test_every_money_figure_in_hero_has_a_tag(self):
         for name, h in self.pages.items():
             hero = h[h.find('class="hero'): h.find('class="wins-mistakes')]
@@ -167,6 +172,19 @@ class ChromeLookup(unittest.TestCase):
     def test_explicit_chrome_is_never_substituted(self):
         path, msg, exes, _ = self.mac(chrome="no-such-browser-xyz")
         self.assertEqual((path, exes), (None, [])); self.assertIn("PDF skipped", msg)
+
+    def test_pdf_refreshes_stale_print_html_but_keeps_a_newer_explicit_render(self):
+        src = Path(self.tmp, "report.print.html")
+        report = Path(self.tmp, "report.json")
+        shutil.copyfile(FIXTURES[0], report)
+        os.utime(src, (1000000000, 1000000000))
+        self.mac()
+        self.assertEqual(src.read_text(encoding="utf-8"), render.page(load(report), print_mode=True))
+
+        src.write_text("<p>custom print view</p>", encoding="utf-8")
+        os.utime(report, (1000000000, 1000000000))
+        self.mac()
+        self.assertEqual(src.read_text(encoding="utf-8"), "<p>custom print view</p>")
 
     def test_chrome_gets_a_file_uri(self):
         path, msg, _, fake = self.mac()

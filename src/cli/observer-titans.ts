@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { paths } from '../shared/paths.js';
 import { SettingsDefaultsManager } from '../shared/SettingsDefaultsManager.js';
 import { loadDocument } from '../shared/settings-document.js';
+import { localApiTokenHeadersFor } from '../shared/local-api-token.js';
 import { formatHostForUrl, normalizeWorkerBaseUrl } from '../shared/worker-url.js';
 import { HARD_CAP_RECOVERY_MAX_PAID_SENDS } from '../services/sqlite/observer-coverage.js';
 import { backfillOptions, titansBackfillEnabled } from '../services/history-import/titans-backfill.js';
@@ -46,14 +47,29 @@ function endpoint(deps: ObserverCommandDeps) {
   if (!titansBackfillEnabled(settings)) {
     throw new CliError('TITANS backfill requires local worker mode with memory, transcript, archive and conversation capture enabled.');
   }
-  const base = deps.workerBaseUrl ?? `http://${formatHostForUrl(settings.CLAUDE_MEM_WORKER_HOST)}:${settings.CLAUDE_MEM_WORKER_PORT}`;
+  const localOrigin = `http://${formatHostForUrl(settings.CLAUDE_MEM_WORKER_HOST)}:${settings.CLAUDE_MEM_WORKER_PORT}`;
+  const base = deps.workerBaseUrl ?? localOrigin;
   const url = new URL(normalizeWorkerBaseUrl(base));
   // Match the recovery route's Host allowlist even when passed an explicit worker URL.
   if (!['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) || url.pathname !== '/') {
     throw new CliError('TITANS backfill requires a loopback worker.');
   }
   url.pathname = '/api/observer/backfill-titans';
-  return url;
+  const fileSettings = SettingsDefaultsManager.loadFromFile(path, false, { readOnly: true });
+  let normalizedLocalOrigin = localOrigin;
+  try {
+    normalizedLocalOrigin = new URL(localOrigin).origin;
+  } catch {
+    // Invalid configured host/port cannot match the validated loopback url.origin.
+  }
+  const authHeaders = localApiTokenHeadersFor({
+    token: fileSettings.CLAUDE_MEM_LOCAL_API_TOKEN,
+    workerOrigin: url.origin,
+    localOrigin: normalizedLocalOrigin,
+    configuredHost: settings.CLAUDE_MEM_WORKER_HOST,
+    remoteTokenHost: '',
+  });
+  return { url, authHeaders };
 }
 
 const event = z.union([
@@ -62,12 +78,12 @@ const event = z.union([
   z.object({ error: z.string() }).strict(),
 ]);
 
-async function stream(url: URL, body: string) {
+async function stream(url: URL, body: string, authHeaders: Record<string, string>) {
   // One direct connection. Never proxy, follow a redirect or retry a possible paid request.
   const response = await new Promise<IncomingMessage>((resolve, reject) => {
     const send = url.protocol === 'https:' ? httpsRequest : httpRequest;
     const req = send(url, { method: 'POST', agent: false, headers: {
-      'Content-Type': 'application/json', Accept: 'application/x-ndjson',
+      'Content-Type': 'application/json', Accept: 'application/x-ndjson', ...authHeaders,
     } }, resolve);
     req.once('error', reject);
     req.end(body);
@@ -100,7 +116,8 @@ export async function runObserverTitans(args: string[], deps: ObserverCommandDep
   if (args.includes('--help') || args.includes('-h')) { process.stdout.write(HELP + '\n'); return 0; }
   try {
     const input = options(args);
-    const result = await stream(endpoint(deps), JSON.stringify(input));
+    const { url, authHeaders } = endpoint(deps);
+    const result = await stream(url, JSON.stringify(input), authHeaders);
     process.stdout.write(JSON.stringify(result) + '\n');
     return result.failed || result.stopped ? 2 : 0;
   } catch (error) {

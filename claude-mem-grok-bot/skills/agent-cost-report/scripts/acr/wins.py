@@ -16,6 +16,7 @@ import collections
 import datetime as dt
 import json
 import re
+import shlex
 import subprocess
 
 from .labels import active_minutes
@@ -23,14 +24,23 @@ from .period import PT
 
 KEYS = ("gh pr merge", "npm publish", "gh release create", "git push")
 # a command is split into segments on ; & | and newlines (heredoc bodies dropped); the verb must start the segment
-SEGMENT_SPLIT = re.compile(r"[;&|\n]")
-MERGE_CMD = re.compile(r"^gh\s+pr\s+merge\b(?P<rest>.*)")
+# outside quotes; a quote that never closes is an ordinary character
+SEGMENT = re.compile(r"""(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^;&|\n])+""")
+# a shell comment (the groups keep what is not one: quoted text and escapes that a # may sit in, and the character before it)
+COMMENT = re.compile(r"""("(?:\\.|[^"\\])*"|'[^']*'|\\.)|(^|[\s;&|(])#[^\n]*""")
+# GH_TOKEN=… gh pr merge 12: a value is a run of quoted parts, escapes and plain characters
+ENV_VAR = re.compile(r"""([A-Za-z_]\w*)=((?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s"'\\])*)\s+""")
+ENV_REPO = re.compile(r"""^["']?(?:[\w.-]+/)?([\w.-]+/[\w.-]+)["']?$""")                       # [host/]owner/repo
+MERGE_CMD = re.compile(r"^gh\s+pr\s+merge\b(?P<rest>.*)", re.S)
 PUBLISH_CMD = re.compile(r"^npm\s+publish\b")
-RELEASE_CMD = re.compile(r"^gh\s+release\s+create\s+(?P<tag>[\w.-]+)")
+RELEASE_CMD = re.compile(r"^gh\s+release\s+create\b(?P<rest>.*)", re.S)
+# the options of each command that take a value (`gh pr merge --help`, `gh release create --help`)
+MERGE_VALUE_OPTS = {"-A", "--author-email", "-b", "--body", "-F", "--body-file", "--match-head-commit", "-t", "--subject", "-R", "--repo"}
+RELEASE_VALUE_OPTS = {"--discussion-category", "-n", "--notes", "-F", "--notes-file", "--notes-start-tag", "--target", "-t", "--title", "-R", "--repo"}
 TAG_PUSH_CMD = re.compile(r"^git\s+push\b(?P<rest>.*)")
 FAILED = re.compile(r"^\W{0,3}(error|fatal|failed|graphql:|npm err!|could not|permission denied|rejected|x pull request)", re.I | re.M)
-PR_NUM = re.compile(r"/pull/(\d+)|(?<![\w.#-])(\d+)(?![\w.-])")
-REPO_FLAG = re.compile(r"(?:--repo|-R)[ =](\S+)")
+PR_NUM = re.compile(r"/pull/(\d+)|^(\d+)$")
+RELEASE_TAG = re.compile(r"^[\w.-]+")
 PR_IN_TITLE = re.compile(r"(?:\bPR|pull request)\s*#\s*(\d+)", re.I)
 PUBLISH_TITLE = re.compile(r"\b(published|released|npm publish|tagged)\b", re.I)
 PKG_VER = re.compile(r"(@?[\w][\w./-]*)@(\d+\.\d+\.\d+[\w.-]*)")
@@ -43,19 +53,37 @@ ATTRIBUTION = "Claude-Session commit trailers (R4); each turn assigned to the fi
 
 
 # ---------- transcripts ----------
+def _arguments(rest, value_opts):
+    """(argument, repo): the PR or the tag, the first word that is neither an option nor an option's value; and --repo."""
+    first = repo = None
+    try: words = iter(shlex.split(rest))
+    except ValueError: words = iter(rest.split())     # a heredoc body was dropped inside a quoted value
+    for word in words:
+        name, equals, value = word.partition("=")
+        if name in value_opts:
+            value = value if equals else next(words, "")
+            if name in ("-R", "--repo"): repo = value
+        elif not word.startswith("-"): first = first or word
+    return first or "", repo
+
+
 def classify_command(cmd):
     """The first merge/publish verb that starts a command segment (heredoc bodies and quoted prose never count)."""
-    for seg in SEGMENT_SPLIT.split(cmd.split("<<")[0]):
-        seg = seg.strip().lstrip("( ").strip()
+    for seg in SEGMENT.findall(COMMENT.sub(r"\1\2", cmd.split("<<")[0])):
+        seg = seg.strip().lstrip("( ").rstrip(") ").strip()
+        env = {}
+        while var := ENV_VAR.match(seg): env[var.group(1)] = var.group(2); seg = seg[var.end():]
         m = MERGE_CMD.match(seg)
         if m:
-            rest = m.group("rest"); n = next((a or b for a, b in PR_NUM.findall(rest) if a or b), None)
-            rf = REPO_FLAG.search(rest); ru = REPO_URL.search(rest)
-            repo = rf.group(1) if rf else (f"{ru.group(1)}/{ru.group(2)}" if ru else None)
-            return dict(kind="pr", number=int(n) if n else None, repo=repo, cmd=cmd[:200])
+            pr, repo = _arguments(m.group("rest"), MERGE_VALUE_OPTS)
+            n = PR_NUM.search(pr); ru = REPO_URL.search(pr)
+            er = ENV_REPO.match(env.get("GH_REPO", ""))
+            if not repo: repo = f"{ru.group(1)}/{ru.group(2)}" if ru else er.group(1) if er else None
+            return dict(kind="pr", number=int(n.group(1) or n.group(2)) if n else None, repo=repo, cmd=cmd[:200])
         if PUBLISH_CMD.match(seg): return dict(kind="publish", how="npm publish", cmd=cmd[:200])
         m = RELEASE_CMD.match(seg)
-        if m: return dict(kind="publish", how="gh release create", tag=m.group("tag"), cmd=cmd[:200])
+        tag = RELEASE_TAG.match(_arguments(m.group("rest"), RELEASE_VALUE_OPTS)[0]) if m else None
+        if tag: return dict(kind="publish", how="gh release create", tag=tag.group(0), cmd=cmd[:200])
         m = TAG_PUSH_CMD.match(seg)
         if m:
             rest = m.group("rest"); v = VERSION.search(rest)
@@ -170,8 +198,10 @@ def gh_merged_prs(repo, s_ms, e_ms, run=subprocess.run):
 
 def gh_list_candidates(repos, s_ms, e_ms, lister=gh_merged_prs):
     """Candidates from the merged-PR list per repo plus a per-repo status for the report."""
-    cands = []; status = {}
+    cands = []; status = {}; seen = set()
     for repo in repos:
+        if repo.casefold() in seen: continue
+        seen.add(repo.casefold())
         rows, st = lister(repo, s_ms, e_ms)
         status[repo] = dict(status=st, found=len(rows) if st == "ok" else None)
         for x in rows:
@@ -260,9 +290,11 @@ def build(files, s_ms, e_ms, ship_obs, sessions_by_cs, rows_by_cs, ratio, days, 
     for c in cands:
         key = _key(c, dropped)
         if key is None: continue
-        w = merged.get(key)
+        # GitHub repository names ignore case. Keep the first spelling for display.
+        identity = key.casefold() if c["kind"] == "pr" and c.get("repo") else key
+        w = merged.get(identity)
         if w is None:
-            w = merged[key] = dict(win_id=None, kind=c["kind"], key=key, title=c.get("title") or key, url=None, ts_ms=c["ts_ms"],
+            w = merged[identity] = dict(win_id=None, kind=c["kind"], key=key, title=c.get("title") or key, url=None, ts_ms=c["ts_ms"],
                                    project=c.get("project"), repo=c.get("repo"), number=c.get("number"), evidence_ids=[], sessions=[],
                                    sources=[], confirmed=False, linked_sessions=[], gh_listed=False)
         for eid in c.get("evidence_ids", []):
@@ -274,7 +306,8 @@ def build(files, s_ms, e_ms, ship_obs, sessions_by_cs, rows_by_cs, ratio, days, 
             w["gh_listed"] = True; w["confirmed"] = True; w["ts_ms"] = c["ts_ms"]; w["url"] = w["url"] or c.get("url"); w["title"] = c.get("title") or w["title"]
         elif c["ts_ms"] and (w["ts_ms"] is None or c["ts_ms"] < w["ts_ms"]): w["ts_ms"] = c["ts_ms"]
     items = []
-    for key, w in merged.items():
+    for w in merged.values():
+        key = w["key"]
         if w["kind"] == "pr" and use_gh and gh and w.get("repo") and w.get("number") and not (w["gh_listed"] and w["sources"] == [GH_SOURCE]):   # listed-only wins need no second call
             info = gh(w["number"], w["repo"])
             if info is not None:

@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AutoRefreshWorker, OWNER_REFRESH_REASON, refreshIntervalMs } from '../../src/services/work-view/auto-refresh-worker.mjs';
 import { ApiProviderError } from '../../src/services/agent-runner/api-agent.js';
-import { buildRefreshTask, decidedTextLanguage, FOCUS_ANSWER_SCHEMA, GROUPING_ANSWER_SCHEMA, resolveRefreshAgents, resolveStepModels, reviewConcurrency, STEP_MODEL_SETTINGS, STEP_MODELS, SUB_FOCUS_ANSWER_SCHEMA, systemTextLanguage, TITLE_ANSWER_SCHEMA } from '../../src/services/work-view/refresh-task.js';
+import { buildRefreshTask, CLAUDE_EFFORT_SETTING, decidedTextLanguage, FOCUS_ANSWER_SCHEMA, GROUPING_ANSWER_SCHEMA, resolveRefreshAgents, resolveStepModels, reviewConcurrency, STEP_MODEL_SETTINGS, STEP_MODELS, SUB_FOCUS_ANSWER_SCHEMA, systemTextLanguage, TITLE_ANSWER_SCHEMA } from '../../src/services/work-view/refresh-task.js';
 import { focusAreaRowFields, placementRowFields } from '../../src/services/work-view/my-focus.mjs';
 import { MY_RULES_LIST, ruleRowFields } from '../../src/services/work-view/my-rules.mjs';
 import { logger } from '../../src/utils/logger.js';
@@ -793,8 +793,8 @@ describe('refresh task', () => {
 });
 
 describe('My Work refresh model settings (#5164)', () => {
-  const KEYS = Object.values(STEP_MODEL_SETTINGS);
-  /** Run with a settings file and a clean environment for the three keys, restoring both afterwards. */
+  const KEYS = [...Object.values(STEP_MODEL_SETTINGS), CLAUDE_EFFORT_SETTING];
+  /** Run with a settings file and a clean environment for these keys, restoring both afterwards. */
   const withSettings = async <T>(file: Record<string, string> | null, env: Record<string, string>, body: (dir: string) => T | Promise<T>): Promise<T> => {
     const dir = mkdtempSync(join(tmpdir(), 'auto-refresh-models-'));
     const saved = Object.fromEntries(KEYS.map(key => [key, process.env[key]]));
@@ -855,6 +855,49 @@ describe('My Work refresh model settings (#5164)', () => {
       expect(await task.run(ask, 'claude-code')).toBe('1 new conversations grouped, 1 requests reviewed, 1 requests placed, story written.');
       expect(asked.length).toBeGreaterThan(0);
       for (const models of asked) expect(models).toEqual({ model: 'haiku' });
+    });
+  });
+
+  it('keeps the per-step table when the Claude effort is blank or unrecognized (#8040)', async () => {
+    const warnings: unknown[][] = [];
+    const warn = spyOn(logger, 'warn').mockImplementation((...args: unknown[]) => { warnings.push(args); });
+    try {
+      await withSettings({ [CLAUDE_EFFORT_SETTING]: '  ' }, {}, dir => expect(resolveStepModels(dir)).toBe(STEP_MODELS));
+      expect(warnings.filter(args => String(args[1]).includes(CLAUDE_EFFORT_SETTING))).toHaveLength(0);
+      await withSettings({ [CLAUDE_EFFORT_SETTING]: 'minimal' }, {}, dir => expect(resolveStepModels(dir)).toBe(STEP_MODELS));
+      expect(warnings.filter(args => String(args[1]).includes(CLAUDE_EFFORT_SETTING))).toHaveLength(1);
+    } finally { warn.mockRestore(); }
+  });
+
+  it('puts the Claude effort on every Claude Code step and on no other agent (#8040)', async () => {
+    await withSettings({ [CLAUDE_EFFORT_SETTING]: 'low' }, {}, dir => {
+      const models = resolveStepModels(dir);
+      for (const step of Object.keys(STEP_MODELS) as Array<keyof typeof STEP_MODELS>) {
+        expect(models[step]['claude-code']).toEqual({ ...STEP_MODELS[step]['claude-code'], reasoningEffort: 'low' });
+        expect(models[step].codex).toEqual(STEP_MODELS[step].codex);
+        expect(models[step].gemini).toEqual(STEP_MODELS[step].gemini);
+      }
+      // The shared table is never mutated.
+      expect(STEP_MODELS.review['claude-code']).toEqual({ model: 'sonnet' });
+    });
+    await withSettings({ [CLAUDE_EFFORT_SETTING]: 'low', CLAUDE_MEM_WORK_VIEW_CLAUDE_MODEL: 'haiku' }, { [CLAUDE_EFFORT_SETTING]: 'high' }, dir => {
+      expect(resolveStepModels(dir).story['claude-code']).toEqual({ model: 'haiku', reasoningEffort: 'high' });
+    });
+  });
+
+  it('a refresh reads the Claude effort when the run starts (#8040)', async () => {
+    await withSettings(null, {}, async dir => {
+      const database = fixtureDatabase();
+      const task = buildRefreshTask({ localDeviceId: () => '', needs: { due: 0, ungrouped: 1, goalsStale: false, unplaced: 0, needed: true }, reason: 'scheduled', dataDir: dir, ledgerDir: dir, pluginRoot: PLUGIN_ROOT, openDatabase: handle(database), now: () => NOW, saveFocus: focusWriter(database).save });
+      writeFileSync(join(dir, 'settings.json'), JSON.stringify({ [CLAUDE_EFFORT_SETTING]: 'low' }));
+      const asked: any[] = [];
+      const ask = async (prompt: string, models: any) => {
+        asked.push(models['claude-code']);
+        return defaultAnswer(prompt);
+      };
+      await task.run(ask, 'claude-code');
+      expect(asked.length).toBeGreaterThan(0);
+      for (const models of asked) expect(models.reasoningEffort).toBe('low');
     });
   });
 });

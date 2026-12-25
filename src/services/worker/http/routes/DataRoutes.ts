@@ -745,9 +745,16 @@ export class DataRoutes extends BaseRouteHandler {
   private handleGetProjects = this.wrapHandler((req: Request, res: Response): void => {
     const store = this.dbManager.getSessionStore();
     const platformSource = this.getOptionalPlatformSourceFromRequest(req);
+    const foldMerged = req.query.foldMerged === 'true';
 
     if (platformSource) {
-      const projects = store.getAllProjects(platformSource);
+      let projects: string[];
+      if (foldMerged) {
+        const { projectsBySource } = store.getProjectCatalog(false, { foldMerged });
+        projects = Object.hasOwn(projectsBySource, platformSource) ? projectsBySource[platformSource].sort() : [];
+      } else {
+        projects = store.getAllProjects(platformSource);
+      }
       res.json({
         projects,
         sources: [platformSource],
@@ -756,7 +763,7 @@ export class DataRoutes extends BaseRouteHandler {
       return;
     }
 
-    res.json(store.getProjectCatalog(req.query.includeCheckoutPaths === 'true'));
+    res.json(store.getProjectCatalog(req.query.includeCheckoutPaths === 'true', { foldMerged }));
   });
 
   private handleGetSessions = this.wrapHandler((req: Request, res: Response): void => {

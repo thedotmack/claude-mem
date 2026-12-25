@@ -15,6 +15,8 @@ describe('buildHardenedSdkOptions thinking policy', () => {
       env,
       pathToClaudeCodeExecutable: '/usr/bin/claude',
     });
+  /** The env that only the Haiku thinking pin adds to the child's --settings. */
+  const pinnedEnv = (opts: ReturnType<typeof build>): unknown => JSON.parse(opts.settings as string).env;
 
   it('disables thinking for Observer sessions', () => {
     const opts = build('Observer');
@@ -22,7 +24,7 @@ describe('buildHardenedSdkOptions thinking policy', () => {
     // `thinkingConfig` is the SDK's internal transport field; query() ignores it
     // when passed as an option, so setting it silently leaves thinking on.
     expect('thinkingConfig' in opts).toBe(false);
-    expect(opts.settings).toBeUndefined();
+    expect(pinnedEnv(opts)).toBeUndefined();
   });
 
   it('disables thinking for the top-of-mind question, which the prompt waits for', () => {
@@ -32,36 +34,34 @@ describe('buildHardenedSdkOptions thinking policy', () => {
   it.each(['haiku', 'haiku[1m]', 'claude-haiku-5-5', 'claude-haiku-5-5[1M]', 'claude-haiku-5-5-20261001'])('disables thinking in the CLI and on the wire for %s', model => {
     const opts = build('Observer', model);
     expect(opts.model).toBe(model);
-    expect(opts.settings).toBe(JSON.stringify({
-      env: {
-        CLAUDE_CODE_DISABLE_THINKING: '1',
-        CLAUDE_CODE_EXTRA_BODY: '{"thinking":{"type":"disabled"}}',
-      },
-    }));
+    expect(pinnedEnv(opts)).toEqual({
+      CLAUDE_CODE_DISABLE_THINKING: '1',
+      CLAUDE_CODE_EXTRA_BODY: '{"thinking":{"type":"disabled"}}',
+    });
     expect(opts.env?.CLAUDE_CODE_DISABLE_THINKING).toBeUndefined();
     expect(opts.env?.CLAUDE_CODE_EXTRA_BODY).toBeUndefined();
-    expect(build('KnowledgeAgent', model).settings).toBeUndefined();
+    expect(pinnedEnv(build('KnowledgeAgent', model))).toBeUndefined();
   });
 
   it('ignores the helper model override when resolving the main Haiku alias', () => {
     const env = { ANTHROPIC_SMALL_FAST_MODEL: 'claude-haiku-4-5' };
-    expect(build('Observer', 'haiku', env).settings).toBeDefined();
+    expect(pinnedEnv(build('Observer', 'haiku', env))).toBeDefined();
   });
 
   it('recognizes a Haiku 5.5 override with a context suffix', () => {
     const env = { ANTHROPIC_DEFAULT_HAIKU_MODEL: 'claude-haiku-5-5[1m]' };
-    expect(build('Observer', 'haiku', env).settings).toBeDefined();
+    expect(pinnedEnv(build('Observer', 'haiku', env))).toBeDefined();
   });
 
   it.each(['claude-haiku-5-5-preview', 'claude-haiku-5-5-2026', 'claude-haiku-5'])('leaves %s to the CLI', model => {
-    expect(build('Observer', model).settings).toBeUndefined();
+    expect(pinnedEnv(build('Observer', model))).toBeUndefined();
   });
 
   it('lets the SDK handle thinking for a Haiku alias pinned to a custom model', () => {
     const env = { ANTHROPIC_DEFAULT_HAIKU_MODEL: 'custom-haiku' };
     const opts = build('Observer', 'haiku[1m]', env);
     expect(opts.thinking).toEqual({ type: 'disabled' });
-    expect(opts.settings).toBeUndefined();
+    expect(pinnedEnv(opts)).toBeUndefined();
     expect(opts.env).toEqual(env);
   });
 
@@ -74,12 +74,12 @@ describe('buildHardenedSdkOptions thinking policy', () => {
   ])('leaves the CLI in charge of the wire format on a third-party endpoint (%j)', env => {
     const opts = build('Observer', 'claude-haiku-5-5', env);
     expect(opts.thinking).toEqual({ type: 'disabled' });
-    expect(opts.settings).toBeUndefined();
+    expect(pinnedEnv(opts)).toBeUndefined();
   });
 
   it('pins Haiku thinking for the explicit native endpoint', () => {
     const env = { ANTHROPIC_BASE_URL: 'https://api.anthropic.com/' };
-    expect(build('Observer', 'haiku', env).settings).toBeDefined();
+    expect(pinnedEnv(build('Observer', 'haiku', env))).toBeDefined();
   });
 
   it('defaults cwd to OBSERVER_SESSIONS_DIR, creates it, and honors an explicit cwd', () => {

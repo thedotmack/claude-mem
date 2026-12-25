@@ -482,6 +482,11 @@ describe("OpenCode plugin event contract", () => {
     }
   });
 
+  it("advertises search first with native tool names", async () => {
+    const plugin = await ClaudeMemPlugin.server(pluginCtx);
+    expect(plugin.tool.claude_mem_search.description).toMatch(/Search Claude-Mem first.*claude_mem_timeline.*claude_mem_get_observations/);
+  });
+
   it("allows native search to wait for the worker keyword fallback and reports a real timeout accurately", async () => {
     const originalFetch = globalThis.fetch;
     const timeout = spyOn(AbortSignal, "timeout");

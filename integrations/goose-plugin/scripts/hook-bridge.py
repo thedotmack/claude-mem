@@ -449,6 +449,11 @@ def write_tom_digest_if_changed(tom_path: Path, content: str) -> bool:
     return True
 
 
+def configured_tom_max_bytes() -> int:
+    raw = os.environ.get("CLAUDE_MEM_TOM_MAX_BYTES", "").strip()
+    return int(raw) if raw.isdecimal() else DEFAULT_TOM_MAX_BYTES
+
+
 def resolve_tom_path(cli_tom_file: str | None) -> Path | None:
     raw = cli_tom_file or os.environ.get("CLAUDE_MEM_TOM_FILE") or os.environ.get("GOOSE_MOIM_MESSAGE_FILE")
     if not raw or not raw.strip():
@@ -509,24 +514,25 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tom-file", help="Override deterministic tom digest file path")
     args = parser.parse_args(argv)
 
-    raw_stdin = sys.stdin.read().strip()
+    # Goose writes UTF-8. Text-mode stdin decodes with the locale's code page, which on
+    # Windows garbles non-ASCII prompts or fails on them.
+    raw_stdin = sys.stdin.buffer.read().strip()
     if raw_stdin:
         try:
             ctx = json.loads(raw_stdin)
             if not isinstance(ctx, dict):
                 ctx = {}
-        except json.JSONDecodeError:
+        except ValueError:  # not JSON, or not UTF-8
             ctx = {}
     else:
         ctx = {}
 
-    tom_max_bytes = int(os.environ.get("CLAUDE_MEM_TOM_MAX_BYTES", str(DEFAULT_TOM_MAX_BYTES)))
     try:
         result = handle_hook(
             ctx,
             event_override=args.event,
             tom_path=resolve_tom_path(args.tom_file),
-            tom_max_bytes=tom_max_bytes,
+            tom_max_bytes=configured_tom_max_bytes(),
         )
         if result["event"] == "SessionStart" and result["banner"]:
             print(json.dumps({"banner": result["banner"]}))

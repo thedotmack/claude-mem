@@ -204,14 +204,16 @@ export class PaginationHelper {
   }
 
   getObservations(offset: number, limit: number, project?: string, platformSource?: string, contentSessionId?: string, cursor?: FeedCursorArg): PaginatedResult<Observation> {
-    const db = this.dbManager.getSessionStore().db;
+    const store = this.dbManager.getSessionStore();
+    const db = store.db;
     let query = OBSERVATION_FEED_SELECT;
     const params: SQLQueryBindings[] = [];
     const conditions: string[] = [];
 
     if (project) {
-      conditions.push('(o.project COLLATE NOCASE = ? OR o.merged_into_project COLLATE NOCASE = ?)');
-      params.push(project, project);
+      const scope = projectScopeSql('o', projectReadKeysFor(store, project, undefined), { includeMerged: true });
+      conditions.push(scope.sql);
+      params.push(...scope.params);
     } else {
       conditions.push('o.project != ?');
       params.push(OBSERVER_SESSIONS_PROJECT);
@@ -242,7 +244,8 @@ export class PaginationHelper {
   }
 
   getSummaries(offset: number, limit: number, project?: string, platformSource?: string, contentSessionId?: string, cursor?: FeedCursorArg): PaginatedResult<Summary> {
-    const db = this.dbManager.getSessionStore().db;
+    const store = this.dbManager.getSessionStore();
+    const db = store.db;
 
     let query = SUMMARY_FEED_SELECT;
     const params: any[] = [];
@@ -250,8 +253,9 @@ export class PaginationHelper {
     const conditions: string[] = [];
 
     if (project) {
-      conditions.push('(ss.project COLLATE NOCASE = ? OR ss.merged_into_project COLLATE NOCASE = ?)');
-      params.push(project, project);
+      const scope = projectScopeSql('ss', projectReadKeysFor(store, project, undefined), { includeMerged: true });
+      conditions.push(scope.sql);
+      params.push(...scope.params);
     } else {
       conditions.push('ss.project != ?');
       params.push(OBSERVER_SESSIONS_PROJECT);

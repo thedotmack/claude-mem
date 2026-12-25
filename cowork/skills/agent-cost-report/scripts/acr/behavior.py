@@ -137,13 +137,13 @@ def new_session():
 def scan(s_ms, e_ms, session=None, pattern=transcripts.CLAUDE_GLOB):
     """Stream the window's Claude Code transcripts (same glob and mtime prefilter as Phase 1).
     Returns {sessionId: {entrypoint, turns: {key: turn}, users: [user event], files}}.
-    A turn = one assistant API reply keyed (message.id, requestId) with its text, tool_uses and usage."""
+    A turn = one assistant API reply keyed by transcripts.assistant_key with its text, tool_uses and usage."""
     s_dt = dt.datetime.fromtimestamp(s_ms / 1000, PT) if s_ms is not None else None
     files = transcripts.claude_files(s_dt, pattern)
     sessions = collections.defaultdict(new_session)
     for f in files:
         with open(f, encoding="utf-8", errors="ignore") as fh:
-            for line in fh:
+            for line_no, line in enumerate(fh, 1):
                 if '"timestamp"' not in line or ('"assistant"' not in line and '"user"' not in line): continue
                 if session is not None and session not in line: continue
                 try: d = json.loads(line)
@@ -159,7 +159,7 @@ def scan(s_ms, e_ms, session=None, pattern=transcripts.CLAUDE_GLOB):
                 if d.get("entrypoint") and not S["entrypoint"]: S["entrypoint"] = d["entrypoint"]
                 m = d.get("message") or {}
                 if typ == "assistant":
-                    key = (m.get("id"), d.get("requestId"))
+                    key = transcripts.assistant_key(d, m, f, line_no)
                     T = S["turns"].get(key)
                     if T is None:
                         u = m.get("usage") or {}
@@ -251,7 +251,8 @@ def human_messages(sessions, prompt_rows):
             tags[u["author"]] += 1
             msgs[sid].append(dict(ts_ms=u["ts_ms"], text=u["text"], author=u["author"], source="transcript"))
     for r in prompt_rows:
-        if r["session"] in sessions: continue
+        S = sessions.get(r["session"])
+        if S and S["files"]: continue               # a Codex session joins from usage rows alone, without its prompts
         a = tag_prompt_row(r["text"]); tags[a] += 1
         msgs[r["session"]].append(dict(ts_ms=r["ts_ms"], text=r["text"], author=a, source="user_prompts", device=r["device"]))
     for v in msgs.values(): v.sort(key=lambda m: m["ts_ms"])

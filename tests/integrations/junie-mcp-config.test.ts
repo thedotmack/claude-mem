@@ -6,7 +6,10 @@ import { pathToFileURL } from 'node:url';
 
 const integrations = pathToFileURL(path.resolve(import.meta.dir, '../../src/services/integrations/McpIntegrations.ts')).href;
 
-describe('Junie MCP configuration', () => {
+for (const [host, folder, installer, uninstall] of [
+  ['Junie', '.junie', 'junie', 'uninstallJunieMcpIntegration'],
+  ['JetBrains Air', '.jetbrains', 'jetbrains-air', 'uninstallJetBrainsAirMcpIntegration'],
+] as const) describe(`${host} MCP configuration`, () => {
   let workspace: string;
   let home: string;
   let plugin: string;
@@ -14,10 +17,10 @@ describe('Junie MCP configuration', () => {
   let serverPath: string;
 
   beforeEach(() => {
-    workspace = mkdtempSync(path.join(tmpdir(), 'junie mcp '));
+    workspace = mkdtempSync(path.join(tmpdir(), 'jetbrains mcp '));
     home = path.join(workspace, 'home');
     plugin = path.join(workspace, 'plugin');
-    configPath = path.join(home, '.junie', 'mcp', 'mcp.json');
+    configPath = path.join(home, folder, 'mcp', 'mcp.json');
     serverPath = path.join(plugin, 'scripts', 'mcp-server.cjs');
     mkdirSync(path.dirname(serverPath), { recursive: true });
     mkdirSync(home);
@@ -29,7 +32,7 @@ describe('Junie MCP configuration', () => {
   });
 
   function run(action: 'install' | 'uninstall', expectedExit = 0): void {
-    const call = action === 'install' ? "MCP_IDE_INSTALLERS.junie()" : "uninstallJunieMcpIntegration()";
+    const call = action === 'install' ? `MCP_IDE_INSTALLERS['${installer}']()` : `${uninstall}()`;
     const source = `const integrations = await import(${JSON.stringify(integrations)}); process.exit(await integrations.${call});`;
     const result = Bun.spawnSync([process.execPath, '-e', source], {
       cwd: workspace,
@@ -38,12 +41,12 @@ describe('Junie MCP configuration', () => {
     expect(result.exitCode, result.stderr.toString()).toBe(expectedExit);
   }
 
-  it('writes the Junie user-level stdio configuration without a project config', () => {
+  it('writes the user-level stdio configuration without a project config', () => {
     run('install');
     expect(JSON.parse(readFileSync(configPath, 'utf8'))).toEqual({
       mcpServers: { 'claude-mem': { command: process.execPath, args: [serverPath] } },
     });
-    expect(existsSync(path.join(workspace, '.junie'))).toBe(false);
+    expect(existsSync(path.join(workspace, folder))).toBe(false);
   });
 
   it('keeps other servers during reinstall and uninstall', () => {
@@ -62,7 +65,20 @@ describe('Junie MCP configuration', () => {
     run('uninstall', 1);
   });
 
-  it('refuses to overwrite an invalid Junie configuration', () => {
+  if (installer === 'jetbrains-air') {
+    it('leaves custom entries and malformed server maps untouched', () => {
+      mkdirSync(path.dirname(configPath), { recursive: true });
+      for (const mcpServers of [[], null, { 'claude-mem': { command: 'custom' } }]) {
+        const original = JSON.stringify({ mcpServers });
+        writeFileSync(configPath, original);
+        run('install', 1);
+        run('uninstall', 1);
+        expect(readFileSync(configPath, 'utf8')).toBe(original);
+      }
+    });
+  }
+
+  it('refuses to overwrite an invalid configuration', () => {
     mkdirSync(path.dirname(configPath), { recursive: true });
     writeFileSync(configPath, '{ invalid');
     run('install', 1);

@@ -15,6 +15,7 @@ import {
 } from '../../../sdk/output-classifier.js';
 import { updateCursorContextForProject } from '../../integrations/CursorHooksInstaller.js';
 import { updateGrokContextForProject } from '../../integrations/GrokBuildRules.js';
+import { updateWindsurfContextForProject } from '../../integrations/WindsurfHooksInstaller.js';
 import { notifyTelegram } from '../../integrations/TelegramNotifier.js';
 import { notifyNotion } from '../../integrations/NotionExporter.js';
 import { notifyHindsight } from '../../integrations/HindsightExporter.js';
@@ -23,6 +24,7 @@ import { notifyGrokBotAwareness } from '../../integrations/GrokBotAwarenessPushe
 import { notifyGrokBotBrainbeat } from '../../integrations/GrokBotBrainbeat.js';
 import { notifyGrokBotIndex } from '../../integrations/GrokBotIndexWriter.js';
 import { updateFolderClaudeMdFiles } from '../../../utils/claude-md-utils.js';
+import { folderFilesOn } from '../../../shared/folder-context.js';
 import { getWorkerPort } from '../../../shared/worker-utils.js';
 import { recordObserverFailure, recordObserverSuccess } from '../../../shared/observer-health.js';
 import {
@@ -1679,11 +1681,13 @@ async function syncAndBroadcastObservations(
     });
   }
 
-  const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
-  const settingValue: unknown = settings.CLAUDE_MEM_FOLDER_CLAUDEMD_ENABLED;
-  const folderClaudeMdEnabled = settingValue === 'true' || settingValue === true;
+  // Windsurf has no session-end hook, so its sessions never store a summary.
+  if (session.platformSource === 'windsurf' && handledObservationIds.size > 0) {
+    refreshWindsurfContext(context.project);
+  }
 
-  if (folderClaudeMdEnabled) {
+  // On for every folder, or for the folders chosen when joining a TeamBrain.
+  if (folderFilesOn(SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH), context.project)) {
     const allFilePaths: string[] = [];
     for (const obs of observations) {
       allFilePaths.push(...(obs.files_modified || []));
@@ -1752,5 +1756,12 @@ async function syncAndBroadcastSummary(
   });
   updateGrokContextForProject(context.project).catch(error => {
     logger.warn('GROK_BUILD', 'Context update failed (non-critical)', { project: context.project }, error as Error);
+  });
+  refreshWindsurfContext(context.project);
+}
+
+function refreshWindsurfContext(project: string): void {
+  updateWindsurfContextForProject(project).catch(error => {
+    logger.warn('WINDSURF', 'Context update failed (non-critical)', { project }, error as Error);
   });
 }

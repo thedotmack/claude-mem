@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { sha256Base64Url, stableDocumentId, type CanonicalWireOp, type ContentKind } from './CanonicalContent.js';
 import { readSyncQueueInventory, type SyncQueueFlags } from './SyncQueueEvidence.js';
 import { sharedWorkListSql } from '../work-view/shared-records.mjs';
+import { asMs } from '../telemetry/common.js';
 
 const TABLES: Record<ContentKind, string> = { observation: 'observations', summary: 'session_summaries', prompt: 'user_prompts', work_state: 'work_state_entries' };
 export const RECOVERY_MAX_ITEMS = 1000;
@@ -90,7 +91,7 @@ export class SyncRecovery {
         const held = kind === 'work_state' && !flags.sharedWorkWritesEnabled ? `AND NOT ${sharedWorkListSql('t.list_name')}` : '';
         const candidates = this.db.prepare(`SELECT CAST(t.id AS TEXT) AS id FROM ${from}
           JOIN sync_launch_exclusions e ON e.kind = ? AND e.origin_local_id = CAST(t.id AS TEXT)
-          WHERE t.origin_device_id IS NULL AND ${project} = ? AND t.created_at_epoch >= ? AND t.created_at_epoch < ?
+          WHERE t.origin_device_id IS NULL AND ${project} = ? AND ${asMs('t.created_at_epoch')} >= ? AND ${asMs('t.created_at_epoch')} < ?
           AND (t.synced_at IS NULL OR t.synced_at >= 0) ${held}
           ${kind === 'prompt' ? `AND ${syncablePromptSql('t.native_prompt_id', accountSql)}` : ''}
           AND (length(CAST(t.sync_rev AS TEXT)) < length(e.through_rev)

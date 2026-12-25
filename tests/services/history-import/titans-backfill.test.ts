@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
@@ -109,6 +109,21 @@ test('reads the entire archive across pages and preserves the middle of a long r
   expect(text).toBe('intermediate\n' + 'x'.repeat(13500) + 'CENTRE' + 'y'.repeat(13000) + 'end');
   expect(prompts.join('')).not.toContain('DO_NOT_SEND');
   expect(receipts()).toHaveLength(1);
+});
+
+test('a prompt recorded with the file open in VS Code gets its native reply, and only the typed words are observed', async () => {
+  const openFile = '<ide_opened_file>The user opened the file /app/a.ts in the IDE. This may or may not be related to the current task.</ide_opened_file>';
+  const cwd = join(home, 'orchard');
+  const transcripts = join(home, '.claude', 'projects', 'orchard');
+  for (const dir of [cwd, transcripts]) mkdirSync(dir, { recursive: true });
+  store.setSessionCwd(sdk, cwd);
+  store.saveUserPrompt('host', 1, openFile + '\nArchive first', sdk, undefined, undefined, epoch);
+  const row = (role: string, ...texts: string[]) => JSON.stringify({ type: role, sessionId: 'host', cwd,
+    timestamp: new Date(epoch).toISOString(), message: { role, content: texts.map(text => ({ type: 'text', text })) } });
+  writeFileSync(join(transcripts, 'host.jsonl'), [row('user', openFile, 'Archive first'), row('assistant', 'Understood')].join('\n'));
+  expect(await runner.run({ apply: true }, no)).toMatchObject({ native: 1, stored: 1 });
+  expect(prompts).toHaveLength(1);
+  expect(prompts[0]).toContain('>Archive first<');
 });
 
 test('opt-outs, private, agent, replicated, excluded, incomplete and active turns never reach a model', async () => {

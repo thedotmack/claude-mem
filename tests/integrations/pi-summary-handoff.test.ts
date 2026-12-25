@@ -77,7 +77,7 @@ describe('Pi summary live handoff', () => {
       getSessionId: () => 'pi-summary-session',
       getBranch: () => entries,
     } };
-    const emit = async (name: string) => handlers.get(name)!({}, ctx);
+    const emit = async (name: string) => handlers.get(name)?.({}, ctx);
     await emit('session_start');
     const turn = async (id: number) => {
       await emit('before_agent_start');

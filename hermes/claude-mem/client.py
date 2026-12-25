@@ -229,7 +229,8 @@ def checkout_project(cwd: str) -> str:
         found = subprocess.run(
             ["git", "-C", cwd, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir",
              "--git-common-dir"],
-            capture_output=True, text=True, timeout=2.0, check=False)
+            # Git prints paths as UTF-8; the locale encoding is a legacy code page on Windows.
+            capture_output=True, text=True, encoding="utf-8", timeout=2.0, check=False)
         lines = found.stdout.split("\n") if found.returncode == 0 else []
         if len(lines) >= 3 and lines[0]:
             top, git_dir, common = (os.path.normpath(line) for line in lines[:3])
@@ -256,12 +257,30 @@ def default_worker_port(data_directory: Optional[str] = None) -> str:
     return str(37700 + offset)
 
 
+def worker_token(settings: Dict[str, Any], host: str, environ: Optional[Dict[str, str]] = None) -> str:
+    """The local API token, from settings.json alone as the worker reads it: the
+    file in the data directory, which the home settings may point elsewhere.
+    Empty unless the worker is on loopback, so no other machine is sent it."""
+    name = host.strip("[]").lower()
+    if not (name in ("localhost", "::1") or name.endswith(".localhost")
+            or re.fullmatch(r"127(?:\.\d{1,3}){3}", name)):
+        return ""
+    env = os.environ if environ is None else environ
+    redirected = settings.get("CLAUDE_MEM_DATA_DIR")
+    if not env.get("CLAUDE_MEM_DATA_DIR") and isinstance(redirected, str) and redirected:
+        settings = load_settings({"CLAUDE_MEM_DATA_DIR": redirected})
+    token = settings.get("CLAUDE_MEM_LOCAL_API_TOKEN")
+    return token.strip() if isinstance(token, str) else ""
+
+
 class Config:
     """Where notes go: the local worker, or the hosted server."""
 
     def __init__(self, worker_base: str, server_url: str = "", api_key: str = "",
-                 project_id: str = "", excluded_projects: str = "", skip_tools: str = "") -> None:
+                 project_id: str = "", excluded_projects: str = "", skip_tools: str = "",
+                 token: str = "") -> None:
         self.worker_base = worker_base
+        self.worker_token = token
         self.server_url = server_url.rstrip("/")
         self.api_key = api_key
         self.project_id = project_id
@@ -278,13 +297,16 @@ class Config:
         settings = load_settings(environ)
         port = setting(settings, "CLAUDE_MEM_WORKER_PORT", default_worker_port(data_dir(environ)), environ)
         host = setting(settings, "CLAUDE_MEM_WORKER_HOST", "127.0.0.1", environ)
+        # The worker listens on these; Windows refuses a connection to them.
+        host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
         if ":" in host and not host.startswith("["):
             host = "[" + host + "]"
         worker_base = "http://" + host + ":" + port
         excluded = setting(settings, "CLAUDE_MEM_EXCLUDED_PROJECTS", "", environ)
         runtime = setting(settings, "CLAUDE_MEM_RUNTIME", "worker", environ).lower()
+        token = worker_token(settings, host, environ)
         if runtime not in ("server", "server-beta"):
-            return cls(worker_base, excluded_projects=excluded)
+            return cls(worker_base, excluded_projects=excluded, token=token)
 
         def pick(key: str) -> str:
             return setting(settings, key, "", environ) or setting(
@@ -294,7 +316,7 @@ class Config:
         # three settings falls back to the worker.
         return cls(worker_base, pick("CLAUDE_MEM_SERVER_URL"), pick("CLAUDE_MEM_SERVER_API_KEY"),
                    pick("CLAUDE_MEM_SERVER_PROJECT_ID"), excluded,
-                   setting(settings, "CLAUDE_MEM_SKIP_TOOLS", "", environ))
+                   setting(settings, "CLAUDE_MEM_SKIP_TOOLS", "", environ), token)
 
 
 class Breaker:
@@ -325,6 +347,11 @@ class RequestFailed(Exception):
     pass
 
 
+# Like the other claude-mem clients, never route worker requests through
+# HTTP_PROXY: they carry prompts and tool output.
+WORKER_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 class Transport:
     """One bounded HTTP request at a time; a failure counts toward the breaker."""
 
@@ -333,7 +360,7 @@ class Transport:
         self.breaker = breaker or Breaker()
 
     def _send(self, method: str, url: str, body: Any, timeout: float,
-              headers: Dict[str, str]) -> bytes:
+              headers: Dict[str, str], open_url: Callable[..., Any]) -> bytes:
         if self.breaker.open():
             raise RequestFailed("breaker open")
         data = None if body is None else json.dumps(body).encode("utf-8")
@@ -342,7 +369,7 @@ class Transport:
             request.add_header("content-type", "application/json")
             for name, value in headers.items():
                 request.add_header(name, value)
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with open_url(request, timeout=timeout) as response:
                 payload = response.read()
         except urllib.error.HTTPError as error:
             # A 4xx is a permanent client error: the same request fails the same
@@ -360,12 +387,14 @@ class Transport:
 
     def worker(self, method: str, path: str, body: Any = None,
                timeout: float = WRITE_TIMEOUT_S) -> bytes:
-        return self._send(method, self.config.worker_base + path, body, timeout, {})
+        token = self.config.worker_token
+        return self._send(method, self.config.worker_base + path, body, timeout,
+                          {"x-claude-mem-token": token} if token else {}, WORKER_OPENER.open)
 
     def server(self, method: str, path: str, body: Any = None,
                timeout: float = WRITE_TIMEOUT_S) -> bytes:
         return self._send(method, self.config.server_url + path, body, timeout,
-                          {"authorization": "Bearer " + self.config.api_key})
+                          {"authorization": "Bearer " + self.config.api_key}, urllib.request.urlopen)
 
 
 def as_json(payload: bytes) -> Dict[str, Any]:

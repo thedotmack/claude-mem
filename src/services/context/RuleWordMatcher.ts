@@ -1,3 +1,5 @@
+import { foldCase } from '../../shared/fold-case.js';
+
 /**
  * Does a prompt talk about the thing a rule is for? Compared by shared words,
  * in any script: Intl.Segmenter finds the words of languages written without
@@ -42,7 +44,7 @@ function wordStem(word: string): string {
 /** The words of a text that say what it is about. */
 export function subjectWords(text: string): Set<string> {
   const words = new Set<string>();
-  for (const { segment: written, isWordLike } of segmenter.segment(text.normalize('NFC').toLowerCase())) {
+  for (const { segment: written, isWordLike } of segmenter.segment(foldCase(text))) {
     if (!isWordLike) continue;
     // After segmenting: NFKC takes Thai vowels apart, and the segmenter then misses the word.
     const segment = written.normalize('NFKC');

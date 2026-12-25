@@ -13,6 +13,7 @@
 // local CLI read identical data. The mutating tools are intentionally absent:
 // a pasted recall link is read-only.
 
+import { SEARCH_FIRST_HINT } from '../../shared/search-first.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import {
   CallToolRequestSchema,
@@ -43,7 +44,7 @@ const TOOLS: Tool[] = [
   {
     name: 'search',
     description:
-      'Smart search (default), step 1: search a compact memory index. Reason about relevance, inspect timeline around selected IDs, then get_observations only for needed details.',
+      `Smart search (default), step 1: ${SEARCH_FIRST_HINT} Review the index, inspect timeline around relevant IDs, then get_observations only for selected details.`,
     annotations: { readOnlyHint: true },
     inputSchema: {
       type: 'object',
@@ -216,7 +217,10 @@ async function dispatchToolCall(
 export function createRecallMcpServer(backend: RecallBackend, version: string): Server {
   const server = new Server(
     { name: 'claude-mem', version },
-    { capabilities: { tools: {} } },
+    {
+      capabilities: { tools: {} },
+      instructions: `${SEARCH_FIRST_HINT} Use search({projectId, query}), inspect timeline({projectId, anchorId}) around relevant hits, then read only selected details with get_observations({projectId, ids}). Respect user exclusions and keep secrets out of queries. If unavailable or nothing fits, continue with allowed sources. Verify current facts and check requested sources.`,
+    },
   );
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }));

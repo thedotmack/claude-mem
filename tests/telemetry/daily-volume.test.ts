@@ -12,7 +12,7 @@ import {
   observeTelemetryVolume,
   WORK_VIEW_OPEN_INTERVAL_MS,
 } from '../../src/services/telemetry/daily-volume';
-import { messagesWindowProperties } from '../../src/services/telemetry/usage';
+import { messagesWindowProperties, topOfMindAskProperties } from '../../src/services/telemetry/usage';
 
 const DAY = Date.parse('2026-11-02T12:00:00.000Z');
 const NEXT = Date.parse('2026-11-03T00:00:01.000Z');
@@ -211,6 +211,28 @@ describe('daily telemetry volume', () => {
       expect(tools.find(call => call.properties.feature === 'search')?.properties.count).toBe(2);
       expect(windows.find(call => call.properties.outcome === 'ok')?.properties.message_count).toBe(3);
       expect(windows.find(call => call.properties.error_category === 'skipped')?.properties.message_count).toBe(1);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('sums a day of top-of-mind questions per outcome, keeping the wait bands', () => {
+    directory = mkdtempSync(join(tmpdir(), 'telemetry-daily-top-of-mind-'));
+    try {
+      arm(DAY);
+      captureEvent('top_of_mind_asked', topOfMindAskProperties('answered', 2_400, 1));
+      captureEvent('top_of_mind_asked', topOfMindAskProperties('answered', 3_600, 2));
+      captureEvent('top_of_mind_asked', topOfMindAskProperties('no_match', 800));
+      captureEvent('top_of_mind_asked', topOfMindAskProperties('timed_out', 12_000));
+      expect(postHogCaptureCalls.map(call => call.event)).not.toContain('top_of_mind_asked');
+
+      __setTelemetryVolumeClockForTests(() => NEXT);
+      captureEvent('test_event_after_midnight');
+      const days = postHogCaptureCalls.filter(call => call.event === 'top_of_mind_asked');
+      expect(days.map(call => call.properties.outcome).sort()).toEqual(['answered', 'no_match', 'timed_out']);
+      const answered = days.find(call => call.properties.outcome === 'answered')!.properties;
+      expect(answered).toMatchObject({ count: 2, duration_ms: 6_000, shown_count: 3, wait_2_to_3s: 1, wait_3_to_5s: 1, wait_under_1s: 0 });
+      expect(days.find(call => call.properties.outcome === 'timed_out')!.properties).toMatchObject({ count: 1, wait_10s_plus: 1 });
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }

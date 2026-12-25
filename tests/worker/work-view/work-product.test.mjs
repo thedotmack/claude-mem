@@ -1,9 +1,10 @@
+import { Database } from 'bun:sqlite';
 import { test } from 'bun:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync, utimesSync } from 'node:fs';
 import { join, posix, win32 } from 'node:path';
 import { tmpdir } from 'node:os';
-import { bucketFileAvailable, copyCoversSource, fileKind, isLocalPath, mergeProducts, productsFromDeliverable, productsFromFields, productsFromObservation, productsFromToolUse, recordedFile } from '../../../src/services/work-view/work-product.mjs';
+import { bucketFileAvailable, copyCoversSource, fileKind, isLocalPath, mergeProducts, productsFromDeliverable, productsFromFields, productsFromObservation, productsFromToolUse, readProductRecords, recordedFile } from '../../../src/services/work-view/work-product.mjs';
 import { buildHumanRequests } from '../../../src/services/work-view/request-projection.mjs';
 
 const call = (extra) => ({ id: 5, session_db_id: 7, prompt_number: 1, created_at_epoch: 100, ...extra });
@@ -21,6 +22,29 @@ test('gh pr create records the pull request URL and its title', () => {
   assert.equal(product.title, 'Add work product');
   const searched = call({ tool_name: 'Bash', tool_input: JSON.stringify({ command: `sqlite3 db "select * from tool_uses where tool_input like '%gh pr create%'"` }), tool_response: JSON.stringify({ stdout: 'x|https://github.com/o/r/pull/7', gitOperation: { pr: { number: 7, url: 'https://github.com/o/r/pull/7', action: 'created' } } }) });
   assert.deepEqual(productsFromToolUse(searched), []);
+});
+
+test('gh records a pull request opened with -R before the command, with its `new` alias, or with a token set for it', () => {
+  for (const command of [
+    'gh -R o/r pr create --title "Add work product"',
+    'gh pr --repo o/r create --title "Add work product"',
+    'gh pr new --title "Add work product"',
+    'gh pr -R o/r new --title "Add work product"',
+    'GH_TOKEN="$TOKEN" gh pr create --title "Add work product"',
+  ]) {
+    const tool_input = JSON.stringify({ command });
+    const [product] = productsFromToolUse(call({ tool_name: 'Bash', tool_input, tool_response: JSON.stringify({ stdout: 'https://github.com/o/r/pull/42\n' }) }));
+    assert.equal(product?.url, 'https://github.com/o/r/pull/42', command);
+    assert.equal(product.title, 'Add work product');
+    // The reader selects candidate rows in SQL first, so that filter must keep the call too.
+    const database = new Database(':memory:');
+    try {
+      database.run('CREATE TABLE tool_uses (id INTEGER PRIMARY KEY, session_db_id, prompt_number, tool_name, tool_input, tool_response, created_at_epoch)');
+      database.run("INSERT INTO tool_uses VALUES (1, 1, 1, 'Bash', ?, '{}', 100)", [tool_input]);
+      const read = (sql, params) => /FROM tool_uses/.test(sql) ? database.prepare(sql).all(...params) : [];
+      assert.equal(readProductRecords(read, 0).productCalls.length, 1, command);
+    } finally { database.close(); }
+  }
 });
 
 test('gh pr create reads the title from --title=, -t, unquoted values, and escaped quotes', () => {
@@ -204,4 +228,20 @@ test('a bucket copy covers the source record only while it is on disk and the so
     const [unchanged] = buildHumanRequests({ agents }, records).humanRequests;
     assert.deepEqual(unchanged.workProduct.map((product) => product.title), ['Launch report']);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a pull request takes its own title, not the one of an issue created before it in the same command', () => {
+  for (const [issueTitle, create] of [
+    ['Login loops forever', 'gh pr create'],
+    ['Login loops forever', 'gh pr new'],
+    ['Login loops forever', 'gh pr -R o/r create'],
+    ['Login loops forever', 'GH_TOKEN="$TOKEN" gh -R o/r pr create'],
+    ['gh pr create loops forever', 'gh pr create'],
+  ]) {
+    const [product] = productsFromToolUse(call({ tool_name: 'Bash',
+      tool_input: JSON.stringify({ command: `gh issue create --title "${issueTitle}" --body x && ${create} --title "Stop the login loop" --body "Closes #41"` }),
+      tool_response: JSON.stringify({ stdout: 'https://github.com/o/r/issues/41\nhttps://github.com/o/r/pull/42\n' }) }));
+    assert.equal(product.url, 'https://github.com/o/r/pull/42', create);
+    assert.equal(product.title, 'Stop the login loop', create);
+  }
 });

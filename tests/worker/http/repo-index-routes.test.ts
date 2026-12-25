@@ -9,9 +9,12 @@ import { join } from 'node:path';
 import type { DatabaseManager } from '../../../src/services/worker/DatabaseManager.js';
 import {
   combinedDecisionLength,
+  findGitRootBounded,
   MAX_COMBINED_DECISION_CHARS,
   RepoIndexRoutes,
+  type RecentRepoCandidate,
 } from '../../../src/services/worker/http/routes/RepoIndexRoutes.js';
+import { canShowPinRepoRule } from '../../../src/ui/viewer/components/PinRepoRuleButton.js';
 import type { RepoIndexFilteredCandidate } from '../../../src/shared/repository-recall.js';
 import {
   canApproveCandidateForCheckout,
@@ -37,6 +40,42 @@ async function withApp(
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
 }
+
+it('ranks recent repositories by session instant before limiting working directories', async () => {
+  const homeDir = realpathSync(mkdtempSync(join(tmpdir(), 'cmem-recent-repos-')));
+  const db = new Database(':memory:');
+  const prevExcluded = process.env.CLAUDE_MEM_EXCLUDED_PROJECTS;
+  try {
+    process.env.CLAUDE_MEM_EXCLUDED_PROJECTS = '';
+    const newest = join(homeDir, 'newest');
+    const older = join(homeDir, 'older');
+    for (const root of [newest, older]) mkdirSync(join(root, '.git'), { recursive: true });
+    db.run('CREATE TABLE sdk_sessions (project TEXT, cwd TEXT, started_at_epoch INTEGER)');
+    const session = db.prepare("INSERT INTO sdk_sessions VALUES ('repo', ?, ?)");
+    const now = Date.UTC(2026, 11, 1);
+    session.run(newest, now / 1000);
+    session.run(older, (now - 1000) / 1000);
+    session.run(older, now - 2000);
+    // Stale directories are discarded only after SQLite selects its 40 candidates.
+    for (let i = 0; i < 39; i++) session.run(join(homeDir, 'gone-' + i), now - 3000 - i);
+
+    const dbManager = { getSessionStore: () => ({ db }) } as unknown as DatabaseManager;
+    await withApp({ homeDir, dbManager }, async base => {
+      const response = await fetch(`${base}/api/repo-index/recent-repos`);
+      expect(response.status).toBe(200);
+      const { repos } = await response.json() as { repos: RecentRepoCandidate[] };
+      expect(repos.map(repo => [repo.name, repo.lastSeenEpoch, repo.sessionCount])).toEqual([
+        ['newest', now, 1],
+        ['older', now - 1000, 2],
+      ]);
+    });
+  } finally {
+    if (prevExcluded === undefined) delete process.env.CLAUDE_MEM_EXCLUDED_PROJECTS;
+    else process.env.CLAUDE_MEM_EXCLUDED_PROJECTS = prevExcluded;
+    db.close();
+    rmSync(homeDir, { recursive: true, force: true });
+  }
+});
 
 describe.skipIf(process.platform === 'win32')('RepoIndexRoutes', () => {
   it('returns unenrolled state by default, blocks foreign browser reads, and reports upgradeRequired for legacy runners', async () => {
@@ -374,6 +413,11 @@ describe.skipIf(process.platform === 'win32')('RepoIndexRoutes', () => {
       null,
       1766270000,
     );
+    // Without normalization these 40 millisecond timestamps crowd out every seconds row.
+    insert.run(100, 'billing-demo', 'decision', 'Same instant as 101', null, null, null, null, 1766300000000);
+    for (let id = 1; id <= 39; id++) {
+      insert.run(id, 'billing-demo', 'decision', 'Older decision', null, null, null, null, 1766260000000 + id);
+    }
 
     const dbManager = { getSessionStore: () => ({ db: sqlite }) } as unknown as DatabaseManager;
 
@@ -425,7 +469,7 @@ describe.skipIf(process.platform === 'win32')('RepoIndexRoutes', () => {
       '  exit 0',
       'fi',
       'if [ "$1" = repo-index ] && [ "$2" = filter-candidates ] && [ "$3" = --json-request ]; then',
-      '  IFS= read -r _payload || :',
+      '  cat > "$HOME/candidates.json"',
       `  printf '%s' '${filterPayload.replace(/'/g, "'\\''")}'`,
       '  exit 0',
       'fi',
@@ -465,6 +509,11 @@ describe.skipIf(process.platform === 'win32')('RepoIndexRoutes', () => {
         });
         expect(res.status).toBe(200);
         expect(res.headers.get('cache-control')).toBe('no-store');
+        const { observations } = JSON.parse(readFileSync(join(homeDir, 'candidates.json'), 'utf8')) as {
+          observations: { id: number }[];
+        };
+        expect(observations).toHaveLength(40);
+        expect(observations.slice(0, 5).map(row => row.id)).toEqual([101, 100, 102, 103, 104]);
         const body = await res.json() as { candidates: RepoIndexFilteredCandidate[]; upgradeRequired?: boolean };
         expect(body.upgradeRequired).toBe(false);
         expect(body.candidates).toHaveLength(1);
@@ -514,6 +563,406 @@ describe.skipIf(process.platform === 'win32')('RepoIndexRoutes', () => {
       else process.env.CLAUDE_MEM_EXCLUDED_PROJECTS = prevExcluded;
       if (prevEnvs === undefined) delete process.env.CLAUDE_MEM_PROJECT_ENVIRONMENTS;
       else process.env.CLAUDE_MEM_PROJECT_ENVIRONMENTS = prevEnvs;
+      sqlite.close();
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('lists recent Git repos from session history, enrolls/unenrolls cleanly, and pins decisions from the feed with explicit opt-in', async () => {
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'cmem-ri-setup-pin-')));
+    const homeDir = join(tmp, 'home');
+    const riDir = join(homeDir, '.claude-mem-lab', 'ri');
+    const repoAlpha = join(tmp, 'repo-alpha');
+    const repoSecret = join(tmp, 'repo-secret');
+    const plainDir = join(tmp, 'not-a-repo');
+    mkdirSync(riDir, { recursive: true, mode: 0o700 });
+    mkdirSync(join(repoAlpha, '.git'), { recursive: true });
+    mkdirSync(join(repoAlpha, 'src'), { recursive: true });
+    writeFileSync(join(repoAlpha, 'src', 'ledger.ts'), 'export function settle() { return 1; }\n');
+    mkdirSync(join(repoSecret, '.git'), { recursive: true });
+    mkdirSync(plainDir, { recursive: true });
+
+    // findGitRootBounded resolves a nested subdirectory back to its Git root without scanning siblings
+    expect(findGitRootBounded(join(repoAlpha, 'src'), homeDir)).toBe(repoAlpha);
+    expect(findGitRootBounded(plainDir, homeDir)).toBeNull();
+
+    // Pin button only shows on localhost for decision observations
+    expect(canShowPinRepoRule({ itemType: 'observation', type: 'decision' }, true)).toBe(true);
+    expect(canShowPinRepoRule({ itemType: 'observation', type: 'decision' }, false)).toBe(false);
+    expect(canShowPinRepoRule({ itemType: 'observation', type: 'discovery' }, true)).toBe(false);
+    expect(canShowPinRepoRule({ itemType: 'summary' }, true)).toBe(false);
+
+    const sqlite = new Database(':memory:');
+    sqlite.run(`
+      CREATE TABLE sdk_sessions (
+        id INTEGER PRIMARY KEY,
+        memory_session_id TEXT UNIQUE,
+        project TEXT NOT NULL,
+        cwd TEXT,
+        started_at_epoch INTEGER NOT NULL
+      );
+      CREATE TABLE observations (
+        id INTEGER PRIMARY KEY,
+        memory_session_id TEXT NOT NULL,
+        project TEXT NOT NULL,
+        type TEXT NOT NULL,
+        title TEXT,
+        subtitle TEXT,
+        facts TEXT,
+        files_modified TEXT,
+        files_read TEXT,
+        created_at_epoch INTEGER
+      );
+    `);
+    sqlite.prepare(
+      'INSERT INTO sdk_sessions (id, memory_session_id, project, cwd, started_at_epoch) VALUES (?, ?, ?, ?, ?)',
+    ).run(1, 'sess-a1', 'repo-alpha', join(repoAlpha, 'src'), 1766300000);
+    sqlite.prepare(
+      'INSERT INTO sdk_sessions (id, memory_session_id, project, cwd, started_at_epoch) VALUES (?, ?, ?, ?, ?)',
+    ).run(2, 'sess-a2', 'repo-alpha', repoAlpha, 1766300500);
+    sqlite.prepare(
+      'INSERT INTO sdk_sessions (id, memory_session_id, project, cwd, started_at_epoch) VALUES (?, ?, ?, ?, ?)',
+    ).run(3, 'sess-secret', 'repo-secret', repoSecret, 1766301000);
+    sqlite.prepare(
+      'INSERT INTO sdk_sessions (id, memory_session_id, project, cwd, started_at_epoch) VALUES (?, ?, ?, ?, ?)',
+    ).run(4, 'sess-plain', 'not-a-repo', plainDir, 1766302000);
+
+    sqlite.prepare(
+      'INSERT INTO observations (id, memory_session_id, project, type, title, subtitle, facts, files_modified, files_read, created_at_epoch) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    ).run(
+      501,
+      'sess-a1',
+      'repo-alpha',
+      'decision',
+      'Store ledger totals in integer cents',
+      'Avoids floating point rounding drift',
+      null,
+      JSON.stringify(['src/ledger.ts']),
+      null,
+      1766300600,
+    );
+    sqlite.prepare(
+      'INSERT INTO observations (id, memory_session_id, project, type, title, subtitle, facts, files_modified, files_read, created_at_epoch) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    ).run(
+      502,
+      'sess-a1',
+      'repo-alpha',
+      'discovery',
+      'Not a decision observation',
+      'Discovery note only',
+      null,
+      JSON.stringify(['src/ledger.ts']),
+      null,
+      1766300700,
+    );
+
+    const dbManager = { getSessionStore: () => ({ db: sqlite }) } as unknown as DatabaseManager;
+
+    // Stateful stub runner supporting enroll, unenroll, state, filter-candidates, and decision
+    const stateFile = join(tmp, 'enrolled.flag');
+    const pinnedFile = join(tmp, 'pinned.flag');
+    const wsPath = join(riDir, 'workspace.json');
+    const runner = join(tmp, 'stub-manage.sh');
+    const enrolledStateJson = JSON.stringify({
+      enabled: true,
+      folders: [repoAlpha],
+      recall: true,
+      paused: false,
+      watch: true,
+      watcherRunning: true,
+      capabilities: ['recall', 'trace', 'ui', 'candidates', 'manage'],
+      checkouts: [{
+        root: repoAlpha,
+        name: 'repo-alpha',
+        fileCount: 1,
+        files: ['src/ledger.ts'],
+        decisionCount: 0,
+        decisionsTruncated: false,
+        decisions: [],
+      }],
+    });
+    const filterNewJson = JSON.stringify({
+      ok: true,
+      candidates: [{
+        observationId: 501,
+        path: 'src/ledger.ts',
+        title: 'Store ledger totals in integer cents',
+        approach: 'Store ledger totals in integer cents',
+        reason: 'Avoids floating point rounding drift',
+        evidence: 'Memory observation #501',
+        date: '2026-12-22',
+      }],
+      alreadyCurrentIds: [],
+    });
+    const filterPinnedJson = JSON.stringify({
+      ok: true,
+      candidates: [],
+      alreadyCurrentIds: [501],
+    });
+    writeFileSync(runner, [
+      '#!/bin/sh',
+      'if [ "$1" = repo-index ] && [ "$2" = state ]; then',
+      `  printf '%s' '${enrolledStateJson.replace(/'/g, "'\\''")}'`,
+      '  exit 0',
+      'fi',
+      'if [ "$1" = repo-index ] && [ "$2" = enroll ] && [ "$3" = --json-request ]; then',
+      '  IFS= read -r _payload || :',
+      `  touch "${stateFile}"`,
+      `  printf '%s' '{"runner":"${runner}","folders":["${repoAlpha}"],"recall":true,"watch":true,"capabilities":["recall","trace","ui","candidates","manage"]}' > "${wsPath}"`,
+      `  chmod 600 "${wsPath}"`,
+      `  printf '%s' '{"ok":true,"root":"${repoAlpha}","folders":["${repoAlpha}"],"recall":true,"watch":true,"scanned":1,"errors":0}'`,
+      '  exit 0',
+      'fi',
+      'if [ "$1" = repo-index ] && [ "$2" = unenroll ] && [ "$3" = --json-request ]; then',
+      '  IFS= read -r _payload || :',
+      `  rm -f "${stateFile}" "${wsPath}"`,
+      `  printf '%s' '{"ok":true,"disabled":true,"folders":[]}'`,
+      '  exit 0',
+      'fi',
+      'if [ "$1" = repo-index ] && [ "$2" = filter-candidates ] && [ "$3" = --json-request ]; then',
+      '  IFS= read -r _payload || :',
+      `  if [ -f "${pinnedFile}" ]; then`,
+      `    printf '%s' '${filterPinnedJson.replace(/'/g, "'\\''")}'`,
+      '  else',
+      `    printf '%s' '${filterNewJson.replace(/'/g, "'\\''")}'`,
+      '  fi',
+      '  exit 0',
+      'fi',
+      'if [ "$1" = repo-index ] && [ "$2" = decision ] && [ "$3" = --json-request ]; then',
+      '  IFS= read -r _payload || :',
+      `  touch "${pinnedFile}"`,
+      `  printf '%s' '{"ok":true,"id":42,"root":"${repoAlpha}","path":"src/ledger.ts","kind":"decision","share":true,"status":"current"}'`,
+      '  exit 0',
+      'fi',
+      'exit 1',
+    ].join('\n'), { mode: 0o700 });
+    chmodSync(runner, 0o700);
+
+    const prevLab = process.env.CLAUDE_MEM_REPO_LAB;
+    const prevExcluded = process.env.CLAUDE_MEM_EXCLUDED_PROJECTS;
+    process.env.CLAUDE_MEM_REPO_LAB = runner;
+    process.env.CLAUDE_MEM_EXCLUDED_PROJECTS = 'repo-secret';
+
+    try {
+      await withApp({ homeDir, dbManager }, async (base) => {
+        // Foreign browser read of recent-repos must return 403
+        const foreignRecent = await fetch(`${base}/api/repo-index/recent-repos`, {
+          headers: { Origin: 'http://localhost:3000' },
+        });
+        expect(foreignRecent.status).toBe(403);
+
+        // Same-origin recent-repos deduplicates repo-alpha across subdirs, drops non-git & excluded repo-secret
+        const recentRes = await fetch(`${base}/api/repo-index/recent-repos`, {
+          headers: { Origin: base },
+        });
+        expect(recentRes.status).toBe(200);
+        const recentBody = await recentRes.json() as { repos: RecentRepoCandidate[] };
+        expect(recentBody.repos).toHaveLength(1);
+        expect(recentBody.repos[0].root).toBe(repoAlpha);
+        expect(recentBody.repos[0].sessionCount).toBe(2);
+        expect(recentBody.repos[0].enrolled).toBe(false);
+
+        // Foreign localhost write to enroll/pin/unenroll must return 403
+        for (const [ep, payload] of [
+          ['/api/repo-index/enroll', { root: repoAlpha }],
+          ['/api/repo-index/unenroll', { disableAll: true }],
+          ['/api/repo-index/pin-observation', { observationId: 501 }],
+        ] as const) {
+          const r = await fetch(`${base}${ep}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Origin: 'http://127.0.0.1:9999' },
+            body: JSON.stringify(payload),
+          });
+          expect(r.status).toBe(403);
+        }
+
+        // Enrolling excluded repo or non-git dir must return 400
+        const badNonGit = await fetch(`${base}/api/repo-index/enroll`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: base },
+          body: JSON.stringify({ root: plainDir }),
+        });
+        expect(badNonGit.status).toBe(400);
+
+        const badExcluded = await fetch(`${base}/api/repo-index/enroll`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: base },
+          body: JSON.stringify({ root: repoSecret }),
+        });
+        expect(badExcluded.status).toBe(400);
+
+        // Non-decision observation cannot be pinned
+        const nonDecision = await fetch(`${base}/api/repo-index/pin-observation`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: base },
+          body: JSON.stringify({ observationId: 502 }),
+        });
+        expect(nonDecision.status).toBe(400);
+
+        // Pinning from an unenrolled repo asks before enrolling (never silently enrolls)
+        const needsEnrollRes = await fetch(`${base}/api/repo-index/pin-observation`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: base },
+          body: JSON.stringify({ observationId: 501 }),
+        });
+        expect(needsEnrollRes.status).toBe(200);
+        const needsEnroll = await needsEnrollRes.json() as {
+          ok: boolean;
+          needsEnrollment?: boolean;
+          repoRoot?: string;
+          canSetupInApp?: boolean;
+        };
+        expect(needsEnroll.ok).toBe(false);
+        expect(needsEnroll.needsEnrollment).toBe(true);
+        expect(needsEnroll.repoRoot).toBe(repoAlpha);
+        expect(needsEnroll.canSetupInApp).toBe(true);
+        expect(existsSync(stateFile)).toBe(false);
+
+        // Explicit Enable & pin enrolls repo-alpha and pins the decision in one flow
+        const pinNowRes = await fetch(`${base}/api/repo-index/pin-observation`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: base },
+          body: JSON.stringify({ observationId: 501, enrollIfNeeded: true, recall: true, watch: true }),
+        });
+        expect(pinNowRes.status).toBe(200);
+        const pinNow = await pinNowRes.json() as { ok: boolean; id?: number; path?: string };
+        expect(pinNow.ok).toBe(true);
+        expect(pinNow.id).toBe(42);
+        expect(pinNow.path).toBe('src/ledger.ts');
+        expect(existsSync(stateFile)).toBe(true);
+
+        // Pinning again reports alreadyPinned cleanly
+        const pinAgainRes = await fetch(`${base}/api/repo-index/pin-observation`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: base },
+          body: JSON.stringify({ observationId: 501 }),
+        });
+        expect(pinAgainRes.status).toBe(200);
+        const pinAgain = await pinAgainRes.json() as { ok: boolean; alreadyPinned?: boolean };
+        expect(pinAgain.ok).toBe(true);
+        expect(pinAgain.alreadyPinned).toBe(true);
+
+        // Unenroll disables cleanly
+        const unenrollRes = await fetch(`${base}/api/repo-index/unenroll`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: base },
+          body: JSON.stringify({ disableAll: true }),
+        });
+        expect(unenrollRes.status).toBe(200);
+        const unenrollBody = await unenrollRes.json() as { ok: boolean; disabled: boolean };
+        expect(unenrollBody.ok).toBe(true);
+        expect(unenrollBody.disabled).toBe(true);
+        expect(existsSync(stateFile)).toBe(false);
+      });
+
+      // Finding 2 & 6 regressions:
+      // - Unenrolled clone B sharing project name `repo-alpha` must ask to enroll B, never pin onto enrolled clone A.
+      // - Legacy `candidates` runner omitting `alreadyCurrentIds` still detects already-pinned decisions cleanly.
+      const cloneB = join(tmp, 'second-copy', 'repo-alpha');
+      mkdirSync(join(cloneB, '.git'), { recursive: true });
+      mkdirSync(join(cloneB, 'src'), { recursive: true });
+      writeFileSync(join(cloneB, 'src', 'ledger.ts'), 'export function settle() { return 2; }\n');
+      sqlite.prepare(
+        'INSERT INTO sdk_sessions (id, memory_session_id, project, cwd, started_at_epoch) VALUES (?, ?, ?, ?, ?)',
+      ).run(5, 'sess-b1', 'repo-alpha', cloneB, 1766303000);
+      sqlite.prepare(
+        'INSERT INTO observations (id, memory_session_id, project, type, title, subtitle, facts, files_modified, files_read, created_at_epoch) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      ).run(
+        503,
+        'sess-b1',
+        'repo-alpha',
+        'decision',
+        'Clone B specific ledger rule',
+        'Must target clone B only',
+        null,
+        JSON.stringify(['src/ledger.ts']),
+        null,
+        1766303100,
+      );
+
+      const legacyRunner = join(tmp, 'stub-legacy-cand.sh');
+      const legacyStateJson = JSON.stringify({
+        enabled: true,
+        folders: [repoAlpha],
+        recall: true,
+        paused: false,
+        watch: false,
+        watcherRunning: false,
+        capabilities: ['recall', 'trace', 'ui', 'candidates'],
+        checkouts: [{
+          root: repoAlpha,
+          name: 'repo-alpha',
+          fileCount: 1,
+          files: ['src/ledger.ts'],
+          decisionCount: 1,
+          decisionsTruncated: false,
+          decisions: [{
+            id: 1,
+            path: 'src/ledger.ts',
+            kind: 'decision',
+            approach: 'Store ledger totals in integer cents',
+            reason: 'Avoids floating point rounding drift',
+            evidence: 'Memory observation #501',
+            share: true,
+            date: '2026-12-22',
+            status: 'current',
+          }],
+        }],
+      });
+      // Legacy runner omits alreadyCurrentIds
+      const legacyEmptyFilterJson = JSON.stringify({ ok: true, candidates: [] });
+      writeFileSync(legacyRunner, [
+        '#!/bin/sh',
+        'if [ "$1" = repo-index ] && [ "$2" = state ]; then',
+        `  printf '%s' '${legacyStateJson.replace(/'/g, "'\\''")}'`,
+        '  exit 0',
+        'fi',
+        'if [ "$1" = repo-index ] && [ "$2" = filter-candidates ] && [ "$3" = --json-request ]; then',
+        '  IFS= read -r _payload || :',
+        `  printf '%s' '${legacyEmptyFilterJson.replace(/'/g, "'\\''")}'`,
+        '  exit 0',
+        'fi',
+        'exit 1',
+      ].join('\n'), { mode: 0o700 });
+      chmodSync(legacyRunner, 0o700);
+      writeFileSync(wsPath, JSON.stringify({
+        runner: legacyRunner,
+        folders: [repoAlpha],
+        recall: true,
+        watch: false,
+        capabilities: ['recall', 'trace', 'ui', 'candidates'],
+      }), { mode: 0o600 });
+      chmodSync(wsPath, 0o600);
+
+      await withApp({ homeDir, dbManager }, async (base) => {
+        // Clone B observation must NOT fall back to enrolled clone A by shared project name
+        const cloneBRes = await fetch(`${base}/api/repo-index/pin-observation`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: base },
+          body: JSON.stringify({ observationId: 503 }),
+        });
+        expect(cloneBRes.status).toBe(200);
+        const cloneBBody = await cloneBRes.json() as { ok: boolean; needsEnrollment?: boolean; repoRoot?: string };
+        expect(cloneBBody.ok).toBe(false);
+        expect(cloneBBody.needsEnrollment).toBe(true);
+        expect(cloneBBody.repoRoot).toBe(cloneB);
+
+        // Already-saved decision on legacy runner omitting alreadyCurrentIds reports alreadyPinned
+        const legacyPinnedRes = await fetch(`${base}/api/repo-index/pin-observation`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: base },
+          body: JSON.stringify({ observationId: 501 }),
+        });
+        expect(legacyPinnedRes.status).toBe(200);
+        const legacyPinned = await legacyPinnedRes.json() as { ok: boolean; alreadyPinned?: boolean };
+        expect(legacyPinned.ok).toBe(true);
+        expect(legacyPinned.alreadyPinned).toBe(true);
+      });
+    } finally {
+      if (prevLab === undefined) delete process.env.CLAUDE_MEM_REPO_LAB;
+      else process.env.CLAUDE_MEM_REPO_LAB = prevLab;
+      if (prevExcluded === undefined) delete process.env.CLAUDE_MEM_EXCLUDED_PROJECTS;
+      else process.env.CLAUDE_MEM_EXCLUDED_PROJECTS = prevExcluded;
       sqlite.close();
       rmSync(tmp, { recursive: true, force: true });
     }

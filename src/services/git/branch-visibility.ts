@@ -375,9 +375,14 @@ function cachedHiddenCommits(repoRoot: string, branch: string, headSha: string, 
 
 /** Distinct commits stamped on any observation or summary; the hidden list is cut to these. */
 export function stampedCommitShas(db: Database): Set<string> {
+  // DISTINCT in every arm, as in projectReadKeys (#7090): the compound UNION
+  // can be evaluated by merge, which sorts each arm's output first. Without
+  // it each arm hands the merge one row per stamped observation or summary,
+  // and that sort spills to SQLite temp files every time the context cache
+  // re-renders (#7942).
   const rows = db.query(
-    `SELECT commit_sha FROM observations WHERE commit_sha IS NOT NULL
-     UNION SELECT commit_sha FROM session_summaries WHERE commit_sha IS NOT NULL`,
+    `SELECT DISTINCT commit_sha FROM observations WHERE commit_sha IS NOT NULL
+     UNION SELECT DISTINCT commit_sha FROM session_summaries WHERE commit_sha IS NOT NULL`,
   ).all() as Array<{ commit_sha: string }>;
   return new Set(rows.map(row => row.commit_sha));
 }

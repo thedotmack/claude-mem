@@ -19,6 +19,12 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # Every job runs ONNX on the CPU, with the runtime bundled in the npm package. Skip the CUDA
+  # libraries that onnxruntime-node's install script downloads from NuGet on linux/x64: a timeout
+  # there fails the whole npm install.
+  ONNXRUNTIME_NODE_INSTALL: skip
+
 jobs:
   build:
     name: typecheck · build · test · bundle-size
@@ -74,6 +80,9 @@ jobs:
       # is published.
       - name: Check the postinstall allowlist
         run: npm run check:postinstall-allowlist
+
+      - name: Agent Plugins MCP smoke test
+        run: node --test tests/fixtures/agent-plugins-smoke.mjs
 
       - name: Provider import CLI and real-worker smoke
         run: python3 tests/fixtures/import-provider-smoke.py
@@ -457,9 +466,6 @@ jobs:
 
       # See note in the build job: no committed lockfile, so npm install.
       - name: Install dependencies
-        env:
-          # This CPU-only job uses the bundled ONNX runtime. Skip the CUDA download from NuGet.
-          ONNXRUNTIME_NODE_INSTALL: skip
         run: npm install --no-audit --no-fund
 
       - name: Verify Docker is available

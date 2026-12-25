@@ -2,7 +2,7 @@ import type { SettingsDefaults } from './SettingsDefaultsManager.js';
 import { parseContextCountValue } from './context-count.js';
 import { parseSearchMaxDistance, parseSearchRecencyWindowMs } from './search-settings.js';
 import {
-  CODEX_REASONING_EFFORTS, OPENAI_COMPAT_REASONING_EFFORTS, OPENROUTER_REASONING_EFFORTS,
+  CLAUDE_EFFORTS, CODEX_REASONING_EFFORTS, OPENAI_COMPAT_REASONING_EFFORTS, OPENROUTER_REASONING_EFFORTS,
   CLAUDE_AUTH_METHODS, QUOTA_FALLBACK_OPTIONS, SELECTABLE_PROVIDERS, type ClaudeAuthMethod, type SelectableProvider,
 } from '../ui/provider-options.js';
 import { WORK_VIEW_AGENT_OPTIONS } from './work-view-agent-options.js';
@@ -123,6 +123,8 @@ export const SETTINGS_SCHEMA = {
     'Claude model used for generating observations', { kind: 'select', options: options({"haiku": "haiku (fastest)", "sonnet": "sonnet (balanced)", "opus": "opus (highest quality)"}), allowCustom: true }, { visibleFor: ['claude'] }),
   CLAUDE_MEM_CLAUDE_AUTH_METHOD: field('record-and-summarize', 'Claude Auth Method',
     "Records the authentication method chosen during setup. The Claude observer can use the Claude Code login or credentials from the Claude-Mem .env file. An API key or gateway configured there takes precedence over the login, including when Claude is the fallback provider.", { kind: 'select', options: CLAUDE_AUTH_METHODS.map(value => ({ value, label: claudeAuthLabels[value] })) }, { visibleFor: ['claude'] }),
+  CLAUDE_MEM_OBSERVER_EFFORT: field('record-and-summarize', 'Claude effort',
+    "How much work Claude puts into observer replies, thinking included. Leave blank for the model's default. Low keeps thinking short on models that always think, such as Opus 5.6 and Sonnet 5.6.", { kind: 'select', options: efforts(CLAUDE_EFFORTS, 'Default') }, { visibleFor: ['claude'] }),
   CLAUDE_MEM_CODEX_MODEL: field('record-and-summarize', 'Codex Model',
     'Optional model available through your Codex subscription; leave empty for the Codex default. Run codex login before starting the worker.', text, { visibleFor: ['codex'] }),
   CLAUDE_MEM_CODEX_REASONING_EFFORT: field('record-and-summarize', "Codex reasoning effort",
@@ -207,8 +209,10 @@ export const SETTINGS_SCHEMA = {
     "How many local snapshots to retain before old ones are deleted ({min}-{max})", { kind: 'count', min: 1, max: 100 }, restart),
   CLAUDE_MEM_WORK_VIEW_AGENT: field('advanced', 'My Work refresh agent',
     "Runs the refresh that groups, reviews and titles your work, on that agent's own login. It does not change the AI provider that writes memories. If that provider is an API, following it uses the first signed-in agent.", { kind: 'select', options: WORK_VIEW_AGENT_OPTIONS }),
+  CLAUDE_MEM_WORK_VIEW_CLAUDE_EFFORT: field('advanced', 'My Work Claude effort',
+    "Effort for My Work refresh steps on Claude Code and for card summaries written by Claude Code. Leave blank for each model's default, except summaries on Opus or Sonnet 5.5 and 5.6 model IDs, which use low.", { kind: 'select', options: efforts(CLAUDE_EFFORTS, 'Default') }),
   CLAUDE_MEM_WORK_VIEW_COPY_PROVIDER: field('advanced', 'My Work summary provider',
-    'Generated card wording uses this endpoint. Empty uses OpenRouter only when it is the primary observer provider; any other endpoint, or a fallback key, is not used unless you select its provider here. Explicit provider selection may incur that provider\'s usual charges.', { kind: 'select', options: options({"": "OpenRouter when it is the primary provider", "openrouter": "OpenRouter", "openai-compatible": "OpenAI-compatible endpoint", "off": "Off (recorded wording only)"}) }),
+    'Claude Code uses your sign-in and asks to turn thinking off where supported. Leave empty to use OpenRouter only when it is the primary observer provider. Selecting a provider may use quota or incur charges.', { kind: 'select', options: options({"": "OpenRouter when it is the primary provider", "claude": "Claude Code", "openrouter": "OpenRouter", "openai-compatible": "OpenAI-compatible endpoint", "off": "Off (recorded wording only)"}) }),
   CLAUDE_MEM_WORK_VIEW_COPY_MODEL: field('advanced', 'My Work summary model override',
     "Optional model id for generated card wording. Empty uses the selected provider's configured model.", { kind: 'text', maxLength: 200 }),
   CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER: field('advanced', 'My Work decision model',

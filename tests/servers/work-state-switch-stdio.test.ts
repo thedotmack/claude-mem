@@ -180,7 +180,9 @@ describe('MCP server instructions over stdio', () => {
     await withServer({}, async (client) => {
       expect(client.getInstructions()).toBe(mcpServerInstructions({ runtime: 'worker', workStateEnabled: true, memoryInstructionsEnabled: true }));
       expect(client.getInstructions()).toStartWith('# Work state: your to-do lists and working state');
-      expect(client.getInstructions()).toContain('# claude-mem memory use');
+      expect(client.getInstructions()).toContain('Search Claude-Mem first');
+      const search = (await client.listTools()).tools.find(tool => tool.name === 'search');
+      expect(search?.description).toContain('Search Claude-Mem first');
     });
   }, 20_000);
 
@@ -191,6 +193,8 @@ describe('MCP server instructions over stdio', () => {
     });
     await withServer({ CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED: 'false' }, async (client) => {
       expect(client.getInstructions()).toBe(WORK_STATE_RULE);
+      const search = (await client.listTools()).tools.find(tool => tool.name === 'search');
+      expect(search?.description).not.toContain('Search Claude-Mem first');
     });
     await withServer({ CLAUDE_MEM_WORK_STATE_ENABLED: 'false', CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED: 'false' }, async (client) => {
       expect(client.getInstructions()).toBeUndefined();

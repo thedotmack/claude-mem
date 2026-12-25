@@ -16,8 +16,9 @@ const credential = 'test-provider-credential';
 const geminiKey = 'CLAUDE_MEM_GEMINI_API_KEY';
 const openRouterKey = 'CLAUDE_MEM_OPENROUTER_API_KEY';
 const compatKey = 'CLAUDE_MEM_OPENAI_COMPAT_API_KEY';
+const drexKey = 'CLAUDE_MEM_DREX_API_KEY';
 const isolatedEnvironment = [
-  key, logLevel, geminiKey, openRouterKey, compatKey, 'CLAUDE_MEM_ENV_FILE', 'CLAUDE_MEM_PUBLIC_URL',
+  key, logLevel, geminiKey, openRouterKey, compatKey, drexKey, 'CLAUDE_MEM_ENV_FILE', 'CLAUDE_MEM_PUBLIC_URL',
   'CLAUDE_MEM_GEMINI_API_KEYS', 'CLAUDE_MEM_OPENROUTER_API_KEYS', 'CLAUDE_MEM_OPENAI_COMPAT_API_KEYS',
   'CLAUDE_MEM_OPENROUTER_BASE_URL', 'OPENROUTER_BASE_URL', 'CLAUDE_MEM_OPENAI_COMPAT_BASE_URL',
   'CLAUDE_MEM_OPENROUTER_MODEL', 'CLAUDE_MEM_BACKUP_RETAIN_COUNT', 'CLAUDE_MEM_OPENAI_COMPAT_DEFAULT_MODEL',
@@ -143,6 +144,24 @@ describe('settings metadata and changes', () => {
       expect((await post(url, { [geminiKey]: '', [openRouterKey]: '' })).status).toBe(200);
       expect(await read()).toMatchObject({
         configuredSecretKeys: keys, clearableSecretKeys: [], remainingSecretKeys: keys,
+      });
+    });
+  });
+
+  it('reports a Drex key from settings.json or the worker environment, and only the stored one as clearable', async () => {
+    writeFileSync(settingsFile, JSON.stringify({ [drexKey]: credential }));
+    await request()(async url => {
+      const read = async () => (await fetch(`${url}/metadata`)).json();
+      expect(await read()).toMatchObject({
+        configuredSecretKeys: [drexKey], clearableSecretKeys: [drexKey], remainingSecretKeys: [],
+      });
+      expect((await post(url, { [drexKey]: '' })).status).toBe(200);
+      expect(await read()).toMatchObject({
+        configuredSecretKeys: [], clearableSecretKeys: [], remainingSecretKeys: [],
+      });
+      process.env[drexKey] = credential;
+      expect(await read()).toMatchObject({
+        configuredSecretKeys: [drexKey], clearableSecretKeys: [], remainingSecretKeys: [drexKey],
       });
     });
   });

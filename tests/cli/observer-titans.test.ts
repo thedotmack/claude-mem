@@ -5,10 +5,11 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runObserverCommand } from '../../src/cli/observer-gaps.js';
+import { LOCAL_API_TOKEN_HEADER } from '../../src/shared/local-api-token.js';
 import { HARD_CAP_RECOVERY_MAX_PAID_SENDS } from '../../src/services/sqlite/observer-coverage.js';
 
 let dir: string, settingsPath: string, server: ReturnType<typeof Bun.serve>;
-let requests: [string, string, string | null, unknown][], respond: () => Response;
+let requests: [string, string, string | null, unknown, string | null][], respond: (req: Request) => Response;
 const headers = { 'Content-Type': 'application/x-ndjson; charset=utf-8' };
 
 beforeEach(() => {
@@ -18,8 +19,14 @@ beforeEach(() => {
   requests = [];
   respond = () => new Response('{"result":{"failed":0}}\n', { headers });
   server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(req) {
-    requests.push([req.method, new URL(req.url).pathname, req.headers.get('content-type'), await req.json()]);
-    return respond();
+    requests.push([
+      req.method,
+      new URL(req.url).pathname,
+      req.headers.get('content-type'),
+      await req.json(),
+      req.headers.get(LOCAL_API_TOKEN_HEADER),
+    ]);
+    return respond(req);
   } });
 });
 
@@ -28,12 +35,13 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-async function run(args: string[], workerBaseUrl = server.url.href) {
+/** Pass null to use the worker address from settings.json. */
+async function run(args: string[], workerBaseUrl: string | null = server.url.href) {
   let out = '', err = '';
   const stdout = spyOn(process.stdout, 'write').mockImplementation(chunk => { out += String(chunk); return true; });
   const stderr = spyOn(process.stderr, 'write').mockImplementation(chunk => { err += String(chunk); return true; });
   try {
-    const code = await runObserverCommand('backfill-titans', args, { settingsPath, workerBaseUrl });
+    const code = await runObserverCommand('backfill-titans', args, workerBaseUrl === null ? { settingsPath } : { settingsPath, workerBaseUrl });
     return { code, out, err };
   } finally {
     stdout.mockRestore();
@@ -55,7 +63,7 @@ test('previews by default over one POST and separates streamed progress from the
   expect(result.code).toBe(0);
   expect(JSON.parse(result.out)).toEqual({ failed: 0, eligible: 1 });
   expect(result.err).toBe('{"scanned":1}\n{"scanned":2}\n');
-  expect(requests).toEqual([['POST', '/api/observer/backfill-titans', 'application/json', { apply: false }]]);
+  expect(requests).toEqual([['POST', '/api/observer/backfill-titans', 'application/json', { apply: false }, null]]);
 });
 
 test('distinguishes local execution from an explicit bounded configured-provider request', async () => {
@@ -112,4 +120,44 @@ test('never follows redirects or retries and rejects an incomplete report', asyn
   expect(await run(['--apply'])).toMatchObject({ code: 2, out: '{"failed":2,"stored":1}\n' });
   respond = () => new Response('{"result":{"failed":0,"stopped":true}}\n', { headers });
   expect((await run(['--apply'])).code).toBe(2);
+});
+
+test('sends X-Claude-Mem-Token from settings.json to the configured local worker and omits it for other loopback ports', async () => {
+  const token = 'titans-local-api-secret';
+  const envKeys = ['CLAUDE_MEM_WORKER_HOST', 'CLAUDE_MEM_WORKER_PORT', 'CLAUDE_MEM_LOCAL_API_TOKEN'] as const;
+  const savedEnv = Object.fromEntries(envKeys.map((k) => [k, process.env[k]]));
+  for (const k of envKeys) delete process.env[k];
+  respond = (req) => req.headers.get(LOCAL_API_TOKEN_HEADER) === token
+    ? new Response('{"result":{"failed":0,"eligible":2}}\n', { headers })
+    : new Response('{"error":"Unauthorized"}', { status: 401, headers: { 'Content-Type': 'application/json' } });
+
+  try {
+    writeFileSync(settingsPath, JSON.stringify({
+      CLAUDE_MEM_WORKER_HOST: '127.0.0.1',
+      CLAUDE_MEM_WORKER_PORT: String(server.port),
+      CLAUDE_MEM_LOCAL_API_TOKEN: token,
+    }));
+    process.env.CLAUDE_MEM_LOCAL_API_TOKEN = 'wrong-env-override';
+
+    const ok = await run([], null);
+    expect(ok.code).toBe(0);
+    expect(JSON.parse(ok.out)).toEqual({ failed: 0, eligible: 2 });
+    expect(requests.at(-1)?.[4]).toBe(token);
+
+    // Explicit workerBaseUrl targeting a different loopback port must not receive the token.
+    writeFileSync(settingsPath, JSON.stringify({
+      CLAUDE_MEM_WORKER_HOST: '127.0.0.1',
+      CLAUDE_MEM_WORKER_PORT: String(server.port === 37777 ? 37778 : 37777),
+      CLAUDE_MEM_LOCAL_API_TOKEN: token,
+    }));
+    const refused = await run([], server.url.href);
+    expect(refused.code).toBe(1);
+    expect(refused.err).toContain('HTTP 401');
+    expect(requests.at(-1)?.[4]).toBeNull();
+  } finally {
+    for (const k of envKeys) {
+      if (savedEnv[k] === undefined) delete process.env[k];
+      else process.env[k] = savedEnv[k];
+    }
+  }
 });

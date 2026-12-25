@@ -10,7 +10,7 @@ import type { SettingsDefaults } from './SettingsDefaultsManager.js';
 import { isShellCommandSkipped, shellCommandOf } from './shell-command-skip.js';
 import { WORKER_JSON_BODY_LIMIT_BYTES } from './worker-http-limits.js';
 import { getRedactionConfig, redactCredentialReaderResponse } from '../utils/redaction.js';
-import { stripMemoryTags, stripSystemReminderBlocks } from '../utils/tag-stripping.js';
+import { stripEditorContext, stripMemoryTags, stripSystemReminderBlocks } from '../utils/tag-stripping.js';
 
 type Filters = Partial<Pick<SettingsDefaults, 'CLAUDE_MEM_SKIP_TOOLS' | 'CLAUDE_MEM_SKIP_BASH_PATTERNS'
   | 'CLAUDE_MEM_SKIP_BASH_PATTERNS_MATCH_EVERY_SEGMENT'>>;
@@ -133,7 +133,7 @@ function claudeTurn(lines: string[], options: TurnOptions): Scan {
       const prompt = blocks.flatMap(block => block?.type === 'text' && typeof block.text === 'string' ? [block.text] : []).join('\n');
       const hasMedia = blocks.some(block => block?.type === 'image' || block?.type === 'document');
       if (hasMedia || stripSystemReminderBlocks(prompt).trim()) {
-        turn.message('user', prompt, at);
+        turn.message('user', stripEditorContext(prompt), at);
         if (!turn.events.length) return;
         if (hasMedia) turn.partial = true;
         break;

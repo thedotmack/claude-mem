@@ -52,11 +52,21 @@ export function stripTomlComment(line: string): string {
   return line;
 }
 
-/** Preserve line indices while excluding multiline string contents from table/key recognition. */
-export function tomlStructuralLines(lines: string[]): string[] {
+export interface ScannedTomlLine {
+  uncommented: string;
+  startedInMultiline: boolean;
+  startedInContainer: boolean;
+}
+
+/** Scan lines once for multiline strings, multiline containers (`[`/`{`), and `#` comments. */
+export function scanTomlLines(lines: string[]): { lines: ScannedTomlLine[]; unclosed: boolean } {
   let multiline: '"""' | "'''" | null = null;
-  return lines.map((line) => {
+  let arrayDepth = 0;
+  let braceDepth = 0;
+  const scanned = lines.map((line) => {
     const startedInMultiline = multiline !== null;
+    const startedInContainer = arrayDepth > 0 || braceDepth > 0;
+    const trackDelimiters = startedInContainer || !/^\s*\[/.test(line);
     let delimiter: TomlStringDelimiter | null = multiline;
     let commentStart = -1;
     for (let index = 0; index < line.length; index++) {
@@ -64,15 +74,35 @@ export function tomlStructuralLines(lines: string[]): string[] {
       if (stepped !== null) {
         index = stepped.index;
         delimiter = stepped.delimiter;
-      } else if (line[index] === '#') {
+        continue;
+      }
+      const char = line[index];
+      if (char === '#') {
         commentStart = index;
         break;
       }
+      if (trackDelimiters) {
+        if (char === '[') arrayDepth++;
+        else if (char === ']' && arrayDepth > 0) arrayDepth--;
+        else if (char === '{') braceDepth++;
+        else if (char === '}' && braceDepth > 0) braceDepth--;
+      }
     }
     multiline = delimiter === '"""' || delimiter === "'''" ? delimiter : null;
-    if (startedInMultiline) return '';
-    return commentStart === -1 ? line : line.slice(0, commentStart);
+    return {
+      uncommented: commentStart === -1 ? line : line.slice(0, commentStart),
+      startedInMultiline,
+      startedInContainer,
+    };
   });
+  return { lines: scanned, unclosed: multiline !== null || arrayDepth > 0 || braceDepth > 0 };
+}
+
+/** Preserve line indices while excluding multiline string and container continuations from table/key recognition. */
+export function tomlStructuralLines(lines: string[]): string[] {
+  return scanTomlLines(lines).lines.map((entry) => (
+    entry.startedInMultiline || entry.startedInContainer ? '' : entry.uncommented
+  ));
 }
 
 /** Read semantic key names without changing their spelling in the user's document. */
@@ -82,11 +112,23 @@ export function tomlKeyPath(input: string): { keys: string[]; rest: string } | n
   while (true) {
     const part = /^[ \t]*(?:([A-Za-z0-9_-]+)|"((?:[^"\\\r\n]|\\(?:["\\btnfr]|u[\da-fA-F]{4}|U[\da-fA-F]{8}))*)"|'([^'\r\n]*)')[ \t]*/.exec(input);
     if (!part) return null;
+    let invalidEscape = false;
     const name = part[1] ?? part[3] ?? part[2].replace(
       /\\(?:u([\da-fA-F]{4})|U([\da-fA-F]{8})|(["\\btnfr]))/g,
-      (_escape, short: string | undefined, long: string | undefined, simple: string) =>
-        short || long ? String.fromCodePoint(Number.parseInt(short ?? long!, 16)) : escapes[simple],
+      (_escape, short: string | undefined, long: string | undefined, simple: string) => {
+        if (!short && !long) return escapes[simple];
+        const codePoint = Number.parseInt(short ?? long!, 16);
+        // TOML escapes name Unicode scalar values only. A non-scalar escape
+        // makes the key malformed like any other: return null below instead
+        // of throwing RangeError out of the whole config scan.
+        if (codePoint > 0x10ffff || (codePoint >= 0xd800 && codePoint <= 0xdfff)) {
+          invalidEscape = true;
+          return '';
+        }
+        return String.fromCodePoint(codePoint);
+      },
     );
+    if (invalidEscape) return null;
     keys.push(name);
     input = input.slice(part[0].length);
     if (!input.startsWith('.')) return { keys, rest: input };

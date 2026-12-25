@@ -234,3 +234,146 @@ describe('GET /api/prompts after a project merge', () => {
     expect(await searchPromptIds('archive', true)).toEqual(expected);
   });
 });
+
+describe('GET /api/observations and /api/summaries after a project merge', () => {
+  function saveWork(content: string, project: string, createdAt: number): void {
+    const session = store.createSDKSession(content, project, content);
+    const memory = store.ensureMemorySessionIdRegistered(session, `memory-${content}`);
+    store.storeObservation(memory, project, {
+      type: 'discovery', title: content, subtitle: null, facts: [], narrative: null, concepts: [], files_read: [], files_modified: [],
+    }, 1, 0, createdAt);
+    store.storeSummary(memory, project, {
+      request: content, investigated: '', learned: '', completed: '', next_steps: '', notes: null,
+    }, 1, 0, createdAt);
+  }
+
+  async function feed(params: Record<string, string>): Promise<{ observations: string[]; summaries: string[] }> {
+    const read = async (kind: string) => {
+      const response = await fetch(`http://127.0.0.1:${port}/api/${kind}?${new URLSearchParams(params)}`);
+      expect(response.status).toBe(200);
+      return (await response.json() as PaginatedResult<Record<string, unknown>>).items;
+    };
+    return {
+      observations: (await read('observations')).map(row => String(row.title)),
+      summaries: (await read('summaries')).map(row => String(row.request)),
+    };
+  }
+
+  async function search(project: string): Promise<{ observations: string[]; summaries: string[] }> {
+    const response = await fetch(`http://127.0.0.1:${port}/api/search?${new URLSearchParams({ project, format: 'json' })}`);
+    expect(response.status).toBe(200);
+    const found = await response.json() as { observations: Array<{ title: string }>; sessions: Array<{ request: string }> };
+    return { observations: found.observations.map(row => row.title), summaries: found.sessions.map(row => row.request) };
+  }
+
+  it('follows chained whole-project merges like search', async () => {
+    saveWork('from worktree', 'repo/feature', epoch + 1);
+    saveWork('from repo', 'repo', epoch + 2);
+    saveWork('from environment', 'acme', epoch + 3);
+    saveWork('outside', 'unrelated', epoch + 4);
+    expect((await postMerge({ from: 'repo/feature', into: 'repo' })).status).toBe(200);
+    expect((await postMerge({ from: 'repo', into: 'acme' })).status).toBe(200);
+
+    const titles = ['from environment', 'from repo', 'from worktree'];
+    expect(await search('acme')).toEqual({ observations: titles, summaries: titles });
+    expect(await feed({ project: 'acme' })).toEqual({ observations: titles, summaries: titles });
+    expect(await feed({ project: 'ACME', offset: '2', limit: '2' })).toEqual({
+      observations: ['from worktree'], summaries: ['from worktree'],
+    });
+  });
+
+  it('shows only the picked rows of a partly merged project', async () => {
+    saveWork('picked', 'big', epoch + 1);
+    saveWork('not picked', 'big', epoch + 2);
+    saveWork('below big', 'big/part', epoch + 3);
+    expect((await postMerge({ from: 'big/part', into: 'big' })).status).toBe(200);
+    store.db.run("UPDATE observations SET merged_into_project = 'acme' WHERE title = 'picked'");
+    store.db.run("UPDATE session_summaries SET merged_into_project = 'acme' WHERE request = 'picked'");
+
+    expect(await feed({ project: 'acme' })).toEqual({ observations: ['picked'], summaries: ['picked'] });
+    const big = ['below big', 'not picked', 'picked'];
+    expect(await feed({ project: 'big' })).toEqual({ observations: big, summaries: big });
+    expect(await feed({ project: 'big/part' })).toEqual({ observations: ['below big'], summaries: ['below big'] });
+  });
+});
+
+describe('GET /api/projects?foldMerged=true after a project merge', () => {
+  async function catalog(query = '?foldMerged=true'): Promise<{ projects: string[]; projectsBySource: Record<string, string[]> }> {
+    const response = await fetch(`http://127.0.0.1:${port}/api/projects${query}`);
+    expect(response.status).toBe(200);
+    return response.json();
+  }
+
+  function openSession(content: string, project: string, startedAt: number, platformSource = 'claude'): void {
+    const session = store.createSDKSession(content, project, content, undefined, platformSource);
+    store.ensureMemorySessionIdRegistered(session, `memory-${content}`);
+    store.db.run('UPDATE sdk_sessions SET started_at_epoch = ? WHERE id = ?', [startedAt, session]);
+  }
+
+  it('lists a merged worktree once, under its repository', async () => {
+    openSession('repo', 'work', epoch - 1, 'codex');
+    openSession('outside', 'unrelated', epoch - 2);
+
+    expect((await catalog()).projects).toEqual(['frontend', 'work', 'unrelated']);
+    expect((await postMerge({ from: 'frontend', into: 'work' })).status).toBe(200);
+
+    expect(await catalog()).toMatchObject({
+      projects: ['work', 'unrelated'],
+      projectsBySource: { claude: ['work', 'unrelated'], codex: ['work'] },
+    });
+    // Readers that need every stored key (exclusions, sharing, the context cache) still get them.
+    expect((await catalog('')).projects).toEqual(['frontend', 'work', 'unrelated']);
+  });
+
+  it('lists a target that has no session of its own', async () => {
+    expect((await postMerge({ from: 'frontend', into: 'work' })).status).toBe(200);
+    expect((await catalog()).projects).toEqual(['work']);
+  });
+
+  it('folds the list of one platform too, even when the target has no session there', async () => {
+    openSession('repo', 'work', epoch - 1, 'codex');
+    openSession('outside', 'archive', epoch - 2);
+    expect((await postMerge({ from: 'frontend', into: 'work' })).status).toBe(200);
+
+    expect(await catalog('?platformSource=claude&foldMerged=true')).toEqual({
+      projects: ['archive', 'work'], sources: ['claude'], projectsBySource: { claude: ['archive', 'work'] },
+    });
+    expect((await catalog('?platformSource=codex&foldMerged=true')).projects).toEqual(['work']);
+    expect((await catalog('?platformSource=claude')).projects).toEqual(['archive', 'frontend']);
+  });
+
+  it('names the target once when the merge spelled it differently', async () => {
+    openSession('repo', 'work', epoch - 1);
+    expect((await postMerge({ from: 'frontend', into: 'Work' })).status).toBe(200);
+    expect((await catalog()).projects).toEqual(['work']);
+  });
+
+  it('follows chained merges to the last target', async () => {
+    openSession('repo', 'work', epoch - 1);
+    store.storeSummary('memory-repo', 'work', {
+      request: 'work summary', investigated: '', learned: '', completed: '', next_steps: '', notes: null,
+    }, 1, 0, epoch);
+    expect((await postMerge({ from: 'frontend', into: 'work' })).status).toBe(200);
+    expect((await postMerge({ from: 'work', into: 'archive' })).status).toBe(200);
+    expect((await catalog()).projects).toEqual(['archive']);
+  });
+
+  it('keeps a partly merged project in the list, since its other rows are only there', async () => {
+    openSession('repo', 'work', epoch - 1);
+    expect((await postMerge({ from: 'frontend', into: 'work' })).status).toBe(200);
+    store.storeSummary('memory-frontend', 'frontend', {
+      request: 'work after the merge', investigated: '', learned: '', completed: '', next_steps: '', notes: null,
+    }, 1, 0, epoch);
+    expect((await catalog()).projects).toEqual(['frontend', 'work']);
+  });
+
+  it('keeps both of two projects merged into each other', async () => {
+    openSession('repo', 'work', epoch - 1);
+    store.storeSummary('memory-repo', 'work', {
+      request: 'work summary', investigated: '', learned: '', completed: '', next_steps: '', notes: null,
+    }, 1, 0, epoch);
+    expect((await postMerge({ from: 'frontend', into: 'work' })).status).toBe(200);
+    expect((await postMerge({ from: 'work', into: 'frontend' })).status).toBe(200);
+    expect((await catalog()).projects).toEqual(['frontend', 'work']);
+  });
+});
