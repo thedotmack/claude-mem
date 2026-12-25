@@ -279,6 +279,36 @@ describe('native Pi capture', () => {
       .toEqual(['Reading the file']);
   });
 
+  it.each(['error', 'length'])('summarizes the final answer after Pi retries a reply that ended with %s', async (stopReason: string) => {
+    await emit('session_start');
+    await ask('Refactor the parser', 'retried-turn');
+    const failed = { role: 'assistant', content: [], stopReason };
+    await emit('message_end', { message: failed });
+    await emit('agent_end', { messages: [failed] });
+    await request();
+    const answer = { role: 'assistant', content: 'The parser is refactored', stopReason: 'stop' };
+    await emit('message_end', { message: answer });
+    await emit('agent_end', { messages: [answer] });
+    await emit('agent_settled');
+    expect(calls.filter(call => call.route === '/api/sessions/summarize').map(call => call.body.last_assistant_message))
+      .toEqual(['The parser is refactored']);
+  });
+
+  it('summarizes once when Pi gives up on a failing reply', async () => {
+    await emit('session_start');
+    await ask('Refactor the parser', 'failed-turn');
+    await emit('message_end', { message: { role: 'assistant', content: 'Reading the file', stopReason: 'toolUse' } });
+    const failed = { role: 'assistant', content: [], stopReason: 'error' };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await emit('message_end', { message: failed });
+      await emit('agent_end', { messages: [failed] });
+    }
+    expect(calls.some(call => call.route === '/api/sessions/summarize')).toBe(false);
+    await emit('agent_settled');
+    expect(calls.filter(call => call.route === '/api/sessions/summarize').map(call => call.body.last_assistant_message))
+      .toEqual(['Reading the file']);
+  });
+
   it('keeps a private turn excluded after its prompt is compacted out', async () => {
     await emit('session_start');
     initResponse = async () => Response.json({ sessionDbId: 42, skipped: true, reason: 'private' });
