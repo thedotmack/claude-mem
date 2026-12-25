@@ -724,9 +724,13 @@ export const contextHandler: EventHandler = {
     const wantsCompactionNote = isCompactionNoteEnabled(settings.CLAUDE_MEM_COMPACTION_NOTE_ENABLED)
       && contextWasCompacted
       && !serverRuntime && Boolean(input.sessionId && input.platform) && !input.agentId;
-    // All three are about the session that asks, so the model's block is read live
-    // and the shared cache only stands in for a worker that cannot answer.
-    const needsLiveRender = showLastMessage || asksForRules || wantsCompactionNote;
+    // Living Architecture Maps check live file hashes on every session start, so bypass
+    // map-free cached files while the opt-in Pinpoint bridge is enabled. Check the flag
+    // directly here so the Node-executed CLI bundle never pulls in bun:sqlite transitively.
+    const wantsPinpointMap = !serverRuntime
+      && (process.env.CLAUDE_MEM_PINPOINT_BRIDGE_ENABLED ?? settings.CLAUDE_MEM_PINPOINT_BRIDGE_ENABLED) === 'true';
+    // All four require a live render; the shared cache only stands in when the worker cannot answer.
+    const needsLiveRender = showLastMessage || asksForRules || wantsCompactionNote || wantsPinpointMap;
 
     // Precomputed SessionStart context (liveness plan, Phase 6): the worker
     // keeps each variant it has served rendered on disk, keyed exactly like

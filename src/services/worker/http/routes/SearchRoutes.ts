@@ -22,7 +22,8 @@ import { isTrustedMediaRead } from './MediaRoutes.js';
 import { isTranscriptArchiveEnabled } from '../../../../shared/archived-turn.js';
 import { projectReadKeysFor } from '../../search/project-where-filter.js';
 import { readArchivedTurn, searchArchivedEvents } from '../../../sqlite/transcript-archive.js';
-import { otherBranchesOutsideHistory } from '../../../git/branch-visibility.js';
+import { otherBranchesOutsideHistory, resolveBranchScope } from '../../../git/branch-visibility.js';
+import { readGitHead } from '../../../../utils/git-head.js';
 import { formatTranscriptMatches } from '../../../../shared/transcript-archive-format.js';
 import { isForeignBrowserRead, isForeignLoopbackBrowserWrite, isOwnViewerOrigin } from './SettingsRoutes.js';
 import { logger } from '../../../../utils/logger.js';
@@ -50,11 +51,17 @@ import {
   ALL_PLATFORM_SOURCES_CACHE_KEY,
   contextCacheKeys,
   fillContextPlaceholders,
+  removeContextCache,
   type ContextCacheKeys,
 } from '../../../../shared/context-cache.js';
 import type { ContextCacheService, ContextVariantRender } from '../../ContextCacheService.js';
 import { ContextReadPausedError, ContextReadTimeoutError, slowContextReadFields, type ContextReadWorkerClient } from '../../../context/ContextReadWorkerClient.js';
 import type { WorkStateEntry } from '../../../sqlite/work-state.js';
+import { isPinpointBridgeEnabled } from '../../../integrations/pinpoint-bridge.js';
+import {
+  detectMapStaleness,
+  formatLivingArchitectureMapMarkdown,
+} from '../../../architecture/living-architecture-map.js';
 
 interface ContextInjectRequest {
   projects: string[];
@@ -84,6 +91,8 @@ interface ContextInjectRender {
   body: string;
   stats: ContextInjectStats | null;
   cacheable: boolean;
+  /** True when the block carries a live-hashed Living Architecture Map (never warm cache). */
+  hasLivingArchitectureMap?: boolean;
   readKeys?: string[];
 }
 import {
@@ -945,7 +954,11 @@ export class SearchRoutes extends BaseRouteHandler {
     if (!full && this.contextCache) {
       try {
         const keys = contextCacheKeys(projects, platformSource, forHuman, hostCwd || undefined, branchHead, projectMode);
-        if (showLastMessage || reserveChars > 0 || standingRules || compactedThread) {
+        if (rendered.hasLivingArchitectureMap) {
+          // Living Architecture Maps require live staleness checks: evict any lingering
+          // map-free cached file from when the bridge was previously off.
+          removeContextCache(keys);
+        } else if (showLastMessage || reserveChars > 0 || standingRules || compactedThread) {
           await this.contextCache.warmVariant(keys, rendered.readKeys);
         } else {
           await this.contextCache.recordLiveRender(
@@ -1003,12 +1016,8 @@ export class SearchRoutes extends BaseRouteHandler {
    */
   private async renderContextInjectBody(request: ContextInjectRequest): Promise<ContextInjectRender> {
     const { projects, platformSource, forHuman, full } = request;
-    // Health banners change with time, and a prior reply is chosen for the
-    // session that asked: a block that may carry either is served live only.
-    // A project mode that can't load renders the global mode; that body must
-    // never be kept under the project mode's cache key.
-    const cacheable = !request.includePriorMessage && observerHealthWarning(false) === ''
-      && (!request.projectMode || projectModeLoads(request.projectMode));
+    const settings = this.getCachedSettings();
+    const sessionStore = this.searchManager.getSessionStore();
 
     // The agent's open to-do lists and working state go in every answer this
     // route gives a session, the welcome hint included: in the memory block
@@ -1016,7 +1025,6 @@ export class SearchRoutes extends BaseRouteHandler {
     // the welcome hint. The terminal preview is for the human and goes without
     // them, and so does a session whose host turned work state off
     // (CLAUDE_MEM_WORK_STATE_ENABLED=false, #4606).
-    const settings = this.getCachedSettings();
     const workStateEnabled = isWorkStateEnabled(
       process.env.CLAUDE_MEM_WORK_STATE_ENABLED ?? settings.CLAUDE_MEM_WORK_STATE_ENABLED,
     );
@@ -1032,13 +1040,89 @@ export class SearchRoutes extends BaseRouteHandler {
       CLAUDE_MEM_TEAMBRAIN_URL: process.env.CLAUDE_MEM_TEAMBRAIN_URL ?? settings.CLAUDE_MEM_TEAMBRAIN_URL,
     });
 
+    // Off means off: never read/inject stored maps or disable context caching when bridge is off.
+    let livingArchitectureMapSection = '';
+    if (
+      !forHuman &&
+      isPinpointBridgeEnabled(process.env, settings) &&
+      typeof sessionStore.getLivingArchitectureMapForProjects === 'function'
+    ) {
+      const hasRealCwd = Boolean(request.cwd && !request.cwd.startsWith('/context/') && fs.existsSync(request.cwd));
+      const checkoutRoot = request.branchHead?.repoRoot
+        ?? (hasRealCwd ? (readGitHead(request.cwd!)?.repoRoot ?? request.cwd!) : undefined);
+      const branchScopedEnabled = (process.env.CLAUDE_MEM_BRANCH_SCOPED_MEMORY ?? settings.CLAUDE_MEM_BRANCH_SCOPED_MEMORY) !== 'false';
+      const branchScope = branchScopedEnabled
+        ? (request.branchHead !== undefined
+          ? await resolveBranchScope(null, { head: request.branchHead })
+          : (hasRealCwd ? await resolveBranchScope(request.cwd!) : null))
+        : null;
+      const mapFilters = {
+        ...(platformSource ? { platformSource } : {}),
+        ...(branchScope ? { branchScope } : {}),
+      };
+
+      // Prefer a map belonging to the current checkout (prevents CLAUDE_MEM_CONTEXT_PROJECTS=all
+      // from picking another repo's map and checking it against the wrong cwd/branchHead).
+      const checkoutProjects = hasRealCwd ? getProjectContext(request.cwd!).allProjects : [];
+      const mapRecord =
+        (checkoutProjects.length > 0 ? sessionStore.getLivingArchitectureMapForProjects(checkoutProjects, mapFilters) : null)
+        ?? sessionStore.getLivingArchitectureMapForProjects(projects, mapFilters);
+
+      if (mapRecord) {
+        const storedRoot = mapRecord.repoDir && fs.existsSync(mapRecord.repoDir)
+          ? (readGitHead(mapRecord.repoDir)?.repoRoot ?? mapRecord.repoDir)
+          : undefined;
+        const mapMatchesCheckout = Boolean(
+          checkoutRoot && (
+            (storedRoot && path.resolve(storedRoot) === path.resolve(checkoutRoot)) ||
+            (!storedRoot && projects.length === 1)
+          ),
+        );
+        const effectiveRepoDir = mapMatchesCheckout ? checkoutRoot : storedRoot;
+        const staleness = effectiveRepoDir && fs.existsSync(effectiveRepoDir)
+          ? detectMapStaleness(
+              mapRecord.map,
+              effectiveRepoDir,
+              mapMatchesCheckout && request.branchHead?.headSha
+                ? { currentCommitSha: request.branchHead.headSha }
+                : undefined,
+            )
+          : undefined;
+        const rawMaxTokens = Number.parseInt(
+          String(process.env.CLAUDE_MEM_LIVING_MAP_MAX_TOKENS ?? settings.CLAUDE_MEM_LIVING_MAP_MAX_TOKENS ?? '800'),
+          10,
+        );
+        const configuredMaxChars = (Number.isFinite(rawMaxTokens) && rawMaxTokens > 0 ? rawMaxTokens : 800) * 4;
+        // Fit inside the remaining hook delivery budget so large settings never push the block over 10,000 chars.
+        const availableDeliveryChars = full
+          ? configuredMaxChars
+          : Math.max(0, Math.floor((CONTEXT_OUTPUT_LIMIT - reserveChars - workStateSection.length - 1200) * 0.5));
+        const effectiveMaxChars = Math.min(configuredMaxChars, availableDeliveryChars);
+        if (effectiveMaxChars >= 120) {
+          livingArchitectureMapSection = formatLivingArchitectureMapMarkdown(
+            mapRecord.map,
+            effectiveMaxChars,
+            staleness,
+          );
+        }
+      }
+    }
+
+    // Health banners change with time, a prior reply is chosen for the
+    // session that asked, and a Living Architecture Map checks live file hashes
+    // against cwd: a block that may carry any of those is served live only.
+    // A project mode that can't load renders the global mode; that body must
+    // never be kept under the project mode's cache key.
+    const cacheable = !request.includePriorMessage && observerHealthWarning(false) === ''
+      && livingArchitectureMapSection === ''
+      && (!request.projectMode || projectModeLoads(request.projectMode));
+
     // Env always wins over cached settings (mirrors SettingsDefaultsManager
     // applyEnvOverrides semantics). Reading process.env is free, so honoring it
     // here keeps the welcome-hint toggle responsive without waiting out the
     // settings cache TTL.
     const hintEnabledRaw = process.env.CLAUDE_MEM_WELCOME_HINT_ENABLED ?? settings.CLAUDE_MEM_WELCOME_HINT_ENABLED;
-    if (isWelcomeHintEnabled(hintEnabledRaw) && !full) {
-      const sessionStore = this.searchManager.getSessionStore();
+    if (isWelcomeHintEnabled(hintEnabledRaw) && !full && livingArchitectureMapSection === '') {
       // Memoized once any project in the set has memory.
       if (!await this.projectsHaveObservations(sessionStore, projects, platformSource)) {
         const port = process.env.CLAUDE_MEM_WORKER_PORT ?? settings.CLAUDE_MEM_WORKER_PORT;
@@ -1073,6 +1157,7 @@ export class SearchRoutes extends BaseRouteHandler {
       full,
       ...(request.standingRules ? { standingRules: request.standingRules } : {}),
       workStateSection,
+      ...(livingArchitectureMapSection ? { livingArchitectureMapSection } : {}),
       // A compaction note's block is held to the ordinary block it replaces,
       // which was already fitted with that room left.
       reserveChars: request.compactionNote ? CONTEXT_OUTPUT_LIMIT - request.compactionNote.maxBodyChars : reserveChars,
@@ -1085,6 +1170,7 @@ export class SearchRoutes extends BaseRouteHandler {
       ...contextModeOptions(request.projectMode, platformSource),
     });
     return { body: contextResult.text, stats: contextResult.stats, cacheable,
+      ...(livingArchitectureMapSection ? { hasLivingArchitectureMap: true } : {}),
       ...(contextResult.readKeys ? { readKeys: contextResult.readKeys } : {}),
       ...(contextResult.shownStandingRuleIndexes ? { shownStandingRuleIndexes: contextResult.shownStandingRuleIndexes } : {}) };
   }

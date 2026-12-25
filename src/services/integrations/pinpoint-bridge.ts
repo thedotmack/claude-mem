@@ -1239,6 +1239,7 @@ export function capturePinpointTraceMemory(
 
     const saved = saveMemory(dbManager, defaultProject, {
       project,
+      cwd,
       title: distilled.title,
       text: distilled.text,
       ...(options.memorySessionId ? { memorySessionId: options.memorySessionId } : {}),

@@ -26,6 +26,11 @@ import { computeObservationContentHash, computeLegacyObservationContentHash, com
 import { parseFileList, replaceObservationFileIndex } from './observations/files.js';
 import { seedReinforcement, reinforceObservation } from '../reinforcement/persist.js';
 import {
+  mergeRuntimeCallPaths,
+  type LivingArchitectureMap,
+  type RuntimeCallPathInput,
+} from '../architecture/living-architecture-map.js';
+import {
   createToolUsesSchema,
   upsertToolUse as upsertToolUseRow,
   linkToolUsesToObservation as linkToolUsesToObservationRows,
@@ -412,6 +417,7 @@ export class SessionStore {
     this.ensurePrivatePromptTurnsTable();
     this.ensureHistoryReplayProjects();
     this.ensureBranchScopeColumns();
+    this.ensureLivingArchitectureMapsTable();
     this.ensureObservationAccessColumn();
     this.ensureObservationOpensTable();
     ensureMediaSchema(this.db);
@@ -2905,6 +2911,150 @@ export class SessionStore {
     this.db.run('CREATE INDEX IF NOT EXISTS idx_session_summaries_project_commit ON session_summaries(project, commit_sha) WHERE commit_sha IS NOT NULL');
 
     this.db.prepare('INSERT OR IGNORE INTO schema_versions (version, applied_at) VALUES (?, ?)').run(81, new Date().toISOString());
+  }
+
+  /**
+   * Per-observation Living Architecture Map contributions backed by an
+   * AFTER DELETE ON observations trigger so deleting a source observation
+   * immediately removes its claims from the project's Living Architecture Map.
+   * Device-local and additive (like observation_opens / search_vectors):
+   * no schema_versions stamp, so rolling back to an older worker still opens.
+   */
+  private ensureLivingArchitectureMapsTable(): void {
+    this.db.transaction(() => {
+      this.db.run(`
+        CREATE TABLE IF NOT EXISTS living_architecture_map_observations (
+          observation_id INTEGER PRIMARY KEY,
+          project TEXT NOT NULL,
+          repo_dir TEXT,
+          entry_json TEXT NOT NULL,
+          created_at_epoch INTEGER NOT NULL
+        )
+      `);
+      this.db.run(`
+        CREATE INDEX IF NOT EXISTS idx_living_arch_obs_project
+        ON living_architecture_map_observations(project COLLATE NOCASE, created_at_epoch ASC, observation_id ASC)
+      `);
+      this.db.run(`
+        CREATE TRIGGER IF NOT EXISTS forget_living_architecture_map_observations
+        AFTER DELETE ON observations BEGIN
+          DELETE FROM living_architecture_map_observations WHERE observation_id = OLD.id;
+        END
+      `);
+    }).immediate();
+  }
+
+  recordLivingArchitectureMapObservation(
+    observationId: number,
+    project: string,
+    contribution: RuntimeCallPathInput,
+    repoDir?: string,
+  ): void {
+    const trimmed = project.trim();
+    if (!trimmed || !Number.isInteger(observationId) || observationId <= 0) return;
+    const nowEpoch = Date.now();
+    this.db.prepare(`
+      INSERT INTO living_architecture_map_observations (observation_id, project, repo_dir, entry_json, created_at_epoch)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(observation_id) DO UPDATE SET
+        project = excluded.project,
+        repo_dir = COALESCE(excluded.repo_dir, living_architecture_map_observations.repo_dir),
+        entry_json = excluded.entry_json,
+        created_at_epoch = excluded.created_at_epoch
+    `).run(observationId, trimmed, repoDir ?? null, JSON.stringify(contribution), nowEpoch);
+  }
+
+  getLivingArchitectureMap(
+    project: string,
+    filters: {
+      platformSource?: string;
+      branchScope?: BranchScope | null;
+    } = {},
+  ): {
+    map: LivingArchitectureMap;
+    repoDir?: string;
+    updatedAtEpoch: number;
+  } | null {
+    const trimmed = project.trim();
+    if (!trimmed) return null;
+    const whereClauses: string[] = ['l.project = ? COLLATE NOCASE'];
+    const params: SQLQueryBindings[] = [trimmed];
+
+    if (filters.platformSource?.trim()) {
+      whereClauses.push(`COALESCE(NULLIF(s.platform_source, ''), '${DEFAULT_PLATFORM_SOURCE}') = ?`);
+      params.push(filters.platformSource.trim());
+    }
+    const branchClause = branchScopeSql('o.commit_sha', filters.branchScope);
+    if (branchClause) {
+      whereClauses.push(branchClause.sql);
+      params.push(...branchClause.params);
+    }
+
+    const rows = this.db.prepare(`
+      SELECT l.observation_id, l.project, l.repo_dir, l.entry_json, l.created_at_epoch
+      FROM living_architecture_map_observations l
+      INNER JOIN observations o ON o.id = l.observation_id
+      LEFT JOIN sdk_sessions s ON s.memory_session_id = o.memory_session_id
+      WHERE ${whereClauses.join(' AND ')}
+      ORDER BY l.created_at_epoch ASC, l.observation_id ASC
+    `).all(...params) as Array<{
+      observation_id: number;
+      project: string;
+      repo_dir: string | null;
+      entry_json: string;
+      created_at_epoch: number;
+    }>;
+    if (rows.length === 0) return null;
+
+    const contributions: RuntimeCallPathInput[] = [];
+    let latestRepoDir: string | undefined;
+    let latestEpoch = 0;
+    let canonicalProject = trimmed;
+
+    for (const row of rows) {
+      try {
+        const parsed = JSON.parse(row.entry_json) as RuntimeCallPathInput;
+        if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.hops)) continue;
+        contributions.push(parsed);
+        if (row.repo_dir) latestRepoDir = row.repo_dir;
+        if (row.created_at_epoch >= latestEpoch) {
+          latestEpoch = row.created_at_epoch;
+          canonicalProject = row.project;
+        }
+      } catch {
+        // Ignore corrupted contribution row
+      }
+    }
+    if (contributions.length === 0) return null;
+
+    // Merge without repoDir so each entry keeps its own original per-entry/per-path sourceHashes/commitSha.
+    const map = mergeRuntimeCallPaths(canonicalProject, contributions);
+    if (map.entries.length === 0) return null;
+    return {
+      map,
+      ...(latestRepoDir ? { repoDir: latestRepoDir } : {}),
+      updatedAtEpoch: latestEpoch,
+    };
+  }
+
+  getLivingArchitectureMapForProjects(
+    projects: readonly string[],
+    filters: {
+      platformSource?: string;
+      branchScope?: BranchScope | null;
+    } = {},
+  ): {
+    map: LivingArchitectureMap;
+    repoDir?: string;
+    updatedAtEpoch: number;
+  } | null {
+    for (let i = projects.length - 1; i >= 0; i--) {
+      const project = projects[i];
+      if (!project) continue;
+      const found = this.getLivingArchitectureMap(project, filters);
+      if (found) return found;
+    }
+    return null;
   }
 
   // v53 — sdk_sessions.cwd. Worktree adoption discovers repos from this;

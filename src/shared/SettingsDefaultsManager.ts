@@ -628,6 +628,7 @@ export interface SettingsDefaults {
   CLAUDE_MEM_PINPOINT_BRIDGE_ENABLED: string;
   CLAUDE_MEM_PINPOINT_BRIDGE_SKIP_OBSERVER: string;
   CLAUDE_MEM_PINPOINT_BRIDGE_MAX_CHARS: string;
+  CLAUDE_MEM_LIVING_MAP_MAX_TOKENS: string;
 }
 
 export class SettingsDefaultsManager {
@@ -1029,6 +1030,7 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_PINPOINT_BRIDGE_ENABLED: 'false',            // Opt-in Pinpoint runtime trace bridge (off by default).
     CLAUDE_MEM_PINPOINT_BRIDGE_SKIP_OBSERVER: 'false',      // Opt-in: skip passive observer LLM capture on sessions where the Pinpoint bridge saved trace memory.
     CLAUDE_MEM_PINPOINT_BRIDGE_MAX_CHARS: '1500',           // Hard character cap for scrubbed Pinpoint bridge summaries.
+    CLAUDE_MEM_LIVING_MAP_MAX_TOKENS: '800',                // Token budget (~3200 chars) for Living Architecture Map injected at SessionStart when Pinpoint bridge is enabled.
   };
 
   static getAllDefaults(): SettingsDefaults {

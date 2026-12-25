@@ -122,6 +122,8 @@ interface AgentLeadSections {
   rulesSection: string;
   /** The open work-state lists, or `''` (ContextInput.workStateSection). */
   workStateSection: string;
+  /** The Living Architecture Map section, or `''` (ContextInput.livingArchitectureMapSection). */
+  livingArchitectureMapSection: string;
 }
 
 /** What buildAgentContextOutput adds after a lead section: the end of its last line and one empty line. */
@@ -200,7 +202,7 @@ function buildAgentContextOutput(
 ): string {
   const parts = selectContextParts(observations, summaries, config, cwd, sessionId, retainSummaryDetail);
   const output: string[] = [...renderHeader(config, false)];
-  for (const section of [leads.healthWarning, leads.rulesSection, leads.workStateSection]) {
+  for (const section of [leads.healthWarning, leads.rulesSection, leads.workStateSection, leads.livingArchitectureMapSection]) {
     if (section) output.push(section, '');
   }
   output.push(...renderPreviouslySection(parts.priorMessages, false));
@@ -610,6 +612,7 @@ export function renderContextFromRows(
     ? { ...scope.config, fullObservationCount: 1, fullObservationField: 'facts' as const }
     : scope.config;
   const workStateSection = input?.workStateSection ?? '';
+  const livingArchitectureMapSection = forHuman ? '' : (input?.livingArchitectureMapSection ?? '');
   const limit = input?.full
     ? Number.POSITIVE_INFINITY
     : CONTEXT_OUTPUT_LIMIT - (input?.reserveChars ?? 0);
@@ -626,11 +629,11 @@ export function renderContextFromRows(
     }
     const healthWarning = healthWarningForContext(input);
     return renderWithStandingRules(standingRules, limit, rulesSection =>
-      renderAgentEmptyState(renderHeader(config, false), [healthWarning, rulesSection, workStateSection]));
+      renderAgentEmptyState(renderHeader(config, false), [healthWarning, rulesSection, workStateSection, livingArchitectureMapSection]));
   }
 
   const renderAgentBlock = (items: Observation[], cfg: ContextConfig, healthWarning: string, rulesSection: string): string =>
-    buildAgentContextOutput(items, summaries, cfg, cwd, input?.session_id, { healthWarning, rulesSection, workStateSection }, retainSummaryDetail);
+    buildAgentContextOutput(items, summaries, cfg, cwd, input?.session_id, { healthWarning, rulesSection, workStateSection, livingArchitectureMapSection }, retainSummaryDetail);
   // The model's form: selection is fitted on the model render, and the
   // terminal preview paints this same warning red after truncating (#4252).
   const healthWarning = healthWarningForContext(input);
@@ -772,9 +775,10 @@ export async function generateContextWithStats(
   const rawDb = initializeDatabase();
   if (!rawDb) {
     const workStateSection = forHuman ? '' : input?.workStateSection ?? '';
+    const livingArchitectureMapSection = forHuman ? '' : input?.livingArchitectureMapSection ?? '';
     const healthWarning = healthWarningForContext(input, forHuman);
     return renderWithStandingRules(forHuman ? undefined : input?.standingRules, CONTEXT_OUTPUT_LIMIT - (input?.reserveChars ?? 0),
-      rulesSection => [healthWarning, rulesSection, workStateSection].filter(Boolean).join('\n\n'));
+      rulesSection => [healthWarning, rulesSection, workStateSection, livingArchitectureMapSection].filter(Boolean).join('\n\n'));
   }
 
   try {
