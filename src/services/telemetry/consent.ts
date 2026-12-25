@@ -19,6 +19,8 @@ export type TelemetryConfig = {
   decidedAt: string;
   /** First-session disclosure only; displaying it is not a consent decision. */
   noticeShownAt?: string;
+  /** Last Cloud Sync account UUID aliased to `installId` in PostHog, so linking runs once per account. */
+  linkedCloudSyncUserId?: string;
 };
 
 const TELEMETRY_CONFIG_FILENAME = 'telemetry.json';
@@ -128,6 +130,9 @@ export function loadTelemetryConfig(): TelemetryConfig | null {
     ...(typeof raw.anonymousId === 'string' && raw.anonymousId ? { anonymousId: raw.anonymousId } : {}),
     decidedAt: typeof raw.decidedAt === 'string' ? raw.decidedAt : '',
     ...(typeof raw.noticeShownAt === 'string' && raw.noticeShownAt ? { noticeShownAt: raw.noticeShownAt } : {}),
+    ...(typeof raw.linkedCloudSyncUserId === 'string' && raw.linkedCloudSyncUserId
+      ? { linkedCloudSyncUserId: raw.linkedCloudSyncUserId }
+      : {}),
   };
 }
 
@@ -241,5 +246,25 @@ export function getOrCreateAnonymousDistinctId(): string {
     const anonymousId = randomUUID();
     writeTelemetryConfig({ ...current, installId: current?.installId || randomUUID(), anonymousId, decidedAt: current?.decidedAt ?? '' });
     return anonymousId;
+  });
+}
+
+/**
+ * Records that `installId` has been aliased to `cloudSyncUserId` in PostHog.
+ * Returns true if this call newly recorded the link, false if already linked.
+ */
+export function recordLinkedCloudSyncUserId(cloudSyncUserId: string): boolean {
+  const existing = loadTelemetryConfig();
+  if (existing?.linkedCloudSyncUserId === cloudSyncUserId) return false;
+  return withTelemetryConfigLock(() => {
+    const current = loadTelemetryConfig();
+    if (current?.linkedCloudSyncUserId === cloudSyncUserId) return false;
+    writeTelemetryConfig({
+      ...current,
+      installId: current?.installId || randomUUID(),
+      decidedAt: current?.decidedAt ?? '',
+      linkedCloudSyncUserId: cloudSyncUserId,
+    });
+    return true;
   });
 }
