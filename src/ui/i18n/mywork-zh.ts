@@ -1362,4 +1362,5 @@ export const myworkZh: Record<string, string> = {
   'Start sessions in {folder} with the team brief': '在 {folder} 中以团队简报开始会话',
   'CLAUDE.md files': 'CLAUDE.md 文件',
   'Keep CLAUDE.md files of recent work in {folder}': '在 {folder} 中保留最近工作的 CLAUDE.md 文件',
+  'Runtime Fix Receipts': '运行时修复回执',
 };

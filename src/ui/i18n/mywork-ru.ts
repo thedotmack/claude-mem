@@ -1361,4 +1361,5 @@ export const myworkRu: Record<string, string> = {
   'Start sessions in {folder} with the team brief': 'Начинать сеансы в {folder} со сводки команды',
   'CLAUDE.md files': 'Файлы CLAUDE.md',
   'Keep CLAUDE.md files of recent work in {folder}': 'Вести файлы CLAUDE.md с недавней работой в {folder}',
+  'Runtime Fix Receipts': 'Квитанции исправлений времени выполнения',
 };

@@ -1329,4 +1329,5 @@ export const myworkJa: Record<string, string> = {
   'Start sessions in {folder} with the team brief': '{folder} のセッションをチームの概要から始める',
   'CLAUDE.md files': 'CLAUDE.md ファイル',
   'Keep CLAUDE.md files of recent work in {folder}': '{folder} に最近の作業の CLAUDE.md ファイルを置く',
+  'Runtime Fix Receipts': 'ランタイム修正レシート',
 };

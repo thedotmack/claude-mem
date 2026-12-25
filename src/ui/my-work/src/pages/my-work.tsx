@@ -15,6 +15,7 @@ import { focusViewHeading } from '@/components/app-shell'
 import { QuietLink } from '@/components/page-controls'
 import { RequestListRow } from '@/components/request-rows'
 import { RequestReadErrors } from '@/components/request-read-errors'
+import { FixReceiptPreview } from '@/components/fix-receipt-preview'
 import { todayWords } from '@/lib/display-time'
 import { interpolate, useI18n } from '@/lib/i18n'
 import { placeLinkPress, useFocusHref, usePageHref, useRequestHref, useRequestsHref } from '@/lib/place-link'
@@ -250,7 +251,7 @@ function YourFocusAreas() {
  */
 export function MyWork() {
   const { t } = useI18n()
-  const { requests, requestReadErrors, sourceHealth, buildStory } = useWorkModel()
+  const { requests, requestReadErrors, sourceHealth, buildStory, fixReceipts } = useWorkModel()
   const { waiting, working, lead } = useMemo(() => homeWork(requests), [requests])
   const allHref = usePageHref('requests')
   const storyHref = usePageHref('build-story')
@@ -292,6 +293,11 @@ export function MyWork() {
         </Req>
       )}
       <YourFocusAreas />
+      {fixReceipts && fixReceipts.length > 0 && (
+        <section data-home-fix-receipts="" aria-label={t('Runtime Fix Receipts')} className="pt-2">
+          <FixReceiptPreview receipts={fixReceipts} />
+        </section>
+      )}
       {(open > 0 || buildStory) && (
         <nav aria-label={t('More of your work')} className="flex flex-wrap items-center gap-x-6 gap-y-2 mt-4.5 border-t border-border pt-1.75 md:mt-6.5">
           {open > 0 && (

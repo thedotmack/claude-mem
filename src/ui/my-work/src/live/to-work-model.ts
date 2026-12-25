@@ -789,5 +789,6 @@ export function toWorkModel(snapshot: WorkViewSnapshot, now: number): MappedWork
     buildStory: toBuildStory(snapshot.story?.story ?? null, now),
     lastRuns: { goals: goalsRun, progress: progressRun },
     refresh: toAutoRefresh(snapshot.refresh ?? null),
+    ...(Array.isArray(snapshot.fixReceipts) && snapshot.fixReceipts.length > 0 ? { fixReceipts: snapshot.fixReceipts } : {}),
   }
 }

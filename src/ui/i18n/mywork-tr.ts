@@ -1342,4 +1342,5 @@ export const myworkTr: Record<string, string> = {
   "Start sessions in {folder} with the team brief": "{folder} içindeki oturumları ekip özetiyle başlat",
   "CLAUDE.md files": "CLAUDE.md dosyaları",
   "Keep CLAUDE.md files of recent work in {folder}": "{folder} içinde son çalışmaların CLAUDE.md dosyalarını tut",
+  "Runtime Fix Receipts": "Çalışma zamanı düzeltme makbuzları",
 };
