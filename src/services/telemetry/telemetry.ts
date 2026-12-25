@@ -5,6 +5,8 @@ import {
   getOrCreateInstallId,
   getOrCreateAnonymousDistinctId,
   isErrorTelemetryEnabled,
+  installIdLinkAllowed,
+  recordLinkedCloudSyncUserId,
 } from './consent.js';
 import { observeTelemetryVolume, telemetryVolumeIsImmediate, __resetTelemetryVolumeForTests, type PendingTelemetryEvent } from './daily-volume.js';
 import { scrubProperties } from './scrub.js';
@@ -31,6 +33,42 @@ function hasConsent(): boolean {
 
 /** Worker-side collectors use the transport's consent decision. */
 export function hasTelemetryConsent(): boolean { return hasConsent(); }
+
+const CLOUD_SYNC_USER_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Alias this install's lifecycle `installId` onto the authenticated Cloud Sync
+ * Supabase user UUID so local install/worker milestones join server-side trial
+ * and billing funnels in PostHog.
+ *
+ * - Runs at most once per (install, Cloud Sync account) via `telemetry.json`.
+ * - Never aliases `anonymousId` (high-volume profile-less worker/plugin events
+ *   remain unbilled as identified).
+ * - Strictly gated by telemetry consent; accepts UUIDs only; never throws.
+ */
+export function linkCloudSyncIdentity(cloudSyncUserId: string): boolean {
+  try {
+    const normalized = cloudSyncUserId.trim().toLowerCase();
+    if (!CLOUD_SYNC_USER_UUID_RE.test(normalized)) return false;
+    if (isShutdown) return false;
+    const current = loadTelemetryConfig();
+    if (!installIdLinkAllowed(process.env, current)) return false;
+    if (current?.linkedCloudSyncUserId === normalized) return false;
+
+    const installId = getOrCreateInstallId();
+    if (installId === normalized) return false;
+
+    if (process.env.CLAUDE_MEM_TELEMETRY_DEBUG === '1') {
+      process.stderr.write('[telemetry] ' + JSON.stringify({ event: '$create_alias', distinctId: normalized, alias: installId }) + '\n');
+      return false;
+    }
+
+    getClient().alias({ distinctId: normalized, alias: installId });
+    return recordLinkedCloudSyncUserId(normalized);
+  } catch {
+    return false;
+  }
+}
 
 /** Structural setup events must retain their episode identity and order, never enter daily rollups. */
 export function captureSetupEvent(value: SetupEvent): void {

@@ -3,6 +3,7 @@ import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { cmemProOrigin } from '../../shared/cmem-gateway.js';
 import { parseCloudSyncAccountStatus, type CloudSyncAccountStatus } from '../../shared/sync-status-line.js';
+import { linkCloudSyncIdentity } from '../telemetry/telemetry.js';
 import { logger } from '../../utils/logger.js';
 
 /** How often the status bar's account answer is read from cmem.ai. */
@@ -35,6 +36,7 @@ export class CloudSyncAccountStatusReader {
     fetchImpl?: typeof fetch;
     now?: () => number;
     refreshMs?: number;
+    onAccountVerified?: (userId: string) => void;
   }) {}
 
   private now(): number { return this.options.now?.() ?? Date.now(); }
@@ -96,6 +98,7 @@ export class CloudSyncAccountStatusReader {
       }
       this.saved = { userId: this.options.userId, fetchedAt: this.now(), status };
       this.writeFile(this.saved);
+      (this.options.onAccountVerified ?? linkCloudSyncIdentity)(this.options.userId);
     } catch (error) {
       logger.debug('CLOUD_SYNC', 'Account status read failed', { error: error instanceof Error ? error.name : 'unknown' });
     }

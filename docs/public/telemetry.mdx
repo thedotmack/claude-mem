@@ -53,7 +53,7 @@ Every event property passes through a strict whitelist scrubber — any key not 
 | Field | Example | Description |
 |---|---|---|
 | event name | `observer_turn_rollup` | Which of the events below occurred |
-| `distinct_id` | `7f3c…` (random UUID) | Anonymous install ID — not derived from you or your machine |
+| `distinct_id` | `7f3c…` (random UUID) | Random install ID (or a second random ID for profile-less events) — not derived from you or your machine; linked to your verified cmem.ai account only if you explicitly opt in to account linking (default No) |
 | `version` | `13.4.2` | claude-mem version |
 | `os` | `darwin` | Operating system platform |
 | `os_version` | `10.0.22631` | OS kernel release string — distinguishes e.g. Windows 10 from 11 |
@@ -545,7 +545,7 @@ With debug mode on (and telemetry enabled), every would-be event payload is prin
 
 ## Where the config lives
 
-Consent and the anonymous install ID are stored in `telemetry.json` inside the claude-mem data directory:
+Consent and the random install ID are stored in `telemetry.json` inside the claude-mem data directory:
 
 - Default: `~/.claude-mem/telemetry.json`
 - Or `$CLAUDE_MEM_DATA_DIR/telemetry.json` if you've overridden the data dir
@@ -559,6 +559,8 @@ Consent and the anonymous install ID are stored in `telemetry.json` inside the c
 ```
 
 The `enabled` field is only present once you've made an explicit choice (installer prompt, `telemetry enable`, or `telemetry disable`). A file with just an `installId` means no decision was recorded and the default (on) applies. Delete the file to reset completely — a fresh install ID is generated on next use.
+
+Linking your random `installId` to your verified cmem.ai Cloud Sync account is **opt-in (default No)**. Only an explicit yes to the account-linking question in `npx claude-mem telemetry enable` (recorded as `accountLink: { "version": 2, "at": "..." }`) permits linking; the installer never asks it, and a missing answer, an older config, or `telemetry disable` never links. Saying no or turning telemetry off stops new links, but a link that was already made stays in our analytics. High-volume profile-less events continue using the separate `anonymousId` and are never linked.
 
 An optional `noticeShownAt` timestamp remembers that the first-session disclosure
 was displayed. It does not enable or disable telemetry and does not create an
