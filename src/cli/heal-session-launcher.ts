@@ -1,5 +1,5 @@
 /**
- * SessionStart self-heal for every host, not only Claude Code.
+ * SessionStart self-heal for the hosts that have none of their own.
  *
  * Claude Code already runs plugin/scripts/ensure-launcher.cjs. Codex, T3 Code,
  * and other hosts call `claude-mem hook <agent> context` and never refresh a
@@ -7,25 +7,26 @@
  * context hook, fail-open, and never blocks the session.
  */
 import { spawn, spawnSync } from 'child_process';
-import { existsSync, readFileSync } from 'fs';
-import { homedir, tmpdir } from 'os';
+import { existsSync } from 'fs';
+import { tmpdir } from 'os';
 import { basename, join } from 'path';
 import { resolvePluginRoot } from '../shared/worker-utils.js';
 import { readLauncherMode } from '../shared/hooks-launcher-selection.js';
+import { parseLauncherProtocol, placedLauncherPath, readInstalledLauncherProtocol } from '../shared/installed-launcher.js';
 import { sanitizeEnv } from '../supervisor/env-sanitizer.js';
 import { logger } from '../utils/logger.js';
 
 export const HOOK_LAUNCHER_HEAL_SKIP_ENV = 'CLAUDE_MEM_HOOK_LAUNCHER_HEAL';
+// `--version` answers in milliseconds. A launcher that hangs may cost Codex's
+// 20-second SessionStart no more than this.
 const LAUNCHER_PROBE_TIMEOUT_MS = 3_000;
 
 export function sessionLauncherHealSkipped(
   environment: NodeJS.ProcessEnv = process.env,
-  argv: readonly string[] = process.argv,
   homeDirectory: string | undefined = environment.HOME || environment.USERPROFILE,
 ): boolean {
   if (environment[HOOK_LAUNCHER_HEAL_SKIP_ENV] === '0') return true;
   if (environment.NODE_ENV === 'test') return true;
-  if (argv.some(argument => argument === 'test' || /\.test\.[cm]?[jt]sx?$/.test(argument))) return true;
   if (homeDirectory && homeDirectory.startsWith(tmpdir())) return true;
   return false;
 }
@@ -36,27 +37,6 @@ function nodeExecutable(environment: NodeJS.ProcessEnv = process.env): string {
   return environment.npm_node_execpath || 'node';
 }
 
-function placedLauncherPath(): string {
-  if (process.platform === 'win32') {
-    const localAppData = process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local');
-    return join(localAppData, 'claude-mem', 'bin', 'claude-mem.exe');
-  }
-  return join(homedir(), '.local', 'bin', 'claude-mem');
-}
-
-function expectedProtocol(pluginRoot: string): number | null {
-  const protocolPath = join(pluginRoot, 'scripts', 'launcher-protocol');
-  if (existsSync(protocolPath)) {
-    const printed = readFileSync(protocolPath, 'utf-8').trim();
-    if (/^\d+$/.test(printed)) return Number(printed);
-  }
-  const ensureLauncherPath = join(pluginRoot, 'scripts', 'ensure-launcher.cjs');
-  if (!existsSync(ensureLauncherPath)) return null;
-  const source = readFileSync(ensureLauncherPath, 'utf-8');
-  const match = source.match(/protocol!==(\d+)/) ?? source.match(/expected \$\{(\d+)\}/);
-  return match ? Number(match[1]) : null;
-}
-
 function printedProtocol(launcherPath: string): number | null {
   const probe = spawnSync(launcherPath, ['--version'], {
     encoding: 'utf-8',
@@ -64,8 +44,7 @@ function printedProtocol(launcherPath: string): number | null {
     timeout: LAUNCHER_PROBE_TIMEOUT_MS,
     windowsHide: true,
   });
-  const printed = (probe.stdout ?? '').trim();
-  return /^\d+$/.test(printed) ? Number(printed) : null;
+  return parseLauncherProtocol(probe.stdout ?? '');
 }
 
 function launcherIsCurrent(expected: number): boolean {
@@ -80,8 +59,10 @@ function launcherIsCurrent(expected: number): boolean {
  * the machine launcher. Compile work is left running in the background
  * because Codex SessionStart is capped at 20 seconds.
  */
-export function healSessionLauncher(event: string): void {
+export function healSessionLauncher(platform: string, event: string): void {
   if (event !== 'context') return;
+  // Its own SessionStart hook already ran this; a second one would compile twice.
+  if (platform === 'claude-code') return;
   if (sessionLauncherHealSkipped()) return;
   try {
     if (readLauncherMode() === 'node') return;
@@ -94,21 +75,27 @@ export function healSessionLauncher(event: string): void {
     if (!plugin) return;
     const script = join(plugin.root, 'scripts', 'ensure-launcher.cjs');
     if (!existsSync(script)) return;
-    const expected = expectedProtocol(plugin.root);
+    const expected = readInstalledLauncherProtocol(plugin.root);
     if (expected !== null && launcherIsCurrent(expected)) return;
 
-    const child = spawn(nodeExecutable(), [script], {
-      env: sanitizeEnv({
-        ...process.env,
-        CLAUDE_PLUGIN_ROOT: plugin.root,
-        [HOOK_LAUNCHER_HEAL_SKIP_ENV]: '0',
-      }),
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: true,
-    });
-    child.unref();
+    startLauncherHeal(nodeExecutable(), script, plugin.root);
   } catch (error: unknown) {
     logger.warn('HOOK', `Could not refresh the hook launcher: ${error instanceof Error ? error.message : String(error)}`);
   }
+}
+
+/** A missing `node` arrives as an 'error' event, not a throw; unhandled, it would end the hook. */
+export function startLauncherHeal(executable: string, script: string, pluginRoot: string): void {
+  const child = spawn(executable, [script], {
+    env: sanitizeEnv({
+      ...process.env,
+      CLAUDE_PLUGIN_ROOT: pluginRoot,
+      [HOOK_LAUNCHER_HEAL_SKIP_ENV]: '0',
+    }),
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  child.on('error', error => logger.warn('HOOK', `Could not start the hook launcher refresh: ${error.message}`));
+  child.unref();
 }

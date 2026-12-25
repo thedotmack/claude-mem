@@ -6,10 +6,9 @@ import {
   describeHookStack,
   hookStackMatches,
   hookStackProblems,
-  parseLauncherProtocolFromBundle,
-  readInstalledLauncherProtocol,
   type HookStack,
 } from '../../src/shared/hook-stack.js';
+import { parseLauncherProtocolFromBundle, readInstalledLauncherProtocol } from '../../src/shared/installed-launcher.js';
 
 function stack(overrides: Partial<HookStack> = {}): HookStack {
   return {

@@ -601,7 +601,7 @@ async function runJoin(argv: string[]): Promise<number> {
     log.error(settingsFileProblemMessage(settingsProblem, 'the join'));
     return 1;
   }
-  if (await refuseMismatchedHookStack('join')) return 1;
+  await warnMismatchedHookStack();
 
   const pairing = await startInstallerOAuthPairing({ source: 'teambrain_join', teamInvite: invite.token });
   if (!pairing) {
@@ -708,7 +708,7 @@ async function runShare(argv: string[]): Promise<number> {
   }
   const connection = requireJoined(readEffectiveSettings());
   if (!connection) return 1;
-  if (await refuseMismatchedHookStack('share')) return 1;
+  await warnMismatchedHookStack();
   const chosen = await chooseTeam(connection, parsed.values.team);
   if (!chosen) return 1;
 
@@ -755,7 +755,7 @@ async function runBackfill(argv: string[]): Promise<number> {
   }
   const connection = requireJoined(readEffectiveSettings());
   if (!connection) return 1;
-  if (await refuseMismatchedHookStack('backfill')) return 1;
+  await warnMismatchedHookStack();
   const chosen = await chooseTeam(connection, parsed.values.team);
   if (!chosen) return 1;
   const { team, teams } = chosen;
@@ -798,11 +798,10 @@ async function printHookStack(): Promise<string[]> {
   return problems;
 }
 
-async function refuseMismatchedHookStack(action: string): Promise<boolean> {
+/** A warning, not a refusal: old hooks change what is captured, not who may join or share. */
+async function warnMismatchedHookStack(): Promise<void> {
   const problems = hookStackProblems(await readHookStack());
-  if (problems.length === 0) return false;
-  log.error(`Cannot ${action} while this install's hooks do not match: ${problems.join('; ')}. ${hookStackFixHint()}`);
-  return true;
+  if (problems.length > 0) log.warn(`This install's hooks do not match: ${problems.join('; ')}. ${hookStackFixHint()}`);
 }
 
 async function runStatus(): Promise<number> {

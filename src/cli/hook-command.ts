@@ -178,7 +178,7 @@ export async function hookCommand(rawPlatform: string, event: string, options: H
 
   // Codex, T3 Code and other hosts have no Claude SessionStart
   // ensure-launcher hook. Refresh a stale launcher here, fail-open.
-  healSessionLauncher(event);
+  healSessionLauncher(platform, event);
 
   try {
     return await executeHookPipeline(adapter, handler, platform, event, options, hookDeadlineAt);
