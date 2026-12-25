@@ -560,7 +560,7 @@ Consent and the random install ID are stored in `telemetry.json` inside the clau
 
 The `enabled` field is only present once you've made an explicit choice (installer prompt, `telemetry enable`, or `telemetry disable`). A file with just an `installId` means no decision was recorded and the default (on) applies. Delete the file to reset completely — a fresh install ID is generated on next use.
 
-Linking your random `installId` to your verified cmem.ai Cloud Sync account is **opt-in (default No)**. Only an explicit yes to the separate account-linking prompt (recorded as `accountLink: { "version": 2, "at": "..." }`) permits linking; a missing answer, an older config, or `telemetry disable` never links. High-volume profile-less events continue using the separate `anonymousId` and are never linked.
+Linking your random `installId` to your verified cmem.ai Cloud Sync account is **opt-in (default No)**. Only an explicit yes to the account-linking question in `npx claude-mem telemetry enable` (recorded as `accountLink: { "version": 2, "at": "..." }`) permits linking; the installer never asks it, and a missing answer, an older config, or `telemetry disable` never links. Saying no or turning telemetry off stops new links, but a link that was already made stays in our analytics. High-volume profile-less events continue using the separate `anonymousId` and are never linked.
 
 An optional `noticeShownAt` timestamp remembers that the first-session disclosure
 was displayed. It does not enable or disable telemetry and does not create an
