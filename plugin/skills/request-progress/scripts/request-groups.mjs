@@ -2370,7 +2370,7 @@ function redactJsonStrings(value, config2 = getRedactionConfig()) {
   };
   return walk(value);
 }
-var GENERIC_VALUE_CLASS, GENERIC_VALUE, OPTIONAL_QUOTE, BOUNDED_SPACE, BARE_TOKEN_KEY, ESCAPED_QUOTE, STRING_EDGE, ASSIGNMENT_START, LINE_START, LINE_END, GENERIC_TOKEN_REGEX, ESCAPED_WHITESPACE_OR_WORD_BOUNDARY, COOKIE_VALUE_CHAR, WHITESPACE_CHAR, FLAG_B, LINE_CONTINUATION, OPTION_GAP, CURL_PATH_END, COMMAND_END, ESCAPED_SINGLE_QUOTE, SINGLE_QUOTE, NOT_FLAG_B, ESCAPES_STRING_END, ESCAPES_STRING, QUOTED_WORD, CURL_WORDS, CURL_COOKIE_FLAG, COOKIE_LONG_OPTION, COOKIE_OPTION, UNQUOTED_COOKIE_CHAR, CURL_COOKIE_REGEX, PREFILTER_COOKIE, PREFILTER_CURL_COOKIE, PREFILTER_AWS_SECRET, PREFILTER_AWS_SESSION, PREFILTER_GITHUB_PAT, PREFILTER_GITLAB, PREFILTER_SLACK_WEBHOOK, PREFILTER_DISCORD_WEBHOOK, PREFILTER_GENERIC_PASSWORD, PREFILTER_GENERIC_TOKEN, PREFILTER_AUTHORIZATION, PREFILTER_BEARER, PREFILTER_BASIC, REDACTION_PREFILTERS, BUILTIN_REDACTION_PATTERNS, GENERIC_REDACTION_PATTERNS, BUILTIN_COMPILED_PATTERNS, GENERIC_COMPILED_PATTERNS, CREDENTIAL_READER_PATTERN_NAME, CREDENTIAL_READER_MARKER, SEGMENT, GAP, OPTIONS, CREDENTIAL_READER_COMMANDS, MAX_INPUT_CHARS, OVERLAP_CHARS, MATCH_CONTEXT_CHARS, customPatternCache, warnedCustomPatterns, cachedConfig, cacheStamp, CACHE_TTL_MS, lastLoadedConfig, warnedUnreadableSettings, BUILTINS_ONLY, REDACTION_REQUESTED_IN_RAW, GENERIC_PASSWORD_KEY, GENERIC_TOKEN_KEY, WHOLE_GENERIC_VALUE, AUTHORIZATION_KEY, KEYED_BEARER_VALUE, KEYED_BASIC_VALUE, AWS_SESSION_TOKEN_KEY, WHOLE_AWS_SESSION_TOKEN_VALUE, AWS_SECRET_KEY_KEY, WHOLE_AWS_SECRET_KEY_VALUE, COOKIE_KEY;
+var GENERIC_VALUE_CLASS, GENERIC_VALUE, OPTIONAL_QUOTE, BOUNDED_SPACE, BARE_TOKEN_KEY, ESCAPED_QUOTE, STRING_EDGE, ASSIGNMENT_START, LINE_START, LINE_END, GENERIC_TOKEN_REGEX, ESCAPED_WHITESPACE_OR_WORD_BOUNDARY, COOKIE_VALUE_CHAR, COOKIE_NAME_CHAR, COOKIE_NAME, COOKIE_ID, COOKIE_ENV_VALUE, WHITESPACE_CHAR, FLAG_B, LINE_CONTINUATION, OPTION_GAP, CURL_PATH_END, COMMAND_END, ESCAPED_SINGLE_QUOTE, SINGLE_QUOTE, NOT_FLAG_B, ESCAPES_STRING_END, ESCAPES_STRING, QUOTED_WORD, CURL_WORDS, CURL_COOKIE_FLAG, COOKIE_LONG_OPTION, COOKIE_OPTION, UNQUOTED_COOKIE_CHAR, CURL_COOKIE_REGEX, PREFILTER_COOKIE, PREFILTER_CURL_COOKIE, PREFILTER_AWS_SECRET, PREFILTER_AWS_SESSION, PREFILTER_AZURE_KEY, PREFILTER_GITHUB_PAT, PREFILTER_GITLAB, PREFILTER_SLACK_WEBHOOK, PREFILTER_DISCORD_WEBHOOK, PREFILTER_GENERIC_PASSWORD, PREFILTER_GENERIC_TOKEN, PREFILTER_AUTHORIZATION, PREFILTER_BEARER, PREFILTER_BASIC, REDACTION_PREFILTERS, BUILTIN_REDACTION_PATTERNS, GENERIC_REDACTION_PATTERNS, BUILTIN_COMPILED_PATTERNS, GENERIC_COMPILED_PATTERNS, CREDENTIAL_READER_PATTERN_NAME, CREDENTIAL_READER_MARKER, SEGMENT, GAP, OPTIONS, CREDENTIAL_READER_COMMANDS, MAX_INPUT_CHARS, OVERLAP_CHARS, MATCH_CONTEXT_CHARS, customPatternCache, warnedCustomPatterns, cachedConfig, cacheStamp, CACHE_TTL_MS, lastLoadedConfig, warnedUnreadableSettings, BUILTINS_ONLY, REDACTION_REQUESTED_IN_RAW, GENERIC_PASSWORD_KEY, GENERIC_TOKEN_KEY, WHOLE_GENERIC_VALUE, AUTHORIZATION_KEY, KEYED_BEARER_VALUE, KEYED_BASIC_VALUE, AWS_SESSION_TOKEN_KEY, WHOLE_AWS_SESSION_TOKEN_VALUE, AWS_SECRET_KEY_KEY, WHOLE_AWS_SECRET_KEY_VALUE, COOKIE_KEY;
 var init_redaction = __esm({
   "src/utils/redaction.ts"() {
     "use strict";
@@ -2397,6 +2397,10 @@ var init_redaction = __esm({
     ].join("|"), "gi");
     ESCAPED_WHITESPACE_OR_WORD_BOUNDARY = String.raw`(?:(?<=\\[nrt])|\b)`;
     COOKIE_VALUE_CHAR = String.raw`[^\\\n\r"'\`<]`;
+    COOKIE_NAME_CHAR = String.raw`[^\s=:;,/"'\`\\<>(){}]`;
+    COOKIE_NAME = String.raw`(?:${COOKIE_NAME_CHAR}*;[ \t]?)*${COOKIE_NAME_CHAR}+(?::${COOKIE_NAME_CHAR}+)?=`;
+    COOKIE_ID = String.raw`${COOKIE_VALUE_CHAR}{0,200}?(?<![\w%+/-])(?=[\w%+/-]*\d)[\w%+/-]{12}`;
+    COOKIE_ENV_VALUE = String.raw`(?<=cookie=${OPTIONAL_QUOTE})[\w%/.~|-]{4,}[ \t]*(?:$|[\\\n\r"'\`])`;
     WHITESPACE_CHAR = String.raw`(?:\s|\\{1,3}[nrt])`;
     FLAG_B = "-[A-Zac-z]{0,8}b";
     LINE_CONTINUATION = String.raw`(?:\\{1,2}|[\^\`])(?:\r?\n|(?:\\r)?\\n)`;
@@ -2422,6 +2426,7 @@ var init_redaction = __esm({
     PREFILTER_CURL_COOKIE = /curl|--cookie/i;
     PREFILTER_AWS_SECRET = /aws_secret_access_key|secretaccesskey/i;
     PREFILTER_AWS_SESSION = /aws_session_token|sessiontoken/i;
+    PREFILTER_AZURE_KEY = /accountkey|sharedaccesskey/i;
     PREFILTER_GITHUB_PAT = /gh[oprsu]_|github_pat_/;
     PREFILTER_GITLAB = /gl(?:pat|dt|rtr?|cbt|jsrt|ptt|ft|imt|agent|wt|soat|ffct|hcat|oas)-/;
     PREFILTER_SLACK_WEBHOOK = /hooks\.slack\.com/i;
@@ -2438,6 +2443,7 @@ var init_redaction = __esm({
       aws_access_key: (t) => t.includes("AKIA") || t.includes("ASIA"),
       aws_secret_key: (t) => PREFILTER_AWS_SECRET.test(t),
       aws_session_token: (t) => PREFILTER_AWS_SESSION.test(t),
+      azure_connection_key: (t) => PREFILTER_AZURE_KEY.test(t),
       github_pat: (t) => t.includes("_") && PREFILTER_GITHUB_PAT.test(t),
       openai_key: (t) => t.includes("sk-"),
       anthropic_key: (t) => t.includes("sk-ant-"),
@@ -2446,6 +2452,7 @@ var init_redaction = __esm({
       jwt: (t) => t.includes("eyJ"),
       private_key_pem: (t) => t.includes("PRIVATE KEY"),
       stripe_key: (t) => t.includes("_live_") || t.includes("_test_") || t.includes("whsec_"),
+      square_token: (t) => t.includes("EAAA") || t.includes("sq0"),
       google_api_key: (t) => t.includes("AIza"),
       google_oauth_token: (t) => t.includes("ya29."),
       google_oauth_secret: (t) => t.includes("GOCSPX-"),
@@ -2469,6 +2476,7 @@ var init_redaction = __esm({
       runcrate_key: (t) => t.includes("rc_live_"),
       cloudflare_token: (t) => t.includes("cfk_") || t.includes("cfut_") || t.includes("cfat_"),
       netlify_token: (t) => t.includes("nfp_") || t.includes("nfc_") || t.includes("nfo_"),
+      vercel_token: (t) => t.includes("vc") && t.includes("_"),
       tailscale_key: (t) => t.includes("tskey-"),
       groq_key: (t) => t.includes("gsk_"),
       xai_key: (t) => t.includes("xai-"),
@@ -2504,10 +2512,10 @@ var init_redaction = __esm({
       // stops at a line end, a quote or a backslash, so in `JSON.stringify` text it
       // ends before an escaped `\n` or `\"` and leaves the rest of the payload and
       // its JSON intact, and at `<`, so it never re-redacts its own marker. The
-      // 4-char floor keeps a bare `Cookie: x` placeholder out. First in the list:
+      // 4-char floor keeps a bare `Cookie: a=b` placeholder out. First in the list:
       // the whole header value goes before a vendor pattern can split it with its
       // marker and leave a later cookie in the same header readable.
-      { name: "cookie_header", regex: new RegExp(`(?<=(?:\\b(?:set-)?cookie)${OPTIONAL_QUOTE}${BOUNDED_SPACE}[=:]${BOUNDED_SPACE}(?:\\[${BOUNDED_SPACE})?${OPTIONAL_QUOTE})(?![ \\t])${COOKIE_VALUE_CHAR}{4,}`, "gi") },
+      { name: "cookie_header", regex: new RegExp(`(?<=(?:\\b(?:set-)?cookie)${OPTIONAL_QUOTE}${BOUNDED_SPACE}[=:]${BOUNDED_SPACE}(?:\\[${BOUNDED_SPACE})?${OPTIONAL_QUOTE})(?![ \\t])(?=${COOKIE_NAME}|${COOKIE_ID}|${COOKIE_ENV_VALUE})${COOKIE_VALUE_CHAR}{4,}`, "gi") },
       // Its own pattern because `-b` is case-sensitive: curl's `-B` is `--use-ascii`.
       { name: "curl_cookie", regex: CURL_COOKIE_REGEX },
       // The password in a URL's userinfo: `postgres://app:hunter2@db/prod`,
@@ -2538,6 +2546,11 @@ var init_redaction = __esm({
       // `"SessionToken": "…"` in `aws sts` JSON. Real tokens run to hundreds of
       // base64 characters; the 100-char floor keeps short placeholders out.
       { name: "aws_session_token", regex: new RegExp(`${awsKeyLookbehind(String.raw`\b(?:aws_session_token|SessionToken)`)}[A-Za-z0-9/+=]{100,}(?![A-Za-z0-9/+=_-]|[.][A-Za-z0-9])`, "gi") },
+      // The key inside an Azure connection string: `AccountKey=…` for Storage and
+      // Cosmos DB (64 bytes in base64), `SharedAccessKey=…` for Service Bus, Event
+      // Hubs and IoT Hub (32 bytes). The account and endpoint around it stay readable
+      // (https://learn.microsoft.com/azure/storage/common/storage-configure-connection-string).
+      { name: "azure_connection_key", regex: new RegExp(`${keyedLookbehind(String.raw`\b(?:AccountKey|SharedAccessKey)`)}(?:[A-Za-z0-9+/]{86}==|[A-Za-z0-9+/]{43}=)(?![A-Za-z0-9+/=])`, "gi") },
       { name: "github_pat", regex: /\bgh[oprsu]_[A-Za-z0-9]{36}\b|\bgithub_pat_[A-Za-z0-9_]{82}\b/g },
       // openai_key, anthropic_key, slack_token, jwt and google_api_key end in a
       // class that includes `-`. A closing `\b` after a `-` needs a word character
@@ -2563,6 +2576,11 @@ var init_redaction = __esm({
       // API keys (`sk_`/`pk_`/`rk_`) and webhook signing secrets (`whsec_`, what
       // `stripe listen` prints and STRIPE_WEBHOOK_SECRET holds), which forge events.
       { name: "stripe_key", regex: /\b(?:(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{24,}|whsec_[A-Za-z0-9]{32,})\b/g },
+      // Square access tokens (`EAAA…`, older ones `sq0atp-…`) and OAuth application
+      // secrets (`sq0csp-…`, `sandbox-sq0csb-…`), with the lengths Gitleaks and
+      // TruffleHog use. `sq0idp-…` application IDs are public and stay. A `+`, `/` or
+      // `=` next to an `EAAA…` run means it is part of a longer base64 text.
+      { name: "square_token", regex: /(?<![+/])\bEAAA[A-Za-z0-9_-]{60}(?![\w+/=-])|\bsq0(?:atp-[A-Za-z0-9_-]{22}|cs[bp]-[A-Za-z0-9_-]{43})(?![\w-])/g },
       { name: "google_api_key", regex: /\bAIza[0-9A-Za-z_-]{35}(?!\w)/g },
       // Google OAuth 2.0 access tokens: `ya29.` + a base64url body, plus the
       // `ya29.c.` form the GCE metadata server hands out. `gcloud auth
@@ -2645,6 +2663,12 @@ var init_redaction = __esm({
       // which NETLIFY_AUTH_TOKEN lines and `netlify deploy --auth …` commands print.
       // The digit keeps out long snake_case names such as `nfc_…` kernel functions.
       { name: "netlify_token", regex: /\bnf[cop]_(?=[A-Za-z_]{0,35}\d)[A-Za-z0-9_]{36}(?!\w)/g },
+      // Vercel personal access, integration, app access, app refresh and AI Gateway
+      // tokens (`vcp_`, `vci_`, `vca_`, `vcr_`, `vck_`;
+      // https://vercel.com/changelog/new-token-formats-and-secret-scanning), which
+      // VERCEL_TOKEN lines and `vercel --token …` commands print. Vercel gives no
+      // length, so the floor is the 24 characters its tokens without a prefix have.
+      { name: "vercel_token", regex: /\bvc[ipark]_[A-Za-z0-9]{24,}(?!\w)/g },
       // Tailscale keys: the type, an id and the secret, as in
       // `tskey-auth-<id>-<secret>`
       // (https://tailscale.com/docs/reference/key-prefixes), which `tailscale up
@@ -2751,12 +2775,21 @@ var init_redaction = __esm({
       reader("aws", String.raw`\s${SEGMENT}\bcodeartifact${GAP}get-authorization-token\b`),
       reader("gcloud", String.raw`\s${SEGMENT}\bsecrets${GAP}versions${GAP}access\b`),
       reader("az", String.raw`\s${SEGMENT}\bkeyvault${GAP}secret${GAP}show\b`),
+      // Access keys of storage, Cosmos DB, Redis, Service Bus, … accounts, and the
+      // admin password of a container registry.
+      reader("az", String.raw`\s${SEGMENT}(?<![\w-])(?:keys${GAP}list|list-keys|show-connection-string|acr${GAP}credential${GAP}show)(?![\w-])`),
       reader("op", String.raw`${OPTIONS}${GAP}read\b`),
+      // Without `--reveal` a password field prints as a placeholder.
+      reader("op", String.raw`${OPTIONS}${GAP}item${GAP}get\b(?=${SEGMENT}\s--reveal\b)`),
       reader("bw", String.raw`${OPTIONS}${GAP}get${GAP}(?:item|notes|password|totp)\b`),
       reader("doppler", String.raw`${OPTIONS}${GAP}secrets${GAP}(?:get\b|download\b(?=${SEGMENT}--no-file\b))`),
       reader("secret-tool", String.raw`${GAP}lookup\b`),
       reader("vault", String.raw`${OPTIONS}${GAP}(?:read|kv${OPTIONS}${GAP}get)\b`),
       reader("(?:kubectl|oc)", String.raw`\s${SEGMENT}\bget\s${SEGMENT}(?<![\w-])secrets?(?![\w-])`),
+      // `config view` prints REDACTED for keys and tokens unless `--raw` is given.
+      reader("(?:kubectl|oc)", String.raw`${OPTIONS}${GAP}config${GAP}view\b(?=${SEGMENT}\s--raw\b)`),
+      reader("sops", String.raw`(?:\s${SEGMENT})?\s(?:decrypt|--decrypt|-d)(?![\w-])`),
+      reader("ansible-vault", String.raw`${GAP}view\b`),
       reader("(?:go|l)?pass", String.raw`${GAP}show\b`),
       // `git credential fill` and a helper's own `get`, such as `git credential-osxkeychain get`.
       reader("git", String.raw`${OPTIONS}${GAP}credential(?:${GAP}fill|-[\w-]+${GAP}get)\b`),
@@ -4008,7 +4041,7 @@ function projectGit(dir, args) {
     throw error62;
   }
 }
-function findGitRepoRoot(dir) {
+function probeGitRepoRoot(dir) {
   try {
     const root = projectGit(dir, ["rev-parse", "--show-toplevel"])?.replace(/\n$/, "");
     return root || null;
@@ -4017,6 +4050,27 @@ function findGitRepoRoot(dir) {
     logger.debug("PROJECT_NAME", "git rev-parse failed, falling back to non-git root", { dir }, err);
     return null;
   }
+}
+function nearestGitEntry(dir) {
+  let current = dir;
+  for (; ; ) {
+    const entry = path2.join(current, ".git");
+    if (existsSync10(entry)) return entry;
+    const parent = path2.dirname(current);
+    if (parent === current) return null;
+    current = parent;
+  }
+}
+function findGitRepoRoot(dir) {
+  const key = realpathOrSelf3(path2.resolve(dir));
+  const gitEntry = nearestGitEntry(key);
+  const cached2 = gitRoots.get(key);
+  if (cached2 && cached2.gitEntry === gitEntry && cached2.expiresAtMs > Date.now()) return cached2.root;
+  gitRoots.delete(key);
+  const root = probeGitRepoRoot(dir);
+  if (gitRoots.size >= MAX_GIT_ROOT_CACHE_ENTRIES) gitRoots.delete(gitRoots.keys().next().value);
+  gitRoots.set(key, { root, gitEntry, expiresAtMs: root === null ? Date.now() + GIT_TIMEOUT_FALLBACK_MS : Number.POSITIVE_INFINITY });
+  return root;
 }
 function realpathOrSelf3(dir) {
   try {
@@ -4261,7 +4315,7 @@ function getPathProjectContext(cwd, expandedCwd, repoRoot) {
   const allProjects = windowsPathLegacyKey ? [windowsPathLegacyKey, cwdProjectName] : [cwdProjectName];
   return { primary: cwdProjectName, parent: null, isWorktree: false, isSubmodule: false, allProjects, keySource: "path" };
 }
-var UNKNOWN_PROJECT_NAME, GIT_TIMEOUT_FALLBACK_MS, MAX_GIT_TIMEOUT_ENTRIES, gitTimeouts, PROJECT_ROOT_MARKERS, MAX_MARKER_WALK_DEPTH, WINDOWS_DRIVE_PREFIX_PATTERN, WINDOWS_UNC_PREFIX_PATTERN, WINDOWS_DRIVE_ROOT_PATTERN, PROJECT_NAME_SOURCE_SETTING, identitySettingsCache, PROJECT_ENVIRONMENTS_SETTING, environmentsCache, remoteKeysByRepoRoot;
+var UNKNOWN_PROJECT_NAME, GIT_TIMEOUT_FALLBACK_MS, MAX_GIT_TIMEOUT_ENTRIES, gitTimeouts, MAX_GIT_ROOT_CACHE_ENTRIES, gitRoots, PROJECT_ROOT_MARKERS, MAX_MARKER_WALK_DEPTH, WINDOWS_DRIVE_PREFIX_PATTERN, WINDOWS_UNC_PREFIX_PATTERN, WINDOWS_DRIVE_ROOT_PATTERN, PROJECT_NAME_SOURCE_SETTING, identitySettingsCache, PROJECT_ENVIRONMENTS_SETTING, environmentsCache, remoteKeysByRepoRoot;
 var init_project_name = __esm({
   "src/utils/project-name.ts"() {
     "use strict";
@@ -4277,6 +4331,8 @@ var init_project_name = __esm({
     GIT_TIMEOUT_FALLBACK_MS = 3e4;
     MAX_GIT_TIMEOUT_ENTRIES = 128;
     gitTimeouts = /* @__PURE__ */ new Map();
+    MAX_GIT_ROOT_CACHE_ENTRIES = 512;
+    gitRoots = /* @__PURE__ */ new Map();
     PROJECT_ROOT_MARKERS = [".claude-mem-project", ".claude-mem.json"];
     MAX_MARKER_WALK_DEPTH = 64;
     WINDOWS_DRIVE_PREFIX_PATTERN = /^[A-Za-z]:[\\/]/;
@@ -6249,7 +6305,7 @@ __export(request_judge_exports, {
 import { readFileSync as readFileSync9 } from "node:fs";
 import { join as join10 } from "node:path";
 function packageVersion() {
-  if (true) return "17.20.5";
+  if (true) return "17.20.6";
   try {
     return JSON.parse(readFileSync9(new URL("../../../package.json", import.meta.url), "utf8")).version || "0.0.0-dev";
   } catch {

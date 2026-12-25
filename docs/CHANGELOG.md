@@ -4,6 +4,42 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+### Saving keeps up on a busy Windows PC
+
+- **claude-mem no longer starts git for every event.** The worker looked up the project of each event by starting git and waiting for it. On a busy Windows PC those waits piled up, hooks gave up and events were not saved. It now asks git once per folder and asks again when the folder's repository changes. My Work also opens with far fewer git starts. (#8122 by @LuckVd, reported by @Gekkeloetje in #8121 and @Lamona1226 in #8119)
+
+### Setup uploads nothing unless you choose it
+
+- In browser setup, recent conversations and every detected tool now start unticked. The page shows in full what an upload would send and who receives it, and the product-improvement choice starts off. Setup finishes without uploading anything. (#8120)
+
+### Cloud Sync
+
+- On a Mac, Claude Desktop and Codex Desktop can show a small panel after a compaction during a Cloud Sync trial with no card saved. **Not now** hides it, it shows at most three times per trial, and `CLAUDE_MEM_CLOUD_SYNC_PANEL=off` turns it off. On Windows it is off unless you turn it on. (#7747, #7748 by @ajsai47)
+- `claude-mem telemetry enable` can link this install's usage data to your Cloud Sync account. It asks first, and the default is no. (#8078 by @ajsai47)
+
+### Secrets stay out of memory
+
+- Redaction now covers Vercel tokens, Square tokens and application secrets, and the key in Azure connection strings, along with the output of more commands that print secrets, such as `sops -d` and `az storage account keys list`. (#8109, #8111, #8113, #8115, #8117 by @KhadeerBasha1232)
+- Code and ordinary sentences after `cookie:` are no longer redacted. (#8082 by @tanmaythanvi)
+
+### Search, Pi and skills
+
+- A search limited to files no longer returns every prompt in the project. (#8086 by @mmoore950)
+- Repo index traces find files without an extension by name. (#8118 by @liuyinchu)
+- In Pi, a turn's summary waits for a retried reply, so it includes the answer you got. (#8079 by @socaseinpoint)
+- The agent cost report counts prompts typed in the Claude desktop app, and merges, publishes and reverts run in PowerShell. (#8084, #8085 by @mmoore950)
+- `owner-goals` leaves out prompts that a Codex fork copied from its parent. (#8087 by @mmoore950)
+
+### Code outlines
+
+All by @KhadeerBasha1232:
+
+- `.pyi` stubs are read as Python and `.hxx` headers as C++. (#8105)
+- Files loaded by Shell, Lua, Zig and PHP scripts are listed as imports. (#8107)
+- Outlines also list SQL procedures, Swift macros and associated types, Haskell pattern synonyms and instances, Scala package objects, Delphi helpers and CSS `@scope` blocks. (#8089, #8091, #8093, #8095, #8097, #8099, #8101, #8103)
+
 ## [17.20.5] - 2026-12-25
 
 ### claude-mem no longer stops other programs
