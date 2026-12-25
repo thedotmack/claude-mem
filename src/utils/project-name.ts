@@ -71,7 +71,7 @@ function projectGit(dir: string, args: string[]): string | null {
  * unavailable). `--show-toplevel` resolves to the working-tree root even when
  * invoked from a worktree or a nested subdirectory.
  */
-function findGitRepoRoot(dir: string): string | null {
+function probeGitRepoRoot(dir: string): string | null {
   try {
     const root = projectGit(dir, ['rev-parse', '--show-toplevel'])?.replace(/\n$/, '');
     // Git adds one LF. Whitespace before it belongs to the checkout path:
@@ -84,6 +84,40 @@ function findGitRepoRoot(dir: string): string | null {
     logger.debug('PROJECT_NAME', 'git rev-parse failed, falling back to non-git root', { dir }, err);
     return null;
   }
+}
+
+// A directory's git root is asked for again and again: hooks resolve a project
+// on every message, and one work-view read resolves one per stored session
+// (#8119 — a fresh Windows reader ran `git rev-parse --show-toplevel` 141
+// times over 63 directories and gave up at the 120 s read deadline). Cache the
+// answer per process. A found root is kept for the process's lifetime: a
+// checkout does not move while the process runs, and this matches how long a
+// repository's cached origin slug lives. A miss (not a repo, git unavailable)
+// is re-asked after the same 30 s the timeout fallback waits, so a `git init`
+// mid-session is still discovered by a later read.
+const MAX_GIT_ROOT_CACHE_ENTRIES = 512;
+const gitRoots = new Map<string, { root: string | null; expiresAtMs: number }>();
+
+function findGitRepoRoot(dir: string): string | null {
+  // Key on the resolved path, the form git itself resolves `cwd:` against, so
+  // one directory is one cache entry however the caller spells it.
+  const key = path.resolve(dir);
+  const now = Date.now();
+  const cached = gitRoots.get(key);
+  if (cached && cached.expiresAtMs > now) return cached.root;
+  gitRoots.delete(key);
+  const root = probeGitRepoRoot(dir);
+  if (gitRoots.size >= MAX_GIT_ROOT_CACHE_ENTRIES) {
+    // Drop expired misses first; entries are queried in bursts from one read,
+    // so the oldest entry rarely goes hot again first.
+    for (const [entryKey, entry] of gitRoots) {
+      if (entry.expiresAtMs <= now) gitRoots.delete(entryKey);
+      if (gitRoots.size < MAX_GIT_ROOT_CACHE_ENTRIES) break;
+    }
+    if (gitRoots.size >= MAX_GIT_ROOT_CACHE_ENTRIES) gitRoots.delete(gitRoots.keys().next().value!);
+  }
+  gitRoots.set(key, { root, expiresAtMs: root === null ? Date.now() + GIT_TIMEOUT_FALLBACK_MS : Number.POSITIVE_INFINITY });
+  return root;
 }
 
 /**
