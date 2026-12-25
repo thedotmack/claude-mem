@@ -50,6 +50,7 @@ export const setupPtBr: Record<string, string> = {
   'Choose fewer tools or turn off recent conversations to continue.': 'Selecione menos ferramentas ou desative a inclusão de conversas recentes para continuar.',
   'Choose fewer tools or turn off recent conversations to upload.': 'Selecione menos ferramentas ou desative a inclusão de conversas recentes para enviar.',
   'Choose fewer tools to upload.': 'Selecione menos ferramentas para enviar.',
+  'This selection is larger than the hosted setup limit.': 'Esta seleção ultrapassa o limite da configuração hospedada.',
   'Find your focus areas': 'Encontre suas áreas de foco',
   'Find my focus areas': 'Encontrar minhas áreas de foco',
   'Include recent conversations': 'Incluir conversas recentes',

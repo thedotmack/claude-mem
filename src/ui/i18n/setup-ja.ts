@@ -46,6 +46,7 @@ export const setupJa: Record<string, string> = {
   'Choose fewer tools or turn off recent conversations to continue.': '続けるには、ツールの数を減らすか、最近の会話を含める設定をオフにしてください。',
   'Choose fewer tools or turn off recent conversations to upload.': 'アップロードするには、ツールの数を減らすか、最近の会話を含める設定をオフにしてください。',
   'Choose fewer tools to upload.': 'アップロードするには、ツールの数を減らしてください。',
+  'This selection is larger than the hosted setup limit.': 'この選択はホスト型セットアップの上限を超えています。',
   'Find your focus areas': '注力分野を探す',
   'Find my focus areas': '注力分野を探す',
   'Include recent conversations': '最近の会話を含める',

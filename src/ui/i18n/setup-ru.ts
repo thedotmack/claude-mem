@@ -52,6 +52,7 @@ export const setupRu: Record<string, string> = {
   "Choose fewer tools or turn off recent conversations to continue.": "Выберите меньше инструментов или отключите недавние разговоры, чтобы продолжить.",
   "Choose fewer tools or turn off recent conversations to upload.": "Выберите меньше инструментов или отключите недавние разговоры, чтобы загрузить.",
   "Choose fewer tools to upload.": "Выберите меньше инструментов, чтобы загрузить.",
+  "This selection is larger than the hosted setup limit.": "Этот выбор превышает лимит размещённой настройки.",
   "Find your focus areas": "Найдите свои фокусные области",
   "Find my focus areas": "Найти мои фокусные области",
   "Include recent conversations": "Включить недавние разговоры",

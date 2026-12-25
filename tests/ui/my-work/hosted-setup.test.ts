@@ -329,6 +329,7 @@ describe('hosted setup scan control', () => {
     // Continue stays available, so the line must not say setup itself is blocked.
     const scanScreen = readFileSync(resolve(import.meta.dir, '../../../src/ui/my-work/src/setup/screens/scan-screen.tsx'), 'utf8');
     expect(scanScreen).toContain('Choose fewer tools to upload.');
+    expect(scanScreen).toContain('This selection is larger than the hosted setup limit.');
     expect(scanScreen).not.toContain('Choose fewer tools or turn off recent conversations to upload.');
     expect(scanScreen).not.toContain('Choose fewer tools or turn off recent conversations to continue.');
   });

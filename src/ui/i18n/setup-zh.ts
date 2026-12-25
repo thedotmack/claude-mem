@@ -52,6 +52,7 @@ export const setupZh: Record<string, string> = {
   "Choose fewer tools or turn off recent conversations to continue.": "请选择更少的工具，或关闭近期对话后继续。",
   "Choose fewer tools or turn off recent conversations to upload.": "请选择更少的工具，或关闭近期对话后再上传。",
   "Choose fewer tools to upload.": "请选择更少的工具后再上传。",
+  "This selection is larger than the hosted setup limit.": "当前选择超出了托管设置的大小限制。",
   "Find your focus areas": "发现你的重点工作",
   "Find my focus areas": "查找我的重点工作",
   "Include recent conversations": "包含近期对话",
