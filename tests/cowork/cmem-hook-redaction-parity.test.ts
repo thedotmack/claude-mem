@@ -39,6 +39,10 @@ const SAMPLES: Record<string, Sample[]> = {
     { text: 'AWS_SESSION_TOKEN=' + rep('t', 120), secret: rep('t', 120) },
     { text: 'aws configure set aws_session_token ' + rep('u', 120), secret: rep('u', 120) },
   ],
+  azure_connection_key: [
+    { text: 'AccountName=acme;AccountKey=' + rep('k', 86) + '==', secret: rep('k', 86) },
+    { text: 'SharedAccessKey=' + rep('K', 43) + '=', secret: rep('K', 43) },
+  ],
   github_pat: [{ text: 'ghp_' + rep('G', 36) }],
   openai_key: [{ text: 'sk-proj' + rep('O', 30) }],
   anthropic_key: [{ text: 'sk-ant-api03-' + rep('N', 30) }],
@@ -76,6 +80,7 @@ const SAMPLES: Record<string, Sample[]> = {
   runcrate_key: [{ text: 'rc_live_' + rep('r', 24) }],
   cloudflare_token: [{ text: 'cfut_' + rep('u', 48) }, { text: 'cfat_' + rep('o', 48) }],
   netlify_token: [{ text: 'nfp_' + rep('t', 35) + '1' }],
+  vercel_token: [{ text: 'vcp_' + rep('V', 24) }],
   tailscale_key: [{ text: 'tskey-auth-' + rep('i', 12) + '-' + rep('s', 32) }],
   groq_key: [{ text: 'gsk_' + rep('q', 52) }],
   xai_key: [{ text: 'xai-' + rep('X', 80) }],

@@ -439,6 +439,7 @@ ${C_NESTED_TYPEDEFS_QUERY}
 (class_declaration declaration_kind: "extension" name: (_) @name) @impl_def
 (protocol_declaration name: (type_identifier) @name) @iface
 (typealias_declaration name: (type_identifier) @name) @tdef
+(macro_declaration "macro" . (simple_identifier) @name definition: (_)? @signature_body) @macro_def @native_signature
 (import_declaration) @imp
 `,
 
@@ -453,6 +454,7 @@ ${C_NESTED_TYPEDEFS_QUERY}
 (anonymous_class body: (_) @signature_body) @anonymous_class @native_signature
 (method_declaration name: (name) @name body: (_)? @signature_body) @method @native_signature
 (namespace_use_declaration) @imp
+[(require_expression) (require_once_expression) (include_expression) (include_once_expression)] @imp
 `,
 
   lua: `
@@ -468,6 +470,7 @@ ${C_NESTED_TYPEDEFS_QUERY}
 (function_declaration name: (identifier) @name parameters: (_) @sig_end) @func
 (function_declaration name: (dot_index_expression) @name parameters: (_) @sig_end) @func
 (function_declaration name: (method_index_expression) @name parameters: (_) @sig_end) @func
+((function_call name: (identifier) @loader) @imp (#eq? @loader "require"))
 `,
 
   scala: `
@@ -475,6 +478,7 @@ ${C_NESTED_TYPEDEFS_QUERY}
 (function_declaration name: (_) @name) @method @native_signature @method_requirement
 (class_definition name: (identifier) @name body: (_)? @signature_body) @cls @native_signature
 (object_definition name: (identifier) @name body: (_)? @signature_body) @cls @native_signature @scala_object
+(package_object name: (identifier) @name body: (_)? @signature_body) @cls @native_signature @scala_object
 (trait_definition name: (identifier) @name body: (_)? @signature_body) @trait_def @native_signature
 (enum_definition name: (identifier) @name body: (_)? @signature_body) @enm @native_signature
 (instance_expression (template_body) @signature_body) @anonymous_class @native_signature
@@ -489,6 +493,7 @@ ${C_NESTED_TYPEDEFS_QUERY}
 
   bash: `
 (function_definition name: (word) @name body: (_) @signature_body) @func @native_signature
+((command name: (command_name) @loader) @imp (#any-of? @loader "source" "."))
 `,
 
   haskell: `
@@ -506,6 +511,8 @@ ${C_NESTED_TYPEDEFS_QUERY}
 (data_family name: (name) @name) @tdef
 (foreign_import signature: (signature name: [(variable) (prefix_id)] @name)) @func @native_signature
 (class name: (name) @name) @cls
+(pattern_synonym (equation synonym: [(constructor) (apply) (record)] @name)) @func @applied_pattern
+(pattern_synonym (equation synonym: (infix operator: (_) @name))) @func
 (import) @imp
 `,
 
@@ -516,6 +523,7 @@ ${C_NESTED_TYPEDEFS_QUERY}
 (test_declaration (string) @name (block) @signature_body) @func @native_signature
 (test_declaration (identifier) @name (block) @signature_body) @doctest @native_signature
 (test_declaration . (block) @signature_body) @func @native_signature
+((builtin_function (builtin_identifier) @loader) @imp (#eq? @loader "@import"))
 `,
 
   css: `
@@ -556,6 +564,7 @@ ${C_NESTED_TYPEDEFS_QUERY}
   sql: `
 (create_table (object_reference) @name) @cls
 (create_function (object_reference) @name) @func
+(create_procedure (object_reference) @name) @func
 (create_view (object_reference) @name) @cls
 (create_materialized_view (object_reference) @name) @cls
 (create_type (keyword_type) . (object_reference) @name) @tdef
@@ -565,6 +574,7 @@ ${C_NESTED_TYPEDEFS_QUERY}
   pascal: `
 [(brace_comment) (block_comment)] @doc_block
 (type_declaration name: (identifier) @name (class_definition)) @cls
+(type_declaration name: (identifier) @name (helper_definition)) @cls
 (type_declaration name: (identifier) @name (record_definition)) @struct_def
 (type_declaration name: (identifier) @name (interface_definition)) @iface
 (type_declaration name: (identifier) @name (type_alias_definition (enum_type))) @enm
@@ -1491,6 +1501,8 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
     // These have only a type to go by, which already names a trait or class.
     if (match.captures.some(c => c.tag === "unnamed_given")) name = `given ${name}`;
     if (match.captures.some(c => c.tag === "extension")) name = `extension ${name}`;
+    // `pattern Add x y` nests one node per argument, so its name is read off the front.
+    if (match.captures.some(c => c.tag === "applied_pattern")) name = name.split(/[\s{]/)[0];
     const receiver = match.captures.find(c => c.tag === "receiver");
     let receiverText = receiver && captureLines(lines, receiver).join(" ").trim();
     if (language === "go" && receiverText) receiverText = receiverText.replace(/^\*\s*/, "");
