@@ -507,6 +507,8 @@ ${C_NESTED_TYPEDEFS_QUERY}
 (data_family name: (name) @name) @tdef
 (foreign_import signature: (signature name: [(variable) (prefix_id)] @name)) @func @native_signature
 (class name: (name) @name) @cls
+(pattern_synonym (equation synonym: [(constructor) (apply) (record)] @name)) @func @applied_pattern
+(pattern_synonym (equation synonym: (infix operator: (_) @name))) @func
 (import) @imp
 `,
 
@@ -1494,6 +1496,8 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
     // These have only a type to go by, which already names a trait or class.
     if (match.captures.some(c => c.tag === "unnamed_given")) name = `given ${name}`;
     if (match.captures.some(c => c.tag === "extension")) name = `extension ${name}`;
+    // `pattern Add x y` nests one node per argument, so its name is read off the front.
+    if (match.captures.some(c => c.tag === "applied_pattern")) name = name.split(/[\s{]/)[0];
     const receiver = match.captures.find(c => c.tag === "receiver");
     let receiverText = receiver && captureLines(lines, receiver).join(" ").trim();
     if (language === "go" && receiverText) receiverText = receiverText.replace(/^\*\s*/, "");
