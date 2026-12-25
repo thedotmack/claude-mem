@@ -122,6 +122,8 @@ describe('a resumed subagent-only tail learns the marker from the first line', (
     const deadline = Date.now() + 3000;
     let saved = loadWatchState(statePath);
     while (saved.offsets[filePath] !== size && Date.now() < deadline) {
+      // A file-change event can arrive late or not at all; read without waiting for one.
+      (watcher as any).tailers.get(filePath)?.poke();
       await Bun.sleep(10);
       saved = loadWatchState(statePath);
     }
