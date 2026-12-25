@@ -1016,6 +1016,14 @@ export class TranscriptWatcher {
     this.processor.resetFileContext(fileContext);
     delete this.state.pendingTools?.[filePath];
     delete this.state.cwds?.[filePath];
+    delete this.state.headerFingerprints?.[filePath];
+  }
+
+  private rememberHeader(filePath: string, fileContext: TranscriptFileContext, line: string): void {
+    const fingerprint = createHash('sha256').update(line.trim()).digest('hex');
+    const previous = this.state.headerFingerprints?.[filePath];
+    if (previous && previous !== fingerprint) this.forgetReplacedTranscript(filePath, fileContext);
+    (this.state.headerFingerprints ??= {})[filePath] = fingerprint;
   }
 
   private addDiscoveredTailers(resolvedPath: string, watch: WatchTarget, schema: TranscriptSchema): void {
@@ -1171,6 +1179,7 @@ export class TranscriptWatcher {
     }
 
     const sessionIdOverride = this.extractSessionIdFromPath(filePath);
+    const needsHeader = Boolean(schema.sessionIdPath || watch.subagentSource);
     // The session's working directory and outstanding tool calls, restored
     // for a watcher that resumes past the lines that reported them.
     const fileContext = this.getFileContext(filePath);
@@ -1227,6 +1236,10 @@ export class TranscriptWatcher {
         delete this.state.partialBytes?.[filePath];
         delete this.state.frameLines?.[filePath];
         this.forgetReplacedTranscript(filePath, fileContext);
+      } else if (needsHeader && savedIdentity && identity !== savedIdentity && !this.state.headerFingerprints?.[filePath]
+        && (offset > CHECKPOINT_FINGERPRINT_BYTES || !this.state.checkpointFingerprints?.[filePath])) {
+        fileContext.cwd = undefined;
+        delete this.state.cwds?.[filePath];
       }
       if (replaced || identity !== savedIdentity) {
         (this.state.fileIdentities ??= {})[filePath] = identity;
@@ -1254,15 +1267,18 @@ export class TranscriptWatcher {
     // skipped). A tail that resumes past that line reads it once, before the
     // first new one, for its context only. A header-based identity is learned
     // even when a saved cwd exists; a UUID in the path may omit the host prefix.
-    let primeFirstLine = offset > 0 && (Boolean(schema.sessionIdPath) || Boolean(watch.subagentSource) || !fileContext.cwd);
+    let firstLinePending = offset > 0
+      ? needsHeader || !fileContext.cwd
+      : needsHeader && !this.state.frameLines?.[filePath];
     const tailer = new FileTailer(
       filePath,
       offset,
       async (line: string) => {
         try {
-          if (primeFirstLine) {
-            primeFirstLine = false;
-            await this.primeFromFirstLine(filePath, offset, watch, schema, sessionIdOverride, fileContext);
+          if (firstLinePending) {
+            firstLinePending = false;
+            if (offset === 0) this.rememberHeader(filePath, fileContext, line);
+            else await this.primeFromFirstLine(filePath, offset, watch, schema, sessionIdOverride, fileContext);
           }
           await this.handleLine(line, watch, schema, filePath, sessionIdOverride, fileContext);
         } finally {
@@ -1304,7 +1320,11 @@ export class TranscriptWatcher {
       this.state.frameLines?.[filePath] ?? 0,
       this.state.fileIdentities?.[filePath],
       this.state.checkpointFingerprints?.[filePath],
-      () => this.forgetReplacedTranscript(filePath, fileContext),
+      () => {
+        offset = 0;
+        firstLinePending = needsHeader;
+        this.forgetReplacedTranscript(filePath, fileContext);
+      },
       this.state.partialBytes?.[filePath]
     );
 
@@ -1341,6 +1361,7 @@ export class TranscriptWatcher {
     try {
       const firstLine = await readFirstLine(filePath, filePath.endsWith(ZSTD_TRANSCRIPT_SUFFIX), resumedAt);
       if (firstLine === null) return;
+      if (schema.sessionIdPath || watch.subagentSource) this.rememberHeader(filePath, fileContext, firstLine);
       await this.processor.primeSessionContext(JSON.parse(firstLine), watch, schema, sessionIdOverride, fileContext);
     } catch (error: unknown) {
       logger.debug('TRANSCRIPT', 'Could not read the first line of a resumed transcript', {
