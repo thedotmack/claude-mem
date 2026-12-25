@@ -15,6 +15,14 @@ export interface SaveMemoryInput {
   title?: string;
   project?: string;
   metadata?: Record<string, unknown>;
+  /** Optional active session to attach this observation to instead of the synthetic manual session. */
+  memorySessionId?: string;
+  /** Optional prompt number within `memorySessionId`. */
+  promptNumber?: number;
+  /** Optional checkout branch at capture (null when detached). */
+  branch?: string | null;
+  /** Optional checkout HEAD commit SHA at capture (for branch-scoped memory). */
+  commitSha?: string | null;
 }
 
 // Metadata keys that carry replay identity or routing, not content: their
@@ -108,15 +116,22 @@ function persistMemory(dbManager: DatabaseManager, defaultProject: string, input
     ? Object.fromEntries(Object.entries(metadata).filter(([key]) => key !== LOOKUP_ONLY_ALTERNATIVE_FINGERPRINT_KEY))
     : metadata;
   const store = dbManager.getSessionStore();
-  const sessionId = store.getOrCreateManualSession(project, platformSource);
+  const explicitSessionId = input.memorySessionId?.trim();
+  const sessionId = explicitSessionId || store.getOrCreateManualSession(project, platformSource);
   const observation = {
     type: 'discovery', title: title?.trim() || manualMemoryTitle(text),
-    subtitle: 'Manual memory', facts: [] as string[], narrative: text, concepts: [] as string[],
+    subtitle: explicitSessionId ? 'Runtime trace memory' : 'Manual memory',
+    facts: [] as string[], narrative: text, concepts: [] as string[],
     files_read: [] as string[], files_modified: [] as string[], metadata: storedMetadata ? JSON.stringify(storedMetadata) : null,
+    ...(input.branch !== undefined ? { branch: input.branch } : {}),
+    ...(input.commitSha !== undefined ? { commit_sha: input.commitSha } : {}),
   };
   // A person can reuse a note title while changing its facts. Keep exact
   // content replay detection, but never discard an explicit save by title.
-  const result = store.storeObservation(sessionId, project, observation, 0, 0, undefined, undefined, { skipTitleDedup: true });
+  const promptNum = typeof input.promptNumber === 'number' && Number.isFinite(input.promptNumber)
+    ? Math.trunc(input.promptNumber)
+    : 0;
+  const result = store.storeObservation(sessionId, project, observation, promptNum, 0, undefined, undefined, { skipTitleDedup: true });
   logger.info('HTTP', 'Manual observation saved', { id: result.id, project, title: observation.title });
   dbManager.getCloudSync()?.notify();
   notifyGrokBotIndex();

@@ -40,6 +40,7 @@ import { isPrivatePrompt } from '../../../shared/deliverables-transcript.js';
 import { isExpiredObserverEvent } from '../../../shared/observer-work-policy.js';
 import { normalizeSessionObserverConfigDir, observerUsesSessionAccount } from '../../../shared/observer-account.js';
 import { sanitizeGitHeadFields } from '../../../utils/git-head.js';
+import { capturePinpointTraceMemory, resolvePinpointBridgeConfig } from '../../integrations/pinpoint-bridge.js';
 
 export interface IngestContext {
   sessionManager: SessionManager;
@@ -173,6 +174,193 @@ export interface ObservationPayload {
   commitSha?: string;
 }
 
+// Tracks sessions and checkouts that have seen any private turn per DB connection so
+// Pinpoint bridge capture never reads untagged .pinpoint/traces.jsonl from a private turn.
+const pinpointPrivateTurnSessions = new WeakMap<object, Set<number>>();
+const pinpointPrivateTurnSessionsByCwd = new WeakMap<object, Map<string, Map<number, number>>>();
+
+function normalizeEpochMs(value: number | null | undefined): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return undefined;
+  return value < 1_000_000_000_000 ? Math.trunc(value * 1000) : Math.trunc(value);
+}
+
+function markPinpointPrivateTurn(
+  store: ReturnType<DatabaseManager['getSessionStore']>,
+  sessionDbId: number,
+  cwd?: string | null,
+): void {
+  let set = pinpointPrivateTurnSessions.get(store.db);
+  if (!set) {
+    set = new Set<number>();
+    pinpointPrivateTurnSessions.set(store.db, set);
+  }
+  set.add(sessionDbId);
+
+  const normalizedCwd = (cwd?.trim() || store.getSessionCwd(sessionDbId)?.trim() || '');
+  if (normalizedCwd) {
+    let cwdMap = pinpointPrivateTurnSessionsByCwd.get(store.db);
+    if (!cwdMap) {
+      cwdMap = new Map<string, Map<number, number>>();
+      pinpointPrivateTurnSessionsByCwd.set(store.db, cwdMap);
+    }
+    let sessionMap = cwdMap.get(normalizedCwd);
+    if (!sessionMap) {
+      sessionMap = new Map<number, number>();
+      cwdMap.set(normalizedCwd, sessionMap);
+    }
+    sessionMap.set(sessionDbId, Math.max(sessionMap.get(sessionDbId) ?? 0, Date.now()));
+  }
+}
+
+function sessionHasPrivateTurn(
+  store: ReturnType<DatabaseManager['getSessionStore']>,
+  sessionDbId: number,
+): boolean {
+  if (pinpointPrivateTurnSessions.get(store.db)?.has(sessionDbId)) return true;
+  try {
+    const row = store.db.prepare(
+      'SELECT 1 AS found FROM private_prompt_turns WHERE session_db_id = ? LIMIT 1',
+    ).get(sessionDbId) as { found: number } | undefined;
+    return Boolean(row?.found);
+  } catch {
+    return false;
+  }
+}
+
+function inspectCheckoutPrivateTurnState(
+  store: ReturnType<DatabaseManager['getSessionStore']>,
+  sessionDbId: number,
+  cwd: string | undefined,
+  project: string | undefined,
+  startedAtEpoch: number | undefined,
+): { privateTurnOverlap: boolean; latestPrivateTurnEpoch?: number } {
+  if (sessionHasPrivateTurn(store, sessionDbId)) {
+    return { privateTurnOverlap: true };
+  }
+
+  let latestPriorCutoff = 0;
+  const trimmedCwd = cwd?.trim() || '';
+  const trimmedProject = project?.trim() && project.trim() !== 'unknown' ? project.trim() : '';
+
+  const checkSessionOverlap = (
+    otherSessionId: number,
+    status: string | null | undefined,
+    completedAtRaw: number | null | undefined,
+    latestPrivateRaw: number | null | undefined,
+  ): boolean => {
+    const latestPrivate = normalizeEpochMs(latestPrivateRaw) ?? 0;
+    const completedAt = normalizeEpochMs(completedAtRaw) ?? 0;
+    if (otherSessionId === sessionDbId || !startedAtEpoch) return true;
+    // Any still-active private session, or one that ended or ran a private turn at/after
+    // this session began, overlaps this session and could have written to .pinpoint/traces.jsonl.
+    if (status === 'active' || completedAt === 0 || completedAt >= startedAtEpoch || latestPrivate >= startedAtEpoch) {
+      return true;
+    }
+    latestPriorCutoff = Math.max(latestPriorCutoff, latestPrivate, completedAt);
+    return false;
+  };
+
+  if (trimmedCwd) {
+    const inMemSessions = pinpointPrivateTurnSessionsByCwd.get(store.db)?.get(trimmedCwd);
+    if (inMemSessions) {
+      for (const [otherId, markedAt] of inMemSessions.entries()) {
+        const otherRow = store.db.prepare(
+          'SELECT status, completed_at_epoch FROM sdk_sessions WHERE id = ? LIMIT 1',
+        ).get(otherId) as { status: string | null; completed_at_epoch: number | null } | undefined;
+        if (checkSessionOverlap(otherId, otherRow?.status ?? 'active', otherRow?.completed_at_epoch, markedAt)) {
+          return { privateTurnOverlap: true };
+        }
+      }
+    }
+  }
+
+  try {
+    type PrivateSessionRow = {
+      id: number;
+      status: string | null;
+      completed_at_epoch: number | null;
+      latest_private: number | null;
+    };
+    let rows: PrivateSessionRow[] = [];
+    if (trimmedCwd && trimmedProject) {
+      rows = store.db.prepare(`
+        SELECT s.id, s.status, s.completed_at_epoch, MAX(p.created_at_epoch) AS latest_private
+        FROM private_prompt_turns p
+        INNER JOIN sdk_sessions s ON s.id = p.session_db_id
+        WHERE s.cwd = ? OR s.project = ?
+        GROUP BY s.id
+      `).all(trimmedCwd, trimmedProject) as PrivateSessionRow[];
+    } else if (trimmedCwd) {
+      rows = store.db.prepare(`
+        SELECT s.id, s.status, s.completed_at_epoch, MAX(p.created_at_epoch) AS latest_private
+        FROM private_prompt_turns p
+        INNER JOIN sdk_sessions s ON s.id = p.session_db_id
+        WHERE s.cwd = ?
+        GROUP BY s.id
+      `).all(trimmedCwd) as PrivateSessionRow[];
+    } else if (trimmedProject) {
+      rows = store.db.prepare(`
+        SELECT s.id, s.status, s.completed_at_epoch, MAX(p.created_at_epoch) AS latest_private
+        FROM private_prompt_turns p
+        INNER JOIN sdk_sessions s ON s.id = p.session_db_id
+        WHERE s.project = ?
+        GROUP BY s.id
+      `).all(trimmedProject) as PrivateSessionRow[];
+    }
+
+    for (const r of rows) {
+      if (checkSessionOverlap(r.id, r.status, r.completed_at_epoch, r.latest_private)) {
+        return { privateTurnOverlap: true };
+      }
+    }
+  } catch {
+    // Ignore if private_prompt_turns table is absent on an older DB
+  }
+
+  return {
+    privateTurnOverlap: false,
+    ...(latestPriorCutoff > 0 ? { latestPrivateTurnEpoch: latestPriorCutoff } : {}),
+  };
+}
+
+function resolvePinpointSessionContext(
+  store: ReturnType<DatabaseManager['getSessionStore']>,
+  sessionDbId: number,
+  contentSessionId: string,
+  cwd?: string | null,
+): {
+  memorySessionId: string;
+  project?: string;
+  startedAtEpoch?: number;
+  privateTurnOverlap: boolean;
+  latestPrivateTurnEpoch?: number;
+} {
+  const row = store.db.prepare(
+    'SELECT memory_session_id, project, started_at_epoch, cwd FROM sdk_sessions WHERE id = ? LIMIT 1',
+  ).get(sessionDbId) as {
+    memory_session_id: string | null;
+    project: string | null;
+    started_at_epoch: number | null;
+    cwd: string | null;
+  } | undefined;
+  let memorySessionId = row?.memory_session_id?.trim() || '';
+  if (!memorySessionId) {
+    memorySessionId = `pinpoint-${sessionDbId}-${contentSessionId}`;
+    store.updateMemorySessionId(sessionDbId, memorySessionId);
+  }
+  const project = row?.project?.trim() && row.project.trim() !== 'unknown' ? row.project.trim() : undefined;
+  const effectiveCwd = cwd?.trim() || row?.cwd?.trim() || undefined;
+  const startedAtEpoch = normalizeEpochMs(row?.started_at_epoch);
+  const privacyState = inspectCheckoutPrivateTurnState(store, sessionDbId, effectiveCwd, project, startedAtEpoch);
+  return {
+    memorySessionId,
+    ...(project ? { project } : {}),
+    ...(startedAtEpoch !== undefined ? { startedAtEpoch } : {}),
+    privateTurnOverlap: privacyState.privateTurnOverlap,
+    ...(privacyState.latestPrivateTurnEpoch !== undefined ? { latestPrivateTurnEpoch: privacyState.latestPrivateTurnEpoch } : {}),
+  };
+}
+
 export async function ingestObservation(payload: ObservationPayload, handoff: IngestHandoff = {}): Promise<IngestResult> {
   if (isRecursiveMemoryTool(payload.toolName)) {
     return { ok: true, status: 'skipped', reason: 'memory_retrieval' };
@@ -294,6 +482,7 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
     { tool_name: payload.toolName }
   );
   if (!privacy.allow) {
+    markPinpointPrivateTurn(store, sessionDbId, cwd);
     return { ok: true, status: 'skipped', reason: 'private' };
   }
 
@@ -438,6 +627,43 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
     const observerClaudeConfigDir = normalizeSessionObserverConfigDir(payload.observerClaudeConfigDir);
     if (observerClaudeConfigDir !== undefined) {
       sessionManager.setObserverClaudeConfigDir(sessionDbId, observerClaudeConfigDir);
+    }
+  }
+
+  // Opt-in Pinpoint bridge: persist a NEW scrubbed trace observation for this session
+  // (carrying its session identity, branch, and commit) BEFORE skipping passive observer
+  // capture. Unchanged/stale trace files or capture errors fall back to the observer.
+  const pinpointConfig = resolvePinpointBridgeConfig(process.env, settings);
+  if (pinpointConfig.enabled && pinpointConfig.skipObserver) {
+    const traceCwd = cwd.trim() || store.getSessionCwd(sessionDbId) || '';
+    if (traceCwd) {
+      const sessionMeta = resolvePinpointSessionContext(store, sessionDbId, payload.contentSessionId, traceCwd);
+      // Traces in .pinpoint/traces.jsonl have no per-turn privacy tag; never capture when
+      // this session or any active/overlapping session in this checkout has a private turn.
+      if (!sessionMeta.privateTurnOverlap) {
+        const effectiveProject = sessionMeta.project || (project && project !== 'unknown' ? project : undefined);
+        const gitHead = sanitizeGitHeadFields(payload.branch, payload.commitSha);
+        const captured = capturePinpointTraceMemory(dbManager, effectiveProject || 'claude-mem', {
+          cwd: traceCwd,
+          project: effectiveProject,
+          platformSource,
+          memorySessionId: sessionMeta.memorySessionId,
+          promptNumber,
+          sessionStartedAtEpoch: sessionMeta.startedAtEpoch,
+          latestPrivateTurnEpoch: sessionMeta.latestPrivateTurnEpoch,
+          privateTurnOverlap: sessionMeta.privateTurnOverlap,
+          ...(gitHead ? { branch: gitHead.branch, commitSha: gitHead.commitSha } : {}),
+          env: process.env,
+          settings,
+        });
+        if (captured.captured && !captured.duplicate) {
+          logger.debug('INGEST', 'Skipped passive observation after Pinpoint bridge captured new trace memory', {
+            sessionId: sessionDbId,
+            observationId: captured.observationId,
+          });
+          return { ok: true, status: 'skipped', reason: 'pinpoint_bridge_captured' };
+        }
+      }
     }
   }
 
@@ -587,6 +813,7 @@ export async function ingestSummarize(
     sessionDbId
   );
   if (!privacy.allow) {
+    markPinpointPrivateTurn(store, sessionDbId, checkoutCwd);
     return { status: 'skipped', reason: 'private' };
   }
 
@@ -610,6 +837,38 @@ export async function ingestSummarize(
       sessionManager.setObserverClaudeConfigDir(sessionDbId, observerClaudeConfigDir);
     }
   }
+
+  // Opt-in Pinpoint bridge: distill and save a NEW trace observation on Stop under this
+  // session/branch/commit, skipping passive summary queueing ONLY when new trace memory saved.
+  const pinpointConfig = resolvePinpointBridgeConfig(process.env, settings);
+  if (pinpointConfig.enabled && checkoutCwd) {
+    const sessionProject = store.getSessionById(sessionDbId)?.project;
+    const sessionMeta = resolvePinpointSessionContext(store, sessionDbId, contentSessionId, checkoutCwd);
+    if (!sessionMeta.privateTurnOverlap) {
+      const gitHead = sanitizeGitHeadFields(payload.branch, payload.commitSha);
+      const captured = capturePinpointTraceMemory(dbManager, sessionProject || 'claude-mem', {
+        cwd: checkoutCwd,
+        project: sessionProject || undefined,
+        platformSource,
+        memorySessionId: sessionMeta.memorySessionId,
+        promptNumber,
+        sessionStartedAtEpoch: sessionMeta.startedAtEpoch,
+        latestPrivateTurnEpoch: sessionMeta.latestPrivateTurnEpoch,
+        privateTurnOverlap: sessionMeta.privateTurnOverlap,
+        ...(gitHead ? { branch: gitHead.branch, commitSha: gitHead.commitSha } : {}),
+        env: process.env,
+        settings,
+      });
+      if (captured.captured && !captured.duplicate && pinpointConfig.skipObserver) {
+        logger.debug('INGEST', 'Skipped passive summarize after Pinpoint bridge captured new trace memory', {
+          sessionId: sessionDbId,
+          observationId: captured.observationId,
+        });
+        return { status: 'skipped', reason: 'pinpoint_bridge_captured' };
+      }
+    }
+  }
+
   const queuedMessageId = sessionManager.queueSummarize(sessionDbId, cleanedLastAssistantMessage, promptNumber, payload.enqueuedAtEpochMs, payload.cwd,
     sanitizeGitHeadFields(payload.branch, payload.commitSha), privacy.prompt);
   if (queuedMessageId === 0) return { status: 'skipped', reason: 'live_buffer_limit' };
