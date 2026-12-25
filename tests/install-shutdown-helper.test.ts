@@ -323,7 +323,7 @@ function forceStopMustNotRun() {
   const forceStop = async (): Promise<ForceStopOutcome> => {
     throw new Error('force stop must not run in this case');
   };
-  return forceStop;
+  return { forceStop };
 }
 
 /** A fake stop that answers `results` in turn (the last one repeats) and records each call's port and wait. */
