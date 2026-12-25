@@ -26,6 +26,7 @@ interface PiMessage {
   role?: string;
   content?: unknown;
   timestamp?: number;
+  stopReason?: string;
   isError?: boolean;
   toolName?: string;
   toolCallId?: string;
@@ -507,7 +508,13 @@ export default function claudeMemPi(pi: PiExtensionAPI): void {
       });
     });
   };
-  pi.on('agent_end', summarize);
+  pi.on('agent_end', (event, ctx) => {
+    // Pi may retry a failed or cut-off reply after agent_end; agent_settled follows the last attempt.
+    const stopReason = event.messages?.at(-1)?.stopReason;
+    if (stopReason === 'error' || stopReason === 'length') return;
+    return summarize(event, ctx);
+  });
+  pi.on('agent_settled', summarize);
   pi.on('session_shutdown', (_event, ctx) => summarize(_event, ctx));
 
   const tool = (name: string, label: string, description: string, parameters: TSchema,

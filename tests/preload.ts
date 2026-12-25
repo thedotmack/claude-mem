@@ -97,6 +97,7 @@ try {
 export type PostHogConstructorCall = { apiKey: string; options: Record<string, unknown> };
 export const postHogConstructorCalls: PostHogConstructorCall[] = [];
 export const postHogCaptureCalls: Array<Record<string, unknown>> = [];
+export const postHogAliasCalls: Array<Record<string, unknown>> = [];
 /**
  * Records captureException(error, distinctId, additionalProperties) calls so
  * Phase 3 error-capture tests can assert on the $exception payload (redacted
@@ -130,6 +131,9 @@ mock.module('posthog-node', () => ({
     }
     capture(payload: Record<string, unknown>): void {
       postHogCaptureCalls.push(payload);
+    }
+    alias(payload: Record<string, unknown>): void {
+      postHogAliasCalls.push(payload);
     }
     captureException(
       error: unknown,
