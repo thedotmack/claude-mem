@@ -575,6 +575,9 @@ const CREDENTIAL_READER_COMMANDS: RegExp[] = [
   reader('aws', String.raw`\s${SEGMENT}\bcodeartifact${GAP}get-authorization-token\b`),
   reader('gcloud', String.raw`\s${SEGMENT}\bsecrets${GAP}versions${GAP}access\b`),
   reader('az', String.raw`\s${SEGMENT}\bkeyvault${GAP}secret${GAP}show\b`),
+  // Access keys of storage, Cosmos DB, Redis, Service Bus, … accounts, and the
+  // admin password of a container registry.
+  reader('az', String.raw`\s${SEGMENT}(?<![\w-])(?:keys${GAP}list|list-keys|show-connection-string|acr${GAP}credential${GAP}show)(?![\w-])`),
   reader('op', String.raw`${OPTIONS}${GAP}read\b`),
   // Without `--reveal` a password field prints as a placeholder.
   reader('op', String.raw`${OPTIONS}${GAP}item${GAP}get\b(?=${SEGMENT}\s--reveal\b)`),
