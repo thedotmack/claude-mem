@@ -126,6 +126,21 @@ function matchAfterEscapedWhitespace<T extends RedactionPattern>(pattern: T): T 
 // A Cookie/Set-Cookie header value runs to a line end, a quote, a backtick, a
 // backslash (an escaped `\n` or `\"` in JSON text) or a `<` (a marker).
 const COOKIE_VALUE_CHAR = String.raw`[^\\\n\r"'\`<]`;
+// What follows `cookie:` or `cookie =` is often code or prose instead: `const
+// cookie = parse(header)`, `"cookie": "^1.0.2"`, `fix the cookie: it expires too
+// early`. So the value has to look like a cookie, in one of two ways.
+// It starts with a `name=`, after any cookies that have no name (`foo; sid=…`).
+// A name can hold one `:` (`koa:sess`). With more, text that repeats `cookie:`
+// would be read to its end again from each one.
+const COOKIE_NAME_CHAR = String.raw`[^\s=:;,/"'\`\\<>(){}]`;
+const COOKIE_NAME = String.raw`(?:${COOKIE_NAME_CHAR}*;[ \t]?)*${COOKIE_NAME_CHAR}+(?::${COOKIE_NAME_CHAR}+)?=`;
+// Or it holds an id: 12 or more hex, base64 or URL-encoded characters with a digit
+// among them. This finds a value that has no name (`COOKIE=53616c74…` in a .env
+// file) or sits in a printed object (`Cookie: {JSESSIONID=…}`). Shorter ones are
+// often names in code (`response1`, `Uint8Array`). Only the first 200 characters
+// are searched, which keeps text that repeats `cookie:` cheap. That is enough for
+// a Roblox cookie, whose id follows a warning of 115 characters.
+const COOKIE_ID = String.raw`${COOKIE_VALUE_CHAR}{0,200}?(?<![\w%+/-])(?=[\w%+/-]*\d)[\w%+/-]{12}`;
 
 // Cookies given to curl as an option: `--cookie`, or `-b` alone or at the end of
 // combined flags (`-sSLb`). DevTools' "Copy as cURL" writes them this way. curl
@@ -266,10 +281,10 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // stops at a line end, a quote or a backslash, so in `JSON.stringify` text it
   // ends before an escaped `\n` or `\"` and leaves the rest of the payload and
   // its JSON intact, and at `<`, so it never re-redacts its own marker. The
-  // 4-char floor keeps a bare `Cookie: x` placeholder out. First in the list:
+  // 4-char floor keeps a bare `Cookie: a=b` placeholder out. First in the list:
   // the whole header value goes before a vendor pattern can split it with its
   // marker and leave a later cookie in the same header readable.
-  { name: 'cookie_header',   regex: new RegExp(`(?<=(?:\\b(?:set-)?cookie)${OPTIONAL_QUOTE}${BOUNDED_SPACE}[=:]${BOUNDED_SPACE}(?:\\[${BOUNDED_SPACE})?${OPTIONAL_QUOTE})(?![ \\t])${COOKIE_VALUE_CHAR}{4,}`, 'gi') },
+  { name: 'cookie_header',   regex: new RegExp(`(?<=(?:\\b(?:set-)?cookie)${OPTIONAL_QUOTE}${BOUNDED_SPACE}[=:]${BOUNDED_SPACE}(?:\\[${BOUNDED_SPACE})?${OPTIONAL_QUOTE})(?![ \\t])(?=${COOKIE_NAME}|${COOKIE_ID})${COOKIE_VALUE_CHAR}{4,}`, 'gi') },
   // Its own pattern because `-b` is case-sensitive: curl's `-B` is `--use-ascii`.
   { name: 'curl_cookie',     regex: CURL_COOKIE_REGEX },
   // The password in a URL's userinfo: `postgres://app:hunter2@db/prod`,

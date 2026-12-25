@@ -1414,6 +1414,56 @@ describe('cookie header values', () => {
     }
   });
 
+  // Often it is code, a package version or a sentence that follows `cookie:` or
+  // `cookie =`, and what a marker replaces can't be recovered.
+  it.each([
+    'const cookie = parseCookies(req.headers.cookie);',
+    'if (cookie === undefined) return null;',
+    'let cookie = null;\ni=0;',
+    'function setCookie(cookie: Cookie, value: string): void {',
+    '  cookie: { secure: true, maxAge: 60_000 },',
+    "  headers: { Cookie: response1.headers.get('set-cookie') },",
+    'headers.push(`Set-Cookie: ${name}=${value}`);',
+    "document.cookie = name + '=' + value + '; path=/';",
+    'cookie = SimpleCookie(input=header)',
+    '    "cookie": "^1.0.2",',
+    'Fix the cookie: it expires after an hour instead of a week',
+  ])('leaves %s alone', (text) => {
+    expect(redactSensitive(text, cfg).redacted).toBe(text);
+    const stringified = JSON.stringify({ content: `before\n${text}\nafter` });
+    expect(redactSensitive(stringified, cfg).redacted).toBe(stringified);
+  });
+
+  const marker = "<redacted type='cookie_header'/>";
+  // The shortest id, made of every character that an id can hold.
+  const id = 'a/b+c%3d-e_f';
+  // How a Roblox login cookie starts. Scripts keep it without its name.
+  const robloxWarning = '_|WARNING:-DO-NOT-SHARE-THIS.--Sharing-this-will-allow-someone-to-log-in-as-you-and-to-steal-your-ROBUX-and-items.|';
+  it.each([
+    ['Cookie: __Host-next-auth.csrf-token=opaque; theme=dark', `Cookie: ${marker}`],
+    ['Cookie: koa:sess=opaque; theme=dark', `Cookie: ${marker}`],
+    ['Cookie: cart[0]=opaque; theme=dark', `Cookie: ${marker}`],
+    ['Cookie: $Version=1; sid=opaque', `Cookie: ${marker}`],
+    ['Cookie: foo; sid=opaque', `Cookie: ${marker}`],
+    [`COOKIE=${id}`, `COOKIE=${marker}`],
+    [`const cookie = "${robloxWarning}${id}";`, `const cookie = "${marker}";`],
+    [`Cookie: {JSESSIONID=${id}}`, `Cookie: ${marker}`],
+    [`cookie: {Name:sid Value:${id} Path:/}`, `cookie: ${marker}`],
+    [`Set-Cookie: my session=${id}; Path=/`, `Set-Cookie: ${marker}`],
+  ])('redacts %s', (text, expected) => {
+    expect(redactSensitive(text, cfg).redacted).toBe(expected);
+    const stringified = JSON.stringify({ stdout: `before\n${text}\nafter` });
+    expect(redactSensitive(stringified, cfg).redacted).toBe(JSON.stringify({ stdout: `before\n${expected}\nafter` }));
+  });
+
+  it('stays fast on text that repeats `cookie:`', () => {
+    const started = performance.now();
+    redactSensitive('cookie:'.repeat(20_000), cfg);
+    redactSensitive('cookie:'.repeat(20) + 'x'.repeat(200_000), cfg);
+    // About 50 ms. Reading on to the end from each `cookie:` takes 2 s or more.
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
   it('can be turned off by name like every other built-in', () => {
     const result = redactSensitive('Cookie: sessionid=abc123def456ghi789', {
       enabled: true,
