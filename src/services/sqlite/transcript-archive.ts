@@ -51,7 +51,14 @@ export function hasTranscriptArchive(db: Database): boolean {
 // seek and a privacy deletion local. FTS holds postings, no second raw body.
 // Keep the rowid stable across an identical Stop, never reuse a deleted ID.
 function ensureArchive(db: Database): void {
-  if (hasTranscriptArchive(db)) return;
+  if (!hasTranscriptArchive(db)) createArchive(db);
+  // Every write looks up its turn by slot. Without this, each lookup reads every row the turn already has (#8123).
+  // Outside createArchive so that archives made by earlier releases get it on their next write.
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_transcript_events_slot
+    ON transcript_events(session_db_id, prompt_number, slot, sequence)`);
+}
+
+function createArchive(db: Database): void {
   // Still there without session_db_id means it is the old release's table. Keep its rows under another name.
   if (db.query("SELECT 1 FROM sqlite_master WHERE name='transcript_events' AND type='table'").get()) {
     db.exec('ALTER TABLE transcript_events RENAME TO legacy_transcript_events');

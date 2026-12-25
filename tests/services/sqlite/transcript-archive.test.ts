@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { Database } from 'bun:sqlite';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import {
   appendArchivedEvents, readArchivedTurn, saveArchivedTurn, saveMetaObservation, searchArchivedEvents,
@@ -51,6 +52,37 @@ describe('local transcript archive', () => {
     expect(search()).toHaveLength(1);
     expect(read().events.map(event => event.text)).toEqual(['canary failed']);
     expect(store.db.query('SELECT raw_json FROM legacy_transcript_events').all()).toEqual([{ raw_json: '{"kept":true}' }]);
+  });
+
+  it('finds a slot without reading the rest of the turn, also in an archive made before the index existed', () => {
+    const lookups = [
+      `SELECT 1 FROM transcript_events WHERE session_db_id=1 AND prompt_number=1 AND slot='turn' LIMIT 1`,
+      `SELECT digest,partial FROM transcript_events WHERE session_db_id=1 AND prompt_number=1 AND slot='tool:1' ORDER BY sequence`,
+    ];
+    const append = (db: Database, slot: string, text: string) =>
+      appendArchivedEvents(db, turn, slot, [{ role: 'tool_result', text }]);
+    const expectSlotLookups = (db: Database) => {
+      for (const sql of lookups) {
+        const plan = (db.prepare('EXPLAIN QUERY PLAN ' + sql).all() as { detail: string }[]).map(row => row.detail).join('; ');
+        expect(plan).toContain('session_db_id=? AND prompt_number=? AND slot=?');
+        expect(plan).not.toContain('TEMP B-TREE');
+      }
+    };
+
+    append(store.db, 'tool:1', 'first');
+    expectSlotLookups(store.db);
+
+    const earlier = Database.deserialize(store.db.serialize());
+    try {
+      earlier.exec('DROP INDEX idx_transcript_events_slot');
+      expect(readArchivedTurn(earlier, { ...turn, projects }).events).toHaveLength(1);
+      append(earlier, 'tool:2', 'second');
+      expectSlotLookups(earlier);
+      append(earlier, 'tool:1', 'first, revised');
+      expect(readArchivedTurn(earlier, { ...turn, projects }).events.map(event => event.text)).toEqual(['second', 'first, revised']);
+    } finally {
+      earlier.close();
+    }
   });
 
   it('round-trips long Unicode output in independently seekable gzip fragments', () => {
