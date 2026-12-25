@@ -75,6 +75,7 @@ jobs:
         run: npm install --no-audit --no-fund
       # Typecheck runs once in CI (ci.yml); it does not differ by OS.
       - name: Check real decoder fixtures
+        shell: bash
         run: |
           npm run test:media-converter
           bun test tests/media/contract.test.ts tests/media/evaluation.test.ts
