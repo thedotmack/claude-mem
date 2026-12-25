@@ -86,37 +86,44 @@ function probeGitRepoRoot(dir: string): string | null {
   }
 }
 
-// A directory's git root is asked for again and again: hooks resolve a project
-// on every message, and one work-view read resolves one per stored session
-// (#8119 — a fresh Windows reader ran `git rev-parse --show-toplevel` 141
-// times over 63 directories and gave up at the 120 s read deadline). Cache the
-// answer per process. A found root is kept for the process's lifetime: a
-// checkout does not move while the process runs, and this matches how long a
-// repository's cached origin slug lives. A miss (not a repo, git unavailable)
-// is re-asked after the same 30 s the timeout fallback waits, so a `git init`
-// mid-session is still discovered by a later read.
+/**
+ * The nearest `.git` (folder, or a worktree's or submodule's file) at or above
+ * `dir`, or null. Only file checks, so it is cheap enough to run on every
+ * lookup. It never names a root itself; it tells a cached answer from a stale one.
+ */
+function nearestGitEntry(dir: string): string | null {
+  let current = dir;
+  for (;;) {
+    const entry = path.join(current, '.git');
+    if (existsSync(entry)) return entry;
+    const parent = path.dirname(current);
+    if (parent === current) return null;
+    current = parent;
+  }
+}
+
+// The same directories are asked for again and again: the worker resolves a
+// project on every event (#8121), and one work-view read resolves one per
+// stored session (#8119). Remember git's answer for as long as the nearest
+// `.git` stays the same, so a `git init`, a new worktree or a removed checkout
+// is seen at once, even in a worker that runs for days. A miss (not a repo, git
+// unavailable) can also end without a new `.git`, so it is re-asked after the
+// same 30 s the timeout fallback waits.
+// 512: well above the ~60 folders the reports counted, and an entry is only a
+// few short strings. Going over it costs a repeated git call, never a wrong answer.
 const MAX_GIT_ROOT_CACHE_ENTRIES = 512;
-const gitRoots = new Map<string, { root: string | null; expiresAtMs: number }>();
+const gitRoots = new Map<string, { root: string | null; gitEntry: string | null; expiresAtMs: number }>();
 
 function findGitRepoRoot(dir: string): string | null {
-  // Key on the resolved path, the form git itself resolves `cwd:` against, so
-  // one directory is one cache entry however the caller spells it.
-  const key = path.resolve(dir);
-  const now = Date.now();
+  // Git resolves symlinks in its working directory, so key and walk the real path.
+  const key = realpathOrSelf(path.resolve(dir));
+  const gitEntry = nearestGitEntry(key);
   const cached = gitRoots.get(key);
-  if (cached && cached.expiresAtMs > now) return cached.root;
+  if (cached && cached.gitEntry === gitEntry && cached.expiresAtMs > Date.now()) return cached.root;
   gitRoots.delete(key);
   const root = probeGitRepoRoot(dir);
-  if (gitRoots.size >= MAX_GIT_ROOT_CACHE_ENTRIES) {
-    // Drop expired misses first; entries are queried in bursts from one read,
-    // so the oldest entry rarely goes hot again first.
-    for (const [entryKey, entry] of gitRoots) {
-      if (entry.expiresAtMs <= now) gitRoots.delete(entryKey);
-      if (gitRoots.size < MAX_GIT_ROOT_CACHE_ENTRIES) break;
-    }
-    if (gitRoots.size >= MAX_GIT_ROOT_CACHE_ENTRIES) gitRoots.delete(gitRoots.keys().next().value!);
-  }
-  gitRoots.set(key, { root, expiresAtMs: root === null ? Date.now() + GIT_TIMEOUT_FALLBACK_MS : Number.POSITIVE_INFINITY });
+  if (gitRoots.size >= MAX_GIT_ROOT_CACHE_ENTRIES) gitRoots.delete(gitRoots.keys().next().value!);
+  gitRoots.set(key, { root, gitEntry, expiresAtMs: root === null ? Date.now() + GIT_TIMEOUT_FALLBACK_MS : Number.POSITIVE_INFINITY });
   return root;
 }
 
